@@ -11,6 +11,7 @@
 // evaluates or follows anything (S§2.7).
 import type { PageResponse } from '@agentic-dasher/fetch';
 import { type DefaultTreeAdapterTypes, parse } from 'parse5';
+import { inspectStorefront, type StorefrontTrustSignals } from './storefront-trust.ts';
 
 type Element = DefaultTreeAdapterTypes.Element;
 type Node = DefaultTreeAdapterTypes.Node;
@@ -66,6 +67,7 @@ export interface MicroItem {
 }
 
 export interface PageFacts {
+  readonly storefrontTrust: StorefrontTrustSignals | null;
   readonly magentoInit: boolean;
   readonly shopifyPredictiveSearch: boolean | null;
   readonly htmlLang: string | null;
@@ -82,13 +84,16 @@ export interface PageFacts {
 const cache = new WeakMap<PageResponse, PageFacts>();
 
 /** The page's facts, parsed once per PageResponse object. Never throws. */
-export function pageFacts(page: PageResponse): PageFacts {
+export function pageFacts(page: PageResponse, storefront?: URL): PageFacts {
   const hit = cache.get(page);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined && (!storefront || hit.storefrontTrust !== null)) return hit;
   let facts: PageFacts;
   try {
     const text = typeof page.text === 'string' ? page.text : '';
-    facts = readFacts(text.length > HTML_LIMITS.chars ? text.slice(0, HTML_LIMITS.chars) : text);
+    facts = readFacts(
+      text.length > HTML_LIMITS.chars ? text.slice(0, HTML_LIMITS.chars) : text,
+      storefront,
+    );
   } catch {
     facts = EMPTY;
   }
@@ -97,6 +102,7 @@ export function pageFacts(page: PageResponse): PageFacts {
 }
 
 const EMPTY: PageFacts = {
+  storefrontTrust: null,
   magentoInit: false,
   shopifyPredictiveSearch: null,
   htmlLang: null,
@@ -182,7 +188,8 @@ interface OpenItem {
   readonly props: Record<string, MicroValue[]>;
 }
 
-function readFacts(text: string): PageFacts {
+function readFacts(text: string, storefront?: URL): PageFacts {
+  let baseHref: string | null = null;
   const doc = parse(text);
   let htmlLang: string | null = null;
   let title: string | null = null;
@@ -213,6 +220,12 @@ function readFacts(text: string): PageFacts {
     if (visited > HTML_LIMITS.elements) break;
     const tag = node.tagName;
 
+    if (storefront && tag === 'base' && baseHref === null) {
+      // Contents of an inert template live in a document fragment, outside the document.
+      let root: Node = node;
+      while ('parentNode' in root && root.parentNode) root = root.parentNode;
+      if (root === doc) baseHref = attr(node, 'href');
+    }
     if (tag === 'html' && htmlLang === null) htmlLang = attr(node, 'lang');
     if (tag === 'title' && title === null) title = textOf(node, 500);
     if (tag === 'script') {
@@ -309,6 +322,7 @@ function readFacts(text: string): PageFacts {
   }
 
   return {
+    storefrontTrust: storefront ? inspectStorefront(doc, storefront, baseHref) : null,
     magentoInit,
     shopifyPredictiveSearch,
     htmlLang,

@@ -1,38 +1,12 @@
 import type { PageResponse } from '@agentic-dasher/fetch';
-import { type DefaultTreeAdapterTypes, parse } from 'parse5';
+import { parse } from 'parse5';
 import type { ReaderContext } from '../read/contract.ts';
 import { HTML_LIMITS } from '../structured/html.ts';
+import { attribute, type Element, visibleNodes } from '../structured/visible.ts';
 import { searchTemplate, storeUrl } from './evidence.ts';
 import type { DirectoryCandidate, StoreSearch, StoreSearchResult } from './search.ts';
 
-type Node = DefaultTreeAdapterTypes.Node;
-type Element = DefaultTreeAdapterTypes.Element;
 const PRODUCT_PATH = /\/(?:products?|p|dp|pdp|artikel)\/[^/]+/i;
-function attribute(el: Element, name: string) {
-  return el.attrs.find((a) => a.name === name)?.value;
-}
-
-function* visibleNodes(root: Node, limit: number): Generator<Node> {
-  const pending: Node[] = [root];
-  for (let visited = 0; pending.length && visited < limit; visited++) {
-    const node = pending.pop();
-    if (!node) break;
-    if (
-      'tagName' in node &&
-      (['script', 'template', 'style', 'noscript'].includes(node.tagName) ||
-        attribute(node, 'hidden') !== undefined ||
-        attribute(node, 'aria-hidden') === 'true')
-    )
-      continue;
-    yield node;
-    if ('childNodes' in node) {
-      for (let i = node.childNodes.length - 1; i >= 0; i--) {
-        const child = node.childNodes[i];
-        if (child) pending.push(child);
-      }
-    }
-  }
-}
 
 function linkTitle(link: Element): string {
   const label = attribute(link, 'aria-label') || attribute(link, 'title');

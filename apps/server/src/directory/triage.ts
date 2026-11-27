@@ -36,6 +36,15 @@ const evidenceSchema = z.strictObject({
   magentoGeneration: z.union([z.literal(1), z.literal(2)]).nullable(),
   predictiveSearch: optionalFlag,
   productMarkup: optionalFlag,
+  storefrontTrust: z
+    .strictObject({
+      returnPolicy: z.boolean(),
+      imprint: z.boolean(),
+      postalAddress: z.boolean(),
+      prepaymentOnly: z.boolean(),
+    })
+    .nullable()
+    .default(null),
   productSitemap: optionalFlag,
   llmsTxt: optionalFlag,
   ucpCatalogEndpoint: optionalRoute,
@@ -74,6 +83,21 @@ function classify(e: StoreFingerprint): IsShop {
     e.probes.some((p) => p.probe === 'platform' && p.outcome === 'not_found')
     ? 'no'
     : 'unknown';
+}
+
+const pageReasons = {
+  returnPolicy: 'Storefront links to a returns policy',
+  imprint: 'Storefront links to an imprint or legal notice',
+  postalAddress: 'Storefront displays a postal address',
+  prepaymentOnly: 'Storefront states prepayment only',
+} as const;
+function updatePageReasons(reasons: unknown, signals: StoreFingerprint['storefrontTrust']) {
+  if (!signals || !Array.isArray(reasons)) return {};
+  const active = Object.entries(pageReasons)
+    .filter(([key]) => signals[key as keyof typeof pageReasons])
+    .map(([, reason]) => reason);
+  const owned = new Set<string>(Object.values(pageReasons));
+  return { trustReasons: [...reasons.filter((reason) => !owned.has(reason)), ...active] };
 }
 
 type Store = typeof schema.store.$inferSelect;
@@ -180,6 +204,7 @@ export function createStoreDirectory({
         tx.update(store)
           .set({
             isShop,
+            ...updatePageReasons(current.trustReasons, evidence.storefrontTrust),
             fingerprintedAt: new Date(at).toISOString(),
             fingerprint: {
               ...records,

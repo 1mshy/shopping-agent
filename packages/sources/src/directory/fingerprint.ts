@@ -15,6 +15,7 @@ import {
   parseJson,
 } from '../platform/json.ts';
 import type { Market } from '../read/contract.ts';
+import type { StorefrontTrustSignals } from '../structured/storefront-trust.ts';
 import { homeEvidence, openSearchTemplate, productSitemap, storeUrl } from './evidence.ts';
 
 export const FINGERPRINT_MAX_REQUESTS = 6;
@@ -40,6 +41,7 @@ export interface StoreFingerprint {
   readonly magentoGeneration: 1 | 2 | null;
   readonly predictiveSearch: boolean | null;
   readonly productMarkup: boolean | null;
+  readonly storefrontTrust: StorefrontTrustSignals | null;
   readonly productSitemap: boolean | null;
   readonly llmsTxt: boolean | null;
   readonly ucpCatalogEndpoint: string | null;
@@ -236,6 +238,7 @@ export async function fingerprintStore(
     magentoGeneration,
     predictiveSearch,
     productMarkup: facts?.productMarkup ?? null,
+    storefrontTrust: facts?.storefrontTrust ?? null,
     productSitemap: xml
       ? productSitemap(xml, origin)
       : sitemap?.outcome.kind === 'not_found'
