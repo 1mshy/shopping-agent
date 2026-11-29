@@ -18,6 +18,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 1: Deterministic core
 
+### 2026-11-29 · Re-read of the unpriced live-check listings on current main; three reader fixes
+
+Branch `p1/reader-gaps`. Listings 1, 2, 4, 5, 8 to 12 and 15 to 19 of the approved sample were each read once through the sweep's fetcher and ladder (`lab/reread/run.ts`: robots `respect`, `api` and `http` rungs, 10 s per host). 34 requests reached the network (32 for the re-read, 2 for one Best Buy diagnosis). On current main 1 of the 14 priced (canakit.com, USD, as before); with this branch, replayed on the saved answers (`lab/reread/offline.ts`), 3 do: anker.com/ca (CAD 169.99, JSON-LD) and homedepot.ca (CAD 239.00, microdata) join it. Raw answers are in `lab/out/reread-20261129/` (git-ignored).
+
+- **The URL watch's selector.** A URL watch stores every query parameter as a variant option, so `?variant=X` reached the readers as the option `variant: X`, which no store has: anker.com/ca's one JSON-LD offer, and any Shopify `?variant=` URL, ended `variant_not_found`. The ladder now drops a selector option that only repeats the URL's own query parameter and lets the URL rule read the URL (S§5.2, one sentence added). The root cause is intake (`apps/server/src/watches/service.ts` `variantOf`), owned by another unit; the ladder rule makes the readers right whatever intake stores.
+- **Platform JSON `not_applicable`** on anker.com/ca, ca.store.bambulab.com and sail.ca is correct: the first two are headless Next.js storefronts with no `/products/<handle>.js` (404 page), and sail.ca's product is gone (Shopify's own 404, and the page redirects to a collection). No reader change.
+- **Microdata.** Home Depot's Product item is written `itemprop="Product" itemscope` with no item around it; the reader now reads such an orphaned Product (not an orphaned Offer).
+- **Timeouts.** A DNS query no server answered (c-ares `ETIMEOUT`) is now coded `ETIMEDOUT`, the one timeout code.
+
 ### 2026-11-29 · Owner ruling: the live-check gate holds with its caveats
 
 The owner accepted the 48-hour live check as holding, with the caveats in the entry below stated: about 37 h of the 48 h awake, 7 of 20 listings read, the alert path never exercised, and an image older than PRs 15 to 44. Reader coverage on current main is re-measured as product work, not as a gate condition. The stopped container `dasher-p1-live-20261127-core-1`, its volume and its network were removed; the evidence stays in `lab/out/live-20261127/` (database SHA-256 re-checked before removal). PRs 45 (fetch diagnostics) and 46 (per-store UCP search) were merged as `46a36a2` and `523b41c`, each with two green CI checks. The owner asked that the remaining steps be done by subagents, at most two at a time.
