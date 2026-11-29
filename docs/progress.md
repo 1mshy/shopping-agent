@@ -18,6 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 1: Deterministic core
 
+### 2026-11-29 · Owner ruling: an unknown condition does not stop a drop alert
+
+The owner agreed to remove the guard in `apps/server/src/sweep/evaluate.ts` `dropBaseline` (from PR 27) that gave an unknown-condition listing no drop baseline, so it could never drop-alert unless the user confirmed a reference. S§5.8 already says the drop baseline is the listing's own recent prices; an unknown condition keeps a listing out of the cross-store reference and new-item alerts only. In the live check, 4 of the 7 priced listings had condition `unknown`. A new test in `apps/server/test/sweep/reference.test.ts` (10,000 ×3, then 9,000 confirmed by a second 9,000) failed on main with no event and now records one `price_drop` on the confirming read, with the condition still `unknown` and no reference set; a steady unknown-condition price still fires nothing. Lint, typecheck, test (4,191) and build exit 0; 601 of 601 corpus cases. No spec edit needed.
+
 ### 2026-11-29 · Four price bugs fixed (PR 49)
 
 Merged as `86b8606`, two green CI checks; 4,189 tests, 601 of 601 corpus cases, none edited. No network. Each fix has a test that failed on main first.

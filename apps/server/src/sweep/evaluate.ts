@@ -468,10 +468,14 @@ function readsOf(
   return reads;
 }
 
-/** The default baseline uses the recent history of the listing under evaluation (S§5.8). */
+/**
+ * The default baseline uses the recent history of the listing under evaluation (S§5.8). The
+ * listing's condition plays no part: it is compared with its own past, so an unknown condition
+ * (kept out of the cross-store reference and new-item alerts) still drop-alerts (owner,
+ * 2026-11-29).
+ */
 function dropBaseline(
   watch: WatchRow,
-  listing: Member['listing'],
   evaluated: ObservationRow,
   reads: readonly AlertListingRead[],
 ): Money | null {
@@ -480,7 +484,6 @@ function dropBaseline(
   if (watch.referenceKind === 'user_confirmed' && watch.referencePrice !== null) {
     return { amountMinor: watch.referencePrice, currency };
   }
-  if (listing.condition === 'unknown') return null;
   const prices = reads.flatMap((r) =>
     r.kind === 'observation' &&
     r.readPath === evaluated.readPath &&
@@ -532,7 +535,7 @@ function evaluatePrice(
     now: nowIso,
     watch: {
       currency: watch.currency,
-      referencePrice: dropBaseline(watch, self.listing, evaluated, reads),
+      referencePrice: dropBaseline(watch, evaluated, reads),
       targetPrice: rules.targetPrice,
       dropBasisPoints: rules.dropBasisPoints,
       cooldownSeconds: watch.cooldownS,

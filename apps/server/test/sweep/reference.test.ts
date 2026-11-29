@@ -125,6 +125,59 @@ describe('the reference does not include the reads being judged', () => {
   });
 });
 
+// S§5.8: a drop's baseline is this listing's own recent prices; an unknown condition keeps a
+// listing out of the cross-store reference and new-item alerts only (owner, 2026-11-29). Four of
+// the seven listings priced in the 48-hour live check had condition `unknown`.
+describe('a listing whose condition is unknown', () => {
+  function unknownReads(listingId: number) {
+    return async (...prices: number[]) => {
+      for (const sticker of prices) {
+        const read = readOf({ condition: 'unknown', sticker });
+        const deps = depsOf(tmp, clock, async () => ({
+          kind: 'read',
+          read,
+          candidates: read.candidates,
+          methods: [],
+        }));
+        clock.advance(30 * MIN);
+        await checkListing(deps, listingId, { force: true });
+      }
+    };
+  }
+
+  it('alerts on a confirmed drop against its own history, and sets no reference', async () => {
+    const listingId = insertListing(tmp.db, clock, {
+      storeId: insertStore(tmp.db),
+      condition: 'unknown',
+    });
+    const watchId = insertWatch(tmp.db, clock);
+    follow(tmp.db, watchId, listingId);
+    await unknownReads(listingId)(10_000, 10_000, 10_000, 9_000);
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+    await unknownReads(listingId)(9_000);
+    expect(listingRow(tmp.db, listingId)?.condition).toBe('unknown');
+    expect(watchRow(tmp.db, watchId)?.referencePrice).toBeNull();
+    expect(eventsOf(tmp.db)).toMatchObject([
+      {
+        kind: 'price_drop',
+        watchId,
+        listingId,
+        observationId: observationsOf(tmp.db, listingId).at(-1)?.id,
+      },
+    ]);
+  });
+
+  it('a steady price never fires', async () => {
+    const listingId = insertListing(tmp.db, clock, {
+      storeId: insertStore(tmp.db),
+      condition: 'unknown',
+    });
+    follow(tmp.db, insertWatch(tmp.db, clock), listingId);
+    await unknownReads(listingId)(10_000, 10_000, 10_000, 10_000, 10_000);
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+  });
+});
+
 describe('only in-stock reads count towards the reference', () => {
   it('out-of-stock reads at a placeholder price do not turn a steady price into a drop', async () => {
     const { listingId, watchId, url } = watched();
