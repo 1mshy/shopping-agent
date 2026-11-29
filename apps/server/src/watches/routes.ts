@@ -159,11 +159,11 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
    * passed yet (the cross-store form needs the product grouping of Phase 2), so that tier says
    * `no_peers`. A refusal of the verdict (an unknown currency, say) is shown as such.
    *
-   * The verdict is within one currency: the listing's. An observation in another currency is no
-   * price in it, so it goes to the verdict as a read with no price: never compared, never in the
-   * median, the levels or the lowest, and the time it held counts for nothing (it ends the price
-   * read before it, as a read whose currency is unknown does). judgeDeal refuses a mixed history
-   * rather than filter it, so the choice is made here.
+   * The verdict is within one currency: the listing's. An older observation in another currency
+   * is no price in it, so it goes to the verdict as a read with no price: never compared, never in
+   * the median, the levels or the lowest, and the time it held counts for nothing (it ends the
+   * price read before it, as a read whose currency is unknown does). judgeDeal refuses a mixed
+   * history rather than filter it, so the choice is made here.
    */
   function listingDetail(listingId: number) {
     const { listing, store, priceObservation: p } = schema;
@@ -199,26 +199,49 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
     const latestPriced = [...history].reverse().find((h) => h.currency !== 'unknown');
     const currency: ListingCurrency =
       l.currency !== 'unknown' ? l.currency : (latestPriced?.currency ?? 'unknown');
-    const inCurrency = history.map((h) =>
-      h.currency === currency || h.currency === 'unknown'
-        ? h
-        : { ...h, currency: 'unknown' as const, effective: null },
-    );
-    const judged =
+    // Only a listing whose currency is recorded is judged in it with other currencies left
+    // unpriced. When its newest priced read is in another currency the store has moved away
+    // from it: the verdict is refused as mixed_currency, naming that read, rather than judged as
+    // "no current price". Without a recorded currency, the verdict's currency is the newest
+    // read's and the whole history goes to judgeDeal, which refuses any other currency in it.
+    const recorded = l.currency !== 'unknown';
+    const newestPriced = [...history]
+      .reverse()
+      .find((h) => h.currency !== 'unknown' && h.effective !== null);
+    const movedTo =
+      recorded && newestPriced !== undefined && newestPriced.currency !== currency
+        ? newestPriced
+        : null;
+    const inCurrency = recorded
+      ? history.map((h) =>
+          h.currency === currency || h.currency === 'unknown'
+            ? h
+            : { ...h, currency: 'unknown' as const, effective: null },
+        )
+      : history;
+    const judged: ReturnType<typeof judgeDeal> | null =
       history.length === 0
         ? null
-        : judgeDeal({
-            now: new Date((deps.now ?? Date.now)()).toISOString(),
-            listing: {
-              listingId,
-              storeId: l.storeId,
-              currency,
-              condition: l.condition,
-              market: deps.marketCountry?.() ?? '',
-            },
-            history: inCurrency,
-            peers: [],
-          });
+        : movedTo !== null
+          ? {
+              ok: false,
+              refusal: {
+                code: 'mixed_currency',
+                detail: `the newest priced read, observation ${movedTo.id}, is in ${movedTo.currency}; the listing is in ${currency}`,
+              },
+            }
+          : judgeDeal({
+              now: new Date((deps.now ?? Date.now)()).toISOString(),
+              listing: {
+                listingId,
+                storeId: l.storeId,
+                currency,
+                condition: l.condition,
+                market: deps.marketCountry?.() ?? '',
+              },
+              history: inCurrency,
+              peers: [],
+            });
     return {
       listing: { ...l, conditionUnknown: l.condition === 'unknown' },
       verdict: judged?.ok ? judged.value : null,

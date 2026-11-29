@@ -6,6 +6,7 @@
 import { buildObservationRecord } from '@agentic-dasher/core';
 import { schema } from '@agentic-dasher/db';
 import type { MinorUnitCurrency } from '@agentic-dasher/shared';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
 import { CA, Clock, insertListing, insertStore, readOf, TempDb } from '../sweep/harness.ts';
@@ -98,16 +99,31 @@ describe('the listing verdict is judged in the listing’s own currency', () => 
     expect(v.verdict?.daysOfHistory).toBe(38);
   });
 
-  it('when the newest read is in another currency there is no current price in the listing’s currency', async () => {
+  it('when the newest priced read is in another currency the verdict is refused as mixed_currency, naming it', async () => {
+    // Review of PR 49: judging it as "no current price" hid that the store now bills in another
+    // currency; the refusal says so.
     fortyDaysOfCad();
     clock.advance(30 * 60_000);
-    observe('USD', 0, 9000);
+    const usd = observe('USD', 0, 9000);
     const v = await view();
-    expect(v.verdictRefusal).toBeNull();
-    expect(v.verdict?.today).toBeNull();
-    expect(v.verdict?.label).toBeNull();
-    expect(new Set(v.verdict?.unjudged.map((u) => u.reason))).toEqual(
-      new Set(['no_current_price']),
-    );
+    expect(v.verdict).toBeNull();
+    expect(v.verdictRefusal).toMatchObject({ code: 'mixed_currency' });
+    expect((v.verdictRefusal as { detail: string }).detail).toContain(`observation ${usd}`);
+    expect((v.verdictRefusal as { detail: string }).detail).toContain('USD');
+  });
+
+  it('with no listing currency recorded, reads in two currencies are refused, never filtered', async () => {
+    // The verdict's currency is then the newest priced read's; an older read in another
+    // currency is not dropped silently (as before PR 49).
+    tmp.db.orm
+      .update(schema.listing)
+      .set({ currency: 'unknown' })
+      .where(eq(schema.listing.id, listingId))
+      .run();
+    observe('USD', 300, 9000);
+    fortyDaysOfCad();
+    const v = await view();
+    expect(v.verdict).toBeNull();
+    expect(v.verdictRefusal).toMatchObject({ code: 'mixed_currency' });
   });
 });
