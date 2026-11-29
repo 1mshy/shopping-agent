@@ -101,6 +101,11 @@ export function readPrice(text: string, declared: string | null, ctx: PageContex
 /**
  * An amount in a currency already established for the read (a struck price, a shipping rate).
  * Null when it does not read. `allowZero` is for shipping, where 0 means free.
+ *
+ * The figure's own text goes through the same currency resolution as a price, with the
+ * established currency as its declaration, and must resolve to that currency: a site's
+ * "approx." figure and a mark naming another currency are refused (S§5.2), never read as an
+ * amount in the read's currency.
  */
 export function readAmountIn(
   text: string,
@@ -108,6 +113,15 @@ export function readAmountIn(
   ctx: PageContext,
   allowZero: boolean,
 ): number | null {
+  const resolution = resolveCurrency({
+    host: ctx.host,
+    platform: null,
+    priceCurrency: currency,
+    locale: ctx.currencyLocale,
+    storeCountry: ctx.storeCountry,
+    priceText: text,
+  });
+  if (!resolution.ok || resolution.currency !== currency) return null;
   if (allowZero && /^0+(?:\.0+)?$/.test(text)) {
     const zero = moneyFromDecimal('0', currency);
     return zero.ok ? zero.value.amountMinor : null;
