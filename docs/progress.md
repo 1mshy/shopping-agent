@@ -18,6 +18,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 1: Deterministic core
 
+### 2026-11-29 · Owner rulings: plain product URLs, currency steering, gone listings
+
+Asked after the re-read (entry below). Each becomes a unit in the orchestration ledger (U7, U8, U9), with the spec edited in that unit's PR.
+
+1. **A plain product URL means the plain product**: "the one with no addons and usually lowest price". When the URL and the selector name no variant, the listing tracks the cheapest variant in its currency; ties go to the store's default variant, then page order. A range with no per-variant data (bmr.ca) still reads nothing. The choice is pinned at the first read, so later reads track the same variant and a drop is never a switch of variant, and it is shown on the watch and can be changed. This revises S§5.2 "with several variants and none selected the outcome is `variant_not_found`" for that case. A requested variant is still never priced from another one.
+2. **Currency steering.** The user will be able to set their desired currency. Until then it is the market's currency. Where a store bills in another currency but offers its own switch (canakit.com's `SwitchCurrency.aspx?cid=CAD`, Shopify `?currency=`, WooCommerce and Magento switchers), the reader steers the store to the desired currency through that switch: same origin only, and the steered read must state that currency itself. No conversion; a store with no switch keeps its own currency on the listing.
+3. **Gone product pages.** A product page confirmed gone is blocked: no more reads, and lookups never add it back. The watch then looks for the product again, on the same store first (the store may have moved it to a new URL), then elsewhere. The orchestrator's default, open to the owner: "confirmed" means two gone reads at least an hour apart, so one walled or failed read cannot block a listing.
+
+The cross-store reference that alert review R-2 finding 3 asked about was ruled on 2026-11-27 (per-listing drop history unless the owner confirms a reference, a cross-store median for comparison). The ledger rows from 2026-11-25 that still list it as open are history.
+
 ### 2026-11-29 · Re-read of the unpriced live-check listings on current main; three reader fixes
 
 Branch `p1/reader-gaps`. Listings 1, 2, 4, 5, 8 to 12 and 15 to 19 of the approved sample were each read once through the sweep's fetcher and ladder (`lab/reread/run.ts`: robots `respect`, `api` and `http` rungs, 10 s per host). 34 requests reached the network (32 for the re-read, 2 for one Best Buy diagnosis). On current main 1 of the 14 priced (canakit.com, USD, as before); with this branch, replayed on the saved answers (`lab/reread/offline.ts`), 3 do: anker.com/ca (CAD 169.99, JSON-LD) and homedepot.ca (CAD 239.00, microdata) join it. Raw answers are in `lab/out/reread-20261129/` (git-ignored).
