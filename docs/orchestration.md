@@ -16,7 +16,7 @@ Local main, origin/main and GitHub main agree at `d8e5c80`. The starting tree wa
 | P1-3a successful read intake | directory | codex/p1-directory-intake | merged | [PR 15](https://github.com/1mshy/shopping-agent/pull/15) merged as 774acc0 after both checks passed. Next directory unit is fingerprinting |
 | R-6 Docker network policy | directory | codex/p1-docker-networks | merged | [PR 17](https://github.com/1mshy/shopping-agent/pull/17) merged at 7c3f0e6. Two independent review findings fixed and rechecked |
 | P1-G freeze and restart | orchestrator | pending | holds | Three coalesced slots per minute-job, no duplicate events, 503 then 200. Pending delivery resumed across Compose down/up on d8e5c80 |
-| P1-G live | orchestrator | pending | pending-owner | Approved sample below. Ran 2026-11-27 17:49:56.185 through 2026-11-29 17:49:56.185 UTC, exit 0. 7 of 20 listings read, 0 events, host asleep 10 h 47 min. Progress log, 2026-11-29 |
+| P1-G live | orchestrator | pending | holds | Owner accepted with caveats, 2026-11-29. Ran 2026-11-27 17:49:56.185 through 2026-11-29 17:49:56.185 UTC, exit 0. 7 of 20 listings read, 0 events, host asleep 10 h 47 min. Container and volume removed. Progress log, 2026-11-29 |
 | P1-G directory | orchestrator | pending | blocked-dep | Freeze directory and matcher, reserve held-out split |
 | P1-4 brand matching | restock | codex/p1-matcher-brand | merged | [PR 26](https://github.com/1mshy/shopping-agent/pull/26), 1345bed. Selected attribute precedence is next |
 | P1-4 remaining review | orchestrator | pending | planned | Selected options, null watch spec, missing-title refusal, SKU override keys, stale code verdicts |
@@ -64,6 +64,16 @@ Next steps, in order. This list supersedes the resumption queue below.
 6. **Price review.** Fix the four reproduced bugs: approximate shipping becoming a known landed cost, a missing Shopify comparison price, a wrong-market follow-up, and a historical foreign currency suppressing today's verdict. Wire the cross-store peer verdicts. Reconcile the remaining scheduler, price, reader and UI review items against current main.
 7. **Directory gate.** Implement the preregistered 40-product comparison, freeze the directory and the matcher, and score the held-out side once. Reconfirm the 601 fixtures and both the image and RSS budgets on final main.
 8. Once the owner has ruled, remove the stopped container `dasher-p1-live-20261127-core-1` and its volume `dasher-p1-live-20261127_live`. Their evidence is copied to `lab/out/`.
+
+Status, 2026-11-29: step 1 done (the owner accepted the gate with its caveats), step 8 done (container, volume and network removed), PRs 45 and 46 merged (`46a36a2`, `523b41c`). The rest goes to subagents, **at most two at a time, reviewers included** (owner, 2026-11-29):
+
+| Unit | Steps | Branch | Status | Note |
+|---|---|---|---|---|
+| U1 UCP-first name lookup | 2 | `p1/ucp-first-lookup` | running | Route name lookup UCP, then platform search, then declared templates; show it in the built app |
+| U2 live re-read and reader gaps | 3, 4 | `p1/reader-gaps` | running | 13 re-reads on current main, then the Shopify `not_applicable` cause, cdw, canakit USD, timeout codes. Offer choice goes to the owner |
+| U3 on-page trust | 5 | `p1/onpage-trust` | planned | `00054bb` plus the saved patch, independent review; then Tranco lookup and offline import |
+| U4 price bugs | 6 | `p1/price-fixes` | planned | Four reproduced bugs, then peer verdicts; watches with no reference price |
+| U5 directory gate | 7 | `p1/directory-gate` | planned | After U1 to U4: preregistered comparison, freeze, one held-out score |
 
 ### Owner-requested background handoff, 2026-11-27
 

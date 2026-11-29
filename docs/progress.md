@@ -18,6 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 1: Deterministic core
 
+### 2026-11-29 · Owner ruling: the live-check gate holds with its caveats
+
+The owner accepted the 48-hour live check as holding, with the caveats in the entry below stated: about 37 h of the 48 h awake, 7 of 20 listings read, the alert path never exercised, and an image older than PRs 15 to 44. Reader coverage on current main is re-measured as product work, not as a gate condition. The stopped container `dasher-p1-live-20261127-core-1`, its volume and its network were removed; the evidence stays in `lab/out/live-20261127/` (database SHA-256 re-checked before removal). PRs 45 (fetch diagnostics) and 46 (per-store UCP search) were merged as `46a36a2` and `523b41c`, each with two green CI checks. The owner asked that the remaining steps be done by subagents, at most two at a time.
+
 ### 2026-11-29 · 48-hour live check: measured, the gate awaits the owner's ruling
 
 The isolated core (image built from `d8e5c80`, Compose project `dasher-p1-live-20261127`) ran from 2026-11-27 17:49:36 to 2026-11-29 17:49:56 UTC and stopped at its cutoff on SIGTERM: exit 0, not OOM-killed. The database was copied off the volume and read; nothing was written to it. Three backups ran (boot and two 03:15 slots). The evidence is kept out of Git in `lab/out/live-20261127/`: the raw container log, a copy of the database (SHA-256 `52b789481f3a…`), the compose file, the enrolment script, the analysis scripts and their output.
