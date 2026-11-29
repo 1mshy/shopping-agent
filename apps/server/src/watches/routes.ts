@@ -157,7 +157,13 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
   /**
    * One listing and its deal verdict (S§5.5) from its own observations at now. Peers are not
    * passed yet (the cross-store form needs the product grouping of Phase 2), so that tier says
-   * `no_peers`. A refusal of the verdict (unknown currency, mixed currencies) is shown as such.
+   * `no_peers`. A refusal of the verdict (an unknown currency, say) is shown as such.
+   *
+   * The verdict is within one currency: the listing's. An observation in another currency is no
+   * price in it, so it goes to the verdict as a read with no price: never compared, never in the
+   * median, the levels or the lowest, and the time it held counts for nothing (it ends the price
+   * read before it, as a read whose currency is unknown does). judgeDeal refuses a mixed history
+   * rather than filter it, so the choice is made here.
    */
   function listingDetail(listingId: number) {
     const { listing, store, priceObservation: p } = schema;
@@ -193,6 +199,11 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
     const latestPriced = [...history].reverse().find((h) => h.currency !== 'unknown');
     const currency: ListingCurrency =
       l.currency !== 'unknown' ? l.currency : (latestPriced?.currency ?? 'unknown');
+    const inCurrency = history.map((h) =>
+      h.currency === currency || h.currency === 'unknown'
+        ? h
+        : { ...h, currency: 'unknown' as const, effective: null },
+    );
     const judged =
       history.length === 0
         ? null
@@ -205,7 +216,7 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
               condition: l.condition,
               market: deps.marketCountry?.() ?? '',
             },
-            history,
+            history: inCurrency,
             peers: [],
           });
     return {
