@@ -32,7 +32,7 @@ const profile = {
   ucp: {
     version: '2026-08-25',
     capabilities: { 'dev.ucp.shopping.catalog.search': [{ version: '2026-08-25' }] },
-    services: { 'dev.ucp.shopping': [{ transport: 'mcp', endpoint: `${origin}/catalog` }] },
+    services: { 'dev.ucp.shopping': [{ transport: 'mcp', endpoint: `${origin}/api/ucp/mcp` }] },
   },
 };
 const records: Record<string, PageReply> = {
@@ -83,7 +83,7 @@ describe('fingerprintStore', () => {
       productMarkup: true,
       productSitemap: true,
       llmsTxt: true,
-      ucpCatalogEndpoint: `${origin}/catalog`,
+      ucpCatalogEndpoint: `${origin}/api/ucp/mcp`,
       searchAction: `${base}search?q={search_term_string}`,
       openSearchTemplate: `${base}os?q={searchTerms}`,
       wireRequests: 6,
@@ -191,6 +191,94 @@ describe('fingerprintStore', () => {
     });
     const empty = await run({ ...records, [base]: wp, [woo]: reply('[]', 'application/json') });
     expect(empty.result.platform).toBe('unknown');
+  });
+  // The shape a Shopify store serves at its own /.well-known/ucp (seen 2026-11-29 on a store of the
+  // approved sample): the MCP binding is named under the shop's myshopify.com host, while Shopify
+  // documents the storefront catalog as `POST https://{storedomain}/api/ucp/mcp`.
+  const shopifyProfile = (endpoint: string, capability = 'dev.ucp.shopping.catalog.search') => ({
+    ucp: {
+      version: '2026-08-25',
+      services: {
+        'dev.ucp.shopping': [
+          { version: '2026-08-25', transport: 'embedded' },
+          { version: '2026-08-25', transport: 'mcp', endpoint },
+        ],
+        'dev.ucp.common': [{ version: '2026-08-25', transport: 'mcp', endpoint }],
+      },
+      capabilities: {
+        'dev.ucp.shopping.checkout': [{ version: '2026-08-25' }],
+        [capability]: [{ version: '2026-08-25' }],
+      },
+      payment_handlers: {},
+    },
+  });
+  it.each([
+    ['https://example-shop.myshopify.com/api/ucp/mcp', `${origin}/api/ucp/mcp`],
+    ['https://EXAMPLE-shop.myshopify.com./api/ucp/mcp', `${origin}/api/ucp/mcp`],
+    [`${origin}/api/ucp/mcp`, `${origin}/api/ucp/mcp`],
+    ['https://example-shop.myshopify.com/api/mcp', null],
+    ['https://example-shop.myshopify.com/api/ucp/mcp?session=1', null],
+    ['https://user@example-shop.myshopify.com/api/ucp/mcp', null],
+    ['http://example-shop.myshopify.com/api/ucp/mcp', null],
+    ['https://myshopify.com/api/ucp/mcp', null],
+    ['https://example-shop.myshopify.com.evil.example/api/ucp/mcp', null],
+    ['https://other.example/api/ucp/mcp', null],
+  ])(
+    'reads the advertised binding %s as %s, contacting only the store',
+    async (endpoint, expected) => {
+      const { result, urls } = await run({
+        ...records,
+        [`${origin}/.well-known/ucp`]: reply(
+          JSON.stringify(shopifyProfile(endpoint)),
+          'application/json',
+        ),
+      });
+      expect(result.ucpCatalogEndpoint).toBe(expected);
+      expect(urls.every((u) => new URL(u).origin === origin)).toBe(true);
+    },
+  );
+  // Only the fixed binding `searchUcp` can ask counts; anything else would be no route at all,
+  // yet would still stand as evidence of a shop and hide a valid binding listed after it.
+  it.each([
+    `${origin}/catalog`,
+    `${origin}/mcp`,
+    `${origin}/api/ucp/mcp/`,
+    `${origin}/en-ca/api/ucp/mcp`,
+    `${origin}/api/ucp/mcp?session=1`,
+    `${origin}/api/ucp/mcp#top`,
+  ])('records no binding for the same-origin endpoint %s', async (endpoint) => {
+    const { result } = await run({
+      ...records,
+      [`${origin}/.well-known/ucp`]: reply(
+        JSON.stringify(shopifyProfile(endpoint)),
+        'application/json',
+      ),
+    });
+    expect(result.ucpCatalogEndpoint).toBeNull();
+  });
+  it('keeps looking past an unusable binding for a valid one', async () => {
+    const listed = shopifyProfile(`${origin}/en-ca/api/ucp/mcp`);
+    listed.ucp.services['dev.ucp.shopping'].push({
+      version: '2026-08-25',
+      transport: 'mcp',
+      endpoint: 'https://example-shop.myshopify.com/api/ucp/mcp',
+    });
+    const { result } = await run({
+      ...records,
+      [`${origin}/.well-known/ucp`]: reply(JSON.stringify(listed), 'application/json'),
+    });
+    expect(result.ucpCatalogEndpoint).toBe(`${origin}/api/ucp/mcp`);
+  });
+  it('needs the catalog search capability beside a Shopify binding', async () => {
+    const profile = shopifyProfile(
+      'https://example-shop.myshopify.com/api/ucp/mcp',
+      'dev.ucp.shopping.catalog.lookup',
+    );
+    const { result } = await run({
+      ...records,
+      [`${origin}/.well-known/ucp`]: reply(JSON.stringify(profile), 'application/json'),
+    });
+    expect(result.ucpCatalogEndpoint).toBeNull();
   });
   it('leaves off-site templates alone and respects an explicit negative predictive-search flag', async () => {
     const markup = `<script id="shopify-features" type="application/json">{"predictiveSearch":false}</script>
