@@ -1,4 +1,9 @@
-import { createRequestBudget, type Fetcher, type PageResponse } from '@agentic-dasher/fetch';
+import {
+  createRequestBudget,
+  type Fetcher,
+  isStoreCatalogEndpoint,
+  type PageResponse,
+} from '@agentic-dasher/fetch';
 import type { FetchOutcome, StorePlatform } from '@agentic-dasher/shared';
 import {
   asArray,
@@ -73,6 +78,11 @@ function shopifyBinding(raw: string, home: URL): URL | null {
   return new URL('/api/ucp/mcp', home);
 }
 
+/**
+ * The first advertised binding the per-store catalog search can actually ask: the fixed
+ * `https://<store>/api/ucp/mcp` (`isStoreCatalogEndpoint`). Any other endpoint is no route, so it
+ * is not recorded (it would still count as shop evidence) and the next listed binding is tried.
+ */
 function catalogEndpoint(profile: JsonValue | null, home: URL): string | null {
   const cap = asArray(getPath(profile, 'ucp', 'capabilities', 'dev.ucp.shopping.catalog.search'));
   if (!cap?.some((c) => typeof getField(asObject(c), 'version') === 'string')) return null;
@@ -81,10 +91,9 @@ function catalogEndpoint(profile: JsonValue | null, home: URL): string | null {
     const service = asObject(entry);
     if (getField(service, 'transport') !== 'mcp') continue;
     const url = asString(getField(service, 'endpoint'));
-    if (url) {
-      const endpoint = storeUrl(url, home) ?? shopifyBinding(url, home);
-      if (endpoint) return endpoint.href;
-    }
+    if (!url) continue;
+    const endpoint = (storeUrl(url, home) ?? shopifyBinding(url, home))?.href;
+    if (endpoint && isStoreCatalogEndpoint(endpoint)) return endpoint;
   }
   return null;
 }
