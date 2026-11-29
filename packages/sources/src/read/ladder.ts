@@ -6,6 +6,16 @@
 //
 // Order, precisely:
 //
+// 0. The selector loses every option that repeats one of the request URL's own query parameters
+//    (name and value as written) whose name is a variant-naming parameter the URL rule reads
+//    (`VARIANT_PARAMS`: `variant`, `sku`, `id`, …, any case). With nothing left it is no selector,
+//    so the readers' URL rule reads the URL (S§5.2 variant coupling: "without one, the one the URL
+//    names"). A URL watch stores its query parameters as variant options (`?variant=42` becomes
+//    `{ variant: '42' }`), and no store names an option `variant`, so as a selector they matched
+//    nothing (`variant_not_found`, the re-read of 2026-11-29). Any other echoed option stays: a
+//    schema.org page names options by property (`?color=Red` against `color`), the URL rule does
+//    not read them, and dropping one would let it take the variant whose own URL is the bare page
+//    (review of PR 47). A variant id, a sku and options the URL does not carry are kept as well.
 // 1. Each endpoint reader whose `applies` is true, in the order given, until one reads. Its read
 //    is the result and the page is not fetched: the platform's own JSON answers for the exact
 //    variant and costs one request (S§5.1 ladder, `api` first). Its `variant_not_found`,
@@ -28,7 +38,14 @@ import type { FetchOutcome, RawCandidate } from '@agentic-dasher/shared';
 import { readJsonLd } from '../structured/jsonld.ts';
 import { readMicrodata } from '../structured/microdata.ts';
 import { readOpenGraph } from '../structured/opengraph.ts';
-import type { EndpointReader, ListingRead, ReaderContext, ReadRequest } from './contract.ts';
+import { VARIANT_PARAMS } from '../structured/urls.ts';
+import type {
+  EndpointReader,
+  ListingRead,
+  ReaderContext,
+  ReadRequest,
+  VariantSelector,
+} from './contract.ts';
 import {
   decide,
   type FailReason,
@@ -65,12 +82,43 @@ const DOCUMENT_READERS = [
   ['opengraph', readOpenGraph],
 ] as const;
 
+/**
+ * The request with every selector option that repeats one of its URL's own variant-naming query
+ * parameters dropped (step 0 above); the same object when there is none.
+ */
+export function withoutUrlEcho(request: ReadRequest): ReadRequest {
+  const selector = request.variant;
+  const options = selector?.options;
+  if (selector === null || options === undefined) return request;
+  const url = URL.parse(request.url);
+  if (url === null) return request;
+  const kept: Record<string, string> = {};
+  let dropped = false;
+  for (const [name, value] of Object.entries(options)) {
+    if (VARIANT_PARAMS.has(name.toLowerCase()) && url.searchParams.getAll(name).includes(value)) {
+      dropped = true;
+    } else kept[name] = value;
+  }
+  if (!dropped) return request;
+  const next: VariantSelector = {
+    ...(selector.variantId !== undefined ? { variantId: selector.variantId } : {}),
+    ...(selector.sku !== undefined ? { sku: selector.sku } : {}),
+    ...(Object.keys(kept).length > 0 ? { options: kept } : {}),
+  };
+  const empty =
+    (next.variantId === undefined || next.variantId.trim() === '') &&
+    (next.sku === undefined || next.sku.trim() === '') &&
+    next.options === undefined;
+  return { ...request, variant: empty ? null : next };
+}
+
 /** Reads one listing through the ladder. Makes at most one page request beyond the endpoint readers' own. */
 export async function readListing(
-  request: ReadRequest,
+  asked: ReadRequest,
   endpointReaders: readonly EndpointReader[],
   context: ReaderContext,
 ): Promise<ListingReadResult> {
+  const request = withoutUrlEcho(asked);
   const methods: MethodRecord[] = [];
 
   for (const reader of endpointReaders) {
