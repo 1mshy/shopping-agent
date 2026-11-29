@@ -8,7 +8,10 @@ import type { StoreCatalogSearch } from '../store-catalog.ts';
 /** Header name and value pairs, names lower-cased, in order; a repeated header stays apart. */
 export type HeaderList = readonly (readonly [string, string])[];
 
-/** The code of a failure at or after the request's deadline, whatever the client called it. */
+/**
+ * The one code of a timeout: a failure at or after the request's deadline, whatever the client
+ * called it, and a DNS query no server answered (c-ares' `ETIMEOUT`, resolver.ts).
+ */
 export const TIMEOUT_CODE = 'ETIMEDOUT';
 
 /** The code of a request the caller aborted before its deadline. */
