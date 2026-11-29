@@ -1,14 +1,17 @@
 import type { PageResult } from '@agentic-dasher/fetch';
 import type { FetchOutcome, RawCandidate } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
+import { shopifyReader } from '../../src/platform/shopify.ts';
 import type {
   EndpointReader,
   ListingRead,
   ReaderContext,
   ReaderOutcome,
   ReadRequest,
+  VariantSelector,
 } from '../../src/read/contract.ts';
 import { readListing } from '../../src/read/ladder.ts';
+import { fixture as platformFixture } from '../platform/fake.ts';
 import { CA, fixture, ldPage, page, request, values } from '../structured/helpers.ts';
 
 const URL_ = 'https://shop.example.ca/products/widget';
@@ -321,5 +324,96 @@ describe('readListing: the candidate rule across methods', () => {
     const req = request(URL_, null, null, CA);
     await readListing(req, [reader], context(ok(html(ldOffer('1.00')))));
     expect(reader.seen[0]).toBe(req);
+  });
+});
+
+// A URL watch stores every query parameter of its URL as a variant option, and the sweep passes
+// them as the selector (apps/server/src/watches/service.ts `variantOf`, sweep/check.ts): `?variant=42`
+// arrives as `{ options: { variant: '42' } }`. No store has an option named after its own query
+// parameter, so that selector matched nothing: in the re-read of 2026-11-29 it sent anker.com/ca to
+// variant_not_found (listing 10), and every Shopify `?variant=` URL would end there too.
+describe('readListing: a selector that only repeats the URL’s query is the URL’s selection', () => {
+  const SHOP = 'https://shop.example.ca/products/example-nvme-ssd';
+  const ANKER =
+    'https://www.anker.com/ca/products/a1695-anker-power-bank-25000mah-165w?variant=8323451584662';
+  const BAMBU = 'https://ca.store.bambulab.com/products/a1-mini?id=578488018390032388';
+  // What the headless storefronts answered for `/products/<handle>.js` on 2026-11-29: a 404 page.
+  const notFound: PageResult = {
+    outcome: { kind: 'not_found', rung: 'api' },
+    response: page('<!DOCTYPE html><html><title>404</title></html>', `${URL_}.js`, 404),
+  };
+  const routes =
+    (pageUrl: string, html: string) =>
+    (url: string): PageResult =>
+      url === pageUrl ? ok(html, pageUrl) : notFound;
+  const echo = (url: string) => ({ options: Object.fromEntries(new URL(url).searchParams) });
+
+  it('Shopify: the platform JSON prices the variant `?variant=` names', async () => {
+    const url = `${SHOP}?variant=44000000000003`;
+    const ctx = context((u) =>
+      u === `${SHOP}.js`
+        ? {
+            outcome: { kind: 'ok', rung: 'api' },
+            response: {
+              ...page(platformFixture('shopify/ssd-capacity.js.json'), u),
+              contentType: 'text/javascript; charset=utf-8',
+              setCookies: ['cart_currency=CAD; path=/; expires=Wed, 09 Dec 2026 12:00:00 GMT'],
+            },
+          }
+        : notFound,
+    );
+    const result = await readListing(request(url, echo(url)), [shopifyReader], ctx);
+    expect(result.kind === 'read' && result.read).toMatchObject({
+      method: 'platform_json',
+      currency: 'CAD',
+      sticker: 17999,
+      identifiers: { externalId: '44000000000003', sku: 'SSD-2T-HS' },
+      variant: { Capacity: '2TB', Heatsink: 'Yes' },
+    });
+    expect(ctx.calls).toEqual([{ url: `${SHOP}.js`, rung: 'api' }]);
+  });
+
+  it('JSON-LD: the one offer of the page the URL names (anker.com/ca, listing 10)', async () => {
+    const ctx = context(routes(ANKER, fixture('anker-a1695.html')));
+    const result = await readListing(request(ANKER, echo(ANKER)), [shopifyReader], ctx);
+    expect(result.kind === 'read' && result.read).toMatchObject({
+      method: 'json_ld',
+      currency: 'CAD',
+      sticker: 16999,
+    });
+    expect(result.methods.map((m) => [m.method, m.outcome.kind])).toEqual([
+      ['platform_json', 'not_applicable'],
+      ['json_ld', 'read'],
+      ['microdata', 'not_applicable'],
+      ['opengraph', 'not_applicable'],
+    ]);
+  });
+
+  it('JSON-LD: the ProductGroup variant whose offer URL is the page (Bambu Lab `?id=`)', async () => {
+    const ctx = context(routes(BAMBU, fixture('bambulab-a1-mini.html')));
+    const result = await readListing(request(BAMBU, echo(BAMBU)), [shopifyReader], ctx);
+    expect(result.kind === 'read' && result.read).toMatchObject({
+      method: 'json_ld',
+      sticker: 24900,
+      identifiers: { sku: '578488018390032388' },
+    });
+  });
+
+  it('an option the URL does not carry still selects, and a sku or id selector is kept', async () => {
+    const url = `${SHOP}?variant=44000000000003`;
+    const reader = endpoint(noRead('no_price'));
+    const selectors: VariantSelector[] = [
+      { options: { variant: '44000000000003', Capacity: '4TB' } },
+      { variantId: '44000000000004', options: { variant: '44000000000003' } },
+      { sku: 'SSD-4T' },
+    ];
+    for (const variant of selectors) {
+      await readListing(request(url, variant), [reader], context(ok(html(''), url)));
+    }
+    expect(reader.seen.map((r) => r.variant)).toEqual([
+      { options: { Capacity: '4TB' } },
+      { variantId: '44000000000004' },
+      { sku: 'SSD-4T' },
+    ]);
   });
 });

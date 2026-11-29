@@ -475,6 +475,35 @@ describe('shopifyReader.read: failures and hostile input', () => {
     });
   });
 
+  it('asks under the URL’s own market prefix; a headless store or a gone product 404s (2026-11-29)', async () => {
+    // The re-read of the 48-hour sample, trimmed: anker.com/ca and ca.store.bambulab.com serve a
+    // Next.js 404 page for the `.js` path (no Ajax API in front of their Shopify data), and
+    // sail.ca, a Shopify storefront, answered 404 with an empty JSON body because the product is
+    // gone (its page redirected to a collection).
+    const cases = [
+      [
+        'https://www.anker.com/ca/products/a1695-anker-power-bank-25000mah-165w?variant=8323451584662',
+        'https://www.anker.com/ca/products/a1695-anker-power-bank-25000mah-165w.js',
+        { status: 404, contentType: 'text/html; charset=utf-8', body: '<!DOCTYPE html><html>' },
+      ],
+      [
+        'https://ca.store.bambulab.com/products/a1-mini',
+        'https://ca.store.bambulab.com/products/a1-mini.js',
+        { status: 404, contentType: 'text/html; charset=utf-8', body: '<!DOCTYPE html><html>' },
+      ],
+      [
+        'https://www.sail.ca/en-ca/products/the-north-face-wawona-6-tent-6-person-1493003?variant=56879252373664',
+        'https://www.sail.ca/en-ca/products/the-north-face-wawona-6-tent-6-person-1493003.js',
+        { status: 404, body: '', setCookies: [cookie('CAD')] },
+      ],
+    ] as const;
+    for (const [url, asked, reply] of cases) {
+      const { context, sent } = fakeContext({ [asked]: reply });
+      expect(await shopifyReader.read(request(url), context)).toEqual({ kind: 'not_applicable' });
+      expect(sent).toEqual([{ url: asked, rung: 'api' }]);
+    }
+  });
+
   it('any other failed fetch is fetch_failed with the outcome untouched', async () => {
     const wall = { kind: 'wall', rung: 'api', vendor: 'cloudflare', mode: 'challenge' } as const;
     const { context } = fakeContext({
