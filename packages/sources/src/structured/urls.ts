@@ -1,8 +1,11 @@
 // URL comparison for variant coupling (S§5.2). URLs from the page are only parsed and compared:
 // nothing here fetches or follows one (S§2.7).
 
-/** Query parameters that name a variant on the platforms we read (Shopify `variant`, `id`, `sku`…). */
-const VARIANT_PARAMS = new Set([
+/**
+ * Query parameters that name a variant on the platforms we read (Shopify `variant`, `id`, `sku`…),
+ * lower case: the only ones the URL rule of variant coupling reads.
+ */
+export const VARIANT_PARAMS: ReadonlySet<string> = new Set([
   'variant',
   'variant_id',
   'variantid',
