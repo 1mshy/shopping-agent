@@ -74,6 +74,33 @@ describe('microdata: real pages', () => {
     expect(read(wrap(offer)).kind).toBe('not_applicable');
   });
 
+  // Review of PR 47: an orphaned Product is the page's product only when it says so (its itemprop
+  // is Product or mainEntity) or its url is this page; a related-product tile is neither.
+  const DRILL = 'https://shop.example.ca/p/main-drill';
+  const tile = (prop: string, href: string) =>
+    `<div itemprop="${prop}" itemscope itemtype="https://schema.org/Product"><link itemprop="url" href="${href}"><span itemprop="name">Drill bits</span><div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="price" content="19.99"><meta itemprop="priceCurrency" content="CAD"></div></div>`;
+
+  it('an orphaned related-product tile is not the page’s product', () => {
+    const html = wrap(`<h1>Main drill</h1>${tile('isSimilarTo', '/p/bits')}`);
+    expect(read(html, DRILL).kind).toBe('not_applicable');
+  });
+
+  it('…nor does it turn the page’s own top-level Product into multiple_prices', () => {
+    const main =
+      '<div itemscope itemtype="https://schema.org/Product"><span itemprop="name">Main drill</span><div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="price" content="199.00"><meta itemprop="priceCurrency" content="CAD"></div></div>';
+    const r = expectRead(read(wrap(`${main}${tile('isRelatedTo', '/p/bits')}`), DRILL));
+    expect(r).toMatchObject({ sticker: 19900, title: 'Main drill' });
+  });
+
+  it('an orphaned Product whose itemprop is mainEntity, or whose url is the page, is read', () => {
+    for (const html of [
+      wrap(tile('mainEntity', '/p/bits')),
+      wrap(tile('isSimilarTo', `${DRILL}?ref=nav`)),
+    ]) {
+      expect(expectRead(read(html, DRILL)).sticker).toBe(1999);
+    }
+  });
+
   it('itemprops in no itemscope are not an item (Walmart)', () => {
     const url =
       'https://www.walmart.ca/en/ip/Sony-WH-1000XM5-Wireless-headphones-with-top-noise-canceling-clear-calls-Auto-NC-Optimizer-and-Alexa-voice-control/2P9FP9H47OOW';

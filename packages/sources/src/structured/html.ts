@@ -58,8 +58,11 @@ export interface MicroItem {
   readonly props: Readonly<Record<string, MicroValue[]>>;
   /** True when the element has no itemprop: a top-level item (HTML microdata). */
   readonly topLevel: boolean;
-  /** True when the element has an itemprop but no item encloses it: a property of nothing. */
-  readonly orphan: boolean;
+  /**
+   * The itemprop names of an element that has an itemprop but no enclosing item (a property of
+   * nothing), as written; empty for every other item.
+   */
+  readonly orphanProps: readonly string[];
 }
 
 export interface PageFacts {
@@ -274,7 +277,13 @@ function readFacts(text: string): PageFacts {
           id: attr(node, 'itemid'),
           props,
           topLevel: itemprop === null,
-          orphan: itemprop !== null && owner === null,
+          orphanProps:
+            itemprop !== null && owner === null
+              ? itemprop
+                  .split(/\s+/)
+                  .filter((n) => n !== '')
+                  .slice(0, 10)
+              : [],
         };
         items.push(item);
         childOwner = { item, props };
