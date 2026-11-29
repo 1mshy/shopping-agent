@@ -69,10 +69,10 @@ Status, 2026-11-29: step 1 done (the owner accepted the gate with its caveats), 
 
 | Unit | Steps | Branch | Status | Note |
 |---|---|---|---|---|
-| U1 UCP-first name lookup | 2 | `p1/ucp-first-lookup` | running | Route name lookup UCP, then platform search, then declared templates; show it in the built app |
-| U2 live re-read and reader gaps | 3, 4 | `p1/reader-gaps` | running | 13 re-reads on current main, then the Shopify `not_applicable` cause, cdw, canakit USD, timeout codes. Offer choice goes to the owner |
+| U1 UCP-first name lookup | 2 | `p1/ucp-first-lookup` | review | [PR 48](https://github.com/1mshy/shopping-agent/pull/48). Fingerprint now reads a Shopify store's `myshopify.com` binding as its own `/api/ucp/mcp`; budget 3 → 5 per store. One real UCP search on bureauengros.com recorded `shopify_ucp`. 11 merchant requests, one over the cap of 10 (a duplicate-lookup race already in main). Independent review running |
+| U2 live re-read and reader gaps | 3, 4 | `p1/reader-gaps` | review | [PR 47](https://github.com/1mshy/shopping-agent/pull/47). Current main priced 1 of 14 (canakit, USD); the branch prices 3 of 14 replayed offline (homedepot.ca, anker.com). 34 real requests. Shopify `not_applicable` is correct (two headless storefronts, one product gone); the anker cause was intake saving `?variant=` as an option. Independent review running |
 | U3 on-page trust | 5 | `p1/onpage-trust` | planned | `00054bb` plus the saved patch, independent review; then Tranco lookup and offline import |
-| U4 price bugs | 6 | `p1/price-fixes` | planned | Four reproduced bugs, then peer verdicts; watches with no reference price |
+| U4 price bugs | 6 | `p1/price-fixes` | running | Four reproduced bugs, then peer verdicts; watches with no reference price |
 | U5 directory gate | 7 | `p1/directory-gate` | planned | After U1 to U4: preregistered comparison, freeze, one held-out score |
 
 ### Owner-requested background handoff, 2026-11-27
