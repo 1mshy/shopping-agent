@@ -60,8 +60,16 @@ describe('dnsResolver', () => {
   });
 
   it('rejects with the DNS error when neither query was answered', async () => {
-    const resolver = dnsResolver(queries(coded('ETIMEOUT'), coded('ESERVFAIL')));
-    expect(await failure(resolver.lookup('shop.test'))).toBe('ETIMEOUT');
+    const resolver = dnsResolver(queries(coded('ESERVFAIL'), coded('EREFUSED')));
+    expect(await failure(resolver.lookup('shop.test'))).toBe('ESERVFAIL');
+  });
+
+  it('a DNS query nobody answered is a timeout, coded as every timeout is', async () => {
+    // c-ares says ETIMEOUT; the 48-hour live check logged it beside the transport's ETIMEDOUT.
+    for (const other of [coded('ETIMEOUT'), coded('ESERVFAIL')]) {
+      const resolver = dnsResolver(queries(coded('ETIMEOUT'), other));
+      expect(await failure(resolver.lookup('shop.test'))).toBe(TIMEOUT_CODE);
+    }
   });
 });
 

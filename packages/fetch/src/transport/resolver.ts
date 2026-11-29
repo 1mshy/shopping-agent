@@ -3,6 +3,7 @@
 // guard judges every address returned and the transport dials only those.
 import { Resolver as DnsResolver } from 'node:dns/promises';
 import type { Resolver } from '../guard/index.ts';
+import { TIMEOUT_CODE } from './types.ts';
 
 /** The two queries the resolver makes; `node:dns` by default, a stub in tests. */
 export interface DnsQueries {
@@ -17,8 +18,13 @@ export const DNS_TRIES = 2;
 /** Codes that mean "no record of this type", not a failure of the lookup. */
 const NO_RECORDS = new Set(['ENODATA', 'ENOTFOUND']);
 
+/** c-ares' name for a query no server answered within DNS_TIMEOUT_MS × DNS_TRIES. */
+const DNS_QUERY_TIMEOUT = 'ETIMEOUT';
+
+/** The failure's code; a DNS timeout is coded as every other timeout is (`TIMEOUT_CODE`). */
 function codeOf(reason: unknown): string {
   const code = (reason as { code?: unknown } | null | undefined)?.code;
+  if (code === DNS_QUERY_TIMEOUT) return TIMEOUT_CODE;
   return typeof code === 'string' ? code : 'EAI_FAIL';
 }
 
@@ -33,8 +39,8 @@ function systemQueries(): DnsQueries {
 /**
  * Every A and AAAA address of `host`. Rejects with `code` 'ENOTFOUND' when the name does not
  * exist; resolves to an empty list when it exists with no address; rejects with the DNS error's
- * code when neither query was answered. One failed family with an answered other gives the
- * answered addresses: only those are judged and dialled.
+ * code when neither query was answered (`TIMEOUT_CODE` for a timeout). One failed family with an
+ * answered other gives the answered addresses: only those are judged and dialled.
  */
 export function dnsResolver(queries: DnsQueries = systemQueries()): Resolver {
   return {
