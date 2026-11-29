@@ -309,6 +309,238 @@ describe('shopifyReader.read: currency', () => {
     expect(sent).toHaveLength(2);
   });
 
+  // A one-variant product read under the /en-ca market, for the follow-up cases below.
+  const COFFEE = `${SHOP}/en-ca/products/coffee`;
+  const product = (variant: object) =>
+    JSON.stringify({
+      id: 1,
+      title: 'Coffee',
+      handle: 'coffee',
+      variants: [{ id: 123, available: true, ...variant }],
+    });
+  const viewOf = (variant: object, extra: Partial<Reply> = {}): Reply => ({
+    body: JSON.stringify({ product: { variants: [{ id: 123, ...variant }] } }),
+    ...extra,
+  });
+  const ca = () =>
+    request(COFFEE, {
+      store: hints({ marketPrefix: '/en-ca', country: 'CA', baseCurrency: 'CAD' }),
+    });
+
+  describe('a .json view with nothing to compare confirms no currency (S§5.2)', () => {
+    // Found by the review of 2026-11-27: a .json variant stating price_currency and no price was
+    // believed. The view's price "must agree with the .js figure"; with no figure on one side
+    // there is no agreement, so the view is no evidence and the next source, /cart.js, is asked.
+    it('a view variant with a currency and no price: /cart.js decides, and without it the currency stays unknown', async () => {
+      const routes = {
+        [`${COFFEE}.js`]: js(product({ price: 5000 }), null),
+        [`${COFFEE}.json`]: viewOf({ price_currency: 'USD' }),
+      };
+      const alone = fakeContext(routes);
+      const read = expectRead(await shopifyReader.read(ca(), alone.context));
+      expect(read.currency).toBe('unknown');
+      expect(read.sticker).toBeNull();
+      expect(alone.sent.map((s) => s.url)).toEqual([
+        `${COFFEE}.js`,
+        `${COFFEE}.json`,
+        `${SHOP}/en-ca/cart.js`,
+      ]);
+
+      const withCart = fakeContext({ ...routes, [`${SHOP}/en-ca/cart.js`]: cart('CAD') });
+      const fromCart = expectRead(await shopifyReader.read(ca(), withCart.context));
+      expect(fromCart.currency).toBe('CAD');
+      expect(fromCart.sticker).toBe(5000);
+    });
+
+    it('a sold-out .js variant with no price asks neither the view nor /cart.js: its currency stays unknown', async () => {
+      // Review of PR 49: /cart.js is a fallback only (Shopify's robots disallow it for agents,
+      // S§5.2), and a currency gained for a read with no figure could become the listing's.
+      const { context, sent } = fakeContext({
+        [`${COFFEE}.js`]: js(product({ available: false }), null),
+        [`${COFFEE}.json`]: viewOf({ price: '50.00', price_currency: 'USD' }),
+        [`${SHOP}/en-ca/cart.js`]: cart('CAD'),
+      });
+      const read = expectRead(await shopifyReader.read(ca(), context));
+      expect(read).toMatchObject({ currency: 'unknown', sticker: null, availability: 'out' });
+      expect(sent.map((s) => s.url)).toEqual([`${COFFEE}.js`]);
+    });
+
+    it('a sold-out .js variant with no price keeps the currency the .js response’s own cookie states', async () => {
+      const { context, sent } = fakeContext({
+        [`${COFFEE}.js`]: js(product({ available: false }), 'CAD'),
+      });
+      const read = expectRead(await shopifyReader.read(ca(), context));
+      expect(read).toMatchObject({ currency: 'CAD', sticker: null, availability: 'out' });
+      expect(sent.map((s) => s.url)).toEqual([`${COFFEE}.js`]);
+    });
+  });
+
+  describe('a follow-up answered from another market settles no currency (S§2.3, S§5.2)', () => {
+    // Found by the review of 2026-11-27: the /en-ca listing's .json request was redirected to
+    // /en-us/products/coffee.json, and that market's USD was taken for the /en-ca price. The
+    // follow-ups count only when they answer from the same host and market prefix they asked.
+    const agreeing = { price: '50.00', price_currency: 'USD' };
+
+    it.each([
+      ['another market', `${SHOP}/en-us/products/coffee.json`],
+      ['the default market (no prefix)', `${SHOP}/products/coffee.json`],
+      ['another host', 'https://shop.example.us/en-ca/products/coffee.json'],
+    ])('a .json view redirected to %s is no evidence; /cart.js is asked', async (_name, final) => {
+      const routes = {
+        [`${COFFEE}.js`]: js(product({ price: 5000 }), null),
+        [`${COFFEE}.json`]: viewOf(agreeing, { finalUrl: final }),
+      };
+      const alone = fakeContext(routes);
+      const read = expectRead(await shopifyReader.read(ca(), alone.context));
+      expect(read).toMatchObject({ currency: 'unknown', sticker: null });
+      expect(alone.sent.map((s) => s.url)).toEqual([
+        `${COFFEE}.js`,
+        `${COFFEE}.json`,
+        `${SHOP}/en-ca/cart.js`,
+      ]);
+
+      const withCart = fakeContext({ ...routes, [`${SHOP}/en-ca/cart.js`]: cart('CAD') });
+      const fromCart = expectRead(await shopifyReader.read(ca(), withCart.context));
+      expect(fromCart).toMatchObject({ currency: 'CAD', sticker: 5000 });
+    });
+
+    it('a /cart.js redirected to another market is no evidence either', async () => {
+      const { context } = fakeContext({
+        [`${COFFEE}.js`]: js(product({ price: 5000 }), null),
+        [`${SHOP}/en-ca/cart.js`]: { ...cart('USD'), finalUrl: `${SHOP}/en-us/cart.js` },
+      });
+      const read = expectRead(await shopifyReader.read(ca(), context));
+      expect(read).toMatchObject({ currency: 'unknown', sticker: null });
+    });
+
+    it.each([
+      ['to www', COFFEE, `${SHOP.replace('://', '://www.')}/en-ca/products/coffee.json`],
+      [
+        'from www',
+        `${SHOP.replace('://', '://www.')}/en-ca/products/coffee`,
+        `${SHOP}/en-ca/products/coffee.json`,
+      ],
+    ])('a .json view redirected %s on the same store still counts', async (_name, url, final) => {
+      // Review of PR 49: a store moving between its bare and its www host is the same store and
+      // market; refusing it left stores without a cart_currency cookie unknown on every read.
+      const { context, sent } = fakeContext({
+        [`${url}.js`]: js(product({ price: 5000 }), null),
+        [`${url}.json`]: viewOf({ price: '50.00', price_currency: 'CAD' }, { finalUrl: final }),
+      });
+      const read = expectRead(
+        await shopifyReader.read(
+          request(url, {
+            store: hints({ marketPrefix: '/en-ca', country: 'CA', baseCurrency: 'CAD' }),
+          }),
+          context,
+        ),
+      );
+      expect(read).toMatchObject({ currency: 'CAD', sticker: 5000 });
+      expect(sent.map((s) => s.url)).toEqual([`${url}.js`, `${url}.json`]);
+    });
+
+    it('an http → https redirect of the .js and the .json is the same store and market', async () => {
+      const plain = COFFEE.replace('https://', 'http://');
+      const { context } = fakeContext({
+        [`${plain}.js`]: { ...js(product({ price: 5000 }), null), finalUrl: `${COFFEE}.js` },
+        [`${plain}.json`]: viewOf(
+          { price: '50.00', price_currency: 'CAD' },
+          { finalUrl: `${COFFEE}.json` },
+        ),
+      });
+      const read = expectRead(
+        await shopifyReader.read(
+          request(plain, { store: hints({ marketPrefix: '/en-ca' }) }),
+          context,
+        ),
+      );
+      expect(read).toMatchObject({ currency: 'CAD', sticker: 5000 });
+    });
+
+    it('another subdomain of the store is another host: its answer is no evidence', async () => {
+      const { context } = fakeContext({
+        [`${COFFEE}.js`]: js(product({ price: 5000 }), null),
+        [`${COFFEE}.json`]: viewOf(
+          { price: '50.00', price_currency: 'USD' },
+          { finalUrl: 'https://us.shop.example.com/en-ca/products/coffee.json' },
+        ),
+      });
+      const read = expectRead(await shopifyReader.read(ca(), context));
+      expect(read).toMatchObject({ currency: 'unknown', sticker: null });
+    });
+
+    it('a redirect within the same market prefix (a renamed handle) still counts', async () => {
+      const { context } = fakeContext({
+        [`${COFFEE}.js`]: js(product({ price: 5000 }), null),
+        [`${COFFEE}.json`]: viewOf(
+          { price: '50.00', price_currency: 'CAD' },
+          { finalUrl: `${SHOP}/en-ca/products/coffee-beans.json` },
+        ),
+      });
+      const read = expectRead(await shopifyReader.read(ca(), context));
+      expect(read).toMatchObject({ currency: 'CAD', sticker: 5000 });
+    });
+  });
+
+  describe('a .js answered from another market is refused (S§2.3)', () => {
+    // Review of PR 49: only the follow-ups were checked. A product redirect /en-ca → /en-us sends
+    // the .js (and the .json) to /en-us, while /en-ca/cart.js stays put and answers CAD: the
+    // /en-us figure was stored as CAD 50.00. With the cookie the .js answer itself carries, the
+    // /en-us price was stored as a USD read of the /en-ca listing. That figure is another
+    // market's price list: the read is refused and the page is not asked to answer instead.
+    const US_JS = `${SHOP}/en-us/products/coffee.js`;
+
+    it('A: .js and .json redirected to /en-us, /en-ca/cart.js answering CAD: no read, no follow-up', async () => {
+      const { context, sent } = fakeContext({
+        [`${COFFEE}.js`]: { ...js(product({ price: 5000 }), null), finalUrl: US_JS },
+        [`${COFFEE}.json`]: viewOf(
+          { price: '50.00', price_currency: 'USD' },
+          { finalUrl: `${SHOP}/en-us/products/coffee.json` },
+        ),
+        [`${SHOP}/en-ca/cart.js`]: cart('CAD'),
+      });
+      const outcome = expectNoRead(await shopifyReader.read(ca(), context));
+      expect(outcome.reason).toBe('converted_currency');
+      expect(outcome.detail).toContain('/en-us');
+      expect(outcome.candidates.some((c) => c.value.includes('5000'))).toBe(true);
+      expect(sent.map((s) => s.url)).toEqual([`${COFFEE}.js`]);
+    });
+
+    it('B: .js redirected to /en-us with its own cart_currency=USD cookie: no read', async () => {
+      const { context, sent } = fakeContext({
+        [`${COFFEE}.js`]: { ...js(product({ price: 5000 }), 'USD'), finalUrl: US_JS },
+      });
+      const outcome = expectNoRead(await shopifyReader.read(ca(), context));
+      expect(outcome.reason).toBe('converted_currency');
+      expect(sent.map((s) => s.url)).toEqual([`${COFFEE}.js`]);
+    });
+
+    it.each([
+      ['the default market (no prefix)', `${SHOP}/products/coffee.js`],
+      ['another host', 'https://shop.example.us/en-ca/products/coffee.js'],
+    ])('a .js redirected to %s is refused the same way', async (_name, final) => {
+      const { context } = fakeContext({
+        [`${COFFEE}.js`]: { ...js(product({ price: 5000 }), 'CAD'), finalUrl: final },
+      });
+      expect(expectNoRead(await shopifyReader.read(ca(), context)).reason).toBe(
+        'converted_currency',
+      );
+    });
+
+    it('a .js redirected to the www host of the same store and market is read', async () => {
+      const { context } = fakeContext({
+        [`${COFFEE}.js`]: {
+          ...js(product({ price: 5000 }), 'CAD'),
+          finalUrl: `${SHOP.replace('://', '://www.')}/en-ca/products/coffee.js`,
+        },
+      });
+      expect(expectRead(await shopifyReader.read(ca(), context))).toMatchObject({
+        currency: 'CAD',
+        sticker: 5000,
+      });
+    });
+  });
+
   it('falls back to /cart.js under the same market prefix when neither cookie nor .json says', async () => {
     const { context, sent } = fakeContext({
       [`${SHOP}/en-ca/products/pla-pro.js`]: js(PLA, null),

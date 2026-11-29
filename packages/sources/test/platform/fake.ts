@@ -13,6 +13,8 @@ export interface Reply {
   readonly contentType?: string;
   /** Overrides the outcome the status would give (a wall, a policy refusal, a network error). */
   readonly outcome?: FetchOutcome;
+  /** Where the fetch ended after redirects; the requested URL when absent. */
+  readonly finalUrl?: string;
 }
 
 export interface Sent {
@@ -55,7 +57,7 @@ export function fakeContext(routes: Readonly<Record<string, Reply>>): {
         outcome,
         response: {
           status,
-          finalUrl: request.url,
+          finalUrl: reply.finalUrl ?? request.url,
           headers: { 'content-type': contentType },
           setCookies: reply.setCookies ?? [],
           contentType,

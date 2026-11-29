@@ -1,3 +1,4 @@
+import { buildObservationRecord } from '@agentic-dasher/core';
 import { describe, expect, it } from 'vitest';
 import type { VariantSelector } from '../../src/read/contract.ts';
 import { jsonLdReader, readJsonLd } from '../../src/structured/index.ts';
@@ -533,6 +534,54 @@ describe('JSON-LD: availability, condition, shipping', () => {
     expect(
       shipping(toCountry('CA', { value: 0, currency: 'CAD' }, { addressRegion: ['ON', 'QC'] })),
     ).toMatchObject({ shipping: null, shippingStatus: 'conditional' });
+  });
+
+  it("refuses a site's approximate shipping figure: shipping stays unknown and no landed total is made from it (S§5.2)", () => {
+    // Found by the review of 2026-11-27: "approx. CAD 5.00" became known shipping of 500 and a
+    // landed total of 2500. A site's "approx." figure is refused like any converted-looking one.
+    const taxIncluded = {
+      '@type': 'UnitPriceSpecification',
+      price: '20',
+      priceCurrency: 'CAD',
+      valueAddedTaxIncluded: true,
+    };
+    const readWith = (rate: object) =>
+      expectRead(
+        readHtml(
+          ldPage({
+            '@type': 'Product',
+            name: 'Coffee',
+            offers: {
+              '@type': 'Offer',
+              price: '20',
+              priceCurrency: 'CAD',
+              availability: 'https://schema.org/InStock',
+              priceSpecification: taxIncluded,
+              shippingDetails: toCountry('CA', { '@type': 'MonetaryAmount', ...rate }),
+            },
+          }),
+        ),
+      );
+    const landed = (read: ReturnType<typeof readWith>) => {
+      const record = buildObservationRecord({ ...read, observedAt: '2026-11-23T00:00:00.000Z' });
+      if (!record.ok) throw new Error(JSON.stringify(record.refusal));
+      return record.value.landed;
+    };
+
+    // The control: a stated amount is known shipping, and the landed total is made from it.
+    const stated = readWith({ value: 0, currency: 'CAD' });
+    expect(stated).toMatchObject({ shipping: 0, shippingStatus: 'known', taxIncluded: true });
+    expect(landed(stated)).toBe(2000);
+
+    for (const value of ['approx. CAD 5.00', 'approx. 5.00', '≈ 5.00', 'ca. 5,00']) {
+      const approximate = readWith({ value, currency: 'CAD' });
+      expect(approximate, value).toMatchObject({
+        sticker: 2000,
+        shipping: null,
+        shippingStatus: 'unknown',
+      });
+      expect(landed(approximate), value).toBeNull();
+    }
   });
 });
 
