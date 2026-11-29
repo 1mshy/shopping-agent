@@ -13,6 +13,7 @@ import {
   searchDeclaredTemplate,
   searchMagento,
   searchShopify,
+  searchUcp,
   searchWoo,
 } from '@agentic-dasher/sources';
 import { and, asc, desc, eq, isNull, ne, or } from 'drizzle-orm';
@@ -20,11 +21,49 @@ import type { Discover } from '../watches/service.ts';
 import { createRdapTrust } from './rdap.ts';
 import { createStoreDirectory } from './triage.ts';
 
+export interface RouteSearch {
+  route: SearchRoute;
+  result: StoreSearchResult;
+}
+
+/**
+ * A store's search requests in one lookup: robots.txt when this process has not read it yet, then
+ * at most one request per route (UCP, platform or adapter, SearchAction, OpenSearch). The chain
+ * stops at the first route that answers, so this caps the case where every route is tried.
+ */
+export const STORE_SEARCH_MAX_REQUESTS = 5;
+
+/**
+ * Whether a UCP answer leaves the store's next route worth asking (S§5.2: per-store UCP first).
+ * Yes when the store answered without refusing the client: no such binding or tool, an answer
+ * that cannot be used (malformed, a tool error, a refused agent profile), a status with no kind
+ * of its own (a redirect a catalog search never follows, a 4xx), a login or payment requirement,
+ * a server error, or robots.txt disallowing the endpoint. No when the host refused or could not
+ * be reached (a wall, a rate limit, an empty body, a network error, the guard's host limit):
+ * those end the store's lookup, as they do for every route. Results, even none, are the answer.
+ */
+export function ucpUnavailable(result: StoreSearchResult): boolean {
+  if (result.kind !== 'fetch_failed') return result.kind !== 'results';
+  const { outcome } = result;
+  switch (outcome.kind) {
+    case 'login_required':
+    case 'payment_required':
+    case 'server_error':
+      return true;
+    case 'network_error':
+      return /^HTTP_\d{3}$/.test(outcome.code);
+    case 'refused_by_policy':
+      return outcome.reason === 'robots' || outcome.reason === 'body_size';
+    default:
+      return false;
+  }
+}
+
 async function searchPlatform(
   input: StoreSearch,
   evidence: StoreFingerprint,
   context: ReaderContext,
-): Promise<{ route: SearchRoute; result: StoreSearchResult } | null> {
+): Promise<RouteSearch | null> {
   if (input.origin === amazonStorefront(input.market.country))
     return { route: 'adapter', result: await searchAmazon(input, context) };
   if (input.origin === 'https://www.bestbuy.ca' && input.market.country === 'CA')
@@ -48,12 +87,22 @@ async function searchPlatform(
   }
 }
 
-/** Execute only the store's declared routes. A wall, timeout or rate limit ends this store's lookup. */
+/**
+ * Execute only the store's own routes, in S§5.2's order: the UCP catalog it advertises, then
+ * platform search (or a hand-written adapter), then its declared SearchAction and OpenSearch
+ * templates. UCP gives way as `ucpUnavailable` says; platform search and a template give way only
+ * when unsupported. A wall, timeout or rate limit ends this store's lookup.
+ */
 export async function searchStoreRoutes(
   input: StoreSearch,
   evidence: StoreFingerprint,
   context: ReaderContext,
-) {
+): Promise<RouteSearch | null> {
+  const endpoint = evidence.ucpCatalogEndpoint;
+  const ucp: RouteSearch | null = endpoint
+    ? { route: 'shopify_ucp', result: await searchUcp({ ...input, endpoint }, context) }
+    : null;
+  if (ucp && !ucpUnavailable(ucp.result)) return ucp;
   const platform = await searchPlatform(input, evidence, context);
   if (platform && platform.result.kind !== 'unsupported') return platform;
   const seen = new Set<string>();
@@ -66,7 +115,8 @@ export async function searchStoreRoutes(
     const result = await searchDeclaredTemplate(input, template, context);
     if (result.kind !== 'unsupported') return { route, result };
   }
-  return platform;
+  // Nothing later answered: a failed UCP request is the store's failure, else nothing applied.
+  return ucp && ucp.result.kind !== 'unsupported' ? ucp : (platform ?? ucp);
 }
 
 /** Search eligible directory rows. Scheduled product reads supply the prices shown on a watch. */
@@ -110,7 +160,7 @@ export function createDirectoryDiscovery(deps: {
           pageKind: 'search',
           deadline,
           signal,
-          budget: createRequestBudget(3),
+          budget: createRequestBudget(STORE_SEARCH_MAX_REQUESTS),
         }),
       };
       const search = await searchStoreRoutes(

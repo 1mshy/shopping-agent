@@ -50,6 +50,29 @@ function payload(page: PageResponse | null): JsonValue | null {
   return parsed.ok ? parsed.value : null;
 }
 
+/**
+ * A Shopify store's own `/.well-known/ucp` names its MCP binding under the shop's myshopify.com
+ * host, while Shopify documents the storefront catalog at `https://{storedomain}/api/ucp/mcp`.
+ * Only that fixed path counts, and it is read as the same path on the store's own origin: the
+ * profile cannot make the directory contact another host.
+ */
+function shopifyBinding(raw: string, home: URL): URL | null {
+  const url = URL.parse(raw);
+  if (
+    home.protocol !== 'https:' ||
+    url?.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.port ||
+    url.search ||
+    url.hash ||
+    url.pathname !== '/api/ucp/mcp' ||
+    !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.myshopify\.com\.?$/.test(url.hostname)
+  )
+    return null;
+  return new URL('/api/ucp/mcp', home);
+}
+
 function catalogEndpoint(profile: JsonValue | null, home: URL): string | null {
   const cap = asArray(getPath(profile, 'ucp', 'capabilities', 'dev.ucp.shopping.catalog.search'));
   if (!cap?.some((c) => typeof getField(asObject(c), 'version') === 'string')) return null;
@@ -59,7 +82,7 @@ function catalogEndpoint(profile: JsonValue | null, home: URL): string | null {
     if (getField(service, 'transport') !== 'mcp') continue;
     const url = asString(getField(service, 'endpoint'));
     if (url) {
-      const endpoint = storeUrl(url, home);
+      const endpoint = storeUrl(url, home) ?? shopifyBinding(url, home);
       if (endpoint) return endpoint.href;
     }
   }
