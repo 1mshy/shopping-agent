@@ -18,6 +18,54 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 1: Deterministic core
 
+### 2026-11-29 · 48-hour live check: measured, the gate awaits the owner's ruling
+
+The isolated core (image built from `d8e5c80`, Compose project `dasher-p1-live-20261127`) ran from 2026-11-27 17:49:36 to 2026-11-29 17:49:56 UTC and stopped at its cutoff on SIGTERM: exit 0, not OOM-killed. The database was copied off the volume and read; nothing was written to it. Three backups ran (boot and two 03:15 slots). The evidence is kept out of Git in `lab/out/live-20261127/`: the raw container log, a copy of the database (SHA-256 `52b789481f3a…`), the compose file, the enrolment script, the analysis scripts and their output.
+
+Read outcomes: 763 read attempts on 20 listings on 20 hosts (2 more reads were deferred by the host limit).
+
+| Outcome | Attempts | Share |
+|---|---|---|
+| Price read | 600 | 78.6% |
+| `no_price`: no structured data on the page | 72 | 9.4% |
+| `no_price`: `variant_not_found` | 46 | 6.0% |
+| `no_price`: microdata states no offer | 12 | 1.6% |
+| `wall`: Cloudflare 14, DataDome 8, Akamai 7 | 29 | 3.8% |
+| `network_error`: `ERR_TLS` 2, `ETIMEDOUT` 1, `ETIMEOUT` 1 | 4 | 0.5% |
+
+The share per attempt flatters: a failing listing backs off to about 12 attempts in 48 h, a readable one gets about 86. **By listing, 7 of 20 listings (on 7 of 20 hosts) produced a price; 13 never did.**
+
+| Listing | Host | Read / failed | Price, or why not |
+|---|---|---|---|
+| 3 | staples.ca | 82 / 5 | CAD 99.99 (platform JSON, JSON-LD); Cloudflare wall 4, `ERR_TLS` 1 |
+| 6 | londondrugs.com | 86 / 1 | CAD 49.99 (JSON-LD) |
+| 7 | visions.ca | 86 / 1 | CAD 648.00 (JSON-LD) |
+| 13 | bureauengros.com | 87 / 0 | CAD 99.99 (platform JSON) |
+| 14 | canadacomputers.com | 86 / 0 | CAD 599.99 (JSON-LD) |
+| 19 | canakit.com | 87 / 0 | **USD** 175.00 under a CA/CAD watch, availability unknown (OpenGraph) |
+| 20 | pishop.ca | 86 / 1 | CAD 249.50 (JSON-LD) |
+| 1 | bestbuy.ca | 0 / 12 | no structured data 5, Akamai wall 7 |
+| 2 | homedepot.ca | 0 / 12 | no structured data |
+| 5 | homehardware.ca | 0 / 12 | no structured data 9, Cloudflare wall 3 |
+| 8 | canadiantire.ca | 0 / 12 | no structured data |
+| 11 | canac.ca | 0 / 12 | no structured data |
+| 15 | sail.ca | 0 / 12 | no structured data; platform JSON not applicable on a `/products/…?variant=` URL |
+| 17 | newegg.ca | 0 / 12 | no structured data 10, Cloudflare wall 2 |
+| 10 | anker.com | 0 / 12 | `variant_not_found`: the URL selects a variant, JSON-LD has no variant data; platform JSON not applicable |
+| 18 | ca.store.bambulab.com | 0 / 12 | `variant_not_found`: 2 variants, none selected; platform JSON not applicable |
+| 16 | leevalley.com | 0 / 12 | `variant_not_found`: 3 offers, none selected |
+| 12 | bmr.ca | 0 / 12 | `variant_not_found` (a price range only) 10, Cloudflare wall 2 |
+| 9 | cdw.ca | 0 / 12 | microdata states no offer and no price |
+| 4 | rona.ca | 0 / 11 | DataDome wall 8, Cloudflare wall 3 |
+
+**Alerts.** No price or availability changed on any readable listing during the window (600 observations, one sticker price per listing). There are zero `notification_event` rows and zero deliveries. "No failed read alerts" holds, but the alert path was never exercised, and joining each event to its observation had nothing to join. Only watches 6, 14 and 20 adopted a reference price (`median_verified`). Watches 3, 7, 13 and 19 have a currency but no reference, so a drop on them could not have alerted. Not yet explained.
+
+**Host sleep.** The Mac running Docker slept 10 h 47 min of the 48 h. The pmset log shows 7 clamshell sleeps on battery, 106 maintenance sleeps and 27 sleeps longer than 10 minutes. The launchd idle-sleep assertion does not prevent clamshell sleep. Readable listings got 82 to 87 reads of 96 half-hour slots. After each wake the scheduler coalesced the missed slots (2,301 sweep runs). All 8 sweep and 11 watch-lookup time-outs lay at least 90% inside a sleep (the longest, 1,969 of 2,017 s), so none is a hang inside the core. 3 of the 4 network errors came within a minute of a sleep starting.
+
+**Limits.** n = 1 run, from one Canadian residential IP, on the `api` and `http` rungs. The image predates PRs 15 to 44, so the run says nothing about the readers on current main.
+
+**Status: measured, `pending-owner`.** The gate's wording (read for 48 h, report the error rate per outcome kind, no failed read alerts) is met to the letter, with about 37 h awake, 7 of 20 listings read and an unexercised alert path. Orchestrator's recommendation: record the gate as holding with these caveats stated. Re-measure reader coverage on current main as product work, not as a gate condition. Next steps are in the orchestration ledger, "Live check result and next steps".
+
 ### 2026-11-27 · Owner requested the sampler continue in the background
 
 At 20:02:31 UTC Docker reported the dedicated container healthy. It retained 20 distinct enrolled listings, 21 observations and zero alert events. Automatic cutoff is November 29 at 17:49:56.185 UTC. Both implementation agents stopped. Integrated code is `8312d3f`; the open PRs, review findings and remaining measurements are listed in the orchestration handoff. Phase 1 is still open.

@@ -4,7 +4,7 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-11-27.
+Last updated 2026-11-29.
 
 ## Current Phase 1 run
 
@@ -16,7 +16,7 @@ Local main, origin/main and GitHub main agree at `d8e5c80`. The starting tree wa
 | P1-3a successful read intake | directory | codex/p1-directory-intake | merged | [PR 15](https://github.com/1mshy/shopping-agent/pull/15) merged as 774acc0 after both checks passed. Next directory unit is fingerprinting |
 | R-6 Docker network policy | directory | codex/p1-docker-networks | merged | [PR 17](https://github.com/1mshy/shopping-agent/pull/17) merged at 7c3f0e6. Two independent review findings fixed and rechecked |
 | P1-G freeze and restart | orchestrator | pending | holds | Three coalesced slots per minute-job, no duplicate events, 503 then 200. Pending delivery resumed across Compose down/up on d8e5c80 |
-| P1-G live | orchestrator | pending | running | Approved sample below. All 20 enrolled. Window 2026-11-27 17:49:56.185 through 2026-11-29 17:49:56.185 UTC |
+| P1-G live | orchestrator | pending | pending-owner | Approved sample below. Ran 2026-11-27 17:49:56.185 through 2026-11-29 17:49:56.185 UTC, exit 0. 7 of 20 listings read, 0 events, host asleep 10 h 47 min. Progress log, 2026-11-29 |
 | P1-G directory | orchestrator | pending | blocked-dep | Freeze directory and matcher, reserve held-out split |
 | P1-4 brand matching | restock | codex/p1-matcher-brand | merged | [PR 26](https://github.com/1mshy/shopping-agent/pull/26), 1345bed. Selected attribute precedence is next |
 | P1-4 remaining review | orchestrator | pending | planned | Selected options, null watch spec, missing-title refusal, SKU override keys, stale code verdicts |
@@ -43,13 +43,35 @@ Local main, origin/main and GitHub main agree at `d8e5c80`. The starting tree wa
 | Regional Amazon storefront | orchestrator | PR 43 | merged | ee45d00, two green CI jobs. Follow-up in the Phase 1 queue below |
 | Watch listing trust reasons | orchestrator | PR 44 | merged | 8312d3f, two green CI jobs. Follow-up in the Phase 1 queue below |
 
+### Live check result and next steps, 2026-11-29
+
+The live check stopped at its cutoff with exit 0. Results are in the progress log (2026-11-29): 7 of 20 listings read, zero events, and the host Mac asleep for 10 h 47 min of the 48 h. The gate awaits the owner's ruling. The evidence is in `lab/out/live-20261127/`, outside Git.
+
+`/private/tmp` is cleared on reboot, so the handoff material there was copied to `lab/out/handoff-20261127/`: the four uncommitted on-page fixes as `p1-onpage-trust-uncommitted-on-00054bb.patch`, the two price repros, and the Tranco PY22J files. The branches `codex/p1-onpage-trust`, `codex/p1-tranco`, `codex/p1-approximate-shipping` and `codex/p1-directory-gate` exist only in this local repository, not on origin.
+
+Next steps, in order. This list supersedes the resumption queue below.
+
+1. **Owner: rule on the live-check gate.** Either it holds with the stated caveats, or it is rerun. Any rerun uses current main, keeps the Mac on AC power with the lid open (or uses an always-on host), and checks `pmset -g log` for sleep afterwards.
+2. **Integrate PRs 45 and 46.** On 2026-11-29 both were mergeable, each with two green CI checks. Then confirm UCP first, then platform, then the declared templates in the built application.
+3. **Read the 13 failing listings once with current main** (13 requests, one per host, robots respected). This separates what PRs 15 to 46 already fixed from what is still open.
+4. **The reader gaps the live check found**, as far as step 3 leaves them open:
+   - Three Shopify-style URLs (`/products/…`, `?variant=`) on anker.com, ca.store.bambulab.com and sail.ca got platform JSON `not_applicable`. Find out why first: the platform reader would also resolve their `?variant=`.
+   - Offer choice when the URL selects nothing: leevalley.com (3 offers), bambulab (2 variants), bmr.ca (a price range only). This needs a rule, possibly the owner's, on which offer a plain product URL means.
+   - No structured data in the served HTML: bestbuy.ca, homedepot.ca, canadiantire.ca, canac.ca, newegg.ca, homehardware.ca and sail.ca. Store adapters or a later rendering rung can reach these; the HTTP rungs cannot.
+   - cdw.ca microdata states no offer. rona.ca was walled on every read.
+   - Smaller items: why watches 3, 7, 13 and 19 never adopted a reference price; canakit.com recorded in USD under a CA/CAD watch; both `ETIMEOUT` and `ETIMEDOUT` appear as network error codes.
+5. **On-page trust fixes.** Apply the saved patch on `00054bb` (or use the worktree while it lasts), then an independent re-review, the full pinned checks and integration. After that, the local Tranco lookup and the atomic offline import.
+6. **Price review.** Fix the four reproduced bugs: approximate shipping becoming a known landed cost, a missing Shopify comparison price, a wrong-market follow-up, and a historical foreign currency suppressing today's verdict. Wire the cross-store peer verdicts. Reconcile the remaining scheduler, price, reader and UI review items against current main.
+7. **Directory gate.** Implement the preregistered 40-product comparison, freeze the directory and the matcher, and score the held-out side once. Reconfirm the 601 fixtures and both the image and RSS budgets on final main.
+8. Once the owner has ruled, remove the stopped container `dasher-p1-live-20261127-core-1` and its volume `dasher-p1-live-20261127_live`. Their evidence is copied to `lab/out/`.
+
 ### Owner-requested background handoff, 2026-11-27
 
 Implementation and both reviewer agents stopped at the owner's request. Latest integrated code is `8312d3f` (PR 44). Open, checked locally and awaiting integration: [PR 45, fetch diagnostics](https://github.com/1mshy/shopping-agent/pull/45) and [PR 46, per-store UCP](https://github.com/1mshy/shopping-agent/pull/46). UCP still needs first-priority routing in name lookup. The chart, auth pacing, offline pack import, fallback routing, RDAP, regional search and watch-page trust reasons are integrated.
 
 The independent Docker project `dasher-p1-live-20261127` stays up, with data in `dasher-p1-live-20261127_live`. The compose file, fixture inputs, gate logs and verification scripts are in `/private/tmp/dasher-p1-gates`. At 20:02:31 UTC it was healthy with all 20 distinct watches/listings, 21 price observations and zero events. The Core child shuts down on its own at 2026-11-29 17:49:56.185 UTC. A one-time, duration-limited macOS idle-sleep assertion was registered with launchd to last through that cutoff. Keep Docker Desktop running. After the run, retain the container log, inspect the persisted volume read-only, tabulate read outcomes and join every emitted event to its successful observation before declaring gate 4.
 
-Resumption queue:
+Resumption queue (superseded on 2026-11-29 by "Live check result and next steps" above):
 
 1. Integrate the two open PRs after checking their CI. Confirm UCP first, then platform, then the declared templates in the built application.
 2. Preserve four uncommitted fixes in `/private/tmp/dasher-p1-onpage`, branch `codex/p1-onpage-trust`, on `00054bb`. Two review regressions failed before correction and 34 focused cases passed. Independent re-review, full pinned checks and integration remain. `/private/tmp/dasher-p1-tranco` is clean, with the official PY22J data in /private/tmp. The local Tranco lookup and atomic offline import remain.
