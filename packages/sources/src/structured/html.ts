@@ -81,12 +81,16 @@ export interface PageFacts {
   readonly itemsDropped: number;
 }
 
-const cache = new WeakMap<PageResponse, PageFacts>();
+const cache = new WeakMap<PageResponse, { facts: PageFacts; storefront: string | null }>();
 
-/** The page's facts, parsed once per PageResponse object. Never throws. */
+/**
+ * The page's facts, parsed once per PageResponse object. Never throws. Given `storefront`, the
+ * page is also inspected as that storefront's home (`storefrontTrust`); asking for another
+ * storefront parses the page again.
+ */
 export function pageFacts(page: PageResponse, storefront?: URL): PageFacts {
   const hit = cache.get(page);
-  if (hit !== undefined && (!storefront || hit.storefrontTrust !== null)) return hit;
+  if (hit !== undefined && (!storefront || hit.storefront === storefront.href)) return hit.facts;
   let facts: PageFacts;
   try {
     const text = typeof page.text === 'string' ? page.text : '';
@@ -97,7 +101,7 @@ export function pageFacts(page: PageResponse, storefront?: URL): PageFacts {
   } catch {
     facts = EMPTY;
   }
-  cache.set(page, facts);
+  cache.set(page, { facts, storefront: storefront?.href ?? null });
   return facts;
 }
 

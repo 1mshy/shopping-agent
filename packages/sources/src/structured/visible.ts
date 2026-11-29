@@ -15,6 +15,8 @@ export function* visibleNodes(root: Node, limit: number): Generator<Node, boolea
       'tagName' in node &&
       (hiddenTags.has(node.tagName) ||
         (node.tagName === 'dialog' && attribute(node, 'open') === undefined) ||
+        // A popover is not rendered until a script or a button opens it.
+        attribute(node, 'popover') !== undefined ||
         attribute(node, 'hidden') !== undefined ||
         attribute(node, 'aria-hidden')?.trim().toLowerCase() === 'true' ||
         /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))(?:\s*!important)?\s*(?:;|$)/i.test(

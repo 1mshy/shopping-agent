@@ -21,6 +21,9 @@ const prepaid =
   /^(?:prepayment only|(?:we (?:accept|require) |we only accept )?(?:advance payment|prepayment)(?: by bank transfer)? only|we only accept (?:advance payment|prepayment)(?: by bank transfer)?|payment in advance (?:by bank transfer )?only)[.!]?$/iu;
 const street =
   /\b\d{1,6}[a-z]?\s+(?:[\p{L}'-]+\s+){1,5}(?:street|st|road|rd|avenue|ave|boulevard|blvd|lane|drive)\b/iu;
+// The policy links and statements sit in the footer, after the menus and product tiles, so the
+// walk covers the whole visible page a fingerprint accepts (its body cap is 512 KiB).
+const LIMITS = { nodes: 50_000, links: 2_000, statements: 2_000 } as const;
 export interface StorefrontTrustSignals {
   returnPolicy: boolean;
   imprint: boolean;
@@ -48,9 +51,9 @@ export function inspectStorefront(
   const locale = storefrontLocale(page.pathname);
   let links = 0;
   let statements = 0;
-  for (const node of visibleNodes(doc, 12_000)) {
+  for (const node of visibleNodes(doc, LIMITS.nodes)) {
     if (!('tagName' in node)) continue;
-    if (node.tagName === 'a' && links++ < 250 && base) {
+    if (node.tagName === 'a' && links++ < LIMITS.links && base) {
       const href = attribute(node, 'href');
       if (!href || href.length > 2048 || href.trim().startsWith('#')) continue;
       const target = URL.parse(href, base);
@@ -72,7 +75,7 @@ export function inspectStorefront(
       if (street.test(text)) signals.postalAddress = true;
     } else if (
       (node.tagName === 'p' || node.tagName === 'li') &&
-      statements++ < 120 &&
+      statements++ < LIMITS.statements &&
       !signals.prepaymentOnly
     ) {
       if (prepaid.test(shortText(node))) signals.prepaymentOnly = true;
