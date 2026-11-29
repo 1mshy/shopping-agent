@@ -14,6 +14,7 @@ export function* visibleNodes(root: Node, limit: number): Generator<Node, boolea
     if (
       'tagName' in node &&
       (hiddenTags.has(node.tagName) ||
+        (node.tagName === 'dialog' && attribute(node, 'open') === undefined) ||
         attribute(node, 'hidden') !== undefined ||
         attribute(node, 'aria-hidden')?.trim().toLowerCase() === 'true' ||
         /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))(?:\s*!important)?\s*(?:;|$)/i.test(
@@ -26,6 +27,18 @@ export function* visibleNodes(root: Node, limit: number): Generator<Node, boolea
     if ('childNodes' in node) {
       const end = Math.min(node.childNodes.length, limit - visited - 1);
       if (end < node.childNodes.length) complete = false;
+      if (
+        'tagName' in node &&
+        node.tagName === 'details' &&
+        attribute(node, 'open') === undefined
+      ) {
+        // On a closed disclosure only its first direct summary is visible.
+        const summary = node.childNodes
+          .slice(0, end)
+          .find((child) => 'tagName' in child && child.tagName === 'summary');
+        if (summary) stack.push(summary);
+        continue;
+      }
       for (let i = end - 1; i >= 0; i--) {
         const child = node.childNodes[i];
         if (child) stack.push(child);

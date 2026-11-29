@@ -15,7 +15,7 @@ import {
   parseJson,
 } from '../platform/json.ts';
 import type { Market } from '../read/contract.ts';
-import type { StorefrontTrustSignals } from '../structured/storefront-trust.ts';
+import { type StorefrontTrustSignals, storefrontLocale } from '../structured/storefront-trust.ts';
 import { homeEvidence, openSearchTemplate, productSitemap, storeUrl } from './evidence.ts';
 
 export const FINGERPRINT_MAX_REQUESTS = 6;
@@ -134,9 +134,7 @@ export async function fingerprintStore(
     });
     const final = result.response && URL.parse(result.response.finalUrl);
     const marketScoped = kind === 'home' || kind === 'platform';
-    const finalPrefix = final?.pathname
-      .match(/^\/([a-z]{2}(?:-[a-z]{2})?)(?:\/|$)/i)?.[1]
-      ?.toLowerCase();
+    const finalPrefix = final && storefrontLocale(final.pathname);
     const local =
       result.response === null ||
       (final?.origin === origin.origin &&

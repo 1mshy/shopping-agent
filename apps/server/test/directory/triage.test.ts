@@ -334,6 +334,9 @@ it('persists factual labels from visible, same-store home evidence without savin
     <a href="#footer">Imprint</a><address>Contact our team</address><p>We don't require prepayment only.</p>
     <div hidden><p>Prepayment only</p><a href="/policy">Returns policy</a></div>
     <div style="display:none"><address>123 Hidden Street</address></div>
+    <dialog><a href="/policy">Returns policy</a><p>Prepayment only</p></dialog>
+    <details><summary>International orders</summary><p>We only accept prepayment.</p></details>
+    <a href="/en-us/policies/refund">Returns policy</a>
     <template><a href="/notice">Imprint</a></template>
     <script>Prepayment only</script><p>Prepayment only for a custom order.</p>`);
   expect(await h.directory().fingerprint(h.request())).toMatchObject({
@@ -365,4 +368,22 @@ it('does not attribute home evidence redirected to a different market or policy 
     evidence: { storefrontTrust: { returnPolicy: false } },
   });
   expect(h.row()?.trustReasons).toEqual(['operator']);
+});
+
+it('reads the visible summary and open dialogs, and scopes explicit policy markets', async () => {
+  const h = setup();
+  tmp.db.orm.update(schema.store).set({ marketPrefix: '/en-ca' }).run();
+  h.replies[home + 'en-ca/'] = body(`<details><summary><a href="/en-ca/legal">Imprint</a></summary>
+    <p>We only accept prepayment.</p></details><dialog open><address>12 Maple Street</address></dialog>
+    <a href="/en-us/returns">Returns policy</a>`);
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    evidence: {
+      storefrontTrust: {
+        returnPolicy: false,
+        imprint: true,
+        postalAddress: true,
+        prepaymentOnly: false,
+      },
+    },
+  });
 });

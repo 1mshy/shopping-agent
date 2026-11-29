@@ -28,6 +28,10 @@ export interface StorefrontTrustSignals {
   prepaymentOnly: boolean;
 }
 
+export function storefrontLocale(pathname: string): string {
+  return pathname.match(/^\/([a-z]{2}(?:-[a-z]{2})?)(?:\/|$)/i)?.[1]?.toLowerCase() ?? '';
+}
+
 export function inspectStorefront(
   doc: Node,
   page: URL,
@@ -41,6 +45,7 @@ export function inspectStorefront(
   };
   // The document's first base href controls even links whose href begins with a slash.
   const base = baseHref === null ? page : URL.parse(baseHref, page);
+  const locale = storefrontLocale(page.pathname);
   let links = 0;
   let statements = 0;
   for (const node of visibleNodes(doc, 12_000)) {
@@ -57,6 +62,8 @@ export function inspectStorefront(
         (target.pathname === page.pathname && target.search === page.search)
       )
         continue;
+      const targetLocale = storefrontLocale(target.pathname);
+      if (targetLocale && targetLocale !== locale) continue;
       const label = shortText(node);
       if (returns.test(label)) signals.returnPolicy = true;
       if (imprint.test(label)) signals.imprint = true;
