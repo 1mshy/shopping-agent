@@ -22,6 +22,8 @@
 //      evidence and the next source is asked;
 //   3. `/cart.js` under the same prefix, the documented fallback only (S§5.2: Shopify's robots
 //      disallows it for agents).
+// A follow-up (2 or 3) counts only when it answered from the host and market prefix it asked: one
+// redirected to another market answers for that market's price list.
 // The statement goes through `resolveCurrency` as a platform answer. Nothing else is used: a
 // presentment currency depends on the market and the session, so the host, the locale and the
 // store's base currency are no evidence, and with no statement the read keeps currency `unknown`
@@ -185,7 +187,35 @@ function cookieCurrency(setCookies: unknown, now: number): CookieEvidence {
   return { kind: 'one', code: [...codes][0] ?? '' };
 }
 
-/** A follow-up request's JSON, or null when it did not answer `ok` with JSON. */
+/** The Markets locale prefix a path starts with ("/en-ca"), when more path follows it; else "". */
+function pathPrefix(pathname: string): string {
+  const segments = pathname.split('/').slice(1);
+  const first = segments[0];
+  return first !== undefined && segments.length > 1 && LOCALE_SEGMENT.test(first)
+    ? `/${first.toLowerCase()}`
+    : '';
+}
+
+/**
+ * True when a follow-up answered from the host and market prefix it asked. A redirect to
+ * another market (`/en-ca/…` → `/en-us/…`, or to the unprefixed default market) or another host
+ * answers for another price list: its currency is not this market's (S§2.3).
+ */
+function sameMarket(asked: string, answered: string): boolean {
+  const a = httpUrl(asked);
+  const b = httpUrl(answered);
+  return (
+    a !== null &&
+    b !== null &&
+    a.host === b.host &&
+    pathPrefix(a.pathname) === pathPrefix(b.pathname)
+  );
+}
+
+/**
+ * A follow-up request's JSON, or null when it did not answer `ok` with JSON from the market it
+ * asked.
+ */
 async function followUp(
   url: string,
   what: string,
@@ -194,7 +224,7 @@ async function followUp(
   const result = await safeGet(() => context.get({ url, rung: 'api' }));
   if ('thrown' in result) return null;
   const answer = fetched(result, what, false);
-  if (!answer.ok) return null;
+  if (!answer.ok || !sameMarket(url, answer.response.finalUrl)) return null;
   const json = readJson(answer.response);
   return json.ok ? json.value : null;
 }
