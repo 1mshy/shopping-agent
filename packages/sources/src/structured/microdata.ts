@@ -2,13 +2,17 @@
 // itemtype and itemprop. The HTML module scopes every itemprop to its nearest itemscope, as the
 // HTML standard does, so a related-product tile's price never lands on the product. Top-level
 // items (itemscope with no itemprop) are converted to the node model and read by product.ts, like
-// JSON-LD. `itemref` is not followed. A pure function of the page and the request.
+// JSON-LD. So is a Product whose itemprop no item encloses (Home Depot's hidden schema block is
+// `<div itemprop="Product" itemscope itemtype="…/Product">` with no item around it): by the
+// standard's letter it is the property of nothing, but it is the page's product all the same. An
+// orphaned Offer or Brand stays ignored. `itemref` is not followed. A pure function of the page
+// and the request.
 import type { PageResponse } from '@agentic-dasher/fetch';
 import type { DocumentReader, ReadRequest } from '../read/contract.ts';
 import { guarded } from './guard.ts';
 import type { MicroItem } from './html.ts';
 import type { JsonValue } from './json.ts';
-import { IdIndex, type Node } from './nodes.ts';
+import { hasType, IdIndex, type Node, PRODUCT_TYPES } from './nodes.ts';
 import { pageContext } from './page.ts';
 import { type DocumentReading, readProducts } from './product.ts';
 
@@ -34,7 +38,11 @@ function toNode(item: MicroItem, depth: number): Node {
 export function readMicrodata(request: ReadRequest, page: PageResponse): DocumentReading {
   return guarded('microdata', () => {
     const ctx = pageContext(request, page);
-    const tops = ctx.facts.items.filter((i) => i.topLevel).map((i) => toNode(i, 0));
+    const tops = ctx.facts.items
+      .filter((i) => i.topLevel || i.orphan)
+      .map((i) => ({ i, node: toNode(i, 0) }))
+      .filter(({ i, node }) => i.topLevel || hasType(node, ...PRODUCT_TYPES))
+      .map(({ node }) => node);
     if (tops.length === 0) return { outcome: { kind: 'not_applicable' }, unconfirmed: false };
     return readProducts({ method: 'microdata', tops, index: new IdIndex([]), ctx });
   });

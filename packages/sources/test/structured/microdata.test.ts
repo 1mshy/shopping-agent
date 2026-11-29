@@ -52,6 +52,28 @@ describe('microdata: real pages', () => {
     expect(read(fixture('visions-sony-openbox.html'), url).kind).toBe('not_applicable');
   });
 
+  it('a Product that is the property of no item is still read (Home Depot, 2026-11-29)', () => {
+    const url =
+      'https://www.homedepot.ca/product/dewalt-20v-max-atomic-lithium-ion-compact-1-2-inch-hammer-drill-kit-with-1-2-0ah-battery-charger-and-bag/1001770010';
+    const r = expectRead(read(fixture('homedepot-dcd799-kit.html'), url));
+    expect(r).toMatchObject({
+      method: 'microdata',
+      currency: 'CAD',
+      sticker: 23900,
+      availability: 'in',
+      title:
+        '20V MAX ATOMIC Lithium-Ion Compact 1/2-inch Hammer Drill Kit with (1) 2.0Ah Battery, Charger and Bag',
+    });
+    expect(r.identifiers).toMatchObject({ brand: 'DEWALT', sku: '1001770010' });
+    expect(values(r.candidates)).toEqual(['239']);
+  });
+
+  it('an Offer that is the property of no item is still not an item', () => {
+    const offer =
+      '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="price" content="10.00"><meta itemprop="priceCurrency" content="CAD"></div>';
+    expect(read(wrap(offer)).kind).toBe('not_applicable');
+  });
+
   it('itemprops in no itemscope are not an item (Walmart)', () => {
     const url =
       'https://www.walmart.ca/en/ip/Sony-WH-1000XM5-Wireless-headphones-with-top-noise-canceling-clear-calls-Auto-NC-Optimizer-and-Alexa-voice-control/2P9FP9H47OOW';
