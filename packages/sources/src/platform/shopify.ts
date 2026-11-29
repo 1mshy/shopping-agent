@@ -17,7 +17,9 @@
 //      set on 142 of the 190 `.js` answers spike C stored);
 //   2. the product's decimal `.json` view under the same prefix, whose variants carry
 //      `price_currency` beside a decimal `price`; that price must equal the `.js` figure, or the
-//      two answers disagree and neither is believed;
+//      two answers disagree and neither is believed. With no figure on one side (a view variant
+//      with no price, a sold-out `.js` variant with none) nothing agrees, so the view is no
+//      evidence and the next source is asked;
 //   3. `/cart.js` under the same prefix, the documented fallback only (S§5.2: Shopify's robots
 //      disallows it for agents).
 // The statement goes through `resolveCurrency` as a platform answer. Nothing else is used: a
@@ -210,12 +212,14 @@ async function cartCurrency(url: string, context: ReaderContext): Promise<string
 }
 
 type ViewEvidence =
-  | { readonly kind: 'stated'; readonly code: string; readonly price: string | null }
+  | { readonly kind: 'stated'; readonly code: string; readonly price: string }
   | { readonly kind: 'none' };
 
 /**
  * The `price_currency` the decimal `.json` view states for the variant read, with that variant's
- * decimal price to check against the `.js` figure.
+ * decimal price to check against the `.js` figure. A currency stated with no price is no
+ * evidence: the view's price must agree with the `.js` figure (S§5.2), and with nothing to
+ * compare there is no agreement.
  */
 async function viewCurrency(
   url: string,
@@ -229,9 +233,11 @@ async function viewCurrency(
     const variant = asObject(entry);
     if (idText(getField(variant, 'id')) !== variantId) continue;
     const code = currencyCode(getField(variant, 'price_currency'));
-    if (code === null) return { kind: 'none' };
-    const price = asString(getField(variant, 'price')) ?? numberText(getField(variant, 'price'));
-    return { kind: 'stated', code, price: price?.trim() ?? null };
+    const price = (
+      asString(getField(variant, 'price')) ?? numberText(getField(variant, 'price'))
+    )?.trim();
+    if (code === null || price === undefined || price === '') return { kind: 'none' };
+    return { kind: 'stated', code, price };
   }
   return { kind: 'none' };
 }
@@ -408,11 +414,16 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
   let viewPrice: string | null = null;
   if (evidence.kind === 'one') stated = evidence.code;
   else if (evidence.kind === 'none') {
-    const view = await viewCurrency(urls.view, fields.identifiers.externalId, context);
+    // The view confirms a currency only beside a price that agrees with the `.js` figure: with
+    // no `.js` figure (a sold-out variant with no price) it is not asked.
+    const view =
+      price === 'missing'
+        ? ({ kind: 'none' } as const)
+        : await viewCurrency(urls.view, fields.identifiers.externalId, context);
     if (view.kind === 'stated') {
       stated = view.code;
       viewPrice = view.price;
-      if (viewPrice !== null) seen.add(`.json price ${viewPrice} ${view.code}`, CONFIDENCE.sticker);
+      seen.add(`.json price ${viewPrice} ${view.code}`, CONFIDENCE.sticker);
     } else stated = await cartCurrency(urls.cart, context);
   }
   const currency = platformCurrency(parsed.host, stated);
@@ -430,10 +441,11 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
     }
     sticker = amount.minor;
   }
-  if (viewPrice !== null && sticker !== null) {
-    // The `.json` view stated the currency beside its own price: both answers must agree.
+  if (viewPrice !== null) {
+    // The `.json` view stated the currency beside its own price: both answers must agree, and a
+    // currency the view decided with no `.js` figure to compare is not believed.
     const check = amountOf(viewPrice, currency.currency);
-    if (!check.ok || check.minor !== sticker) return unknown();
+    if (sticker === null || !check.ok || check.minor !== sticker) return unknown();
   }
   let referenceClaimed: number | null = null;
   if (sticker !== null && compare !== 'missing' && compare !== 'bad') {
