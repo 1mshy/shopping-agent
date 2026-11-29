@@ -17,20 +17,27 @@
 //      set on 142 of the 190 `.js` answers spike C stored);
 //   2. the product's decimal `.json` view under the same prefix, whose variants carry
 //      `price_currency` beside a decimal `price`; that price must equal the `.js` figure, or the
-//      two answers disagree and neither is believed. With no figure on one side (a view variant
-//      with no price, a sold-out `.js` variant with none) nothing agrees, so the view is no
-//      evidence and the next source is asked;
+//      two answers disagree and neither is believed. A view variant with no price agrees with
+//      nothing, so it is no evidence and the next source is asked;
 //   3. `/cart.js` under the same prefix, the documented fallback only (S§5.2: Shopify's robots
 //      disallows it for agents).
-// A follow-up (2 or 3) counts only when it answered from the host and market prefix it asked: one
-// redirected to another market answers for that market's price list.
+// A read with no `.js` figure (a sold-out variant with no price) asks neither follow-up: there is
+// nothing for the view to agree with, and a fallback request is not spent on a read with no price.
+// Its currency is the cookie's, else `unknown`.
+//
+// Market. Every answer must come from the host and market prefix it asked (a leading `www.` aside:
+// the same store either way). A `.js` redirected to another market (`/en-ca/…` → `/en-us/…`, the
+// unprefixed default market, another host) answers with that market's price list, a figure for a
+// visitor of another market: the read is refused as `converted_currency` (S§2.3), which also keeps
+// the page, redirected the same way, from answering instead. A follow-up redirected so is no
+// evidence, and the next source is asked.
 // The statement goes through `resolveCurrency` as a platform answer. Nothing else is used: a
 // presentment currency depends on the market and the session, so the host, the locale and the
 // store's base currency are no evidence, and with no statement the read keeps currency `unknown`
 // with the figures as candidates. A Markets presentment price is the shop's own price for that
 // market, not a conversion (owner's ruling of 2026-11-23).
 import { marketResultUrl, minorUnitExponent } from '@agentic-dasher/core';
-import type { MinorUnitCurrency } from '@agentic-dasher/shared';
+import type { MinorUnitCurrency, RawCandidate } from '@agentic-dasher/shared';
 import type {
   EndpointReader,
   ReaderContext,
@@ -196,10 +203,19 @@ function pathPrefix(pathname: string): string {
     : '';
 }
 
+/** The host a store answers from, a leading `www.` aside: `www.shop.example.com` is `shop.example.com`. */
+function storeHost(url: URL): string {
+  return url.hostname.replace(/^www\./, '');
+}
+
 /**
- * True when a follow-up answered from the host and market prefix it asked. A redirect to
- * another market (`/en-ca/…` → `/en-us/…`, or to the unprefixed default market) or another host
- * answers for another price list: its currency is not this market's (S§2.3).
+ * True when an answer came from the host and market prefix it asked. A redirect to another
+ * market (`/en-ca/…` → `/en-us/…`, or to the unprefixed default market) or another host answers
+ * for another price list: its figure and currency are not this market's (S§2.3). Only a leading
+ * `www.` added or dropped is the same store (a store's bare host redirecting to its www host, or
+ * back, is routine); any other subdomain may be a regional storefront (`us.shop.example.com`), so
+ * it is another host.
+ * The scheme is not compared: http → https is the same store.
  */
 function sameMarket(asked: string, answered: string): boolean {
   const a = httpUrl(asked);
@@ -207,9 +223,18 @@ function sameMarket(asked: string, answered: string): boolean {
   return (
     a !== null &&
     b !== null &&
-    a.host === b.host &&
+    storeHost(a) === storeHost(b) &&
+    a.port === b.port &&
     pathPrefix(a.pathname) === pathPrefix(b.pathname)
   );
+}
+
+/** A URL's host and market prefix, for a refusal's detail. */
+function marketLabel(raw: string): string {
+  const url = httpUrl(raw);
+  if (url === null) return 'an unreadable URL';
+  const prefix = pathPrefix(url.pathname);
+  return prefix === '' ? `${url.host} (no market prefix)` : `${url.host}${prefix}`;
 }
 
 /**
@@ -297,6 +322,21 @@ function priceDigits(value: JsonValue | undefined): string | 'missing' | 'bad' {
   return PLAIN_INTEGER.test(text.trim()) ? text.trim() : 'bad';
 }
 
+/** Every variant's integer price as a candidate, for a refusal's record. */
+function variantCandidates(variants: readonly JsonObject[]): readonly RawCandidate[] {
+  const seen = new Candidates();
+  for (const v of variants) {
+    const price = priceDigits(getField(v, 'price'));
+    if (price !== 'missing' && price !== 'bad') {
+      seen.add(
+        `variant ${idText(getField(v, 'id')) ?? '?'} price ${price} (hundredths of a unit)`,
+        CONFIDENCE.other,
+      );
+    }
+  }
+  return seen.list;
+}
+
 function optionNames(product: JsonObject): readonly (string | null)[] {
   const options = asArray(getField(product, 'options')) ?? [];
   return options.slice(0, 3).map((option) => {
@@ -369,6 +409,16 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
     .filter((v): v is JsonObject => v !== null);
   if (product === null || variants.length === 0) return notApplicable();
 
+  // The product's figures are for the market the `.js` answered from. Another market's price
+  // list is never this listing's price, whatever currency evidence comes with it (S§2.3).
+  if (!sameMarket(urls.product, answer.response.finalUrl)) {
+    return noRead(
+      'converted_currency',
+      `shopify: the .js answered from ${marketLabel(answer.response.finalUrl)}, not the market asked (${marketLabel(urls.product)})`,
+      variantCandidates(variants),
+    );
+  }
+
   const names = optionNames(product);
   const selection = selectVariant(
     variants.map((v) => view(v, names)),
@@ -376,17 +426,7 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
     parsed.urlVariant === null ? null : { id: parsed.urlVariant },
   );
   if (!selection.ok) {
-    const seen = new Candidates();
-    for (const v of variants) {
-      const price = priceDigits(getField(v, 'price'));
-      if (price !== 'missing' && price !== 'bad') {
-        seen.add(
-          `variant ${idText(getField(v, 'id')) ?? '?'} price ${price} (hundredths of a unit)`,
-          CONFIDENCE.other,
-        );
-      }
-    }
-    return noRead('variant_not_found', `shopify: ${selection.detail}`, seen.list);
+    return noRead('variant_not_found', `shopify: ${selection.detail}`, variantCandidates(variants));
   }
 
   const variant = variants[selection.index] as JsonObject;
@@ -443,13 +483,10 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
   let stated: string | null = null;
   let viewPrice: string | null = null;
   if (evidence.kind === 'one') stated = evidence.code;
-  else if (evidence.kind === 'none') {
-    // The view confirms a currency only beside a price that agrees with the `.js` figure: with
-    // no `.js` figure (a sold-out variant with no price) it is not asked.
-    const view =
-      price === 'missing'
-        ? ({ kind: 'none' } as const)
-        : await viewCurrency(urls.view, fields.identifiers.externalId, context);
+  else if (evidence.kind === 'none' && price !== 'missing') {
+    // With no `.js` figure (a sold-out variant with no price) neither follow-up is asked: the
+    // view would have nothing to agree with, and /cart.js is a fallback only (see the header).
+    const view = await viewCurrency(urls.view, fields.identifiers.externalId, context);
     if (view.kind === 'stated') {
       stated = view.code;
       viewPrice = view.price;
