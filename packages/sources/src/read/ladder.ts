@@ -6,13 +6,16 @@
 //
 // Order, precisely:
 //
-// 0. The selector loses every option that only repeats one of the request URL's own query
-//    parameters (name and value as written), and with nothing left it is no selector, so the
-//    readers' URL rule reads the URL (S§5.2 variant coupling: "without one, the one the URL
+// 0. The selector loses every option that repeats one of the request URL's own query parameters
+//    (name and value as written) whose name is a variant-naming parameter the URL rule reads
+//    (`VARIANT_PARAMS`: `variant`, `sku`, `id`, …, any case). With nothing left it is no selector,
+//    so the readers' URL rule reads the URL (S§5.2 variant coupling: "without one, the one the URL
 //    names"). A URL watch stores its query parameters as variant options (`?variant=42` becomes
-//    `{ variant: '42' }`), and no store names an option after its query parameter, so as a
-//    selector they matched nothing (`variant_not_found`, the re-read of 2026-11-29). A variant id,
-//    a sku and any option the URL does not carry are kept as they are.
+//    `{ variant: '42' }`), and no store names an option `variant`, so as a selector they matched
+//    nothing (`variant_not_found`, the re-read of 2026-11-29). Any other echoed option stays: a
+//    schema.org page names options by property (`?color=Red` against `color`), the URL rule does
+//    not read them, and dropping one would let it take the variant whose own URL is the bare page
+//    (review of PR 47). A variant id, a sku and options the URL does not carry are kept as well.
 // 1. Each endpoint reader whose `applies` is true, in the order given, until one reads. Its read
 //    is the result and the page is not fetched: the platform's own JSON answers for the exact
 //    variant and costs one request (S§5.1 ladder, `api` first). Its `variant_not_found`,
@@ -35,6 +38,7 @@ import type { FetchOutcome, RawCandidate } from '@agentic-dasher/shared';
 import { readJsonLd } from '../structured/jsonld.ts';
 import { readMicrodata } from '../structured/microdata.ts';
 import { readOpenGraph } from '../structured/opengraph.ts';
+import { VARIANT_PARAMS } from '../structured/urls.ts';
 import type {
   EndpointReader,
   ListingRead,
@@ -79,8 +83,8 @@ const DOCUMENT_READERS = [
 ] as const;
 
 /**
- * The request with every selector option that repeats one of its URL's own query parameters
- * dropped (step 0 above); the same object when there is none.
+ * The request with every selector option that repeats one of its URL's own variant-naming query
+ * parameters dropped (step 0 above); the same object when there is none.
  */
 export function withoutUrlEcho(request: ReadRequest): ReadRequest {
   const selector = request.variant;
@@ -91,8 +95,9 @@ export function withoutUrlEcho(request: ReadRequest): ReadRequest {
   const kept: Record<string, string> = {};
   let dropped = false;
   for (const [name, value] of Object.entries(options)) {
-    if (url.searchParams.getAll(name).includes(value)) dropped = true;
-    else kept[name] = value;
+    if (VARIANT_PARAMS.has(name.toLowerCase()) && url.searchParams.getAll(name).includes(value)) {
+      dropped = true;
+    } else kept[name] = value;
   }
   if (!dropped) return request;
   const next: VariantSelector = {

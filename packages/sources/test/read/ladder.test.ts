@@ -416,4 +416,47 @@ describe('readListing: a selector that only repeats the URL’s query is the URL
       { sku: 'SSD-4T' },
     ]);
   });
+
+  // Review of PR 47: only the parameters the URL rule reads (`variant`, `sku`, `id`, …) are the
+  // URL's selection. `?color=Red` is a real option a schema.org page names by the same word, and
+  // must stay a selector, or the URL rule takes the variant whose own URL is the bare page.
+  const TEE = 'https://shop.example.ca/p/tee';
+  const teeOffer = (price: string) => ({ '@type': 'Offer', price, priceCurrency: 'CAD' });
+
+  it('an echoed option the URL rule does not read stays a selector (`?color=Red`)', async () => {
+    const group = {
+      '@context': 'https://schema.org',
+      '@type': 'ProductGroup',
+      name: 'Tee',
+      url: TEE,
+      variesBy: 'https://schema.org/color',
+      hasVariant: [
+        { '@type': 'Product', name: 'Tee', color: 'Blue', url: TEE, offers: teeOffer('20.00') },
+        {
+          '@type': 'Product',
+          name: 'Tee',
+          color: 'Red',
+          url: `${TEE}?sku=TEE-RED`,
+          offers: teeOffer('25.00'),
+        },
+      ],
+    };
+    const url = `${TEE}?color=Red`;
+    const result = await readListing(request(url, echo(url)), [], context(ok(ldPage(group), url)));
+    expect(result.kind === 'read' && result.read).toMatchObject({
+      sticker: 2500,
+      variant: { color: 'Red' },
+    });
+  });
+
+  it('…and a redirect that dropped it leaves a single offer unconfirmed, not read', async () => {
+    const product = { '@type': 'Product', name: 'Tee', offers: teeOffer('20.00') };
+    const url = `${TEE}?color=red`;
+    const result = await readListing(
+      request(url, echo(url)),
+      [],
+      context(ok(ldPage(product), TEE)),
+    );
+    expect(result).toMatchObject({ kind: 'failed', reason: 'variant_not_found' });
+  });
 });
