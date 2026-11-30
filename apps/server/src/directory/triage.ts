@@ -17,6 +17,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { directPlatformEvidence, fingerprintPlatformEvidence } from './storefront.ts';
+import { trancoReason, updateTrancoReason } from './trust.ts';
 
 const longExpiry = 30 * 24 * 60 * 60_000;
 const retryAfter = 15 * 60_000;
@@ -206,10 +207,16 @@ export function createStoreDirectory({
         const classification = classify(evidence);
         const isShop = confirmed ? 'yes' : classification;
         const records = unexpired(current.fingerprint, at);
+        const reasons = updatePageReasons(current.trustReasons, evidence.storefrontTrust);
+        // The local Tranco list as it stands now: an import may have replaced it since.
+        const tranco =
+          reasons.trustReasons &&
+          updateTrancoReason(reasons.trustReasons, trancoReason(tx, current.host));
         tx.update(store)
           .set({
             isShop,
-            ...updatePageReasons(current.trustReasons, evidence.storefrontTrust),
+            ...reasons,
+            ...(tranco ? { trustReasons: tranco } : {}),
             fingerprintedAt: new Date(at).toISOString(),
             fingerprint: {
               ...records,

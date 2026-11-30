@@ -33,7 +33,7 @@ export function immediate<T>(db: Database, fn: () => T): T {
 
 /**
  * The variant selector a listing's reads send (S§5.2 "Variant coupling"): its pinned variant
- * (migration 0007), else the options stored with it, else none (the URL alone selects, and with
+ * (migration 0008), else the options stored with it, else none (the URL alone selects, and with
  * several variants the reader may take the cheapest by default, which the check then pins).
  */
 export function selectorOf(

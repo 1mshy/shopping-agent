@@ -125,7 +125,7 @@ export const listing = sqliteTable(
     lastSeenAt: timestamp('last_seen_at').notNull(),
     goneAt: timestamp('gone_at'),
     consecutiveErrors: integer('consecutive_errors').notNull(),
-    // Migration 0007 (S§5.2 "Variant coupling"): the pinned variant's selector and how it was
+    // Migration 0008 (S§5.2 "Variant coupling"): the pinned variant's selector and how it was
     // chosen, and the variants the last read saw. JSON objects the sweep and the watch service
     // parse; null when there are none.
     variantPin: text('variant_pin_json', { mode: 'json' }).$type<VariantPin>(),
@@ -247,6 +247,24 @@ export const domainRegistration = sqliteTable('domain_registration', {
   domain: text('domain').primaryKey(),
   registeredAt: timestamp('registered_at'),
   fetchedAt: timestamp('fetched_at').notNull(),
+});
+
+/**
+ * The Tranco top-1M list the operator imported offline (S§5.5, migration 0007): at most one row,
+ * `id` 1. `listDate` is the day Tranco generated the list (`YYYY-MM-DD`), not an instant.
+ */
+export const trancoList = sqliteTable('tranco_list', {
+  id: id(),
+  listId: text('list_id').notNull(),
+  listDate: text('list_date').notNull(),
+  rowCount: integer('row_count').notNull(),
+  importedAt: timestamp('imported_at').notNull(),
+});
+
+/** One rank of that list by pay-level domain (a WITHOUT ROWID table keyed by domain). */
+export const trancoRank = sqliteTable('tranco_rank', {
+  domain: text('domain').primaryKey(),
+  rank: integer('rank').notNull(),
 });
 
 /** A lead from a community deal feed (S§5.3): the price stays text until a live read confirms it. */

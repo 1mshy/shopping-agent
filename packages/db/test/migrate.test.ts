@@ -382,28 +382,99 @@ describe('migration 0006', () => {
   });
 });
 
-describe('migration 0007', () => {
+describe('migration listing_variant_pin', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_listing_variant_pin'));
   it('keeps every listing as it was, with no pin and no variants seen, and takes only JSON objects', () => {
+    expect(at).toBeGreaterThan(5);
     const db = openDatabase(':memory:');
     try {
       migrate(db, MIGRATIONS.slice(0, 1));
       db.exec(LEVEL_1_ROWS);
-      migrate(db, MIGRATIONS.slice(0, 6));
+      migrate(db, MIGRATIONS.slice(0, at));
       const before = db.orm.all(sql`select id, url_canonical, variant_json from listing`);
       expect(before.length).toBeGreaterThan(0);
-      expect(migrate(db)).toEqual({ level: 7, applied: [7] });
+      const version = MIGRATIONS[at]?.version ?? 0;
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
       expect(db.orm.all(sql`select id, url_canonical, variant_json from listing`)).toEqual(before);
       expect(
         db.orm.all(
           sql`select id from listing where variant_pin_json is not null or variants_seen_json is not null`,
         ),
       ).toEqual([]);
-      const pin = '{"by":"default","selector":{"sku":"A"},"label":"A"}';
+      const pin = '{"by":"default","key":"sku:A","selector":{"sku":"A"},"label":"A"}';
       db.orm.run(sql`update listing set variant_pin_json = ${pin}, variants_seen_json = '{}'`);
       for (const bad of ['[]', '"x"', '{x:1}']) {
         expect(() => db.orm.run(sql`update listing set variant_pin_json = ${bad}`)).toThrow();
         expect(() => db.orm.run(sql`update listing set variants_seen_json = ${bad}`)).toThrow();
       }
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('migration tranco_list', () => {
+  // Found by name, so the test still holds if the file is renumbered when it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_tranco_list'));
+
+  it('adds an empty one-list store beside the existing stores, refusing malformed rows', () => {
+    expect(at).toBeGreaterThan(5);
+    const db = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, at));
+      db.exec(
+        "insert into domain_registration values ('example.ca',NULL,'2026-11-01T00:00:00.000Z')",
+      );
+      const version = MIGRATIONS[at]?.version ?? 0;
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+      expect(db.orm.get(sql`select count(*) as n from domain_registration`)).toEqual({ n: 1 });
+      expect(db.orm.get(sql`select count(*) as n from tranco_list`)).toEqual({ n: 0 });
+      expect(db.orm.get(sql`select count(*) as n from tranco_rank`)).toEqual({ n: 0 });
+
+      db.exec(
+        "insert into tranco_list values (1,'PY22J','2026-11-26',1000000,'2026-11-29T00:00:00.000Z')",
+      );
+      for (const row of [
+        // A second list row: the table holds one list.
+        "(2,'PY22J','2026-11-26',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'py22j','2026-11-26',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY 2J','2026-11-26',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'','2026-11-26',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','2026-11-31',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','26 November 2026',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','2026-11-26',0,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','2026-11-26',1000001,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','2026-11-26',1,'2026-11-29')",
+      ])
+        expect(() => db.exec(`insert or replace into tranco_list values ${row}`), row).toThrow();
+
+      db.exec("insert into tranco_rank values ('google.com',1),('_wildcard_.ph',5035)");
+      for (const row of [
+        "('google.com',2)",
+        "('Example.com',3)",
+        "('example.com',0)",
+        "('example.com',1000001)",
+        "('example.com',3.5)",
+        "('com',3)",
+        "('',3)",
+        `('${'a'.repeat(250)}.com',3)`,
+      ])
+        expect(() => db.exec(`insert into tranco_rank values ${row}`), row).toThrow();
+      // Keyed by domain alone: one B-tree, no rowid.
+      expect(db.orm.get(sql`select wr from pragma_table_list where name = 'tranco_rank'`)).toEqual({
+        wr: 1,
+      });
+      const plan = db.orm.all<{ detail: string }>(
+        sql`explain query plan select rank from tranco_rank where domain = 'google.com'`,
+      );
+      expect(plan.map((p) => p.detail).join(' ')).toMatch(/SEARCH tranco_rank USING PRIMARY KEY/);
     } finally {
       db.close();
     }

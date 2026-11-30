@@ -48,7 +48,7 @@ export const StoredVariantSelector = z
 export type StoredVariantSelector = z.infer<typeof StoredVariantSelector>;
 
 /**
- * `listing.variant_pin_json` (migration 0007): the variant selector every read of the listing
+ * `listing.variant_pin_json` (migration 0008): the variant selector every read of the listing
  * sends, so that a price change is never a change of variant, and where it came from. `default`:
  * neither the link nor its options named a variant and the first priced read took the plain
  * product, the cheapest (the owner's rulings of 2026-11-29); `person`: the user chose another
@@ -72,7 +72,7 @@ export const SeenVariantRecord = z.strictObject({
 });
 export type SeenVariantRecord = z.infer<typeof SeenVariantRecord>;
 
-/** `listing.variants_seen_json` (migration 0007): the variants the last read that saw several saw. */
+/** `listing.variants_seen_json` (migration 0008): the variants the last read that saw several saw. */
 export const VariantsSeen = z.strictObject({
   observedAt: Timestamp,
   /** The key of the variant that read priced, or null when it could not name it. */
@@ -105,9 +105,9 @@ export const Listing = z.strictObject({
   lastSeenAt: Timestamp,
   goneAt: Timestamp.nullable(),
   consecutiveErrors: z.int().nonnegative(),
-  /** The pinned variant (migration 0007); null or absent when there is none. */
+  /** The pinned variant (migration 0008); null or absent when there is none. */
   variantPin: VariantPin.nullable().optional(),
-  /** The variants the last read saw (migration 0007); null or absent when none was recorded. */
+  /** The variants the last read saw (migration 0008); null or absent when none was recorded. */
   variantsSeen: VariantsSeen.nullable().optional(),
 });
 export type Listing = z.infer<typeof Listing>;

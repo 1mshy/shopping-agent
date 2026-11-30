@@ -1,7 +1,11 @@
 import { defineConfig } from 'tsdown';
 
 export default defineConfig({
-  entry: { index: 'src/index.ts', 'import-country-pack': 'src/ops/import-country-pack.ts' },
+  entry: {
+    index: 'src/index.ts',
+    'import-country-pack': 'src/ops/import-country-pack.ts',
+    'import-tranco': 'src/ops/import-tranco.ts',
+  },
   format: 'esm',
   platform: 'node',
   target: 'node24.12',

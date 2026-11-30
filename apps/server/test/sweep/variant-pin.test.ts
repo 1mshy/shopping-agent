@@ -152,7 +152,7 @@ describe('the default variant is pinned at the first priced read', () => {
     expect(observationsOf(tmp.db, id)).toHaveLength(0);
   });
 
-  it('sends a stored pin, else the stored options (rows from before 0007), else no selector', async () => {
+  it('sends a stored pin, else the stored options (rows from before 0008), else no selector', async () => {
     const id = setup();
     const l = schema.listing;
     const deps = depsOf(tmp, clock, reader(readWith(undefined), readWith(undefined)), logs);

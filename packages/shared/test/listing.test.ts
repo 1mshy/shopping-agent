@@ -35,7 +35,7 @@ describe('Listing', () => {
     expectValid(Listing, { ...listing, currency: 'unknown' });
   });
 
-  it('keeps a pinned variant and the variants seen (migration 0007), each a selector that names one', () => {
+  it('keeps a pinned variant and the variants seen (migration 0008), each a selector that names one', () => {
     const pin = { by: 'default', key: 'sku:A1', selector: { sku: 'A1' }, label: 'A1 mini' };
     const seen = {
       observedAt: '2026-11-29T09:05:00.000Z',

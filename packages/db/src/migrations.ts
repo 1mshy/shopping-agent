@@ -945,14 +945,39 @@ CREATE TABLE rdap_request_start (
   },
   {
     version: 7,
-    name: '0007_listing_variant_pin',
+    name: '0007_tranco_list',
+    sql: `-- S§5.5 store trust: the operator's local copy of one Tranco top-1M list (tranco-list.eu, pay-level
+-- domains), imported offline by \`dist/import-tranco.mjs\`. The server never downloads a list. An
+-- import replaces both tables in one transaction, so a lookup sees one whole list or the one before.
+
+-- The list the ranks come from, as the operator named it: at most one row.
+CREATE TABLE tranco_list (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  list_id TEXT NOT NULL CHECK (list_id <> '' AND length(list_id) <= 16 AND list_id NOT GLOB '*[^A-Z0-9]*'),
+  list_date TEXT NOT NULL CHECK (date(list_date) IS list_date),
+  row_count INTEGER NOT NULL CHECK (row_count BETWEEN 1 AND 1000000),
+  imported_at TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', imported_at) IS imported_at)
+) STRICT;
+
+-- One row per ranked domain, keyed by domain for the store lookup: a single B-tree, no rowid.
+CREATE TABLE tranco_rank (
+  domain TEXT NOT NULL PRIMARY KEY CHECK (
+    length(domain) <= 253 AND domain GLOB '?*.?*' AND domain = lower(domain)
+  ),
+  rank INTEGER NOT NULL CHECK (rank BETWEEN 1 AND 1000000)
+) STRICT, WITHOUT ROWID;
+`,
+  },
+  {
+    version: 8,
+    name: '0008_listing_variant_pin',
     sql: `-- The variant a listing's reads select when neither its URL nor its options name one (S§5.2
 -- "Variant coupling", the owner's rulings of 2026-11-29), and the variants its last read saw
 -- (S§5.12).
 -- variant_pin_json: {"by": "default" | "person", "key": "...", "selector": {...}, "label": "..."}:
 -- the variant the first priced read took by default (the plain product), or the person's choice
 -- for a listing made to follow another variant. Written once and sent as the selector of every
--- later read. Null: no pin (rows before 0007 among them).
+-- later read. Null: no pin (rows before 0008 among them).
 ALTER TABLE listing ADD COLUMN variant_pin_json TEXT
   CHECK (variant_pin_json IS NULL OR (json_valid(variant_pin_json) AND json_type(variant_pin_json) = 'object'));
 -- variants_seen_json: {"observedAt": "...", "chosen": key | null, "seen": [{"key", "label",
