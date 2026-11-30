@@ -1,6 +1,6 @@
 import type { PageResponse } from '@agentic-dasher/fetch';
-import { parse } from 'parse5';
 import type { ReaderContext } from '../read/contract.ts';
+import { parseDocument } from '../structured/bounded-parse.ts';
 import { HTML_LIMITS } from '../structured/html.ts';
 import { attribute, type Element, visibleNodes } from '../structured/visible.ts';
 import { searchTemplate, storeUrl } from './evidence.ts';
@@ -19,16 +19,21 @@ function linkTitle(link: Element): string {
   return (label || words.join(' ')).replace(/\s+/g, ' ').trim().slice(0, 500);
 }
 
-/** Read product-shaped links from the store's result page; the product reader verifies prices later. */
+/**
+ * Read product-shaped links from the store's result page; the product reader verifies prices
+ * later. Null when the page was refused unparsed (bounded-parse.ts): that is no answer, not an
+ * answer without products.
+ */
 export function productLinks(
   page: PageResponse,
   input: StoreSearch,
   accepts = PRODUCT_PATH,
-): DirectoryCandidate[] {
+): DirectoryCandidate[] | null {
   const base = new URL(page.finalUrl);
-  const doc = parse(page.text.slice(0, HTML_LIMITS.chars));
+  const parsed = parseDocument(page.text.slice(0, HTML_LIMITS.chars));
+  if (!parsed.ok) return null;
   const found = new Map<string, DirectoryCandidate>();
-  for (const node of visibleNodes(doc, 50_000)) {
+  for (const node of visibleNodes(parsed.document, 50_000)) {
     if (!('tagName' in node) || node.tagName !== 'a') continue;
     const url = storeUrl(attribute(node, 'href') ?? '', base);
     if (!url?.pathname.startsWith(`${input.marketPrefix}/`) || !accepts.test(url.pathname))
@@ -82,5 +87,6 @@ export async function readProductLinks(
     !/^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(response.contentType ?? '')
   )
     return { kind: 'invalid_response' };
-  return { kind: 'results', candidates: productLinks(response, input, accepts) };
+  const candidates = productLinks(response, input, accepts);
+  return candidates === null ? { kind: 'invalid_response' } : { kind: 'results', candidates };
 }

@@ -1,6 +1,7 @@
 // What one read knows about the page besides the figure: the evidence packages/core needs to
 // resolve a currency and to read separators (S§5.2 "Currency resolution order"), the URLs that
-// select a variant, and the fallback title. Collected once per read; pure.
+// select a variant, and the fallback title. Collected once per read; pure. Throws when the page
+// was refused unparsed (html.ts `refused`); every reader calls this inside its guard.
 import type { PageResponse } from '@agentic-dasher/fetch';
 import type { ReadRequest } from '../read/contract.ts';
 import { type PageFacts, pageFacts } from './html.ts';
@@ -69,6 +70,9 @@ function ownHreflang(facts: PageFacts, urls: readonly string[]): string | null {
 
 function build(request: ReadRequest, page: PageResponse): PageContext {
   const facts = pageFacts(page);
+  // A page that was not parsed is not a page without data: each reader's guard turns this into a
+  // failed read that says why (guard.ts), never `not_applicable` or a price.
+  if (facts.refused !== null) throw new Error(facts.refused);
   const finalUrl = parseUrl(page.finalUrl, request.url) ?? parseUrl(request.url, '');
   const host = finalUrl?.hostname.toLowerCase() ?? '';
   const urls = [page.finalUrl, request.url];

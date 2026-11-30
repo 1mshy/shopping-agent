@@ -90,6 +90,17 @@ describe('fingerprintStore', () => {
     });
     expect(JSON.stringify(result)).not.toContain('unrelated string');
   });
+  it('knows nothing from a home page past the parse bounds, rather than that it has no markup', async () => {
+    const deep = html.replace('<body>', `<body>${'<div>'.repeat(600)}`);
+    const { result } = await run({ ...records, [base]: reply(deep) });
+    expect(result).toMatchObject({
+      productMarkup: null,
+      storefrontTrust: null,
+      searchAction: null,
+      openSearchTemplate: null,
+    });
+    expect(result.probes[0]).toEqual({ probe: 'home', outcome: 'ok' });
+  });
   it('includes robots and redirected requests in the same six exchanges', async () => {
     const { result, urls } = await run(
       {

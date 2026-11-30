@@ -35,8 +35,13 @@ export interface HomeEvidence {
   openSearchDescription: string | null;
 }
 
-export function homeEvidence(page: PageResponse, base: URL): HomeEvidence {
+/**
+ * What the home page says about the store. Null when the page was refused unparsed (html.ts
+ * `refused`): then nothing is known from it, which is not the same as a page with no markup.
+ */
+export function homeEvidence(page: PageResponse, base: URL): HomeEvidence | null {
   const facts = pageFacts(page, base);
+  if (facts.refused !== null) return null;
   const generator = facts.metas
     .filter((m) => m.key === 'generator')
     .map((m) => m.content.toLowerCase());
