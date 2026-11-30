@@ -27,6 +27,13 @@ export interface Market {
   readonly currency: MinorUnitCurrency;
   /** BCP 47 language tag. */
   readonly language: string;
+  /**
+   * The currency the user wants prices in: a store that bills in another one and offers its own
+   * switch is steered to it (S§5.2 "Currency steering", the owner's ruling of 2026-11-29). Absent:
+   * the market's `currency`. The server sets it in `userMarket` (apps/server/src/settings), where a
+   * user setting will supply it; readers ask `desiredCurrency(request)` (read/steer.ts).
+   */
+  readonly desiredCurrency?: MinorUnitCurrency;
 }
 
 /** What the store directory knows about the store before the read. Any of it may be unknown. */
@@ -103,6 +110,34 @@ export interface ReadVariants {
 /** The most variants a read lists in `ReadVariants.seen`. */
 export const MAX_SEEN_VARIANTS = 100;
 
+/**
+ * Whether and how a read was steered to the desired currency (S§5.2 "Currency steering"). Present
+ * on a read whose store stated a known currency other than the desired one; absent otherwise. A
+ * detail for logs and Diagnostics, never a figure: nothing here is converted or relabelled.
+ *
+ * - `steered`: the store's own switch was followed and the read is the steered one, which states
+ *   the desired currency itself.
+ * - `no_switch`: the store offers no switch the reader follows; the read keeps the store's own
+ *   currency.
+ * - `failed`: a switch was found and asked, or several were found, and the steered read did not
+ *   state the desired currency; the read is the one before steering, in the store's own currency.
+ */
+export interface CurrencySteering {
+  readonly desired: MinorUnitCurrency;
+  /** The currency the store stated before steering. */
+  readonly stated: MinorUnitCurrency;
+  readonly outcome: 'steered' | 'no_switch' | 'failed';
+  /**
+   * The switch: a same-origin link or GET form on the page (`switch_link`, `switch_form`), or
+   * Shopify's `?currency=` (`shopify_currency`); null when none was asked.
+   */
+  readonly via: 'switch_link' | 'switch_form' | 'shopify_currency' | null;
+  /** The switch URL asked, or null. */
+  readonly url: string | null;
+  /** Code-written. */
+  readonly detail: string;
+}
+
 export interface ReadRequest {
   /** The listing URL to read. Already through intake normalisation and the regional rewrite. */
   readonly url: string;
@@ -172,6 +207,8 @@ export interface ListingRead {
   readonly candidates: readonly RawCandidate[];
   /** The variants the reader saw and how the priced one was chosen; absent with one variant. */
   readonly variants?: ReadVariants;
+  /** Currency steering, when the store stated another currency than the desired one. */
+  readonly steering?: CurrencySteering;
 }
 
 /**

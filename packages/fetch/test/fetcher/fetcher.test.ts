@@ -649,4 +649,65 @@ describe('bindReaderGet', () => {
     expect(s.playbook.read('shop.test', 'product')?.lastOutcome).toBe('ok');
     expect(s.playbook.read('shop.test', 'api')).toMatchObject({ rung: 'api', lastOutcome: 'wall' });
   });
+
+  // Currency steering (packages/sources/src/read/steer.ts) relies on this: the store's own
+  // switch is one more reader GET on the same host, so the cookie it sets is in the host's jar
+  // when the page is read again; robots.txt and the budget apply to it like any other request.
+  it("a store's currency switch is a request like any other: robots, budget, then the host's session", async () => {
+    const SWITCH = 'https://shop.test/Common/System/SwitchCurrency.aspx?cid=CAD';
+    const PAGE = 'https://shop.test/p.html';
+    const replies = {
+      'https://shop.test/robots.txt': robotsTxt(
+        'User-agent: *\nDisallow: /Common/System/SwitchCurrency.aspx\n',
+      ),
+      [SWITCH]: {
+        status: 302,
+        headers: [
+          ['set-cookie', 'cid=CAD; expires=Sat, 29-May-2027 22:09:51 GMT; path=/'],
+          ['location', 'https://shop.test/'],
+        ],
+      },
+      'https://shop.test/': ok(),
+      [PAGE]: ok(),
+    } satisfies PageScript['replies'];
+    const budget = createRequestBudget(3);
+    const bind = (s: ReturnType<typeof setup>) =>
+      bindReaderGet(s.fetcher, {
+        pageKind: 'product',
+        deadline: T0 + HOUR,
+        signal: new AbortController().signal,
+        budget,
+      });
+
+    const respecting = setup({ mode: 'respect', replies });
+    const refused = bind(respecting)({ url: SWITCH, rung: 'http', referer: PAGE });
+    await respecting.clock.runAll();
+    expect((await refused).outcome).toEqual({
+      kind: 'refused_by_policy',
+      rung: 'http',
+      reason: 'robots',
+    });
+    // robots.txt was asked (one request of the budget); the switch was not.
+    expect(respecting.net.exchanges.map((e) => e.url)).toEqual(['https://shop.test/robots.txt']);
+    expect(budget.remaining).toBe(2);
+
+    const ignoring = setup({ mode: 'ignore', replies });
+    const get = bind(ignoring);
+    const switched = get({ url: SWITCH, rung: 'http', referer: PAGE });
+    await ignoring.clock.runAll();
+    expect((await switched).outcome.kind).toBe('ok');
+    const again = get({ url: PAGE, rung: 'http' });
+    await ignoring.clock.runAll();
+    expect((await again).outcome.kind).toBe('ok');
+    expect(budget.remaining).toBe(0);
+    const sent = ignoring.net.hops.map((h) => [
+      h.url,
+      h.headers.find(([name]) => name === 'cookie')?.[1] ?? null,
+    ]);
+    expect(sent).toEqual([
+      [SWITCH, null],
+      ['https://shop.test/', 'cid=CAD'],
+      [PAGE, 'cid=CAD'],
+    ]);
+  });
 });

@@ -37,6 +37,14 @@
 // with the figures as candidates. A Markets presentment price is the shop's own price for that
 // market, not a conversion (owner's ruling of 2026-11-23).
 //
+// Steering (S§5.2 "Currency steering", the owner's ruling of 2026-11-29). A read whose stated
+// currency is known and is not the desired one (`desiredCurrency`: the market's, until the user
+// sets one) is made once more with Shopify's own `?currency=<desired>` on the same `.js`, `.json`
+// and `/cart.js` URLs, under the same market prefix and with the same evidence rules. That read
+// stands only when Shopify then states the desired currency; any other end (another currency, no
+// statement, a refusal, another market) leaves the first read standing, with `steering` saying why.
+// Never a relabel: the figure is always the one Shopify answered beside the currency it stated.
+//
 // Variants. The selector's variant, else the one `?variant=` names. With neither and several
 // variants, the plain product by default (S§5.2, the owner's rulings of 2026-11-29): the cheapest
 // `.js` integer (every variant of one answer is in the same market's currency) among the available
@@ -48,6 +56,7 @@
 import { marketResultUrl, minorUnitExponent } from '@agentic-dasher/core';
 import type { MinorUnitCurrency, RawCandidate } from '@agentic-dasher/shared';
 import type {
+  CurrencySteering,
   EndpointReader,
   ReaderContext,
   ReaderOutcome,
@@ -55,6 +64,7 @@ import type {
   ReadVariants,
   VariantSelector,
 } from '../read/contract.ts';
+import { desiredCurrency } from '../read/steer.ts';
 import { urlNamesVariant } from '../structured/urls.ts';
 import {
   type Amount,
@@ -152,11 +162,14 @@ export function parseShopifyProductUrl(raw: string): ShopifyProductUrl | null {
   };
 }
 
+interface Endpoints {
+  readonly product: string;
+  readonly view: string;
+  readonly cart: string;
+}
+
 /** The `.js`, `.json` and `/cart.js` URLs under the market the read must use. */
-function endpoints(
-  parsed: ShopifyProductUrl,
-  request: ReadRequest,
-): { product: string; view: string; cart: string } {
+function endpoints(parsed: ShopifyProductUrl, request: ReadRequest): Endpoints {
   const pinnedRaw = request.store?.marketPrefix ?? '';
   const pinned = typeof pinnedRaw === 'string' && PINNED_PREFIX.test(pinnedRaw) ? pinnedRaw : '';
   const tail = `/products/${encodeURIComponent(parsed.handle)}`;
@@ -441,10 +454,72 @@ function firstAvailable(variants: readonly JsonObject[]): number | null {
   return i < 0 ? null : i;
 }
 
+/** The endpoint URLs with Shopify's `?currency=<code>` added: the same market, steered. */
+function withCurrency(urls: Endpoints, code: MinorUnitCurrency): Endpoints {
+  const add = (raw: string) => {
+    const url = new URL(raw);
+    url.searchParams.set('currency', code);
+    return url.href;
+  };
+  return { product: add(urls.product), view: add(urls.view), cart: add(urls.cart) };
+}
+
+/**
+ * One read of the product, through the `.js` (and the currency follow-ups) of `urls`; then, when
+ * the platform states a known currency other than the desired one, the same read once more under
+ * `?currency=<desired>`, which stands only when Shopify then states the desired currency itself
+ * (S§5.2 "Currency steering", the owner's ruling of 2026-11-29). A Markets presentment price is the
+ * shop's own price for that market (owner's ruling of 2026-11-23); the market prefix is kept, and
+ * an answer redirected to another market is refused as before. Otherwise the first read stands,
+ * in the currency Shopify stated, with `steering` saying why.
+ */
 async function read(request: ReadRequest, context: ReaderContext): Promise<ReaderOutcome> {
   const parsed = parseShopifyProductUrl(request.url);
   if (parsed === null) return notApplicable();
   const urls = endpoints(parsed, request);
+  const first = await readFrom(request, context, parsed, urls);
+  const desired = desiredCurrency(request);
+  if (first.kind !== 'read') return first;
+  const stated = first.read.currency;
+  if (stated === 'unknown' || stated === desired) return first;
+
+  const steeredUrls = withCurrency(urls, desired);
+  const steering = (outcome: 'steered' | 'failed', detail: string): CurrencySteering => ({
+    desired,
+    stated,
+    outcome,
+    via: 'shopify_currency',
+    url: steeredUrls.product,
+    detail,
+  });
+  const second = await readFrom(request, context, parsed, steeredUrls);
+  if (second.kind === 'read' && second.read.currency === desired) {
+    return {
+      kind: 'read',
+      read: {
+        ...second.read,
+        steering: steering('steered', `Shopify states ${desired} under ?currency=${desired}`),
+      },
+    };
+  }
+  const why =
+    second.kind === 'read'
+      ? `Shopify still states ${second.read.currency} under ?currency=${desired}`
+      : second.kind === 'no_read'
+        ? `the .js under ?currency=${desired} did not read: ${second.reason}: ${second.detail}`
+        : `the .js under ?currency=${desired} answered nothing of its kind`;
+  return {
+    kind: 'read',
+    read: { ...first.read, steering: steering('failed', why.slice(0, 300)) },
+  };
+}
+
+async function readFrom(
+  request: ReadRequest,
+  context: ReaderContext,
+  parsed: ShopifyProductUrl,
+  urls: Endpoints,
+): Promise<ReaderOutcome> {
   const result = await safeGet(() => context.get({ url: urls.product, rung: 'api' }));
   if ('thrown' in result) return thrownFailure('shopify product .js: the request threw');
   const answer = fetched(result, 'shopify product .js', true);

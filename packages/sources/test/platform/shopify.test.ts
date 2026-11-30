@@ -299,7 +299,10 @@ describe('shopifyReader.read: currency', () => {
     expect(read.sticker).toBe(22880);
     expect(read.variant).toEqual({});
     expect(read.identifiers.sku).toBe('TE-V1R-AD2');
-    expect(sent).toHaveLength(1);
+    // The cookie answered the currency: no follow-up. The one more request is the steering to the
+    // market's CAD (S§5.2 "Currency steering"), which this store does not answer: JPY stands.
+    expect(sent.map((s) => s.url)).toEqual([`${AVIOT}.js`, `${AVIOT}.js?currency=CAD`]);
+    expect(read.steering).toMatchObject({ desired: 'CAD', stated: 'JPY', outcome: 'failed' });
   });
 
   it('with no cookie, the .json view states the currency beside a price that agrees with .js', async () => {
@@ -311,7 +314,13 @@ describe('shopifyReader.read: currency', () => {
     const read = expectRead(await shopifyReader.read(request(AVIOT), context));
     expect(read.currency).toBe('JPY');
     expect(read.sticker).toBe(22880);
-    expect(sent.map((s) => s.url)).toEqual([`${AVIOT}.js`, `${AVIOT}.json`]);
+    // Then the steering to CAD, unanswered here (S§5.2 "Currency steering").
+    expect(sent.map((s) => s.url)).toEqual([
+      `${AVIOT}.js`,
+      `${AVIOT}.json`,
+      `${AVIOT}.js?currency=CAD`,
+    ]);
+    expect(read.steering?.outcome).toBe('failed');
   });
 
   it('a .json view whose price disagrees with .js is not believed, and /cart.js is not asked', async () => {
