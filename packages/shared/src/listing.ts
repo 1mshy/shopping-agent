@@ -49,13 +49,15 @@ export type StoredVariantSelector = z.infer<typeof StoredVariantSelector>;
 
 /**
  * `listing.variant_pin_json` (migration 0007): the variant selector every read of the listing
- * sends, so that a price change is never a change of variant, and where it came from. `link`: the
- * pasted link's own `?variant=` or `?sku=`; `default`: neither the link nor the options named one
- * and the first priced read took the cheapest (the owner's ruling of 2026-11-29); `person`: the
- * user chose another variant the last read saw, and a new listing was made for it.
+ * sends, so that a price change is never a change of variant, and where it came from. `default`:
+ * neither the link nor its options named a variant and the first priced read took the plain
+ * product, the cheapest (the owner's rulings of 2026-11-29); `person`: the user chose another
+ * variant the last read saw, and a listing of its own follows it.
  */
 export const VariantPin = z.strictObject({
-  by: z.enum(['link', 'default', 'person']),
+  by: z.enum(['default', 'person']),
+  /** The variant's key as the reader gave it (`sku:…`, `id:…`): what the pin is compared by. */
+  key: z.string().min(1).max(600),
   selector: StoredVariantSelector,
   /** How the store names the variant: page text, shown as data. */
   label: z.string().min(1).max(200),

@@ -39,6 +39,7 @@ import {
   type ReadFailureCause,
   type StorePlatform,
   VariantPin,
+  type VariantsSeen,
 } from '@agentic-dasher/shared';
 import {
   type EndpointReader,
@@ -419,15 +420,25 @@ async function runCheck(
   // the history of one variant, and a default taken now could be another one (a variant the store
   // added, or a pin that could not be kept), so that read fails as `variant_not_found` instead.
   let pin: VariantPin | null = null;
+  // The variants a refused default saw, none of them tracked: recorded with the failed read so
+  // the person can choose one (S§5.12).
+  let refusedSeen: VariantsSeen | null = null;
   if (result.kind === 'read' && result.read.variants?.byDefault === true) {
     const chosen = result.read.variants.chosen;
     const parsed =
       chosen === null
         ? null
-        : VariantPin.safeParse({ by: 'default', selector: chosen.selector, label: chosen.label });
+        : VariantPin.safeParse({
+            by: 'default',
+            key: chosen.key,
+            selector: chosen.selector,
+            label: chosen.label,
+          });
     const history = latestObservation(db, listingId) !== undefined;
     if (parsed?.success && !history && claim.listing.variantPin == null) pin = parsed.data;
     else {
+      const seen = seenOf(result.read, at);
+      refusedSeen = seen === null ? null : { ...seen, chosen: null };
       result = {
         kind: 'failed',
         reason: 'variant_not_found',
@@ -612,7 +623,19 @@ async function runCheck(
       resumed,
     );
   }
-  return failed(deps, claim, check, result, result.reason, at, atMs, interval, later, resumed);
+  return failed(
+    deps,
+    claim,
+    check,
+    result,
+    result.reason,
+    at,
+    atMs,
+    interval,
+    later,
+    resumed,
+    refusedSeen,
+  );
 }
 
 /** 4b: a failed read (see the header). */
@@ -627,6 +650,8 @@ function failed(
   interval: number,
   later: (base: number) => string,
   resumed: WatchEvaluation[],
+  /** The variants a refused default saw (4a'), recorded so the person can choose one. */
+  seen: VariantsSeen | null = null,
 ): CheckResult {
   const { db } = deps;
   const log = deps.logger ?? stderrLogger;
@@ -638,7 +663,11 @@ function failed(
     const firstErrorAt = check.firstErrorAt ?? at;
     const nextCheckAt = later(atMs + errorBackoff(errors, interval));
     const l = schema.listing;
-    db.orm.update(l).set({ consecutiveErrors: errors }).where(eq(l.id, listingId)).run();
+    db.orm
+      .update(l)
+      .set({ consecutiveErrors: errors, ...(seen !== null ? { variantsSeen: seen } : {}) })
+      .where(eq(l.id, listingId))
+      .run();
     const lc = schema.listingCheck;
     db.orm
       .update(lc)

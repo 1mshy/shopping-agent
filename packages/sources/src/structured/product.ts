@@ -25,11 +25,13 @@
 // 4. Units of several unrelated products are `multiple_prices`. Otherwise, when neither the
 //    selector nor the URL names a variant (`urlNamesVariant`: no variant parameter, no WooCommerce
 //    attribute, no parameter named like a unit's option), the plain product is taken by default
-//    (S§5.2, the owner's ruling of 2026-11-29): the cheapest unit, every unit stating one price in
-//    one currency, between equal prices the first on the page. It must be selectable on its own by
-//    a SKU, a variant id, a code or its options, which the read reports (`ReadVariants`) so the
-//    caller pins it. A range, a unit with no one price, several currencies, a converted figure
-//    (`converted_currency`) or an unnameable cheapest unit give no default: `variant_not_found`.
+//    (S§5.2, the owner's rulings of 2026-11-29; `defaultChoice`): among the store's own new units
+//    (new or no condition stated, one seller), the cheapest of those in stock or stating when they
+//    are back (with none, of all of them), each stating one price, in one currency; between equal
+//    prices the first on the page. It must be selectable on its own by a SKU, a variant id, a code
+//    or its options, which the read reports (`ReadVariants`) so the caller pins it. A range, a
+//    competing unit with no one price, several currencies or sellers, no new unit, a converted
+//    figure (`converted_currency`) or an unnameable cheapest unit give no default.
 //    The first variant or the in-stock one is never the answer, and a requested variant is never
 //    priced from another.
 // 5. The chosen units must state exactly one distinct price between them (Offer.price and every
@@ -53,7 +55,7 @@ import {
   type SeenVariant,
   type VariantSelector,
 } from '../read/contract.ts';
-import { cheapestVariant, seenVariant } from '../read/variants.ts';
+import { cheapestVariant, distinctNames, seenVariant } from '../read/variants.ts';
 import type { JsonValue } from './json.ts';
 import { figureText, readAmountIn, readPrice, textKey } from './money.ts';
 import {
@@ -121,6 +123,8 @@ interface OfferFacts {
   readonly references: readonly Slot[];
   readonly specs: readonly Node[];
   readonly declared: string | null;
+  /** Who the offer states sells it (a seller's url, @id or name, lower case); empty when none. */
+  readonly sellers: readonly string[];
 }
 
 interface Unit {
@@ -445,7 +449,22 @@ function offerFacts(o: Node, input: ProductInput): OfferFacts {
       if (high !== undefined) bounds.push({ raw: high, declared });
     }
   }
-  return { node: o, prices, bounds, references, specs, declared };
+  return { node: o, prices, bounds, references, specs, declared, sellers: sellersOf(o, input) };
+}
+
+/** The sellers an offer names: each by its url, else @id, else name, lower case. */
+function sellersOf(o: Node, input: ProductInput): string[] {
+  const out: string[] = [];
+  for (const v of list(prop(o, 'seller'), 10)) {
+    const d = input.index.deref(v);
+    const key = isNode(d)
+      ? (single(prop(d, 'url')) ??
+        single(prop(d, '@id')) ??
+        cleanText(single(prop(d, 'name')), 200))
+      : scalar(d);
+    if (key !== null) out.push(key.trim().toLowerCase());
+  }
+  return distinct(out);
 }
 
 function canonical(text: string): string {
@@ -666,10 +685,20 @@ function choose(units: readonly Unit[], ctx: PageContext): Choice {
 }
 
 /**
- * Step 4 of the header: the default variant (S§5.2, the owner's ruling of 2026-11-29). The cheapest
- * unit, every unit stating one price in one currency; between equal prices the first on the page
- * (schema.org states no default variant). It must have an id, SKU, code or options that select it
- * and no other unit, so the caller can pin it. Otherwise `variant_not_found`, as before the ruling.
+ * Step 4 of the header: the default variant (S§5.2, the owner's rulings of 2026-11-29).
+ *
+ * 1. The plain product is the store's own new item: only units whose every offer is new or states
+ *    no condition take part (a refurbished, used or open-box offer never does), and those must all
+ *    be sold by one seller, the store (every offer naming the same seller, or none naming one).
+ *    Offers of several sellers (a marketplace's AggregateOffer) cannot be settled: no default.
+ * 2. Of those, the units in stock or stating when they are back (`availabilityStarts` on an offer
+ *    that is not in stock) compete; with none, all of them do (the orchestrator's reading of the
+ *    ruling). Unknown availability is not in stock.
+ * 3. The cheapest of the competing units, each stating one price, all of the store's new units in
+ *    one currency; between equal prices the first on the page (schema.org states no default
+ *    variant). It must have an id, SKU, code or options that select it and no other unit, so the
+ *    caller can pin it. A converted figure on any unit is `converted_currency`; anything else that
+ *    fails is `variant_not_found`, as before the ruling.
  */
 function defaultChoice(units: readonly Unit[], ctx: PageContext, unselected: string): Choice {
   const none = (why: string): Choice => ({
@@ -690,18 +719,63 @@ function defaultChoice(units: readonly Unit[], ctx: PageContext, unselected: str
       };
     }
   }
-  const currencies = new Set(prices.flatMap((p) => (p.kind === 'price' ? [p.currency] : [])));
+  const eligible = units.flatMap((u, i) => (isPlainItem(u) ? [i] : []));
+  if (eligible.length === 0) return none('none of them is a new item of the store');
+  const sellers = new Set(eligible.flatMap((i) => sellerKeys(units[i] as Unit)));
+  if (sellers.size > 1) return none('they are sold by more than one seller');
+  const own = eligible.map((i) => prices[i] as UnitPrice);
+  const currencies = new Set(own.flatMap((p) => (p.kind === 'price' ? [p.currency] : [])));
   if (currencies.size > 1) return none('they are priced in more than one currency');
   const cheapest = cheapestVariant(
-    prices.map((p) => (p.kind === 'price' ? BigInt(p.minor) : null)),
+    own.map((p) => (p.kind === 'price' ? BigInt(p.minor) : null)),
     null,
+    eligible.map((i) => isReady(units[i] as Unit)),
   );
   if (!cheapest.ok) return none(cheapest.detail);
-  const unit = units[cheapest.index] as Unit;
+  const unit = units[eligible[cheapest.index] as number] as Unit;
   if (pinOf(unit, units) === null) {
     return none('the cheapest has no id, SKU, code or options of its own to track it by');
   }
   return { kind: 'chosen', units: [unit], matchedId: null, byDefault: true };
+}
+
+/** The condition each offer of a unit states (offer, then variant, then product), or null. */
+function statedConditions(u: Unit): (string | null)[] {
+  const fallback =
+    (u.variant === null ? null : single(prop(u.variant, 'itemCondition'))) ??
+    (u.itemOffered === null ? null : single(prop(u.itemOffered, 'itemCondition'))) ??
+    single(prop(u.main, 'itemCondition'));
+  if (u.offers.length === 0) return [fallback];
+  return u.offers.map((o) => single(prop(o.node, 'itemCondition')) ?? fallback);
+}
+
+/** Every offer of the unit is new, or states no condition. */
+function isPlainItem(u: Unit): boolean {
+  return statedConditions(u).every((c) => c === null || conditionOf(c) === 'new');
+}
+
+/** The sellers a unit's offers name ('' for an offer naming none). */
+function sellerKeys(u: Unit): string[] {
+  if (u.offers.length === 0) return [''];
+  return distinct(u.offers.flatMap((o) => (o.sellers.length === 0 ? [''] : o.sellers)));
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+/**
+ * In stock, or not in stock and stating when it is back: every offer has a readable
+ * `availabilityStarts` date (any date; a reader has no clock to call it past).
+ */
+function isReady(u: Unit): boolean {
+  if (availabilityAcross([u]) === 'in') return true;
+  return (
+    u.offers.length > 0 &&
+    u.offers.every((o) => {
+      if (availabilityOf(single(prop(o.node, 'availability'))) === 'in') return false;
+      const starts = single(prop(o.node, 'availabilityStarts'));
+      return starts !== null && DATE.test(starts) && Number.isFinite(Date.parse(starts));
+    })
+  );
 }
 
 type UnitPrice =
@@ -780,14 +854,15 @@ function variantsRead(units: readonly Unit[], choice: Choice): ReadVariants | un
   const real = units.filter((u) => !u.rangeOnly);
   if (real.length < 2 || new Set(real.map((u) => u.main)).size > 1) return undefined;
   const only = choice.units.length === 1 ? choice.units[0] : undefined;
+  const labels = real.map(unitLabel);
   const seen: SeenVariant[] = [];
   let chosen: SeenVariant | null = null;
   for (const u of real) {
     const listed = seen.length < MAX_SEEN_VARIANTS;
     if (!listed && u !== only) continue;
     const sel = pinOf(u, real);
-    const s = sel === null ? null : seenVariant(sel, unitLabel(u));
-    if (s === null) continue;
+    const s = sel === null ? null : distinctNames([seenVariant(sel, unitLabel(u))], labels)[0];
+    if (s === null || s === undefined) continue;
     if (listed) seen.push(s);
     if (u === only) chosen = s;
   }

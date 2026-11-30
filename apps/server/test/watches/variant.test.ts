@@ -11,14 +11,23 @@ import {
   openDatabase,
   schema,
 } from '@agentic-dasher/db';
+import type { PageResult } from '@agentic-dasher/fetch';
 import type {
   VariantsSeen,
   WatchDetail,
   WatchListingView,
   WatchView,
 } from '@agentic-dasher/shared';
-import { eq } from 'drizzle-orm';
+import {
+  type EndpointReader,
+  type ReaderContext,
+  readListing,
+  shopifyReader,
+} from '@agentic-dasher/sources';
+import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CODE_ONLY_VERSIONS, identityOf } from '../../src/sweep/identity.ts';
+import { selectorOf } from '../../src/sweep/rows.ts';
 import {
   createWatchRoutes,
   createWatchService,
@@ -87,12 +96,52 @@ function pinnedByDefault(url: string): void {
   db.orm
     .update(schema.listing)
     .set({
-      variantPin: { by: 'default', selector: { sku: 'A1' }, label: 'A1 mini' },
+      variantPin: { by: 'default', key: 'sku:A1', selector: { sku: 'A1' }, label: 'A1 mini' },
       variantsSeen: SEEN,
     })
     .where(eq(schema.listing.urlCanonical, url))
     .run();
 }
+
+/** One page answer for every request the ladder makes. */
+function answering(
+  body: string,
+  finalUrl: string,
+  extra: { readonly setCookies?: readonly string[] } = {},
+): ReaderContext {
+  const result: PageResult = {
+    outcome: { kind: 'ok', rung: 'http' },
+    response: {
+      status: 200,
+      finalUrl,
+      headers: { 'content-type': 'text/html' },
+      setCookies: [],
+      contentType: 'text/html',
+      body: new TextEncoder().encode(body),
+      text: body,
+      ...extra,
+    },
+  };
+  return { get: async () => result, now: () => T0 };
+}
+
+/** The read the sweep would make of the listing intake stored for `url`. */
+async function readStored(
+  url: string,
+  context: ReaderContext,
+  readers: readonly EndpointReader[] = [],
+) {
+  const row = listingOf(url);
+  if (row === undefined) throw new Error(`no listing for ${url}`);
+  return readListing(
+    { url: row.urlCanonical, market: CA, store: null, variant: selectorOf(row) },
+    readers,
+    context,
+  );
+}
+
+const ld = (value: object) =>
+  `<html><head><script type="application/ld+json">${JSON.stringify(value)}</script></head></html>`;
 
 describe('intake stores only what selects a variant', () => {
   it('a plain link stores no options and no selector', async () => {
@@ -101,23 +150,79 @@ describe('intake stores only what selects a variant', () => {
     expect(listingOf(PAGE)?.variant).toEqual({});
   });
 
-  it("a link's variant id and SKU are its selector; other parameters are not options", async () => {
+  it('variant-naming and tracking parameters are no options; any other parameter is one', async () => {
     const url = `${PAGE}?_pos=1&color=Red&sku=A1-SKU&srsltid=abc&variant=42`;
     await watchOf(`${PAGE}?variant=42&sku=A1-SKU&color=Red&srsltid=abc&_pos=1&utm_source=x`);
-    expect(listingOf(url)?.variant).toEqual({});
-    expect(listingOf(url)?.variantPin).toEqual({
-      by: 'link',
-      selector: { variantId: '42', sku: 'A1-SKU' },
-      label: '42',
-    });
-  });
-
-  it('`id`, `pid` and a parameter with two values select nothing at intake', async () => {
+    expect(listingOf(url)?.variant).toEqual({ color: 'Red' });
+    expect(listingOf(url)?.variantPin).toBeNull();
     for (const query of ['?id=7', '?pid=7', '?variant=1&variant=2']) {
       await watchOf(`${PAGE}${query}`);
       expect(listingOf(`${PAGE}${query}`)?.variant).toEqual({});
       expect(listingOf(`${PAGE}${query}`)?.variantPin).toBeNull();
     }
+  });
+
+  it('a link with ?variant= selects at least what its URL selects: offers named only by SKU', async () => {
+    const url = 'https://shop.example.ca/products/widget?variant=42';
+    await watchOf(url);
+    const page = ld({
+      '@type': 'Product',
+      name: 'Widget',
+      offers: [
+        { '@type': 'Offer', sku: '41', price: '10.00', priceCurrency: 'CAD' },
+        { '@type': 'Offer', sku: '42', price: '20.00', priceCurrency: 'CAD' },
+      ],
+    });
+    const result = await readStored(url, answering(page, url));
+    expect(result.kind === 'read' && result.read.sticker).toBe(2000);
+  });
+
+  it('a link with ?color=Red reads the red variant (JSON-LD and Shopify)', async () => {
+    const url = 'https://shop.example.ca/products/tee?color=Red';
+    await watchOf(`${url}&srsltid=abc`);
+    const stored = `${url}&srsltid=abc`;
+    expect(listingOf(stored)?.variant).toEqual({ color: 'Red' });
+    const group = ld({
+      '@type': 'ProductGroup',
+      name: 'Tee',
+      variesBy: 'https://schema.org/color',
+      hasVariant: [
+        {
+          '@type': 'Product',
+          sku: 'T-B',
+          color: 'Blue',
+          offers: { price: '10.00', priceCurrency: 'CAD' },
+        },
+        {
+          '@type': 'Product',
+          sku: 'T-R',
+          color: 'Red',
+          offers: { price: '20.00', priceCurrency: 'CAD' },
+        },
+      ],
+    });
+    const jsonLd = await readStored(stored, answering(group, stored));
+    expect(jsonLd.kind === 'read' && jsonLd.read.sticker).toBe(2000);
+    const shop = 'https://shopify.example.ca/products/tee?color=Red';
+    await watchOf(shop);
+    const js = JSON.stringify({
+      id: 1,
+      title: 'Tee',
+      handle: 'tee',
+      options: [{ name: 'Color' }],
+      variants: [
+        { id: 11, title: 'Blue', option1: 'Blue', available: true, price: 1000 },
+        { id: 12, title: 'Red', option1: 'Red', available: true, price: 2000 },
+      ],
+    });
+    const shopify = await readStored(
+      shop,
+      answering(js, 'https://shopify.example.ca/products/tee.js', {
+        setCookies: ['cart_currency=CAD; path=/'],
+      }),
+      [shopifyReader],
+    );
+    expect(shopify.kind === 'read' && shopify.read.sticker).toBe(2000);
   });
 });
 
@@ -164,6 +269,38 @@ describe('the listing view names the variant tracked', () => {
     const detail = (await call('GET', `/watches/${w.id}`)).json as unknown as WatchDetail;
     expect(detail.listings[0]?.variant).toBeNull();
   });
+
+  it('a pin is matched to the variants seen by key, whatever fields its selector carries', async () => {
+    const w = await watchOf(PAGE);
+    db.orm
+      .update(schema.listing)
+      .set({
+        variantPin: {
+          by: 'person',
+          key: 'id:42',
+          selector: { variantId: '42', sku: 'X' },
+          label: 'A1 mini Combo',
+        },
+        variantsSeen: {
+          observedAt: SEEN.observedAt,
+          chosen: null,
+          seen: [
+            { key: 'id:41', label: 'A1 mini', selector: { variantId: '41' } },
+            { key: 'id:42', label: 'A1 mini Combo', selector: { variantId: '42' } },
+          ],
+        },
+      })
+      .where(eq(schema.listing.urlCanonical, PAGE))
+      .run();
+    const detail = (await call('GET', `/watches/${w.id}`)).json as unknown as WatchDetail;
+    expect(detail.listings[0]?.variant).toMatchObject({
+      label: 'A1 mini Combo',
+      choices: [{ key: 'id:41', label: 'A1 mini' }],
+    });
+    const id = listingOf(PAGE)?.id;
+    const r = await call('POST', `/watches/${w.id}/listings/${id}/variant`, { key: 'id:42' });
+    expect(r.status).toBe(400);
+  });
 });
 
 describe('switching to another variant', () => {
@@ -178,7 +315,8 @@ describe('switching to another variant', () => {
     expect(r.status).toBe(200);
     const view = r.json.listing as WatchListingView;
     const address = `${PAGE}#variant=sku%3ACOMBO`;
-    expect(view).toMatchObject({ url: address, role: 'tracked', addedBy: 'user' });
+    // The link shown is the page itself: the address is only the listing's own key.
+    expect(view).toMatchObject({ url: PAGE, role: 'tracked', addedBy: 'user' });
     expect(view.variant).toEqual({
       label: 'A1 mini Combo',
       chosenBy: 'person',
@@ -187,7 +325,12 @@ describe('switching to another variant', () => {
     });
     expect(listingOf(address)).toMatchObject({
       variant: {},
-      variantPin: { by: 'person', selector: { sku: 'COMBO' }, label: 'A1 mini Combo' },
+      variantPin: {
+        by: 'person',
+        key: 'sku:COMBO',
+        selector: { sku: 'COMBO' },
+        label: 'A1 mini Combo',
+      },
       currency: 'unknown',
     });
     // The old listing keeps its pin and its history, and is no longer followed by this watch.
@@ -206,7 +349,7 @@ describe('switching to another variant', () => {
     expect(due).toBe(before + 1);
   });
 
-  it('switching back follows the listing already made for that variant again', async () => {
+  it('switching back to the variant the original listing tracks follows that listing again', async () => {
     const w = await watchOf(PAGE);
     pinnedByDefault(PAGE);
     const old = listingOf(PAGE);
@@ -219,12 +362,54 @@ describe('switching to another variant', () => {
     });
     expect(back.status).toBe(200);
     const a1 = back.json.listing as WatchListingView;
-    expect(a1.url).toBe(`${PAGE}#variant=sku%3AA1`);
+    expect(a1).toMatchObject({ listingId: old?.id, url: PAGE, role: 'tracked' });
     const again = await call('POST', `/watches/${w.id}/listings/${a1.listingId}/variant`, {
       key: 'sku:COMBO',
     });
     expect((again.json.listing as WatchListingView).listingId).toBe(combo.listingId);
-    expect(db.orm.select().from(schema.listing).all()).toHaveLength(3);
+    expect(db.orm.select().from(schema.listing).all()).toHaveLength(2);
+    const roles = db.orm.select().from(schema.watchListing).all();
+    expect(roles.map((l) => [l.listingId, l.role])).toEqual([
+      [old?.id, 'excluded'],
+      [combo.listingId, 'tracked'],
+    ]);
+  });
+
+  it("a person's verdict on one variant's listing is not another variant's", async () => {
+    const w = await watchOf(PAGE);
+    pinnedByDefault(PAGE);
+    const old = listingOf(PAGE);
+    const r = await call('POST', `/watches/${w.id}/listings/${old?.id}/variant`, {
+      key: 'sku:COMBO',
+    });
+    const combo = r.json.listing as WatchListingView;
+    // After their first reads both listings carry the product's title (Shopify gives one title).
+    db.orm.update(schema.listing).set({ title: 'Bambu Lab A1 mini' }).run();
+    // "Wrong match" on the A1 mini listing the watch no longer follows.
+    expect(
+      (await call('POST', `/watches/${w.id}/listings/${old?.id}/wrong-match`, {})).status,
+    ).toBe(200);
+    const watch = db.orm.select().from(schema.watch).where(eq(schema.watch.id, w.id)).get();
+    const link = db.orm
+      .select()
+      .from(schema.watchListing)
+      .where(
+        and(
+          eq(schema.watchListing.watchId, w.id),
+          eq(schema.watchListing.listingId, combo.listingId),
+        ),
+      )
+      .get();
+    const listing = db.orm
+      .select()
+      .from(schema.listing)
+      .where(eq(schema.listing.id, combo.listingId))
+      .get();
+    const store = db.orm.select().from(schema.store).get();
+    if (!watch || !link || !listing || !store) throw new Error('rows missing');
+    expect(
+      identityOf(db, { watch, link, listing, store, versions: CODE_ONLY_VERSIONS }),
+    ).toMatchObject({ confirmed: true, markedWrong: false });
   });
 
   it('refuses a variant the last read did not see, the one already tracked, and an archived watch', async () => {

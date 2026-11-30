@@ -38,12 +38,13 @@
 // market, not a conversion (owner's ruling of 2026-11-23).
 //
 // Variants. The selector's variant, else the one `?variant=` names. With neither and several
-// variants, the plain product by default (S§5.2, the owner's ruling of 2026-11-29): the cheapest
-// `.js` integer (every variant of one answer is in the same market's currency), between equal
+// variants, the plain product by default (S§5.2, the owner's rulings of 2026-11-29): the cheapest
+// `.js` integer (every variant of one answer is in the same market's currency) among the available
+// variants (the payload states no restock date; with none available, among all), between equal
 // prices the first available variant (the page's own default, `selected_or_first_available_variant`),
 // then the store's order. Never when the URL names a variant another way (`?id=`, `?sku=`, an
-// option-named parameter) or a variant's price does not read: `variant_not_found`, as before. The
-// read names the variant priced and every variant by its id, so the caller can pin the default.
+// option-named parameter) or a competing variant's price does not read: `variant_not_found`, as
+// before. The read names the variant priced and every variant by its id, so the caller can pin it.
 import { marketResultUrl, minorUnitExponent } from '@agentic-dasher/core';
 import type { MinorUnitCurrency, RawCandidate } from '@agentic-dasher/shared';
 import type {
@@ -484,12 +485,15 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
       index,
     );
   } else if (selection.unselected === true) {
-    // Neither the selector nor `?variant=` names one: the plain product, the cheapest (S§5.2).
+    // Neither the selector nor `?variant=` names one: the plain product, the cheapest available
+    // variant (S§5.2). The `.js` payload states no restock date, so a sold-out variant never
+    // competes while one is available.
     const chosen = defaultSelection(
       variants.map((v) => ({
         amount: defaultAmount(v),
         selector: variantSelector(v),
         label: variantLabel(v, names),
+        ready: asBoolean(getField(v, 'available')) === true,
       })),
       firstAvailable(variants),
       urlNamesVariant(

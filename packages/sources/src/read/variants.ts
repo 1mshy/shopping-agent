@@ -1,13 +1,18 @@
-// What every reader shares for the default variant (S§5.2 "Variant coupling", the owner's ruling
+// What every reader shares for the default variant (S§5.2 "Variant coupling", the owner's rulings
 // of 2026-11-29: "a plain product URL means the plain product, the one with no addons and usually
-// lowest price"): naming a variant so a later read selects exactly it, and taking the cheapest.
+// lowest price", and "in-stock variants win, unless a sold-out variant states an ETA for coming back
+// in stock"): naming a variant so a later read selects exactly it, and taking the cheapest.
 //
 // The default, precisely: only when neither the selector nor the URL names a variant (the readers
-// check that first), and only when every variant states one price, all in one currency, compared
-// as exact integers. The cheapest wins; between equal prices, the store's own default variant when
-// the store states one and it is among them, else the first in the store's order. Availability
-// plays no part. A range, a variant with no price, prices in several currencies, or a cheapest
-// variant with nothing to name it by give no default: the read stays `variant_not_found`.
+// check that first). The candidates are the variants that are in stock and the sold-out ones that
+// state when they are back (a reader that sees no such date treats a sold-out variant as having
+// none); unknown availability is not in stock. With no candidate at all, every variant competes
+// (the orchestrator's reading of the ruling, open to the owner). Among those that compete, every
+// one must state one price, all in one currency, compared as exact integers. The cheapest wins;
+// between equal prices, the store's own default variant when the store states one and it is among
+// them, else the first in the store's order. A range, a competing variant with no price, prices in
+// several currencies, or a cheapest variant with nothing to name it by give no default: the read
+// stays `variant_not_found`.
 import type { SeenVariant, VariantSelector } from './contract.ts';
 
 const MAX_LABEL = 200;
@@ -45,7 +50,8 @@ export function selectorKey(selector: VariantSelector): string | null {
 
 /**
  * A variant as a read reports it: the selector that names it and how the store names it. Null when
- * the selector is empty. With no label, the selector's own value stands in for one.
+ * the selector is empty. With no label, the selector's own value stands in for one and the variant
+ * is not `named`. The caller marks as not named a label that its siblings share (`distinctNames`).
  */
 export function seenVariant(
   selector: VariantSelector,
@@ -53,8 +59,30 @@ export function seenVariant(
 ): SeenVariant | null {
   const key = selectorKey(selector);
   if (key === null) return null;
-  const text = clean(label, MAX_LABEL) ?? clean(key.slice(key.indexOf(':') + 1), MAX_LABEL) ?? key;
-  return { key, label: text, selector };
+  const own = clean(label, MAX_LABEL);
+  const text = own ?? clean(key.slice(key.indexOf(':') + 1), MAX_LABEL) ?? key;
+  return { key, label: text, named: own !== null, selector };
+}
+
+/**
+ * The variants with `named` cleared on every label that more than one of `all` carries (case and
+ * spacing ignored): such a name does not tell one variant from another. `all` are the labels of
+ * every variant of the product, including those not listed.
+ */
+export function distinctNames<T extends SeenVariant | null>(
+  variants: readonly T[],
+  all: readonly (string | null)[],
+): T[] {
+  const count = new Map<string, number>();
+  for (const label of all) {
+    const k = clean(label, MAX_LABEL)?.toLowerCase();
+    if (k !== undefined) count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  return variants.map((v) =>
+    v === null || !v.named || (count.get(v.label.toLowerCase()) ?? 0) <= 1
+      ? v
+      : ({ ...v, named: false } as T),
+  );
 }
 
 export type CheapestChoice =
@@ -64,25 +92,34 @@ export type CheapestChoice =
 /**
  * The cheapest of the variants (see the header). `amounts[i]` is variant i's price as an exact
  * integer in one unit common to all of them, or null when it has none that compares (no price, a
- * placeholder, a figure that does not read, another currency). `storeDefault` is the index of the
- * variant the store states as its own default, or null when it states none.
+ * placeholder, a figure that does not read, another currency). `ready[i]` is true when variant i is
+ * in stock or states when it is back; when any is, only those compete. `storeDefault` is the index
+ * of the variant the store states as its own default, or null when it states none.
  */
 export function cheapestVariant(
   amounts: readonly (bigint | null)[],
   storeDefault: number | null,
+  ready: readonly boolean[] = [],
 ): CheapestChoice {
-  if (amounts.length < 2) return { ok: false, detail: 'fewer than two variants' };
-  const missing = amounts.findIndex((a) => a === null);
-  if (missing >= 0) {
+  if (amounts.length === 0) return { ok: false, detail: 'no variant to choose from' };
+  const all = amounts.map((_, i) => i);
+  const preferred = all.filter((i) => ready[i] === true);
+  const pool = preferred.length > 0 ? preferred : all;
+  const missing = pool.find((i) => amounts[i] === null || amounts[i] === undefined);
+  if (missing !== undefined) {
     return {
       ok: false,
       detail: `variant ${missing + 1} of ${amounts.length} has no price to compare, so the cheapest cannot be told`,
     };
   }
   let low: bigint | null = null;
-  for (const a of amounts) if (a !== null && (low === null || a < low)) low = a;
-  const tied = amounts.flatMap((a, i) => (a === low ? [i] : []));
-  if (storeDefault !== null && tied.includes(storeDefault))
+  for (const i of pool) {
+    const a = amounts[i] as bigint;
+    if (low === null || a < low) low = a;
+  }
+  const tied = pool.filter((i) => amounts[i] === low);
+  if (storeDefault !== null && tied.includes(storeDefault)) {
     return { ok: true, index: storeDefault };
+  }
   return { ok: true, index: tied[0] as number };
 }

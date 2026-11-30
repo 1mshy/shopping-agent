@@ -22,7 +22,7 @@ import {
   type SeenVariant,
   type VariantSelector,
 } from '../read/contract.ts';
-import { cheapestVariant, seenVariant } from '../read/variants.ts';
+import { cheapestVariant, distinctNames, seenVariant } from '../read/variants.ts';
 import { type JsonParse, parseJson } from './json.ts';
 
 export const PLATFORM_METHOD = 'platform_json' as const;
@@ -338,14 +338,20 @@ export interface DefaultCandidate {
   readonly amount: bigint | null;
   readonly selector: VariantSelector | null;
   readonly label: string | null;
+  /**
+   * In stock, or sold out with a stated date of return (no platform payload we read states one, so
+   * on a platform this is "in stock"). Unknown availability is not.
+   */
+  readonly ready: boolean;
 }
 
 /**
- * The default variant of a platform answer (S§5.2, the owner's ruling of 2026-11-29; see
+ * The default variant of a platform answer (S§5.2, the owner's rulings of 2026-11-29; see
  * `read/variants.ts`), for a selection refused only because none was made (`unselected`). The URL
  * must name no variant (`urlNames`: checked by the caller with the product's option names). The
- * cheapest variant wins, ties to `storeDefault`, then the store's order; it must have a selector
- * that names it and no other variant. The answer's `variants` lists every variant with a selector.
+ * cheapest ready variant wins (with none ready, the cheapest of all), ties to `storeDefault`, then
+ * the store's order; it must have a selector that names it and no other variant. The answer's
+ * `variants` lists every variant with a selector.
  */
 export function defaultSelection(
   candidates: readonly DefaultCandidate[],
@@ -363,6 +369,7 @@ export function defaultSelection(
   const cheapest = cheapestVariant(
     candidates.map((c) => c.amount),
     storeDefault,
+    candidates.map((c) => c.ready),
   );
   if (!cheapest.ok) {
     return {
@@ -391,7 +398,7 @@ export function defaultSelection(
  * by selector or URL. Undefined with fewer than two variants.
  */
 export function variantsOf(
-  candidates: readonly Omit<DefaultCandidate, 'amount'>[],
+  candidates: readonly Pick<DefaultCandidate, 'selector' | 'label'>[],
   index: number,
 ): ReadVariants | undefined {
   if (candidates.length < 2) return undefined;
@@ -399,13 +406,14 @@ export function variantsOf(
   return { byDefault: false, chosen: seen.byIndex.get(index) ?? null, seen: seen.list };
 }
 
-function seenOf(candidates: readonly Omit<DefaultCandidate, 'amount'>[]): {
+function seenOf(candidates: readonly Pick<DefaultCandidate, 'selector' | 'label'>[]): {
   byIndex: Map<number, SeenVariant>;
   list: SeenVariant[];
 } {
   const keys = new Map<string, number>();
-  const each = candidates.map((c) =>
-    c.selector === null ? null : seenVariant(c.selector, c.label),
+  const each = distinctNames(
+    candidates.map((c) => (c.selector === null ? null : seenVariant(c.selector, c.label))),
+    candidates.map((c) => c.label),
   );
   for (const s of each) if (s !== null) keys.set(s.key, (keys.get(s.key) ?? 0) + 1);
   const byIndex = new Map<number, SeenVariant>();

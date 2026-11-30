@@ -127,7 +127,7 @@ export const t = {
     return `Tracking: ${name}`;
   },
   defaultVariantHint:
-    'Neither the link nor the store named a variant, so the cheapest one is tracked, and only that one.',
+    'Neither the link nor the store named a variant, so the cheapest one that was in stock (or due back) at the first read is tracked, and only that one.',
   otherVariant: 'Track another variant instead',
   chooseVariant: 'Choose a variant',
   trackVariant: 'Track this variant',

@@ -10,12 +10,14 @@
 //    (name and value as written) whose name is a variant-naming parameter the URL rule reads
 //    (`VARIANT_PARAMS`: `variant`, `sku`, `id`, …, any case). With nothing left it is no selector,
 //    so the readers' URL rule reads the URL (S§5.2 variant coupling: "without one, the one the URL
-//    names"). A URL watch stores its query parameters as variant options (`?variant=42` becomes
-//    `{ variant: '42' }`), and no store names an option `variant`, so as a selector they matched
-//    nothing (`variant_not_found`, the re-read of 2026-11-29). Any other echoed option stays: a
-//    schema.org page names options by property (`?color=Red` against `color`), the URL rule does
-//    not read them, and dropping one would let it take the variant whose own URL is the bare page
-//    (review of PR 47). A variant id, a sku and options the URL does not carry are kept as well.
+//    names"). A URL watch saved before 2026-11-29 stored every query parameter as a variant option
+//    (`?variant=42` became `{ variant: '42' }`), and no store names an option `variant`, so as a
+//    selector they matched nothing (`variant_not_found`, the re-read of 2026-11-29). Intake now
+//    stores neither those parameters nor tracking ones, but such rows remain. Any other echoed
+//    option stays: intake keeps it on purpose, a schema.org page names options by property
+//    (`?color=Red` against `color`), the URL rule does not read them, and dropping one would let
+//    it take the variant whose own URL is the bare page (review of PR 47). A variant id, a sku, a
+//    product code and options the URL does not carry are kept as well.
 // 1. Each endpoint reader whose `applies` is true, in the order given, until one reads. Its read
 //    is the result and the page is not fetched: the platform's own JSON answers for the exact
 //    variant and costs one request (S§5.1 ladder, `api` first). Its `variant_not_found`,
@@ -103,11 +105,13 @@ export function withoutUrlEcho(request: ReadRequest): ReadRequest {
   const next: VariantSelector = {
     ...(selector.variantId !== undefined ? { variantId: selector.variantId } : {}),
     ...(selector.sku !== undefined ? { sku: selector.sku } : {}),
+    ...(selector.code !== undefined ? { code: selector.code } : {}),
     ...(Object.keys(kept).length > 0 ? { options: kept } : {}),
   };
   const empty =
     (next.variantId === undefined || next.variantId.trim() === '') &&
     (next.sku === undefined || next.sku.trim() === '') &&
+    (next.code === undefined || next.code.trim() === '') &&
     next.options === undefined;
   return { ...request, variant: empty ? null : next };
 }

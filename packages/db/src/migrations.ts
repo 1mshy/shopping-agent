@@ -946,12 +946,13 @@ CREATE TABLE rdap_request_start (
   {
     version: 7,
     name: '0007_listing_variant_pin',
-    sql: `-- The variant selector a listing's reads send (S§5.2 "Variant coupling", the owner's ruling of
--- 2026-11-29), and the variants its last read saw (S§5.12).
--- variant_pin_json: {"by": "link" | "default" | "person", "selector": {...}, "label": "..."}:
--- the pasted link's own variant id or SKU, else the variant the first priced read took by default
--- (the cheapest), or the person's choice when a new listing is made for another variant. Written
--- once and sent as the selector of every later read. Null: no pin (rows before 0007 among them).
+    sql: `-- The variant a listing's reads select when neither its URL nor its options name one (S§5.2
+-- "Variant coupling", the owner's rulings of 2026-11-29), and the variants its last read saw
+-- (S§5.12).
+-- variant_pin_json: {"by": "default" | "person", "key": "...", "selector": {...}, "label": "..."}:
+-- the variant the first priced read took by default (the plain product), or the person's choice
+-- for a listing made to follow another variant. Written once and sent as the selector of every
+-- later read. Null: no pin (rows before 0007 among them).
 ALTER TABLE listing ADD COLUMN variant_pin_json TEXT
   CHECK (variant_pin_json IS NULL OR (json_valid(variant_pin_json) AND json_type(variant_pin_json) = 'object'));
 -- variants_seen_json: {"observedAt": "...", "chosen": key | null, "seen": [{"key", "label",

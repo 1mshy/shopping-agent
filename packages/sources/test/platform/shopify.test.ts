@@ -124,11 +124,12 @@ describe('shopifyReader.read: variants', () => {
     // Known failure of the predecessor: it quoted the cheapest available variant for any request.
     // The owner's ruling of 2026-11-29 makes the cheapest the plain product's price only when
     // nothing names a variant, and the read says it was chosen by default (S§5.2).
+    // In stock wins over a cheaper sold-out variant with no restock date (owner, 2026-11-29).
     const { context, sent } = fakeContext({ [`${SHOP}/products/pla-pro.js`]: js(PLA) });
     const read = expectRead(await shopifyReader.read(request(`${SHOP}/products/pla-pro`), context));
-    expect(read.sticker).toBe(3499);
+    expect(read.sticker).toBe(3699);
     expect(read.variants?.byDefault).toBe(true);
-    expect(read.variants?.chosen?.selector).toEqual({ variantId: '2' });
+    expect(read.variants?.chosen?.selector).toEqual({ variantId: '1' });
     expect(sent).toHaveLength(1);
     // A URL that names a variant the product lacks is still refused, never the cheapest.
     const asked = fakeContext({ [`${SHOP}/products/pla-pro.js`]: js(PLA) });

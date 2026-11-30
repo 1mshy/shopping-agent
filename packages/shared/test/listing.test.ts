@@ -36,7 +36,7 @@ describe('Listing', () => {
   });
 
   it('keeps a pinned variant and the variants seen (migration 0007), each a selector that names one', () => {
-    const pin = { by: 'default', selector: { sku: 'A1' }, label: 'A1 mini' };
+    const pin = { by: 'default', key: 'sku:A1', selector: { sku: 'A1' }, label: 'A1 mini' };
     const seen = {
       observedAt: '2026-11-29T09:05:00.000Z',
       chosen: 'sku:A1',
@@ -44,9 +44,15 @@ describe('Listing', () => {
     };
     expectValid(Listing, { ...listing, variantPin: pin, variantsSeen: seen });
     expectValid(Listing, { ...listing, variantPin: null, variantsSeen: null });
-    expectValid(VariantPin, { by: 'link', selector: { variantId: '42' }, label: '42' });
-    expectValid(VariantPin, { by: 'person', selector: { code: '05P2251' }, label: 'O1' });
+    expectValid(VariantPin, {
+      by: 'person',
+      key: 'code:05P2251',
+      selector: { code: '05P2251' },
+      label: 'O1',
+    });
     expectRefused(VariantPin, { ...pin, by: 'cheapest' }, 'by');
+    expectRefused(VariantPin, { ...pin, by: 'link' }, 'by');
+    expectRefused(VariantPin, { ...pin, key: '' }, 'key');
     expectRefused(VariantPin, { ...pin, selector: {} }, 'selector');
     expectRefused(VariantPin, { ...pin, selector: { options: {} } }, 'selector');
     expectRefused(VariantPin, { ...pin, selector: { sku: 'A1', price: 249 } }, 'selector');

@@ -16,9 +16,11 @@
 // Configurable products. The parent's `price_range` spans its variants and is never a variant's
 // price. The variant is the one the selector names (option labels, SKU, or the variant's product
 // id). Magento URLs do not select one, so with several variants and no selector the read takes the
-// plain product by default (S§5.2, the owner's ruling of 2026-11-29): the cheapest variant's final
-// price, all variants in one stated currency (several currencies: `variant_not_found`), between
-// equal prices the first in the answer's order (GraphQL states no default variant), and only when
+// plain product by default (S§5.2, the owner's rulings of 2026-11-29): the cheapest final price
+// among the in-stock variants (GraphQL states no restock date; with none in stock, among all), all
+// variants in one stated currency (several currencies: `variant_not_found`; one other than the
+// stated base currency: `converted_currency`), between equal prices the first in the answer's
+// order (GraphQL states no default variant), and only when
 // the URL names no variant (an option-named parameter such as `?color=`). The chosen variant is
 // named by its SKU, else its id, and checked against the base currency like any other. A
 // non-configurable product whose minimum and maximum final prices differ
@@ -319,7 +321,10 @@ function configurable(
     },
   }));
   const selection = selectVariant(views, request.variant, null);
-  const refuse = (detail: string): ReaderOutcome => {
+  const refuse = (
+    detail: string,
+    reason: 'variant_not_found' | 'converted_currency' = 'variant_not_found',
+  ): ReaderOutcome => {
     const seen = new Candidates();
     for (const entry of entries) {
       const node = getPath(entry.product, 'price_range', 'minimum_price', 'final_price');
@@ -330,7 +335,7 @@ function configurable(
         seen.add(`variant ${sku} final_price ${text} ${currency}`, CONFIDENCE.other);
       }
     }
-    return noRead('variant_not_found', `magento: ${detail}`, seen.list);
+    return noRead(reason, `magento: ${detail}`, seen.list);
   };
   const named = entries.map((entry) => ({
     selector: entrySelector(entry),
@@ -342,10 +347,25 @@ function configurable(
     index = selection.index;
     readVariants = variantsOf(named, index);
   } else if (selection.unselected === true) {
-    // No selector, and Magento URLs select no variant: the plain product, the cheapest (S§5.2).
+    // No selector, and Magento URLs select no variant: the plain product, the cheapest in-stock
+    // variant (S§5.2; GraphQL states no restock date, so with none in stock, the cheapest of all).
     const prices = entries.map((entry) =>
       figure(getPath(entry.product, 'price_range', 'minimum_price', 'final_price')),
     );
+    // A figure in another currency than the base is a display conversion (S§2.3), as for the
+    // variant priced; JSON-LD answers a converted figure on any variant the same way.
+    const converted =
+      base === null
+        ? undefined
+        : prices.find(
+            (p) => p.currency !== null && p.currency.toUpperCase() !== base.toUpperCase(),
+          );
+    if (converted !== undefined) {
+      return refuse(
+        `a variant is priced in ${converted.currency}, the store's base currency is ${base}`,
+        'converted_currency',
+      );
+    }
     const currencies = new Set(prices.map((p) => p.currency?.toUpperCase() ?? '?'));
     if (currencies.size > 1) {
       return refuse(
@@ -356,6 +376,7 @@ function configurable(
     const chosen = defaultSelection(
       prices.map((p, i) => ({
         amount: defaultAmount(host, p),
+        ready: availabilityOf(getField(entries[i]?.product ?? null, 'stock_status')) === 'in',
         ...(named[i] as (typeof named)[0]),
       })),
       null,

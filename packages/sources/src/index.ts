@@ -41,3 +41,4 @@ export {
   readMicrodata,
   readOpenGraph,
 } from './structured/index.ts';
+export { VARIANT_PARAMS } from './structured/urls.ts';

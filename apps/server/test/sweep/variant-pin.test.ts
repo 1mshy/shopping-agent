@@ -25,11 +25,13 @@ import {
 const A1: ReadVariants['seen'][number] = {
   key: 'sku:A1',
   label: 'A1 mini',
+  named: true,
   selector: { sku: 'A1' },
 };
 const COMBO: ReadVariants['seen'][number] = {
   key: 'sku:COMBO',
   label: 'A1 mini Combo',
+  named: true,
   selector: { sku: 'COMBO' },
 };
 
@@ -83,7 +85,12 @@ describe('the default variant is pinned at the first priced read', () => {
     expect(first.outcome.kind).toBe('read');
     expect(asked[0]?.variant).toBeNull();
     const row = listingRow(tmp.db, id);
-    expect(row?.variantPin).toEqual({ by: 'default', selector: { sku: 'A1' }, label: 'A1 mini' });
+    expect(row?.variantPin).toEqual({
+      by: 'default',
+      key: 'sku:A1',
+      selector: { sku: 'A1' },
+      label: 'A1 mini',
+    });
     expect(row?.variantsSeen).toEqual({
       observedAt: clock.iso(),
       chosen: 'sku:A1',
@@ -116,6 +123,22 @@ describe('the default variant is pinned at the first priced read', () => {
     });
   });
 
+  it('that failed read still records the variants it saw, none of them tracked, so one can be chosen', async () => {
+    const id = setup();
+    const deps = depsOf(tmp, clock, reader(readWith(undefined, 39_900), readWith(byDefault)), logs);
+    await checkListing(deps, id, { force: true });
+    clock.advance(31 * MIN);
+    await checkListing(deps, id, { force: true });
+    expect(listingRow(tmp.db, id)?.variantsSeen).toEqual({
+      observedAt: clock.iso(),
+      chosen: null,
+      seen: [
+        { key: 'sku:A1', label: 'A1 mini', selector: { sku: 'A1' } },
+        { key: 'sku:COMBO', label: 'A1 mini Combo', selector: { sku: 'COMBO' } },
+      ],
+    });
+  });
+
   it('a default that names no variant to pin is a failed read', async () => {
     const id = setup();
     const deps = depsOf(
@@ -142,12 +165,14 @@ describe('the default variant is pinned at the first priced read', () => {
     expect(asked[0]?.variant).toEqual({ options: { variant: 'blue' } });
     tmp.db.orm
       .update(l)
-      .set({ variantPin: { by: 'link', selector: { variantId: 'blue' }, label: 'blue' } })
+      .set({
+        variantPin: { by: 'person', key: 'id:7', selector: { variantId: '7' }, label: 'Blue' },
+      })
       .where(eq(l.id, id))
       .run();
     clock.advance(31 * MIN);
     await checkListing(deps, id, { force: true });
-    expect(asked[1]?.variant).toEqual({ variantId: 'blue' });
+    expect(asked[1]?.variant).toEqual({ variantId: '7' });
   });
 
   it('a read selected by its URL records the variants it saw, and pins nothing', async () => {

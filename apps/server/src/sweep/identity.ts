@@ -24,7 +24,13 @@ import { type Database, schema, writeVerdict } from '@agentic-dasher/db';
 import { type DecidedBy, type MatchRelation, MatchVerdict } from '@agentic-dasher/shared';
 import type { ListingRead } from '@agentic-dasher/sources';
 import { and, desc, eq, inArray } from 'drizzle-orm';
-import type { ListingRow, StoreRow, WatchListingRow, WatchRow } from './rows.ts';
+import {
+  type ListingRow,
+  pinOf,
+  type StoreRow,
+  type WatchListingRow,
+  type WatchRow,
+} from './rows.ts';
 
 /** The versions a cached verdict must have been made under to count (S§5.4). */
 export type VerdictVersions = CurrentVersions;
@@ -46,17 +52,31 @@ export interface ListingIdentityVerdict {
   readonly markedWrong: boolean;
 }
 
-type StoredListing = Pick<ListingRow, 'sku' | 'urlCanonical' | 'title' | 'variant'>;
+type StoredListing = Pick<ListingRow, 'sku' | 'urlCanonical' | 'title' | 'variant'> &
+  Partial<Pick<ListingRow, 'variantPin'>>;
 type StoredStore = Pick<StoreRow, 'id' | 'host' | 'marketPrefix'>;
 
-/** The identity fields as stored for the listing. */
+/**
+ * The name under which a pinned variant joins a listing's identity variant: no store writes an
+ * option so. Its value is the pin's key (`sku:A1`).
+ */
+export const PINNED_VARIANT = '#pinned variant';
+
+/**
+ * The identity fields as stored for the listing. A listing pinned to a variant (by default or by a
+ * person; S§5.2) is that variant's listing: the pin's key joins its variant, so its verdicts are
+ * its own. Without it, the plain listing pinned to A1 mini and the listing that follows the Combo
+ * on the same page (the fetcher drops the `#variant=` fragment, and so does the clean URL) would
+ * share one fingerprint, and a person's "wrong match" on one would mark the other (review of PR 52).
+ */
 export function listingIdentityOf(listing: StoredListing, store: StoredStore): ListingIdentity {
+  const pin = pinOf({ variantPin: listing.variantPin ?? null });
   return {
     store: String(store.id),
     sku: listing.sku,
     url: listing.urlCanonical,
     title: listing.title,
-    variant: listing.variant,
+    variant: pin === null ? listing.variant : { ...listing.variant, [PINNED_VARIANT]: pin.key },
   };
 }
 
@@ -181,6 +201,11 @@ export function recordReadIdentity(
     )
     .all();
   if (!watches.length) return;
+  // A variant a read took by default (S§5.2; the owner's ruling covers a plain link the user
+  // pasted) is matched by its own name and options only. When the store gives it none that tells
+  // it from its siblings (offers named only by SKU), nothing on the page says which variant it is,
+  // so this read decides nothing and the listing stays unconfirmed for the name watch.
+  if (pinOf(listing)?.by === 'default' && read.variants?.chosen?.named !== true) return;
   const keys = verdictKeys(listing, store);
   const page = {
     title: read.title === listing.urlCanonical ? '' : (read.title ?? ''),

@@ -44,9 +44,10 @@ export interface StoreHints {
 /**
  * Which variant the caller wants priced (S§5.2 variant coupling). A reader attaches a price only
  * to the variant this selects, or, with no selector, to the variant the URL itself selects. With
- * neither, and several variants each priced in one currency, it takes the cheapest by default
- * (the owner's ruling of 2026-11-29) and says so in `ListingRead.variants`; a requested variant is
- * never priced from another one, and a range is never a variant's price.
+ * neither, and several variants each priced in one currency, it takes the cheapest by default, an
+ * in-stock one first (the owner's rulings of 2026-11-29; `read/variants.ts`) and says so in
+ * `ListingRead.variants`; a requested variant is never priced from another one, and a range is
+ * never a variant's price.
  */
 export interface VariantSelector {
   /** The platform's variant id (Shopify `?variant=`, a Woo variation id), as text. */
@@ -66,8 +67,17 @@ export interface VariantSelector {
 export interface SeenVariant {
   /** Stable for the same variant from read to read: its selector as text (`id:…`, `sku:…`). */
   readonly key: string;
-  /** How the store names it ("A1 mini", "Red / L"): page text, at most 200 characters. */
+  /**
+   * How the store names it ("A1 mini", "Red / L"): page text, at most 200 characters. With no name
+   * of the store's, the selector's own value (a SKU, a code).
+   */
   readonly label: string;
+  /**
+   * True when the label is the store's own name for this variant (its options or its own name) and
+   * no sibling carries the same name: what tells it apart when matching the product (S§5.4). False
+   * when the label is only its selector's value or a name its siblings share.
+   */
+  readonly named: boolean;
   /** A selector that names this variant and no other one the reader saw. */
   readonly selector: VariantSelector;
 }
@@ -79,8 +89,9 @@ export interface SeenVariant {
 export interface ReadVariants {
   /**
    * True when neither the selector nor the URL named a variant and the read took the cheapest
-   * (ties: the store's own default, then page order): chosen by default, not requested. Such a
-   * read always names the variant it chose (`chosen` is not null), so the caller can pin it.
+   * candidate (in stock, or stating when it is back; with none, any; ties: the store's own default,
+   * then page order): chosen by default, not requested. Such a read always names the variant it
+   * chose (`chosen` is not null), so the caller can pin it.
    */
   readonly byDefault: boolean;
   /** The variant priced, or null when the reader cannot name it among the others. */
