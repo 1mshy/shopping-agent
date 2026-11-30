@@ -18,6 +18,12 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 1: Deterministic core
 
+### 2026-11-29 · Owner ruling: in-stock variants win the default
+
+Refines ruling 1 below (plain product URLs). Among the variants a plain URL could mean, **in-stock variants win, unless a sold-out variant states an ETA for coming back in stock**. The default is the cheapest among the candidates: in-stock variants, and sold-out variants that state when they will be available again (for example schema.org `availabilityStarts`). The orchestrator's reading, open to the owner: when there is no candidate at all (everything sold out, no ETA), the default falls back to the cheapest variant overall, and unknown availability counts as not in stock. The pin is still taken at the first priced read and never re-picked when stock changes. Sent to the default-variant unit (PR 52) with its review fixes.
+
+The owner also asked that work not wait on push approvals: ledger and log commits are now batched and pushed with real work, and agents push their branch once per round.
+
 ### 2026-11-29 · On-page store trust (P1-5b, PR 50)
 
 Merged as `7b4e2d7`, two green CI checks; 4,242 tests, 601 of 601 corpus cases, none edited. No network. The fingerprint's home page, with no added request, is inspected for four facts: a returns-policy link, an imprint or legal-notice link, a street address in `<address>` (English, German and French forms), and a whole prepayment-only statement in any visible block (English, German, French). Only shown HTML counts, links must stay on the store's own origin and market, and the walks are bounded. Ignored: SVG and MathML, media fallback, inline styles that hide content even behind CSS comments or escapes, closed dialogs and disclosures, popovers, screen-reader-only classes. The facts are four booleans in the fingerprint evidence and fixed reasons on the store; each fresh fingerprint replaces them, one with no usable home removes them, and they never change the tier.
