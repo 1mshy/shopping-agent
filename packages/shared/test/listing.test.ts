@@ -1,5 +1,11 @@
 import { describe, it } from 'vitest';
-import { Listing, OBSERVATION_AMOUNT_FIELDS, PriceObservation } from '../src/index.ts';
+import {
+  Listing,
+  OBSERVATION_AMOUNT_FIELDS,
+  PriceObservation,
+  VariantPin,
+  VariantsSeen,
+} from '../src/index.ts';
 import { expectRefused, expectValid } from './check.ts';
 
 const listing = {
@@ -27,6 +33,31 @@ describe('Listing', () => {
   it('accepts a retail offer and a listing whose currency is unknown', () => {
     expectValid(Listing, listing);
     expectValid(Listing, { ...listing, currency: 'unknown' });
+  });
+
+  it('keeps a pinned variant and the variants seen (migration 0008), each a selector that names one', () => {
+    const pin = { by: 'default', key: 'sku:A1', selector: { sku: 'A1' }, label: 'A1 mini' };
+    const seen = {
+      observedAt: '2026-11-29T09:05:00.000Z',
+      chosen: 'sku:A1',
+      seen: [{ key: 'sku:A1', label: 'A1 mini', selector: { sku: 'A1' } }],
+    };
+    expectValid(Listing, { ...listing, variantPin: pin, variantsSeen: seen });
+    expectValid(Listing, { ...listing, variantPin: null, variantsSeen: null });
+    expectValid(VariantPin, {
+      by: 'person',
+      key: 'code:05P2251',
+      selector: { code: '05P2251' },
+      label: 'O1',
+    });
+    expectRefused(VariantPin, { ...pin, by: 'cheapest' }, 'by');
+    expectRefused(VariantPin, { ...pin, by: 'link' }, 'by');
+    expectRefused(VariantPin, { ...pin, key: '' }, 'key');
+    expectRefused(VariantPin, { ...pin, selector: {} }, 'selector');
+    expectRefused(VariantPin, { ...pin, selector: { options: {} } }, 'selector');
+    expectRefused(VariantPin, { ...pin, selector: { sku: 'A1', price: 249 } }, 'selector');
+    expectRefused(VariantPin, { ...pin, label: '' }, 'label');
+    expectRefused(VariantsSeen, { ...seen, seen: Array(101).fill(seen.seen[0]) }, 'seen');
   });
 
   it('has no default currency and refuses currencies without a minor unit', () => {

@@ -2,6 +2,8 @@
 // tables other units own; the sweep writes price_observation, listing, listing_check, store health,
 // watch reference and lookup columns, and (through the outbox) notification_event and delivery.
 import { type Database, schema } from '@agentic-dasher/db';
+import { VariantPin, VariantsSeen } from '@agentic-dasher/shared';
+import type { ListingRead, VariantSelector } from '@agentic-dasher/sources';
 import { and, asc, desc, eq, gte, isNull, lte, or, sql } from 'drizzle-orm';
 
 export type ListingRow = typeof schema.listing.$inferSelect;
@@ -27,6 +29,43 @@ export function immediate<T>(db: Database, fn: () => T): T {
   }
   db.exec('COMMIT');
   return result;
+}
+
+/**
+ * The variant selector a listing's reads send (S§5.2 "Variant coupling"): its pinned variant
+ * (migration 0008), else the options stored with it, else none (the URL alone selects, and with
+ * several variants the reader may take the cheapest by default, which the check then pins).
+ */
+export function selectorOf(
+  listing: Pick<ListingRow, 'variant' | 'variantPin'>,
+): VariantSelector | null {
+  const pin = VariantPin.safeParse(listing.variantPin);
+  if (pin.success) return pin.data.selector;
+  return Object.keys(listing.variant).length > 0 ? { options: listing.variant } : null;
+}
+
+/** The pinned variant of a listing, or null when it has none (or an unreadable one). */
+export function pinOf(listing: Pick<ListingRow, 'variantPin'>): VariantPin | null {
+  const pin = VariantPin.safeParse(listing.variantPin);
+  return pin.success ? pin.data : null;
+}
+
+/** The variants a listing's last read saw, or null when none was recorded (or it does not parse). */
+export function variantsSeenOf(listing: Pick<ListingRow, 'variantsSeen'>): VariantsSeen | null {
+  const seen = VariantsSeen.safeParse(listing.variantsSeen);
+  return seen.success ? seen.data : null;
+}
+
+/** What a read saw of the product's variants, as `listing.variants_seen_json`; null for nothing. */
+export function seenOf(read: ListingRead, observedAt: string): VariantsSeen | null {
+  const v = read.variants;
+  if (v === undefined || v.seen.length === 0) return null;
+  const parsed = VariantsSeen.safeParse({
+    observedAt,
+    chosen: v.chosen?.key ?? null,
+    seen: v.seen.map((s) => ({ key: s.key, label: s.label, selector: s.selector })),
+  });
+  return parsed.success ? parsed.data : null;
 }
 
 /** A watch is active when neither archived nor paused (S§4.2: the status is derived). */

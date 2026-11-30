@@ -120,6 +120,17 @@ export const t = {
   wrongMatch: 'Wrong match',
   history: 'History',
   hideHistory: 'Hide history',
+  trackingVariant: (label: string | null, chosenBy: 'default' | 'person' | 'link') => {
+    const name = label ?? 'a variant not named yet';
+    if (chosenBy === 'default') return `Tracking: ${name}, picked as the plain product`;
+    if (chosenBy === 'person') return `Tracking: ${name}, chosen by you`;
+    return `Tracking: ${name}`;
+  },
+  defaultVariantHint:
+    'Neither the link nor the store named a variant, so the cheapest one that was in stock (or due back) at the first read is tracked, and only that one.',
+  otherVariant: 'Track another variant instead',
+  chooseVariant: 'Choose a variant',
+  trackVariant: 'Track this variant',
 
   // History
   historyValues: 'Price observations',

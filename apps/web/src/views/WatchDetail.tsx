@@ -140,6 +140,71 @@ function PriceLine({ listing }: { listing: WatchListingView }) {
   );
 }
 
+/**
+ * Which variant the listing tracks and how it was chosen (S§5.2, S§5.12), and the switch to another
+ * one its last read saw: the server follows a new listing for it, so prices never mix variants.
+ */
+function VariantLine({
+  watchId,
+  listing,
+  onChanged,
+  archived,
+}: {
+  watchId: number;
+  listing: WatchListingView;
+  onChanged: () => void;
+  archived: boolean;
+}) {
+  const [key, setKey] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const variant = listing.variant;
+  if (variant === null || variant === undefined) return null;
+
+  async function switchTo(e: FormEvent) {
+    e.preventDefault();
+    if (key === '') return;
+    setError(null);
+    setBusy(true);
+    try {
+      await request('POST', `/watches/${watchId}/listings/${listing.listingId}/variant`, { key });
+      setKey('');
+      onChanged();
+    } catch (err) {
+      setError(describeFailure(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const id = `variant-${listing.listingId}`;
+  return (
+    <div>
+      <p>{t.trackingVariant(variant.label, variant.chosenBy)}</p>
+      {variant.chosenBy === 'default' && <p className="muted">{t.defaultVariantHint}</p>}
+      {variant.choices.length > 0 && listing.role === 'tracked' && !archived && (
+        <form onSubmit={switchTo}>
+          <label htmlFor={id}>{t.otherVariant}</label>
+          <select id={id} value={key} onChange={(e) => setKey(e.target.value)}>
+            <option value="">{t.chooseVariant}</option>
+            {variant.choices.map((c) => (
+              <option key={c.key} value={c.key}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <div className="actions">
+            <button type="submit" disabled={busy || key === ''}>
+              {t.trackVariant}
+            </button>
+          </div>
+        </form>
+      )}
+      <Message kind="error" text={error} />
+    </div>
+  );
+}
+
 function ListingCard({
   watchId,
   listing,
@@ -188,6 +253,7 @@ function ListingCard({
           ))}
         </ul>
       )}
+      <VariantLine watchId={watchId} listing={listing} onChanged={onChanged} archived={archived} />
       <p>
         <PriceLine listing={listing} />
       </p>

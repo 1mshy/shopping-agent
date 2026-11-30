@@ -12,6 +12,7 @@ import {
   decideMatch,
   type IntakeRefusal,
   intakeWatch,
+  isTrackingParameter,
   type ListingUrlInput,
   MATCHER_VERSION,
   type MatchAsked,
@@ -28,17 +29,21 @@ import {
   type ReadFailureCause,
   type ReferenceKind,
   type TrustTier,
+  type VariantPin,
+  type VariantsSeen,
   type WatchDetail,
   type WatchKind,
   type WatchLastAlert,
   type WatchListingAddedBy,
   type WatchListingRole,
+  type WatchListingVariant,
   type WatchListingView,
   type WatchLookupState,
   WatchRules,
   type WatchStatus,
   type WatchView,
 } from '@agentic-dasher/shared';
+import { VARIANT_PARAMS } from '@agentic-dasher/sources';
 import { and, asc, desc, eq, isNull, ne, sql } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
@@ -50,6 +55,7 @@ import {
   saveCodeDecision,
   verdictKeys,
 } from '../sweep/identity.ts';
+import { pinOf, variantsSeenOf } from '../sweep/rows.ts';
 
 export { askedOf as askedFor } from '../sweep/identity.ts';
 
@@ -201,15 +207,66 @@ function cleanVariant(variant: unknown): Record<string, string> {
   return out;
 }
 
+/**
+ * The variant options a pasted link stores in `listing.variant_json` (S§5.2, S§5.8 Intake): every
+ * query parameter except the variant-naming ones (`VARIANT_PARAMS`: `?variant=42` stays in the URL,
+ * where each reader's URL rule reads it; stored as an option named `variant` it matched no store,
+ * the root cause the re-read of 2026-11-29 found) and the tracking ones (packages/core
+ * `isTrackingParameter`, the one list). What is left (`?color=Red`)
+ * is what the store's page may select by option, and nothing else reads it. Rows stored before
+ * this keep their options; the ladder drops those that repeat the URL's own variant-naming
+ * parameters (`withoutUrlEcho`).
+ */
 function variantOf(url: URL): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [name, value] of url.searchParams) {
+    const key = name.toLowerCase();
+    if (VARIANT_PARAMS.has(key) || isTrackingParameter(key)) continue;
     // listing.variant_json holds option names as the store writes them (StoreText) and values.
     if (/^\S(?:.{0,98}\S)?$/.test(name) && value.length >= 1 && value.length <= 200) {
       out[name] = value;
     }
   }
   return out;
+}
+
+/**
+ * What the matcher reads of a variant pinned by default (S§5.4): the options the read gave it and
+ * its name as the store writes it ("500GB"), as variant text beside the listing's title.
+ */
+function pinEvidence(pin: VariantPin): Record<string, string> {
+  const options = pin.options ?? {};
+  return Object.hasOwn(options, 'variant') ? { ...options } : { ...options, variant: pin.label };
+}
+
+/** The address a listing shows: its page, without the `#variant=` key a followed variant adds. */
+function pageOf(urlCanonical: string): string {
+  const url = URL.parse(urlCanonical);
+  if (url === null || !url.hash.startsWith('#variant=')) return urlCanonical;
+  url.hash = '';
+  return url.href;
+}
+
+/**
+ * What the watch view shows of a listing's variant (S§5.12): which one it tracks (the last read's
+ * name for it, else the pin's), how it was chosen, and the other variants that read saw, each a
+ * choice. Variants are compared by key. Null when the listing has neither a pin nor a record of
+ * variants.
+ */
+function variantView(
+  pin: VariantPin | null,
+  seen: VariantsSeen | null,
+): WatchListingVariant | null {
+  if (pin === null && seen === null) return null;
+  const all = seen?.seen ?? [];
+  const key = pin?.key ?? seen?.chosen ?? null;
+  const tracked = key === null ? undefined : all.find((s) => s.key === key);
+  return {
+    label: tracked?.label ?? pin?.label ?? null,
+    chosenBy: pin?.by ?? 'link',
+    choices: all.filter((s) => s !== tracked).map((s) => ({ key: s.key, label: s.label })),
+    seenAt: seen?.observedAt ?? null,
+  };
 }
 
 export function createWatchService(deps: WatchServiceDeps) {
@@ -337,6 +394,8 @@ export function createWatchService(deps: WatchServiceDeps) {
         nextCheckAt: listingCheck.nextCheckAt,
         lastReadAt: listingCheck.lastReadAt,
         lastError: listingCheck.lastError,
+        variantPin: listing.variantPin,
+        variantsSeen: listing.variantsSeen,
       })
       .from(listing)
       .innerJoin(store, eq(store.id, listing.storeId))
@@ -384,7 +443,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       listingId: r.listingId,
       role: r.role,
       addedBy: r.addedBy,
-      url: l.url,
+      url: pageOf(l.url),
       title: l.title,
       storeHost: l.storeHost,
       trustTier: l.trustTier as TrustTier,
@@ -408,6 +467,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       consecutiveErrors: l.consecutiveErrors,
       lastError: (l.lastError ?? null) as ReadFailureCause | null,
       nextCheckAt: l.nextCheckAt ?? null,
+      variant: variantView(pinOf(l), variantsSeenOf(l)),
     };
   }
 
@@ -673,7 +733,10 @@ export function createWatchService(deps: WatchServiceDeps) {
       .where(and(eq(watchListing.listingId, listingId), ne(watchListing.watchId, w.id)))
       .limit(1)
       .get();
-    const current = shared
+    // A listing pinned to a variant keeps what its reads gave it: a search result names no variant.
+    const pinned = pinOf(saved.listing);
+    const keep = shared !== undefined || pinned !== null;
+    const current = keep
       ? saved.listing
       : {
           ...saved.listing,
@@ -683,7 +746,7 @@ export function createWatchService(deps: WatchServiceDeps) {
         };
     const keys = verdictKeys(current, saved.store, saved.listing.sku);
     const verdict = cachedVerdict(db, specFp, keys, CODE_ONLY_VERSIONS);
-    if (!shared) {
+    if (!keep) {
       o.update(listing)
         .set({ title: current.title, variant: current.variant, sku: current.sku })
         .where(eq(listing.id, listingId))
@@ -696,9 +759,36 @@ export function createWatchService(deps: WatchServiceDeps) {
       ([k, v]) => selector.get(canonicalText(k)) === canonicalText(v),
     );
     let relation = verdict?.relation;
+    let undecided = false;
     if (verdict?.decidedBy === 'person') {
       if (verdict.listingFp !== keys.primary)
         writeVerdict(db, { ...verdict, listingFp: keys.primary });
+    } else if (pinned?.by === 'default') {
+      // The price is of the variant a read took by default (S§5.2); the search result's title says
+      // nothing of it. A variant the store names is judged here on the pin's own name and options
+      // (and by every read, sweep/identity.ts `recordReadIdentity`). One it does not name is left
+      // undecided: never confirmed for a name watch, but still tracked, so it stays readable.
+      if (pinned.named === true) {
+        const decision = decideMatch({
+          asked,
+          listing: {
+            title:
+              current.title === current.urlCanonical || current.title === canonical
+                ? ''
+                : current.title,
+            brand: text(c.brand, 200),
+            mpn: null,
+            gtin: null,
+            variant: pinEvidence(pinned),
+            url: canonical,
+          },
+        });
+        if (decision.rule !== 'unconfirmed') {
+          saveCodeDecision(db, specFp, keys, decision, nowIso);
+          relation = decision.relation;
+        }
+      }
+      undecided = relation === undefined || relation === 'unknown';
     } else if (!sameSelection) {
       // This URL is already scheduled with different options. Another variant's evidence
       // cannot establish or invalidate the identity of the one the reader will actually request.
@@ -720,7 +810,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       saveCodeDecision(db, specFp, keys, decision, nowIso);
       relation = decision.relation;
     }
-    const role: WatchListingRole = relation === 'exact' ? 'tracked' : 'candidate';
+    const role: WatchListingRole = relation === 'exact' || undecided ? 'tracked' : 'candidate';
     link(w.profileId, w.id, listingId, role, 'discovery');
     const actual = o
       .select({ role: watchListing.role })
@@ -941,6 +1031,127 @@ export function createWatchService(deps: WatchServiceDeps) {
         })
         .from(watchListing)
         .where(eq(watchListing.id, linkRow.id))
+        .get();
+      if (r === undefined) throw new WatchError('not_found', 'no such listing on this watch');
+      return listingView(r);
+    },
+
+    /**
+     * A person's switch to another variant the listing's last read saw (S§5.12, S§5.2 "Variant
+     * coupling"). A listing's prices are the history of one variant, so the switch never re-pins it:
+     * the watch follows a listing of its own for the chosen variant (the same page, its address
+     * ending `#variant=<key>`, pinned to that variant `by: person`) and stops following this one,
+     * which keeps its history. Choosing a variant this watch already followed on that page (the
+     * original listing whose pin it is, or one made by an earlier switch) follows that listing
+     * again. Variants are compared by key. The view shows every such listing's page as its link.
+     */
+    switchVariant(
+      profileId: number,
+      watchId: number,
+      listingId: number,
+      key: string,
+    ): WatchListingView {
+      const w = row(profileId, watchId);
+      if (w.archivedAt !== null)
+        throw new WatchError('archived', 'an archived watch cannot change');
+      const linkRow = o
+        .select({ id: watchListing.id })
+        .from(watchListing)
+        .where(and(eq(watchListing.watchId, watchId), eq(watchListing.listingId, listingId)))
+        .get();
+      if (linkRow === undefined) throw new WatchError('not_found', 'no such listing on this watch');
+      const current = o
+        .select({ listing, store })
+        .from(listing)
+        .innerJoin(store, eq(store.id, listing.storeId))
+        .where(eq(listing.id, listingId))
+        .get();
+      if (current === undefined) throw new WatchError('not_found', 'no such listing');
+      const seen = variantsSeenOf(current.listing);
+      const entry = seen?.seen.find((s) => s.key === key);
+      if (seen === null || entry === undefined) {
+        throw new WatchError('not_found', 'That variant is not one the last read saw.', {
+          key: 'not among the variants seen',
+        });
+      }
+      const pin = pinOf(current.listing);
+      if ((pin?.key ?? seen.chosen) === entry.key) {
+        throw new WatchError('invalid', 'This listing already tracks that variant.', {
+          key: 'already tracked',
+        });
+      }
+      const page = pageOf(current.listing.urlCanonical);
+      // A listing this watch has followed for that variant on the same page (the original one
+      // whose pin it is, or one made by an earlier switch) is followed again: its history stays one.
+      const earlier = o
+        .select({ listing })
+        .from(watchListing)
+        .innerJoin(listing, eq(listing.id, watchListing.listingId))
+        .where(and(eq(watchListing.watchId, watchId), eq(listing.storeId, current.listing.storeId)))
+        .all()
+        .map((r) => r.listing)
+        .find(
+          (l) =>
+            l.id !== listingId &&
+            pageOf(l.urlCanonical) === page &&
+            // Its pin, or with none the variant its last read priced (a link that names it).
+            (pinOf(l)?.key ?? variantsSeenOf(l)?.chosen) === entry.key,
+        );
+      const address = `${page}#variant=${encodeURIComponent(entry.key)}`;
+      const target = URL.parse(address);
+      if (earlier === undefined && (target === null || address.length > 2048)) {
+        throw new WatchError('invalid', 'That variant cannot be given an address of its own.');
+      }
+      const nowIso = iso(deps.now());
+      let next = 0;
+      db.orm.transaction(() => {
+        if (earlier !== undefined) next = earlier.id;
+        else {
+          const saved = upsertListing(
+            target as URL,
+            address,
+            current.store.marketPrefix,
+            address,
+            {},
+            nowIso,
+          );
+          next = saved.listing.id;
+          if (saved.listing.variantPin == null) {
+            o.update(listing)
+              .set({
+                variantPin: {
+                  by: 'person',
+                  key: entry.key,
+                  selector: entry.selector,
+                  label: entry.label,
+                },
+                // Until its first read, the new listing offers the same choices.
+                variantsSeen: saved.listing.variantsSeen ?? { ...seen, chosen: entry.key },
+              })
+              .where(eq(listing.id, next))
+              .run();
+          }
+        }
+        o.run(sql`
+          insert into watch_listing (profile_id, watch_id, listing_id, role, added_by)
+          values (${profileId}, ${watchId}, ${next}, 'tracked', 'user')
+          on conflict (watch_id, listing_id) do update set role = 'tracked', added_by = 'user'`);
+        o.update(watchListing)
+          .set({ role: 'excluded', addedBy: 'user' })
+          .where(eq(watchListing.id, linkRow.id))
+          .run();
+        rescheduleListing(next, nowIso);
+        rescheduleListing(listingId, nowIso);
+      });
+      deps.onListingsDue?.();
+      const r = o
+        .select({
+          listingId: watchListing.listingId,
+          role: watchListing.role,
+          addedBy: watchListing.addedBy,
+        })
+        .from(watchListing)
+        .where(and(eq(watchListing.watchId, watchId), eq(watchListing.listingId, next)))
         .get();
       if (r === undefined) throw new WatchError('not_found', 'no such listing on this watch');
       return listingView(r);

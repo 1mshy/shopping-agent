@@ -382,6 +382,41 @@ describe('migration 0006', () => {
   });
 });
 
+describe('migration listing_variant_pin', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_listing_variant_pin'));
+  it('keeps every listing as it was, with no pin and no variants seen, and takes only JSON objects', () => {
+    expect(at).toBeGreaterThan(5);
+    const db = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, 1));
+      db.exec(LEVEL_1_ROWS);
+      migrate(db, MIGRATIONS.slice(0, at));
+      const before = db.orm.all(sql`select id, url_canonical, variant_json from listing`);
+      expect(before.length).toBeGreaterThan(0);
+      const version = MIGRATIONS[at]?.version ?? 0;
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+      expect(db.orm.all(sql`select id, url_canonical, variant_json from listing`)).toEqual(before);
+      expect(
+        db.orm.all(
+          sql`select id from listing where variant_pin_json is not null or variants_seen_json is not null`,
+        ),
+      ).toEqual([]);
+      const pin = '{"by":"default","key":"sku:A","selector":{"sku":"A"},"label":"A"}';
+      db.orm.run(sql`update listing set variant_pin_json = ${pin}, variants_seen_json = '{}'`);
+      for (const bad of ['[]', '"x"', '{x:1}']) {
+        expect(() => db.orm.run(sql`update listing set variant_pin_json = ${bad}`)).toThrow();
+        expect(() => db.orm.run(sql`update listing set variants_seen_json = ${bad}`)).toThrow();
+      }
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('migration tranco_list', () => {
   // Found by name, so the test still holds if the file is renumbered when it merges.
   const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_tranco_list'));

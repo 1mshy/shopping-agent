@@ -2,7 +2,7 @@
 // units → the unit the request selects → its one price, or a refusal with every figure kept.
 //
 // Variant coupling, as implemented (S§5.2; known failures: AliExpress multi-capacity prices, the
-// cheapest-variant default, ProductGroup ranges):
+// cheapest variant's price attached to a requested one, ProductGroup ranges):
 //
 // 0. Products. The top-level Product/ProductGroup nodes and a WebPage's mainEntity, minus the
 //    variants of another product; when there are several, those whose url, @id or offer URL is
@@ -13,17 +13,27 @@
 //    lowPrice alone with offerCount 1); otherwise it is a range, never selectable. Units that are
 //    the same thing (same identity and same figures, e.g. a product emitted twice) are merged.
 // 2. With a VariantSelector, a unit is chosen only when at least one selector field matches it
-//    (variant id among the ids in its URLs, sku among its skus, every option equal) and none
-//    contradicts it. A single unit with no variant data cannot be checked against the selector
-//    unless the request URL itself names the selected variant and the page kept that URL.
+//    (variant id among the ids in its URLs, sku among its skus, code among its other product codes,
+//    every option equal) and none contradicts it. A single unit with no variant data cannot be
+//    checked against the selector unless the request URL itself names the selected variant and the
+//    page kept that URL.
 // 3. Without a selector, the URL chooses: a unit whose own URL is this page with all of its query
 //    parameters in the request URL (and no other unit shares that URL), or a unit whose sku or id
 //    is the value of a variant parameter of the request URL (`?variant=`, `?sku=`, `?id=`). A
 //    single unit is chosen when nothing in the URL names a variant, or when the URL names one, the
 //    unit's own ids do not contradict it and the page came from a URL that still names it.
-// 4. Anything else is `variant_not_found` (or `multiple_prices` when the units come from several
-//    unrelated products on the page): a range, the first variant, the cheapest or the in-stock one
-//    is never the answer.
+// 4. Units of several unrelated products are `multiple_prices`. Otherwise, when neither the
+//    selector nor the URL names a variant (`urlNamesVariant`: no variant parameter, no WooCommerce
+//    attribute, no parameter named like a unit's option), the plain product is taken by default
+//    (S§5.2, the owner's rulings of 2026-11-29; `defaultChoice`): among the store's own new units
+//    (sales, new or no condition stated, one seller on the page), the cheapest of those in stock or
+//    due back after the read (with none, of all of them), each stating one price, in one currency;
+//    between equal prices in stock first, then the first on the page. It must be selectable on its own by a SKU, a variant id, a code
+//    or its options, which the read reports (`ReadVariants`) so the caller pins it. A range, a
+//    competing unit with no one price, several currencies or sellers, no new unit, a converted
+//    figure (`converted_currency`) or an unnameable cheapest unit give no default.
+//    The first variant or the in-stock one is never the answer, and a requested variant is never
+//    priced from another.
 // 5. The chosen units must state exactly one distinct price between them (Offer.price and every
 //    non-reference priceSpecification price). Two distinct prices, a range, or a second figure that
 //    would not read are `multiple_prices`.
@@ -36,12 +46,16 @@ import type {
   ReadMethod,
   ShippingStatus,
 } from '@agentic-dasher/shared';
-import type {
-  ListingRead,
-  NoReadReason,
-  ReaderOutcome,
-  VariantSelector,
+import {
+  type ListingRead,
+  MAX_SEEN_VARIANTS,
+  type NoReadReason,
+  type ReaderOutcome,
+  type ReadVariants,
+  type SeenVariant,
+  type VariantSelector,
 } from '../read/contract.ts';
+import { cheapestVariant, distinctNames, type Readiness, seenVariant } from '../read/variants.ts';
 import type { JsonValue } from './json.ts';
 import { figureText, readAmountIn, readPrice, textKey } from './money.ts';
 import {
@@ -62,7 +76,7 @@ import {
   term,
 } from './nodes.ts';
 import type { PageContext } from './page.ts';
-import { parseUrl, samePage, urlKey, variantHints, within } from './urls.ts';
+import { parseUrl, samePage, urlKey, urlNamesVariant, variantHints, within } from './urls.ts';
 import { availabilityOf, conditionOf } from './vocab.ts';
 
 /** A document reader's outcome, and whether a variant refusal only means "no variant data here". */
@@ -109,6 +123,8 @@ interface OfferFacts {
   readonly references: readonly Slot[];
   readonly specs: readonly Node[];
   readonly declared: string | null;
+  /** Who the offer states sells it (a seller's url, @id or name, lower case); empty when none. */
+  readonly sellers: readonly string[];
 }
 
 interface Unit {
@@ -119,6 +135,8 @@ interface Unit {
   readonly urls: readonly URL[];
   readonly skus: readonly string[];
   readonly ids: readonly string[];
+  /** Other product codes stated for the unit itself: mpn, gtin*, productID, a text `model`. */
+  readonly codes: readonly string[];
   readonly options: Readonly<Record<string, string>>;
   /** An AggregateOffer range with no offer of its own: never selectable. */
   readonly rangeOnly: boolean;
@@ -176,7 +194,16 @@ export function readProducts(input: ProductInput): DocumentReading {
   if (units.length === 0) return fail('no_price', 'the product states no offer and no price');
   const choice = choose(units, ctx);
   if (choice.kind === 'refused') return fail(choice.reason, choice.detail, choice.unconfirmed);
-  return priced(method, choice.units, choice.matchedId, units, loose, ctx, fail);
+  return priced(
+    method,
+    choice.units,
+    choice.matchedId,
+    units,
+    loose,
+    ctx,
+    fail,
+    variantsRead(units, choice),
+  );
 }
 
 // --- Products and units ---------------------------------------------------------------------
@@ -281,6 +308,7 @@ function offerUnits(
     const urls = urlsOf([o, ...(item === null ? [] : [item])], input.ctx);
     const skus = [...scalars(prop(o, 'sku')), ...(item === null ? [] : scalars(prop(item, 'sku')))];
     if (sole) skus.push(...scalars(prop(main, 'sku')));
+    const own = [o, ...(item === null ? [] : [item]), ...(sole ? [main] : [])];
     return {
       main,
       variant: null,
@@ -289,6 +317,7 @@ function offerUnits(
       urls,
       skus: distinct(skus),
       ids: distinct(urls.flatMap((u) => variantHints(u))),
+      codes: codesOf(own),
       options: item === null ? {} : optionsOf(item, main),
       rangeOnly: facts.bounds.length > 0 && facts.prices.length === 0,
       soleOfMain: sole,
@@ -321,10 +350,27 @@ function variantUnit(main: Node, variant: Node, input: ProductInput, loose: Loos
     urls,
     skus: distinct(skus),
     ids: distinct(urls.flatMap((u) => variantHints(u))),
+    codes: codesOf([variant, ...raw]),
     options: optionsOf(variant, main),
     rangeOnly: false,
     soleOfMain: false,
   };
+}
+
+const CODE_PROPS = ['mpn', 'gtin14', 'gtin13', 'gtin12', 'gtin8', 'gtin', 'productID', 'model'];
+
+/** The product codes the nodes state as text (a `model` given as a ProductModel node is skipped). */
+function codesOf(nodes: readonly Node[]): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    for (const k of CODE_PROPS) {
+      for (const v of scalars(prop(n, k), 5)) {
+        const code = identifier(v);
+        if (code !== null) out.push(code);
+      }
+    }
+  }
+  return distinct(out);
 }
 
 function urlsOf(nodes: readonly Node[], ctx: PageContext): URL[] {
@@ -403,7 +449,32 @@ function offerFacts(o: Node, input: ProductInput): OfferFacts {
       if (high !== undefined) bounds.push({ raw: high, declared });
     }
   }
-  return { node: o, prices, bounds, references, specs, declared };
+  return { node: o, prices, bounds, references, specs, declared, sellers: sellersOf(o, input) };
+}
+
+/**
+ * The sellers an offer names, each as one normalised name: its `name` (else its url or @id, else
+ * the text itself), lower case with only letters and digits kept, so `{name: "Shop", url: …}` and
+ * `"Shop"` are one seller. An offer that names none adds nothing: the store's own offers often
+ * leave the seller out.
+ */
+function sellersOf(o: Node, input: ProductInput): string[] {
+  const out: string[] = [];
+  for (const v of list(prop(o, 'seller'), 10)) {
+    const d = input.index.deref(v);
+    const raw = isNode(d)
+      ? (cleanText(single(prop(d, 'name')), 200) ??
+        single(prop(d, 'url')) ??
+        single(prop(d, '@id')))
+      : scalar(d);
+    const key =
+      raw
+        ?.normalize('NFKC')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, '') ?? '';
+    if (key !== '') out.push(key);
+  }
+  return distinct(out);
 }
 
 function canonical(text: string): string {
@@ -431,6 +502,7 @@ function unitKey(u: Unit): string {
     u.urls.map(urlKey).sort(),
     [...u.skus].sort(),
     [...u.ids].sort(),
+    [...u.codes].sort(),
     Object.entries(u.options).sort(),
     figures,
     u.rangeOnly,
@@ -453,10 +525,16 @@ function dedupe(units: readonly Unit[]): Unit[] {
 // --- Choosing the unit (variant coupling) ------------------------------------------------------
 
 type Choice =
-  | { readonly kind: 'chosen'; readonly units: readonly Unit[]; readonly matchedId: string | null }
+  | {
+      readonly kind: 'chosen';
+      readonly units: readonly Unit[];
+      readonly matchedId: string | null;
+      /** Neither the selector nor the URL named it: the cheapest, taken by default (S§5.2). */
+      readonly byDefault?: true;
+    }
   | {
       readonly kind: 'refused';
-      readonly reason: 'variant_not_found' | 'multiple_prices';
+      readonly reason: 'variant_not_found' | 'multiple_prices' | 'converted_currency';
       readonly detail: string;
       readonly unconfirmed: boolean;
     };
@@ -468,6 +546,7 @@ function hasSelector(sel: VariantSelector | null): sel is VariantSelector {
     sel !== null &&
     (sel.variantId !== undefined ||
       sel.sku !== undefined ||
+      sel.code !== undefined ||
       (sel.options !== undefined && Object.keys(sel.options).length > 0))
   );
 }
@@ -496,6 +575,11 @@ function matchSelector(
     if (u.skus.some((s) => lower(s) === sku)) matched = true;
     else if (u.skus.length > 0) return 'mismatch';
     else if (alone && pageKept && hints.some((h) => lower(h) === sku)) matched = true;
+  }
+  if (sel.code !== undefined) {
+    const code = lower(sel.code);
+    if (u.codes.some((c) => lower(c) === code)) matched = true;
+    else if (u.codes.length > 0) return 'mismatch';
   }
   if (sel.options !== undefined && Object.keys(sel.options).length > 0) {
     let all = true;
@@ -587,21 +671,239 @@ function choose(units: readonly Unit[], ctx: PageContext): Choice {
     return { kind: 'chosen', units: [u], matchedId: null };
   }
   const products = new Set(units.map((u) => u.main));
-  return products.size > 1
-    ? {
+  if (products.size > 1) {
+    return {
+      kind: 'refused',
+      reason: 'multiple_prices',
+      detail: `${products.size} products on the page and none is this one`,
+      unconfirmed: false,
+    };
+  }
+  const unselected = `${units.length} variants or offers and none selected by the request or its URL`;
+  if (onlyRanges) {
+    return { kind: 'refused', reason: 'variant_not_found', detail: RANGE_ONLY, unconfirmed: false };
+  }
+  if (urlNamesVariant(target, distinct(units.flatMap((u) => Object.keys(u.options))))) {
+    return {
+      kind: 'refused',
+      reason: 'variant_not_found',
+      detail: `${unselected}: the URL names a variant none of them is`,
+      unconfirmed: false,
+    };
+  }
+  return defaultChoice(units, ctx, unselected);
+}
+
+/**
+ * Step 4 of the header: the default variant (S§5.2, the owner's rulings of 2026-11-29).
+ *
+ * 1. The plain product is the store's own new item. Every offer on the page, whatever its
+ *    condition, must be sold by one seller, the store: at most one seller is named across them (by
+ *    a normalised name; offers naming none count as that seller's). Offers of several sellers (a
+ *    marketplace page, a reseller beside the store) cannot be settled: no default. Of the units,
+ *    only those whose every offer is a sale (no `businessFunction`, or `Sell`; never a lease or a
+ *    rental) and new or of no stated condition take part (`NewCondition` or the plain word "New";
+ *    a refurbished, used or open-box offer never does).
+ * 2. Of those, the units in stock or stating a date of return after the read (`availabilityStarts`
+ *    on an offer that is not in stock; the read's time is the request's `readAt`, else the page's
+ *    `Date` header) compete; with none, all of them do (the orchestrator's reading of the ruling).
+ *    Unknown availability is not in stock. Between equal prices in stock beats due back.
+ * 3. The cheapest of the competing units, each stating one price, all of the store's new units in
+ *    one currency; between equal prices the first on the page (schema.org states no default
+ *    variant). It must have an id, SKU, code or options that select it and no other unit, so the
+ *    caller can pin it. A converted figure on any unit is `converted_currency`; anything else that
+ *    fails is `variant_not_found`, as before the ruling.
+ */
+function defaultChoice(units: readonly Unit[], ctx: PageContext, unselected: string): Choice {
+  const none = (why: string): Choice => ({
+    kind: 'refused',
+    reason: 'variant_not_found',
+    detail: `${unselected}; ${why}`,
+    unconfirmed: false,
+  });
+  if (units.some((u) => u.rangeOnly)) return none('a variant is priced only as a range');
+  const prices = units.map((u) => unitPrice(u, ctx));
+  for (const p of prices) {
+    if (p.kind === 'converted') {
+      return {
         kind: 'refused',
-        reason: 'multiple_prices',
-        detail: `${products.size} products on the page and none is this one`,
-        unconfirmed: false,
-      }
-    : {
-        kind: 'refused',
-        reason: 'variant_not_found',
-        detail: onlyRanges
-          ? RANGE_ONLY
-          : `${units.length} variants or offers and none selected by the request or its URL`,
+        reason: 'converted_currency',
+        detail: p.detail,
         unconfirmed: false,
       };
+    }
+  }
+  // One seller across every offer on the page, whatever its condition: a store's used offer
+  // beside a reseller's new ones is a marketplace page, not the store's plain product.
+  const sellers = new Set(units.flatMap((u) => u.offers.flatMap((o) => o.sellers)));
+  if (sellers.size > 1) return none('they are sold by more than one seller');
+  const eligible = units.flatMap((u, i) => (isPlainItem(u) ? [i] : []));
+  if (eligible.length === 0) return none('none of them is a new item the store sells');
+  const own = eligible.map((i) => prices[i] as UnitPrice);
+  const currencies = new Set(own.flatMap((p) => (p.kind === 'price' ? [p.currency] : [])));
+  if (currencies.size > 1) return none('they are priced in more than one currency');
+  const readAt = readTime(ctx);
+  const cheapest = cheapestVariant(
+    own.map((p) => (p.kind === 'price' ? BigInt(p.minor) : null)),
+    null,
+    eligible.map((i) => readiness(units[i] as Unit, readAt)),
+  );
+  if (!cheapest.ok) return none(cheapest.detail);
+  const unit = units[eligible[cheapest.index] as number] as Unit;
+  if (pinOf(unit, units) === null) {
+    return none('the cheapest has no id, SKU, code or options of its own to track it by');
+  }
+  return { kind: 'chosen', units: [unit], matchedId: null, byDefault: true };
+}
+
+/** The condition each offer of a unit states (offer, then variant, then product), or null. */
+function statedConditions(u: Unit): (string | null)[] {
+  const fallback =
+    (u.variant === null ? null : single(prop(u.variant, 'itemCondition'))) ??
+    (u.itemOffered === null ? null : single(prop(u.itemOffered, 'itemCondition'))) ??
+    single(prop(u.main, 'itemCondition'));
+  if (u.offers.length === 0) return [fallback];
+  return u.offers.map((o) => single(prop(o.node, 'itemCondition')) ?? fallback);
+}
+
+/**
+ * A stated condition that says new: schema.org's `NewCondition` in any of its forms, or the plain
+ * word ("New"), as schema.org's own examples write it. Any other stated condition is not new.
+ */
+function saysNew(stated: string): boolean {
+  const t = term(stated);
+  return t === 'newcondition' || t === 'new';
+}
+
+/** A business function that is a sale: none stated, or GoodRelations' `Sell`. */
+function isSale(o: OfferFacts): boolean {
+  const stated = single(prop(o.node, 'businessFunction'));
+  return stated === null || term(stated) === 'sell';
+}
+
+/** Every offer of the unit is for sale (not a lease or rental) and new, or states no condition. */
+function isPlainItem(u: Unit): boolean {
+  return u.offers.every(isSale) && statedConditions(u).every((c) => c === null || saysNew(c));
+}
+
+/** The time of the read: the request's, else the page's own `Date` header; null when neither. */
+function readTime(ctx: PageContext): number | null {
+  const at = ctx.request.readAt;
+  if (typeof at === 'number' && Number.isFinite(at)) return at;
+  const header = ctx.page.headers.date;
+  const parsed = typeof header === 'string' ? Date.parse(header) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+/**
+ * A unit's stock for the default: in stock; or `eta` when every offer is not in stock and states a
+ * readable `availabilityStarts` after the read (a past date, or a read of no known time, is no
+ * date of return); else `no`.
+ */
+function readiness(u: Unit, readAt: number | null): Readiness {
+  if (availabilityAcross([u]) === 'in') return 'in';
+  if (readAt === null || u.offers.length === 0) return 'no';
+  const due = u.offers.every((o) => {
+    if (availabilityOf(single(prop(o.node, 'availability'))) === 'in') return false;
+    const starts = single(prop(o.node, 'availabilityStarts'));
+    if (starts === null || !DATE.test(starts)) return false;
+    const at = Date.parse(starts);
+    return Number.isFinite(at) && at > readAt;
+  });
+  return due ? 'eta' : 'no';
+}
+
+type UnitPrice =
+  | { readonly kind: 'price'; readonly currency: string; readonly minor: number }
+  | { readonly kind: 'converted'; readonly detail: string }
+  | { readonly kind: 'none' };
+
+/**
+ * A unit's one price as `priced` would read it: exactly one distinct amount in a known currency,
+ * no range, and no other figure that fails to read. A converted figure is reported as such.
+ */
+function unitPrice(u: Unit, ctx: PageContext): UnitPrice {
+  const values = new Map<string, { currency: string; minor: number }>();
+  let unreadable = false;
+  for (const o of u.offers) {
+    if (o.bounds.length > 0) return { kind: 'none' };
+    for (const slot of o.prices) {
+      const f = figureText(slot.raw);
+      if (f.kind === 'none') continue;
+      if (f.kind === 'invalid') {
+        unreadable = true;
+        continue;
+      }
+      const r = readPrice(f.text, slot.declared, ctx);
+      if (r.kind === 'amount') {
+        values.set(`${r.currency}:${r.minor}`, { currency: r.currency, minor: r.minor });
+      } else if (r.kind !== 'unknown_currency' && r.reason === 'converted_currency') {
+        return { kind: 'converted', detail: r.detail };
+      } else unreadable = true;
+    }
+  }
+  if (unreadable || values.size !== 1) return { kind: 'none' };
+  const [value] = values.values();
+  return value === undefined ? { kind: 'none' } : { kind: 'price', ...value };
+}
+
+/**
+ * A selector that matches `unit` and no other unit, as a later read would match it: a SKU, else a
+ * variant id from its URLs, else another product code, else all of its options. Null when none does.
+ */
+function pinOf(unit: Unit, units: readonly Unit[]): VariantSelector | null {
+  const tries: VariantSelector[] = [
+    ...unit.skus.map((sku) => ({ sku })),
+    ...unit.ids.map((variantId) => ({ variantId })),
+    ...unit.codes.map((code) => ({ code })),
+    ...(Object.keys(unit.options).length > 0 ? [{ options: unit.options }] : []),
+  ];
+  for (const sel of tries) {
+    const matching = units.filter(
+      (u) => !u.rangeOnly && matchSelector(u, sel, false, [], false) === 'match',
+    );
+    if (matching.length === 1 && matching[0] === unit) return sel;
+  }
+  return null;
+}
+
+/** How the store names a unit: its option values ("1TB"), else its own name. */
+function unitLabel(u: Unit): string | null {
+  const values = Object.values(u.options);
+  if (values.length > 0) return values.join(' / ');
+  for (const n of [u.variant, u.itemOffered]) {
+    if (n === null) continue;
+    const t = cleanText(single(prop(n, 'name')), 200);
+    if (t !== null) return t;
+  }
+  return null;
+}
+
+/**
+ * The variants of one product a read reports (S§5.2): each unit a selector names uniquely, the
+ * unit priced when it is one, and whether it was taken by default. Undefined for one unit or
+ * units of several products.
+ */
+function variantsRead(units: readonly Unit[], choice: Choice): ReadVariants | undefined {
+  if (choice.kind !== 'chosen') return undefined;
+  const real = units.filter((u) => !u.rangeOnly);
+  if (real.length < 2 || new Set(real.map((u) => u.main)).size > 1) return undefined;
+  const only = choice.units.length === 1 ? choice.units[0] : undefined;
+  const labels = real.map(unitLabel);
+  const seen: SeenVariant[] = [];
+  let chosen: SeenVariant | null = null;
+  for (const u of real) {
+    const listed = seen.length < MAX_SEEN_VARIANTS;
+    if (!listed && u !== only) continue;
+    const sel = pinOf(u, real);
+    const s = sel === null ? null : distinctNames([seenVariant(sel, unitLabel(u))], labels)[0];
+    if (s === null || s === undefined) continue;
+    if (listed) seen.push(s);
+    if (u === only) chosen = s;
+  }
+  return { byDefault: choice.byDefault === true, chosen, seen };
 }
 
 /**
@@ -622,6 +924,7 @@ export function chooseSingle(
     urls: [],
     skus,
     ids: [],
+    codes: [],
     options: {},
     rangeOnly: false,
     soleOfMain: true,
@@ -647,6 +950,7 @@ function priced(
   loose: readonly Loose[],
   ctx: PageContext,
   fail: (reason: NoReadReason, detail: string) => DocumentReading,
+  variants: ReadVariants | undefined,
 ): DocumentReading {
   const values = new Map<string, { currency: ListingCurrency; minor: number | null }>();
   const refusals: { reason: NoReadReason; detail: string }[] = [];
@@ -745,6 +1049,7 @@ function priced(
     unit: null,
     availability,
     candidates: candidates(method, units, loose, texts),
+    ...(variants !== undefined ? { variants } : {}),
   };
   return { outcome: { kind: 'read', read }, unconfirmed: false };
 }

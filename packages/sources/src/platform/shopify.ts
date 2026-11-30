@@ -36,6 +36,15 @@
 // store's base currency are no evidence, and with no statement the read keeps currency `unknown`
 // with the figures as candidates. A Markets presentment price is the shop's own price for that
 // market, not a conversion (owner's ruling of 2026-11-23).
+//
+// Variants. The selector's variant, else the one `?variant=` names. With neither and several
+// variants, the plain product by default (S§5.2, the owner's rulings of 2026-11-29): the cheapest
+// `.js` integer (every variant of one answer is in the same market's currency) among the available
+// variants (the payload states no restock date; with none available, among all), between equal
+// prices the first available variant (the page's own default, `selected_or_first_available_variant`),
+// then the store's order. Never when the URL names a variant another way (`?id=`, `?sku=`, an
+// option-named parameter) or a competing variant's price does not read: `variant_not_found`, as
+// before. The read names the variant priced and every variant by its id, so the caller can pin it.
 import { marketResultUrl, minorUnitExponent } from '@agentic-dasher/core';
 import type { MinorUnitCurrency, RawCandidate } from '@agentic-dasher/shared';
 import type {
@@ -43,7 +52,10 @@ import type {
   ReaderContext,
   ReaderOutcome,
   ReadRequest,
+  ReadVariants,
+  VariantSelector,
 } from '../read/contract.ts';
+import { urlNamesVariant } from '../structured/urls.ts';
 import {
   type Amount,
   amountOf,
@@ -52,6 +64,7 @@ import {
   cleanText,
   decimalFromScaled,
   decodeSegment,
+  defaultSelection,
   fetched,
   gtinText,
   httpUrl,
@@ -68,6 +81,7 @@ import {
   thrownFailure,
   type VariantView,
   variantRecord,
+  variantsOf,
 } from './common.ts';
 import {
   asArray,
@@ -390,6 +404,43 @@ function variantOptions(
   return variantRecord(entries);
 }
 
+/**
+ * A variant's price for the default: its `.js` integer, exactly, when it is a positive whole number
+ * of hundredths; null otherwise (missing, not an integer, or the zero placeholder). Every variant of
+ * one `.js` answer is priced in the same market's currency, so the integers compare as they are.
+ */
+function defaultAmount(variant: JsonObject): bigint | null {
+  const digits = priceDigits(getField(variant, 'price'));
+  if (digits === 'missing' || digits === 'bad' || /^0+$/.test(digits)) return null;
+  return BigInt(digits);
+}
+
+/** The selector that names a variant: its id, which Shopify keeps unique within a store. */
+function variantSelector(variant: JsonObject): VariantSelector | null {
+  const id = idText(getField(variant, 'id'));
+  return id === null ? null : { variantId: id };
+}
+
+/** How the store names a variant: its public title ("A1 mini"), else its option values. */
+function variantLabel(variant: JsonObject, names: readonly (string | null)[]): string | null {
+  const title =
+    cleanText(asString(getField(variant, 'public_title')), 200) ??
+    cleanText(asString(getField(variant, 'title')), 200);
+  if (title !== null && !isDefaultTitle(null, title)) return title;
+  const values = Object.values(variantOptions(variant, names));
+  return values.length > 0 ? values.join(' / ') : null;
+}
+
+/**
+ * The variant the store itself shows on a product page whose URL selects none: Shopify's
+ * `selected_or_first_available_variant`, the first available variant in the store's order (with
+ * none available, the first variant, which the store's order already prefers). Null for none.
+ */
+function firstAvailable(variants: readonly JsonObject[]): number | null {
+  const i = variants.findIndex((v) => asBoolean(getField(v, 'available')) === true);
+  return i < 0 ? null : i;
+}
+
 async function read(request: ReadRequest, context: ReaderContext): Promise<ReaderOutcome> {
   const parsed = parseShopifyProductUrl(request.url);
   if (parsed === null) return notApplicable();
@@ -425,11 +476,41 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
     request.variant,
     parsed.urlVariant === null ? null : { id: parsed.urlVariant },
   );
-  if (!selection.ok) {
+  let index: number;
+  let readVariants: ReadVariants | undefined;
+  if (selection.ok) {
+    index = selection.index;
+    readVariants = variantsOf(
+      variants.map((v) => ({ selector: variantSelector(v), label: variantLabel(v, names) })),
+      index,
+    );
+  } else if (selection.unselected === true) {
+    // Neither the selector nor `?variant=` names one: the plain product, the cheapest available
+    // variant (S§5.2). The `.js` payload states no restock date, so a sold-out variant never
+    // competes while one is available.
+    const chosen = defaultSelection(
+      variants.map((v) => ({
+        amount: defaultAmount(v),
+        selector: variantSelector(v),
+        label: variantLabel(v, names),
+        ready: asBoolean(getField(v, 'available')) === true,
+      })),
+      firstAvailable(variants),
+      urlNamesVariant(
+        httpUrl(request.url),
+        names.filter((n): n is string => n !== null),
+      ),
+    );
+    if (!chosen.ok) {
+      return noRead('variant_not_found', `shopify: ${chosen.detail}`, variantCandidates(variants));
+    }
+    index = chosen.index;
+    readVariants = chosen.variants;
+  } else {
     return noRead('variant_not_found', `shopify: ${selection.detail}`, variantCandidates(variants));
   }
 
-  const variant = variants[selection.index] as JsonObject;
+  const variant = variants[index] as JsonObject;
   const available = asBoolean(getField(variant, 'available'));
   const availability = available === null ? 'unknown' : available ? 'in' : 'out';
   const rawPrice = getField(variant, 'price');
@@ -456,6 +537,7 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
     },
     variant: variantOptions(variant, names),
     availability,
+    variants: readVariants,
   } as const;
 
   if (price === 'bad') {

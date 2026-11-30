@@ -43,16 +43,65 @@ export interface StoreHints {
 
 /**
  * Which variant the caller wants priced (S§5.2 variant coupling). A reader attaches a price only
- * to the variant this selects, or, with no selector, to the variant the URL itself selects. It
- * never answers with a ProductGroup range, the cheapest option or the first variant instead.
+ * to the variant this selects, or, with no selector, to the variant the URL itself selects. With
+ * neither, and several variants each priced in one currency, it takes the cheapest by default, an
+ * in-stock one first (the owner's rulings of 2026-11-29; `read/variants.ts`) and says so in
+ * `ListingRead.variants`; a requested variant is never priced from another one, and a range is
+ * never a variant's price.
  */
 export interface VariantSelector {
   /** The platform's variant id (Shopify `?variant=`, a Woo variation id), as text. */
   readonly variantId?: string;
   readonly sku?: string;
+  /**
+   * Another product code the store states for the variant and for no other one (schema.org
+   * `mpn`, `gtin*`, `model` or `productID`), for a variant with no id and no sku (Lee Valley's
+   * offers name only a model). A platform reader matches it against the variant's SKU.
+   */
+  readonly code?: string;
   /** Option names and values as the store writes them ("Capacity": "2TB"). */
   readonly options?: Readonly<Record<string, string>>;
 }
+
+/** One variant a reader saw, named so that a later read can select exactly it. */
+export interface SeenVariant {
+  /** Stable for the same variant from read to read: its selector as text (`id:…`, `sku:…`). */
+  readonly key: string;
+  /**
+   * How the store names it ("A1 mini", "Red / L"): page text, at most 200 characters. With no name
+   * of the store's, the selector's own value (a SKU, a code).
+   */
+  readonly label: string;
+  /**
+   * True when the label is the store's own name for this variant (its options or its own name) and
+   * no sibling carries the same name: what tells it apart when matching the product (S§5.4). False
+   * when the label is only its selector's value or a name its siblings share.
+   */
+  readonly named: boolean;
+  /** A selector that names this variant and no other one the reader saw. */
+  readonly selector: VariantSelector;
+}
+
+/**
+ * The variants a read saw and which one it priced (S§5.2 variant coupling). Absent from a read of a
+ * product with one variant, or whose variants cannot be told apart.
+ */
+export interface ReadVariants {
+  /**
+   * True when neither the selector nor the URL named a variant and the read took the cheapest
+   * candidate (in stock, or stating when it is back; with none, any; ties: the store's own default,
+   * then page order): chosen by default, not requested. Such a read always names the variant it
+   * chose (`chosen` is not null), so the caller can pin it.
+   */
+  readonly byDefault: boolean;
+  /** The variant priced, or null when the reader cannot name it among the others. */
+  readonly chosen: SeenVariant | null;
+  /** Every variant the reader could name, in the store's order, at most `MAX_SEEN_VARIANTS`. */
+  readonly seen: readonly SeenVariant[];
+}
+
+/** The most variants a read lists in `ReadVariants.seen`. */
+export const MAX_SEEN_VARIANTS = 100;
 
 export interface ReadRequest {
   /** The listing URL to read. Already through intake normalisation and the regional rewrite. */
@@ -60,6 +109,13 @@ export interface ReadRequest {
   readonly market: Market;
   readonly store: StoreHints | null;
   readonly variant: VariantSelector | null;
+  /**
+   * When the read happens, epoch milliseconds: a stated date of return counts only after it
+   * (S§5.2 default variant). Readers stay pure, so it is passed in: the ladder sets it from the
+   * context's clock when the caller leaves it out. A document reader without it uses the page's
+   * own `Date` header, and with neither no date of return counts.
+   */
+  readonly readAt?: number;
 }
 
 /** What a reader may use besides its input. Bound to one read by the caller. */
@@ -114,12 +170,16 @@ export interface ListingRead {
   readonly availability: Availability;
   /** Every price figure this method saw, as text, with a confidence set by code (S§5.2). */
   readonly candidates: readonly RawCandidate[];
+  /** The variants the reader saw and how the priced one was chosen; absent with one variant. */
+  readonly variants?: ReadVariants;
 }
 
 /**
  * Why a method that applies read no usable listing. `multiple_prices`: more than one distinct
  * price and no rule picks one (S§5.2). `variant_not_found`: the selector names no variant here,
- * or several and none is selected. `converted_currency`: the figure is in a currency the store
+ * or several and none is selected and the default (the cheapest) cannot be taken: the URL names a
+ * variant, a variant has no one price, they are priced as a range or in several currencies, or the
+ * cheapest has nothing to name it by. `converted_currency`: the figure is in a currency the store
  * converted for the visitor (S§2.3). `unreadable_price`: a figure was there and the price-text
  * rules refused it. `no_price`: the method's data is there and carries no price and no stock
  * signal. `fetch_failed`: the reader's own request did not end `ok` (the outcome says how).

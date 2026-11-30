@@ -31,15 +31,13 @@ function readHtml(html: string, url = 'https://shop.example.ca/p/widget') {
 }
 
 describe('JSON-LD: real pages', () => {
-  it('a ProductGroup whose URL selects no variant is variant_not_found, every figure kept', () => {
-    const outcome = expectNoRead(readFixture('bambulab-a1-mini.html', BAMBU));
-    expect(outcome.method).toBe('json_ld');
-    expect(outcome.reason).toBe('variant_not_found');
-    expect(outcome.fetch).toBeNull();
-    expect(values(outcome.candidates)).toEqual(
-      expect.arrayContaining(['249', '269', '399', '419']),
-    );
-    for (const c of outcome.candidates) expect(c.method).toBe('json_ld');
+  it('a ProductGroup whose URL selects no variant is its cheapest variant by default, every figure kept', () => {
+    // Before the owner's ruling of 2026-11-29 this was variant_not_found (S§5.2 "Variant coupling").
+    const read = expectRead(readFixture('bambulab-a1-mini.html', BAMBU));
+    expect(read).toMatchObject({ method: 'json_ld', sticker: 24900, currency: 'CAD' });
+    expect(read.variants?.byDefault).toBe(true);
+    expect(values(read.candidates)).toEqual(expect.arrayContaining(['249', '269', '399', '419']));
+    for (const c of read.candidates) expect(c.method).toBe('json_ld');
   });
 
   it('the variant whose offer URL is the page URL is priced, its struck price a claim', () => {
@@ -97,10 +95,13 @@ describe('JSON-LD: real pages', () => {
     }
   });
 
-  it('an AggregateOffer range over three steels is never the answer (Lee Valley)', () => {
-    const outcome = expectNoRead(readFixture('leevalley-block-plane.html', LEE));
-    expect(outcome.reason).toBe('variant_not_found');
-    expect(values(outcome.candidates)).toEqual(
+  it('an AggregateOffer range over three steels is never the answer; its cheapest offer is (Lee Valley)', () => {
+    // The range is never a price; the nested offers are the variants, and with none selected the
+    // cheapest (A2 and O1 tie at 204: the first on the page) is taken by default (S§5.2, 2026-11-29).
+    const read = expectRead(readFixture('leevalley-block-plane.html', LEE));
+    expect(read).toMatchObject({ sticker: 20400, title: 'Veritas Low-Angle Block Plane, A2' });
+    expect(read.variants?.chosen?.selector).toEqual({ code: '05P2201' });
+    expect(values(read.candidates)).toEqual(
       expect.arrayContaining(['204.00', '225.00', '204', '225']),
     );
   });
@@ -240,10 +241,12 @@ describe('JSON-LD: the known variant-coupling failures', () => {
     }
   });
 
-  it('one Offer per capacity: only the selected capacity is priced, never the cheapest', () => {
+  it('one Offer per capacity: a selected capacity is priced, never the cheapest; none selected is the cheapest', () => {
     const url = 'https://www.aliexpress.com/item/1005007.html';
-    const none = expectNoRead(readFixture('synthetic-multi-capacity-offers.html', url));
-    expect(none.reason).toBe('variant_not_found');
+    // With nothing selected, the plain product: the cheapest capacity, by default (S§5.2, 2026-11-29).
+    const none = expectRead(readFixture('synthetic-multi-capacity-offers.html', url));
+    expect(none).toMatchObject({ sticker: 3999, title: 'Portable SSD 1TB' });
+    expect(none.variants?.byDefault).toBe(true);
     const fourTb = expectRead(
       readFixture('synthetic-multi-capacity-offers.html', url, url, {
         options: { capacity: '4tb' },

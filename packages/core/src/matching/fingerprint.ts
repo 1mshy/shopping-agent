@@ -70,7 +70,11 @@ export function specFingerprint(asked: MatchAsked): string {
   return `spec1:${fnv1a64(canonical)}`;
 }
 
-/** Query parameters that only track a visit and never select a product. */
+/**
+ * Query parameters that only track a visit and never select a product. Kept as it is: stored
+ * verdict keys are computed with it. Every name here is also in `isTrackingParameter`
+ * (tracking.ts), the list intake uses.
+ */
 const TRACKING =
   /^(?:utm_.*|gclid|gbraid|wbraid|fbclid|msclkid|mc_cid|mc_eid|srsltid|ref|ref_|_pos|_sid|_ss|_psq|_v|spm|scm)$/i;
 

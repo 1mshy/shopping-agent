@@ -26,6 +26,69 @@ const CanonicalUrl = z
   .regex(/^https?:\/\/[^/?#@]+(?:[/?#]|$)/i, 'a canonical URL carries no user-info');
 
 /**
+ * A variant selector as a listing stores it (S§5.2 "Variant coupling"): the fields the readers
+ * match, at least one of them. `code` is a product code the store states for that variant alone
+ * (mpn, gtin, model) when it gives it no id and no SKU.
+ */
+export const StoredVariantSelector = z
+  .strictObject({
+    variantId: z.string().min(1).max(200).optional(),
+    sku: z.string().min(1).max(256).optional(),
+    code: z.string().min(1).max(256).optional(),
+    options: z.record(StoreText, z.string().min(1).max(200)).optional(),
+  })
+  .refine(
+    (s) =>
+      s.variantId !== undefined ||
+      s.sku !== undefined ||
+      s.code !== undefined ||
+      (s.options !== undefined && Object.keys(s.options).length > 0),
+    'a selector names a variant by at least one field',
+  );
+export type StoredVariantSelector = z.infer<typeof StoredVariantSelector>;
+
+/**
+ * `listing.variant_pin_json` (migration 0008): the variant selector every read of the listing
+ * sends, so that a price change is never a change of variant, and where it came from. `default`:
+ * neither the link nor its options named a variant and the first priced read took the plain
+ * product, the cheapest (the owner's rulings of 2026-11-29); `person`: the user chose another
+ * variant the last read saw, and a listing of its own follows it.
+ */
+export const VariantPin = z.strictObject({
+  by: z.enum(['default', 'person']),
+  /** The variant's key as the reader gave it (`sku:…`, `id:…`): what the pin is compared by. */
+  key: z.string().min(1).max(600),
+  selector: StoredVariantSelector,
+  /**
+   * True when the store names the variant (its own name or options, no sibling sharing it): only
+   * then can a name watch's matcher judge it (S§5.2). Absent: not known to be named.
+   */
+  named: z.boolean().optional(),
+  /** The variant's options as the read gave them, for the matcher; absent when it gave none. */
+  options: z.record(StoreText, z.string().min(1).max(200)).optional(),
+  /** How the store names the variant: page text, shown as data. */
+  label: z.string().min(1).max(200),
+});
+export type VariantPin = z.infer<typeof VariantPin>;
+
+/** One variant a read saw: a stable key, the store's name for it and the selector naming it. */
+export const SeenVariantRecord = z.strictObject({
+  key: z.string().min(1).max(600),
+  label: z.string().min(1).max(200),
+  selector: StoredVariantSelector,
+});
+export type SeenVariantRecord = z.infer<typeof SeenVariantRecord>;
+
+/** `listing.variants_seen_json` (migration 0008): the variants the last read that saw several saw. */
+export const VariantsSeen = z.strictObject({
+  observedAt: Timestamp,
+  /** The key of the variant that read priced, or null when it could not name it. */
+  chosen: z.string().min(1).max(600).nullable(),
+  seen: z.array(SeenVariantRecord).max(100),
+});
+export type VariantsSeen = z.infer<typeof VariantsSeen>;
+
+/**
  * One purchasable thing at one place (S§4.1, S§8). Catalogue data: not user-owned. There is no
  * status field: a listing's state is derived from `goneAt`, `trackable` and `consecutiveErrors`.
  */
@@ -49,6 +112,10 @@ export const Listing = z.strictObject({
   lastSeenAt: Timestamp,
   goneAt: Timestamp.nullable(),
   consecutiveErrors: z.int().nonnegative(),
+  /** The pinned variant (migration 0008); null or absent when there is none. */
+  variantPin: VariantPin.nullable().optional(),
+  /** The variants the last read saw (migration 0008); null or absent when none was recorded. */
+  variantsSeen: VariantsSeen.nullable().optional(),
 });
 export type Listing = z.infer<typeof Listing>;
 

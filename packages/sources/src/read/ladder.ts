@@ -10,12 +10,14 @@
 //    (name and value as written) whose name is a variant-naming parameter the URL rule reads
 //    (`VARIANT_PARAMS`: `variant`, `sku`, `id`, …, any case). With nothing left it is no selector,
 //    so the readers' URL rule reads the URL (S§5.2 variant coupling: "without one, the one the URL
-//    names"). A URL watch stores its query parameters as variant options (`?variant=42` becomes
-//    `{ variant: '42' }`), and no store names an option `variant`, so as a selector they matched
-//    nothing (`variant_not_found`, the re-read of 2026-11-29). Any other echoed option stays: a
-//    schema.org page names options by property (`?color=Red` against `color`), the URL rule does
-//    not read them, and dropping one would let it take the variant whose own URL is the bare page
-//    (review of PR 47). A variant id, a sku and options the URL does not carry are kept as well.
+//    names"). A URL watch saved before 2026-11-29 stored every query parameter as a variant option
+//    (`?variant=42` became `{ variant: '42' }`), and no store names an option `variant`, so as a
+//    selector they matched nothing (`variant_not_found`, the re-read of 2026-11-29). Intake now
+//    stores neither those parameters nor tracking ones, but such rows remain. Any other echoed
+//    option stays: intake keeps it on purpose, a schema.org page names options by property
+//    (`?color=Red` against `color`), the URL rule does not read them, and dropping one would let
+//    it take the variant whose own URL is the bare page (review of PR 47). A variant id, a sku, a
+//    product code and options the URL does not carry are kept as well.
 // 1. Each endpoint reader whose `applies` is true, in the order given, until one reads. Its read
 //    is the result and the page is not fetched: the platform's own JSON answers for the exact
 //    variant and costs one request (S§5.1 ladder, `api` first). Its `variant_not_found`,
@@ -25,7 +27,9 @@
 // 2. One GET of the request URL on the `http` rung. Anything but `ok` with a response ends the
 //    ladder as `fetch_failed` with that outcome.
 // 3. JSON-LD, microdata and OpenGraph each read the page (all three: they cost nothing more and
-//    every method's figures are kept), and decide.ts picks the read or the refusal.
+//    every method's figures are kept), and decide.ts picks the read or the refusal. They are given
+//    the read's time (`readAt`, from the context's clock unless the caller set it), which the
+//    default variant needs to tell a date of return from a past date (S§5.2).
 //
 // The browser rung (S§5.2 "→ browser (add-on)") is not here: it arrives with the browser add-on.
 //
@@ -103,11 +107,13 @@ export function withoutUrlEcho(request: ReadRequest): ReadRequest {
   const next: VariantSelector = {
     ...(selector.variantId !== undefined ? { variantId: selector.variantId } : {}),
     ...(selector.sku !== undefined ? { sku: selector.sku } : {}),
+    ...(selector.code !== undefined ? { code: selector.code } : {}),
     ...(Object.keys(kept).length > 0 ? { options: kept } : {}),
   };
   const empty =
     (next.variantId === undefined || next.variantId.trim() === '') &&
     (next.sku === undefined || next.sku.trim() === '') &&
+    (next.code === undefined || next.code.trim() === '') &&
     next.options === undefined;
   return { ...request, variant: empty ? null : next };
 }
@@ -164,8 +170,11 @@ export async function readListing(
   }
 
   const page = fetched.response;
+  // The document readers are pure: the read's time (for a stated date of return) is passed in.
+  const timed: ReadRequest =
+    request.readAt === undefined ? { ...request, readAt: context.now() } : request;
   const pageRecords: MethodRecord[] = DOCUMENT_READERS.map(([method, read]) => {
-    const reading = read(request, page);
+    const reading = read(timed, page);
     return { method, rung: 'http', outcome: reading.outcome, unconfirmed: reading.unconfirmed };
   });
   methods.push(...pageRecords);

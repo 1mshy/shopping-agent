@@ -163,6 +163,8 @@ export const rows = {
     lastSeenAt: T1,
     goneAt: null,
     consecutiveErrors: 0,
+    variantPin: null,
+    variantsSeen: null,
   } satisfies typeof schema.listing.$inferInsert,
   observation: {
     id: 1,
