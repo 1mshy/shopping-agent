@@ -12,7 +12,10 @@
 // price of a variant. The variation is resolved from the selector, or else from the URL's
 // `attribute_*` parameters (WooCommerce writes them into a variation's link) or `variation_id`,
 // and its own prices are read from `/products/<variation id>`, the Store API's documented route for
-// one product on the same host. Nothing selected among several variations is `variant_not_found`.
+// one product on the same host. Nothing selected among several variations is `variant_not_found`:
+// the default variant of S§5.2 (the cheapest, when neither the selector nor the URL names one) is
+// not taken here, because the parent lists its variations without their prices and each one's
+// price costs a request of its own (a check has eight); its `price_range` minimum names no variation.
 import type {
   EndpointReader,
   ReaderContext,
@@ -458,9 +461,11 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
     if (!selectorIsEmpty(selector)) {
       const id = selector?.variantId?.trim() || null;
       const sku = cleanText(asString(getField(product, 'sku')), 256);
+      const code = selector?.code?.trim() || null;
       const fits =
         (id === null || id === idText(getField(product, 'id'))) &&
         (selectorSku === null || (sku !== null && sameText(sku, selectorSku))) &&
+        (code === null || (sku !== null && sameText(sku, code))) &&
         selectorOptions(selector).length === 0;
       if (!fits) {
         return noRead(

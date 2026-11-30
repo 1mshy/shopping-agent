@@ -228,13 +228,15 @@ describe('readListing: the candidate rule across methods', () => {
   });
 
   it("JSON-LD's variant_not_found is not overruled by an OpenGraph price", async () => {
+    // The URL names a variant (`?id=`) the page does not have: no default is taken (S§5.2).
+    const asked = 'https://ca.store.bambulab.com/products/a1-mini?id=999';
     const result = await readListing(
-      request('https://ca.store.bambulab.com/products/a1-mini'),
+      request(asked),
       [],
       context(
         ok(
           fixture('bambulab-a1-mini.html').replace('</head>', `${tagged('249.00')}</head>`),
-          'https://ca.store.bambulab.com/products/a1-mini',
+          asked,
         ),
       ),
     );
@@ -253,12 +255,18 @@ describe('readListing: the candidate rule across methods', () => {
       expect(result).toMatchObject({ kind: 'failed', reason: 'variant_not_found' });
       expect(values(result.candidates)).toEqual(['39.99', '129.99', '39.99']);
     }
+    // One offer per capacity and none selected: JSON-LD's own cheapest capacity, by default
+    // (S§5.2, the owner's ruling of 2026-11-29), never a tag's figure.
     const offers = await readListing(
       request(url),
       [],
       context(ok(fixture('synthetic-multi-capacity-offers.html'), url)),
     );
-    expect(offers).toMatchObject({ kind: 'failed', reason: 'variant_not_found' });
+    expect(offers.kind === 'read' && offers.read).toMatchObject({
+      method: 'json_ld',
+      sticker: 3999,
+      variants: { byDefault: true },
+    });
     const fourTb = await readListing(
       request(url, { options: { Capacity: '4TB' } }),
       [],

@@ -10,9 +10,13 @@
 //    step 4, so "newer" holds even when the clock stepped back). It is evaluated now (events are keyed by observation, so the
 //    part that had run records nothing twice), then listing_check is brought up to it.
 // 3. Read through the ladder under a per-check deadline, the job's signal and a request budget,
-//    with the user's market (no market: the check does not run, S§2.3).
+//    with the user's market (no market: the check does not run, S§2.3). The variant selector is
+//    the listing's pinned variant, else its stored options, else none (rows.ts `selectorOf`).
+//    A read that took a variant by default (S§5.2) is kept only as the listing's first priced
+//    read, and its variant is pinned in transaction A; on a listing with prices it is a failed read.
 // 4a. A read: transaction A writes the observation (append-only, one row per read), the listing
-//    (last_seen_at, errors reset, fields adopted only while unknown) and the store's health; then
+//    (last_seen_at, errors reset, fields adopted only while unknown, the default variant's pin
+//    while there is none, the variants the read saw) and the store's health; then
 //    every watch is evaluated (evaluate.ts, one transaction per watch); then transaction C writes
 //    listing_check (last_read_at, errors cleared, next_check_at). listing_check is written last
 //    on purpose: until C commits, last_read_at < the observation's time marks it unevaluated (step
@@ -30,7 +34,12 @@ import { buildObservationRecord } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
 import { ABORT_CODE, bindReaderGet, createRequestBudget } from '@agentic-dasher/fetch';
-import { ListingCurrency, type ReadFailureCause, type StorePlatform } from '@agentic-dasher/shared';
+import {
+  ListingCurrency,
+  type ReadFailureCause,
+  type StorePlatform,
+  VariantPin,
+} from '@agentic-dasher/shared';
 import {
   type EndpointReader,
   type ListingReadResult,
@@ -73,6 +82,8 @@ import {
   latestObservation,
   listingById,
   type StoreRow,
+  seenOf,
+  selectorOf,
   storeById,
   watchById,
 } from './rows.ts';
@@ -332,7 +343,7 @@ async function runCheck(
       baseCurrency: baseCurrency.success ? baseCurrency.data : 'unknown',
       locale: null,
     },
-    variant: Object.keys(listing.variant).length > 0 ? { options: listing.variant } : null,
+    variant: selectorOf(listing),
   };
   const readers =
     deps.endpointReaders ??
@@ -403,6 +414,33 @@ async function runCheck(
     }
   }
 
+  // 4a'. A variant taken by default (the cheapest; S§5.2, the owner's ruling of 2026-11-29) is
+  // pinned at the listing's first priced read and only then: a listing that has observations has
+  // the history of one variant, and a default taken now could be another one (a variant the store
+  // added, or a pin that could not be kept), so that read fails as `variant_not_found` instead.
+  let pin: VariantPin | null = null;
+  if (result.kind === 'read' && result.read.variants?.byDefault === true) {
+    const chosen = result.read.variants.chosen;
+    const parsed =
+      chosen === null
+        ? null
+        : VariantPin.safeParse({ by: 'default', selector: chosen.selector, label: chosen.label });
+    const history = latestObservation(db, listingId) !== undefined;
+    if (parsed?.success && !history && claim.listing.variantPin == null) pin = parsed.data;
+    else {
+      result = {
+        kind: 'failed',
+        reason: 'variant_not_found',
+        detail: history
+          ? 'the read took a variant by default, and the listing already has prices of the variant it tracks'
+          : 'the read took a variant by default and named none that can be pinned',
+        fetch: null,
+        methods: result.methods,
+        candidates: result.candidates,
+      };
+    }
+  }
+
   // 4a. A read.
   if (result.kind === 'read') {
     const read = result.read;
@@ -454,6 +492,10 @@ async function runCheck(
         if ((fresh.externalId ?? '') === '' && read.identifiers.externalId !== null) {
           adopt.externalId = read.identifiers.externalId;
         }
+        // The default variant is pinned with this first observation; every later read sends it.
+        if (pin !== null && fresh.variantPin == null) adopt.variantPin = pin;
+        const seen = seenOf(read, r.observedAt);
+        if (seen !== null) adopt.variantsSeen = seen;
         const l = schema.listing;
         db.orm
           .update(l)

@@ -383,7 +383,8 @@ const TRIGGERS = [
  * 0001, 37 from 0002 (11 named, 26 unnamed). A column added by ALTER TABLE carries its CHECKs into
  * its table's CREATE statement, so they are counted with it.
  */
-const CHECK_COUNT = 179; // 0006 adds the RDAP slot range and start timestamp.
+// 0006 adds the RDAP slot range and start timestamp; 0007 the two listing JSON columns.
+const CHECK_COUNT = 181;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -475,6 +476,8 @@ describe('what only the SQL holds', () => {
       job: ['retry_at'],
       job_run: ['reason', 'coalesced_slots', 'detail_json'],
       channel: ['name', 'created_at', 'disabled_at', 'removed_at'],
+      // 0007: the pinned variant and the variants the last read saw (S§5.2).
+      listing: ['variant_pin_json', 'variants_seen_json'],
     };
     for (const [table, columns] of Object.entries(added)) {
       const all = columnsOf(db, table);

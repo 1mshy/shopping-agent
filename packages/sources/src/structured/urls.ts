@@ -60,6 +60,26 @@ export function variantHints(url: URL | null): string[] {
   return out;
 }
 
+/**
+ * True when the URL itself asks for a variant, so no variant may be taken by default (S§5.2: the
+ * cheapest is only for a URL and a selector that name none): a variant-naming parameter
+ * (`VARIANT_PARAMS`), WooCommerce's `variation_id` or `attribute_<name>`, or a parameter named like
+ * one of the product's options (`?color=Red` beside a `Color` option), whatever its value. Such a
+ * URL either selects its variant by a reader's own URL rule or ends `variant_not_found`.
+ */
+export function urlNamesVariant(url: URL | null, optionNames: readonly string[]): boolean {
+  if (url === null) return false;
+  if (variantHints(url).length > 0) return true;
+  const options = new Set(optionNames.map((n) => n.trim().toLowerCase()));
+  for (const [k, v] of url.searchParams) {
+    if (v.trim() === '') continue;
+    const name = k.trim().toLowerCase();
+    if (name === 'variation_id' || (name.startsWith('attribute_') && name.length > 10)) return true;
+    if (options.has(name)) return true;
+  }
+  return false;
+}
+
 /** True when `unit` is the same page as `target` and every query parameter of `unit` is in `target`. */
 export function within(unit: URL, target: URL): boolean {
   if (!samePage(unit, target)) return false;

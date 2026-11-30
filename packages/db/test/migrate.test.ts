@@ -367,7 +367,7 @@ describe('migration 0006', () => {
       db.exec(
         "insert into domain_registration values ('example.ca',NULL,'2026-11-01T00:00:00.000Z')",
       );
-      expect(migrate(db)).toEqual({ level: 6, applied: [6] });
+      expect(migrate(db, MIGRATIONS.slice(0, 6))).toEqual({ level: 6, applied: [6] });
       expect(db.orm.get(sql`select domain from domain_registration`)).toEqual({
         domain: 'example.ca',
       });
@@ -376,6 +376,34 @@ describe('migration 0006', () => {
       expect(() =>
         db.exec("insert into rdap_request_start values (10,'2026-11-01T00:00:00.000Z')"),
       ).toThrow();
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('migration 0007', () => {
+  it('keeps every listing as it was, with no pin and no variants seen, and takes only JSON objects', () => {
+    const db = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, 1));
+      db.exec(LEVEL_1_ROWS);
+      migrate(db, MIGRATIONS.slice(0, 6));
+      const before = db.orm.all(sql`select id, url_canonical, variant_json from listing`);
+      expect(before.length).toBeGreaterThan(0);
+      expect(migrate(db)).toEqual({ level: 7, applied: [7] });
+      expect(db.orm.all(sql`select id, url_canonical, variant_json from listing`)).toEqual(before);
+      expect(
+        db.orm.all(
+          sql`select id from listing where variant_pin_json is not null or variants_seen_json is not null`,
+        ),
+      ).toEqual([]);
+      const pin = '{"by":"default","selector":{"sku":"A"},"label":"A"}';
+      db.orm.run(sql`update listing set variant_pin_json = ${pin}, variants_seen_json = '{}'`);
+      for (const bad of ['[]', '"x"', '{x:1}']) {
+        expect(() => db.orm.run(sql`update listing set variant_pin_json = ${bad}`)).toThrow();
+        expect(() => db.orm.run(sql`update listing set variants_seen_json = ${bad}`)).toThrow();
+      }
     } finally {
       db.close();
     }

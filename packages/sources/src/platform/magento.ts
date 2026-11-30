@@ -15,15 +15,23 @@
 //
 // Configurable products. The parent's `price_range` spans its variants and is never a variant's
 // price. The variant is the one the selector names (option labels, SKU, or the variant's product
-// id); Magento URLs do not select one, so with several variants and no selector the answer is
-// `variant_not_found`. A non-configurable product whose minimum and maximum final prices differ
+// id). Magento URLs do not select one, so with several variants and no selector the read takes the
+// plain product by default (S§5.2, the owner's ruling of 2026-11-29): the cheapest variant's final
+// price, all variants in one stated currency (several currencies: `variant_not_found`), between
+// equal prices the first in the answer's order (GraphQL states no default variant), and only when
+// the URL names no variant (an option-named parameter such as `?color=`). The chosen variant is
+// named by its SKU, else its id, and checked against the base currency like any other. A
+// non-configurable product whose minimum and maximum final prices differ
 // (a bundle, a grouped product) has no one price: `multiple_prices`.
 import type {
   EndpointReader,
   ReaderContext,
   ReaderOutcome,
   ReadRequest,
+  ReadVariants,
+  VariantSelector,
 } from '../read/contract.ts';
+import { urlNamesVariant } from '../structured/urls.ts';
 import {
   amountOf,
   Candidates,
@@ -31,6 +39,7 @@ import {
   cleanText,
   convertedFrom,
   decodeSegment,
+  defaultSelection,
   emptyIdentifiers,
   fetched,
   httpUrl,
@@ -49,6 +58,7 @@ import {
   thrownFailure,
   type VariantView,
   variantRecord,
+  variantsOf,
 } from './common.ts';
 import {
   asArray,
@@ -150,6 +160,8 @@ interface Chosen {
   readonly prices: JsonValue | undefined;
   /** The maximum price node of a non-configurable product, checked for a range. */
   readonly maximum: JsonValue | undefined;
+  /** The variants of a configurable product and how the one priced was chosen. */
+  readonly variants?: ReadVariants | undefined;
   readonly variant: Readonly<Record<string, string>>;
 }
 
@@ -180,6 +192,7 @@ function priced(
       externalId: idText(getField(chosen.product, 'id')),
     },
     variant: chosen.variant,
+    variants: chosen.variants,
     availability,
   } as const;
 
@@ -306,7 +319,7 @@ function configurable(
     },
   }));
   const selection = selectVariant(views, request.variant, null);
-  if (!selection.ok) {
+  const refuse = (detail: string): ReaderOutcome => {
     const seen = new Candidates();
     for (const entry of entries) {
       const node = getPath(entry.product, 'price_range', 'minimum_price', 'final_price');
@@ -317,9 +330,44 @@ function configurable(
         seen.add(`variant ${sku} final_price ${text} ${currency}`, CONFIDENCE.other);
       }
     }
-    return noRead('variant_not_found', `magento: ${selection.detail}`, seen.list);
+    return noRead('variant_not_found', `magento: ${detail}`, seen.list);
+  };
+  const named = entries.map((entry) => ({
+    selector: entrySelector(entry),
+    label: entryLabel(entry, options),
+  }));
+  let index: number;
+  let readVariants: ReadVariants | undefined;
+  if (selection.ok) {
+    index = selection.index;
+    readVariants = variantsOf(named, index);
+  } else if (selection.unselected === true) {
+    // No selector, and Magento URLs select no variant: the plain product, the cheapest (S§5.2).
+    const prices = entries.map((entry) =>
+      figure(getPath(entry.product, 'price_range', 'minimum_price', 'final_price')),
+    );
+    const currencies = new Set(prices.map((p) => p.currency?.toUpperCase() ?? '?'));
+    if (currencies.size > 1) {
+      return refuse(
+        `${entries.length} variants and none is selected; they are priced in more than one currency`,
+      );
+    }
+    const optionNames = options.flatMap((o) => (o.label === null ? [o.code] : [o.code, o.label]));
+    const chosen = defaultSelection(
+      prices.map((p, i) => ({
+        amount: defaultAmount(host, p),
+        ...(named[i] as (typeof named)[0]),
+      })),
+      null,
+      urlNamesVariant(httpUrl(request.url), optionNames),
+    );
+    if (!chosen.ok) return refuse(chosen.detail);
+    index = chosen.index;
+    readVariants = chosen.variants;
+  } else {
+    return refuse(selection.detail);
   }
-  const entry = entries[selection.index] as VariantEntry;
+  const entry = entries[index] as VariantEntry;
   const variant = variantRecord(
     entry.attributes.map(([code, label]) => [
       options.find((o) => sameText(o.code, code))?.label ?? code,
@@ -332,7 +380,43 @@ function configurable(
     prices: getPath(entry.product, 'price_range', 'minimum_price'),
     maximum: undefined,
     variant,
+    variants: readVariants,
   });
+}
+
+/**
+ * A variant's final price for the default, as exact minor units of the currency it states, or null
+ * when it has none that compares (missing, not a plain decimal, the zero placeholder, no currency).
+ * The caller has checked that every variant states the same currency.
+ */
+function defaultAmount(host: string, price: ReturnType<typeof figure>): bigint | null {
+  if (price.value === 'missing' || price.value === 'bad') return null;
+  if (/^0(?:\.0+)?$/.test(price.value)) return null;
+  const currency = platformCurrency(host, price.currency);
+  if (!currency.ok) return null;
+  const amount = amountOf(price.value, currency.currency);
+  return amount.ok ? BigInt(amount.minor) : null;
+}
+
+/** The selector that names a variant: its SKU (Magento's own key of a product), else its id. */
+function entrySelector(entry: VariantEntry): VariantSelector | null {
+  const sku = cleanText(asString(getField(entry.product, 'sku')), 256);
+  if (sku !== null) return { sku };
+  const id = idText(getField(entry.product, 'id'));
+  return id === null ? null : { variantId: id };
+}
+
+/** How the store names a variant: its option labels ("Black / S"). */
+function entryLabel(
+  entry: VariantEntry,
+  options: readonly { code: string; label: string | null }[],
+): string | null {
+  const ordered = [...entry.attributes].sort(
+    (a, b) =>
+      options.findIndex((o) => sameText(o.code, a[0])) -
+      options.findIndex((o) => sameText(o.code, b[0])),
+  );
+  return ordered.length > 0 ? ordered.map(([, label]) => label).join(' / ') : null;
 }
 
 async function read(request: ReadRequest, context: ReaderContext): Promise<ReaderOutcome> {
@@ -397,9 +481,11 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
   if (!selectorIsEmpty(selector)) {
     const id = selector?.variantId?.trim() || null;
     const ownSku = cleanText(asString(getField(item, 'sku')), 256);
+    const code = selector?.code?.trim() || null;
     const fits =
       (id === null || id === idText(getField(item, 'id'))) &&
       (sku === null || (ownSku !== null && sameText(ownSku, sku))) &&
+      (code === null || (ownSku !== null && sameText(ownSku, code))) &&
       selectorOptions(selector).length === 0;
     if (!fits) {
       return noRead(

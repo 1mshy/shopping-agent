@@ -146,7 +146,10 @@ describe('microdata: rules', () => {
     const offers =
       '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="sku" content="W-RED"><meta itemprop="price" content="10.00"><meta itemprop="priceCurrency" content="CAD"></div>' +
       '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="sku" content="W-BLUE"><meta itemprop="price" content="12.00"><meta itemprop="priceCurrency" content="CAD"></div>';
-    expect(expectNoRead(read(product(offers))).reason).toBe('variant_not_found');
+    // No selector: the cheapest offer by default (S§5.2, the owner's ruling of 2026-11-29).
+    const plain = expectRead(read(product(offers)));
+    expect(plain.sticker).toBe(1000);
+    expect(plain.variants?.chosen?.selector).toEqual({ sku: 'W-RED' });
     expect(
       expectRead(read(product(offers), 'https://shop.example.ca/p/widget', { sku: 'W-BLUE' }))
         .sticker,

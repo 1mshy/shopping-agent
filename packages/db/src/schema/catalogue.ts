@@ -23,6 +23,8 @@ import type {
   StorePlatform,
   StoreSource,
   TrustTier,
+  VariantPin,
+  VariantsSeen,
 } from '@agentic-dasher/shared';
 import { sql } from 'drizzle-orm';
 import {
@@ -123,6 +125,11 @@ export const listing = sqliteTable(
     lastSeenAt: timestamp('last_seen_at').notNull(),
     goneAt: timestamp('gone_at'),
     consecutiveErrors: integer('consecutive_errors').notNull(),
+    // Migration 0007 (S§5.2 "Variant coupling"): the pinned variant's selector and how it was
+    // chosen, and the variants the last read saw. JSON objects the sweep and the watch service
+    // parse; null when there are none.
+    variantPin: text('variant_pin_json', { mode: 'json' }).$type<VariantPin>(),
+    variantsSeen: text('variants_seen_json', { mode: 'json' }).$type<VariantsSeen>(),
   },
   (t) => [unique().on(t.storeId, t.urlCanonical), index('listing_product_idx').on(t.productId)],
 );

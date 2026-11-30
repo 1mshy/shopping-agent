@@ -11,14 +11,18 @@ import {
   type RawCandidate,
   UNKNOWN_CURRENCY,
 } from '@agentic-dasher/shared';
-import type {
-  ListingRead,
-  NoReadReason,
-  ReaderOutcome,
-  ReadIdentifiers,
-  ReadRequest,
-  VariantSelector,
+import {
+  type ListingRead,
+  MAX_SEEN_VARIANTS,
+  type NoReadReason,
+  type ReaderOutcome,
+  type ReadIdentifiers,
+  type ReadRequest,
+  type ReadVariants,
+  type SeenVariant,
+  type VariantSelector,
 } from '../read/contract.ts';
+import { cheapestVariant, seenVariant } from '../read/variants.ts';
 import { type JsonParse, parseJson } from './json.ts';
 
 export const PLATFORM_METHOD = 'platform_json' as const;
@@ -222,6 +226,7 @@ export function selectorIsEmpty(selector: VariantSelector | null): boolean {
   return (
     (selector.variantId === undefined || selector.variantId.trim() === '') &&
     (selector.sku === undefined || selector.sku.trim() === '') &&
+    (selector.code === undefined || selector.code.trim() === '') &&
     Object.keys(options).length === 0
   );
 }
@@ -263,10 +268,13 @@ function matchesAll(
   view: VariantView,
   id: string | null,
   sku: string | null,
+  code: string | null,
   options: readonly (readonly [string, string])[],
 ): boolean {
   if (id !== null && view.id !== id) return false;
   if (sku !== null && (view.sku === null || !sameText(view.sku, sku))) return false;
+  // A product code the store states for one variant: on a platform, its SKU is that code.
+  if (code !== null && (view.sku === null || !sameText(view.sku, code))) return false;
   return options.every(([name, value]) => view.matchesOption(name, value));
 }
 
@@ -274,6 +282,7 @@ function pick(
   views: readonly VariantView[],
   id: string | null,
   sku: string | null,
+  code: string | null,
   options: readonly (readonly [string, string])[],
   who: string,
 ): Selection {
@@ -281,7 +290,7 @@ function pick(
   let count = 0;
   for (let i = 0; i < views.length; i++) {
     const view = views[i];
-    if (view !== undefined && matchesAll(view, id, sku, options)) {
+    if (view !== undefined && matchesAll(view, id, sku, code, options)) {
       count++;
       if (found === -1) found = i;
     }
@@ -299,26 +308,115 @@ function pick(
 /**
  * Variant coupling (S§5.2): the price belongs to exactly one variant. The caller's selector wins;
  * with no selector, what the URL selects; with neither, a product with one variant needs no
- * choice, and several variants with none selected is `variant_not_found`. Never the first, the
- * cheapest or the available one by default. Every field given must match the same variant.
+ * choice, and several variants with none selected is a refusal with `unselected` set, which a
+ * reader that knows every variant's price may answer with the default (`defaultSelection`).
+ * Never the first or the available one. Every field given must match the same variant.
  */
 export function selectVariant(
   views: readonly VariantView[],
   selector: VariantSelector | null,
   url: UrlChoice | null,
-): Selection {
+): Selection & { readonly unselected?: true } {
   if (!selectorIsEmpty(selector)) {
     const id = selector?.variantId?.trim() || null;
     const sku = selector?.sku?.trim() || null;
-    return pick(views, id, sku, selectorOptions(selector), 'the selector');
+    const code = selector?.code?.trim() || null;
+    return pick(views, id, sku, code, selectorOptions(selector), 'the selector');
   }
   const urlId = url?.id?.trim() || null;
   const urlOptions = url?.options ?? [];
   if (urlId !== null || urlOptions.length > 0) {
-    return pick(views, urlId, null, urlOptions, 'the URL');
+    return pick(views, urlId, null, null, urlOptions, 'the URL');
   }
   if (views.length === 1) return { ok: true, index: 0 };
-  return { ok: false, detail: `${views.length} variants and none is selected` };
+  return { ok: false, detail: `${views.length} variants and none is selected`, unselected: true };
+}
+
+/** A platform variant for the default: its price as an exact integer, its selector and its name. */
+export interface DefaultCandidate {
+  /** In one unit common to every variant of the answer; null when it has no price that compares. */
+  readonly amount: bigint | null;
+  readonly selector: VariantSelector | null;
+  readonly label: string | null;
+}
+
+/**
+ * The default variant of a platform answer (S§5.2, the owner's ruling of 2026-11-29; see
+ * `read/variants.ts`), for a selection refused only because none was made (`unselected`). The URL
+ * must name no variant (`urlNames`: checked by the caller with the product's option names). The
+ * cheapest variant wins, ties to `storeDefault`, then the store's order; it must have a selector
+ * that names it and no other variant. The answer's `variants` lists every variant with a selector.
+ */
+export function defaultSelection(
+  candidates: readonly DefaultCandidate[],
+  storeDefault: number | null,
+  urlNames: boolean,
+):
+  | { readonly ok: true; readonly index: number; readonly variants: ReadVariants }
+  | { readonly ok: false; readonly detail: string } {
+  if (urlNames) {
+    return {
+      ok: false,
+      detail: `the URL names a variant none of the ${candidates.length} here matches`,
+    };
+  }
+  const cheapest = cheapestVariant(
+    candidates.map((c) => c.amount),
+    storeDefault,
+  );
+  if (!cheapest.ok) {
+    return {
+      ok: false,
+      detail: `${candidates.length} variants and none is selected; ${cheapest.detail}`,
+    };
+  }
+  const seen = seenOf(candidates);
+  const chosen = seen.byIndex.get(cheapest.index) ?? null;
+  if (chosen === null) {
+    return {
+      ok: false,
+      detail: `${candidates.length} variants and none is selected; the cheapest has no id or SKU of its own to track it by`,
+    };
+  }
+  return {
+    ok: true,
+    index: cheapest.index,
+    variants: { byDefault: true, chosen, seen: seen.list },
+  };
+}
+
+/**
+ * The variants of a platform answer that a selector names uniquely, in the store's order (at most
+ * MAX_SEEN_VARIANTS listed), and the one at `index` (the variant priced), for a read that selected
+ * by selector or URL. Undefined with fewer than two variants.
+ */
+export function variantsOf(
+  candidates: readonly Omit<DefaultCandidate, 'amount'>[],
+  index: number,
+): ReadVariants | undefined {
+  if (candidates.length < 2) return undefined;
+  const seen = seenOf(candidates);
+  return { byDefault: false, chosen: seen.byIndex.get(index) ?? null, seen: seen.list };
+}
+
+function seenOf(candidates: readonly Omit<DefaultCandidate, 'amount'>[]): {
+  byIndex: Map<number, SeenVariant>;
+  list: SeenVariant[];
+} {
+  const keys = new Map<string, number>();
+  const each = candidates.map((c) =>
+    c.selector === null ? null : seenVariant(c.selector, c.label),
+  );
+  for (const s of each) if (s !== null) keys.set(s.key, (keys.get(s.key) ?? 0) + 1);
+  const byIndex = new Map<number, SeenVariant>();
+  const list: SeenVariant[] = [];
+  each.forEach((s, i) => {
+    // A selector two variants share names neither of them.
+    if (s === null || keys.get(s.key) !== 1) return;
+    byIndex.set(i, s);
+    if (list.length < MAX_SEEN_VARIANTS) list.push(s);
+  });
+  return { byIndex, list };
 }
 
 export function emptyIdentifiers(): ReadIdentifiers {
@@ -340,6 +438,7 @@ export interface ReadFields {
   readonly referenceClaimed: number | null;
   readonly availability: Availability;
   readonly candidates: readonly RawCandidate[];
+  readonly variants?: ReadVariants | undefined;
 }
 
 /**
@@ -368,6 +467,7 @@ export function platformRead(fields: ReadFields): ReaderOutcome {
     unit: null,
     availability: fields.availability,
     candidates: fields.candidates.slice(0, MAX_CANDIDATES),
+    ...(fields.variants !== undefined ? { variants: fields.variants } : {}),
   };
   return { kind: 'read', read };
 }

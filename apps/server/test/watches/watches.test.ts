@@ -199,12 +199,15 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         condition: 'unknown',
         currency: 'unknown',
         title: LINK,
-        variant: { variant: 'blue' },
+        // The link's `?variant=` is its selector (a variant id), never an option named `variant`.
+        variant: {},
         trackable: true,
         firstSeenAt: T0_ISO,
         lastSeenAt: T0_ISO,
         goneAt: null,
         consecutiveErrors: 0,
+        variantPin: { by: 'link', selector: { variantId: 'blue' }, label: 'blue' },
+        variantsSeen: null,
       },
     ]);
     expect(db.orm.select().from(schema.watchListing).all()).toEqual([

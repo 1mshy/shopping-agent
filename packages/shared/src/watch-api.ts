@@ -62,6 +62,15 @@ export const UpdateWatchBody = z.strictObject({
 });
 export type UpdateWatchBody = z.infer<typeof UpdateWatchBody>;
 
+/**
+ * POST /watches/:id/listings/:listingId/variant: follow another variant the listing's last read
+ * saw, named by its key (`WatchListingVariant.choices`).
+ */
+export const SwitchVariantBody = z.strictObject({
+  key: z.string().min(1).max(600),
+});
+export type SwitchVariantBody = z.infer<typeof SwitchVariantBody>;
+
 /** GET /notifications: newest first, `before` an event id from the previous page. */
 export const NotificationsQuery = z.strictObject({
   before: z.coerce.number().pipe(Id).optional(),
@@ -129,6 +138,25 @@ export interface WatchView {
 /** `current`: the latest read produced it; `stale`: a later read failed or had no price. */
 export type PriceFreshness = 'current' | 'stale' | 'none';
 
+/**
+ * Which variant a listing tracks and how it was chosen (S§5.2 "Variant coupling", S§5.12). Names
+ * are page text, shown as data; no price is given here.
+ */
+export interface WatchListingVariant {
+  /** How the store names the tracked variant; null when no read has named it yet. */
+  readonly label: string | null;
+  /**
+   * `default`: neither the link nor its options named one, so the first read took the plain
+   * product, the cheapest (the owner's ruling of 2026-11-29); `person`: the user chose it; `link`:
+   * the pasted link (or the options found with it) named it.
+   */
+  readonly chosenBy: 'default' | 'person' | 'link';
+  /** The other variants the last read saw: each can be followed instead. */
+  readonly choices: readonly { readonly key: string; readonly label: string }[];
+  /** When those variants were seen; null when no read recorded any. */
+  readonly seenAt: Timestamp | null;
+}
+
 export interface WatchListingView {
   readonly listingId: number;
   readonly role: WatchListingRole;
@@ -154,6 +182,8 @@ export interface WatchListingView {
   readonly consecutiveErrors: number;
   readonly lastError: ReadFailureCause | null;
   readonly nextCheckAt: Timestamp | null;
+  /** The variant tracked and the others seen; null when the listing names none. */
+  readonly variant: WatchListingVariant | null;
 }
 
 export interface WatchDetail {

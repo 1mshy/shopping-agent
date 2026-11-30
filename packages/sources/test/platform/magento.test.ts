@@ -203,15 +203,27 @@ describe('magentoReader.read: simple products', () => {
 });
 
 describe('magentoReader.read: configurable products', () => {
-  it("never answers with the parent's minimum price when no variant is selected", async () => {
-    const { context } = fakeContext({ [TEE_URL]: ok(TEE) });
+  it("never answers with the parent's minimum price; with no variant selected, the cheapest variant's own", async () => {
+    // The parent's minimum spans the variants and is no variant's price. With none selected the
+    // plain product is the cheapest variant, by default (S§5.2, the owner's ruling of 2026-11-29).
+    const body = JSON.parse(TEE);
+    body.data.products.items[0].price_range.minimum_price.final_price.value = 19;
+    const { context } = fakeContext({ [TEE_URL]: ok(JSON.stringify(body)) });
+    const read = expectRead(await magentoReader.read(magento(`${SHOP}/gym-tee.html`), context));
+    expect(read.sticker).toBe(2450);
+    expect(read.identifiers.sku).toBe('GT01-S-Black');
+    expect(read.variants?.byDefault).toBe(true);
+    // A variant with no price to compare leaves no default: variant_not_found, every figure kept.
+    body.data.products.items[0].variants[2].product.price_range.minimum_price.final_price.value =
+      null;
+    const second = fakeContext({ [TEE_URL]: ok(JSON.stringify(body)) });
     const outcome = expectNoRead(
-      await magentoReader.read(magento(`${SHOP}/gym-tee.html`), context),
+      await magentoReader.read(magento(`${SHOP}/gym-tee.html`), second.context),
     );
     expect(outcome.reason).toBe('variant_not_found');
     const values = outcome.candidates.map((c) => c.value).join(' | ');
-    expect(values).toContain('34');
-    expect(values).toContain('GT01-M-Red');
+    expect(values).toContain('29');
+    expect(values).toContain('GT01-M-Black');
   });
 
   it('prices the variant the selector names, by option labels, SKU or id', async () => {

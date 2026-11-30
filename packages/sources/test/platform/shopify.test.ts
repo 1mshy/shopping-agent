@@ -120,17 +120,25 @@ describe('shopifyReader.read: variants', () => {
     expect(sent[0]?.rung).toBe('api');
   });
 
-  it('never answers with the cheapest variant when several exist and none is selected', async () => {
-    // Known failure of the predecessor: it quoted the cheapest available variant.
+  it('with several variants and none selected, the cheapest is taken by default and says so', async () => {
+    // Known failure of the predecessor: it quoted the cheapest available variant for any request.
+    // The owner's ruling of 2026-11-29 makes the cheapest the plain product's price only when
+    // nothing names a variant, and the read says it was chosen by default (S§5.2).
     const { context, sent } = fakeContext({ [`${SHOP}/products/pla-pro.js`]: js(PLA) });
+    const read = expectRead(await shopifyReader.read(request(`${SHOP}/products/pla-pro`), context));
+    expect(read.sticker).toBe(3499);
+    expect(read.variants?.byDefault).toBe(true);
+    expect(read.variants?.chosen?.selector).toEqual({ variantId: '2' });
+    expect(sent).toHaveLength(1);
+    // A URL that names a variant the product lacks is still refused, never the cheapest.
+    const asked = fakeContext({ [`${SHOP}/products/pla-pro.js`]: js(PLA) });
     const outcome = expectNoRead(
-      await shopifyReader.read(request(`${SHOP}/products/pla-pro`), context),
+      await shopifyReader.read(request(`${SHOP}/products/pla-pro?id=9`), asked.context),
     );
     expect(outcome.reason).toBe('variant_not_found');
     expect(outcome.fetch).toBeNull();
     expect(outcome.candidates.map((c) => c.value).join(' | ')).toContain('3699');
     expect(outcome.candidates.map((c) => c.value).join(' | ')).toContain('3499');
-    expect(sent).toHaveLength(1);
   });
 
   it('prices the requested higher-capacity variant, not the cheapest option', async () => {
@@ -263,9 +271,17 @@ describe('shopifyReader.read: variants', () => {
       await shopifyReader.read(request(`${SHOP}/products/many?variant=9999`), context),
     );
     expect(read.sticker).toBe(1000 + 9998);
-    const none = expectNoRead(await shopifyReader.read(request(`${SHOP}/products/many`), context));
-    expect(none.reason).toBe('variant_not_found');
+    expect(read.variants?.seen.length).toBe(100);
+    // None selected: the cheapest of the 10,000 by default, the list of variants seen bounded.
+    const none = expectRead(await shopifyReader.read(request(`${SHOP}/products/many`), context));
+    expect(none.sticker).toBe(1000);
+    expect(none.variants?.seen.length).toBe(100);
     expect(none.candidates.length).toBeLessThanOrEqual(20);
+    const unknown = expectNoRead(
+      await shopifyReader.read(request(`${SHOP}/products/many?variant=0`), context),
+    );
+    expect(unknown.reason).toBe('variant_not_found');
+    expect(unknown.candidates.length).toBeLessThanOrEqual(20);
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
