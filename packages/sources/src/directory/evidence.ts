@@ -5,6 +5,7 @@ import type { StorePlatform } from '@agentic-dasher/shared';
 import { pageFacts } from '../structured/html.ts';
 import { type JsonValue, parseLenientJson } from '../structured/json.ts';
 import { hasType, isNode, list, PRODUCT_TYPES, term } from '../structured/nodes.ts';
+import type { StorefrontTrustSignals } from '../structured/storefront-trust.ts';
 
 export function storeUrl(text: string, base: URL): URL | null {
   if (!text || text.length > 2048 || /[\s\\]/.test(text)) return null;
@@ -24,6 +25,7 @@ export function searchTemplate(text: string, base: URL): string | null {
 }
 
 export interface HomeEvidence {
+  storefrontTrust: StorefrontTrustSignals | null;
   platform: StorePlatform;
   magentoGeneration: 1 | 2 | null;
   productMarkup: boolean;
@@ -34,7 +36,7 @@ export interface HomeEvidence {
 }
 
 export function homeEvidence(page: PageResponse, base: URL): HomeEvidence {
-  const facts = pageFacts(page);
+  const facts = pageFacts(page, base);
   const generator = facts.metas
     .filter((m) => m.key === 'generator')
     .map((m) => m.content.toLowerCase());
@@ -111,6 +113,7 @@ export function homeEvidence(page: PageResponse, base: URL): HomeEvidence {
       .map((l) => storeUrl(l.href, base)?.href)
       .find((link) => link !== undefined) ?? null;
   return {
+    storefrontTrust: facts.storefrontTrust,
     platform,
     magentoGeneration: m2 && !m1 ? 2 : m1 && !m2 ? 1 : null,
     productMarkup,

@@ -293,3 +293,125 @@ it('only reuses direct platform evidence at its recorded origin', async () => {
   });
   expect(h.row()).toMatchObject({ platform: 'shopify', platformEvidence: `direct_read ${origin}` });
 });
+
+it('persists factual labels from visible, same-store home evidence without saving address or payment text', async () => {
+  const h = setup();
+  h.replies[home] =
+    body(`<a href="/policies/returns">Returns policy</a><a href="/legal">Impressum</a>
+    <address>428 Confidential Market Street, Halifax</address>
+    <p>We only accept <strong>prepayment</strong> by bank transfer.</p>`);
+  const result = await h.directory().fingerprint(h.request());
+  expect(result).toMatchObject({
+    kind: 'fresh',
+    evidence: {
+      storefrontTrust: {
+        returnPolicy: true,
+        imprint: true,
+        postalAddress: true,
+        prepaymentOnly: true,
+      },
+      wireRequests: 5,
+    },
+  });
+  const row = h.row();
+  expect(row).toMatchObject({
+    trustTier: 'caution',
+    trustReasons: [
+      'operator',
+      'Storefront links to a returns policy',
+      'Storefront links to an imprint or legal notice',
+      'Storefront displays a postal address',
+      'Storefront states prepayment only',
+    ],
+  });
+  expect(JSON.stringify(row)).not.toMatch(
+    /Confidential|428|Halifax|bank transfer|policies\/returns/,
+  );
+  await h.directory().fingerprint(h.request());
+  expect(h.net.hops).toHaveLength(5);
+  h.clock.advance(31 * 24 * 60 * MIN);
+  // The <template> line passes whatever visible.ts does: parse5 keeps template content in a
+  // separate fragment that the visible walk never enters. It guards against a walk that does
+  // descend into template content, as html.ts's own walk does.
+  h.replies[home] = body(`<a href="https://outside.example/policy">Refund Policy</a>
+    <a href="#footer">Imprint</a><address>Contact our team</address><p>We don't require prepayment only.</p>
+    <div hidden><p>Prepayment only</p><a href="/policy">Returns policy</a></div>
+    <div style="display:none"><address>123 Hidden Street</address></div>
+    <dialog><a href="/policy">Returns policy</a><p>Prepayment only</p></dialog>
+    <details><summary>International orders</summary><p>We only accept prepayment.</p></details>
+    <a href="/en-us/policies/refund">Returns policy</a>
+    <template><a href="/notice">Imprint</a></template>
+    <script>Prepayment only</script><p>Prepayment only for a custom order.</p>`);
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    evidence: {
+      storefrontTrust: {
+        returnPolicy: false,
+        imprint: false,
+        postalAddress: false,
+        prepaymentOnly: false,
+      },
+    },
+  });
+  expect(h.row()).toMatchObject({ trustTier: 'caution', trustReasons: ['operator'] });
+});
+
+it('does not attribute home evidence redirected to a different market or policy links resolved through a foreign base', async () => {
+  const h = setup();
+  h.replies[home] = { status: 302, headers: [['location', `${home}fr-ca/`]] };
+  h.replies[`${home}fr-ca/`] = body('<p>Prepayment only</p><a href="/returns">Returns policy</a>');
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    evidence: { storefrontTrust: null },
+  });
+  expect(h.row()?.trustReasons).toEqual(['operator']);
+  h.clock.advance(31 * 24 * 60 * MIN);
+  // The document's first base outside a template decides; one inside a template does not.
+  h.replies[home] = body(
+    '<template><base href="/"></template><base href="https://outside.example/"><a href="/policy">Returns policy</a>',
+  );
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    evidence: { storefrontTrust: { returnPolicy: false } },
+  });
+  expect(h.row()?.trustReasons).toEqual(['operator']);
+});
+
+it('drops its storefront reasons when a later fingerprint has no home evidence behind them', async () => {
+  const h = setup();
+  h.replies[home] = body('<a href="/returns">Returns policy</a><p>Prepayment only</p>');
+  await h.directory().fingerprint(h.request());
+  expect(h.row()?.trustReasons).toEqual([
+    'operator',
+    'Storefront links to a returns policy',
+    'Storefront states prepayment only',
+  ]);
+  h.clock.advance(31 * 24 * 60 * MIN);
+  h.replies[home] = { status: 302, headers: [['location', `${home}fr-ca/`]] };
+  h.replies[`${home}fr-ca/`] = body('<a href="/returns">Returns policy</a>');
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    kind: 'fresh',
+    evidence: { storefrontTrust: null },
+  });
+  expect(h.row()?.trustReasons).toEqual(['operator']);
+  // A readable home under the selected market brings them back.
+  h.clock.advance(31 * 24 * 60 * MIN);
+  h.replies[home] = body('<a href="/returns">Returns policy</a>');
+  await h.directory().fingerprint(h.request());
+  expect(h.row()?.trustReasons).toEqual(['operator', 'Storefront links to a returns policy']);
+});
+
+it('reads the visible summary and open dialogs, and scopes explicit policy markets', async () => {
+  const h = setup();
+  tmp.db.orm.update(schema.store).set({ marketPrefix: '/en-ca' }).run();
+  h.replies[home + 'en-ca/'] = body(`<details><summary><a href="/en-ca/legal">Imprint</a></summary>
+    <p>We only accept prepayment.</p></details><dialog open><address>12 Maple Street</address></dialog>
+    <a href="/en-us/returns">Returns policy</a>`);
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    evidence: {
+      storefrontTrust: {
+        returnPolicy: false,
+        imprint: true,
+        postalAddress: true,
+        prepaymentOnly: false,
+      },
+    },
+  });
+});
