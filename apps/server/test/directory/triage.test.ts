@@ -330,6 +330,9 @@ it('persists factual labels from visible, same-store home evidence without savin
   await h.directory().fingerprint(h.request());
   expect(h.net.hops).toHaveLength(5);
   h.clock.advance(31 * 24 * 60 * MIN);
+  // The <template> line passes whatever visible.ts does: parse5 keeps template content in a
+  // separate fragment that the visible walk never enters. It guards against a walk that does
+  // descend into template content, as html.ts's own walk does.
   h.replies[home] = body(`<a href="https://outside.example/policy">Refund Policy</a>
     <a href="#footer">Imprint</a><address>Contact our team</address><p>We don't require prepayment only.</p>
     <div hidden><p>Prepayment only</p><a href="/policy">Returns policy</a></div>
@@ -361,13 +364,38 @@ it('does not attribute home evidence redirected to a different market or policy 
   });
   expect(h.row()?.trustReasons).toEqual(['operator']);
   h.clock.advance(31 * 24 * 60 * MIN);
+  // The document's first base outside a template decides; one inside a template does not.
   h.replies[home] = body(
-    '<base href="https://outside.example/"><a href="/policy">Returns policy</a>',
+    '<template><base href="/"></template><base href="https://outside.example/"><a href="/policy">Returns policy</a>',
   );
   expect(await h.directory().fingerprint(h.request())).toMatchObject({
     evidence: { storefrontTrust: { returnPolicy: false } },
   });
   expect(h.row()?.trustReasons).toEqual(['operator']);
+});
+
+it('drops its storefront reasons when a later fingerprint has no home evidence behind them', async () => {
+  const h = setup();
+  h.replies[home] = body('<a href="/returns">Returns policy</a><p>Prepayment only</p>');
+  await h.directory().fingerprint(h.request());
+  expect(h.row()?.trustReasons).toEqual([
+    'operator',
+    'Storefront links to a returns policy',
+    'Storefront states prepayment only',
+  ]);
+  h.clock.advance(31 * 24 * 60 * MIN);
+  h.replies[home] = { status: 302, headers: [['location', `${home}fr-ca/`]] };
+  h.replies[`${home}fr-ca/`] = body('<a href="/returns">Returns policy</a>');
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    kind: 'fresh',
+    evidence: { storefrontTrust: null },
+  });
+  expect(h.row()?.trustReasons).toEqual(['operator']);
+  // A readable home under the selected market brings them back.
+  h.clock.advance(31 * 24 * 60 * MIN);
+  h.replies[home] = body('<a href="/returns">Returns policy</a>');
+  await h.directory().fingerprint(h.request());
+  expect(h.row()?.trustReasons).toEqual(['operator', 'Storefront links to a returns policy']);
 });
 
 it('reads the visible summary and open dialogs, and scopes explicit policy markets', async () => {

@@ -91,10 +91,15 @@ const pageReasons = {
   postalAddress: 'Storefront displays a postal address',
   prepaymentOnly: 'Storefront states prepayment only',
 } as const;
+/**
+ * The store's reasons with this module's page reasons replaced by those the new fingerprint
+ * supports. A fingerprint without home evidence (unreadable, refused or another market's home)
+ * supports none: the record behind the old ones has just been overwritten.
+ */
 function updatePageReasons(reasons: unknown, signals: StoreFingerprint['storefrontTrust']) {
-  if (!signals || !Array.isArray(reasons)) return {};
+  if (!Array.isArray(reasons)) return {};
   const active = Object.entries(pageReasons)
-    .filter(([key]) => signals[key as keyof typeof pageReasons])
+    .filter(([key]) => signals?.[key as keyof typeof pageReasons])
     .map(([, reason]) => reason);
   const owned = new Set<string>(Object.values(pageReasons));
   return { trustReasons: [...reasons.filter((reason) => !owned.has(reason)), ...active] };
