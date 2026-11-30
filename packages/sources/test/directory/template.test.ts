@@ -57,6 +57,19 @@ it('reads only product links a visitor can see on the result page', async () => 
   });
   expect(result.kind === 'results' && result.candidates).toHaveLength(1);
 });
+it('titles a product link with its screen-reader text, which is its accessible name', async () => {
+  const url = 'https://shop.example/ca/find?q=Kettle%20%26%20tea';
+  const { context } = fakeContext({
+    [url]: {
+      contentType: 'text/html',
+      body: '<a href="/ca/products/kettle"><img src="/k.jpg" alt=""><span class="visually-hidden">Kettle</span></a>',
+    },
+  });
+  expect(await searchDeclaredTemplate(input, '/ca/find?q={searchTerms}', context)).toMatchObject({
+    kind: 'results',
+    candidates: [{ url: 'https://shop.example/ca/products/kettle', title: 'Kettle' }],
+  });
+});
 it('rejects off-store templates before fetching and preserves a failed store response', async () => {
   const { sent, context } = fakeContext({
     'https://shop.example/s?q=Kettle%20%26%20tea': { status: 429 },

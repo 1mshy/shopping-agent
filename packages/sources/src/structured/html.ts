@@ -16,6 +16,7 @@ import { inspectStorefront, type StorefrontTrustSignals } from './storefront-tru
 type Element = DefaultTreeAdapterTypes.Element;
 type Node = DefaultTreeAdapterTypes.Node;
 type ParentNode = DefaultTreeAdapterTypes.ParentNode;
+const HTML_NS: string = 'http://www.w3.org/1999/xhtml';
 
 export const HTML_LIMITS = {
   /** Characters of page text parsed. The fetch body cap is 6 MiB; a reader given more reads this much. */
@@ -209,27 +210,35 @@ function readFacts(text: string, storefront?: URL): PageFacts {
   let visited = 0;
 
   // Depth-first walk in document order. Each entry carries the nearest enclosing item (or null),
-  // so an itemprop is attached to the item it belongs to, and only to that one.
-  const stack: { node: Node; owner: OpenItem | null }[] = [];
-  const pushChildren = (node: ParentNode | Element, owner: OpenItem | null) => {
+  // so an itemprop is attached to the item it belongs to, and only to that one, and whether it
+  // lies in a template's inert content, a fragment outside the document.
+  type Entry = { node: Node; owner: OpenItem | null; inert: boolean };
+  const stack: Entry[] = [];
+  const pushChildren = (node: ParentNode | Element, owner: OpenItem | null, inert: boolean) => {
     const kids = childrenOf(node);
-    for (let k = kids.length - 1; k >= 0; k -= 1) stack.push({ node: kids[k] as Node, owner });
+    const inside = inert || (isElement(node) && node.tagName === 'template');
+    for (let k = kids.length - 1; k >= 0; k -= 1)
+      stack.push({ node: kids[k] as Node, owner, inert: inside });
   };
-  pushChildren(doc, null);
+  pushChildren(doc, null, false);
 
   while (stack.length > 0) {
-    const { node, owner } = stack.pop() as { node: Node; owner: OpenItem | null };
+    const { node, owner, inert } = stack.pop() as Entry;
     if (!isElement(node)) continue;
     visited += 1;
     if (visited > HTML_LIMITS.elements) break;
     const tag = node.tagName;
 
-    if (storefront && tag === 'base' && baseHref === null) {
-      // Contents of an inert template live in a document fragment, outside the document.
-      let root: Node = node;
-      while ('parentNode' in root && root.parentNode) root = root.parentNode;
-      if (root === doc) baseHref = attr(node, 'href');
-    }
+    // The document base is its first HTML base element with an href (a browser ignores one in
+    // SVG, and one in a template is not in the document).
+    if (
+      storefront &&
+      tag === 'base' &&
+      baseHref === null &&
+      !inert &&
+      node.namespaceURI === HTML_NS
+    )
+      baseHref = attr(node, 'href');
     if (tag === 'html' && htmlLang === null) htmlLang = attr(node, 'lang');
     if (tag === 'title' && title === null) title = textOf(node, 500);
     if (tag === 'script') {
@@ -322,7 +331,7 @@ function readFacts(text: string, storefront?: URL): PageFacts {
         }
       }
     }
-    pushChildren(node, childOwner);
+    pushChildren(node, childOwner, inert);
   }
 
   return {
