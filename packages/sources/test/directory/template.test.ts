@@ -38,6 +38,38 @@ it.each(['{searchTerms}', '{search_term_string}'])(
     expect(sent).toEqual([{ url, rung: 'http' }]);
   },
 );
+it('reads only product links a visitor can see on the result page', async () => {
+  const url = 'https://shop.example/ca/find?q=Kettle%20%26%20tea';
+  const { context } = fakeContext({
+    [url]: {
+      contentType: 'text/html',
+      body: `<div style="display: none"><a href="/ca/products/styled">Styled kettle</a></div>
+        <dialog><a href="/ca/products/dialog">Dialog kettle</a></dialog>
+        <details><summary>Menu</summary><a href="/ca/products/menu">Menu kettle</a></details>
+        <div popover><a href="/ca/products/popover">Popover kettle</a></div>
+        <a href="/ca/products/kettle">Kettle</a>`,
+    },
+  });
+  const result = await searchDeclaredTemplate(input, '/ca/find?q={searchTerms}', context);
+  expect(result).toMatchObject({
+    kind: 'results',
+    candidates: [{ url: 'https://shop.example/ca/products/kettle', title: 'Kettle' }],
+  });
+  expect(result.kind === 'results' && result.candidates).toHaveLength(1);
+});
+it('titles a product link with its screen-reader text, which is its accessible name', async () => {
+  const url = 'https://shop.example/ca/find?q=Kettle%20%26%20tea';
+  const { context } = fakeContext({
+    [url]: {
+      contentType: 'text/html',
+      body: '<a href="/ca/products/kettle"><img src="/k.jpg" alt=""><span class="visually-hidden">Kettle</span></a>',
+    },
+  });
+  expect(await searchDeclaredTemplate(input, '/ca/find?q={searchTerms}', context)).toMatchObject({
+    kind: 'results',
+    candidates: [{ url: 'https://shop.example/ca/products/kettle', title: 'Kettle' }],
+  });
+});
 it('rejects off-store templates before fetching and preserves a failed store response', async () => {
   const { sent, context } = fakeContext({
     'https://shop.example/s?q=Kettle%20%26%20tea': { status: 429 },
