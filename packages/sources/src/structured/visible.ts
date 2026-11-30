@@ -1,9 +1,9 @@
 // What a visitor sees of a parsed page, as far as the markup alone tells. Stylesheets, scripts,
 // `font-size: 0` and off-screen positioning are not evaluated, so content hidden only by those
 // is still walked.
-import type { DefaultTreeAdapterTypes } from 'parse5';
-export type Node = DefaultTreeAdapterTypes.Node;
-export type Element = DefaultTreeAdapterTypes.Element;
+import type { Element, Node } from './bounded-parse.ts';
+
+export type { Element, Node };
 export function attribute(el: Element, name: string) {
   return el.attrs.find((a) => a.name === name)?.value;
 }

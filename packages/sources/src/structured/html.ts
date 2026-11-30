@@ -1,21 +1,27 @@
 // What the structured-data readers need from a fetched page, read once per page: the JSON-LD
 // blocks, the meta tags, the link tags, `<html lang>` and the microdata items.
 //
-// parse5 is imported here and nowhere else (S§3.3, CONTRIBUTING rule 6). It builds the tree the
-// HTML standard prescribes, so a page that never closes its tags, a `<div>` in `<head>` or an
-// ld+json block inside a comment or a template script is read the way a browser would read it:
-// microdata scoping (which price belongs to which item) depends on that tree being right.
+// The page is parsed by parse5 through bounded-parse.ts, the one module that imports it (S§3.3,
+// CONTRIBUTING rule 6). It builds the tree the HTML standard prescribes, so a page that never
+// closes its tags, a `<div>` in `<head>` or an ld+json block inside a comment or a template
+// script is read the way a browser would read it: microdata scoping (which price belongs to which
+// item) depends on that tree being right.
 //
-// Bounded: the text read is capped, the tree is walked without recursion, and the number of
-// JSON-LD blocks, meta and link tags and microdata items kept is capped. Nothing here fetches,
-// evaluates or follows anything (S§2.7).
+// Bounded: the text read is capped, the parse is bounded (a page past its bounds is refused, and
+// `refused` says why), the tree is walked without recursion, and the number of JSON-LD blocks,
+// meta and link tags and microdata items kept is capped. Nothing here fetches, evaluates or
+// follows anything (S§2.7).
 import type { PageResponse } from '@agentic-dasher/fetch';
-import { type DefaultTreeAdapterTypes, parse } from 'parse5';
+import {
+  type Element,
+  type Node,
+  type ParentNode,
+  parseDocument,
+  type Template,
+  type TextNode,
+} from './bounded-parse.ts';
 import { inspectStorefront, type StorefrontTrustSignals } from './storefront-trust.ts';
 
-type Element = DefaultTreeAdapterTypes.Element;
-type Node = DefaultTreeAdapterTypes.Node;
-type ParentNode = DefaultTreeAdapterTypes.ParentNode;
 const HTML_NS: string = 'http://www.w3.org/1999/xhtml';
 
 export const HTML_LIMITS = {
@@ -31,9 +37,14 @@ export const HTML_LIMITS = {
   microdataItems: 5000,
   /** Characters of an element's text content read as a property value. */
   textChars: 1000,
+  /** Nodes visited reading text content, over the whole page (5000 per element). */
+  textNodes: 500_000,
   /** Elements visited while walking the tree. */
   elements: 400_000,
 } as const;
+
+/** Why a page whose text content would take too long to read is not read. */
+const TEXT_REFUSED = 'the page was not read: its property text takes too many steps to read';
 
 export interface MetaTag {
   /** `property`, else `name`, else `itemprop`, lower case. */
@@ -68,6 +79,12 @@ export interface MicroItem {
 }
 
 export interface PageFacts {
+  /**
+   * Why the page was not parsed (a parse bound, see bounded-parse.ts), else null. When set, every
+   * other field is empty: nothing on the page was read, which is not the same as the page
+   * holding nothing.
+   */
+  readonly refused: string | null;
   readonly storefrontTrust: StorefrontTrustSignals | null;
   readonly magentoInit: boolean;
   readonly shopifyPredictiveSearch: boolean | null;
@@ -107,6 +124,7 @@ export function pageFacts(page: PageResponse, storefront?: URL): PageFacts {
 }
 
 const EMPTY: PageFacts = {
+  refused: null,
   storefrontTrust: null,
   magentoInit: false,
   shopifyPredictiveSearch: null,
@@ -131,20 +149,29 @@ function isElement(node: Node): node is Element {
 
 function childrenOf(node: ParentNode | Element): readonly Node[] {
   if (isElement(node) && node.tagName === 'template') {
-    return (node as DefaultTreeAdapterTypes.Template).content.childNodes;
+    return (node as Template).content.childNodes;
   }
   return node.childNodes;
 }
 
-/** Text content of an element, cut at `limit` characters and a node budget. Iterative. */
-function textOf(el: Element, limit: number): string {
+/** What one page's walk may still spend reading text content (HTML_LIMITS.textNodes). */
+interface TextBudget {
+  left: number;
+}
+
+/**
+ * Text content of an element, cut at `limit` characters and a node budget, the visits charged to
+ * the page's `spent` budget too. Iterative.
+ */
+function textOf(el: Element, limit: number, spent: TextBudget): string {
   let out = '';
   let budget = 5000;
   const stack: Node[] = [...childrenOf(el)].reverse();
   while (stack.length > 0 && out.length < limit && budget > 0) {
     budget -= 1;
+    spent.left -= 1;
     const node = stack.pop() as Node;
-    if (node.nodeName === '#text') out += (node as DefaultTreeAdapterTypes.TextNode).value;
+    if (node.nodeName === '#text') out += (node as TextNode).value;
     else if (isElement(node)) {
       const kids = childrenOf(node);
       for (let k = kids.length - 1; k >= 0; k -= 1) stack.push(kids[k] as Node);
@@ -160,7 +187,7 @@ function isLdJson(el: Element): boolean {
 }
 
 /** A microdata property value as the HTML standard reads it, with schema.org's `content`. */
-function propertyValue(el: Element): string {
+function propertyValue(el: Element, spent: TextBudget): string {
   const content = attr(el, 'content');
   if (content !== null) return content;
   switch (el.tagName) {
@@ -182,9 +209,9 @@ function propertyValue(el: Element): string {
     case 'meter':
       return attr(el, 'value') ?? '';
     case 'time':
-      return attr(el, 'datetime') ?? textOf(el, HTML_LIMITS.textChars);
+      return attr(el, 'datetime') ?? textOf(el, HTML_LIMITS.textChars, spent);
     default:
-      return textOf(el, HTML_LIMITS.textChars);
+      return textOf(el, HTML_LIMITS.textChars, spent);
   }
 }
 
@@ -194,8 +221,10 @@ interface OpenItem {
 }
 
 function readFacts(text: string, storefront?: URL): PageFacts {
+  const parsed = parseDocument(text);
+  if (!parsed.ok) return { ...EMPTY, refused: parsed.detail };
+  const doc = parsed.document;
   let baseHref: string | null = null;
-  const doc = parse(text);
   let htmlLang: string | null = null;
   let title: string | null = null;
   let magentoInit = false;
@@ -208,6 +237,7 @@ function readFacts(text: string, storefront?: URL): PageFacts {
   const items: MicroItem[] = [];
   let itemsDropped = 0;
   let visited = 0;
+  const spent: TextBudget = { left: HTML_LIMITS.textNodes };
 
   // Depth-first walk in document order. Each entry carries the nearest enclosing item (or null),
   // so an itemprop is attached to the item it belongs to, and only to that one, and whether it
@@ -223,6 +253,8 @@ function readFacts(text: string, storefront?: URL): PageFacts {
   pushChildren(doc, null, false);
 
   while (stack.length > 0) {
+    // Text read beyond the page's budget would be cut short: the page is not read instead.
+    if (spent.left < 0) return { ...EMPTY, refused: TEXT_REFUSED };
     const { node, owner, inert } = stack.pop() as Entry;
     if (!isElement(node)) continue;
     visited += 1;
@@ -240,13 +272,13 @@ function readFacts(text: string, storefront?: URL): PageFacts {
     )
       baseHref = attr(node, 'href');
     if (tag === 'html' && htmlLang === null) htmlLang = attr(node, 'lang');
-    if (tag === 'title' && title === null) title = textOf(node, 500);
+    if (tag === 'title' && title === null) title = textOf(node, 500, spent);
     if (tag === 'script') {
       const type = attr(node, 'type')?.trim().toLowerCase();
       if (type === 'text/x-magento-init') magentoInit = true;
       if (type === 'application/json' && attr(node, 'id') === 'shopify-features') {
         try {
-          const data: unknown = JSON.parse(textOf(node, 16_384));
+          const data: unknown = JSON.parse(textOf(node, 16_384, spent));
           if (
             data &&
             typeof data === 'object' &&
@@ -259,7 +291,7 @@ function readFacts(text: string, storefront?: URL): PageFacts {
         }
       }
       if (isLdJson(node)) {
-        const body = textOf(node, HTML_LIMITS.jsonLdChars);
+        const body = textOf(node, HTML_LIMITS.jsonLdChars, spent);
         if (
           jsonLd.length < HTML_LIMITS.jsonLdBlocks &&
           jsonLdChars + body.length <= HTML_LIMITS.jsonLdChars
@@ -321,7 +353,7 @@ function readFacts(text: string, storefront?: URL): PageFacts {
       }
     }
     if (itemprop !== null && owner !== null) {
-      const v = value ?? (scoped ? null : propertyValue(node));
+      const v = value ?? (scoped ? null : propertyValue(node, spent));
       if (v !== null) {
         for (const name of itemprop.split(/\s+/)) {
           if (name === '') continue;
@@ -333,8 +365,10 @@ function readFacts(text: string, storefront?: URL): PageFacts {
     }
     pushChildren(node, childOwner, inert);
   }
+  if (spent.left < 0) return { ...EMPTY, refused: TEXT_REFUSED };
 
   return {
+    refused: null,
     storefrontTrust: storefront ? inspectStorefront(doc, storefront, baseHref) : null,
     magentoInit,
     shopifyPredictiveSearch,

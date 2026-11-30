@@ -7,7 +7,7 @@ const home = 'https://shop.example/en-ca/';
 const footer = `<footer><a href="/en-ca/pages/return-policy">Return &amp; Exchange</a>
   <p>Prepayment only.</p></footer>`;
 const signals = (html: string, url = home) =>
-  homeEvidence(page(`<html><body>${html}</body></html>`, url), new URL(url)).storefrontTrust;
+  homeEvidence(page(`<html><body>${html}</body></html>`, url), new URL(url))?.storefrontTrust;
 const none = { returnPolicy: false, imprint: false, postalAddress: false, prepaymentOnly: false };
 
 it('reads the footer after a long visible menu of links and list items', () => {
@@ -41,10 +41,10 @@ it('does not read a popover, which is hidden until a script or button opens it',
 
 it('judges the same page again for each storefront it is asked about', () => {
   const html = page('<html><body><a href="/en-us/returns">Returns policy</a></body></html>', home);
-  expect(homeEvidence(html, new URL(home)).storefrontTrust?.returnPolicy).toBe(false);
+  expect(homeEvidence(html, new URL(home))?.storefrontTrust?.returnPolicy).toBe(false);
   const us = new URL('https://shop.example/en-us/');
-  expect(homeEvidence(html, us).storefrontTrust?.returnPolicy).toBe(true);
-  expect(homeEvidence(html, new URL(home)).storefrontTrust?.returnPolicy).toBe(false);
+  expect(homeEvidence(html, us)?.storefrontTrust?.returnPolicy).toBe(true);
+  expect(homeEvidence(html, new URL(home))?.storefrontTrust?.returnPolicy).toBe(false);
 });
 
 // A reassuring fact (returns, imprint, address) read from content a visitor does not see would
@@ -170,9 +170,12 @@ describe('the document base', () => {
   });
 
   it('finds the document base in linear time behind deep nesting and many base elements', () => {
-    // 43,500 nested elements and 21,500 base elements without an href. Measured against the same
-    // parse without the storefront inspection, so the bound does not depend on the machine.
-    const text = `<html><body>${'<b>'.repeat(43_500)}${'<base>'.repeat(21_500)}</body></html>`;
+    // 43,500 elements nested 500 deep (the parse refuses deeper pages) and 21,500 base elements
+    // without an href. Measured against the same parse without the storefront inspection, so the
+    // bound does not depend on the machine.
+    const nest = `${'<span>'.repeat(500)}${'</span>'.repeat(500)}`;
+    const text = `<html><body>${nest.repeat(87)}${'<span>'.repeat(500)}${'<base>'.repeat(21_500)}</body></html>`;
+    expect(pageFacts(page(text, home)).refused).toBeNull();
     const fastest = (storefront?: URL) => {
       let best = Number.POSITIVE_INFINITY;
       for (let run = 0; run < 3; run++) {

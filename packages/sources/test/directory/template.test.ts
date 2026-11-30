@@ -70,6 +70,18 @@ it('titles a product link with its screen-reader text, which is its accessible n
     candidates: [{ url: 'https://shop.example/ca/products/kettle', title: 'Kettle' }],
   });
 });
+it('answers that a result page past the parse bounds could not be used, not that it is empty', async () => {
+  const url = 'https://shop.example/ca/find?q=Kettle%20%26%20tea';
+  const { context } = fakeContext({
+    [url]: {
+      contentType: 'text/html',
+      body: `${'<div>'.repeat(600)}<a href="/ca/products/kettle">Kettle</a>`,
+    },
+  });
+  expect(await searchDeclaredTemplate(input, '/ca/find?q={searchTerms}', context)).toEqual({
+    kind: 'invalid_response',
+  });
+});
 it('rejects off-store templates before fetching and preserves a failed store response', async () => {
   const { sent, context } = fakeContext({
     'https://shop.example/s?q=Kettle%20%26%20tea': { status: 429 },
