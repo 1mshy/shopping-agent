@@ -1,5 +1,6 @@
 // S§4.2 User intent. Save first (S§2.9): nothing here needs a price, a product or a store.
 import type {
+  GoneReason,
   MinorUnitCurrency,
   ReferenceKind,
   SearchIntent,
@@ -84,6 +85,35 @@ export const watchListing = sqliteTable(
       foreignColumns: [watch.id, watch.profileId],
     }).onDelete('cascade'),
     index('watch_listing_listing_idx').on(t.listingId),
+  ],
+);
+
+/**
+ * The page URLs a watch's lookups never add back (S§5.8 "Gone listings", migration 0009): one row
+ * per watch that followed a listing when its page was confirmed gone, keyed by the listing's page
+ * URL (`url_canonical` without a `#variant=` key). Only the person's unblock removes a row.
+ */
+export const watchBlockedUrl = sqliteTable(
+  'watch_blocked_url',
+  {
+    id: id(),
+    profileId: profileId(),
+    watchId: integer('watch_id').notNull(),
+    urlCanonical: text('url_canonical').notNull(),
+    listingId: integer('listing_id')
+      .notNull()
+      .references(() => listing.id, { onDelete: 'restrict' }),
+    /** The listing's gone reason when its page was blocked; `unrecorded` when it had none. */
+    reason: text('reason').$type<GoneReason | 'unrecorded'>().notNull(),
+    blockedAt: timestamp('blocked_at').notNull(),
+  },
+  (t) => [
+    unique().on(t.watchId, t.urlCanonical),
+    foreignKey({
+      columns: [t.watchId, t.profileId],
+      foreignColumns: [watch.id, watch.profileId],
+    }).onDelete('cascade'),
+    index('watch_blocked_url_listing_idx').on(t.listingId),
   ],
 );
 

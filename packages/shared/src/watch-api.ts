@@ -139,6 +139,14 @@ export interface WatchView {
 export type PriceFreshness = 'current' | 'stale' | 'none';
 
 /**
+ * Why a listing's product page reads as gone (S§5.8 "Gone listings"): `not_found`, the page
+ * answered 404 or 410; `redirected_home`, its URL redirected to the store's home page;
+ * `redirected_listing`, to a collection, category or search page of the same store.
+ */
+export const GONE_REASONS = ['not_found', 'redirected_home', 'redirected_listing'] as const;
+export type GoneReason = (typeof GONE_REASONS)[number];
+
+/**
  * Which variant a listing tracks and how it was chosen (S§5.2 "Variant coupling", S§5.12). Names
  * are page text, shown as data; no price is given here.
  */
@@ -184,6 +192,14 @@ export interface WatchListingView {
   readonly nextCheckAt: Timestamp | null;
   /** The variant tracked and the others seen; null when the listing names none. */
   readonly variant: WatchListingVariant | null;
+  /**
+   * Set once the listing's page is confirmed gone (S§5.8 "Gone listings": two gone reads at least
+   * an hour apart, no observed read between them): it is read no more and never alerts. `reason`
+   * is null only for a row whose reason was not recorded.
+   */
+  readonly gone: { readonly at: Timestamp; readonly reason: GoneReason | null } | null;
+  /** This watch's lookups never add the listing's page back until the person unblocks it. */
+  readonly blocked: boolean;
 }
 
 export interface WatchDetail {

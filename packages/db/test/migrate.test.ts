@@ -417,6 +417,72 @@ describe('migration listing_variant_pin', () => {
   });
 });
 
+describe('migration gone_listings', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_gone_listings'));
+  it('keeps every listing_check row with no gone read, and adds an empty per-watch block list', () => {
+    expect(at).toBeGreaterThan(7);
+    const db = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, 1));
+      db.exec(LEVEL_1_ROWS);
+      migrate(db, MIGRATIONS.slice(0, at));
+      db.exec(`INSERT INTO listing_check (listing_id, next_check_at, last_read_at, first_error_at,
+        last_error) VALUES (1, '2026-11-29T10:00:00.000Z', '2026-11-29T09:30:00.000Z',
+        '2026-11-29T09:30:00.000Z', 'no_price')`);
+      const before = db.orm.all(sql`select * from listing_check`);
+      const version = MIGRATIONS[at]?.version ?? 0;
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+      expect(
+        db.orm.all(
+          sql`select listing_id, next_check_at, last_read_at, first_error_at, last_error from listing_check`,
+        ),
+      ).toEqual(before);
+      expect(db.orm.get(sql`select gone_since, gone_reason, moved_to from listing_check`)).toEqual({
+        gone_since: null,
+        gone_reason: null,
+        moved_to: null,
+      });
+      expect(db.orm.get(sql`select count(*) as n from watch_blocked_url`)).toEqual({ n: 0 });
+
+      // A gone read: its time and reason together, never after the last read.
+      db.exec(`UPDATE listing_check SET gone_since = '2026-11-29T09:30:00.000Z',
+        gone_reason = 'redirected_listing', moved_to = 'https://shop.example.ca/products/b'`);
+      for (const bad of [
+        'gone_reason = NULL',
+        'gone_since = NULL',
+        "gone_since = '2026-11-29T09:31:00.000Z'",
+        "gone_since = '2026-11-29 09:30'",
+        "gone_reason = ''",
+        "moved_to = ''",
+      ]) {
+        expect(() => db.exec(`UPDATE listing_check SET ${bad}`), bad).toThrow();
+      }
+
+      db.exec(`INSERT INTO watch_blocked_url (id, profile_id, watch_id, url_canonical, listing_id,
+        reason, blocked_at) VALUES (1, 1, 1, 'https://shop.example.ca/products/a', 1, 'not_found',
+        '2026-11-29T10:30:00.000Z')`);
+      for (const row of [
+        // The same page twice for one watch.
+        "(2, 1, 1, 'https://shop.example.ca/products/a', 1, 'not_found', '2026-11-29T10:30:00.000Z')",
+        "(2, 1, 1, '', 1, 'not_found', '2026-11-29T10:30:00.000Z')",
+        "(2, 1, 1, 'https://shop.example.ca/products/c', 1, '', '2026-11-29T10:30:00.000Z')",
+        "(2, 1, 1, 'https://shop.example.ca/products/c', 1, 'not_found', '2026-11-29')",
+        // A watch or a listing that does not exist.
+        "(2, 1, 9, 'https://shop.example.ca/products/c', 1, 'not_found', '2026-11-29T10:30:00.000Z')",
+        "(2, 1, 1, 'https://shop.example.ca/products/c', 9, 'not_found', '2026-11-29T10:30:00.000Z')",
+      ]) {
+        expect(() => db.exec(`INSERT INTO watch_blocked_url VALUES ${row}`), row).toThrow();
+      }
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('migration tranco_list', () => {
   // Found by name, so the test still holds if the file is renumbered when it merges.
   const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_tranco_list'));

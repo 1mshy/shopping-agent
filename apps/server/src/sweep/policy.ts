@@ -34,6 +34,13 @@ export const REDISCOVERY_ERROR_SPAN_MS = DAY;
 export const REDISCOVERY_MIN_GAP_MS = DAY;
 
 /**
+ * A product page is confirmed gone by a gone read at least this long after the first gone read
+ * since the last observed one (S§5.8 "Gone listings"; the orchestrator's default under the owner's
+ * ruling of 2026-11-29, open to the owner): one walled or failed read cannot block a listing.
+ */
+export const GONE_CONFIRM_AFTER_MS = HOUR;
+
+/**
  * The history an alert evaluation reads: a listing's observations of the last 30 days, at most the
  * 500 most recent (about 10 days at the default interval). It is the MAD window of
  * evaluatePriceAlert (the pure function leaves the window to its caller) and the "recent prices"

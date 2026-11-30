@@ -364,6 +364,9 @@ export const rows = {
     lastReadAt: T1,
     firstErrorAt: null,
     lastError: null,
+    goneSince: null,
+    goneReason: null,
+    movedTo: null,
   } satisfies typeof schema.listingCheck.$inferInsert,
   job: {
     id: 1,

@@ -35,6 +35,8 @@ const OWNERSHIP: Record<string, 'user' | 'catalogue' | 'operational' | 'root' | 
   // The owner's password and login sessions (S§5.13, migration 0002).
   owner_password: 'user',
   session: 'user',
+  // Migration 0009: the page URLs a watch's lookups never add back (S§5.8 gone listings).
+  watch_blocked_url: 'user',
   // Catalogue: what the engine read about stores, products and prices, shared by every profile.
   store: 'catalogue',
   host_access: 'catalogue',
@@ -331,6 +333,7 @@ const NAMED_CHECKS = [
   'job_run_reason',
   'job_schedule',
   'listing_check_errors',
+  'listing_check_gone',
   'match_verdict_model_fields',
   'notification_event_rests_on',
   'owner_password_phc',
@@ -387,8 +390,8 @@ const TRIGGERS = [
  * its table's CREATE statement, so they are counted with it.
  */
 // 0006 adds the RDAP slot range and start timestamp; 0007 the Tranco seven; 0008 the two
-// listing JSON columns.
-const CHECK_COUNT = 188;
+// listing JSON columns; 0009 three on listing_check's gone columns and three on watch_blocked_url.
+const CHECK_COUNT = 194;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -482,6 +485,8 @@ describe('what only the SQL holds', () => {
       channel: ['name', 'created_at', 'disabled_at', 'removed_at'],
       // 0008: the pinned variant and the variants the last read saw (S§5.2).
       listing: ['variant_pin_json', 'variants_seen_json'],
+      // 0009: the gone reads since the last observed one, and a moved URL (S§5.8).
+      listing_check: ['gone_since', 'gone_reason', 'moved_to'],
     };
     for (const [table, columns] of Object.entries(added)) {
       const all = columnsOf(db, table);

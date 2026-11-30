@@ -11,7 +11,7 @@ import type { JobDefinition } from '../scheduler/index.ts';
 import { type CheckResult, checkListing, type SweepDeps } from './check.ts';
 import { errorSummary, stderrLogger } from './log.ts';
 import { iso } from './policy.ts';
-import { immediate, trackedSql } from './rows.ts';
+import { immediate, schedulableSql } from './rows.ts';
 
 export const SWEEP_JOB_NAME = 'sweep';
 /** Checks in flight at once (different hosts proceed in parallel; one host is paced by the fetcher). */
@@ -32,8 +32,10 @@ export interface SweepCounts {
   resumed: number;
   /** Checks that threw (a database error); their listings are left as they were. */
   errors: number;
-  /** Listings no active watch tracks any more, whose next_check_at was cleared. */
+  /** Listings no active watch tracks any more, or gone, whose next_check_at was cleared. */
   untracked: number;
+  /** Listings this run confirmed gone (S§5.8 "Gone listings"). */
+  goneConfirmed: number;
   /** Listings still due when the run ended. */
   leftDue: number;
 }
@@ -55,31 +57,37 @@ function emptyCounts(): SweepCounts {
     resumed: 0,
     errors: 0,
     untracked: 0,
+    goneConfirmed: 0,
     leftDue: 0,
   };
 }
 
-/** Listings due at `nowIso` and tracked by an active watch, oldest due first. */
+/** Listings due at `nowIso`, tracked by an active watch and not gone, oldest due first. */
 export function dueListingIds(db: Database, nowIso: string, limit: number): number[] {
   const lc = schema.listingCheck;
   return db.orm
     .select({ id: lc.listingId })
     .from(lc)
-    .where(and(isNotNull(lc.nextCheckAt), lte(lc.nextCheckAt, nowIso), trackedSql(lc.listingId)))
+    .where(
+      and(isNotNull(lc.nextCheckAt), lte(lc.nextCheckAt, nowIso), schedulableSql(lc.listingId)),
+    )
     .orderBy(asc(lc.nextCheckAt), asc(lc.listingId))
     .limit(limit)
     .all()
     .map((r) => r.id);
 }
 
-/** Clears next_check_at of listings no active watch tracks (S§4.1: null while untracked). */
+/**
+ * Clears next_check_at of listings no active watch tracks (S§4.1: null while untracked) and of
+ * listings confirmed gone (S§5.8: read no more).
+ */
 export function clearUntracked(db: Database): number {
   const lc = schema.listingCheck;
   return immediate(db, () =>
     db.orm
       .update(lc)
       .set({ nextCheckAt: null })
-      .where(and(isNotNull(lc.nextCheckAt), not(trackedSql(lc.listingId))))
+      .where(and(isNotNull(lc.nextCheckAt), not(schedulableSql(lc.listingId))))
       .run(),
   ).changes;
 }
@@ -89,7 +97,9 @@ function countDue(db: Database, nowIso: string): number {
   const row = db.orm
     .select({ n: sql<number>`count(*)` })
     .from(lc)
-    .where(and(isNotNull(lc.nextCheckAt), lte(lc.nextCheckAt, nowIso), trackedSql(lc.listingId)))
+    .where(
+      and(isNotNull(lc.nextCheckAt), lte(lc.nextCheckAt, nowIso), schedulableSql(lc.listingId)),
+    )
     .get();
   return row?.n ?? 0;
 }
@@ -100,6 +110,7 @@ function tally(counts: SweepCounts, result: CheckResult): void {
   counts.outcomes[key] = (counts.outcomes[key] ?? 0) + 1;
   const evaluations = [...result.resumed, ...(o.kind === 'read' ? o.evaluations : [])];
   if (result.resumed.length > 0) counts.resumed += 1;
+  if (o.kind === 'failed' && o.gone?.kind === 'gone' && o.gone.confirmed) counts.goneConfirmed += 1;
   for (const e of evaluations) {
     if (e.price?.created) counts.alertsRecorded += 1;
     if (e.restock?.created) counts.alertsRecorded += 1;
