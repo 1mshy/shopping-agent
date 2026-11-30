@@ -425,15 +425,27 @@ async function runCheck(
   let refusedSeen: VariantsSeen | null = null;
   if (result.kind === 'read' && result.read.variants?.byDefault === true) {
     const chosen = result.read.variants.chosen;
-    const parsed =
+    const base =
       chosen === null
         ? null
-        : VariantPin.safeParse({
+        : {
             by: 'default',
             key: chosen.key,
             selector: chosen.selector,
             label: chosen.label,
-          });
+            named: chosen.named,
+          };
+    // The read's options go with the pin for the matcher (S§5.4), when they fit the schema.
+    const options = result.read.variant;
+    const withOptions =
+      base === null || Object.keys(options).length === 0
+        ? null
+        : VariantPin.safeParse({ ...base, options });
+    const parsed = withOptions?.success
+      ? withOptions
+      : base === null
+        ? null
+        : VariantPin.safeParse(base);
     const history = latestObservation(db, listingId) !== undefined;
     if (parsed?.success && !history && claim.listing.variantPin == null) pin = parsed.data;
     else {
@@ -504,7 +516,13 @@ async function runCheck(
           adopt.externalId = read.identifiers.externalId;
         }
         // The default variant is pinned with this first observation; every later read sends it.
-        if (pin !== null && fresh.variantPin == null) adopt.variantPin = pin;
+        // The listing is now that variant's: its title is the read's (the matcher judges it).
+        if (pin !== null && fresh.variantPin == null) {
+          adopt.variantPin = pin;
+          if (read.title !== null && read.title.trim() !== '') {
+            adopt.title = read.title.trim().slice(0, 500);
+          }
+        }
         const seen = seenOf(read, r.observedAt);
         if (seen !== null) adopt.variantsSeen = seen;
         const l = schema.listing;

@@ -59,6 +59,13 @@ export const VariantPin = z.strictObject({
   /** The variant's key as the reader gave it (`sku:…`, `id:…`): what the pin is compared by. */
   key: z.string().min(1).max(600),
   selector: StoredVariantSelector,
+  /**
+   * True when the store names the variant (its own name or options, no sibling sharing it): only
+   * then can a name watch's matcher judge it (S§5.2). Absent: not known to be named.
+   */
+  named: z.boolean().optional(),
+  /** The variant's options as the read gave them, for the matcher; absent when it gave none. */
+  options: z.record(StoreText, z.string().min(1).max(200)).optional(),
   /** How the store names the variant: page text, shown as data. */
   label: z.string().min(1).max(200),
 });

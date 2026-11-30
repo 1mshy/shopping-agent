@@ -12,6 +12,7 @@ import {
   decideMatch,
   type IntakeRefusal,
   intakeWatch,
+  isTrackingParameter,
   type ListingUrlInput,
   MATCHER_VERSION,
   type MatchAsked,
@@ -207,43 +208,11 @@ function cleanVariant(variant: unknown): Record<string, string> {
 }
 
 /**
- * Query parameters that only track a visit, never a variant: never stored as variant options.
- * `normaliseWatchInput` already drops utm_*, fbclid, gclid, ref, ref_ and tag from the link itself;
- * these stay in the link (removing them would change its key) but select nothing.
- */
-const TRACKING_PARAMS = new Set([
-  'fbclid',
-  'gclid',
-  'gbraid',
-  'wbraid',
-  'dclid',
-  'msclkid',
-  'yclid',
-  'igshid',
-  'mc_cid',
-  'mc_eid',
-  'ref',
-  'ref_',
-  'tag',
-  'srsltid',
-  // Shopify's search and recommendation tracking.
-  '_pos',
-  '_sid',
-  '_ss',
-  '_psq',
-  '_fid',
-  'pr_prod_strat',
-  'pr_rec_id',
-  'pr_rec_pid',
-  'pr_ref_pid',
-  'pr_seq',
-]);
-
-/**
  * The variant options a pasted link stores in `listing.variant_json` (S§5.2, S§5.8 Intake): every
  * query parameter except the variant-naming ones (`VARIANT_PARAMS`: `?variant=42` stays in the URL,
  * where each reader's URL rule reads it; stored as an option named `variant` it matched no store,
- * the root cause the re-read of 2026-11-29 found) and the tracking ones. What is left (`?color=Red`)
+ * the root cause the re-read of 2026-11-29 found) and the tracking ones (packages/core
+ * `isTrackingParameter`, the one list). What is left (`?color=Red`)
  * is what the store's page may select by option, and nothing else reads it. Rows stored before
  * this keep their options; the ladder drops those that repeat the URL's own variant-naming
  * parameters (`withoutUrlEcho`).
@@ -252,13 +221,22 @@ function variantOf(url: URL): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [name, value] of url.searchParams) {
     const key = name.toLowerCase();
-    if (VARIANT_PARAMS.has(key) || TRACKING_PARAMS.has(key) || key.startsWith('utm_')) continue;
+    if (VARIANT_PARAMS.has(key) || isTrackingParameter(key)) continue;
     // listing.variant_json holds option names as the store writes them (StoreText) and values.
     if (/^\S(?:.{0,98}\S)?$/.test(name) && value.length >= 1 && value.length <= 200) {
       out[name] = value;
     }
   }
   return out;
+}
+
+/**
+ * What the matcher reads of a variant pinned by default (S§5.4): the options the read gave it and
+ * its name as the store writes it ("500GB"), as variant text beside the listing's title.
+ */
+function pinEvidence(pin: VariantPin): Record<string, string> {
+  const options = pin.options ?? {};
+  return Object.hasOwn(options, 'variant') ? { ...options } : { ...options, variant: pin.label };
 }
 
 /** The address a listing shows: its page, without the `#variant=` key a followed variant adds. */
@@ -781,13 +759,36 @@ export function createWatchService(deps: WatchServiceDeps) {
       ([k, v]) => selector.get(canonicalText(k)) === canonicalText(v),
     );
     let relation = verdict?.relation;
+    let undecided = false;
     if (verdict?.decidedBy === 'person') {
       if (verdict.listingFp !== keys.primary)
         writeVerdict(db, { ...verdict, listingFp: keys.primary });
     } else if (pinned?.by === 'default') {
-      // The price is of the variant a read took by default (S§5.2). Only that read's own evidence
-      // (the variant's name and options, sweep/identity.ts `recordReadIdentity`) decides whether it
-      // is the watch's product; the search result's title says nothing of the variant.
+      // The price is of the variant a read took by default (S§5.2); the search result's title says
+      // nothing of it. A variant the store names is judged here on the pin's own name and options
+      // (and by every read, sweep/identity.ts `recordReadIdentity`). One it does not name is left
+      // undecided: never confirmed for a name watch, but still tracked, so it stays readable.
+      if (pinned.named === true) {
+        const decision = decideMatch({
+          asked,
+          listing: {
+            title:
+              current.title === current.urlCanonical || current.title === canonical
+                ? ''
+                : current.title,
+            brand: text(c.brand, 200),
+            mpn: null,
+            gtin: null,
+            variant: pinEvidence(pinned),
+            url: canonical,
+          },
+        });
+        if (decision.rule !== 'unconfirmed') {
+          saveCodeDecision(db, specFp, keys, decision, nowIso);
+          relation = decision.relation;
+        }
+      }
+      undecided = relation === undefined || relation === 'unknown';
     } else if (!sameSelection) {
       // This URL is already scheduled with different options. Another variant's evidence
       // cannot establish or invalidate the identity of the one the reader will actually request.
@@ -809,7 +810,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       saveCodeDecision(db, specFp, keys, decision, nowIso);
       relation = decision.relation;
     }
-    const role: WatchListingRole = relation === 'exact' ? 'tracked' : 'candidate';
+    const role: WatchListingRole = relation === 'exact' || undecided ? 'tracked' : 'candidate';
     link(w.profileId, w.id, listingId, role, 'discovery');
     const actual = o
       .select({ role: watchListing.role })
@@ -1091,7 +1092,10 @@ export function createWatchService(deps: WatchServiceDeps) {
         .map((r) => r.listing)
         .find(
           (l) =>
-            l.id !== listingId && pageOf(l.urlCanonical) === page && pinOf(l)?.key === entry.key,
+            l.id !== listingId &&
+            pageOf(l.urlCanonical) === page &&
+            // Its pin, or with none the variant its last read priced (a link that names it).
+            (pinOf(l)?.key ?? variantsSeenOf(l)?.chosen) === entry.key,
         );
       const address = `${page}#variant=${encodeURIComponent(entry.key)}`;
       const target = URL.parse(address);

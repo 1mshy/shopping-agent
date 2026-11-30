@@ -109,6 +109,13 @@ export interface ReadRequest {
   readonly market: Market;
   readonly store: StoreHints | null;
   readonly variant: VariantSelector | null;
+  /**
+   * When the read happens, epoch milliseconds: a stated date of return counts only after it
+   * (S§5.2 default variant). Readers stay pure, so it is passed in: the ladder sets it from the
+   * context's clock when the caller leaves it out. A document reader without it uses the page's
+   * own `Date` header, and with neither no date of return counts.
+   */
+  readonly readAt?: number;
 }
 
 /** What a reader may use besides its input. Bound to one read by the caller. */

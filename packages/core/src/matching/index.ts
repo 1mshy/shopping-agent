@@ -16,6 +16,7 @@ export { brandFieldMatches, mpnConflict, normaliseBrand, tier1 } from './identif
 export { decideMatch, MATCHER_VERSION, matchListing } from './match.ts';
 export { attributeKey, checkMustHave } from './must-have.ts';
 export { titleRules } from './rules.ts';
+export { isTrackingParameter } from './tracking.ts';
 export type {
   MatchAsked,
   MatchDecision,

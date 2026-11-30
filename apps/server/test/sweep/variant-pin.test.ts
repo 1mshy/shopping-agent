@@ -90,6 +90,7 @@ describe('the default variant is pinned at the first priced read', () => {
       key: 'sku:A1',
       selector: { sku: 'A1' },
       label: 'A1 mini',
+      named: true,
     });
     expect(row?.variantsSeen).toEqual({
       observedAt: clock.iso(),

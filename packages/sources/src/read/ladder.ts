@@ -27,7 +27,9 @@
 // 2. One GET of the request URL on the `http` rung. Anything but `ok` with a response ends the
 //    ladder as `fetch_failed` with that outcome.
 // 3. JSON-LD, microdata and OpenGraph each read the page (all three: they cost nothing more and
-//    every method's figures are kept), and decide.ts picks the read or the refusal.
+//    every method's figures are kept), and decide.ts picks the read or the refusal. They are given
+//    the read's time (`readAt`, from the context's clock unless the caller set it), which the
+//    default variant needs to tell a date of return from a past date (S§5.2).
 //
 // The browser rung (S§5.2 "→ browser (add-on)") is not here: it arrives with the browser add-on.
 //
@@ -168,8 +170,11 @@ export async function readListing(
   }
 
   const page = fetched.response;
+  // The document readers are pure: the read's time (for a stated date of return) is passed in.
+  const timed: ReadRequest =
+    request.readAt === undefined ? { ...request, readAt: context.now() } : request;
   const pageRecords: MethodRecord[] = DOCUMENT_READERS.map(([method, read]) => {
-    const reading = read(request, page);
+    const reading = read(timed, page);
     return { method, rung: 'http', outcome: reading.outcome, unconfirmed: reading.unconfirmed };
   });
   methods.push(...pageRecords);

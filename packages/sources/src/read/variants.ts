@@ -5,12 +5,13 @@
 //
 // The default, precisely: only when neither the selector nor the URL names a variant (the readers
 // check that first). The candidates are the variants that are in stock and the sold-out ones that
-// state when they are back (a reader that sees no such date treats a sold-out variant as having
-// none); unknown availability is not in stock. With no candidate at all, every variant competes
-// (the orchestrator's reading of the ruling, open to the owner). Among those that compete, every
-// one must state one price, all in one currency, compared as exact integers. The cheapest wins;
-// between equal prices, the store's own default variant when the store states one and it is among
-// them, else the first in the store's order. A range, a competing variant with no price, prices in
+// state a date of return after the read (a reader that sees no such date treats a sold-out variant
+// as having none); unknown availability is not in stock. With no candidate at all, every variant
+// competes (the orchestrator's reading of the ruling, open to the owner). Among those that compete,
+// every one must state one price, all in one currency, compared as exact integers. The cheapest
+// wins; between equal prices, an in-stock variant over one only due back, then the store's own
+// default variant when the store states one and it is among them, else the first in the store's
+// order. A range, a competing variant with no price, prices in
 // several currencies, or a cheapest variant with nothing to name it by give no default: the read
 // stays `variant_not_found`.
 import type { SeenVariant, VariantSelector } from './contract.ts';
@@ -90,20 +91,27 @@ export type CheapestChoice =
   | { readonly ok: false; readonly detail: string };
 
 /**
+ * A variant's stock for the default: `in` stock, sold out with a stated date of return after the
+ * read (`eta`), or neither (`no`: sold out with no date, or unknown).
+ */
+export type Readiness = 'in' | 'eta' | 'no';
+
+/**
  * The cheapest of the variants (see the header). `amounts[i]` is variant i's price as an exact
  * integer in one unit common to all of them, or null when it has none that compares (no price, a
- * placeholder, a figure that does not read, another currency). `ready[i]` is true when variant i is
- * in stock or states when it is back; when any is, only those compete. `storeDefault` is the index
- * of the variant the store states as its own default, or null when it states none.
+ * placeholder, a figure that does not read, another currency). `ready[i]` is variant i's stock;
+ * while any variant is `in` or `eta`, only those compete. Between equal prices an `in` variant
+ * beats an `eta` one, then `storeDefault` (the index of the variant the store states as its own
+ * default, or null) wins, then the store's order.
  */
 export function cheapestVariant(
   amounts: readonly (bigint | null)[],
   storeDefault: number | null,
-  ready: readonly boolean[] = [],
+  ready: readonly Readiness[] = [],
 ): CheapestChoice {
   if (amounts.length === 0) return { ok: false, detail: 'no variant to choose from' };
   const all = amounts.map((_, i) => i);
-  const preferred = all.filter((i) => ready[i] === true);
+  const preferred = all.filter((i) => ready[i] === 'in' || ready[i] === 'eta');
   const pool = preferred.length > 0 ? preferred : all;
   const missing = pool.find((i) => amounts[i] === null || amounts[i] === undefined);
   if (missing !== undefined) {
@@ -117,7 +125,9 @@ export function cheapestVariant(
     const a = amounts[i] as bigint;
     if (low === null || a < low) low = a;
   }
-  const tied = pool.filter((i) => amounts[i] === low);
+  const cheapest = pool.filter((i) => amounts[i] === low);
+  const inStock = cheapest.filter((i) => ready[i] === 'in');
+  const tied = inStock.length > 0 ? inStock : cheapest;
   if (storeDefault !== null && tied.includes(storeDefault)) {
     return { ok: true, index: storeDefault };
   }

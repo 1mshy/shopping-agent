@@ -369,7 +369,7 @@ export function defaultSelection(
   const cheapest = cheapestVariant(
     candidates.map((c) => c.amount),
     storeDefault,
-    candidates.map((c) => c.ready),
+    candidates.map((c) => (c.ready ? 'in' : 'no')),
   );
   if (!cheapest.ok) {
     return {

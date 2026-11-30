@@ -39,8 +39,11 @@ function jsonLd(name: string, url: string, variant: VariantSelector | null = nul
   return jsonLdReader.read(request(url, variant), page(fixture(name), url));
 }
 
-function jsonLdHtml(html: string, url = 'https://shop.example.ca/p/widget') {
-  return jsonLdReader.read(request(url), page(html, url));
+/** The time of the reads below: an `availabilityStarts` after it is a date of return. */
+const READ_AT = Date.parse('2026-11-29T12:00:00.000Z');
+
+function jsonLdHtml(html: string, url = 'https://shop.example.ca/p/widget', readAt = READ_AT) {
+  return jsonLdReader.read({ ...request(url), readAt }, page(html, url));
 }
 
 describe('the default variant: JSON-LD', () => {
@@ -516,12 +519,15 @@ describe('the default variant: shared rules', () => {
     expect(cheapestVariant([100n], null)).toEqual({ ok: true, index: 0 });
     expect(cheapestVariant([], null).ok).toBe(false);
     // Only the ready variants (in stock, or back on a stated date) compete while any is ready.
-    expect(cheapestVariant([100n, 200n, 150n], null, [false, true, true])).toEqual({
+    expect(cheapestVariant([100n, 200n, 150n], null, ['no', 'in', 'in'])).toEqual({
       ok: true,
       index: 2,
     });
-    expect(cheapestVariant([null, 200n], null, [false, true])).toEqual({ ok: true, index: 1 });
-    expect(cheapestVariant([100n, 200n], null, [false, false])).toEqual({ ok: true, index: 0 });
+    expect(cheapestVariant([null, 200n], null, ['no', 'in'])).toEqual({ ok: true, index: 1 });
+    expect(cheapestVariant([100n, 200n], null, ['no', 'no'])).toEqual({ ok: true, index: 0 });
+    // In stock wins a tie with a variant that is only due back, before the store default.
+    expect(cheapestVariant([80n, 80n], 0, ['eta', 'in'])).toEqual({ ok: true, index: 1 });
+    expect(cheapestVariant([80n, 90n], null, ['eta', 'in'])).toEqual({ ok: true, index: 0 });
   });
 
   it('a URL names a variant by a variant parameter, a Woo attribute, or an option name', () => {
@@ -768,5 +774,129 @@ describe('the default variant: review of PR 52 and the owner ruling on stock', (
       await magentoReader.read(platformRequest(`${SHOP}/gym-tee.html`, { store }), context),
     );
     expect(outcome.reason).toBe('converted_currency');
+  });
+});
+
+describe('the default variant: second review of PR 52', () => {
+  const offer = (sku: string, price: string, extra: object = {}) => ({
+    '@type': 'Offer',
+    sku,
+    price,
+    priceCurrency: 'CAD',
+    ...extra,
+  });
+  const product = (...offers: object[]) =>
+    ldPage({ '@type': 'Product', name: 'Samsung T7 Portable SSD', offers });
+  const IN = { availability: 'https://schema.org/InStock' };
+  const OUT = { availability: 'https://schema.org/OutOfStock' };
+
+  it('a date of return before the read is no date: the in-stock variant wins', () => {
+    const html = product(
+      offer('S500', '80.00', { ...OUT, availabilityStarts: '2019-01-01' }),
+      offer('S1T', '100.00', IN),
+    );
+    const read = expectRead(jsonLdHtml(html));
+    expect(read).toMatchObject({ sticker: 10000, availability: 'in' });
+    // With no time of read, the page's own Date header is the read's time.
+    const dated = jsonLdReader.read(request('https://shop.example.ca/p/widget'), {
+      ...page(html, 'https://shop.example.ca/p/widget'),
+      headers: { 'content-type': 'text/html', date: 'Sun, 29 Nov 2026 12:00:00 GMT' },
+    });
+    expect(expectRead(dated).sticker).toBe(10000);
+    // A date after the read is a date of return.
+    const future = product(
+      offer('S500', '80.00', { ...OUT, availabilityStarts: '2027-01-15' }),
+      offer('S1T', '100.00', IN),
+    );
+    expect(expectRead(jsonLdHtml(future)).sticker).toBe(8000);
+    // With no time at all, no date counts.
+    const timeless = jsonLdReader.read(
+      request('https://shop.example.ca/p/widget'),
+      page(future, 'https://shop.example.ca/p/widget'),
+    );
+    expect(expectRead(timeless).sticker).toBe(10000);
+  });
+
+  it('in stock wins a tie with a sold-out variant that is due back, whatever the page order', () => {
+    const read = expectRead(
+      jsonLdHtml(
+        product(
+          offer('S500A', '80.00', { ...OUT, availabilityStarts: '2027-01-15' }),
+          offer('S500B', '80.00', IN),
+        ),
+      ),
+    );
+    expect(read.variants?.chosen?.selector).toEqual({ sku: 'S500B' });
+  });
+
+  it('only sale offers take part: a lease or rental offer is never the default', () => {
+    const read = expectRead(
+      jsonLdHtml(
+        product(
+          offer('RENT', '15.00', {
+            ...IN,
+            businessFunction: 'http://purl.org/goodrelations/v1#LeaseOut',
+          }),
+          offer('BUY', '100.00', {
+            ...IN,
+            businessFunction: 'http://purl.org/goodrelations/v1#Sell',
+          }),
+          offer('BUY-2', '120.00', IN),
+        ),
+      ),
+    );
+    expect(read.sticker).toBe(10000);
+    expect(read.variants?.chosen?.selector).toEqual({ sku: 'BUY' });
+  });
+
+  it("the one-seller rule covers every offer: a store's used offer beside a reseller's new ones gives no default", () => {
+    const shop = { seller: { '@type': 'Organization', name: 'Shop' } };
+    const other = { seller: { '@type': 'Organization', name: 'Reseller' } };
+    const outcome = expectNoRead(
+      jsonLdHtml(
+        product(
+          offer('USED', '40.00', {
+            ...IN,
+            ...shop,
+            itemCondition: 'https://schema.org/UsedCondition',
+          }),
+          offer('NEW-1', '80.00', { ...IN, ...other }),
+          offer('NEW-2', '100.00', { ...IN, ...other }),
+        ),
+      ),
+    );
+    expect(outcome.reason).toBe('variant_not_found');
+    expect(outcome.detail).toContain('seller');
+  });
+
+  it('plain condition words read as schema.org terms do', () => {
+    const read = expectRead(
+      jsonLdHtml(
+        product(
+          offer('NEW-1', '100.00', { ...IN, itemCondition: 'New' }),
+          offer('NEW-2', '90.00', { ...IN, itemCondition: 'new' }),
+          offer('RFB', '60.00', { ...IN, itemCondition: 'Refurbished' }),
+          offer('USED', '50.00', { ...IN, itemCondition: 'Used' }),
+        ),
+      ),
+    );
+    expect(read.sticker).toBe(9000);
+    expect(read.variants?.chosen?.selector).toEqual({ sku: 'NEW-2' });
+  });
+
+  it('one seller written two ways, or named on some offers only, is one seller', () => {
+    const named = expectRead(
+      jsonLdHtml(
+        product(
+          offer('A', '100.00', {
+            ...IN,
+            seller: { '@type': 'Organization', name: 'Shop', url: 'https://shop.example.ca/' },
+          }),
+          offer('B', '90.00', { ...IN, seller: 'Shop' }),
+          offer('C', '95.00', IN),
+        ),
+      ),
+    );
+    expect(named.sticker).toBe(9000);
   });
 });

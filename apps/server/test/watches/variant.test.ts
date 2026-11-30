@@ -162,6 +162,12 @@ describe('intake stores only what selects a variant', () => {
     }
   });
 
+  it('no tracking parameter is an option: the shared list (core) and its click ids', async () => {
+    const query = '?_gl=a&_v=1&color=Red&gad_source=1&gclsrc=aw&scm=s&spm=p&ttclid=t&twclid=w';
+    await watchOf(`${PAGE}${query}`);
+    expect(listingOf(`${PAGE}${query}`)?.variant).toEqual({ color: 'Red' });
+  });
+
   it('a link with ?variant= selects at least what its URL selects: offers named only by SKU', async () => {
     const url = 'https://shop.example.ca/products/widget?variant=42';
     await watchOf(url);
@@ -373,6 +379,36 @@ describe('switching to another variant', () => {
       [old?.id, 'excluded'],
       [combo.listingId, 'tracked'],
     ]);
+  });
+
+  it('switching back to the variant a link named follows the original listing again', async () => {
+    const url = `${PAGE}?variant=42`;
+    const w = await watchOf(url);
+    db.orm
+      .update(schema.listing)
+      .set({
+        variantsSeen: {
+          observedAt: SEEN.observedAt,
+          chosen: 'id:42',
+          seen: [
+            { key: 'id:42', label: 'A1 mini', selector: { variantId: '42' } },
+            { key: 'id:43', label: 'A1 mini Combo', selector: { variantId: '43' } },
+          ],
+        },
+      })
+      .where(eq(schema.listing.urlCanonical, url))
+      .run();
+    const original = listingOf(url);
+    const away = await call('POST', `/watches/${w.id}/listings/${original?.id}/variant`, {
+      key: 'id:43',
+    });
+    const combo = away.json.listing as WatchListingView;
+    const back = await call('POST', `/watches/${w.id}/listings/${combo.listingId}/variant`, {
+      key: 'id:42',
+    });
+    expect(back.status).toBe(200);
+    expect(back.json.listing).toMatchObject({ listingId: original?.id, url, role: 'tracked' });
+    expect(db.orm.select().from(schema.listing).all()).toHaveLength(2);
   });
 
   it("a person's verdict on one variant's listing is not another variant's", async () => {

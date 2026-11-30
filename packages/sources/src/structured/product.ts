@@ -26,9 +26,9 @@
 //    selector nor the URL names a variant (`urlNamesVariant`: no variant parameter, no WooCommerce
 //    attribute, no parameter named like a unit's option), the plain product is taken by default
 //    (S§5.2, the owner's rulings of 2026-11-29; `defaultChoice`): among the store's own new units
-//    (new or no condition stated, one seller), the cheapest of those in stock or stating when they
-//    are back (with none, of all of them), each stating one price, in one currency; between equal
-//    prices the first on the page. It must be selectable on its own by a SKU, a variant id, a code
+//    (sales, new or no condition stated, one seller on the page), the cheapest of those in stock or
+//    due back after the read (with none, of all of them), each stating one price, in one currency;
+//    between equal prices in stock first, then the first on the page. It must be selectable on its own by a SKU, a variant id, a code
 //    or its options, which the read reports (`ReadVariants`) so the caller pins it. A range, a
 //    competing unit with no one price, several currencies or sellers, no new unit, a converted
 //    figure (`converted_currency`) or an unnameable cheapest unit give no default.
@@ -55,7 +55,7 @@ import {
   type SeenVariant,
   type VariantSelector,
 } from '../read/contract.ts';
-import { cheapestVariant, distinctNames, seenVariant } from '../read/variants.ts';
+import { cheapestVariant, distinctNames, type Readiness, seenVariant } from '../read/variants.ts';
 import type { JsonValue } from './json.ts';
 import { figureText, readAmountIn, readPrice, textKey } from './money.ts';
 import {
@@ -452,17 +452,27 @@ function offerFacts(o: Node, input: ProductInput): OfferFacts {
   return { node: o, prices, bounds, references, specs, declared, sellers: sellersOf(o, input) };
 }
 
-/** The sellers an offer names: each by its url, else @id, else name, lower case. */
+/**
+ * The sellers an offer names, each as one normalised name: its `name` (else its url or @id, else
+ * the text itself), lower case with only letters and digits kept, so `{name: "Shop", url: …}` and
+ * `"Shop"` are one seller. An offer that names none adds nothing: the store's own offers often
+ * leave the seller out.
+ */
 function sellersOf(o: Node, input: ProductInput): string[] {
   const out: string[] = [];
   for (const v of list(prop(o, 'seller'), 10)) {
     const d = input.index.deref(v);
-    const key = isNode(d)
-      ? (single(prop(d, 'url')) ??
-        single(prop(d, '@id')) ??
-        cleanText(single(prop(d, 'name')), 200))
+    const raw = isNode(d)
+      ? (cleanText(single(prop(d, 'name')), 200) ??
+        single(prop(d, 'url')) ??
+        single(prop(d, '@id')))
       : scalar(d);
-    if (key !== null) out.push(key.trim().toLowerCase());
+    const key =
+      raw
+        ?.normalize('NFKC')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, '') ?? '';
+    if (key !== '') out.push(key);
   }
   return distinct(out);
 }
@@ -687,13 +697,17 @@ function choose(units: readonly Unit[], ctx: PageContext): Choice {
 /**
  * Step 4 of the header: the default variant (S§5.2, the owner's rulings of 2026-11-29).
  *
- * 1. The plain product is the store's own new item: only units whose every offer is new or states
- *    no condition take part (a refurbished, used or open-box offer never does), and those must all
- *    be sold by one seller, the store (every offer naming the same seller, or none naming one).
- *    Offers of several sellers (a marketplace's AggregateOffer) cannot be settled: no default.
- * 2. Of those, the units in stock or stating when they are back (`availabilityStarts` on an offer
- *    that is not in stock) compete; with none, all of them do (the orchestrator's reading of the
- *    ruling). Unknown availability is not in stock.
+ * 1. The plain product is the store's own new item. Every offer on the page, whatever its
+ *    condition, must be sold by one seller, the store: at most one seller is named across them (by
+ *    a normalised name; offers naming none count as that seller's). Offers of several sellers (a
+ *    marketplace page, a reseller beside the store) cannot be settled: no default. Of the units,
+ *    only those whose every offer is a sale (no `businessFunction`, or `Sell`; never a lease or a
+ *    rental) and new or of no stated condition take part (`NewCondition` or the plain word "New";
+ *    a refurbished, used or open-box offer never does).
+ * 2. Of those, the units in stock or stating a date of return after the read (`availabilityStarts`
+ *    on an offer that is not in stock; the read's time is the request's `readAt`, else the page's
+ *    `Date` header) compete; with none, all of them do (the orchestrator's reading of the ruling).
+ *    Unknown availability is not in stock. Between equal prices in stock beats due back.
  * 3. The cheapest of the competing units, each stating one price, all of the store's new units in
  *    one currency; between equal prices the first on the page (schema.org states no default
  *    variant). It must have an id, SKU, code or options that select it and no other unit, so the
@@ -719,17 +733,20 @@ function defaultChoice(units: readonly Unit[], ctx: PageContext, unselected: str
       };
     }
   }
-  const eligible = units.flatMap((u, i) => (isPlainItem(u) ? [i] : []));
-  if (eligible.length === 0) return none('none of them is a new item of the store');
-  const sellers = new Set(eligible.flatMap((i) => sellerKeys(units[i] as Unit)));
+  // One seller across every offer on the page, whatever its condition: a store's used offer
+  // beside a reseller's new ones is a marketplace page, not the store's plain product.
+  const sellers = new Set(units.flatMap((u) => u.offers.flatMap((o) => o.sellers)));
   if (sellers.size > 1) return none('they are sold by more than one seller');
+  const eligible = units.flatMap((u, i) => (isPlainItem(u) ? [i] : []));
+  if (eligible.length === 0) return none('none of them is a new item the store sells');
   const own = eligible.map((i) => prices[i] as UnitPrice);
   const currencies = new Set(own.flatMap((p) => (p.kind === 'price' ? [p.currency] : [])));
   if (currencies.size > 1) return none('they are priced in more than one currency');
+  const readAt = readTime(ctx);
   const cheapest = cheapestVariant(
     own.map((p) => (p.kind === 'price' ? BigInt(p.minor) : null)),
     null,
-    eligible.map((i) => isReady(units[i] as Unit)),
+    eligible.map((i) => readiness(units[i] as Unit, readAt)),
   );
   if (!cheapest.ok) return none(cheapest.detail);
   const unit = units[eligible[cheapest.index] as number] as Unit;
@@ -749,33 +766,53 @@ function statedConditions(u: Unit): (string | null)[] {
   return u.offers.map((o) => single(prop(o.node, 'itemCondition')) ?? fallback);
 }
 
-/** Every offer of the unit is new, or states no condition. */
-function isPlainItem(u: Unit): boolean {
-  return statedConditions(u).every((c) => c === null || conditionOf(c) === 'new');
+/**
+ * A stated condition that says new: schema.org's `NewCondition` in any of its forms, or the plain
+ * word ("New"), as schema.org's own examples write it. Any other stated condition is not new.
+ */
+function saysNew(stated: string): boolean {
+  const t = term(stated);
+  return t === 'newcondition' || t === 'new';
 }
 
-/** The sellers a unit's offers name ('' for an offer naming none). */
-function sellerKeys(u: Unit): string[] {
-  if (u.offers.length === 0) return [''];
-  return distinct(u.offers.flatMap((o) => (o.sellers.length === 0 ? [''] : o.sellers)));
+/** A business function that is a sale: none stated, or GoodRelations' `Sell`. */
+function isSale(o: OfferFacts): boolean {
+  const stated = single(prop(o.node, 'businessFunction'));
+  return stated === null || term(stated) === 'sell';
+}
+
+/** Every offer of the unit is for sale (not a lease or rental) and new, or states no condition. */
+function isPlainItem(u: Unit): boolean {
+  return u.offers.every(isSale) && statedConditions(u).every((c) => c === null || saysNew(c));
+}
+
+/** The time of the read: the request's, else the page's own `Date` header; null when neither. */
+function readTime(ctx: PageContext): number | null {
+  const at = ctx.request.readAt;
+  if (typeof at === 'number' && Number.isFinite(at)) return at;
+  const header = ctx.page.headers.date;
+  const parsed = typeof header === 'string' ? Date.parse(header) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 
 /**
- * In stock, or not in stock and stating when it is back: every offer has a readable
- * `availabilityStarts` date (any date; a reader has no clock to call it past).
+ * A unit's stock for the default: in stock; or `eta` when every offer is not in stock and states a
+ * readable `availabilityStarts` after the read (a past date, or a read of no known time, is no
+ * date of return); else `no`.
  */
-function isReady(u: Unit): boolean {
-  if (availabilityAcross([u]) === 'in') return true;
-  return (
-    u.offers.length > 0 &&
-    u.offers.every((o) => {
-      if (availabilityOf(single(prop(o.node, 'availability'))) === 'in') return false;
-      const starts = single(prop(o.node, 'availabilityStarts'));
-      return starts !== null && DATE.test(starts) && Number.isFinite(Date.parse(starts));
-    })
-  );
+function readiness(u: Unit, readAt: number | null): Readiness {
+  if (availabilityAcross([u]) === 'in') return 'in';
+  if (readAt === null || u.offers.length === 0) return 'no';
+  const due = u.offers.every((o) => {
+    if (availabilityOf(single(prop(o.node, 'availability'))) === 'in') return false;
+    const starts = single(prop(o.node, 'availabilityStarts'));
+    if (starts === null || !DATE.test(starts)) return false;
+    const at = Date.parse(starts);
+    return Number.isFinite(at) && at > readAt;
+  });
+  return due ? 'eta' : 'no';
 }
 
 type UnitPrice =
