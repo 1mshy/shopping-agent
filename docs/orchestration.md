@@ -4,7 +4,7 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-11-29.
+Last updated 2026-11-30.
 
 ## Current Phase 1 run
 
@@ -81,6 +81,17 @@ Status, 2026-11-29: step 1 done (the owner accepted the gate with its caveats), 
 | U9 gone listings | owner ruling 3 | `p1/gone-listings` | running (review fixes) | [PR 56](https://github.com/1mshy/shopping-agent/pull/56), migration 0009. Gone = 404/410 or a same-site redirect to home/collection/search, confirmed by a second gone read ≥1 h later; blocked per watch (`watch_blocked_url`), unblock in the UI; re-lookup same store first (`preferStores`), moved pages offered first. Lookup claim with a 10-min lease fixes the duplicate run. No notification. Review: 1 high (temporary/bot redirects and bot 404s count as gone, block never lifts), 3 medium, 2 low; gone rule tightened (corroborated redirect, 3 reads over 24 h, weekly recheck); fixes running |
 | F1 hostile-page parse time | follow-up | `p1/parse-bounds` | merged | [PR 54](https://github.com/1mshy/shopping-agent/pull/54), `82e9b65`, two green CI checks. One parse5 door with structural bounds (attribute pre-scan, depth 512, work budget); worst hostile page ~0.5 s at 6 MiB (was 42-60 s at 512 KiB); 189 real pages unchanged |
 | U5 directory gate | 7 | `p1/directory-gate` | planned | Last, after U1 to U9: preregistered comparison, freeze, one held-out score |
+
+### Handoff, 2026-11-30 (owner asked to finish up and stop)
+
+Merged this run: PRs 45 to 54 (fetch diagnostics, per-store UCP, re-read and reader fixes, UCP-first lookup, four price bugs, on-page trust, unknown-condition drops, default variant, Tranco, bounded parse). No agents are running.
+
+Open, not merged:
+- **PR 55, currency steering** (`p1/currency-steering`, pushed head `8c9e102`). Review: 2 high, 1 medium, 5 low. The owner ruled **proven billing only** (progress log). The fix round was stopped mid-edit: 8 uncommitted files in `.claude/worktrees/agent-a97cb011b632faa3f` (unreviewed, partly rewritten `steer.ts`). Next: resume from that worktree or restart the round from `8c9e102` with the findings and the ruling.
+- **PR 56, gone listings** (`p1/gone-listings`, pushed head `17917d7`, migration 0009). Review: 1 high, 3 medium, 2 low. The fix round was stopped before any edit (worktree clean). The tightened rule (corroborated redirect, 3 reads over 24 h, weekly recheck) is in the progress log. Next: run the fix round from `17917d7`.
+- Then: U5 directory gate (preregistration above); a browser check of the watch page (version switch, gone, trust reasons).
+
+Owner questions still open: in-app note when a page goes gone; whether a USD-adopted listing should start fresh when CAD steering works; per-store memory of a failed steer (7 days); an age warning for the Tranco list; leaving re-importable reference data out of backups.
 
 ### Owner-requested background handoff, 2026-11-27
 
