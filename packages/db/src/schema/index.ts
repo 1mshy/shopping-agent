@@ -13,6 +13,8 @@ import {
   priceObservation,
   product,
   store,
+  trancoList,
+  trancoRank,
 } from './catalogue.ts';
 import { searchRun, watch, watchListing } from './intent.ts';
 import {
@@ -73,4 +75,7 @@ export const TABLES = [
   session,
   restockCoverage,
   rdapRequestStart,
+  // 0007_tranco_list
+  trancoList,
+  trancoRank,
 ] as const;

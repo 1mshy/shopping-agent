@@ -38,10 +38,10 @@ const body = (content: string): PageReply => ({
   ],
 });
 
-function setup() {
+function setup(host = 'shop.example') {
   const clock = new Clock();
   const storeId = insertStore(tmp.db, {
-    host: 'shop.example',
+    host,
     platform: 'unknown',
     trustTier: 'caution',
   });
@@ -49,16 +49,17 @@ function setup() {
     .update(schema.store)
     .set({ isShop: 'unknown', trustReasons: ['operator'] })
     .run();
+  const base = `https://${host}/`;
   const replies: Record<string, PageReply> = {
-    [home]: body(''),
-    [`${home}search/suggest.json?q=a&resources%5Btype%5D=product&resources%5Blimit%5D=1`]: {
+    [base]: body(''),
+    [`${base}search/suggest.json?q=a&resources%5Btype%5D=product&resources%5Blimit%5D=1`]: {
       status: 404,
     },
-    [`${home}.well-known/ucp`]: { status: 404 },
-    [`${home}sitemap.xml`]: { status: 404 },
-    [`${home}llms.txt`]: { status: 404 },
+    [`${base}.well-known/ucp`]: { status: 404 },
+    [`${base}sitemap.xml`]: { status: 404 },
+    [`${base}llms.txt`]: { status: 404 },
   };
-  const net = scriptedNetwork({ dns: { 'shop.example': ['93.184.216.34'] }, replies });
+  const net = scriptedNetwork({ dns: { [host]: ['93.184.216.34'] }, replies });
   const fetcher = createFetcher({
     network: net.network,
     classify: classifyResponse,
@@ -78,7 +79,27 @@ function setup() {
     signal: new AbortController().signal,
   });
   const row = () => tmp.db.orm.select().from(schema.store).get();
-  return { clock, storeId, replies, net, directory, request, row, fetcher };
+  return { clock, storeId, replies, net, directory, request, row, fetcher, base };
+}
+
+/** The list a Tranco import leaves behind, written directly so no import refreshes the store. */
+function trancoList(listId: string, listDate: string, domains: readonly string[]) {
+  tmp.db.exec('delete from tranco_rank; delete from tranco_list');
+  if (!domains.length) return;
+  tmp.db.orm
+    .insert(schema.trancoList)
+    .values({
+      id: 1,
+      listId,
+      listDate,
+      rowCount: domains.length,
+      importedAt: '2026-11-29T00:00:00.000Z',
+    })
+    .run();
+  tmp.db.orm
+    .insert(schema.trancoRank)
+    .values(domains.map((domain, i) => ({ domain, rank: i + 1 })))
+    .run();
 }
 
 it('reads a storefront once and keeps its typed market evidence through a database restart and other markets', async () => {
@@ -396,6 +417,48 @@ it('drops its storefront reasons when a later fingerprint has no home evidence b
   h.replies[home] = body('<a href="/returns">Returns policy</a>');
   await h.directory().fingerprint(h.request());
   expect(h.row()?.trustReasons).toEqual(['operator', 'Storefront links to a returns policy']);
+});
+
+it('keeps the Tranco reason in step with the local list on each fresh fingerprint, leaving the tier alone', async () => {
+  const h = setup('www.northshop.ca');
+  const fresh = async () => {
+    h.clock.advance(31 * 24 * 60 * MIN);
+    expect(await h.directory().fingerprint(h.request())).toMatchObject({ kind: 'fresh' });
+    return h.row();
+  };
+  trancoList('PY22J', '2026-11-26', ['google.com', 'northshop.ca']);
+  h.replies[h.base] = body('<a href="/returns">Returns policy</a>');
+  expect(await fresh()).toMatchObject({
+    trustTier: 'caution',
+    trustReasons: [
+      'operator',
+      'Storefront links to a returns policy',
+      'northshop.ca is in the Tranco top 1M (rank 2, list PY22J of 2026-11-26)',
+    ],
+  });
+  // A cached fingerprint writes nothing.
+  trancoList('Z2XKG', '2026-11-28', ['northshop.ca']);
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({ kind: 'cached' });
+  expect(h.row()?.trustReasons).toHaveLength(3);
+  // A newer list replaces the reason; the page reasons stay as the page has them.
+  expect((await fresh())?.trustReasons).toEqual([
+    'operator',
+    'Storefront links to a returns policy',
+    'northshop.ca is in the Tranco top 1M (rank 1, list Z2XKG of 2026-11-28)',
+  ]);
+  // A list that no longer ranks the domain removes it, and so does having no list.
+  trancoList('ABCDE', '2026-11-29', ['google.com']);
+  expect((await fresh())?.trustReasons).toEqual([
+    'operator',
+    'Storefront links to a returns policy',
+  ]);
+  trancoList('Z2XKG', '2026-11-28', ['northshop.ca']);
+  expect((await fresh())?.trustReasons).toHaveLength(3);
+  trancoList('', '', []);
+  expect(await fresh()).toMatchObject({
+    trustTier: 'caution',
+    trustReasons: ['operator', 'Storefront links to a returns policy'],
+  });
 });
 
 it('reads the visible summary and open dialogs, and scopes explicit policy markets', async () => {
