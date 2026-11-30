@@ -1,6 +1,8 @@
+import { Readable } from 'node:stream';
 import { schema } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { importTranco } from '../../src/ops/import-tranco.ts';
 import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
 import { CA, Clock, insertStore, TempDb } from '../sweep/harness.ts';
 
@@ -72,6 +74,46 @@ it.each(['www.n0rthshop.ca', 'www.n0rthshop.ca.'])(
     ).toMatchObject({ trustTier: 'unverified', trustReasons: [] });
   },
 );
+
+it("adds the registrable domain's Tranco rank as a reason at intake and leaves the tier alone", async () => {
+  await importTranco(
+    Readable.from(['1,amazon.ca\r\n2,myshopify.com\r\n3,n0rthshop.ca\r\n4,amazon.co.uk\r\n']),
+    tmp.file,
+    { listId: 'PY22J', listDate: '2026-11-26' },
+    { now: () => Date.parse('2026-11-29T00:00:00.000Z') },
+  );
+  const save = intake();
+  insertStore(tmp.db, { host: 'northshop.ca', trustTier: 'known' });
+  const stored = (host: string) =>
+    tmp.db.orm.select().from(schema.store).where(eq(schema.store.host, host)).get();
+  for (const [host, tier, reasons] of [
+    [
+      'www.amazon.ca',
+      'unverified',
+      ['amazon.ca is in the Tranco top 1M (rank 1, list PY22J of 2026-11-26)'],
+    ],
+    [
+      'smile.amazon.co.uk.',
+      'unverified',
+      ['amazon.co.uk is in the Tranco top 1M (rank 4, list PY22J of 2026-11-26)'],
+    ],
+    // The platform's rank says nothing about one storefront on its shared suffix.
+    ['kettles.myshopify.com', 'unverified', []],
+    ['unranked.ca', 'unverified', []],
+    // A rank never lifts a look-alike's caution.
+    [
+      'n0rthshop.ca',
+      'caution',
+      [
+        'Hostname resembles known storefront northshop.ca',
+        'n0rthshop.ca is in the Tranco top 1M (rank 3, list PY22J of 2026-11-26)',
+      ],
+    ],
+  ] as const) {
+    expect((await save(host, 'item')).status, host).toBe(201);
+    expect(stored(host), host).toMatchObject({ trustTier: tier, trustReasons: reasons });
+  }
+});
 
 it('retains the spelling of a fully qualified known host in its reason', async () => {
   const save = intake();

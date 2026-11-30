@@ -367,7 +367,7 @@ describe('migration 0006', () => {
       db.exec(
         "insert into domain_registration values ('example.ca',NULL,'2026-11-01T00:00:00.000Z')",
       );
-      expect(migrate(db)).toEqual({ level: 6, applied: [6] });
+      expect(migrate(db, MIGRATIONS.slice(0, 6))).toEqual({ level: 6, applied: [6] });
       expect(db.orm.get(sql`select domain from domain_registration`)).toEqual({
         domain: 'example.ca',
       });
@@ -376,6 +376,70 @@ describe('migration 0006', () => {
       expect(() =>
         db.exec("insert into rdap_request_start values (10,'2026-11-01T00:00:00.000Z')"),
       ).toThrow();
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('migration tranco_list', () => {
+  // Found by name, so the test still holds if the file is renumbered when it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_tranco_list'));
+
+  it('adds an empty one-list store beside the existing stores, refusing malformed rows', () => {
+    expect(at).toBeGreaterThan(5);
+    const db = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, at));
+      db.exec(
+        "insert into domain_registration values ('example.ca',NULL,'2026-11-01T00:00:00.000Z')",
+      );
+      const version = MIGRATIONS[at]?.version ?? 0;
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+      expect(db.orm.get(sql`select count(*) as n from domain_registration`)).toEqual({ n: 1 });
+      expect(db.orm.get(sql`select count(*) as n from tranco_list`)).toEqual({ n: 0 });
+      expect(db.orm.get(sql`select count(*) as n from tranco_rank`)).toEqual({ n: 0 });
+
+      db.exec(
+        "insert into tranco_list values (1,'PY22J','2026-11-26',1000000,'2026-11-29T00:00:00.000Z')",
+      );
+      for (const row of [
+        // A second list row: the table holds one list.
+        "(2,'PY22J','2026-11-26',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'py22j','2026-11-26',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY 2J','2026-11-26',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'','2026-11-26',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','2026-11-31',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','26 November 2026',1,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','2026-11-26',0,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','2026-11-26',1000001,'2026-11-29T00:00:00.000Z')",
+        "(1,'PY22J','2026-11-26',1,'2026-11-29')",
+      ])
+        expect(() => db.exec(`insert or replace into tranco_list values ${row}`), row).toThrow();
+
+      db.exec("insert into tranco_rank values ('google.com',1),('_wildcard_.ph',5035)");
+      for (const row of [
+        "('google.com',2)",
+        "('Example.com',3)",
+        "('example.com',0)",
+        "('example.com',1000001)",
+        "('example.com',3.5)",
+        "('com',3)",
+        "('',3)",
+        `('${'a'.repeat(250)}.com',3)`,
+      ])
+        expect(() => db.exec(`insert into tranco_rank values ${row}`), row).toThrow();
+      // Keyed by domain alone: one B-tree, no rowid.
+      expect(db.orm.get(sql`select wr from pragma_table_list where name = 'tranco_rank'`)).toEqual({
+        wr: 1,
+      });
+      const plan = db.orm.all<{ detail: string }>(
+        sql`explain query plan select rank from tranco_rank where domain = 'google.com'`,
+      );
+      expect(plan.map((p) => p.detail).join(' ')).toMatch(/SEARCH tranco_rank USING PRIMARY KEY/);
     } finally {
       db.close();
     }

@@ -242,6 +242,24 @@ export const domainRegistration = sqliteTable('domain_registration', {
   fetchedAt: timestamp('fetched_at').notNull(),
 });
 
+/**
+ * The Tranco top-1M list the operator imported offline (S§5.5, migration 0007): at most one row,
+ * `id` 1. `listDate` is the day Tranco generated the list (`YYYY-MM-DD`), not an instant.
+ */
+export const trancoList = sqliteTable('tranco_list', {
+  id: id(),
+  listId: text('list_id').notNull(),
+  listDate: text('list_date').notNull(),
+  rowCount: integer('row_count').notNull(),
+  importedAt: timestamp('imported_at').notNull(),
+});
+
+/** One rank of that list by pay-level domain (a WITHOUT ROWID table keyed by domain). */
+export const trancoRank = sqliteTable('tranco_rank', {
+  domain: text('domain').primaryKey(),
+  rank: integer('rank').notNull(),
+});
+
 /** A lead from a community deal feed (S§5.3): the price stays text until a live read confirms it. */
 export const dealFeedItem = sqliteTable('deal_feed_item', {
   id: id(),

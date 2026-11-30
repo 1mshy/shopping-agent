@@ -48,6 +48,9 @@ const OWNERSHIP: Record<string, 'user' | 'catalogue' | 'operational' | 'root' | 
   // registration dates by domain (S§5.5).
   listing_check: 'catalogue',
   domain_registration: 'catalogue',
+  // Migration 0007: the operator's offline Tranco list, ranks by domain (S§5.5).
+  tranco_list: 'catalogue',
+  tranco_rank: 'catalogue',
   // Operational: install-wide scheduling and configuration (S§5.8, S§5.13).
   job: 'operational',
   job_run: 'operational',
@@ -383,7 +386,7 @@ const TRIGGERS = [
  * 0001, 37 from 0002 (11 named, 26 unnamed). A column added by ALTER TABLE carries its CHECKs into
  * its table's CREATE statement, so they are counted with it.
  */
-const CHECK_COUNT = 179; // 0006 adds the RDAP slot range and start timestamp.
+const CHECK_COUNT = 186; // 0006 adds the RDAP slot range and start timestamp; 0007 the Tranco seven.
 
 describe('what only the SQL holds', () => {
   let db: Database;
