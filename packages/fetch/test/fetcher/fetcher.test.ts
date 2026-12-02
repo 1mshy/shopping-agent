@@ -649,4 +649,189 @@ describe('bindReaderGet', () => {
     expect(s.playbook.read('shop.test', 'product')?.lastOutcome).toBe('ok');
     expect(s.playbook.read('shop.test', 'api')).toMatchObject({ rung: 'api', lastOutcome: 'wall' });
   });
+
+  // A store's currency switch is one more reader GET on the same host: robots.txt and the budget
+  // apply to it like any other request, and without a session of its own the cookie it sets is in
+  // the host's shared jar for every later read (which is why steering brings its own session).
+  it("a store's currency switch is a request like any other: robots, budget, then the host's session", async () => {
+    const SWITCH = 'https://shop.test/Common/System/SwitchCurrency.aspx?cid=CAD';
+    const PAGE = 'https://shop.test/p.html';
+    const replies = {
+      'https://shop.test/robots.txt': robotsTxt(
+        'User-agent: *\nDisallow: /Common/System/SwitchCurrency.aspx\n',
+      ),
+      [SWITCH]: {
+        status: 302,
+        headers: [
+          ['set-cookie', 'cid=CAD; expires=Sat, 29-May-2027 22:09:51 GMT; path=/'],
+          ['location', 'https://shop.test/'],
+        ],
+      },
+      'https://shop.test/': ok(),
+      [PAGE]: ok(),
+    } satisfies PageScript['replies'];
+    const budget = createRequestBudget(3);
+    const bind = (s: ReturnType<typeof setup>) =>
+      bindReaderGet(s.fetcher, {
+        pageKind: 'product',
+        deadline: T0 + HOUR,
+        signal: new AbortController().signal,
+        budget,
+      });
+
+    const respecting = setup({ mode: 'respect', replies });
+    const refused = bind(respecting)({ url: SWITCH, rung: 'http', referer: PAGE });
+    await respecting.clock.runAll();
+    expect((await refused).outcome).toEqual({
+      kind: 'refused_by_policy',
+      rung: 'http',
+      reason: 'robots',
+    });
+    // robots.txt was asked (one request of the budget); the switch was not.
+    expect(respecting.net.exchanges.map((e) => e.url)).toEqual(['https://shop.test/robots.txt']);
+    expect(budget.remaining).toBe(2);
+
+    const ignoring = setup({ mode: 'ignore', replies });
+    const get = bind(ignoring);
+    const switched = get({ url: SWITCH, rung: 'http', referer: PAGE });
+    await ignoring.clock.runAll();
+    expect((await switched).outcome.kind).toBe('ok');
+    const again = get({ url: PAGE, rung: 'http' });
+    await ignoring.clock.runAll();
+    expect((await again).outcome.kind).toBe('ok');
+    expect(budget.remaining).toBe(0);
+    const sent = ignoring.net.hops.map((h) => [
+      h.url,
+      h.headers.find(([name]) => name === 'cookie')?.[1] ?? null,
+    ]);
+    expect(sent).toEqual([
+      [SWITCH, null],
+      ['https://shop.test/', 'cid=CAD'],
+      [PAGE, 'cid=CAD'],
+    ]);
+  });
+
+  // Review of PR 55 (H2, and L-A of its re-review): a steering request's session starts as a
+  // read-only copy of the host's shared cookies (a bot manager's cookie goes along), and what the
+  // request or its redirects set stays in that session: the shared jar never sees it.
+  it("a request's own session is seeded from the shared jar, keeps what it is set, and never writes back", async () => {
+    const STEER = 'https://shop.test/products/p.js?currency=CAD';
+    const PAGE = 'https://shop.test/p.html';
+    const s = setup({
+      replies: {
+        [STEER]: {
+          status: 302,
+          headers: [
+            ['set-cookie', 'cart_currency=CAD; path=/'],
+            ['location', 'https://shop.test/products/p.js'],
+          ],
+        },
+        'https://shop.test/products/p.js': ok(),
+        [PAGE]: {
+          status: 200,
+          headers: [
+            ['set-cookie', 'cart_currency=USD; path=/'],
+            ['set-cookie', '__cf_bm=bot; path=/'],
+          ],
+          body: ['page'],
+        },
+      },
+    });
+    const get = bindReaderGet(s.fetcher, {
+      pageKind: 'product',
+      deadline: T0 + HOUR,
+      signal: new AbortController().signal,
+    });
+    const shared = get({ url: PAGE, rung: 'http' });
+    await s.clock.runAll();
+    expect((await shared).outcome.kind).toBe('ok');
+
+    const session = new CookieJars();
+    const steered = get({ url: STEER, rung: 'api', session });
+    await s.clock.runAll();
+    const answer = await steered;
+    expect(answer.outcome.kind).toBe('ok');
+    // The answer's own Set-Cookie headers are what it set, never a seeded cookie.
+    expect(answer.response?.setCookies).toEqual([]);
+    const again = get({ url: PAGE, rung: 'http' });
+    await s.clock.runAll();
+    await again;
+    const sent = s.net.hops.map((h) => [
+      h.url,
+      h.headers.find(([name]) => name === 'cookie')?.[1] ?? null,
+    ]);
+    expect(sent).toEqual([
+      [PAGE, null],
+      // Seeded: the shared session's cookies go along, the bot manager's among them.
+      [STEER, 'cart_currency=USD; __cf_bm=bot'],
+      // The redirect hop is in the session: it carries what the steering answer set.
+      ['https://shop.test/products/p.js', '__cf_bm=bot; cart_currency=CAD'],
+      // The shared session never saw it.
+      [PAGE, 'cart_currency=USD; __cf_bm=bot'],
+    ]);
+  });
+
+  // Third review of PR 55 (L1): every hop of a request with its own session starts from the
+  // shared cookies of that hop's host, read-only (a bare host redirecting to its www. host).
+  it("a request's own session is seeded for each hop's host, never writing back", async () => {
+    const STEER = 'https://shop.test/products/p.js?currency=CAD';
+    const WWW = 'https://www.shop.test/products/p.js?currency=CAD';
+    const PAGE = 'https://www.shop.test/p.html';
+    const s = setup({
+      dns: { 'shop.test': [PUBLIC], 'www.shop.test': [PUBLIC] },
+      replies: {
+        [STEER]: { status: 301, headers: [['location', WWW]] },
+        [WWW]: ok(),
+        [PAGE]: { status: 200, headers: [['set-cookie', '__cf_bm=bot; path=/']], body: ['page'] },
+      },
+    });
+    const get = bindReaderGet(s.fetcher, {
+      pageKind: 'product',
+      deadline: T0 + HOUR,
+      signal: new AbortController().signal,
+    });
+    const page = get({ url: PAGE, rung: 'http' });
+    await s.clock.runAll();
+    await page;
+    const session = new CookieJars();
+    const steered = get({ url: STEER, rung: 'api', session });
+    await s.clock.runAll();
+    expect((await steered).outcome.kind).toBe('ok');
+    const sent = s.net.hops.map((h) => [
+      h.url,
+      h.headers.find(([name]) => name === 'cookie')?.[1] ?? null,
+    ]);
+    expect(sent).toEqual([
+      [PAGE, null],
+      [STEER, null],
+      [WWW, '__cf_bm=bot'],
+    ]);
+  });
+
+  // Third review of PR 55 (B2): an optional (steering) request never writes the playbook, so a
+  // wall on it does not close the rung for the host's other reads.
+  it('an optional request walled leaves the playbook alone', async () => {
+    const s = setup({
+      replies: {
+        'https://shop.test/products/p.js?currency=CAD': { status: 403 },
+        'https://shop.test/products/q.js': ok(),
+      },
+    });
+    const get = bindReaderGet(s.fetcher, {
+      pageKind: 'product',
+      deadline: T0 + HOUR,
+      signal: new AbortController().signal,
+    });
+    const walled = get({
+      url: 'https://shop.test/products/p.js?currency=CAD',
+      rung: 'api',
+      optional: true,
+    });
+    await s.clock.runAll();
+    expect((await walled).outcome.kind).toBe('wall');
+    expect(s.playbook.read('shop.test', 'api')).toBeNull();
+    const other = get({ url: 'https://shop.test/products/q.js', rung: 'api' });
+    await s.clock.runAll();
+    expect((await other).outcome.kind).toBe('ok');
+  });
 });

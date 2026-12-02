@@ -4,7 +4,7 @@ import {
   isStoreCatalogEndpoint,
   type PageResponse,
 } from '@agentic-dasher/fetch';
-import type { FetchOutcome, StorePlatform } from '@agentic-dasher/shared';
+import type { FetchOutcome, PolicyRefusalReason, StorePlatform } from '@agentic-dasher/shared';
 import {
   asArray,
   asObject,
@@ -20,6 +20,37 @@ import { homeEvidence, openSearchTemplate, productSitemap, storeUrl } from './ev
 
 export const FINGERPRINT_MAX_REQUESTS = 6;
 type Probe = 'home' | 'platform' | 'ucp' | 'opensearch' | 'sitemap' | 'llms';
+
+/**
+ * The body cap of the probes that read a small document (platform JSON, UCP profile, OpenSearch
+ * description, sitemap index, llms.txt); `payload` parses at most this much.
+ */
+export const PROBE_MAX_BODY_BYTES = 512 * 1024;
+
+/**
+ * The home page's body cap. Six approved stores' home pages ran past 512 KiB (2026-12-02), so the
+ * home page gets more than the other probes, but not the page fetch's 6 MiB: measured through
+ * `homeEvidence` (the bounded parse), a 6 MiB home page costs +149 to +191 MiB of transient heap,
+ * about 0.6 GB with three stores fingerprinted at once, which does not fit S§5.14's 400 MB RSS
+ * during a search; a 2 MiB page costs +60 to +64 MiB and 44 to 113 ms. A larger home page is that
+ * probe's `body_size` refusal and the other probes still run (PATH_REFUSALS).
+ */
+export const HOME_MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Refusals that concern only the path asked: robots.txt disallowing it, or its body over the
+ * cap. The other probes still run (a robots rule for `/search/` says nothing of `/sitemap.xml`).
+ * Every other refusal (an address the guard refuses, the host closed, the budget, a URL it will
+ * not send), a wall, a rate limit and a network failure with no answer end the fingerprint.
+ */
+const PATH_REFUSALS: ReadonlySet<PolicyRefusalReason> = new Set(['robots', 'body_size']);
+
+export interface ProbeOutcome {
+  readonly probe: Probe;
+  readonly outcome: FetchOutcome['kind'] | 'other_storefront';
+  /** Why a `refused_by_policy` probe was refused. */
+  readonly reason?: PolicyRefusalReason;
+}
 
 export interface FingerprintInput {
   readonly origin: string;
@@ -48,7 +79,8 @@ export interface StoreFingerprint {
   readonly searchAction: string | null;
   readonly openSearchTemplate: string | null;
   readonly wireRequests: number;
-  readonly probes: readonly { probe: Probe; outcome: FetchOutcome['kind'] | 'other_storefront' }[];
+  /** Each probe asked, in order, with its outcome; a refused one says why. */
+  readonly probes: readonly ProbeOutcome[];
 }
 
 function payload(page: PageResponse | null): JsonValue | null {
@@ -119,7 +151,7 @@ export async function fingerprintStore(
     throw new RangeError('Invalid storefront origin or market prefix');
   const home = new URL(`${input.marketPrefix}/`, origin);
   const wireBudget = createRequestBudget(FINGERPRINT_MAX_REQUESTS);
-  const probes: { probe: Probe; outcome: FetchOutcome['kind'] | 'other_storefront' }[] = [];
+  const probes: ProbeOutcome[] = [];
   let stopped = false;
   async function probe(kind: Probe, url: URL, rung: 'http' | 'api' = 'api') {
     if (stopped || options.signal.aborted || wireBudget.remaining === 0) return null;
@@ -129,7 +161,7 @@ export async function fingerprintStore(
       pageKind: rung === 'api' ? 'api' : 'search',
       deadline: options.deadline,
       signal: options.signal,
-      maxBodyBytes: 512 * 1024,
+      maxBodyBytes: kind === 'home' ? HOME_MAX_BODY_BYTES : PROBE_MAX_BODY_BYTES,
       wireBudget,
     });
     const final = result.response && URL.parse(result.response.finalUrl);
@@ -139,12 +171,19 @@ export async function fingerprintStore(
       result.response === null ||
       (final?.origin === origin.origin &&
         (!marketScoped || input.marketPrefix === (finalPrefix ? `/${finalPrefix}` : '')));
+    const refusal = result.outcome.kind === 'refused_by_policy' ? result.outcome.reason : null;
+    probes.push(
+      !local
+        ? { probe: kind, outcome: 'other_storefront' }
+        : refusal !== null
+          ? { probe: kind, outcome: 'refused_by_policy', reason: refusal }
+          : { probe: kind, outcome: result.outcome.kind },
+    );
     const outcome = result.outcome.kind;
-    probes.push({ probe: kind, outcome: local ? outcome : 'other_storefront' });
     if (
       outcome === 'rate_limited' ||
       outcome === 'wall' ||
-      outcome === 'refused_by_policy' ||
+      (refusal !== null && !PATH_REFUSALS.has(refusal)) ||
       (outcome === 'network_error' && !result.response)
     )
       stopped = true;
