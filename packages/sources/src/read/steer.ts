@@ -33,17 +33,19 @@
 //    `woocommerce` body class, assets from WooCommerce's plugin directory) or a Magento one (the
 //    platform, a Magento init script) gives its switch that kind; a switch carrying osCommerce's
 //    or Zen Cart's own parameters is `oscommerce`; any other is `page_switch`.
-// 4. A Shopify steer the listing needs ends one of three ways (the orchestrator's rule on the
-//    re-review of PR 55, corrected for robots.txt): a passing failure (`passingFailure`: a 429, a
-//    5xx, a network error or timeout, an empty answer, the budget, a closed host, a wall) makes the
-//    read a failed read of that fetch outcome, so nothing in another currency is stored and a new
-//    listing adopts nothing; robots.txt refusing a steering request leaves the store's own read
-//    standing and holds nothing; Shopify answering this product in another currency, or in none it proves, is
-//    definitive: the store's own read stands, and the store, market prefix and T are held for
-//    `STEERING_HOLD_MS` (`SteeringMemory`, kept by the caller); any other end (a 404 on one
-//    product, another market) leaves the store's own read standing and holds nothing. The hold
-//    keeps only a listing with no currency yet from asking: one that adopted T is steered on
-//    every read, so it comes back as soon as the store honours T again.
+// 4. A Shopify steer the listing needs (the orchestrator's rules on the second and third reviews
+//    of PR 55). Definitive, and the store's own read stands, only when (a) Shopify answered the
+//    steered request with this product and stated another currency, or none it proves (the store,
+//    market prefix and T are then held for `STEERING_HOLD_MS` for listings with no currency yet;
+//    one that adopted T is steered on every read), or (b) robots.txt refused a steering request
+//    (nothing held). Everything else is passing and makes the read a failed read: a 429, a 5xx, a
+//    network error, an empty answer, the budget, a closed host, a wall, a 200 that is not the
+//    product, a login or payment wall, a 404 on the steered `.js`. So is a passing failure of the
+//    unsteered `.js` itself, whose page would only state the store's own currency (the ladder
+//    takes no later rung's read in another currency than T then). Two bounds: after a wall or a
+//    429 on a steering request the store is not steered for `STEER_BACKOFF_MS` (a read that needs
+//    it is a failed read, with no request), and a listing with no currency yet whose last
+//    `STEER_GIVE_UP_AFTER` checks failed gives up (`gave_up`): the store's own read stands.
 import type { PageResponse } from '@agentic-dasher/fetch';
 import type { FetchOutcome, MinorUnitCurrency } from '@agentic-dasher/shared';
 import { type PageFacts, pageFacts } from '../structured/html.ts';
@@ -108,7 +110,29 @@ export function acceptStoreSwitch(
  * owner is being asked, so it is one constant.
  */
 export const STEERING_HOLD_MS = 7 * 24 * 3600_000;
+/** After a wall or a 429 on a steering request, the store is not steered for this long. */
+export const STEER_BACKOFF_MS = 24 * 3600_000;
+/** A listing with no currency yet gives up steering after this many failed checks in a row. */
+export const STEER_GIVE_UP_AFTER = 3;
 const MEMORY_LIMIT = 10_000;
+
+/** True when the listing has adopted a currency (it never gives up steering, nor is held). */
+export function adoptedCurrency(request: ReadRequest): boolean {
+  return request.listingCurrency !== undefined && request.listingCurrency !== 'unknown';
+}
+
+/**
+ * True when a listing with no currency yet has failed `STEER_GIVE_UP_AFTER` checks in a row: its
+ * read is no longer steered, and the store's own currency stands, to be adopted.
+ */
+export function steeringGivenUp(request: ReadRequest): boolean {
+  return !adoptedCurrency(request) && (request.failedChecks ?? 0) >= STEER_GIVE_UP_AFTER;
+}
+
+/** The detail of a read whose steering was given up. */
+export function gaveUpDetail(request: ReadRequest, target: MinorUnitCurrency): string {
+  return `steering to ${target} given up: the listing has no currency yet and its last ${request.failedChecks ?? 0} checks failed; the store's own currency stands`;
+}
 
 /**
  * A steering memory in process memory: at most `limit` entries, the oldest dropped first. A
@@ -116,7 +140,26 @@ const MEMORY_LIMIT = 10_000;
  */
 export function createSteeringMemory(limit = MEMORY_LIMIT): SteeringMemory {
   const entries = new Map<string, { at: number; detail: string }>();
+  const backoffs = new Map<string, { until: number; outcome: FetchOutcome }>();
   return {
+    backedOff(key, now) {
+      const entry = backoffs.get(key);
+      if (entry === undefined) return null;
+      if (now >= entry.until || entry.until - now > STEER_BACKOFF_MS) {
+        backoffs.delete(key);
+        return null;
+      }
+      return entry;
+    },
+    backOff(key, until, outcome) {
+      backoffs.delete(key);
+      backoffs.set(key, { until, outcome });
+      while (backoffs.size > limit) {
+        const oldest = backoffs.keys().next().value;
+        if (oldest === undefined) break;
+        backoffs.delete(oldest);
+      }
+    },
     held(key, now) {
       const entry = entries.get(key);
       if (entry === undefined) return null;

@@ -365,24 +365,29 @@ export class CookieJars {
     return count;
   }
 
+  /** The session whose cookies seed each of this session's jars when it is made. */
+  #seed: CookieJars | null = null;
+
   /**
-   * Gives this session's jar for `host`, when it has none yet, a copy of the cookies `from` holds
-   * for that host. `from` is only read: nothing is written to it and its order of use is kept. A
-   * request with a session of its own starts as the host's shared session does (a bot manager's
-   * cookie included), and what it is then set stays in its own session.
+   * Seeds this session from `from`: each jar this session makes from now on (one per host, so
+   * every redirect hop's host too) starts as a copy of `from`'s jar for that host. `from` is only
+   * read: nothing is written to it and its order of use is kept. A request with a session of its
+   * own starts as the host's shared session does (a bot manager's cookie included), and what it
+   * is then set stays in its own session. The first seed given stays.
    */
-  seedFrom(from: CookieJars, host: string): void {
-    const key = jarKey(host);
-    if (from === this || this.#jars.has(key)) return;
-    this.jar(host).seed(from.#jars.get(key)?.list() ?? []);
+  seedFrom(from: CookieJars): void {
+    if (from !== this && this.#seed === null) this.#seed = from;
   }
 
   /** The jar of the session with `host` (a URL's host name), made on first use. */
   jar(host: string): CookieJar {
     const key = jarKey(host);
     let jar = this.#jars.get(key);
-    if (jar === undefined) jar = new CookieJar();
-    else this.#jars.delete(key);
+    if (jar === undefined) {
+      jar = new CookieJar();
+      const seed = this.#seed === null ? undefined : this.#seed.#jars.get(key);
+      if (seed !== undefined) jar.seed(seed.list());
+    } else this.#jars.delete(key);
     // Last in the map: the most recently used.
     this.#jars.set(key, jar);
     this.#trim(key);

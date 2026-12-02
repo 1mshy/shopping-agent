@@ -25,7 +25,10 @@
 //    page tag must not answer instead (the page usually shows the default variant). So is a
 //    refusal the reader marks `final` (a currency steer the listing needed met a passing failure:
 //    a failed read of that fetch outcome, S§5.2 "Currency steering"). Any other refusal
-//    (`fetch_failed`, `no_price`, `unreadable_price`) or `not_applicable` moves on.
+//    (`fetch_failed`, `no_price`, `unreadable_price`) or `not_applicable` moves on; one marked
+//    `steerable` (a platform reader that could have steered the currency failed for a passing
+//    reason) keeps step 3 from taking a read in another currency than the read's target, unless
+//    the listing has given up steering (S§5.2).
 // 2. One GET of the request URL on the `http` rung. Anything but `ok` with a response ends the
 //    ladder as `fetch_failed` with that outcome.
 // 3. JSON-LD, microdata and OpenGraph each read the page (all three: they cost nothing more and
@@ -51,6 +54,7 @@ import { readMicrodata } from '../structured/microdata.ts';
 import { readOpenGraph } from '../structured/opengraph.ts';
 import { VARIANT_PARAMS } from '../structured/urls.ts';
 import type {
+  CurrencySteering,
   EndpointReader,
   ListingRead,
   ReaderContext,
@@ -65,7 +69,7 @@ import {
   type MethodRecord,
   mergeCandidates,
 } from './decide.ts';
-import { steerPage } from './steer.ts';
+import { clip, gaveUpDetail, steeringGivenUp, steerPage, targetCurrency } from './steer.ts';
 
 export type ListingReadResult =
   | {
@@ -185,6 +189,7 @@ export async function readListing(
     const reading = read(timed, page);
     return { method, rung: 'http', outcome: reading.outcome, unconfirmed: reading.unconfirmed };
   });
+  const endpointRecords = [...methods];
   methods.push(...pageRecords);
   const decision = decide(methods);
   if (decision.kind === 'read') {
@@ -192,7 +197,44 @@ export async function readListing(
       ...decision.read,
       candidates: decision.candidates.slice(0, MAX_READ_CANDIDATES),
     };
-    // 4. Currency steering.
+    // 4. Currency steering. A platform reader that could have steered failed for a passing reason:
+    // a read in another currency than the target is not taken (S§5.2 "Currency steering").
+    const target = targetCurrency(timed);
+    const blocked = endpointRecords.find(
+      (m) => m.outcome.kind === 'no_read' && m.outcome.steerable === true,
+    );
+    if (
+      blocked !== undefined &&
+      blocked.outcome.kind === 'no_read' &&
+      read.currency !== 'unknown' &&
+      read.currency !== target
+    ) {
+      if (!steeringGivenUp(timed)) {
+        return {
+          kind: 'failed',
+          reason: 'fetch_failed',
+          detail: `${blocked.method}: ${blocked.outcome.detail}; the page's ${read.currency} is not taken for a read that needs ${target}`,
+          fetch: blocked.outcome.fetch,
+          methods,
+          candidates: decision.candidates,
+        };
+      }
+      const steering: CurrencySteering = {
+        target,
+        stated: read.currency,
+        outcome: 'gave_up',
+        via: 'shopify_markets',
+        element: 'query_parameter',
+        url: null,
+        detail: clip(gaveUpDetail(timed, target)),
+      };
+      return {
+        kind: 'read',
+        read: { ...read, steering },
+        methods,
+        candidates: decision.candidates,
+      };
+    }
     const steering = steerPage({ request: timed, page, read });
     return {
       kind: 'read',

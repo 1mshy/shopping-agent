@@ -379,6 +379,8 @@ async function runCheck(
     variant: selectorOf(listing),
     // Currency belongs to the listing (S§2.2): a read is steered to the currency it adopted.
     listingCurrency: listingCurrency.success ? listingCurrency.data : 'unknown',
+    // A listing with no currency yet gives up currency steering after repeated failed checks.
+    failedChecks: listing.consecutiveErrors,
   };
   const readers =
     deps.endpointReaders ??

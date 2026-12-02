@@ -770,4 +770,68 @@ describe('bindReaderGet', () => {
       [PAGE, 'cart_currency=USD; __cf_bm=bot'],
     ]);
   });
+
+  // Third review of PR 55 (L1): every hop of a request with its own session starts from the
+  // shared cookies of that hop's host, read-only (a bare host redirecting to its www. host).
+  it("a request's own session is seeded for each hop's host, never writing back", async () => {
+    const STEER = 'https://shop.test/products/p.js?currency=CAD';
+    const WWW = 'https://www.shop.test/products/p.js?currency=CAD';
+    const PAGE = 'https://www.shop.test/p.html';
+    const s = setup({
+      dns: { 'shop.test': [PUBLIC], 'www.shop.test': [PUBLIC] },
+      replies: {
+        [STEER]: { status: 301, headers: [['location', WWW]] },
+        [WWW]: ok(),
+        [PAGE]: { status: 200, headers: [['set-cookie', '__cf_bm=bot; path=/']], body: ['page'] },
+      },
+    });
+    const get = bindReaderGet(s.fetcher, {
+      pageKind: 'product',
+      deadline: T0 + HOUR,
+      signal: new AbortController().signal,
+    });
+    const page = get({ url: PAGE, rung: 'http' });
+    await s.clock.runAll();
+    await page;
+    const session = new CookieJars();
+    const steered = get({ url: STEER, rung: 'api', session });
+    await s.clock.runAll();
+    expect((await steered).outcome.kind).toBe('ok');
+    const sent = s.net.hops.map((h) => [
+      h.url,
+      h.headers.find(([name]) => name === 'cookie')?.[1] ?? null,
+    ]);
+    expect(sent).toEqual([
+      [PAGE, null],
+      [STEER, null],
+      [WWW, '__cf_bm=bot'],
+    ]);
+  });
+
+  // Third review of PR 55 (B2): an optional (steering) request never writes the playbook, so a
+  // wall on it does not close the rung for the host's other reads.
+  it('an optional request walled leaves the playbook alone', async () => {
+    const s = setup({
+      replies: {
+        'https://shop.test/products/p.js?currency=CAD': { status: 403 },
+        'https://shop.test/products/q.js': ok(),
+      },
+    });
+    const get = bindReaderGet(s.fetcher, {
+      pageKind: 'product',
+      deadline: T0 + HOUR,
+      signal: new AbortController().signal,
+    });
+    const walled = get({
+      url: 'https://shop.test/products/p.js?currency=CAD',
+      rung: 'api',
+      optional: true,
+    });
+    await s.clock.runAll();
+    expect((await walled).outcome.kind).toBe('wall');
+    expect(s.playbook.read('shop.test', 'api')).toBeNull();
+    const other = get({ url: 'https://shop.test/products/q.js', rung: 'api' });
+    await s.clock.runAll();
+    expect((await other).outcome.kind).toBe('ok');
+  });
 });

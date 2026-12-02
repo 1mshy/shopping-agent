@@ -92,11 +92,16 @@ export interface FetcherRequest {
   readonly credentials?: 'omit';
   /**
    * A cookie session of the request's own, used instead of the hosts' shared jars for the request
-   * and its redirects (robots.txt still goes through the shared ones). On its first request to a
-   * host it is seeded with a read-only copy of that host's shared cookies. Currency steering keeps
-   * what a store's `?currency=` sets to the one read that asked for it.
+   * and its redirects (robots.txt still goes through the shared ones). Each of its jars starts as a
+   * read-only copy of the shared one for that host, every redirect hop's host included. Currency
+   * steering keeps what a store's `?currency=` sets to the one read that asked for it.
    */
   readonly session?: CookieJars;
+  /**
+   * The read does not depend on this request (currency steering): it writes nothing to the
+   * playbook, so a wall on it closes no rung for the host. Pacing and pauses still apply.
+   */
+  readonly optional?: true;
   readonly url: string;
   readonly rung: HttpRung;
   /** The playbook's page kind: `api` for a platform endpoint, `product` or `search` for a page. */
@@ -360,14 +365,12 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
 
       // 3-5. Pacing, budget, fetchPage. A request's own session starts as a read-only copy of the
       // host's shared cookies.
-      const hostname = URL.parse(request.url)?.hostname;
-      if (request.session !== undefined && hostname !== undefined) {
-        request.session.seedFrom(deps.jars, hostname);
-      }
+      request.session?.seedFrom(deps.jars);
       const result = await paced(host, pageRequest, budget, wireBudget, request.session);
 
-      // 6. The playbook.
-      if (result.reached && changesPlaybook(result.result.outcome)) {
+      // 6. The playbook. An optional request (currency steering) writes nothing to it: a wall on
+      // it must not close the rung for the host's other reads (pacing and pauses still apply).
+      if (!request.optional && result.reached && changesPlaybook(result.result.outcome)) {
         try {
           const key = { host, pageKind };
           const next = recordOutcome(
@@ -399,8 +402,9 @@ export interface ReaderGetRequest {
   /** A cookie session of the request's own (`FetcherRequest.session`). */
   readonly session?: CookieJars;
   /**
-   * The read does not depend on this request (currency steering): its outcome never fails the
-   * read, so a caller takes no schedule and no directory evidence from it. Not passed on.
+   * The read does not depend on this request (currency steering): the caller takes no directory
+   * evidence from it and its wait only when the read fails, and the fetcher writes nothing to the
+   * playbook for it (`FetcherRequest.optional`).
    */
   readonly optional?: true;
 }
@@ -432,6 +436,7 @@ export function bindReaderGet(
       ...(request.referer !== undefined ? { referer: request.referer } : {}),
       ...(request.catalogSearch ? { catalogSearch: request.catalogSearch } : {}),
       ...(request.session !== undefined ? { session: request.session } : {}),
+      ...(request.optional ? { optional: true as const } : {}),
       ...(binding.budget !== undefined ? { budget: binding.budget } : {}),
     });
 }

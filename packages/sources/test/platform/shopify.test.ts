@@ -4,14 +4,47 @@ import { describe, expect, it } from 'vitest';
 import { parseShopifyProductUrl, shopifyReader } from '../../src/platform/shopify.ts';
 import type { StoreHints } from '../../src/read/contract.ts';
 import {
+  fakeContext as answering,
   expectNoRead,
   expectRead,
   expectValidOutcome,
-  fakeContext,
   fixture,
   type Reply,
   request,
 } from './fake.ts';
+
+/**
+ * These tests are about reading, not steering (shopify-steering.test.ts): their store ignores
+ * Shopify's `?currency=`, so an unscripted URL with it answers as the same URL without it, and a
+ * read in another currency than the market's keeps it (steering ends definitive).
+ */
+function fakeContext(routes: Readonly<Record<string, Reply>>) {
+  const unsteered = (key: string): string | null => {
+    const url = URL.parse(key);
+    if (url === null || !url.searchParams.has('currency')) return null;
+    url.searchParams.delete('currency');
+    return Object.hasOwn(routes, url.href) ? url.href : null;
+  };
+  return answering(
+    new Proxy(routes, {
+      getOwnPropertyDescriptor(target, key) {
+        const own = Reflect.getOwnPropertyDescriptor(target, key);
+        if (own !== undefined || typeof key !== 'string') return own;
+        const base = unsteered(key);
+        return base === null
+          ? undefined
+          : { value: target[base], writable: false, enumerable: true, configurable: true };
+      },
+      get(target, key, receiver) {
+        if (typeof key === 'string' && !Object.hasOwn(target, key)) {
+          const base = unsteered(key);
+          if (base !== null) return target[base];
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    }),
+  );
+}
 
 const SHOP = 'https://shop.example.com';
 const PLA = fixture('shopify/pla-pro.js.json');
@@ -319,6 +352,7 @@ describe('shopifyReader.read: currency', () => {
       `${AVIOT}.js`,
       `${AVIOT}.json`,
       `${AVIOT}.js?currency=CAD`,
+      `${AVIOT}.json?currency=CAD`,
     ]);
     expect(read.steering?.outcome).toBe('failed');
   });

@@ -141,6 +141,8 @@ export type StoreSwitchKind =
  *   would show that market's prices in the target currency. Not asked.
  * - `held`: a steer of this store and market to this currency did not take within
  *   `STEERING_HOLD_MS`; not asked again yet.
+ * - `gave_up`: the listing has no currency yet and its last `STEER_GIVE_UP_AFTER` checks failed;
+ *   steering is not asked and the store's own read stands (to be adopted).
  * - `failed`: the switch was asked and no steered read stating the target currency came of it.
  */
 export interface CurrencySteering {
@@ -155,6 +157,7 @@ export interface CurrencySteering {
     | 'unproven_billing'
     | 'other_market'
     | 'held'
+    | 'gave_up'
     | 'failed';
   /** The kind of switch, or null when none was found. */
   readonly via: StoreSwitchKind | null;
@@ -174,6 +177,12 @@ export interface SteeringMemory {
   /** The failure remembered for `key` that is still held at `now`, or null. */
   held(key: string, now: number): { readonly at: number; readonly detail: string } | null;
   remember(key: string, at: number, detail: string): void;
+  /** The wall or 429 that backed steering off for `key`, while it lasts at `now`; else null. */
+  backedOff(
+    key: string,
+    now: number,
+  ): { readonly until: number; readonly outcome: PageResult['outcome'] } | null;
+  backOff(key: string, until: number, outcome: PageResult['outcome']): void;
 }
 
 export interface ReadRequest {
@@ -188,6 +197,12 @@ export interface ReadRequest {
    * desired currency (read/steer.ts `targetCurrency`). Absent or `unknown`: none yet.
    */
   readonly listingCurrency?: ListingCurrency;
+  /**
+   * How many checks of the listing have failed in a row before this one (`listing.consecutive_errors`).
+   * A listing with no currency yet gives up currency steering after `STEER_GIVE_UP_AFTER` of them
+   * (S§5.2 "Currency steering"). Absent: none.
+   */
+  readonly failedChecks?: number;
   /**
    * When the read happens, epoch milliseconds: a stated date of return counts only after it
    * (S§5.2 default variant). Readers stay pure, so it is passed in: the ladder sets it from the
@@ -295,6 +310,11 @@ export type ReaderOutcome =
        * the page would only state the store's own currency.
        */
       readonly final?: true;
+      /**
+       * A platform reader that could have steered the currency failed for a passing reason: a
+       * later rung's read in another currency than the target is not taken (read/ladder.ts).
+       */
+      readonly steerable?: true;
     };
 
 /**

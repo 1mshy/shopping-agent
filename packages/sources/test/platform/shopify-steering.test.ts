@@ -10,6 +10,7 @@ import { CookieJars } from '@agentic-dasher/fetch';
 import { describe, expect, it } from 'vitest';
 import { shopifyReader } from '../../src/platform/shopify.ts';
 import type { Market, ReaderContext, StoreHints } from '../../src/read/contract.ts';
+import { readListing } from '../../src/read/ladder.ts';
 import { createSteeringMemory } from '../../src/read/steer.ts';
 import { expectRead, fakeContext, fixture, MARKET_CA, type Reply, request } from './fake.ts';
 
@@ -143,19 +144,20 @@ describe('shopifyReader: steering to the desired currency with ?currency=', () =
     expect(read.steering?.detail).toContain('USD');
   });
 
-  it('the steered answer states no currency, 404s or is redirected to another market: the USD read stands', async () => {
-    const answers: Reply[] = [
-      js(PLA, null),
+  it('the steered answer states no currency: the USD read stands; a 404 or another market’s answer is a failed read', async () => {
+    const none = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: js(PLA, null) });
+    const read = expectRead(
+      await shopifyReader.read(request(`${SHOP}/products/pla-pro`), none.context),
+    );
+    expect(read).toMatchObject({ currency: 'USD', sticker: 2599 });
+    expect(read.steering?.outcome).toBe('failed');
+    for (const steered of [
       { status: 404, body: 'gone' },
       js(PLA, 'CAD', { finalUrl: `${SHOP}/en-ca/products/pla-pro.js?currency=CAD` }),
-    ];
-    for (const steered of answers) {
+    ]) {
       const { context } = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: steered });
-      const read = expectRead(
-        await shopifyReader.read(request(`${SHOP}/products/pla-pro`), context),
-      );
-      expect(read).toMatchObject({ currency: 'USD', sticker: 2599 });
-      expect(read.steering?.outcome).toBe('failed');
+      const outcome = await shopifyReader.read(request(`${SHOP}/products/pla-pro`), context);
+      expect(outcome).toMatchObject({ kind: 'no_read', final: true });
     }
   });
 
@@ -280,16 +282,14 @@ describe('review of PR 55: Shopify steering to the listing’s currency, in a se
     expect(steered.every((r) => r.optional === true)).toBe(true);
   });
 
-  it('L4: a steered .js gone (a product-specific answer) says so, and the store’s own read stands', async () => {
+  it('L4 / third review M2: a steered .js gone says so, and is a failed read', async () => {
     const { context } = fakeContext({
       [JS]: js(PLA_US, 'USD'),
       [STEERED]: { status: 404, body: 'gone' },
     });
-    const read = expectRead(await shopifyReader.read(request(`${SHOP}/products/pla-pro`), context));
-    expect(read).toMatchObject({ currency: 'USD', sticker: 2599 });
-    expect(read.steering?.outcome).toBe('failed');
-    expect(read.steering?.detail).toContain('not_found');
-    expect(read.steering?.detail).not.toContain('nothing of its kind');
+    const outcome = await shopifyReader.read(request(`${SHOP}/products/pla-pro`), context);
+    expect(outcome).toMatchObject({ kind: 'no_read', final: true, fetch: { kind: 'not_found' } });
+    if (outcome.kind === 'no_read') expect(outcome.detail).toContain('not_found');
   });
 
   it('L2: a store that does not take ?currency= is held for that market and currency; a 429 is not held', async () => {
@@ -331,12 +331,12 @@ describe('review of PR 55: Shopify steering to the listing’s currency, in a se
     });
     expect(eur.sent.map((s) => s.url)).toEqual([JS, `${JS}?currency=EUR`]);
 
-    const fresh = createSteeringMemory();
     for (const passing of [
       { status: 429 },
       { outcome: { kind: 'refused_by_policy', rung: 'api', reason: 'budget' } } as Reply,
       { status: 503 },
     ]) {
+      const fresh = createSteeringMemory();
       const limited = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: passing });
       await shopifyReader.read(request(`${SHOP}/products/pla-pro`), {
         ...limited.context,
@@ -399,15 +399,19 @@ describe('re-review of PR 55: billing evidence, passing failures, the hold', () 
         expect(outcome).toMatchObject({ reason: 'fetch_failed', final: true, fetch: { kind } });
         expect(outcome.detail).toContain('CAD');
       }
-      // Nothing is held: the next read asks again.
+      // Nothing is held. A 429 or a wall backs steering off (third review B2); anything else asks
+      // again on the next read.
       const next = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: js(PLA, 'CAD') });
-      const read = expectRead(
-        await shopifyReader.read(request(`${SHOP}/products/pla-pro`), {
-          ...next.context,
-          steering: memory,
-        }),
-      );
-      expect(read).toMatchObject({ currency: 'CAD', sticker: 3699 });
+      const again = await shopifyReader.read(request(`${SHOP}/products/pla-pro`), {
+        ...next.context,
+        steering: memory,
+      });
+      if (kind === 'rate_limited' || kind === 'wall') {
+        expect(next.sent.map((s) => s.url)).toEqual([JS]);
+        expect(again).toMatchObject({ kind: 'no_read', final: true, fetch: { kind } });
+      } else {
+        expect(expectRead(again)).toMatchObject({ currency: 'CAD', sticker: 3699 });
+      }
     }
   });
 
@@ -508,5 +512,159 @@ describe('re-review of PR 55: billing evidence, passing failures, the hold', () 
     );
     expect(bare.sent.map((s) => s.url)).toEqual([JS]);
     expect(read.steering?.outcome).toBe('held');
+  });
+});
+
+const PAGE_URL = `${SHOP}/products/pla-pro`;
+/** The product page in a currency (OpenGraph), as the ladder's page rung reads it. */
+const page = (currency: string, amount: string): Reply => ({
+  body: `<!DOCTYPE html><html><head><title>PLA</title><meta property="og:type" content="product"><meta property="og:title" content="PLA Pro"><meta property="og:price:amount" content="${amount}"><meta property="og:price:currency" content="${currency}"></head><body></body></html>`,
+  contentType: 'text/html; charset=utf-8',
+});
+
+describe('third review of PR 55: a failed steer never lets the store’s own currency in', () => {
+  it('S1/S2 (M1): the first .js meets a passing failure: the page’s USD is not taken, for a CAD or a new listing', async () => {
+    const firsts: [Reply, string][] = [
+      [{ status: 429 }, 'rate_limited'],
+      [{ status: 503 }, 'server_error'],
+      [
+        { outcome: { kind: 'refused_by_policy', rung: 'api', reason: 'host_limit' } },
+        'refused_by_policy',
+      ],
+    ];
+    for (const [first, kind] of firsts) {
+      for (const listingCurrency of [undefined, 'CAD'] as const) {
+        const { context } = fakeContext({ [JS]: first, [PAGE_URL]: page('USD', '25.99') });
+        const result = await readListing(
+          request(PAGE_URL, listingCurrency ? { listingCurrency } : {}),
+          [shopifyReader],
+          context,
+        );
+        expect(result).toMatchObject({ kind: 'failed', reason: 'fetch_failed', fetch: { kind } });
+      }
+    }
+  });
+
+  it('M1: a page already in the target currency stands; a listing that adopted USD takes its USD page', async () => {
+    const cad = fakeContext({ [JS]: { status: 429 }, [PAGE_URL]: page('CAD', '36.99') });
+    const read = await readListing(request(PAGE_URL), [shopifyReader], cad.context);
+    expect(read).toMatchObject({ kind: 'read', read: { currency: 'CAD', sticker: 3699 } });
+    const usd = fakeContext({ [JS]: { status: 429 }, [PAGE_URL]: page('USD', '25.99') });
+    const usdRead = await readListing(
+      request(PAGE_URL, { listingCurrency: 'USD' }),
+      [shopifyReader],
+      usd.context,
+    );
+    expect(usdRead).toMatchObject({ kind: 'read', read: { currency: 'USD', sticker: 2599 } });
+  });
+
+  it('S4/S5 (M2): a steered .js that is not the product, or login, payment or not found, is a failed read', async () => {
+    const cases: [Reply, string][] = [
+      [
+        { body: '<html><body>Checking your browser</body></html>', contentType: 'text/html' },
+        'empty',
+      ],
+      [{ body: '{}' }, 'empty'],
+      [{ status: 401 }, 'login_required'],
+      [{ status: 402, outcome: { kind: 'payment_required', rung: 'api' } }, 'payment_required'],
+      [{ status: 404, body: 'gone' }, 'not_found'],
+    ];
+    for (const [steered, kind] of cases) {
+      for (const listingCurrency of [undefined, 'CAD'] as const) {
+        const { context } = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: steered });
+        const outcome = await shopifyReader.read(
+          request(PAGE_URL, listingCurrency ? { listingCurrency } : {}),
+          context,
+        );
+        expect(outcome).toMatchObject({ kind: 'no_read', final: true, fetch: { kind } });
+      }
+    }
+  });
+
+  it('B1: a listing with no currency that failed 3 checks gives up steering: the store’s read stands, no request, no hold', async () => {
+    const memory = createSteeringMemory();
+    const gaveUp = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: { status: 503 } });
+    const read = expectRead(
+      await shopifyReader.read(request(PAGE_URL, { failedChecks: 3 }), {
+        ...gaveUp.context,
+        steering: memory,
+      }),
+    );
+    expect(gaveUp.sent.map((s) => s.url)).toEqual([JS]);
+    expect(read).toMatchObject({ currency: 'USD', sticker: 2599 });
+    expect(read.steering).toMatchObject({ outcome: 'gave_up', target: 'CAD' });
+    // Two failed checks: still trying (a failed read). An adopted listing never gives up.
+    for (const req of [
+      request(PAGE_URL, { failedChecks: 2 }),
+      request(PAGE_URL, { failedChecks: 9, listingCurrency: 'CAD' }),
+    ]) {
+      const trying = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: { status: 503 } });
+      const outcome = await shopifyReader.read(req, { ...trying.context, steering: memory });
+      expect(trying.sent.map((s) => s.url)).toEqual([JS, STEERED]);
+      expect(outcome).toMatchObject({ kind: 'no_read', final: true });
+    }
+    // Nothing was held: a new listing is steered.
+    const fresh = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: js(PLA, 'CAD') });
+    const steered = expectRead(
+      await shopifyReader.read(request(PAGE_URL), { ...fresh.context, steering: memory }),
+    );
+    expect(steered.currency).toBe('CAD');
+  });
+
+  it('B1 (M1): after 3 failed checks a new listing takes the page’s USD when the .js keeps failing', async () => {
+    const { context } = fakeContext({ [JS]: { status: 429 }, [PAGE_URL]: page('USD', '25.99') });
+    const result = await readListing(
+      request(PAGE_URL, { failedChecks: 3 }),
+      [shopifyReader],
+      context,
+    );
+    expect(result).toMatchObject({
+      kind: 'read',
+      read: { currency: 'USD', sticker: 2599, steering: { outcome: 'gave_up', target: 'CAD' } },
+    });
+  });
+
+  it('B2: after a wall or a 429 on a steering request, the store is not steered for 24 h: failed reads, no request', async () => {
+    for (const blocked of [
+      { outcome: { kind: 'wall', rung: 'api', vendor: null, mode: 'challenge' } } as Reply,
+      { status: 429 },
+    ]) {
+      const memory = createSteeringMemory();
+      let now = Date.UTC(2026, 11, 1, 12);
+      const ctx = (routes: Record<string, Reply>) => {
+        const f = fakeContext(routes);
+        return { sent: f.sent, context: { ...f.context, now: () => now, steering: memory } };
+      };
+      const first = ctx({ [JS]: js(PLA_US, 'USD'), [STEERED]: blocked });
+      await shopifyReader.read(request(PAGE_URL, { listingCurrency: 'CAD' }), first.context);
+      expect(first.sent).toHaveLength(2);
+      now += 23 * 3600_000;
+      const during = ctx({ [JS]: js(PLA_US, 'USD'), [STEERED]: js(PLA, 'CAD') });
+      const outcome = await shopifyReader.read(request(PAGE_URL), during.context);
+      expect(during.sent.map((s) => s.url)).toEqual([JS]);
+      expect(outcome).toMatchObject({ kind: 'no_read', final: true });
+      now += 2 * 3600_000;
+      const after = ctx({ [JS]: js(PLA_US, 'USD'), [STEERED]: js(PLA, 'CAD') });
+      const read = expectRead(await shopifyReader.read(request(PAGE_URL), after.context));
+      expect(read.currency).toBe('CAD');
+    }
+  });
+
+  it('L2: a permanent wall on ?currency= ends in giving up, not in failing forever', async () => {
+    const memory = createSteeringMemory();
+    const wall: Reply = { outcome: { kind: 'wall', rung: 'api', vendor: null, mode: 'challenge' } };
+    let steeringRequests = 0;
+    let adopted: string | null = null;
+    for (let check = 0; check < 6 && adopted === null; check++) {
+      const { context, sent } = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: wall });
+      const outcome = await shopifyReader.read(request(PAGE_URL, { failedChecks: check }), {
+        ...context,
+        steering: memory,
+      });
+      steeringRequests += sent.filter((s) => s.url === STEERED).length;
+      if (outcome.kind === 'read') adopted = `${check}:${outcome.read.currency}`;
+    }
+    expect(adopted).toBe('3:USD');
+    expect(steeringRequests).toBe(1);
   });
 });

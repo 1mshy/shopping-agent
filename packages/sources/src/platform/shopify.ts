@@ -52,11 +52,9 @@
 // - Never under another market's locale prefix than the user's (`/en-us/…` for a CA user, the
 //   directory's pinned prefix aside): that market's price list shown in the target currency is a
 //   conversion (`other_market`).
-// - How a steer that did not take ends (read/steer.ts, step 4): a passing failure is a failed read
-//   (`final`, so the page does not answer instead); robots.txt refusing a steering request leaves
-//   the store's own read standing and holds nothing; Shopify stating another currency or none is
-//   definitive (the store's own read stands, and the store is held for a listing with no currency
-//   yet); anything else leaves the store's own read standing and holds nothing.
+// - How a steer that did not take ends, the back-off and giving up: read/steer.ts, step 4. A
+//   passing failure is a failed read (`final`, so the page does not answer instead), and a passing
+//   failure of the unsteered `.js` is marked `steerable` for the ladder.
 //
 // Variants. The selector's variant, else the one `?variant=` names. With neither and several
 // variants, the plain product by default (S§5.2, the owner's rulings of 2026-11-29): the cheapest
@@ -80,12 +78,16 @@ import type {
   VariantSelector,
 } from '../read/contract.ts';
 import {
+  adoptedCurrency,
   clip,
+  gaveUpDetail,
   iso,
   outcomeText,
   passingFailure,
   robotsRefusal,
+  STEER_BACKOFF_MS,
   STEERING_HOLD_MS,
+  steeringGivenUp,
   steeringKey,
   targetCurrency,
 } from '../read/steer.ts';
@@ -512,14 +514,18 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
   if (parsed === null) return notApplicable();
   const urls = endpoints(parsed, request);
   const first = await readFrom(request, context, parsed, urls, false);
+  if (first.kind === 'no_read' && first.fetch !== null && passingFailure(first.fetch)) {
+    // It could have steered: the page must not answer in another currency instead (the ladder).
+    return { ...first, steerable: true };
+  }
   if (first.kind !== 'read') return first;
   const target = targetCurrency(request);
   const stated = first.read.currency;
   if (stated === 'unknown' || stated === target) return first;
   const steered = await steer(request, context, parsed, urls, target, stated);
   if (steered.kind === 'failed_read') {
-    // The listing needs the target currency and the steer met a passing failure: a failed read
-    // of that outcome, so nothing in the store's own currency is stored or adopted.
+    // The listing needs the target currency and the steer did not prove it: a failed read of
+    // that outcome, so nothing in the store's own currency is stored or adopted.
     return {
       kind: 'no_read',
       method: PLATFORM_METHOD,
@@ -545,7 +551,7 @@ type Steered =
   /** A passing failure: the read fails with this fetch outcome. */
   | { readonly kind: 'failed_read'; readonly fetch: FetchOutcome; readonly why: string };
 
-/** The steering of a Shopify read (see the header). */
+/** The steering of a Shopify read (see the header and read/steer.ts, step 4). */
 async function steer(
   request: ReadRequest,
   context: ReaderContext,
@@ -583,17 +589,26 @@ async function steer(
       `the read is under ${prefix}, another market than the user's (${request.market.country}): ?currency=${target} there would show that market's prices in ${target}; not asked`,
     );
   }
+  if (steeringGivenUp(request)) return kept('gave_up', null, gaveUpDetail(request, target));
   // The store as the market comparison sees it: a leading `www.` aside.
   const key = steeringKey(`${storeHost(product)}:${product.port}${prefix}`, target);
+  const now = context.now();
   // A listing that adopted the target was proven before: it is steered whatever the hold says.
-  const adopted = request.listingCurrency !== undefined && request.listingCurrency !== 'unknown';
-  const held = adopted ? null : (context.steering?.held(key, context.now()) ?? null);
+  const held = adoptedCurrency(request) ? null : (context.steering?.held(key, now) ?? null);
   if (held !== null) {
     return kept(
       'held',
       steeredUrls.product,
       `not asked: on ${iso(held.at)} ${held.detail}; held until ${iso(held.at + STEERING_HOLD_MS)}`,
     );
+  }
+  const backedOff = context.steering?.backedOff(key, now) ?? null;
+  if (backedOff !== null) {
+    return {
+      kind: 'failed_read',
+      fetch: backedOff.outcome,
+      why: `steering is backed off until ${iso(backedOff.until)} after ${outcomeText(backedOff.outcome)} on a request under ?currency=${target}; not asked`,
+    };
   }
 
   // The steered requests: a session of their own (the fetcher seeds it with a read-only copy of
@@ -609,6 +624,10 @@ async function steer(
     now: () => context.now(),
   };
   const second = await readFrom(request, steeringContext, parsed, steeredUrls, true);
+  // A wall or a 429 on any steering request backs steering off for this store.
+  const blocked = outcomes.find((o) => o.kind === 'wall' || o.kind === 'rate_limited');
+  if (blocked !== undefined)
+    context.steering?.backOff(key, context.now() + STEER_BACKOFF_MS, blocked);
   if (second.kind === 'read' && second.read.currency === target) {
     return {
       kind: 'done',
@@ -621,33 +640,10 @@ async function steer(
     };
   }
   const asked = `the .js under ?currency=${target}`;
-  // `readFrom` asks the steered `.js` first: its outcome, when it did not answer.
+  // `readFrom` asks the steered `.js` first.
   const answered = outcomes[0];
-  // 1. A passing failure of any steered request (or a request that threw): a failed read.
-  const passing =
-    outcomes.find((o) => o.kind !== 'ok' && passingFailure(o)) ??
-    (second.kind === 'no_read' && second.fetch !== null && passingFailure(second.fetch)
-      ? second.fetch
-      : undefined);
-  if (passing !== undefined) {
-    const why =
-      passing === answered || !outcomes.includes(passing)
-        ? `${asked} ended ${outcomeText(passing)}`
-        : `a currency follow-up under ?currency=${target} ended ${outcomeText(passing)}`;
-    return { kind: 'failed_read', fetch: passing, why };
-  }
-  const why =
-    answered !== undefined && answered.kind !== 'ok'
-      ? `${asked} ended ${outcomeText(answered)}`
-      : second.kind === 'read'
-        ? second.read.currency === 'unknown'
-          ? `Shopify states no currency under ?currency=${target}`
-          : `Shopify still states ${second.read.currency} under ?currency=${target}`
-        : second.kind === 'no_read'
-          ? `${asked} did not read: ${second.reason}: ${second.detail}`
-          : `${asked} answered no Shopify product`;
-  // Robots.txt refused a steering request: no usable switch for this read. The store's own read
-  // stands and nothing is held (the refusal is free, and the setting or robots.txt may change).
+  // (b) Robots.txt refused a steering request: definitive, nothing held (the refusal is free, and
+  // the setting or robots.txt may change).
   const robots = outcomes.find(robotsRefusal);
   if (robots !== undefined) {
     return kept(
@@ -658,9 +654,36 @@ async function steer(
         : `a currency follow-up under ?currency=${target} was refused by robots.txt; not held`,
     );
   }
-  // 2. Shopify answered this product and stated another currency, or none it proves: definitive,
-  // and the store is held. 3. Anything else (a 404 on this product, another market) holds nothing.
-  if (second.kind === 'read') context.steering?.remember(key, context.now(), clip(why));
+  // The steered `.js` did not answer: passing, whatever the outcome (a 404 included).
+  if (answered === undefined || answered.kind !== 'ok') {
+    const fetch = answered ?? { kind: 'network_error', rung: 'api', code: 'READER_GET_THREW' };
+    return { kind: 'failed_read', fetch, why: `${asked} ended ${outcomeText(fetch)}` };
+  }
+  // A follow-up that may answer next time leaves the currency unproven: passing.
+  const followUp = outcomes.find((o) => o.kind !== 'ok' && passingFailure(o));
+  if (followUp !== undefined) {
+    return {
+      kind: 'failed_read',
+      fetch: followUp,
+      why: `a currency follow-up under ?currency=${target} ended ${outcomeText(followUp)}`,
+    };
+  }
+  if (second.kind !== 'read') {
+    // A 200 that is not this product (an unclassified challenge, `{}`), another market's answer,
+    // or a product that does not read: passing.
+    const why =
+      second.kind === 'no_read'
+        ? `${asked} did not read: ${second.reason}: ${second.detail}`
+        : `${asked} answered no Shopify product`;
+    return { kind: 'failed_read', fetch: { kind: 'empty', rung: 'api' }, why };
+  }
+  // (a) Shopify answered this product and stated another currency, or none it proves: definitive,
+  // and the store is held for listings with no currency yet.
+  const why =
+    second.read.currency === 'unknown'
+      ? `Shopify states no currency under ?currency=${target}`
+      : `Shopify still states ${second.read.currency} under ?currency=${target}`;
+  context.steering?.remember(key, context.now(), clip(why));
   return kept('failed', steeredUrls.product, why);
 }
 
