@@ -92,7 +92,8 @@ export interface FetcherRequest {
   readonly credentials?: 'omit';
   /**
    * A cookie session of the request's own, used instead of the hosts' shared jars for the request
-   * and its redirects (robots.txt still goes through the shared ones). Currency steering keeps
+   * and its redirects (robots.txt still goes through the shared ones). On its first request to a
+   * host it is seeded with a read-only copy of that host's shared cookies. Currency steering keeps
    * what a store's `?currency=` sets to the one read that asked for it.
    */
   readonly session?: CookieJars;
@@ -357,7 +358,12 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
         return done(refusal(rung, 'host_limit'), { robots, closedUntil: until });
       }
 
-      // 3-5. Pacing, budget, fetchPage.
+      // 3-5. Pacing, budget, fetchPage. A request's own session starts as a read-only copy of the
+      // host's shared cookies.
+      const hostname = URL.parse(request.url)?.hostname;
+      if (request.session !== undefined && hostname !== undefined) {
+        request.session.seedFrom(deps.jars, hostname);
+      }
       const result = await paced(host, pageRequest, budget, wireBudget, request.session);
 
       // 6. The playbook.

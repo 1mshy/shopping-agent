@@ -200,16 +200,20 @@ const PRICES: Record<string, number> = { USD: 17_500, CAD: 23_995, EUR: 16_000 }
 
 interface ShopOptions {
   /** What `?currency=` answers instead of the steered product. */
-  readonly steeredAnswer?: Answer;
+  steeredAnswer?: Answer;
   /** The store ignores `?currency=` and keeps the visitor's currency. */
-  readonly ignoresParameter?: boolean;
+  ignoresParameter?: boolean;
+  /** Products whose `.js?currency=` answers 404 (a product-specific answer). */
+  steeredGone?: readonly string[];
 }
 
 /**
  * The Shopify store: a `.js` is in the currency `?currency=` names, else the visitor's
- * `cart_currency` cookie, else USD; it states that currency in `cart_currency`.
+ * `cart_currency` cookie, else USD; it states that currency in `cart_currency`. Its options can
+ * change between sweeps.
  */
-function shopifyStore(options: ShopOptions = {}) {
+function shopifyStore(initial: ShopOptions = {}) {
+  const options: ShopOptions = { ...initial };
   const shared = new CookieJars();
   const calls: FetcherRequest[] = [];
   const fetcher: Fetcher = {
@@ -219,6 +223,9 @@ function shopifyStore(options: ShopOptions = {}) {
       const asked = url.searchParams.get('currency');
       if (asked !== null && options.steeredAnswer !== undefined) {
         return refused(options.steeredAnswer);
+      }
+      if (asked !== null && options.steeredGone?.some((p) => url.pathname.includes(p))) {
+        return refused({ kind: 'not_found', rung: request.rung });
       }
       if (!url.pathname.endsWith('.js')) {
         return refused({ kind: 'not_found', rung: request.rung });
@@ -240,7 +247,7 @@ function shopifyStore(options: ShopOptions = {}) {
       return answer(request, body, { setCookies, contentType: 'application/json; charset=utf-8' });
     },
   };
-  return { fetcher, calls, shared };
+  return { fetcher, calls, shared, options };
 }
 
 function shopDeps(fetcher: Fetcher): SweepDeps {
@@ -250,29 +257,24 @@ function shopDeps(fetcher: Fetcher): SweepDeps {
 const cartCurrency = (jars: CookieJars) =>
   /cart_currency=([A-Z]{3})/.exec(jars.jar('shop.example.com').header(PI5, clock.now()) ?? '')?.[1];
 
+const currencies = (listingId: number) =>
+  observationsOf(tmp.db, listingId).map((o) => [o.currency, o.sticker]);
+
 describe('the sweep and Shopify steering (review of PR 55, H2 and L2)', () => {
   it('H2: a listing that adopted USD keeps reading USD, however often another listing on the host is steered to CAD', async () => {
     const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
-    // Its first read went unsteered (the store was rate limiting `?currency=`): it adopted USD.
-    const usd = watched(PI4, 'unknown', storeId);
-    const limited = shopifyStore({
-      steeredAnswer: { kind: 'rate_limited', rung: 'api', retryAfterMs: null },
-    });
-    await sweep(shopDeps(limited.fetcher), usd.listingId);
-    expect(listingRow(tmp.db, usd.listingId)?.currency).toBe('USD');
-
+    const usd = watched(PI4, 'USD', storeId);
     const store = shopifyStore();
     const cad = watched(PI5, 'unknown', storeId);
     for (let i = 0; i < 2; i++) {
       await sweep(shopDeps(store.fetcher), cad.listingId);
       await sweep(shopDeps(store.fetcher), usd.listingId);
     }
-    expect(observationsOf(tmp.db, cad.listingId).map((o) => [o.currency, o.sticker])).toEqual([
+    expect(currencies(cad.listingId)).toEqual([
       ['CAD', 23_995],
       ['CAD', 23_995],
     ]);
-    expect(observationsOf(tmp.db, usd.listingId).map((o) => [o.currency, o.sticker])).toEqual([
-      ['USD', 17_500],
+    expect(currencies(usd.listingId)).toEqual([
       ['USD', 17_500],
       ['USD', 17_500],
     ]);
@@ -287,18 +289,109 @@ describe('the sweep and Shopify steering (review of PR 55, H2 and L2)', () => {
     expect(usdCalls).toEqual([`${PI4}.js`, `${PI4}.js`]);
   });
 
-  it('L2: a store that never takes ?currency=CAD is not asked again on the next sweep', async () => {
+  it('L2: a store that never takes ?currency=CAD is not asked again for a new listing', async () => {
     const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
-    const { listingId } = watched(PI5, 'unknown', storeId);
+    const pi5 = watched(PI5, 'unknown', storeId);
     const store = shopifyStore({ ignoresParameter: true });
-    await sweep(shopDeps(store.fetcher), listingId);
-    await sweep(shopDeps(store.fetcher), listingId);
+    await sweep(shopDeps(store.fetcher), pi5.listingId);
+    const pi4 = watched(PI4, 'unknown', storeId);
+    await sweep(shopDeps(store.fetcher), pi4.listingId);
     expect(store.calls.map((c) => c.url)).toEqual([
       `${PI5}.js`,
       `${PI5}.js?currency=CAD`,
-      `${PI5}.js`,
+      `${PI4}.js`,
     ]);
-    expect(observationsOf(tmp.db, listingId).map((o) => o.currency)).toEqual(['USD', 'USD']);
+    expect(currencies(pi4.listingId)).toEqual([['USD', 17_500]]);
+  });
+});
+
+describe('the sweep and a failed steer (re-review of PR 55, M-A and M-B)', () => {
+  it('M-A: a CAD listing whose steer meets a 429 gets a failed read, never a USD observation', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore();
+    await sweep(shopDeps(store.fetcher), listingId);
+    store.options.steeredAnswer = {
+      kind: 'rate_limited',
+      rung: 'api',
+      retryAfterMs: 6 * 3_600_000,
+    };
+    const r2 = await sweep(shopDeps(store.fetcher), listingId);
+    expect(r2.outcome.kind).toBe('failed');
+    expect(checkRow(tmp.db, listingId)?.nextCheckAt).toBe(
+      new Date(clock.ms + 6 * 3_600_000).toISOString(),
+    );
+    store.options.steeredAnswer = undefined;
+    await sweep(shopDeps(store.fetcher), listingId);
+    expect(currencies(listingId)).toEqual([
+      ['CAD', 23_995],
+      ['CAD', 23_995],
+    ]);
+    expect(logs.filter((l) => l.event === 'currency_differs')).toHaveLength(0);
+  });
+
+  it('M-B: a new listing whose first steer meets a 429 adopts nothing, then CAD', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore({
+      steeredAnswer: { kind: 'rate_limited', rung: 'api', retryAfterMs: null },
+    });
+    await sweep(shopDeps(store.fetcher), listingId);
+    expect(listingRow(tmp.db, listingId)?.currency).toBe('unknown');
+    expect(currencies(listingId)).toEqual([]);
+    store.options.steeredAnswer = undefined;
+    await sweep(shopDeps(store.fetcher), listingId);
+    expect(listingRow(tmp.db, listingId)?.currency).toBe('CAD');
+    expect(currencies(listingId)).toEqual([['CAD', 23_995]]);
+  });
+
+  it('M-B: a CAD listing is steered again as soon as the store honours CAD after ignoring it', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore();
+    await sweep(shopDeps(store.fetcher), listingId);
+    store.options.ignoresParameter = true;
+    for (let i = 0; i < 3; i++) await sweep(shopDeps(store.fetcher), listingId);
+    store.options.ignoresParameter = false;
+    await sweep(shopDeps(store.fetcher), listingId);
+    // Sweeps 2-4: the store's own USD read stands (a definitive answer: currency_differs).
+    expect(currencies(listingId)).toEqual([
+      ['CAD', 23_995],
+      ['USD', 17_500],
+      ['USD', 17_500],
+      ['USD', 17_500],
+      ['CAD', 23_995],
+    ]);
+    expect(listingRow(tmp.db, listingId)?.currency).toBe('CAD');
+  });
+
+  it('M-B: one product’s 404 under ?currency= holds nothing: a new listing is steered to CAD', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const pi5 = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore({ steeredGone: ['pi5'] });
+    await sweep(shopDeps(store.fetcher), pi5.listingId);
+    const pi4 = watched(PI4, 'unknown', storeId);
+    await sweep(shopDeps(store.fetcher), pi4.listingId);
+    expect(currencies(pi4.listingId)).toEqual([['CAD', 23_995]]);
+    expect(listingRow(tmp.db, pi4.listingId)?.currency).toBe('CAD');
+  });
+
+  it('L-B: a read’s steering is logged with its outcome and detail', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore();
+    await sweep(shopDeps(store.fetcher), listingId);
+    const steering = logs.filter((l) => l.event === 'currency_steering');
+    expect(steering).toHaveLength(1);
+    expect(steering[0]).toMatchObject({
+      level: 'info',
+      listingId,
+      outcome: 'steered',
+      target: 'CAD',
+      stated: 'USD',
+      via: 'shopify_markets',
+      detail: 'Shopify states CAD under ?currency=CAD',
+    });
   });
 });
 

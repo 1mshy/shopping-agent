@@ -711,9 +711,10 @@ describe('bindReaderGet', () => {
     ]);
   });
 
-  // Review of PR 55 (H2): what a steering request sets stays in the session it brought, for the
-  // request and its redirects; the host's shared jar, and so every other read, never sees it.
-  it("a request's own session keeps a switch's cookie, through its redirect, out of the shared jar", async () => {
+  // Review of PR 55 (H2, and L-A of its re-review): a steering request's session starts as a
+  // read-only copy of the host's shared cookies (a bot manager's cookie goes along), and what the
+  // request or its redirects set stays in that session: the shared jar never sees it.
+  it("a request's own session is seeded from the shared jar, keeps what it is set, and never writes back", async () => {
     const STEER = 'https://shop.test/products/p.js?currency=CAD';
     const PAGE = 'https://shop.test/p.html';
     const s = setup({
@@ -728,7 +729,10 @@ describe('bindReaderGet', () => {
         'https://shop.test/products/p.js': ok(),
         [PAGE]: {
           status: 200,
-          headers: [['set-cookie', 'cart_currency=USD; path=/']],
+          headers: [
+            ['set-cookie', 'cart_currency=USD; path=/'],
+            ['set-cookie', '__cf_bm=bot; path=/'],
+          ],
           body: ['page'],
         },
       },
@@ -745,7 +749,10 @@ describe('bindReaderGet', () => {
     const session = new CookieJars();
     const steered = get({ url: STEER, rung: 'api', session });
     await s.clock.runAll();
-    expect((await steered).outcome.kind).toBe('ok');
+    const answer = await steered;
+    expect(answer.outcome.kind).toBe('ok');
+    // The answer's own Set-Cookie headers are what it set, never a seeded cookie.
+    expect(answer.response?.setCookies).toEqual([]);
     const again = get({ url: PAGE, rung: 'http' });
     await s.clock.runAll();
     await again;
@@ -755,13 +762,12 @@ describe('bindReaderGet', () => {
     ]);
     expect(sent).toEqual([
       [PAGE, null],
-      // The session starts empty: the shared jar's cart_currency=USD is not sent.
-      [STEER, null],
+      // Seeded: the shared session's cookies go along, the bot manager's among them.
+      [STEER, 'cart_currency=USD; __cf_bm=bot'],
       // The redirect hop is in the session: it carries what the steering answer set.
-      ['https://shop.test/products/p.js', 'cart_currency=CAD'],
+      ['https://shop.test/products/p.js', '__cf_bm=bot; cart_currency=CAD'],
       // The shared session never saw it.
-      [PAGE, 'cart_currency=USD'],
+      [PAGE, 'cart_currency=USD; __cf_bm=bot'],
     ]);
-    expect(session.jar('shop.test').header(PAGE, s.clock.now())).toBe('cart_currency=CAD');
   });
 });

@@ -316,6 +316,7 @@ async function runCheck(
   const interval = checkInterval(deps.checkIntervalMs?.());
   let closedUntil: number | null = null;
   let retryUntil: number | null = null;
+  const optional: { wait: number | null } = { wait: null };
   let learnt: StorePlatform | null = null;
   const bound = bindReaderGet(deps.fetcher, {
     pageKind: 'product',
@@ -328,9 +329,18 @@ async function runCheck(
   const context: ReaderContext = {
     get: async (request) => {
       const result: FetcherResult = await bound(request);
-      // A currency steering request (optional) never fails the read: the listing takes no
-      // schedule and the store no directory evidence from it (review of PR 55, L1 and L2).
-      if (request.optional === true) return result;
+      // A currency steering request (optional) gives the store no directory evidence, and its
+      // wait (a 429, a closed host) counts only when the read then failed (review of PR 55, L1
+      // and L2; a needed steer's passing failure is a failed read, its re-review M-A).
+      if (request.optional === true) {
+        if (result.closedUntil !== null) {
+          optional.wait = Math.max(optional.wait ?? 0, result.closedUntil);
+        }
+        if (result.outcome.kind === 'rate_limited' && result.outcome.retryAfterMs !== null) {
+          optional.wait = Math.max(optional.wait ?? 0, now() + result.outcome.retryAfterMs);
+        }
+        return result;
+      }
       if (result.outcome.kind === 'ok' && result.response !== null) {
         const received = URL.parse(result.response.finalUrl);
         const origin =
@@ -408,6 +418,9 @@ async function runCheck(
   // than last_read_at. It also keeps a listing's observations, failed reads and alerts in one order.
   const atMs = Math.max(now(), check.lastReadAt === null ? 0 : Date.parse(check.lastReadAt) + 1);
   const at = iso(atMs);
+  if (result.kind !== 'read' && optional.wait !== null) {
+    retryUntil = Math.max(retryUntil ?? 0, optional.wait);
+  }
   const later = (base: number) => iso(Math.max(base, closedUntil ?? 0, retryUntil ?? 0));
 
   if (result.kind === 'failed' && result.reason === 'fetch_failed') {
@@ -603,6 +616,23 @@ async function runCheck(
         return id;
       });
       deps.hooks?.afterObservationWritten?.(observationId);
+      if (read.steering !== undefined) {
+        // Currency steering is a detail, never a figure: logged with the read it belongs to.
+        const { outcome, target, stated, via, url, detail } = read.steering;
+        log({
+          level: 'info',
+          event: 'currency_steering',
+          at,
+          listingId,
+          observationId,
+          outcome,
+          target,
+          stated,
+          via,
+          url,
+          detail,
+        });
+      }
 
       const evaluations = evaluateObservation(ctx, {
         listingId,

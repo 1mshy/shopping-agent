@@ -33,9 +33,16 @@
 //    `woocommerce` body class, assets from WooCommerce's plugin directory) or a Magento one (the
 //    platform, a Magento init script) gives its switch that kind; a switch carrying osCommerce's
 //    or Zen Cart's own parameters is `oscommerce`; any other is `page_switch`.
-// 4. A Shopify steer that did not take for a lasting reason is held for `STEERING_HOLD_MS` per
-//    store, market prefix and T (`SteeringMemory`, kept by the caller); a passing one (a 429, a
-//    5xx, a network error, the budget, a host still closed) is not.
+// 4. A Shopify steer the listing needs ends one of three ways (the orchestrator's rule on the
+//    re-review of PR 55): a passing failure (`passingFailure`: a 429, a 5xx, a network error or
+//    timeout, an empty answer, the budget, a closed host, robots.txt, a wall) makes the read a
+//    failed read of that fetch outcome, so nothing in another currency is stored and a new listing
+//    adopts nothing; Shopify answering this product in another currency, or in none it proves, is
+//    definitive: the store's own read stands, and the store, market prefix and T are held for
+//    `STEERING_HOLD_MS` (`SteeringMemory`, kept by the caller); any other end (a 404 on one
+//    product, another market) leaves the store's own read standing and holds nothing. The hold
+//    keeps only a listing with no currency yet from asking: one that adopted T is steered on
+//    every read, so it comes back as soon as the store honours T again.
 import type { PageResponse } from '@agentic-dasher/fetch';
 import type { FetchOutcome, MinorUnitCurrency } from '@agentic-dasher/shared';
 import { type PageFacts, pageFacts } from '../structured/html.ts';
@@ -130,14 +137,18 @@ export function createSteeringMemory(limit = MEMORY_LIMIT): SteeringMemory {
   };
 }
 
-/** The memory key of a store's market (origin and market prefix) and a target currency. */
+/**
+ * The memory key of a store's market and a target currency. `market` is the store's host (a
+ * leading `www.` aside, as the market comparison treats it), port and market prefix.
+ */
 export function steeringKey(market: string, target: MinorUnitCurrency): string {
   return `${market} ${target}`;
 }
 
 /**
- * True when a failed steering request says nothing lasting about the store: it may answer next
- * time. A refusal by robots.txt, a wall, a 404 or an answer that did not take are lasting.
+ * True when a steering request's outcome says nothing about the store's currency: it may answer
+ * next time (a 429, a 5xx, a network error or timeout, an empty answer, a policy refusal: the
+ * budget, a closed host, robots.txt; a wall). A needed steer that ends so is a failed read.
  */
 export function passingFailure(outcome: FetchOutcome): boolean {
   switch (outcome.kind) {
@@ -145,9 +156,9 @@ export function passingFailure(outcome: FetchOutcome): boolean {
     case 'server_error':
     case 'network_error':
     case 'empty':
-      return true;
     case 'refused_by_policy':
-      return outcome.reason === 'budget' || outcome.reason === 'host_limit';
+    case 'wall':
+      return true;
     default:
       return false;
   }

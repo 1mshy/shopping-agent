@@ -289,6 +289,12 @@ export type ReaderOutcome =
       readonly candidates: readonly RawCandidate[];
       /** The fetch result behind a `fetch_failed`, null otherwise. */
       readonly fetch: PageResult['outcome'] | null;
+      /**
+       * Ends the ladder whatever the reason: the page must not answer instead. A Shopify read whose
+       * currency steering the listing needed met a passing failure (S§5.2 "Currency steering"):
+       * the page would only state the store's own currency.
+       */
+      readonly final?: true;
     };
 
 /**

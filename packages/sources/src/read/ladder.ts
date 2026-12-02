@@ -22,8 +22,10 @@
 //    is the result and the page is not fetched: the platform's own JSON answers for the exact
 //    variant and costs one request (S§5.1 ladder, `api` first). Its `variant_not_found`,
 //    `multiple_prices` or `converted_currency` is final too: the store's own data refused, and a
-//    page tag must not answer instead (the page usually shows the default variant). Any other
-//    refusal (`fetch_failed`, `no_price`, `unreadable_price`) or `not_applicable` moves on.
+//    page tag must not answer instead (the page usually shows the default variant). So is a
+//    refusal the reader marks `final` (a currency steer the listing needed met a passing failure:
+//    a failed read of that fetch outcome, S§5.2 "Currency steering"). Any other refusal
+//    (`fetch_failed`, `no_price`, `unreadable_price`) or `not_applicable` moves on.
 // 2. One GET of the request URL on the `http` rung. Anything but `ok` with a response ends the
 //    ladder as `fetch_failed` with that outcome.
 // 3. JSON-LD, microdata and OpenGraph each read the page (all three: they cost nothing more and
@@ -151,12 +153,12 @@ export async function readListing(
         candidates: mergeCandidates(methods, record),
       };
     }
-    if (outcome.kind === 'no_read' && FINAL_REASONS.has(outcome.reason)) {
+    if (outcome.kind === 'no_read' && (FINAL_REASONS.has(outcome.reason) || outcome.final)) {
       return {
         kind: 'failed',
         reason: outcome.reason,
         detail: `${reader.method}: ${outcome.detail}`,
-        fetch: null,
+        fetch: outcome.fetch,
         methods,
         candidates: mergeCandidates(methods, record),
       };
