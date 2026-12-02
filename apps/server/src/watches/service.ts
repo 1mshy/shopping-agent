@@ -873,7 +873,8 @@ export function createWatchService(deps: WatchServiceDeps) {
     const moved = movedCandidatesOf(w.id);
     if (deps.discover === undefined && moved.length === 0) {
       // Not a transient failure: nothing changes until a source is configured. The re-discovery
-      // rule (lookup_queued_at a day old) queues it again then.
+      // rule (3+ failed reads over a day, at most daily) queues it again then, and so does the
+      // weekly re-read of a listing confirmed gone that the watch tracks (sweep/check.ts).
       o.update(watch)
         .set({
           lookupState: 'failed',

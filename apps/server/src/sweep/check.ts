@@ -90,6 +90,7 @@ import {
   type ProductEndpointSeen,
   pageUrlOf,
   productEndpointOf,
+  sameSite,
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
@@ -222,6 +223,36 @@ const inFlight = new WeakMap<Database, Set<number>>();
 
 /** The page is there: the run of gone reads and a moved page are cleared. */
 const PAGE_THERE = { goneSince: null, goneReason: null, goneReads: null, movedTo: null } as const;
+
+/**
+ * Positive evidence that this store's product endpoint (Shopify `.js`) answers for products that
+ * exist, without which its 404 corroborates nothing (S§5.8 "Gone listings"; the orchestrator's
+ * rule after the re-review of 63ae31f): (a) this listing was read through the platform endpoint
+ * before (an `api` platform_json observation; on a store recorded as Shopify or not yet known,
+ * where the Shopify reader is the only one that applies to a `/products/<handle>` URL), or (b) the
+ * store is recorded as Shopify from a direct read of its own origin through the endpoint
+ * (`direct_read <origin>`). A platform the fingerprint inferred from markup or a search endpoint
+ * (`home_markup`, `shopify_suggest`, `prior_read`) proves nothing about the `.js` endpoint: a
+ * headless storefront has none, and a store that is not Shopify answers the probe 404.
+ */
+function endpointProven(db: Database, listing: ListingRow, store: StoreRow): boolean {
+  const own = URL.parse(listing.urlCanonical);
+  const direct = /^direct_read (.+)$/.exec(store.platformEvidence ?? '');
+  if (store.platform === 'shopify' && direct !== null && own !== null) {
+    const origin = URL.parse(direct[1] as string);
+    if (origin !== null && sameSite(origin.hostname, own.hostname)) return true;
+  }
+  if (store.platform !== 'shopify' && store.platform !== 'unknown') return false;
+  const o = schema.priceObservation;
+  return (
+    db.orm
+      .select({ id: o.id })
+      .from(o)
+      .where(and(eq(o.listingId, listing.id), eq(o.readPath, 'platform_json'), eq(o.rung, 'api')))
+      .limit(1)
+      .get() !== undefined
+  );
+}
 
 /** When a listing confirmed gone is read next: GONE_RECHECK_MS after its last read, not before now. */
 function goneRecheckAt(check: CheckRow, goneAt: string, nowMs: number): string {
@@ -545,6 +576,7 @@ async function runCheck(
           marketPrefix: store.marketPrefix,
           page,
           productEndpoint,
+          endpointProven: endpointProven(db, listing, store),
         })
       : result.kind === 'read'
         ? PAGE_ANSWERED
@@ -969,6 +1001,28 @@ function failed(
         .run();
     };
 
+    /** A queued (perhaps running) lookup is asked to run once more after its current run. */
+    const askAgain = (watchId: number) => {
+      db.orm
+        .update(w)
+        .set({ lookupGeneration: sql`coalesce(${w.lookupGeneration}, 0) + 1` })
+        .where(eq(w.id, watchId))
+        .run();
+    };
+    /** The watch tracks a listing that is not confirmed gone. */
+    const tracksLiveListing = (watchId: number): boolean => {
+      const wl = schema.watchListing;
+      return (
+        db.orm
+          .select({ id: wl.id })
+          .from(wl)
+          .innerJoin(l, eq(l.id, wl.listingId))
+          .where(and(eq(wl.watchId, watchId), eq(wl.role, 'tracked'), isNull(l.goneAt)))
+          .limit(1)
+          .get() !== undefined
+      );
+    };
+
     // Confirmed gone: the page is blocked for every watch that follows the listing (whatever its
     // role; an archived watch changes no more), and every such watch that tracks it looks for the
     // product again (a paused one when it resumes) with its reference recomputed without it. A
@@ -1009,16 +1063,34 @@ function failed(
         const watch = watchById(db, link.watchId);
         if (watch === undefined) continue;
         if (watch.lookupState === 'queued') {
-          db.orm
-            .update(w)
-            .set({ lookupGeneration: sql`coalesce(${w.lookupGeneration}, 0) + 1` })
-            .where(eq(w.id, link.watchId))
-            .run();
+          askAgain(link.watchId);
           lookupAskedAgain.push(link.watchId);
           continue;
         }
         queue(link.watchId);
         lookupQueued.push(link.watchId);
+      }
+    } else if (wasGone !== null && !back) {
+      // Still gone at its weekly re-read: a watch that tracks it looks for the product again when
+      // its last lookup ended failed (a discovery error, no source, no market), when it tracks no
+      // listing left that is not gone, or when the page now redirects to another product page of
+      // the store (the moved page is offered). Bounded by the weekly re-read; a lookup already
+      // queued is asked once more only for a moved page.
+      const moved = signal.kind === 'moved';
+      for (const watchId of activeTrackingWatchIds(db, listingId)) {
+        const watch = watchById(db, watchId);
+        if (watch === undefined) continue;
+        if (watch.lookupState === 'queued') {
+          if (moved) {
+            askAgain(watchId);
+            lookupAskedAgain.push(watchId);
+          }
+          continue;
+        }
+        if (watch.lookupState === 'failed' || moved || !tracksLiveListing(watchId)) {
+          queue(watchId);
+          rediscovery.push(watchId);
+        }
       }
     } else if (back) {
       // Back: the blocks its confirmation caused are lifted for every watch, and it counts again.

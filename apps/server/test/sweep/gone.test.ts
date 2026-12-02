@@ -82,9 +82,13 @@ const seen = (finalUrl: string | null, over: Partial<ReadSeen> = {}): ReadSeen =
   marketPrefix: '/en-ca',
   page: finalUrl === null ? null : { outcome: ok, finalUrl },
   productEndpoint: null,
+  endpointProven: false,
   ...over,
 });
-const endpoint404 = { productEndpoint: 'not_found' } as const;
+/** The product endpoint's 404, on a store where that endpoint is known to answer for products. */
+const endpoint404 = { productEndpoint: 'not_found', endpointProven: true } as const;
+/** The same 404 where nothing shows the endpoint answers for any product (unknown, headless). */
+const unproven404 = { productEndpoint: 'not_found' } as const;
 
 describe('the gone signal of one failed read', () => {
   it('sail.ca: the `.js` 404 and the page redirected to a collection read as gone', () => {
@@ -103,7 +107,7 @@ describe('the gone signal of one failed read', () => {
     });
   });
 
-  it('a 404 or 410 on the page itself is gone; after a redirect to another site it is not', () => {
+  it('a 404 or 410 on the page itself is gone; after a redirect to another site it is weak', () => {
     const notFound = failedPage({ kind: 'not_found', rung: 'http' });
     const page = (finalUrl: string) => ({
       page: { outcome: { kind: 'not_found', rung: 'http' } as const, finalUrl },
@@ -115,11 +119,9 @@ describe('the gone signal of one failed read', () => {
     });
     // The ladder's own outcome, without the response (a scripted read): still the page's 404.
     expect(goneSignal(notFound, seen(null))).toMatchObject({ kind: 'gone', reason: 'not_found' });
-    expect(goneSignal(notFound, seen(null, page('https://sail.ca/en-ca/missing')))).toMatchObject({
-      kind: 'gone',
-    });
-    expect(goneSignal(notFound, seen(null, page('https://other.example/x')))).toEqual({
-      kind: 'none',
+    expect(goneSignal(notFound, seen(null, page(`${SAIL}/`)))).toMatchObject({ kind: 'gone' });
+    expect(goneSignal(notFound, seen(null, page('https://other.example/x')))).toMatchObject({
+      kind: 'weak',
     });
   });
 
@@ -195,6 +197,46 @@ describe('the gone signal of one failed read', () => {
         goneSignal(noData, seen(to, { url, marketPrefix, ...endpoint404 })),
         `${url} → ${to} with the endpoint's 404`,
       ).toEqual({ kind: 'gone', reason, finalUrl: to, endpointNotFound: true });
+      // A 404 from an endpoint nothing shows to answer for products (a store whose platform is
+      // unknown, a headless Shopify store) corroborates nothing: still weak.
+      expect(
+        goneSignal(noData, seen(to, { url, marketPrefix, ...unproven404 })),
+        `${url} → ${to} with an unproven endpoint's 404`,
+      ).toEqual({ kind: 'weak', reason, finalUrl: to });
+    }
+  });
+
+  it("a 404 counts only at the listing's own page; after a redirect to another page it is weak", () => {
+    const notFound = failedPage({ kind: 'not_found', rung: 'http' });
+    const at = (finalUrl: string) => ({
+      page: { outcome: { kind: 'not_found', rung: 'http' } as const, finalUrl },
+    });
+    const own = 'https://shop.example.ca/en-ca/products/x';
+    // The listing's own page, but for differences that name the same page.
+    for (const same of [
+      own,
+      `${own}/`,
+      'https://shop.example.ca/EN-CA/Products/X',
+      'http://shop.example.ca/en-ca/products/x',
+      'https://www.shop.example.ca/en-ca/products/x',
+      `${own}?variant=1`,
+    ]) {
+      expect(
+        goneSignal(notFound, seen(null, { url: own, marketPrefix: '/en-ca', ...at(same) })),
+        same,
+      ).toMatchObject({ kind: 'gone', reason: 'not_found' });
+    }
+    // The review of 63ae31f: another market, a login page, a renamed product.
+    for (const other of [
+      'https://shop.example.ca/en-us/products/x',
+      'https://shop.example.ca/account/login',
+      'https://shop.example.ca/products/x-renamed',
+      'https://other.example/products/x',
+    ]) {
+      expect(
+        goneSignal(notFound, seen(null, { url: own, marketPrefix: '/en-ca', ...at(other) })),
+        other,
+      ).toEqual({ kind: 'weak', reason: 'not_found', finalUrl: other });
     }
   });
 
@@ -429,14 +471,27 @@ function sailFetcher(
   };
 }
 
-function sailListing() {
+/**
+ * How the directory knows a store's platform. sail.ca is a Shopify store; the fixture records it
+ * as one whose `.js` endpoint answered a direct read before (`direct_read`), so its `.js` 404 is
+ * evidence. As the directory has it today (platform unknown, no direct read), it is not.
+ */
+type StorePlatformSeen = {
+  readonly platform: 'shopify' | 'unknown';
+  readonly platformEvidence: string | null;
+};
+const SAIL_PROVEN: StorePlatformSeen = {
+  platform: 'shopify',
+  platformEvidence: 'direct_read https://www.sail.ca',
+};
+
+function sailListing(platform: StorePlatformSeen = SAIL_PROVEN) {
   const storeId = tmp.db.orm
     .insert(schema.store)
     .values({
       host: 'www.sail.ca',
       marketPrefix: '/en-ca',
-      platform: 'unknown',
-      platformEvidence: null,
+      ...platform,
       country: null,
       baseCurrency: 'unknown',
       markets: null,
@@ -738,6 +793,173 @@ describe("sail.ca's saved answer shape, through the real reader ladder", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// When a product endpoint's 404 is evidence (the re-review of 63ae31f).
+
+/** A store whose `/products/<handle>.js` answers an HTML 404 and whose product page redirects. */
+function redirectingStore(to: string, requests: string[]): Fetcher {
+  const response = (status: number, finalUrl: string, text: string) => ({
+    status,
+    finalUrl,
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+    setCookies: [],
+    contentType: 'text/html; charset=utf-8',
+    body: new TextEncoder().encode(text),
+    text,
+  });
+  return {
+    get: async (request): Promise<FetcherResult> => {
+      requests.push(`${request.rung} ${request.url}`);
+      const base = { robots: null, closedUntil: null };
+      if (request.rung === 'api') {
+        return {
+          ...base,
+          outcome: { kind: 'not_found', rung: 'api' },
+          response: response(404, request.url, '<html><h1>Page not found</h1></html>'),
+        };
+      }
+      return {
+        ...base,
+        outcome: { kind: 'ok', rung: 'http' },
+        response: response(200, to, '<html><body><h1>Outdoors</h1></body></html>'),
+      };
+    },
+  };
+}
+
+function storeWith(host: string, platform: StorePlatformSeen): number {
+  return tmp.db.orm
+    .insert(schema.store)
+    .values({
+      host,
+      marketPrefix: '',
+      ...platform,
+      country: 'CA',
+      baseCurrency: 'CAD',
+      markets: null,
+      shipsTo: null,
+      searchRoute: null,
+      readRoute: null,
+      identifiersOffered: null,
+      isShop: 'unknown',
+      trustTier: 'known',
+      trustReasons: [],
+      source: 'pasted',
+      fingerprintedAt: null,
+      consecutiveErrors: 0,
+      lastOkAt: null,
+      lastErrorAt: null,
+      lastError: null,
+    })
+    .returning()
+    .get().id;
+}
+
+/** One check through the real ladder against `fetcher`, `minutes` after the previous one. */
+async function ladderRead(listingId: number, fetcher: Fetcher, minutes: number) {
+  clock.advance(minutes * MIN);
+  const {
+    readListing: _scripted,
+    endpointReaders: _none,
+    ...real
+  } = {
+    ...depsOf(tmp, clock, script.read, logs),
+    fetcher,
+  };
+  return checkListing(real, listingId, { force: true });
+}
+
+describe("a product endpoint's 404 corroborates a redirect only where the endpoint is known to answer", () => {
+  it('a store of unknown platform: an HTML 404 from `.js` and a sold-out redirect home are never gone', async () => {
+    // The re-review's sequence: a restock watch, `.js` probed because the platform is unknown.
+    const storeId = storeWith('www.outdoors-example.com', {
+      platform: 'unknown',
+      platformEvidence: null,
+    });
+    const url = 'https://www.outdoors-example.com/products/tent-6';
+    const listingId = insertListing(tmp.db, clock, { storeId, url });
+    const watchId = insertWatch(tmp.db, clock, { restock: true });
+    follow(tmp.db, watchId, listingId);
+    const requests: string[] = [];
+    const fetcher = redirectingStore('https://www.outdoors-example.com/', requests);
+    for (const minutes of [30, 12 * 60, 12 * 60, 12 * 60]) {
+      const r = await ladderRead(listingId, fetcher, minutes);
+      expect(r.outcome).toMatchObject({
+        kind: 'failed',
+        gone: { kind: 'weak', reason: 'redirected_home' },
+      });
+    }
+    expect(requests.filter((r) => r === `api ${url}.js`)).toHaveLength(4);
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+    expect(checkRow(tmp.db, listingId)).toMatchObject({ goneSince: null, goneReads: null });
+    expect(blocks()).toEqual([]);
+  });
+
+  it('a store recorded as Shopify without a working `.js` (headless, or markup only) is never confirmed', async () => {
+    for (const [host, evidence] of [
+      ['hydrogen.example.com', 'home_markup'],
+      ['suggest.example.com', 'shopify_suggest'],
+      ['bare.example.com', null],
+      // A direct read of another site is not this store's.
+      ['other.example.com', 'direct_read https://elsewhere.example.com'],
+    ] as const) {
+      const storeId = storeWith(host, { platform: 'shopify', platformEvidence: evidence });
+      const url = `https://${host}/products/tent-6`;
+      const listingId = insertListing(tmp.db, clock, { storeId, url });
+      follow(tmp.db, insertWatch(tmp.db, clock, { restock: true }), listingId);
+      const fetcher = redirectingStore(`https://${host}/collections/tents`, []);
+      for (const minutes of [30, 12 * 60, 12 * 60, 12 * 60]) {
+        const r = await ladderRead(listingId, fetcher, minutes);
+        expect(r.outcome, host).toMatchObject({ gone: { kind: 'weak' } });
+      }
+      expect(listingRow(tmp.db, listingId)?.goneAt, host).toBeNull();
+    }
+  });
+
+  it("this listing's own earlier read through the platform endpoint makes its 404 evidence", async () => {
+    const storeId = storeWith('www.outdoors-example.com', {
+      platform: 'unknown',
+      platformEvidence: null,
+    });
+    const never = insertListing(tmp.db, clock, {
+      storeId,
+      url: 'https://www.outdoors-example.com/products/tent-6',
+    });
+    const readBefore = insertListing(tmp.db, clock, {
+      storeId,
+      url: 'https://www.outdoors-example.com/products/tent-4',
+    });
+    const watchId = insertWatch(tmp.db, clock);
+    follow(tmp.db, watchId, never);
+    follow(tmp.db, watchId, readBefore);
+    // Tent 4 was read through the platform endpoint once (an `api` platform_json observation).
+    clock.advance(MIN);
+    script.push('https://www.outdoors-example.com/products/tent-4', { price: 30_000 });
+    await checkListing(depsOf(tmp, clock, script.read, logs), readBefore, { force: true });
+    expect(observationsOf(tmp.db, readBefore)).toMatchObject([
+      { readPath: 'platform_json', rung: 'api' },
+    ]);
+    const fetcher = redirectingStore('https://www.outdoors-example.com/collections/tents', []);
+    for (const minutes of [30, 12 * 60, 12 * 60]) {
+      await ladderRead(never, fetcher, minutes);
+      await ladderRead(readBefore, fetcher, 0);
+    }
+    expect(listingRow(tmp.db, never)?.goneAt).toBeNull();
+    expect(listingRow(tmp.db, readBefore)?.goneAt).toBe(clock.iso());
+  });
+
+  it('sail.ca as the directory has it today (platform unknown, no direct read) is never confirmed', async () => {
+    const { listingId } = sailListing({ platform: 'unknown', platformEvidence: null });
+    const requests: string[] = [];
+    const answers: PageAnswer[] = Array.from({ length: 4 }, () => 'collection');
+    for (const minutes of [30, 12 * 60, 12 * 60, 12 * 60]) {
+      const r = await sailRead(listingId, answers, requests, minutes);
+      expect(r.outcome).toMatchObject({ gone: { kind: 'weak', reason: 'redirected_listing' } });
+    }
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 // Confirmation with scripted reads.
 
 function watched(options: { paused?: boolean } = {}) {
@@ -922,6 +1144,83 @@ describe('confirmation', () => {
     // It counts toward the reference again.
     expect(watchRow(tmp.db, watchId)?.referencePrice).not.toBeNull();
     expect(logs.find((l) => l.event === 'listing_back')).toMatchObject({ listingId });
+  });
+});
+
+describe("a gone listing and its watches' lookups at the weekly re-read", () => {
+  it('queues the lookup again when it ended failed, or when the watch tracks nothing else live', async () => {
+    const { listingId, watchId, url } = watched();
+    const own = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
+    follow(tmp.db, watchId, own);
+    const other = insertWatch(tmp.db, clock);
+    const live = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
+    follow(tmp.db, other, listingId);
+    follow(tmp.db, other, live);
+    await confirm(listingId, url);
+    const end = (id: number, state: 'failed' | 'done', error: string | null) =>
+      tmp.db.orm
+        .update(schema.watch)
+        .set({ lookupState: state, lookupDueAt: null, lookupError: error })
+        .where(eq(schema.watch.id, id))
+        .run();
+    // The replacement search failed for good (discovery answered 503 six times); the other
+    // watch's ended done, and it still tracks a live listing.
+    end(watchId, 'failed', 'search provider 503');
+    end(other, 'done', null);
+    clock.advance(7 * DAY);
+    const again = await read(listingId, url, { fail: 'not_found' }, 0);
+    expect(again.outcome).toMatchObject({
+      kind: 'failed',
+      gone: { kind: 'gone', confirmed: false },
+      rediscoveryQueued: [watchId],
+    });
+    expect(watchRow(tmp.db, watchId)).toMatchObject({
+      lookupState: 'queued',
+      lookupDueAt: clock.iso(),
+      lookupError: null,
+    });
+    expect(watchRow(tmp.db, other)?.lookupState).toBe('done');
+
+    // Done, but with no listing left that is tracked and not gone: queued again too.
+    end(watchId, 'done', null);
+    tmp.db.orm
+      .update(schema.watchListing)
+      .set({ role: 'excluded', addedBy: 'user' })
+      .where(eq(schema.watchListing.listingId, own))
+      .run();
+    clock.advance(7 * DAY);
+    const third = await read(listingId, url, { fail: 'wall' }, 0);
+    expect(third.outcome).toMatchObject({ rediscoveryQueued: [watchId] });
+    expect(watchRow(tmp.db, watchId)?.lookupState).toBe('queued');
+    expect(watchRow(tmp.db, other)?.lookupState).toBe('done');
+  });
+
+  it('queues the lookup when the gone page now redirects to another product page (moved)', async () => {
+    const { listingId, watchId } = sailListing();
+    const live = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
+    follow(tmp.db, watchId, live);
+    const requests: string[] = [];
+    const answers: PageAnswer[] = ['product_404', 'product_404', 'product_404', 'moved'];
+    await sailRead(listingId, answers, requests);
+    await sailRead(listingId, answers, requests, 12 * 60);
+    await sailRead(listingId, answers, requests, 12 * 60);
+    expect(listingRow(tmp.db, listingId)?.goneAt).not.toBeNull();
+    tmp.db.orm
+      .update(schema.watch)
+      .set({ lookupState: 'done', lookupDueAt: null })
+      .where(eq(schema.watch.id, watchId))
+      .run();
+    const moved = await sailRead(listingId, answers, requests, 7 * 24 * 60);
+    expect(moved.outcome).toMatchObject({
+      gone: { kind: 'moved', to: MOVED_TO },
+      rediscoveryQueued: [watchId],
+    });
+    expect(checkRow(tmp.db, listingId)?.movedTo).toBe(MOVED_TO);
+    expect(listingRow(tmp.db, listingId)?.goneAt).not.toBeNull();
+    expect(watchRow(tmp.db, watchId)).toMatchObject({
+      lookupState: 'queued',
+      lookupDueAt: clock.iso(),
+    });
   });
 });
 
