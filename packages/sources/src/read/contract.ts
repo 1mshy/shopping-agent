@@ -141,8 +141,9 @@ export type StoreSwitchKind =
  *   would show that market's prices in the target currency. Not asked.
  * - `held`: a steer of this store and market to this currency did not take within
  *   `STEERING_HOLD_MS`; not asked again yet.
- * - `gave_up`: the listing has no currency yet and its last `STEER_GIVE_UP_AFTER` checks failed;
- *   steering is not asked and the store's own read stands (to be adopted).
+ * - `gave_up`: the listing has no currency yet, its last `STEER_GIVE_UP_AFTER` checks failed and
+ *   it was first seen `STEER_GIVE_UP_AFTER_MS` ago or more; steering is not asked and the store's
+ *   own read stands (to be adopted).
  * - `failed`: the switch was asked and no steered read stating the target currency came of it.
  */
 export interface CurrencySteering {
@@ -200,9 +201,15 @@ export interface ReadRequest {
   /**
    * How many checks of the listing have failed in a row before this one (`listing.consecutive_errors`).
    * A listing with no currency yet gives up currency steering after `STEER_GIVE_UP_AFTER` of them
-   * (S§5.2 "Currency steering"). Absent: none.
+   * and `STEER_GIVE_UP_AFTER_MS` (S§5.2 "Currency steering"). Absent: none.
    */
   readonly failedChecks?: number;
+  /**
+   * When the listing was first seen (`listing.first_seen_at`), epoch milliseconds. A listing with
+   * no currency yet gives up steering only once `STEER_GIVE_UP_AFTER_MS` have passed since then
+   * as well. Absent: never gives up.
+   */
+  readonly listingSince?: number;
   /**
    * When the read happens, epoch milliseconds: a stated date of return counts only after it
    * (S§5.2 default variant). Readers stay pure, so it is passed in: the ladder sets it from the

@@ -45,7 +45,8 @@
 //    takes no later rung's read in another currency than T then). Two bounds: after a wall or a
 //    429 on a steering request the store is not steered for `STEER_BACKOFF_MS` (a read that needs
 //    it is a failed read, with no request), and a listing with no currency yet whose last
-//    `STEER_GIVE_UP_AFTER` checks failed gives up (`gave_up`): the store's own read stands.
+//    `STEER_GIVE_UP_AFTER` checks failed and that was first seen `STEER_GIVE_UP_AFTER_MS` ago gives
+//    up (`gave_up`): the store's own read stands.
 import type { PageResponse } from '@agentic-dasher/fetch';
 import type { FetchOutcome, MinorUnitCurrency } from '@agentic-dasher/shared';
 import { type PageFacts, pageFacts } from '../structured/html.ts';
@@ -111,9 +112,14 @@ export function acceptStoreSwitch(
  */
 export const STEERING_HOLD_MS = 7 * 24 * 3600_000;
 /** After a wall or a 429 on a steering request, the store is not steered for this long. */
-export const STEER_BACKOFF_MS = 24 * 3600_000;
-/** A listing with no currency yet gives up steering after this many failed checks in a row. */
+export const STEER_BACKOFF_MS = 6 * 3600_000;
+/** A listing with no currency yet gives up steering after this many failed checks in a row… */
 export const STEER_GIVE_UP_AFTER = 3;
+/**
+ * …and only once this long has passed since it was first seen: the back-off expires several
+ * times first, so a store that honours the currency again is steered before anything is adopted.
+ */
+export const STEER_GIVE_UP_AFTER_MS = 24 * 3600_000;
 const MEMORY_LIMIT = 10_000;
 
 /** True when the listing has adopted a currency (it never gives up steering, nor is held). */
@@ -122,16 +128,24 @@ export function adoptedCurrency(request: ReadRequest): boolean {
 }
 
 /**
- * True when a listing with no currency yet has failed `STEER_GIVE_UP_AFTER` checks in a row: its
- * read is no longer steered, and the store's own currency stands, to be adopted.
+ * True at `now` when a listing with no currency yet has failed `STEER_GIVE_UP_AFTER` checks in a
+ * row and was first seen `STEER_GIVE_UP_AFTER_MS` ago or more: its read is no longer steered, and
+ * the store's own currency stands, to be adopted. A listing of unknown age never gives up.
  */
-export function steeringGivenUp(request: ReadRequest): boolean {
-  return !adoptedCurrency(request) && (request.failedChecks ?? 0) >= STEER_GIVE_UP_AFTER;
+export function steeringGivenUp(request: ReadRequest, now: number): boolean {
+  const since = request.listingSince;
+  return (
+    !adoptedCurrency(request) &&
+    (request.failedChecks ?? 0) >= STEER_GIVE_UP_AFTER &&
+    since !== undefined &&
+    Number.isFinite(since) &&
+    now - since >= STEER_GIVE_UP_AFTER_MS
+  );
 }
 
 /** The detail of a read whose steering was given up. */
 export function gaveUpDetail(request: ReadRequest, target: MinorUnitCurrency): string {
-  return `steering to ${target} given up: the listing has no currency yet and its last ${request.failedChecks ?? 0} checks failed; the store's own currency stands`;
+  return `steering to ${target} given up: the listing has no currency yet, its last ${request.failedChecks ?? 0} checks failed and it was first seen ${iso(request.listingSince ?? Number.NaN)}; the store's own currency stands`;
 }
 
 /**

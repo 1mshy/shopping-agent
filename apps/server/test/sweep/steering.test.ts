@@ -485,33 +485,85 @@ describe('the sweep and a failed steer (re-review of PR 55, M-A and M-B)', () =>
     ]);
   });
 
-  it('B1: a new listing whose steer keeps failing gives up after 3 failed checks and adopts the store’s USD', async () => {
+  // The fourth review of PR 55: a listing with no currency gives up steering only after 3 failed
+  // checks AND 24 h since it was first seen (listing.first_seen_at); the back-off is 6 h.
+  const H = 3_600_000;
+  /** One check an hour after the last (sweep() itself advances 30 min). */
+  const hourly = async (deps: SweepDeps, listingId: number) => {
+    clock.advance(30 * MIN);
+    return sweep(deps, listingId);
+  };
+
+  it('B1: a new listing whose steer keeps failing (503) adopts the store’s USD only on the first check after 24 h', async () => {
     const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
     const { listingId } = watched(PI5, 'unknown', storeId);
     const store = shopifyStore({ steeredAnswer: { kind: 'server_error', rung: 'api' } });
     const kinds: string[] = [];
-    for (let i = 0; i < 4; i++)
-      kinds.push((await sweep(shopDeps(store.fetcher), listingId)).outcome.kind);
-    expect(kinds).toEqual(['failed', 'failed', 'failed', 'read']);
+    for (let k = 0; k < 26 && !kinds.includes('read'); k++) {
+      kinds.push((await hourly(shopDeps(store.fetcher), listingId)).outcome.kind);
+    }
+    // Checks at 1 h … 24 h after the listing was first seen: the 24th is the first at 24 h.
+    expect(kinds.indexOf('read')).toBe(23);
+    expect(kinds.slice(0, 23).every((k) => k === 'failed')).toBe(true);
     expect(currencies(listingId)).toEqual([['USD', 17_500]]);
-    expect(listingRow(tmp.db, listingId)?.currency).toBe('USD');
     expect(logs.filter((l) => l.event === 'currency_steering').at(-1)).toMatchObject({
       outcome: 'gave_up',
     });
   });
 
-  it('L2: a permanent wall on ?currency= asks once, then gives up on the fourth check and adopts USD', async () => {
+  it('L2: a permanent wall on ?currency= is asked at most once per 6 h, and the listing adopts USD on the first check after 24 h', async () => {
     const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
     const { listingId } = watched(PI5, 'unknown', storeId);
     const store = shopifyStore({
       steeredAnswer: { kind: 'wall', rung: 'api', vendor: null, mode: 'challenge' },
     });
+    const start = clock.ms;
+    const asked: number[] = [];
     const kinds: string[] = [];
-    for (let i = 0; i < 4; i++)
-      kinds.push((await sweep(shopDeps(store.fetcher), listingId)).outcome.kind);
-    expect(kinds).toEqual(['failed', 'failed', 'failed', 'read']);
-    expect(store.calls.filter((c) => c.url.includes('currency='))).toHaveLength(1);
+    for (let k = 0; k < 26 && !kinds.includes('read'); k++) {
+      const before = store.calls.length;
+      kinds.push((await hourly(shopDeps(store.fetcher), listingId)).outcome.kind);
+      if (store.calls.slice(before).some((c) => c.url.includes('currency='))) {
+        asked.push((clock.ms - start) / H);
+      }
+    }
+    expect(kinds.indexOf('read')).toBe(23);
+    expect(asked).toEqual([1, 7, 13, 19]);
     expect(listingRow(tmp.db, listingId)?.currency).toBe('USD');
+  });
+
+  it('R1: one 429 on another listing’s steer never makes a new listing USD: it is steered to CAD once the back-off passes', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const a = watched(PI4, 'unknown', storeId);
+    const store = shopifyStore();
+    await sweep(shopDeps(store.fetcher), a.listingId);
+    store.options.steeredAnswer = { kind: 'rate_limited', rung: 'api', retryAfterMs: null };
+    await sweep(shopDeps(store.fetcher), a.listingId);
+    store.options.steeredAnswer = undefined;
+    const b = watched(PI5, 'unknown', storeId);
+    const kinds: string[] = [];
+    for (let k = 0; k < 4; k++)
+      kinds.push((await sweep(shopDeps(store.fetcher), b.listingId)).outcome.kind);
+    expect(kinds).toEqual(['failed', 'failed', 'failed', 'failed']);
+    clock.advance(5 * H);
+    const r = await sweep(shopDeps(store.fetcher), b.listingId);
+    expect(r.outcome.kind).toBe('read');
+    expect(currencies(b.listingId)).toEqual([['CAD', 23_995]]);
+    expect(listingRow(tmp.db, b.listingId)?.currency).toBe('CAD');
+  });
+
+  it('R2: after three transient 503s on the .js, the next check steers to CAD', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore({ jsAnswer: { kind: 'server_error', rung: 'api' } });
+    const kinds: string[] = [];
+    for (let k = 0; k < 3; k++)
+      kinds.push((await sweep(shopDeps(store.fetcher), listingId)).outcome.kind);
+    store.options.jsAnswer = undefined;
+    kinds.push((await sweep(shopDeps(store.fetcher), listingId)).outcome.kind);
+    expect(kinds).toEqual(['failed', 'failed', 'failed', 'read']);
+    expect(store.calls.some((c) => c.url === `${PI5}.js?currency=CAD`)).toBe(true);
+    expect(currencies(listingId)).toEqual([['CAD', 23_995]]);
   });
 
   it('gone (PR 56): a steered .js 404 on every sweep is never gone evidence', async () => {

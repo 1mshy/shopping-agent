@@ -225,7 +225,7 @@ export async function readListing(
       read.currency !== target &&
       shopifyEvidence(timed, page)
     ) {
-      if (!steeringGivenUp(timed)) {
+      if (!steeringGivenUp(timed, timed.readAt ?? context.now())) {
         return {
           kind: 'failed',
           reason: 'fetch_failed',

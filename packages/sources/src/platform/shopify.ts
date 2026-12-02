@@ -589,7 +589,9 @@ async function steer(
       `the read is under ${prefix}, another market than the user's (${request.market.country}): ?currency=${target} there would show that market's prices in ${target}; not asked`,
     );
   }
-  if (steeringGivenUp(request)) return kept('gave_up', null, gaveUpDetail(request, target));
+  if (steeringGivenUp(request, context.now())) {
+    return kept('gave_up', null, gaveUpDetail(request, target));
+  }
   // The store as the market comparison sees it: a leading `www.` aside.
   const key = steeringKey(`${storeHost(product)}:${product.port}${prefix}`, target);
   const now = context.now();
