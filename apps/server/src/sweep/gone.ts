@@ -10,15 +10,15 @@
 // the final URL of a redirect (a temporary 302 looks like a permanent 301). Only a failed read is
 // judged (an observation is the page there), and only these are gone reads:
 // - `not_found`: the page fetch of the listing's URL ended `not_found` (HTTP 404 or 410) at the
-//   listing's own page (the same page but for a trailing slash, case, http/https, `www.` or the
-//   query). A 404 after a redirect to any other page (another market, a login page, a renamed
-//   product, another site) is a `weak` signal;
+//   listing's own page (the same page but for a trailing slash, case, http/https, `www.` or a
+//   tracking parameter). A 404 after a redirect to any other page (another market, a login page,
+//   a renamed product, another query, another site) is a `weak` signal;
 // - `redirected_home` / `redirected_listing`: the product URL was redirected, on the same site, to
 //   the store's home page, or to a collection, category or search page, AND the platform's own
-//   product endpoint of the listing answered 404 or 410 in the same check, AND that endpoint is
-//   known to answer for products that exist on this store (`endpointProven`: the listing was read
-//   through it before, or the directory recorded a direct read of the store through it). sail.ca
-//   with such evidence: the `.js` 404 and `/en-ca/products/…` → `/en-ca/collections/…`. Without
+//   product endpoint of the listing answered 404 or 410 in the same check, at the endpoint asked
+//   (not after a redirect to another market's), AND that endpoint is known to answer for products
+//   that exist on this store (`endpointProven`, check.ts: fresh dated proof). sail.ca with such
+//   proof: the `.js` 404 and `/en-ca/products/…` → `/en-ca/collections/…`. Without
 //   both, the redirect is a `weak` signal: logged, never counted (a sold-out product 302'd to its
 //   collection, a maintenance or bot redirect home; a store that is not Shopify, or a headless
 //   Shopify store, answers the `.js` probe 404 for every product). The endpoint's 404 alone is
@@ -28,6 +28,7 @@
 // still a product page) or the product endpoint answered for it: that starts the count again.
 // Everything else is no signal: a wall, a rate limit, a network error or timeout, a 5xx, a robots
 // or budget refusal, a redirect to another site or to a page of no known kind.
+import { isTrackingParameter } from '@agentic-dasher/core';
 import type { FetchOutcome, GoneReason } from '@agentic-dasher/shared';
 import { parseShopifyProductUrl, parseWooProductUrl } from '@agentic-dasher/sources';
 
@@ -129,6 +130,32 @@ export function productEndpointOf(listingUrl: string, requestUrl: string): boole
   );
 }
 
+/**
+ * Whether a product endpoint's answer came from the endpoint asked: the same site, market prefix
+ * and handle (Shopify Markets can redirect `/en-ca/products/x.js` to `/en-us/…`, whose 404 says
+ * nothing of the en-ca product).
+ */
+export function sameEndpoint(asked: string, answered: string): boolean {
+  const a = parseShopifyProductUrl(asked);
+  const b = parseShopifyProductUrl(answered);
+  return (
+    a !== null &&
+    b !== null &&
+    sameSite(a.host, b.host) &&
+    a.localePrefix === b.localePrefix &&
+    a.handle.toLowerCase() === b.handle.toLowerCase()
+  );
+}
+
+/** A URL's query without its tracking parameters, in a stable order. */
+function queryOf(url: URL): string {
+  return [...url.searchParams]
+    .filter(([name]) => !isTrackingParameter(name))
+    .map(([name, value]) => `${name}=${value}`)
+    .sort()
+    .join('&');
+}
+
 const LOCALE = /^[a-z]{2}(?:-[a-z]{2})?$/;
 
 /** Path segments, lower case, without empty ones (a trailing slash is the same page). */
@@ -205,7 +232,8 @@ export function goneSignal(result: FailedReadSeen, seen: ReadSeen): GoneSignal {
     const ownPage =
       to === null ||
       (sameSite(from.hostname, to.hostname) &&
-        segmentsOf(from.pathname).join('/') === segmentsOf(to.pathname).join('/'));
+        segmentsOf(from.pathname).join('/') === segmentsOf(to.pathname).join('/') &&
+        queryOf(from) === queryOf(to));
     if (!ownPage && finalUrl !== null) return { kind: 'weak', reason: 'not_found', finalUrl };
     return { kind: 'gone', reason: 'not_found', finalUrl, endpointNotFound };
   }

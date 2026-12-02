@@ -48,6 +48,18 @@ export const GONE_CONFIRM_SPAN_MS = DAY;
  * brings it back.
  */
 export const GONE_RECHECK_MS = 7 * DAY;
+/**
+ * A product endpoint's 404 corroborates a redirect only on fresh proof that the store's endpoint
+ * answers for products that exist: an `api` platform_json observation of any listing of the store
+ * no more than this long before the first gone read of the run (or since).
+ */
+export const GONE_PROOF_MAX_AGE_MS = 14 * DAY;
+/**
+ * A confirmation by redirect is withheld while another listing of the store has a run of
+ * redirect gone reads that began within this long of this run's start, and the store's endpoint
+ * has answered for no product since this run began (the whole store, not the product, went).
+ */
+export const GONE_STOREWIDE_WINDOW_MS = 7 * DAY;
 
 /**
  * The history an alert evaluation reads: a listing's observations of the last 30 days, at most the

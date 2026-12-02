@@ -69,7 +69,7 @@ import {
   shopifyReader,
   wooReader,
 } from '@agentic-dasher/sources';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import {
   directPlatformEvidence,
   fingerprintPlatformEvidence,
@@ -90,7 +90,7 @@ import {
   type ProductEndpointSeen,
   pageUrlOf,
   productEndpointOf,
-  sameSite,
+  sameEndpoint,
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
@@ -104,7 +104,9 @@ import {
   failureCause,
   GONE_CONFIRM_READS,
   GONE_CONFIRM_SPAN_MS,
+  GONE_PROOF_MAX_AGE_MS,
   GONE_RECHECK_MS,
+  GONE_STOREWIDE_WINDOW_MS,
   iso,
   REDISCOVERY_AFTER_ERRORS,
   REDISCOVERY_ERROR_SPAN_MS,
@@ -201,6 +203,8 @@ export type GoneOutcome =
       readonly confirmed: boolean;
       /** listing.gone_at after this read: null while not confirmed. */
       readonly goneAt: string | null;
+      /** Why a confirmation was withheld (S§5.8 guard (ii)); null when it was not. */
+      readonly withheld: 'store_wide' | null;
     }
   | { readonly kind: 'weak'; readonly reason: GoneReason }
   | { readonly kind: 'moved'; readonly to: string }
@@ -225,33 +229,81 @@ const inFlight = new WeakMap<Database, Set<number>>();
 const PAGE_THERE = { goneSince: null, goneReason: null, goneReads: null, movedTo: null } as const;
 
 /**
- * Positive evidence that this store's product endpoint (Shopify `.js`) answers for products that
- * exist, without which its 404 corroborates nothing (S§5.8 "Gone listings"; the orchestrator's
- * rule after the re-review of 63ae31f): (a) this listing was read through the platform endpoint
- * before (an `api` platform_json observation; on a store recorded as Shopify or not yet known,
- * where the Shopify reader is the only one that applies to a `/products/<handle>` URL), or (b) the
- * store is recorded as Shopify from a direct read of its own origin through the endpoint
- * (`direct_read <origin>`). A platform the fingerprint inferred from markup or a search endpoint
- * (`home_markup`, `shopify_suggest`, `prior_read`) proves nothing about the `.js` endpoint: a
- * headless storefront has none, and a store that is not Shopify answers the probe 404.
+ * Whether the store's product endpoint answered for a product (an `api` platform_json observation
+ * of any listing of the store, same host and market prefix) at or after `sinceIso`. The dated proof
+ * of S§5.8 "Gone listings": an observation is only written when the endpoint answered with the
+ * product, and its `observed_at` is when it did. A store recorded as another platform has none.
  */
-function endpointProven(db: Database, listing: ListingRow, store: StoreRow): boolean {
-  const own = URL.parse(listing.urlCanonical);
-  const direct = /^direct_read (.+)$/.exec(store.platformEvidence ?? '');
-  if (store.platform === 'shopify' && direct !== null && own !== null) {
-    const origin = URL.parse(direct[1] as string);
-    if (origin !== null && sameSite(origin.hostname, own.hostname)) return true;
-  }
+function endpointAnsweredSince(db: Database, store: StoreRow, sinceIso: string): boolean {
   if (store.platform !== 'shopify' && store.platform !== 'unknown') return false;
   const o = schema.priceObservation;
+  const l = schema.listing;
   return (
     db.orm
       .select({ id: o.id })
       .from(o)
-      .where(and(eq(o.listingId, listing.id), eq(o.readPath, 'platform_json'), eq(o.rung, 'api')))
+      .innerJoin(l, eq(l.id, o.listingId))
+      .where(
+        and(
+          eq(l.storeId, store.id),
+          eq(o.readPath, 'platform_json'),
+          eq(o.rung, 'api'),
+          gte(o.observedAt, sinceIso),
+        ),
+      )
       .limit(1)
       .get() !== undefined
   );
+}
+
+/**
+ * Guard (i) of S§5.8 "Gone listings" (the orchestrator's rule after the third review): a product
+ * endpoint's 404 corroborates a redirect only on fresh proof that the store's endpoint answers for
+ * products that exist: it answered for one no more than GONE_PROOF_MAX_AGE_MS before the run of gone
+ * reads began (`runStart`), or since. A platform the fingerprint inferred, or a `direct_read`
+ * evidence string with no dated read behind it, is no proof: a store that went headless or behind a
+ * bot wall answers 404 for every product.
+ */
+function endpointProven(db: Database, store: StoreRow, runStart: string): boolean {
+  return endpointAnsweredSince(db, store, iso(Date.parse(runStart) - GONE_PROOF_MAX_AGE_MS));
+}
+
+/**
+ * Guard (ii): another listing of the store has a run of redirect gone reads (open, or confirmed)
+ * that began within GONE_STOREWIDE_WINDOW_MS of this run's start, and the store's endpoint has
+ * answered for no product since this run began: the store, not the product, changed.
+ */
+function storeWideGone(
+  db: Database,
+  store: StoreRow,
+  listingId: number,
+  runStart: string,
+): boolean {
+  if (endpointAnsweredSince(db, store, runStart)) return false;
+  const lc = schema.listingCheck;
+  const l = schema.listing;
+  const start = Date.parse(runStart);
+  return db.orm
+    .select({ since: lc.goneSince })
+    .from(lc)
+    .innerJoin(l, eq(l.id, lc.listingId))
+    .where(
+      and(
+        eq(l.storeId, store.id),
+        ne(l.id, listingId),
+        isNotNull(lc.goneSince),
+        inArray(lc.goneReason, ['redirected_home', 'redirected_listing']),
+      ),
+    )
+    .all()
+    .some((r) => Math.abs(Date.parse(r.since as string) - start) <= GONE_STOREWIDE_WINDOW_MS);
+}
+
+/** A page's key for "the same page": host without `www.`, path without a trailing slash, any case. */
+function pageKey(raw: string): string | null {
+  const url = URL.parse(pageUrlOf(raw));
+  if (url === null) return null;
+  return `${url.hostname.toLowerCase().replace(/^www\./, '')}${url.pathname.toLowerCase().replace(/\/+$/, '')}`;
 }
 
 /** When a listing confirmed gone is read next: GONE_RECHECK_MS after its last read, not before now. */
@@ -459,7 +511,14 @@ async function runCheck(
           result.response !== null &&
           productEndpointOf(claim.listing.urlCanonical, result.response.finalUrl);
         if (answered) productEndpoint = 'ok';
-        else if (result.outcome.kind === 'not_found' && productEndpoint === null) {
+        else if (
+          // A 404 counts only at the endpoint asked: one after a redirect (another market's)
+          // says nothing of this product.
+          result.outcome.kind === 'not_found' &&
+          result.response !== null &&
+          sameEndpoint(request.url, result.response.finalUrl) &&
+          productEndpoint === null
+        ) {
           productEndpoint = 'not_found';
         }
       }
@@ -576,7 +635,7 @@ async function runCheck(
           marketPrefix: store.marketPrefix,
           page,
           productEndpoint,
-          endpointProven: endpointProven(db, listing, store),
+          endpointProven: endpointProven(db, store, check.goneSince ?? at),
         })
       : result.kind === 'read'
         ? PAGE_ANSWERED
@@ -909,6 +968,7 @@ function failed(
     let movedTo = current?.movedTo ?? null;
     let gone: GoneOutcome | null = null;
     let confirmed = false;
+    let withheld: 'store_wide' | null = null;
     let back = false;
     if (signal.kind === 'answered') {
       goneSince = null;
@@ -923,10 +983,17 @@ function failed(
       goneSince ??= at;
       goneReason = signal.reason;
       goneReads = (goneReads ?? 0) + 1;
-      confirmed =
+      const due =
         wasGone === null &&
         goneReads >= GONE_CONFIRM_READS &&
         atMs - Date.parse(goneSince) >= GONE_CONFIRM_SPAN_MS;
+      // Guard (ii): a confirmation by redirect is withheld while the store looks gone as a whole.
+      // A 404 or 410 on the page itself is not held.
+      withheld =
+        due && signal.reason !== 'not_found' && storeWideGone(db, claim.store, listingId, goneSince)
+          ? 'store_wide'
+          : null;
+      confirmed = due && withheld === null;
       gone = {
         kind: 'gone',
         reason: signal.reason,
@@ -934,6 +1001,7 @@ function failed(
         reads: goneReads,
         confirmed,
         goneAt: wasGone ?? (confirmed ? at : null),
+        withheld,
       };
     } else if (signal.kind === 'weak') {
       gone = { kind: 'weak', reason: signal.reason };
@@ -1023,6 +1091,18 @@ function failed(
       );
     };
 
+    /** The watch follows (in any role) a listing of this page. */
+    const followsPage = (watchId: number, key: string): boolean => {
+      const wl = schema.watchListing;
+      return db.orm
+        .select({ url: l.urlCanonical })
+        .from(wl)
+        .innerJoin(l, eq(l.id, wl.listingId))
+        .where(eq(wl.watchId, watchId))
+        .all()
+        .some((r) => pageKey(r.url) === key);
+    };
+
     // Confirmed gone: the page is blocked for every watch that follows the listing (whatever its
     // role; an archived watch changes no more), and every such watch that tracks it looks for the
     // product again (a paused one when it resumes) with its reference recomputed without it. A
@@ -1074,12 +1154,14 @@ function failed(
       // Still gone at its weekly re-read: a watch that tracks it looks for the product again when
       // its last lookup ended failed (a discovery error, no source, no market), when it tracks no
       // listing left that is not gone, or when the page now redirects to another product page of
-      // the store (the moved page is offered). Bounded by the weekly re-read; a lookup already
-      // queued is asked once more only for a moved page.
-      const moved = signal.kind === 'moved';
+      // the store that the watch does not follow yet (the moved page is offered). At most once
+      // per watch per GONE_RECHECK_MS (a watch with several gone listings is queued once a week);
+      // a lookup already queued is asked once more for a new moved page.
+      const movedTo = signal.kind === 'moved' ? pageKey(signal.to) : null;
       for (const watchId of activeTrackingWatchIds(db, listingId)) {
         const watch = watchById(db, watchId);
         if (watch === undefined) continue;
+        const moved = movedTo !== null && !followsPage(watchId, movedTo);
         if (watch.lookupState === 'queued') {
           if (moved) {
             askAgain(watchId);
@@ -1087,6 +1169,10 @@ function failed(
           }
           continue;
         }
+        const recently =
+          watch.lookupQueuedAt !== null &&
+          Date.parse(watch.lookupQueuedAt) > atMs - GONE_RECHECK_MS;
+        if (recently) continue;
         if (watch.lookupState === 'failed' || moved || !tracksLiveListing(watchId)) {
           queue(watchId);
           rediscovery.push(watchId);
@@ -1187,6 +1273,23 @@ function failed(
       blockedFor: outcome.blockedFor,
       lookupQueued: outcome.lookupQueued,
       lookupAskedAgain: outcome.lookupAskedAgain,
+    });
+  }
+  if (outcome.gone?.kind === 'gone' && outcome.gone.withheld !== null) {
+    log({
+      level: 'warn',
+      event: 'gone_withheld',
+      at,
+      listingId,
+      storeId: claim.store.id,
+      host: claim.store.host,
+      url: claim.listing.urlCanonical,
+      reason: outcome.gone.reason,
+      since: outcome.gone.since,
+      reads: outcome.gone.reads,
+      withheld: outcome.gone.withheld,
+      detail:
+        'another listing of this store has redirect gone reads in the same week and its product endpoint answered for no product since: the store, not the product, may have changed',
     });
   }
   if (outcome.gone?.kind === 'back') {
