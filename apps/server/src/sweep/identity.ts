@@ -23,7 +23,7 @@ import {
 import { type Database, schema, writeVerdict } from '@agentic-dasher/db';
 import { type DecidedBy, type MatchRelation, MatchVerdict } from '@agentic-dasher/shared';
 import type { ListingRead } from '@agentic-dasher/sources';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   type ListingRow,
   pinOf,
@@ -118,6 +118,50 @@ export function askedOf(watch: {
   };
 }
 
+/** A listing's title as read, or null while it is still the URL put there at intake. */
+export function readTitleOf(l: {
+  readonly title: string;
+  readonly urlCanonical: string;
+}): string | null {
+  const title = l.title.trim();
+  return title === '' || title === l.urlCanonical || /^https?:\/\//i.test(title) ? null : title;
+}
+
+/**
+ * What a link watch (it has no name) asks the matcher for a replacement of its product (S§5.8
+ * "Gone listings"): the product the person's own listing read, its title as the name and the brand,
+ * MPN and GTIN its reads stated (`listing.identifiers_json`), so a result with the same title but
+ * another barcode or part number is not taken for it. The person's listings whose page is gone come
+ * first (the latest gone first), then the others; the first that read a title. Null when none did:
+ * there is nothing to look for, nor to judge a result against.
+ */
+export function linkWatchAskedOf(db: Database, watchId: number): MatchAsked | null {
+  const wl = schema.watchListing;
+  const l = schema.listing;
+  const rows = db.orm
+    .select({ listing: l })
+    .from(wl)
+    .innerJoin(l, eq(l.id, wl.listingId))
+    .where(and(eq(wl.watchId, watchId), eq(wl.addedBy, 'user')))
+    .orderBy(sql`${l.goneAt} is null`, desc(l.goneAt), asc(l.id))
+    .all();
+  for (const { listing } of rows) {
+    const name = readTitleOf(listing);
+    if (name === null) continue;
+    const ids = listing.identifiers;
+    return {
+      name,
+      brand: ids?.brand ?? null,
+      model: null,
+      mpn: ids?.mpn ?? null,
+      gtin: ids?.gtin ?? null,
+      mustHave: [],
+      packQuantity: null,
+    };
+  }
+  return null;
+}
+
 export function cachedVerdict(
   db: Database,
   specFp: string,
@@ -177,7 +221,10 @@ export function saveCodeDecision(
 }
 
 /** A direct read can contradict a search result. Record the decision alongside the observation
- * so both immediate and resumed evaluations use the evidence on the page that supplied the price. */
+ * so both immediate and resumed evaluations use the evidence on the page that supplied the price.
+ * A name watch's discovered listings are judged against the name; a link watch's (the replacements
+ * of a gone page, S§5.8) against its own listing's product (`linkWatchAskedOf`), under the watch's
+ * own verdict key either way, the one `identityOf` reads. */
 export function recordReadIdentity(
   db: Database,
   listing: ListingRow,
@@ -188,13 +235,13 @@ export function recordReadIdentity(
   const w = schema.watch;
   const link = schema.watchListing;
   const watches = db.orm
-    .select({ input: w.input, spec: w.spec })
+    .select({ id: w.id, kind: w.kind, input: w.input, spec: w.spec })
     .from(w)
     .innerJoin(link, eq(w.id, link.watchId))
     .where(
       and(
         eq(link.listingId, listing.id),
-        eq(w.kind, 'query'),
+        inArray(w.kind, ['query', 'product']),
         eq(link.role, 'tracked'),
         eq(link.addedBy, 'discovery'),
       ),
@@ -216,7 +263,8 @@ export function recordReadIdentity(
     url: listing.urlCanonical,
   };
   for (const watch of watches) {
-    const asked = askedOf(watch);
+    const asked = watch.kind === 'product' ? linkWatchAskedOf(db, watch.id) : askedOf(watch);
+    if (asked === null) continue;
     const decision = decideMatch({ asked, listing: page });
     // With no title a different valid barcode or part number is still evidence against identity.
     // An empty read, on the other hand, adds nothing to a cached decision.
@@ -226,7 +274,7 @@ export function recordReadIdentity(
       (askedGtin !== null && pageGtin !== null && askedGtin !== pageGtin) ||
       mpnConflict(asked.mpn, [], page.mpn);
     if (decision.rule !== 'unconfirmed' || conflictingId) {
-      saveCodeDecision(db, specFingerprint(asked), keys, decision, at);
+      saveCodeDecision(db, specFingerprint(askedOf(watch)), keys, decision, at);
     }
   }
 }

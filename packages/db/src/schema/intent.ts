@@ -56,6 +56,12 @@ export const watch = sqliteTable(
     lookupDueAt: timestamp('lookup_due_at'),
     lookupAttempts: integer('lookup_attempts'),
     lookupError: text('lookup_error'),
+    /**
+     * Migration 0009: bumped each time the lookup is asked for again (a listing confirmed gone,
+     * S§5.8; null counts as 0). A run that ends with another value than it started with is queued
+     * again, not done.
+     */
+    lookupGeneration: integer('lookup_generation'),
   },
   (t) => [
     unique().on(t.id, t.profileId),
@@ -90,8 +96,9 @@ export const watchListing = sqliteTable(
 
 /**
  * The page URLs a watch's lookups never add back (S§5.8 "Gone listings", migration 0009): one row
- * per watch that followed a listing when its page was confirmed gone, keyed by the listing's page
- * URL (`url_canonical` without a `#variant=` key). Only the person's unblock removes a row.
+ * per watch that followed a listing when its page was confirmed gone, per listing, with the
+ * listing's page URL (`url_canonical` without a `#variant=` key). The listing coming back, or the
+ * person's unblock, removes every row of that listing.
  */
 export const watchBlockedUrl = sqliteTable(
   'watch_blocked_url',
@@ -108,7 +115,7 @@ export const watchBlockedUrl = sqliteTable(
     blockedAt: timestamp('blocked_at').notNull(),
   },
   (t) => [
-    unique().on(t.watchId, t.urlCanonical),
+    unique().on(t.watchId, t.listingId),
     foreignKey({
       columns: [t.watchId, t.profileId],
       foreignColumns: [watch.id, watch.profileId],

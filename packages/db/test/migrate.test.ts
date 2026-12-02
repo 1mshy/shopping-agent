@@ -420,7 +420,7 @@ describe('migration listing_variant_pin', () => {
 describe('migration gone_listings', () => {
   // Found by name, so the test still holds when the file is renumbered as it merges.
   const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_gone_listings'));
-  it('keeps every listing_check row with no gone read, and adds an empty per-watch block list', () => {
+  it('keeps every listing_check, listing and watch row as it was, and adds an empty per-watch block list', () => {
     expect(at).toBeGreaterThan(7);
     const db = openDatabase(':memory:');
     try {
@@ -431,6 +431,8 @@ describe('migration gone_listings', () => {
         last_error) VALUES (1, '2026-11-29T10:00:00.000Z', '2026-11-29T09:30:00.000Z',
         '2026-11-29T09:30:00.000Z', 'no_price')`);
       const before = db.orm.all(sql`select * from listing_check`);
+      const listings = db.orm.all(sql`select * from listing`);
+      const watches = db.orm.all(sql`select * from watch`);
       const version = MIGRATIONS[at]?.version ?? 0;
       expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
         level: version,
@@ -441,19 +443,29 @@ describe('migration gone_listings', () => {
           sql`select listing_id, next_check_at, last_read_at, first_error_at, last_error from listing_check`,
         ),
       ).toEqual(before);
-      expect(db.orm.get(sql`select gone_since, gone_reason, moved_to from listing_check`)).toEqual({
-        gone_since: null,
-        gone_reason: null,
-        moved_to: null,
-      });
+      expect(
+        db.orm.get(sql`select gone_since, gone_reason, gone_reads, moved_to from listing_check`),
+      ).toEqual({ gone_since: null, gone_reason: null, gone_reads: null, moved_to: null });
+      const without = (rows: unknown[], column: string) =>
+        rows.map((r) => {
+          const { [column]: added, ...rest } = r as Record<string, unknown>;
+          expect(added, column).toBeNull();
+          return rest;
+        });
+      expect(without(db.orm.all(sql`select * from listing`), 'identifiers_json')).toEqual(listings);
+      expect(without(db.orm.all(sql`select * from watch`), 'lookup_generation')).toEqual(watches);
       expect(db.orm.get(sql`select count(*) as n from watch_blocked_url`)).toEqual({ n: 0 });
 
-      // A gone read: its time and reason together, never after the last read.
+      // A run of gone reads: its first time, latest reason and count together, never after the
+      // last read.
       db.exec(`UPDATE listing_check SET gone_since = '2026-11-29T09:30:00.000Z',
-        gone_reason = 'redirected_listing', moved_to = 'https://shop.example.ca/products/b'`);
+        gone_reason = 'redirected_listing', gone_reads = 2,
+        moved_to = 'https://shop.example.ca/products/b'`);
       for (const bad of [
         'gone_reason = NULL',
         'gone_since = NULL',
+        'gone_reads = NULL',
+        'gone_reads = 0',
         "gone_since = '2026-11-29T09:31:00.000Z'",
         "gone_since = '2026-11-29 09:30'",
         "gone_reason = ''",
@@ -461,13 +473,26 @@ describe('migration gone_listings', () => {
       ]) {
         expect(() => db.exec(`UPDATE listing_check SET ${bad}`), bad).toThrow();
       }
+      db.exec('UPDATE listing_check SET gone_since = NULL, gone_reason = NULL, gone_reads = NULL');
+
+      // The identifiers a read stated: a JSON object, or none.
+      db.exec(`UPDATE listing SET identifiers_json = '{"brand":"Acme","mpn":"ZX100","gtin":null}'`);
+      for (const bad of ["'[]'", "'Acme'", "''"]) {
+        expect(() => db.exec(`UPDATE listing SET identifiers_json = ${bad}`), bad).toThrow();
+      }
+      // A lookup asked for again: null (never) or a positive count.
+      db.exec('UPDATE watch SET lookup_generation = 2');
+      for (const bad of ['0', '-1']) {
+        expect(() => db.exec(`UPDATE watch SET lookup_generation = ${bad}`), bad).toThrow();
+      }
 
       db.exec(`INSERT INTO watch_blocked_url (id, profile_id, watch_id, url_canonical, listing_id,
         reason, blocked_at) VALUES (1, 1, 1, 'https://shop.example.ca/products/a', 1, 'not_found',
         '2026-11-29T10:30:00.000Z')`);
       for (const row of [
-        // The same page twice for one watch.
+        // The same listing twice for one watch (whatever URL it is given).
         "(2, 1, 1, 'https://shop.example.ca/products/a', 1, 'not_found', '2026-11-29T10:30:00.000Z')",
+        "(2, 1, 1, 'https://shop.example.ca/products/c', 1, 'not_found', '2026-11-29T10:30:00.000Z')",
         "(2, 1, 1, '', 1, 'not_found', '2026-11-29T10:30:00.000Z')",
         "(2, 1, 1, 'https://shop.example.ca/products/c', 1, '', '2026-11-29T10:30:00.000Z')",
         "(2, 1, 1, 'https://shop.example.ca/products/c', 1, 'not_found', '2026-11-29')",

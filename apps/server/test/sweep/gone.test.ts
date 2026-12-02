@@ -1,17 +1,27 @@
-// Gone product pages (S§5.8 "Gone listings", the owner's ruling of 2026-11-29): which failed reads
-// say the page is gone, how two of them an hour apart confirm it, and what a confirmation does (the
-// listing is read no more, its page is blocked for the watches that followed it, each watch's
-// lookup is queued, and the reference no longer counts it). sail.ca's saved answers (re-read of
-// 2026-11-29: Shopify's `.js` 404 with an empty body, and the product page redirected to a
-// collection) are served by a scripted fetcher through the real reader ladder. No network.
+// Gone product pages (S§5.8 "Gone listings", the owner's ruling of 2026-11-29, tightened on
+// 2026-12-01): which failed reads say the page is gone (a 404 or 410 on the page itself; a redirect
+// to the store's home or a listing page only when the platform's own product endpoint answered
+// 404 or 410 in the same check), how at least three of them spanning a day confirm it, what a page
+// that answers does (it starts the count again, and brings a gone listing back), and what a
+// confirmation does (the listing is read once a week, its page is blocked for the watches that
+// followed it, each watch's lookup is queued, the reference no longer counts it). sail.ca's saved
+// answers (re-read of 2026-11-29: Shopify's `.js` 404 with an empty body, and the product page
+// redirected to a collection) are served by a scripted fetcher through the real reader ladder.
+// No network.
 import { schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
 import type { FetchOutcome } from '@agentic-dasher/shared';
+import type { EndpointReader, ListingReadResult, ReadVariants } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { goneSignal, pageUrlOf, type ReadSeen } from '../../src/sweep/gone.ts';
+import { goneSignal, pageUrlOf, productEndpointOf, type ReadSeen } from '../../src/sweep/gone.ts';
 import { checkListing, dueListingIds, runSweep } from '../../src/sweep/index.ts';
 import type { SweepLogRecord } from '../../src/sweep/log.ts';
+import {
+  GONE_CONFIRM_READS,
+  GONE_CONFIRM_SPAN_MS,
+  GONE_RECHECK_MS,
+} from '../../src/sweep/policy.ts';
 import {
   Clock,
   checkRow,
@@ -25,6 +35,7 @@ import {
   MIN,
   observationsOf,
   PROFILE,
+  readOf,
   Script,
   type Scripted,
   TempDb,
@@ -45,12 +56,23 @@ beforeEach(() => {
 afterEach(() => tmp.dispose());
 
 const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+describe('the rule as named constants', () => {
+  it('three gone reads spanning a day confirm; a gone listing is read again once a week', () => {
+    expect(GONE_CONFIRM_READS).toBe(3);
+    expect(GONE_CONFIRM_SPAN_MS).toBe(DAY);
+    expect(GONE_RECHECK_MS).toBe(7 * DAY);
+  });
+});
 
 // ---------------------------------------------------------------------------------------------
 // The signal of one read.
 
 const SAIL = 'https://www.sail.ca/en-ca/products/the-north-face-wawona-6-tent-6-person-1493003';
 const SAIL_LISTING = `${SAIL}?variant=56879252373664`;
+const SAIL_JS = `${SAIL}.js`;
 
 const ok = { kind: 'ok', rung: 'http' } as const;
 const failedPage = (fetch: FetchOutcome) => ({ reason: 'fetch_failed', fetch });
@@ -59,23 +81,25 @@ const seen = (finalUrl: string | null, over: Partial<ReadSeen> = {}): ReadSeen =
   url: SAIL_LISTING,
   marketPrefix: '/en-ca',
   page: finalUrl === null ? null : { outcome: ok, finalUrl },
-  platformNotFound: false,
+  productEndpoint: null,
   ...over,
 });
+const endpoint404 = { productEndpoint: 'not_found' } as const;
 
 describe('the gone signal of one failed read', () => {
   it('sail.ca: the `.js` 404 and the page redirected to a collection read as gone', () => {
     const signal = goneSignal(
       noData,
-      seen('https://www.sail.ca/en-ca/collections/the-north-face?variant=56879252373664', {
-        platformNotFound: true,
-      }),
+      seen(
+        'https://www.sail.ca/en-ca/collections/the-north-face?variant=56879252373664',
+        endpoint404,
+      ),
     );
     expect(signal).toEqual({
       kind: 'gone',
       reason: 'redirected_listing',
       finalUrl: 'https://www.sail.ca/en-ca/collections/the-north-face?variant=56879252373664',
-      platformNotFound: true,
+      endpointNotFound: true,
     });
   });
 
@@ -87,6 +111,7 @@ describe('the gone signal of one failed read', () => {
     expect(goneSignal(notFound, seen(null, page(SAIL_LISTING)))).toMatchObject({
       kind: 'gone',
       reason: 'not_found',
+      endpointNotFound: false,
     });
     // The ladder's own outcome, without the response (a scripted read): still the page's 404.
     expect(goneSignal(notFound, seen(null))).toMatchObject({ kind: 'gone', reason: 'not_found' });
@@ -98,38 +123,88 @@ describe('the gone signal of one failed read', () => {
     });
   });
 
-  it('a redirect to the home page, a search or a category page of the same store is gone', () => {
-    for (const [to, reason] of [
-      ['https://www.sail.ca/en-ca', 'redirected_home'],
-      ['https://www.sail.ca/en-ca/', 'redirected_home'],
-      ['https://www.sail.ca/', 'redirected_home'],
-      ['https://sail.ca/', 'redirected_home'],
-      ['https://www.sail.ca/en-ca/search?q=wawona', 'redirected_listing'],
-      ['https://www.sail.ca/search?q=wawona', 'redirected_listing'],
-      ['https://www.sail.ca/fr-ca/collections/tentes', 'redirected_listing'],
-      ['https://www.sail.ca/collections/all', 'redirected_listing'],
-    ] as const) {
-      expect(goneSignal(noData, seen(to)), to).toMatchObject({ kind: 'gone', reason });
+  it('a redirect to the home page or a listing page is gone only when the product endpoint answered 404 or 410', () => {
+    const cases = [
+      [SAIL_LISTING, '/en-ca', 'https://www.sail.ca/en-ca', 'redirected_home'],
+      [SAIL_LISTING, '/en-ca', 'https://www.sail.ca/en-ca/', 'redirected_home'],
+      [SAIL_LISTING, '/en-ca', 'https://www.sail.ca/', 'redirected_home'],
+      [SAIL_LISTING, '/en-ca', 'https://sail.ca/', 'redirected_home'],
+      [SAIL_LISTING, '/en-ca', 'https://www.sail.ca/en-ca/search?q=wawona', 'redirected_listing'],
+      [SAIL_LISTING, '/en-ca', 'https://www.sail.ca/search?q=wawona', 'redirected_listing'],
+      [
+        SAIL_LISTING,
+        '/en-ca',
+        'https://www.sail.ca/fr-ca/collections/tentes',
+        'redirected_listing',
+      ],
+      [SAIL_LISTING, '/en-ca', 'https://www.sail.ca/collections/all', 'redirected_listing'],
+      // The review of PR 56: a sold-out product sent to its collection, a maintenance or bot
+      // redirect to the home page, a market URL sent to the root, a Woo product sent to the shop.
+      [
+        'https://shop.example.ca/products/acme-zx100',
+        '',
+        'https://shop.example.ca/collections/headphones',
+        'redirected_listing',
+      ],
+      [
+        'https://shop.example.ca/products/acme-zx100',
+        '',
+        'https://shop.example.ca/',
+        'redirected_home',
+      ],
+      [
+        'https://shop.example.ca/en-ca/products/x',
+        '/en-ca',
+        'https://shop.example.ca/',
+        'redirected_home',
+      ],
+      [
+        'https://shop.example.ca/fr/products/y',
+        '',
+        'https://shop.example.ca/fr/',
+        'redirected_home',
+      ],
+      [
+        'https://shop.example.ca/product/x/',
+        '',
+        'https://shop.example.ca/shop/',
+        'redirected_listing',
+      ],
+      [
+        'https://shop.example.ca/product/tent-6/',
+        '',
+        'https://shop.example.ca/product-category/tents/',
+        'redirected_listing',
+      ],
+      [
+        'https://shop.example.ca/product/tent-6/',
+        '',
+        'https://shop.example.ca/catalogsearch/result/?q=tent',
+        'redirected_listing',
+      ],
+    ] as const;
+    for (const [url, marketPrefix, to, reason] of cases) {
+      // Uncorroborated: a weak signal, never a gone read.
+      expect(goneSignal(noData, seen(to, { url, marketPrefix })), `${url} → ${to}`).toEqual({
+        kind: 'weak',
+        reason,
+        finalUrl: to,
+      });
+      // Corroborated by the platform's own product endpoint in the same check: a gone read.
+      expect(
+        goneSignal(noData, seen(to, { url, marketPrefix, ...endpoint404 })),
+        `${url} → ${to} with the endpoint's 404`,
+      ).toEqual({ kind: 'gone', reason, finalUrl: to, endpointNotFound: true });
     }
-    const woo = { url: 'https://shop.example.ca/product/tent-6/', marketPrefix: '' };
-    expect(
-      goneSignal(noData, seen('https://shop.example.ca/product-category/tents/', woo)),
-    ).toMatchObject({ kind: 'gone', reason: 'redirected_listing' });
-    expect(goneSignal(noData, seen('https://shop.example.ca/shop/', woo))).toMatchObject({
-      kind: 'gone',
-      reason: 'redirected_listing',
-    });
-    expect(
-      goneSignal(noData, seen('https://shop.example.ca/catalogsearch/result/?q=tent', woo)),
-    ).toMatchObject({ kind: 'gone', reason: 'redirected_listing' });
   });
 
-  it('a redirect to another product page is moved, never gone; the same product elsewhere is nothing', () => {
+  it('a redirect to another product page is moved, never gone', () => {
     expect(
       goneSignal(
         { reason: 'variant_not_found', fetch: null },
         seen(
           'https://www.sail.ca/en-ca/products/the-north-face-wawona-6-2027?variant=56879252373664',
+          endpoint404,
         ),
       ),
     ).toEqual({
@@ -141,14 +216,34 @@ describe('the gone signal of one failed read', () => {
       kind: 'moved',
       to: 'https://shop.example.ca/product/tent-6-v2/',
     });
+  });
+
+  it('a page that answered at its own URL, or a product endpoint that answered, is the page there', () => {
     for (const same of [
+      SAIL_LISTING,
       `${SAIL}`,
       `${SAIL}/`,
       'https://www.sail.ca/products/the-north-face-wawona-6-tent-6-person-1493003',
       'https://www.sail.ca/en-ca/collections/tents/products/the-north-face-wawona-6-tent-6-person-1493003',
     ]) {
-      expect(goneSignal(noData, seen(same)), same).toEqual({ kind: 'none' });
+      expect(goneSignal(noData, seen(same)), same).toEqual({ kind: 'answered' });
+      // Whatever the endpoint said: the page itself answered.
+      expect(goneSignal(noData, seen(same, endpoint404)), same).toEqual({ kind: 'answered' });
     }
+    // The endpoint answered for the product (its refusal was final, no page fetch).
+    expect(
+      goneSignal(
+        { reason: 'variant_not_found', fetch: null },
+        seen(null, { productEndpoint: 'ok' }),
+      ),
+    ).toEqual({ kind: 'answered' });
+    // The endpoint answered even though the page went to a collection: the product is there.
+    expect(
+      goneSignal(
+        noData,
+        seen('https://www.sail.ca/en-ca/collections/the-north-face', { productEndpoint: 'ok' }),
+      ),
+    ).toEqual({ kind: 'answered' });
   });
 
   it('walls, rate limits, 5xx, network errors, timeouts and refusals are never gone', () => {
@@ -164,9 +259,7 @@ describe('the gone signal of one failed read', () => {
       { kind: 'empty', rung: 'http' },
     ] as const satisfies readonly FetchOutcome[]) {
       const read = failedPage(fetch);
-      expect(goneSignal(read, seen(null, { platformNotFound: true })), fetch.kind).toEqual({
-        kind: 'none',
-      });
+      expect(goneSignal(read, seen(null, endpoint404)), fetch.kind).toEqual({ kind: 'none' });
       expect(
         goneSignal(read, seen(null, { page: { outcome: fetch, finalUrl: SAIL_LISTING } })),
         fetch.kind,
@@ -176,25 +269,58 @@ describe('the gone signal of one failed read', () => {
 
   it('ambiguous pages are nothing: no redirect, another site, an unknown kind of page', () => {
     // Shopify's `.js` 404 alone (a headless storefront answers it for every product).
-    expect(goneSignal(noData, seen(SAIL_LISTING, { platformNotFound: true }))).toEqual({
+    expect(goneSignal(noData, seen(null, endpoint404))).toEqual({ kind: 'none' });
+    expect(goneSignal(noData, seen('https://other.example/collections/x', endpoint404))).toEqual({
       kind: 'none',
     });
-    expect(goneSignal(noData, seen('https://other.example/collections/x'))).toEqual({
+    expect(
+      goneSignal(noData, seen('https://www.sail.ca/en-ca/pages/discontinued', endpoint404)),
+    ).toEqual({ kind: 'none' });
+    expect(goneSignal(noData, seen('https://www.sail.ca/en-ca/tv/x', endpoint404))).toEqual({
       kind: 'none',
     });
-    expect(goneSignal(noData, seen('https://www.sail.ca/en-ca/pages/discontinued'))).toEqual({
-      kind: 'none',
-    });
-    expect(goneSignal(noData, seen('https://www.sail.ca/en-ca/tv/x'))).toEqual({ kind: 'none' });
     // A listing URL that was itself a listing page never read a price: not judged.
     expect(
       goneSignal(
         noData,
-        seen('https://www.sail.ca/', { url: 'https://www.sail.ca/en-ca/collections/tents' }),
+        seen('https://www.sail.ca/', {
+          url: 'https://www.sail.ca/en-ca/collections/tents',
+          ...endpoint404,
+        }),
       ),
     ).toEqual({ kind: 'none' });
-    // No page fetch at all (an endpoint reader's final refusal).
+    // No page fetch at all (an endpoint reader's final refusal), no endpoint answer.
     expect(goneSignal(noData, seen(null))).toEqual({ kind: 'none' });
+  });
+
+  it("knows the platform's own product endpoint of the listing", () => {
+    expect(productEndpointOf(SAIL_LISTING, SAIL_JS)).toBe(true);
+    expect(productEndpointOf(SAIL_LISTING, `${SAIL}.json`)).toBe(true);
+    expect(
+      productEndpointOf(
+        SAIL_LISTING,
+        'https://sail.ca/products/the-north-face-wawona-6-tent-6-person-1493003.js',
+      ),
+    ).toBe(true);
+    expect(productEndpointOf(SAIL_LISTING, 'https://www.sail.ca/en-ca/cart.js')).toBe(false);
+    expect(productEndpointOf(SAIL_LISTING, 'https://www.sail.ca/en-ca/products/other.js')).toBe(
+      false,
+    );
+    expect(
+      productEndpointOf(
+        SAIL_LISTING,
+        'https://other.example/products/the-north-face-wawona-6-tent-6-person-1493003.js',
+      ),
+    ).toBe(false);
+    // The page itself is not its endpoint.
+    expect(productEndpointOf(SAIL_LISTING, SAIL_LISTING)).toBe(false);
+    // A WooCommerce listing has no endpoint whose 404 says the product is gone.
+    expect(
+      productEndpointOf(
+        'https://shop.example.ca/product/tent-6/',
+        'https://shop.example.ca/wp-json/wc/store/v1/products?slug=tent-6',
+      ),
+    ).toBe(false);
   });
 
   it('keys a page without the `#variant=` of a followed variant', () => {
@@ -211,12 +337,30 @@ const COLLECTION_HTML = `<!doctype html><html lang="en-CA"><head><meta charset="
 <ul class="product-grid"><li><a href="/en-ca/products/the-north-face-borealis-backpack">Borealis
 </a></li></ul></main></body></html>`;
 
-type PageAnswer = 'collection' | 'moved' | 'wall' | 'server_error' | 'product_404';
+/** The product page at its own URL, with no price a reader can take (sold out, a quote form). */
+const PRODUCT_NO_PRICE_HTML = `<!doctype html><html lang="en-CA"><head><meta charset="utf-8">
+<title>The North Face Wawona 6 | Sail</title></head><body><main><h1>Wawona 6</h1>
+<p>Call the store for availability.</p></main></body></html>`;
+
+type PageAnswer =
+  | 'collection'
+  | 'moved'
+  | 'wall'
+  | 'server_error'
+  | 'product_404'
+  | 'product_no_price';
 
 const MOVED_TO = 'https://www.sail.ca/en-ca/products/the-north-face-wawona-6-2027';
 
-/** sail.ca as the re-read of 2026-11-29 saw it: `.js` 404 (empty JSON body), then the page. */
-function sailFetcher(answers: PageAnswer[], requests: string[]): Fetcher {
+/**
+ * sail.ca as the re-read of 2026-11-29 saw it: every `api` request answers `api` (the `.js` 404
+ * with an empty JSON body by default), then the page answers the next of `answers`.
+ */
+function sailFetcher(
+  answers: PageAnswer[],
+  requests: string[],
+  api: 'not_found' | 'server_error' = 'not_found',
+): Fetcher {
   const response = (status: number, finalUrl: string, contentType: string, text: string) => ({
     status,
     finalUrl,
@@ -231,39 +375,34 @@ function sailFetcher(answers: PageAnswer[], requests: string[]): Fetcher {
       requests.push(`${request.rung} ${request.url}`);
       const base = { robots: null, closedUntil: null };
       if (request.rung === 'api') {
-        return {
-          ...base,
-          outcome: { kind: 'not_found', rung: 'api' },
-          response: response(404, request.url, 'application/json; charset=utf-8', ''),
-        };
+        return api === 'not_found'
+          ? {
+              ...base,
+              outcome: { kind: 'not_found', rung: 'api' },
+              response: response(404, request.url, 'application/json; charset=utf-8', ''),
+            }
+          : {
+              ...base,
+              outcome: { kind: 'server_error', rung: 'api' },
+              response: response(503, request.url, 'text/html', 'busy'),
+            };
       }
       if (request.url !== SAIL_LISTING) throw new Error(`unexpected request ${request.url}`);
       const answer = answers.shift();
+      const html = (finalUrl: string, text: string) => ({
+        ...base,
+        outcome: { kind: 'ok', rung: 'http' } as const,
+        response: response(200, finalUrl, 'text/html; charset=utf-8', text),
+      });
       if (answer === 'collection') {
-        return {
-          ...base,
-          outcome: { kind: 'ok', rung: 'http' },
-          response: response(
-            200,
-            'https://www.sail.ca/en-ca/collections/the-north-face?variant=56879252373664',
-            'text/html; charset=utf-8',
-            COLLECTION_HTML,
-          ),
-        };
+        return html(
+          'https://www.sail.ca/en-ca/collections/the-north-face?variant=56879252373664',
+          COLLECTION_HTML,
+        );
       }
-      if (answer === 'moved') {
-        // Another product, without the listing's variant: the URL rule finds no `?variant=`.
-        return {
-          ...base,
-          outcome: { kind: 'ok', rung: 'http' },
-          response: response(
-            200,
-            `${MOVED_TO}?variant=56879252373664`,
-            'text/html; charset=utf-8',
-            COLLECTION_HTML,
-          ),
-        };
-      }
+      // Another product, without the listing's variant: the URL rule finds no `?variant=`.
+      if (answer === 'moved') return html(`${MOVED_TO}?variant=56879252373664`, COLLECTION_HTML);
+      if (answer === 'product_no_price') return html(SAIL_LISTING, PRODUCT_NO_PRICE_HTML);
       if (answer === 'wall') {
         return {
           ...base,
@@ -323,65 +462,93 @@ function sailListing() {
   return { storeId, listingId, watchId };
 }
 
+interface SailOptions {
+  readonly api?: 'not_found' | 'server_error';
+  readonly endpointReaders?: readonly EndpointReader[];
+}
+
 /** One check through the real ladder, `minutes` after the previous one. */
 async function sailRead(
   listingId: number,
   answers: PageAnswer[],
   requests: string[],
   minutes = 30,
+  options: SailOptions = {},
 ) {
   clock.advance(minutes * MIN);
   const deps = {
     ...depsOf(tmp, clock, script.read, logs),
-    fetcher: sailFetcher(answers, requests),
+    fetcher: sailFetcher(answers, requests, options.api),
   };
   const { readListing: _scripted, endpointReaders: _none, ...real } = deps;
-  return checkListing(real, listingId, { force: true });
+  return checkListing(
+    options.endpointReaders === undefined
+      ? real
+      : { ...real, endpointReaders: options.endpointReaders },
+    listingId,
+    { force: true },
+  );
 }
 
+const blocks = () => tmp.db.orm.select().from(schema.watchBlockedUrl).all();
+
 describe("sail.ca's saved answer shape, through the real reader ladder", () => {
-  it('is gone after two gone reads an hour apart: blocked, no more reads, its lookup queued', async () => {
+  it('is confirmed by three gone reads spanning a day, not two an hour apart; then read once a week', async () => {
     const { listingId, watchId } = sailListing();
     const requests: string[] = [];
-    const answers: PageAnswer[] = ['collection', 'collection', 'collection'];
+    const answers: PageAnswer[] = Array.from({ length: 5 }, () => 'collection');
     const first = await sailRead(listingId, answers, requests);
     const firstAt = clock.iso();
-    expect(requests).toEqual([
-      'api https://www.sail.ca/en-ca/products/the-north-face-wawona-6-tent-6-person-1493003.js',
-      `http ${SAIL_LISTING}`,
-    ]);
+    expect(requests).toEqual([`api ${SAIL_JS}`, `http ${SAIL_LISTING}`]);
     expect(first.outcome).toMatchObject({
       kind: 'failed',
       reason: 'no_structured_data',
-      gone: { kind: 'gone', reason: 'redirected_listing', since: firstAt, confirmed: false },
+      gone: {
+        kind: 'gone',
+        reason: 'redirected_listing',
+        since: firstAt,
+        reads: 1,
+        confirmed: false,
+        goneAt: null,
+      },
     });
     expect(checkRow(tmp.db, listingId)).toMatchObject({
       goneSince: firstAt,
       goneReason: 'redirected_listing',
+      goneReads: 1,
     });
-    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
 
-    // 30 minutes later: gone again, but not yet an hour after the first.
-    const second = await sailRead(listingId, answers, requests);
-    expect(second.outcome).toMatchObject({ gone: { confirmed: false, since: firstAt } });
-    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
-    expect(checkRow(tmp.db, listingId)?.nextCheckAt).not.toBeNull();
-
-    // 90 minutes after the first: confirmed.
+    // Two more gone reads, an hour and a half after the first: three reads, but not a day.
+    await sailRead(listingId, answers, requests, 30);
     const third = await sailRead(listingId, answers, requests, 60);
+    expect(third.outcome).toMatchObject({ gone: { confirmed: false, since: firstAt, reads: 3 } });
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+    expect(blocks()).toEqual([]);
+
+    // A day after the first: confirmed.
+    const fourth = await sailRead(listingId, answers, requests, 22 * 60 + 30);
     const at = clock.iso();
-    expect(third.outcome).toMatchObject({
+    const weekly = iso(clock.ms + 7 * DAY);
+    expect(fourth.outcome).toMatchObject({
       kind: 'failed',
-      gone: { kind: 'gone', reason: 'redirected_listing', since: firstAt, confirmed: true },
-      nextCheckAt: null,
+      gone: {
+        kind: 'gone',
+        reason: 'redirected_listing',
+        since: firstAt,
+        reads: 4,
+        confirmed: true,
+        goneAt: at,
+      },
+      nextCheckAt: weekly,
     });
     expect(listingRow(tmp.db, listingId)?.goneAt).toBe(at);
     expect(checkRow(tmp.db, listingId)).toMatchObject({
-      nextCheckAt: null,
+      nextCheckAt: weekly,
       goneSince: firstAt,
       goneReason: 'redirected_listing',
+      goneReads: 4,
     });
-    expect(tmp.db.orm.select().from(schema.watchBlockedUrl).all()).toEqual([
+    expect(blocks()).toEqual([
       {
         id: 1,
         profileId: PROFILE,
@@ -402,17 +569,95 @@ describe("sail.ca's saved answer shape, through the real reader ladder", () => {
       listingId,
       reason: 'redirected_listing',
       since: firstAt,
+      reads: 4,
       blockedFor: [watchId],
       lookupQueued: [watchId],
     });
 
-    // Never read again, even when asked, and not due.
-    const after = await sailRead(listingId, answers, requests);
-    expect(after.outcome).toEqual({ kind: 'skipped', why: 'gone' });
-    expect(requests).toHaveLength(6);
-    expect(dueListingIds(tmp.db, '9999-01-01T00:00:00.000Z', 10)).toEqual([]);
+    // Not read again before its weekly re-read, even when asked.
+    const early = await sailRead(listingId, answers, requests, 6 * 24 * 60);
+    expect(early.outcome).toEqual({ kind: 'skipped', why: 'gone' });
+    expect(requests).toHaveLength(8);
+    expect(dueListingIds(tmp.db, clock.iso(), 10)).toEqual([]);
+
+    // A week after: due, read, still gone; the next read is a week later again.
+    clock.advance(DAY);
+    expect(dueListingIds(tmp.db, clock.iso(), 10)).toEqual([listingId]);
+    const again = await sailRead(listingId, answers, requests, 0);
+    expect(again.outcome).toMatchObject({
+      kind: 'failed',
+      gone: { kind: 'gone', confirmed: false, goneAt: at },
+      nextCheckAt: iso(clock.ms + 7 * DAY),
+    });
+    expect(requests).toHaveLength(10);
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBe(at);
     expect(observationsOf(tmp.db, listingId)).toEqual([]);
     expect(eventsOf(tmp.db)).toEqual([]);
+  });
+
+  it('comes back on its own when its page answers at its own URL', async () => {
+    const { listingId, watchId } = sailListing();
+    const requests: string[] = [];
+    const answers: PageAnswer[] = ['product_404', 'product_404', 'product_404', 'product_no_price'];
+    await sailRead(listingId, answers, requests);
+    await sailRead(listingId, answers, requests, 12 * 60);
+    const confirmed = await sailRead(listingId, answers, requests, 12 * 60);
+    expect(confirmed.outcome).toMatchObject({ gone: { reason: 'not_found', confirmed: true } });
+    expect(blocks()).toHaveLength(1);
+
+    clock.advance(7 * DAY);
+    const back = await sailRead(listingId, answers, requests, 0);
+    expect(back.outcome).toMatchObject({ kind: 'failed', gone: { kind: 'back' } });
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+    expect(blocks()).toEqual([]);
+    const check = checkRow(tmp.db, listingId);
+    expect(check).toMatchObject({ goneSince: null, goneReason: null, goneReads: null });
+    // Read on the error back-off again, not a week later.
+    expect(Date.parse(check?.nextCheckAt as string)).toBeLessThan(clock.ms + DAY);
+    expect(logs.find((l) => l.event === 'listing_back')).toMatchObject({ listingId });
+    expect(watchRow(tmp.db, watchId)?.lookupState).toBe('queued');
+  });
+
+  it('a redirect the product endpoint does not corroborate is a weak signal, never a gone read', async () => {
+    const { listingId } = sailListing();
+    const requests: string[] = [];
+    const answers: PageAnswer[] = Array.from({ length: 5 }, () => 'collection');
+    for (let i = 0; i < 5; i++) {
+      // The `.js` answered 503, not 404: the redirect alone says nothing beyond doubt.
+      const r = await sailRead(listingId, answers, requests, 12 * 60, { api: 'server_error' });
+      expect(r.outcome).toMatchObject({
+        kind: 'failed',
+        gone: { kind: 'weak', reason: 'redirected_listing' },
+      });
+    }
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+    expect(checkRow(tmp.db, listingId)).toMatchObject({ goneSince: null, goneReads: null });
+    expect(blocks()).toEqual([]);
+    expect(logs.filter((l) => l.event === 'failed_read').at(-1)).toMatchObject({
+      gone: { kind: 'weak', reason: 'redirected_listing' },
+    });
+  });
+
+  it("a 404 of another endpoint (not the product's own) does not corroborate a redirect", async () => {
+    const { listingId } = sailListing();
+    const requests: string[] = [];
+    const answers: PageAnswer[] = Array.from({ length: 4 }, () => 'collection');
+    const cartProbe: EndpointReader = {
+      method: 'platform_json',
+      applies: () => true,
+      read: async (_request, context) => {
+        await context.get({ url: 'https://www.sail.ca/en-ca/cart.js', rung: 'api' });
+        return { kind: 'not_applicable' };
+      },
+    };
+    for (let i = 0; i < 4; i++) {
+      const r = await sailRead(listingId, answers, requests, 12 * 60, {
+        endpointReaders: [cartProbe],
+      });
+      expect(r.outcome).toMatchObject({ gone: { kind: 'weak' } });
+    }
+    expect(requests.filter((r) => r.startsWith('api'))).toHaveLength(4);
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
   });
 
   it('a wall or a 503 is never gone, however long it lasts', async () => {
@@ -425,14 +670,14 @@ describe("sail.ca's saved answer shape, through the real reader ladder", () => {
     }
     expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
     expect(checkRow(tmp.db, listingId)).toMatchObject({ goneSince: null, goneReason: null });
-    expect(tmp.db.orm.select().from(schema.watchBlockedUrl).all()).toEqual([]);
+    expect(blocks()).toEqual([]);
   });
 
   it('a redirect to another product page records it as moved, never as a gone read', async () => {
     const { listingId } = sailListing();
     const requests: string[] = [];
-    const answers: PageAnswer[] = ['moved', 'moved', 'moved'];
-    for (const minutes of [30, 61, 61]) {
+    const answers: PageAnswer[] = ['moved', 'moved', 'moved', 'moved'];
+    for (const minutes of [30, 12 * 60, 12 * 60, 12 * 60]) {
       const r = await sailRead(listingId, answers, requests, minutes);
       expect(r.outcome).toMatchObject({
         kind: 'failed',
@@ -445,22 +690,50 @@ describe("sail.ca's saved answer shape, through the real reader ladder", () => {
       goneReason: null,
     });
     expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
-    expect(tmp.db.orm.select().from(schema.watchBlockedUrl).all()).toEqual([]);
+    expect(blocks()).toEqual([]);
   });
 
-  it('a wall between two gone reads neither counts nor resets: the second confirms', async () => {
+  it('a wall between gone reads neither counts nor resets', async () => {
     const { listingId } = sailListing();
     const requests: string[] = [];
-    const answers: PageAnswer[] = ['product_404', 'wall', 'collection'];
+    const answers: PageAnswer[] = ['product_404', 'wall', 'collection', 'product_404'];
     const first = await sailRead(listingId, answers, requests);
     expect(first.outcome).toMatchObject({ gone: { reason: 'not_found', confirmed: false } });
     const walled = await sailRead(listingId, answers, requests, 40);
     expect(walled.outcome).toMatchObject({ gone: null });
-    const last = await sailRead(listingId, answers, requests, 40);
-    expect(last.outcome).toMatchObject({
-      gone: { reason: 'redirected_listing', confirmed: true },
+    // Two gone reads 80 minutes apart: not confirmed.
+    const second = await sailRead(listingId, answers, requests, 40);
+    expect(second.outcome).toMatchObject({
+      gone: { reason: 'redirected_listing', reads: 2, confirmed: false },
     });
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+    // A third, a day after the first: confirmed.
+    const third = await sailRead(listingId, answers, requests, 23 * 60);
+    expect(third.outcome).toMatchObject({ gone: { reads: 3, confirmed: true } });
     expect(listingRow(tmp.db, listingId)?.goneAt).toBe(clock.iso());
+  });
+
+  it('a page that answers at its own URL (no price) starts the count again', async () => {
+    // The review of PR 56: a 404, then twelve reads over three days where the page answered 200
+    // at its own URL with no price, then another 404, was confirmed gone.
+    const { listingId } = sailListing();
+    const requests: string[] = [];
+    const answers: PageAnswer[] = [
+      'product_404',
+      ...Array.from({ length: 12 }, (): PageAnswer => 'product_no_price'),
+      'product_404',
+    ];
+    await sailRead(listingId, answers, requests);
+    for (let i = 0; i < 12; i++) {
+      const r = await sailRead(listingId, answers, requests, 6 * 60);
+      expect(r.outcome).toMatchObject({ kind: 'failed', reason: 'no_structured_data', gone: null });
+      expect(checkRow(tmp.db, listingId)).toMatchObject({ goneSince: null, goneReads: null });
+    }
+    const last = await sailRead(listingId, answers, requests, 6 * 60);
+    expect(last.outcome).toMatchObject({
+      gone: { kind: 'gone', reason: 'not_found', since: clock.iso(), reads: 1, confirmed: false },
+    });
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
   });
 });
 
@@ -486,20 +759,95 @@ async function read(listingId: number, url: string, step: Scripted, minutes = 30
   return checkListing(depsOf(tmp, clock, script.read, logs), listingId, { force: true });
 }
 
+/** Three scripted 404 reads spanning exactly a day: the third confirms. Returns its time. */
+async function confirm(listingId: number, url: string): Promise<string> {
+  await read(listingId, url, { fail: 'not_found' });
+  await read(listingId, url, { fail: 'not_found' }, 12 * 60);
+  const r = await read(listingId, url, { fail: 'not_found' }, 12 * 60);
+  expect(r.outcome).toMatchObject({ gone: { kind: 'gone', confirmed: true } });
+  return clock.iso();
+}
+
 describe('confirmation', () => {
-  it('an observed read between two gone reads starts the count again', async () => {
+  it('an observed read between gone reads starts the count again', async () => {
     const { listingId, url } = watched();
     await read(listingId, url, { fail: 'not_found' });
     await read(listingId, url, { price: 10_000 });
-    expect(checkRow(tmp.db, listingId)).toMatchObject({ goneSince: null, goneReason: null });
+    expect(checkRow(tmp.db, listingId)).toMatchObject({
+      goneSince: null,
+      goneReason: null,
+      goneReads: null,
+    });
     const again = await read(listingId, url, { fail: 'not_found' }, 45);
     const since = clock.iso();
-    expect(again.outcome).toMatchObject({ gone: { confirmed: false, since } });
-    const later = await read(listingId, url, { fail: 'not_found' }, 30);
-    expect(later.outcome).toMatchObject({ gone: { confirmed: false, since } });
+    expect(again.outcome).toMatchObject({ gone: { confirmed: false, since, reads: 1 } });
+    const later = await read(listingId, url, { fail: 'not_found' }, 12 * 60);
+    expect(later.outcome).toMatchObject({ gone: { confirmed: false, since, reads: 2 } });
     expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
-    const confirmed = await read(listingId, url, { fail: 'not_found' }, 30);
-    expect(confirmed.outcome).toMatchObject({ gone: { confirmed: true, since } });
+    const confirmed = await read(listingId, url, { fail: 'not_found' }, 12 * 60);
+    expect(confirmed.outcome).toMatchObject({ gone: { confirmed: true, since, reads: 3 } });
+  });
+
+  it('two gone reads more than a day apart do not confirm (a forward clock step); a third does', async () => {
+    const { listingId, url } = watched();
+    await read(listingId, url, { fail: 'not_found' });
+    const second = await read(listingId, url, { fail: 'not_found' }, 25 * 60);
+    expect(second.outcome).toMatchObject({ gone: { reads: 2, confirmed: false } });
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+    const third = await read(listingId, url, { fail: 'not_found' }, 1);
+    expect(third.outcome).toMatchObject({ gone: { reads: 3, confirmed: true } });
+  });
+
+  it('a default variant refused on a listing with prices (the page answered) starts the count again', async () => {
+    const { listingId } = watched();
+    const A: ReadVariants['seen'][number] = {
+      key: 'sku:A',
+      label: 'A',
+      named: true,
+      selector: { sku: 'A' },
+    };
+    const results: ListingReadResult[] = [
+      { kind: 'read', read: readOf({ sticker: 10_000 }), methods: [], candidates: [] },
+      {
+        kind: 'failed',
+        reason: 'fetch_failed',
+        detail: 'scripted',
+        fetch: { kind: 'not_found', rung: 'http' },
+        methods: [],
+        candidates: [],
+      },
+      {
+        kind: 'read',
+        read: readOf({ sticker: 10_000, variants: { byDefault: true, chosen: A, seen: [A] } }),
+        methods: [],
+        candidates: [],
+      },
+      {
+        kind: 'failed',
+        reason: 'fetch_failed',
+        detail: 'scripted',
+        fetch: { kind: 'not_found', rung: 'http' },
+        methods: [],
+        candidates: [],
+      },
+    ];
+    const deps = depsOf(tmp, clock, async () => {
+      const next = results.shift();
+      if (next === undefined) throw new Error('no scripted read left');
+      return next;
+    });
+    const at = async (minutes: number) => {
+      clock.advance(minutes * MIN);
+      return checkListing(deps, listingId, { force: true });
+    };
+    await at(30);
+    expect((await at(30)).outcome).toMatchObject({ gone: { reads: 1 } });
+    const refused = await at(12 * 60);
+    expect(refused.outcome).toMatchObject({ kind: 'failed', reason: 'variant_not_found' });
+    expect(checkRow(tmp.db, listingId)).toMatchObject({ goneSince: null, goneReads: null });
+    const after = await at(13 * 60);
+    expect(after.outcome).toMatchObject({ gone: { reads: 1, confirmed: false } });
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
   });
 
   it('blocks the page for every watch that followed it, and queues the lookup of each tracking one', async () => {
@@ -519,12 +867,8 @@ describe('confirmation', () => {
       .run();
     const archived = insertWatch(tmp.db, clock, { archived: true });
     follow(tmp.db, archived, listingId);
-    await read(listingId, url, { fail: 'not_found' });
-    await read(listingId, url, { fail: 'not_found' }, 61);
-    const blocked = tmp.db.orm
-      .select({ watchId: schema.watchBlockedUrl.watchId })
-      .from(schema.watchBlockedUrl)
-      .all()
+    await confirm(listingId, url);
+    const blocked = blocks()
       .map((r) => r.watchId)
       .sort((a, b) => a - b);
     expect(blocked).toEqual([watchId, paused, candidateOf]);
@@ -535,33 +879,49 @@ describe('confirmation', () => {
     expect(watchRow(tmp.db, archived)?.lookupState).toBe('done');
   });
 
-  it('a lookup already queued is left as it is', async () => {
+  it('a lookup already queued is left queued, and asked to run once more after its current run', async () => {
     const { listingId, watchId, url } = watched();
-    const dueAt = new Date(clock.ms + 5 * HOUR).toISOString();
+    const dueAt = new Date(clock.ms + 5 * DAY).toISOString();
     tmp.db.orm
       .update(schema.watch)
       .set({ lookupState: 'queued', lookupDueAt: dueAt })
       .where(eq(schema.watch.id, watchId))
       .run();
-    await read(listingId, url, { fail: 'not_found' });
-    await read(listingId, url, { fail: 'not_found' }, 61);
+    const before = watchRow(tmp.db, watchId)?.lookupGeneration as number;
+    await confirm(listingId, url);
     expect(listingRow(tmp.db, listingId)?.goneAt).not.toBeNull();
-    expect(watchRow(tmp.db, watchId)).toMatchObject({ lookupState: 'queued', lookupDueAt: dueAt });
+    expect(watchRow(tmp.db, watchId)).toMatchObject({
+      lookupState: 'queued',
+      lookupDueAt: dueAt,
+      lookupGeneration: before + 1,
+    });
   });
 
-  it('the sweep neither picks a gone listing nor leaves it due', async () => {
-    const { listingId, url } = watched();
-    await read(listingId, url, { fail: 'not_found' });
-    await read(listingId, url, { fail: 'not_found' }, 61);
-    tmp.db.orm
-      .update(schema.listingCheck)
-      .set({ nextCheckAt: clock.iso() })
-      .where(eq(schema.listingCheck.listingId, listingId))
-      .run();
-    clock.advance(MIN);
+  it('the sweep reads a gone listing once a week; an observed read brings it back', async () => {
+    const { listingId, watchId, url } = watched();
+    for (let i = 0; i < 3; i++) await read(listingId, url, { price: 10_000 });
+    expect(watchRow(tmp.db, watchId)?.referencePrice).toBe(10_000);
+    const at = await confirm(listingId, url);
+    expect(checkRow(tmp.db, listingId)?.nextCheckAt).toBe(iso(Date.parse(at) + 7 * DAY));
+    expect(blocks()).toHaveLength(1);
+
+    clock.advance(DAY);
+    expect((await runSweep(depsOf(tmp, clock, script.read, logs))).checked).toBe(0);
+    clock.advance(6 * DAY);
+    script.push(url, { price: 9_000 });
     const counts = await runSweep(depsOf(tmp, clock, script.read, logs));
-    expect(counts.checked).toBe(0);
-    expect(checkRow(tmp.db, listingId)?.nextCheckAt).toBeNull();
+    expect(counts.checked).toBe(1);
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+    expect(blocks()).toEqual([]);
+    expect(checkRow(tmp.db, listingId)).toMatchObject({
+      goneSince: null,
+      goneReason: null,
+      goneReads: null,
+      nextCheckAt: iso(clock.ms + 30 * MIN),
+    });
+    // It counts toward the reference again.
+    expect(watchRow(tmp.db, watchId)?.referencePrice).not.toBeNull();
+    expect(logs.find((l) => l.event === 'listing_back')).toMatchObject({ listingId });
   });
 });
 
@@ -581,9 +941,10 @@ describe('a gone listing and the alert rules', () => {
     const before = watchRow(tmp.db, watchId)?.referencePrice;
     expect(before).not.toBe(20_000);
 
-    await read(a, urlA, { fail: 'not_found' });
-    await read(a, urlA, { fail: 'not_found' }, 61);
+    await confirm(a, urlA);
     expect(listingRow(tmp.db, a)?.goneAt).not.toBeNull();
+    // Recomputed at the confirmation, before B is read again.
+    expect(watchRow(tmp.db, watchId)?.referencePrice).toBe(20_000);
     await read(b, urlB, { price: 20_000 });
     expect(watchRow(tmp.db, watchId)?.referencePrice).toBe(20_000);
 
@@ -593,5 +954,16 @@ describe('a gone listing and the alert rules', () => {
     expect(eventsOf(tmp.db)).toHaveLength(events);
     // The step scripted for A is still there: the store was not asked.
     expect(script.steps.get(urlA)).toHaveLength(1);
+  });
+
+  it("a single listing's reference is cleared when it is confirmed gone", async () => {
+    const { listingId, watchId, url } = watched();
+    for (let i = 0; i < 3; i++) await read(listingId, url, { price: 10_000 });
+    expect(watchRow(tmp.db, watchId)).toMatchObject({
+      referencePrice: 10_000,
+      referenceKind: 'median_verified',
+    });
+    await confirm(listingId, url);
+    expect(watchRow(tmp.db, watchId)).toMatchObject({ referencePrice: null, referenceKind: null });
   });
 });

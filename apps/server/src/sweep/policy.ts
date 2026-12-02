@@ -34,11 +34,20 @@ export const REDISCOVERY_ERROR_SPAN_MS = DAY;
 export const REDISCOVERY_MIN_GAP_MS = DAY;
 
 /**
- * A product page is confirmed gone by a gone read at least this long after the first gone read
- * since the last observed one (S§5.8 "Gone listings"; the orchestrator's default under the owner's
- * ruling of 2026-11-29, open to the owner): one walled or failed read cannot block a listing.
+ * S§5.8 "Gone listings" (the owner's ruling of 2026-11-29; these numbers are the orchestrator's
+ * rule of 2026-12-01, open to the owner): a product page is confirmed gone by at least
+ * GONE_CONFIRM_READS gone reads spanning at least GONE_CONFIRM_SPAN_MS (from the first to the
+ * confirming one), with no observed read and no answering page between them. A few walled, bot or
+ * maintenance answers in one bad hour cannot block a listing.
  */
-export const GONE_CONFIRM_AFTER_MS = HOUR;
+export const GONE_CONFIRM_READS = 3;
+export const GONE_CONFIRM_SPAN_MS = DAY;
+/**
+ * A listing confirmed gone is read again this long after its last read (counted in the host's
+ * pacing like any read); a read that observes a price, or a page that answers at its own URL,
+ * brings it back.
+ */
+export const GONE_RECHECK_MS = 7 * DAY;
 
 /**
  * The history an alert evaluation reads: a listing's observations of the last 30 days, at most the

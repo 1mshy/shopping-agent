@@ -165,6 +165,7 @@ export const rows = {
     consecutiveErrors: 0,
     variantPin: null,
     variantsSeen: null,
+    identifiers: null,
   } satisfies typeof schema.listing.$inferInsert,
   observation: {
     id: 1,
@@ -224,6 +225,7 @@ export const rows = {
     lookupDueAt: null,
     lookupAttempts: 1,
     lookupError: null,
+    lookupGeneration: null,
   } satisfies typeof schema.watch.$inferInsert,
   feedCard: {
     id: 1,
@@ -366,6 +368,7 @@ export const rows = {
     lastError: null,
     goneSince: null,
     goneReason: null,
+    goneReads: null,
     movedTo: null,
   } satisfies typeof schema.listingCheck.$inferInsert,
   job: {

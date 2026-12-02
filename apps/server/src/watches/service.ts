@@ -9,11 +9,14 @@
 // time: a run holds the lookup by a lease on `lookup_due_at` (`claimLookup`).
 //
 // Gone listings (S§5.8; the owner's ruling of 2026-11-29): when the sweep confirms a listing's
-// page gone, it blocks the page for each watch that followed it (`watch_blocked_url`) and queues
-// their lookups. A lookup then never links a blocked page or a page confirmed gone, searches the
-// gone listings' stores first, offers the product pages they were redirected to, and, for a link
-// watch, searches by the gone listing's last read title. A moved product is a new listing with a
-// history of its own. The person's unblock reads the page again.
+// page gone, it blocks the page for each watch that followed it (`watch_blocked_url`, one row per
+// watch and listing) and queues their lookups (or asks a queued one to run once more). A lookup
+// then never links a blocked page or a page confirmed gone (compared by page, without a
+// `#variant=` key), searches the gone listings' stores first, offers the product pages they were
+// redirected to, and, for a link watch, searches by the product its own listing read (title,
+// brand, MPN, GTIN), against which every result is judged. A moved product is a new listing with a
+// history of its own. A gone listing is read once a week; when its page answers again, or the
+// person unblocks it, its gone state and every block it caused are cleared, for every watch.
 import {
   canonicalText,
   checkWatchRules,
@@ -63,9 +66,11 @@ import {
   askedOf,
   CODE_ONLY_VERSIONS,
   cachedVerdict,
+  linkWatchAskedOf,
   saveCodeDecision,
   verdictKeys,
 } from '../sweep/identity.ts';
+import { GONE_RECHECK_MS } from '../sweep/policy.ts';
 import { immediate, pinOf, variantsSeenOf } from '../sweep/rows.ts';
 
 export { askedOf as askedFor } from '../sweep/identity.ts';
@@ -273,12 +278,6 @@ const pageOf = pageUrlOf;
 /** A stored gone reason, or null for one this code does not know. */
 function goneReasonOf(value: string | null): GoneReason | null {
   return (GONE_REASONS as readonly string[]).includes(value ?? '') ? (value as GoneReason) : null;
-}
-
-/** A listing's title as read, or null while it is still the URL put there at intake. */
-function readTitle(l: { readonly title: string; readonly urlCanonical: string }): string | null {
-  const title = l.title.trim();
-  return title === '' || title === l.urlCanonical || /^https?:\/\//i.test(title) ? null : title;
 }
 
 /**
@@ -509,21 +508,34 @@ export function createWatchService(deps: WatchServiceDeps) {
       nextCheckAt: l.nextCheckAt ?? null,
       variant: variantView(pinOf(l), variantsSeenOf(l)),
       gone: l.goneAt === null ? null : { at: l.goneAt, reason: goneReasonOf(l.goneReason ?? null) },
-      blocked: blockedPagesOf(watchId).has(pageOf(l.url)),
+      blocked: blockedListing(watchId, r.listingId),
     };
   }
 
   /**
-   * Recomputes whether a listing is due: due while an active watch tracks it and its page is not
-   * confirmed gone (S§5.8 "Gone listings": read no more until the person unblocks it), else null.
+   * Recomputes when a listing is read next: due now while an active watch tracks it, else null. A
+   * listing confirmed gone is due only at its weekly re-read (S§5.8 "Gone listings":
+   * GONE_RECHECK_MS after its last read, not before now), whatever made it due.
    */
   function rescheduleListing(listingId: number, nowIso: string): void {
     const followed = o.get<{ n: number }>(sql`
       select count(*) as n from watch_listing wl join watch w on w.id = wl.watch_id
-      join listing l on l.id = wl.listing_id
       where wl.listing_id = ${listingId} and wl.role = 'tracked'
-        and w.archived_at is null and w.paused_at is null and l.gone_at is null`);
-    if ((followed?.n ?? 0) > 0) {
+        and w.archived_at is null and w.paused_at is null`);
+    const gone = o
+      .select({ goneAt: listing.goneAt, lastReadAt: listingCheck.lastReadAt })
+      .from(listing)
+      .leftJoin(listingCheck, eq(listingCheck.listingId, listing.id))
+      .where(eq(listing.id, listingId))
+      .get();
+    if ((followed?.n ?? 0) > 0 && gone?.goneAt != null) {
+      const last = Date.parse(gone.lastReadAt ?? gone.goneAt);
+      const recheck = iso(Math.max(Date.parse(nowIso), last + GONE_RECHECK_MS));
+      o.run(sql`
+        insert into listing_check (listing_id, next_check_at, last_read_at, first_error_at, last_error)
+        values (${listingId}, ${recheck}, null, null, null)
+        on conflict (listing_id) do update set next_check_at = ${recheck}`);
+    } else if ((followed?.n ?? 0) > 0) {
       o.run(sql`
         insert into listing_check (listing_id, next_check_at, last_read_at, first_error_at, last_error)
         values (${listingId}, ${nowIso}, null, null, null)
@@ -560,26 +572,44 @@ export function createWatchService(deps: WatchServiceDeps) {
     );
   }
 
-  /** A listing with this canonical URL, or with its page's, is confirmed gone. */
-  function goneUrl(url: string): boolean {
-    const n = o.get<{ n: number }>(sql`
-      select count(*) as n from listing
-      where url_canonical in (${url}, ${pageOf(url)}) and gone_at is not null`);
-    return (n?.n ?? 0) > 0;
+  /** This watch's block of this listing (S§5.8 "Gone listings"): set while it is gone. */
+  function blockedListing(watchId: number, listingId: number): boolean {
+    return (
+      o
+        .select({ id: watchBlockedUrl.id })
+        .from(watchBlockedUrl)
+        .where(and(eq(watchBlockedUrl.watchId, watchId), eq(watchBlockedUrl.listingId, listingId)))
+        .get() !== undefined
+    );
+  }
+
+  /** The pages of every listing confirmed gone (a `#variant=` listing's page is its bare page). */
+  function gonePages(): Set<string> {
+    return new Set(
+      o
+        .select({ url: listing.urlCanonical })
+        .from(listing)
+        .where(isNotNull(listing.goneAt))
+        .all()
+        .map((r) => pageOf(r.url)),
+    );
   }
 
   /**
    * What this watch's lookups never add (S§5.8 "Gone listings"): a page blocked for it, and a page
-   * confirmed gone, whichever watch followed it (it is not read, so it would add nothing). A URL
-   * is compared in its canonical form, as intake and discovery store it.
+   * confirmed gone, whichever watch followed it (it is read only weekly, so it would add nothing).
+   * A URL is compared by its page (canonical form, as intake and discovery store it, without a
+   * `#variant=` key), so a gone variant listing keeps its bare page out too.
    */
   function blockedFor(watchId: number): (url: string) => boolean {
     const pages = blockedPagesOf(watchId);
+    const gone = gonePages();
     return (raw) => {
       if (typeof raw !== 'string') return false;
       const n = normaliseWatchInput(raw);
       if (!n.ok || n.kind !== 'product') return false;
-      return pages.has(pageOf(n.value)) || goneUrl(n.value);
+      const page = pageOf(n.value);
+      return pages.has(page) || gone.has(page);
     };
   }
 
@@ -706,10 +736,32 @@ export function createWatchService(deps: WatchServiceDeps) {
       where watch_listing.added_by = 'discovery'`);
   }
 
-  function lookupDone(watchId: number, attempts: number): void {
+  /**
+   * Ends a run's lookup as done; or, when it was asked for again while it ran (its
+   * `lookup_generation` moved: a listing of the watch was confirmed gone meanwhile, S§5.8), queued
+   * again and due now, so the next run sees what the request was for.
+   */
+  function lookupDone(w: WatchRow, attempts: number): void {
+    const now = o
+      .select({ generation: watch.lookupGeneration })
+      .from(watch)
+      .where(eq(watch.id, w.id))
+      .get();
+    if (now !== undefined && (now.generation ?? 0) !== (w.lookupGeneration ?? 0)) {
+      o.update(watch)
+        .set({
+          lookupState: 'queued',
+          lookupDueAt: iso(deps.now()),
+          lookupAttempts: 0,
+          lookupError: null,
+        })
+        .where(eq(watch.id, w.id))
+        .run();
+      return;
+    }
     o.update(watch)
       .set({ lookupState: 'done', lookupDueAt: null, lookupAttempts: attempts, lookupError: null })
-      .where(eq(watch.id, watchId))
+      .where(eq(watch.id, w.id))
       .run();
   }
 
@@ -776,28 +828,27 @@ export function createWatchService(deps: WatchServiceDeps) {
       );
       link(w.profileId, w.id, saved.listing.id, 'tracked', 'user');
       if (saved.listing.goneAt !== null) {
-        // The page is confirmed gone: this watch follows it as gone, and it is blocked for it.
+        // The page is confirmed gone: this watch follows it as gone (read on its weekly re-read),
+        // and it is blocked for it.
         blockPage(w, saved.listing, nowIso);
+        rescheduleListing(saved.listing.id, nowIso);
         return true;
       }
       rescheduleListing(saved.listing.id, nowIso);
       // A product page its reads were redirected to is offered beside it, judged by the matcher
       // like any result (with no title of its own: a candidate the person can track).
       const isBlocked = blockedFor(w.id);
-      const asked = askedOf(w);
-      const specFp = specFingerprint(asked);
+      const asked = linkWatchAskedOf(db, w.id) ?? askedOf(w);
+      const specFp = specFingerprint(askedOf(w));
       for (const c of capCandidates(movedCandidatesOf(w.id).filter((m) => !isBlocked(m.url)))) {
         linkCandidate(w, c, asked, specFp, nowIso);
       }
-      lookupDone(w.id, attempts);
+      lookupDone(w, attempts);
       return false;
     });
     if (!gone) return true;
-    // The product by the gone listing's last read title (a link watch has no name of its own).
-    const named = goneListingsOf(w.id)
-      .map((g) => readTitle(g.listing))
-      .find((t): t is string => t !== null);
-    return searchFor(w, attempts, signal, named ?? null);
+    // The product its own listing read (a link watch has no name of its own).
+    return searchFor(w, attempts, signal, linkWatchAskedOf(db, w.id)?.name ?? null);
   }
 
   async function lookupQuery(w: WatchRow, attempts: number, signal: AbortSignal): Promise<boolean> {
@@ -886,23 +937,32 @@ export function createWatchService(deps: WatchServiceDeps) {
     // Still the watch's own lookup? (It may have been paused or archived while discovery ran.)
     const still = o.select().from(watch).where(eq(watch.id, w.id)).get();
     if (still === undefined || still.lookupState !== 'queued' || statusOf(still) !== 'active') {
+      // Paused meanwhile: the run lets its lease go, so the lookup runs as soon as the watch
+      // resumes (the job skips a paused watch). An archived watch's lookup ended at archive.
+      if (still?.lookupState === 'queued' && still.lookupDueAt === w.lookupDueAt) {
+        o.update(watch)
+          .set({ lookupDueAt: iso(deps.now()) })
+          .where(eq(watch.id, w.id))
+          .run();
+      }
       return false;
     }
     const nowIso = iso(deps.now());
     // The verdict is cached under the watch's own key, the one every later judgement reads
-    // (identity.ts). A link watch has no name: its results are judged against the gone listing's
-    // title, which is what the link was tracking.
-    const asked =
-      still.kind === 'product' && name !== null ? askedOf({ input: name }) : askedOf(still);
+    // (identity.ts). A link watch has no name: its results are judged against the product its own
+    // listing read (`linkWatchAskedOf`: title, brand, MPN, GTIN), what the link was tracking.
+    const asked = (still.kind === 'product' ? linkWatchAskedOf(db, w.id) : null) ?? askedOf(still);
     const specFp = specFingerprint(askedOf(still));
     let tracked = 0;
     db.orm.transaction(() => {
-      const kept = [...moved, ...candidates].filter((c) => !isBlocked(c?.url));
+      // Read again: a listing confirmed gone while discovery ran is not linked back.
+      const blockedNow = blockedFor(w.id);
+      const kept = [...moved, ...candidates].filter((c) => !blockedNow(c?.url));
       for (const c of capCandidates(kept)) {
         const role = linkCandidate(w, c, asked, specFp, nowIso);
         if (role === 'tracked') tracked++;
       }
-      lookupDone(w.id, attempts);
+      lookupDone(w, attempts);
     });
     return tracked > 0;
   }
@@ -1408,11 +1468,12 @@ export function createWatchService(deps: WatchServiceDeps) {
     },
 
     /**
-     * A person's unblock of a listing whose page was blocked for this watch (S§5.8 "Gone
-     * listings"): this watch's block of the page is removed, and a listing confirmed gone is read
-     * again (its gone state and its run of gone reads are cleared, and it is due now while an
-     * active watch tracks it). If the page is still gone, two gone reads an hour apart confirm it
-     * again. Other watches' blocks stay: each is that watch's own. Idempotent.
+     * A person's unblock of a listing of this watch whose page was confirmed gone (S§5.8 "Gone
+     * listings"): the listing is read again, for every watch that follows it. Its gone state and
+     * its run of gone reads are cleared, every block its confirmation caused is removed (for every
+     * watch: no watch keeps a block on a listing it reads and may alert on), and it is due now
+     * while an active watch tracks it. If the page is still gone, the rule confirms it again.
+     * Idempotent.
      */
     unblockListing(profileId: number, watchId: number, listingId: number): WatchListingView {
       const w = row(profileId, watchId);
@@ -1432,18 +1493,11 @@ export function createWatchService(deps: WatchServiceDeps) {
       if (l === undefined) throw new WatchError('not_found', 'no such listing');
       const nowIso = iso(deps.now());
       db.orm.transaction(() => {
-        o.delete(watchBlockedUrl)
-          .where(
-            and(
-              eq(watchBlockedUrl.watchId, watchId),
-              eq(watchBlockedUrl.urlCanonical, pageOf(l.urlCanonical)),
-            ),
-          )
-          .run();
+        o.delete(watchBlockedUrl).where(eq(watchBlockedUrl.listingId, listingId)).run();
         if (l.goneAt !== null) {
           o.update(listing).set({ goneAt: null }).where(eq(listing.id, listingId)).run();
           o.update(listingCheck)
-            .set({ goneSince: null, goneReason: null, movedTo: null })
+            .set({ goneSince: null, goneReason: null, goneReads: null, movedTo: null })
             .where(eq(listingCheck.listingId, listingId))
             .run();
         }

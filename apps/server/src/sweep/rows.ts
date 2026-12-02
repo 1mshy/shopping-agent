@@ -122,16 +122,6 @@ export function trackedSql(listingIdColumn: typeof schema.listingCheck.listingId
     and ${watch.archivedAt} is null and ${watch.pausedAt} is null)`;
 }
 
-/**
- * SQL: the listing is read on a schedule: tracked by an active watch (`trackedSql`) and not
- * confirmed gone (S§5.8 "Gone listings": a gone listing is read no more).
- */
-export function schedulableSql(listingIdColumn: typeof schema.listingCheck.listingId) {
-  const { listing } = schema;
-  return sql`(${trackedSql(listingIdColumn)} and not exists (select 1 from ${listing}
-    where ${listing.id} = ${listingIdColumn} and ${listing.goneAt} is not null))`;
-}
-
 export interface Member {
   readonly link: WatchListingRow;
   readonly listing: ListingRow;

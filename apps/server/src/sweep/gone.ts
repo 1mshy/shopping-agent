@@ -1,22 +1,28 @@
 // Is the product page gone? (S§5.8 "Gone listings"; the owner's ruling of 2026-11-29: "If the
 // product page is gone, blacklist that URL and try to find it elsewhere. It could even be the same
-// site just changed the url to it.") Decided from what one check already has, without another
-// request: the ladder's failed result, the page fetch of the listing's own URL (its outcome and the
-// URL the response came from after redirects) and whether a platform endpoint answered 404.
+// site just changed the url to it."; the rule tightened on 2026-12-01.) Decided from what one check
+// already has, without another request: the ladder's failed result, the page fetch of the listing's
+// own URL (its outcome and the URL the response came from after redirects) and what the platform's
+// own product endpoint of the listing (Shopify's `/products/<handle>.js` or `.json`) answered in
+// the same check.
 //
-// Conservative on purpose: a false "gone" blocks a working listing. Only a failed read is judged
-// (an observation is never a gone read), and only these are gone reads:
+// Conservative on purpose: a false "gone" blocks a working listing, and the fetcher passes on only
+// the final URL of a redirect (a temporary 302 looks like a permanent 301). Only a failed read is
+// judged (an observation is the page there), and only these are gone reads:
 // - `not_found`: the page fetch of the listing's URL ended `not_found` (HTTP 404 or 410), on the
 //   listing's own site (a 404 after a redirect to another site says nothing of this store's page);
-// - `redirected_home`: the product URL was redirected, on the same site, to the store's home page;
-// - `redirected_listing`: ... to a collection, category or search page of the same store (sail.ca's
-//   `/en-ca/products/…` → `/en-ca/collections/the-north-face`, where Shopify's `.js` also answers
-//   404: that 404 is kept as evidence, `platformNotFound`, never a gone read on its own, since a
-//   headless storefront answers it for every product).
+// - `redirected_home` / `redirected_listing`: the product URL was redirected, on the same site, to
+//   the store's home page, or to a collection, category or search page, AND the platform's own
+//   product endpoint of the listing answered 404 or 410 in the same check (sail.ca: the `.js` 404
+//   and `/en-ca/products/…` → `/en-ca/collections/the-north-face`). Without that 404 the redirect
+//   is a `weak` signal: logged, never counted (a sold-out product 302'd to its collection, a
+//   maintenance or bot redirect to the home page). The endpoint's 404 alone is never a gone read
+//   either: a headless storefront answers it for every product.
 // A redirect to another product page of the same store is `moved`: a replacement candidate, never
-// a gone read. Everything else is no signal: a wall, a rate limit, a network error or timeout, a
-// 5xx, a robots or budget refusal, a redirect to another site or to a page of no known kind, and a
-// page that was there but gave no price.
+// a gone read. The page `answered` when it was fetched at its own URL (no price, several prices:
+// still a product page) or the product endpoint answered for it: that starts the count again.
+// Everything else is no signal: a wall, a rate limit, a network error or timeout, a 5xx, a robots
+// or budget refusal, a redirect to another site or to a page of no known kind.
 import type { FetchOutcome, GoneReason } from '@agentic-dasher/shared';
 import { parseShopifyProductUrl, parseWooProductUrl } from '@agentic-dasher/sources';
 
@@ -27,6 +33,12 @@ export interface PageFetchSeen {
   readonly finalUrl: string | null;
 }
 
+/**
+ * What the platform's own product endpoint of the listing answered in this check (`productEndpointOf`):
+ * `ok` (it answered for the product), `not_found` (404 or 410), null (not asked, or anything else).
+ */
+export type ProductEndpointSeen = 'ok' | 'not_found' | null;
+
 export interface ReadSeen {
   /** The listing's URL (`listing.url_canonical`), the one the ladder fetched. */
   readonly url: string;
@@ -34,8 +46,7 @@ export interface ReadSeen {
   readonly marketPrefix: string;
   /** Null when the ladder made no page fetch (an endpoint reader's refusal was final). */
   readonly page: PageFetchSeen | null;
-  /** A platform endpoint of the listing (Shopify `.js`) answered 404 in this read. */
-  readonly platformNotFound: boolean;
+  readonly productEndpoint: ProductEndpointSeen;
 }
 
 /** The ladder's failed result, as far as this decision reads it. */
@@ -50,16 +61,26 @@ export type GoneSignal =
       readonly reason: GoneReason;
       /** Where the page fetch ended; null when not known. */
       readonly finalUrl: string | null;
-      readonly platformNotFound: boolean;
+      /** The product endpoint answered 404 or 410 in this check. */
+      readonly endpointNotFound: boolean;
+    }
+  | {
+      /** A redirect to the home or a listing page the product endpoint did not corroborate. */
+      readonly kind: 'weak';
+      readonly reason: Exclude<GoneReason, 'not_found'>;
+      readonly finalUrl: string;
     }
   | {
       readonly kind: 'moved';
       /** The other product page of the same store, without its query (a stale `?variant=`). */
       readonly to: string;
     }
+  | { readonly kind: 'answered' }
   | { readonly kind: 'none' };
 
 export const NO_GONE_SIGNAL: GoneSignal = { kind: 'none' };
+/** A read whose product page or endpoint answered for the listing (it is there). */
+export const PAGE_ANSWERED: GoneSignal = { kind: 'answered' };
 
 /** A listing's page URL: its canonical URL without the `#variant=` key a followed variant adds. */
 export function pageUrlOf(urlCanonical: string): string {
@@ -73,6 +94,26 @@ export function pageUrlOf(urlCanonical: string): string {
 function sameSite(a: string, b: string): boolean {
   const bare = (h: string) => h.toLowerCase().replace(/^www\./, '');
   return bare(a) === bare(b);
+}
+
+/**
+ * Whether `requestUrl` is the platform's own product endpoint of the listing: Shopify's
+ * `/products/<handle>.js` or `.json` of the listing's handle, on its site (any market prefix). A
+ * WooCommerce or Magento listing has none: their APIs answer a missing product with an empty list,
+ * and a 404 there means the API is not served, which says nothing of the product.
+ */
+export function productEndpointOf(listingUrl: string, requestUrl: string): boolean {
+  const listing = parseShopifyProductUrl(listingUrl);
+  const request = URL.parse(requestUrl);
+  if (listing === null || request === null || !/\.(?:js|json)$/i.test(request.pathname)) {
+    return false;
+  }
+  const endpoint = parseShopifyProductUrl(requestUrl);
+  return (
+    endpoint !== null &&
+    sameSite(listing.host, endpoint.host) &&
+    endpoint.handle.toLowerCase() === listing.handle.toLowerCase()
+  );
 }
 
 const LOCALE = /^[a-z]{2}(?:-[a-z]{2})?$/;
@@ -135,29 +176,29 @@ function pageKind(url: URL, prefixes: ReadonlySet<string>): PageKind {
   return { kind: 'other' };
 }
 
-/** The gone signal of one failed read (see the header). */
+/** The gone signal of one failed read of the ladder (see the header). */
 export function goneSignal(result: FailedReadSeen, seen: ReadSeen): GoneSignal {
   const from = URL.parse(seen.url);
   if (from === null) return NO_GONE_SIGNAL;
+  // The platform answered for the product: it is there, whatever the page did.
+  if (seen.productEndpoint === 'ok') return PAGE_ANSWERED;
   const finalUrl = seen.page?.finalUrl ?? null;
   const to = finalUrl === null ? null : URL.parse(finalUrl);
+  const endpointNotFound = seen.productEndpoint === 'not_found';
 
   // The page itself answered 404 or 410 (the ladder's `fetch` is its page fetch's outcome).
   if (result.reason === 'fetch_failed' && result.fetch?.kind === 'not_found') {
     if (to !== null && !sameSite(from.hostname, to.hostname)) return NO_GONE_SIGNAL;
-    return {
-      kind: 'gone',
-      reason: 'not_found',
-      finalUrl,
-      platformNotFound: seen.platformNotFound,
-    };
+    return { kind: 'gone', reason: 'not_found', finalUrl, endpointNotFound };
   }
 
-  // A redirect of the product URL, on the same site, to a page that answered.
-  if (seen.page === null || seen.page.outcome.kind !== 'ok' || to === null) return NO_GONE_SIGNAL;
+  // A page that answered, on the same site: at the product URL itself, or after a redirect.
+  if (seen.page === null || seen.page.outcome.kind !== 'ok' || to === null || finalUrl === null) {
+    return NO_GONE_SIGNAL;
+  }
   if (!sameSite(from.hostname, to.hostname)) return NO_GONE_SIGNAL;
   const fromSegments = segmentsOf(from.pathname);
-  if (fromSegments.join('/') === segmentsOf(to.pathname).join('/')) return NO_GONE_SIGNAL;
+  if (fromSegments.join('/') === segmentsOf(to.pathname).join('/')) return PAGE_ANSWERED;
   const prefixes = new Set<string>();
   const store = seen.marketPrefix.replace(/^\//, '').toLowerCase();
   if (LOCALE.test(store)) prefixes.add(store);
@@ -168,14 +209,14 @@ export function goneSignal(result: FailedReadSeen, seen: ReadSeen): GoneSignal {
   if (was.kind === 'home' || was.kind === 'listing') return NO_GONE_SIGNAL;
   const now = pageKind(to, prefixes);
   if (now.kind === 'home' || now.kind === 'listing') {
-    return {
-      kind: 'gone',
-      reason: now.kind === 'home' ? 'redirected_home' : 'redirected_listing',
-      finalUrl,
-      platformNotFound: seen.platformNotFound,
-    };
+    const reason = now.kind === 'home' ? 'redirected_home' : 'redirected_listing';
+    return endpointNotFound
+      ? { kind: 'gone', reason, finalUrl, endpointNotFound }
+      : { kind: 'weak', reason, finalUrl };
   }
-  if (now.kind === 'product' && was.kind === 'product' && now.key !== was.key) {
+  if (now.kind === 'product' && was.kind === 'product') {
+    // The same product under another market or collection path: the page answered.
+    if (now.key === was.key) return PAGE_ANSWERED;
     return { kind: 'moved', to: `${to.origin}${to.pathname}` };
   }
   return NO_GONE_SIGNAL;

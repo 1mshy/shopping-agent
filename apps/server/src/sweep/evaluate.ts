@@ -232,18 +232,7 @@ function evaluateWatch(
   const nowIso = iso(nowMs);
   const sinceIso = iso(nowMs - HISTORY_WINDOW_MS);
 
-  const members: Judged[] = tracked.map((m) => {
-    const identity = identityOf(db, {
-      watch: watch0,
-      link: m.link,
-      listing: m.listing,
-      store: m.store,
-      versions: ctx.versions,
-    });
-    const blocked = m.store.trustTier === 'blocked';
-    const gone = m.listing.goneAt !== null;
-    return { ...m, identity, blocked, gone, mayAlert: identity.confirmed && !blocked && !gone };
-  });
+  const members = judged(ctx, watch0, tracked);
   const self = members.find((m) => m.listing.id === target.listingId);
   if (self === undefined) {
     return { watchId, skipped: true, reference: 'keep', price: null, restock: null, flags: [] };
@@ -290,12 +279,57 @@ function evaluateWatch(
   return { watchId, skipped: false, reference, price, restock, flags };
 }
 
+/** The watch's tracked listings, each with its identity for the watch and whether it may alert. */
+function judged(
+  ctx: EvaluationContext,
+  watch0: WatchRow,
+  tracked: ReturnType<typeof trackedMembers>,
+): Judged[] {
+  return tracked.map((m) => {
+    const identity = identityOf(ctx.db, {
+      watch: watch0,
+      link: m.link,
+      listing: m.listing,
+      store: m.store,
+      versions: ctx.versions,
+    });
+    const blocked = m.store.trustTier === 'blocked';
+    const gone = m.listing.goneAt !== null;
+    return { ...m, identity, blocked, gone, mayAlert: identity.confirmed && !blocked && !gone };
+  });
+}
+
+/**
+ * Recomputes a watch's reference with no observation to evaluate: when one of its listings is
+ * confirmed gone, or comes back (S§5.8 "Gone listings"), so a watch whose only listing is gone does
+ * not keep a reference made of it. No rule is evaluated and no currency adopted. Runs in the
+ * caller's transaction. Null for a watch that does not exist or is archived.
+ */
+export function refreshReference(
+  ctx: EvaluationContext,
+  watchId: number,
+): WatchEvaluation['reference'] | null {
+  const watch0 = watchById(ctx.db, watchId);
+  if (watch0 === undefined || watch0.archivedAt !== null) return null;
+  const tracked = trackedMembers(ctx.db, watchId);
+  const nowMs = Math.max(
+    ctx.now(),
+    ...tracked.map((m) => {
+      const newest = latestObservation(ctx.db, m.listing.id);
+      return newest === undefined ? 0 : Date.parse(newest.observedAt);
+    }),
+  );
+  const members = judged(ctx, watch0, tracked);
+  return recomputeReference(ctx, watch0, members, null, null, iso(nowMs - HISTORY_WINDOW_MS))
+    .reference;
+}
+
 function recomputeReference(
   ctx: EvaluationContext,
   watch0: WatchRow,
   members: readonly Judged[],
-  evaluated: ObservationRow,
-  self: Judged,
+  evaluated: ObservationRow | null,
+  self: Judged | null,
   sinceIso: string,
 ): { watch: WatchRow; reference: WatchEvaluation['reference'] } {
   const { db } = ctx;
@@ -353,6 +387,8 @@ function recomputeReference(
   // set (an unknown condition keeps a listing out of the reference, not out of the target rule).
   if (
     next.currency === null &&
+    self !== null &&
+    evaluated !== null &&
     self.mayAlert &&
     evaluated.effective !== null &&
     isMinorUnit(evaluated.currency)

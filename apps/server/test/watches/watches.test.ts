@@ -157,6 +157,7 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         lookupDueAt: null,
         lookupAttempts: 1,
         lookupError: null,
+        lookupGeneration: null,
       },
     ]);
     expect(db.orm.select().from(schema.store).all()).toEqual([
@@ -209,6 +210,7 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         consecutiveErrors: 0,
         variantPin: null,
         variantsSeen: null,
+        identifiers: null,
       },
     ]);
     expect(db.orm.select().from(schema.watchListing).all()).toEqual([
@@ -223,6 +225,7 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         lastError: null,
         goneSince: null,
         goneReason: null,
+        goneReads: null,
         movedTo: null,
       },
     ]);
