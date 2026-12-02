@@ -38,7 +38,7 @@ const body = (content: string): PageReply => ({
   ],
 });
 
-function setup(host = 'shop.example') {
+function setup(host = 'shop.example', robots: 'ignore' | 'respect' = 'ignore') {
   const clock = new Clock();
   const storeId = insertStore(tmp.db, {
     host,
@@ -66,7 +66,7 @@ function setup(host = 'shop.example') {
     jars: new CookieJars(),
     pacing: memoryPacingStore(),
     playbook: memoryPlaybookStore(),
-    robotsMode: () => 'ignore',
+    robotsMode: () => robots,
     now: clock.now,
     random: () => 0.5,
     sleep: async (ms) => clock.advance(ms),
@@ -172,6 +172,98 @@ it('keeps a refused probe unknown and retries after the short expiry', async () 
     evidence: { wireRequests: 5 },
   });
   expect(h.net.hops).toHaveLength(6);
+});
+
+// A robots refusal of one probe's path (the platform probe, as on alternate.de and cdw.ca,
+// 2026-12-02) leaves the store searchable when another probe shows a shop, and otherwise leaves it
+// unknown. A record whose only unanswered probes are refused for their own path lasts
+// FINGERPRINT_REFUSED_TTL (24 h): asking again sooner gets the same refusal, and the 30-day
+// lifetime would hide a change of the robots setting for too long.
+it('takes shop evidence from the probes after a robots-refused one, and asks a store it leaves unknown again a day later', async () => {
+  const h = setup('shop.example', 'respect');
+  h.replies[`${home}robots.txt`] = {
+    status: 200,
+    headers: [['content-type', 'text/plain']],
+    body: ['User-agent: *\nDisallow: *.json\n'],
+  };
+  h.replies[`${home}sitemap.xml`] = {
+    status: 200,
+    headers: [['content-type', 'application/xml']],
+    body: ['<urlset><url><loc>https://shop.example/products/kettle</loc></url></urlset>'],
+  };
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    kind: 'fresh',
+    isShop: 'yes',
+    evidence: {
+      productSitemap: true,
+      probes: [
+        { probe: 'home', outcome: 'ok' },
+        { probe: 'platform', outcome: 'refused_by_policy', reason: 'robots' },
+        { probe: 'ucp', outcome: 'not_found' },
+        { probe: 'sitemap', outcome: 'ok' },
+        { probe: 'llms', outcome: 'not_found' },
+      ],
+    },
+  });
+
+  const other = setup('other.example', 'respect');
+  other.replies['https://other.example/robots.txt'] = {
+    status: 200,
+    headers: [['content-type', 'text/plain']],
+    body: ['User-agent: *\nDisallow: *.json\n'],
+  };
+  const first = await other.directory().fingerprint({
+    ...other.request(),
+    storeId: other.storeId,
+  });
+  expect(first).toMatchObject({ kind: 'fresh', isShop: 'unknown' });
+  const hops = other.net.hops.length;
+  other.clock.advance(16 * MIN);
+  expect(await other.directory().fingerprint(other.request())).toMatchObject({ kind: 'cached' });
+  expect(other.net.hops.length).toBe(hops);
+  other.clock.advance(24 * 60 * MIN - 16 * MIN);
+  expect(await other.directory().fingerprint(other.request())).toMatchObject({ kind: 'fresh' });
+  expect(other.net.hops.length).toBeGreaterThan(hops);
+});
+
+// The review of PR 58: Shopify's default robots.txt disallows `/search`, so under `respect` the
+// platform probe of a Shopify store is always refused. Its record must not expire every 15 minutes.
+it('keeps a shop whose only refusal is robots for a day, not 15 minutes, and not 30 days', async () => {
+  const h = setup('shop.example', 'respect');
+  h.replies[`${home}robots.txt`] = {
+    status: 200,
+    headers: [['content-type', 'text/plain']],
+    body: ['User-agent: *\nDisallow: /search\n'],
+  };
+  h.replies[home] = body('<meta name="generator" content="Shopify">');
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    kind: 'fresh',
+    isShop: 'yes',
+    evidence: {
+      platform: 'shopify',
+      probes: expect.arrayContaining([
+        { probe: 'platform', outcome: 'refused_by_policy', reason: 'robots' },
+      ]),
+    },
+  });
+  const hops = h.net.hops.length;
+  h.clock.advance(16 * MIN);
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({ kind: 'cached' });
+  h.clock.advance(23 * 60 * MIN);
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({ kind: 'cached' });
+  expect(h.net.hops.length).toBe(hops);
+  h.clock.advance(45 * MIN);
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({ kind: 'fresh' });
+  expect(h.net.hops.length).toBeGreaterThan(hops);
+});
+
+it('still asks a store again after 15 minutes when a probe was rate limited', async () => {
+  const h = setup();
+  h.replies[`${home}sitemap.xml`] = { status: 429 };
+  h.replies[home] = body('<meta name="generator" content="Shopify">');
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({ kind: 'fresh' });
+  h.clock.advance(16 * MIN);
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({ kind: 'fresh' });
 });
 
 it.each(['home', 'sitemap'])('keeps an unreadable %s document unknown', async (doc) => {
