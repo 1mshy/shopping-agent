@@ -10,7 +10,8 @@
 //
 // Row-to-input mapping (where this unit can go wrong):
 //
-// chooseReferencePrice (packages/core/src/alerts/reference-price.ts)
+// chooseReferencePrice (packages/core/src/alerts/reference-price.ts), over the tracked listings
+// that are not confirmed gone (S§5.8 "Gone listings": a gone listing never counts again)
 //   watch.productId          WATCH_PRODUCT, a stand-in: the watch has no product column, so "the
 //                            watch's product" is "a listing whose identity is confirmed for this
 //                            watch" (identity.ts); such a listing gets productId WATCH_PRODUCT,
@@ -22,7 +23,7 @@
 //                            price is stored as the reference, so it wins until the user changes it).
 //   listing.channel, sellerKind, condition   listing.channel, seller_kind, condition.
 //   listing.relation         `exact` when confirmed, else the effective verdict's relation or unknown.
-//   listing.identityVerified confirmed, and the store is not `blocked`.
+//   listing.identityVerified confirmed, and the store is not `blocked` (nor the listing gone).
 //   listing.latest           the listing's RECENT price: the median (half up) of the effective prices
 //                            of its in-stock observations in its own currency over
 //                            HISTORY_WINDOW_MS, leaving out its two newest (the read being judged and
@@ -38,8 +39,8 @@
 //   Currency: when the reference sets none, the first real read (a price in a known currency) of a
 //   confirmed listing adopts watch.currency (S§5.8 Intake), so a target can be compared.
 //
-// evaluatePriceAlert (price-rules.ts), for the listing just read, when it is confirmed and its store
-// is not blocked:
+// evaluatePriceAlert (price-rules.ts), for the listing just read, when it is confirmed, not gone
+// and its store is not blocked:
 //   now                      the clock (never before the evaluated observation).
 //   watch.currency           watch.currency after adoption.
 //   watch.referencePrice     the owner-confirmed price, or the recent in-stock prices of this listing.
@@ -66,8 +67,8 @@
 //   watch.currency, targetPrice   as above; restockRuleOnSince = watch.restock_enabled_at;
 //   coverage                 the highest transition observation id covered for each listing,
 //                            including the bounded legacy watermark at upgrade.
-//   listings                 the latest read of each confirmed listing of an unblocked store,
-//                            including a failed latest attempt. For a priced in-stock listing,
+//   listings                 the latest read of each confirmed listing of an unblocked store that
+//                            is not gone, including a failed latest attempt. For a priced in-stock listing,
 //                            its previous out and first following in establish its transition,
 //                            including observations older than the price-history window.
 import {
@@ -144,6 +145,7 @@ export interface ObservationToEvaluate {
 /** Why a rule recorded no event, beyond the pure functions' own silences. */
 export type HeldReason =
   | 'unconfirmed_listing'
+  | 'listing_gone'
   | 'store_blocked'
   | 'outlier_unconfirmed'
   | 'outlier_not_judged'
@@ -193,7 +195,9 @@ const isMinorUnit = (c: string): c is MinorUnitCurrency =>
 interface Judged extends Member {
   readonly identity: ListingIdentityVerdict;
   readonly blocked: boolean;
-  /** May alert: confirmed and not at a blocked store. */
+  /** Its page is confirmed gone (listing.gone_at, S§5.8 "Gone listings"). */
+  readonly gone: boolean;
+  /** May alert: confirmed, not at a blocked store and not gone. */
   readonly mayAlert: boolean;
 }
 
@@ -228,17 +232,7 @@ function evaluateWatch(
   const nowIso = iso(nowMs);
   const sinceIso = iso(nowMs - HISTORY_WINDOW_MS);
 
-  const members: Judged[] = tracked.map((m) => {
-    const identity = identityOf(db, {
-      watch: watch0,
-      link: m.link,
-      listing: m.listing,
-      store: m.store,
-      versions: ctx.versions,
-    });
-    const blocked = m.store.trustTier === 'blocked';
-    return { ...m, identity, blocked, mayAlert: identity.confirmed && !blocked };
-  });
+  const members = judged(ctx, watch0, tracked);
   const self = members.find((m) => m.listing.id === target.listingId);
   if (self === undefined) {
     return { watchId, skipped: true, reference: 'keep', price: null, restock: null, flags: [] };
@@ -285,12 +279,57 @@ function evaluateWatch(
   return { watchId, skipped: false, reference, price, restock, flags };
 }
 
+/** The watch's tracked listings, each with its identity for the watch and whether it may alert. */
+function judged(
+  ctx: EvaluationContext,
+  watch0: WatchRow,
+  tracked: ReturnType<typeof trackedMembers>,
+): Judged[] {
+  return tracked.map((m) => {
+    const identity = identityOf(ctx.db, {
+      watch: watch0,
+      link: m.link,
+      listing: m.listing,
+      store: m.store,
+      versions: ctx.versions,
+    });
+    const blocked = m.store.trustTier === 'blocked';
+    const gone = m.listing.goneAt !== null;
+    return { ...m, identity, blocked, gone, mayAlert: identity.confirmed && !blocked && !gone };
+  });
+}
+
+/**
+ * Recomputes a watch's reference with no observation to evaluate: when one of its listings is
+ * confirmed gone, or comes back (S§5.8 "Gone listings"), so a watch whose only listing is gone does
+ * not keep a reference made of it. No rule is evaluated and no currency adopted. Runs in the
+ * caller's transaction. Null for a watch that does not exist or is archived.
+ */
+export function refreshReference(
+  ctx: EvaluationContext,
+  watchId: number,
+): WatchEvaluation['reference'] | null {
+  const watch0 = watchById(ctx.db, watchId);
+  if (watch0 === undefined || watch0.archivedAt !== null) return null;
+  const tracked = trackedMembers(ctx.db, watchId);
+  const nowMs = Math.max(
+    ctx.now(),
+    ...tracked.map((m) => {
+      const newest = latestObservation(ctx.db, m.listing.id);
+      return newest === undefined ? 0 : Date.parse(newest.observedAt);
+    }),
+  );
+  const members = judged(ctx, watch0, tracked);
+  return recomputeReference(ctx, watch0, members, null, null, iso(nowMs - HISTORY_WINDOW_MS))
+    .reference;
+}
+
 function recomputeReference(
   ctx: EvaluationContext,
   watch0: WatchRow,
   members: readonly Judged[],
-  evaluated: ObservationRow,
-  self: Judged,
+  evaluated: ObservationRow | null,
+  self: Judged | null,
   sinceIso: string,
 ): { watch: WatchRow; reference: WatchEvaluation['reference'] } {
   const { db } = ctx;
@@ -300,16 +339,19 @@ function recomputeReference(
       ? { price: { amountMinor: watch0.referencePrice, currency }, kind: watch0.referenceKind }
       : null;
   const userConfirmedPrice = held !== null && held.kind === 'user_confirmed' ? held.price : null;
-  const listings: ReferenceListing[] = members.map((m) => ({
-    listingId: m.listing.id,
-    productId: m.identity.confirmed ? WATCH_PRODUCT : null,
-    channel: m.listing.channel,
-    sellerKind: m.listing.sellerKind,
-    condition: m.listing.condition,
-    relation: m.identity.relation,
-    identityVerified: m.mayAlert,
-    latest: recentPrice(db, m, sinceIso),
-  }));
+  // A listing confirmed gone never counts toward the reference again (S§5.8 "Gone listings").
+  const listings: ReferenceListing[] = members
+    .filter((m) => !m.gone)
+    .map((m) => ({
+      listingId: m.listing.id,
+      productId: m.identity.confirmed ? WATCH_PRODUCT : null,
+      channel: m.listing.channel,
+      sellerKind: m.listing.sellerKind,
+      condition: m.listing.condition,
+      relation: m.identity.relation,
+      identityVerified: m.mayAlert,
+      latest: recentPrice(db, m, sinceIso),
+    }));
   const decision = chooseReferencePrice({
     watch: {
       productId: WATCH_PRODUCT,
@@ -345,6 +387,8 @@ function recomputeReference(
   // set (an unknown condition keeps a listing out of the reference, not out of the target rule).
   if (
     next.currency === null &&
+    self !== null &&
+    evaluated !== null &&
     self.mayAlert &&
     evaluated.effective !== null &&
     isMinorUnit(evaluated.currency)
@@ -517,6 +561,7 @@ function evaluatePrice(
     created: false,
   });
   if (!self.identity.confirmed) return held('unconfirmed_listing');
+  if (self.gone) return held('listing_gone');
   if (self.blocked) return held('store_blocked');
   const { db } = ctx;
 

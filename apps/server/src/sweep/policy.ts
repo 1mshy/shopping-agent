@@ -34,6 +34,34 @@ export const REDISCOVERY_ERROR_SPAN_MS = DAY;
 export const REDISCOVERY_MIN_GAP_MS = DAY;
 
 /**
+ * S§5.8 "Gone listings" (the owner's ruling of 2026-11-29; these numbers are the orchestrator's
+ * rule of 2026-12-01, open to the owner): a product page is confirmed gone by at least
+ * GONE_CONFIRM_READS gone reads spanning at least GONE_CONFIRM_SPAN_MS (from the first to the
+ * confirming one), with no observed read and no answering page between them. A few walled, bot or
+ * maintenance answers in one bad hour cannot block a listing.
+ */
+export const GONE_CONFIRM_READS = 3;
+export const GONE_CONFIRM_SPAN_MS = DAY;
+/**
+ * A listing confirmed gone is read again this long after its last read (counted in the host's
+ * pacing like any read); a read that observes a price, or a page that answers at its own URL,
+ * brings it back.
+ */
+export const GONE_RECHECK_MS = 7 * DAY;
+/**
+ * A product endpoint's 404 corroborates a redirect only on fresh proof that the store's endpoint
+ * answers for products that exist: an `api` platform_json observation of any listing of the store
+ * no more than this long before the first gone read of the run (or since).
+ */
+export const GONE_PROOF_MAX_AGE_MS = 14 * DAY;
+/**
+ * A confirmation by redirect is withheld while another listing of the store has a run of
+ * redirect gone reads that began within this long of this run's start, and the store's endpoint
+ * has answered for no product since this run began (the whole store, not the product, went).
+ */
+export const GONE_STOREWIDE_WINDOW_MS = 7 * DAY;
+
+/**
  * The history an alert evaluation reads: a listing's observations of the last 30 days, at most the
  * 500 most recent (about 10 days at the default interval). It is the MAD window of
  * evaluatePriceAlert (the pure function leaves the window to its caller) and the "recent prices"

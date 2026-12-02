@@ -89,6 +89,18 @@ export const VariantsSeen = z.strictObject({
 export type VariantsSeen = z.infer<typeof VariantsSeen>;
 
 /**
+ * `listing.identifiers_json` (migration 0009): the brand, MPN and GTIN the listing's reads stated,
+ * the latest stated value of each (S§5.4 tier 1 evidence; what a link watch whose page is gone asks
+ * the matcher for its replacement, S§5.8).
+ */
+export const ListingReadIdentifiers = z.strictObject({
+  brand: z.string().min(1).max(200).nullable(),
+  mpn: z.string().min(1).max(64).nullable(),
+  gtin: z.string().min(1).max(32).nullable(),
+});
+export type ListingReadIdentifiers = z.infer<typeof ListingReadIdentifiers>;
+
+/**
  * One purchasable thing at one place (S§4.1, S§8). Catalogue data: not user-owned. There is no
  * status field: a listing's state is derived from `goneAt`, `trackable` and `consecutiveErrors`.
  */
@@ -116,6 +128,8 @@ export const Listing = z.strictObject({
   variantPin: VariantPin.nullable().optional(),
   /** The variants the last read saw (migration 0008); null or absent when none was recorded. */
   variantsSeen: VariantsSeen.nullable().optional(),
+  /** The identifiers its reads stated (migration 0009); null or absent when none was. */
+  identifiers: ListingReadIdentifiers.nullable().optional(),
 });
 export type Listing = z.infer<typeof Listing>;
 

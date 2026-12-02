@@ -16,7 +16,7 @@ import {
   searchUcp,
   searchWoo,
 } from '@agentic-dasher/sources';
-import { and, asc, desc, eq, isNull, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, ne, notInArray, or } from 'drizzle-orm';
 import type { Discover } from '../watches/service.ts';
 import { createRdapTrust } from './rdap.ts';
 import { createStoreDirectory } from './triage.ts';
@@ -32,6 +32,9 @@ export interface RouteSearch {
  * stops at the first route that answers, so this caps the case where every route is tried.
  */
 export const STORE_SEARCH_MAX_REQUESTS = 5;
+
+/** At most this many stores a lookup names are searched ahead of the others. */
+export const MAX_PREFERRED_STORES = 3;
 
 /**
  * Statuses with no outcome kind of their own after which the store's UCP binding is simply not
@@ -137,7 +140,14 @@ export async function searchStoreRoutes(
   return ucp && verdict === 'retry' ? ucp : platform;
 }
 
-/** Search eligible directory rows. Scheduled product reads supply the prices shown on a watch. */
+/**
+ * Search eligible directory rows. Scheduled product reads supply the prices shown on a watch. The
+ * stores a lookup names first (`preferStores`: the stores of the watch's gone listings, where the
+ * product may have moved, S§5.8 "Gone listings") are searched first, whatever their country; the
+ * other rows follow in the usual order, 15 stores in all. A result the lookup says it never adds
+ * (`isBlocked`: a page blocked for the watch or confirmed gone) is dropped before a store's two
+ * results are taken, so it takes no place.
+ */
 export function createDirectoryDiscovery(deps: {
   db: Database;
   fetcher: Fetcher;
@@ -147,19 +157,42 @@ export function createDirectoryDiscovery(deps: {
   const directory = createStoreDirectory(deps);
   const registration = createRdapTrust(deps);
   const s = schema.store;
-  return async ({ name, market, signal }) => {
-    const rows = db.orm
+  return async ({ name, market, signal, preferStores = [], isBlocked }) => {
+    const preferred: (typeof s.$inferSelect)[] = [];
+    for (const p of preferStores.slice(0, MAX_PREFERRED_STORES)) {
+      const row = db.orm
+        .select()
+        .from(s)
+        .where(
+          and(eq(s.host, p.host), eq(s.marketPrefix, p.marketPrefix), ne(s.trustTier, 'blocked')),
+        )
+        .get();
+      if (row !== undefined && !preferred.some((r) => r.id === row.id)) preferred.push(row);
+    }
+    const rest = db.orm
       .select()
       .from(s)
-      .where(and(ne(s.trustTier, 'blocked'), or(eq(s.country, market.country), isNull(s.country))))
+      .where(
+        and(
+          ne(s.trustTier, 'blocked'),
+          or(eq(s.country, market.country), isNull(s.country)),
+          preferred.length > 0
+            ? notInArray(
+                s.id,
+                preferred.map((r) => r.id),
+              )
+            : undefined,
+        ),
+      )
       .orderBy(
         desc(eq(s.country, market.country)),
         desc(eq(s.isShop, 'yes')),
         desc(s.lastOkAt),
         asc(s.id),
       )
-      .limit(15)
+      .limit(15 - preferred.length)
       .all();
+    const rows = [...preferred, ...rest];
     const deadline = now() + 60_000;
     type Result = { candidates: DirectoryCandidate[]; state: 'failed' | 'answered' | 'skipped' };
     const searchStore = async (row: (typeof rows)[number]): Promise<Result> => {
@@ -195,7 +228,8 @@ export function createDirectoryDiscovery(deps: {
         .where(and(eq(s.id, row.id), ne(s.trustTier, 'blocked')))
         .returning({ id: s.id })
         .get();
-      return { state: 'answered', candidates: active ? search.result.candidates.slice(0, 2) : [] };
+      const kept = search.result.candidates.filter((c) => !isBlocked?.(c.url));
+      return { state: 'answered', candidates: active ? kept.slice(0, 2) : [] };
     };
     const results: Result[] = [];
     // Preserve market priority when independent stores finish in a different order.

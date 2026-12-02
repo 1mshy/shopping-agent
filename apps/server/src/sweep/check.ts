@@ -26,15 +26,32 @@
 //    evaluated. listing.consecutive_errors + 1, listing_check error columns, store health, the
 //    re-discovery queue, and one structured log record with the reason, detail, fetch outcome and
 //    candidates.
+//    A failed read is also judged for a gone page (gone.ts, S§5.8 "Gone listings"): the first gone
+//    read since the page last answered starts listing_check.gone_since and each one adds to
+//    gone_reads; at least GONE_CONFIRM_READS of them spanning at least GONE_CONFIRM_SPAN_MS confirm
+//    it, in the same transaction: listing.gone_at, the next check GONE_RECHECK_MS later, the page
+//    blocked for every watch that follows the listing (any role, not archived), the reference of
+//    each watch that tracks it recomputed without it, and the lookup of each such watch queued
+//    (the replacement search, watches/service.ts), or, when it is already queued, asked for once
+//    more (`lookup_generation`), so a run already under way is followed by one that sees the gone
+//    listing. A failed read whose page answered at its own URL (no price, several prices, a refused
+//    default variant) or whose product endpoint answered starts the count again; an uncorroborated
+//    redirect (a weak signal) and any other failed read neither count nor reset; an observed read
+//    clears it. A redirect to another product page of the store is kept as listing_check.moved_to.
 // 4c. A read refused before it reached the store (the host is closed: host_limit; the budget) is
 //    not a failure of the listing: only next_check_at moves, to when the host opens.
 // 4d. Aborted: nothing is written and the listing is left due as it was.
+// A listing confirmed gone is read only when due (once every GONE_RECHECK_MS; a forced check does
+// not read it sooner). An observed read, or a failed one whose page answered, brings it back: its
+// gone_at and the blocks its confirmation caused are cleared, in the read's own transaction, so the
+// evaluation that follows counts it again.
 
 import { buildObservationRecord } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
 import { ABORT_CODE, bindReaderGet, createRequestBudget } from '@agentic-dasher/fetch';
 import {
+  type GoneReason,
   ListingCurrency,
   type ReadFailureCause,
   type StorePlatform,
@@ -52,13 +69,29 @@ import {
   shopifyReader,
   wooReader,
 } from '@agentic-dasher/sources';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import {
   directPlatformEvidence,
   fingerprintPlatformEvidence,
   marketPrefixOf,
 } from '../directory/storefront.ts';
-import { evaluateObservation, type WatchEvaluation } from './evaluate.ts';
+import {
+  type EvaluationContext,
+  evaluateObservation,
+  refreshReference,
+  type WatchEvaluation,
+} from './evaluate.ts';
+import {
+  type GoneSignal,
+  goneSignal,
+  NO_GONE_SIGNAL,
+  PAGE_ANSWERED,
+  type PageFetchSeen,
+  type ProductEndpointSeen,
+  pageUrlOf,
+  productEndpointOf,
+  sameEndpoint,
+} from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
 import {
@@ -69,6 +102,11 @@ import {
   DEFERRED_RETRY_MS,
   errorBackoff,
   failureCause,
+  GONE_CONFIRM_READS,
+  GONE_CONFIRM_SPAN_MS,
+  GONE_PROOF_MAX_AGE_MS,
+  GONE_RECHECK_MS,
+  GONE_STOREWIDE_WINDOW_MS,
   iso,
   REDISCOVERY_AFTER_ERRORS,
   REDISCOVERY_ERROR_SPAN_MS,
@@ -130,9 +168,12 @@ export type CheckOutcome =
       readonly cause: ReadFailureCause;
       /** The ladder's reason, `reader_error` (the reader threw) or `not_a_record`. */
       readonly reason: string;
+      /** GONE_RECHECK_MS later while the listing is confirmed gone. */
       readonly nextCheckAt: string;
       /** Watches whose lookup was queued again for re-discovery. */
       readonly rediscoveryQueued: readonly number[];
+      /** What the read said of the page (gone.ts); null when nothing. */
+      readonly gone: GoneOutcome | null;
     }
   | {
       readonly kind: 'deferred';
@@ -142,8 +183,32 @@ export type CheckOutcome =
   | { readonly kind: 'aborted' }
   | {
       readonly kind: 'skipped';
-      readonly why: 'missing' | 'not_tracked' | 'not_due' | 'in_flight' | 'no_market';
+      readonly why: 'missing' | 'not_tracked' | 'not_due' | 'in_flight' | 'no_market' | 'gone';
     };
+
+/**
+ * What a failed read said of the page (S§5.8 "Gone listings"): a gone read, a weak signal (a
+ * redirect the product endpoint did not corroborate), the other product page it moved to, or a
+ * gone listing whose page answered again.
+ */
+export type GoneOutcome =
+  | {
+      readonly kind: 'gone';
+      readonly reason: GoneReason;
+      /** The first gone read since the page last answered. */
+      readonly since: string;
+      /** The gone reads since then, this one included. */
+      readonly reads: number;
+      /** This read confirmed it: the listing is now gone and blocked. */
+      readonly confirmed: boolean;
+      /** listing.gone_at after this read: null while not confirmed. */
+      readonly goneAt: string | null;
+      /** Why a confirmation was withheld (S§5.8 guard (ii)); null when it was not. */
+      readonly withheld: 'store_wide' | null;
+    }
+  | { readonly kind: 'weak'; readonly reason: GoneReason }
+  | { readonly kind: 'moved'; readonly to: string }
+  | { readonly kind: 'back' };
 
 export interface CheckResult {
   readonly listingId: number;
@@ -159,6 +224,111 @@ export interface CheckOptions {
 }
 
 const inFlight = new WeakMap<Database, Set<number>>();
+
+/** The page is there: the run of gone reads and a moved page are cleared. */
+const PAGE_THERE = { goneSince: null, goneReason: null, goneReads: null, movedTo: null } as const;
+
+/**
+ * Whether the store's product endpoint answered for a product (an `api` platform_json observation
+ * of any listing of the store, same host and market prefix) at or after `sinceIso`. The dated proof
+ * of S§5.8 "Gone listings": an observation is only written when the endpoint answered with the
+ * product, and its `observed_at` is when it did. A store recorded as another platform has none.
+ */
+function endpointAnsweredSince(db: Database, store: StoreRow, sinceIso: string): boolean {
+  if (store.platform !== 'shopify' && store.platform !== 'unknown') return false;
+  const o = schema.priceObservation;
+  const l = schema.listing;
+  return (
+    db.orm
+      .select({ id: o.id })
+      .from(o)
+      .innerJoin(l, eq(l.id, o.listingId))
+      .where(
+        and(
+          eq(l.storeId, store.id),
+          eq(o.readPath, 'platform_json'),
+          eq(o.rung, 'api'),
+          gte(o.observedAt, sinceIso),
+        ),
+      )
+      .limit(1)
+      .get() !== undefined
+  );
+}
+
+/**
+ * Guard (i) of S§5.8 "Gone listings" (the orchestrator's rule after the third review): a product
+ * endpoint's 404 corroborates a redirect only on fresh proof that the store's endpoint answers for
+ * products that exist: it answered for one no more than GONE_PROOF_MAX_AGE_MS before the run of gone
+ * reads began (`runStart`), or since. A platform the fingerprint inferred, or a `direct_read`
+ * evidence string with no dated read behind it, is no proof: a store that went headless or behind a
+ * bot wall answers 404 for every product.
+ */
+function endpointProven(db: Database, store: StoreRow, runStart: string): boolean {
+  return endpointAnsweredSince(db, store, iso(Date.parse(runStart) - GONE_PROOF_MAX_AGE_MS));
+}
+
+/**
+ * Guard (ii): another listing of the store has a run of redirect gone reads (open, or confirmed)
+ * that began within GONE_STOREWIDE_WINDOW_MS of this run's start, and the store's endpoint has
+ * answered for no product since this run began: the store, not the product, changed.
+ */
+function storeWideGone(
+  db: Database,
+  store: StoreRow,
+  listingId: number,
+  runStart: string,
+): boolean {
+  if (endpointAnsweredSince(db, store, runStart)) return false;
+  const lc = schema.listingCheck;
+  const l = schema.listing;
+  const start = Date.parse(runStart);
+  return db.orm
+    .select({ since: lc.goneSince })
+    .from(lc)
+    .innerJoin(l, eq(l.id, lc.listingId))
+    .where(
+      and(
+        eq(l.storeId, store.id),
+        ne(l.id, listingId),
+        isNotNull(lc.goneSince),
+        inArray(lc.goneReason, ['redirected_home', 'redirected_listing']),
+      ),
+    )
+    .all()
+    .some((r) => Math.abs(Date.parse(r.since as string) - start) <= GONE_STOREWIDE_WINDOW_MS);
+}
+
+/** A page's key for "the same page": host without `www.`, path without a trailing slash, any case. */
+function pageKey(raw: string): string | null {
+  const url = URL.parse(pageUrlOf(raw));
+  if (url === null) return null;
+  return `${url.hostname.toLowerCase().replace(/^www\./, '')}${url.pathname.toLowerCase().replace(/\/+$/, '')}`;
+}
+
+/** When a listing confirmed gone is read next: GONE_RECHECK_MS after its last read, not before now. */
+function goneRecheckAt(check: CheckRow, goneAt: string, nowMs: number): string {
+  const last = Date.parse(check.lastReadAt ?? goneAt);
+  return iso(Math.max(nowMs, last + GONE_RECHECK_MS));
+}
+
+/** The identifiers a read states, merged over the listing's: the latest stated value of each. */
+function identifiersAfter(
+  previous: ListingRow['identifiers'],
+  read: { brand: string | null; mpn: string | null; gtin: string | null },
+): ListingRow['identifiers'] {
+  const keep = (v: string | null, max: number): string | null => {
+    const t = v?.trim() ?? '';
+    return t !== '' && t.length <= max ? t : null;
+  };
+  const next = {
+    brand: keep(read.brand, 200) ?? previous?.brand ?? null,
+    mpn: keep(read.mpn, 64) ?? previous?.mpn ?? null,
+    gtin: keep(read.gtin, 32) ?? previous?.gtin ?? null,
+  };
+  if (next.brand === null && next.mpn === null && next.gtin === null) return previous ?? null;
+  return next;
+}
 
 const PLATFORM_READERS_BY_NAME: readonly (readonly [EndpointReader, StorePlatform])[] = [
   [shopifyReader, 'shopify'],
@@ -245,19 +415,27 @@ async function runCheck(
         lastReadAt: null,
         firstErrorAt: null,
         lastError: null,
+        ...PAGE_THERE,
       };
       db.orm.insert(lc).values(check).run();
     }
-    if (!options.force && (check.nextCheckAt === null || check.nextCheckAt > nowIso)) {
-      return 'not_due';
+    const due = check.nextCheckAt !== null && check.nextCheckAt <= nowIso;
+    // Confirmed gone: read only on its weekly re-read, which a forced check does not bring forward.
+    if (listing.goneAt !== null && !due) {
+      if (check.nextCheckAt === null) {
+        const nextCheckAt = goneRecheckAt(check, listing.goneAt, now());
+        db.orm.update(lc).set({ nextCheckAt }).where(eq(lc.listingId, listingId)).run();
+      }
+      return 'gone';
     }
+    if (!options.force && !due) return 'not_due';
     const lease = iso(now() + CLAIM_LEASE_MS);
     db.orm.update(lc).set({ nextCheckAt: lease }).where(eq(lc.listingId, listingId)).run();
     return { listing, store, check, previousNext: check.nextCheckAt, lease };
   });
   if (typeof claim === 'string') return skipped(claim);
 
-  const ctx = {
+  const ctx: EvaluationContext = {
     db,
     now,
     market,
@@ -280,7 +458,12 @@ async function runCheck(
     });
     check = immediate(db, () => {
       const lc = schema.listingCheck;
-      const patch = { lastReadAt: pending.observedAt, firstErrorAt: null, lastError: null };
+      const patch = {
+        lastReadAt: pending.observedAt,
+        firstErrorAt: null,
+        lastError: null,
+        ...PAGE_THERE,
+      };
       db.orm.update(lc).set(patch).where(eq(lc.listingId, listingId)).run();
       return { ...check, ...patch };
     });
@@ -308,9 +491,37 @@ async function runCheck(
   });
   // Treat a price as directory evidence only when its rung read from the listing's storefront.
   const directResponses = new Map<'api' | 'http', string | null>();
+  // What the gone signal reads (gone.ts): the page fetch of the listing's own URL, and what the
+  // platform's own product endpoint of the listing answered (an answer for the product wins over a
+  // 404 of another request to it).
+  let page: PageFetchSeen | null = null;
+  let productEndpoint: ProductEndpointSeen = null;
+  const ownPage = pageUrlOf(claim.listing.urlCanonical);
   const context: ReaderContext = {
     get: async (request) => {
       const result: FetcherResult = await bound(request);
+      if (request.rung === 'http' && pageUrlOf(request.url) === ownPage) {
+        page = { outcome: result.outcome, finalUrl: result.response?.finalUrl ?? null };
+      } else if (
+        request.rung === 'api' &&
+        productEndpointOf(claim.listing.urlCanonical, request.url)
+      ) {
+        const answered =
+          result.outcome.kind === 'ok' &&
+          result.response !== null &&
+          productEndpointOf(claim.listing.urlCanonical, result.response.finalUrl);
+        if (answered) productEndpoint = 'ok';
+        else if (
+          // A 404 counts only at the endpoint asked: one after a redirect (another market's)
+          // says nothing of this product.
+          result.outcome.kind === 'not_found' &&
+          result.response !== null &&
+          sameEndpoint(request.url, result.response.finalUrl) &&
+          productEndpoint === null
+        ) {
+          productEndpoint = 'not_found';
+        }
+      }
       if (result.outcome.kind === 'ok' && result.response !== null) {
         const received = URL.parse(result.response.finalUrl);
         const origin =
@@ -415,6 +626,21 @@ async function runCheck(
     }
   }
 
+  // The gone signal (gone.ts) of a read the ladder itself failed; a read turned into a failure
+  // below (a refused default, no record) was a product page that answered.
+  const gone: GoneSignal =
+    result.kind === 'failed'
+      ? goneSignal(result, {
+          url: listing.urlCanonical,
+          marketPrefix: store.marketPrefix,
+          page,
+          productEndpoint,
+          endpointProven: endpointProven(db, store, check.goneSince ?? at),
+        })
+      : result.kind === 'read'
+        ? PAGE_ANSWERED
+        : NO_GONE_SIGNAL;
+
   // 4a'. A variant taken by default (the cheapest; S§5.2, the owner's ruling of 2026-11-29) is
   // pinned at the listing's first priced read and only then: a listing that has observations has
   // the history of one variant, and a default taken now could be another one (a variant the store
@@ -470,7 +696,8 @@ async function runCheck(
     const record = buildObservationRecord({ ...read, observedAt: at });
     if (record.ok) {
       const r = record.value;
-      const observationId = immediate(db, () => {
+      const written = immediate(db, () => {
+        let cameBack: string | null = null;
         const id = db.orm
           .insert(schema.priceObservation)
           .values({
@@ -525,6 +752,20 @@ async function runCheck(
         }
         const seen = seenOf(read, r.observedAt);
         if (seen !== null) adopt.variantsSeen = seen;
+        const identifiers = identifiersAfter(fresh.identifiers, read.identifiers);
+        if (JSON.stringify(identifiers) !== JSON.stringify(fresh.identifiers)) {
+          adopt.identifiers = identifiers;
+        }
+        // A listing confirmed gone whose page is read again is back (S§5.8 "Gone listings"): the
+        // evaluation below counts it again, and the blocks its confirmation caused are lifted.
+        if (fresh.goneAt !== null) {
+          adopt.goneAt = null;
+          db.orm
+            .delete(schema.watchBlockedUrl)
+            .where(eq(schema.watchBlockedUrl.listingId, listingId))
+            .run();
+          cameBack = fresh.goneAt;
+        }
         const l = schema.listing;
         db.orm
           .update(l)
@@ -576,9 +817,24 @@ async function runCheck(
             readCurrency: r.currency,
           });
         }
-        return id;
+        return { id, cameBack };
       });
+      const observationId = written.id;
+      const cameBack = written.cameBack;
       deps.hooks?.afterObservationWritten?.(observationId);
+      if (cameBack !== null) {
+        log({
+          level: 'info',
+          event: 'listing_back',
+          at,
+          listingId,
+          storeId: store.id,
+          host: store.host,
+          url: listing.urlCanonical,
+          goneAt: cameBack,
+          by: 'observation',
+        });
+      }
 
       const evaluations = evaluateObservation(ctx, {
         listingId,
@@ -591,7 +847,7 @@ async function runCheck(
         const lc = schema.listingCheck;
         db.orm
           .update(lc)
-          .set({ lastReadAt: at, firstErrorAt: null, lastError: null, nextCheckAt })
+          .set({ lastReadAt: at, firstErrorAt: null, lastError: null, nextCheckAt, ...PAGE_THERE })
           .where(eq(lc.listingId, listingId))
           .run();
       });
@@ -609,7 +865,21 @@ async function runCheck(
       methods: result.methods,
       candidates: result.candidates,
     };
-    return failed(deps, claim, check, result, 'not_a_record', at, atMs, interval, later, resumed);
+    return failed(
+      deps,
+      ctx,
+      claim,
+      check,
+      result,
+      'not_a_record',
+      at,
+      atMs,
+      interval,
+      later,
+      resumed,
+      null,
+      gone,
+    );
   }
 
   if (result.kind === 'error') {
@@ -623,6 +893,7 @@ async function runCheck(
     });
     return failed(
       deps,
+      ctx,
       claim,
       check,
       {
@@ -643,6 +914,7 @@ async function runCheck(
   }
   return failed(
     deps,
+    ctx,
     claim,
     check,
     result,
@@ -653,12 +925,14 @@ async function runCheck(
     later,
     resumed,
     refusedSeen,
+    gone,
   );
 }
 
 /** 4b: a failed read (see the header). */
 function failed(
   deps: SweepDeps,
+  ctx: EvaluationContext,
   claim: Claimed,
   check: CheckRow,
   result: Extract<ListingReadResult, { kind: 'failed' }>,
@@ -670,6 +944,8 @@ function failed(
   resumed: WatchEvaluation[],
   /** The variants a refused default saw (4a'), recorded so the person can choose one. */
   seen: VariantsSeen | null = null,
+  /** What the read said of the page (gone.ts); only a read the ladder itself failed has one. */
+  signal: GoneSignal = NO_GONE_SIGNAL,
 ): CheckResult {
   const { db } = deps;
   const log = deps.logger ?? stderrLogger;
@@ -677,19 +953,92 @@ function failed(
   const cause = failureCause(result);
   const outcome = immediate(db, () => {
     const fresh = listingById(db, listingId) as ListingRow;
+    const current = checkOf(db, listingId);
     const errors = fresh.consecutiveErrors + 1;
     const firstErrorAt = check.firstErrorAt ?? at;
-    const nextCheckAt = later(atMs + errorBackoff(errors, interval));
+    const wasGone = fresh.goneAt;
+
+    // The run of gone reads since the page last answered (S§5.8 "Gone listings"): a gone read
+    // starts it or adds to it; GONE_CONFIRM_READS of them spanning GONE_CONFIRM_SPAN_MS confirm it.
+    // A page that answered starts it again (and brings a gone listing back); a weak signal, a wall
+    // or a 503 neither counts nor resets.
+    let goneSince = current?.goneSince ?? null;
+    let goneReason = current?.goneReason ?? null;
+    let goneReads = current?.goneReads ?? null;
+    let movedTo = current?.movedTo ?? null;
+    let gone: GoneOutcome | null = null;
+    let confirmed = false;
+    let withheld: 'store_wide' | null = null;
+    let back = false;
+    if (signal.kind === 'answered') {
+      goneSince = null;
+      goneReason = null;
+      goneReads = null;
+      movedTo = null;
+      if (wasGone !== null) {
+        back = true;
+        gone = { kind: 'back' };
+      }
+    } else if (signal.kind === 'gone') {
+      goneSince ??= at;
+      goneReason = signal.reason;
+      goneReads = (goneReads ?? 0) + 1;
+      const due =
+        wasGone === null &&
+        goneReads >= GONE_CONFIRM_READS &&
+        atMs - Date.parse(goneSince) >= GONE_CONFIRM_SPAN_MS;
+      // Guard (ii): a confirmation by redirect is withheld while the store looks gone as a whole.
+      // A 404 or 410 on the page itself is not held.
+      withheld =
+        due && signal.reason !== 'not_found' && storeWideGone(db, claim.store, listingId, goneSince)
+          ? 'store_wide'
+          : null;
+      confirmed = due && withheld === null;
+      gone = {
+        kind: 'gone',
+        reason: signal.reason,
+        since: goneSince,
+        reads: goneReads,
+        confirmed,
+        goneAt: wasGone ?? (confirmed ? at : null),
+        withheld,
+      };
+    } else if (signal.kind === 'weak') {
+      gone = { kind: 'weak', reason: signal.reason };
+    } else if (signal.kind === 'moved') {
+      movedTo = signal.to;
+      gone = { kind: 'moved', to: signal.to };
+    }
+    // Gone after this read: read again GONE_RECHECK_MS later, whatever else this read said.
+    const goneNow = confirmed || (wasGone !== null && !back);
+
+    const nextCheckAt = goneNow
+      ? later(atMs + GONE_RECHECK_MS)
+      : later(atMs + errorBackoff(errors, interval));
     const l = schema.listing;
     db.orm
       .update(l)
-      .set({ consecutiveErrors: errors, ...(seen !== null ? { variantsSeen: seen } : {}) })
+      .set({
+        consecutiveErrors: errors,
+        ...(seen !== null ? { variantsSeen: seen } : {}),
+        ...(confirmed ? { goneAt: at } : {}),
+        ...(back ? { goneAt: null } : {}),
+      })
       .where(eq(l.id, listingId))
       .run();
     const lc = schema.listingCheck;
     db.orm
       .update(lc)
-      .set({ lastReadAt: at, firstErrorAt, lastError: cause, nextCheckAt })
+      .set({
+        lastReadAt: at,
+        firstErrorAt,
+        lastError: cause,
+        nextCheckAt,
+        goneSince,
+        goneReason,
+        goneReads,
+        movedTo,
+      })
       .where(eq(lc.listingId, listingId))
       .run();
     const s = schema.store;
@@ -704,13 +1053,145 @@ function failed(
       .where(eq(s.id, store.id))
       .run();
 
-    // "After 3+ consecutive errors over a day, re-discovery is queued (at most daily)" (S§5.8).
-    const queued: number[] = [];
-    if (
+    const w = schema.watch;
+    const queue = (watchId: number) => {
+      db.orm
+        .update(w)
+        .set({
+          lookupState: 'queued',
+          lookupQueuedAt: at,
+          lookupDueAt: at,
+          lookupAttempts: 0,
+          lookupError: null,
+          lookupGeneration: sql`coalesce(${w.lookupGeneration}, 0) + 1`,
+        })
+        .where(eq(w.id, watchId))
+        .run();
+    };
+
+    /** A queued (perhaps running) lookup is asked to run once more after its current run. */
+    const askAgain = (watchId: number) => {
+      db.orm
+        .update(w)
+        .set({ lookupGeneration: sql`coalesce(${w.lookupGeneration}, 0) + 1` })
+        .where(eq(w.id, watchId))
+        .run();
+    };
+    /** The watch tracks a listing that is not confirmed gone. */
+    const tracksLiveListing = (watchId: number): boolean => {
+      const wl = schema.watchListing;
+      return (
+        db.orm
+          .select({ id: wl.id })
+          .from(wl)
+          .innerJoin(l, eq(l.id, wl.listingId))
+          .where(and(eq(wl.watchId, watchId), eq(wl.role, 'tracked'), isNull(l.goneAt)))
+          .limit(1)
+          .get() !== undefined
+      );
+    };
+
+    /** The watch follows (in any role) a listing of this page. */
+    const followsPage = (watchId: number, key: string): boolean => {
+      const wl = schema.watchListing;
+      return db.orm
+        .select({ url: l.urlCanonical })
+        .from(wl)
+        .innerJoin(l, eq(l.id, wl.listingId))
+        .where(eq(wl.watchId, watchId))
+        .all()
+        .some((r) => pageKey(r.url) === key);
+    };
+
+    // Confirmed gone: the page is blocked for every watch that follows the listing (whatever its
+    // role; an archived watch changes no more), and every such watch that tracks it looks for the
+    // product again (a paused one when it resumes) with its reference recomputed without it. A
+    // lookup already queued (perhaps running, with what it read before this confirmation) is asked
+    // for once more: its run ends queued again instead of done. Nothing is recorded in the outbox:
+    // a gone page is not a price or restock event, and the watch shows it.
+    const rediscovery: number[] = [];
+    const blockedFor: number[] = [];
+    const lookupQueued: number[] = [];
+    const lookupAskedAgain: number[] = [];
+    const references: number[] = [];
+    if (confirmed && gone?.kind === 'gone') {
+      const wl = schema.watchListing;
+      const links = db.orm
+        .select({ watchId: wl.watchId, profileId: wl.profileId, role: wl.role })
+        .from(wl)
+        .innerJoin(w, eq(w.id, wl.watchId))
+        .where(and(eq(wl.listingId, listingId), isNull(w.archivedAt)))
+        .orderBy(asc(wl.watchId))
+        .all();
+      const page = pageUrlOf(claim.listing.urlCanonical);
+      for (const link of links) {
+        db.orm
+          .insert(schema.watchBlockedUrl)
+          .values({
+            profileId: link.profileId,
+            watchId: link.watchId,
+            urlCanonical: page,
+            listingId,
+            reason: gone.reason,
+            blockedAt: at,
+          })
+          .onConflictDoNothing()
+          .run();
+        blockedFor.push(link.watchId);
+        if (link.role !== 'tracked') continue;
+        references.push(link.watchId);
+        const watch = watchById(db, link.watchId);
+        if (watch === undefined) continue;
+        if (watch.lookupState === 'queued') {
+          askAgain(link.watchId);
+          lookupAskedAgain.push(link.watchId);
+          continue;
+        }
+        queue(link.watchId);
+        lookupQueued.push(link.watchId);
+      }
+    } else if (wasGone !== null && !back) {
+      // Still gone at its weekly re-read: a watch that tracks it looks for the product again when
+      // its last lookup ended failed (a discovery error, no source, no market), when it tracks no
+      // listing left that is not gone, or when the page now redirects to another product page of
+      // the store that the watch does not follow yet (the moved page is offered). At most once
+      // per watch per GONE_RECHECK_MS (a watch with several gone listings is queued once a week);
+      // a lookup already queued is asked once more for a new moved page.
+      const movedTo = signal.kind === 'moved' ? pageKey(signal.to) : null;
+      for (const watchId of activeTrackingWatchIds(db, listingId)) {
+        const watch = watchById(db, watchId);
+        if (watch === undefined) continue;
+        const moved = movedTo !== null && !followsPage(watchId, movedTo);
+        if (watch.lookupState === 'queued') {
+          if (moved) {
+            askAgain(watchId);
+            lookupAskedAgain.push(watchId);
+          }
+          continue;
+        }
+        const recently =
+          watch.lookupQueuedAt !== null &&
+          Date.parse(watch.lookupQueuedAt) > atMs - GONE_RECHECK_MS;
+        if (recently) continue;
+        if (watch.lookupState === 'failed' || moved || !tracksLiveListing(watchId)) {
+          queue(watchId);
+          rediscovery.push(watchId);
+        }
+      }
+    } else if (back) {
+      // Back: the blocks its confirmation caused are lifted for every watch, and it counts again.
+      db.orm
+        .delete(schema.watchBlockedUrl)
+        .where(eq(schema.watchBlockedUrl.listingId, listingId))
+        .run();
+      references.push(...activeTrackingWatchIds(db, listingId));
+    } else if (
+      // "After 3+ consecutive errors over a day, re-discovery is queued (at most daily)" (S§5.8).
+      // A gone listing's watches were queued when it was confirmed.
+      !goneNow &&
       errors >= REDISCOVERY_AFTER_ERRORS &&
       Date.parse(firstErrorAt) <= atMs - REDISCOVERY_ERROR_SPAN_MS
     ) {
-      const w = schema.watch;
       for (const watchId of activeTrackingWatchIds(db, listingId)) {
         const watch = watchById(db, watchId);
         if (watch === undefined || watch.lookupState === 'queued') continue;
@@ -720,21 +1201,21 @@ function failed(
         ) {
           continue;
         }
-        db.orm
-          .update(w)
-          .set({
-            lookupState: 'queued',
-            lookupQueuedAt: at,
-            lookupDueAt: at,
-            lookupAttempts: 0,
-            lookupError: null,
-          })
-          .where(eq(w.id, watchId))
-          .run();
-        queued.push(watchId);
+        queue(watchId);
+        rediscovery.push(watchId);
       }
     }
-    return { nextCheckAt, queued };
+    // The reference of each watch that tracks it, without the gone listing (or with it again).
+    for (const watchId of references) refreshReference(ctx, watchId);
+    return {
+      nextCheckAt,
+      queued: rediscovery,
+      gone,
+      blockedFor,
+      lookupQueued,
+      lookupAskedAgain,
+      wasGone,
+    };
   });
 
   log({
@@ -760,7 +1241,70 @@ function failed(
     })),
     nextCheckAt: outcome.nextCheckAt,
     rediscoveryQueued: outcome.queued,
+    gone:
+      signal.kind === 'none'
+        ? null
+        : signal.kind === 'answered'
+          ? { kind: 'answered' }
+          : signal.kind === 'moved'
+            ? { kind: 'moved', to: signal.to }
+            : signal.kind === 'weak'
+              ? { kind: 'weak', reason: signal.reason, finalUrl: signal.finalUrl }
+              : {
+                  kind: 'gone',
+                  reason: signal.reason,
+                  finalUrl: signal.finalUrl,
+                  endpointNotFound: signal.endpointNotFound,
+                },
   });
+  if (outcome.gone?.kind === 'gone' && outcome.gone.confirmed) {
+    log({
+      level: 'warn',
+      event: 'listing_gone',
+      at,
+      listingId,
+      storeId: claim.store.id,
+      host: claim.store.host,
+      url: claim.listing.urlCanonical,
+      reason: outcome.gone.reason,
+      since: outcome.gone.since,
+      reads: outcome.gone.reads,
+      nextCheckAt: outcome.nextCheckAt,
+      blockedFor: outcome.blockedFor,
+      lookupQueued: outcome.lookupQueued,
+      lookupAskedAgain: outcome.lookupAskedAgain,
+    });
+  }
+  if (outcome.gone?.kind === 'gone' && outcome.gone.withheld !== null) {
+    log({
+      level: 'warn',
+      event: 'gone_withheld',
+      at,
+      listingId,
+      storeId: claim.store.id,
+      host: claim.store.host,
+      url: claim.listing.urlCanonical,
+      reason: outcome.gone.reason,
+      since: outcome.gone.since,
+      reads: outcome.gone.reads,
+      withheld: outcome.gone.withheld,
+      detail:
+        'another listing of this store has redirect gone reads in the same week and its product endpoint answered for no product since: the store, not the product, may have changed',
+    });
+  }
+  if (outcome.gone?.kind === 'back') {
+    log({
+      level: 'info',
+      event: 'listing_back',
+      at,
+      listingId,
+      storeId: claim.store.id,
+      host: claim.store.host,
+      url: claim.listing.urlCanonical,
+      goneAt: outcome.wasGone,
+      by: 'page_answered',
+    });
+  }
   return {
     listingId,
     outcome: {
@@ -769,6 +1313,7 @@ function failed(
       reason,
       nextCheckAt: outcome.nextCheckAt,
       rediscoveryQueued: outcome.queued,
+      gone: outcome.gone,
     },
     resumed,
   };

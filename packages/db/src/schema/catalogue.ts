@@ -4,11 +4,13 @@ import type {
   Condition,
   Currency,
   DecidedBy,
+  GoneReason,
   IdentifierKind,
   IsoCurrencyCode,
   IsShop,
   ListingChannel,
   ListingCurrency,
+  ListingReadIdentifiers,
   MatchRelation,
   PageKind,
   PlaybookOutcomeKind,
@@ -130,6 +132,9 @@ export const listing = sqliteTable(
     // parse; null when there are none.
     variantPin: text('variant_pin_json', { mode: 'json' }).$type<VariantPin>(),
     variantsSeen: text('variants_seen_json', { mode: 'json' }).$type<VariantsSeen>(),
+    // Migration 0009 (S§5.8 "Gone listings"): the brand, MPN and GTIN its reads stated, the
+    // latest stated value of each; null until a read states one.
+    identifiers: text('identifiers_json', { mode: 'json' }).$type<ListingReadIdentifiers>(),
   },
   (t) => [unique().on(t.storeId, t.urlCanonical), index('listing_product_idx').on(t.productId)],
 );
@@ -221,7 +226,10 @@ export const fxRate = sqliteTable(
  * data: a listing is read once for every watch that follows it. `nextCheckAt` is null while no
  * active watch tracks the listing; `firstErrorAt` and `lastError` describe the current run of
  * failed reads (a failed read writes no observation, S§2.10) and move with
- * `listing.consecutiveErrors`.
+ * `listing.consecutiveErrors`. Migration 0009 (S§5.8 "Gone listings"): `goneSince`, `goneReason`
+ * and `goneReads`, the first gone read since the page last answered, the latest one's reason and
+ * how many there were (three spanning a day set `listing.goneAt`), and `movedTo`, the other product
+ * page of the same store the latest failed read was redirected to.
  */
 export const listingCheck = sqliteTable(
   'listing_check',
@@ -233,6 +241,10 @@ export const listingCheck = sqliteTable(
     lastReadAt: timestamp('last_read_at'),
     firstErrorAt: timestamp('first_error_at'),
     lastError: text('last_error').$type<ReadFailureCause>(),
+    goneSince: timestamp('gone_since'),
+    goneReason: text('gone_reason').$type<GoneReason>(),
+    goneReads: integer('gone_reads'),
+    movedTo: text('moved_to'),
   },
   (t) => [
     index('listing_check_due_idx').on(t.nextCheckAt).where(sql`${t.nextCheckAt} is not null`),

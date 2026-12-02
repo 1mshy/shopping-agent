@@ -131,6 +131,16 @@ export const t = {
   otherVariant: 'Track another variant instead',
   chooseVariant: 'Choose a variant',
   trackVariant: 'Track this variant',
+  goneFlag: 'page gone',
+  goneReason: {
+    not_found: 'the store says the page does not exist',
+    redirected_home: "the link now opens the store's home page",
+    redirected_listing: 'the link now opens a list of products (a collection, category or search)',
+  } as Record<string, string>,
+  goneLine: (reason: string | null, when: string) =>
+    `Gone since ${when}: ${reason ?? 'the product page is gone'}. It is checked once a week and comes back on its own if the page answers again; meanwhile the watch looks for the product again, on this store first.`,
+  blockedLine: 'While it is gone, this watch does not add this page back.',
+  unblock: 'Read it again',
 
   // History
   historyValues: 'Price observations',

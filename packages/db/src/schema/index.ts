@@ -16,7 +16,7 @@ import {
   trancoList,
   trancoRank,
 } from './catalogue.ts';
-import { searchRun, watch, watchListing } from './intent.ts';
+import { searchRun, watch, watchBlockedUrl, watchListing } from './intent.ts';
 import {
   channel,
   delivery,
@@ -78,4 +78,6 @@ export const TABLES = [
   // 0007_tranco_list
   trancoList,
   trancoRank,
+  // 0009_gone_listings
+  watchBlockedUrl,
 ] as const;

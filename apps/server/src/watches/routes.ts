@@ -10,6 +10,7 @@
 //   DELETE /watches/:id           archive (the UI's delete)
 //   POST   /watches/:id/listings/:listingId/{exclude,track,wrong-match}
 //   POST   /watches/:id/listings/:listingId/variant   follow another variant the last read saw
+//   POST   /watches/:id/listings/:listingId/unblock   read a gone page again; this watch may add it
 //   GET    /listings/:id          one listing with its deal verdict (judgeDeal at now)
 //   GET    /listings/:id/history  observations oldest first, for the chart
 //   POST   /refresh               idempotent: the injected refresh (the scheduler's trigger)
@@ -344,6 +345,18 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         const input = await body(c, SwitchVariantBody);
         return c.json({
           listing: watches.switchVariant(profileOf(c), id, listingId.data, input.key),
+        });
+      } catch (error) {
+        return refusal(c, error);
+      }
+    })
+    .post('/watches/:id/listings/:listingId/unblock', (c) => {
+      try {
+        const id = idOf(c, 'watch');
+        const listingId = IdParam.safeParse(c.req.param('listingId'));
+        if (!listingId.success) throw new WatchError('not_found', 'no such listing');
+        return c.json({
+          listing: watches.unblockListing(profileOf(c), id, listingId.data),
         });
       } catch (error) {
         return refusal(c, error);
