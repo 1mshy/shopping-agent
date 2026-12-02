@@ -4,12 +4,11 @@ import {
   createFetcher,
   memoryPacingStore,
   memoryPlaybookStore,
-  PAGE_MAX_BODY_BYTES,
   type RobotsMode,
 } from '@agentic-dasher/fetch';
 import { describe, expect, it } from 'vitest';
 import { type PageReply, scriptedNetwork } from '../../../fetch/test/page/net.ts';
-import { fingerprintStore } from '../../src/directory/fingerprint.ts';
+import { fingerprintStore, HOME_MAX_BODY_BYTES } from '../../src/directory/fingerprint.ts';
 
 const origin = 'https://shop.example';
 const market = { country: 'CA', currency: 'CAD', language: 'en' } as const;
@@ -201,30 +200,36 @@ describe('fingerprintStore', () => {
     ]);
   });
   // Six approved stores' home pages were over 512 KiB on 2026-12-02 (each read stopped past the old
-  // cap at 528,384 bytes). A home page is a page: it gets the page fetch's own cap.
-  it('reads a home page over 512 KiB, up to the page fetch cap', async () => {
+  // cap at 528,384 bytes). The home page has its own cap, HOME_MAX_BODY_BYTES (2 MiB).
+  it('reads a home page over 512 KiB, up to the home page cap', async () => {
     const big = html.replace('<body>', `<body>${'<p>A catalogue line.</p>'.repeat(30_000)}`);
     expect(big.length).toBeGreaterThan(600 * 1024);
+    expect(big.length).toBeLessThan(HOME_MAX_BODY_BYTES);
     const { result } = await run({ ...records, [base]: reply(big) });
     expect(result.probes[0]).toEqual({ probe: 'home', outcome: 'ok' });
     expect(result).toMatchObject({ platform: 'shopify', productMarkup: true, wireRequests: 6 });
   });
-  it('records a home page over the page cap as refused and still runs the other probes', async () => {
-    const huge: PageReply = {
-      status: 200,
-      headers: [
-        ['content-type', 'text/html'],
-        ['content-length', String(PAGE_MAX_BODY_BYTES + 1)],
-      ],
-      body: ['<html>'],
-    };
-    const { result, urls } = await run({ ...records, [base]: huge });
-    expect(result.probes[0]).toEqual({
-      probe: 'home',
-      outcome: 'refused_by_policy',
-      reason: 'body_size',
+  it('records a home page just over 2 MiB as refused and still runs the other probes', async () => {
+    const huge = `${html}${' '.repeat(HOME_MAX_BODY_BYTES + 1 - html.length)}`;
+    expect(huge.length).toBe(HOME_MAX_BODY_BYTES + 1);
+    const { result, urls } = await run({
+      ...records,
+      [base]: { status: 200, headers: [['content-type', 'text/html']], body: [huge] },
     });
-    expect(result).toMatchObject({ productMarkup: null, productSitemap: true, llmsTxt: true });
+    expect(result.probes).toEqual([
+      { probe: 'home', outcome: 'refused_by_policy', reason: 'body_size' },
+      { probe: 'platform', outcome: 'ok' },
+      { probe: 'ucp', outcome: 'ok' },
+      { probe: 'sitemap', outcome: 'ok' },
+      { probe: 'llms', outcome: 'ok' },
+    ]);
+    expect(result).toMatchObject({
+      platform: 'shopify',
+      platformEvidence: 'shopify_suggest',
+      productMarkup: null,
+      productSitemap: true,
+      llmsTxt: true,
+    });
     expect(urls).toContain(`${origin}/llms.txt`);
   });
   it('stops at a refusal of the whole host, saying why', async () => {

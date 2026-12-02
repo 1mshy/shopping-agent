@@ -2,7 +2,6 @@ import {
   createRequestBudget,
   type Fetcher,
   isStoreCatalogEndpoint,
-  PAGE_MAX_BODY_BYTES,
   type PageResponse,
 } from '@agentic-dasher/fetch';
 import type { FetchOutcome, PolicyRefusalReason, StorePlatform } from '@agentic-dasher/shared';
@@ -24,11 +23,19 @@ type Probe = 'home' | 'platform' | 'ucp' | 'opensearch' | 'sitemap' | 'llms';
 
 /**
  * The body cap of the probes that read a small document (platform JSON, UCP profile, OpenSearch
- * description, sitemap index, llms.txt); `payload` parses at most this much. The home page is a
- * page and has the page fetch's own cap (PAGE_MAX_BODY_BYTES, 6 MiB): the HTML parse is bounded
- * (structured/bounded-parse.ts), and the approved stores' home pages run past 512 KiB.
+ * description, sitemap index, llms.txt); `payload` parses at most this much.
  */
 export const PROBE_MAX_BODY_BYTES = 512 * 1024;
+
+/**
+ * The home page's body cap. Six approved stores' home pages ran past 512 KiB (2026-12-02), so the
+ * home page gets more than the other probes, but not the page fetch's 6 MiB: measured through
+ * `homeEvidence` (the bounded parse), a 6 MiB home page costs +149 to +191 MiB of transient heap,
+ * about 0.6 GB with three stores fingerprinted at once, which does not fit S§5.14's 400 MB RSS
+ * during a search; a 2 MiB page costs +60 to +64 MiB and 44 to 113 ms. A larger home page is that
+ * probe's `body_size` refusal and the other probes still run (PATH_REFUSALS).
+ */
+export const HOME_MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 /**
  * Refusals that concern only the path asked: robots.txt disallowing it, or its body over the
@@ -154,7 +161,7 @@ export async function fingerprintStore(
       pageKind: rung === 'api' ? 'api' : 'search',
       deadline: options.deadline,
       signal: options.signal,
-      maxBodyBytes: kind === 'home' ? PAGE_MAX_BODY_BYTES : PROBE_MAX_BODY_BYTES,
+      maxBodyBytes: kind === 'home' ? HOME_MAX_BODY_BYTES : PROBE_MAX_BODY_BYTES,
       wireBudget,
     });
     const final = result.response && URL.parse(result.response.finalUrl);
