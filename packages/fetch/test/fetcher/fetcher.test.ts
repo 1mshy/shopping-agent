@@ -650,9 +650,9 @@ describe('bindReaderGet', () => {
     expect(s.playbook.read('shop.test', 'api')).toMatchObject({ rung: 'api', lastOutcome: 'wall' });
   });
 
-  // Currency steering (packages/sources/src/read/steer.ts) relies on this: the store's own
-  // switch is one more reader GET on the same host, so the cookie it sets is in the host's jar
-  // when the page is read again; robots.txt and the budget apply to it like any other request.
+  // A store's currency switch is one more reader GET on the same host: robots.txt and the budget
+  // apply to it like any other request, and without a session of its own the cookie it sets is in
+  // the host's shared jar for every later read (which is why steering brings its own session).
   it("a store's currency switch is a request like any other: robots, budget, then the host's session", async () => {
     const SWITCH = 'https://shop.test/Common/System/SwitchCurrency.aspx?cid=CAD';
     const PAGE = 'https://shop.test/p.html';
@@ -709,5 +709,59 @@ describe('bindReaderGet', () => {
       ['https://shop.test/', 'cid=CAD'],
       [PAGE, 'cid=CAD'],
     ]);
+  });
+
+  // Review of PR 55 (H2): what a steering request sets stays in the session it brought, for the
+  // request and its redirects; the host's shared jar, and so every other read, never sees it.
+  it("a request's own session keeps a switch's cookie, through its redirect, out of the shared jar", async () => {
+    const STEER = 'https://shop.test/products/p.js?currency=CAD';
+    const PAGE = 'https://shop.test/p.html';
+    const s = setup({
+      replies: {
+        [STEER]: {
+          status: 302,
+          headers: [
+            ['set-cookie', 'cart_currency=CAD; path=/'],
+            ['location', 'https://shop.test/products/p.js'],
+          ],
+        },
+        'https://shop.test/products/p.js': ok(),
+        [PAGE]: {
+          status: 200,
+          headers: [['set-cookie', 'cart_currency=USD; path=/']],
+          body: ['page'],
+        },
+      },
+    });
+    const get = bindReaderGet(s.fetcher, {
+      pageKind: 'product',
+      deadline: T0 + HOUR,
+      signal: new AbortController().signal,
+    });
+    const shared = get({ url: PAGE, rung: 'http' });
+    await s.clock.runAll();
+    expect((await shared).outcome.kind).toBe('ok');
+
+    const session = new CookieJars();
+    const steered = get({ url: STEER, rung: 'api', session });
+    await s.clock.runAll();
+    expect((await steered).outcome.kind).toBe('ok');
+    const again = get({ url: PAGE, rung: 'http' });
+    await s.clock.runAll();
+    await again;
+    const sent = s.net.hops.map((h) => [
+      h.url,
+      h.headers.find(([name]) => name === 'cookie')?.[1] ?? null,
+    ]);
+    expect(sent).toEqual([
+      [PAGE, null],
+      // The session starts empty: the shared jar's cart_currency=USD is not sent.
+      [STEER, null],
+      // The redirect hop is in the session: it carries what the steering answer set.
+      ['https://shop.test/products/p.js', 'cart_currency=CAD'],
+      // The shared session never saw it.
+      [PAGE, 'cart_currency=USD'],
+    ]);
+    expect(session.jar('shop.test').header(PAGE, s.clock.now())).toBe('cart_currency=CAD');
   });
 });

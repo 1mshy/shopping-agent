@@ -116,6 +116,10 @@ export interface PageFacts {
    * SVG), in document order, at most `HTML_LIMITS.switchChoices`.
    */
   readonly switchChoices: readonly SwitchChoice[];
+  /** The first `<body>`'s class attribute, as written. */
+  readonly bodyClass: string | null;
+  /** A script or link the page loads from WooCommerce's plugin directory (`/wp-content/plugins/woocommerce/`). */
+  readonly wooCommerceAsset: boolean;
   readonly storefrontTrust: StorefrontTrustSignals | null;
   readonly magentoInit: boolean;
   readonly shopifyPredictiveSearch: boolean | null;
@@ -158,6 +162,8 @@ const EMPTY: PageFacts = {
   refused: null,
   baseHref: null,
   switchChoices: [],
+  bodyClass: null,
+  wooCommerceAsset: false,
   storefrontTrust: null,
   magentoInit: false,
   shopifyPredictiveSearch: null,
@@ -259,6 +265,8 @@ const CODE_VALUE = /^[A-Z]{3}$/;
 const CODE_PARAM = /[?&][^=&#]*=[A-Z]{3}(?=[&#]|$)/;
 /** Longer hrefs are not tested: a switch is a short link, and the test stays linear in practice. */
 const MAX_SWITCH_HREF = 2048;
+/** Where WooCommerce's own scripts and styles are served from on a WordPress site. */
+const WOOCOMMERCE_ASSETS = '/wp-content/plugins/woocommerce/';
 
 /** One control of a form, in tree order: a fixed pair, or the form's one select with its options. */
 type FormPart =
@@ -271,7 +279,9 @@ type FormPart =
  * with anything else to fill (a text field, a checkbox, a second select, a multiple select, a
  * textarea): a switch asks nothing but the choice. Disabled controls and options are not
  * submitted (HTML form submission), and buttons only send when they are the submitter, so they are
- * left out. Template content and SVG are not walked. Bounded by `HTML_LIMITS.formNodes` and the
+ * left out; but a form with a submitter that changes the method (`formmethod` other than get) or
+ * the action (`formaction`) is no GET switch at all. Template content and SVG are not walked.
+ * Bounded by `HTML_LIMITS.formNodes` and the
  * page's form budget (`HTML_LIMITS.formNodesTotal`), apart from the text budget, so forms never
  * make a page unreadable: a form past either bound gives nothing.
  */
@@ -292,8 +302,19 @@ function formChoices(form: Element, spent: TextBudget): SwitchChoice[] {
     if (tag === 'fieldset' && attr(node, 'disabled') !== null) continue;
     const name = attr(node, 'name');
     const enabled = attr(node, 'disabled') === null && name !== null && name !== '';
+    const type = (attr(node, 'type') ?? (tag === 'button' ? 'submit' : 'text'))
+      .trim()
+      .toLowerCase();
+    const submitter =
+      (tag === 'button' && type === 'submit') ||
+      (tag === 'input' && (type === 'submit' || type === 'image'));
+    if (submitter) {
+      const method = attr(node, 'formmethod')?.trim().toLowerCase();
+      if (attr(node, 'formaction') !== null || (method !== undefined && method !== 'get')) {
+        return [];
+      }
+    }
     if (tag === 'input') {
-      const type = (attr(node, 'type') ?? 'text').trim().toLowerCase();
       if (!enabled || ['submit', 'image', 'reset', 'button'].includes(type)) continue;
       if (type !== 'hidden') return [];
       parts.push({ kind: 'pair', name, value: attr(node, 'value') ?? '' });
@@ -363,6 +384,8 @@ function readFacts(text: string, storefront?: URL): PageFacts {
   let itemsDropped = 0;
   const switchChoices: SwitchChoice[] = [];
   const formSpent: TextBudget = { left: HTML_LIMITS.formNodesTotal };
+  let bodyClass: string | null = null;
+  let wooCommerceAsset = false;
   let visited = 0;
   const spent: TextBudget = { left: HTML_LIMITS.textNodes };
 
@@ -412,6 +435,11 @@ function readFacts(text: string, storefront?: URL): PageFacts {
           }
         }
       }
+    }
+    if (tag === 'body' && bodyClass === null && !inert) bodyClass = attr(node, 'class');
+    if (!wooCommerceAsset && !inert && (tag === 'script' || tag === 'link')) {
+      const source = attr(node, tag === 'script' ? 'src' : 'href');
+      if (source?.includes(WOOCOMMERCE_ASSETS)) wooCommerceAsset = true;
     }
     if (tag === 'html' && htmlLang === null) htmlLang = attr(node, 'lang');
     if (tag === 'title' && title === null) title = textOf(node, 500, spent);
@@ -513,6 +541,8 @@ function readFacts(text: string, storefront?: URL): PageFacts {
     refused: null,
     baseHref,
     switchChoices,
+    bodyClass,
+    wooCommerceAsset,
     storefrontTrust: storefront ? inspectStorefront(doc, storefront, baseHref) : null,
     magentoInit,
     shopifyPredictiveSearch,

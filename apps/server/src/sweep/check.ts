@@ -42,6 +42,7 @@ import {
   type VariantsSeen,
 } from '@agentic-dasher/shared';
 import {
+  createSteeringMemory,
   type EndpointReader,
   type ListingReadResult,
   type Market,
@@ -49,6 +50,7 @@ import {
   type ReaderContext,
   type ReadRequest,
   readListing,
+  type SteeringMemory,
   shopifyReader,
   wooReader,
 } from '@agentic-dasher/sources';
@@ -159,6 +161,21 @@ export interface CheckOptions {
 }
 
 const inFlight = new WeakMap<Database, Set<number>>();
+
+/**
+ * Failed currency steers held per database (S§5.2 "Currency steering", review of PR 55 L2), in
+ * process memory: a restart forgets them, and each held store is asked once more after one.
+ */
+const steeringMemories = new WeakMap<Database, SteeringMemory>();
+
+function steeringMemory(db: Database): SteeringMemory {
+  let memory = steeringMemories.get(db);
+  if (memory === undefined) {
+    memory = createSteeringMemory();
+    steeringMemories.set(db, memory);
+  }
+  return memory;
+}
 
 const PLATFORM_READERS_BY_NAME: readonly (readonly [EndpointReader, StorePlatform])[] = [
   [shopifyReader, 'shopify'],
@@ -311,6 +328,9 @@ async function runCheck(
   const context: ReaderContext = {
     get: async (request) => {
       const result: FetcherResult = await bound(request);
+      // A currency steering request (optional) never fails the read: the listing takes no
+      // schedule and the store no directory evidence from it (review of PR 55, L1 and L2).
+      if (request.optional === true) return result;
       if (result.outcome.kind === 'ok' && result.response !== null) {
         const received = URL.parse(result.response.finalUrl);
         const origin =
@@ -331,9 +351,11 @@ async function runCheck(
       return result;
     },
     now,
+    steering: steeringMemory(db),
   };
   const { listing, store } = claim;
   const baseCurrency = ListingCurrency.safeParse(store.baseCurrency);
+  const listingCurrency = ListingCurrency.safeParse(listing.currency);
   const request: ReadRequest = {
     url: listing.urlCanonical,
     market,
@@ -345,6 +367,8 @@ async function runCheck(
       locale: null,
     },
     variant: selectorOf(listing),
+    // Currency belongs to the listing (S§2.2): a read is steered to the currency it adopted.
+    listingCurrency: listingCurrency.success ? listingCurrency.data : 'unknown',
   };
   const readers =
     deps.endpointReaders ??

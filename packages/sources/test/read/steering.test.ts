@@ -1,16 +1,15 @@
-// Currency steering of a page read (the owner's ruling of 2026-11-29, S§2.3, S§5.2 "Currency
-// steering"): a store that states another currency than the desired one, and offers its own
-// same-origin switch to the desired one, is steered through that switch, and the steered read
-// stands only when the steered page states the desired currency itself. No network: every answer
-// is scripted. The canakit page is the real one, cut (fixtures/canakit-pi5-8gb-switch.html); its
-// CAD answer is hand-written (the real CAD page was never read), so its figure is no evidence of
-// canakit's CAD price.
+// Currency steering of a page read (the owner's rulings of 2026-11-29, S§2.3, S§5.2 "Currency
+// steering"; "proven billing only"): a store's own switch found on a page is detected and recorded,
+// but a steered price is accepted only on a platform answer stating the currency the store bills
+// in, and page markup is no such answer. No page-switch kind has one, so a page switch is never
+// asked: the read keeps the store's own currency and says why. No network: every answer is
+// scripted. The canakit page is the real one, cut (fixtures/canakit-pi5-8gb-switch.html); its CAD
+// answer is hand-written (the real CAD page was never read).
 import type { PageResult } from '@agentic-dasher/fetch';
-import type { FetchOutcome } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import type { Market, ReaderContext, ReadRequest } from '../../src/read/contract.ts';
 import { readListing } from '../../src/read/ladder.ts';
-import { declaredCurrencies, desiredCurrency, findCurrencySwitch } from '../../src/read/steer.ts';
+import { desiredCurrency, findCurrencySwitch } from '../../src/read/steer.ts';
 import { CA, fixture, page, request } from '../structured/helpers.ts';
 
 const CANAKIT = 'https://www.canakit.com/raspberry-pi-5-8gb.html';
@@ -60,13 +59,13 @@ const ok = (html: string, finalUrl: string): PageResult => ({
   outcome: { kind: 'ok', rung: 'http' },
   response: page(html, finalUrl),
 });
-const failed = (outcome: FetchOutcome): PageResult => ({ outcome, response: null });
 
 /** The switch answers with the store's redirect target, a page that sets the cookie. */
 const switched = ok(
   '<!DOCTYPE html><html><head><title>CanaKit</title></head><body></body></html>',
   'https://www.canakit.com/',
 );
+const SWITCH_USD = 'https://www.canakit.com/Common/System/SwitchCurrency.aspx?cid=USD';
 
 describe('desiredCurrency', () => {
   it("is the market's currency until the user sets one", () => {
@@ -84,7 +83,7 @@ describe('findCurrencySwitch: detected from the page, never guessed', () => {
     expect(findCurrencySwitch(page(USD_PAGE, CANAKIT), 'USD', 'CAD')).toEqual({
       kind: 'found',
       url: SWITCH_CAD,
-      via: 'switch_link',
+      element: 'link',
     });
   });
 
@@ -123,7 +122,7 @@ describe('findCurrencySwitch: detected from the page, never guessed', () => {
     ).toEqual({
       kind: 'found',
       url: 'https://www.canakit.com/switch?x=1&cid=CAD',
-      via: 'switch_link',
+      element: 'link',
     });
   });
 
@@ -143,7 +142,7 @@ describe('findCurrencySwitch: detected from the page, never guessed', () => {
     }
     expect(
       findCurrencySwitch(page(links('https://www.canakit.com'), CANAKIT), 'USD', 'CAD'),
-    ).toEqual({ kind: 'found', url: 'https://www.canakit.com/s?cid=CAD', via: 'switch_link' });
+    ).toEqual({ kind: 'found', url: 'https://www.canakit.com/s?cid=CAD', element: 'link' });
   });
 
   it('the value must be exactly the ISO code: "cad", "CAD " and "CADX" are not CAD', () => {
@@ -159,7 +158,7 @@ describe('findCurrencySwitch: detected from the page, never guessed', () => {
     expect(findCurrencySwitch(page(own, CANAKIT), 'USD', 'CAD')).toEqual({
       kind: 'found',
       url: 'https://www.canakit.com/Common/s?cid=CAD',
-      via: 'switch_link',
+      element: 'link',
     });
     const away = `<html><head><base href="https://cdn.example/"></head><body>${body}</body></html>`;
     expect(findCurrencySwitch(page(away, CANAKIT), 'USD', 'CAD')).toEqual({ kind: 'none' });
@@ -170,7 +169,7 @@ describe('findCurrencySwitch: detected from the page, never guessed', () => {
     expect(findCurrencySwitch(page(twice, CANAKIT), 'USD', 'CAD')).toEqual({
       kind: 'found',
       url: 'https://www.canakit.com/s?cid=CAD',
-      via: 'switch_link',
+      element: 'link',
     });
     const two = `<html><body><a href="/s?cid=USD">US</a><a href="/s?cid=CAD">CA</a><a href="/t?cur=USD">US</a><a href="/t?cur=CAD">CA</a></body></html>`;
     expect(findCurrencySwitch(page(two, CANAKIT), 'USD', 'CAD')).toEqual({
@@ -189,7 +188,7 @@ describe('findCurrencySwitch: detected from the page, never guessed', () => {
     expect(findCurrencySwitch(page(html, CANAKIT), 'USD', 'CAD')).toEqual({
       kind: 'found',
       url: 'https://www.canakit.com/currency?return=%2Fp&cur=CAD',
-      via: 'switch_form',
+      element: 'form',
     });
   });
 
@@ -200,7 +199,7 @@ describe('findCurrencySwitch: detected from the page, never guessed', () => {
     expect(findCurrencySwitch(page(html, CANAKIT), 'USD', 'CAD')).toEqual({
       kind: 'found',
       url: 'https://www.canakit.com/s?cid=CAD',
-      via: 'switch_form',
+      element: 'form',
     });
   });
 
@@ -247,56 +246,94 @@ describe('findCurrencySwitch: bounded on a hostile page', () => {
     const form = `<form action="/s"><select name="cid"><option> USD </option><option>CAD</option></select></form>`;
     expect(
       findCurrencySwitch(page(`<html><body>${form}</body></html>`, CANAKIT), 'USD', 'CAD'),
-    ).toEqual({ kind: 'found', url: 'https://www.canakit.com/s?cid=CAD', via: 'switch_form' });
+    ).toEqual({ kind: 'found', url: 'https://www.canakit.com/s?cid=CAD', element: 'form' });
   });
 });
 
-describe('declaredCurrencies', () => {
-  it('collects what the markup declares: OpenGraph, JSON-LD priceCurrency, microdata priceCurrency', () => {
-    const html = `<html><head><meta property="og:price:currency" content="cad"><script type="application/ld+json">{"@type":"Product","offers":[{"@type":"Offer","price":"1","priceCurrency":"CAD"},{"@type":"Offer","priceCurrency":"USD"}]}</script></head><body><div itemscope itemtype="https://schema.org/Offer"><meta itemprop="priceCurrency" content="EUR"></div></body></html>`;
-    expect([...declaredCurrencies(page(html, CANAKIT))].sort()).toEqual(['CAD', 'EUR', 'USD']);
-    expect(declaredCurrencies(page('<html><body>$5</body></html>', CANAKIT))).toEqual([]);
+describe('findCurrencySwitch: a form submitted another way is no GET switch (review of PR 55, L5)', () => {
+  it('a GET form whose submit button posts, or names its own action, is not a switch', () => {
+    const select =
+      '<select name="cur"><option value="USD">US</option><option value="CAD">CA</option></select>';
+    for (const button of [
+      '<button formmethod="post">Go</button>',
+      '<button type="submit" formaction="/elsewhere">Go</button>',
+      '<input type="submit" formmethod="POST" value="Go">',
+      '<input type="image" formaction="/x" src="/go.png" alt="Go">',
+    ]) {
+      const html = `<html><body><form action="/s">${select}${button}</form></body></html>`;
+      expect(findCurrencySwitch(page(html, CANAKIT), 'USD', 'CAD')).toEqual({ kind: 'none' });
+    }
+  });
+
+  it('a submit button that says get, or a plain button, leaves the GET switch as it is', () => {
+    const select =
+      '<select name="cur"><option value="USD">US</option><option value="CAD">CA</option></select>';
+    for (const button of [
+      '<button formmethod="get">Go</button>',
+      '<button type="button" formaction="/x">Menu</button>',
+      '<input type="submit" value="Go">',
+    ]) {
+      const html = `<html><body><form action="/s">${select}${button}</form></body></html>`;
+      expect(findCurrencySwitch(page(html, CANAKIT), 'USD', 'CAD')).toEqual({
+        kind: 'found',
+        url: 'https://www.canakit.com/s?cur=CAD',
+        element: 'form',
+      });
+    }
   });
 });
 
-describe('readListing: a page read steered through the store’s own switch', () => {
-  it('canakit: USD with a switch to CAD → the switch, then the page again, read in CAD', async () => {
+/** The canakit page with its header switch replaced by `html`. */
+const withSwitch = (html: string) => USD_PAGE.replace(/<header[\s\S]*<\/header>/, html);
+/** The reviewer's osCommerce and Zen Cart currency boxes (GET forms, prices from admin rates). */
+const OSCOMMERCE_BOXES = [
+  '<form name="currencies" action="https://www.canakit.com/index.php" method="get"><select name="currency" onchange="this.form.submit();"><option value="USD" selected>US Dollar</option><option value="CAD">Canadian Dollar</option></select><input type="hidden" name="products_id" value="42"></form>',
+  '<form name="currencies_form" action="index.php?main_page=index" method="get"><select name="currency"><option value="USD">US</option><option value="CAD">CA</option></select><input type="hidden" name="main_page" value="product_info"><input type="hidden" name="products_id" value="42"></form>',
+];
+const WOO_LINKS =
+  '<a href="/product/pi5/?currency=USD">USD</a><a href="/product/pi5/?currency=CAD">CAD</a>';
+/** WooCommerce pages without the generator tag (security plugins drop it), WOOCS-style links. */
+const WOO_PAGES = [
+  withSwitch('').replace(
+    '<body class="handheld-toolbar-enabled">',
+    `<body class="product-template-default single-product woocommerce woocommerce-page">${WOO_LINKS}`,
+  ),
+  withSwitch(WOO_LINKS).replace(
+    '</head>',
+    '<link rel="stylesheet" href="/wp-content/plugins/woocommerce/assets/css/woocommerce.css"></head>',
+  ),
+  withSwitch(WOO_LINKS).replace(
+    '</head>',
+    '<script src="https://www.canakit.com/wp-content/plugins/woocommerce/assets/js/frontend/cart-fragments.min.js"></script></head>',
+  ),
+];
+
+describe('readListing: a page switch is recorded, never asked (owner ruling 2026-11-29, proven billing only)', () => {
+  it('canakit: a same-origin switch whose CAD page would declare CAD in its markup ends unproven_billing; nothing more is asked', async () => {
+    // Even were the switch asked, the CAD page proves only what it displays (og:price:currency),
+    // not what the store bills in: markup is not billing evidence.
     const ctx = context({
       [CANAKIT]: [ok(USD_PAGE, CANAKIT), ok(CAD_PAGE, CANAKIT)],
       [SWITCH_CAD]: [switched],
     });
     const result = await readListing(request(CANAKIT), [], ctx);
-    expect(ctx.calls).toEqual([
-      { url: CANAKIT, rung: 'http' },
-      { url: SWITCH_CAD, rung: 'http', referer: CANAKIT },
-      { url: CANAKIT, rung: 'http' },
-    ]);
+    expect(ctx.calls).toEqual([{ url: CANAKIT, rung: 'http' }]);
     expect(result.kind).toBe('read');
     if (result.kind !== 'read') return;
-    expect(result.read).toMatchObject({
-      method: 'opengraph',
-      rung: 'http',
-      currency: 'CAD',
-      sticker: 23995,
-      candidates: [{ method: 'opengraph', confidence: 0.5, value: '239.95' }],
-      steering: {
-        desired: 'CAD',
-        stated: 'USD',
-        outcome: 'steered',
-        via: 'switch_link',
-        url: SWITCH_CAD,
-      },
+    expect(result.read).toMatchObject({ method: 'opengraph', currency: 'USD', sticker: 17500 });
+    expect(result.read.steering).toEqual({
+      target: 'CAD',
+      stated: 'USD',
+      outcome: 'unproven_billing',
+      via: 'page_switch',
+      element: 'link',
+      url: SWITCH_CAD,
+      detail: expect.stringContaining('bills in'),
     });
-    // What stands is the steered page's reading: the USD figure is not among its candidates.
-    expect(result.candidates.map((c) => c.value)).toEqual(['239.95']);
-    expect(result.methods.map((m) => [m.method, m.outcome.kind])).toEqual([
-      ['json_ld', 'not_applicable'],
-      ['microdata', 'not_applicable'],
-      ['opengraph', 'read'],
-    ]);
+    expect(result.candidates.map((c) => c.value)).toEqual(['175.00']);
   });
 
-  it('a read already in the desired currency is not steered, and asks nothing more', async () => {
+  it('a read already in the target currency is not steered, and asks nothing more', async () => {
     const ctx = context({ [CANAKIT]: [ok(CAD_PAGE, CANAKIT)] });
     const result = await readListing(request(CANAKIT), [], ctx);
     expect(ctx.calls).toHaveLength(1);
@@ -304,132 +341,52 @@ describe('readListing: a page read steered through the store’s own switch', ()
     expect(result.kind === 'read' && result.read.steering).toBeUndefined();
   });
 
-  it('the desired currency the market carries steers, not the market currency', async () => {
-    const SWITCH_USD = 'https://www.canakit.com/Common/System/SwitchCurrency.aspx?cid=USD';
-    const ctx = context({
-      [CANAKIT]: [ok(CAD_PAGE, CANAKIT), ok(USD_PAGE, CANAKIT)],
-      [SWITCH_USD]: [switched],
-    });
+  it('the desired currency the market carries is the target, not the market currency', async () => {
+    const ctx = context({ [CANAKIT]: [ok(CAD_PAGE, CANAKIT), ok(USD_PAGE, CANAKIT)] });
     const market: Market = { ...CA, desiredCurrency: 'USD' };
     const result = await readListing(request(CANAKIT, null, null, market), [], ctx);
-    expect(ctx.calls.map((c) => c.url)).toEqual([CANAKIT, SWITCH_USD, CANAKIT]);
+    expect(ctx.calls.map((c) => c.url)).toEqual([CANAKIT]);
     expect(result.kind === 'read' && [result.read.currency, result.read.sticker]).toEqual([
-      'USD',
-      17500,
+      'CAD',
+      23995,
     ]);
+    expect(result.kind === 'read' && result.read.steering).toMatchObject({
+      target: 'USD',
+      stated: 'CAD',
+      outcome: 'unproven_billing',
+      url: SWITCH_USD,
+    });
   });
 
   it('no switch on the page: the store keeps its own currency, and the read says why', async () => {
-    const html = USD_PAGE.replace(/<header[\s\S]*<\/header>/, '');
-    const ctx = context({ [CANAKIT]: [ok(html, CANAKIT)] });
+    const ctx = context({ [CANAKIT]: [ok(withSwitch(''), CANAKIT)] });
     const result = await readListing(request(CANAKIT), [], ctx);
     expect(ctx.calls).toHaveLength(1);
     expect(result.kind).toBe('read');
     if (result.kind !== 'read') return;
     expect(result.read).toMatchObject({ currency: 'USD', sticker: 17500 });
     expect(result.read.steering).toMatchObject({
-      desired: 'CAD',
+      target: 'CAD',
       stated: 'USD',
       outcome: 'no_switch',
       via: null,
+      element: null,
       url: null,
     });
   });
 
-  it('robots refuses the switch (canakit disallows it): the USD read stands, steering failed', async () => {
-    const ctx = context({
-      [CANAKIT]: [ok(USD_PAGE, CANAKIT)],
-      [SWITCH_CAD]: [failed({ kind: 'refused_by_policy', rung: 'http', reason: 'robots' })],
-    });
-    const result = await readListing(request(CANAKIT), [], ctx);
-    expect(ctx.calls.map((c) => c.url)).toEqual([CANAKIT, SWITCH_CAD]);
-    expect(result.kind).toBe('read');
-    if (result.kind !== 'read') return;
-    expect(result.read).toMatchObject({ currency: 'USD', sticker: 17500 });
-    expect(result.read.steering).toMatchObject({ outcome: 'failed', via: 'switch_link' });
-    expect(result.read.steering?.detail).toContain('refused_by_policy');
-    expect(result.read.steering?.detail).toContain('robots');
-  });
-
-  it('a switch that throws, walls or 404s leaves the USD read standing', async () => {
-    for (const answer of [
-      failed({ kind: 'wall', rung: 'http', vendor: 'cloudflare', mode: 'challenge' }),
-      failed({ kind: 'refused_by_policy', rung: 'http', reason: 'budget' }),
-      {
-        outcome: { kind: 'not_found', rung: 'http' },
-        response: page('gone', SWITCH_CAD, 404),
-      } as PageResult,
-    ]) {
-      const ctx = context({ [CANAKIT]: [ok(USD_PAGE, CANAKIT)], [SWITCH_CAD]: [answer] });
-      const result = await readListing(request(CANAKIT), [], ctx);
-      expect(result.kind === 'read' && result.read.currency).toBe('USD');
-      expect(result.kind === 'read' && result.read.steering?.outcome).toBe('failed');
-    }
-    const throwing: ReaderContext = {
-      async get(req) {
-        if (req.url === SWITCH_CAD) throw new Error('boom');
-        return ok(USD_PAGE, CANAKIT);
-      },
-      now: () => 0,
-    };
-    const result = await readListing(request(CANAKIT), [], throwing);
-    expect(result.kind === 'read' && result.read.currency).toBe('USD');
-    expect(result.kind === 'read' && result.read.steering?.outcome).toBe('failed');
-  });
-
-  it('the switch does not take (the page is USD again): the USD read stands, never relabelled', async () => {
-    const ctx = context({
-      [CANAKIT]: [ok(USD_PAGE, CANAKIT), ok(USD_PAGE, CANAKIT)],
-      [SWITCH_CAD]: [switched],
-    });
-    const result = await readListing(request(CANAKIT), [], ctx);
-    expect(ctx.calls).toHaveLength(3);
-    expect(result.kind).toBe('read');
-    if (result.kind !== 'read') return;
-    expect(result.read).toMatchObject({ currency: 'USD', sticker: 17500 });
-    expect(result.read.steering).toMatchObject({ outcome: 'failed' });
-    expect(result.read.steering?.detail).toContain('USD');
-  });
-
-  it('the steered page must state CAD itself: a CAD read from the locale with no declaration does not count', async () => {
-    // A bare "$" on a page whose hreflang says en-CA reads as CAD by the store's country, but the
-    // page declares no currency: that is the reader's inference, not the store stating CAD.
-    const inferred = `<!DOCTYPE html><html lang="en"><head><title>Pi</title><link rel="alternate" hreflang="en-CA" href="${CANAKIT}"><meta property="og:price:amount" content="$239.95"></head><body></body></html>`;
-    const ctx = context({
-      [CANAKIT]: [ok(USD_PAGE, CANAKIT), ok(inferred, CANAKIT)],
-      [SWITCH_CAD]: [switched],
-    });
-    const result = await readListing(request(CANAKIT), [], ctx);
-    expect(result.kind).toBe('read');
-    if (result.kind !== 'read') return;
-    expect(result.read).toMatchObject({ currency: 'USD', sticker: 17500 });
-    expect(result.read.steering).toMatchObject({ outcome: 'failed' });
-  });
-
-  it('a steered page that declares CAD and another currency is not taken', async () => {
-    const mixed = CAD_PAGE.replace(
-      '</head>',
-      '<script type="application/ld+json">{"@type":"Offer","priceCurrency":"USD"}</script></head>',
+  it('two different switches to CAD: unproven_billing as well, naming neither', async () => {
+    const two = withSwitch(
+      '<a href="/s?cid=USD">US</a><a href="/s?cid=CAD">CA</a><a href="/t?cur=USD">US</a><a href="/t?cur=CAD">CA</a>',
     );
-    const ctx = context({
-      [CANAKIT]: [ok(USD_PAGE, CANAKIT), ok(mixed, CANAKIT)],
-      [SWITCH_CAD]: [switched],
-    });
+    const ctx = context({ [CANAKIT]: [ok(two, CANAKIT)] });
     const result = await readListing(request(CANAKIT), [], ctx);
-    expect(result.kind === 'read' && result.read.currency).toBe('USD');
-    expect(result.kind === 'read' && result.read.steering?.outcome).toBe('failed');
-  });
-
-  it('a steered page that fails or does not read leaves the USD read standing', async () => {
-    for (const second of [
-      failed({ kind: 'network_error', rung: 'http', code: 'ECONNRESET' }),
-      ok('<html><head><title>x</title></head><body></body></html>', CANAKIT),
-    ]) {
-      const ctx = context({ [CANAKIT]: [ok(USD_PAGE, CANAKIT), second], [SWITCH_CAD]: [switched] });
-      const result = await readListing(request(CANAKIT), [], ctx);
-      expect(result.kind === 'read' && result.read.currency).toBe('USD');
-      expect(result.kind === 'read' && result.read.steering?.outcome).toBe('failed');
-    }
+    expect(ctx.calls).toHaveLength(1);
+    expect(result.kind === 'read' && result.read.steering).toMatchObject({
+      outcome: 'unproven_billing',
+      via: 'page_switch',
+      url: null,
+    });
   });
 
   it('no steering for a read of unknown currency or a failed read', async () => {
@@ -449,8 +406,52 @@ describe('readListing: a page read steered through the store’s own switch', ()
     expect(ctx2.calls).toHaveLength(1);
     expect(failedRead.kind).toBe('failed');
   });
+});
 
-  it('a WooCommerce or Magento store’s switcher is left alone: it shows a conversion', async () => {
+describe('readListing: switchers that convert are not used (review of PR 55, H1; ruling 2026-11-29)', () => {
+  it('the reviewer’s osCommerce and Zen Cart currency boxes are recorded as such and not used', async () => {
+    for (const box of OSCOMMERCE_BOXES) {
+      const html = withSwitch(box);
+      const found = findCurrencySwitch(page(html, CANAKIT), 'USD', 'CAD');
+      expect(found.kind).toBe('found');
+      if (found.kind !== 'found') continue;
+      const ctx = context({
+        [CANAKIT]: [ok(html, CANAKIT), ok(CAD_PAGE, CANAKIT)],
+        [found.url]: [switched],
+      });
+      const result = await readListing(request(CANAKIT), [], ctx);
+      expect(ctx.calls).toHaveLength(1);
+      expect(result.kind === 'read' && [result.read.currency, result.read.sticker]).toEqual([
+        'USD',
+        17500,
+      ]);
+      expect(result.kind === 'read' && result.read.steering).toMatchObject({
+        outcome: 'not_used',
+        via: 'oscommerce',
+        element: 'form',
+        url: found.url,
+      });
+    }
+  });
+
+  it('a WooCommerce page without the generator tag (body class, plugin assets) is a WooCommerce switch, not used', async () => {
+    for (const html of WOO_PAGES) {
+      const ctx = context({
+        [CANAKIT]: [ok(html, CANAKIT), ok(CAD_PAGE, CANAKIT)],
+        'https://www.canakit.com/product/pi5/?currency=CAD': [switched],
+      });
+      const result = await readListing(request(CANAKIT), [], ctx);
+      expect(ctx.calls).toHaveLength(1);
+      expect(result.kind === 'read' && result.read.currency).toBe('USD');
+      expect(result.kind === 'read' && result.read.steering).toMatchObject({
+        outcome: 'not_used',
+        via: 'woo_plugin',
+        element: 'link',
+      });
+    }
+  });
+
+  it('a WooCommerce generator tag, a Magento page or a store the directory calls woo or magento: not used', async () => {
     const woo = USD_PAGE.replace(
       '</head>',
       '<meta name="generator" content="WooCommerce 9.4.2" /></head>',
@@ -459,26 +460,61 @@ describe('readListing: a page read steered through the store’s own switch', ()
       '</head>',
       '<script type="text/x-magento-init">{}</script></head>',
     );
-    const cases: [string, ReadRequest][] = [
-      [woo, request(CANAKIT)],
-      [magento, request(CANAKIT)],
-      [
-        USD_PAGE,
-        request(CANAKIT, null, {
-          platform: 'woo',
-          marketPrefix: '',
-          country: null,
-          baseCurrency: 'unknown',
-          locale: null,
-        }),
-      ],
+    const hints = (platform: 'woo' | 'magento') => ({
+      platform,
+      marketPrefix: '',
+      country: null,
+      baseCurrency: 'unknown' as const,
+      locale: null,
+    });
+    const cases: [string, ReadRequest, string][] = [
+      [woo, request(CANAKIT), 'woo_plugin'],
+      [magento, request(CANAKIT), 'magento'],
+      [USD_PAGE, request(CANAKIT, null, hints('woo')), 'woo_plugin'],
+      [USD_PAGE, request(CANAKIT, null, hints('magento')), 'magento'],
     ];
-    for (const [html, req] of cases) {
+    for (const [html, req, via] of cases) {
       const ctx = context({ [CANAKIT]: [ok(html, CANAKIT)], [SWITCH_CAD]: [switched] });
       const result = await readListing(req, [], ctx);
       expect(ctx.calls).toHaveLength(1);
       expect(result.kind === 'read' && result.read.currency).toBe('USD');
-      expect(result.kind === 'read' && result.read.steering?.outcome).toBe('no_switch');
+      expect(result.kind === 'read' && result.read.steering).toMatchObject({
+        outcome: 'not_used',
+        via,
+      });
     }
+  });
+});
+
+describe('readListing: a read is steered to its listing’s own currency (review of PR 55, H2)', () => {
+  const usdListing: ReadRequest = { ...request(CANAKIT), listingCurrency: 'USD' };
+
+  it('a listing that adopted USD keeps reading USD: its USD page is not steered at all', async () => {
+    const ctx = context({ [CANAKIT]: [ok(USD_PAGE, CANAKIT)], [SWITCH_CAD]: [switched] });
+    const result = await readListing(usdListing, [], ctx);
+    expect(ctx.calls.map((c) => c.url)).toEqual([CANAKIT]);
+    expect(result.kind === 'read' && [result.read.currency, result.read.sticker]).toEqual([
+      'USD',
+      17500,
+    ]);
+    expect(result.kind === 'read' && result.read.steering).toBeUndefined();
+  });
+
+  it('a listing that adopted USD, on a page now stating CAD, has USD as its target (and it stays unproven)', async () => {
+    const ctx = context({ [CANAKIT]: [ok(CAD_PAGE, CANAKIT)], [SWITCH_USD]: [switched] });
+    const result = await readListing(usdListing, [], ctx);
+    expect(ctx.calls.map((c) => c.url)).toEqual([CANAKIT]);
+    expect(result.kind === 'read' && result.read.steering).toMatchObject({
+      target: 'USD',
+      stated: 'CAD',
+      outcome: 'unproven_billing',
+      url: SWITCH_USD,
+    });
+  });
+
+  it('a listing with no currency yet (unknown) has the desired currency as its target', async () => {
+    const ctx = context({ [CANAKIT]: [ok(USD_PAGE, CANAKIT)] });
+    const result = await readListing({ ...request(CANAKIT), listingCurrency: 'unknown' }, [], ctx);
+    expect(result.kind === 'read' && result.read.steering?.target).toBe('CAD');
   });
 });

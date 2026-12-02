@@ -302,7 +302,7 @@ describe('shopifyReader.read: currency', () => {
     // The cookie answered the currency: no follow-up. The one more request is the steering to the
     // market's CAD (S§5.2 "Currency steering"), which this store does not answer: JPY stands.
     expect(sent.map((s) => s.url)).toEqual([`${AVIOT}.js`, `${AVIOT}.js?currency=CAD`]);
-    expect(read.steering).toMatchObject({ desired: 'CAD', stated: 'JPY', outcome: 'failed' });
+    expect(read.steering).toMatchObject({ target: 'CAD', stated: 'JPY', outcome: 'failed' });
   });
 
   it('with no cookie, the .json view states the currency beside a price that agrees with .js', async () => {

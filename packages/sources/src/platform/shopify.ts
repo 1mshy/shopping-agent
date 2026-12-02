@@ -37,13 +37,23 @@
 // with the figures as candidates. A Markets presentment price is the shop's own price for that
 // market, not a conversion (owner's ruling of 2026-11-23).
 //
-// Steering (S§5.2 "Currency steering", the owner's ruling of 2026-11-29). A read whose stated
-// currency is known and is not the desired one (`desiredCurrency`: the market's, until the user
-// sets one) is made once more with Shopify's own `?currency=<desired>` on the same `.js`, `.json`
-// and `/cart.js` URLs, under the same market prefix and with the same evidence rules. That read
-// stands only when Shopify then states the desired currency; any other end (another currency, no
-// statement, a refusal, another market) leaves the first read standing, with `steering` saying why.
-// Never a relabel: the figure is always the one Shopify answered beside the currency it stated.
+// Steering (S§5.2 "Currency steering", the owner's rulings of 2026-11-29: "add functionality to
+// dynamically set the currency", then "proven billing only"). A read whose stated currency is known
+// and is not its target (`targetCurrency`: the listing's own currency, else the desired one) is
+// made once more with Shopify's own `?currency=<target>` on the same `.js`, `.json` and `/cart.js`
+// URLs, under the same market prefix and with the same evidence rules: a platform answer, which is
+// the billing evidence the ruling asks for. That read stands only when Shopify then states the
+// target currency; any other end leaves the first read standing, with `steering` saying why. Never
+// a relabel: the figure is always the one Shopify answered beside the currency it stated.
+// - The steered requests carry a cookie session of their own (empty), marked optional: what
+//   `?currency=` sets (`cart_currency`) never reaches the host's shared session, so no other
+//   listing's read, and no later read of this one, sees it (review of PR 55, H2).
+// - Never under another market's locale prefix than the user's (`/en-us/…` for a CA user, the
+//   directory's pinned prefix aside): that market's price list shown in the target currency is a
+//   conversion (`other_market`, review L3).
+// - A steer that did not take for a lasting reason is held for that store, prefix and currency
+//   (`ReaderContext.steering`, `STEERING_HOLD_MS`); a passing one (a 429, a 5xx, a network error,
+//   the budget) is asked again next time (review L2).
 //
 // Variants. The selector's variant, else the one `?variant=` names. With neither and several
 // variants, the plain product by default (S§5.2, the owner's rulings of 2026-11-29): the cheapest
@@ -54,17 +64,27 @@
 // option-named parameter) or a competing variant's price does not read: `variant_not_found`, as
 // before. The read names the variant priced and every variant by its id, so the caller can pin it.
 import { marketResultUrl, minorUnitExponent } from '@agentic-dasher/core';
-import type { MinorUnitCurrency, RawCandidate } from '@agentic-dasher/shared';
+import { CookieJars } from '@agentic-dasher/fetch';
+import type { FetchOutcome, MinorUnitCurrency, RawCandidate } from '@agentic-dasher/shared';
 import type {
   CurrencySteering,
   EndpointReader,
+  ListingRead,
   ReaderContext,
   ReaderOutcome,
   ReadRequest,
   ReadVariants,
   VariantSelector,
 } from '../read/contract.ts';
-import { desiredCurrency } from '../read/steer.ts';
+import {
+  clip,
+  iso,
+  outcomeText,
+  passingFailure,
+  STEERING_HOLD_MS,
+  steeringKey,
+  targetCurrency,
+} from '../read/steer.ts';
 import { urlNamesVariant } from '../structured/urls.ts';
 import {
   type Amount,
@@ -465,53 +485,124 @@ function withCurrency(urls: Endpoints, code: MinorUnitCurrency): Endpoints {
 }
 
 /**
+ * True when the read's locale prefix names a country (`/en-us`) other than the user's market's.
+ * The directory's pinned prefix is the user's market's by construction; a language alone (`/fr`)
+ * names no country.
+ */
+function otherMarketPrefix(prefix: string, request: ReadRequest): boolean {
+  const pinned = request.store?.marketPrefix;
+  if (prefix === '' || (typeof pinned === 'string' && prefix === pinned.toLowerCase()))
+    return false;
+  const country = prefix.slice(1).split('-')[1];
+  return country !== undefined && country.toUpperCase() !== request.market.country.toUpperCase();
+}
+
+/**
  * One read of the product, through the `.js` (and the currency follow-ups) of `urls`; then, when
- * the platform states a known currency other than the desired one, the same read once more under
- * `?currency=<desired>`, which stands only when Shopify then states the desired currency itself
- * (S§5.2 "Currency steering", the owner's ruling of 2026-11-29). A Markets presentment price is the
- * shop's own price for that market (owner's ruling of 2026-11-23); the market prefix is kept, and
- * an answer redirected to another market is refused as before. Otherwise the first read stands,
- * in the currency Shopify stated, with `steering` saying why.
+ * the platform states a known currency other than the read's target, the same read once more
+ * under `?currency=<target>` (see the header).
  */
 async function read(request: ReadRequest, context: ReaderContext): Promise<ReaderOutcome> {
   const parsed = parseShopifyProductUrl(request.url);
   if (parsed === null) return notApplicable();
   const urls = endpoints(parsed, request);
   const first = await readFrom(request, context, parsed, urls);
-  const desired = desiredCurrency(request);
   if (first.kind !== 'read') return first;
+  const target = targetCurrency(request);
   const stated = first.read.currency;
-  if (stated === 'unknown' || stated === desired) return first;
+  if (stated === 'unknown' || stated === target) return first;
+  const steered = await steer(request, context, parsed, urls, target, stated);
+  return { kind: 'read', read: { ...(steered.read ?? first.read), steering: steered.steering } };
+}
 
-  const steeredUrls = withCurrency(urls, desired);
-  const steering = (outcome: 'steered' | 'failed', detail: string): CurrencySteering => ({
-    desired,
+/** The steering of a Shopify read: the steered read when it stands, and what happened. */
+async function steer(
+  request: ReadRequest,
+  context: ReaderContext,
+  parsed: ShopifyProductUrl,
+  urls: Endpoints,
+  target: MinorUnitCurrency,
+  stated: MinorUnitCurrency,
+): Promise<{ readonly read: ListingRead | null; readonly steering: CurrencySteering }> {
+  const steeredUrls = withCurrency(urls, target);
+  const steering = (
+    outcome: CurrencySteering['outcome'],
+    url: string | null,
+    detail: string,
+  ): CurrencySteering => ({
+    target,
     stated,
     outcome,
-    via: 'shopify_currency',
-    url: steeredUrls.product,
-    detail,
+    via: 'shopify_markets',
+    element: 'query_parameter',
+    url,
+    detail: clip(detail),
   });
-  const second = await readFrom(request, context, parsed, steeredUrls);
-  if (second.kind === 'read' && second.read.currency === desired) {
+  const kept = (outcome: CurrencySteering['outcome'], url: string | null, detail: string) => ({
+    read: null,
+    steering: steering(outcome, url, detail),
+  });
+
+  const product = new URL(urls.product);
+  const prefix = pathPrefix(product.pathname);
+  if (otherMarketPrefix(prefix, request)) {
+    return kept(
+      'other_market',
+      null,
+      `the read is under ${prefix}, another market than the user's (${request.market.country}): ?currency=${target} there would show that market's prices in ${target}; not asked`,
+    );
+  }
+  const key = steeringKey(`${product.origin}${prefix}`, target);
+  const held = context.steering?.held(key, context.now()) ?? null;
+  if (held !== null) {
+    return kept(
+      'held',
+      steeredUrls.product,
+      `not asked: on ${iso(held.at)} ${held.detail}; held until ${iso(held.at + STEERING_HOLD_MS)}`,
+    );
+  }
+
+  // The steered requests: a session of their own, optional (the read does not depend on them).
+  const session = new CookieJars();
+  const outcomes: FetchOutcome[] = [];
+  const steeringContext: ReaderContext = {
+    get: async (r) => {
+      const result = await context.get({ ...r, session, optional: true });
+      outcomes.push(result.outcome);
+      return result;
+    },
+    now: () => context.now(),
+  };
+  const second = await readFrom(request, steeringContext, parsed, steeredUrls);
+  if (second.kind === 'read' && second.read.currency === target) {
     return {
-      kind: 'read',
-      read: {
-        ...second.read,
-        steering: steering('steered', `Shopify states ${desired} under ?currency=${desired}`),
-      },
+      read: second.read,
+      steering: steering(
+        'steered',
+        steeredUrls.product,
+        `Shopify states ${target} under ?currency=${target}`,
+      ),
     };
   }
+  const asked = `the .js under ?currency=${target}`;
+  // `readFrom` asks the steered `.js` first: its outcome, when it did not answer.
+  const answered = outcomes[0];
   const why =
-    second.kind === 'read'
-      ? `Shopify still states ${second.read.currency} under ?currency=${desired}`
-      : second.kind === 'no_read'
-        ? `the .js under ?currency=${desired} did not read: ${second.reason}: ${second.detail}`
-        : `the .js under ?currency=${desired} answered nothing of its kind`;
-  return {
-    kind: 'read',
-    read: { ...first.read, steering: steering('failed', why.slice(0, 300)) },
-  };
+    answered !== undefined && answered.kind !== 'ok'
+      ? `${asked} ended ${outcomeText(answered)}`
+      : second.kind === 'read'
+        ? second.read.currency === 'unknown'
+          ? `Shopify states no currency under ?currency=${target}`
+          : `Shopify still states ${second.read.currency} under ?currency=${target}`
+        : second.kind === 'no_read'
+          ? `${asked} did not read: ${second.reason}: ${second.detail}`
+          : `${asked} answered no Shopify product`;
+  // A request that may answer next time (a 429, a 5xx, the budget, a throw) holds nothing.
+  const passing =
+    outcomes.some((o) => o.kind !== 'ok' && passingFailure(o)) ||
+    (second.kind === 'no_read' && second.fetch !== null && passingFailure(second.fetch));
+  if (!passing) context.steering?.remember(key, context.now(), clip(why));
+  return kept('failed', steeredUrls.product, why);
 }
 
 async function readFrom(

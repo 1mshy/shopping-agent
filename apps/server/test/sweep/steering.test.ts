@@ -1,17 +1,35 @@
-// Currency steering through the sweep (S§5.2 "Currency steering", S§5.8 Intake): the real reader
-// ladder behind checkListing, on a scripted fetcher. The pages are hand-written in the shape of
-// canakit.com's (og tags, the store's own `SwitchCurrency.aspx?cid=` links); the CAD figure is
-// invented. What the listing does with a steered read:
-// - a listing with no currency yet adopts the steered read's (S§5.8: from the first real read);
-// - a listing that already adopted another currency keeps it, and the steered read is stored in its
-//   own currency as a mismatch, never compared and never rewriting history (S§2.2, PR 49).
-import type { Fetcher, FetcherRequest, FetcherResult } from '@agentic-dasher/fetch';
+// Currency steering through the sweep (S§5.2 "Currency steering", S§5.8 Intake; the owner's
+// rulings of 2026-11-29, "proven billing only"). The real reader ladder behind checkListing, on
+// scripted fetchers that keep cookies the way the real one does (packages/fetch: one shared jar per
+// host, unless a request brings a session of its own). Two hand-written stores; every figure is
+// invented:
+// - a page store in canakit.com's shape (og tags, its own `SwitchCurrency.aspx?cid=` links, a `cid`
+//   cookie that picks the currency). Its switch proves nothing about billing, so it is never asked
+//   and its listings keep the store's own currency (review of PR 55, H1 and M1);
+// - a Shopify store whose `.js` answers in the currency `?currency=` names, else the one its
+//   `cart_currency` cookie holds, else USD, and states it in `cart_currency`. A listing is steered
+//   to its own adopted currency, else the desired one, and no listing's read sees what another
+//   listing's steering set (H2); a store that never takes the currency is not asked again for a
+//   while (L2).
+// And checkListing's own handling of an optional steering request (L1, L2), on scripted reads.
+import { schema } from '@agentic-dasher/db';
+import {
+  CookieJars,
+  type Fetcher,
+  type FetcherRequest,
+  type FetcherResult,
+} from '@agentic-dasher/fetch';
+import { shopifyReader } from '@agentic-dasher/sources';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { ReadListingFn } from '../../src/sweep/check.ts';
 import { checkListing, type SweepDeps } from '../../src/sweep/index.ts';
 import type { SweepLogRecord } from '../../src/sweep/log.ts';
 import {
   CA,
   Clock,
+  checkRow,
+  depsOf,
   eventsOf,
   follow,
   insertListing,
@@ -20,60 +38,11 @@ import {
   listingRow,
   MIN,
   observationsOf,
+  readOf,
+  storeRow,
   TempDb,
   watchRow,
 } from './harness.ts';
-
-const PAGE = 'https://www.canakit.com/raspberry-pi-5-8gb.html';
-const SWITCH_CAD = 'https://www.canakit.com/Common/System/SwitchCurrency.aspx?cid=CAD';
-
-const html = (amount: string, currency: string) => `<!DOCTYPE html><html lang="en"><head>
-<title>Raspberry Pi 5 8GB</title>
-<meta property="og:title" content="Raspberry Pi 5 8GB" />
-<meta property="og:type" content="product" />
-<meta property="og:price:amount" content="${amount}" />
-<meta property="og:price:currency" content="${currency}" />
-</head><body><ul>
-<li><a href="/Common/System/SwitchCurrency.aspx?cid=USD">United States</a></li>
-<li><a href="/Common/System/SwitchCurrency.aspx?cid=CAD">Canada</a></li>
-</ul></body></html>`;
-
-const USD = html('175.00', 'USD');
-const CAD = html('239.95', 'CAD');
-
-/** Answers each URL from its list in turn and records what was asked. */
-function scripted(routes: Record<string, string[]>): Fetcher & { calls: FetcherRequest[] } {
-  const calls: FetcherRequest[] = [];
-  return {
-    calls,
-    async get(request): Promise<FetcherResult> {
-      calls.push(request);
-      const body = routes[request.url]?.shift();
-      if (body === undefined) {
-        return {
-          outcome: { kind: 'not_found', rung: request.rung },
-          response: null,
-          robots: null,
-          closedUntil: null,
-        };
-      }
-      return {
-        outcome: { kind: 'ok', rung: request.rung },
-        response: {
-          status: 200,
-          finalUrl: request.url === SWITCH_CAD ? 'https://www.canakit.com/' : request.url,
-          headers: { 'content-type': 'text/html; charset=utf-8' },
-          setCookies: [],
-          contentType: 'text/html; charset=utf-8',
-          body: new TextEncoder().encode(body),
-          text: body,
-        },
-        robots: null,
-        closedUntil: null,
-      };
-    },
-  };
-}
 
 let tmp: TempDb;
 let clock: Clock;
@@ -86,16 +55,100 @@ beforeEach(() => {
 });
 afterEach(() => tmp.dispose());
 
-function setup(currency: 'USD' | 'unknown') {
-  const storeId = insertStore(tmp.db, { host: 'www.canakit.com', platform: 'unknown' });
-  const listingId = insertListing(tmp.db, clock, { storeId, url: PAGE, currency });
+type Answer = FetcherResult['outcome'];
+
+function answer(
+  request: FetcherRequest,
+  body: string,
+  options: { finalUrl?: string; setCookies?: string[]; contentType?: string } = {},
+): FetcherResult {
+  const contentType = options.contentType ?? 'text/html; charset=utf-8';
+  return {
+    outcome: { kind: 'ok', rung: request.rung },
+    response: {
+      status: 200,
+      finalUrl: options.finalUrl ?? request.url,
+      headers: { 'content-type': contentType },
+      setCookies: options.setCookies ?? [],
+      contentType,
+      body: new TextEncoder().encode(body),
+      text: body,
+    },
+    robots: null,
+    closedUntil: null,
+  };
+}
+
+const refused = (outcome: Answer): FetcherResult => ({
+  outcome,
+  response: null,
+  robots: null,
+  closedUntil: null,
+});
+
+/** The jar a request's cookies come from and go to: its own session, else the host's shared one. */
+function jarOf(request: FetcherRequest, shared: CookieJars) {
+  const session = (request as { session?: CookieJars }).session ?? shared;
+  return session.jar(new URL(request.url).hostname);
+}
+
+function watched(url: string, currency: 'USD' | 'unknown', storeId: number) {
+  const listingId = insertListing(tmp.db, clock, { storeId, url, currency });
   const watchId = insertWatch(tmp.db, clock);
   follow(tmp.db, watchId, listingId);
   return { listingId, watchId };
 }
 
-/** The real ladder (no platform readers: the page path) on the scripted fetcher. */
-function deps(fetcher: Fetcher): SweepDeps {
+async function sweep(deps: SweepDeps, listingId: number) {
+  clock.advance(30 * MIN);
+  return checkListing(deps, listingId, { force: true });
+}
+
+// --- The page store ------------------------------------------------------------------------------
+
+const CANAKIT = 'https://www.canakit.com';
+const PAGE = `${CANAKIT}/raspberry-pi-5-8gb.html`;
+const SWITCH = '/Common/System/SwitchCurrency.aspx';
+
+const html = (amount: string, currency: string | null) => `<!DOCTYPE html>
+<html lang="en"><head>
+<title>Raspberry Pi 5 8GB</title>
+<link rel="alternate" hreflang="en-CA" href="${PAGE}" />
+<meta property="og:title" content="Raspberry Pi 5 8GB" />
+<meta property="og:type" content="product" />
+<meta property="og:price:amount" content="${amount}" />
+${currency === null ? '' : `<meta property="og:price:currency" content="${currency}" />`}
+</head><body><ul>
+<li><a href="${SWITCH}?cid=USD">United States</a></li>
+<li><a href="${SWITCH}?cid=CAD">Canada</a></li>
+</ul></body></html>`;
+
+const USD_PAGE = html('175.00', 'USD');
+/** The CAD page states no currency of its own: only the hreflang says Canada (review M1). */
+const UNDECLARED_CAD_PAGE = html('$239.95', null);
+
+/** The page store: its page is in the `cid` the request's jar holds (USD with none). */
+function pageStore() {
+  const shared = new CookieJars();
+  const calls: FetcherRequest[] = [];
+  const fetcher: Fetcher = {
+    async get(request) {
+      calls.push(request);
+      const jar = jarOf(request, shared);
+      const url = new URL(request.url);
+      if (url.pathname === SWITCH) {
+        jar.store([`cid=${url.searchParams.get('cid')}; path=/`], request.url, clock.now());
+        return answer(request, '<html><body>home</body></html>', { finalUrl: `${CANAKIT}/` });
+      }
+      const cid = /(?:^|; )cid=([A-Z]{3})/.exec(jar.header(request.url, clock.now()) ?? '')?.[1];
+      if (cid === undefined) jar.store(['cid=USD; path=/'], request.url, clock.now());
+      return answer(request, cid === 'CAD' ? UNDECLARED_CAD_PAGE : USD_PAGE);
+    },
+  };
+  return { fetcher, calls, shared };
+}
+
+function pageDeps(fetcher: Fetcher): SweepDeps {
   return {
     db: tmp.db,
     fetcher,
@@ -106,75 +159,216 @@ function deps(fetcher: Fetcher): SweepDeps {
   };
 }
 
-describe('the sweep with currency steering', () => {
-  it('a new listing is read through the store’s switch and adopts the currency the store then states', async () => {
-    const { listingId, watchId } = setup('unknown');
-    const fetcher = scripted({ [PAGE]: [USD, CAD], [SWITCH_CAD]: [''] });
-    const r = await checkListing(deps(fetcher), listingId, { force: true });
+describe('the sweep and a page store’s own switch (proven billing only)', () => {
+  it('a new listing reads once, keeps the store’s USD, and the switch is never asked', async () => {
+    const storeId = insertStore(tmp.db, { host: 'www.canakit.com', platform: 'unknown' });
+    const { listingId, watchId } = watched(PAGE, 'unknown', storeId);
+    const store = pageStore();
+    const r = await sweep(pageDeps(store.fetcher), listingId);
     expect(r.outcome.kind).toBe('read');
-    // Three requests through the check's own bound fetcher: each under the read's deadline and
-    // its request budget, as a product page (S§5.1).
-    expect(fetcher.calls.map((c) => [c.url, c.rung, c.pageKind, c.budget !== undefined])).toEqual([
-      [PAGE, 'http', 'product', true],
-      [SWITCH_CAD, 'http', 'product', true],
+    expect(store.calls.map((c) => [c.url, c.rung, c.pageKind, c.budget !== undefined])).toEqual([
       [PAGE, 'http', 'product', true],
     ]);
-    expect(fetcher.calls[1]?.referer).toBe(PAGE);
-    const obs = observationsOf(tmp.db, listingId);
-    expect(obs.map((o) => [o.currency, o.sticker, o.readPath])).toEqual([
-      ['CAD', 23_995, 'opengraph'],
-    ]);
-    // The stored candidates are the steered page's: the USD figure is not among them.
-    expect(obs[0]?.rawCandidates.map((c) => c.value)).toEqual(['239.95']);
-    expect(listingRow(tmp.db, listingId)?.currency).toBe('CAD');
-    expect(watchRow(tmp.db, watchId)?.currency).toBe('CAD');
-    expect(logs.filter((l) => l.event === 'currency_differs')).toHaveLength(0);
-  });
-
-  it('a listing that adopted USD keeps USD: the steered CAD read is a stored mismatch, never compared', async () => {
-    const { listingId, watchId } = setup('unknown');
-    // Before steering existed (or with the switch refused), the listing adopted USD.
-    const before = scripted({ [PAGE]: [USD] });
-    clock.advance(30 * MIN);
-    await checkListing(deps(before), listingId, { force: true });
-    expect(listingRow(tmp.db, listingId)?.currency).toBe('USD');
-
-    for (let i = 0; i < 2; i++) {
-      clock.advance(30 * MIN);
-      const fetcher = scripted({ [PAGE]: [USD, CAD], [SWITCH_CAD]: [''] });
-      const r = await checkListing(deps(fetcher), listingId, { force: true });
-      expect(r.outcome.kind).toBe('read');
-    }
     expect(observationsOf(tmp.db, listingId).map((o) => [o.currency, o.sticker])).toEqual([
       ['USD', 17_500],
-      ['CAD', 23_995],
-      ['CAD', 23_995],
     ]);
-    // The listing's currency and its USD history stand; nothing is converted or relabelled.
     expect(listingRow(tmp.db, listingId)?.currency).toBe('USD');
     expect(watchRow(tmp.db, watchId)?.currency).toBe('USD');
-    expect(logs.filter((l) => l.event === 'currency_differs')).toHaveLength(2);
-    expect(eventsOf(tmp.db)).toHaveLength(0);
   });
 
-  it('a switch robots disallows leaves the read in the store’s own currency, as before', async () => {
-    const { listingId } = setup('unknown');
-    const refusing: Fetcher & { calls: FetcherRequest[] } = scripted({ [PAGE]: [USD] });
-    const inner = refusing.get;
-    refusing.get = async (request) =>
-      request.url === SWITCH_CAD
-        ? {
-            outcome: { kind: 'refused_by_policy', rung: 'http', reason: 'robots' },
-            response: null,
-            robots: null,
-            closedUntil: null,
-          }
-        : inner(request);
-    const r = await checkListing(deps(refusing), listingId, { force: true });
-    expect(r.outcome.kind).toBe('read');
+  it('M1: two sweeps of a store whose CAD page would only be inferred from the locale both read USD', async () => {
+    const storeId = insertStore(tmp.db, { host: 'www.canakit.com', platform: 'unknown' });
+    const { listingId } = watched(PAGE, 'unknown', storeId);
+    const store = pageStore();
+    await sweep(pageDeps(store.fetcher), listingId);
+    await sweep(pageDeps(store.fetcher), listingId);
     expect(observationsOf(tmp.db, listingId).map((o) => [o.currency, o.sticker])).toEqual([
       ['USD', 17_500],
+      ['USD', 17_500],
     ]);
-    expect(listingRow(tmp.db, listingId)?.currency).toBe('USD');
+    expect(store.calls.filter((c) => c.url.includes(SWITCH))).toHaveLength(0);
+    expect(store.shared.jar('www.canakit.com').header(PAGE, clock.now())).toBe('cid=USD');
+  });
+});
+
+// --- The Shopify store ---------------------------------------------------------------------------
+
+const SHOP = 'https://shop.example.com';
+const PI5 = `${SHOP}/products/pi5`;
+const PI4 = `${SHOP}/products/pi4`;
+const PRICES: Record<string, number> = { USD: 17_500, CAD: 23_995, EUR: 16_000 };
+
+interface ShopOptions {
+  /** What `?currency=` answers instead of the steered product. */
+  readonly steeredAnswer?: Answer;
+  /** The store ignores `?currency=` and keeps the visitor's currency. */
+  readonly ignoresParameter?: boolean;
+}
+
+/**
+ * The Shopify store: a `.js` is in the currency `?currency=` names, else the visitor's
+ * `cart_currency` cookie, else USD; it states that currency in `cart_currency`.
+ */
+function shopifyStore(options: ShopOptions = {}) {
+  const shared = new CookieJars();
+  const calls: FetcherRequest[] = [];
+  const fetcher: Fetcher = {
+    async get(request) {
+      calls.push(request);
+      const url = new URL(request.url);
+      const asked = url.searchParams.get('currency');
+      if (asked !== null && options.steeredAnswer !== undefined) {
+        return refused(options.steeredAnswer);
+      }
+      if (!url.pathname.endsWith('.js')) {
+        return refused({ kind: 'not_found', rung: request.rung });
+      }
+      const jar = jarOf(request, shared);
+      const held = /(?:^|; )cart_currency=([A-Z]{3})/.exec(
+        jar.header(request.url, clock.now()) ?? '',
+      )?.[1];
+      const currency = (options.ignoresParameter ? null : asked) ?? held ?? 'USD';
+      const setCookies = [`cart_currency=${currency}; path=/`];
+      jar.store(setCookies, request.url, clock.now());
+      const price = PRICES[currency] ?? 0;
+      const id = url.pathname.includes('pi5') ? 5 : 4;
+      const body = JSON.stringify({
+        id,
+        title: `Raspberry Pi ${id}`,
+        variants: [{ id: id * 10, title: 'Default Title', price, available: true, sku: `PI${id}` }],
+      });
+      return answer(request, body, { setCookies, contentType: 'application/json; charset=utf-8' });
+    },
+  };
+  return { fetcher, calls, shared };
+}
+
+function shopDeps(fetcher: Fetcher): SweepDeps {
+  return { ...pageDeps(fetcher), endpointReaders: [shopifyReader] };
+}
+
+const cartCurrency = (jars: CookieJars) =>
+  /cart_currency=([A-Z]{3})/.exec(jars.jar('shop.example.com').header(PI5, clock.now()) ?? '')?.[1];
+
+describe('the sweep and Shopify steering (review of PR 55, H2 and L2)', () => {
+  it('H2: a listing that adopted USD keeps reading USD, however often another listing on the host is steered to CAD', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    // Its first read went unsteered (the store was rate limiting `?currency=`): it adopted USD.
+    const usd = watched(PI4, 'unknown', storeId);
+    const limited = shopifyStore({
+      steeredAnswer: { kind: 'rate_limited', rung: 'api', retryAfterMs: null },
+    });
+    await sweep(shopDeps(limited.fetcher), usd.listingId);
+    expect(listingRow(tmp.db, usd.listingId)?.currency).toBe('USD');
+
+    const store = shopifyStore();
+    const cad = watched(PI5, 'unknown', storeId);
+    for (let i = 0; i < 2; i++) {
+      await sweep(shopDeps(store.fetcher), cad.listingId);
+      await sweep(shopDeps(store.fetcher), usd.listingId);
+    }
+    expect(observationsOf(tmp.db, cad.listingId).map((o) => [o.currency, o.sticker])).toEqual([
+      ['CAD', 23_995],
+      ['CAD', 23_995],
+    ]);
+    expect(observationsOf(tmp.db, usd.listingId).map((o) => [o.currency, o.sticker])).toEqual([
+      ['USD', 17_500],
+      ['USD', 17_500],
+      ['USD', 17_500],
+    ]);
+    expect(listingRow(tmp.db, cad.listingId)?.currency).toBe('CAD');
+    expect(listingRow(tmp.db, usd.listingId)?.currency).toBe('USD');
+    expect(logs.filter((l) => l.event === 'currency_differs')).toHaveLength(0);
+    // The host's shared session never holds what steering set.
+    expect(cartCurrency(store.shared)).toBe('USD');
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+    // The USD listing asked nothing more than its .js; the CAD one its .js, then ?currency=CAD.
+    const usdCalls = store.calls.filter((c) => c.url.includes('pi4')).map((c) => c.url);
+    expect(usdCalls).toEqual([`${PI4}.js`, `${PI4}.js`]);
+  });
+
+  it('L2: a store that never takes ?currency=CAD is not asked again on the next sweep', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore({ ignoresParameter: true });
+    await sweep(shopDeps(store.fetcher), listingId);
+    await sweep(shopDeps(store.fetcher), listingId);
+    expect(store.calls.map((c) => c.url)).toEqual([
+      `${PI5}.js`,
+      `${PI5}.js?currency=CAD`,
+      `${PI5}.js`,
+    ]);
+    expect(observationsOf(tmp.db, listingId).map((o) => o.currency)).toEqual(['USD', 'USD']);
+  });
+});
+
+// --- checkListing's handling of an optional steering request ----------------------------------
+
+/** A fetcher answering by URL from a table; anything else is a 404. */
+function table(routes: Record<string, (request: FetcherRequest) => FetcherResult>): Fetcher {
+  return {
+    async get(request) {
+      const route = routes[request.url];
+      return route ? route(request) : refused({ kind: 'not_found', rung: request.rung });
+    },
+  };
+}
+
+describe('checkListing and an optional steering request (review of PR 55, L1 and L2)', () => {
+  it('L2: a 429 on an optional request does not delay the listing when the read stood', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const fetcher = table({
+      [`${PI5}.js?currency=CAD`]: () =>
+        refused({ kind: 'rate_limited', rung: 'api', retryAfterMs: 6 * 3600_000 }),
+    });
+    const read: ReadListingFn = async (_request, _readers, context) => {
+      await context.get({ url: `${PI5}.js?currency=CAD`, rung: 'api', optional: true });
+      return { kind: 'read', read: readOf(), methods: [], candidates: readOf().candidates };
+    };
+    const r = await sweep(depsOf(tmp, clock, read, logs, { fetcher }), listingId);
+    expect(r.outcome.kind).toBe('read');
+    expect(checkRow(tmp.db, listingId)?.nextCheckAt).toBe(
+      new Date(clock.ms + 30 * MIN).toISOString(),
+    );
+  });
+
+  it('L1: on a store with a market prefix, an optional request landing on / costs it no directory evidence', async () => {
+    const storeId = insertStore(tmp.db, { host: 'www.canakit.com', platform: 'unknown' });
+    tmp.db.orm
+      .update(schema.store)
+      .set({ marketPrefix: '/en-ca', isShop: 'unknown' })
+      .where(eq(schema.store.id, storeId))
+      .run();
+    const url = `${CANAKIT}/en-ca/raspberry-pi-5-8gb.html`;
+    const { listingId } = watched(url, 'unknown', storeId);
+    const fetcher = table({
+      [url]: (request) => answer(request, USD_PAGE),
+      [`${CANAKIT}${SWITCH}?cid=CAD`]: (request) =>
+        answer(request, '<html></html>', { finalUrl: `${CANAKIT}/` }),
+    });
+    const read: ReadListingFn = async (request, _readers, context) => {
+      await context.get({ url: request.url, rung: 'http' });
+      await context.get({ url: `${CANAKIT}${SWITCH}?cid=CAD`, rung: 'http', optional: true });
+      const r = readOf({ method: 'opengraph', rung: 'http', currency: 'USD', sticker: 17_500 });
+      return { kind: 'read', read: r, methods: [], candidates: r.candidates };
+    };
+    const r = await sweep(depsOf(tmp, clock, read, logs, { fetcher }), listingId);
+    expect(r.outcome.kind).toBe('read');
+    expect(storeRow(tmp.db, storeId)?.isShop).toBe('yes');
+  });
+
+  it('the read request carries the listing’s adopted currency (H2)', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com' });
+    const adopted = watched(PI5, 'USD', storeId);
+    const fresh = watched(PI4, 'unknown', storeId);
+    const seen: (string | undefined)[] = [];
+    const read: ReadListingFn = async (request) => {
+      seen.push(request.listingCurrency);
+      return { kind: 'read', read: readOf({ currency: 'USD' }), methods: [], candidates: [] };
+    };
+    await sweep(depsOf(tmp, clock, read, logs), adopted.listingId);
+    await sweep(depsOf(tmp, clock, read, logs), fresh.listingId);
+    expect(seen).toEqual(['USD', 'unknown']);
   });
 });

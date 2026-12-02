@@ -30,6 +30,7 @@ export {
   RANK,
 } from './read/decide.ts';
 export { type ListingReadResult, readListing } from './read/ladder.ts';
+export { createSteeringMemory, STEERING_HOLD_MS } from './read/steer.ts';
 export {
   CONFIDENCE,
   type DocumentReading,

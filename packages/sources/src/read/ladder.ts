@@ -30,10 +30,11 @@
 //    every method's figures are kept), and decide.ts picks the read or the refusal. They are given
 //    the read's time (`readAt`, from the context's clock unless the caller set it), which the
 //    default variant needs to tell a date of return from a past date (S§5.2).
-// 4. A read in a known currency other than the desired one is steered (steer.ts, S§5.2 "Currency
-//    steering"): through the page's own same-origin switch, then the page once more. The steered
-//    read stands only when it states the desired currency itself; otherwise the read of step 3
-//    stands. Either way `read.steering` says what happened. At most two more requests.
+// 4. A read in a known currency other than its target (the listing's own currency, else the desired
+//    one) gets `read.steering` (steer.ts, S§5.2 "Currency steering"): the page's own switch, if it
+//    offers one, is recorded and not asked. Under the owner's ruling of 2026-11-29 ("proven billing
+//    only") a steered price needs a platform answer stating the currency billed, and no page switch
+//    has one; the read of step 3 stands, in the store's own currency. No more requests.
 //
 // The browser rung (S§5.2 "→ browser (add-on)") is not here: it arrives with the browser add-on.
 //
@@ -42,7 +43,6 @@
 // observation (S§4.1), so its `candidates`, `reason`, `detail` and `fetch` are logged by the caller
 // as one structured log record of the failed read (with the listing and the time), which is where
 // S§5.2's "each read stores its candidate list" lands for a failed read. Nothing here logs.
-import type { PageResponse } from '@agentic-dasher/fetch';
 import type { FetchOutcome, RawCandidate } from '@agentic-dasher/shared';
 import { readJsonLd } from '../structured/jsonld.ts';
 import { readMicrodata } from '../structured/microdata.ts';
@@ -124,10 +124,7 @@ export function withoutUrlEcho(request: ReadRequest): ReadRequest {
   return { ...request, variant: empty ? null : next };
 }
 
-/**
- * Reads one listing through the ladder. Makes at most one page request beyond the endpoint readers'
- * own, and two more to steer the currency (step 4).
- */
+/** Reads one listing through the ladder. Makes at most one page request beyond the endpoint readers' own. */
 export async function readListing(
   asked: ReadRequest,
   endpointReaders: readonly EndpointReader[],
@@ -182,13 +179,11 @@ export async function readListing(
   // The document readers are pure: the read's time (for a stated date of return) is passed in.
   const timed: ReadRequest =
     request.readAt === undefined ? { ...request, readAt: context.now() } : request;
-  const readPage = (answer: PageResponse): MethodRecord[] =>
-    DOCUMENT_READERS.map(([method, read]) => {
-      const reading = read(timed, answer);
-      return { method, rung: 'http', outcome: reading.outcome, unconfirmed: reading.unconfirmed };
-    });
-  const endpointRecords = [...methods];
-  methods.push(...readPage(page));
+  const pageRecords: MethodRecord[] = DOCUMENT_READERS.map(([method, read]) => {
+    const reading = read(timed, page);
+    return { method, rung: 'http', outcome: reading.outcome, unconfirmed: reading.unconfirmed };
+  });
+  methods.push(...pageRecords);
   const decision = decide(methods);
   if (decision.kind === 'read') {
     const read = {
@@ -196,30 +191,10 @@ export async function readListing(
       candidates: decision.candidates.slice(0, MAX_READ_CANDIDATES),
     };
     // 4. Currency steering.
-    const steered = await steerPage({
-      request: timed,
-      page,
-      read,
-      context,
-      endpointRecords,
-      readPage,
-    });
-    if (steered?.kind === 'steered') {
-      const { decision: again, records, steering } = steered;
-      return {
-        kind: 'read',
-        read: {
-          ...again.read,
-          candidates: again.candidates.slice(0, MAX_READ_CANDIDATES),
-          steering,
-        },
-        methods: [...endpointRecords, ...records],
-        candidates: again.candidates,
-      };
-    }
+    const steering = steerPage({ request: timed, page, read });
     return {
       kind: 'read',
-      read: steered === null ? read : { ...read, steering: steered.steering },
+      read: steering === null ? read : { ...read, steering },
       methods,
       candidates: decision.candidates,
     };

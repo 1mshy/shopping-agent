@@ -1,62 +1,190 @@
-// Currency steering (S§5.2 "Currency steering", S§2.3; the owner's ruling of 2026-11-29: "The user
-// will eventually be able to set his desired currency. Add functionality to dynamically set the
-// currency on sites like these."). Model-free and deterministic. A read whose store states a known
-// currency other than the desired one is steered through the store's own switch, and the steered
-// read stands only when it states the desired currency itself. Nothing is ever converted or
-// relabelled: when steering does not take, the read keeps the currency the store stated, and
-// `ListingRead.steering` says why.
+// Currency steering (S§5.2 "Currency steering", S§2.3; the owner's rulings of 2026-11-29: "The
+// user will eventually be able to set his desired currency. Add functionality to dynamically set
+// the currency on sites like these." and, on the review of PR 55, "proven billing only"). Model-free
+// and deterministic. A read whose store states a known currency other than its target is steered
+// through the store's own switch only where a platform answer can then prove the store bills in the
+// target currency; page markup (`priceCurrency`, `og:price:currency`) proves only what a page
+// displays, and switchers that convert at the store's own rates rewrite it too. Nothing is ever
+// converted or relabelled: when steering does not take, the read keeps the currency the store
+// stated, and `ListingRead.steering` says why.
 //
-// The page switch, precisely (Shopify's `?currency=` is in platform/shopify.ts):
+// The rule, precisely:
 //
-// 1. Asked only of a page read (the ladder's step 3) in a known currency C other than the desired
-//    one D. A WooCommerce or Magento store (the directory's platform, the page's Magento init
-//    script, a WooCommerce generator tag) is left alone: their switchers show the base price
-//    converted at the admin's rates (Magento bills in its base currency), which S§2.3 refuses.
-// 2. Detected on the page itself, never guessed: a link shown on the page (not in a template or
-//    SVG), or one submission of a GET form (a select's option, or hidden fields), resolved against
-//    the document base, on the page's own origin (scheme, host and port; no user info), with one
-//    query parameter whose value is exactly D, as written. It is a switch only when the page also
-//    offers the same choice for C: the same origin and path and the same other parameters, that
-//    one parameter set to C (canakit: `SwitchCurrency.aspx?cid=USD` beside `?cid=CAD`). The same
-//    switch shown twice is one; two different switches to D are ambiguous and neither is followed.
-// 3. One GET of the switch on the `http` rung with the page as Referer, through the read's own
-//    `context.get`: guarded, paced, robots and the request budget apply, and the cookie it sets
-//    lands in the host's jar (packages/fetch, one jar per host). It must end `ok` on the page's
-//    origin (redirects are followed and re-checked by the guard).
-// 4. One more GET of the listing URL, read by the same document readers and decided with the
-//    endpoint readers' records as before. It stands only when it reads, its currency is D, and
-//    every currency the page's markup declares (OpenGraph and schema.org `priceCurrency`, in
-//    JSON-LD and microdata) is D: a D the reader inferred from the locale or the host is not the
-//    store stating it.
-// Any other end is `failed` and the first read stands. A page read in D, or in no known currency,
-// is not steered.
-import type { PageResponse, PageResult } from '@agentic-dasher/fetch';
+// 1. The target T is the currency the listing adopted (S§5.8), else the desired currency
+//    (`targetCurrency`): currency belongs to the listing (S§2.2), so a listing that adopted USD
+//    keeps reading USD, and a read already in T is not steered.
+// 2. Which switches are used, and on what evidence, is decided in one place (`acceptStoreSwitch`):
+//    - `shopify_markets`, Shopify's `?currency=T` on the `.js` (platform/shopify.ts): used, and the
+//      steered read stands only when Shopify's own answer states T (the `cart_currency` cookie on
+//      the steered response, else the `.json` view, else `/cart.js`, under the same market prefix);
+//    - `page_switch`, a store's own link or GET form found on a page: no page-switch kind has a
+//      documented platform answer (a cart or checkout JSON the platform serves) that would state
+//      the currency billed after the switch, so it could never be proven. It is recorded and not
+//      asked (`unproven_billing`): no request, and nothing left in any session;
+//    - `woo_plugin`, `magento`, `oscommerce`: not used (`not_used`); they show the base price
+//      converted at the admin's rates, and some only display it.
+// 3. A page switch is detected from the page itself, never guessed (`findCurrencySwitch`): a link
+//    shown on the page (not in a template or SVG), or one submission of a GET form (a select's
+//    option, or hidden fields; never a form whose submit button posts or names its own action),
+//    resolved against the document base, on the page's own origin (scheme, host and port; no user
+//    info), with one query parameter whose value is exactly T, as written, beside the same choice
+//    for the stated currency C (canakit: `SwitchCurrency.aspx?cid=USD` beside `?cid=CAD`). Its kind
+//    (`switchKind`): a WooCommerce page (the directory's platform, the generator tag, the
+//    `woocommerce` body class, assets from WooCommerce's plugin directory) or a Magento one (the
+//    platform, a Magento init script) gives its switch that kind; a switch carrying osCommerce's
+//    or Zen Cart's own parameters is `oscommerce`; any other is `page_switch`.
+// 4. A Shopify steer that did not take for a lasting reason is held for `STEERING_HOLD_MS` per
+//    store, market prefix and T (`SteeringMemory`, kept by the caller); a passing one (a 429, a
+//    5xx, a network error, the budget, a host still closed) is not.
+import type { PageResponse } from '@agentic-dasher/fetch';
 import type { FetchOutcome, MinorUnitCurrency } from '@agentic-dasher/shared';
 import { type PageFacts, pageFacts } from '../structured/html.ts';
-import { JsonNumber, type JsonValue, parseLenientJson } from '../structured/json.ts';
-import type { CurrencySteering, ListingRead, ReaderContext, ReadRequest } from './contract.ts';
-import { type Decision, decide, type MethodRecord } from './decide.ts';
+import type {
+  CurrencySteering,
+  ListingRead,
+  ReadRequest,
+  SteeringMemory,
+  StoreSwitchKind,
+} from './contract.ts';
 
-/** The currency reads are steered to: the market's desired currency, else its currency. */
+/** The currency the user wants prices in: the market's desired currency, else its currency. */
 export function desiredCurrency(request: ReadRequest): MinorUnitCurrency {
   return request.market.desiredCurrency ?? request.market.currency;
 }
 
+/**
+ * The currency a read is steered to: the listing's adopted currency when it has one (currency
+ * belongs to the listing, S§2.2), else the desired currency.
+ */
+export function targetCurrency(request: ReadRequest): MinorUnitCurrency {
+  const own = request.listingCurrency;
+  return own !== undefined && own !== 'unknown' ? own : desiredCurrency(request);
+}
+
+export const STORE_SWITCH_KINDS: readonly StoreSwitchKind[] = [
+  'shopify_markets',
+  'page_switch',
+  'woo_plugin',
+  'magento',
+  'oscommerce',
+];
+
+/**
+ * What a switch of this kind needs before a steered price is accepted (the owner's ruling of
+ * 2026-11-29, "proven billing only": accept a steered price only on evidence that the store bills
+ * in that currency, not merely displays it). The one place the trust decision lives.
+ * - `platform_answer`: followed; the steered read stands only when the platform's own answer
+ *   states the target currency (Shopify Markets: presentment prices are the shop's own, ruling of
+ *   2026-11-23).
+ * - `unproven`: no platform answer is known that could prove billing after this switch; it is
+ *   recorded and not asked.
+ * - `not_used`: a switcher that converts at the admin's rates (some only display); never asked.
+ */
+export function acceptStoreSwitch(
+  kind: StoreSwitchKind,
+): 'platform_answer' | 'unproven' | 'not_used' {
+  switch (kind) {
+    case 'shopify_markets':
+      return 'platform_answer';
+    case 'page_switch':
+      return 'unproven';
+    case 'woo_plugin':
+    case 'magento':
+    case 'oscommerce':
+      return 'not_used';
+  }
+}
+
+/**
+ * How long a steer that did not take is held before the store is asked again. Seven days; the
+ * owner is being asked, so it is one constant.
+ */
+export const STEERING_HOLD_MS = 7 * 24 * 3600_000;
+const MEMORY_LIMIT = 10_000;
+
+/**
+ * A steering memory in process memory: at most `limit` entries, the oldest dropped first. A
+ * restart forgets it, so each held store is asked once more after one.
+ */
+export function createSteeringMemory(limit = MEMORY_LIMIT): SteeringMemory {
+  const entries = new Map<string, { at: number; detail: string }>();
+  return {
+    held(key, now) {
+      const entry = entries.get(key);
+      if (entry === undefined) return null;
+      if (now - entry.at >= STEERING_HOLD_MS || now < entry.at) {
+        entries.delete(key);
+        return null;
+      }
+      return entry;
+    },
+    remember(key, at, detail) {
+      entries.delete(key);
+      entries.set(key, { at, detail });
+      while (entries.size > limit) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+  };
+}
+
+/** The memory key of a store's market (origin and market prefix) and a target currency. */
+export function steeringKey(market: string, target: MinorUnitCurrency): string {
+  return `${market} ${target}`;
+}
+
+/**
+ * True when a failed steering request says nothing lasting about the store: it may answer next
+ * time. A refusal by robots.txt, a wall, a 404 or an answer that did not take are lasting.
+ */
+export function passingFailure(outcome: FetchOutcome): boolean {
+  switch (outcome.kind) {
+    case 'rate_limited':
+    case 'server_error':
+    case 'network_error':
+    case 'empty':
+      return true;
+    case 'refused_by_policy':
+      return outcome.reason === 'budget' || outcome.reason === 'host_limit';
+    default:
+      return false;
+  }
+}
+
+/** A fetch outcome in a few words, for a steering detail. */
+export function outcomeText(outcome: FetchOutcome): string {
+  switch (outcome.kind) {
+    case 'refused_by_policy':
+      return `refused_by_policy (${outcome.reason})`;
+    case 'network_error':
+      return `network_error (${outcome.code})`;
+    case 'wall':
+      return `wall (${outcome.vendor ?? 'unknown'}, ${outcome.mode})`;
+    default:
+      return outcome.kind;
+  }
+}
+
+export function iso(ms: number): string {
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : String(ms);
+}
+
+const MAX_DETAIL = 300;
+
+export function clip(text: string): string {
+  return text.length > MAX_DETAIL ? `${text.slice(0, MAX_DETAIL - 1)}…` : text;
+}
+
 export type SwitchSearch =
-  | { readonly kind: 'found'; readonly url: string; readonly via: 'switch_link' | 'switch_form' }
+  | { readonly kind: 'found'; readonly url: string; readonly element: 'link' | 'form' }
   | { readonly kind: 'none' }
   | { readonly kind: 'ambiguous'; readonly urls: readonly string[] };
 
-const MAX_DETAIL = 300;
 /** A switch is a short URL: longer ones, or ones with more parameters, are not compared. */
 const MAX_SWITCH_URL = 2048;
 const MAX_SWITCH_PARAMS = 20;
-/** JSON-LD values walked looking for `priceCurrency`, over all blocks of a page. */
-const DECLARED_NODES = 300_000;
-
-function clip(text: string): string {
-  return text.length > MAX_DETAIL ? `${text.slice(0, MAX_DETAIL - 1)}…` : text;
-}
 
 /** Orders name-value pairs by name, then value, a left-out value (null) first. */
 function byPair(
@@ -77,7 +205,7 @@ function httpUrl(raw: string, base?: URL): URL | null {
 }
 
 /**
- * The page's own switch from `current` to `desired` (step 2 above), or none, or several. Pure: it
+ * The page's own switch from `current` to `desired` (step 3 above), or none, or several. Pure: it
  * reads the page and follows nothing.
  */
 export function findCurrencySwitch(
@@ -93,7 +221,7 @@ export function findCurrencySwitch(
   // The choices that differ only in one parameter's value share a key: origin, path and every
   // other parameter, sorted, with that parameter's value left out.
   const groups = new Map<string, { fromCurrent: boolean; toDesired: number[] }>();
-  const targets: { url: string; via: 'switch_link' | 'switch_form' }[] = [];
+  const targets: { url: string; element: 'link' | 'form' }[] = [];
   for (const choice of facts.switchChoices) {
     const url = httpUrl(choice.target, base);
     if (url === null) continue;
@@ -118,7 +246,7 @@ export function findCurrencySwitch(
       if (value === current) group.fromCurrent = true;
       else {
         group.toDesired.push(targets.length);
-        targets.push({ url: url.href, via: choice.via === 'link' ? 'switch_link' : 'switch_form' });
+        targets.push({ url: url.href, element: choice.via });
       }
     });
   }
@@ -126,7 +254,7 @@ export function findCurrencySwitch(
     .filter((g) => g.fromCurrent)
     .flatMap((g) => g.toDesired)
     .sort((a, b) => a - b);
-  const found: { url: string; via: 'switch_link' | 'switch_form' }[] = [];
+  const found: { url: string; element: 'link' | 'form' }[] = [];
   for (const i of order) {
     const target = targets[i];
     if (target !== undefined && !found.some((f) => f.url === target.url)) found.push(target);
@@ -134,196 +262,108 @@ export function findCurrencySwitch(
   const [first] = found;
   if (first === undefined) return { kind: 'none' };
   if (found.length > 1) return { kind: 'ambiguous', urls: found.map((f) => f.url) };
-  return { kind: 'found', url: first.url, via: first.via };
+  return { kind: 'found', url: first.url, element: first.element };
 }
 
-function collectPriceCurrency(root: JsonValue, out: Set<string>, budget: { left: number }): void {
-  const stack: JsonValue[] = [root];
-  while (stack.length > 0 && budget.left > 0) {
-    budget.left -= 1;
-    const value = stack.pop() as JsonValue;
-    if (Array.isArray(value)) {
-      for (const v of value) stack.push(v);
-    } else if (value !== null && typeof value === 'object' && !(value instanceof JsonNumber)) {
-      for (const key of Object.keys(value)) {
-        const v = value[key] as JsonValue;
-        if (key === 'priceCurrency') {
-          for (const c of Array.isArray(v) ? v : [v]) if (typeof c === 'string') add(out, c);
-        } else if (v !== null && typeof v === 'object') stack.push(v);
-      }
-    }
+/** The platform a page's switcher belongs to, when it is one whose switchers are told apart. */
+function platformKind(request: ReadRequest, facts: PageFacts): StoreSwitchKind | null {
+  const platform = request.store?.platform;
+  const classes = (facts.bodyClass ?? '').split(/\s+/);
+  if (
+    platform === 'woo' ||
+    facts.wooCommerceAsset ||
+    classes.includes('woocommerce') ||
+    classes.includes('woocommerce-page') ||
+    facts.metas.some((m) => m.key === 'generator' && /^woocommerce\b/i.test(m.content.trim()))
+  ) {
+    return 'woo_plugin';
   }
+  if (platform === 'magento' || facts.magentoInit) return 'magento';
+  return null;
 }
 
-function add(out: Set<string>, code: string): void {
-  const trimmed = code.trim().toUpperCase();
-  if (trimmed !== '') out.add(trimmed);
+/** A switch kind in words, for a steering detail. */
+const KIND_TEXT: Readonly<Record<StoreSwitchKind, string>> = {
+  shopify_markets: "Shopify Markets' ?currency=",
+  page_switch: 'a currency switch of its own',
+  woo_plugin: 'a WooCommerce currency switcher',
+  magento: 'a Magento currency switcher',
+  oscommerce: 'an osCommerce or Zen Cart currency box',
+};
+
+/** osCommerce's and Zen Cart's own parameters, which their currency box carries along. */
+const OSCOMMERCE_PARAMS = ['main_page', 'products_id', 'cPath', 'osCsid', 'zenid'];
+
+function switchKind(
+  request: ReadRequest,
+  facts: PageFacts,
+  urls: readonly string[],
+): StoreSwitchKind {
+  const platform = platformKind(request, facts);
+  if (platform !== null) return platform;
+  for (const raw of urls) {
+    const url = URL.parse(raw);
+    if (url !== null && OSCOMMERCE_PARAMS.some((p) => url.searchParams.has(p))) return 'oscommerce';
+  }
+  return 'page_switch';
 }
 
 /**
- * Every currency the page's markup declares for a price: OpenGraph `product:price:currency` and
- * `og:price:currency`, schema.org `priceCurrency` in JSON-LD, in microdata and in meta tags. Upper
- * case, distinct, in no particular order. Empty when the page declares none.
+ * The steering of a page read (see the header): what the page offers and why it is not asked.
+ * Null when there is nothing to steer: the read is in its target currency, or in no known
+ * currency. Pure: no page switch kind is asked (step 2), so this makes no request.
  */
-export function declaredCurrencies(page: PageResponse): readonly string[] {
-  const facts = pageFacts(page);
-  const out = new Set<string>();
-  for (const m of facts.metas) {
-    if (['product:price:currency', 'og:price:currency', 'pricecurrency'].includes(m.key)) {
-      add(out, m.content);
-    }
-  }
-  for (const item of facts.items) {
-    for (const v of item.props.priceCurrency ?? []) if (typeof v === 'string') add(out, v);
-  }
-  const budget = { left: DECLARED_NODES };
-  for (const block of facts.jsonLd) {
-    if (budget.left <= 0) break;
-    const parsed = parseLenientJson(block, { maxDepth: 64, maxNodes: budget.left });
-    if (!parsed.ok) continue;
-    collectPriceCurrency(parsed.value, out, budget);
-  }
-  return [...out];
-}
-
-/** Why the page's switcher is not followed, for a platform whose switchers convert; else null. */
-function leftAlone(request: ReadRequest, facts: PageFacts): string | null {
-  const platform = request.store?.platform;
-  const what =
-    platform === 'woo' || platform === 'magento'
-      ? `a ${platform === 'woo' ? 'WooCommerce' : 'Magento'} store`
-      : facts.magentoInit
-        ? 'a Magento page'
-        : facts.metas.some((m) => m.key === 'generator' && /^woocommerce\b/i.test(m.content.trim()))
-          ? 'a WooCommerce page'
-          : null;
-  return what === null
-    ? null
-    : `${what}: its currency switcher shows the base price converted at the admin's rates, not a price the store bills in; not followed`;
-}
-
-function outcomeText(outcome: FetchOutcome): string {
-  switch (outcome.kind) {
-    case 'refused_by_policy':
-      return `refused_by_policy (${outcome.reason})`;
-    case 'network_error':
-      return `network_error (${outcome.code})`;
-    case 'wall':
-      return `wall (${outcome.vendor ?? 'unknown'}, ${outcome.mode})`;
-    default:
-      return outcome.kind;
-  }
-}
-
-async function get(
-  context: ReaderContext,
-  request: Parameters<ReaderContext['get']>[0],
-): Promise<PageResult | null> {
-  try {
-    return await context.get(request);
-  } catch {
-    return null;
-  }
-}
-
-export interface PageSteerInput {
+export function steerPage(input: {
   readonly request: ReadRequest;
   /** The page the read came from. */
   readonly page: PageResponse;
   /** The read the ladder decided on that page. */
   readonly read: ListingRead;
-  readonly context: ReaderContext;
-  /** The endpoint readers' records: they take part in the steered page's decision as before. */
-  readonly endpointRecords: readonly MethodRecord[];
-  /** Reads a page with the document readers (the ladder's step 3). */
-  readonly readPage: (page: PageResponse) => readonly MethodRecord[];
-}
-
-export type PageSteerResult =
-  /** The first read stands; `steering` says why. */
-  | { readonly kind: 'kept'; readonly steering: CurrencySteering }
-  /** The steered page's read stands: its records and its decision. */
-  | {
-      readonly kind: 'steered';
-      readonly steering: CurrencySteering;
-      readonly records: readonly MethodRecord[];
-      readonly decision: Extract<Decision, { kind: 'read' }>;
-    };
-
-/**
- * Steers a page read to the desired currency (see the header). Null when there is nothing to steer:
- * the read is in the desired currency, or in no known currency. Never throws for a store's answer.
- */
-export async function steerPage(input: PageSteerInput): Promise<PageSteerResult | null> {
-  const { request, page, read, context } = input;
-  const desired = desiredCurrency(request);
+}): CurrencySteering | null {
+  const { request, page, read } = input;
+  const target = targetCurrency(request);
   const stated = read.currency;
-  if (stated === 'unknown' || stated === desired) return null;
-  const record = (
+  if (stated === 'unknown' || stated === target) return null;
+  const steering = (
     outcome: CurrencySteering['outcome'],
     via: CurrencySteering['via'],
+    element: CurrencySteering['element'],
     url: string | null,
     detail: string,
-  ): CurrencySteering => ({ desired, stated, outcome, via, url, detail: clip(detail) });
+  ): CurrencySteering => ({ target, stated, outcome, via, element, url, detail: clip(detail) });
 
-  const facts = pageFacts(page);
-  const left = leftAlone(request, facts);
-  if (left !== null) return { kind: 'kept', steering: record('no_switch', null, null, left) };
-  const found = findCurrencySwitch(page, stated, desired);
+  const found = findCurrencySwitch(page, stated, target);
   if (found.kind === 'none') {
-    const detail = `the page offers no switch of its own from ${stated} to ${desired}`;
-    return { kind: 'kept', steering: record('no_switch', null, null, detail) };
-  }
-  if (found.kind === 'ambiguous') {
-    const detail = `the page offers ${found.urls.length} different switches to ${desired}; none is followed`;
-    return { kind: 'kept', steering: record('failed', null, null, detail) };
-  }
-  const { url, via } = found;
-  const failed = (detail: string): PageSteerResult => ({
-    kind: 'kept',
-    steering: record('failed', via, url, detail),
-  });
-
-  const switched = await get(context, { url, rung: 'http', referer: page.finalUrl });
-  if (switched === null) return failed('the switch request threw');
-  if (switched.outcome.kind !== 'ok' || switched.response === null) {
-    return failed(`the switch request ended ${outcomeText(switched.outcome)}`);
-  }
-  const landed = httpUrl(switched.response.finalUrl);
-  if (landed === null || landed.origin !== new URL(url).origin) {
-    return failed('the switch redirected to another origin');
-  }
-
-  const again = await get(context, { url: request.url, rung: 'http' });
-  if (again === null) return failed('the steered page request threw');
-  if (again.outcome.kind !== 'ok' || again.response === null) {
-    return failed(`the steered page fetch ended ${outcomeText(again.outcome)}`);
-  }
-  const records = input.readPage(again.response);
-  const decision = decide([...input.endpointRecords, ...records]);
-  if (decision.kind !== 'read') {
-    return failed(`the steered page did not read: ${decision.reason}: ${decision.detail}`);
-  }
-  if (decision.read.currency !== desired) {
-    return failed(`the steered page reads ${decision.read.currency}, not ${desired}`);
-  }
-  const declared = declaredCurrencies(again.response);
-  if (declared.length !== 1 || declared[0] !== desired) {
-    return failed(
-      declared.length === 0
-        ? `the steered page reads ${desired} but its markup declares no currency`
-        : `the steered page's markup declares ${[...declared].sort().join(' and ')}`,
+    return steering(
+      'no_switch',
+      null,
+      null,
+      null,
+      `the page offers no switch of its own from ${stated} to ${target}`,
     );
   }
-  return {
-    kind: 'steered',
-    steering: record(
-      'steered',
-      via,
+  const urls = found.kind === 'found' ? [found.url] : found.urls;
+  const kind = switchKind(request, pageFacts(page), urls);
+  const element = found.kind === 'found' ? found.element : null;
+  const url = found.kind === 'found' ? found.url : null;
+  const offered =
+    found.kind === 'found'
+      ? `the page offers ${KIND_TEXT[kind]} to ${target}`
+      : `the page offers ${found.urls.length} different switches to ${target} (${KIND_TEXT[kind]})`;
+  if (acceptStoreSwitch(kind) === 'not_used') {
+    return steering(
+      'not_used',
+      kind,
+      element,
       url,
-      `steered from ${stated} to ${desired} through the store's own switch`,
-    ),
-    records,
-    decision,
-  };
+      `${offered}; not used: it shows the base price converted at the store's own rates, not a price the store is shown to bill in`,
+    );
+  }
+  return steering(
+    'unproven_billing',
+    kind,
+    element,
+    url,
+    `${offered}; not asked: no platform answer would prove the store then bills in ${target} (page markup is not billing evidence)`,
+  );
 }

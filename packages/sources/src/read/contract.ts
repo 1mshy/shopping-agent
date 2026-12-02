@@ -111,31 +111,69 @@ export interface ReadVariants {
 export const MAX_SEEN_VARIANTS = 100;
 
 /**
- * Whether and how a read was steered to the desired currency (S§5.2 "Currency steering"). Present
- * on a read whose store stated a known currency other than the desired one; absent otherwise. A
- * detail for logs and Diagnostics, never a figure: nothing here is converted or relabelled.
+ * The kinds of store switch steering tells apart (read/steer.ts `acceptStoreSwitch` decides what
+ * each needs): Shopify Markets' `?currency=`; a same-origin link or GET form on a page; and, so they
+ * can be recorded and left alone, a WooCommerce plugin's switcher, Magento's, and an osCommerce or
+ * Zen Cart currency box.
+ */
+export type StoreSwitchKind =
+  | 'shopify_markets'
+  | 'page_switch'
+  | 'woo_plugin'
+  | 'magento'
+  | 'oscommerce';
+
+/**
+ * Whether and how a read was steered to its target currency (S§5.2 "Currency steering"): the
+ * listing's own currency when it has one, else the desired one (read/steer.ts `targetCurrency`).
+ * Present on a read whose store stated a known currency other than the target; absent otherwise.
+ * A detail for logs and Diagnostics, never a figure: nothing here is converted or relabelled. Only
+ * `steered` changes the read; with any other outcome the read is in the store's own currency.
  *
- * - `steered`: the store's own switch was followed and the read is the steered one, which states
- *   the desired currency itself.
- * - `no_switch`: the store offers no switch the reader follows; the read keeps the store's own
- *   currency.
- * - `failed`: a switch was found and asked, or several were found, and the steered read did not
- *   state the desired currency; the read is the one before steering, in the store's own currency.
+ * - `steered`: the store's own switch was followed and the platform itself then stated the target
+ *   currency (the owner's ruling of 2026-11-29, "proven billing only").
+ * - `no_switch`: the store offers no switch of its own to the target currency.
+ * - `not_used`: a switch of a kind that converts at the store's own rates (WooCommerce, Magento,
+ *   osCommerce or Zen Cart); not asked.
+ * - `unproven_billing`: a switch found on the page, which no platform answer could prove the store
+ *   bills in (page markup is not billing evidence); not asked.
+ * - `other_market`: the read is under another market's locale prefix than the user's; steering it
+ *   would show that market's prices in the target currency. Not asked.
+ * - `held`: a steer of this store and market to this currency did not take within
+ *   `STEERING_HOLD_MS`; not asked again yet.
+ * - `failed`: the switch was asked and no steered read stating the target currency came of it.
  */
 export interface CurrencySteering {
-  readonly desired: MinorUnitCurrency;
+  /** The currency the read was steered to. */
+  readonly target: MinorUnitCurrency;
   /** The currency the store stated before steering. */
   readonly stated: MinorUnitCurrency;
-  readonly outcome: 'steered' | 'no_switch' | 'failed';
-  /**
-   * The switch: a same-origin link or GET form on the page (`switch_link`, `switch_form`), or
-   * Shopify's `?currency=` (`shopify_currency`); null when none was asked.
-   */
-  readonly via: 'switch_link' | 'switch_form' | 'shopify_currency' | null;
-  /** The switch URL asked, or null. */
+  readonly outcome:
+    | 'steered'
+    | 'no_switch'
+    | 'not_used'
+    | 'unproven_billing'
+    | 'other_market'
+    | 'held'
+    | 'failed';
+  /** The kind of switch, or null when none was found. */
+  readonly via: StoreSwitchKind | null;
+  /** What carries it: a link, a GET form, or a query parameter of the platform's; null with none. */
+  readonly element: 'link' | 'form' | 'query_parameter' | null;
+  /** The switch URL (asked, or found and not asked), or null. */
   readonly url: string | null;
   /** Code-written. */
   readonly detail: string;
+}
+
+/**
+ * Failed steers, remembered so a store that never takes a currency is not asked on every sweep
+ * (read/steer.ts `createSteeringMemory`). Keyed by store, market prefix and target currency.
+ */
+export interface SteeringMemory {
+  /** The failure remembered for `key` that is still held at `now`, or null. */
+  held(key: string, now: number): { readonly at: number; readonly detail: string } | null;
+  remember(key: string, at: number, detail: string): void;
 }
 
 export interface ReadRequest {
@@ -144,6 +182,12 @@ export interface ReadRequest {
   readonly market: Market;
   readonly store: StoreHints | null;
   readonly variant: VariantSelector | null;
+  /**
+   * The currency the listing has adopted (S§5.8 Intake), when it has one. Currency belongs to the
+   * listing (S§2.2): a read is steered to it, and only a listing with none yet is steered to the
+   * desired currency (read/steer.ts `targetCurrency`). Absent or `unknown`: none yet.
+   */
+  readonly listingCurrency?: ListingCurrency;
   /**
    * When the read happens, epoch milliseconds: a stated date of return counts only after it
    * (S§5.2 default variant). Readers stay pure, so it is passed in: the ladder sets it from the
@@ -163,6 +207,8 @@ export interface ReaderContext {
   get(request: ReaderGetRequest): Promise<PageResult>;
   /** Epoch milliseconds. */
   now(): number;
+  /** Failed currency steers to hold (S§5.2); absent, every read may ask its switch. */
+  readonly steering?: SteeringMemory;
 }
 
 /** Identifiers the page or payload states. Text as read, trimmed; never inferred from a title. */
@@ -207,7 +253,7 @@ export interface ListingRead {
   readonly candidates: readonly RawCandidate[];
   /** The variants the reader saw and how the priced one was chosen; absent with one variant. */
   readonly variants?: ReadVariants;
-  /** Currency steering, when the store stated another currency than the desired one. */
+  /** Currency steering, when the store stated another currency than the read's target one. */
   readonly steering?: CurrencySteering;
 }
 

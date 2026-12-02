@@ -3,8 +3,8 @@
 // There is no default for any of them (S§2.2: no default currency).
 //
 // The desired currency (S§5.2 "Currency steering", the owner's ruling of 2026-11-29: "The user will
-// eventually be able to set his desired currency") has no setting yet: the readers steer a store to
-// the market's currency. The seam for a later setting is packages/sources `Market.desiredCurrency`:
+// eventually be able to set his desired currency") has no setting yet: a listing with no currency
+// of its own yet is steered to the market's currency (a listing's adopted one comes first). The seam for a later setting is packages/sources `Market.desiredCurrency`:
 // a market the sweep is given with `desiredCurrency` set is steered to it, and the readers need no
 // change. Give it only to the sweep's market (apps/server/src/index.ts → createRuntime): this
 // `UserMarket` also goes to the directory, which stores it under a strict schema
