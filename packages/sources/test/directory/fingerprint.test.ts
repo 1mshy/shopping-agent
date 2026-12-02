@@ -8,7 +8,7 @@ import {
 } from '@agentic-dasher/fetch';
 import { describe, expect, it } from 'vitest';
 import { type PageReply, scriptedNetwork } from '../../../fetch/test/page/net.ts';
-import { fingerprintStore } from '../../src/directory/fingerprint.ts';
+import { fingerprintStore, HOME_MAX_BODY_BYTES } from '../../src/directory/fingerprint.ts';
 
 const origin = 'https://shop.example';
 const market = { country: 'CA', currency: 'CAD', language: 'en' } as const;
@@ -161,6 +161,124 @@ describe('fingerprintStore', () => {
       llmsTxt: null,
       wireRequests: 1,
     });
+  });
+  // One refused probe is that probe's outcome, not the end of the fingerprint. The two robots.txt
+  // rules are the ones two approved stores served on 2026-12-02 (alternate.de, cdw.ca; trimmed to
+  // the rule that refused the platform probe; cdw.ca's `/search/` is put under this storefront's
+  // `/en-ca` prefix), against a home page with no platform markup.
+  it.each([
+    ['Disallow: *.json', 'a refused JSON path'],
+    ['Disallow: /en-ca/search/', 'a refused search path'],
+  ])('runs the other probes past %s (%s), recording the refusal and its reason', async (rule) => {
+    const plain = '<html><head><title>Electronics</title></head><body></body></html>';
+    const { result, urls } = await run(
+      {
+        ...records,
+        [`${origin}/robots.txt`]: reply(`User-agent: *\n${rule}\n`, 'text/plain'),
+        [base]: reply(plain),
+      },
+      'respect',
+    );
+    expect(result.probes).toEqual([
+      { probe: 'home', outcome: 'ok' },
+      { probe: 'platform', outcome: 'refused_by_policy', reason: 'robots' },
+      { probe: 'ucp', outcome: 'ok' },
+      { probe: 'sitemap', outcome: 'ok' },
+      { probe: 'llms', outcome: 'ok' },
+    ]);
+    expect(result).toMatchObject({
+      platform: 'unknown',
+      ucpCatalogEndpoint: `${origin}/api/ucp/mcp`,
+      productSitemap: true,
+    });
+    expect(urls).toEqual([
+      `${origin}/robots.txt`,
+      base,
+      `${origin}/.well-known/ucp`,
+      `${origin}/sitemap.xml`,
+      `${origin}/llms.txt`,
+    ]);
+  });
+  // Six approved stores' home pages were over 512 KiB on 2026-12-02 (each read stopped past the old
+  // cap at 528,384 bytes). The home page has its own cap, HOME_MAX_BODY_BYTES (2 MiB).
+  it('reads a home page over 512 KiB, up to the home page cap', async () => {
+    const big = html.replace('<body>', `<body>${'<p>A catalogue line.</p>'.repeat(30_000)}`);
+    expect(big.length).toBeGreaterThan(600 * 1024);
+    expect(big.length).toBeLessThan(HOME_MAX_BODY_BYTES);
+    const { result } = await run({ ...records, [base]: reply(big) });
+    expect(result.probes[0]).toEqual({ probe: 'home', outcome: 'ok' });
+    expect(result).toMatchObject({ platform: 'shopify', productMarkup: true, wireRequests: 6 });
+  });
+  it('records a home page just over 2 MiB as refused and still runs the other probes', async () => {
+    const huge = `${html}${' '.repeat(HOME_MAX_BODY_BYTES + 1 - html.length)}`;
+    expect(huge.length).toBe(HOME_MAX_BODY_BYTES + 1);
+    const { result, urls } = await run({
+      ...records,
+      [base]: { status: 200, headers: [['content-type', 'text/html']], body: [huge] },
+    });
+    expect(result.probes).toEqual([
+      { probe: 'home', outcome: 'refused_by_policy', reason: 'body_size' },
+      { probe: 'platform', outcome: 'ok' },
+      { probe: 'ucp', outcome: 'ok' },
+      { probe: 'sitemap', outcome: 'ok' },
+      { probe: 'llms', outcome: 'ok' },
+    ]);
+    expect(result).toMatchObject({
+      platform: 'shopify',
+      platformEvidence: 'shopify_suggest',
+      productMarkup: null,
+      productSitemap: true,
+      llmsTxt: true,
+    });
+    expect(urls).toContain(`${origin}/llms.txt`);
+  });
+  // The review of PR 58: a 2 MiB home page can hold more elements than the walk visits
+  // (HTML_LIMITS.elements). What lies past them was not read; it is not absent.
+  it('knows nothing from a home page past the element limit, rather than that it has no markup', async () => {
+    const product =
+      '<script type="application/ld+json">{"@type":"Product","name":"Kettle"}</script>';
+    const crowded = `<html><head><title>Shop</title></head><body>${'<br>'.repeat(450_000)}${product}</body></html>`;
+    expect(crowded.length).toBeLessThan(HOME_MAX_BODY_BYTES);
+    const gone = { status: 404 };
+    const { result } = await run({
+      [base]: reply(crowded),
+      [suggest]: gone,
+      [`${origin}/.well-known/ucp`]: gone,
+      [`${origin}/sitemap.xml`]: gone,
+      [`${origin}/llms.txt`]: gone,
+    });
+    expect(result.probes[0]).toEqual({ probe: 'home', outcome: 'ok' });
+    expect(result).toMatchObject({
+      productMarkup: null,
+      storefrontTrust: null,
+      searchAction: null,
+      productSitemap: false,
+    });
+  });
+  it('stops at a refusal of the whole host, saying why', async () => {
+    let now = 100_000;
+    const net = scriptedNetwork({ dns: { 'shop.example': ['10.0.0.7'] }, replies: records });
+    const fetcher = createFetcher({
+      network: net.network,
+      classify: classifyResponse,
+      jars: new CookieJars(),
+      pacing: memoryPacingStore(),
+      playbook: memoryPlaybookStore(),
+      robotsMode: () => 'ignore',
+      now: () => now,
+      random: () => 0.5,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    });
+    const result = await fingerprintStore({ origin, marketPrefix: '/en-ca', market }, fetcher, {
+      deadline: now + 100_000,
+      signal: new AbortController().signal,
+    });
+    expect(result.probes).toEqual([
+      { probe: 'home', outcome: 'refused_by_policy', reason: 'private_address' },
+    ]);
+    expect(net.hops).toEqual([]);
   });
   it.each([
     {

@@ -6,6 +6,7 @@ import {
   IsShop,
   LanguageTag,
   MinorUnitCurrency,
+  PolicyRefusalReason,
   StorePlatform,
 } from '@agentic-dasher/shared';
 import {
@@ -21,6 +22,14 @@ import { trancoReason, updateTrancoReason } from './trust.ts';
 
 const longExpiry = 30 * 24 * 60 * 60_000;
 const retryAfter = 15 * 60_000;
+/**
+ * How long a fingerprint lasts when its only unanswered probes were refused for their own path
+ * (robots.txt, the body cap): asking sooner gets the same refusal (Shopify's default robots.txt
+ * always refuses the platform probe under `respect`), so the 15-minute retry would fingerprint
+ * such a store again at every lookup. Not the 30-day lifetime either: the record does not know
+ * the robots setting it was made under, so a change of that setting shows within this bound.
+ */
+export const FINGERPRINT_REFUSED_TTL = 24 * 60 * 60_000;
 const marketSchema = z.strictObject({
   country: CountryCode,
   currency: MinorUnitCurrency,
@@ -57,6 +66,8 @@ const evidenceSchema = z.strictObject({
       z.strictObject({
         probe: z.enum(['home', 'platform', 'ucp', 'opensearch', 'sitemap', 'llms']),
         outcome: z.union([FetchOutcomeKind, z.literal('other_storefront')]),
+        /** Why a `refused_by_policy` probe was refused (absent in records written before it). */
+        reason: PolicyRefusalReason.optional(),
       }),
     )
     .max(FINGERPRINT_MAX_REQUESTS),
@@ -116,11 +127,20 @@ function unexpired(value: unknown, now: number): Record<string, RecordEntry> {
     const result = recordSchema.safeParse(entry);
     if (!result.success) continue;
     const r = result.data;
-    const complete =
-      r.classification !== 'unknown' &&
-      r.evidence.probes.every((p) => p.outcome === 'ok' || p.outcome === 'not_found');
+    const answered = (p: (typeof r.evidence.probes)[number]) =>
+      p.outcome === 'ok' || p.outcome === 'not_found';
+    const pathRefused = (p: (typeof r.evidence.probes)[number]) =>
+      p.outcome === 'refused_by_policy' && (p.reason === 'robots' || p.reason === 'body_size');
+    const settled = r.evidence.probes.every((p) => answered(p) || pathRefused(p));
+    const lifetime = !settled
+      ? retryAfter
+      : r.evidence.probes.some(pathRefused)
+        ? FINGERPRINT_REFUSED_TTL
+        : r.classification !== 'unknown'
+          ? longExpiry
+          : retryAfter;
     const age = now - r.at;
-    if (age >= 0 && age < (complete ? longExpiry : retryAfter)) records[key] = r;
+    if (age >= 0 && age < lifetime) records[key] = r;
   }
   return records;
 }
