@@ -4,6 +4,7 @@ import {
   createFetcher,
   memoryPacingStore,
   memoryPlaybookStore,
+  PAGE_MAX_BODY_BYTES,
   type RobotsMode,
 } from '@agentic-dasher/fetch';
 import { describe, expect, it } from 'vitest';
@@ -161,6 +162,95 @@ describe('fingerprintStore', () => {
       llmsTxt: null,
       wireRequests: 1,
     });
+  });
+  // One refused probe is that probe's outcome, not the end of the fingerprint. The two robots.txt
+  // rules are the ones two approved stores served on 2026-12-02 (alternate.de, cdw.ca; trimmed to
+  // the rule that refused the platform probe; cdw.ca's `/search/` is put under this storefront's
+  // `/en-ca` prefix), against a home page with no platform markup.
+  it.each([
+    ['Disallow: *.json', 'a refused JSON path'],
+    ['Disallow: /en-ca/search/', 'a refused search path'],
+  ])('runs the other probes past %s (%s), recording the refusal and its reason', async (rule) => {
+    const plain = '<html><head><title>Electronics</title></head><body></body></html>';
+    const { result, urls } = await run(
+      {
+        ...records,
+        [`${origin}/robots.txt`]: reply(`User-agent: *\n${rule}\n`, 'text/plain'),
+        [base]: reply(plain),
+      },
+      'respect',
+    );
+    expect(result.probes).toEqual([
+      { probe: 'home', outcome: 'ok' },
+      { probe: 'platform', outcome: 'refused_by_policy', reason: 'robots' },
+      { probe: 'ucp', outcome: 'ok' },
+      { probe: 'sitemap', outcome: 'ok' },
+      { probe: 'llms', outcome: 'ok' },
+    ]);
+    expect(result).toMatchObject({
+      platform: 'unknown',
+      ucpCatalogEndpoint: `${origin}/api/ucp/mcp`,
+      productSitemap: true,
+    });
+    expect(urls).toEqual([
+      `${origin}/robots.txt`,
+      base,
+      `${origin}/.well-known/ucp`,
+      `${origin}/sitemap.xml`,
+      `${origin}/llms.txt`,
+    ]);
+  });
+  // Six approved stores' home pages were over 512 KiB on 2026-12-02 (each read stopped past the old
+  // cap at 528,384 bytes). A home page is a page: it gets the page fetch's own cap.
+  it('reads a home page over 512 KiB, up to the page fetch cap', async () => {
+    const big = html.replace('<body>', `<body>${'<p>A catalogue line.</p>'.repeat(30_000)}`);
+    expect(big.length).toBeGreaterThan(600 * 1024);
+    const { result } = await run({ ...records, [base]: reply(big) });
+    expect(result.probes[0]).toEqual({ probe: 'home', outcome: 'ok' });
+    expect(result).toMatchObject({ platform: 'shopify', productMarkup: true, wireRequests: 6 });
+  });
+  it('records a home page over the page cap as refused and still runs the other probes', async () => {
+    const huge: PageReply = {
+      status: 200,
+      headers: [
+        ['content-type', 'text/html'],
+        ['content-length', String(PAGE_MAX_BODY_BYTES + 1)],
+      ],
+      body: ['<html>'],
+    };
+    const { result, urls } = await run({ ...records, [base]: huge });
+    expect(result.probes[0]).toEqual({
+      probe: 'home',
+      outcome: 'refused_by_policy',
+      reason: 'body_size',
+    });
+    expect(result).toMatchObject({ productMarkup: null, productSitemap: true, llmsTxt: true });
+    expect(urls).toContain(`${origin}/llms.txt`);
+  });
+  it('stops at a refusal of the whole host, saying why', async () => {
+    let now = 100_000;
+    const net = scriptedNetwork({ dns: { 'shop.example': ['10.0.0.7'] }, replies: records });
+    const fetcher = createFetcher({
+      network: net.network,
+      classify: classifyResponse,
+      jars: new CookieJars(),
+      pacing: memoryPacingStore(),
+      playbook: memoryPlaybookStore(),
+      robotsMode: () => 'ignore',
+      now: () => now,
+      random: () => 0.5,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    });
+    const result = await fingerprintStore({ origin, marketPrefix: '/en-ca', market }, fetcher, {
+      deadline: now + 100_000,
+      signal: new AbortController().signal,
+    });
+    expect(result.probes).toEqual([
+      { probe: 'home', outcome: 'refused_by_policy', reason: 'private_address' },
+    ]);
+    expect(net.hops).toEqual([]);
   });
   it.each([
     {

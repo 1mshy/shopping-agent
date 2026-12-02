@@ -6,6 +6,7 @@ import {
   IsShop,
   LanguageTag,
   MinorUnitCurrency,
+  PolicyRefusalReason,
   StorePlatform,
 } from '@agentic-dasher/shared';
 import {
@@ -57,6 +58,8 @@ const evidenceSchema = z.strictObject({
       z.strictObject({
         probe: z.enum(['home', 'platform', 'ucp', 'opensearch', 'sitemap', 'llms']),
         outcome: z.union([FetchOutcomeKind, z.literal('other_storefront')]),
+        /** Why a `refused_by_policy` probe was refused (absent in records written before it). */
+        reason: PolicyRefusalReason.optional(),
       }),
     )
     .max(FINGERPRINT_MAX_REQUESTS),

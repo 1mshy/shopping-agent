@@ -2,9 +2,10 @@ import {
   createRequestBudget,
   type Fetcher,
   isStoreCatalogEndpoint,
+  PAGE_MAX_BODY_BYTES,
   type PageResponse,
 } from '@agentic-dasher/fetch';
-import type { FetchOutcome, StorePlatform } from '@agentic-dasher/shared';
+import type { FetchOutcome, PolicyRefusalReason, StorePlatform } from '@agentic-dasher/shared';
 import {
   asArray,
   asObject,
@@ -20,6 +21,29 @@ import { homeEvidence, openSearchTemplate, productSitemap, storeUrl } from './ev
 
 export const FINGERPRINT_MAX_REQUESTS = 6;
 type Probe = 'home' | 'platform' | 'ucp' | 'opensearch' | 'sitemap' | 'llms';
+
+/**
+ * The body cap of the probes that read a small document (platform JSON, UCP profile, OpenSearch
+ * description, sitemap index, llms.txt); `payload` parses at most this much. The home page is a
+ * page and has the page fetch's own cap (PAGE_MAX_BODY_BYTES, 6 MiB): the HTML parse is bounded
+ * (structured/bounded-parse.ts), and the approved stores' home pages run past 512 KiB.
+ */
+export const PROBE_MAX_BODY_BYTES = 512 * 1024;
+
+/**
+ * Refusals that concern only the path asked: robots.txt disallowing it, or its body over the
+ * cap. The other probes still run (a robots rule for `/search/` says nothing of `/sitemap.xml`).
+ * Every other refusal (an address the guard refuses, the host closed, the budget, a URL it will
+ * not send), a wall, a rate limit and a network failure with no answer end the fingerprint.
+ */
+const PATH_REFUSALS: ReadonlySet<PolicyRefusalReason> = new Set(['robots', 'body_size']);
+
+export interface ProbeOutcome {
+  readonly probe: Probe;
+  readonly outcome: FetchOutcome['kind'] | 'other_storefront';
+  /** Why a `refused_by_policy` probe was refused. */
+  readonly reason?: PolicyRefusalReason;
+}
 
 export interface FingerprintInput {
   readonly origin: string;
@@ -48,7 +72,8 @@ export interface StoreFingerprint {
   readonly searchAction: string | null;
   readonly openSearchTemplate: string | null;
   readonly wireRequests: number;
-  readonly probes: readonly { probe: Probe; outcome: FetchOutcome['kind'] | 'other_storefront' }[];
+  /** Each probe asked, in order, with its outcome; a refused one says why. */
+  readonly probes: readonly ProbeOutcome[];
 }
 
 function payload(page: PageResponse | null): JsonValue | null {
@@ -119,7 +144,7 @@ export async function fingerprintStore(
     throw new RangeError('Invalid storefront origin or market prefix');
   const home = new URL(`${input.marketPrefix}/`, origin);
   const wireBudget = createRequestBudget(FINGERPRINT_MAX_REQUESTS);
-  const probes: { probe: Probe; outcome: FetchOutcome['kind'] | 'other_storefront' }[] = [];
+  const probes: ProbeOutcome[] = [];
   let stopped = false;
   async function probe(kind: Probe, url: URL, rung: 'http' | 'api' = 'api') {
     if (stopped || options.signal.aborted || wireBudget.remaining === 0) return null;
@@ -129,7 +154,7 @@ export async function fingerprintStore(
       pageKind: rung === 'api' ? 'api' : 'search',
       deadline: options.deadline,
       signal: options.signal,
-      maxBodyBytes: 512 * 1024,
+      maxBodyBytes: kind === 'home' ? PAGE_MAX_BODY_BYTES : PROBE_MAX_BODY_BYTES,
       wireBudget,
     });
     const final = result.response && URL.parse(result.response.finalUrl);
@@ -139,12 +164,19 @@ export async function fingerprintStore(
       result.response === null ||
       (final?.origin === origin.origin &&
         (!marketScoped || input.marketPrefix === (finalPrefix ? `/${finalPrefix}` : '')));
+    const refusal = result.outcome.kind === 'refused_by_policy' ? result.outcome.reason : null;
+    probes.push(
+      !local
+        ? { probe: kind, outcome: 'other_storefront' }
+        : refusal !== null
+          ? { probe: kind, outcome: 'refused_by_policy', reason: refusal }
+          : { probe: kind, outcome: result.outcome.kind },
+    );
     const outcome = result.outcome.kind;
-    probes.push({ probe: kind, outcome: local ? outcome : 'other_storefront' });
     if (
       outcome === 'rate_limited' ||
       outcome === 'wall' ||
-      outcome === 'refused_by_policy' ||
+      (refusal !== null && !PATH_REFUSALS.has(refusal)) ||
       (outcome === 'network_error' && !result.response)
     )
       stopped = true;

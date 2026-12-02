@@ -38,7 +38,7 @@ const body = (content: string): PageReply => ({
   ],
 });
 
-function setup(host = 'shop.example') {
+function setup(host = 'shop.example', robots: 'ignore' | 'respect' = 'ignore') {
   const clock = new Clock();
   const storeId = insertStore(tmp.db, {
     host,
@@ -66,7 +66,7 @@ function setup(host = 'shop.example') {
     jars: new CookieJars(),
     pacing: memoryPacingStore(),
     playbook: memoryPlaybookStore(),
-    robotsMode: () => 'ignore',
+    robotsMode: () => robots,
     now: clock.now,
     random: () => 0.5,
     sleep: async (ms) => clock.advance(ms),
@@ -172,6 +172,56 @@ it('keeps a refused probe unknown and retries after the short expiry', async () 
     evidence: { wireRequests: 5 },
   });
   expect(h.net.hops).toHaveLength(6);
+});
+
+// A robots refusal of one probe's path (the platform probe, as on alternate.de and cdw.ca,
+// 2026-12-02) leaves the store searchable when another probe shows a shop, and otherwise leaves it
+// unknown with an incomplete record that is fingerprinted again after the short expiry, never
+// held for the 30-day lifetime.
+it('takes shop evidence from the probes after a robots-refused one, and retries a store it leaves unknown', async () => {
+  const h = setup('shop.example', 'respect');
+  h.replies[`${home}robots.txt`] = {
+    status: 200,
+    headers: [['content-type', 'text/plain']],
+    body: ['User-agent: *\nDisallow: *.json\n'],
+  };
+  h.replies[`${home}sitemap.xml`] = {
+    status: 200,
+    headers: [['content-type', 'application/xml']],
+    body: ['<urlset><url><loc>https://shop.example/products/kettle</loc></url></urlset>'],
+  };
+  expect(await h.directory().fingerprint(h.request())).toMatchObject({
+    kind: 'fresh',
+    isShop: 'yes',
+    evidence: {
+      productSitemap: true,
+      probes: [
+        { probe: 'home', outcome: 'ok' },
+        { probe: 'platform', outcome: 'refused_by_policy', reason: 'robots' },
+        { probe: 'ucp', outcome: 'not_found' },
+        { probe: 'sitemap', outcome: 'ok' },
+        { probe: 'llms', outcome: 'not_found' },
+      ],
+    },
+  });
+
+  const other = setup('other.example', 'respect');
+  other.replies['https://other.example/robots.txt'] = {
+    status: 200,
+    headers: [['content-type', 'text/plain']],
+    body: ['User-agent: *\nDisallow: *.json\n'],
+  };
+  const first = await other.directory().fingerprint({
+    ...other.request(),
+    storeId: other.storeId,
+  });
+  expect(first).toMatchObject({ kind: 'fresh', isShop: 'unknown' });
+  const hops = other.net.hops.length;
+  other.clock.advance(14 * MIN);
+  expect(await other.directory().fingerprint(other.request())).toMatchObject({ kind: 'cached' });
+  other.clock.advance(2 * MIN);
+  expect(await other.directory().fingerprint(other.request())).toMatchObject({ kind: 'fresh' });
+  expect(other.net.hops.length).toBeGreaterThan(hops);
 });
 
 it.each(['home', 'sitemap'])('keeps an unreadable %s document unknown', async (doc) => {
