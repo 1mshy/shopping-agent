@@ -22,6 +22,31 @@ A store is **directly verified** for a product when one of its read pages has it
 
 Where this differs from the running server: `createDirectoryDiscovery` is not called as a whole (it would pick up to 15 stores from the database, share one 60 s deadline that the 10 s pacing exhausts, and look registrations up on rdap.org, which is not approved); its RDAP enrichment and its `search_route` write are left out; deadlines are the server's plus 10 s per budgeted request. `run.ts`'s header has the details.
 
+### Each product is measured on its own
+
+Each product has its own server database, `products/<id>.db`. It holds that product's watch, listings, verdicts, checks and observations, and its own copy of the store rows, taken from the run's directory once the product's stores are fingerprinted.
+
+The run's `state.db` holds only per-host state:
+
+- the store rows with their fingerprint cache (one fingerprint per store per run);
+- the fetcher's pacing and playbook.
+
+The robots.txt cache and the cookie jars live in the one fetcher. A server shares all of these across watches too, and none of them carries anything of a product.
+
+This does not change what the product does for a single watch. A product's lookup and reads run exactly as on a server that has the directory and no other watch. Isolation only removes what another product left behind.
+
+**Why (the first frozen run, 2026-12-01, tag `p1-gate-freeze`).** The watch service returns the existing watch for the same input. `mx-master-3s` (CA) was given the watch of `mx-master-3s-de`, which had the same query and whose lookup had already run, so its two staples.ca results were never linked or read.
+
+**Checked for the same kind of leak**, now isolated per product:
+
+- the watch (same query, in any market);
+- a listing by URL: with the same query on the same store, the second product would have read the first's listing, with its adopted title, SKU and identifiers, and its prices, so the default-variant rule refuses a default pick on a listing with history;
+- the verdict cache (keyed by the query's spec fingerprint and the listing);
+- the lookup lease;
+- store facts learnt by reads: platform from a direct read, `is_shop` from a priced read, read route, last read time. A later fingerprint uses the direct-read platform.
+
+The in-memory maps the harness keeps per read (`reads` by URL, `sweepLogs` by listing id) are cleared before each read, and products run one after another.
+
 ## Store sample
 
 Rule (in `sample.ts`, frozen with `sample.json`): a storefront's market is the market it was approved for. The 20 storefronts of the approved 48-hour sample are Canadian (each is its approved listing URL's host and market prefix); www.bestbuy.com and www.homedepot.com are the US sites; www.alternate.de and www.notebooksbilliger.de are the German sites. A storefront is market-appropriate when its country is the product's country. Per product, those are ordered by the hex SHA-256 of `<product id>\n<storefront host>` and the first four taken.
@@ -115,4 +140,4 @@ The cause is in the product, not the harness: `packages/sources/src/directory/fi
 
 ## Output directory (git-ignored, under `lab/out/`)
 
-`manifest.json`; `state.db` (the server's database for this run); `wire.jsonl` (one line per exchange as it starts) and `wire/<seq>.json` and `.body` (status, headers and body as received); `refused.jsonl` (hosts refused, never contacted); `records/<product>/product.json`, `store-<n>-<host>.json`, `page-<n>-<k>-<host>.json`. A store record holds the fingerprint, the shop gate (`searched`, `fingerprint_incomplete`, `shop_unconfirmed`, `not_fingerprinted`), the search and every fetcher answer of the step (`fetches`, with refusal reasons); a page record holds the check's outcome, the read, the facts given to the matcher, the verdict and its fetches.
+`manifest.json`; `state.db` (the run's directory and fetch state); `products/<id>.db` (each product's own server database); `wire.jsonl` (one line per exchange as it starts) and `wire/<seq>.json` and `.body` (status, headers and body as received); `refused.jsonl` (hosts refused, never contacted); `records/<product>/product.json`, `store-<n>-<host>.json`, `page-<n>-<k>-<host>.json`. A store record holds the fingerprint, the shop gate (`searched`, `fingerprint_incomplete`, `shop_unconfirmed`, `not_fingerprinted`), the search and every fetcher answer of the step (`fetches`, with refusal reasons); a page record holds the check's outcome, the read, the facts given to the matcher, the verdict and its fetches.

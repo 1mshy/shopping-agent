@@ -6,6 +6,7 @@ import {
   pageKey,
   type Records,
   requestsBySite,
+  stopOf,
   summarise,
   validateLabels,
 } from './report.ts';
@@ -259,6 +260,40 @@ it('refuses a labels file that does not fit the sheet', () => {
     ok: false,
     errors: ['the labels file is not a JSON object'],
   });
+});
+
+// The frozen run of 2026-12-01: bmr.ca's GraphQL search answered 200 with GraphQL errors, which
+// the product's search takes as `invalid_response`; no fetch failed, and the stop said "none".
+it('names a failed search by its own result when no fetch failed', () => {
+  const s = store('x', 'www.bmr.ca', 0, 0, 'answered');
+  const failed = {
+    ...s,
+    search: {
+      ...s.search,
+      state: 'failed' as const,
+      route: 'magento_graphql',
+      result: 'invalid_response',
+    },
+  };
+  expect(stopOf(failed)).toBe('searched: magento_graphql invalid_response');
+  expect(stopOf(store('x', 'h', 0, 0, 'failed'))).toBe(
+    'fingerprint_incomplete: refused_by_policy robots',
+  );
+  // A later product's step reuses the fingerprint an earlier one cached: no fetch of its own.
+  const cached = store('x', 'h', 0, 0, 'failed');
+  expect(
+    stopOf({
+      ...cached,
+      fetches: [],
+      fingerprint: {
+        ...cached.fingerprint,
+        probes: [
+          { probe: 'home', outcome: 'ok' },
+          { probe: 'platform', outcome: 'refused_by_policy', reason: 'robots' },
+        ],
+      },
+    }),
+  ).toBe('fingerprint_incomplete: refused_by_policy robots (cached fingerprint)');
 });
 
 it('counts requests by site and outcome', () => {

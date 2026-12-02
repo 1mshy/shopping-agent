@@ -149,12 +149,26 @@ export interface SplitReport {
   } | null;
 }
 
-/** A store's stop: `<gate>: <kind>[ <reason or code>]` of its last answer not ok or not_found. */
+/**
+ * A store's stop: `<gate>: <kind>[ <reason or code>]` of its last answer not ok or not_found; for
+ * a search that failed with no such answer (the store answered something the route cannot use),
+ * `<gate>: <route> <result>`; else `<gate>: none`.
+ */
 export function stopOf(s: StoreRecord): string {
   const bad = (s.fetches ?? []).filter(
     (f) => f.outcome.kind !== 'ok' && f.outcome.kind !== 'not_found',
   );
   const last = bad.at(-1)?.outcome as { kind: string; reason?: string; code?: string } | undefined;
+  if (last === undefined && s.search.state === 'failed' && s.search.result !== null)
+    return `${s.gate}: ${s.search.route ?? 'no route'} ${s.search.result}`;
+  if (last === undefined && s.gate === 'fingerprint_incomplete') {
+    // The step reused a fingerprint cached by an earlier product's step: its probes say why.
+    const probe = s.fingerprint.probes
+      .filter((p) => p.outcome !== 'ok' && p.outcome !== 'not_found')
+      .at(-1) as { outcome: string; reason?: string } | undefined;
+    if (probe !== undefined)
+      return `${s.gate}: ${[probe.outcome, probe.reason].filter(Boolean).join(' ')} (cached fingerprint)`;
+  }
   const what =
     last === undefined ? 'none' : [last.kind, last.reason ?? last.code].filter(Boolean).join(' ');
   return `${s.gate}: ${what}`;
