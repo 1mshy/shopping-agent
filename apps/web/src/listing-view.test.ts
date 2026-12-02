@@ -1,0 +1,342 @@
+// The listing card's view model (S§5.12 Watches), on the states the UI check of 2026-12-01 rendered
+// (lab/out/ui-check-20261201/notes.md).
+import type { HistoryPoint, WatchListingView } from '@agentic-dasher/shared';
+import { describe, expect, it } from 'vitest';
+import {
+  ageText,
+  availabilityText,
+  goneRunText,
+  historyLine,
+  listingHeading,
+  otherCurrencyText,
+  priceShown,
+  showsCondition,
+  sortListings,
+  trustPoints,
+  verdictRefusalText,
+} from './listing-view.ts';
+
+const time = (iso: string) => `[${iso.slice(0, 10)}]`;
+const NOW = Date.parse('2026-12-01T22:45:00.000Z');
+
+const base: WatchListingView = {
+  listingId: 5,
+  role: 'tracked',
+  addedBy: 'user',
+  url: 'https://shop.example.ca/products/pi4',
+  title: 'Raspberry Pi 4 8GB',
+  storeHost: 'shop.example.ca',
+  trustTier: 'unverified',
+  trustReasons: [],
+  condition: 'new',
+  conditionUnknown: false,
+  currency: 'CAD',
+  price: {
+    effective: { amountMinor: 11_995, currency: 'CAD' },
+    sticker: { amountMinor: 11_995, currency: 'CAD' },
+    observedAt: '2026-11-30T15:47:57.954Z',
+    observationId: 19,
+  },
+  freshness: 'current',
+  otherCurrencyRead: null,
+  availability: 'in',
+  availabilityAt: '2026-11-30T15:47:57.954Z',
+  lastObservedAt: '2026-11-30T15:47:57.954Z',
+  lastReadAt: '2026-11-30T15:47:57.954Z',
+  consecutiveErrors: 0,
+  lastError: null,
+  nextCheckAt: null,
+  variant: null,
+  gone: null,
+  goneRun: null,
+  blocked: false,
+};
+
+describe('a CAD listing whose newest read was in USD (H1)', () => {
+  const usd: WatchListingView = {
+    ...base,
+    freshness: 'stale',
+    otherCurrencyRead: {
+      effective: { amountMinor: 8_995, currency: 'USD' },
+      sticker: { amountMinor: 8_995, currency: 'USD' },
+      observedAt: '2026-12-02T03:45:57.954Z',
+      observationId: 23,
+    },
+  };
+
+  it('shows the CAD price as the last one read, and says the USD read is not compared', () => {
+    const shown = priceShown(usd, time);
+    expect(shown).toMatchObject({ kind: 'stale', note: 'last price read, on [2026-11-30]' });
+    expect(shown.kind !== 'none' && shown.read.effective?.currency).toBe('CAD');
+    expect(otherCurrencyText(usd, time)).toBe(
+      "The newest read, on [2026-12-02], gave this product in another currency, USD: US$89.95. It is not compared with this listing's prices, which are in CAD. The CAD price shown is the last one read in CAD.",
+    );
+  });
+
+  it('says so when no CAD price was ever read, naming CAD beside the price too (review item 3)', () => {
+    const usdOnly: WatchListingView = { ...usd, price: null, freshness: 'none' };
+    expect(otherCurrencyText(usdOnly, time)).toContain('No price in CAD has been read yet.');
+    expect(priceShown(usdOnly, time)).toEqual({ kind: 'none', note: 'no CAD price read yet' });
+    // With nothing in another currency either, the plain words stand.
+    expect(priceShown({ ...base, price: null, freshness: 'none' }, time)).toEqual({
+      kind: 'none',
+      note: 'no price read yet',
+    });
+  });
+
+  it('says nothing when the newest read is in the listing’s currency', () => {
+    expect(otherCurrencyText(base, time)).toBeNull();
+    expect(priceShown(base, time)).toMatchObject({
+      kind: 'current',
+      note: 'current, read [2026-11-30]',
+    });
+  });
+});
+
+describe('the history line is in the listing’s own currency (H1)', () => {
+  const point = (id: number, currency: string, effective: number | null): HistoryPoint => ({
+    observationId: id,
+    observedAt: `2026-11-2${id}T00:00:00.000Z`,
+    currency,
+    effective,
+    sticker: effective,
+    availability: 'in',
+  });
+  const points = [
+    point(1, 'CAD', 11_995),
+    point(2, 'CAD', 10_995),
+    point(3, 'CAD', 11_995),
+    point(4, 'USD', 8_995),
+  ];
+
+  it('draws the CAD reads and leaves the USD one out, counted', () => {
+    const h = historyLine(points, 'CAD');
+    expect(h.currency).toBe('CAD');
+    expect(h.line.map((p) => p.observationId)).toEqual([1, 2, 3]);
+    expect(h.otherCurrency).toBe(1);
+    expect(h.latest?.observationId).toBe(3);
+  });
+
+  it('with no listing currency yet, the newest priced read’s currency is the line', () => {
+    expect(historyLine(points, 'unknown').currency).toBe('USD');
+    expect(historyLine([], 'unknown')).toMatchObject({
+      currency: null,
+      otherCurrency: 0,
+      latest: null,
+    });
+  });
+
+  it('a mixed_currency refusal shows the server’s sentence, never the code', () => {
+    expect(
+      verdictRefusalText({
+        code: 'mixed_currency',
+        detail: 'x',
+        message: 'The newest price is in USD.',
+      }),
+    ).toEqual({ text: 'The newest price is in USD.', code: null });
+    expect(verdictRefusalText({ code: 'mixed_currency', detail: 'x' }).text).not.toContain(
+      'mixed_currency',
+    );
+    expect(verdictRefusalText({ code: 'something_new', detail: 'x' }).code).toBe('something_new');
+  });
+});
+
+describe('a gone listing claims nothing as current (H2)', () => {
+  const gone: WatchListingView = {
+    ...base,
+    freshness: 'stale',
+    gone: { at: '2026-11-29T17:17:57.954Z', reason: 'not_found' },
+    blocked: true,
+    consecutiveErrors: 3,
+    lastError: 'not_found',
+  };
+
+  it('its availability and price are past facts with their date', () => {
+    expect(availabilityText(gone, time)).toEqual({
+      text: 'In stock (as last read, on [2026-11-30])',
+      code: null,
+    });
+    expect(priceShown(gone, time)).toMatchObject({
+      kind: 'past',
+      note: 'last price read, on [2026-11-30]',
+    });
+    // A followed listing's availability is simply what it is.
+    expect(availabilityText(base, time).text).toBe('In stock');
+  });
+
+  it('a followed listing whose last reads failed dates its stock too (review item 1)', () => {
+    const failing: WatchListingView = {
+      ...base,
+      freshness: 'stale',
+      availabilityAt: '2026-11-10T12:00:00.000Z',
+      lastReadAt: '2026-11-30T15:47:57.954Z',
+      consecutiveErrors: 2,
+      lastError: 'network_error',
+    };
+    expect(availabilityText(failing, time)).toEqual({
+      text: 'In stock (as last read, on [2026-11-10])',
+      code: null,
+    });
+    // A latest read with no price (stale price) still told the stock now: no date then.
+    const noPrice: WatchListingView = {
+      ...base,
+      freshness: 'stale',
+      availabilityAt: base.lastReadAt,
+    };
+    expect(availabilityText(noPrice, time).text).toBe('In stock');
+  });
+
+  it('a listing no longer followed is described the same way', () => {
+    expect(priceShown({ ...base, role: 'excluded' }, time).kind).toBe('past');
+    expect(availabilityText({ ...base, role: 'excluded' }, time).text).toContain('as last read');
+  });
+});
+
+describe('gone reads before confirmation (M2; review of PR 59, item 4)', () => {
+  it('two reads, not confirmed: the page looked gone and is still read', () => {
+    expect(
+      goneRunText(
+        {
+          gone: null,
+          goneRun: {
+            reason: 'not_found',
+            since: '2026-12-01T10:45:00.000Z',
+            reads: 2,
+            storeWide: false,
+          },
+        },
+        time,
+      ),
+    ).toBe(
+      'This page looked gone on 2 reads since [2026-12-01] (the store says the page does not exist). It is not treated as gone so far and is still read as usual.',
+    );
+  });
+
+  it('never restates a threshold the run may already meet (4 reads over 2 days)', () => {
+    const text = goneRunText(
+      {
+        gone: null,
+        goneRun: {
+          reason: 'redirected_home',
+          since: '2026-11-29T10:45:00.000Z',
+          reads: 4,
+          storeWide: false,
+        },
+      },
+      time,
+    );
+    expect(text).toContain('4 reads since [2026-11-29]');
+    expect(text).not.toMatch(/three|at least a day/);
+  });
+
+  it('several pages of the store look gone at once: said as a fact about the store now', () => {
+    const text = goneRunText(
+      {
+        gone: null,
+        goneRun: {
+          reason: 'redirected_listing',
+          since: '2026-11-30T19:45:00.000Z',
+          reads: 3,
+          storeWide: true,
+        },
+      },
+      time,
+    );
+    expect(text).toContain('Several pages of this store look gone at the same time');
+    expect(text).toContain('not treated as gone');
+    expect(text).not.toMatch(/store_wide|withheld/);
+  });
+
+  it('nothing for a confirmed gone listing or one with no gone reads', () => {
+    expect(goneRunText({ gone: null, goneRun: null }, time)).toBeNull();
+  });
+});
+
+describe('a variant switch (M4)', () => {
+  it('the new listing is headed by the product title and its version, not its address', () => {
+    const heading = listingHeading({
+      title: 'Bambu Lab A1 mini 3D Printer',
+      url: 'https://www.print.example/products/a1-mini',
+      variant: { label: 'A1 mini Combo', chosenBy: 'person', choices: [], seenAt: null },
+    });
+    expect(heading).toEqual({
+      title: 'Bambu Lab A1 mini 3D Printer',
+      version: 'A1 mini Combo',
+      path: '/products/a1-mini',
+    });
+    // No title read yet: the page's path, never an internal `#variant=` address.
+    expect(
+      listingHeading({
+        title: '',
+        url: 'https://www.print.example/products/a1-mini',
+        variant: null,
+      }).title,
+    ).toBe('/products/a1-mini');
+  });
+
+  it('followed listings come first', () => {
+    const listings = [
+      { id: 1, role: 'excluded' },
+      { id: 2, role: 'tracked' },
+      { id: 3, role: 'candidate' },
+      { id: 4, role: 'tracked' },
+    ];
+    expect(sortListings(listings).map((l) => l.id)).toEqual([2, 4, 3, 1]);
+  });
+
+  it('says nothing about condition before the first read', () => {
+    expect(showsCondition({ lastObservedAt: null })).toBe(false);
+    expect(showsCondition({ lastObservedAt: '2026-12-01T00:00:00.000Z' })).toBe(true);
+  });
+});
+
+describe('store trust (M5)', () => {
+  const reasons = [
+    'RDAP lists uicheck-printshop-q7.ca as registered on 2011-05-02 (UTC)',
+    'Storefront links to a returns policy',
+    'Storefront links to an imprint or legal notice',
+    'Storefront displays a postal address',
+    'Storefront states prepayment only',
+    'uicheck-printshop-q7.ca is in the Tranco top 1M (rank 48213, list UICHK1 of 2026-11-26)',
+  ];
+
+  it('separates what speaks for the store from what to check, in words', () => {
+    const points = trustPoints(reasons, NOW);
+    expect(points.reassurances).toEqual([
+      'Its domain was registered 15 years ago (2011-05-02).',
+      'It links to a returns policy.',
+      'It links to an imprint or legal notice.',
+      'It shows a postal address.',
+      'Its website is among the top million (rank 48213, Tranco list UICHK1 of 2026-11-26).',
+    ]);
+    expect(points.cautions).toEqual([
+      'It says it takes payment in advance only: buyer protection of a card or pay-later may not apply.',
+    ]);
+  });
+
+  it('a look-alike address and a domain registered weeks ago are points to check', () => {
+    const points = trustPoints(
+      [
+        'Hostname resembles known storefront www.uicheck-lampshop-q7.ca',
+        'RDAP lists uicheck-larnpshop-q7.ca as registered on 2026-11-12 (UTC)',
+        'Something the directory says that this screen does not know',
+      ],
+      NOW,
+    );
+    expect(points.reassurances).toEqual([]);
+    expect(points.cautions).toEqual([
+      'Its address looks very like that of a known store (www.uicheck-lampshop-q7.ca): make sure this is the store you mean.',
+      'Its domain was registered only 19 days ago (2026-11-12).',
+      'Something the directory says that this screen does not know',
+    ]);
+  });
+
+  it('ages in whole years, months or days', () => {
+    expect(ageText('2012-03-04T00:00:00Z', NOW).text).toBe('14 years ago');
+    expect(ageText('2026-09-01T00:00:00Z', NOW)).toEqual({
+      text: '3 months ago',
+      underAYear: true,
+    });
+    expect(ageText('2026-12-01T00:00:00Z', NOW).text).toBe('today');
+  });
+});

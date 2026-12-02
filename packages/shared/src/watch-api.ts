@@ -3,7 +3,7 @@
 // schemas and types. Money is always Money: an amount and its currency together (S§2.2).
 import { z } from 'zod';
 import { Id, type Timestamp } from './common.ts';
-import type { MinorUnitCurrency } from './currency.ts';
+import type { ListingCurrency, MinorUnitCurrency } from './currency.ts';
 import { Money } from './money.ts';
 import type {
   Availability,
@@ -88,6 +88,27 @@ export interface ApiError {
 }
 
 export type WatchStatus = 'active' | 'paused' | 'archived';
+
+/**
+ * Why a watch's lookup did not end done (`watch.lookup_error`), as a code the UI puts in words.
+ * `no_discovery_source`: nothing can search stores for a name yet; `no_product_name`: a link
+ * watch whose page is gone never read a name to look for; `market_not_set`; `discovery_failed`:
+ * the store search raised an error (its message goes to the log, not here);
+ * `discovery_bad_answer`: it answered something other than a list; `link_not_url`: the saved
+ * link is not a URL; `archived`: the watch was archived while its lookup was queued;
+ * `lookup_failed`: any other cause, such as a row written before these codes.
+ */
+export const WATCH_LOOKUP_ERRORS = [
+  'no_discovery_source',
+  'no_product_name',
+  'market_not_set',
+  'discovery_failed',
+  'discovery_bad_answer',
+  'link_not_url',
+  'archived',
+  'lookup_failed',
+] as const;
+export type WatchLookupError = (typeof WATCH_LOOKUP_ERRORS)[number];
 export type AlertDeliveryState = 'accepted' | 'awaiting_delivery' | 'undelivered';
 
 /** The last alert of one kind and how its delivery stands (S§2.11). */
@@ -122,7 +143,7 @@ export interface WatchView {
     readonly queuedAt: Timestamp;
     readonly dueAt: Timestamp | null;
     readonly attempts: number;
-    readonly error: string | null;
+    readonly error: WatchLookupError | null;
   } | null;
   readonly counts: {
     readonly tracked: number;
@@ -166,11 +187,40 @@ export interface WatchListingVariant {
   readonly seenAt: Timestamp | null;
 }
 
+/** One priced observation as the listing view shows it: effective price and sticker, never a model figure. */
+export interface ListingPriceRead {
+  readonly effective: Money | null;
+  readonly sticker: Money | null;
+  readonly observedAt: Timestamp;
+  readonly observationId: number;
+}
+
+/**
+ * A listing's open run of gone reads that has not confirmed it gone (S§5.8 "Gone listings"): the
+ * page read as gone `reads` times since `since`, and it is still read on its normal schedule.
+ * `storeWide`: other pages of the same store read as gone by redirect around the same time and the
+ * store's product endpoint has not answered since (guard (ii) holds now). That is a fact about the
+ * store now, not the recorded reason a confirmation was withheld (which is not stored).
+ */
+export interface ListingGoneRun {
+  readonly reason: GoneReason | null;
+  readonly since: Timestamp;
+  readonly reads: number;
+  readonly storeWide: boolean;
+}
+
+/** POST …/unblock answers the listing, and whether anything changed (it was gone or blocked). */
+export interface UnblockResponse {
+  readonly changed: boolean;
+  readonly listing: WatchListingView;
+}
+
 export interface WatchListingView {
   readonly listingId: number;
   readonly role: WatchListingRole;
   readonly addedBy: WatchListingAddedBy;
   readonly url: string;
+  /** The title the store gives the product; '' until a read names it. */
   readonly title: string;
   readonly storeHost: string;
   readonly trustTier: TrustTier;
@@ -178,15 +228,27 @@ export interface WatchListingView {
   readonly condition: Condition;
   /** Shown with a flag; left out of the reference and of new-item alerts (S§5.8). */
   readonly conditionUnknown: boolean;
-  /** The latest observation's effective price, with the sticker beside it; never a model figure. */
-  readonly price: {
-    readonly effective: Money | null;
-    readonly sticker: Money | null;
-    readonly observedAt: Timestamp;
-    readonly observationId: number;
-  } | null;
+  /**
+   * The listing's own currency (S§2.2: currency belongs to the listing), recorded by its first
+   * priced read; `unknown` until then. `price` is only ever in this currency once it is known.
+   */
+  readonly currency: ListingCurrency;
+  /**
+   * The latest priced read in the listing's own currency (or, while that is `unknown`, in any),
+   * with the sticker beside it. Its freshness says whether the latest read produced it.
+   */
+  readonly price: ListingPriceRead | null;
   readonly freshness: PriceFreshness;
+  /**
+   * The newest priced read when it is in a currency other than the listing's: shown as such, never
+   * compared with the listing's prices and never its "current" price. Null otherwise.
+   */
+  readonly otherCurrencyRead: ListingPriceRead | null;
   readonly availability: Availability;
+  /** When the read that gave `availability` was made; null when no read has told it. */
+  readonly availabilityAt: Timestamp | null;
+  /** The newest observation of any kind; null while no read has produced one. */
+  readonly lastObservedAt: Timestamp | null;
   readonly lastReadAt: Timestamp | null;
   readonly consecutiveErrors: number;
   readonly lastError: ReadFailureCause | null;
@@ -200,6 +262,8 @@ export interface WatchListingView {
    * or the person unblocks it. `reason` is null only for a row whose reason was not recorded.
    */
   readonly gone: { readonly at: Timestamp; readonly reason: GoneReason | null } | null;
+  /** Gone reads not (yet) confirmed: null when the page answered last, or once `gone` is set. */
+  readonly goneRun: ListingGoneRun | null;
   /** This watch's lookups do not add the listing's page back while it is gone. */
   readonly blocked: boolean;
 }
@@ -226,6 +290,11 @@ export interface HistoryPoint {
 
 export interface ListingHistory {
   readonly listingId: number;
+  /**
+   * The listing's own currency: the price line is drawn from the points in it, and points in any
+   * other currency are left out of it (never converted). `unknown` until a priced read records it.
+   */
+  readonly currency: ListingCurrency;
   readonly points: readonly HistoryPoint[];
 }
 

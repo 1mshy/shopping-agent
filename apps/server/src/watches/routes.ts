@@ -136,7 +136,7 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
   function history(listingId: number): ListingHistory {
     const { listing, priceObservation: p } = schema;
     const exists = o
-      .select({ id: listing.id })
+      .select({ id: listing.id, currency: listing.currency })
       .from(listing)
       .where(eq(listing.id, listingId))
       .get();
@@ -154,7 +154,9 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
       .where(eq(p.listingId, listingId))
       .orderBy(asc(p.observedAt), asc(p.id))
       .all();
-    return { listingId, points };
+    // The line is the listing's own currency (S§2.2); the client draws the points in it and counts
+    // the others as left out. Until a priced read records it, it is `unknown`.
+    return { listingId, currency: exists.currency, points };
   }
 
   /**
@@ -245,10 +247,19 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
               history: inCurrency,
               peers: [],
             });
+    // What the watch page shows for the store's move to another currency: a plain sentence (the
+    // code and detail stay for logs and tests).
+    const message =
+      movedTo === null
+        ? null
+        : `The newest price this store gave is in ${movedTo.currency}, but this listing is priced in ${currency}. Prices in different currencies are never compared, so there is no deal verdict until a price in ${currency} is read again.`;
     return {
       listing: { ...l, conditionUnknown: l.condition === 'unknown' },
       verdict: judged?.ok ? judged.value : null,
-      verdictRefusal: judged && !judged.ok ? judged.refusal : null,
+      verdictRefusal:
+        judged && !judged.ok
+          ? { ...judged.refusal, ...(message === null ? {} : { message }) }
+          : null,
     };
   }
 
@@ -356,7 +367,7 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         const listingId = IdParam.safeParse(c.req.param('listingId'));
         if (!listingId.success) throw new WatchError('not_found', 'no such listing');
         return c.json({
-          listing: watches.unblockListing(profileOf(c), id, listingId.data),
+          ...watches.unblockListing(profileOf(c), id, listingId.data),
         });
       } catch (error) {
         return refusal(c, error);

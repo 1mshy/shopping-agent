@@ -1,8 +1,9 @@
-import type { ListingHistory } from '@agentic-dasher/shared';
+import type { ListingCurrency, ListingHistory } from '@agentic-dasher/shared';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
-import { t } from '../strings.ts';
-import { formatTime, Message, type MoneyLike, MoneyText } from '../ui.tsx';
+import { historyLine, verdictRefusalText } from '../listing-view.ts';
+import { t, worded } from '../strings.ts';
+import { formatTime, Message, type MoneyLike, MoneyText, WordedText } from '../ui.tsx';
 
 /** The part of the deal judgement (packages/core prices/verdict.ts) this view shows. */
 interface Verdict {
@@ -19,18 +20,20 @@ interface ListingDetail {
   readonly verdictRefusal: unknown;
 }
 
-function refusalText(refusal: unknown): string {
-  if (typeof refusal === 'string') return refusal;
-  if (refusal !== null && typeof refusal === 'object') {
-    const r = refusal as { reason?: unknown; code?: unknown; message?: unknown };
-    for (const v of [r.message, r.reason, r.code]) if (typeof v === 'string') return v;
-  }
-  return t.unknown;
-}
-
 const PriceChart = lazy(() => import('./PriceChart.tsx'));
 
-export function HistoryPanel({ listingId }: { listingId: number }) {
+/**
+ * A listing's price history: the line is drawn in the listing's own currency (the history says
+ * which; the card's `currency` stands in for an older server), and reads in any other currency are
+ * left out of it and counted (listing-view.ts `historyLine`).
+ */
+export function HistoryPanel({
+  listingId,
+  currency: listingCurrency,
+}: {
+  listingId: number;
+  currency?: ListingCurrency;
+}) {
   const [history, setHistory] = useState<ListingHistory | null>(null);
   const [detail, setDetail] = useState<ListingDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,16 +58,17 @@ export function HistoryPanel({ listingId }: { listingId: number }) {
   if (error !== null) return <Message kind="error" text={error} />;
   if (history === null) return <p className="muted">{t.loading}</p>;
 
-  const priced = history.points.filter((p) => p.effective !== null && p.currency !== 'unknown');
-  const latest = priced.at(-1);
-  const currency = latest?.currency ?? null;
-  const line = priced.filter((p) => p.currency === currency);
-  const otherCurrency = priced.length - line.length;
-  const chartPoints = history.points.filter((p) => p.currency === currency);
+  const { currency, line, chartPoints, otherCurrency, latest } = historyLine(
+    history.points,
+    history.currency ?? listingCurrency,
+  );
   const verdict = detail?.verdict ?? null;
 
   return (
     <div>
+      {currency !== null && line.length > 0 && (
+        <p className="muted">{t.historyCurrency(currency)}</p>
+      )}
       {line.length === 0 && <p className="muted">{t.historyEmpty}</p>}
       {line.length === 1 && <p className="muted">{t.historyOnePoint}</p>}
       {line.length > 1 && currency && (
@@ -72,11 +76,13 @@ export function HistoryPanel({ listingId }: { listingId: number }) {
           <PriceChart points={chartPoints} currency={currency} />
         </Suspense>
       )}
-      {otherCurrency > 0 && <p className="muted">{t.otherCurrencyPoints(otherCurrency)}</p>}
+      {otherCurrency > 0 && currency !== null && (
+        <p className="muted">{t.otherCurrencyPoints(otherCurrency, currency)}</p>
+      )}
       <dl className="facts">
         <dt>{t.latestPrice}</dt>
         <dd>
-          {latest && currency !== null ? (
+          {latest !== null && currency !== null ? (
             <>
               <MoneyText value={{ amountMinor: latest.effective as number, currency }} />{' '}
               <span className="muted">({formatTime(latest.observedAt)})</span>
@@ -87,11 +93,13 @@ export function HistoryPanel({ listingId }: { listingId: number }) {
         </dd>
         <dt>{t.verdict}</dt>
         <dd>
-          {verdict === null && detail?.verdictRefusal
-            ? t.verdictRefused(refusalText(detail.verdictRefusal))
-            : verdict?.label
-              ? (t.verdictLabel[verdict.label] ?? verdict.label)
-              : t.verdictNone}
+          {verdict === null && detail?.verdictRefusal ? (
+            <WordedText value={verdictRefusalText(detail.verdictRefusal)} />
+          ) : verdict?.label ? (
+            <WordedText value={worded(t.verdictLabel, verdict.label, t.verdictNone)} />
+          ) : (
+            t.verdictNone
+          )}
           {verdict !== null && (
             <span className="muted"> · {t.daysOfHistory(verdict.daysOfHistory)}</span>
           )}
@@ -115,9 +123,11 @@ export function HistoryPanel({ listingId }: { listingId: number }) {
       </dl>
       {verdict !== null && verdict.label === null && verdict.unjudged.length > 0 && (
         <p className="muted">
-          {[...new Set(verdict.unjudged.map((u) => t.unjudgedReason[u.reason] ?? u.reason))].join(
-            ' · ',
-          )}
+          {[
+            ...new Set(
+              verdict.unjudged.map((u) => t.unjudgedReason[u.reason] ?? t.unjudgedUnknown),
+            ),
+          ].join(' · ')}
         </p>
       )}
     </div>

@@ -2,32 +2,34 @@
 import type { CreateWatchResponse, WatchLastAlert, WatchView } from '@agentic-dasher/shared';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiFailure, describeFailure, request } from '../http.ts';
-import { t } from '../strings.ts';
-import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText } from '../ui.tsx';
+import { t, worded } from '../strings.ts';
+import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } from '../ui.tsx';
 
 export function LookupLine({ watch }: { watch: WatchView }) {
   const lookup = watch.lookup;
   if (lookup === null) return null;
-  // The API gives the lookup error as prose, not as the NO_DISCOVERY_SOURCE code: a failed lookup
-  // of a name (kind `query`) is that case in this build, so the plain explanation goes first.
-  const nameNeedsDirectory =
-    lookup.state === 'failed' && (watch.kind === 'query' || lookup.error === 'NO_DISCOVERY_SOURCE');
+  // The lookup error is a code (WATCH_LOOKUP_ERRORS), put in words here; never stored text.
+  const error = lookup.error;
+  const shown = lookup.state === 'failed' || (lookup.state === 'queued' && error !== null);
   return (
     <>
       <span className={`badge ${lookup.state === 'failed' ? 'error' : ''}`}>
-        {t.lookup}: {lookup.state}
+        <WordedText value={worded(t.lookupState, lookup.state, t.lookupStateUnknown)} />
       </span>
-      {lookup.state === 'failed' && (
+      {shown && (
         <p className="msg warn">
-          {nameNeedsDirectory && (
-            <>
-              {t.noDiscoverySource}
-              <br />
-            </>
-          )}
-          <span className="muted">
-            {t.lookupError}: {lookup.error ?? t.unknown}
-          </span>
+          {error === 'no_discovery_source' && watch.kind === 'query' ? (
+            t.noDiscoverySource
+          ) : (
+            <WordedText
+              value={
+                error === null
+                  ? { text: t.lookupErrorUnknown, code: null }
+                  : worded(t.lookupErrorText, error, t.lookupErrorUnknown)
+              }
+            />
+          )}{' '}
+          {lookup.state === 'queued' ? t.lookupRetrying : t.lookupGaveUp(lookup.attempts)}
         </p>
       )}
     </>
@@ -55,7 +57,7 @@ export function WatchCard({ watch, onOpen }: { watch: WatchView; onOpen: () => v
       <h3>{isHttpUrl(watch.input) ? <ExternalLink href={watch.input} /> : watch.input}</h3>
       <div className="chips">
         <span className={`badge ${watch.status === 'active' ? '' : 'warn'}`}>
-          {t.status[watch.status] ?? watch.status}
+          <WordedText value={worded(t.status, watch.status, t.statusUnknown)} />
         </span>
         <LookupLine watch={watch} />
       </div>
@@ -64,7 +66,16 @@ export function WatchCard({ watch, onOpen }: { watch: WatchView; onOpen: () => v
       </p>
       <p>
         {t.reference}: <MoneyText value={watch.reference?.price ?? null} empty={t.referenceNone} />
-        {watch.reference !== null && <span className="muted"> ({watch.reference.kind})</span>}
+        {watch.reference !== null && (
+          <span className="muted">
+            {' '}
+            (
+            <WordedText
+              value={worded(t.referenceKind, watch.reference.kind, t.referenceKindUnknown)}
+            />
+            )
+          </span>
+        )}
       </p>
       <ul className="plain">
         <AlertLine label={t.lastDropAlert} alert={watch.lastAlerts.price_drop} />

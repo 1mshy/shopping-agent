@@ -1,7 +1,7 @@
 // Small shared pieces: times, safe external links, money text, messages.
 import type { ReactNode } from 'react';
 import { formatMoney } from './money.ts';
-import { t } from './strings.ts';
+import { t, type Worded } from './strings.ts';
 
 /** A timestamp for display in the browser's locale; "never"/"not read yet" is the caller's word. */
 export function formatTime(iso: string | null | undefined, empty: string = t.never): string {
@@ -42,11 +42,30 @@ export function MoneyText({
   return <span>{formatMoney(value.amountMinor, value.currency)}</span>;
 }
 
-export function Message({ kind, text }: { kind: 'error' | 'warn' | 'ok'; text: string | null }) {
-  if (text === null || text === '') return null;
+/** A server code in words; an unknown code's generic words carry the code in small type. */
+export function WordedText({ value }: { value: Worded }) {
   return (
-    <p className={`msg ${kind}`} role={kind === 'error' ? 'alert' : 'status'}>
-      {text}
-    </p>
+    <>
+      {value.text}
+      {value.code !== null && (
+        <small className="muted code"> {t.unknownCodeNote(value.code)}</small>
+      )}
+    </>
+  );
+}
+
+/**
+ * A message in a live region that stays mounted while empty, so a screen reader announces the
+ * text when it is put in (a region inserted already filled may not be announced).
+ */
+export function Message({ kind, text }: { kind: 'error' | 'warn' | 'ok'; text: string | null }) {
+  const shown = text !== null && text !== '';
+  return (
+    <div
+      role={kind === 'error' ? 'alert' : 'status'}
+      aria-live={kind === 'error' ? 'assertive' : 'polite'}
+    >
+      {shown && <p className={`msg ${kind}`}>{text}</p>}
+    </div>
   );
 }

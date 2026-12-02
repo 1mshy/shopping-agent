@@ -5,8 +5,18 @@ import type {
   WatchListingView,
   WatchView,
 } from '@agentic-dasher/shared';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
+import {
+  availabilityText,
+  goneRunText,
+  listingHeading,
+  otherCurrencyText,
+  priceShown,
+  showsCondition,
+  sortListings,
+  trustPoints,
+} from '../listing-view.ts';
 import {
   basisPointsToPercent,
   exponentOf,
@@ -14,8 +24,8 @@ import {
   parseAmount,
   percentToBasisPoints,
 } from '../money.ts';
-import { t } from '../strings.ts';
-import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText } from '../ui.tsx';
+import { t, worded } from '../strings.ts';
+import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } from '../ui.tsx';
 import { HistoryPanel } from './History.tsx';
 import { LookupLine } from './Watches.tsx';
 
@@ -109,12 +119,11 @@ function Rules({
   );
 }
 
+/** The listing's price in its own currency, with its freshness in words (listing-view.ts). */
 function PriceLine({ listing }: { listing: WatchListingView }) {
-  const price = listing.price;
-  if (price === null || listing.freshness === 'none') {
-    return <span className="muted">{t.freshNone}</span>;
-  }
-  const stale = listing.freshness === 'stale';
+  const shown = priceShown(listing, formatTime);
+  if (shown.kind === 'none') return <span className="muted">{shown.note}</span>;
+  const price = shown.read;
   const showSticker =
     price.sticker !== null &&
     (price.effective === null ||
@@ -122,7 +131,7 @@ function PriceLine({ listing }: { listing: WatchListingView }) {
       price.sticker.currency !== price.effective.currency);
   return (
     <span>
-      <span className={stale ? 'price stale' : 'price'}>
+      <span className={shown.kind === 'current' ? 'price' : 'price old'}>
         <MoneyText value={price.effective} />
       </span>
       {showSticker && (
@@ -131,12 +140,58 @@ function PriceLine({ listing }: { listing: WatchListingView }) {
           ({t.sticker} <MoneyText value={price.sticker} />)
         </span>
       )}{' '}
-      {stale ? (
-        <span className="badge warn">{t.freshStale(formatTime(price.observedAt))}</span>
-      ) : (
-        <span className="badge">{t.freshCurrent}</span>
-      )}
+      <span className={shown.kind === 'current' ? 'badge ok' : 'badge warn'}>{shown.note}</span>
     </span>
+  );
+}
+
+/** The store's trust tier: its own look, an icon and words; never colour alone (M5). */
+const TIER_ICON: Readonly<Record<string, string>> = {
+  known: '✓',
+  unverified: '?',
+  caution: '!',
+  blocked: '×',
+};
+
+function TrustBadge({ tier }: { tier: string }) {
+  const label = worded(t.trustTier, tier, t.trustTierUnknown);
+  return (
+    <span className={`badge tier tier-${Object.hasOwn(TIER_ICON, tier) ? tier : 'unknown'}`}>
+      <span aria-hidden="true" className="tier-icon">
+        {TIER_ICON[tier] ?? '?'}
+      </span>{' '}
+      <WordedText value={label} />
+    </span>
+  );
+}
+
+/** What speaks for the store and what to check, under visible headings (M5). */
+function TrustPointsList({ reasons }: { reasons: readonly string[] }) {
+  const { reassurances, cautions } = trustPoints(reasons, Date.now());
+  if (reassurances.length === 0 && cautions.length === 0) return null;
+  return (
+    <div className="trust-points">
+      {cautions.length > 0 && (
+        <div className="trust-cautions">
+          <h4>{t.trustCautions}</h4>
+          <ul>
+            {cautions.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {reassurances.length > 0 && (
+        <div className="trust-reassurances">
+          <h4>{t.trustReassurances}</h4>
+          <ul>
+            {reassurances.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -180,8 +235,14 @@ function VariantLine({
   const id = `variant-${listing.listingId}`;
   return (
     <div>
-      <p>{t.trackingVariant(variant.label, variant.chosenBy)}</p>
-      {variant.chosenBy === 'default' && <p className="muted">{t.defaultVariantHint}</p>}
+      {listing.role === 'excluded' ? (
+        <p>{t.notFollowedVariant(variant.label)}</p>
+      ) : (
+        <p>{t.trackingVariant(variant.label, variant.chosenBy)}</p>
+      )}
+      {variant.chosenBy === 'default' && listing.role !== 'excluded' && (
+        <p className="muted">{t.defaultVariantHint}</p>
+      )}
       {variant.choices.length > 0 && listing.role === 'tracked' && !archived && (
         <form onSubmit={switchTo}>
           <label htmlFor={id}>{t.otherVariant}</label>
@@ -218,13 +279,25 @@ function ListingCard({
 }) {
   const [showHistory, setShowHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [busy, setBusy] = useState(false);
 
   async function act(action: 'exclude' | 'track' | 'wrong-match' | 'unblock') {
     setError(null);
+    setNotice(null);
     setBusy(true);
     try {
-      await request('POST', `/watches/${watchId}/listings/${listing.listingId}/${action}`, {});
+      const answer = await request<{ changed?: boolean }>(
+        'POST',
+        `/watches/${watchId}/listings/${listing.listingId}/${action}`,
+        {},
+      );
+      if (action === 'unblock') {
+        setNotice(answer?.changed === false ? t.unblockedNothing : t.unblocked);
+        // The button goes away with the gone state: keep focus on this listing.
+        headingRef.current?.focus();
+      }
       onChanged();
     } catch (err) {
       setError(describeFailure(err));
@@ -233,18 +306,28 @@ function ListingCard({
     }
   }
 
+  const heading = listingHeading(listing);
+  const observed = showsCondition(listing);
+  const otherCurrency = otherCurrencyText(listing, formatTime);
+  const goneRun = goneRunText(listing, formatTime);
   return (
-    <article className="card">
-      <h3>{listing.title || t.unknown}</h3>
+    <article className={listing.role === 'excluded' ? 'card past' : 'card'}>
+      <h3 ref={headingRef} tabIndex={-1}>
+        {heading.title}
+        {heading.version !== null && <span className="version"> · {heading.version}</span>}
+      </h3>
+      <p className="muted page-path">
+        {listing.storeHost}
+        {heading.path}
+      </p>
       <div className="chips">
-        <span className="badge">{listing.storeHost}</span>
-        <span className="badge">
-          {t.trust}: {listing.trustTier}
+        <TrustBadge tier={listing.trustTier} />
+        <span className={listing.role === 'tracked' ? 'badge' : 'badge muted-badge'}>
+          <WordedText value={worded(t.role, listing.role, t.roleUnknown)} />
         </span>
-        <span className="badge">
-          {t.role}: {listing.role}
-        </span>
-        {listing.conditionUnknown && <span className="badge warn">{t.conditionUnknownFlag}</span>}
+        {observed && listing.conditionUnknown && (
+          <span className="badge warn">{t.conditionUnknownFlag}</span>
+        )}
         {listing.gone && <span className="badge warn">{t.goneFlag}</span>}
       </div>
       {listing.gone && (
@@ -255,31 +338,47 @@ function ListingCard({
           )}
         </p>
       )}
+      {goneRun !== null && <p className="msg warn">{goneRun}</p>}
       {listing.blocked && <p className="muted">{t.blockedLine}</p>}
-      {(listing.trustReasons?.length ?? 0) > 0 && (
-        <ul aria-label={t.trustReasons}>
-          {listing.trustReasons.map((reason) => (
-            <li key={reason}>{reason}</li>
-          ))}
-        </ul>
-      )}
+      <TrustPointsList reasons={listing.trustReasons ?? []} />
       <VariantLine watchId={watchId} listing={listing} onChanged={onChanged} archived={archived} />
       <p>
         <PriceLine listing={listing} />
       </p>
+      {otherCurrency !== null && <p className="msg warn">{otherCurrency}</p>}
       <dl className="facts">
         <dt>{t.availability}</dt>
-        <dd>{listing.availability}</dd>
-        <dt>{t.condition}</dt>
-        <dd>{listing.condition}</dd>
+        <dd>
+          <WordedText value={availabilityText(listing, formatTime)} />
+        </dd>
+        {observed && (
+          <>
+            <dt>{t.condition}</dt>
+            <dd>
+              <WordedText
+                value={worded(t.conditionLabel, listing.condition, t.conditionUnknownCode)}
+              />
+            </dd>
+          </>
+        )}
         <dt>{t.lastRead}</dt>
         <dd>{formatTime(listing.lastReadAt, t.notReadYet)}</dd>
         <dt>{t.nextCheck}</dt>
         <dd>{formatTime(listing.nextCheckAt, t.unknown)}</dd>
-        <dt>{t.errors}</dt>
-        <dd>{listing.consecutiveErrors}</dd>
-        <dt>{t.lastError}</dt>
-        <dd>{listing.lastError ?? t.none}</dd>
+        {listing.consecutiveErrors > 0 && (
+          <>
+            <dt>{t.errors}</dt>
+            <dd>{listing.consecutiveErrors}</dd>
+          </>
+        )}
+        {listing.lastError !== null && (
+          <>
+            <dt>{t.lastError}</dt>
+            <dd>
+              <WordedText value={worded(t.readFailure, listing.lastError, t.readFailureUnknown)} />
+            </dd>
+          </>
+        )}
       </dl>
       {isHttpUrl(listing.url) && (
         <p>
@@ -287,6 +386,7 @@ function ListingCard({
         </p>
       )}
       <Message kind="error" text={error} />
+      <Message kind="ok" text={notice} />
       <div className="actions">
         {listing.role !== 'excluded' && (
           <button type="button" disabled={busy || archived} onClick={() => act('exclude')}>
@@ -310,7 +410,7 @@ function ListingCard({
           {showHistory ? t.hideHistory : t.history}
         </button>
       </div>
-      {showHistory && <HistoryPanel listingId={listing.listingId} />}
+      {showHistory && <HistoryPanel listingId={listing.listingId} currency={listing.currency} />}
     </article>
   );
 }
@@ -401,7 +501,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
       <h1>{isHttpUrl(watch.input) ? <ExternalLink href={watch.input} /> : watch.input}</h1>
       <div className="chips">
         <span className={`badge ${watch.status === 'active' ? '' : 'warn'}`}>
-          {t.status[watch.status] ?? watch.status}
+          <WordedText value={worded(t.status, watch.status, t.statusUnknown)} />
         </span>
         <LookupLine watch={watch} />
       </div>
@@ -460,7 +560,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
       />
       <h2>{t.listingsTitle}</h2>
       {listings.length === 0 && <p className="muted">{t.noListings}</p>}
-      {listings.map((l) => (
+      {sortListings(listings).map((l) => (
         <ListingCard
           key={l.listingId}
           watchId={watch.id}

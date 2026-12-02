@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   basisPointsToPercent,
+  currencyMark,
   exponentOf,
   formatMoney,
   minorToDecimal,
@@ -30,13 +31,38 @@ describe('minorToDecimal', () => {
 });
 
 describe('formatMoney', () => {
-  it('always shows the currency', () => {
-    expect(formatMoney(1999, 'USD', 'en-US')).toBe('$19.99');
-    expect(formatMoney(1234, 'JPY', 'en-US')).toBe('¥1,234');
+  it('always names the currency unambiguously, whatever the locale (UI check 2026-12-01 H1)', () => {
+    // A bare "$" was US dollars in en-US and Canadian dollars in en-CA.
+    for (const locale of ['en-US', 'en-CA', 'en-AU', undefined]) {
+      expect(formatMoney(8995, 'USD', locale)).toBe('US$89.95');
+      expect(formatMoney(24900, 'CAD', locale)).toBe('CA$249.00');
+      expect(formatMoney(24900, 'AUD', locale)).toBe('A$249.00');
+    }
+    expect(formatMoney(8995, 'USD', 'fr-CA')).toBe('US$89,95');
+    expect(formatMoney(1234, 'JPY', 'en-US')).toBe('JP¥1,234');
+    expect(formatMoney(1250, 'CHF', 'en-US')).toBe('CHF 12.50');
+    expect(formatMoney(1234, 'KWD', 'en-US')).toBe('KWD 1.234');
     expect(formatMoney(12, 'unknown')).toContain('unknown');
   });
-  it('keeps every digit of a large amount', () => {
+  it('gives every currency a mark of its own, and none a bare dollar, yen or krone sign', () => {
+    const marks = new Map<string, string>();
+    for (const currency of Intl.supportedValuesOf('currency')) {
+      const mark = currencyMark(currency);
+      expect(['$', '¥', 'kr'], currency).not.toContain(mark);
+      expect(marks.get(mark), `${currency} and ${marks.get(mark)}`).toBeUndefined();
+      marks.set(mark, currency);
+    }
+    for (const locale of ['en-US', 'en-CA', 'fr-CA', 'de-DE', 'ja-JP']) {
+      for (const currency of ['USD', 'CAD', 'AUD', 'NZD', 'MXN', 'JPY', 'CNY', 'SEK', 'NOK']) {
+        expect(formatMoney(100, currency, locale), `${currency} ${locale}`).not.toMatch(
+          /^-?(\$|¥|kr)/,
+        );
+      }
+    }
+  });
+  it('keeps every digit of a large amount, and the sign of a negative one', () => {
     expect(formatMoney(9007199254740991, 'EUR', 'en-US')).toBe('€90,071,992,547,409.91');
+    expect(formatMoney(-150, 'USD', 'en-US')).toBe('-US$1.50');
   });
 });
 

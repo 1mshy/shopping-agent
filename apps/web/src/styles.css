@@ -216,6 +216,96 @@ form.row input {
   border-color: transparent;
 }
 
+.badge.ok {
+  color: var(--ok-fg);
+  border-color: var(--ok-fg);
+}
+
+.badge.muted-badge {
+  color: var(--muted);
+}
+
+/* Store trust tiers (M5): each its own look, always with an icon and words, never colour alone. */
+.badge.tier {
+  font-weight: 600;
+}
+
+.tier-icon {
+  display: inline-block;
+  min-width: 1em;
+  text-align: center;
+  font-weight: 700;
+}
+
+.badge.tier-known {
+  color: var(--ok-fg);
+  border-color: var(--ok-fg);
+}
+
+.badge.tier-unverified {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.badge.tier-caution {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border: 2px solid var(--warn-fg);
+}
+
+.badge.tier-blocked {
+  background: var(--err-bg);
+  color: var(--err-fg);
+  border: 2px solid var(--err-fg);
+}
+
+.trust-points h4 {
+  font-size: 0.88rem;
+  margin: 0.5rem 0 0.15rem;
+}
+
+.trust-points ul {
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: 0.92rem;
+}
+
+.trust-cautions {
+  border-left: 3px solid var(--warn-fg);
+  padding-left: 0.5rem;
+}
+
+.trust-cautions h4::before {
+  content: "! ";
+  color: var(--warn-fg);
+}
+
+.trust-reassurances h4::before {
+  content: "✓ ";
+  color: var(--ok-fg);
+}
+
+.page-path {
+  margin: 0 0 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+h3 .version {
+  font-weight: 400;
+}
+
+.card.past {
+  border-style: dashed;
+}
+
+small.code {
+  font-size: 0.75rem;
+}
+
+.price.old {
+  color: var(--muted);
+}
+
 .stale {
   color: var(--warn-fg);
   background: var(--warn-bg);

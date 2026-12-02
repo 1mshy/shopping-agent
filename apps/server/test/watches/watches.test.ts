@@ -301,7 +301,8 @@ describe('POST /watches by name', () => {
     expect(w.lookup).toMatchObject({
       state: 'queued',
       attempts: 1,
-      error: 'directory unreachable',
+      // A code: the exception's message goes to the log, not the watch (review of PR 59).
+      error: 'discovery_failed',
     });
     expect(w.lookup?.dueAt).toBe('2026-11-25T09:01:00.000Z');
     // Not due yet: nothing happens.
@@ -323,7 +324,8 @@ describe('POST /watches by name', () => {
       state: 'failed',
       attempts: LOOKUP_MAX_ATTEMPTS,
       dueAt: null,
-      error: 'directory unreachable',
+      // A code: the exception's message goes to the log, not the watch (review of PR 59).
+      error: 'discovery_failed',
     });
   });
 });
@@ -732,6 +734,8 @@ describe('read views', () => {
     const h = (await get('/listings/1/history')).json;
     expect(h).toEqual({
       listingId: 1,
+      // No sweep read recorded the listing's currency here (the observations are written directly).
+      currency: 'unknown',
       points: [
         {
           observationId: 1,
