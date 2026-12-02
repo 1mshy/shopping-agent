@@ -1,0 +1,94 @@
+# Directory gate
+
+The Phase 1 exit gate "directory comparison" (`docs/plan.md`): verified stores per product and identity precision (matcher tiers 1-2 only), on the 40 development products and, once, on the 20 held-out products. The preregistration in `docs/orchestration.md` ("Directory gate preregistration") is binding; this directory implements it.
+
+| File | What |
+|---|---|
+| `sample.ts` | The frozen inputs: the 40 development products (SHA-256 order, `wh-1000xm5` left out), the approved storefronts and their markets, the store sample rule, the query rule. Pure; `--write` and `--check` |
+| `sample.json` | The store sample the rule gives, committed. The run records its SHA-256 |
+| `run.ts` | The measurement: the server's own name lookup and read per product and store. Resumable |
+| `report.ts` | The report and the label sheet, from the saved records only |
+
+## What is measured
+
+For each product of one side, on each of its sample stores (at most four, all in the product's market):
+
+1. A name watch is created by the server's watch service with the query `<brand> <model>` (the model alone when it already starts with the brand). No must-have value, MPN or GTIN is added: a typed name's lookup sends the watch's input and nothing else.
+2. The store is fingerprinted (`createStoreDirectory().fingerprint`), passed or refused by discover.ts's shop gate, and searched with `searchStoreRoutes` (UCP, then platform search or a store adapter, then declared SearchAction and OpenSearch templates) under the server's per-store budget of 5 requests. The first two results, in the route's order, are taken (discover.ts `slice(0, 2)`).
+3. The watch's lookup (`runLookup`) links those results as it links any discovery results: it judges each search result and links it `tracked` (exact) or as a candidate.
+4. Each linked page is read once by the sweep's check (`checkListing`: the reader ladder, budget 8, the default-variant rule, the observation, and `recordReadIdentity`). The page's verdict is the one that read recorded: the matcher on the page's own title, brand, MPN, GTIN and options. A page linked as a candidate is set to `tracked` just before its read, because the sweep reads only tracked listings; `roleAtLookup` keeps what the lookup decided.
+
+A store is **directly verified** for a product when one of its read pages has its own verdict `exact`. A page whose read decided nothing has no verdict and is not verified.
+
+Where this differs from the running server: `createDirectoryDiscovery` is not called as a whole (it would pick up to 15 stores from the database, share one 60 s deadline that the 10 s pacing exhausts, and look registrations up on rdap.org, which is not approved); its RDAP enrichment and its `search_route` write are left out; deadlines are the server's plus 10 s per budgeted request. `run.ts`'s header has the details.
+
+## Store sample
+
+Rule (in `sample.ts`, frozen with `sample.json`): a storefront's market is the market it was approved for. The 20 storefronts of the approved 48-hour sample are Canadian (each is its approved listing URL's host and market prefix); www.bestbuy.com and www.homedepot.com are the US sites; www.alternate.de and www.notebooksbilliger.de are the German sites. A storefront is market-appropriate when its country is the product's country. Per product, those are ordered by the hex SHA-256 of `<product id>\n<storefront host>` and the first four taken.
+
+| Country | Approved storefronts | Stores per product | Development products | Held-out products |
+|---|--:|--:|--:|--:|
+| CA | 20 | 4 | 16 | 8 |
+| US | 2 | 2 | 13 | 5 |
+| DE | 2 | 2 | 11 | 7 |
+
+No other host is added. The order looks at nothing a store sells, so a Canadian product is often searched on stores that do not carry its category (`anker-737` is not searched on anker.com); the directory itself knows no categories either.
+
+Hosts that may be contacted: each storefront's host and its name without `www.` (one site). Nothing else is resolved or contacted; a redirect elsewhere fails before it is sent and is logged in `refused.jsonl`.
+
+## Caps, and where they are enforced
+
+| Cap | Where |
+|---|---|
+| Approved hosts only | `run.ts` `createWire`: the DNS lookup and the exchange refuse any other host |
+| At most 4 stores per product | `sample.ts` `storesFor`; `runGate` refuses a sample product with more |
+| At most 2 pages per store and product | `run.ts` `PAGES_PER_STORE`: only the first two results are linked and read |
+| Server search budget, 5 per store | `searchStoreRoutes` with `createRequestBudget(STORE_SEARCH_MAX_REQUESTS)`, as discover.ts |
+| Fingerprint, 6 exchanges | the server's `fingerprintStore` wire budget |
+| Read budget, 8 per page | the sweep's `CHECK_REQUEST_BUDGET` |
+| Request cap over the output directory | `createWire`: every exchange counts (robots.txt, redirects, the fetcher's own retries); past the cap an exchange is refused and the run stops |
+| 10 s between exchanges with one site | `createWire`: one exchange per site at a time, starts at least 10 s apart, also across a resumed run |
+| robots.txt respected | the fetcher's `robotsMode: () => 'respect'` |
+| No retries | each step runs once; only the fetcher's own behaviour (address retries, pacing) applies |
+
+A step cut short by the cap or by Ctrl-C is not recorded, and a store fingerprint it cached is put back; a rerun repeats only that step.
+
+## Request arithmetic
+
+Worst case per (product, store), in budgeted requests: fingerprint 6 + search 5 + two reads of 8 = **27**. A redirect followed inside a search or read request is an extra exchange outside the request budgets (at most 10 per request); the directory's request cap counts it. A fingerprint is cached per store and market (30 days when complete, 15 minutes when not), so the usual count is lower.
+
+| Side | (product, store) pairs | Worst case | Suggested `--max-requests` |
+|---|--:|--:|--:|
+| Development, 40 products | 16 × 4 + 13 × 2 + 11 × 2 = 112 | 3,024 | 3,100 |
+| Held-out, 20 products | 8 × 4 + 5 × 2 + 7 × 2 = 56 | 1,512 | 1,600 |
+
+Wall time at 10 s per site: a product's stores are different sites and run in parallel (`--concurrency 4`, the default), so a product takes at most 27 × 10 s = 4.5 min plus response times. Worst case: development 40 × 4.5 min = **3.0 h**, held-out 20 × 4.5 min = **1.5 h**. With `--concurrency 1`: 112 × 4.5 min = 8.4 h and 56 × 4.5 min = 4.2 h. Keep the machine awake and on power for the run (`caffeinate -dimsu` on macOS).
+
+## Procedure, in order
+
+1. **Smoke** (done in the unit that built this): at most 3 development products, the first three in hash order, 60 requests in all.
+   ```sh
+   node lab/directory-gate/run.ts dev --out lab/out/gate-smoke --max-requests 60 --products mx-master-3s-de,sn850x-2tb,anker-737 --concurrency 1
+   node lab/directory-gate/report.ts --out lab/out/gate-smoke
+   ```
+2. **Freeze.** On the merged commit, with a clean tree: `node lab/directory-gate/sample.ts --check` must pass. Note the commit SHA. Each run writes `manifest.json` in its output directory with that commit (`gitHead`), whether the tree was dirty, the SHA-256 of `sample.json` as committed, and each invocation; a resumed run under another commit or sample is refused.
+3. **Development run**, all 40:
+   ```sh
+   node lab/directory-gate/run.ts dev --out lab/out/gate-dev --max-requests 3100
+   ```
+   If it stops (cap, Ctrl-C, sleep), run the same command again: it resumes and sends nothing already answered.
+4. **Held-out run, once**, on the same commit as the development run:
+   ```sh
+   node lab/directory-gate/run.ts held_out --out lab/out/gate-heldout --max-requests 1600 --expect-commit <frozen sha>
+   ```
+   It refuses a dirty tree, another commit and `--products`. Rerun it only to complete a stopped run, never to redo a step.
+5. **Labelling.** For each side: `node lab/directory-gate/report.ts --out <dir> --sheet <dir>/label-sheet.json`. A labeller other than the one who ran the gate fills `verdict` (`correct`, `wrong`, `cannot_tell`) and `note` on each row from the identity and the page's stated facts and URL (opening the URL is allowed). The sheet does not show the matcher's rule or tier.
+6. **Report.** For each side: `node lab/directory-gate/report.ts --out <dir> --labels <filled sheet>`. Without `--labels` the report prints the exact predictions and says the correctness column is unfilled.
+
+## What "frozen" forbids
+
+From the freeze (step 2) until the held-out report (step 6): no change to `apps/**`, `packages/**`, `lab/directory-gate/**`, `sample.json` or the gold set; no choice of products, stores, queries or caps other than the rule's; no deleting, editing or redoing a record; no second held-out run; no tuning of the matcher or the directory in view of any result. A change found necessary ends the measurement: it is reported, and a new freeze starts both sides again.
+
+## Output directory (git-ignored, under `lab/out/`)
+
+`manifest.json`; `state.db` (the server's database for this run); `wire.jsonl` (one line per exchange as it starts) and `wire/<seq>.json` and `.body` (status, headers and body as received); `refused.jsonl` (hosts refused, never contacted); `records/<product>/product.json`, `store-<n>-<host>.json`, `page-<n>-<k>-<host>.json`.
