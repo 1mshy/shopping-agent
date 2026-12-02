@@ -3,7 +3,7 @@
 // schemas and types. Money is always Money: an amount and its currency together (S§2.2).
 import { z } from 'zod';
 import { Id, type Timestamp } from './common.ts';
-import type { MinorUnitCurrency } from './currency.ts';
+import type { ListingCurrency, MinorUnitCurrency } from './currency.ts';
 import { Money } from './money.ts';
 import type {
   Availability,
@@ -166,11 +166,33 @@ export interface WatchListingVariant {
   readonly seenAt: Timestamp | null;
 }
 
+/** One priced observation as the listing view shows it: effective price and sticker, never a model figure. */
+export interface ListingPriceRead {
+  readonly effective: Money | null;
+  readonly sticker: Money | null;
+  readonly observedAt: Timestamp;
+  readonly observationId: number;
+}
+
+/**
+ * A listing's open run of gone reads that has not (yet) confirmed it gone (S§5.8 "Gone listings"):
+ * the page read as gone `reads` times since `since` and is still read on its normal schedule.
+ * `withheld` is `store_wide` when the run already meets the confirmation rule but confirmation is
+ * held because other pages of the same store look gone at the same time (guard (ii)).
+ */
+export interface ListingGoneRun {
+  readonly reason: GoneReason | null;
+  readonly since: Timestamp;
+  readonly reads: number;
+  readonly withheld: 'store_wide' | null;
+}
+
 export interface WatchListingView {
   readonly listingId: number;
   readonly role: WatchListingRole;
   readonly addedBy: WatchListingAddedBy;
   readonly url: string;
+  /** The title the store gives the product; '' until a read names it. */
   readonly title: string;
   readonly storeHost: string;
   readonly trustTier: TrustTier;
@@ -178,15 +200,27 @@ export interface WatchListingView {
   readonly condition: Condition;
   /** Shown with a flag; left out of the reference and of new-item alerts (S§5.8). */
   readonly conditionUnknown: boolean;
-  /** The latest observation's effective price, with the sticker beside it; never a model figure. */
-  readonly price: {
-    readonly effective: Money | null;
-    readonly sticker: Money | null;
-    readonly observedAt: Timestamp;
-    readonly observationId: number;
-  } | null;
+  /**
+   * The listing's own currency (S§2.2: currency belongs to the listing), recorded by its first
+   * priced read; `unknown` until then. `price` is only ever in this currency once it is known.
+   */
+  readonly currency: ListingCurrency;
+  /**
+   * The latest priced read in the listing's own currency (or, while that is `unknown`, in any),
+   * with the sticker beside it. Its freshness says whether the latest read produced it.
+   */
+  readonly price: ListingPriceRead | null;
   readonly freshness: PriceFreshness;
+  /**
+   * The newest priced read when it is in a currency other than the listing's: shown as such, never
+   * compared with the listing's prices and never its "current" price. Null otherwise.
+   */
+  readonly otherCurrencyRead: ListingPriceRead | null;
   readonly availability: Availability;
+  /** When the read that gave `availability` was made; null when no read has told it. */
+  readonly availabilityAt: Timestamp | null;
+  /** The newest observation of any kind; null while no read has produced one. */
+  readonly lastObservedAt: Timestamp | null;
   readonly lastReadAt: Timestamp | null;
   readonly consecutiveErrors: number;
   readonly lastError: ReadFailureCause | null;
@@ -200,6 +234,8 @@ export interface WatchListingView {
    * or the person unblocks it. `reason` is null only for a row whose reason was not recorded.
    */
   readonly gone: { readonly at: Timestamp; readonly reason: GoneReason | null } | null;
+  /** Gone reads not (yet) confirmed: null when the page answered last, or once `gone` is set. */
+  readonly goneRun: ListingGoneRun | null;
   /** This watch's lookups do not add the listing's page back while it is gone. */
   readonly blocked: boolean;
 }
@@ -226,6 +262,11 @@ export interface HistoryPoint {
 
 export interface ListingHistory {
   readonly listingId: number;
+  /**
+   * The listing's own currency: the price line is drawn from the points in it, and points in any
+   * other currency are left out of it (never converted). `unknown` until a priced read records it.
+   */
+  readonly currency: ListingCurrency;
   readonly points: readonly HistoryPoint[];
 }
 

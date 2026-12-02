@@ -28,9 +28,42 @@ export function minorToDecimal(amountMinor: number, exponent: number): string {
 }
 
 /**
- * Format an amount with its currency for display. The decimal string goes to Intl as a string, so
- * no float rounding happens on the way. An unusable currency still shows the code beside the
- * minor units, never a bare number.
+ * The marks that name a currency on screen without doubt, whatever the browser's locale: a symbol
+ * that only this currency uses (`US$`, `CA$`, `€`). Every other currency is shown by its ISO code
+ * (`CHF 12.50`). A plain `$`, `¥` or `kr` is never shown: in one locale it is the local dollar, in
+ * another the US one. Fixed here rather than taken from Intl, whose symbols follow the locale.
+ */
+export const CURRENCY_MARKS: Readonly<Record<string, string>> = {
+  AUD: 'A$',
+  BRL: 'R$',
+  CAD: 'CA$',
+  CNY: 'CN¥',
+  EUR: '€',
+  GBP: '£',
+  HKD: 'HK$',
+  ILS: '₪',
+  INR: '₹',
+  JPY: 'JP¥',
+  KRW: '₩',
+  MXN: 'MX$',
+  NZD: 'NZ$',
+  PHP: '₱',
+  TWD: 'NT$',
+  USD: 'US$',
+  VND: '₫',
+};
+
+/** How an amount's currency is named: its own mark, or its ISO code followed by a space. */
+export function currencyMark(currency: string): string {
+  return CURRENCY_MARKS[currency] ?? `${currency} `;
+}
+
+/**
+ * Format an amount with its currency for display: the currency's mark (`CURRENCY_MARKS`, else its
+ * ISO code), then the amount with the locale's digit grouping and decimal sign. The currency is
+ * named the same way in every locale (S§2.2: every amount names its currency). The decimal string
+ * goes to Intl as a string, so no float rounding happens on the way. An unusable currency still
+ * shows the code beside the minor units, never a bare number.
  */
 export function formatMoney(
   amountMinor: number,
@@ -39,13 +72,18 @@ export function formatMoney(
 ): string {
   const exponent = exponentOf(currency);
   if (exponent === null) return `${amountMinor} (minor units, ${currency})`;
-  const decimal = minorToDecimal(amountMinor, exponent);
+  const decimal = minorToDecimal(Math.abs(amountMinor), exponent);
+  const sign = amountMinor < 0 ? '-' : '';
+  let digits: string;
   try {
-    const format = new Intl.NumberFormat(locale, { style: 'currency', currency });
-    return format.format(decimal as Intl.StringNumericLiteral);
+    digits = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: exponent,
+      maximumFractionDigits: exponent,
+    }).format(decimal as Intl.StringNumericLiteral);
   } catch {
-    return `${decimal} ${currency}`;
+    digits = decimal;
   }
+  return `${sign}${currencyMark(currency)}${digits}`;
 }
 
 /**

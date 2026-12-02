@@ -1,0 +1,247 @@
+// What a watch's listing card and its history say, as plain functions of the API's view (S§5.12
+// Watches), so the wording and the money rules are tested without a browser. The components in
+// views/ only lay these out. Money is shown in the listing's own currency only: nothing here
+// converts, relabels or picks a "current" price from another currency (S§2.2).
+import type {
+  HistoryPoint,
+  ListingCurrency,
+  ListingPriceRead,
+  WatchListingView,
+} from '@agentic-dasher/shared';
+import { formatMoney } from './money.ts';
+import { t, type Worded, worded } from './strings.ts';
+
+/** Formats a timestamp for display (ui.tsx `formatTime` in the app; a fixed one in tests). */
+export type TimeText = (iso: string) => string;
+
+const ROLE_ORDER: Readonly<Record<string, number>> = { tracked: 0, candidate: 1, excluded: 2 };
+
+/** Followed listings first, then suggested ones, then those no longer followed; stable within. */
+export function sortListings<T extends { readonly role: string }>(listings: readonly T[]): T[] {
+  const rank = (l: T) => ROLE_ORDER[l.role] ?? 3;
+  return listings
+    .map((listing, i) => ({ listing, i }))
+    .sort((a, b) => rank(a.listing) - rank(b.listing) || a.i - b.i)
+    .map((x) => x.listing);
+}
+
+/** A page's path on its store (`/products/acme-zx100`), to tell two pages of one store apart. */
+export function pagePath(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.pathname}${u.search}`;
+  } catch {
+    return url;
+  }
+}
+
+export interface ListingHeading {
+  /** The store's title for the product, or the page's path while no read has named it. */
+  readonly title: string;
+  /** The followed version's label, when the listing follows one. */
+  readonly version: string | null;
+  readonly path: string;
+}
+
+export function listingHeading(
+  l: Pick<WatchListingView, 'title' | 'url' | 'variant'>,
+): ListingHeading {
+  const path = pagePath(l.url);
+  return {
+    title: l.title.trim() !== '' ? l.title : path,
+    version: l.variant?.label ?? null,
+    path,
+  };
+}
+
+/** Gone, or no longer followed: what the card shows of it are past facts, never "current". */
+export function isPast(l: Pick<WatchListingView, 'gone' | 'role'>): boolean {
+  return l.gone !== null || l.role === 'excluded';
+}
+
+export type PriceShown =
+  | { readonly kind: 'none'; readonly note: string }
+  | {
+      readonly kind: 'current' | 'stale' | 'past';
+      readonly read: ListingPriceRead;
+      readonly note: string;
+    };
+
+/** The listing's price, in its own currency, with its freshness in words. */
+export function priceShown(
+  l: Pick<WatchListingView, 'price' | 'freshness' | 'gone' | 'role'>,
+  time: TimeText,
+): PriceShown {
+  if (l.price === null || l.freshness === 'none') return { kind: 'none', note: t.freshNone };
+  const when = time(l.price.observedAt);
+  if (isPast(l)) return { kind: 'past', read: l.price, note: t.freshPast(when) };
+  if (l.freshness === 'current')
+    return { kind: 'current', read: l.price, note: t.freshCurrent(when) };
+  return { kind: 'stale', read: l.price, note: t.freshStale(when) };
+}
+
+/**
+ * The sentence for a newest read in another currency than the listing's: which currency, the
+ * figure, when, that it is not compared, and where the listing's own price stands. Null when the
+ * newest priced read is in the listing's currency.
+ */
+export function otherCurrencyText(
+  l: Pick<WatchListingView, 'currency' | 'price' | 'otherCurrencyRead'>,
+  time: TimeText,
+): string | null {
+  const other = l.otherCurrencyRead;
+  if (other === null || other === undefined || l.currency === 'unknown') return null;
+  const amount = other.effective ?? other.sticker;
+  if (amount === null) return null;
+  const own = l.currency;
+  const first = t.otherCurrencyRead(
+    amount.currency,
+    formatMoney(amount.amountMinor, amount.currency),
+    time(other.observedAt),
+    own,
+  );
+  return `${first} ${l.price === null ? t.otherCurrencyNoOwn(own) : t.otherCurrencyOwnBelow(own)}`;
+}
+
+/** Availability in words; a gone or unfollowed listing's is the last read's, with its date. */
+export function availabilityText(
+  l: Pick<WatchListingView, 'availability' | 'availabilityAt' | 'gone' | 'role'>,
+  time: TimeText,
+): Worded {
+  const label = worded(t.availabilityLabel, l.availability, t.availabilityUnknownCode);
+  if (!isPast(l) || l.availability === 'unknown' || !l.availabilityAt) return label;
+  return { ...label, text: t.availabilityKnownAt(label.text, time(l.availabilityAt)) };
+}
+
+/** Whether the card says anything about condition: only once a read has produced an observation. */
+export function showsCondition(l: Pick<WatchListingView, 'lastObservedAt'>): boolean {
+  return l.lastObservedAt !== null && l.lastObservedAt !== undefined;
+}
+
+/** Gone reads not (yet) confirmed, in a sentence; null when there are none or it is confirmed gone. */
+export function goneRunText(
+  l: Pick<WatchListingView, 'gone' | 'goneRun'>,
+  time: TimeText,
+): string | null {
+  const run = l.goneRun;
+  if (l.gone !== null || run === null || run === undefined) return null;
+  const since = time(run.since);
+  if (run.withheld !== null) return t.goneWithheldLine(run.reads, since);
+  const reason = run.reason === null ? null : (t.goneReason[run.reason] ?? null);
+  return t.goneRunLine(run.reads, since, reason);
+}
+
+/** How long ago a date was, in whole years, else months, else days. */
+export function ageText(fromIso: string, nowMs: number): { text: string; underAYear: boolean } {
+  const from = new Date(fromIso);
+  const now = new Date(nowMs);
+  let months =
+    (now.getUTCFullYear() - from.getUTCFullYear()) * 12 + now.getUTCMonth() - from.getUTCMonth();
+  if (now.getUTCDate() < from.getUTCDate()) months -= 1;
+  if (months >= 12) return { text: t.ago.years(Math.floor(months / 12)), underAYear: false };
+  if (months >= 1) return { text: t.ago.months(months), underAYear: true };
+  const days = Math.max(0, Math.floor((nowMs - from.getTime()) / 86_400_000));
+  return { text: t.ago.days(days), underAYear: true };
+}
+
+export interface TrustPoints {
+  /** Facts in the store's favour. */
+  readonly reassurances: readonly string[];
+  /** Facts the person should weigh before buying; a reason this screen does not know is one. */
+  readonly cautions: readonly string[];
+}
+
+const STOREFRONT: Readonly<Record<string, { text: string; caution: boolean }>> = {
+  'Storefront links to a returns policy': { text: t.trustReason.returnsPolicy, caution: false },
+  'Storefront links to an imprint or legal notice': { text: t.trustReason.imprint, caution: false },
+  'Storefront displays a postal address': { text: t.trustReason.postalAddress, caution: false },
+  'Storefront states prepayment only': { text: t.trustReason.prepaymentOnly, caution: true },
+};
+
+/**
+ * The store's trust reasons (written by the store directory: look-alike, RDAP, storefront facts,
+ * Tranco) in words, split into what speaks for the store and what to check. A domain registered
+ * less than a year ago is a point to check.
+ */
+export function trustPoints(reasons: readonly string[], nowMs: number): TrustPoints {
+  const reassurances: string[] = [];
+  const cautions: string[] = [];
+  for (const reason of reasons) {
+    const storefront = STOREFRONT[reason];
+    if (storefront !== undefined) {
+      (storefront.caution ? cautions : reassurances).push(storefront.text);
+      continue;
+    }
+    const resembles = /^Hostname resembles known storefront (\S+)$/.exec(reason);
+    if (resembles) {
+      cautions.push(t.trustReason.resembles(resembles[1] as string));
+      continue;
+    }
+    const registered = /^RDAP lists \S+ as registered on (\d{4}-\d{2}-\d{2}) \(UTC\)$/.exec(reason);
+    if (registered) {
+      const date = registered[1] as string;
+      const age = ageText(`${date}T00:00:00Z`, nowMs);
+      if (age.underAYear) cautions.push(t.trustReason.registeredRecently(age.text, date));
+      else reassurances.push(t.trustReason.registered(age.text, date));
+      continue;
+    }
+    if (/^RDAP provides no registration date for \S+$/.test(reason)) {
+      cautions.push(t.trustReason.noRegistrationDate);
+      continue;
+    }
+    const tranco = /^\S+ is in the Tranco top 1M \(rank (\d+), list (\S+) of (\S+)\)$/.exec(reason);
+    if (tranco) {
+      reassurances.push(
+        t.trustReason.tranco(tranco[1] as string, tranco[2] as string, tranco[3] as string),
+      );
+      continue;
+    }
+    cautions.push(reason);
+  }
+  return { reassurances, cautions };
+}
+
+export interface HistoryLine {
+  /** The line's currency: the listing's own, or while unknown the newest priced read's. */
+  readonly currency: string | null;
+  /** Priced points in that currency, oldest first. */
+  readonly line: readonly HistoryPoint[];
+  /** Every point in that currency (an out-of-stock read too), for the chart. */
+  readonly chartPoints: readonly HistoryPoint[];
+  /** Priced points in any other currency: left out of the line and counted. */
+  readonly otherCurrency: number;
+  readonly latest: HistoryPoint | null;
+}
+
+/** The price line of a listing's history: drawn in the listing's own currency, never another. */
+export function historyLine(
+  points: readonly HistoryPoint[],
+  listingCurrency: ListingCurrency | null | undefined,
+): HistoryLine {
+  const priced = points.filter((p) => p.effective !== null && p.currency !== 'unknown');
+  const currency =
+    listingCurrency !== null && listingCurrency !== undefined && listingCurrency !== 'unknown'
+      ? listingCurrency
+      : (priced.at(-1)?.currency ?? null);
+  const line = priced.filter((p) => p.currency === currency);
+  return {
+    currency,
+    line,
+    chartPoints: points.filter((p) => p.currency === currency),
+    otherCurrency: priced.length - line.length,
+    latest: line.at(-1) ?? null,
+  };
+}
+
+/** A refused verdict in words: the server's own sentence when it gives one, else by its code. */
+export function verdictRefusalText(refusal: unknown): Worded {
+  if (refusal !== null && typeof refusal === 'object') {
+    const r = refusal as { message?: unknown; code?: unknown };
+    if (typeof r.message === 'string' && r.message !== '') return { text: r.message, code: null };
+    if (typeof r.code === 'string')
+      return worded(t.verdictRefusal, r.code, t.verdictRefusalUnknown);
+  }
+  if (typeof refusal === 'string')
+    return worded(t.verdictRefusal, refusal, t.verdictRefusalUnknown);
+  return { text: t.verdictRefusalUnknown, code: null };
+}

@@ -732,6 +732,8 @@ describe('read views', () => {
     const h = (await get('/listings/1/history')).json;
     expect(h).toEqual({
       listingId: 1,
+      // No sweep read recorded the listing's currency here (the observations are written directly).
+      currency: 'unknown',
       points: [
         {
           observationId: 1,

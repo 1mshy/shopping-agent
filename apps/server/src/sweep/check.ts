@@ -288,9 +288,10 @@ function endpointProven(db: Database, store: StoreRow, runStart: string): boolea
 /**
  * Guard (ii): another listing of the store has a run of redirect gone reads (open, or confirmed)
  * that began within GONE_STOREWIDE_WINDOW_MS of this run's start, and the store's endpoint has
- * answered for no product since this run began: the store, not the product, changed.
+ * answered for no product since this run began: the store, not the product, changed. Also read by
+ * the watch view, to say why a run that meets the rule is not confirmed.
  */
-function storeWideGone(
+export function storeWideGone(
   db: Database,
   store: StoreRow,
   listingId: number,

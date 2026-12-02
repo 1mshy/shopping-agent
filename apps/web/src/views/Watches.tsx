@@ -2,8 +2,8 @@
 import type { CreateWatchResponse, WatchLastAlert, WatchView } from '@agentic-dasher/shared';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiFailure, describeFailure, request } from '../http.ts';
-import { t } from '../strings.ts';
-import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText } from '../ui.tsx';
+import { t, worded } from '../strings.ts';
+import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } from '../ui.tsx';
 
 export function LookupLine({ watch }: { watch: WatchView }) {
   const lookup = watch.lookup;
@@ -15,7 +15,7 @@ export function LookupLine({ watch }: { watch: WatchView }) {
   return (
     <>
       <span className={`badge ${lookup.state === 'failed' ? 'error' : ''}`}>
-        {t.lookup}: {lookup.state}
+        <WordedText value={worded(t.lookupState, lookup.state, t.lookupStateUnknown)} />
       </span>
       {lookup.state === 'failed' && (
         <p className="msg warn">
@@ -55,7 +55,7 @@ export function WatchCard({ watch, onOpen }: { watch: WatchView; onOpen: () => v
       <h3>{isHttpUrl(watch.input) ? <ExternalLink href={watch.input} /> : watch.input}</h3>
       <div className="chips">
         <span className={`badge ${watch.status === 'active' ? '' : 'warn'}`}>
-          {t.status[watch.status] ?? watch.status}
+          <WordedText value={worded(t.status, watch.status, t.statusUnknown)} />
         </span>
         <LookupLine watch={watch} />
       </div>
@@ -64,7 +64,16 @@ export function WatchCard({ watch, onOpen }: { watch: WatchView; onOpen: () => v
       </p>
       <p>
         {t.reference}: <MoneyText value={watch.reference?.price ?? null} empty={t.referenceNone} />
-        {watch.reference !== null && <span className="muted"> ({watch.reference.kind})</span>}
+        {watch.reference !== null && (
+          <span className="muted">
+            {' '}
+            (
+            <WordedText
+              value={worded(t.referenceKind, watch.reference.kind, t.referenceKindUnknown)}
+            />
+            )
+          </span>
+        )}
       </p>
       <ul className="plain">
         <AlertLine label={t.lastDropAlert} alert={watch.lastAlerts.price_drop} />

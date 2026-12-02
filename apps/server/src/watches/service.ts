@@ -37,6 +37,7 @@ import {
   type Condition,
   GONE_REASONS,
   type GoneReason,
+  type ListingGoneRun,
   type MinorUnitCurrency,
   type Money,
   type ReadFailureCause,
@@ -61,6 +62,8 @@ import { and, asc, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { deliveryStatus, gatingDeliveries, lastAcceptedAlert } from '../notify/gating.ts';
+import { storeWideGone } from '../sweep/check.ts';
+import { refreshReference } from '../sweep/evaluate.ts';
 import { pageUrlOf } from '../sweep/gone.ts';
 import {
   askedOf,
@@ -70,8 +73,8 @@ import {
   saveCodeDecision,
   verdictKeys,
 } from '../sweep/identity.ts';
-import { GONE_RECHECK_MS } from '../sweep/policy.ts';
-import { immediate, pinOf, variantsSeenOf } from '../sweep/rows.ts';
+import { GONE_CONFIRM_READS, GONE_CONFIRM_SPAN_MS, GONE_RECHECK_MS } from '../sweep/policy.ts';
+import { immediate, pinOf, type StoreRow, variantsSeenOf } from '../sweep/rows.ts';
 
 export { askedOf as askedFor } from '../sweep/identity.ts';
 
@@ -435,6 +438,10 @@ export function createWatchService(deps: WatchServiceDeps) {
         variantsSeen: listing.variantsSeen,
         goneAt: listing.goneAt,
         goneReason: listingCheck.goneReason,
+        goneSince: listingCheck.goneSince,
+        goneReads: listingCheck.goneReads,
+        currency: listing.currency,
+        store,
       })
       .from(listing)
       .innerJoin(store, eq(store.id, listing.storeId))
@@ -442,21 +449,40 @@ export function createWatchService(deps: WatchServiceDeps) {
       .where(eq(listing.id, r.listingId))
       .get();
     if (l === undefined) throw new WatchError('not_found', 'no such listing');
-    const priced = o
-      .select()
+    // The listing's price is its latest priced read in its own currency (S§2.2: the currency
+    // belongs to the listing); a newer read in another currency is shown beside it, never as it.
+    const pricedIn = (currency: string | null) =>
+      o
+        .select()
+        .from(priceObservation)
+        .where(
+          and(
+            eq(priceObservation.listingId, r.listingId),
+            sql`${priceObservation.sticker} is not null`,
+            currency === null
+              ? sql`${priceObservation.currency} <> 'unknown'`
+              : eq(priceObservation.currency, currency as MinorUnitCurrency),
+          ),
+        )
+        .orderBy(desc(priceObservation.observedAt), desc(priceObservation.id))
+        .limit(1)
+        .get();
+    const newestPriced = pricedIn(null);
+    const priced = l.currency === 'unknown' ? newestPriced : pricedIn(l.currency);
+    const otherCurrency =
+      newestPriced !== undefined && newestPriced.id !== priced?.id ? newestPriced : undefined;
+    const newestObservation = o
+      .select({ observedAt: priceObservation.observedAt })
       .from(priceObservation)
-      .where(
-        and(
-          eq(priceObservation.listingId, r.listingId),
-          sql`${priceObservation.sticker} is not null`,
-          sql`${priceObservation.currency} <> 'unknown'`,
-        ),
-      )
+      .where(eq(priceObservation.listingId, r.listingId))
       .orderBy(desc(priceObservation.observedAt), desc(priceObservation.id))
       .limit(1)
       .get();
     const latest = o
-      .select({ availability: priceObservation.availability })
+      .select({
+        availability: priceObservation.availability,
+        observedAt: priceObservation.observedAt,
+      })
       .from(priceObservation)
       .where(
         and(
@@ -478,12 +504,20 @@ export function createWatchService(deps: WatchServiceDeps) {
         : l.consecutiveErrors === 0 && l.lastReadAt !== null && l.lastReadAt === priced.observedAt
           ? 'current'
           : 'stale';
+    const priceRead = (row: NonNullable<typeof priced>) => ({
+      effective: money(row.effective, row.currency),
+      sticker: money(row.sticker, row.currency),
+      observedAt: row.observedAt,
+      observationId: row.id,
+    });
     return {
       listingId: r.listingId,
       role: r.role,
       addedBy: r.addedBy,
       url: pageOf(l.url),
-      title: l.title,
+      // A listing an earlier variant switch made carries its own address as its title until a
+      // read names it: that address is internal, so no title is shown instead.
+      title: l.title === l.url ? '' : l.title,
       storeHost: l.storeHost,
       trustTier: l.trustTier as TrustTier,
       trustReasons: Array.isArray(l.trustReasons)
@@ -491,25 +525,67 @@ export function createWatchService(deps: WatchServiceDeps) {
         : [],
       condition: l.condition as Condition,
       conditionUnknown: l.condition === 'unknown',
-      price:
-        priced === undefined
-          ? null
-          : {
-              effective: money(priced.effective, priced.currency),
-              sticker: money(priced.sticker, priced.currency),
-              observedAt: priced.observedAt,
-              observationId: priced.id,
-            },
+      currency: l.currency,
+      price: priced === undefined ? null : priceRead(priced),
       freshness,
+      otherCurrencyRead: otherCurrency === undefined ? null : priceRead(otherCurrency),
       availability: (latest?.availability ?? 'unknown') as Availability,
+      availabilityAt: latest?.observedAt ?? null,
+      lastObservedAt: newestObservation?.observedAt ?? null,
       lastReadAt: l.lastReadAt ?? null,
       consecutiveErrors: l.consecutiveErrors,
       lastError: (l.lastError ?? null) as ReadFailureCause | null,
       nextCheckAt: l.nextCheckAt ?? null,
       variant: variantView(pinOf(l), variantsSeenOf(l)),
       gone: l.goneAt === null ? null : { at: l.goneAt, reason: goneReasonOf(l.goneReason ?? null) },
+      goneRun: goneRunOf(r.listingId, l),
       blocked: blockedListing(watchId, r.listingId),
     };
+  }
+
+  /**
+   * Recomputes a watch's reference from the listings it tracks now (the sweep's own
+   * `refreshReference`: no rule evaluated, no currency adopted), in the caller's transaction.
+   * Without a market set there is no reference to choose, and nothing changes.
+   */
+  function refreshWatchReference(watchId: number): void {
+    const market = deps.market();
+    if (market === null) return;
+    refreshReference(
+      { db, now: deps.now, market, versions: CODE_ONLY_VERSIONS, log: () => {} },
+      watchId,
+    );
+  }
+
+  /**
+   * The open run of gone reads of a listing not confirmed gone (S§5.8 "Gone listings"), as the
+   * sweep left it in listing_check; null when there is none or the listing is confirmed gone. It is
+   * `withheld` when the run meets the confirmation rule (GONE_CONFIRM_READS reads spanning
+   * GONE_CONFIRM_SPAN_MS by redirect) and the sweep's store-wide guard holds it now.
+   */
+  function goneRunOf(
+    listingId: number,
+    l: {
+      goneAt: string | null;
+      goneSince: string | null;
+      goneReason: string | null;
+      goneReads: number | null;
+      lastReadAt: string | null;
+      store: StoreRow;
+    },
+  ): ListingGoneRun | null {
+    if (l.goneAt !== null || l.goneSince === null || (l.goneReads ?? 0) < 1) return null;
+    const reason = goneReasonOf(l.goneReason);
+    const reads = l.goneReads as number;
+    const meetsRule =
+      reads >= GONE_CONFIRM_READS &&
+      l.lastReadAt !== null &&
+      Date.parse(l.lastReadAt) - Date.parse(l.goneSince) >= GONE_CONFIRM_SPAN_MS;
+    const withheld =
+      meetsRule && reason !== 'not_found' && storeWideGone(db, l.store, listingId, l.goneSince)
+        ? 'store_wide'
+        : null;
+    return { reason, since: l.goneSince, reads, withheld };
   }
 
   /**
@@ -1418,11 +1494,13 @@ export function createWatchService(deps: WatchServiceDeps) {
       db.orm.transaction(() => {
         if (earlier !== undefined) next = earlier.id;
         else {
+          // Titled with the product's title until its own first read names it: its address
+          // (`…#variant=…`) is internal and never a heading.
           const saved = upsertListing(
             target as URL,
             address,
             current.store.marketPrefix,
-            address,
+            current.listing.title === current.listing.urlCanonical ? '' : current.listing.title,
             {},
             nowIso,
           );
@@ -1453,6 +1531,8 @@ export function createWatchService(deps: WatchServiceDeps) {
           .run();
         rescheduleListing(next, nowIso);
         rescheduleListing(listingId, nowIso);
+        // The reference is made of the listings the watch tracks: the old variant's no longer is.
+        refreshWatchReference(watchId);
       });
       deps.onListingsDue?.();
       const r = o
@@ -1470,8 +1550,9 @@ export function createWatchService(deps: WatchServiceDeps) {
 
     /**
      * A person's unblock of a listing of this watch whose page was confirmed gone (S§5.8 "Gone
-     * listings"): the listing is read again, for every watch that follows it. Its gone state and
-     * its run of gone reads are cleared, every block its confirmation caused is removed (for every
+     * listings"): the listing is read again, for every watch that follows it. Its gone state, its
+     * run of gone reads and its count of failed reads are cleared, every block its confirmation
+     * caused is removed (for every
      * watch: no watch keeps a block on a listing it reads and may alert on), and it is due now
      * while an active watch tracks it. If the page is still gone, the rule confirms it again.
      * Idempotent.
@@ -1502,6 +1583,14 @@ export function createWatchService(deps: WatchServiceDeps) {
             .where(eq(listingCheck.listingId, listingId))
             .run();
         }
+        // Read afresh: the failed reads that confirmed it gone no longer count, or the first
+        // failed read after the unblock would at once count as a long run of errors and queue a
+        // new search for every watch that tracks it (S§5.8 re-discovery after 3+ errors).
+        o.update(listing).set({ consecutiveErrors: 0 }).where(eq(listing.id, listingId)).run();
+        o.update(listingCheck)
+          .set({ firstErrorAt: null, lastError: null })
+          .where(eq(listingCheck.listingId, listingId))
+          .run();
         rescheduleListing(listingId, nowIso);
       });
       deps.onListingsDue?.();

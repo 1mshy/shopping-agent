@@ -1,7 +1,7 @@
 // Small shared pieces: times, safe external links, money text, messages.
 import type { ReactNode } from 'react';
 import { formatMoney } from './money.ts';
-import { t } from './strings.ts';
+import { t, type Worded } from './strings.ts';
 
 /** A timestamp for display in the browser's locale; "never"/"not read yet" is the caller's word. */
 export function formatTime(iso: string | null | undefined, empty: string = t.never): string {
@@ -40,6 +40,18 @@ export function MoneyText({
 }) {
   if (value === null) return <span className="muted">{empty}</span>;
   return <span>{formatMoney(value.amountMinor, value.currency)}</span>;
+}
+
+/** A server code in words; an unknown code's generic words carry the code in small type. */
+export function WordedText({ value }: { value: Worded }) {
+  return (
+    <>
+      {value.text}
+      {value.code !== null && (
+        <small className="muted code"> {t.unknownCodeNote(value.code)}</small>
+      )}
+    </>
+  );
 }
 
 export function Message({ kind, text }: { kind: 'error' | 'warn' | 'ok'; text: string | null }) {
