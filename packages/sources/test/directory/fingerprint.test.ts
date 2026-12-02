@@ -232,6 +232,29 @@ describe('fingerprintStore', () => {
     });
     expect(urls).toContain(`${origin}/llms.txt`);
   });
+  // The review of PR 58: a 2 MiB home page can hold more elements than the walk visits
+  // (HTML_LIMITS.elements). What lies past them was not read; it is not absent.
+  it('knows nothing from a home page past the element limit, rather than that it has no markup', async () => {
+    const product =
+      '<script type="application/ld+json">{"@type":"Product","name":"Kettle"}</script>';
+    const crowded = `<html><head><title>Shop</title></head><body>${'<br>'.repeat(450_000)}${product}</body></html>`;
+    expect(crowded.length).toBeLessThan(HOME_MAX_BODY_BYTES);
+    const gone = { status: 404 };
+    const { result } = await run({
+      [base]: reply(crowded),
+      [suggest]: gone,
+      [`${origin}/.well-known/ucp`]: gone,
+      [`${origin}/sitemap.xml`]: gone,
+      [`${origin}/llms.txt`]: gone,
+    });
+    expect(result.probes[0]).toEqual({ probe: 'home', outcome: 'ok' });
+    expect(result).toMatchObject({
+      productMarkup: null,
+      storefrontTrust: null,
+      searchAction: null,
+      productSitemap: false,
+    });
+  });
   it('stops at a refusal of the whole host, saying why', async () => {
     let now = 100_000;
     const net = scriptedNetwork({ dns: { 'shop.example': ['10.0.0.7'] }, replies: records });

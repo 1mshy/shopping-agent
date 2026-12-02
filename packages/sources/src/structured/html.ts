@@ -109,6 +109,12 @@ export interface PageFacts {
    * holding nothing.
    */
   readonly refused: string | null;
+  /**
+   * True when the walk stopped at `HTML_LIMITS.elements`: the fields hold what came before, and
+   * nothing after it was read. A reader may use what it found, but no field's absence means the
+   * page lacks it.
+   */
+  readonly partial: boolean;
   /** The document base: the first HTML `<base>` with an href outside a template, as written. */
   readonly baseHref: string | null;
   /**
@@ -160,6 +166,7 @@ export function pageFacts(page: PageResponse, storefront?: URL): PageFacts {
 
 const EMPTY: PageFacts = {
   refused: null,
+  partial: false,
   baseHref: null,
   switchChoices: [],
   bodyClass: null,
@@ -387,6 +394,7 @@ function readFacts(text: string, storefront?: URL): PageFacts {
   let bodyClass: string | null = null;
   let wooCommerceAsset = false;
   let visited = 0;
+  let partial = false;
   const spent: TextBudget = { left: HTML_LIMITS.textNodes };
 
   // Depth-first walk in document order. Each entry carries the nearest enclosing item (or null),
@@ -408,7 +416,10 @@ function readFacts(text: string, storefront?: URL): PageFacts {
     const { node, owner, inert } = stack.pop() as Entry;
     if (!isElement(node)) continue;
     visited += 1;
-    if (visited > HTML_LIMITS.elements) break;
+    if (visited > HTML_LIMITS.elements) {
+      partial = true;
+      break;
+    }
     const tag = node.tagName;
 
     // The document base is its first HTML base element with an href (a browser ignores one in
@@ -539,6 +550,7 @@ function readFacts(text: string, storefront?: URL): PageFacts {
 
   return {
     refused: null,
+    partial,
     baseHref,
     switchChoices,
     bodyClass,

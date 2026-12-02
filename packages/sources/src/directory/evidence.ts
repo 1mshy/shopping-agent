@@ -37,11 +37,12 @@ export interface HomeEvidence {
 
 /**
  * What the home page says about the store. Null when the page was refused unparsed (html.ts
- * `refused`): then nothing is known from it, which is not the same as a page with no markup.
+ * `refused`) or read only in part (`partial`: past the element limit): then nothing is known from
+ * it, which is not the same as a page with no markup.
  */
 export function homeEvidence(page: PageResponse, base: URL): HomeEvidence | null {
   const facts = pageFacts(page, base);
-  if (facts.refused !== null) return null;
+  if (facts.refused !== null || facts.partial) return null;
   const generator = facts.metas
     .filter((m) => m.key === 'generator')
     .map((m) => m.content.toLowerCase());
