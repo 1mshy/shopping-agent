@@ -81,6 +81,7 @@ Status, 2026-11-29: step 1 done (the owner accepted the gate with its caveats), 
 | U9 gone listings | owner ruling 3 | `p1/gone-listings` | merged | [PR 56](https://github.com/1mshy/shopping-agent/pull/56), `3440e49`, two green CI checks, migration 0009. Four review rounds (2 high, 5 medium, 11 low; all but the last round's 4 low fixed with failing tests first). Rule and limits: progress log, 2026-12-01. No notification |
 | F1 hostile-page parse time | follow-up | `p1/parse-bounds` | merged | [PR 54](https://github.com/1mshy/shopping-agent/pull/54), `82e9b65`, two green CI checks. One parse5 door with structural bounds (attribute pre-scan, depth 512, work budget); worst hostile page ~0.5 s at 6 MiB (was 42-60 s at 512 KiB); 189 real pages unchanged |
 | F2 gone-rule follow-up | follow-up | — | planned | The fourth review's 4 low items: expire a gone run after a long gap with no gone read (proof age and store-wide window are measured from its start), the single-listing store note, two untested branches, one spec sentence |
+| U10 watch page fixes | browser check | `p1/watch-page-fixes` | running | Browser check of `416cb21` (headless Chromium, 390 and 1280 px, light and dark, seeded with the product's own code; evidence in `lab/out/ui-check-20261201/`): the version switch, gone pages with "Read it again" and trust reasons all work; no overflow or console error. 2 high (a bare `$` on a USD read of a CAD listing, with the history line drawn from the wrong currency; a gone listing still showing "Availability: in"), 12 medium (raw internal codes on screen, no state shown before a gone confirmation, no message after "Read it again", the reference price not recomputed on a version switch, trust tiers looking alike) |
 | U5 directory gate | 7 | `p1/directory-gate` | planned | Last, after U1 to U9: preregistered comparison, freeze, one held-out score |
 
 ### Handoff, 2026-11-30 (owner asked to finish up and stop)
@@ -92,7 +93,7 @@ Open, not merged:
 - **PR 56, gone listings** (`p1/gone-listings`, pushed head `17917d7`, migration 0009). Review: 1 high, 3 medium, 2 low. The fix round was stopped before any edit (worktree clean). The tightened rule (corroborated redirect, 3 reads over 24 h, weekly recheck) is in the progress log. Next: run the fix round from `17917d7`.
 - Then: U5 directory gate (preregistration above); a browser check of the watch page (version switch, gone, trust reasons).
 
-**Resumed 2026-12-01** (owner: "keep going"). PRs 55 and 56 are merged (`fdb34e7`, `3440e49`) after four review rounds each. The owner removed the global push ask rule, so pushes no longer prompt. Running: U5 directory gate harness (`p1/directory-gate`). Then: the frozen measurement, the browser check of the watch page, follow-up F2.
+**Resumed 2026-12-01** (owner: "keep going"). PRs 55 and 56 are merged (`fdb34e7`, `3440e49`) after four review rounds each. The owner removed the global push ask rule, so pushes no longer prompt. Running: U5 directory gate harness (`p1/directory-gate`) and U10 watch page fixes. Then: the frozen measurement, follow-up F2.
 
 Owner questions still open: in-app note when a page goes gone; whether a USD-adopted listing should start fresh when CAD steering works; per-store memory of a failed steer (7 days); an age warning for the Tranco list; leaving re-importable reference data out of backups.
 
