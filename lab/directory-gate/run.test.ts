@@ -76,6 +76,17 @@ const replies: Record<string, Reply> = {
   },
   [`https://${WALLED}/`]: { status: 302, headers: [['location', `https://${ELSEWHERE}/`]] },
 };
+// A US storefront with the same search and pages (prices in USD), for products sharing a query.
+const SHOP_US = 'www.shop-c.example.com';
+for (const [url, reply] of Object.entries(replies)) {
+  if (!url.startsWith(`https://${SHOP}/`)) continue;
+  replies[url.replace(SHOP, SHOP_US)] = {
+    ...reply,
+    ...(reply.body !== undefined
+      ? { body: reply.body.replaceAll(SHOP, SHOP_US).replaceAll('"CAD"', '"USD"') }
+      : {}),
+  };
+}
 
 function scripted() {
   const lookups: string[] = [];
@@ -162,6 +173,58 @@ function config(network: HttpNetwork, maxRequests: number): GateConfig {
     log: () => {},
   };
 }
+
+// The frozen run of 2026-12-01: `mx-master-3s` and `mx-master-3s-de` share the query "Logitech
+// MX Master 3S"; the watch service returned the first product's watch for the second, whose
+// lookup had already run, so the second product's results were never linked or read.
+it('gives each product its own watch, lookup and reads when products share a query', async () => {
+  const twin = (id: string, country: 'CA' | 'US', store: string) => ({
+    plan: { id, side: 'dev' as const, country, stores: [store] },
+    gold: [
+      id,
+      { id, country, identity: { brand: 'Acme', model: 'Kettle K100', mustHave: {} } },
+    ] as const,
+  });
+  // Two in one market on the same store (the same page URLs), one in another market.
+  const twins = [
+    twin('k100-ca-a', 'CA', SHOP),
+    twin('k100-ca-b', 'CA', SHOP),
+    twin('k100-us', 'US', SHOP_US),
+  ];
+  const net = scripted();
+  const summary = await runGate({
+    ...config(net.network, 200),
+    sample: {
+      ...sample,
+      storefronts: [
+        { host: SHOP, marketPrefix: '', country: 'CA', approvedAs: 'test' },
+        { host: SHOP_US, marketPrefix: '', country: 'US', approvedAs: 'test' },
+      ],
+      products: twins.map((t) => t.plan),
+    },
+    gold: new Map(twins.map((t) => t.gold)),
+    products: twins.map((t) => t.plan.id),
+  });
+  expect(summary).toMatchObject({ stopped: 'done', productsDone: 3 });
+  const records = loadRecords(out);
+  for (const { plan } of twins) {
+    const pages = records.pages.filter((p) => p.productId === plan.id);
+    expect(pages, plan.id).toHaveLength(2);
+    for (const page of pages) {
+      expect(page.roleAtLookup, `${plan.id} ${page.url}`).not.toBeNull();
+      expect(page.check?.kind, `${plan.id} ${page.url}`).toBe('read');
+      expect(page.exchanges, `${plan.id} ${page.url}`).toBeGreaterThan(0);
+    }
+    expect(
+      pages.filter((p) => p.exact),
+      plan.id,
+    ).toHaveLength(1);
+  }
+  // Still one fingerprint per store in the run: the CA store's home was asked once.
+  expect(net.hops.filter((u) => u === `https://${SHOP}/`)).toHaveLength(1);
+  const report = summarise(records, null);
+  expect(report.verified.counts).toEqual([0, 3, 0, 0, 0]);
+});
 
 const wireLines = () =>
   readFileSync(join(out, 'wire.jsonl'), 'utf8')

@@ -4,8 +4,20 @@
 // search returned, and the matcher's verdict (tiers 1-2) on what each read page states. Not part of
 // the test suite's network: a person (the orchestrator) runs it. README.md has the procedure.
 //
-// What runs is the product's code, on a per-run SQLite database (`<out>/state.db`, migrations
-// applied, as the server opens it):
+// What runs is the product's code, on SQLite databases opened and migrated as the server opens
+// them. One database per product (`<out>/products/<id>.db`) holds everything of that product: its
+// watch, its listings, verdicts, checks and observations, and its copy of the store rows (copied
+// from the run's directory once the product's stores are fingerprinted). The run's database
+// (`<out>/state.db`) holds only what is per host, not per product: the store rows with their
+// fingerprint cache (one fingerprint per store per run), and the fetcher's pacing and playbook.
+// So each product is measured as a single name watch on a server that knows only the directory:
+// no product meets another's watch (the watch service returns an existing watch for the same
+// input, which in the first frozen run gave `mx-master-3s` the watch of `mx-master-3s-de`, whose
+// lookup had already run), nor its listings, verdicts, lookup lease or the store facts its reads
+// learnt. Host-level state stays shared on purpose, as one server shares it: the fingerprint
+// cache, pacing and playbook, the robots.txt cache and the cookie jars.
+//
+// The product's code that runs:
 // - the fetcher as apps/server/src/runtime.ts builds it: `createFetcher` with the wall classifier,
 //   the SQLite pacing and playbook stores, robots `respect`, and `fetcherWithSessionDrop`;
 // - a name watch made by the watch service (`createWatchService().create`): its normalised input
@@ -187,7 +199,7 @@ export interface StoreRecord {
     readonly ucpCatalogEndpoint: string | null;
     readonly searchAction: string | null;
     readonly openSearchTemplate: string | null;
-    readonly probes: readonly { probe: string; outcome: string }[];
+    readonly probes: readonly { probe: string; outcome: string; reason?: string }[];
   };
   readonly gate: StoreGate;
   readonly search: {
@@ -608,12 +620,6 @@ export async function runGate(config: GateConfig): Promise<GateSummary> {
     let market: Market = MARKETS.CA;
     const directory = createStoreDirectory({ db, fetcher, now });
     let found: Candidate[] = [];
-    const watches = createWatchService({
-      db,
-      now,
-      market: () => market,
-      discover: async () => found,
-    });
     const reads = new Map<string, ListingReadResult>();
     const capture: ReadListingFn = async (request, readers, context) => {
       const result = await readListing(request, readers, context);
@@ -621,18 +627,48 @@ export async function runGate(config: GateConfig): Promise<GateSummary> {
       return result;
     };
     const sweepLogs = new Map<string, SweepLogRecord[]>();
-    const sweep: SweepDeps = {
-      db,
-      fetcher,
-      now,
-      market: () => market,
-      readListing: capture,
-      checkDeadlineMs: CHECK_DEADLINE_MS + gapMs * CHECK_REQUEST_BUDGET,
-      logger: (record) => {
-        const key = String(record.listingId ?? '');
-        sweepLogs.set(key, [...(sweepLogs.get(key) ?? []), record]);
-      },
+    // Each product's own server database (see the header, "One database per product"): its watch,
+    // listings, verdicts, checks and observations, and its copy of the store rows.
+    const productDatabase = (productId: string) => {
+      const pdb = openDatabase(join(out, 'products', `${productId}.db`));
+      migrate(pdb);
+      ensureDefaultProfile(pdb);
+      const watches = createWatchService({
+        db: pdb,
+        now,
+        market: () => market,
+        discover: async () => found,
+      });
+      const sweep: SweepDeps = {
+        db: pdb,
+        fetcher,
+        now,
+        market: () => market,
+        readListing: capture,
+        checkDeadlineMs: CHECK_DEADLINE_MS + gapMs * CHECK_REQUEST_BUDGET,
+        logger: (record) => {
+          const key = String(record.listingId ?? '');
+          sweepLogs.set(key, [...(sweepLogs.get(key) ?? []), record]);
+        },
+      };
+      return { pdb, watches, sweep };
     };
+    /**
+     * The product's store rows, copied from the run's directory once its stores are fingerprinted
+     * (what the directory knows of them, as one store row would hold it in a server). A row already
+     * there (a resumed product) is left as its own reads left it.
+     */
+    const copyStores = (pdb: Database) => {
+      for (const row of db.orm.select().from(schema.store).all()) {
+        const { id: _id, ...values } = row;
+        pdb.orm
+          .insert(schema.store)
+          .values(values)
+          .onConflictDoNothing({ target: [schema.store.host, schema.store.marketPrefix] })
+          .run();
+      }
+    };
+    mkdirSync(join(out, 'products'), { recursive: true });
 
     const stopping = () => signal.aborted || wire.capReached();
     let productsDone = 0;
@@ -646,213 +682,229 @@ export async function runGate(config: GateConfig): Promise<GateSummary> {
       market = MARKETS[plan_.country];
       const dir = join(out, 'records', productId);
       mkdirSync(dir, { recursive: true });
-
-      // 1. The name watch, saved first (S§2.9). Its normalised input is the query.
-      const created = watches.create(DEFAULT_PROFILE_ID, { input: queryOf(gold.identity) });
-      const watchId = created.watch.id;
-      const watchRow = () => {
-        const w = db.orm
-          .select()
-          .from(schema.watch)
-          .all()
-          .find((r) => r.id === watchId);
-        if (w === undefined) throw new Error(`watch ${watchId} is gone`);
-        return w;
-      };
-      const query = watchRow().input;
-      write(join(dir, 'product.json'), {
-        kind: 'product',
-        formatVersion: 1,
-        side,
-        productId,
-        country: plan_.country,
-        query,
-        watchId,
-        identity: gold.identity,
-        stores: plan_.stores,
-      } satisfies ProductRecord);
-      log(`${productId} (${plan_.country}): "${query}" on ${plan_.stores.join(', ')}`);
-
-      // 2. Each store: fingerprint, the shop gate, the in-store search, the first two results.
-      const storeFile = (position: number, host: string) =>
-        join(dir, `store-${position}-${host}.json`);
-      const stores = plan_.stores.map((host, position) => {
-        const f = fronts.get(host);
-        if (f === undefined) throw new Error(`${host} is not an approved storefront`);
-        return { f, position };
-      });
-      await pool(stores, config.concurrency, stopping, async ({ f, position }) => {
-        if (existsSync(storeFile(position, f.host))) return;
-        const row = storeRowOf(f);
-        const ctx: StepContext = {
-          productId,
-          host: f.host,
-          phase: 'fingerprint',
-          exchanges: 0,
-          stopped: false,
-          fetches: [],
+      const { pdb, watches, sweep } = productDatabase(productId);
+      try {
+        // 1. The name watch, saved first (S§2.9). Its normalised input is the query.
+        const created = watches.create(DEFAULT_PROFILE_ID, { input: queryOf(gold.identity) });
+        const watchId = created.watch.id;
+        const watchRow = () => {
+          const w = pdb.orm
+            .select()
+            .from(schema.watch)
+            .all()
+            .find((r) => r.id === watchId);
+          if (w === undefined) throw new Error(`watch ${watchId} is gone`);
+          return w;
         };
-        const t0 = now();
-        const record = await wire.step.run(ctx, async (): Promise<StoreRecord | null> => {
-          const deadline =
-            now() +
-            DISCOVER_DEADLINE_MS +
-            gapMs * (FINGERPRINT_MAX_REQUESTS + STORE_SEARCH_MAX_REQUESTS);
-          const fp = await directory.fingerprint({ storeId: row.id, market, signal, deadline });
-          const gate = gateOf(fp);
-          const evidence = fp.kind === 'fresh' || fp.kind === 'cached' ? fp.evidence : null;
-          let search: StoreRecord['search'] = {
-            state: gate.state ?? 'skipped',
-            route: null,
-            result: null,
-            outcome: null,
-            candidates: [],
-            taken: [],
-          };
-          if (gate.gate === 'searched' && evidence !== null) {
-            ctx.phase = 'search';
-            const context = {
-              now,
-              get: bindReaderGet(fetcher, {
-                pageKind: 'search',
-                deadline,
-                signal,
-                budget: createRequestBudget(STORE_SEARCH_MAX_REQUESTS),
-              }),
-            };
-            const routed = await searchStoreRoutes(
-              { origin: `https://${row.host}`, marketPrefix: row.marketPrefix, market, query },
-              evidence,
-              context,
-            );
-            const result = routed?.result ?? null;
-            const state: SearchState =
-              routed === null || result?.kind === 'unsupported'
-                ? 'skipped'
-                : result?.kind === 'results'
-                  ? 'answered'
-                  : 'failed';
-            const candidates = result?.kind === 'results' ? result.candidates : [];
-            search = {
-              state,
-              route: routed?.route ?? null,
-              result: result?.kind ?? null,
-              outcome: result?.kind === 'fetch_failed' ? result.outcome : null,
-              candidates,
-              taken: state === 'answered' ? candidates.slice(0, PAGES_PER_STORE) : [],
-            };
-          }
-          if (ctx.stopped || signal.aborted) return null;
-          return {
-            kind: 'store',
-            formatVersion: 1,
-            side,
+        const query = watchRow().input;
+        write(join(dir, 'product.json'), {
+          kind: 'product',
+          formatVersion: 1,
+          side,
+          productId,
+          country: plan_.country,
+          query,
+          watchId,
+          identity: gold.identity,
+          stores: plan_.stores,
+        } satisfies ProductRecord);
+        log(`${productId} (${plan_.country}): "${query}" on ${plan_.stores.join(', ')}`);
+
+        // 2. Each store: fingerprint, the shop gate, the in-store search, the first two results.
+        const storeFile = (position: number, host: string) =>
+          join(dir, `store-${position}-${host}.json`);
+        const stores = plan_.stores.map((host, position) => {
+          const f = fronts.get(host);
+          if (f === undefined) throw new Error(`${host} is not an approved storefront`);
+          return { f, position };
+        });
+        await pool(stores, config.concurrency, stopping, async ({ f, position }) => {
+          if (existsSync(storeFile(position, f.host))) return;
+          const row = storeRowOf(f);
+          const ctx: StepContext = {
             productId,
             host: f.host,
-            marketPrefix: f.marketPrefix,
-            position,
-            query,
-            fingerprint: {
-              kind: fp.kind,
-              isShop: fp.kind === 'fresh' || fp.kind === 'cached' ? fp.isShop : null,
-              platform: evidence?.platform ?? null,
-              platformEvidence: evidence?.platformEvidence ?? null,
-              ucpCatalogEndpoint: evidence?.ucpCatalogEndpoint ?? null,
-              searchAction: evidence?.searchAction ?? null,
-              openSearchTemplate: evidence?.openSearchTemplate ?? null,
-              probes: evidence?.probes ?? [],
-            },
-            gate: gate.gate,
-            search,
-            fetches: ctx.fetches,
-            exchanges: ctx.exchanges,
-            startedAt: new Date(t0).toISOString(),
-            ms: now() - t0,
+            phase: 'fingerprint',
+            exchanges: 0,
+            stopped: false,
+            fetches: [],
           };
-        });
-        if (record === null) {
-          // Discarded: the cap or an abort cut it short. The fingerprint it may have cached
-          // (incomplete because of that) is put back as it was, so a resumed run is not misled.
-          db.exec(
-            `update store set fingerprint_json = ${literal(row.fingerprint, true)}, fingerprinted_at = ${literal(row.fingerprintedAt)}, is_shop = ${literal(row.isShop)}, platform = ${literal(row.platform)}, platform_evidence = ${literal(row.platformEvidence)}, trust_reasons_json = ${literal(row.trustReasons, true)} where id = ${Number(row.id)}`,
-          );
-          log(`  ${f.host}: interrupted after ${ctx.exchanges} exchanges, not recorded`);
-          return;
-        }
-        write(storeFile(position, f.host), record);
-        log(
-          `  ${f.host}: ${record.gate}, search ${record.search.state}${record.search.route ? ` (${record.search.route})` : ''}, ${record.search.candidates.length} results, ${record.exchanges} exchanges`,
-        );
-      });
-      const storeRecords = stores.map(({ f, position }) =>
-        existsSync(storeFile(position, f.host))
-          ? readJson<StoreRecord>(storeFile(position, f.host))
-          : null,
-      );
-      if (storeRecords.some((r) => r === null)) break;
-
-      // 3. The watch's lookup, with those results as its discovery source (no network).
-      if (watchRow().lookupState === 'queued') {
-        found = storeRecords.flatMap((r) => (r === null ? [] : r.search.taken));
-        await watches.runLookup(watchId, signal);
-        found = [];
-      }
-      const w = watchRow();
-      const specFp = specFingerprint(askedOf(w));
-
-      // 4. Each store's pages, in its results' order, through the sweep's check.
-      await pool(
-        stores.filter((_, i) => (storeRecords[i]?.search.taken.length ?? 0) > 0),
-        config.concurrency,
-        stopping,
-        async ({ f, position }) => {
-          const taken = storeRecords[position]?.search.taken ?? [];
-          for (const [k, c] of taken.entries()) {
-            if (stopping()) return;
-            const file = join(dir, `page-${position}-${k}-${f.host}.json`);
-            if (existsSync(file)) continue;
-            const ctx: StepContext = {
-              productId,
-              host: f.host,
-              phase: 'read',
-              exchanges: 0,
-              stopped: false,
-              fetches: [],
+          const t0 = now();
+          const record = await wire.step.run(ctx, async (): Promise<StoreRecord | null> => {
+            const deadline =
+              now() +
+              DISCOVER_DEADLINE_MS +
+              gapMs * (FINGERPRINT_MAX_REQUESTS + STORE_SEARCH_MAX_REQUESTS);
+            const fp = await directory.fingerprint({ storeId: row.id, market, signal, deadline });
+            const gate = gateOf(fp);
+            const evidence = fp.kind === 'fresh' || fp.kind === 'cached' ? fp.evidence : null;
+            let search: StoreRecord['search'] = {
+              state: gate.state ?? 'skipped',
+              route: null,
+              result: null,
+              outcome: null,
+              candidates: [],
+              taken: [],
             };
-            const t0 = now();
-            const record = await wire.step.run(ctx, () =>
-              readPage({ db, sweep, reads, sweepLogs, signal, watchId, specFp, candidate: c, now }),
-            );
-            if (ctx.stopped || signal.aborted) {
-              log(
-                `  ${f.host} page ${k}: interrupted after ${ctx.exchanges} exchanges, not recorded`,
+            if (gate.gate === 'searched' && evidence !== null) {
+              ctx.phase = 'search';
+              const context = {
+                now,
+                get: bindReaderGet(fetcher, {
+                  pageKind: 'search',
+                  deadline,
+                  signal,
+                  budget: createRequestBudget(STORE_SEARCH_MAX_REQUESTS),
+                }),
+              };
+              const routed = await searchStoreRoutes(
+                { origin: `https://${row.host}`, marketPrefix: row.marketPrefix, market, query },
+                evidence,
+                context,
               );
-              return;
+              const result = routed?.result ?? null;
+              const state: SearchState =
+                routed === null || result?.kind === 'unsupported'
+                  ? 'skipped'
+                  : result?.kind === 'results'
+                    ? 'answered'
+                    : 'failed';
+              const candidates = result?.kind === 'results' ? result.candidates : [];
+              search = {
+                state,
+                route: routed?.route ?? null,
+                result: result?.kind ?? null,
+                outcome: result?.kind === 'fetch_failed' ? result.outcome : null,
+                candidates,
+                taken: state === 'answered' ? candidates.slice(0, PAGES_PER_STORE) : [],
+              };
             }
-            const full: PageRecord = {
-              kind: 'page',
+            if (ctx.stopped || signal.aborted) return null;
+            return {
+              kind: 'store',
               formatVersion: 1,
               side,
               productId,
               host: f.host,
-              storePosition: position,
-              position: k,
-              url: c.url,
-              ...record,
+              marketPrefix: f.marketPrefix,
+              position,
+              query,
+              fingerprint: {
+                kind: fp.kind,
+                isShop: fp.kind === 'fresh' || fp.kind === 'cached' ? fp.isShop : null,
+                platform: evidence?.platform ?? null,
+                platformEvidence: evidence?.platformEvidence ?? null,
+                ucpCatalogEndpoint: evidence?.ucpCatalogEndpoint ?? null,
+                searchAction: evidence?.searchAction ?? null,
+                openSearchTemplate: evidence?.openSearchTemplate ?? null,
+                probes: evidence?.probes ?? [],
+              },
+              gate: gate.gate,
+              search,
               fetches: ctx.fetches,
               exchanges: ctx.exchanges,
               startedAt: new Date(t0).toISOString(),
               ms: now() - t0,
             };
-            write(file, full);
-            log(
-              `  ${f.host} page ${k}: ${full.check?.kind ?? 'not linked'}${full.check?.reason ? ` (${full.check.reason})` : ''}, verdict ${full.verdict?.relation ?? 'none'}${full.exact ? ' EXACT' : ''}`,
+          });
+          if (record === null) {
+            // Discarded: the cap or an abort cut it short. The fingerprint it may have cached
+            // (incomplete because of that) is put back as it was, so a resumed run is not misled.
+            db.exec(
+              `update store set fingerprint_json = ${literal(row.fingerprint, true)}, fingerprinted_at = ${literal(row.fingerprintedAt)}, is_shop = ${literal(row.isShop)}, platform = ${literal(row.platform)}, platform_evidence = ${literal(row.platformEvidence)}, trust_reasons_json = ${literal(row.trustReasons, true)} where id = ${Number(row.id)}`,
             );
+            log(`  ${f.host}: interrupted after ${ctx.exchanges} exchanges, not recorded`);
+            return;
           }
-        },
-      );
-      if (stopping()) break;
-      productsDone++;
+          write(storeFile(position, f.host), record);
+          log(
+            `  ${f.host}: ${record.gate}, search ${record.search.state}${record.search.route ? ` (${record.search.route})` : ''}, ${record.search.candidates.length} results, ${record.exchanges} exchanges`,
+          );
+        });
+        const storeRecords = stores.map(({ f, position }) =>
+          existsSync(storeFile(position, f.host))
+            ? readJson<StoreRecord>(storeFile(position, f.host))
+            : null,
+        );
+        if (storeRecords.some((r) => r === null)) break;
+
+        // 3. The watch's lookup, with those results as its discovery source (no network), on the
+        // product's own database with the directory's store rows.
+        copyStores(pdb);
+        if (watchRow().lookupState === 'queued') {
+          found = storeRecords.flatMap((r) => (r === null ? [] : r.search.taken));
+          await watches.runLookup(watchId, signal);
+          found = [];
+        }
+        const w = watchRow();
+        const specFp = specFingerprint(askedOf(w));
+
+        // 4. Each store's pages, in its results' order, through the sweep's check.
+        await pool(
+          stores.filter((_, i) => (storeRecords[i]?.search.taken.length ?? 0) > 0),
+          config.concurrency,
+          stopping,
+          async ({ f, position }) => {
+            const taken = storeRecords[position]?.search.taken ?? [];
+            for (const [k, c] of taken.entries()) {
+              if (stopping()) return;
+              const file = join(dir, `page-${position}-${k}-${f.host}.json`);
+              if (existsSync(file)) continue;
+              const ctx: StepContext = {
+                productId,
+                host: f.host,
+                phase: 'read',
+                exchanges: 0,
+                stopped: false,
+                fetches: [],
+              };
+              const t0 = now();
+              const record = await wire.step.run(ctx, () =>
+                readPage({
+                  db: pdb,
+                  sweep,
+                  reads,
+                  sweepLogs,
+                  signal,
+                  watchId,
+                  specFp,
+                  candidate: c,
+                  now,
+                }),
+              );
+              if (ctx.stopped || signal.aborted) {
+                log(
+                  `  ${f.host} page ${k}: interrupted after ${ctx.exchanges} exchanges, not recorded`,
+                );
+                return;
+              }
+              const full: PageRecord = {
+                kind: 'page',
+                formatVersion: 1,
+                side,
+                productId,
+                host: f.host,
+                storePosition: position,
+                position: k,
+                url: c.url,
+                ...record,
+                fetches: ctx.fetches,
+                exchanges: ctx.exchanges,
+                startedAt: new Date(t0).toISOString(),
+                ms: now() - t0,
+              };
+              write(file, full);
+              log(
+                `  ${f.host} page ${k}: ${full.check?.kind ?? 'not linked'}${full.check?.reason ? ` (${full.check.reason})` : ''}, verdict ${full.verdict?.relation ?? 'none'}${full.exact ? ' EXACT' : ''}`,
+              );
+            }
+          },
+        );
+        if (stopping()) break;
+        productsDone++;
+      } finally {
+        pdb.close();
+      }
     }
     return {
       stopped: signal.aborted ? 'aborted' : wire.capReached() ? 'cap' : 'done',
