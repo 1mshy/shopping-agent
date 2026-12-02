@@ -34,10 +34,11 @@
 //    platform, a Magento init script) gives its switch that kind; a switch carrying osCommerce's
 //    or Zen Cart's own parameters is `oscommerce`; any other is `page_switch`.
 // 4. A Shopify steer the listing needs ends one of three ways (the orchestrator's rule on the
-//    re-review of PR 55): a passing failure (`passingFailure`: a 429, a 5xx, a network error or
-//    timeout, an empty answer, the budget, a closed host, robots.txt, a wall) makes the read a
-//    failed read of that fetch outcome, so nothing in another currency is stored and a new listing
-//    adopts nothing; Shopify answering this product in another currency, or in none it proves, is
+//    re-review of PR 55, corrected for robots.txt): a passing failure (`passingFailure`: a 429, a
+//    5xx, a network error or timeout, an empty answer, the budget, a closed host, a wall) makes the
+//    read a failed read of that fetch outcome, so nothing in another currency is stored and a new
+//    listing adopts nothing; robots.txt refusing a steering request leaves the store's own read
+//    standing and holds nothing; Shopify answering this product in another currency, or in none it proves, is
 //    definitive: the store's own read stands, and the store, market prefix and T are held for
 //    `STEERING_HOLD_MS` (`SteeringMemory`, kept by the caller); any other end (a 404 on one
 //    product, another market) leaves the store's own read standing and holds nothing. The hold
@@ -147,8 +148,9 @@ export function steeringKey(market: string, target: MinorUnitCurrency): string {
 
 /**
  * True when a steering request's outcome says nothing about the store's currency: it may answer
- * next time (a 429, a 5xx, a network error or timeout, an empty answer, a policy refusal: the
- * budget, a closed host, robots.txt; a wall). A needed steer that ends so is a failed read.
+ * next time (a 429, a 5xx, a network error or timeout, an empty answer, the budget, a closed host,
+ * a wall). A needed steer that ends so is a failed read. A refusal by robots.txt is not passing:
+ * it would refuse every read (`robotsRefusal`).
  */
 export function passingFailure(outcome: FetchOutcome): boolean {
   switch (outcome.kind) {
@@ -156,12 +158,22 @@ export function passingFailure(outcome: FetchOutcome): boolean {
     case 'server_error':
     case 'network_error':
     case 'empty':
-    case 'refused_by_policy':
     case 'wall':
       return true;
+    case 'refused_by_policy':
+      return outcome.reason !== 'robots';
     default:
       return false;
   }
+}
+
+/**
+ * True when robots.txt refused a steering request (under the `respect` setting). Definitive for
+ * the read, with no usable switch: the store's own read stands. Nothing is held, since the
+ * refusal costs no request and the setting or robots.txt may change.
+ */
+export function robotsRefusal(outcome: FetchOutcome): boolean {
+  return outcome.kind === 'refused_by_policy' && outcome.reason === 'robots';
 }
 
 /** A fetch outcome in a few words, for a steering detail. */

@@ -53,7 +53,8 @@
 //   directory's pinned prefix aside): that market's price list shown in the target currency is a
 //   conversion (`other_market`).
 // - How a steer that did not take ends (read/steer.ts, step 4): a passing failure is a failed read
-//   (`final`, so the page does not answer instead); Shopify stating another currency or none is
+//   (`final`, so the page does not answer instead); robots.txt refusing a steering request leaves
+//   the store's own read standing and holds nothing; Shopify stating another currency or none is
 //   definitive (the store's own read stands, and the store is held for a listing with no currency
 //   yet); anything else leaves the store's own read standing and holds nothing.
 //
@@ -83,6 +84,7 @@ import {
   iso,
   outcomeText,
   passingFailure,
+  robotsRefusal,
   STEERING_HOLD_MS,
   steeringKey,
   targetCurrency,
@@ -644,6 +646,18 @@ async function steer(
         : second.kind === 'no_read'
           ? `${asked} did not read: ${second.reason}: ${second.detail}`
           : `${asked} answered no Shopify product`;
+  // Robots.txt refused a steering request: no usable switch for this read. The store's own read
+  // stands and nothing is held (the refusal is free, and the setting or robots.txt may change).
+  const robots = outcomes.find(robotsRefusal);
+  if (robots !== undefined) {
+    return kept(
+      'failed',
+      steeredUrls.product,
+      robots === answered
+        ? `${asked} was refused by robots.txt; not held`
+        : `a currency follow-up under ?currency=${target} was refused by robots.txt; not held`,
+    );
+  }
   // 2. Shopify answered this product and stated another currency, or none it proves: definitive,
   // and the store is held. 3. Anything else (a 404 on this product, another market) holds nothing.
   if (second.kind === 'read') context.steering?.remember(key, context.now(), clip(why));

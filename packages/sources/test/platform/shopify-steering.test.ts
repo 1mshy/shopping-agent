@@ -384,10 +384,6 @@ describe('re-review of PR 55: billing evidence, passing failures, the hold', () 
         { outcome: { kind: 'refused_by_policy', rung: 'api', reason: 'budget' } },
         'refused_by_policy',
       ],
-      [
-        { outcome: { kind: 'refused_by_policy', rung: 'api', reason: 'robots' } },
-        'refused_by_policy',
-      ],
       [{ outcome: { kind: 'wall', rung: 'api', vendor: 'cloudflare', mode: 'challenge' } }, 'wall'],
     ];
     for (const [steered, kind] of cases) {
@@ -413,6 +409,33 @@ describe('re-review of PR 55: billing evidence, passing failures, the hold', () 
       );
       expect(read).toMatchObject({ currency: 'CAD', sticker: 3699 });
     }
+  });
+
+  it('robots refusing the steered request is definitive: the store’s own read stands, and nothing is held', async () => {
+    const memory = createSteeringMemory();
+    const robots: Reply = { outcome: { kind: 'refused_by_policy', rung: 'api', reason: 'robots' } };
+    for (const listingCurrency of [undefined, 'CAD'] as const) {
+      const { context } = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: robots });
+      const read = expectRead(
+        await shopifyReader.read(
+          request(`${SHOP}/products/pla-pro`, listingCurrency ? { listingCurrency } : {}),
+          { ...context, steering: memory },
+        ),
+      );
+      expect(read).toMatchObject({ currency: 'USD', sticker: 2599 });
+      expect(read.steering).toMatchObject({ outcome: 'failed', target: 'CAD' });
+      expect(read.steering?.detail).toContain('robots');
+    }
+    // Robots allows it again: a listing with no currency yet is steered (nothing was held).
+    const next = fakeContext({ [JS]: js(PLA_US, 'USD'), [STEERED]: js(PLA, 'CAD') });
+    const read = expectRead(
+      await shopifyReader.read(request(`${SHOP}/products/pla-pro`), {
+        ...next.context,
+        steering: memory,
+      }),
+    );
+    expect(next.sent.map((s) => s.url)).toEqual([JS, STEERED]);
+    expect(read).toMatchObject({ currency: 'CAD', sticker: 3699 });
   });
 
   it('M-B rule 3: a 404 on one product’s steered .js holds nothing: the next product is steered', async () => {

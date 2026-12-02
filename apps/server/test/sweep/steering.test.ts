@@ -376,6 +376,38 @@ describe('the sweep and a failed steer (re-review of PR 55, M-A and M-B)', () =>
     expect(listingRow(tmp.db, pi4.listingId)?.currency).toBe('CAD');
   });
 
+  it('robots refusing ?currency= (under respect): the store’s currency is read and adopted, an adopted CAD listing gets it as a mismatch, and nothing is held', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const cad = watched(PI4, 'unknown', storeId);
+    const store = shopifyStore();
+    await sweep(shopDeps(store.fetcher), cad.listingId);
+    expect(listingRow(tmp.db, cad.listingId)?.currency).toBe('CAD');
+
+    store.options.steeredAnswer = { kind: 'refused_by_policy', rung: 'api', reason: 'robots' };
+    const fresh = watched(PI5, 'unknown', storeId);
+    const r1 = await sweep(shopDeps(store.fetcher), fresh.listingId);
+    const r2 = await sweep(shopDeps(store.fetcher), fresh.listingId);
+    expect([r1.outcome.kind, r2.outcome.kind]).toEqual(['read', 'read']);
+    expect(currencies(fresh.listingId)).toEqual([
+      ['USD', 17_500],
+      ['USD', 17_500],
+    ]);
+    expect(listingRow(tmp.db, fresh.listingId)?.currency).toBe('USD');
+    const r3 = await sweep(shopDeps(store.fetcher), cad.listingId);
+    expect(r3.outcome.kind).toBe('read');
+    expect(currencies(cad.listingId)).toEqual([
+      ['CAD', 23_995],
+      ['USD', 17_500],
+    ]);
+    expect(logs.filter((l) => l.event === 'currency_differs')).toHaveLength(1);
+
+    // Robots allows it again: nothing was held, so a new listing is steered on its next check.
+    store.options.steeredAnswer = undefined;
+    const later = watched(`${SHOP}/products/pi3`, 'unknown', storeId);
+    await sweep(shopDeps(store.fetcher), later.listingId);
+    expect(listingRow(tmp.db, later.listingId)?.currency).toBe('CAD');
+  });
+
   it('L-B: a read’s steering is logged with its outcome and detail', async () => {
     const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
     const { listingId } = watched(PI5, 'unknown', storeId);
