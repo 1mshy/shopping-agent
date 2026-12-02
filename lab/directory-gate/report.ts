@@ -116,6 +116,11 @@ export interface SplitReport {
     readonly byGate: Record<string, number>;
     readonly bySearch: Record<string, number>;
     readonly byRoute: Record<string, number>;
+    /**
+     * For each store not searched or whose search failed: the last fetcher answer of its step
+     * that was not `ok` or `not_found` (kind and reason), or `none` when there was none.
+     */
+    readonly stoppedBy: Record<string, number>;
     readonly answered: number;
   };
   readonly pages: {
@@ -142,6 +147,17 @@ export interface SplitReport {
     readonly n: number;
     readonly storesConfirmed: number;
   } | null;
+}
+
+/** A store's stop: `<gate>: <kind>[ <reason or code>]` of its last answer not ok or not_found. */
+export function stopOf(s: StoreRecord): string {
+  const bad = (s.fetches ?? []).filter(
+    (f) => f.outcome.kind !== 'ok' && f.outcome.kind !== 'not_found',
+  );
+  const last = bad.at(-1)?.outcome as { kind: string; reason?: string; code?: string } | undefined;
+  const what =
+    last === undefined ? 'none' : [last.kind, last.reason ?? last.code].filter(Boolean).join(' ');
+  return `${s.gate}: ${what}`;
 }
 
 export function exactPages(records: Records): PageRecord[] {
@@ -213,6 +229,7 @@ export function summarise(records: Records, labels: LabelSheet | null): SplitRep
       byGate: tally(stores.map((s) => s.gate)),
       bySearch: tally(stores.map((s) => s.search.state)),
       byRoute: tally(stores.map((s) => `${s.search.route ?? 'none'}: ${s.search.state}`)),
+      stoppedBy: tally(stores.filter((s) => s.search.state !== 'answered').map(stopOf)),
       answered: stores.filter((s) => s.search.state === 'answered').length,
     },
     pages: {
@@ -357,6 +374,11 @@ export function formatReport(
     `  stores: ${report.stores.recorded} recorded, ${report.stores.answered} searches answered`,
   );
   out.push('    by gate:', ...lines(report.stores.byGate).map((l) => `  ${l}`));
+  if (Object.keys(report.stores.stoppedBy).length > 0)
+    out.push(
+      '    not answered, last refusal or failure:',
+      ...lines(report.stores.stoppedBy).map((l) => `  ${l}`),
+    );
   out.push('    by route and search state:', ...lines(report.stores.byRoute).map((l) => `  ${l}`));
   out.push(`  pages: ${report.pages.taken} taken (first two per store)`);
   out.push('    by outcome:', ...lines(report.pages.byOutcome).map((l) => `  ${l}`));

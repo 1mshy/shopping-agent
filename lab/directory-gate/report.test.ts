@@ -48,7 +48,29 @@ const store = (
     openSearchTemplate: null,
     probes: [],
   },
-  gate: state === 'skipped' ? 'not_a_shop' : 'searched',
+  gate:
+    state === 'skipped'
+      ? 'shop_unconfirmed'
+      : state === 'failed'
+        ? 'fingerprint_incomplete'
+        : 'searched',
+  fetches:
+    state === 'failed'
+      ? [
+          {
+            url: `https://${host}/`,
+            rung: 'http',
+            outcome: { kind: 'ok', rung: 'http' },
+            status: 200,
+          },
+          {
+            url: `https://${host}/search/suggest.json`,
+            rung: 'api',
+            outcome: { kind: 'refused_by_policy', rung: 'api', reason: 'robots' },
+            status: null,
+          },
+        ]
+      : [],
   search: {
     state,
     route: state === 'answered' ? 'shopify_suggest' : null,
@@ -104,6 +126,7 @@ const page = (
   rule: relation === null ? null : { relation, rule: 'secret-rule', decidedBy: 'rules' },
   exact: relation === 'exact',
   sweepLog: [],
+  fetches: [],
   exchanges: 2,
   startedAt: '2026-12-01T00:00:00.000Z',
   ms: 1,
@@ -150,6 +173,9 @@ it('reports verified stores per complete product and exact predictions', () => {
   expect(report.exactPredictions).toBe(4);
   expect(report.exactOnTracked).toBe(4);
   expect(report.stores).toMatchObject({ recorded: 5, answered: 4 });
+  expect(report.stores.stoppedBy).toEqual({
+    'fingerprint_incomplete: refused_by_policy robots': 1,
+  });
   expect(report.pages.byOutcome).toEqual({ failed: 1, read: 5 });
   expect(report.pages.judged).toEqual({ exact: 4, other_model: 1 });
   expect(report.labels).toBeNull();

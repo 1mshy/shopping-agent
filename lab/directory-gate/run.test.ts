@@ -190,10 +190,17 @@ it('searches each store with the server, reads the first two results and judges 
   // The redirect to a host that is not approved was refused before any lookup of it.
   expect(net.lookups).not.toContain(ELSEWHERE);
   expect(readFileSync(join(out, 'refused.jsonl'), 'utf8')).toContain(ELSEWHERE);
-  expect(records.stores.find((s) => s.host === WALLED)).toMatchObject({
-    gate: 'shop_unknown',
+  const walled = records.stores.find((s) => s.host === WALLED);
+  expect(walled).toMatchObject({
+    gate: 'fingerprint_incomplete',
     search: { state: 'failed', taken: [] },
   });
+  // The step's fetcher answers are recorded with their outcome: here the home's refused redirect.
+  expect(walled?.fetches[0]).toMatchObject({
+    url: `https://${WALLED}/`,
+    outcome: { kind: 'network_error' },
+  });
+  expect(shop?.fetches.some((f) => f.url.endsWith('/find?q=Acme%20Kettle%20K100'))).toBe(true);
 
   const pages = [...records.pages].sort((a, b) => a.position - b.position);
   expect(pages).toHaveLength(2);

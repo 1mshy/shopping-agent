@@ -89,6 +89,21 @@ Wall time at 10 s per site: a product's stores are different sites and run in pa
 
 From the freeze (step 2) until the held-out report (step 6): no change to `apps/**`, `packages/**`, `lab/directory-gate/**`, `sample.json` or the gold set; no choice of products, stores, queries or caps other than the rule's; no deleting, editing or redoing a record; no second held-out run; no tuning of the matcher or the directory in view of any result. A change found necessary ends the measurement: it is reported, and a new freeze starts both sides again.
 
+## Smoke, 2026-12-02: the product's path is blocked
+
+Commit `e573679`, sample SHA-256 `ebd0e814…81d7c`, `lab/out/gate-smoke/` (git-ignored). Products `mx-master-3s-de`, `sn850x-2tb`, `anker-737` (the first three in hash order), cap 60, `--concurrency 1`. **23 exchanges, all on approved hosts, none refused by the allow-list; 0 of 10 store searches ran, 0 pages read, 0 verified stores for each product.**
+
+| Site | Exchanges | Answers | Where the fingerprint stopped |
+|---|--:|---|---|
+| notebooksbilliger.de | 6 | robots 200; home, suggest probe, `/.well-known/ucp`, sitemap, llms.txt all 404 | Every probe 404 (an Akamai-served "Seite wurde nicht gefunden" page, with `_abck`/`bm_sz` cookies): no shop evidence, skipped |
+| alternate.de | 2 | robots 200, home 200 (170 KB) | The Shopify suggest probe `/search/suggest.json` is disallowed by robots (`Disallow: *.json`): `refused_by_policy robots` |
+| cdw.ca | 2 | robots 200, home 200 (239 KB) | The same probe, disallowed by `Disallow: /search/`: `refused_by_policy robots` |
+| anker.com (`/ca/`), ca.store.bambulab.com, rona.ca (`/en`, after a 308), londondrugs.com, visions.ca, sail.ca (`/en-ca/`) | 2 each (rona 3) | robots 200, home 200 | The home page is larger than the fingerprint's 512 KiB body cap: `refused_by_policy body_size` |
+
+The reasons were confirmed offline by replaying the saved exchanges through the same fetcher (`lab/out/gate-smoke/replay.ts`). The second search of ca.store.bambulab.com (for `anker-737`) used the fingerprint cached 15 minutes earlier and sent nothing.
+
+The cause is in the product, not the harness: `packages/sources/src/directory/fingerprint.ts` (the `probe` function) stops every later probe after any `refused_by_policy`, including a robots disallow of one probe's path and a home page over the body cap. The store is then `is_shop = unknown` with an incomplete probe, and discover.ts counts its lookup failed and never searches it. A running server does the same: the body cap applies in every robots mode, and under `respect` (required here) the `/search/` and `*.json` disallows that most stores publish end the fingerprint at the platform probe. Measured now, the gate would report almost only zeros, and they would measure this defect, not the directory's search or the matcher. The smoke records were written before the gate labels were renamed (`shop_unknown` is now `fingerprint_incomplete`, `not_a_shop` is `shop_unconfirmed`) and before each step's fetcher answers were recorded (`fetches`).
+
 ## Output directory (git-ignored, under `lab/out/`)
 
-`manifest.json`; `state.db` (the server's database for this run); `wire.jsonl` (one line per exchange as it starts) and `wire/<seq>.json` and `.body` (status, headers and body as received); `refused.jsonl` (hosts refused, never contacted); `records/<product>/product.json`, `store-<n>-<host>.json`, `page-<n>-<k>-<host>.json`.
+`manifest.json`; `state.db` (the server's database for this run); `wire.jsonl` (one line per exchange as it starts) and `wire/<seq>.json` and `.body` (status, headers and body as received); `refused.jsonl` (hosts refused, never contacted); `records/<product>/product.json`, `store-<n>-<host>.json`, `page-<n>-<k>-<host>.json`. A store record holds the fingerprint, the shop gate (`searched`, `fingerprint_incomplete`, `shop_unconfirmed`, `not_fingerprinted`), the search and every fetcher answer of the step (`fetches`, with refusal reasons); a page record holds the check's outcome, the read, the facts given to the matcher, the verdict and its fetches.

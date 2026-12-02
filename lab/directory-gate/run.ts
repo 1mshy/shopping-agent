@@ -93,6 +93,7 @@ import {
   createFetcher,
   createHttpNetwork,
   createRequestBudget,
+  type Fetcher,
   type FetcherDeps,
   type HttpNetwork,
   sqlitePacingStore,
@@ -148,7 +149,25 @@ export interface ProductRecord {
   readonly stores: readonly string[];
 }
 
-export type StoreGate = 'searched' | 'not_fingerprinted' | 'not_a_shop' | 'shop_unknown';
+/**
+ * discover.ts's shop gate, named by what decided it: `searched` (is_shop yes);
+ * `fingerprint_incomplete` (not yes, and a probe neither answered nor 404ed: discover.ts counts the
+ * store's lookup failed); `shop_unconfirmed` (not yes with every probe answered or 404: skipped);
+ * `not_fingerprinted` (missing, blocked or cancelled: skipped).
+ */
+export type StoreGate =
+  | 'searched'
+  | 'not_fingerprinted'
+  | 'shop_unconfirmed'
+  | 'fingerprint_incomplete';
+
+/** One request the fetcher answered during a step, with its outcome (refusal reasons included). */
+export interface FetchSeen {
+  readonly url: string;
+  readonly rung: string;
+  readonly outcome: FetchOutcome;
+  readonly status: number | null;
+}
 export type SearchState = 'answered' | 'failed' | 'skipped';
 
 export interface StoreRecord {
@@ -181,6 +200,8 @@ export interface StoreRecord {
     /** The first two results, in the route's order: the pages this store's lookup links. */
     readonly taken: readonly DirectoryCandidate[];
   };
+  /** Every fetcher answer in this step, in order: why a probe or search stopped. */
+  readonly fetches: readonly FetchSeen[];
   readonly exchanges: number;
   readonly startedAt: string;
   readonly ms: number;
@@ -238,6 +259,7 @@ export interface PageRecord {
   /** Directly verified: this read's own verdict is `exact`. */
   readonly exact: boolean;
   readonly sweepLog: readonly SweepLogRecord[];
+  readonly fetches: readonly FetchSeen[];
   readonly exchanges: number;
   readonly startedAt: string;
   readonly ms: number;
@@ -252,6 +274,7 @@ interface StepContext {
   phase: 'fingerprint' | 'search' | 'read';
   exchanges: number;
   stopped: boolean;
+  readonly fetches: FetchSeen[];
 }
 
 export interface WireEntry {
@@ -471,8 +494,8 @@ function gateOf(fp: DirectoryFingerprint): { gate: StoreGate; state: SearchState
       (p) => p.outcome !== 'ok' && p.outcome !== 'not_found',
     );
     return incomplete
-      ? { gate: 'shop_unknown', state: 'failed' }
-      : { gate: 'not_a_shop', state: 'skipped' };
+      ? { gate: 'fingerprint_incomplete', state: 'failed' }
+      : { gate: 'shop_unconfirmed', state: 'skipped' };
   }
   return { gate: 'searched', state: null };
 }
@@ -552,9 +575,10 @@ export async function runGate(config: GateConfig): Promise<GateSummary> {
       return row;
     };
 
-    // apps/server/src/runtime.ts createRuntime: the process's one fetcher.
+    // apps/server/src/runtime.ts createRuntime: the process's one fetcher. The outer wrapper only
+    // notes each answer in the step's record; it changes nothing.
     const jars = new CookieJars();
-    const fetcher = fetcherWithSessionDrop(
+    const served = fetcherWithSessionDrop(
       createFetcher({
         network: wire.network,
         jars,
@@ -568,6 +592,19 @@ export async function runGate(config: GateConfig): Promise<GateSummary> {
       }),
       jars,
     );
+    const fetcher: Fetcher = {
+      ...served,
+      async get(request) {
+        const result = await served.get(request);
+        wire.step.getStore()?.fetches.push({
+          url: request.url,
+          rung: request.rung,
+          outcome: result.outcome,
+          status: result.response?.status ?? null,
+        });
+        return result;
+      },
+    };
     let market: Market = MARKETS.CA;
     const directory = createStoreDirectory({ db, fetcher, now });
     let found: Candidate[] = [];
@@ -653,6 +690,7 @@ export async function runGate(config: GateConfig): Promise<GateSummary> {
           phase: 'fingerprint',
           exchanges: 0,
           stopped: false,
+          fetches: [],
         };
         const t0 = now();
         const record = await wire.step.run(ctx, async (): Promise<StoreRecord | null> => {
@@ -726,6 +764,7 @@ export async function runGate(config: GateConfig): Promise<GateSummary> {
             },
             gate: gate.gate,
             search,
+            fetches: ctx.fetches,
             exchanges: ctx.exchanges,
             startedAt: new Date(t0).toISOString(),
             ms: now() - t0,
@@ -778,6 +817,7 @@ export async function runGate(config: GateConfig): Promise<GateSummary> {
               phase: 'read',
               exchanges: 0,
               stopped: false,
+              fetches: [],
             };
             const t0 = now();
             const record = await wire.step.run(ctx, () =>
@@ -799,6 +839,7 @@ export async function runGate(config: GateConfig): Promise<GateSummary> {
               position: k,
               url: c.url,
               ...record,
+              fetches: ctx.fetches,
               exchanges: ctx.exchanges,
               startedAt: new Date(t0).toISOString(),
               ms: now() - t0,
@@ -844,6 +885,7 @@ type PageBody = Omit<
   | 'storePosition'
   | 'position'
   | 'url'
+  | 'fetches'
   | 'exchanges'
   | 'startedAt'
   | 'ms'
