@@ -4,7 +4,7 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-11-30.
+Last updated 2026-12-01.
 
 ## Current Phase 1 run
 
@@ -90,6 +90,8 @@ Open, not merged:
 - **PR 55, currency steering** (`p1/currency-steering`, pushed head `8c9e102`). Review: 2 high, 1 medium, 5 low. The owner ruled **proven billing only** (progress log). The fix round was stopped mid-edit: 8 uncommitted files in `.claude/worktrees/agent-a97cb011b632faa3f` (unreviewed, partly rewritten `steer.ts`). Next: resume from that worktree or restart the round from `8c9e102` with the findings and the ruling.
 - **PR 56, gone listings** (`p1/gone-listings`, pushed head `17917d7`, migration 0009). Review: 1 high, 3 medium, 2 low. The fix round was stopped before any edit (worktree clean). The tightened rule (corroborated redirect, 3 reads over 24 h, weekly recheck) is in the progress log. Next: run the fix round from `17917d7`.
 - Then: U5 directory gate (preregistration above); a browser check of the watch page (version switch, gone, trust reasons).
+
+**Resumed 2026-12-01** (owner: "keep going"). Both fix rounds restarted with fresh agents in the same worktrees, two agents in all. The two review reports, the fix instructions and the unfinished PR 55 diff (`pr55-wip-on-8c9e102.patch`) are saved in `lab/out/handoff-20261201/`, outside Git. Each fix round gets an independent re-review before merge.
 
 Owner questions still open: in-app note when a page goes gone; whether a USD-adopted listing should start fresh when CAD steering works; per-store memory of a failed steer (7 days); an age warning for the Tranco list; leaving re-importable reference data out of backups.
 
