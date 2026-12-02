@@ -27,8 +27,9 @@
 //    a failed read of that fetch outcome, S§5.2 "Currency steering"). Any other refusal
 //    (`fetch_failed`, `no_price`, `unreadable_price`) or `not_applicable` moves on; one marked
 //    `steerable` (a platform reader that could have steered the currency failed for a passing
-//    reason) keeps step 3 from taking a read in another currency than the read's target, unless
-//    the listing has given up steering (S§5.2).
+//    reason) keeps step 3 from taking a read in another currency than the read's target, when there
+//    is evidence the store is Shopify (`shopifyEvidence`) and unless the listing has given up
+//    steering (S§5.2).
 // 2. One GET of the request URL on the `http` rung. Anything but `ok` with a response ends the
 //    ladder as `fetch_failed` with that outcome.
 // 3. JSON-LD, microdata and OpenGraph each read the page (all three: they cost nothing more and
@@ -48,7 +49,9 @@
 // observation (S§4.1), so its `candidates`, `reason`, `detail` and `fetch` are logged by the caller
 // as one structured log record of the failed read (with the listing and the time), which is where
 // S§5.2's "each read stores its candidate list" lands for a failed read. Nothing here logs.
+import type { PageResponse } from '@agentic-dasher/fetch';
 import type { FetchOutcome, RawCandidate } from '@agentic-dasher/shared';
+import { homeEvidence } from '../directory/evidence.ts';
 import { readJsonLd } from '../structured/jsonld.ts';
 import { readMicrodata } from '../structured/microdata.ts';
 import { readOpenGraph } from '../structured/opengraph.ts';
@@ -130,6 +133,18 @@ export function withoutUrlEcho(request: ReadRequest): ReadRequest {
   return { ...request, variant: empty ? null : next };
 }
 
+/**
+ * True when there is evidence the store is Shopify, so its failed `.js` could have steered: the
+ * directory records the platform as `shopify` (a `platform_json` read of the store teaches it so),
+ * or the page already fetched shows Shopify's storefront markers (the fingerprint's `home_markup`
+ * detector, directory/evidence.ts). A store with neither keeps its page read.
+ */
+function shopifyEvidence(request: ReadRequest, page: PageResponse): boolean {
+  if (request.store?.platform === 'shopify') return true;
+  const base = URL.parse(page.finalUrl);
+  return base !== null && homeEvidence(page, base)?.platform === 'shopify';
+}
+
 /** Reads one listing through the ladder. Makes at most one page request beyond the endpoint readers' own. */
 export async function readListing(
   asked: ReadRequest,
@@ -207,7 +222,8 @@ export async function readListing(
       blocked !== undefined &&
       blocked.outcome.kind === 'no_read' &&
       read.currency !== 'unknown' &&
-      read.currency !== target
+      read.currency !== target &&
+      shopifyEvidence(timed, page)
     ) {
       if (!steeringGivenUp(timed)) {
         return {

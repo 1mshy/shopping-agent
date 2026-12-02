@@ -536,7 +536,7 @@ describe('third review of PR 55: a failed steer never lets the store’s own cur
       for (const listingCurrency of [undefined, 'CAD'] as const) {
         const { context } = fakeContext({ [JS]: first, [PAGE_URL]: page('USD', '25.99') });
         const result = await readListing(
-          request(PAGE_URL, listingCurrency ? { listingCurrency } : {}),
+          request(PAGE_URL, { store: hints(), ...(listingCurrency ? { listingCurrency } : {}) }),
           [shopifyReader],
           context,
         );
@@ -556,6 +556,41 @@ describe('third review of PR 55: a failed steer never lets the store’s own cur
       usd.context,
     );
     expect(usdRead).toMatchObject({ kind: 'read', read: { currency: 'USD', sticker: 2599 } });
+  });
+
+  it('M1 narrowed: a store of unknown platform with no Shopify evidence keeps its page read when the .js probe fails', async () => {
+    const probes: Reply[] = [
+      { outcome: { kind: 'wall', rung: 'api', vendor: 'cloudflare', mode: 'challenge' } },
+      { status: 429 },
+      { outcome: { kind: 'refused_by_policy', rung: 'api', reason: 'host_limit' } },
+    ];
+    for (const probe of probes) {
+      const { context } = fakeContext({ [JS]: probe, [PAGE_URL]: page('USD', '25.99') });
+      const result = await readListing(
+        request(PAGE_URL, { store: hints({ platform: 'unknown' }) }),
+        [shopifyReader],
+        context,
+      );
+      expect(result).toMatchObject({ kind: 'read', read: { currency: 'USD', sticker: 2599 } });
+    }
+  });
+
+  it('M1 narrowed: a store of unknown platform whose page shows it is Shopify still fails', async () => {
+    const shopifyPage = page('USD', '25.99');
+    const marked: Reply = {
+      ...shopifyPage,
+      body: (shopifyPage.body ?? '').replace(
+        '</head>',
+        '<link rel="stylesheet" href="https://cdn.shopify.com/s/files/1/theme.css"></head>',
+      ),
+    };
+    const { context } = fakeContext({ [JS]: { status: 429 }, [PAGE_URL]: marked });
+    const result = await readListing(
+      request(PAGE_URL, { store: hints({ platform: 'unknown' }) }),
+      [shopifyReader],
+      context,
+    );
+    expect(result).toMatchObject({ kind: 'failed', fetch: { kind: 'rate_limited' } });
   });
 
   it('S4/S5 (M2): a steered .js that is not the product, or login, payment or not found, is a failed read', async () => {
@@ -614,7 +649,7 @@ describe('third review of PR 55: a failed steer never lets the store’s own cur
   it('B1 (M1): after 3 failed checks a new listing takes the page’s USD when the .js keeps failing', async () => {
     const { context } = fakeContext({ [JS]: { status: 429 }, [PAGE_URL]: page('USD', '25.99') });
     const result = await readListing(
-      request(PAGE_URL, { failedChecks: 3 }),
+      request(PAGE_URL, { failedChecks: 3, store: hints() }),
       [shopifyReader],
       context,
     );

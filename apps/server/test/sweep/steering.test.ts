@@ -454,6 +454,18 @@ describe('the sweep and a failed steer (re-review of PR 55, M-A and M-B)', () =>
     expect(currencies(listingId)).toEqual([]);
   });
 
+  it('M1 narrowed: on a store of unknown platform with no Shopify evidence, a walled .js probe leaves the page’s USD read', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'unknown' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore({
+      jsAnswer: { kind: 'wall', rung: 'api', vendor: null, mode: 'challenge' },
+    });
+    const r = await sweep(shopDeps(store.fetcher), listingId);
+    expect(r.outcome.kind).toBe('read');
+    expect(currencies(listingId)).toEqual([['USD', 17_500]]);
+    expect(listingRow(tmp.db, listingId)?.currency).toBe('USD');
+  });
+
   it('S3 (M1, B2): a wall on the steer, then the host closed: no USD, and no second steering request within 24 h', async () => {
     const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
     const { listingId } = watched(PI5, 'unknown', storeId);
