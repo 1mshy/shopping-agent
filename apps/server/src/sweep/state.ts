@@ -46,6 +46,8 @@ export interface ListingState {
   readonly consecutiveErrors: number;
   readonly lastError: ReadFailureCause | null;
   readonly firstErrorAt: string | null;
+  /** When its page was confirmed gone (S§5.8 "Gone listings"); null while it is not. */
+  readonly goneAt: string | null;
 }
 
 /** The listing's read state, or null when the listing does not exist. */
@@ -108,6 +110,7 @@ export function listingState(db: Database, listingId: number): ListingState | nu
     consecutiveErrors: listing.consecutiveErrors,
     lastError: check?.lastError ?? null,
     firstErrorAt: check?.firstErrorAt ?? null,
+    goneAt: listing.goneAt,
   };
 }
 
@@ -127,7 +130,7 @@ export interface WatchListingState extends ListingState {
   /** May alert for this watch (identity.ts): a pasted link, or an `exact` verdict. */
   readonly confirmed: boolean;
   readonly condition: string;
-  /** `condition_unknown`, `unconfirmed`, `marked_wrong`, `store_caution`, `store_blocked`. */
+  /** `condition_unknown`, `unconfirmed`, `marked_wrong`, `store_caution`, `store_blocked`, `gone`. */
   readonly flags: readonly string[];
 }
 
@@ -207,6 +210,7 @@ export function watchState(
     if (identity.markedWrong) flags.push('marked_wrong');
     if (m.store.trustTier === 'caution') flags.push('store_caution');
     if (m.store.trustTier === 'blocked') flags.push('store_blocked');
+    if (m.listing.goneAt !== null) flags.push('gone');
     listings.push({ ...s, confirmed: identity.confirmed, condition: m.listing.condition, flags });
   }
   const currency = watch.currency;
@@ -216,7 +220,9 @@ export function watchState(
       : showWatchPrice({
           watchCurrency: currency,
           listings: listings
-            .filter((l) => l.confirmed && !l.flags.includes('store_blocked'))
+            .filter(
+              (l) => l.confirmed && !l.flags.includes('store_blocked') && !l.flags.includes('gone'),
+            )
             .map((l) => ({ listingId: l.listingId, state: l.state })),
         }).best;
   const q = (kind: 'price_drop' | 'restock') =>

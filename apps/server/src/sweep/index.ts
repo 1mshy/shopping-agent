@@ -5,6 +5,7 @@ export {
   type CheckOutcome,
   type CheckResult,
   checkListing,
+  type GoneOutcome,
   type ReadListingFn,
   type SweepDeps,
 } from './check.ts';

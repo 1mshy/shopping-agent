@@ -34,6 +34,8 @@ export interface SweepCounts {
   errors: number;
   /** Listings no active watch tracks any more, whose next_check_at was cleared. */
   untracked: number;
+  /** Listings this run confirmed gone (S§5.8 "Gone listings"). */
+  goneConfirmed: number;
   /** Listings still due when the run ended. */
   leftDue: number;
 }
@@ -55,11 +57,15 @@ function emptyCounts(): SweepCounts {
     resumed: 0,
     errors: 0,
     untracked: 0,
+    goneConfirmed: 0,
     leftDue: 0,
   };
 }
 
-/** Listings due at `nowIso` and tracked by an active watch, oldest due first. */
+/**
+ * Listings due at `nowIso` and tracked by an active watch, oldest due first. A listing confirmed
+ * gone is among them on its weekly re-read (S§5.8 "Gone listings").
+ */
 export function dueListingIds(db: Database, nowIso: string, limit: number): number[] {
   const lc = schema.listingCheck;
   return db.orm
@@ -100,6 +106,7 @@ function tally(counts: SweepCounts, result: CheckResult): void {
   counts.outcomes[key] = (counts.outcomes[key] ?? 0) + 1;
   const evaluations = [...result.resumed, ...(o.kind === 'read' ? o.evaluations : [])];
   if (result.resumed.length > 0) counts.resumed += 1;
+  if (o.kind === 'failed' && o.gone?.kind === 'gone' && o.gone.confirmed) counts.goneConfirmed += 1;
   for (const e of evaluations) {
     if (e.price?.created) counts.alertsRecorded += 1;
     if (e.restock?.created) counts.alertsRecorded += 1;

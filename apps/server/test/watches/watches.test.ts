@@ -157,6 +157,7 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         lookupDueAt: null,
         lookupAttempts: 1,
         lookupError: null,
+        lookupGeneration: null,
       },
     ]);
     expect(db.orm.select().from(schema.store).all()).toEqual([
@@ -209,13 +210,24 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         consecutiveErrors: 0,
         variantPin: null,
         variantsSeen: null,
+        identifiers: null,
       },
     ]);
     expect(db.orm.select().from(schema.watchListing).all()).toEqual([
       { id: 1, profileId: 1, watchId: 1, listingId: 1, role: 'tracked', addedBy: 'user' },
     ]);
     expect(db.orm.select().from(schema.listingCheck).all()).toEqual([
-      { listingId: 1, nextCheckAt: T0_ISO, lastReadAt: null, firstErrorAt: null, lastError: null },
+      {
+        listingId: 1,
+        nextCheckAt: T0_ISO,
+        lastReadAt: null,
+        firstErrorAt: null,
+        lastError: null,
+        goneSince: null,
+        goneReason: null,
+        goneReads: null,
+        movedTo: null,
+      },
     ]);
     // The sweep was told, after the watch was committed.
     expect(due).toEqual([{ at: T0, watches: 1 }]);

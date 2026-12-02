@@ -582,3 +582,108 @@ it('keeps all three routes within the store’s request budget when robots.txt i
   ]);
   expect(tmp.db.orm.select().from(schema.store).all()[0]?.searchRoute).toBe('search_action');
 });
+
+// S§5.8 "Gone listings": a lookup after a gone page searches that page's store first, whatever
+// its country, and a result the watch never adds (blocked or gone) takes none of a store's two
+// places.
+describe('a lookup that names stores first and pages it never adds', () => {
+  it('searches the named store ahead of the others and drops blocked results before taking two', async () => {
+    const clock = new Clock();
+    const name = 'Acme ZX100';
+    const usual = 'https://watch.example.ca';
+    const moved = 'https://moved.example.ca';
+    insertStore(tmp.db, { host: 'watch.example.ca' });
+    const movedId = insertStore(tmp.db, { host: 'moved.example.ca' });
+    // Not in the user's market: only a lookup that names it searches it.
+    tmp.db.orm
+      .update(schema.store)
+      .set({ country: 'US' })
+      .where(eq(schema.store.id, movedId))
+      .run();
+    const json = (body: unknown): PageReply => ({
+      status: 200,
+      headers: [['content-type', 'application/json']],
+      body: [JSON.stringify(body)],
+    });
+    const html: PageReply = {
+      status: 200,
+      headers: [['content-type', 'text/html']],
+      body: [
+        '<html><body><p>Welcome to our catalog of quality products. Browse accessories, apparel and hundreds of other great products.</p></body></html>',
+      ],
+    };
+    const suggest = (origin: string, q: string, limit: number) =>
+      `${origin}/search/suggest.json?${new URLSearchParams({ q, 'resources[type]': 'product', 'resources[limit]': String(limit) })}`;
+    const products = (...handles: string[]) =>
+      json({
+        resources: {
+          results: {
+            products: handles.map((h) => ({ title: name, handle: h, url: `/products/${h}` })),
+          },
+        },
+      });
+    const replies: Record<string, PageReply> = {
+      'https://rdap.org/robots.txt': { status: 404 },
+      'https://rdap.org/domain/example.ca': {
+        status: 200,
+        headers: [['content-type', 'application/rdap+json']],
+        body: [JSON.stringify({ objectClassName: 'domain', ldhName: 'example.ca', events: [] })],
+      },
+    };
+    for (const origin of [usual, moved]) {
+      replies[`${origin}/`] = html;
+      for (const path of ['/.well-known/ucp', '/sitemap.xml', '/llms.txt', '/robots.txt'])
+        replies[origin + path] = { status: 404 };
+      replies[suggest(origin, 'a', 1)] = products('a');
+    }
+    replies[suggest(usual, name, 10)] = products('zx100');
+    replies[suggest(moved, name, 10)] = products('zx100-gone', 'zx100-2027', 'zx100-bundle');
+    const net = scriptedNetwork({
+      dns: {
+        'watch.example.ca': ['93.184.216.34'],
+        'moved.example.ca': ['93.184.216.36'],
+        'rdap.org': ['93.184.216.35'],
+      },
+      replies,
+    });
+    const fetcher = createFetcher({
+      network: net.network,
+      classify: classifyResponse,
+      jars: new CookieJars(),
+      pacing: memoryPacingStore(),
+      playbook: memoryPlaybookStore(),
+      robotsMode: () => 'respect',
+      now: clock.now,
+      random: () => 0.5,
+      sleep: async (ms) => clock.advance(ms),
+    });
+    const discover = createDirectoryDiscovery({ db: tmp.db, fetcher, now: clock.now });
+    const found = await discover({
+      name,
+      market: CA,
+      signal: new AbortController().signal,
+      preferStores: [{ host: 'moved.example.ca', marketPrefix: '' }],
+      isBlocked: (url) => url === `${moved}/products/zx100-gone`,
+    });
+    expect(found.map((c) => c.url)).toEqual([
+      `${moved}/products/zx100-2027`,
+      `${moved}/products/zx100-bundle`,
+      `${usual}/products/zx100`,
+    ]);
+    // With nothing blocked, the gone page would have taken one of the store's two places.
+    const unfiltered = await discover({
+      name,
+      market: CA,
+      signal: new AbortController().signal,
+      preferStores: [{ host: 'moved.example.ca', marketPrefix: '' }],
+    });
+    expect(unfiltered.map((c) => c.url)).toEqual([
+      `${moved}/products/zx100-gone`,
+      `${moved}/products/zx100-2027`,
+      `${usual}/products/zx100`,
+    ]);
+    // Without a named store, the store outside the market is not searched.
+    const plain = await discover({ name, market: CA, signal: new AbortController().signal });
+    expect(plain.map((c) => c.url)).toEqual([`${usual}/products/zx100`]);
+  });
+});

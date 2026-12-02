@@ -220,7 +220,7 @@ function ListingCard({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function act(action: 'exclude' | 'track' | 'wrong-match') {
+  async function act(action: 'exclude' | 'track' | 'wrong-match' | 'unblock') {
     setError(null);
     setBusy(true);
     try {
@@ -245,7 +245,17 @@ function ListingCard({
           {t.role}: {listing.role}
         </span>
         {listing.conditionUnknown && <span className="badge warn">{t.conditionUnknownFlag}</span>}
+        {listing.gone && <span className="badge warn">{t.goneFlag}</span>}
       </div>
+      {listing.gone && (
+        <p className="msg warn">
+          {t.goneLine(
+            listing.gone.reason === null ? null : (t.goneReason[listing.gone.reason] ?? null),
+            formatTime(listing.gone.at),
+          )}
+        </p>
+      )}
+      {listing.blocked && <p className="muted">{t.blockedLine}</p>}
       {(listing.trustReasons?.length ?? 0) > 0 && (
         <ul aria-label={t.trustReasons}>
           {listing.trustReasons.map((reason) => (
@@ -291,6 +301,11 @@ function ListingCard({
         <button type="button" disabled={busy || archived} onClick={() => act('wrong-match')}>
           {t.wrongMatch}
         </button>
+        {(listing.gone || listing.blocked) && (
+          <button type="button" disabled={busy || archived} onClick={() => act('unblock')}>
+            {t.unblock}
+          </button>
+        )}
         <button type="button" onClick={() => setShowHistory((s) => !s)}>
           {showHistory ? t.hideHistory : t.history}
         </button>

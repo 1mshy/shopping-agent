@@ -514,6 +514,44 @@ describe('the sweep and a failed steer (re-review of PR 55, M-A and M-B)', () =>
     expect(listingRow(tmp.db, listingId)?.currency).toBe('USD');
   });
 
+  it('gone (PR 56): a steered .js 404 on every sweep is never gone evidence', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore();
+    await sweep(shopDeps(store.fetcher), listingId);
+    store.options.steeredGone = ['pi5'];
+    for (let i = 0; i < 4; i++) {
+      clock.advance(2 * 24 * 3_600_000);
+      const r = await sweep(shopDeps(store.fetcher), listingId);
+      expect(r.outcome.kind).toBe('failed');
+      if (r.outcome.kind === 'failed') expect(r.outcome.gone?.kind ?? null).not.toBe('gone');
+    }
+    expect(checkRow(tmp.db, listingId)).toMatchObject({ goneSince: null, goneReads: null });
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+  });
+
+  it('gone (PR 56): a read failed by steering whose product endpoint answered neither advances nor confirms a gone run', async () => {
+    const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
+    const { listingId } = watched(PI5, 'unknown', storeId);
+    const store = shopifyStore();
+    await sweep(shopDeps(store.fetcher), listingId);
+    // A run of two 404 reads of the page, then the steer meets a wall (a failed read; back-off).
+    tmp.db.orm
+      .update(schema.listingCheck)
+      .set({ goneSince: new Date(clock.ms).toISOString(), goneReason: 'not_found', goneReads: 2 })
+      .where(eq(schema.listingCheck.listingId, listingId))
+      .run();
+    store.options.steeredAnswer = { kind: 'wall', rung: 'api', vendor: null, mode: 'challenge' };
+    for (let i = 0; i < 2; i++) {
+      clock.advance(3 * 24 * 3_600_000);
+      const r = await sweep(shopDeps(store.fetcher), listingId);
+      expect(r.outcome.kind).toBe('failed');
+    }
+    // The store's own product endpoint answered for the product: the run is over, not advanced.
+    expect(checkRow(tmp.db, listingId)).toMatchObject({ goneSince: null, goneReads: null });
+    expect(listingRow(tmp.db, listingId)?.goneAt).toBeNull();
+  });
+
   it('L-B: a read’s steering is logged with its outcome and detail', async () => {
     const storeId = insertStore(tmp.db, { host: 'shop.example.com', platform: 'shopify' });
     const { listingId } = watched(PI5, 'unknown', storeId);
