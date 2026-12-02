@@ -377,8 +377,7 @@ describe('a link watch whose page is confirmed gone', () => {
     expect(asked).toEqual([]);
     expect(watchRow(tmp.db, watchId)).toMatchObject({
       lookupState: 'failed',
-      lookupError:
-        'the gone listing never read a product name to look for; paste a name or another link',
+      lookupError: 'no_product_name',
     });
   });
 });

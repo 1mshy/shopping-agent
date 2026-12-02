@@ -5,7 +5,7 @@ import type {
   WatchListingView,
   WatchView,
 } from '@agentic-dasher/shared';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import {
   availabilityText,
@@ -280,6 +280,7 @@ function ListingCard({
   const [showHistory, setShowHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [busy, setBusy] = useState(false);
 
   async function act(action: 'exclude' | 'track' | 'wrong-match' | 'unblock') {
@@ -287,8 +288,16 @@ function ListingCard({
     setNotice(null);
     setBusy(true);
     try {
-      await request('POST', `/watches/${watchId}/listings/${listing.listingId}/${action}`, {});
-      if (action === 'unblock') setNotice(t.unblocked);
+      const answer = await request<{ changed?: boolean }>(
+        'POST',
+        `/watches/${watchId}/listings/${listing.listingId}/${action}`,
+        {},
+      );
+      if (action === 'unblock') {
+        setNotice(answer?.changed === false ? t.unblockedNothing : t.unblocked);
+        // The button goes away with the gone state: keep focus on this listing.
+        headingRef.current?.focus();
+      }
       onChanged();
     } catch (err) {
       setError(describeFailure(err));
@@ -303,7 +312,7 @@ function ListingCard({
   const goneRun = goneRunText(listing, formatTime);
   return (
     <article className={listing.role === 'excluded' ? 'card past' : 'card'}>
-      <h3>
+      <h3 ref={headingRef} tabIndex={-1}>
         {heading.title}
         {heading.version !== null && <span className="version"> · {heading.version}</span>}
       </h3>

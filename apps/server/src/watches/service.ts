@@ -43,8 +43,10 @@ import {
   type ReadFailureCause,
   type ReferenceKind,
   type TrustTier,
+  type UnblockResponse,
   type VariantPin,
   type VariantsSeen,
+  WATCH_LOOKUP_ERRORS,
   type WatchDetail,
   type WatchKind,
   type WatchLastAlert,
@@ -52,6 +54,7 @@ import {
   type WatchListingRole,
   type WatchListingVariant,
   type WatchListingView,
+  type WatchLookupError,
   type WatchLookupState,
   WatchRules,
   type WatchStatus,
@@ -73,7 +76,8 @@ import {
   saveCodeDecision,
   verdictKeys,
 } from '../sweep/identity.ts';
-import { GONE_CONFIRM_READS, GONE_CONFIRM_SPAN_MS, GONE_RECHECK_MS } from '../sweep/policy.ts';
+import { errorSummary, type SweepLogger, stderrLogger } from '../sweep/log.ts';
+import { GONE_RECHECK_MS } from '../sweep/policy.ts';
 import { immediate, pinOf, type StoreRow, variantsSeenOf } from '../sweep/rows.ts';
 
 export { askedOf as askedFor } from '../sweep/identity.ts';
@@ -170,6 +174,8 @@ export interface WatchServiceDeps {
   /** The candidate source for a name; absent until the store directory is wired. */
   readonly discover?: Discover;
   readonly storefrontsFor?: StorefrontsFor;
+  /** Where a failed lookup's cause is logged (an exception's message); default: stderr. */
+  readonly log?: SweepLogger;
 }
 
 export interface CreateWatchInput {
@@ -201,11 +207,31 @@ export const LOOKUP_MAX_ATTEMPTS = 6;
 export const LOOKUP_LEASE_MS = 10 * 60_000;
 
 /** Why a link watch whose page is gone cannot look for the product by name. */
-export const NO_PRODUCT_NAME =
-  'the gone listing never read a product name to look for; paste a name or another link';
+export const NO_PRODUCT_NAME: WatchLookupError = 'no_product_name';
 
-export const NO_DISCOVERY_SOURCE =
-  'no discovery source is configured yet: a name is looked up once the store directory can search stores';
+export const NO_DISCOVERY_SOURCE: WatchLookupError = 'no_discovery_source';
+
+/**
+ * The text `watch.lookup_error` held before it held codes (PR 59), read back as codes. Anything
+ * else that is not a code (an exception's message stored then) is `lookup_failed`.
+ */
+const LEGACY_LOOKUP_ERRORS: Readonly<Record<string, WatchLookupError>> = {
+  'the gone listing never read a product name to look for; paste a name or another link':
+    'no_product_name',
+  'no discovery source is configured yet: a name is looked up once the store directory can search stores':
+    'no_discovery_source',
+  'the market is not set': 'market_not_set',
+  'the discovery source answered something other than a list': 'discovery_bad_answer',
+  'the saved link is not a URL': 'link_not_url',
+};
+
+/** A stored lookup error as the view's code (the column is free text: no migration). */
+export function lookupErrorCode(stored: string | null): WatchLookupError | null {
+  if (stored === null) return null;
+  if ((WATCH_LOOKUP_ERRORS as readonly string[]).includes(stored))
+    return stored as WatchLookupError;
+  return LEGACY_LOOKUP_ERRORS[stored] ?? 'lookup_failed';
+}
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
@@ -307,6 +333,7 @@ function variantView(
 
 export function createWatchService(deps: WatchServiceDeps) {
   const { db } = deps;
+  const log = deps.log ?? stderrLogger;
   const o = db.orm;
   const { watch, watchListing, watchBlockedUrl, listing, listingCheck, store, priceObservation } =
     schema;
@@ -403,7 +430,7 @@ export function createWatchService(deps: WatchServiceDeps) {
               queuedAt: w.lookupQueuedAt,
               dueAt: w.lookupDueAt,
               attempts: w.lookupAttempts,
-              error: w.lookupError,
+              error: lookupErrorCode(w.lookupError),
             },
       counts,
       lastAlerts: {
@@ -559,9 +586,9 @@ export function createWatchService(deps: WatchServiceDeps) {
 
   /**
    * The open run of gone reads of a listing not confirmed gone (S§5.8 "Gone listings"), as the
-   * sweep left it in listing_check; null when there is none or the listing is confirmed gone. It is
-   * `withheld` when the run meets the confirmation rule (GONE_CONFIRM_READS reads spanning
-   * GONE_CONFIRM_SPAN_MS by redirect) and the sweep's store-wide guard holds it now.
+   * sweep left it in listing_check; null when there is none or the listing is confirmed gone. The
+   * view does not judge the confirmation rule again (the sweep does, and why it withheld one is not
+   * stored); `storeWide` says only whether other pages of the store look gone by redirect now.
    */
   function goneRunOf(
     listingId: number,
@@ -570,22 +597,17 @@ export function createWatchService(deps: WatchServiceDeps) {
       goneSince: string | null;
       goneReason: string | null;
       goneReads: number | null;
-      lastReadAt: string | null;
       store: StoreRow;
     },
   ): ListingGoneRun | null {
     if (l.goneAt !== null || l.goneSince === null || (l.goneReads ?? 0) < 1) return null;
     const reason = goneReasonOf(l.goneReason);
-    const reads = l.goneReads as number;
-    const meetsRule =
-      reads >= GONE_CONFIRM_READS &&
-      l.lastReadAt !== null &&
-      Date.parse(l.lastReadAt) - Date.parse(l.goneSince) >= GONE_CONFIRM_SPAN_MS;
-    const withheld =
-      meetsRule && reason !== 'not_found' && storeWideGone(db, l.store, listingId, l.goneSince)
-        ? 'store_wide'
-        : null;
-    return { reason, since: l.goneSince, reads, withheld };
+    // Guard (ii) is about redirects only: a page that answers 404 is never held for the store.
+    const storeWide =
+      reason !== null &&
+      reason !== 'not_found' &&
+      storeWideGone(db, l.store, listingId, l.goneSince);
+    return { reason, since: l.goneSince, reads: l.goneReads as number, storeWide };
   }
 
   /**
@@ -841,7 +863,12 @@ export function createWatchService(deps: WatchServiceDeps) {
       .run();
   }
 
-  function lookupFailed(watchId: number, attempts: number, error: string, nowMs: number): void {
+  function lookupFailed(
+    watchId: number,
+    attempts: number,
+    error: WatchLookupError,
+    nowMs: number,
+  ): void {
     const transient = attempts < LOOKUP_MAX_ATTEMPTS;
     const delay =
       LOOKUP_RETRY_DELAYS_MS[Math.min(attempts - 1, LOOKUP_RETRY_DELAYS_MS.length - 1)] ?? 60_000;
@@ -852,13 +879,13 @@ export function createWatchService(deps: WatchServiceDeps) {
               lookupState: 'queued',
               lookupDueAt: iso(nowMs + delay),
               lookupAttempts: attempts,
-              lookupError: error.slice(0, 500),
+              lookupError: error,
             }
           : {
               lookupState: 'failed',
               lookupDueAt: null,
               lookupAttempts: attempts,
-              lookupError: error.slice(0, 500),
+              lookupError: error,
             },
       )
       .where(eq(watch.id, watchId))
@@ -885,7 +912,7 @@ export function createWatchService(deps: WatchServiceDeps) {
           lookupState: 'failed',
           lookupDueAt: null,
           lookupAttempts: attempts,
-          lookupError: 'the saved link is not a URL',
+          lookupError: 'link_not_url' satisfies WatchLookupError,
         })
         .where(eq(watch.id, w.id))
         .run();
@@ -976,7 +1003,7 @@ export function createWatchService(deps: WatchServiceDeps) {
     }
     const market = deps.market();
     if (market === null) {
-      lookupFailed(w.id, attempts, 'the market is not set', nowMs);
+      lookupFailed(w.id, attempts, 'market_not_set', nowMs);
       return false;
     }
     const isBlocked = blockedFor(w.id);
@@ -998,16 +1025,21 @@ export function createWatchService(deps: WatchServiceDeps) {
           isBlocked,
         });
       } catch (error) {
-        lookupFailed(w.id, attempts, error instanceof Error ? error.message : String(error), nowMs);
+        // The card says the store search failed; what failed is for the log (and Diagnostics).
+        log({
+          level: 'warn',
+          event: 'lookup_failed',
+          at: iso(nowMs),
+          watchId: w.id,
+          attempts,
+          code: 'discovery_failed',
+          error: errorSummary(error),
+        });
+        lookupFailed(w.id, attempts, 'discovery_failed', nowMs);
         return false;
       }
       if (!Array.isArray(candidates)) {
-        lookupFailed(
-          w.id,
-          attempts,
-          'the discovery source answered something other than a list',
-          nowMs,
-        );
+        lookupFailed(w.id, attempts, 'discovery_bad_answer', nowMs);
         return false;
       }
     }
@@ -1555,9 +1587,10 @@ export function createWatchService(deps: WatchServiceDeps) {
      * caused is removed (for every
      * watch: no watch keeps a block on a listing it reads and may alert on), and it is due now
      * while an active watch tracks it. If the page is still gone, the rule confirms it again.
-     * Idempotent.
+     * A listing neither gone nor blocked for this watch is left as it is (`changed: false`): its
+     * failed reads still count. Idempotent.
      */
-    unblockListing(profileId: number, watchId: number, listingId: number): WatchListingView {
+    unblockListing(profileId: number, watchId: number, listingId: number): UnblockResponse {
       const w = row(profileId, watchId);
       if (w.archivedAt !== null)
         throw new WatchError('archived', 'an archived watch cannot change');
@@ -1573,6 +1606,10 @@ export function createWatchService(deps: WatchServiceDeps) {
       if (linkRow === undefined) throw new WatchError('not_found', 'no such listing on this watch');
       const l = o.select().from(listing).where(eq(listing.id, listingId)).get();
       if (l === undefined) throw new WatchError('not_found', 'no such listing');
+      // Neither gone nor blocked for this watch: there is nothing to unblock, and nothing changes.
+      if (l.goneAt === null && !blockedListing(watchId, listingId)) {
+        return { changed: false, listing: listingView(watchId, linkRow) };
+      }
       const nowIso = iso(deps.now());
       db.orm.transaction(() => {
         o.delete(watchBlockedUrl).where(eq(watchBlockedUrl.listingId, listingId)).run();
@@ -1594,7 +1631,7 @@ export function createWatchService(deps: WatchServiceDeps) {
         rescheduleListing(listingId, nowIso);
       });
       deps.onListingsDue?.();
-      return listingView(watchId, linkRow);
+      return { changed: true, listing: listingView(watchId, linkRow) };
     },
 
     list(profileId: number, options: { includeArchived?: boolean } = {}): WatchView[] {
@@ -1721,7 +1758,11 @@ export function createWatchService(deps: WatchServiceDeps) {
             .set({
               archivedAt: nowIso,
               ...(w.lookupState === 'queued'
-                ? { lookupState: 'failed', lookupDueAt: null, lookupError: 'archived' }
+                ? {
+                    lookupState: 'failed',
+                    lookupDueAt: null,
+                    lookupError: 'archived' satisfies WatchLookupError,
+                  }
                 : {}),
             })
             .where(eq(watch.id, id))

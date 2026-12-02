@@ -54,11 +54,18 @@ export function WordedText({ value }: { value: Worded }) {
   );
 }
 
+/**
+ * A message in a live region that stays mounted while empty, so a screen reader announces the
+ * text when it is put in (a region inserted already filled may not be announced).
+ */
 export function Message({ kind, text }: { kind: 'error' | 'warn' | 'ok'; text: string | null }) {
-  if (text === null || text === '') return null;
+  const shown = text !== null && text !== '';
   return (
-    <p className={`msg ${kind}`} role={kind === 'error' ? 'alert' : 'status'}>
-      {text}
-    </p>
+    <div
+      role={kind === 'error' ? 'alert' : 'status'}
+      aria-live={kind === 'error' ? 'assertive' : 'polite'}
+    >
+      {shown && <p className={`msg ${kind}`}>{text}</p>}
+    </div>
   );
 }

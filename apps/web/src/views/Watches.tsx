@@ -8,26 +8,28 @@ import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } f
 export function LookupLine({ watch }: { watch: WatchView }) {
   const lookup = watch.lookup;
   if (lookup === null) return null;
-  // The API gives the lookup error as prose, not as the NO_DISCOVERY_SOURCE code: a failed lookup
-  // of a name (kind `query`) is that case in this build, so the plain explanation goes first.
-  const nameNeedsDirectory =
-    lookup.state === 'failed' && (watch.kind === 'query' || lookup.error === 'NO_DISCOVERY_SOURCE');
+  // The lookup error is a code (WATCH_LOOKUP_ERRORS), put in words here; never stored text.
+  const error = lookup.error;
+  const shown = lookup.state === 'failed' || (lookup.state === 'queued' && error !== null);
   return (
     <>
       <span className={`badge ${lookup.state === 'failed' ? 'error' : ''}`}>
         <WordedText value={worded(t.lookupState, lookup.state, t.lookupStateUnknown)} />
       </span>
-      {lookup.state === 'failed' && (
+      {shown && (
         <p className="msg warn">
-          {nameNeedsDirectory && (
-            <>
-              {t.noDiscoverySource}
-              <br />
-            </>
-          )}
-          <span className="muted">
-            {t.lookupError}: {lookup.error ?? t.unknown}
-          </span>
+          {error === 'no_discovery_source' && watch.kind === 'query' ? (
+            t.noDiscoverySource
+          ) : (
+            <WordedText
+              value={
+                error === null
+                  ? { text: t.lookupErrorUnknown, code: null }
+                  : worded(t.lookupErrorText, error, t.lookupErrorUnknown)
+              }
+            />
+          )}{' '}
+          {lookup.state === 'queued' ? t.lookupRetrying : t.lookupGaveUp(lookup.attempts)}
         </p>
       )}
     </>

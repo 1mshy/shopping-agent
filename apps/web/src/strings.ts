@@ -67,7 +67,22 @@ export const t = {
     failed: 'Search stopped',
   } as Record<string, string>,
   lookupStateUnknown: 'Search state not known',
-  lookupError: 'Why the search stopped',
+  lookupError: 'Search',
+  lookupErrorText: {
+    no_discovery_source: 'No way to search stores by name is set up yet.',
+    no_product_name:
+      'The page that went away never showed a product name to search for. Paste a name or another link.',
+    market_not_set: 'Your market is not set, so no store can be searched.',
+    discovery_failed: 'The store search failed.',
+    discovery_bad_answer: 'The store search gave an answer this app cannot use.',
+    link_not_url: 'The saved link is not a web address.',
+    archived: 'The watch was archived before its search ran.',
+    lookup_failed: 'The search for this product failed.',
+  } as Record<string, string>,
+  lookupErrorUnknown: 'The search for this product failed.',
+  lookupRetrying: 'It is tried again shortly.',
+  lookupGaveUp: (attempts: number) =>
+    `It stopped after ${attempts} attempt${attempts === 1 ? '' : 's'}.`,
   noDiscoverySource:
     'Watching by name needs the store directory, which is not built yet. Paste a product link instead.',
   counts: (tracked: number, candidate: number, excluded: number) =>
@@ -118,6 +133,7 @@ export const t = {
   freshStale: (when: string) => `last price read, on ${when}`,
   freshPast: (when: string) => `last price read, on ${when}`,
   freshNone: 'no price read yet',
+  freshNoneIn: (currency: string) => `no ${currency} price read yet`,
   otherCurrencyRead: (currency: string, amount: string, when: string, own: string) =>
     `The newest read, on ${when}, gave this product in another currency, ${currency}: ${amount}. It is not compared with this listing's prices, which are in ${own}.`,
   otherCurrencyNoOwn: (own: string) => `No price in ${own} has been read yet.`,
@@ -226,14 +242,12 @@ export const t = {
   goneLine: (reason: string | null, when: string) =>
     `Gone since ${when}: ${reason ?? 'the product page is gone'}. It is checked once a week and comes back on its own if the page answers again; meanwhile the watch looks for the product again, on this store first.`,
   goneRunLine: (reads: number, when: string, reason: string | null) =>
-    `This page looked gone on ${reads} read${reads === 1 ? '' : 's'} since ${when}${reason === null ? '' : ` (${reason})`}. It is still read as usual; it is treated as gone only after three such reads over at least a day.`,
-  goneWithheldLine: (reads: number, when: string) =>
-    `This page looked gone on ${reads} reads since ${when}, but several pages of this store look gone at the same time, so the store itself may have changed. This page is not treated as gone and is still read as usual.`,
-  goneWithheld: {
-    store_wide: 'several pages of this store look gone at once',
-  } as Record<string, string>,
+    `This page looked gone on ${reads} read${reads === 1 ? '' : 's'} since ${when}${reason === null ? '' : ` (${reason})`}. It is not treated as gone so far and is still read as usual.`,
+  goneStoreWide:
+    'Several pages of this store look gone at the same time, so the store itself may have changed.',
   blockedLine: 'While it is gone, this watch does not add this page back.',
   unblock: 'Read it again',
+  unblockedNothing: 'This page was neither gone nor blocked, so nothing changed.',
   unblocked:
     'This page will be read again shortly, for every watch that follows it, and its failed reads start again from zero. If it is still gone after three reads over a day, it is marked gone again.',
 

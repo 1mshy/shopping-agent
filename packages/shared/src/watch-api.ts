@@ -88,6 +88,27 @@ export interface ApiError {
 }
 
 export type WatchStatus = 'active' | 'paused' | 'archived';
+
+/**
+ * Why a watch's lookup did not end done (`watch.lookup_error`), as a code the UI puts in words.
+ * `no_discovery_source`: nothing can search stores for a name yet; `no_product_name`: a link
+ * watch whose page is gone never read a name to look for; `market_not_set`; `discovery_failed`:
+ * the store search raised an error (its message goes to the log, not here);
+ * `discovery_bad_answer`: it answered something other than a list; `link_not_url`: the saved
+ * link is not a URL; `archived`: the watch was archived while its lookup was queued;
+ * `lookup_failed`: any other cause, such as a row written before these codes.
+ */
+export const WATCH_LOOKUP_ERRORS = [
+  'no_discovery_source',
+  'no_product_name',
+  'market_not_set',
+  'discovery_failed',
+  'discovery_bad_answer',
+  'link_not_url',
+  'archived',
+  'lookup_failed',
+] as const;
+export type WatchLookupError = (typeof WATCH_LOOKUP_ERRORS)[number];
 export type AlertDeliveryState = 'accepted' | 'awaiting_delivery' | 'undelivered';
 
 /** The last alert of one kind and how its delivery stands (S§2.11). */
@@ -122,7 +143,7 @@ export interface WatchView {
     readonly queuedAt: Timestamp;
     readonly dueAt: Timestamp | null;
     readonly attempts: number;
-    readonly error: string | null;
+    readonly error: WatchLookupError | null;
   } | null;
   readonly counts: {
     readonly tracked: number;
@@ -175,16 +196,23 @@ export interface ListingPriceRead {
 }
 
 /**
- * A listing's open run of gone reads that has not (yet) confirmed it gone (S§5.8 "Gone listings"):
- * the page read as gone `reads` times since `since` and is still read on its normal schedule.
- * `withheld` is `store_wide` when the run already meets the confirmation rule but confirmation is
- * held because other pages of the same store look gone at the same time (guard (ii)).
+ * A listing's open run of gone reads that has not confirmed it gone (S§5.8 "Gone listings"): the
+ * page read as gone `reads` times since `since`, and it is still read on its normal schedule.
+ * `storeWide`: other pages of the same store read as gone by redirect around the same time and the
+ * store's product endpoint has not answered since (guard (ii) holds now). That is a fact about the
+ * store now, not the recorded reason a confirmation was withheld (which is not stored).
  */
 export interface ListingGoneRun {
   readonly reason: GoneReason | null;
   readonly since: Timestamp;
   readonly reads: number;
-  readonly withheld: 'store_wide' | null;
+  readonly storeWide: boolean;
+}
+
+/** POST …/unblock answers the listing, and whether anything changed (it was gone or blocked). */
+export interface UnblockResponse {
+  readonly changed: boolean;
+  readonly listing: WatchListingView;
 }
 
 export interface WatchListingView {

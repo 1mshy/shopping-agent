@@ -367,7 +367,7 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         const listingId = IdParam.safeParse(c.req.param('listingId'));
         if (!listingId.success) throw new WatchError('not_found', 'no such listing');
         return c.json({
-          listing: watches.unblockListing(profileOf(c), id, listingId.data),
+          ...watches.unblockListing(profileOf(c), id, listingId.data),
         });
       } catch (error) {
         return refusal(c, error);

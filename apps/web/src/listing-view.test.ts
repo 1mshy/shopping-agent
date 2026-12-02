@@ -73,10 +73,15 @@ describe('a CAD listing whose newest read was in USD (H1)', () => {
     );
   });
 
-  it('says so when no CAD price was ever read', () => {
-    expect(otherCurrencyText({ ...usd, price: null }, time)).toContain(
-      'No price in CAD has been read yet.',
-    );
+  it('says so when no CAD price was ever read, naming CAD beside the price too (review item 3)', () => {
+    const usdOnly: WatchListingView = { ...usd, price: null, freshness: 'none' };
+    expect(otherCurrencyText(usdOnly, time)).toContain('No price in CAD has been read yet.');
+    expect(priceShown(usdOnly, time)).toEqual({ kind: 'none', note: 'no CAD price read yet' });
+    // With nothing in another currency either, the plain words stand.
+    expect(priceShown({ ...base, price: null, freshness: 'none' }, time)).toEqual({
+      kind: 'none',
+      note: 'no price read yet',
+    });
   });
 
   it('says nothing when the newest read is in the listing’s currency', () => {
@@ -159,13 +164,35 @@ describe('a gone listing claims nothing as current (H2)', () => {
     expect(availabilityText(base, time).text).toBe('In stock');
   });
 
+  it('a followed listing whose last reads failed dates its stock too (review item 1)', () => {
+    const failing: WatchListingView = {
+      ...base,
+      freshness: 'stale',
+      availabilityAt: '2026-11-10T12:00:00.000Z',
+      lastReadAt: '2026-11-30T15:47:57.954Z',
+      consecutiveErrors: 2,
+      lastError: 'network_error',
+    };
+    expect(availabilityText(failing, time)).toEqual({
+      text: 'In stock (as last read, on [2026-11-10])',
+      code: null,
+    });
+    // A latest read with no price (stale price) still told the stock now: no date then.
+    const noPrice: WatchListingView = {
+      ...base,
+      freshness: 'stale',
+      availabilityAt: base.lastReadAt,
+    };
+    expect(availabilityText(noPrice, time).text).toBe('In stock');
+  });
+
   it('a listing no longer followed is described the same way', () => {
     expect(priceShown({ ...base, role: 'excluded' }, time).kind).toBe('past');
     expect(availabilityText({ ...base, role: 'excluded' }, time).text).toContain('as last read');
   });
 });
 
-describe('gone reads before confirmation (M2)', () => {
+describe('gone reads before confirmation (M2; review of PR 59, item 4)', () => {
   it('two reads, not confirmed: the page looked gone and is still read', () => {
     expect(
       goneRunText(
@@ -175,17 +202,34 @@ describe('gone reads before confirmation (M2)', () => {
             reason: 'not_found',
             since: '2026-12-01T10:45:00.000Z',
             reads: 2,
-            withheld: null,
+            storeWide: false,
           },
         },
         time,
       ),
     ).toBe(
-      'This page looked gone on 2 reads since [2026-12-01] (the store says the page does not exist). It is still read as usual; it is treated as gone only after three such reads over at least a day.',
+      'This page looked gone on 2 reads since [2026-12-01] (the store says the page does not exist). It is not treated as gone so far and is still read as usual.',
     );
   });
 
-  it('withheld store-wide: several pages of the store look gone at once', () => {
+  it('never restates a threshold the run may already meet (4 reads over 2 days)', () => {
+    const text = goneRunText(
+      {
+        gone: null,
+        goneRun: {
+          reason: 'redirected_home',
+          since: '2026-11-29T10:45:00.000Z',
+          reads: 4,
+          storeWide: false,
+        },
+      },
+      time,
+    );
+    expect(text).toContain('4 reads since [2026-11-29]');
+    expect(text).not.toMatch(/three|at least a day/);
+  });
+
+  it('several pages of the store look gone at once: said as a fact about the store now', () => {
     const text = goneRunText(
       {
         gone: null,
@@ -193,14 +237,14 @@ describe('gone reads before confirmation (M2)', () => {
           reason: 'redirected_listing',
           since: '2026-11-30T19:45:00.000Z',
           reads: 3,
-          withheld: 'store_wide',
+          storeWide: true,
         },
       },
       time,
     );
-    expect(text).toContain('several pages of this store look gone at the same time');
+    expect(text).toContain('Several pages of this store look gone at the same time');
     expect(text).toContain('not treated as gone');
-    expect(text).not.toContain('store_wide');
+    expect(text).not.toMatch(/store_wide|withheld/);
   });
 
   it('nothing for a confirmed gone listing or one with no gone reads', () => {

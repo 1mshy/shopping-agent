@@ -8,7 +8,6 @@
 import { schema } from '@agentic-dasher/db';
 import type {
   ListingHistory,
-  VariantsSeen,
   WatchDetail,
   WatchListingView,
   WatchView,
@@ -193,7 +192,7 @@ describe('a gone listing shows its last stock as a past fact (H2)', () => {
   });
 });
 
-describe('gone reads before confirmation (M2)', () => {
+describe('gone reads before confirmation (M2; review of PR 59, item 4)', () => {
   it('two 404 reads twelve hours apart: the run shows its reads and its start, not confirmed', async () => {
     const { watchId, listingId } = watchedListing();
     await readAfter(listingId, 5, priced('CAD', 15_999));
@@ -202,20 +201,20 @@ describe('gone reads before confirmation (M2)', () => {
     await readAfter(listingId, 12 * 60, step({ fail: 'not_found' }));
     const view = await listingView(watchId, listingId);
     expect(view.gone).toBeNull();
-    expect(view.goneRun).toEqual({ reason: 'not_found', since, reads: 2, withheld: null });
+    expect(view.goneRun).toEqual({ reason: 'not_found', since, reads: 2, storeWide: false });
     // A read that answers ends the run.
     await readAfter(listingId, 60, priced('CAD', 15_999));
     expect((await listingView(watchId, listingId)).goneRun).toBeNull();
   });
 
-  it('a run that meets the rule while other pages of the store look gone too says it is withheld store-wide', async () => {
+  it('says other pages of the store look gone at once now, whatever the run’s length', async () => {
     const storeId = insertStore(tmp.db, { host: 'www.hydro.example', platform: 'shopify' });
     const a = watchedListing({ storeId, url: 'https://www.hydro.example/products/tent-4' });
     const b = watchedListing({ storeId, url: 'https://www.hydro.example/products/tent-6' });
-    // What three redirect reads over a day leave behind when guard (ii) holds the confirmation
-    // (sweep/gone.test.ts covers the reads themselves).
+    // Two redirect reads each, half a day apart (sweep/gone.test.ts covers the reads themselves).
+    // The view does not judge the confirmation rule again; it states the store's state now.
     const since = clock.iso();
-    clock.advance(DAY + HOUR);
+    clock.advance(12 * HOUR);
     for (const id of [a.listingId, b.listingId]) {
       tmp.db.orm
         .update(schema.listingCheck)
@@ -225,7 +224,7 @@ describe('gone reads before confirmation (M2)', () => {
           lastError: 'no_price',
           goneSince: since,
           goneReason: 'redirected_listing',
-          goneReads: 3,
+          goneReads: 2,
         })
         .where(eq(schema.listingCheck.listingId, id))
         .run();
@@ -235,20 +234,34 @@ describe('gone reads before confirmation (M2)', () => {
     expect(view.goneRun).toEqual({
       reason: 'redirected_listing',
       since,
-      reads: 3,
-      withheld: 'store_wide',
+      reads: 2,
+      storeWide: true,
     });
-    // One page alone is not store-wide: its run is not withheld (the sweep would confirm it).
+    // One page alone is not store-wide.
     tmp.db.orm
       .update(schema.listingCheck)
       .set({ goneSince: null, goneReason: null, goneReads: null })
       .where(eq(schema.listingCheck.listingId, b.listingId))
       .run();
-    expect((await listingView(a.watchId, a.listingId)).goneRun?.withheld).toBeNull();
+    expect((await listingView(a.watchId, a.listingId)).goneRun?.storeWide).toBe(false);
   });
 });
 
-describe('unblock starts the listing afresh (M3)', () => {
+describe('unblock starts the listing afresh (M3; review of PR 59, item 5)', () => {
+  it('a listing neither gone nor blocked keeps its failed reads: the call changes nothing and says so', async () => {
+    const { watchId, listingId } = watchedListing();
+    await readAfter(listingId, 5, priced('CAD', 12_999));
+    await readAfter(listingId, 60, step({ fail: 'network_error' }));
+    await readAfter(listingId, 60, step({ fail: 'network_error' }));
+    const before = checkRow(tmp.db, listingId);
+    const r = await call('POST', `/watches/${watchId}/listings/${listingId}/unblock`);
+    expect(r.status).toBe(200);
+    expect(r.json.changed).toBe(false);
+    expect(r.json.listing).toMatchObject({ consecutiveErrors: 2, lastError: 'network_error' });
+    expect(listingRow(tmp.db, listingId)?.consecutiveErrors).toBe(2);
+    expect(checkRow(tmp.db, listingId)).toEqual(before);
+  });
+
   it('the failed reads that confirmed it gone no longer count: one more failed read queues no search', async () => {
     const { watchId, listingId } = watchedListing();
     await readAfter(listingId, 5, priced('CAD', 12_999));
@@ -265,6 +278,7 @@ describe('unblock starts the listing afresh (M3)', () => {
     clock.advance(2 * DAY);
     const r = await call('POST', `/watches/${watchId}/listings/${listingId}/unblock`);
     expect(r.status).toBe(200);
+    expect(r.json.changed).toBe(true);
     expect(r.json.listing).toMatchObject({ consecutiveErrors: 0, lastError: null, gone: null });
     expect(listingRow(tmp.db, listingId)?.consecutiveErrors).toBe(0);
     expect(checkRow(tmp.db, listingId)).toMatchObject({ firstErrorAt: null, lastError: null });
@@ -277,13 +291,12 @@ describe('unblock starts the listing afresh (M3)', () => {
 
 describe('a variant switch (M4)', () => {
   const PAGE = 'https://www.print.example/products/a1-mini';
-  const SEEN: VariantsSeen = {
-    observedAt: '2026-11-20T09:00:00.000Z',
-    chosen: 'sku:A1',
-    seen: [
-      { key: 'sku:A1', label: 'A1 mini', selector: { sku: 'A1' } },
-      { key: 'sku:COMBO', label: 'A1 mini Combo', selector: { sku: 'COMBO' } },
-    ],
+  const A1 = { key: 'sku:A1', label: 'A1 mini', named: true, selector: { sku: 'A1' } };
+  const COMBO = {
+    key: 'sku:COMBO',
+    label: 'A1 mini Combo',
+    named: true,
+    selector: { sku: 'COMBO' },
   };
 
   it("titles the new listing with the product's title and recomputes the watch's reference", async () => {
@@ -291,23 +304,25 @@ describe('a variant switch (M4)', () => {
     expect(created.status).toBe(201);
     const watchId = (created.json.watch as WatchView).id;
     const listingId = (await detail(watchId)).listings[0]?.listingId as number;
-    tmp.db.orm
-      .update(schema.listing)
-      .set({
+    // The old variant's own reads make the reference (review of PR 59, item 6: with no reads, the
+    // reference would be cleared whether or not the old listing still counted).
+    for (const [i, sticker] of [24_900, 24_900, 23_900].entries()) {
+      const read = readOf({
         title: 'Bambu Lab A1 mini 3D Printer',
-        currency: 'CAD',
-        condition: 'new',
-        variantPin: { by: 'default', key: 'sku:A1', selector: { sku: 'A1' }, label: 'A1 mini' },
-        variantsSeen: SEEN,
-      })
-      .where(eq(schema.listing.id, listingId))
-      .run();
-    // The reference the old variant's reads made.
-    tmp.db.orm
-      .update(schema.watch)
-      .set({ currency: 'CAD', referencePrice: 24_900, referenceKind: 'median_verified' })
-      .where(eq(schema.watch.id, watchId))
-      .run();
+        sticker,
+        variants: { byDefault: i === 0, chosen: A1, seen: [A1, COMBO] } as never,
+      });
+      await readAfter(listingId, 60, {
+        kind: 'read',
+        read,
+        methods: [],
+        candidates: read.candidates,
+      });
+    }
+    expect((await detail(watchId)).watch.reference).toEqual({
+      price: { amountMinor: 24_900, currency: 'CAD' },
+      kind: 'median_verified',
+    });
 
     const r = await call('POST', `/watches/${watchId}/listings/${listingId}/variant`, {
       key: 'sku:COMBO',
@@ -316,8 +331,9 @@ describe('a variant switch (M4)', () => {
     const next = r.json.listing as WatchListingView;
     expect(next.title).toBe('Bambu Lab A1 mini 3D Printer');
     expect(next.variant?.label).toBe('A1 mini Combo');
-    // The old variant's price no longer makes the reference: the new one has no read yet.
+    // The old variant's reads no longer make the reference; the new one has none yet.
     const after = await detail(watchId);
+    expect(after.listings.find((l) => l.listingId === listingId)?.role).toBe('excluded');
     expect(after.watch.reference).toBeNull();
   });
 
@@ -329,5 +345,65 @@ describe('a variant switch (M4)', () => {
       .where(eq(schema.listing.id, listingId))
       .run();
     expect((await listingView(watchId, listingId)).title).toBe('');
+  });
+});
+
+describe('a lookup error is a code, never stored text (review of PR 59, item 2)', () => {
+  it('a store search that throws gives `discovery_failed`; its message goes to the log, not the view', async () => {
+    const logs: Record<string, unknown>[] = [];
+    const service = createWatchService({
+      db: tmp.db,
+      now: clock.now,
+      market: () => CA,
+      discover: async () => {
+        throw new TypeError('fetch failed');
+      },
+      log: (record) => logs.push(record),
+    });
+    const routes = createWatchRoutes({
+      db: tmp.db,
+      watches: service,
+      refresh: () => ({ runId: 1, joined: false }),
+    });
+    const res = await routes.request('/watches', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: 'Acme ZX100' }),
+    });
+    const watch = ((await res.json()) as { watch: WatchView }).watch;
+    const view = (await detail(watch.id)).watch;
+    expect(view.lookup).toMatchObject({ state: 'queued', error: 'discovery_failed' });
+    expect(JSON.stringify(view)).not.toContain('fetch failed');
+    expect(watchRow(tmp.db, watch.id)?.lookupError).toBe('discovery_failed');
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: 'lookup_failed',
+        watchId: watch.id,
+        error: 'TypeError: fetch failed',
+      }),
+    );
+  });
+
+  it('text stored before the codes is shown by its code, or as `lookup_failed`', async () => {
+    const watchId = insertWatch(tmp.db, clock);
+    const stored = async (text: string) => {
+      tmp.db.orm
+        .update(schema.watch)
+        .set({ lookupState: 'failed', lookupError: text })
+        .where(eq(schema.watch.id, watchId))
+        .run();
+      return (await detail(watchId)).watch.lookup?.error;
+    };
+    expect(
+      await stored(
+        'no discovery source is configured yet: a name is looked up once the store directory can search stores',
+      ),
+    ).toBe('no_discovery_source');
+    expect(await stored('the market is not set')).toBe('market_not_set');
+    expect(await stored('archived')).toBe('archived');
+    expect(await stored('search provider 503')).toBe('lookup_failed');
+    expect(await stored('Directory stores could not be read. Lookup will retry.')).toBe(
+      'lookup_failed',
+    );
   });
 });

@@ -69,10 +69,21 @@ export type PriceShown =
 
 /** The listing's price, in its own currency, with its freshness in words. */
 export function priceShown(
-  l: Pick<WatchListingView, 'price' | 'freshness' | 'gone' | 'role'>,
+  l: Pick<
+    WatchListingView,
+    'price' | 'freshness' | 'gone' | 'role' | 'currency' | 'otherCurrencyRead'
+  >,
   time: TimeText,
 ): PriceShown {
-  if (l.price === null || l.freshness === 'none') return { kind: 'none', note: t.freshNone };
+  if (l.price === null || l.freshness === 'none') {
+    // Only a read in another currency so far: say which currency has no price yet.
+    const other = l.otherCurrencyRead !== null && l.otherCurrencyRead !== undefined;
+    const note =
+      other && l.currency !== 'unknown' && l.currency !== undefined
+        ? t.freshNoneIn(l.currency)
+        : t.freshNone;
+    return { kind: 'none', note };
+  }
   const when = time(l.price.observedAt);
   if (isPast(l)) return { kind: 'past', read: l.price, note: t.freshPast(when) };
   if (l.freshness === 'current')
@@ -103,13 +114,22 @@ export function otherCurrencyText(
   return `${first} ${l.price === null ? t.otherCurrencyNoOwn(own) : t.otherCurrencyOwnBelow(own)}`;
 }
 
-/** Availability in words; a gone or unfollowed listing's is the last read's, with its date. */
+/**
+ * Availability in words. It is a present fact only when the listing's latest read told it (a
+ * followed listing whose latest read did not fail); otherwise (gone, unfollowed, failing reads, or
+ * a later read that did not say) it is the last read's, with its date.
+ */
 export function availabilityText(
-  l: Pick<WatchListingView, 'availability' | 'availabilityAt' | 'gone' | 'role'>,
+  l: Pick<
+    WatchListingView,
+    'availability' | 'availabilityAt' | 'gone' | 'role' | 'consecutiveErrors' | 'lastReadAt'
+  >,
   time: TimeText,
 ): Worded {
   const label = worded(t.availabilityLabel, l.availability, t.availabilityUnknownCode);
-  if (!isPast(l) || l.availability === 'unknown' || !l.availabilityAt) return label;
+  if (l.availability === 'unknown' || !l.availabilityAt) return label;
+  const current = !isPast(l) && l.consecutiveErrors === 0 && l.availabilityAt === l.lastReadAt;
+  if (current) return label;
   return { ...label, text: t.availabilityKnownAt(label.text, time(l.availabilityAt)) };
 }
 
@@ -125,10 +145,11 @@ export function goneRunText(
 ): string | null {
   const run = l.goneRun;
   if (l.gone !== null || run === null || run === undefined) return null;
-  const since = time(run.since);
-  if (run.withheld !== null) return t.goneWithheldLine(run.reads, since);
+  // What the view knows: N reads since a date, not confirmed, still read. The confirmation rule is
+  // the sweep's and is not restated (the run may already meet it while held).
   const reason = run.reason === null ? null : (t.goneReason[run.reason] ?? null);
-  return t.goneRunLine(run.reads, since, reason);
+  const line = t.goneRunLine(run.reads, time(run.since), reason);
+  return run.storeWide ? `${line} ${t.goneStoreWide}` : line;
 }
 
 /** How long ago a date was, in whole years, else months, else days. */

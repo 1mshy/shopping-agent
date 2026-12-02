@@ -7,6 +7,7 @@ import {
   REFERENCE_KINDS,
   TRUST_TIERS,
   WATCH_LISTING_ROLES,
+  WATCH_LOOKUP_ERRORS,
   WATCH_LOOKUP_STATES,
 } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
@@ -44,10 +45,11 @@ describe('every code the watch page shows has words (M1)', () => {
     ['conditions', CONDITIONS, t.conditionLabel],
     ['watch listing roles', WATCH_LISTING_ROLES, t.role],
     ['lookup states', WATCH_LOOKUP_STATES, t.lookupState],
+    // Review of PR 59, item 2: the stored text ("fetch failed") reached the card.
+    ['lookup errors', WATCH_LOOKUP_ERRORS, t.lookupErrorText],
     ['reference kinds', REFERENCE_KINDS, t.referenceKind],
     ['trust tiers', TRUST_TIERS, t.trustTier],
     ['gone reasons', GONE_REASONS, t.goneReason],
-    ['gone confirmation withheld', ['store_wide'], t.goneWithheld],
     ['deal verdicts', DEAL_VERDICTS, t.verdictLabel],
     // packages/core prices/verdict.ts UnjudgedReason (core is not a dependency of the web app).
     [
