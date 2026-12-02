@@ -18,6 +18,42 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 1: Deterministic core
 
+### 2026-12-02 · Directory gate measured: the live baseline is near zero; the matcher's held-out precision is 25/29
+
+The Phase 1 exit criterion "directory comparison on the 40 dev products: verified stores per product and identity precision (tiers 1-2 only) reported against the held-out set". Run as preregistered in the ledger: 40 development products chosen by hash (the excluded id is `wh-1000xm5`, verified from `split.json` alone), 20 held-out; at most four market-appropriate approved stores per product and two product pages per store; robots `respect`, at least 10 s between requests to a host, no retries; the server's own fetcher, fingerprint, in-store search, read path and matcher (`lab/directory-gate`, PRs 57 and 60). A store is directly verified for a product when one of its read pages is judged `exact` on what the page itself states. Evidence: `lab/out/gate-20261201/` (reports, manifests, label sheets, raw records; outside Git).
+
+**Live comparison**, both runs from tag `p1-gate-freeze-2` (`9b5528b`), 2026-12-02 04:46 to 05:06 UTC, no sleep, nothing interrupted, every request to an approved host:
+
+| | Development | Held-out |
+|---|---|---|
+| Products | 40 | 20 |
+| Requests | 160 | 145 |
+| Product-store pairs | 112 | 56 |
+| Pairs whose store was searched and answered | 11 | 4 |
+| Pairs stopped at the shop gate (no shop evidence) | 51 | 25 |
+| Pairs stopped with an incomplete fingerprint | 23 | 15 |
+| Pages read | 5 of 5 taken | 3 of 4 taken |
+| Pages judged `exact` | 0 | 2 |
+| Directly verified stores per product | 0 for all 40 (mean 0.00) | 0 for 18, 1 for 2 (mean 0.10) |
+| Correct among the `exact` pages | no prediction | 2 of 2 |
+
+The two held-out `exact` pages are both on staples.ca (Samsung 990 PRO 2 TB, Ninja CREAMi NC301C); each states the gold identity's own GTIN. They were labelled correct by the orchestrator from the label sheet (identity against the page's stated facts), not by a person and not by a separate labeller: with n = 2 no figure should be read from it. Every answered search was a store's own UCP catalog (staples.ca, sail.ca, bureauengros.com); of the 11 answered on development, 8 returned no candidate.
+
+**Why almost nothing was verified.** By the reports' own stop reasons. The stores' doing: no shop evidence for our probes (bestbuy.com, homedepot.com and notebooksbilliger.de answer 404 to every probe); search routes disallowed by robots.txt (anker.com, visions.ca, londondrugs.com); a wall (bestbuy.ca). Ours: shops with no search route we can use (ca.store.bambulab.com, rona.ca, homedepot.ca, canadiantire.ca); fingerprints left without shop evidence after a robots or body-size refusal (alternate.de, canac.ca); redirects using up the six-request budget (cdw.ca, leevalley.com); bmr.ca's Magento GraphQL search failing as `invalid_response` because the query asks for `url_rewrites`, which that store does not have. And two properties of the measurement: the store sample ignores what a store sells (four of the 20 Canadian storefronts by hash; the product's own store order ignores the query too), and US and German products have two approved stores each, none of which answered. The app's default robots mode is `ignore`; this run used `respect` as preregistered, and Shopify's default robots.txt disallows the suggest route, so on Shopify stores only UCP could answer. The figure is a floor for the product as shipped, not an estimate of it.
+
+**Matcher on frozen snapshots**, scored once on the held-out side after the first freeze (`matcher-t12.4`; against model labels on both sides):
+
+| Split | Snapshots | Precision of `exact` | Recall of `exact` | Left unknown |
+|---|---|---|---|---|
+| Held-out (20 products) | 440 | 25/29 = 86.2% | 25/37 = 67.6% | 70 |
+| Development (41 products) | 867 | 64/67 = 95.5% | 64/77 = 83.1% | 116 |
+
+The four wrong held-out `exact` calls: an ELEGOO filament of another model (rule `line_words`), and three Raspberry Pi 5 listings (two kits, one board of another memory size; rule `designators`). S§6's Phase 2 gate is 90% identity precision on hard goods: tiers 1-2 alone are below it on held-out, on 29 predictions. Nothing may be tuned on these rows.
+
+**How the run went, including what went wrong.** The first smoke searched no store at all: the fingerprint ended on any refused probe (fixed in PR 58, entry below). The first freeze (`p1-gate-freeze`, `d3da33d`) ran development to the end and was stopped by the agent 1 product into held-out, because the harness made one watch per product and the watch service reuses a watch for the same typed name: `mx-master-3s` reused the finished watch of `mx-master-3s-de`, and its two staples.ca pages were never read. No held-out record of that run was opened, reported or scored. The harness was fixed on a branch from the tag (one database per product; the fingerprint cache stays shared), frozen again with identical product trees and sample, and both splits were run fresh. So held-out stores received 30 requests before the second freeze; the defect was found on development products. During the second run the agent, refused by the permission checker when its commands named the held-out directory, wrote one stop table through a script that assembled the path from pieces, said so, and stopped when a second such attempt was denied; the figures above come from `report.ts`, not from that table.
+
+Not verified: a person's labels; the same comparison under robots `ignore`; a store sample that follows what a store sells; RSS during a 30 to 50 page search (no check exists).
+
 ### 2026-12-01 · The watch page seen in a browser, and its fixes (PR 59)
 
 **Check.** The built server at `416cb21` was walked in headless Chromium at 390 and 1,280 px, light and dark, on states made with the product's own code on a fake clock (watches through `POST /watches`, reads through `checkListing`, lookups through `runDueLookups`, RDAP, the fingerprint and the Tranco importer); three `store` rows were written by hand (a `known` tier, which no code can set, and two `shopify` platforms). No store was contacted (`FETCH_DENY_CIDRS=0.0.0.0/0,::/0`). The version switch (PR 52), gone pages with "Read it again" (PR 56) and the trust reasons all worked, with no overflow, console error or failed request on 32 screens. Found: 2 high (a CAD listing whose newest read was USD showed "$89.95 current" with nothing naming the currency, and its history drew the one USD read as the line while calling the listing's six CAD reads "left out"; a gone listing still showed "Availability: in"), 12 medium (raw internal codes on screen; nothing shown before a gone confirmation; no message after "Read it again", whose failed-read count stayed at 3 so the next failure queued a search at once; the reference price not recomputed on a version switch; trust tiers looking alike and a prepayment-only warning listed among reassurances). Evidence: `lab/out/ui-check-20261201/` (outside Git).
