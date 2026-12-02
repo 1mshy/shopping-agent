@@ -34,6 +34,15 @@ Rule (in `sample.ts`, frozen with `sample.json`): a storefront's market is the m
 
 No other host is added. The order looks at nothing a store sells, so a Canadian product is often searched on stores that do not carry its category (`anker-737` is not searched on anker.com); the directory itself knows no categories either.
 
+**Why not the product's own order** (the orchestrator's pre-freeze decision, 2026-12-02, made before any search result existed; the smoke read no page). `createDirectoryDiscovery` (`apps/server/src/directory/discover.ts`) does not order stores by the query at all. It searches first the stores of the watch's gone listings (`preferStores`: none for a new name watch). Then it searches every other store row that is not blocked and is in the market's country or has no country, ordered by:
+
+1. country equal to the market's;
+2. `is_shop = yes` first;
+3. most recent successful read (`last_ok_at`);
+4. row id.
+
+It takes 15 stores in all, three at a time. Nothing in that order looks at the query, a category, the platform, the trust tier or Tranco. On a fresh install every row is `is_shop = unknown` with no read, so the order is the row id: the order in which the stores were imported, which the operator chooses. After that it depends on what earlier fingerprints and reads left behind. Its "first four" is therefore arbitrary, or depends on install state, so the hash rule stays. Running the product's own choice whole would also break the preregistered cap of four stores: for a CA name it would search 15 of the 20 Canadian storefronts.
+
 Hosts that may be contacted: each storefront's host and its name without `www.` (one site). Nothing else is resolved or contacted; a redirect elsewhere fails before it is sent and is logged in `refused.jsonl`.
 
 ## Caps, and where they are enforced
