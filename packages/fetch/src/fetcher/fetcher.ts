@@ -90,6 +90,18 @@ export interface FetcherRequest {
   readonly redirect?: 'manual';
   /** Anonymous public metadata lookups do not send or retain cookies. */
   readonly credentials?: 'omit';
+  /**
+   * A cookie session of the request's own, used instead of the hosts' shared jars for the request
+   * and its redirects (robots.txt still goes through the shared ones). Each of its jars starts as a
+   * read-only copy of the shared one for that host, every redirect hop's host included. Currency
+   * steering keeps what a store's `?currency=` sets to the one read that asked for it.
+   */
+  readonly session?: CookieJars;
+  /**
+   * The read does not depend on this request (currency steering): it writes nothing to the
+   * playbook, so a wall on it closes no rung for the host. Pacing and pauses still apply.
+   */
+  readonly optional?: true;
   readonly url: string;
   readonly rung: HttpRung;
   /** The playbook's page kind: `api` for a platform endpoint, `product` or `search` for a page. */
@@ -200,9 +212,9 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
     ...(deps.maxHosts !== undefined ? { maxHosts: deps.maxHosts } : {}),
   });
   const robotsCache = deps.robotsCache ?? createRobotsCache({ now });
-  const pageDeps = (network: HttpNetwork) => ({
+  const pageDeps = (network: HttpNetwork, jars: CookieJars = deps.jars) => ({
     network,
-    jars: deps.jars,
+    jars,
     now,
     ...(deps.classify !== undefined ? { classify: deps.classify } : {}),
     ...(deps.deniedNetworks ? { deniedNetworks: deps.deniedNetworks } : {}),
@@ -215,6 +227,7 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
     request: PageRequest,
     budget: RequestBudget | undefined,
     wireBudget: RequestBudget | undefined,
+    jars: CookieJars = deps.jars,
   ): Promise<Paced> {
     const { rung } = request;
     const admission = await pacer.acquire(host, request);
@@ -255,7 +268,7 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
       });
       let result: PageResult;
       try {
-        result = await fetchPage(request, pageDeps(network));
+        result = await fetchPage(request, pageDeps(network, jars));
       } finally {
         if (!reached) budget?.refund();
       }
@@ -350,11 +363,14 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
         return done(refusal(rung, 'host_limit'), { robots, closedUntil: until });
       }
 
-      // 3-5. Pacing, budget, fetchPage.
-      const result = await paced(host, pageRequest, budget, wireBudget);
+      // 3-5. Pacing, budget, fetchPage. A request's own session starts as a read-only copy of the
+      // host's shared cookies.
+      request.session?.seedFrom(deps.jars);
+      const result = await paced(host, pageRequest, budget, wireBudget, request.session);
 
-      // 6. The playbook.
-      if (result.reached && changesPlaybook(result.result.outcome)) {
+      // 6. The playbook. An optional request (currency steering) writes nothing to it: a wall on
+      // it must not close the rung for the host's other reads (pacing and pauses still apply).
+      if (!request.optional && result.reached && changesPlaybook(result.result.outcome)) {
         try {
           const key = { host, pageKind };
           const next = recordOutcome(
@@ -383,6 +399,14 @@ export interface ReaderGetRequest {
   readonly url: string;
   readonly rung: HttpRung;
   readonly referer?: string;
+  /** A cookie session of the request's own (`FetcherRequest.session`). */
+  readonly session?: CookieJars;
+  /**
+   * The read does not depend on this request (currency steering): the caller takes no directory
+   * evidence from it and its wait only when the read fails, and the fetcher writes nothing to the
+   * playbook for it (`FetcherRequest.optional`).
+   */
+  readonly optional?: true;
 }
 
 /** What a read binds once for all its requests. */
@@ -411,6 +435,8 @@ export function bindReaderGet(
       signal: binding.signal,
       ...(request.referer !== undefined ? { referer: request.referer } : {}),
       ...(request.catalogSearch ? { catalogSearch: request.catalogSearch } : {}),
+      ...(request.session !== undefined ? { session: request.session } : {}),
+      ...(request.optional ? { optional: true as const } : {}),
       ...(binding.budget !== undefined ? { budget: binding.budget } : {}),
     });
 }

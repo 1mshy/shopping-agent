@@ -1,5 +1,7 @@
 // What the structured-data readers need from a fetched page, read once per page: the JSON-LD
-// blocks, the meta tags, the link tags, `<html lang>` and the microdata items.
+// blocks, the meta tags, the link tags, `<html lang>` and the microdata items; and, for currency
+// steering (read/steer.ts), the document base and the links and GET forms shaped like a currency
+// switch.
 //
 // The page is parsed by parse5 through bounded-parse.ts, the one module that imports it (S§3.3,
 // CONTRIBUTING rule 6). It builds the tree the HTML standard prescribes, so a page that never
@@ -41,6 +43,12 @@ export const HTML_LIMITS = {
   textNodes: 500_000,
   /** Elements visited while walking the tree. */
   elements: 400_000,
+  /** Switch-shaped links and form submissions kept, in document order. */
+  switchChoices: 200,
+  /** Nodes visited reading one form's controls. */
+  formNodes: 2000,
+  /** Nodes visited reading forms over the whole page; past it no more forms are read. */
+  formNodesTotal: 50_000,
 } as const;
 
 /** Why a page whose text content would take too long to read is not read. */
@@ -78,6 +86,22 @@ export interface MicroItem {
   readonly orphanProps: readonly string[];
 }
 
+/**
+ * A link, or one submission of a GET form, whose query carries a value of three upper-case letters
+ * (`?cid=CAD`): the shape of a store's currency switch. Only collected here, never followed;
+ * read/steer.ts decides whether it is a switch to the desired currency.
+ */
+export interface SwitchChoice {
+  readonly via: 'link' | 'form';
+  /** The link's href, or the form's action ('' when it has none: the page itself), as written. */
+  readonly target: string;
+  /**
+   * For a form: the name-value pairs a GET submission sends, in tree order (they replace the
+   * action's own query). Null for a link, whose query is in its href.
+   */
+  readonly query: readonly (readonly [string, string])[] | null;
+}
+
 export interface PageFacts {
   /**
    * Why the page was not parsed (a parse bound, see bounded-parse.ts), else null. When set, every
@@ -85,6 +109,17 @@ export interface PageFacts {
    * holding nothing.
    */
   readonly refused: string | null;
+  /** The document base: the first HTML `<base>` with an href outside a template, as written. */
+  readonly baseHref: string | null;
+  /**
+   * Switch-shaped links and GET form submissions shown on the page (not in a template, not in
+   * SVG), in document order, at most `HTML_LIMITS.switchChoices`.
+   */
+  readonly switchChoices: readonly SwitchChoice[];
+  /** The first `<body>`'s class attribute, as written. */
+  readonly bodyClass: string | null;
+  /** A script or link the page loads from WooCommerce's plugin directory (`/wp-content/plugins/woocommerce/`). */
+  readonly wooCommerceAsset: boolean;
   readonly storefrontTrust: StorefrontTrustSignals | null;
   readonly magentoInit: boolean;
   readonly shopifyPredictiveSearch: boolean | null;
@@ -125,6 +160,10 @@ export function pageFacts(page: PageResponse, storefront?: URL): PageFacts {
 
 const EMPTY: PageFacts = {
   refused: null,
+  baseHref: null,
+  switchChoices: [],
+  bodyClass: null,
+  wooCommerceAsset: false,
   storefrontTrust: null,
   magentoInit: false,
   shopifyPredictiveSearch: null,
@@ -220,6 +259,113 @@ interface OpenItem {
   readonly props: Record<string, MicroValue[]>;
 }
 
+/** A value a currency switch could carry: an ISO 4217-shaped code, exactly as written. */
+const CODE_VALUE = /^[A-Z]{3}$/;
+/** An href whose query has a parameter of exactly such a value. */
+const CODE_PARAM = /[?&][^=&#]*=[A-Z]{3}(?=[&#]|$)/;
+/** Longer hrefs are not tested: a switch is a short link, and the test stays linear in practice. */
+const MAX_SWITCH_HREF = 2048;
+/** Where WooCommerce's own scripts and styles are served from on a WordPress site. */
+const WOOCOMMERCE_ASSETS = '/wp-content/plugins/woocommerce/';
+
+/** One control of a form, in tree order: a fixed pair, or the form's one select with its options. */
+type FormPart =
+  | { readonly kind: 'pair'; readonly name: string; readonly value: string }
+  | { readonly kind: 'select'; readonly name: string; readonly values: readonly string[] };
+
+/**
+ * The submissions a GET form can make on its own that carry an ISO-shaped value: one per option of
+ * its single select (its hidden fields beside), or the one its hidden fields make. Empty for a form
+ * with anything else to fill (a text field, a checkbox, a second select, a multiple select, a
+ * textarea): a switch asks nothing but the choice. Disabled controls and options are not
+ * submitted (HTML form submission), and buttons only send when they are the submitter, so they are
+ * left out; but a form with a submitter that changes the method (`formmethod` other than get) or
+ * the action (`formaction`) is no GET switch at all. Template content and SVG are not walked.
+ * Bounded by `HTML_LIMITS.formNodes` and the
+ * page's form budget (`HTML_LIMITS.formNodesTotal`), apart from the text budget, so forms never
+ * make a page unreadable: a form past either bound gives nothing.
+ */
+function formChoices(form: Element, spent: TextBudget): SwitchChoice[] {
+  const target = attr(form, 'action') ?? '';
+  const parts: FormPart[] = [];
+  let budget: number = HTML_LIMITS.formNodes;
+  let selects = 0;
+  const stack: Node[] = [...form.childNodes].reverse();
+  while (stack.length > 0) {
+    if (budget <= 0 || spent.left <= 0) return [];
+    budget -= 1;
+    spent.left -= 1;
+    const node = stack.pop() as Node;
+    if (!isElement(node) || node.namespaceURI !== HTML_NS) continue;
+    const tag = node.tagName;
+    if (tag === 'template') continue;
+    if (tag === 'fieldset' && attr(node, 'disabled') !== null) continue;
+    const name = attr(node, 'name');
+    const enabled = attr(node, 'disabled') === null && name !== null && name !== '';
+    const type = (attr(node, 'type') ?? (tag === 'button' ? 'submit' : 'text'))
+      .trim()
+      .toLowerCase();
+    const submitter =
+      (tag === 'button' && type === 'submit') ||
+      (tag === 'input' && (type === 'submit' || type === 'image'));
+    if (submitter) {
+      const method = attr(node, 'formmethod')?.trim().toLowerCase();
+      if (attr(node, 'formaction') !== null || (method !== undefined && method !== 'get')) {
+        return [];
+      }
+    }
+    if (tag === 'input') {
+      if (!enabled || ['submit', 'image', 'reset', 'button'].includes(type)) continue;
+      if (type !== 'hidden') return [];
+      parts.push({ kind: 'pair', name, value: attr(node, 'value') ?? '' });
+      continue;
+    }
+    if (tag === 'textarea') {
+      if (enabled) return [];
+      continue;
+    }
+    if (tag === 'select') {
+      if (!enabled) continue;
+      selects += 1;
+      if (selects > 1 || attr(node, 'multiple') !== null) return [];
+      const values: string[] = [];
+      const options: Node[] = [...node.childNodes].reverse();
+      while (options.length > 0) {
+        if (budget <= 0 || spent.left <= 0) return [];
+        budget -= 1;
+        spent.left -= 1;
+        const option = options.pop() as Node;
+        if (!isElement(option) || attr(option, 'disabled') !== null) continue;
+        if (option.tagName === 'optgroup') {
+          for (let k = option.childNodes.length - 1; k >= 0; k -= 1)
+            options.push(option.childNodes[k] as Node);
+        } else if (option.tagName === 'option') {
+          const value =
+            attr(option, 'value') ?? textOf(option, 100, spent).replace(/\s+/g, ' ').trim();
+          values.push(value);
+        }
+      }
+      parts.push({ kind: 'select', name, values });
+      continue;
+    }
+    if (tag === 'button') continue;
+    for (let k = node.childNodes.length - 1; k >= 0; k -= 1) stack.push(node.childNodes[k] as Node);
+  }
+  const pairs = (choice: string | null): [string, string][] =>
+    parts.map((p): [string, string] =>
+      p.kind === 'pair' ? [p.name, p.value] : [p.name, choice ?? ''],
+    );
+  const select = parts.find((p) => p.kind === 'select');
+  if (select !== undefined) {
+    return select.values
+      .filter((v) => CODE_VALUE.test(v))
+      .map((v) => ({ via: 'form', target, query: pairs(v) }));
+  }
+  return parts.some((p) => p.kind === 'pair' && CODE_VALUE.test(p.value))
+    ? [{ via: 'form', target, query: pairs(null) }]
+    : [];
+}
+
 function readFacts(text: string, storefront?: URL): PageFacts {
   const parsed = parseDocument(text);
   if (!parsed.ok) return { ...EMPTY, refused: parsed.detail };
@@ -236,6 +382,10 @@ function readFacts(text: string, storefront?: URL): PageFacts {
   const links: LinkTag[] = [];
   const items: MicroItem[] = [];
   let itemsDropped = 0;
+  const switchChoices: SwitchChoice[] = [];
+  const formSpent: TextBudget = { left: HTML_LIMITS.formNodesTotal };
+  let bodyClass: string | null = null;
+  let wooCommerceAsset = false;
   let visited = 0;
   const spent: TextBudget = { left: HTML_LIMITS.textNodes };
 
@@ -263,14 +413,34 @@ function readFacts(text: string, storefront?: URL): PageFacts {
 
     // The document base is its first HTML base element with an href (a browser ignores one in
     // SVG, and one in a template is not in the document).
-    if (
-      storefront &&
-      tag === 'base' &&
-      baseHref === null &&
-      !inert &&
-      node.namespaceURI === HTML_NS
-    )
+    if (tag === 'base' && baseHref === null && !inert && node.namespaceURI === HTML_NS)
       baseHref = attr(node, 'href');
+    // Currency-switch shapes: a link shown on the page, a GET form's submissions.
+    if (
+      !inert &&
+      node.namespaceURI === HTML_NS &&
+      switchChoices.length < HTML_LIMITS.switchChoices
+    ) {
+      if (tag === 'a') {
+        const href = attr(node, 'href');
+        if (href !== null && href.length <= MAX_SWITCH_HREF && CODE_PARAM.test(href)) {
+          switchChoices.push({ via: 'link', target: href, query: null });
+        }
+      } else if (tag === 'form') {
+        const method = (attr(node, 'method') ?? '').trim().toLowerCase();
+        // A missing or invalid method is GET (HTML); POST and dialog never are.
+        if (method !== 'post' && method !== 'dialog') {
+          for (const choice of formChoices(node, formSpent)) {
+            if (switchChoices.length < HTML_LIMITS.switchChoices) switchChoices.push(choice);
+          }
+        }
+      }
+    }
+    if (tag === 'body' && bodyClass === null && !inert) bodyClass = attr(node, 'class');
+    if (!wooCommerceAsset && !inert && (tag === 'script' || tag === 'link')) {
+      const source = attr(node, tag === 'script' ? 'src' : 'href');
+      if (source?.includes(WOOCOMMERCE_ASSETS)) wooCommerceAsset = true;
+    }
     if (tag === 'html' && htmlLang === null) htmlLang = attr(node, 'lang');
     if (tag === 'title' && title === null) title = textOf(node, 500, spent);
     if (tag === 'script') {
@@ -369,6 +539,10 @@ function readFacts(text: string, storefront?: URL): PageFacts {
 
   return {
     refused: null,
+    baseHref,
+    switchChoices,
+    bodyClass,
+    wooCommerceAsset,
     storefrontTrust: storefront ? inspectStorefront(doc, storefront, baseHref) : null,
     magentoInit,
     shopifyPredictiveSearch,

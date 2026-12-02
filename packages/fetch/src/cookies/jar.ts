@@ -207,6 +207,11 @@ export class CookieJar {
     this.#cookies = [];
   }
 
+  /** Adds `cookies` as they are (a seed copied from another session's jar, which keeps its own). */
+  seed(cookies: readonly Cookie[]): void {
+    for (const cookie of cookies) this.#cookies.push({ ...cookie });
+  }
+
   /** Removes the cookies `predicate` picks. */
   remove(predicate: (cookie: Cookie) => boolean): void {
     this.#cookies = this.#cookies.filter((cookie) => !predicate(cookie));
@@ -338,6 +343,11 @@ function related(domain: string, site: string): boolean {
   return site.endsWith(`.${domain}`) && !isPublicSuffix(domain);
 }
 
+/** `shop.test.` is `shop.test`: one session, and `forget` reaches it. */
+function jarKey(host: string): string {
+  return host.toLowerCase().replace(/\.+$/, '');
+}
+
 /** Every HTTP host session's jar, kept in memory: one jar per host. */
 export class CookieJars {
   /** In order of use, least recent first. */
@@ -355,13 +365,29 @@ export class CookieJars {
     return count;
   }
 
+  /** The session whose cookies seed each of this session's jars when it is made. */
+  #seed: CookieJars | null = null;
+
+  /**
+   * Seeds this session from `from`: each jar this session makes from now on (one per host, so
+   * every redirect hop's host too) starts as a copy of `from`'s jar for that host. `from` is only
+   * read: nothing is written to it and its order of use is kept. A request with a session of its
+   * own starts as the host's shared session does (a bot manager's cookie included), and what it
+   * is then set stays in its own session. The first seed given stays.
+   */
+  seedFrom(from: CookieJars): void {
+    if (from !== this && this.#seed === null) this.#seed = from;
+  }
+
   /** The jar of the session with `host` (a URL's host name), made on first use. */
   jar(host: string): CookieJar {
-    // `shop.test.` is `shop.test`: one session, and `forget` reaches it.
-    const key = host.toLowerCase().replace(/\.+$/, '');
+    const key = jarKey(host);
     let jar = this.#jars.get(key);
-    if (jar === undefined) jar = new CookieJar();
-    else this.#jars.delete(key);
+    if (jar === undefined) {
+      jar = new CookieJar();
+      const seed = this.#seed === null ? undefined : this.#seed.#jars.get(key);
+      if (seed !== undefined) jar.seed(seed.list());
+    } else this.#jars.delete(key);
     // Last in the map: the most recently used.
     this.#jars.set(key, jar);
     this.#trim(key);

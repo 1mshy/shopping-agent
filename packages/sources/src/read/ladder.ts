@@ -22,14 +22,25 @@
 //    is the result and the page is not fetched: the platform's own JSON answers for the exact
 //    variant and costs one request (S§5.1 ladder, `api` first). Its `variant_not_found`,
 //    `multiple_prices` or `converted_currency` is final too: the store's own data refused, and a
-//    page tag must not answer instead (the page usually shows the default variant). Any other
-//    refusal (`fetch_failed`, `no_price`, `unreadable_price`) or `not_applicable` moves on.
+//    page tag must not answer instead (the page usually shows the default variant). So is a
+//    refusal the reader marks `final` (a currency steer the listing needed met a passing failure:
+//    a failed read of that fetch outcome, S§5.2 "Currency steering"). Any other refusal
+//    (`fetch_failed`, `no_price`, `unreadable_price`) or `not_applicable` moves on; one marked
+//    `steerable` (a platform reader that could have steered the currency failed for a passing
+//    reason) keeps step 3 from taking a read in another currency than the read's target, when there
+//    is evidence the store is Shopify (`shopifyEvidence`) and unless the listing has given up
+//    steering (S§5.2).
 // 2. One GET of the request URL on the `http` rung. Anything but `ok` with a response ends the
 //    ladder as `fetch_failed` with that outcome.
 // 3. JSON-LD, microdata and OpenGraph each read the page (all three: they cost nothing more and
 //    every method's figures are kept), and decide.ts picks the read or the refusal. They are given
 //    the read's time (`readAt`, from the context's clock unless the caller set it), which the
 //    default variant needs to tell a date of return from a past date (S§5.2).
+// 4. A read in a known currency other than its target (the listing's own currency, else the desired
+//    one) gets `read.steering` (steer.ts, S§5.2 "Currency steering"): the page's own switch, if it
+//    offers one, is recorded and not asked. Under the owner's ruling of 2026-11-29 ("proven billing
+//    only") a steered price needs a platform answer stating the currency billed, and no page switch
+//    has one; the read of step 3 stands, in the store's own currency. No more requests.
 //
 // The browser rung (S§5.2 "→ browser (add-on)") is not here: it arrives with the browser add-on.
 //
@@ -38,12 +49,15 @@
 // observation (S§4.1), so its `candidates`, `reason`, `detail` and `fetch` are logged by the caller
 // as one structured log record of the failed read (with the listing and the time), which is where
 // S§5.2's "each read stores its candidate list" lands for a failed read. Nothing here logs.
+import type { PageResponse } from '@agentic-dasher/fetch';
 import type { FetchOutcome, RawCandidate } from '@agentic-dasher/shared';
+import { homeEvidence } from '../directory/evidence.ts';
 import { readJsonLd } from '../structured/jsonld.ts';
 import { readMicrodata } from '../structured/microdata.ts';
 import { readOpenGraph } from '../structured/opengraph.ts';
 import { VARIANT_PARAMS } from '../structured/urls.ts';
 import type {
+  CurrencySteering,
   EndpointReader,
   ListingRead,
   ReaderContext,
@@ -58,6 +72,7 @@ import {
   type MethodRecord,
   mergeCandidates,
 } from './decide.ts';
+import { clip, gaveUpDetail, steeringGivenUp, steerPage, targetCurrency } from './steer.ts';
 
 export type ListingReadResult =
   | {
@@ -118,6 +133,18 @@ export function withoutUrlEcho(request: ReadRequest): ReadRequest {
   return { ...request, variant: empty ? null : next };
 }
 
+/**
+ * True when there is evidence the store is Shopify, so its failed `.js` could have steered: the
+ * directory records the platform as `shopify` (a `platform_json` read of the store teaches it so),
+ * or the page already fetched shows Shopify's storefront markers (the fingerprint's `home_markup`
+ * detector, directory/evidence.ts). A store with neither keeps its page read.
+ */
+function shopifyEvidence(request: ReadRequest, page: PageResponse): boolean {
+  if (request.store?.platform === 'shopify') return true;
+  const base = URL.parse(page.finalUrl);
+  return base !== null && homeEvidence(page, base)?.platform === 'shopify';
+}
+
 /** Reads one listing through the ladder. Makes at most one page request beyond the endpoint readers' own. */
 export async function readListing(
   asked: ReadRequest,
@@ -145,12 +172,12 @@ export async function readListing(
         candidates: mergeCandidates(methods, record),
       };
     }
-    if (outcome.kind === 'no_read' && FINAL_REASONS.has(outcome.reason)) {
+    if (outcome.kind === 'no_read' && (FINAL_REASONS.has(outcome.reason) || outcome.final)) {
       return {
         kind: 'failed',
         reason: outcome.reason,
         detail: `${reader.method}: ${outcome.detail}`,
-        fetch: null,
+        fetch: outcome.fetch,
         methods,
         candidates: mergeCandidates(methods, record),
       };
@@ -177,12 +204,57 @@ export async function readListing(
     const reading = read(timed, page);
     return { method, rung: 'http', outcome: reading.outcome, unconfirmed: reading.unconfirmed };
   });
+  const endpointRecords = [...methods];
   methods.push(...pageRecords);
   const decision = decide(methods);
   if (decision.kind === 'read') {
+    const read = {
+      ...decision.read,
+      candidates: decision.candidates.slice(0, MAX_READ_CANDIDATES),
+    };
+    // 4. Currency steering. A platform reader that could have steered failed for a passing reason:
+    // a read in another currency than the target is not taken (S§5.2 "Currency steering").
+    const target = targetCurrency(timed);
+    const blocked = endpointRecords.find(
+      (m) => m.outcome.kind === 'no_read' && m.outcome.steerable === true,
+    );
+    if (
+      blocked !== undefined &&
+      blocked.outcome.kind === 'no_read' &&
+      read.currency !== 'unknown' &&
+      read.currency !== target &&
+      shopifyEvidence(timed, page)
+    ) {
+      if (!steeringGivenUp(timed, timed.readAt ?? context.now())) {
+        return {
+          kind: 'failed',
+          reason: 'fetch_failed',
+          detail: `${blocked.method}: ${blocked.outcome.detail}; the page's ${read.currency} is not taken for a read that needs ${target}`,
+          fetch: blocked.outcome.fetch,
+          methods,
+          candidates: decision.candidates,
+        };
+      }
+      const steering: CurrencySteering = {
+        target,
+        stated: read.currency,
+        outcome: 'gave_up',
+        via: 'shopify_markets',
+        element: 'query_parameter',
+        url: null,
+        detail: clip(gaveUpDetail(timed, target)),
+      };
+      return {
+        kind: 'read',
+        read: { ...read, steering },
+        methods,
+        candidates: decision.candidates,
+      };
+    }
+    const steering = steerPage({ request: timed, page, read });
     return {
       kind: 'read',
-      read: { ...decision.read, candidates: decision.candidates.slice(0, MAX_READ_CANDIDATES) },
+      read: steering === null ? read : { ...read, steering },
       methods,
       candidates: decision.candidates,
     };

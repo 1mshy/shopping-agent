@@ -4,14 +4,47 @@ import { describe, expect, it } from 'vitest';
 import { parseShopifyProductUrl, shopifyReader } from '../../src/platform/shopify.ts';
 import type { StoreHints } from '../../src/read/contract.ts';
 import {
+  fakeContext as answering,
   expectNoRead,
   expectRead,
   expectValidOutcome,
-  fakeContext,
   fixture,
   type Reply,
   request,
 } from './fake.ts';
+
+/**
+ * These tests are about reading, not steering (shopify-steering.test.ts): their store ignores
+ * Shopify's `?currency=`, so an unscripted URL with it answers as the same URL without it, and a
+ * read in another currency than the market's keeps it (steering ends definitive).
+ */
+function fakeContext(routes: Readonly<Record<string, Reply>>) {
+  const unsteered = (key: string): string | null => {
+    const url = URL.parse(key);
+    if (url === null || !url.searchParams.has('currency')) return null;
+    url.searchParams.delete('currency');
+    return Object.hasOwn(routes, url.href) ? url.href : null;
+  };
+  return answering(
+    new Proxy(routes, {
+      getOwnPropertyDescriptor(target, key) {
+        const own = Reflect.getOwnPropertyDescriptor(target, key);
+        if (own !== undefined || typeof key !== 'string') return own;
+        const base = unsteered(key);
+        return base === null
+          ? undefined
+          : { value: target[base], writable: false, enumerable: true, configurable: true };
+      },
+      get(target, key, receiver) {
+        if (typeof key === 'string' && !Object.hasOwn(target, key)) {
+          const base = unsteered(key);
+          if (base !== null) return target[base];
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    }),
+  );
+}
 
 const SHOP = 'https://shop.example.com';
 const PLA = fixture('shopify/pla-pro.js.json');
@@ -299,7 +332,10 @@ describe('shopifyReader.read: currency', () => {
     expect(read.sticker).toBe(22880);
     expect(read.variant).toEqual({});
     expect(read.identifiers.sku).toBe('TE-V1R-AD2');
-    expect(sent).toHaveLength(1);
+    // The cookie answered the currency: no follow-up. The one more request is the steering to the
+    // market's CAD (S§5.2 "Currency steering"), which this store does not answer: JPY stands.
+    expect(sent.map((s) => s.url)).toEqual([`${AVIOT}.js`, `${AVIOT}.js?currency=CAD`]);
+    expect(read.steering).toMatchObject({ target: 'CAD', stated: 'JPY', outcome: 'failed' });
   });
 
   it('with no cookie, the .json view states the currency beside a price that agrees with .js', async () => {
@@ -311,7 +347,14 @@ describe('shopifyReader.read: currency', () => {
     const read = expectRead(await shopifyReader.read(request(AVIOT), context));
     expect(read.currency).toBe('JPY');
     expect(read.sticker).toBe(22880);
-    expect(sent.map((s) => s.url)).toEqual([`${AVIOT}.js`, `${AVIOT}.json`]);
+    // Then the steering to CAD, unanswered here (S§5.2 "Currency steering").
+    expect(sent.map((s) => s.url)).toEqual([
+      `${AVIOT}.js`,
+      `${AVIOT}.json`,
+      `${AVIOT}.js?currency=CAD`,
+      `${AVIOT}.json?currency=CAD`,
+    ]);
+    expect(read.steering?.outcome).toBe('failed');
   });
 
   it('a .json view whose price disagrees with .js is not believed, and /cart.js is not asked', async () => {

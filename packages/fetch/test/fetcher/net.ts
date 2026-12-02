@@ -58,6 +58,8 @@ export function timedNetwork(
     network,
     exchanges,
     lookups,
+    /** Every exchange with the headers it was sent. */
+    hops: inner.hops,
     get maxInFlightPerHost() {
       return maxInFlightPerHost;
     },
