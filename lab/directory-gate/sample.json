@@ -1,0 +1,538 @@
+{
+  "formatVersion": 1,
+  "goldSet": "matcher-v1",
+  "rule": "A storefront is market-appropriate for a product when the country of the market it was approved for is the product country (the 20 approved live-check storefronts: CA; www.bestbuy.com, www.homedepot.com: US; www.alternate.de, www.notebooksbilliger.de: DE). Per product, the market-appropriate storefronts are ordered by hex SHA-256 of \"<product id>\\n<storefront host>\" ascending and the first four are taken.",
+  "maxStoresPerProduct": 4,
+  "storefronts": [
+    {
+      "host": "www.bestbuy.ca",
+      "marketPrefix": "/en-ca",
+      "country": "CA",
+      "approvedAs": "https://www.bestbuy.ca/en-ca/product/logitech-mx-master-3s-bluetooth-darkfield-high-precision-sensor-mouse-black/19467786"
+    },
+    {
+      "host": "www.homedepot.ca",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.homedepot.ca/product/dewalt-20v-max-atomic-lithium-ion-compact-1-2-inch-hammer-drill-kit-with-1-2-0ah-battery-charger-and-bag/1001770010"
+    },
+    {
+      "host": "www.staples.ca",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.staples.ca/products/3135031-en-logitech-mx-master-3s-bluetooth-edition-performance-wireless-mouse-black"
+    },
+    {
+      "host": "www.rona.ca",
+      "marketPrefix": "/en",
+      "country": "CA",
+      "approvedAs": "https://www.rona.ca/en/product/dewalt-20-v-max-brushless-compact-drill-driver-kit-with-battery-charger-dcd793d1-00277649"
+    },
+    {
+      "host": "www.homehardware.ca",
+      "marketPrefix": "/en",
+      "country": "CA",
+      "approvedAs": "https://www.homehardware.ca/en/20v-max-12-cordless-hammer-drill-kit-with-battery-charger/p/1239025"
+    },
+    {
+      "host": "www.londondrugs.com",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.londondrugs.com/products/logitech-mk540-advanced-wireless-keyboard-and-mouse-set-carbon-920-008671/p/L0015914"
+    },
+    {
+      "host": "www.visions.ca",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.visions.ca/sony-top-end-headphones-in-black-openbox"
+    },
+    {
+      "host": "www.canadiantire.ca",
+      "marketPrefix": "/en",
+      "country": "CA",
+      "approvedAs": "https://www.canadiantire.ca/en/pdp/dewalt-dcd793d1-20v-max-compact-brushless-cordless-1-2-in-drill-driver-0548723p.html"
+    },
+    {
+      "host": "www.cdw.ca",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.cdw.ca/product/wd-black-sn770m-wdbdnh0020bbk-wrsn-ssd-2-tb-pcie-4.0-x4-nvme/8475121"
+    },
+    {
+      "host": "www.anker.com",
+      "marketPrefix": "/ca",
+      "country": "CA",
+      "approvedAs": "https://www.anker.com/ca/products/a1695-anker-power-bank-25000mah-165w?variant=8323451584662"
+    },
+    {
+      "host": "www.canac.ca",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.canac.ca/canac/en/2/p/18-v-1-2-in-cordless-drill-driver/66003260"
+    },
+    {
+      "host": "www.bmr.ca",
+      "marketPrefix": "/en",
+      "country": "CA",
+      "approvedAs": "https://www.bmr.ca/en/dewalt-brushless-cordless-drill-driver-atomic-20v-max-1-2-001-9647.html"
+    },
+    {
+      "host": "www.bureauengros.com",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.bureauengros.com/products/3135031-fr-logitech-souris-sans-fil-hautes-performances-mx-master-3s-edition-bluetooth-noire"
+    },
+    {
+      "host": "www.canadacomputers.com",
+      "marketPrefix": "/en",
+      "country": "CA",
+      "approvedAs": "https://www.canadacomputers.com/en/desktop-laptop-internal-ssds/233286/samsung-990-pro-2tb-m-2-nvme-pcie-4-0-solid-state-drive-mz-v9p2t0b-am.html"
+    },
+    {
+      "host": "www.sail.ca",
+      "marketPrefix": "/en-ca",
+      "country": "CA",
+      "approvedAs": "https://www.sail.ca/en-ca/products/the-north-face-wawona-6-tent-6-person-1493003?variant=56879252373664"
+    },
+    {
+      "host": "www.leevalley.com",
+      "marketPrefix": "/en-ca",
+      "country": "CA",
+      "approvedAs": "https://www.leevalley.com/en-ca/shop/tools/hand-tools/planes/block/47881-veritas-low-angle-block-plane"
+    },
+    {
+      "host": "www.newegg.ca",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.newegg.ca/SAMSUNG-2TB-990-PRO-NVMe-2-0/p/N82E16820147861"
+    },
+    {
+      "host": "ca.store.bambulab.com",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://ca.store.bambulab.com/products/a1-mini"
+    },
+    {
+      "host": "www.canakit.com",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.canakit.com/raspberry-pi-5-8gb.html"
+    },
+    {
+      "host": "www.pishop.ca",
+      "marketPrefix": "",
+      "country": "CA",
+      "approvedAs": "https://www.pishop.ca/product/raspberry-pi-5-8gb/"
+    },
+    {
+      "host": "www.bestbuy.com",
+      "marketPrefix": "",
+      "country": "US",
+      "approvedAs": "owner: bestbuy.com"
+    },
+    {
+      "host": "www.homedepot.com",
+      "marketPrefix": "",
+      "country": "US",
+      "approvedAs": "owner: homedepot.com"
+    },
+    {
+      "host": "www.alternate.de",
+      "marketPrefix": "",
+      "country": "DE",
+      "approvedAs": "owner: alternate.de"
+    },
+    {
+      "host": "www.notebooksbilliger.de",
+      "marketPrefix": "",
+      "country": "DE",
+      "approvedAs": "owner: notebooksbilliger.de"
+    }
+  ],
+  "storefrontsPerCountry": {
+    "CA": 20,
+    "US": 2,
+    "DE": 2
+  },
+  "development": {
+    "measured": 40,
+    "excluded": ["wh-1000xm5"]
+  },
+  "products": [
+    {
+      "id": "mx-master-3s-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.notebooksbilliger.de", "www.alternate.de"]
+    },
+    {
+      "id": "sn850x-2tb",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["ca.store.bambulab.com", "www.anker.com", "www.cdw.ca", "www.rona.ca"]
+    },
+    {
+      "id": "anker-737",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.londondrugs.com", "www.visions.ca", "www.sail.ca", "ca.store.bambulab.com"]
+    },
+    {
+      "id": "mx-master-3s",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.sail.ca", "www.bmr.ca", "www.bureauengros.com", "www.staples.ca"]
+    },
+    {
+      "id": "braun-series-9-ca",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.anker.com", "www.canac.ca", "www.canadacomputers.com", "www.leevalley.com"]
+    },
+    {
+      "id": "keurig-k-mini",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["ca.store.bambulab.com", "www.leevalley.com", "www.homedepot.ca", "www.newegg.ca"]
+    },
+    {
+      "id": "bosch-gsr-18v-65-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.notebooksbilliger.de", "www.alternate.de"]
+    },
+    {
+      "id": "milwaukee-2953-20",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "ugreen-nexode-65w-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.homedepot.com", "www.bestbuy.com"]
+    },
+    {
+      "id": "laifen-neo-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "saturn-4-ultra",
+      "side": "dev",
+      "country": "CA",
+      "stores": [
+        "www.pishop.ca",
+        "www.bureauengros.com",
+        "www.canadacomputers.com",
+        "ca.store.bambulab.com"
+      ]
+    },
+    {
+      "id": "dewalt-dcd791-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.notebooksbilliger.de", "www.alternate.de"]
+    },
+    {
+      "id": "centauri-carbon-2-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.homedepot.com", "www.bestbuy.com"]
+    },
+    {
+      "id": "space-2-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.homedepot.com", "www.bestbuy.com"]
+    },
+    {
+      "id": "saturn-4-ultra-16k-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.notebooksbilliger.de", "www.alternate.de"]
+    },
+    {
+      "id": "hd-600-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "anker-prime-power-bank-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "wh-1000xm5-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "instant-pot-duo",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.bureauengros.com", "www.anker.com", "www.cdw.ca", "www.pishop.ca"]
+    },
+    {
+      "id": "dcd793d1",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.staples.ca", "ca.store.bambulab.com", "www.canac.ca", "www.bestbuy.ca"]
+    },
+    {
+      "id": "a1-mini",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.visions.ca", "www.sail.ca", "www.canac.ca", "www.bureauengros.com"]
+    },
+    {
+      "id": "brita-10-cup",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.homedepot.ca", "www.canadiantire.ca", "www.pishop.ca", "www.homehardware.ca"]
+    },
+    {
+      "id": "remington-f5-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.homedepot.com", "www.bestbuy.com"]
+    },
+    {
+      "id": "cosori-turboblaze-6qt",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "sonicare-4100",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.rona.ca", "www.sail.ca", "www.bmr.ca", "www.visions.ca"]
+    },
+    {
+      "id": "wmf-lono-kettle-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "space-one-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.notebooksbilliger.de", "www.alternate.de"]
+    },
+    {
+      "id": "kobra-3-max-v2-combo-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "laifen-swift-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "breville-barista-express-ca",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.visions.ca", "www.canadacomputers.com", "www.anker.com", "www.canac.ca"]
+    },
+    {
+      "id": "p1s-combo",
+      "side": "dev",
+      "country": "CA",
+      "stores": [
+        "www.leevalley.com",
+        "www.homehardware.ca",
+        "www.bmr.ca",
+        "www.canadacomputers.com"
+      ]
+    },
+    {
+      "id": "k1c",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "instant-pot-duo-plus-6qt",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "polylite-pla-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.homedepot.com", "www.bestbuy.com"]
+    },
+    {
+      "id": "oneblade-ca",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.bmr.ca", "www.pishop.ca", "ca.store.bambulab.com", "www.staples.ca"]
+    },
+    {
+      "id": "kobra-x-combo-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "dreame-pocket-neo-2-de",
+      "side": "dev",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "satechi-hub-us",
+      "side": "dev",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "airpods-pro-2",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.canac.ca", "www.londondrugs.com", "www.pishop.ca", "www.rona.ca"]
+    },
+    {
+      "id": "dcf850",
+      "side": "dev",
+      "country": "CA",
+      "stores": ["www.canakit.com", "www.bestbuy.ca", "www.newegg.ca", "www.anker.com"]
+    },
+    {
+      "id": "polyterra-pla",
+      "side": "held_out",
+      "country": "CA",
+      "stores": ["www.anker.com", "www.bmr.ca", "www.bureauengros.com", "www.canakit.com"]
+    },
+    {
+      "id": "makita-ddf487-de",
+      "side": "held_out",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "soundcore-space-q45",
+      "side": "held_out",
+      "country": "CA",
+      "stores": ["www.canadiantire.ca", "www.newegg.ca", "www.bmr.ca", "www.leevalley.com"]
+    },
+    {
+      "id": "wf-1000xm5",
+      "side": "held_out",
+      "country": "CA",
+      "stores": ["www.visions.ca", "www.canac.ca", "www.homedepot.ca", "www.bestbuy.ca"]
+    },
+    {
+      "id": "makita-xfd131",
+      "side": "held_out",
+      "country": "US",
+      "stores": ["www.homedepot.com", "www.bestbuy.com"]
+    },
+    {
+      "id": "ninja-creami-ca",
+      "side": "held_out",
+      "country": "CA",
+      "stores": ["www.pishop.ca", "www.staples.ca", "www.leevalley.com", "www.visions.ca"]
+    },
+    {
+      "id": "happybrush-de",
+      "side": "held_out",
+      "country": "DE",
+      "stores": ["www.notebooksbilliger.de", "www.alternate.de"]
+    },
+    {
+      "id": "makita-drill-ca",
+      "side": "held_out",
+      "country": "CA",
+      "stores": [
+        "www.newegg.ca",
+        "www.londondrugs.com",
+        "ca.store.bambulab.com",
+        "www.homehardware.ca"
+      ]
+    },
+    {
+      "id": "raspberry-pi-5",
+      "side": "held_out",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "oral-b-io5",
+      "side": "held_out",
+      "country": "CA",
+      "stores": ["www.rona.ca", "www.bestbuy.ca", "www.sail.ca", "www.visions.ca"]
+    },
+    {
+      "id": "sunlu-pla-plus",
+      "side": "held_out",
+      "country": "US",
+      "stores": ["www.homedepot.com", "www.bestbuy.com"]
+    },
+    {
+      "id": "liberty-4-pro-de",
+      "side": "held_out",
+      "country": "DE",
+      "stores": ["www.notebooksbilliger.de", "www.alternate.de"]
+    },
+    {
+      "id": "raspberry-pi-5-de",
+      "side": "held_out",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "elegoo-pla-plus-de",
+      "side": "held_out",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "990-pro-2tb",
+      "side": "held_out",
+      "country": "CA",
+      "stores": ["www.newegg.ca", "www.bestbuy.ca", "www.staples.ca", "www.visions.ca"]
+    },
+    {
+      "id": "keychron-k2-us",
+      "side": "held_out",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "cosori-turboblaze-6l-de",
+      "side": "held_out",
+      "country": "DE",
+      "stores": ["www.alternate.de", "www.notebooksbilliger.de"]
+    },
+    {
+      "id": "ugreen-nexode-65w-de",
+      "side": "held_out",
+      "country": "DE",
+      "stores": ["www.notebooksbilliger.de", "www.alternate.de"]
+    },
+    {
+      "id": "liberty-4-nc-us",
+      "side": "held_out",
+      "country": "US",
+      "stores": ["www.bestbuy.com", "www.homedepot.com"]
+    },
+    {
+      "id": "ninja-af101",
+      "side": "held_out",
+      "country": "CA",
+      "stores": ["www.cdw.ca", "www.canadacomputers.com", "www.newegg.ca", "www.leevalley.com"]
+    }
+  ]
+}
