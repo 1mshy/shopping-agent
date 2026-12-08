@@ -1,0 +1,121 @@
+// The 24-hour query cache (S§5.3; migration 0010 `search_query_cache`), in memory and on SQLite.
+import { schema } from '@agentic-dasher/db';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  type CacheKey,
+  memoryQueryCache,
+  purgeSearchCache,
+  type QueryCache,
+  SEARCH_CACHE_TTL_MS,
+  sqliteQueryCache,
+} from '../../src/index.ts';
+import { T0, type TempDatabase, tempDatabase } from './helpers.ts';
+
+const KEY: CacheKey = {
+  provider: 'searxng',
+  queryKey: 'pi 5 8gb',
+  country: 'CA',
+  language: 'en-CA',
+};
+const HITS = [
+  { url: 'https://shop.example/p/pi-5', title: 'Pi 5', snippet: 'In stock', engine: 'brave' },
+];
+
+function contract(name: string, make: () => QueryCache): void {
+  describe(name, () => {
+    it('answers within 24 hours and not from the 24th hour on', () => {
+      const cache = make();
+      expect(cache.get(KEY, T0)).toBeNull();
+      cache.put(KEY, { hits: HITS, engines: ['brave'], fetchedAt: T0 });
+      expect(cache.get(KEY, T0 + SEARCH_CACHE_TTL_MS - 1)).toEqual({
+        hits: HITS,
+        engines: ['brave'],
+        fetchedAt: T0,
+      });
+      expect(cache.get(KEY, T0 + SEARCH_CACHE_TTL_MS)).toBeNull();
+    });
+
+    it('keys by provider, normalised query, country and language', () => {
+      const cache = make();
+      cache.put(KEY, { hits: HITS, engines: ['brave'], fetchedAt: T0 });
+      expect(cache.get({ ...KEY, provider: 'tavily' }, T0)).toBeNull();
+      expect(cache.get({ ...KEY, queryKey: 'pi 5' }, T0)).toBeNull();
+      expect(cache.get({ ...KEY, country: 'US' }, T0)).toBeNull();
+      expect(cache.get({ ...KEY, language: 'fr-CA' }, T0)).toBeNull();
+    });
+
+    it('replaces an entry with a newer answer', () => {
+      const cache = make();
+      cache.put(KEY, { hits: HITS, engines: ['brave'], fetchedAt: T0 });
+      cache.put(KEY, { hits: [], engines: ['duckduckgo'], fetchedAt: T0 + 60_000 });
+      expect(cache.get(KEY, T0 + 60_000)).toEqual({
+        hits: [],
+        engines: ['duckduckgo'],
+        fetchedAt: T0 + 60_000,
+      });
+    });
+
+    it('purges entries past their 24 hours and keeps the others', () => {
+      const cache = make();
+      cache.put(KEY, { hits: HITS, engines: ['brave'], fetchedAt: T0 });
+      cache.put(
+        { ...KEY, queryKey: 'later' },
+        { hits: HITS, engines: ['brave'], fetchedAt: T0 + 1_000 },
+      );
+      expect(cache.purgeExpired(T0 + SEARCH_CACHE_TTL_MS)).toBe(1);
+      expect(cache.get({ ...KEY, queryKey: 'later' }, T0 + SEARCH_CACHE_TTL_MS)).not.toBeNull();
+      expect(cache.purgeExpired(T0 + SEARCH_CACHE_TTL_MS + 1_000)).toBe(1);
+      expect(cache.purgeExpired(T0 + SEARCH_CACHE_TTL_MS + 1_000)).toBe(0);
+    });
+
+    it('does not use an entry stamped after now (a clock that went back)', () => {
+      const cache = make();
+      cache.put(KEY, { hits: HITS, engines: ['brave'], fetchedAt: T0 + 60_000 });
+      expect(cache.get(KEY, T0)).toBeNull();
+    });
+  });
+}
+
+contract('memoryQueryCache', () => memoryQueryCache());
+
+let temp: TempDatabase;
+beforeEach(() => {
+  temp = tempDatabase();
+});
+afterEach(() => {
+  temp.dispose();
+});
+
+contract('sqliteQueryCache', () => sqliteQueryCache(temp.open()));
+
+describe('sqliteQueryCache on the table', () => {
+  it('writes the row the migration describes', () => {
+    const db = temp.open();
+    sqliteQueryCache(db).put(KEY, { hits: HITS, engines: ['brave'], fetchedAt: T0 });
+    expect(db.orm.select().from(schema.searchQueryCache).all()).toEqual([
+      {
+        id: 1,
+        provider: 'searxng',
+        queryKey: 'pi 5 8gb',
+        country: 'CA',
+        language: 'en-CA',
+        results: HITS,
+        engines: ['brave'],
+        fetchedAt: '2026-12-07T09:00:00.000Z',
+      },
+    ]);
+  });
+
+  it('drops a stored hit that is not the shape it wrote, and the job purge works on the file', () => {
+    const db = temp.open();
+    db.exec(
+      `INSERT INTO search_query_cache (provider, query_key, country, language, results_json, engines_json, fetched_at)
+       VALUES ('searxng', 'pi 5 8gb', 'CA', 'en-CA', '[{"url":"https://a.example/p"},{"url":"https://b.example/p","title":"B","snippet":"","engine":"brave"}]', '["brave"]', '2026-12-07T09:00:00.000Z')`,
+    );
+    expect(sqliteQueryCache(db).get(KEY, T0)?.hits).toEqual([
+      { url: 'https://b.example/p', title: 'B', snippet: '', engine: 'brave' },
+    ]);
+    expect(purgeSearchCache(db, T0 + SEARCH_CACHE_TTL_MS)).toBe(1);
+    expect(db.orm.select().from(schema.searchQueryCache).all()).toEqual([]);
+  });
+});

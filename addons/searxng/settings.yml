@@ -1,0 +1,83 @@
+# SearXNG settings for the `searxng` add-on (docs/spec.md S§3.1, S§5.3). The core asks it for JSON
+# over the compose network (http://searxng:8080) and nothing else reaches it: no published port,
+# so its limiter is off. Mounted read-only by docker/compose.yaml; SearXNG reads it only at start,
+# so restart the service after a change.
+#
+# Keys checked against the SearXNG documentation on 2026-12-07 (docs version 2026.12.6):
+# https://docs.searxng.org/admin/settings/settings.html (use_default_settings, keep_only),
+# settings_general.html, settings_server.html, and searx/settings.yml in the source for the rest.
+#
+# The secret key is not here: compose passes SEARXNG_SECRET (generated at each start unless you set
+# one), which overrides server.secret_key. SearXNG refuses to start with the default
+# "ultrasecretkey".
+use_default_settings:
+  engines:
+    # DuckDuckGo and Brave, nothing else. Google is not loaded at all (S§5.3: "Google off"). Every
+    # engine forwards the query to a public engine that rate-limits; fewer engines, fewer bans.
+    keep_only:
+      - duckduckgo
+      - brave
+
+general:
+  instance_name: "Agentic Dasher search"
+  # Local statistics pages (/stats); not needed.
+  enable_metrics: false
+
+server:
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+search:
+  safe_search: 0
+  # Autocomplete sends keystrokes to an outside service, and favicons are fetched from one: both
+  # are UI features the core does not use.
+  autocomplete: ""
+  favicon_resolver: ""
+  default_lang: "auto"
+  # JSON only: the core reads nothing else, and there is no web UI to serve.
+  formats:
+    - json
+
+ui:
+  # Error texts in unresponsive_engines are translated by the UI locale; the core reads English.
+  default_locale: "en"
+
+outgoing:
+  # The core gives a whole search a deadline of its own and passes timeout_limit (1-10 s).
+  request_timeout: 5.0
+  max_request_timeout: 10.0
+
+plugins:
+  # Answer boxes and UI helpers the core does not read, and the Tor check, which downloads the Tor
+  # exit list: all off. The tracker remover only rewrites result URLs locally.
+  searx.plugins.calculator.SXNGPlugin:
+    active: false
+  searx.plugins.infinite_scroll.SXNGPlugin:
+    active: false
+  searx.plugins.hash_plugin.SXNGPlugin:
+    active: false
+  searx.plugins.self_info.SXNGPlugin:
+    active: false
+  searx.plugins.unit_converter.SXNGPlugin:
+    active: false
+  searx.plugins.ahmia_filter.SXNGPlugin:
+    active: false
+  searx.plugins.hostnames.SXNGPlugin:
+    active: false
+  searx.plugins.time_zone.SXNGPlugin:
+    active: false
+  searx.plugins.oa_doi_rewrite.SXNGPlugin:
+    active: false
+  searx.plugins.tor_check.SXNGPlugin:
+    active: false
+  searx.plugins.tracker_url_remover.SXNGPlugin:
+    active: true
+
+engines:
+  # Brave is off in SearXNG's defaults; DuckDuckGo is on. Both on here.
+  - name: duckduckgo
+    disabled: false
+  - name: brave
+    disabled: false

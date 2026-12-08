@@ -16,6 +16,16 @@ The API answers when it is opened by an IP address, `localhost`, a single-label 
 
 Docker exposes the container’s interfaces to the fetch guard. Set `FETCH_DENY_CIDRS` to your router’s current WAN address and any local public prefixes, including your delegated IPv6 prefix. Use a comma-separated list of IP addresses or CIDRs in the environment or Compose `.env`. For example, `FETCH_DENY_CIDRS=192.0.2.40,2001:db8:1234::/48` uses documentation addresses. Replace them with your own values. Invalid entries stop startup. Recreate the container when the addresses change. These refusals apply alongside the built-in ranges and interface checks on each request and redirect.
 
+## Web search
+
+Open-web discovery is optional; the core works without it. The bundled add-on is a private [SearXNG](https://docs.searxng.org/) instance with DuckDuckGo and Brave (Google off), started as a Compose profile:
+
+```sh
+docker compose --profile searxng up -d
+```
+
+It publishes no port: the core reaches it at `http://searxng:8080` on the Compose network. Its settings are [`addons/searxng/settings.yml`](addons/searxng/settings.yml) (JSON only, limiter and anything that calls out off); restart the service after editing them. Set `SEARXNG_SECRET` to keep a fixed secret key; otherwise a random one is generated at each start. Instead of the add-on you can point the app at your own SearXNG instance (its `search.formats` must include `json`), or give it a Tavily or Exa key; the add-on is tried first, then your instance, then the key. Each engine gets at most 20 queries an hour, an engine that refuses (too many requests, a CAPTCHA) rests for 10 minutes, and a query asked again within 24 hours is answered from a cache. Public engines throttle at real use, so a search may report engines that did not answer. Watch sweeps never search the web; a watch looks for new stores at most once a day. (The settings that choose the external URL and the keys arrive with the search pipeline.)
+
 ## Develop
 
 Requirements: Node.js 26 (`engines >= 24.12`; see `.nvmrc`) and pnpm 12 (`corepack` is not bundled with Node 26, so install pnpm with `npm i -g pnpm@12`).
