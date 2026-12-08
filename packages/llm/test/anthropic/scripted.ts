@@ -43,7 +43,10 @@ const sleep = (ms: number, signal: AbortSignal | undefined) =>
     );
   });
 
-export type ScriptedFetch = ((input: string | URL | Request, init?: RequestInit) => Promise<Response>) & {
+export type ScriptedFetch = ((
+  input: string | URL | Request,
+  init?: RequestInit,
+) => Promise<Response>) & {
   readonly seen: SeenRequest[];
 };
 
@@ -64,7 +67,8 @@ export function scriptedFetch(...script: ScriptedResponse[]): ScriptedFetch {
       body: text === '' ? null : JSON.parse(text),
     });
     const step = queue.shift();
-    if (step === undefined) throw new Error(`scripted fetch: no response for request ${seen.length}`);
+    if (step === undefined)
+      throw new Error(`scripted fetch: no response for request ${seen.length}`);
     const signal = init?.signal ?? undefined;
     if (step.reject) throw step.reject;
     if (step.noHeaders) {
@@ -171,5 +175,8 @@ export const messageDelta = (
 export const messageStop = () => sse('message_stop', { type: 'message_stop' });
 
 /** A complete stream: start, one text block, the stop reason, stop. */
-export const completeStream = (text: string, stopReason = 'end_turn', stopDetails: unknown = null) =>
-  [messageStart(), textBlock(0, text), messageDelta(stopReason, {}, stopDetails), messageStop()];
+export const completeStream = (
+  text: string,
+  stopReason = 'end_turn',
+  stopDetails: unknown = null,
+) => [messageStart(), textBlock(0, text), messageDelta(stopReason, {}, stopDetails), messageStop()];

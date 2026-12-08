@@ -11,10 +11,10 @@
 // the well-formed request the adapter does send, and the test says so.
 import { readFileSync } from 'node:fs';
 import {
-  AnthropicMessagesAdapter,
   assertRequestRules,
   EndpointKey,
   type Message,
+  MessagesAdapter,
   opaqueData,
   requestRuleViolations,
   type ToolDefinition,
@@ -51,8 +51,7 @@ function withDefaults(body: Body, effort = 'medium'): Body {
 const MSG_ID = `msg_${'*'.repeat(24)}`;
 const REQ_ID = `req_${'*'.repeat(24)}`;
 const MODEL = 'claude-haiku-5-5';
-const SYSTEM =
-  'You are a terse assistant used to test an API client. Follow instructions exactly.';
+const SYSTEM = 'You are a terse assistant used to test an API client. Follow instructions exactly.';
 const KEY = 'test-key-not-a-real-key-0123456789';
 
 /** Claude Haiku 5.5 as its model record states it (messages-model-get). */
@@ -128,7 +127,7 @@ function replyOf(result: WireResult): WireReply {
 async function replay(f: WireFixture, body: Body, ep: WireEndpoint, req: WireRequest) {
   const fetch = useReplayFetch(expecting(f, body));
   const sent: unknown[] = [];
-  const adapter = new AnthropicMessagesAdapter({ fetch, onRequest: (b) => sent.push(b) });
+  const adapter = new MessagesAdapter({ fetch, onRequest: (b) => sent.push(b) });
   const result = await adapter.call(ep, req);
   expect(sent).toHaveLength(1);
   expect(sent[0]).toEqual(body);
@@ -209,7 +208,9 @@ describe('Messages fixtures replayed through the adapter', () => {
   it('messages-tool-choice-any-parallel: required maps to any; two calls in order', async () => {
     const f = fixture('messages-tool-choice-any-parallel');
     const req = request({
-      messages: [user('Get the price of the Kindle Paperwhite at Amazon and at Best Buy, in parallel.')],
+      messages: [
+        user('Get the price of the Kindle Paperwhite at Amazon and at Best Buy, in parallel.'),
+      ],
       tools: [GET_PRICE],
       toolChoice: { type: 'required' },
     });
@@ -428,9 +429,7 @@ describe('Messages fixtures replayed through the adapter', () => {
 
   it('messages-error-sampling: 400 bad_request; the recorded body breaks the request rules', async () => {
     const f = fixture('messages-error-sampling');
-    expect(requestRuleViolations(recorded(f))).toEqual([
-      'sampling parameter temperature is sent',
-    ]);
+    expect(requestRuleViolations(recorded(f))).toEqual(['sampling parameter temperature is sent']);
     expect(() => assertRequestRules(recorded(f))).toThrow(/temperature/);
     // The adapter has no sampling field, so the recorded response is served to its own request.
     const { temperature: _dropped, ...rest } = recorded(f);
@@ -451,7 +450,7 @@ describe('Messages fixtures replayed through the adapter', () => {
     const f = fixture('messages-count-tokens');
     // The recording left tool_choice out; the adapter always states it.
     const fetch = useReplayFetch(expecting(f, { ...recorded(f), tool_choice: { type: 'auto' } }));
-    const adapter = new AnthropicMessagesAdapter({ fetch });
+    const adapter = new MessagesAdapter({ fetch });
     const result = await adapter.countTokens(
       endpoint(),
       request({
@@ -465,7 +464,7 @@ describe('Messages fixtures replayed through the adapter', () => {
   it('messages-model-get: the probe reads the model record', async () => {
     const f = fixture('messages-model-get');
     const fetch = useReplayFetch(f);
-    const adapter = new AnthropicMessagesAdapter({ fetch });
+    const adapter = new MessagesAdapter({ fetch });
     const signal = new AbortController().signal;
     const result = await adapter.getModel(endpoint(), {
       signal,
@@ -486,7 +485,7 @@ describe('Messages fixtures replayed through the adapter', () => {
   it('messages-models-list: the probe lists the models', async () => {
     const f = fixture('messages-models-list');
     const fetch = useReplayFetch(f);
-    const adapter = new AnthropicMessagesAdapter({ fetch });
+    const adapter = new MessagesAdapter({ fetch });
     const result = await adapter.listModels(endpoint(), {
       signal: new AbortController().signal,
       deadlineAt: Date.now() + 30_000,
@@ -516,7 +515,8 @@ describe('Messages fixtures replayed through the adapter', () => {
       'messages-tool-choice-none',
       'messages-tool-result-followup',
     ];
-    for (const name of names) expect(requestRuleViolations(recorded(fixture(name))), name).toEqual([]);
+    for (const name of names)
+      expect(requestRuleViolations(recorded(fixture(name))), name).toEqual([]);
   });
 });
 
@@ -542,10 +542,8 @@ function thinkingBlockOf(f: WireFixture): Body {
 describe('a thinking block round-trips byte for byte', () => {
   it('goes back in the follow-up exactly as the recording held it', async () => {
     const f = fixture('messages-thinking-summarized');
-    const fetch = useReplayFetch(
-      expecting(f, withDefaults(recorded(f), 'low')),
-    );
-    const adapter = new AnthropicMessagesAdapter({ fetch });
+    const fetch = useReplayFetch(expecting(f, withDefaults(recorded(f), 'low')));
+    const adapter = new MessagesAdapter({ fetch });
     const question = user('Is 391 a prime number? Answer yes or no.');
     const first = replyOf(
       await adapter.call(
@@ -556,7 +554,7 @@ describe('a thinking block round-trips byte for byte', () => {
 
     // The follow-up is not sent anywhere: the observer sees its body, and the fetch refuses it.
     const sent: Body[] = [];
-    const follow = new AnthropicMessagesAdapter({
+    const follow = new MessagesAdapter({
       fetch: async () => {
         throw new Error('not sent');
       },
@@ -565,11 +563,7 @@ describe('a thinking block round-trips byte for byte', () => {
     await follow.call(
       endpoint(),
       request({
-        messages: [
-          question,
-          { role: 'assistant', content: first.content },
-          user('And 393?'),
-        ],
+        messages: [question, { role: 'assistant', content: first.content }, user('And 393?')],
         effort: 'low',
       }),
     );
@@ -588,7 +582,7 @@ describe('a thinking block round-trips byte for byte', () => {
   it('drops a thinking block from another model, and an assistant turn left empty', async () => {
     const f = fixture('messages-thinking-summarized');
     const fetch = useReplayFetch(expecting(f, withDefaults(recorded(f), 'low')));
-    const adapter = new AnthropicMessagesAdapter({ fetch });
+    const adapter = new MessagesAdapter({ fetch });
     const question = user('Is 391 a prime number? Answer yes or no.');
     const first = replyOf(
       await adapter.call(
@@ -598,7 +592,7 @@ describe('a thinking block round-trips byte for byte', () => {
     );
     const thinkingOnly = first.content.filter((p) => p.type === 'opaque');
     const sent: Body[] = [];
-    const follow = new AnthropicMessagesAdapter({
+    const follow = new MessagesAdapter({
       fetch: async () => {
         throw new Error('not sent');
       },

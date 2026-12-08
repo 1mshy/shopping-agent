@@ -4,15 +4,15 @@
 import { type EndpointCapabilities, UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  ANTHROPIC_VERSION,
-  AnthropicMessagesAdapter,
   assertRequestRules,
   EndpointKey,
+  MESSAGES_API_VERSION,
   type Message,
+  MessagesAdapter,
+  messagesSdkBaseUrl,
   opaqueData,
   opaquePart,
   requestRuleViolations,
-  sdkBaseUrl,
   type ToolDefinition,
   type WireEndpoint,
   type WireRequest,
@@ -79,7 +79,7 @@ const TOOL_B: ToolDefinition = {
 };
 
 async function run(fetch: ScriptedFetch, req: WireRequest = request(), ep = endpoint()) {
-  const adapter = new AnthropicMessagesAdapter({ fetch });
+  const adapter = new MessagesAdapter({ fetch });
   return adapter.call(ep, req);
 }
 
@@ -113,16 +113,18 @@ describe('transport', () => {
     expect(seen?.headers['x-api-key']).toBe(KEY);
     expect(seen?.headers.authorization).toBeUndefined();
     expect(seen?.headers['anthropic-version']).toBe('2026-10-21');
-    expect(ANTHROPIC_VERSION).toBe('2026-10-21');
+    expect(MESSAGES_API_VERSION).toBe('2026-10-21');
     expect(seen?.headers['anthropic-beta']).toBeUndefined();
     expect(bodyOf(fetch).stream).toBe(true);
   });
 
   it('takes the stored base URL with or without /v1 and a trailing slash', async () => {
-    expect(sdkBaseUrl('https://api.anthropic.com/v1')).toBe('https://api.anthropic.com');
-    expect(sdkBaseUrl('https://api.anthropic.com/v1/')).toBe('https://api.anthropic.com');
-    expect(sdkBaseUrl('https://api.anthropic.com')).toBe('https://api.anthropic.com');
-    expect(sdkBaseUrl('http://127.0.0.1:8080/proxy/v1')).toBe('http://127.0.0.1:8080/proxy');
+    expect(messagesSdkBaseUrl('https://api.anthropic.com/v1')).toBe('https://api.anthropic.com');
+    expect(messagesSdkBaseUrl('https://api.anthropic.com/v1/')).toBe('https://api.anthropic.com');
+    expect(messagesSdkBaseUrl('https://api.anthropic.com')).toBe('https://api.anthropic.com');
+    expect(messagesSdkBaseUrl('http://127.0.0.1:8080/proxy/v1')).toBe(
+      'http://127.0.0.1:8080/proxy',
+    );
     const fetch = scriptedFetch({ chunks: completeStream('hi') });
     replyOf(await run(fetch, request(), endpoint({ baseUrl: 'http://127.0.0.1:8080/proxy/v1/' })));
     expect(fetch.seen[0]?.url).toBe('http://127.0.0.1:8080/proxy/v1/messages');
@@ -273,7 +275,9 @@ describe('the stop outcome', () => {
       category: 'cyber',
       explanation: 'The request could enable cyber harm.',
     };
-    const fetch = scriptedFetch({ chunks: completeStream('I can’t help with that.', 'refusal', details) });
+    const fetch = scriptedFetch({
+      chunks: completeStream('I can’t help with that.', 'refusal', details),
+    });
     const reply = replyOf(await run(fetch));
     expect(reply.stop).toEqual({
       kind: 'refusal',
@@ -338,7 +342,10 @@ describe('content', () => {
         }),
         sse('content_block_stop', { type: 'content_block_stop', index: 1 }),
         textBlock(2, 'Done'),
-        messageDelta('end_turn', { output_tokens: 30, output_tokens_details: { thinking_tokens: 20 } }),
+        messageDelta('end_turn', {
+          output_tokens: 30,
+          output_tokens_details: { thinking_tokens: 20 },
+        }),
         messageStop(),
       ],
     });
@@ -390,7 +397,12 @@ describe('content', () => {
         sse('content_block_start', {
           type: 'content_block_start',
           index: 0,
-          content_block: { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} },
+          content_block: {
+            type: 'server_tool_use',
+            id: 'srvtoolu_1',
+            name: 'web_search',
+            input: {},
+          },
         }),
         messageDelta('end_turn'),
         messageStop(),
@@ -579,7 +591,12 @@ describe('the request', () => {
       { type: 'text', text: 'two', cache_control: { type: 'ephemeral' } },
     ]);
     expect(body.tools).toEqual([
-      { name: 'tool_a', description: 'A.', input_schema: { type: 'object', properties: {} }, strict: true },
+      {
+        name: 'tool_a',
+        description: 'A.',
+        input_schema: { type: 'object', properties: {} },
+        strict: true,
+      },
       {
         name: 'tool_b',
         description: 'B.',
@@ -590,7 +607,9 @@ describe('the request', () => {
   });
 
   it('puts no breakpoint without cachePrefix', async () => {
-    const body = await sent(request({ system: [{ text: 'one' }, { text: 'two' }], tools: [TOOL_A] }));
+    const body = await sent(
+      request({ system: [{ text: 'one' }, { text: 'two' }], tools: [TOOL_A] }),
+    );
     expect(JSON.stringify(body)).not.toContain('cache_control');
     expect(body.system).toEqual([
       { type: 'text', text: 'one' },
@@ -602,7 +621,10 @@ describe('the request', () => {
     [{ type: 'auto' }, { type: 'auto' }],
     [{ type: 'required' }, { type: 'any' }],
     [{ type: 'none' }, { type: 'none' }],
-    [{ type: 'tool', name: 'tool_b' }, { type: 'tool', name: 'tool_b' }],
+    [
+      { type: 'tool', name: 'tool_b' },
+      { type: 'tool', name: 'tool_b' },
+    ],
   ] as const)('maps tool choice %j to %j', async (choice, wire) => {
     const body = await sent(request({ tools: [TOOL_A, TOOL_B], toolChoice: choice }));
     expect(body.tool_choice).toEqual(wire);
@@ -766,7 +788,10 @@ describe('the request', () => {
       await run(
         fetch,
         request({
-          messages: [user('q'), { role: 'assistant', content: [{ type: 'text', text: 'The answer is' }] }],
+          messages: [
+            user('q'),
+            { role: 'assistant', content: [{ type: 'text', text: 'The answer is' }] },
+          ],
         }),
       ),
     );
@@ -777,7 +802,7 @@ describe('the request', () => {
 
   it('an observer that throws stops the request before it is sent', async () => {
     const fetch = scriptedFetch();
-    const adapter = new AnthropicMessagesAdapter({
+    const adapter = new MessagesAdapter({
       fetch,
       onRequest: () => {
         throw new Error('gate says no');
@@ -899,13 +924,18 @@ describe('assertRequestRules', () => {
         { role: 'assistant', content: 'A:' },
       ],
     };
-    expect(requestRuleViolations(body)).toEqual(['the last message is an assistant turn (a prefill)']);
+    expect(requestRuleViolations(body)).toEqual([
+      'the last message is an assistant turn (a prefill)',
+    ]);
   });
 
   it('catches a thinking budget', () => {
     expect(
       requestRuleViolations({ ...base, thinking: { type: 'enabled', budget_tokens: 2048 } }),
-    ).toEqual(['thinking has a token budget (type enabled)', 'thinking has a token budget (budget_tokens)']);
+    ).toEqual([
+      'thinking has a token budget (type enabled)',
+      'thinking has a token budget (budget_tokens)',
+    ]);
   });
 
   it('rejects what is not a body', () => {
