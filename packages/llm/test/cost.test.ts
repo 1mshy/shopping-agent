@@ -107,9 +107,32 @@ describe('costFromPrices: unknown is never zero and never a partial sum', () => 
   it('is unknown when a count the price needs was not reported', () => {
     expect(costFromPrices(usage(null, 0, 0, 10), haiku)).toEqual(NONE);
     expect(costFromPrices(usage(1000, 0, 0, null), haiku)).toEqual(NONE);
-    // The card prices cache reads and writes, so their counts are needed to split the input.
-    expect(costFromPrices(usage(1000, null, 0, 10), haiku)).toEqual(NONE);
+    // The card prices cache writes above the input price: an unreported write count could hide
+    // tokens billed dearer than input, so it is needed.
     expect(costFromPrices(usage(1000, 0, null, 10), haiku)).toEqual(NONE);
+  });
+
+  it('charges an unreported cache-read count as uncached input where reads cost no more', () => {
+    // Read price 10,000,000 ≤ input price 100,000,000: all 1,000 as uncached input, a safe
+    // over-count. 1,000×100,000,000 + 10×500,000,000 = 105,000,000,000 → 105,000
+    expect(costFromPrices(usage(1000, null, 0, 10), haiku)).toEqual(settings(105_000));
+    // A read price above the input price would under-count: unknown.
+    const dearRead = { ...haiku.standard, cacheReadNanosPerMTok: 100_000_001 };
+    const prices: EndpointPrices = { ...haiku, standard: dearRead };
+    expect(costFromPrices(usage(1000, null, 0, 10), prices)).toEqual(NONE);
+    // A read price beside no input price cannot be compared: unknown.
+    const noInput = { ...haiku.standard, inputNanosPerMTok: null };
+    expect(costFromPrices(usage(1000, null, 0, 10), { ...haiku, standard: noInput })).toEqual(NONE);
+  });
+
+  it('is unknown when the reasoning count is not a count or exceeds output', () => {
+    expect(costFromPrices(usage(52, 0, 0, 38, 39), haiku)).toEqual(NONE);
+    expect(costFromPrices(usage(52, 0, 0, 38, -1), haiku)).toEqual(NONE);
+    expect(costFromPrices(usage(52, 0, 0, 38, Number.NaN), haiku)).toEqual(NONE);
+    expect(costFromPrices(usage(52, 0, 0, 38, 1.5), haiku)).toEqual(NONE);
+    // Equal to output, or unreported, is fine: 24,200 as above.
+    expect(costFromPrices(usage(52, 0, 0, 38, 38), haiku)).toEqual(settings(24_200));
+    expect(costFromPrices(usage(52, 0, 0, 38, null), haiku)).toEqual(settings(24_200));
   });
 
   it('is unknown when a needed price is missing', () => {
@@ -244,6 +267,13 @@ describe('callCost: the provider figure first (S§5.7)', () => {
     });
   });
 
+  it('reads a cost sent as a JSON number through its shortest round-trip text', () => {
+    // String(0.00000015) is "1.5e-7": 150 nano exactly.
+    expect(callCost(u, String(0.00000015), haiku)).toMatchObject({ amountNanos: 150 });
+    // String(0.0004123) is "0.0004123": 412,300 nano.
+    expect(callCost(u, String(0.0004123), haiku)).toMatchObject({ amountNanos: 412_300 });
+  });
+
   it('falls back to the settings prices without a readable provider cost', () => {
     expect(callCost(u, null, haiku)).toEqual(settings(24_200));
     expect(callCost(u, 'not a number', haiku)).toEqual(settings(24_200));
@@ -270,6 +300,13 @@ describe('worstCaseCost: the reservation before a call', () => {
       longPrompt: { aboveInputTokens: 100_000, card: { ...haiku.standard, inputNanosPerMTok: 1 } },
     };
     expect(worstCaseCost(cheapLong, 200_000, 1000)).toEqual(settings(25_500_000));
+  });
+
+  it('switches to the long card at one token above the threshold, not at it', () => {
+    // At 100,000: standard only. 100,000×125,000,000 = 12,500,000,000,000 → 12,500,000
+    expect(worstCaseCost(haiku, 100_000, 0)).toEqual(settings(12_500_000));
+    // At 100,001: the long card may apply. 100,001×250,000,000 = 25,000,250,000,000 → 25,000,250
+    expect(worstCaseCost(haiku, 100_001, 0)).toEqual(settings(25_000_250));
   });
 
   it('is unknown without an input or output price', () => {

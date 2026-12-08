@@ -6,6 +6,7 @@ import {
   type AssistantPart,
   EndpointKey,
   effectiveEffort,
+  failureKindForErrorType,
   failureKindForStatus,
   opaqueData,
   opaquePart,
@@ -13,6 +14,7 @@ import {
   textOf,
   toolCall,
   toolCallsOf,
+  type Usage,
   WIRE_FAILURE_KINDS,
   wireFailure,
 } from '../src/index.ts';
@@ -21,6 +23,10 @@ describe('the seam', () => {
   it('exports nothing named for a provider', () => {
     const provider = /anthropic|claude|openai|openrouter|litellm|ollama|vllm|llama|gemini/i;
     expect(Object.keys(llm).filter((name) => provider.test(name))).toEqual([]);
+  });
+
+  it('keeps the test helpers out of the main entry', () => {
+    expect(Object.keys(llm).filter((name) => /fake/i.test(name))).toEqual([]);
   });
 });
 
@@ -66,7 +72,7 @@ const thinking = {
 
 describe('content parts', () => {
   const content: AssistantPart[] = [
-    opaquePart('anthropic_messages', thinking),
+    opaquePart('anthropic_messages', 'claude-haiku-5-5', thinking),
     { type: 'text', text: 'Checking ' },
     toolCall('toolu_1', 'get_price', '{"store":"Amazon"}'),
     { type: 'text', text: 'both.' },
@@ -78,11 +84,16 @@ describe('content parts', () => {
     expect(toolCallsOf(content).map((c) => c.id)).toEqual(['toolu_1', 'toolu_2']);
   });
 
-  it('round-trips an opaque part unchanged, also through a run record', () => {
-    const part = opaquePart('anthropic_messages', thinking);
+  it('round-trips an opaque part unchanged, with its wire and model, also through a record', () => {
+    const part = opaquePart('anthropic_messages', 'claude-haiku-5-5', thinking);
     expect(JSON.stringify(opaqueData(part))).toBe(JSON.stringify(thinking));
     const stored = JSON.parse(JSON.stringify(part));
-    expect(stored).toEqual({ type: 'opaque', wire: 'anthropic_messages', data: thinking });
+    expect(stored).toEqual({
+      type: 'opaque',
+      wire: 'anthropic_messages',
+      model: 'claude-haiku-5-5',
+      data: thinking,
+    });
   });
 });
 
@@ -93,6 +104,7 @@ describe('effectiveEffort', () => {
   });
   // Claude Haiku 5.5's model record: low to max, thinking can be disabled.
   const haiku = caps({ effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] });
+  const cannotSwitchOff = { supportsReasoningOff: 'no', reasoningOffSwitch: 'none' } as const;
 
   it('sends a listed level as asked', () => {
     expect(effectiveEffort('medium', haiku)).toBe('medium');
@@ -104,15 +116,23 @@ describe('effectiveEffort', () => {
   });
 
   it('keeps off where reasoning can be switched off, else uses the floor', () => {
-    expect(effectiveEffort('off', { ...haiku, supportsReasoningOff: 'yes' })).toBe('off');
-    expect(effectiveEffort('off', { ...haiku, supportsReasoningOff: 'no' })).toBe('low');
-    expect(effectiveEffort('off', caps({ supportsReasoningOff: 'no' }))).toBeNull();
+    const switchable = { supportsReasoningOff: 'yes', reasoningOffSwitch: 'disabled' } as const;
+    expect(effectiveEffort('off', { ...haiku, ...switchable })).toBe('off');
+    expect(effectiveEffort('off', { ...haiku, ...cannotSwitchOff })).toBe('low');
   });
 
-  it('sends what was asked while the endpoint is unprobed, and nothing where it has no levels', () => {
+  it('sends the lowest neutral level for off when it cannot switch off and levels are unknown', () => {
+    expect(effectiveEffort('off', caps(cannotSwitchOff))).toBe('minimal');
+  });
+
+  it('sends nothing only where the endpoint lists no levels at all', () => {
+    expect(effectiveEffort('off', caps({ ...cannotSwitchOff, effortLevels: [] }))).toBeNull();
+    expect(effectiveEffort('high', caps({ effortLevels: [] }))).toBeNull();
+  });
+
+  it('sends what was asked while the endpoint is unprobed', () => {
     expect(effectiveEffort('high', UNKNOWN_CAPABILITIES)).toBe('high');
     expect(effectiveEffort('off', UNKNOWN_CAPABILITIES)).toBe('off');
-    expect(effectiveEffort('high', caps({ effortLevels: [] }))).toBeNull();
   });
 });
 
@@ -128,12 +148,36 @@ describe('EndpointKey', () => {
     expect(key.reveal()).toBe(secret);
   });
 
+  it('tells two keys apart with equals, which toEqual cannot', () => {
+    const other = new EndpointKey('WRONG-key-000000');
+    expect(key.equals(new EndpointKey(secret))).toBe(true);
+    expect(key.equals(other)).toBe(false);
+    // toEqual sees no own enumerable field, so it calls any two keys equal: use equals().
+    expect(key).toEqual(other);
+  });
+
   it('scrubs the key and any 8-character run of it from text', () => {
     expect(key.scrub(`Incorrect API key provided: ${secret}.`)).toBe(
       'Incorrect API key provided: [REDACTED].',
     );
     expect(key.scrub('key ending 89abcdefABCDEF')).toBe('key ending [REDACTED]');
     expect(key.scrub('no secret here, sk-...CDEF')).toBe('no secret here, sk-...CDEF');
+  });
+
+  it('scrubs a run of exactly 8 characters and keeps one of 7 beside it', () => {
+    const eight = secret.slice(8, 16); // 01234567
+    const seven = secret.slice(18, 25); // abcdefA
+    expect(key.scrub(`${eight} ${seven}`)).toBe(`[REDACTED] ${seven}`);
+    expect(key.scrub(`${seven}|${eight}`)).toBe(`${seven}|[REDACTED]`);
+  });
+
+  it('scrubs a key shorter than 8 characters only as a whole word', () => {
+    const short = new EndpointKey('abc123');
+    expect(short.scrub('key abc123 was refused')).toBe('key [REDACTED] was refused');
+    expect(short.scrub('abc123')).toBe('[REDACTED]');
+    expect(short.scrub('xabc123 abc1234 abc12')).toBe('xabc123 abc1234 abc12');
+    expect(new EndpointKey('a').scrub('banana analysis')).toBe('banana analysis');
+    expect(new EndpointKey('').scrub('hello')).toBe('hello');
   });
 });
 
@@ -146,7 +190,7 @@ describe('wire failures', () => {
       }),
     );
     expect(policy).toEqual({
-      rate_limited: [true, true],
+      rate_limited: [true, false],
       overloaded: [true, true],
       server_error: [true, true],
       auth: [false, true],
@@ -174,20 +218,57 @@ describe('wire failures', () => {
       countsForBreaker: true,
       status: 404,
       providerErrorType: 'not_found_error',
+      providerErrorCode: null,
       message: 'model: agentic-dasher-no-such-model',
       requestId: 'req_0123',
       retryAfterMs: null,
+      usage: null,
     });
   });
 
-  it('scrubs the key from a provider message that echoes it', () => {
-    const key = new EndpointKey('sk-test-0123456789abcdef');
+  it('carries an error code beside the type, as Chat Completions bodies do', () => {
+    // anthropic-compat error-bad-credentials: {"code":"authentication_error", "type":"invalid_request_error"}
+    const f = wireFailure('auth', {
+      status: 401,
+      providerErrorType: 'invalid_request_error',
+      providerErrorCode: 'authentication_error',
+    });
+    expect([f.providerErrorType, f.providerErrorCode]).toEqual([
+      'invalid_request_error',
+      'authentication_error',
+    ]);
+  });
+
+  it('carries the usage already billed when a call fails part way', () => {
+    const partial: Usage = {
+      'gen_ai.usage.input_tokens': 4200,
+      'gen_ai.usage.cache_read.input_tokens': 0,
+      'gen_ai.usage.cache_write.input_tokens': 0,
+      'gen_ai.usage.output_tokens': null,
+      'gen_ai.usage.reasoning.output_tokens': null,
+    };
+    expect(wireFailure('invalid_response', { usage: partial }).usage).toEqual(partial);
+    expect(wireFailure('timeout').usage).toBeNull();
+  });
+
+  it('scrubs the key from the message, type, code and request id', () => {
+    const secret = 'sk-test-0123456789abcdef';
+    const key = new EndpointKey(secret);
     const f = wireFailure(
       'auth',
-      { status: 401, message: 'bad key sk-test-0123456789abcdef' },
+      {
+        status: 401,
+        message: `bad key ${secret}`,
+        providerErrorType: secret,
+        providerErrorCode: secret,
+        requestId: `req_${secret}`,
+      },
       key,
     );
     expect(f.message).toBe('bad key [REDACTED]');
+    expect(f.providerErrorType).toBe('[REDACTED]');
+    expect(f.providerErrorCode).toBe('[REDACTED]');
+    expect(f.requestId).toBe('req_[REDACTED]');
   });
 
   it('maps HTTP statuses to kinds', () => {
@@ -212,13 +293,50 @@ describe('wire failures', () => {
     });
   });
 
-  it('reads retry-after as seconds or an HTTP date', () => {
+  it('maps a status below 400 to an invalid response, not a bad request', () => {
+    for (const s of [0, 100, 200, 204, 301, 304, 399]) {
+      expect(failureKindForStatus(s), String(s)).toBe('invalid_response');
+    }
+  });
+
+  it('maps an error that arrives in a body or stream after a 200 by its type', () => {
+    const kinds = Object.fromEntries(
+      [
+        'overloaded_error',
+        'rate_limit_error',
+        'api_error',
+        'authentication_error',
+        'permission_error',
+        'not_found_error',
+        'invalid_request_error',
+        'something_new',
+      ].map((t) => [t, failureKindForErrorType(t)]),
+    );
+    expect(kinds).toEqual({
+      overloaded_error: 'overloaded',
+      rate_limit_error: 'rate_limited',
+      api_error: 'server_error',
+      authentication_error: 'auth',
+      permission_error: 'auth',
+      not_found_error: 'not_found',
+      invalid_request_error: 'bad_request',
+      something_new: 'invalid_response',
+    });
+    expect(failureKindForErrorType(null)).toBe('invalid_response');
+  });
+
+  it('reads retry-after as seconds, decimal seconds rounded up, or an HTTP date', () => {
     const now = Date.parse('2026-11-24T15:49:23.000Z');
     expect(parseRetryAfter('30', now)).toBe(30_000);
     expect(parseRetryAfter(' 0 ', now)).toBe(0);
+    expect(parseRetryAfter('1.5', now)).toBe(1500);
+    expect(parseRetryAfter('0.0001', now)).toBe(1);
+    expect(parseRetryAfter('3.0', now)).toBe(3000);
     expect(parseRetryAfter('Tue, 24 Nov 2026 15:49:33 GMT', now)).toBe(10_000);
     expect(parseRetryAfter('Tue, 24 Nov 2026 15:49:13 GMT', now)).toBe(0);
-    expect(parseRetryAfter('soon', now)).toBeNull();
+    for (const v of ['soon', '-1', '1e3', '1.', '.5', '99999999999999999999']) {
+      expect(parseRetryAfter(v, now), v).toBeNull();
+    }
     expect(parseRetryAfter(null, now)).toBeNull();
   });
 });

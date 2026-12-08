@@ -10,7 +10,6 @@ import { expectRefused, expectValid } from './check.ts';
 // What the probe settled for Claude Haiku 5.5 on the Messages wire (evals/wire fixtures of
 // 2026-11-24): the model record gives the limits and effort levels; the recordings give the rest.
 const haiku = {
-  probedAt: '2026-11-24T15:49:29.000Z',
   contextLength: 1_000_000,
   maxOutputTokens: 128_000,
   maxTokensField: 'max_tokens',
@@ -27,6 +26,7 @@ const haiku = {
   supportsStrictMode: 'yes',
   supportsJsonObject: 'no',
   supportsReasoningOff: 'yes',
+  reasoningOffSwitch: 'disabled',
   effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
   cachedTokensSeen: 'yes',
 };
@@ -81,6 +81,33 @@ describe('EndpointCapabilities (S§5.7 probe record)', () => {
     expectValid(EndpointCapabilities, { ...haiku, effortLevels: [] });
   });
 
+  it('says how reasoning is switched off, consistently with whether it can be', () => {
+    for (const [supportsReasoningOff, reasoningOffSwitch] of [
+      ['yes', 'disabled'],
+      ['yes', 'between_tools'],
+      ['no', 'none'],
+      ['unknown', 'unknown'],
+    ]) {
+      expectValid(EndpointCapabilities, { ...haiku, supportsReasoningOff, reasoningOffSwitch });
+    }
+    for (const [supportsReasoningOff, reasoningOffSwitch] of [
+      ['yes', 'none'],
+      ['yes', 'unknown'],
+      ['no', 'disabled'],
+      ['no', 'between_tools'],
+      ['unknown', 'disabled'],
+      ['unknown', 'none'],
+    ]) {
+      const record = { ...haiku, supportsReasoningOff, reasoningOffSwitch };
+      expectRefused(EndpointCapabilities, record, 'reasoningOffSwitch');
+    }
+    expectRefused(
+      EndpointCapabilities,
+      { ...haiku, reasoningOffSwitch: 'off' },
+      'reasoningOffSwitch',
+    );
+  });
+
   it('refuses unknown keys and non-positive limits', () => {
     expectRefused(EndpointCapabilities, { ...haiku, temperature: 'yes' }, '');
     expectRefused(EndpointCapabilities, { ...haiku, contextLength: 0 }, 'contextLength');
@@ -120,18 +147,52 @@ describe('EndpointPrices (S§4.4, S§5.7)', () => {
     const longPrompt = { ...prices.longPrompt, aboveInputTokens: 0 };
     expectRefused(EndpointPrices, { ...prices, longPrompt }, 'longPrompt.aboveInputTokens');
   });
+
+  it('allows a currency with no price at all (the billing currency of a provider cost)', () => {
+    const none = {
+      inputNanosPerMTok: null,
+      outputNanosPerMTok: null,
+      cacheReadNanosPerMTok: null,
+      cacheWriteNanosPerMTok: null,
+    };
+    expectValid(EndpointPrices, { currency: 'EUR', standard: none, longPrompt: null });
+  });
+
+  it('takes a second card only whole, and only beside a whole first card (migration 0010)', () => {
+    for (const k of Object.keys(prices.longPrompt.card)) {
+      const card = { ...prices.longPrompt.card, [k]: null };
+      const longPrompt = { ...prices.longPrompt, card };
+      expectRefused(EndpointPrices, { ...prices, longPrompt }, `longPrompt.card.${k}`);
+      const standard = { ...prices.standard, [k]: null };
+      expectRefused(EndpointPrices, { ...prices, standard }, 'longPrompt');
+      expectValid(EndpointPrices, { ...prices, standard, longPrompt: null });
+    }
+  });
 });
 
 describe('LlmEndpoint (S§4.4, without its secret)', () => {
   const endpoint = {
     id: 3,
+    name: 'Claude Haiku (judge)',
     wire: 'anthropic_messages',
     baseUrl: 'https://api.anthropic.com/v1',
     model: 'claude-haiku-5-5',
     role: 'judge',
     hasKey: true,
+    createdAt: '2026-11-24T15:40:00.000Z',
+    updatedAt: '2026-11-24T15:49:29.000Z',
+    disabledAt: null,
     capabilities: haiku,
+    capabilitiesProbedAt: '2026-11-24T15:49:29.000Z',
     prices,
+    consecutiveFailures: 0,
+    lastFailureAt: null,
+    breakerOpenUntil: null,
+  };
+  const open = {
+    consecutiveFailures: 3,
+    lastFailureAt: '2026-11-24T16:00:00.000Z',
+    breakerOpenUntil: '2026-11-24T16:05:00.000Z',
   };
 
   it('accepts an endpoint record', () => {
@@ -140,7 +201,34 @@ describe('LlmEndpoint (S§4.4, without its secret)', () => {
       ...endpoint,
       baseUrl: 'http://192.168.1.20:8080/v1',
       hasKey: false,
+      capabilities: UNKNOWN_CAPABILITIES,
+      capabilitiesProbedAt: null,
+      prices: null,
+      disabledAt: '2026-11-25T00:00:00.000Z',
     });
+    expectValid(LlmEndpoint, { ...endpoint, ...open });
+  });
+
+  it('orders its times as the migration does', () => {
+    const early = '2026-11-24T15:00:00.000Z';
+    expectRefused(LlmEndpoint, { ...endpoint, updatedAt: early }, 'updatedAt');
+    expectRefused(LlmEndpoint, { ...endpoint, disabledAt: early }, 'disabledAt');
+    expectRefused(LlmEndpoint, { ...endpoint, name: '' }, 'name');
+  });
+
+  it('keeps the breaker state consistent (migration 0010)', () => {
+    expectRefused(LlmEndpoint, { ...endpoint, consecutiveFailures: 1 }, 'lastFailureAt');
+    expectRefused(LlmEndpoint, { ...endpoint, consecutiveFailures: -1 }, 'consecutiveFailures');
+    expectRefused(
+      LlmEndpoint,
+      { ...endpoint, ...open, consecutiveFailures: 0 },
+      'breakerOpenUntil',
+    );
+    expectRefused(
+      LlmEndpoint,
+      { ...endpoint, ...open, breakerOpenUntil: open.lastFailureAt },
+      'breakerOpenUntil',
+    );
   });
 
   it('has no field for the key itself', () => {
