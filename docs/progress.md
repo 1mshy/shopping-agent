@@ -18,6 +18,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-08 · Stopped at the owner's word; four units built and awaiting review
+
+The owner asked the run to stop once the running agents finished. Four units are built, pass lint, typecheck, test and build on their branches merged with main, are green in CI, and are **not merged, because none has had its independent review**: the Shopify Catalog adapter (PR 64), the search providers and SearXNG add-on (PR 65), the native Anthropic Messages adapter (PR 66) and the harness core (PR 67). Each gets its own entry here when it merges. The handoff is in `docs/orchestration.md`. Measured so far, by live request:
+
+- **SearXNG add-on** (orchestrator, 2026-12-08 03:32 UTC, PR 65's compose profile in its own compose project, image `searxng/searxng:2026.12.6-410179429` pinned by digest): healthy 12 s after start; only DuckDuckGo and Brave loaded; 6 of 6 product queries (en-CA three times, en-US, de-DE, fr-CA) answered by both engines with 34 or 35 hits each (DuckDuckGo 10, Brave 24 or 25) in 0.5 to 1.0 s, no unresponsive engine; the HTML format answered 403 as configured. Container and network removed. n = 6, one run, one IP address; it says nothing about throttling under real use. The queries went to SearXNG directly, not through the project's provider code.
+- **Anthropic adapter, live** (the unit's agent, `claude-haiku-5-5`): 9 requests, $0.00089 at list prices. A thinking block returned after a tool call was accepted; a repeated prefix wrote and then read 3,514 cached tokens; a forced truncation, `output_config.format`, a strict forced tool and `tool_choice: none` (an empty reply) ended as their typed outcomes; two costs matched a hand calculation. The SDK's unpacked size is 18.0 MB and the server bundle grows by 3.55 MB; the image was not measured.
+- **Shopify Catalog, live** (the unit's agent): 4 keyless requests in all (two before and two through the guarded fetcher), each HTTP 200 with 19 or 20 leads; 1 of 40 offers dropped for another currency; no GTIN in any answer; bodies of 121,474 and 123,714 bytes for 20 products.
+- **LLM spend in Phase 2 so far:** $0.00089 of the $25 set for the phase.
+
 ### 2026-12-07 · The WireAdapter seam (P2-1a, PR 61)
 
 `packages/llm` holds the seam every wire adapter and the harness are written against, and `packages/shared/src/llm.ts` the records the database stores and the UI edits. Two green CI checks; lint, typecheck, test and build exit 0.
