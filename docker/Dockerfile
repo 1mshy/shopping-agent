@@ -17,9 +17,11 @@ WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
+COPY packages/agent/package.json packages/agent/
 COPY packages/core/package.json packages/core/
 COPY packages/db/package.json packages/db/
 COPY packages/fetch/package.json packages/fetch/
+COPY packages/llm/package.json packages/llm/
 COPY packages/shared/package.json packages/shared/
 COPY packages/sources/package.json packages/sources/
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm-store \

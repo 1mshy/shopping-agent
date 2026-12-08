@@ -4,9 +4,69 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-12-02.
+Last updated 2026-12-07.
 
-## Current Phase 1 run
+## Phase 2: Fast search and the harness
+
+Started 2026-12-07 on the owner's word ("Start implementing phase 2. Use a maximum of 3 agents at once."). That word is taken as the Phase 1 checkpoint ruling: Phase 1 is left with every exit criterion measured and the directory baseline near zero (below), and its open owner questions carry over. **At most three agents at a time, reviewers included.** Units get a branch `p2/<unit>`, a PR, the four checks by exit code, an independent review where the area is high risk, green CI, then a squash merge.
+
+Decisions taken by the orchestrator at the start, which the owner may overrule:
+
+- Owner decisions #6 and #10 were not answered before the phase, so the spec's defaults are in force: the probe may read models.dev and OpenRouter's model list to prefill context sizes and prices, opt-out (#6); the landed price shows a tax label only, with no duty estimate (#10).
+- F3 (the search-route gaps the directory gate found) is placed in Phase 2 as unit P2-F3, because the fan-out's verified-store count depends on it. F2 (four low gone-rule items) stays a Phase 1 follow-up and is not scheduled.
+- The Responses adapter is not started: the default models are Claude (plan P2 workstream 1, last bullet).
+- Price representation, fixed here so the migration and the cost code agree: an endpoint's prices are integers in nano-units of `price_currency` per million tokens (USD 0.10 per million is 100,000,000), one each for input, output, cache read and cache write, plus an optional second rate card of the same four above a prompt-token threshold.
+
+### Units
+
+| Id | Workstream | Unit | Owns | Depends on | Branch / PR | Status | Note |
+|---|---|---|---|---|---|---|---|
+| P2-0a | cross-cutting | Package skeletons `packages/llm` and `packages/agent`, wired into the server, evals and the Dockerfile; `LlmWire` vocabulary; local run output excluded from the lab and evals typecheck | root, manifests | — | committed to `main` | merged (2026-12-07) | Orchestrator. Lint, typecheck, test, build exit 0 |
+| P2-0b | ws1 | Migration 0010: `llm_endpoint` wire, name, prices, breaker state; `search_run` input, market and times; the search event log; the web-search query cache and engine buckets | `packages/db` | P2-0a | `p2/migration-0010` | running | Subagent |
+| P2-1a | ws1 | The `WireAdapter` seam: neutral request and reply, typed stop outcome, normalised usage, cost from prices (two rate cards), `EndpointCapabilities`, a scripted fake adapter | `packages/llm/src/{seam,usage,cost,fake}`, `packages/shared/src/llm.ts` | P2-0a | `p2/llm-seam` | running | Subagent. High risk (cost feeds the spend cap) |
+| P2-1b | ws1 | Chat Completions adapter over raw `fetch`: SSE parser, reasoning fields, `<think>` stripping, bare-`[]` and truncation detection, usage, provider cost; refuses `api.anthropic.com` | `packages/llm/src/chat-completions` | P2-1a | — | planned | |
+| P2-1c | ws1 | Structured-output ladder by capability flag, zod validation, one repair retry, text extractor | `packages/llm/src/structured` | P2-1a | — | planned | |
+| P2-1d | ws1 | The seven-step capability probe on both wires | `packages/llm/src/probe` | P2-1b, P2-2 | — | planned | |
+| P2-1e | ws1 | Endpoint service (save, encrypted auth, roles, prices, capabilities edit), circuit breaker, scheduled health probe as a system notification, API routes | `apps/server/src/llm` | P2-0b, P2-1d | — | planned | High risk (secrets) |
+| P2-2 | ws2 | Native Anthropic Messages adapter, tests first against the 19 recorded fixtures | `packages/llm/src/anthropic` | P2-1a | — | planned | High risk. SDK size measured against the image budget before merge |
+| P2-3a | ws3 | Harness core: run loop, the four budgets, forced finish, deterministic finisher, repeat and invalid-call detectors, AbortSignal, typed events | `packages/agent/src/{loop,budget,events}` | P2-1a | — | planned | High risk (budgets) |
+| P2-3b | ws3 | RunRecord and RunStep persistence with OTel names, 14-day payload trim job, versioned prompt files, stored-run replay | `packages/agent/src/{record,prompts}`, `apps/server/src/runs` | P2-3a | — | planned | |
+| P2-4a | ws4 | Candidate URL filter and listing key, ported with fixtures first | `packages/core/src/discovery`, `evals/corpus/areas/{candidate-filter,listing-key}` | — | `p2/candidate-filter` | running | Subagent. Pure |
+| P2-4b | ws4 | Search-provider interface: SearXNG (add-on and external URL), Tavily, Exa; per-engine token buckets, 24 h query cache, engine reporting; the `searxng` compose profile | `packages/sources/src/search`, `addons/searxng`, `docker/compose.yaml` | P2-0b | — | planned | |
+| P2-5 | ws5 | Shopify Global Catalog adapter with its terms in code | `packages/sources/src/catalog` | — | — | planned | Next free slot |
+| P2-6a | ws6 | Pipeline, rules only: save-first search run, fan-out under a shared deadline, candidate filter, reads, tiers 1-2, coverage record, ranking and grouping in code, clarify chip rule, cancellation | `apps/server/src/search`, `packages/core/src/search` | P2-0b, P2-4a, P2-4b, P2-5 | — | planned | High risk (ranking, coverage honesty) |
+| P2-6b | ws6 | Stream: typed blocks and JSON patches over SSE, the reconnect route, the search API | `apps/server/src/search/stream`, `packages/shared` | P2-6a | — | planned | |
+| P2-6c | ws6 | Model steps: interpret, batched judge (tier 3, verdict cache), summary with placeholders, each under run budgets | `apps/server/src/search/model`, `packages/agent/src/prompts` | P2-1c, P2-3b, P2-6a | — | planned | High risk |
+| P2-7a | ws7 | Results board: groups, trust labels, verdicts, coverage strip, clarifying chip, "Watch this", "Dig deeper" disabled | `apps/web/src/views/search` | P2-6b | — | planned | |
+| P2-7b | ws7 | LLM endpoint step in the wizard and in Settings; capabilities editor | `apps/web/src/views/llm` | P2-1e | — | planned | |
+| P2-8 | ws8 | Chat run type with its seven tools, and a minimal chat view | `apps/server/src/chat`, `apps/web/src/views/chat` | P2-3b, P2-6c | — | planned | |
+| P2-9a | ws9 | Live search eval runner over the gold search set (3 countries, 3 trials), code graders, budget assertions | `evals/search` | P2-6c | — | planned | |
+| P2-9b | ws9 | In-app review queue (50 listings per run, stratified by tier) feeding hand-review JSON | `apps/server/src/review`, `apps/web/src/views/review` | P2-6b | — | planned | |
+| P2-F3 | P1 follow-up | Search-route gaps from the directory gate (list under U5 below) | `packages/sources/src/directory` | P2-6a | — | planned | |
+| P2-G | gates | Outage drill, probe matrix, native adapter live checks, cancel, the eval runs | — | all | — | planned | |
+
+### Phase 2 exit gates
+
+| Gate (plan P2 exit criteria) | Value | Status | What closes it |
+|---|---|---|---|
+| Zero critical regressions on the frozen corpus | — | open | P2-G |
+| Identity precision ≥90% on hard goods, held-out | — | open | The held-out matcher rows are spent for the tier 1-2 matcher (2026-12-01); the judge's figure is measured once, after its freeze. Against model labels unless a person checks the 37 held-out `exact` labels |
+| Price correctness ≥98%; median verified stores ≥6; best-offer recall ≥70% | — | open | P2-9a, live |
+| Fast mode p50 ≤30 s, p95 ≤60 s; median spend ≤$0.01, cap $0.03; tokens reported | — | open | P2-9a, live, with a spend cap per run |
+| Judge lift over the P1 rules-only baseline | — | open | P2-9a |
+| Model outage drill | — | open | P2-G |
+| Probe matrix | — | pending-owner for five servers | Endpoints for OpenRouter, OpenAI, vLLM, Ollama and llama.cpp (deferred by the owner 2026-11-23); Anthropic alone does not hold the gate |
+| Native Anthropic adapter | — | open | P2-2, then live checks; two new recordings need the owner's go-ahead and a spend cap |
+| Cancel returns partial evidence, no model call after it | — | open | P2-G |
+
+### Waiting on the owner (Phase 2)
+
+- Endpoints for the five other servers of the probe matrix, or the word that the gate may rest on Anthropic plus recorded fixtures.
+- A go-ahead and a spend cap for the two new Anthropic recordings (a second Claude model that refuses a forced `tool_choice`; a multi-turn tool loop with thinking blocks) and for the live search eval. The memory of the cap is "$100 a month, kept far below", given for November.
+- Decisions #6 and #10, if the defaults above are not wanted.
+- A Tavily or Exa key if those providers are to be tested live; SearXNG needs none.
+
+## Phase 1 run (ended 2026-12-02)
 
 Local main, origin/main and GitHub main agree at `d8e5c80`. The starting tree was clean. [CI passed](https://github.com/1mshy/shopping-agent/actions/runs/45646853792). The dated ledger below records prior work. This run stops at the Phase 1 boundary and has a two-agent limit including reviewers.
 
@@ -309,4 +369,4 @@ Needed from the owner during Phase 1: whether to record on a restock event what 
 
 ## Later phases
 
-Phases 2 to 7 are not cut into units yet. Open owner decisions by phase: #6, #10 (P2), #9, #11 (P4), #7 (P5), #8 (P6), #12, #13 (P7). #5 was decided on 2026-11-24: the native Anthropic Messages adapter is a Phase 2 workstream of its own (plan P2 workstream 2).
+Phase 2 is cut at the top of this file. Phases 3 to 7 are not cut into units yet. Open owner decisions by phase: #6, #10 (P2, defaults in force), #9, #11 (P4), #7 (P5), #8 (P6), #12, #13 (P7). #5 was decided on 2026-11-24: the native Anthropic Messages adapter is a Phase 2 workstream of its own (plan P2 workstream 2).

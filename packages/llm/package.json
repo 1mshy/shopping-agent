@@ -1,0 +1,18 @@
+{
+  "name": "@agentic-dasher/llm",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Wire adapters, capability probe, structured output, usage and cost (S§3.2, S§5.7).",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@agentic-dasher/shared": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

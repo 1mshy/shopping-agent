@@ -167,6 +167,11 @@ export const LLM_ENDPOINT_ROLES = ['planner', 'judge', 'chat', 'browse'] as cons
 export const LlmEndpointRole = z.enum(LLM_ENDPOINT_ROLES);
 export type LlmEndpointRole = z.infer<typeof LlmEndpointRole>;
 
+/** Which wire adapter of S§5.7 speaks to an endpoint (S§4.4 `llm_endpoint.wire`). */
+export const LLM_WIRES = ['chat_completions', 'responses', 'anthropic_messages'] as const;
+export const LlmWire = z.enum(LLM_WIRES);
+export type LlmWire = z.infer<typeof LlmWire>;
+
 /** Where a run's cost came from (S§4.4, S§5.7). `none` means unknown cost, never zero. */
 export const COST_SOURCES = ['provider', 'settings', 'none'] as const;
 export const CostSource = z.enum(COST_SOURCES);

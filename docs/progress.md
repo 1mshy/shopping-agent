@@ -16,6 +16,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ---
 
+## Phase 2: Fast search and the harness
+
+### 2026-12-07 · Phase 2 started; the cut, and the decisions it starts on
+
+The owner started Phase 2 on 2026-12-07 with at most three agents at a time. That is taken as the Phase 1 checkpoint ruling; Phase 1's measured gate values stand as recorded below, including the near-zero directory baseline. The cut into units, the gate table and what is waiting on the owner are in `docs/orchestration.md`.
+
+- Owner decisions #6 and #10 were not answered, so the spec's defaults are in force and the owner may overrule them: the probe may prefill from models.dev and OpenRouter's model list (opt-out); tax label only, no duty estimate.
+- F3 (the directory gate's search-route gaps) is a Phase 2 unit. F2 is not scheduled.
+- The Responses adapter is deferred: no chosen default model needs it.
+- Endpoint prices are integer nano-units of a stated currency per million tokens, four components and an optional second rate card above a prompt-token threshold.
+- Shipped by the orchestrator: empty `packages/llm` and `packages/agent` (S§3.2), the `LlmWire` vocabulary (S§4.4), and `out` excluded from the lab and evals typecheck (the local, gitignored run output under `lab/out` held TypeScript files that failed `pnpm typecheck` on a developer machine; CI never saw them). Lint, typecheck, test and build exit 0.
+
 ## Phase 1: Deterministic core
 
 ### 2026-12-02 · Directory gate measured: the live baseline is near zero; the matcher's held-out precision is 25/29

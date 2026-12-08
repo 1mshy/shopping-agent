@@ -9,8 +9,10 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@agentic-dasher/agent": "workspace:*",
     "@agentic-dasher/core": "workspace:*",
     "@agentic-dasher/fetch": "workspace:*",
+    "@agentic-dasher/llm": "workspace:*",
     "@agentic-dasher/shared": "workspace:*",
     "@agentic-dasher/sources": "workspace:*",
     "@anthropic-ai/sdk": "1.12.0",

@@ -19,9 +19,11 @@
     "impit": "0.14.9"
   },
   "devDependencies": {
+    "@agentic-dasher/agent": "workspace:*",
     "@agentic-dasher/core": "workspace:*",
     "@agentic-dasher/db": "workspace:*",
     "@agentic-dasher/fetch": "workspace:*",
+    "@agentic-dasher/llm": "workspace:*",
     "@agentic-dasher/shared": "workspace:*",
     "@agentic-dasher/sources": "workspace:*",
     "@hono/node-server": "2.1.8",

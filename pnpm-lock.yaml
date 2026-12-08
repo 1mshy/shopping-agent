@@ -197,6 +197,9 @@ importers:
         specifier: 0.14.9
         version: 0.14.9
     devDependencies:
+      '@agentic-dasher/agent':
+        specifier: workspace:*
+        version: link:../../packages/agent
       '@agentic-dasher/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -206,6 +209,9 @@ importers:
       '@agentic-dasher/fetch':
         specifier: workspace:*
         version: link:../../packages/fetch
+      '@agentic-dasher/llm':
+        specifier: workspace:*
+        version: link:../../packages/llm
       '@agentic-dasher/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -270,12 +276,18 @@ importers:
 
   evals:
     dependencies:
+      '@agentic-dasher/agent':
+        specifier: workspace:*
+        version: link:../packages/agent
       '@agentic-dasher/core':
         specifier: workspace:*
         version: link:../packages/core
       '@agentic-dasher/fetch':
         specifier: workspace:*
         version: link:../packages/fetch
+      '@agentic-dasher/llm':
+        specifier: workspace:*
+        version: link:../packages/llm
       '@agentic-dasher/shared':
         specifier: workspace:*
         version: link:../packages/shared
@@ -303,6 +315,18 @@ importers:
       wreq-js:
         specifier: 3.2.0
         version: 3.2.0
+
+  packages/agent:
+    dependencies:
+      '@agentic-dasher/llm':
+        specifier: workspace:*
+        version: link:../llm
+      '@agentic-dasher/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/core:
     dependencies:
@@ -349,6 +373,15 @@ importers:
       robots-parser:
         specifier: 3.0.1
         version: 3.0.1
+
+  packages/llm:
+    dependencies:
+      '@agentic-dasher/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/shared:
     dependencies:
