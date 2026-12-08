@@ -21,17 +21,24 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/**
+ * A clock that records its sleeps. Besides backoff, the run sleeps on its clock as a watchdog over
+ * each call, until the call's deadline (here about 60 s away); those are left out of `sleeps`.
+ */
 function recordingClock(): { clock: Clock; sleeps: number[] } {
   const sleeps: number[] = [];
   const clock: Clock = {
     now: () => systemClock.now(),
     sleep: (ms, signal) => {
-      sleeps.push(ms);
+      if (ms < 30_000) sleeps.push(ms);
       return systemClock.sleep(ms, signal);
     },
   };
   return { clock, sleeps };
 }
+
+const waits = (events: Parameters<typeof eventsOf>[0]) =>
+  eventsOf(events, 'model_call').map((e) => e.attempts.map((a) => a.waitedMs));
 
 describe('retries', () => {
   it('retries a retryable failure with backoff on the injected clock; a retry is not a turn', async () => {
@@ -49,6 +56,7 @@ describe('retries', () => {
     const result = await drive(runAgent(options));
     expect(fake.calls).toHaveLength(3);
     expect(sleeps).toEqual([1000, 2000]);
+    expect(waits(result.events)).toEqual([[0, 1000, 2000]]);
     expect(Date.now() - T0).toBe(3000);
     expect(result.turns).toBe(1);
     expect(result.status).toBe('completed');
@@ -65,6 +73,7 @@ describe('retries', () => {
     const result = await drive(runAgent(agentOptions(endpointFor(fake), { clock })));
     expect(fake.calls).toHaveLength(2);
     expect(sleeps).toEqual([7000]);
+    expect(waits(result.events)).toEqual([[0, 7000]]);
     expect(result.outcome.kind).toBe('answer');
   });
 

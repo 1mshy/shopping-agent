@@ -1,11 +1,11 @@
 // Cancellation (S§6, plan Phase 2 exit criteria): the caller's AbortSignal ends the run as
 // cancelled, no model call starts after it fires, in-flight work is aborted and settled, and the
 // partial state comes back in the same result shape.
-import { toolCall } from '@agentic-dasher/llm';
+import { toolCall, type WireAdapter } from '@agentic-dasher/llm';
 import { FakeAdapter, fakeReply } from '@agentic-dasher/llm/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { defineTool, runAgent, startRun } from '../src/index.ts';
+import { ADAPTER_GRACE_MS, defineTool, runAgent, startRun } from '../src/index.ts';
 import {
   agentOptions,
   attemptCosts,
@@ -22,6 +22,50 @@ import {
 beforeEach(useFakeClock);
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('an adapter that breaks its contract', () => {
+  const hung: WireAdapter = { wire: 'chat_completions', call: () => new Promise(() => {}) };
+
+  it('is given up a grace period after the cancel, settled at its reservation', async () => {
+    const controller = new AbortController();
+    const endpoint = { ...endpointFor(new FakeAdapter()), adapter: hung };
+    const pending = runAgent(agentOptions(endpoint, { signal: controller.signal }));
+    await vi.advanceTimersByTimeAsync(1000);
+    controller.abort();
+    const result = await drive(pending);
+    expect(Date.now() - T0).toBe(1000 + ADAPTER_GRACE_MS);
+    expect(result.status).toBe('cancelled');
+    const call = eventsOf(result.events, 'model_call')[0];
+    expect(call?.failure?.kind).toBe('aborted');
+    const held = call?.attempts[0]?.reservation;
+    expect(call?.cost).toEqual(held);
+    expect(held?.source).toBe('settings');
+  });
+
+  it('is given up a grace period after its deadline', async () => {
+    const endpoint = { ...endpointFor(new FakeAdapter()), adapter: hung };
+    const options = agentOptions(endpoint, { budget: budget({ deadlineMs: 10_000 }) });
+    const result = await drive(runAgent(options));
+    expect(Date.now() - T0).toBe(10_000 + ADAPTER_GRACE_MS);
+    expect(result.budgetHits).toEqual(['deadline']);
+    expect(result.status).toBe('completed');
+  });
+
+  it('that throws fails the call without a retry or a breaker report', async () => {
+    const throwing: WireAdapter = {
+      wire: 'chat_completions',
+      call: () => Promise.reject(new Error('bug')),
+    };
+    const endpoint = { ...endpointFor(new FakeAdapter()), adapter: throwing };
+    const result = await drive(runAgent(agentOptions(endpoint)));
+    expect(result.status).toBe('failed');
+    expect(result.outcome).toMatchObject({
+      reason: { kind: 'model_failed', failure: 'invalid_response' },
+    });
+    expect(eventsOf(result.events, 'model_call')[0]?.attempts).toHaveLength(1);
+    expect(endpoint.breaker.log).toEqual([]);
+  });
 });
 
 describe('cancellation', () => {

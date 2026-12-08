@@ -125,7 +125,7 @@ describe('invariants over random runs', () => {
       capabilities: { supportsToolChoiceNone: g.pick(['yes', 'no', 'unknown'] as const) },
     });
     endpoint.breaker.open = g.next() < 0.03;
-    const maxSpend = { amountNanos: g.int(2_500_000, 20_000_000), currency: 'USD' };
+    const maxSpend = { amountNanos: g.int(2_500_000, 20_000_000), currency: 'USD' as const };
     const theBudget = budget({
       maxTurns: g.int(1, 6),
       deadlineMs: g.int(1000, 40_000),
@@ -183,7 +183,10 @@ describe('invariants over random runs', () => {
     const ended = [...eventsOf(events, 'model_call'), ...eventsOf(events, 'tool_call')].map(
       (e) => e.index,
     );
-    expect([...ended].sort((x, y) => x - y)).toEqual(started);
+    // (A tool step starts when it runs, so steps of one reply may start out of index order.)
+    const byIndex = (x: number, y: number) => x - y;
+    expect([...ended].sort(byIndex)).toEqual([...started].sort(byIndex));
+    expect(new Set(started).size).toBe(started.length);
     expect(eventsOf(events, 'run_ended')).toHaveLength(1);
     expect(events.at(-1)?.type).toBe('run_ended');
     // Hits are distinct, and no spend hit stands where the cost is unknown.

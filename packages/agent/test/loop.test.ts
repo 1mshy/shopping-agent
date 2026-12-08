@@ -9,7 +9,7 @@ import {
   toolCall,
   wireFailure,
 } from '@agentic-dasher/llm';
-import { FakeAdapter, fakeReply } from '@agentic-dasher/llm/testing';
+import { FakeAdapter, type FakeStep, fakeReply } from '@agentic-dasher/llm/testing';
 import { Refusal } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -116,7 +116,7 @@ describe('stop outcomes', () => {
 });
 
 describe('forced finish', () => {
-  async function forcedAfterInvalid(final: Parameters<FakeAdapter['push']>[0]) {
+  async function forcedAfterInvalid(final: FakeStep) {
     const fake = new FakeAdapter([...invalidTurns(), final, { reply: fakeReply('never sent') }]);
     const result = await drive(runAgent(agentOptions(endpointFor(fake))));
     return { fake, result };
@@ -189,6 +189,26 @@ describe('forced finish', () => {
         { name: 'echo', content: 'echo:a' },
         { name: 'echo', content: 'echo:b' },
       ],
+    });
+  });
+
+  it('ends the run when finishTurn says the task is done, with no final call', async () => {
+    const fake = new FakeAdapter([
+      { reply: callEcho('c1', 'a') },
+      { reply: callEcho('c2', 'finish') },
+      { reply: fakeReply('never sent') },
+    ]);
+    const options = agentOptions(endpointFor(fake), {
+      finishTurn: (state) => state.toolCalls.some((c) => c.content === 'echo:finish'),
+    });
+    const result = await drive(runAgent(options));
+    expect(fake.calls).toHaveLength(2);
+    expect(result.status).toBe('completed');
+    expect(result.outcome).toEqual({
+      kind: 'finisher',
+      reason: { kind: 'finished' },
+      finalCall: 'not_attempted',
+      output: 'finisher:finished',
     });
   });
 

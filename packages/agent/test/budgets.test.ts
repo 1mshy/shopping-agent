@@ -202,7 +202,7 @@ describe('spend', () => {
     expect(r2).toBeGreaterThan(r1);
 
     const fake = new FakeAdapter(script());
-    const cap = { amountNanos: r1, currency: 'USD' };
+    const cap = { amountNanos: r1, currency: 'USD' as const };
     const result = await drive(
       runAgent(agentOptions(endpointFor(fake), { budget: budget({ maxSpend: cap }) })),
     );
@@ -230,7 +230,7 @@ describe('spend', () => {
     const probe = new FakeAdapter(script());
     const measured = await drive(runAgent(agentOptions(endpointFor(probe), big)));
     const r1 = reservations(measured.events)[0]?.[0] ?? 0;
-    const cap = { amountNanos: r1, currency: 'USD' };
+    const cap = { amountNanos: r1, currency: 'USD' as const };
 
     const fake = new FakeAdapter(script());
     const endpoint = endpointFor(fake, { capabilities: { supportsToolChoiceNone: 'yes' } });
