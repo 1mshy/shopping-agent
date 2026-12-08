@@ -22,7 +22,7 @@ export type FakeStep =
 
 export interface FakeCall {
   readonly endpoint: WireEndpoint;
-  /** The request as it was when the call was made: its arrays are copies. */
+  /** The request as it was when the call was made: a deep copy, all but its AbortSignal. */
   readonly request: WireRequest;
 }
 
@@ -86,15 +86,8 @@ export class FakeAdapter implements WireAdapter {
     if (!Number.isFinite(request.deadlineAt)) {
       throw new Error('FakeAdapter: the request deadline is not a finite instant');
     }
-    this.calls.push({
-      endpoint,
-      request: {
-        ...request,
-        system: [...request.system],
-        messages: [...request.messages],
-        tools: [...request.tools],
-      },
-    });
+    const { signal, ...rest } = request;
+    this.calls.push({ endpoint, request: { ...structuredClone(rest), signal } });
     const step = this.#script.shift();
     if (step === undefined) {
       throw new Error(`FakeAdapter: no scripted step for call ${this.calls.length}`);

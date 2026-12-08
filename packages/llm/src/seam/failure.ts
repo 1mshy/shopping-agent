@@ -80,8 +80,11 @@ export interface WireFailure extends FailurePolicy {
   readonly retryAfterMs: number | null;
   /**
    * The usage the adapter saw before the call failed (a stream cut short, a timeout after
-   * `message_start`): tokens that may already be billed. Null when it saw none. A failed call with
-   * null usage settles at its full reservation (`worstCaseCost`), never at zero.
+   * `message_start`): tokens that may already be billed, though the output count is then too low,
+   * since output generated before the cut is billed and never seen. Null when it saw none. The
+   * harness settles a failed call with `failedCallCost`: the reservation with null usage, else this
+   * usage with output raised to the request's `maxOutputTokens`, else (cost unknown) the
+   * reservation. Never zero.
    */
   readonly usage: Usage | null;
 }
@@ -122,7 +125,8 @@ export function wireFailure(
 }
 
 /**
- * The failure kind of an HTTP status, for both wires. A status below 400 is not an error status:
+ * The failure kind of an HTTP status alone, for a response with no readable error body. Adapters
+ * that have a body call `failureKindForResponse`. A status below 400 is not an error status:
  * reaching here with one means the response was not a reply (`invalid_response`).
  */
 export function failureKindForStatus(status: number): WireFailureKind {
@@ -145,14 +149,16 @@ const KIND_BY_ERROR_TYPE: Readonly<Record<string, WireFailureKind>> = {
   authentication_error: 'auth',
   permission_error: 'auth',
   billing_error: 'auth',
+  invalid_api_key: 'auth',
+  insufficient_quota: 'auth',
   not_found_error: 'not_found',
   invalid_request_error: 'bad_request',
   request_too_large: 'bad_request',
+  context_length_exceeded: 'bad_request',
 };
 
 /**
- * The failure kind of an error that arrives in a body or a stream after a 2xx status, where the
- * status says nothing: by the provider's error type (or code). An unknown or missing type is
+ * The failure kind of a provider's error type or code alone. An unknown or missing one is
  * `invalid_response`.
  */
 export function failureKindForErrorType(type: string | null): WireFailureKind {
@@ -160,13 +166,78 @@ export function failureKindForErrorType(type: string | null): WireFailureKind {
   return KIND_BY_ERROR_TYPE[type] ?? 'invalid_response';
 }
 
+/**
+ * The failure kind of an error response: what adapters call when they have its body. The status
+ * decides, except that a 429 whose type or code means the endpoint is unusable (exhausted quota,
+ * `insufficient_quota`) is `auth`, so it counts for the breaker and is not retried to the deadline.
+ * An error inside a 2xx (a body or a stream event after the status) is read by its code, then its
+ * type, and is `invalid_response` when neither is known.
+ */
+export function failureKindForResponse(
+  status: number,
+  errorType: string | null,
+  errorCode: string | null,
+): WireFailureKind {
+  const byCode = failureKindForErrorType(errorCode);
+  const byType = failureKindForErrorType(errorType);
+  if (status < 400) return byCode !== 'invalid_response' ? byCode : byType;
+  if (status === 429 && (byCode === 'auth' || byType === 'auth')) return 'auth';
+  return failureKindForStatus(status);
+}
+
 const MAX_RETRY_AFTER_MS = Number.MAX_SAFE_INTEGER;
-const HTTP_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? /;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH = `(${MONTHS.join('|')})`;
+const TIME = '([0-9]{2}):([0-9]{2}):([0-9]{2})';
+/** RFC 9110 §5.6.7: IMF-fixdate, then the obsolete RFC 850 and asctime forms. */
+const IMF_FIXDATE = new RegExp(
+  `^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ${MONTH} ([0-9]{4}) ${TIME} GMT$`,
+);
+const RFC_850 = new RegExp(
+  `^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), ([0-9]{2})-${MONTH}-([0-9]{2}) ${TIME} GMT$`,
+);
+const ASCTIME = new RegExp(
+  `^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ${MONTH} ([ 0-9][0-9]) ${TIME} ([0-9]{4})$`,
+);
+
+/** The instant of a date in GMT, or null when a field is out of range (31 Feb, 24:00). */
+function gmt(year: number, month: string, day: number, h: number, m: number, s: number) {
+  const index = MONTHS.indexOf(month);
+  const at = Date.UTC(year, index, day, h, m, s);
+  const d = new Date(at);
+  const exact =
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === index &&
+    d.getUTCDate() === day &&
+    d.getUTCHours() === h &&
+    d.getUTCMinutes() === m &&
+    d.getUTCSeconds() === s;
+  return exact ? at : null;
+}
+
+/** An HTTP date (the three forms of RFC 9110 §5.6.7, all GMT) as an instant; null otherwise. */
+function httpDate(text: string, nowMs: number): number | null {
+  const n = (x: string | undefined) => Number((x ?? '').trim());
+  let m = IMF_FIXDATE.exec(text);
+  if (m !== null) return gmt(n(m[3]), m[2] ?? '', n(m[1]), n(m[4]), n(m[5]), n(m[6]));
+  m = RFC_850.exec(text);
+  if (m !== null) {
+    // A two-digit year more than 50 years ahead is the most recent past year with those digits.
+    const thisYear = new Date(nowMs).getUTCFullYear();
+    let year = Math.floor(thisYear / 100) * 100 + n(m[3]);
+    if (year > thisYear + 50) year -= 100;
+    return gmt(year, m[2] ?? '', n(m[1]), n(m[4]), n(m[5]), n(m[6]));
+  }
+  m = ASCTIME.exec(text);
+  if (m !== null) return gmt(n(m[6]), m[1] ?? '', n(m[2]), n(m[3]), n(m[4]), n(m[5]));
+  return null;
+}
 
 /**
  * A `retry-after` header in milliseconds: delay-seconds (RFC 9110 §10.2.3), also with a decimal
- * fraction as some servers send, rounded up to the next millisecond; or an HTTP date, of which a
- * past one is 0. Null when absent, of neither shape, or beyond the safe integer range.
+ * fraction as some servers send, rounded up to the next millisecond; or an HTTP date in one of
+ * its three forms, read as GMT whatever the machine's time zone, of which a past one is 0. Null
+ * when absent, of no such shape, not a real date, or beyond the safe integer range.
  */
 export function parseRetryAfter(value: string | null, nowMs: number): number | null {
   if (value === null) return null;
@@ -179,7 +250,6 @@ export function parseRetryAfter(value: string | null, nowMs: number): number | n
     const total = millis + rest;
     return total <= BigInt(MAX_RETRY_AFTER_MS) ? Number(total) : null;
   }
-  if (!HTTP_DATE.test(text)) return null;
-  const at = Date.parse(text);
-  return Number.isNaN(at) ? null : Math.max(0, at - nowMs);
+  const at = httpDate(text, nowMs);
+  return at === null ? null : Math.max(0, at - nowMs);
 }

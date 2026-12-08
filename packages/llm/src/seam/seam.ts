@@ -208,8 +208,10 @@ export interface WireReply {
   readonly usage: Usage;
   /**
    * The provider's own cost as its decimal text, never through a float; null if none.
-   * A cost the provider sends as a JSON number is taken as `String(number)`, its shortest
-   * round-trip text, which `nanosFromDecimal` reads exactly and rounds up.
+   * An adapter takes the body's own number text where it can (a JSON parse that keeps it). Where
+   * it cannot, it takes `String(number)`, the shortest round-trip text, which `nanosFromDecimal`
+   * reads exactly and rounds up; but that number has already passed through a double, so it can
+   * be below the provider's figure by under one nano-unit.
    */
   readonly providerCost: string | null;
   readonly responseId: string | null;

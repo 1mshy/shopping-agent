@@ -40,18 +40,28 @@ export class EndpointKey {
   /**
    * The text with the key replaced by [REDACTED]. A key of 8 characters or more is caught in
    * every run of 8 or more of its characters (a masked echo such as `sk-...WXYZ` keeps fewer). A
-   * shorter key is caught only whole, between non-alphanumeric characters, since any shorter run
-   * would hit ordinary words. Adapters pass every provider string through this before it goes
-   * into a failure.
+   * shorter key is caught only whole and not inside a longer word, since any shorter run would hit
+   * ordinary words: on a side where the key's own edge character is alphanumeric, the text beside
+   * it must not be, unless it is another copy of the key. Adapters pass every provider string
+   * through this before it goes into a failure.
    */
   scrub(text: string): string {
     const key = this.#value;
     if (key.length === 0) return text;
     const hidden = new Array<boolean>(text.length).fill(false);
+    const bounded = (at: number, end: number) => {
+      const left =
+        !isWordChar(key[0]) || !isWordChar(text[at - 1]) || text.slice(at - key.length, at) === key;
+      const right =
+        !isWordChar(key[key.length - 1]) ||
+        !isWordChar(text[end]) ||
+        text.slice(end, end + key.length) === key;
+      return left && right;
+    };
     const hide = (piece: string, wholeWord: boolean) => {
       for (let at = text.indexOf(piece); at !== -1; at = text.indexOf(piece, at + 1)) {
         const end = at + piece.length;
-        if (wholeWord && (isWordChar(text[at - 1]) || isWordChar(text[end]))) continue;
+        if (wholeWord && !bounded(at, end)) continue;
         hidden.fill(true, at, end);
       }
     };

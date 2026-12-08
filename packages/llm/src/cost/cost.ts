@@ -135,10 +135,8 @@ export function callCost(
  * every output token at the output price, on whichever card the prompt could be priced by. Unknown
  * without an input or output price on such a card.
  *
- * Settling: a call that ends with a known cost settles at it. A failed call settles at the cost of
- * the usage its failure carries where that is known; with no usage (`WireFailure.usage` null), or
- * a cost that usage leaves unknown, at this full reservation, never at zero: tokens may have been
- * billed before it failed.
+ * Settling: a call that ends with a known cost settles at it; a failed call settles at
+ * `failedCallCost`, which falls back to this reservation, never to zero.
  */
 export function worstCaseCost(
   prices: EndpointPrices,
@@ -166,4 +164,30 @@ export function worstCaseCost(
   const amountNanos = ceilNanos(worst);
   if (amountNanos === null) return UNKNOWN;
   return { source: 'settings', amountNanos, currency: prices.currency };
+}
+
+/**
+ * What a failed call settles at against the spend cap: tokens may have been billed before it
+ * failed, and output generated before a cut is billed but never seen. With no usage
+ * (`WireFailure.usage` null), the reservation. Otherwise the cost of that usage with the output
+ * raised to the request's `maxOutputTokens` (an output count already above it is kept; reasoning
+ * is dropped, since the raised output includes it); where that cost is unknown, the reservation.
+ */
+export function failedCallCost(
+  usage: Usage | null,
+  prices: EndpointPrices,
+  maxOutputTokens: number,
+  reservation: RunCost,
+): RunCost {
+  if (usage === null) return reservation;
+  const output = usage['gen_ai.usage.output_tokens'];
+  const raised: Usage = {
+    ...usage,
+    'gen_ai.usage.output_tokens':
+      output === null ? maxOutputTokens : Math.max(output, maxOutputTokens),
+    'gen_ai.usage.reasoning.output_tokens': null,
+  };
+  const cost = costFromPrices(raised, prices);
+  if (cost.source === 'none') return reservation;
+  return cost;
 }

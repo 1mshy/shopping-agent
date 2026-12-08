@@ -201,6 +201,10 @@ export const EndpointBaseUrl = z
  * endpoint with neither a currency nor a price has `prices: null`; one never probed has
  * UNKNOWN_CAPABILITIES and no `capabilitiesProbedAt`. The breaker state is the harness's
  * (S§5.7 "Reliability"), shown here.
+ *
+ * This schema is deliberately stricter than migration 0010 (a non-empty `model`, a `name` of at
+ * most 100 characters, a currency from the ISO list with minor units, the wire and role
+ * vocabularies): the API boundary enforces these, not SQL.
  */
 export const LlmEndpoint = z
   .strictObject({
