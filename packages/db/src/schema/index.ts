@@ -16,7 +16,7 @@ import {
   trancoList,
   trancoRank,
 } from './catalogue.ts';
-import { searchRun, watch, watchBlockedUrl, watchListing } from './intent.ts';
+import { searchEvent, searchRun, watch, watchBlockedUrl, watchListing } from './intent.ts';
 import {
   channel,
   delivery,
@@ -29,6 +29,8 @@ import {
   restockCoverage,
   run,
   runStep,
+  searchEngineBucket,
+  searchQueryCache,
   setting,
 } from './operations.ts';
 import { candidate, event, feedCard } from './personalisation.ts';
@@ -80,4 +82,8 @@ export const TABLES = [
   trancoRank,
   // 0009_gone_listings
   watchBlockedUrl,
+  // 0010_phase2_state
+  searchEvent,
+  searchQueryCache,
+  searchEngineBucket,
 ] as const;

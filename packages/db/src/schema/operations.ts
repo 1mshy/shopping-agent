@@ -8,6 +8,7 @@ import type {
   JobRunReason,
   JobRunStatus,
   LlmEndpointRole,
+  LlmWire,
   MinorUnitCurrency,
   NotificationKind,
   Refusal,
@@ -269,15 +270,59 @@ export const delivery = sqliteTable(
   ],
 );
 
-export const llmEndpoint = sqliteTable('llm_endpoint', {
-  id: id(),
-  baseUrl: text('base_url').notNull(),
-  /** Encrypted at rest (S§5.13). */
-  authEnc: blob('auth_enc', { mode: 'buffer' }),
-  modelId: text('model_id').notNull(),
-  role: text('role').$type<LlmEndpointRole>().notNull(),
-  capabilities: text('capabilities_json', { mode: 'json' }),
-});
+/**
+ * A model endpoint, assigned to one role (S§4.4, S§5.7). Migration 0010 adds the wire, name and
+ * times, the settings prices, the probe time and the circuit breaker: nullable columns, null only
+ * on a row written before it (the trigger llm_endpoint_complete refuses a new endpoint without its
+ * wire, name, times and failure count). At most one endpoint per role is in use (not disabled).
+ */
+export const llmEndpoint = sqliteTable(
+  'llm_endpoint',
+  {
+    id: id(),
+    baseUrl: text('base_url').notNull(),
+    /** Encrypted at rest (S§5.13). */
+    authEnc: blob('auth_enc', { mode: 'buffer' }),
+    modelId: text('model_id').notNull(),
+    role: text('role').$type<LlmEndpointRole>().notNull(),
+    capabilities: text('capabilities_json', { mode: 'json' }),
+    // Migration 0010.
+    /** Which wire adapter speaks to it (S§5.7). */
+    wire: text('wire').$type<LlmWire>(),
+    name: text('name'),
+    createdAt: timestamp('created_at'),
+    updatedAt: timestamp('updated_at'),
+    /** Switched off while set; its role is then free for another endpoint. */
+    disabledAt: timestamp('disabled_at'),
+    /**
+     * Settings prices (S§5.7 Cost): integer nano-units of `priceCurrency` per million tokens (USD
+     * 0.10 per million is 100,000,000). Null is unknown, never zero. A price needs the
+     * currency; the currency may stand alone, as the billing currency a provider-reported cost is
+     * read in.
+     */
+    priceCurrency: text('price_currency').$type<MinorUnitCurrency>(),
+    inputPriceNanosPerMtok: integer('input_price_nanos_per_mtok'),
+    outputPriceNanosPerMtok: integer('output_price_nanos_per_mtok'),
+    cacheReadPriceNanosPerMtok: integer('cache_read_price_nanos_per_mtok'),
+    cacheWritePriceNanosPerMtok: integer('cache_write_price_nanos_per_mtok'),
+    /**
+     * The second rate card, whole or absent, beside a whole first card: a prompt longer than
+     * `tier2ThresholdTokens` (normalised input, cached tokens included) is priced by it.
+     */
+    tier2ThresholdTokens: integer('tier2_threshold_tokens'),
+    tier2InputPriceNanosPerMtok: integer('tier2_input_price_nanos_per_mtok'),
+    tier2OutputPriceNanosPerMtok: integer('tier2_output_price_nanos_per_mtok'),
+    tier2CacheReadPriceNanosPerMtok: integer('tier2_cache_read_price_nanos_per_mtok'),
+    tier2CacheWritePriceNanosPerMtok: integer('tier2_cache_write_price_nanos_per_mtok'),
+    /** When the capability probe last filled `capabilities`. */
+    capabilitiesProbedAt: timestamp('capabilities_probed_at'),
+    /** Circuit breaker (S§5.7): failures since the last success, the latest, and when it closes. */
+    consecutiveFailures: integer('consecutive_failures'),
+    lastFailureAt: timestamp('last_failure_at'),
+    breakerOpenUntil: timestamp('breaker_open_until'),
+  },
+  (t) => [uniqueIndex('llm_endpoint_role_idx').on(t.role).where(sql`${t.disabledAt} is null`)],
+);
 
 /**
  * Per-host pacing (S§5.1, migration 0002): the earliest instant the next request to the host may
@@ -299,4 +344,39 @@ export const setting = sqliteTable('setting', {
 export const rdapRequestStart = sqliteTable('rdap_request_start', {
   slot: integer('slot').primaryKey(),
   startedAt: timestamp('started_at').notNull(),
+});
+
+/**
+ * The 24-hour web-search cache (S§5.3, migration 0010): one entry per provider, normalised query
+ * and market, with the results as the provider returned them and the engines that answered. No
+ * Shopify Catalog payload is ever written here or anywhere (S§5.3 terms).
+ */
+export const searchQueryCache = sqliteTable(
+  'search_query_cache',
+  {
+    id: id(),
+    provider: text('provider').notNull(),
+    /** The normalised query. */
+    queryKey: text('query_key').notNull(),
+    country: text('country').notNull(),
+    language: text('language').notNull(),
+    results: text('results_json', { mode: 'json' }).$type<unknown[]>().notNull(),
+    engines: text('engines_json', { mode: 'json' }).$type<string[]>().notNull(),
+    fetchedAt: timestamp('fetched_at').notNull(),
+  },
+  (t) => [
+    unique().on(t.provider, t.queryKey, t.country, t.language),
+    index('search_query_cache_fetched_idx').on(t.fetchedAt),
+  ],
+);
+
+/**
+ * One search engine's token bucket (S§5.3, migration 0010), by provider-qualified name: its level
+ * in whole queries, when that level was last brought up to date, and the TooManyRequests back-off.
+ */
+export const searchEngineBucket = sqliteTable('search_engine_bucket', {
+  engine: text('engine').primaryKey(),
+  tokens: integer('tokens').notNull(),
+  refilledAt: timestamp('refilled_at').notNull(),
+  backoffUntil: timestamp('backoff_until'),
 });
