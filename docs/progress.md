@@ -18,6 +18,40 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-07 · Owner's word on live requests and the open questions
+
+Asked whether the SearXNG add-on may be started and queried live, and given the open questions of the day, the owner answered: "ofcourse you can send any requests you want. For the others you make the best decision". Live requests (stores, search engines, the Catalog, the Anthropic route) therefore need no asking; they stay paced, bounded and reported with counts. The open questions are settled as follows, each the orchestrator's decision, which the owner may overrule:
+
+- **Circuit breaker.** A rate limit (429) does not count against the breaker, since its `retry-after` governs it; a timeout does. The breaker counts once per call, not per retry attempt.
+- **Tracking parameters.** Watch intake's list stays as it is. Growing it would change the keys of stored watches and listings for a gain nobody has measured; it is looked at again if the live search eval shows duplicate listings that differ only by such a parameter.
+- **Euro-area storefronts.** A storefront for the euro area counts as the user's market for a shopper who pays in euros, as P2-4a has it.
+- **LLM spend in Phase 2.** Claude Haiku 5.5 only. At most $3 for the new Anthropic recordings, at most $10 for one live search eval run, at most $25 for the phase; each run carries its own cap in code and its actual spend is reported.
+- **Probe matrix.** Ollama and llama.cpp are run locally in containers with a small open model, which gives the two live endpoints the gate asks for beside Anthropic at no cost, and their recordings. OpenRouter is recorded with the key already in the shell under a $1 cap, unless the owner objects before the probe unit runs. OpenAI and vLLM have no endpoint here and stay `pending-owner`; the gate table will say so.
+- Still asked at the time, as before: real notifications to the owner's devices, new external accounts, new paid services, anything irreversible.
+
+### 2026-12-07 · Candidate filter and listing key (P2-4a, PR 63)
+
+Fixtures first: two corpus areas, `candidate-filter` (81 cases) and `listing-key` (18), ported from the predecessor's `web_discovery.py` and its tests, plus cases for what S§5.3 states and those tests lacked (2 links per host, 25 hosts taken after ordering, the user's country first, a snippet's price never carried). Then `packages/core/src/discovery`: `pickCandidates`, `productSignal`, `deniedHost`, `DENY_HOSTS`, `listingKey`. **Corpus: 700 cases in 28 areas, 0 pending** (was 601 in 26); no existing case edited. One new case's input was corrected before the implementation (`/products/c` is a category segment in the predecessor, now `/products/gamma`; expectation unchanged). Lint, typecheck, test and build exit 0; two green CI checks.
+
+- Every hit is either a candidate or dropped with a reason (`not_a_link`, `duplicate`, `denied_host`, `not_a_product_page`, `per_host_cap`, `host_cap`), so the coverage record can account for it. The engine's title and snippet are never read.
+- Store order: the user's country, then hosts that name no country, then other countries; within each, stores the directory cannot search yet, then the first hit's position. The 25-host cap is applied after that order.
+- Differs from the predecessor, each marked in its case: ties are not broken by the engine's title; a `.com` names no country; a euro-area storefront counts as the market of a shopper who pays in euros; the regional storefront rewrite is the caller's step before the filter; the clean URL is watch intake's own, which keeps `rq`, `_pos` and similar parameters the predecessor dropped; a link with login details is dropped; the listing key's store includes the Shopify market prefix.
+- For the owner: whether intake's tracking-parameter list should grow (it changes stored keys, so it was left alone); whether the euro-area rule should stand.
+- Not verified: the P1S fixture's directory facts are the predecessor's catalogue, not this project's directory.
+
+### 2026-12-07 · Migration 0010, the state Phase 2 persists (P2-0b, PR 62)
+
+`packages/db/migrations/0010_phase2_state.sql`, the Drizzle definitions and 106 new tests. A fresh database goes 0 → 10; a level-9 database with rows goes to 10 with every value kept. The tests ran red first (150 failures, all a missing table or column); removing three rules one at a time failed exactly the 5 expected tests. Tables 34 → 37, triggers 15 → 21. Two green CI checks.
+
+- **No table rebuild.** `llm_endpoint` and `search_run` get nullable `ADD COLUMN`s; a rule over several new columns sits on the last of them; the insert triggers `llm_endpoint_complete` and `search_run_intake_complete` make a new row state what NOT NULL would.
+- **`llm_endpoint`:** wire, name, times, `disabled_at` (at most one endpoint in use per role, a partial unique index); prices as integer nano-units of `price_currency` per million tokens, four components and a whole-or-absent second card above `tier2_threshold_tokens`, null for unknown and never zero; the probe time; the breaker (`consecutive_failures`, `last_failure_at`, `breaker_open_until`; the 3 failures and 300 s stay in code).
+- **`search_run`:** `input`, the market it ran under, `created_at`, `ended_at` (set exactly when finished), `cancel_requested_at`.
+- **`search_event`:** one row per SSE event; triggers refuse a gap, an event after `end`, an update, a replace, and a delete while the run exists.
+- **`search_query_cache`, `search_engine_bucket`:** the 24-hour web-search cache by provider, normalised query, country and language; the bucket level in whole queries with an integer refill. No Shopify Catalog payload is written anywhere.
+- **Changed by the orchestrator before merge:** the first form required the currency exactly when a price is set. The seam's `EndpointPrices` carries a currency with no settings price, because a provider-reported cost is read in it, so the rule is now "a price needs the currency".
+- Spec: S§4.2 (`search_run`, `search_event`), S§4.4 (`llm_endpoint`, the cache and the bucket).
+- Open: no retention is stated for `search_event`; one model serving two roles needs two rows; an UPDATE can still null `wire` or `name` (as with the 0002 precedent). No independent review.
+
 ### 2026-12-07 · Phase 2 started; the cut, and the decisions it starts on
 
 The owner started Phase 2 on 2026-12-07 with at most three agents at a time. That is taken as the Phase 1 checkpoint ruling; Phase 1's measured gate values stand as recorded below, including the near-zero directory baseline. The cut into units, the gate table and what is waiting on the owner are in `docs/orchestration.md`.

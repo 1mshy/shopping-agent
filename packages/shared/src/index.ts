@@ -6,6 +6,7 @@ export * from './fetch.ts';
 export * from './health.ts';
 export * from './intent.ts';
 export * from './listing.ts';
+export * from './llm.ts';
 export * from './matching.ts';
 export * from './money.ts';
 export * from './notification.ts';
