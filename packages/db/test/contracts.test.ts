@@ -232,6 +232,12 @@ describe('round trip against the contracts in @agentic-dasher/shared', () => {
         coverage: [],
         result: { exact: [] },
         runId: 77,
+        input: 'sony wh-1000xm5 black',
+        country: 'CA',
+        currency: 'CAD',
+        language: 'en-CA',
+        createdAt: T0,
+        endedAt: T1,
       })
       .run();
     const [watch] = db.orm.select().from(schema.watch).all();
@@ -396,6 +402,11 @@ describe('save first (S§2.9) and unknown is a value (S§2.10)', () => {
         coverage: null,
         result: null,
         runId: null,
+        input: 'sony wh-1000xm5 black',
+        country: 'CA',
+        currency: 'CAD',
+        language: 'en-CA',
+        createdAt: T0,
       })
       .run();
     expect(db.orm.select().from(schema.searchRun).get()?.status).toBe('queued');

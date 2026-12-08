@@ -404,7 +404,121 @@ export const rows = {
     expiresAt: '2026-12-17T09:00:00.000Z',
     lastSeenAt: T1,
   } satisfies typeof schema.session.$inferInsert,
+  // Migration 0010.
+  /** The judge on Claude Haiku 5.5: two rate cards, the second above 100K prompt tokens. */
+  llmEndpoint: {
+    id: 1,
+    baseUrl: 'https://api.anthropic.com',
+    authEnc: null,
+    modelId: 'claude-haiku-5-5',
+    role: 'judge',
+    capabilities: { supportsTools: true, supportsJsonSchema: true },
+    wire: 'anthropic_messages',
+    name: 'Claude Haiku (judge)',
+    createdAt: T0,
+    updatedAt: T1,
+    disabledAt: null,
+    priceCurrency: 'USD',
+    inputPriceNanosPerMtok: 1_000_000_000,
+    outputPriceNanosPerMtok: 5_000_000_000,
+    cacheReadPriceNanosPerMtok: 100_000_000,
+    cacheWritePriceNanosPerMtok: 1_250_000_000,
+    tier2ThresholdTokens: 100_000,
+    tier2InputPriceNanosPerMtok: 2_000_000_000,
+    tier2OutputPriceNanosPerMtok: 7_500_000_000,
+    tier2CacheReadPriceNanosPerMtok: 200_000_000,
+    tier2CacheWritePriceNanosPerMtok: 2_500_000_000,
+    capabilitiesProbedAt: T0,
+    consecutiveFailures: 0,
+    lastFailureAt: null,
+    breakerOpenUntil: null,
+  } satisfies typeof schema.llmEndpoint.$inferInsert,
+  /** A fast search saved first (S§2.9), then run to its end under the CA market. */
+  searchRun: {
+    id: 1,
+    profileId: 1,
+    intent: searchIntent,
+    mode: 'fast',
+    budget: { maxSpend: { amountNanos: 30_000_000, currency: 'USD' } },
+    status: 'completed',
+    coverage: { sources: [] },
+    result: { exact: [] },
+    runId: 77,
+    input: 'sony wh-1000xm5 black',
+    country: 'CA',
+    currency: 'CAD',
+    language: 'en-CA',
+    createdAt: '2026-11-17T09:59:59.500Z',
+    endedAt: '2026-11-17T10:00:31.204Z',
+    cancelRequestedAt: null,
+  } satisfies typeof schema.searchRun.$inferInsert,
+  searchQueryCache: {
+    id: 1,
+    provider: 'searxng',
+    queryKey: 'sony wh-1000xm5',
+    country: 'CA',
+    language: 'en-CA',
+    results: [{ url: 'https://shop.example.ca/products/wh-1000xm5', engine: 'duckduckgo' }],
+    engines: ['duckduckgo', 'brave'],
+    fetchedAt: T0,
+  } satisfies typeof schema.searchQueryCache.$inferInsert,
+  searchEngineBucket: {
+    engine: 'searxng:duckduckgo',
+    tokens: 19,
+    refilledAt: T0,
+    backoffUntil: null,
+  } satisfies typeof schema.searchEngineBucket.$inferInsert,
 };
+
+/** The stream of rows.searchRun, as the log holds it: a block, a patch to it, and the end. */
+export const searchEvents = [
+  {
+    id: 1,
+    searchRunId: 1,
+    profileId: 1,
+    seq: 1,
+    event: 'block',
+    payload: {
+      blockId: 1,
+      block: { type: 'plan', mode: 'fast', intent: searchIntent, queries: ['sony wh-1000xm5'] },
+    },
+    createdAt: '2026-11-17T10:00:00.020Z',
+  },
+  {
+    id: 2,
+    searchRunId: 1,
+    profileId: 1,
+    seq: 2,
+    event: 'patch',
+    payload: { blockId: 1, ops: [{ op: 'add', path: '/queries/-', value: 'sony xm5 canada' }] },
+    createdAt: '2026-11-17T10:00:00.031Z',
+  },
+  {
+    id: 3,
+    searchRunId: 1,
+    profileId: 1,
+    seq: 3,
+    event: 'end',
+    payload: {
+      status: 'completed',
+      coverage: {
+        sources: [
+          {
+            kind: 'catalog',
+            enabled: true,
+            attempted: true,
+            completed: true,
+            walled: false,
+            timedOut: false,
+            foundUnverified: 1,
+            verified: 2,
+          },
+        ],
+      },
+    },
+    createdAt: '2026-11-17T10:00:31.204Z',
+  },
+] satisfies (typeof schema.searchEvent.$inferInsert)[];
 
 /** Profiles 1 and 2 and one row of every parent the contract tests point at. */
 export function seed(db: Database): void {
