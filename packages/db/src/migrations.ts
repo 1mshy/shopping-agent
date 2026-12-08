@@ -1095,8 +1095,9 @@ ALTER TABLE llm_endpoint ADD COLUMN disabled_at TEXT CHECK (
 -- tokens, so USD 0.10 per million tokens is 100000000 and a call's cost is computed exactly in
 -- integers, in the unit of the run's cost and spend cap (S§4.4). Input, output, cache read and cache
 -- write are priced apart. NULL is an unknown price, never zero (a free component is 0): a call that
--- needs it has an unknown cost unless the provider reports one. A price needs the currency, and the
--- currency is set only beside a price.
+-- needs it has an unknown cost unless the provider reports one. A price needs the currency. The
+-- currency may stand without a price: it is the endpoint's billing currency, and a cost the
+-- provider reports is read in it.
 ALTER TABLE llm_endpoint ADD COLUMN price_currency TEXT CHECK (
   price_currency IS NULL OR price_currency GLOB '[A-Z][A-Z][A-Z]'
 );
@@ -1137,11 +1138,12 @@ ALTER TABLE llm_endpoint ADD COLUMN tier2_cache_write_price_nanos_per_mtok INTEG
   tier2_cache_write_price_nanos_per_mtok IS NULL
   OR tier2_cache_write_price_nanos_per_mtok BETWEEN 0 AND 9007199254740991
 ) CONSTRAINT llm_endpoint_price_currency CHECK (
-  (price_currency IS NOT NULL) = (
-    input_price_nanos_per_mtok IS NOT NULL
-    OR output_price_nanos_per_mtok IS NOT NULL
-    OR cache_read_price_nanos_per_mtok IS NOT NULL
-    OR cache_write_price_nanos_per_mtok IS NOT NULL
+  price_currency IS NOT NULL
+  OR (
+    input_price_nanos_per_mtok IS NULL
+    AND output_price_nanos_per_mtok IS NULL
+    AND cache_read_price_nanos_per_mtok IS NULL
+    AND cache_write_price_nanos_per_mtok IS NULL
   )
 ) CONSTRAINT llm_endpoint_second_card CHECK (
   (tier2_threshold_tokens IS NULL) = (tier2_input_price_nanos_per_mtok IS NULL)

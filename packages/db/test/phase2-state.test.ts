@@ -139,6 +139,14 @@ describe('round trip (0010)', () => {
     ]);
   });
 
+  it('llm_endpoint: a billing currency stands without a settings price', () => {
+    // A provider that reports its own cost needs no settings price, and the cost is read in the
+    // endpoint's currency (S§5.7 Cost).
+    endpoint({ ...unpriced, priceCurrency: 'USD' })();
+    const [back] = db.orm.select().from(schema.llmEndpoint).all();
+    expect([back?.priceCurrency, back?.inputPriceNanosPerMtok]).toEqual(['USD', null]);
+  });
+
   it('llm_endpoint: the breaker opens after failures and closes on a success', () => {
     endpoint({})();
     const set = (s: Partial<EndpointRow>) =>
@@ -279,11 +287,6 @@ describe('rules SQL enforces (0010)', () => {
     [
       'a price without its currency',
       endpoint({ ...unpriced, inputPriceNanosPerMtok: 1 }),
-      /llm_endpoint_price_currency/,
-    ],
-    [
-      'a currency without a price',
-      endpoint({ ...unpriced, priceCurrency: 'USD' }),
       /llm_endpoint_price_currency/,
     ],
     [

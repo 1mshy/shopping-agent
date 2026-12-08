@@ -296,8 +296,9 @@ export const llmEndpoint = sqliteTable(
     disabledAt: timestamp('disabled_at'),
     /**
      * Settings prices (S§5.7 Cost): integer nano-units of `priceCurrency` per million tokens (USD
-     * 0.10 per million is 100,000,000). Null is unknown, never zero; the currency is set exactly
-     * when a price is.
+     * 0.10 per million is 100,000,000). Null is unknown, never zero. A price needs the
+     * currency; the currency may stand alone, as the billing currency a provider-reported cost is
+     * read in.
      */
     priceCurrency: text('price_currency').$type<MinorUnitCurrency>(),
     inputPriceNanosPerMtok: integer('input_price_nanos_per_mtok'),
