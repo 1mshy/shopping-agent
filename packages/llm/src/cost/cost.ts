@@ -1,0 +1,150 @@
+// Cost of a call (S§4.4, S§5.7): the provider's figure when it reports one, else the endpoint's
+// settings prices, else unknown, which has no amount and is never zero. Pure functions over exact
+// integers (BigInt): prices are nano-units per million tokens, so a cost is the sum of tokens ×
+// price over its parts, divided by one million and rounded up once. A spend cap is never
+// under-counted, and a cost is never a partial sum.
+import type { EndpointPriceCard, EndpointPrices, RunCost } from '@agentic-dasher/shared';
+import type { Usage } from '../seam/seam.ts';
+
+const PER_MILLION = 1_000_000n;
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+const UNKNOWN: RunCost = { source: 'none' };
+
+const isCount = (n: number) => Number.isSafeInteger(n) && n >= 0;
+
+/** Whole nano-units of a total in nano-units × tokens per million, rounded up; null past 2^53. */
+function ceilNanos(total: bigint): number | null {
+  const nanos = total / PER_MILLION + (total % PER_MILLION > 0n ? 1n : 0n);
+  return nanos <= MAX_SAFE ? Number(nanos) : null;
+}
+
+/** The card a prompt of `inputTokens` (normalised, cached included) is priced by. */
+function cardFor(prices: EndpointPrices, inputTokens: number): EndpointPriceCard {
+  const long = prices.longPrompt;
+  return long !== null && inputTokens > long.aboveInputTokens ? long.card : prices.standard;
+}
+
+/**
+ * A cache count as the card needs it. Where the card prices the count, an unreported one makes the
+ * cost unknown (undefined). Where it does not, an unreported count is 0: any such tokens are still
+ * in the input and charged at the input price.
+ */
+function cacheCount(count: number | null, price: number | null): number | undefined {
+  if (count !== null) return count;
+  return price === null ? 0 : undefined;
+}
+
+/**
+ * The cost of a call's usage at the endpoint's settings prices. Uncached input is input minus
+ * cache reads minus cache writes; reasoning is part of output and not charged again. Unknown when
+ * input or output was not reported, when a price is missing for a count above zero, when the card
+ * has no price at all, or when the counts contradict each other.
+ */
+export function costFromPrices(usage: Usage, prices: EndpointPrices): RunCost {
+  const input = usage['gen_ai.usage.input_tokens'];
+  const output = usage['gen_ai.usage.output_tokens'];
+  if (input === null || output === null) return UNKNOWN;
+  const card = cardFor(prices, input);
+  const priced = [
+    card.inputNanosPerMTok,
+    card.outputNanosPerMTok,
+    card.cacheReadNanosPerMTok,
+    card.cacheWriteNanosPerMTok,
+  ];
+  if (priced.every((p) => p === null)) return UNKNOWN;
+  const read = cacheCount(
+    usage['gen_ai.usage.cache_read.input_tokens'],
+    card.cacheReadNanosPerMTok,
+  );
+  const write = cacheCount(
+    usage['gen_ai.usage.cache_write.input_tokens'],
+    card.cacheWriteNanosPerMTok,
+  );
+  if (read === undefined || write === undefined) return UNKNOWN;
+  const parts: readonly [number, number | null][] = [
+    [input - read - write, card.inputNanosPerMTok],
+    [read, card.cacheReadNanosPerMTok],
+    [write, card.cacheWriteNanosPerMTok],
+    [output, card.outputNanosPerMTok],
+  ];
+  let total = 0n;
+  for (const [count, price] of parts) {
+    if (!isCount(count)) return UNKNOWN;
+    if (count === 0) continue;
+    if (price === null || !isCount(price)) return UNKNOWN;
+    total += BigInt(count) * BigInt(price);
+  }
+  const amountNanos = ceilNanos(total);
+  if (amountNanos === null) return UNKNOWN;
+  return { source: 'settings', amountNanos, currency: prices.currency };
+}
+
+/**
+ * A provider-reported cost from its decimal text, in nano-units: read exactly, never through a
+ * float, and rounded up past the ninth decimal. Accepts digits with an optional fraction and
+ * exponent (`0.000412`, `1.5e-5`); null for anything else, a negative, or past 2^53 nano-units.
+ */
+export function nanosFromDecimal(text: string): number | null {
+  const m = /^([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]{1,3}))?$/.exec(text);
+  if (m === null) return null;
+  const fraction = m[2] ?? '';
+  const digits = BigInt(`${m[1]}${fraction}`);
+  const shift = Number(m[3] ?? '0') - fraction.length + 9;
+  if (shift >= 0) {
+    const nanos = digits * 10n ** BigInt(shift);
+    return nanos <= MAX_SAFE ? Number(nanos) : null;
+  }
+  const divisor = 10n ** BigInt(-shift);
+  const nanos = digits / divisor + (digits % divisor > 0n ? 1n : 0n);
+  return nanos <= MAX_SAFE ? Number(nanos) : null;
+}
+
+/**
+ * A call's cost and its source (S§5.7): the provider's figure when it reports a readable one
+ * (taken to be in the prices' currency, the endpoint's billing currency), else the settings
+ * prices, else unknown.
+ */
+export function callCost(
+  usage: Usage,
+  providerCost: string | null,
+  prices: EndpointPrices,
+): RunCost {
+  const nanos = providerCost === null ? null : nanosFromDecimal(providerCost);
+  if (nanos !== null) return { source: 'provider', amountNanos: nanos, currency: prices.currency };
+  return costFromPrices(usage, prices);
+}
+
+/**
+ * The most a call can cost at the settings prices, to reserve against the spend cap before it is
+ * sent: every input token at the dearest input-side price (input, cache read, cache write) and
+ * every output token at the output price, on whichever card the prompt could be priced by. Unknown
+ * without an input or output price on such a card; a call whose real cost turns out unknown is
+ * then the harness's to account for.
+ */
+export function worstCaseCost(
+  prices: EndpointPrices,
+  maxInputTokens: number,
+  maxOutputTokens: number,
+): RunCost {
+  if (!isCount(maxInputTokens) || !isCount(maxOutputTokens)) return UNKNOWN;
+  const cards = [prices.standard];
+  if (prices.longPrompt !== null && maxInputTokens > prices.longPrompt.aboveInputTokens) {
+    cards.push(prices.longPrompt.card);
+  }
+  let worst = 0n;
+  for (const card of cards) {
+    const output = card.outputNanosPerMTok;
+    if (card.inputNanosPerMTok === null || output === null) return UNKNOWN;
+    const input = Math.max(
+      card.inputNanosPerMTok,
+      card.cacheReadNanosPerMTok ?? 0,
+      card.cacheWriteNanosPerMTok ?? 0,
+    );
+    if (!isCount(input) || !isCount(output)) return UNKNOWN;
+    const total = BigInt(maxInputTokens) * BigInt(input) + BigInt(maxOutputTokens) * BigInt(output);
+    if (total > worst) worst = total;
+  }
+  const amountNanos = ceilNanos(worst);
+  if (amountNanos === null) return UNKNOWN;
+  return { source: 'settings', amountNanos, currency: prices.currency };
+}

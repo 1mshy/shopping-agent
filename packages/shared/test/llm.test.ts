@@ -59,7 +59,7 @@ describe('EndpointCapabilities (S§5.7 probe record)', () => {
   });
 
   it('starts with every flag unknown, never false', () => {
-    const values = Object.values(UNKNOWN_CAPABILITIES);
+    const values: unknown[] = Object.values(UNKNOWN_CAPABILITIES);
     expect(values.filter((v) => v === 'no' || v === false)).toEqual([]);
     expect(values.every((v) => v === 'unknown' || v === null)).toBe(true);
   });
