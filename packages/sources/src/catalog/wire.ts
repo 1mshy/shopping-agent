@@ -1,0 +1,362 @@
+// The Global Catalog's wire (lab/catalog/SOURCES.md §1-§3): one JSON-RPC 2.0 `tools/call` of the
+// tool `search_catalog`, no MCP SDK and no handshake, and the reading of its reply. Pure: no clock,
+// no network. Reply text is data (S§2.7): it is parsed with the bounded reader and nothing in it
+// is evaluated; amounts are read from their digits and never pass through a float (S§2.2).
+import type { MinorUnitCurrency } from '@agentic-dasher/shared';
+import {
+  asArray,
+  asBoolean,
+  asObject,
+  asString,
+  getPath,
+  type JsonArray,
+  JsonNumber,
+  type JsonValue,
+  parseJson,
+} from '../platform/json.ts';
+import { CatalogLead, CatalogPriceHint } from './lead.ts';
+
+/** The endpoint ([CAT] table, [GC]). Fixed: a caller cannot point the adapter elsewhere. */
+export const CATALOG_ENDPOINT = 'https://catalog.shopify.com/api/ucp/mcp';
+
+/**
+ * The project's published agent profile (S§9 #3, decided 2026-11-23): jsDelivr's mirror of this
+ * repository pinned to the tag `agent-profile-v1`, served as `application/json` with
+ * `Cache-Control: public`. Overridable in settings; a profile change means a new tag.
+ */
+export const AGENT_PROFILE_URL =
+  'https://cdn.jsdelivr.net/gh/1mshy/shopping-agent@agent-profile-v1/lab/catalog/agent-profile.json';
+
+/** Results asked for in a fast search (S§5.6 step 2). */
+export const CATALOG_DEFAULT_LIMIT = 20;
+/** Shopify's maximum page size ([GC] pagination). */
+export const CATALOG_MAX_LIMIT = 50;
+/** The reply body cap: 50 products with their variants stay well under it. */
+export const CATALOG_MAX_BODY_BYTES = 2 * 1024 * 1024;
+/** The most leads one reply can give; offers past it are dropped and counted. */
+export const CATALOG_MAX_LEADS = 100;
+/** The longest query sent (the storefront search uses the same bound). */
+export const CATALOG_MAX_QUERY_LENGTH = 512;
+
+/** Headers of the request. MCP Streamable HTTP asks for both types in Accept ([MCP-T]). */
+export const CATALOG_REQUEST_HEADERS: readonly (readonly [string, string])[] = [
+  ['accept', 'application/json, text/event-stream'],
+  ['content-type', 'application/json'],
+];
+
+/**
+ * URL parameters taken off `readUrl` (never off `outboundUrl`): those [PP] documents as attribution
+ * on variant URLs, and any other `utm_` parameter.
+ */
+const ATTRIBUTION_PARAMS = new Set(['_gsid', 'shcgid', 'shclid']);
+const isAttribution = (name: string) => ATTRIBUTION_PARAMS.has(name) || name.startsWith('utm_');
+
+/** Why an offer of a reply was not made a lead. Each is counted, never silent. */
+export const CATALOG_DROP_REASONS = [
+  /** Priced in another currency than the one asked (S§5.3: dropped, counted). */
+  'other_currency',
+  /** No absolute https product link without credentials in it. */
+  'no_link',
+  /** No product title to match by. */
+  'no_title',
+  /** The same link as an earlier lead of the reply. */
+  'duplicate',
+  /** Past `CATALOG_MAX_LEADS`. */
+  'over_cap',
+  /** A product or variant that is not a JSON object. */
+  'malformed',
+] as const;
+export type CatalogDropReason = (typeof CATALOG_DROP_REASONS)[number];
+export type CatalogDropCounts = Readonly<Record<CatalogDropReason, number>>;
+
+export function noDrops(): Record<CatalogDropReason, number> {
+  return Object.fromEntries(CATALOG_DROP_REASONS.map((r) => [r, 0])) as Record<
+    CatalogDropReason,
+    number
+  >;
+}
+
+export interface CatalogQuery {
+  readonly query: string;
+  readonly country: string;
+  readonly currency: string;
+  readonly language: string;
+  readonly limit: number;
+}
+
+/**
+ * True for a profile URL Shopify could fetch: absolute https, a registered domain name, no
+ * credentials, no fragment ([UCP-OV] Hosting). Whether the host serves it right is Shopify's call.
+ */
+export function validProfileUrl(raw: string): boolean {
+  const url = typeof raw === 'string' ? URL.parse(raw) : null;
+  if (url === null || url.protocol !== 'https:' || url.username || url.password || url.hash)
+    return false;
+  const host = url.hostname.toLowerCase();
+  return host.includes('.') && !/^[\d.]+$/.test(host) && !host.startsWith('[');
+}
+
+/**
+ * The JSON-RPC body: `catalog.context` always carries the user's country, currency and language
+ * (S§2.3); the currency is only a hint and Shopify decides the presentment currency ([UCP-CAT]).
+ */
+export function catalogRequestBody(query: CatalogQuery, profileUrl: string): string {
+  return JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: {
+      name: 'search_catalog',
+      arguments: {
+        meta: { 'ucp-agent': { profile: profileUrl } },
+        catalog: {
+          query: query.query,
+          context: {
+            address_country: query.country,
+            currency: query.currency,
+            language: query.language,
+          },
+          pagination: { limit: query.limit },
+        },
+      },
+    },
+  });
+}
+
+/** What a reply says, before any lead is made of it. */
+export type CatalogReply =
+  | { readonly kind: 'products'; readonly products: JsonArray }
+  /** A JSON-RPC error: the code, the UCP code in `error.data.code`, and a retry hint if any. */
+  | {
+      readonly kind: 'rpc_error';
+      readonly rpcCode: number | null;
+      readonly ucpCode: string | null;
+      readonly message: string | null;
+      readonly retryAfterMs: number | null;
+    }
+  /** A result whose `ucp.status` is `error` (e.g. `capabilities_incompatible`, [UCP-OV]). */
+  | { readonly kind: 'ucp_error'; readonly ucpCode: string | null; readonly message: string | null }
+  | { readonly kind: 'invalid'; readonly detail: string };
+
+const MESSAGE_MAX = 200;
+const short = (text: string | null) => (text === null ? null : text.slice(0, MESSAGE_MAX));
+
+function parsed(text: string): JsonValue | null {
+  const read = parseJson(text, { maxLength: CATALOG_MAX_BODY_BYTES, maxValues: 1_000_000 });
+  return read.ok ? read.value : null;
+}
+
+function isReply(message: JsonValue | null): boolean {
+  const id = getPath(message, 'id');
+  return getPath(message, 'jsonrpc') === '2.0' && id instanceof JsonNumber && id.text === '1';
+}
+
+/** The one JSON-RPC reply (id 1) of a JSON or an SSE body; null when there is not exactly one. */
+function replyMessage(text: string, mime: string): JsonValue | null {
+  if (mime === 'application/json') {
+    const message = parsed(text);
+    return isReply(message) ? message : null;
+  }
+  if (mime !== 'text/event-stream') return null;
+  let reply: JsonValue | null = null;
+  for (const event of text.split(/\r?\n\r?\n/)) {
+    const data = event
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).replace(/^ /, ''))
+      .join('\n');
+    if (!data) continue;
+    const message = parsed(data);
+    if (!isReply(message)) continue;
+    if (reply) return null;
+    reply = message;
+  }
+  return reply;
+}
+
+function integerOf(value: JsonValue | undefined): number | null {
+  if (!(value instanceof JsonNumber) || !/^-?(?:0|[1-9]\d*)$/.test(value.text)) return null;
+  const n = Number(value.text);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/** Reads a reply body. Never throws. */
+export function readReply(text: string, contentType: string | null): CatalogReply {
+  if (text.length > CATALOG_MAX_BODY_BYTES) return { kind: 'invalid', detail: 'body over the cap' };
+  const mime = contentType?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  const message = replyMessage(text, mime);
+  if (message === null) {
+    return {
+      kind: 'invalid',
+      detail: `no JSON-RPC reply with id 1 in a ${mime || 'typeless'} body`,
+    };
+  }
+  const error = asObject(getPath(message, 'error'));
+  if (error !== null) {
+    const retrySeconds = integerOf(getPath(error, 'data', 'retry_after'));
+    return {
+      kind: 'rpc_error',
+      rpcCode: integerOf(getPath(error, 'code')),
+      ucpCode: asString(getPath(error, 'data', 'code')),
+      message: short(
+        asString(getPath(error, 'data', 'content')) ?? asString(getPath(error, 'message')),
+      ),
+      retryAfterMs: retrySeconds !== null && retrySeconds >= 0 ? retrySeconds * 1000 : null,
+    };
+  }
+  const result = asObject(getPath(message, 'result'));
+  if (result === null) return { kind: 'invalid', detail: 'no result' };
+  if (getPath(result, 'isError') === true) return { kind: 'invalid', detail: 'the tool failed' };
+  let payload = getPath(result, 'structuredContent');
+  if (payload === undefined) {
+    const block = (asArray(getPath(result, 'content')) ?? []).find(
+      (item) => getPath(item, 'type') === 'text',
+    );
+    payload = parsed(asString(getPath(block, 'text')) ?? '') ?? undefined;
+  }
+  if (getPath(payload, 'ucp', 'status') === 'error') {
+    const first = (asArray(getPath(payload, 'messages')) ?? []).find((m) => asObject(m) !== null);
+    return {
+      kind: 'ucp_error',
+      ucpCode: asString(getPath(first, 'code')),
+      message: short(asString(getPath(first, 'content'))),
+    };
+  }
+  const products = asArray(getPath(payload, 'products'));
+  return products === null
+    ? { kind: 'invalid', detail: 'no products array' }
+    : { kind: 'products', products };
+}
+
+/** UCP's discovery failure codes ([UCP-OV], [PROF]): each refuses every request alike. */
+const PROFILE_CODES = new Set([
+  'invalid_profile_url',
+  'version_unsupported',
+  'capabilities_incompatible',
+]);
+export const PROFILE_REJECTION_RPC_CODE = -32001;
+
+/** True for a code that says the agent profile itself was refused. */
+export function isProfileCode(code: string | null): boolean {
+  return code !== null && (code.startsWith('profile_') || PROFILE_CODES.has(code));
+}
+
+/** An absolute https link with no credentials, else null. */
+function linkOf(raw: string | null): URL | null {
+  const url = raw === null ? null : URL.parse(raw);
+  return url !== null && url.protocol === 'https:' && !url.username && !url.password ? url : null;
+}
+
+/** The link without attribution parameters or fragment: what the engine re-reads. */
+function readUrlOf(link: URL): string {
+  const url = new URL(link.href);
+  url.hash = '';
+  const names = [...new Set(url.searchParams.keys())].filter(isAttribution);
+  for (const name of names) url.searchParams.delete(name);
+  return url.href;
+}
+
+function optionsOf(row: JsonValue | null): Record<string, string> {
+  const options: Record<string, string> = Object.create(null);
+  for (const item of asArray(getPath(row, 'options')) ?? []) {
+    const name = asString(getPath(item, 'name'));
+    const label = asString(getPath(item, 'label')) ?? asString(getPath(item, 'value'));
+    if (name && label) options[name] = label;
+  }
+  return options;
+}
+
+/**
+ * Leads of a reply's products: one per offer (variant, or the product when it lists none), in the
+ * Catalog's order. An offer priced in another currency than `currency` is dropped and counted.
+ * The price hint is kept only for an integer amount in minor units that is a safe integer.
+ */
+export function leadsOf(
+  products: JsonArray,
+  currency: MinorUnitCurrency,
+  fetchedAt: number,
+): { leads: CatalogLead[]; dropped: Record<CatalogDropReason, number> } {
+  const dropped = noDrops();
+  const leads: CatalogLead[] = [];
+  const seen = new Set<string>();
+  for (const product of products) {
+    if (asObject(product) === null) {
+      dropped.malformed += 1;
+      continue;
+    }
+    const rows = asArray(getPath(product, 'variants'));
+    for (const row of rows?.length ? rows : [null]) {
+      if (row !== null && asObject(row) === null) {
+        dropped.malformed += 1;
+        continue;
+      }
+      const priceCurrency =
+        asString(getPath(row, 'price', 'currency')) ??
+        asString(getPath(product, 'price_range', 'min', 'currency'));
+      if (priceCurrency !== null && priceCurrency !== currency) {
+        dropped.other_currency += 1;
+        continue;
+      }
+      const outbound = asString(getPath(row, 'url')) ?? asString(getPath(product, 'url'));
+      const link = linkOf(outbound);
+      if (outbound === null || link === null) {
+        dropped.no_link += 1;
+        continue;
+      }
+      const title = asString(getPath(product, 'title'))?.trim();
+      if (!title) {
+        dropped.no_title += 1;
+        continue;
+      }
+      if (seen.has(outbound)) {
+        dropped.duplicate += 1;
+        continue;
+      }
+      if (leads.length >= CATALOG_MAX_LEADS) {
+        dropped.over_cap += 1;
+        continue;
+      }
+      seen.add(outbound);
+      const minor = integerOf(getPath(row, 'price', 'amount'));
+      const price =
+        minor !== null && minor >= 0 && asString(getPath(row, 'price', 'currency')) === currency
+          ? new CatalogPriceHint(
+              {
+                unverifiedMinor: minor,
+                currency,
+                available: asBoolean(getPath(row, 'availability', 'available')),
+              },
+              fetchedAt,
+            )
+          : null;
+      const seller = (key: string) => asString(getPath(row, 'seller', key));
+      leads.push(
+        new CatalogLead({
+          title,
+          variantTitle: asString(getPath(row, 'title'))?.trim() || null,
+          shop: {
+            name: seller('name'),
+            id: seller('id'),
+            domain: seller('domain'),
+            host: link.hostname.toLowerCase(),
+          },
+          readUrl: readUrlOf(link),
+          outboundUrl: outbound,
+          checkoutUrl: asString(getPath(row, 'checkout_url')),
+          identifiers: {
+            productId: asString(getPath(product, 'id')),
+            variantId: asString(getPath(row, 'id')),
+            brand: asString(getPath(product, 'brand')),
+            gtin: asString(getPath(row, 'gtin')),
+            mpn: asString(getPath(row, 'mpn')),
+            sku: asString(getPath(row, 'sku')),
+          },
+          options: optionsOf(row),
+          fetchedAt,
+          price,
+        }),
+      );
+    }
+  }
+  return { leads, dropped };
+}
