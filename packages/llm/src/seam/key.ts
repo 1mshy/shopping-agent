@@ -1,0 +1,82 @@
+// An endpoint's key as an opaque value (S§5.15): it prints, serialises and inspects as
+// [REDACTED], so it cannot reach a log, an error or a run record by accident. Only an adapter
+// calls reveal(), to put it on the wire.
+
+const REDACTED = '[REDACTED]';
+/** Shortest run of the key that `scrub` treats as a leak (as the wire recorder's leak check). */
+const LEAK_RUN = 8;
+
+const isWordChar = (ch: string | undefined) => ch !== undefined && /[A-Za-z0-9]/.test(ch);
+
+export class EndpointKey {
+  readonly #value: string;
+
+  constructor(value: string) {
+    this.#value = value;
+  }
+
+  /** The key itself. For the adapter's request headers only. */
+  reveal(): string {
+    return this.#value;
+  }
+
+  /**
+   * Whether two keys hold the same value. Compare keys with this: the value is a private field,
+   * which Vitest's `toEqual` (and any structural comparison) cannot see, so it calls any two keys
+   * equal.
+   */
+  equals(other: EndpointKey): boolean {
+    return this.#value === other.#value;
+  }
+
+  toString(): string {
+    return REDACTED;
+  }
+
+  toJSON(): string {
+    return REDACTED;
+  }
+
+  /**
+   * The text with the key replaced by [REDACTED]. A key of 8 characters or more is caught in
+   * every run of 8 or more of its characters (a masked echo such as `sk-...WXYZ` keeps fewer). A
+   * shorter key is caught only whole and not inside a longer word, since any shorter run would hit
+   * ordinary words: on a side where the key's own edge character is alphanumeric, the text beside
+   * it must not be, unless it is another copy of the key. Adapters pass every provider string
+   * through this before it goes into a failure.
+   */
+  scrub(text: string): string {
+    const key = this.#value;
+    if (key.length === 0) return text;
+    const hidden = new Array<boolean>(text.length).fill(false);
+    const bounded = (at: number, end: number) => {
+      const left =
+        !isWordChar(key[0]) || !isWordChar(text[at - 1]) || text.slice(at - key.length, at) === key;
+      const right =
+        !isWordChar(key[key.length - 1]) ||
+        !isWordChar(text[end]) ||
+        text.slice(end, end + key.length) === key;
+      return left && right;
+    };
+    const hide = (piece: string, wholeWord: boolean) => {
+      for (let at = text.indexOf(piece); at !== -1; at = text.indexOf(piece, at + 1)) {
+        const end = at + piece.length;
+        if (wholeWord && !bounded(at, end)) continue;
+        hidden.fill(true, at, end);
+      }
+    };
+    if (key.length < LEAK_RUN) hide(key, true);
+    else for (let i = 0; i + LEAK_RUN <= key.length; i++) hide(key.slice(i, i + LEAK_RUN), false);
+    let out = '';
+    for (let i = 0; i < text.length; i++) {
+      if (!hidden[i]) out += text[i];
+      else if (i === 0 || !hidden[i - 1]) out += REDACTED;
+    }
+    return out;
+  }
+}
+
+// Node's util.inspect (console.log, test output) asks for this symbol.
+Object.defineProperty(EndpointKey.prototype, Symbol.for('nodejs.util.inspect.custom'), {
+  value: () => REDACTED,
+});
