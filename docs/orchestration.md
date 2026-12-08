@@ -61,13 +61,11 @@ Decisions taken by the orchestrator at the start, which the owner may overrule:
 
 ### Waiting on the owner (Phase 2)
 
-- Endpoints for the five other servers of the probe matrix, or the word that the gate may rest on Anthropic plus recorded fixtures.
-- A go-ahead and a spend cap for the two new Anthropic recordings (a second Claude model that refuses a forced `tool_choice`; a multi-turn tool loop with thinking blocks) and for the live search eval. The memory of the cap is "$100 a month, kept far below", given for November.
-- Decisions #6 and #10, if the defaults above are not wanted.
-- A Tavily or Exa key if those providers are to be tested live; SearXNG needs none.
-- A go-ahead to start the SearXNG add-on locally and send a few live queries through it (refused to an agent by the permission check on 2026-12-07).
-- From P2-4a: whether watch intake's tracking-parameter list should grow (it changes the keys of stored watches and listings); whether a euro-area storefront counts as the user's market for any shopper who pays in euros.
-- From the seam review: `rate_limited` does not count against the circuit breaker and `timeout` does (the orchestrator's ruling; S§5.7 names neither).
+On 2026-12-07 the owner allowed live requests without asking and left the open questions to the orchestrator; the decisions are in the progress log of that day (breaker policy, tracking parameters, spend caps of $3 / $10 / $25, local Ollama and llama.cpp for the probe matrix, OpenRouter with the shell's key under $1 unless the owner objects).
+
+- Endpoints for OpenAI and vLLM, or the word that the probe-matrix gate may hold without them.
+- A Tavily or Exa key if those providers are to be tested live.
+- A person's check of the 37 held-out `exact` labels, if the identity-precision figure is to be more than "against model labels".
 
 ## Phase 1 run (ended 2026-12-02)
 

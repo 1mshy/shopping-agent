@@ -18,6 +18,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-07 · Owner's word on live requests and the open questions
+
+Asked whether the SearXNG add-on may be started and queried live, and given the open questions of the day, the owner answered: "ofcourse you can send any requests you want. For the others you make the best decision". Live requests (stores, search engines, the Catalog, the Anthropic route) therefore need no asking; they stay paced, bounded and reported with counts. The open questions are settled as follows, each the orchestrator's decision, which the owner may overrule:
+
+- **Circuit breaker.** A rate limit (429) does not count against the breaker, since its `retry-after` governs it; a timeout does. The breaker counts once per call, not per retry attempt.
+- **Tracking parameters.** Watch intake's list stays as it is. Growing it would change the keys of stored watches and listings for a gain nobody has measured; it is looked at again if the live search eval shows duplicate listings that differ only by such a parameter.
+- **Euro-area storefronts.** A storefront for the euro area counts as the user's market for a shopper who pays in euros, as P2-4a has it.
+- **LLM spend in Phase 2.** Claude Haiku 5.5 only. At most $3 for the new Anthropic recordings, at most $10 for one live search eval run, at most $25 for the phase; each run carries its own cap in code and its actual spend is reported.
+- **Probe matrix.** Ollama and llama.cpp are run locally in containers with a small open model, which gives the two live endpoints the gate asks for beside Anthropic at no cost, and their recordings. OpenRouter is recorded with the key already in the shell under a $1 cap, unless the owner objects before the probe unit runs. OpenAI and vLLM have no endpoint here and stay `pending-owner`; the gate table will say so.
+- Still asked at the time, as before: real notifications to the owner's devices, new external accounts, new paid services, anything irreversible.
+
 ### 2026-12-07 · Candidate filter and listing key (P2-4a, PR 63)
 
 Fixtures first: two corpus areas, `candidate-filter` (81 cases) and `listing-key` (18), ported from the predecessor's `web_discovery.py` and its tests, plus cases for what S§5.3 states and those tests lacked (2 links per host, 25 hosts taken after ordering, the user's country first, a snippet's price never carried). Then `packages/core/src/discovery`: `pickCandidates`, `productSignal`, `deniedHost`, `DENY_HOSTS`, `listingKey`. **Corpus: 700 cases in 28 areas, 0 pending** (was 601 in 26); no existing case edited. One new case's input was corrected before the implementation (`/products/c` is a category segment in the predecessor, now `/products/gamma`; expectation unchanged). Lint, typecheck, test and build exit 0; two green CI checks.
