@@ -8,7 +8,7 @@ const PREDECESSOR =
 
 export const area = defineArea<CandidateFilterCase>({
   id: 'candidate-filter',
-  status: 'pending',
+  status: 'implemented',
   sources: [
     PREDECESSOR,
     'pricewatch/src/pricewatch/web_discovery.py: DENY_HOSTS, _DENY_SUBDOMAINS, _PRODUCT_SEGMENTS, _EDITORIAL_WORDS, _DATED_PATH, _LISTING_SEGMENTS, _NOT_PAGES, _SKU_RUN (lines 84-171); clean_url, denied, product_signal, _names_something_else, store_country, _country_rank, pick_candidates (lines 189-463)',

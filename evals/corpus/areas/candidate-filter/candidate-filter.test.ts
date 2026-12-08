@@ -1,5 +1,11 @@
+import {
+  CANDIDATE_DROP_REASONS,
+  deniedHost as coreDeniedHost,
+  pickCandidates as corePickCandidates,
+  productSignal as coreProductSignal,
+} from '@agentic-dasher/core';
 import { expect, test } from 'vitest';
-import { corpusTests, notImplemented } from '../../harness.ts';
+import { corpusTests } from '../../harness.ts';
 import { area } from './area.ts';
 import {
   type CandidateFilterCase,
@@ -11,10 +17,13 @@ import {
   type ProductSignalOf,
 } from './contract.ts';
 
-// Phase 2 (P2-4a) replaces these stubs with the real functions and marks the area implemented.
-const productSignal: ProductSignalOf = () => notImplemented('productSignal');
-const deniedHost: DeniedHost = () => notImplemented('deniedHost');
-const pickCandidates: PickCandidates = () => notImplemented('pickCandidates');
+const productSignal: ProductSignalOf = coreProductSignal;
+const deniedHost: DeniedHost = coreDeniedHost;
+const pickCandidates: PickCandidates = corePickCandidates;
+
+test('candidate-filter: the drop reasons are the contract’s, in its order', () => {
+  expect(CANDIDATE_DROP_REASONS).toEqual(DROP_REASONS);
+});
 
 /** Throws on malformed case data, so a bad case fails instead of counting as pending. */
 function check(c: CandidateFilterCase): void {

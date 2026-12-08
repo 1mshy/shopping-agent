@@ -7,7 +7,7 @@ const PREDECESSOR =
 
 export const area = defineArea<ListingKeyCase>({
   id: 'listing-key',
-  status: 'pending',
+  status: 'implemented',
   sources: [
     PREDECESSOR,
     'pricewatch/src/pricewatch/web_discovery.py: clean_url, listing_key, result_key (lines 189-216); stores/base.py host_of',

@@ -490,7 +490,10 @@ export const pickCases: readonly CandidateFilterCase[] = [
       hits: [
         hit('https://shop.example/products/a'),
         hit('https://www.shop.example/products/b'),
-        hit('https://shop.example/products/c'),
+        // Corrected after the first commit: the input was /products/c, and "c" is a category
+        // segment (_LISTING_SEGMENTS), so that hit was no product page and never reached the cap.
+        // The predecessor gives the same stores for /products/gamma. The expectation is unchanged.
+        hit('https://shop.example/products/gamma'),
         hit('https://other.example/products/d'),
       ],
       query: P1S,
@@ -516,7 +519,9 @@ export const pickCases: readonly CandidateFilterCase[] = [
     },
     [
       spec('S§5.3 URL candidate filter ("≤2 links per host")'),
-      ranPick('returned shop.example [a, b] and other.example [d]; host_of strips "www."'),
+      ranPick(
+        'returned shop.example [a, b] and other.example [d] for both /products/c and /products/gamma; host_of strips "www."; product_signal(".../products/c") is None, product_signal(".../products/gamma") is "path"',
+      ),
     ],
   ),
   pick(
