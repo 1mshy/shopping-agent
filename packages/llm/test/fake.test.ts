@@ -70,6 +70,28 @@ describe('FakeAdapter', () => {
     expect(fake.calls[1]?.request.messages).toHaveLength(3);
   });
 
+  it('records a deep copy, so a message changed in place later does not change call 1', async () => {
+    const content: { type: 'text'; text: string }[] = [{ type: 'text', text: 'one' }];
+    const messages: Message[] = [{ role: 'user', content }];
+    const schema: Record<string, unknown> = { type: 'object' };
+    const tools = [{ name: 'finish', description: 'End.', inputSchema: schema, strict: true }];
+    const controller = new AbortController();
+    const fake = new FakeAdapter([{ reply: fakeReply('a') }]);
+    await fake.call(
+      endpoint,
+      request({ messages, tools: tools as WireRequest['tools'], signal: controller.signal }),
+    );
+    content.push({ type: 'text', text: 'two' });
+    schema.required = ['x'];
+    const recorded = fake.calls[0]?.request;
+    expect(recorded?.messages[0]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'one' }],
+    });
+    expect(recorded?.tools[0]?.inputSchema).toEqual({ type: 'object' });
+    expect(recorded?.signal).toBe(controller.signal);
+  });
+
   it('rejects a call past the end of its script', async () => {
     const fake = new FakeAdapter([]);
     await expect(fake.call(endpoint, request())).rejects.toThrow(/no scripted step/);

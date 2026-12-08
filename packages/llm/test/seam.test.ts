@@ -7,6 +7,7 @@ import {
   EndpointKey,
   effectiveEffort,
   failureKindForErrorType,
+  failureKindForResponse,
   failureKindForStatus,
   opaqueData,
   opaquePart,
@@ -338,5 +339,98 @@ describe('wire failures', () => {
       expect(parseRetryAfter(v, now), v).toBeNull();
     }
     expect(parseRetryAfter(null, now)).toBeNull();
+  });
+});
+
+describe('review round 2: failure kinds from a response', () => {
+  it('maps quota, key and context errors by type or code', () => {
+    expect(failureKindForErrorType('insufficient_quota')).toBe('auth');
+    expect(failureKindForErrorType('invalid_api_key')).toBe('auth');
+    expect(failureKindForErrorType('context_length_exceeded')).toBe('bad_request');
+  });
+
+  it('lets the status decide, except a 429 whose type or code means the endpoint is unusable', () => {
+    // OpenAI-compatible exhausted quota: 429, type and code insufficient_quota.
+    expect(failureKindForResponse(429, 'insufficient_quota', 'insufficient_quota')).toBe('auth');
+    expect(failureKindForResponse(429, 'requests', 'insufficient_quota')).toBe('auth');
+    expect(failureKindForResponse(429, 'insufficient_quota', null)).toBe('auth');
+    expect(failureKindForResponse(429, 'requests', 'rate_limit_exceeded')).toBe('rate_limited');
+    expect(failureKindForResponse(429, null, null)).toBe('rate_limited');
+    // The status decides otherwise, whatever the body says.
+    expect(failureKindForResponse(401, 'invalid_request_error', 'authentication_error')).toBe(
+      'auth',
+    );
+    expect(failureKindForResponse(400, 'invalid_request_error', 'context_length_exceeded')).toBe(
+      'bad_request',
+    );
+    expect(failureKindForResponse(529, 'overloaded_error', null)).toBe('overloaded');
+    expect(failureKindForResponse(500, 'insufficient_quota', null)).toBe('server_error');
+  });
+
+  it('reads an error inside a 2xx by its code, then its type', () => {
+    expect(failureKindForResponse(200, 'overloaded_error', null)).toBe('overloaded');
+    expect(failureKindForResponse(200, 'invalid_request_error', 'authentication_error')).toBe(
+      'auth',
+    );
+    expect(failureKindForResponse(200, null, null)).toBe('invalid_response');
+  });
+});
+
+describe('review round 2: retry-after dates', () => {
+  const now = Date.parse('2026-12-07T12:00:00.000Z');
+
+  function check(): void {
+    // IMF-fixdate, RFC 850 and asctime, all 10 s after now, all read as GMT.
+    expect(parseRetryAfter('Mon, 07 Dec 2026 12:00:10 GMT', now)).toBe(10_000);
+    expect(parseRetryAfter('Monday, 07-Dec-26 12:00:10 GMT', now)).toBe(10_000);
+    expect(parseRetryAfter('Mon Dec  7 12:00:10 2026', now)).toBe(10_000);
+    expect(parseRetryAfter('Thu Dec 17 12:00:10 2026', now)).toBe(10 * 86_400_000 + 10_000);
+    for (const v of [
+      'Mon, 2030',
+      'Mon, garbage 12',
+      'Mon, 07 Dec 2026 12:00:10 +0100',
+      'Mon, 07 Dec 2026 12:00:10 GMT+1',
+      'Mon, 7 Dec 2026 12:00:10 GMT',
+      'Mon, 31 Feb 2026 12:00:10 GMT',
+      'Mon, 07 Dec 2026 24:00:10 GMT',
+      'Monday, 07-Dec-2026 12:00:10 GMT',
+      'Mon Dec 7 12:00:10 2026',
+      '2026-12-07T12:00:10Z',
+    ]) {
+      expect(parseRetryAfter(v, now), v).toBeNull();
+    }
+  }
+
+  it('reads the three HTTP-date forms exactly and refuses anything else', () => {
+    check();
+  });
+
+  it('does the same in a time zone that is not UTC', () => {
+    const saved = process.env.TZ;
+    process.env.TZ = 'Asia/Kolkata';
+    try {
+      expect(new Date(now).getTimezoneOffset()).toBe(-330);
+      check();
+    } finally {
+      if (saved === undefined) delete process.env.TZ;
+      else process.env.TZ = saved;
+    }
+  });
+
+  it('reads a two-digit RFC 850 year as the nearest past or near-future century', () => {
+    // 99 would be 2099, more than 50 years ahead of 2026: it is 1999, long past.
+    expect(parseRetryAfter('Friday, 31-Dec-99 23:59:59 GMT', now)).toBe(0);
+  });
+});
+
+describe('review round 2: short-key scrub', () => {
+  it('catches an adjacent copy and a key whose edge is not alphanumeric', () => {
+    expect(new EndpointKey('abc1234').scrub('abc1234abc1234')).toBe('[REDACTED]');
+    expect(new EndpointKey('abc1234').scrub('k=abc1234abc1234;')).toBe('k=[REDACTED];');
+    expect(new EndpointKey('-abc').scrub('x-abc')).toBe('x[REDACTED]');
+    expect(new EndpointKey('abc-').scrub('abc-x')).toBe('[REDACTED]x');
+    // Still not inside a longer word.
+    expect(new EndpointKey('abc1234').scrub('xabc1234 abc12345')).toBe('xabc1234 abc12345');
+    expect(new EndpointKey('-abc').scrub('x-abcd')).toBe('x-abcd');
   });
 });

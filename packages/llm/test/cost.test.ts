@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   callCost,
   costFromPrices,
+  failedCallCost,
   nanosFromDecimal,
   type Usage,
   worstCaseCost,
@@ -341,5 +342,46 @@ describe('worstCaseCost: the reservation before a call', () => {
         }
       }
     }
+  });
+});
+
+describe('failedCallCost: settling a call that failed part way', () => {
+  // Reserved for at most 4,000 input and 512 output tokens:
+  // 4,000×125,000,000 + 512×500,000,000 = 756,000,000,000 → 756,000
+  const reservation = worstCaseCost(haiku, 4000, 512);
+
+  it('raises the output to the maximum: the tokens generated before the cut were billed', () => {
+    expect(reservation).toEqual(settings(756_000));
+    // A stream cut after message_start: 1,000 in, 1 out seen. Settled as 1,000 in, 512 out:
+    // 1,000×100,000,000 + 512×500,000,000 = 356,000,000,000 → 356,000
+    expect(failedCallCost(usage(1000, 0, 0, 1), haiku, 512, reservation)).toEqual(
+      settings(356_000),
+    );
+    // An unreported output count is raised the same way.
+    expect(failedCallCost(usage(1000, 0, 0, null), haiku, 512, reservation)).toEqual(
+      settings(356_000),
+    );
+  });
+
+  it('keeps an output count already above the maximum', () => {
+    // 1,000×100,000,000 + 600×500,000,000 = 400,000,000,000 → 400,000
+    expect(failedCallCost(usage(1000, 0, 0, 600), haiku, 512, reservation)).toEqual(
+      settings(400_000),
+    );
+  });
+
+  it('ignores a reasoning count, which the raised output includes', () => {
+    expect(failedCallCost(usage(1000, 0, 0, 1, 900), haiku, 512, reservation)).toEqual(
+      settings(356_000),
+    );
+  });
+
+  it('settles at the reservation with no usage', () => {
+    expect(failedCallCost(null, haiku, 512, reservation)).toEqual(reservation);
+  });
+
+  it('settles at the reservation when the usage leaves the cost unknown', () => {
+    expect(failedCallCost(usage(null, 0, 0, 1), haiku, 512, reservation)).toEqual(reservation);
+    expect(failedCallCost(usage(1000, 0, null, 1), haiku, 512, reservation)).toEqual(reservation);
   });
 });
