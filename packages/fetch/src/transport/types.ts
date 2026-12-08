@@ -2,6 +2,7 @@
 // swapped for `wreq-js` (S§3.3) by writing one more `HttpEngine`. The guard's seam
 // (`PinnedTransport`, guard/exchange.ts) is implemented once, in pinned.ts, on top of it.
 
+import type { GlobalCatalogSearch } from '../global-catalog.ts';
 import type { BodyResponse, GuardedNet } from '../guard/index.ts';
 import type { StoreCatalogSearch } from '../store-catalog.ts';
 
@@ -36,6 +37,8 @@ export function assertCallerHeaders(headers: HeaderList): void {
 /** One request to the engine, already pinned: the engine must use `proxyUrl` for it. */
 export interface EngineRequest {
   readonly catalogSearch?: StoreCatalogSearch;
+  /** The Global Catalog search: the engine POSTs `globalCatalogBody(url, it)`. */
+  readonly globalCatalogSearch?: GlobalCatalogSearch;
   readonly url: string;
   /** The pinning proxy (`socks5h://ticket:secret@127.0.0.1:port`); see socks-proxy.ts. */
   readonly proxyUrl: string;
@@ -75,6 +78,7 @@ export interface TransportResponse extends BodyResponse {
 /** What one guarded request needs from the transport for each of its hops. */
 export interface ExchangeContext {
   readonly catalogSearch?: StoreCatalogSearch;
+  readonly globalCatalogSearch?: GlobalCatalogSearch;
   /** Epoch milliseconds, on the clock the network was made with. */
   readonly deadline: number;
   readonly signal: AbortSignal;

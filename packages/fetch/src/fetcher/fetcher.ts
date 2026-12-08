@@ -21,6 +21,11 @@ import {
   type PolicyRefusalReason,
 } from '@agentic-dasher/shared';
 import type { CookieJars } from '../cookies/index.ts';
+import {
+  type GlobalCatalogSearch,
+  isGlobalCatalogEndpoint,
+  validGlobalCatalogSearch,
+} from '../global-catalog.ts';
 import { type OwnNetwork, parseTarget } from '../guard/index.ts';
 import {
   createPacer,
@@ -86,6 +91,11 @@ export interface FetcherDeps {
 
 export interface FetcherRequest {
   readonly catalogSearch?: StoreCatalogSearch;
+  /**
+   * Shopify's Global Catalog search (global-catalog.ts): with it, the request is the one POST
+   * packages/fetch builds from this value, to `GLOBAL_CATALOG_ENDPOINT` only, on the `api` rung.
+   */
+  readonly globalCatalogSearch?: GlobalCatalogSearch;
   /** Make each redirect a separate guarded, paced request (including its robots policy). */
   readonly redirect?: 'manual';
   /** Anonymous public metadata lookups do not send or retain cookies. */
@@ -170,6 +180,7 @@ function watched(network: HttpNetwork, beforeExchange: () => void): HttpNetwork 
 
 function pageRequestOf(request: {
   readonly catalogSearch?: StoreCatalogSearch;
+  readonly globalCatalogSearch?: GlobalCatalogSearch;
   readonly redirect?: 'manual';
   readonly credentials?: 'omit';
   readonly url: string;
@@ -192,6 +203,9 @@ function pageRequestOf(request: {
         ...base,
         rung: 'api',
         ...(request.catalogSearch ? { catalogSearch: request.catalogSearch } : {}),
+        ...(request.globalCatalogSearch
+          ? { globalCatalogSearch: request.globalCatalogSearch }
+          : {}),
       }
     : {
         ...base,
@@ -297,6 +311,14 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
           !validStoreCatalogSearch(request.catalogSearch))
       )
         throw new RangeError('Invalid storefront catalog search');
+      if (
+        request.globalCatalogSearch !== undefined &&
+        (rung !== 'api' ||
+          request.catalogSearch !== undefined ||
+          !isGlobalCatalogEndpoint(request.url) ||
+          !validGlobalCatalogSearch(request.globalCatalogSearch))
+      )
+        throw new RangeError('Invalid global catalog search');
       const pageRequest = pageRequestOf(request);
       const done = (
         outcome: FetchOutcome,
@@ -329,7 +351,9 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
         const robotsRequest = pageRequestOf({
           url: robotsUrl,
           rung: ROBOTS_RUNG,
-          ...(request.catalogSearch || request.credentials ? { credentials: 'omit' as const } : {}),
+          ...(request.catalogSearch || request.globalCatalogSearch || request.credentials
+            ? { credentials: 'omit' as const }
+            : {}),
           deadline,
           signal,
         });

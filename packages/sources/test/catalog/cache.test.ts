@@ -8,24 +8,61 @@ import {
   CatalogPriceHint,
   createCatalogSource,
 } from '../../src/index.ts';
-import { clock, product, scripted, searchReply, searchRequest, T0, ticket } from './fixtures.ts';
+import {
+  clock,
+  LINK_A,
+  product,
+  scripted,
+  searchReply,
+  searchRequest,
+  T0,
+  ticket,
+} from './fixtures.ts';
 
-const body = searchReply([product('a', 'Crew Sock', [{ amount: 1899, available: true }])]);
+const body = searchReply([
+  product('a', 'Crew Sock', [{ amount: 1899, available: true, url: LINK_A }]),
+]);
 
 function setup() {
   const c = clock();
-  const { transport, sent } = scripted({ body });
-  const source = createCatalogSource({ transport, now: c.now });
+  const { fetcher, sent } = scripted({ body });
+  const source = createCatalogSource({ fetcher, now: c.now });
   let n = 0;
   const search = (extra: Record<string, unknown> = {}) =>
     source.search(searchRequest(c.now(), extra), ticket(c.now(), `run-${++n}`));
-  return { c, sent, search };
+  return { c, sent, search, source };
 }
 
 function leadsOf(outcome: CatalogOutcome) {
   if (outcome.kind !== 'leads') throw new Error(`expected leads, got ${outcome.kind}`);
   return outcome.leads;
 }
+
+describe('the outbound link of a lead, by its opaque id', () => {
+  it('is the attributed link byte for byte while the 24-hour hold lasts, and null after', async () => {
+    const { c, search, source } = setup();
+    const [lead] = leadsOf(await search());
+    if (!lead) throw new Error('expected a lead');
+    expect(lead.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(source.outboundLink(lead.id)).toBe(LINK_A);
+    c.set(T0 + CATALOG_METADATA_HOLD_MS);
+    expect(source.outboundLink(lead.id)).toBe(LINK_A);
+    c.set(T0 + CATALOG_METADATA_HOLD_MS + 1);
+    expect(source.outboundLink(lead.id)).toBeNull();
+  });
+
+  it('keeps the id of a lead served again from the cache, and knows no other id', async () => {
+    const { c, search, source } = setup();
+    const [first] = leadsOf(await search());
+    c.set(T0 + CATALOG_PRICE_HOLD_MS + 1);
+    const [again] = leadsOf(await search());
+    expect(again?.id).toBe(first?.id);
+    expect(again?.price).toBeNull();
+    expect(source.outboundLink(again?.id ?? '')).toBe(LINK_A);
+    expect(source.outboundLink('00000000-0000-4000-8000-000000000000')).toBeNull();
+    expect(source.outboundLink(LINK_A)).toBeNull();
+  });
+});
 
 describe('the cache', () => {
   it('holds the lifetimes the terms allow', () => {
@@ -90,8 +127,8 @@ describe('the cache', () => {
 
   it('does not cache a failure', async () => {
     const c = clock();
-    const { transport, sent } = scripted({ status: 503, body: '' }, { body });
-    const source = createCatalogSource({ transport, now: c.now });
+    const { fetcher, sent } = scripted({ status: 503, body: '' }, { body });
+    const source = createCatalogSource({ fetcher, now: c.now });
     expect(await source.search(searchRequest(c.now()), ticket(c.now(), 'a'))).toMatchObject({
       kind: 'failed',
     });

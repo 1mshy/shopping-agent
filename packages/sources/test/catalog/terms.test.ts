@@ -86,10 +86,10 @@ describe('no Catalog payload is persisted', () => {
 
   it('refuses to serialise a lead, a list of leads, a price hint or an outcome holding them', async () => {
     const c = clock();
-    const { transport } = scripted({
+    const { fetcher } = scripted({
       body: searchReply([product('a', 'Crew Sock', [{ amount: 1899 }])]),
     });
-    const outcome = await createCatalogSource({ transport, now: c.now }).search(
+    const outcome = await createCatalogSource({ fetcher, now: c.now }).search(
       searchRequest(c.now()),
       ticket(c.now()),
     );
@@ -103,8 +103,8 @@ describe('no Catalog payload is persisted', () => {
 
   it('keeps a lead and its hint frozen', async () => {
     const c = clock();
-    const { transport } = scripted({ body: searchReply([product('a', 'Sock', [{}])]) });
-    const outcome = await createCatalogSource({ transport, now: c.now }).search(
+    const { fetcher } = scripted({ body: searchReply([product('a', 'Sock', [{}])]) });
+    const outcome = await createCatalogSource({ fetcher, now: c.now }).search(
       searchRequest(c.now()),
       ticket(c.now()),
     );

@@ -10,17 +10,18 @@ export {
   type CatalogShop,
 } from './lead.ts';
 export {
+  CATALOG_PROFILE_UNREACHABLE_PAUSE_MS,
   CATALOG_RATE_LIMIT_PAUSE_MS,
   type CatalogCoverage,
   type CatalogFailure,
-  type CatalogHttpRequest,
+  type CatalogFetcher,
+  type CatalogFetchRequest,
   type CatalogMarket,
   type CatalogOutcome,
   type CatalogSearchRequest,
   type CatalogSettingsError,
   type CatalogSource,
   type CatalogSourceConfig,
-  type CatalogTransport,
   catalogCoverageSource,
   createCatalogSource,
 } from './source.ts';

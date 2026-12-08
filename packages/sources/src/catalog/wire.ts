@@ -1,7 +1,9 @@
-// The Global Catalog's wire (lab/catalog/SOURCES.md §1-§3): one JSON-RPC 2.0 `tools/call` of the
-// tool `search_catalog`, no MCP SDK and no handshake, and the reading of its reply. Pure: no clock,
-// no network. Reply text is data (S§2.7): it is parsed with the bounded reader and nothing in it
+// The Global Catalog's wire (lab/catalog/SOURCES.md §1-§3): the value of one `search_catalog` call
+// (packages/fetch builds the JSON-RPC 2.0 `tools/call` from it, global-catalog.ts there; this
+// module builds no bytes that go on the wire), and the reading of its reply. Pure: no clock, no
+// network. Reply text is data (S§2.7): it is parsed with the bounded reader and nothing in it
 // is evaluated; amounts are read from their digits and never pass through a float (S§2.2).
+import type { GLOBAL_CATALOG_ENDPOINT, GlobalCatalogSearch } from '@agentic-dasher/fetch';
 import type { MinorUnitCurrency } from '@agentic-dasher/shared';
 import {
   asArray,
@@ -16,8 +18,12 @@ import {
 } from '../platform/json.ts';
 import { CatalogLead, CatalogPriceHint } from './lead.ts';
 
-/** The endpoint ([CAT] table, [GC]). Fixed: a caller cannot point the adapter elsewhere. */
-export const CATALOG_ENDPOINT = 'https://catalog.shopify.com/api/ucp/mcp';
+/**
+ * The endpoint ([CAT] table, [GC]): packages/fetch's `GLOBAL_CATALOG_ENDPOINT`, checked against
+ * its type (so the two cannot differ) without loading packages/fetch at run time.
+ */
+export const CATALOG_ENDPOINT: typeof GLOBAL_CATALOG_ENDPOINT =
+  'https://catalog.shopify.com/api/ucp/mcp';
 
 /**
  * The project's published agent profile (S§9 #3, decided 2026-11-23): jsDelivr's mirror of this
@@ -31,18 +37,12 @@ export const AGENT_PROFILE_URL =
 export const CATALOG_DEFAULT_LIMIT = 20;
 /** Shopify's maximum page size ([GC] pagination). */
 export const CATALOG_MAX_LIMIT = 50;
-/** The reply body cap: 50 products with their variants stay well under it. */
-export const CATALOG_MAX_BODY_BYTES = 2 * 1024 * 1024;
+/** The longest reply text read; packages/fetch's byte cap already holds replies under it. */
+const READ_MAX_LENGTH = 2 * 1024 * 1024;
 /** The most leads one reply can give; offers past it are dropped and counted. */
 export const CATALOG_MAX_LEADS = 100;
 /** The longest query sent (the storefront search uses the same bound). */
 export const CATALOG_MAX_QUERY_LENGTH = 512;
-
-/** Headers of the request. MCP Streamable HTTP asks for both types in Accept ([MCP-T]). */
-export const CATALOG_REQUEST_HEADERS: readonly (readonly [string, string])[] = [
-  ['accept', 'application/json, text/event-stream'],
-  ['content-type', 'application/json'],
-];
 
 /**
  * URL parameters taken off `readUrl` (never off `outboundUrl`): those [PP] documents as attribution
@@ -87,6 +87,8 @@ export interface CatalogQuery {
 /**
  * True for a profile URL Shopify could fetch: absolute https, a registered domain name, no
  * credentials, no fragment ([UCP-OV] Hosting). Whether the host serves it right is Shopify's call.
+ * The same rule as packages/fetch's `validProfileUrl`, kept here so this module loads nothing of
+ * packages/fetch at run time; a test pins that the two agree.
  */
 export function validProfileUrl(raw: string): boolean {
   const url = typeof raw === 'string' ? URL.parse(raw) : null;
@@ -97,30 +99,19 @@ export function validProfileUrl(raw: string): boolean {
 }
 
 /**
- * The JSON-RPC body: `catalog.context` always carries the user's country, currency and language
- * (S§2.3); the currency is only a hint and Shopify decides the presentment currency ([UCP-CAT]).
+ * The value packages/fetch builds the request from: `catalog.context` always carries the user's
+ * country, currency and language (S§2.3); the currency is only a hint and Shopify decides the
+ * presentment currency ([UCP-CAT]).
  */
-export function catalogRequestBody(query: CatalogQuery, profileUrl: string): string {
-  return JSON.stringify({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: {
-      name: 'search_catalog',
-      arguments: {
-        meta: { 'ucp-agent': { profile: profileUrl } },
-        catalog: {
-          query: query.query,
-          context: {
-            address_country: query.country,
-            currency: query.currency,
-            language: query.language,
-          },
-          pagination: { limit: query.limit },
-        },
-      },
-    },
-  });
+export function catalogSearchValue(query: CatalogQuery, profileUrl: string): GlobalCatalogSearch {
+  return {
+    query: query.query,
+    country: query.country,
+    currency: query.currency,
+    language: query.language,
+    limit: query.limit,
+    profileUrl,
+  };
 }
 
 /** What a reply says, before any lead is made of it. */
@@ -142,7 +133,7 @@ const MESSAGE_MAX = 200;
 const short = (text: string | null) => (text === null ? null : text.slice(0, MESSAGE_MAX));
 
 function parsed(text: string): JsonValue | null {
-  const read = parseJson(text, { maxLength: CATALOG_MAX_BODY_BYTES, maxValues: 1_000_000 });
+  const read = parseJson(text, { maxLength: READ_MAX_LENGTH, maxValues: 1_000_000 });
   return read.ok ? read.value : null;
 }
 
@@ -182,7 +173,7 @@ function integerOf(value: JsonValue | undefined): number | null {
 
 /** Reads a reply body. Never throws. */
 export function readReply(text: string, contentType: string | null): CatalogReply {
-  if (text.length > CATALOG_MAX_BODY_BYTES) return { kind: 'invalid', detail: 'body over the cap' };
+  if (text.length > READ_MAX_LENGTH) return { kind: 'invalid', detail: 'body over the cap' };
   const mime = contentType?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
   const message = replyMessage(text, mime);
   if (message === null) {
@@ -228,17 +219,23 @@ export function readReply(text: string, contentType: string | null): CatalogRepl
     : { kind: 'products', products };
 }
 
-/** UCP's discovery failure codes ([UCP-OV], [PROF]): each refuses every request alike. */
+/** UCP's discovery failure codes ([UCP-OV], [PROF]) that refuse every request alike. */
 const PROFILE_CODES = new Set([
   'invalid_profile_url',
   'version_unsupported',
   'capabilities_incompatible',
 ]);
 export const PROFILE_REJECTION_RPC_CODE = -32001;
+/** Shopify could not fetch the profile: temporary (a host outage), not a rejection (S§5.3). */
+export const PROFILE_UNREACHABLE = 'profile_unreachable';
 
 /** True for a code that says the agent profile itself was refused. */
 export function isProfileCode(code: string | null): boolean {
-  return code !== null && (code.startsWith('profile_') || PROFILE_CODES.has(code));
+  return (
+    code !== null &&
+    code !== PROFILE_UNREACHABLE &&
+    (code.startsWith('profile_') || PROFILE_CODES.has(code))
+  );
 }
 
 /** An absolute https link with no credentials, else null. */
@@ -332,6 +329,7 @@ export function leadsOf(
       const seller = (key: string) => asString(getPath(row, 'seller', key));
       leads.push(
         new CatalogLead({
+          id: crypto.randomUUID(),
           title,
           variantTitle: asString(getPath(row, 'title'))?.trim() || null,
           shop: {

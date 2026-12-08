@@ -1,14 +1,17 @@
 // Compile-time checks (tsc only): what the types refuse. Each `@ts-expect-error` fails the
 // typecheck if the line below it ever compiles.
 
+import type { Fetcher } from '@agentic-dasher/fetch';
 import type { Money, PriceObservation } from '@agentic-dasher/shared';
 import type { ListingRead } from '../../src/index.ts';
 import {
+  type CatalogFetchRequest,
   type CatalogLead,
   type CatalogPriceHint,
   type CatalogPriceReading,
   type CatalogSearchRequest,
   type CatalogSource,
+  type CatalogSourceConfig,
   UserSearchTicket,
 } from '../../src/index.ts';
 
@@ -60,4 +63,10 @@ void lead.sticker;
 // @ts-expect-error the currency is missing
 const q1: CatalogSearchRequest = { ...request, market: { country: 'CA', language: 'en-CA' } };
 
-void [m1, m2, o1, r1, v1, q1];
+// The project's fetcher is the transport as it is: no wrapper, no cast.
+declare const fetcher: Fetcher;
+const bound: CatalogSourceConfig = { fetcher };
+// @ts-expect-error the request names no method, headers or body: packages/fetch builds them
+const sneaky: CatalogFetchRequest = { ...({} as CatalogFetchRequest), body: '{}' };
+
+void [m1, m2, o1, r1, v1, q1, bound, sneaky];

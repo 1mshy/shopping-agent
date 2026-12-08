@@ -1,3 +1,9 @@
+import {
+  validProfileUrl as fetchValidProfileUrl,
+  GLOBAL_CATALOG_ENDPOINT,
+  globalCatalogBody,
+  validGlobalCatalogSearch,
+} from '@agentic-dasher/fetch';
 import { describe, expect, it } from 'vitest';
 import {
   AGENT_PROFILE_URL,
@@ -10,22 +16,40 @@ import { clock, product, scripted, searchReply, searchRequest, ticket } from './
 const ok = () => ({ body: searchReply([product('a', 'Sock', [{}])]) });
 
 describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
-  it('POSTs one tools/call of search_catalog with the market always explicit', async () => {
+  it('asks packages/fetch for one Global Catalog search with the market always explicit', async () => {
     const c = clock();
-    const { transport, sent } = scripted(ok());
-    const source = createCatalogSource({ transport, now: c.now });
+    const { fetcher, sent } = scripted(ok());
+    const source = createCatalogSource({ fetcher, now: c.now });
     const request = searchRequest(c.now(), { query: '  merino   wool socks ' });
     await source.search(request, ticket(c.now()));
     expect(sent).toHaveLength(1);
     const [call] = sent;
     expect(call?.url).toBe('https://catalog.shopify.com/api/ucp/mcp');
-    expect(call?.url).toBe(CATALOG_ENDPOINT);
-    expect(call?.method).toBe('POST');
-    expect(call?.headers).toEqual([
-      ['accept', 'application/json, text/event-stream'],
-      ['content-type', 'application/json'],
+    expect(CATALOG_ENDPOINT).toBe(GLOBAL_CATALOG_ENDPOINT);
+    if (call === undefined) throw new Error('no request');
+    // A value, never a method, a header or a body: packages/fetch builds those.
+    expect(Object.keys(call ?? {}).sort()).toEqual([
+      'deadline',
+      'globalCatalogSearch',
+      'pageKind',
+      'rung',
+      'signal',
+      'url',
     ]);
-    expect(JSON.parse(call?.body ?? '')).toEqual({
+    expect(call).toMatchObject({ rung: 'api', pageKind: 'api', deadline: request.deadline });
+    expect(call?.globalCatalogSearch).toEqual({
+      query: 'merino wool socks',
+      country: 'CA',
+      currency: 'CAD',
+      language: 'en-CA',
+      limit: 20,
+      profileUrl: AGENT_PROFILE_URL,
+    });
+    expect(validGlobalCatalogSearch(call?.globalCatalogSearch)).toBe(true);
+    // The body packages/fetch builds from it is the documented one ([GC]).
+    expect(
+      JSON.parse(globalCatalogBody(GLOBAL_CATALOG_ENDPOINT, call.globalCatalogSearch)),
+    ).toEqual({
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
@@ -41,8 +65,6 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
         },
       },
     });
-    expect(call?.deadline).toBe(request.deadline);
-    expect(call?.headers.some(([name]) => name === 'authorization')).toBe(false);
   });
 
   it('sends the published profile by default and the configured one when set', async () => {
@@ -51,26 +73,46 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
     );
     const c = clock();
     const own = 'https://profiles.agentic-dasher.test/agent-profile.json';
-    const { transport, sent } = scripted(ok());
-    await createCatalogSource({ transport, now: c.now, profileUrl: own }).search(
+    const { fetcher, sent } = scripted(ok());
+    await createCatalogSource({ fetcher, now: c.now, profileUrl: own }).search(
       searchRequest(c.now(), {
         market: { country: 'DE', currency: 'EUR', language: 'de' },
         limit: 5,
       }),
       ticket(c.now()),
     );
-    const args = JSON.parse(sent[0]?.body ?? '').params.arguments;
-    expect(args.meta['ucp-agent'].profile).toBe(own);
-    expect(args.catalog.context).toEqual({
-      address_country: 'DE',
+    expect(sent[0]?.globalCatalogSearch).toMatchObject({
+      country: 'DE',
       currency: 'EUR',
       language: 'de',
+      limit: 5,
+      profileUrl: own,
     });
-    expect(args.catalog.pagination).toEqual({ limit: 5 });
+  });
+
+  it('keeps the same profile-URL rule as packages/fetch', () => {
+    for (const raw of [
+      AGENT_PROFILE_URL,
+      'https://profiles.agentic-dasher.test/agent-profile.json',
+      'http://cdn.jsdelivr.net/agent-profile.json',
+      'https://user:pw@cdn.jsdelivr.net/p.json',
+      'https://user@cdn.jsdelivr.net/p.json',
+      'https://127.0.0.1/p.json',
+      'https://[::1]/p.json',
+      'https://localhost/p.json',
+      'https://cdn.jsdelivr.net/p.json#frag',
+      'https://cdn.jsdelivr.net:8443/p.json',
+      'ftp://cdn.jsdelivr.net/p.json',
+      '/relative/p.json',
+      'not a url',
+      '',
+    ]) {
+      expect(validProfileUrl(raw), raw).toBe(fetchValidProfileUrl(raw));
+    }
   });
 
   it('refuses a profile URL Shopify could not fetch when the source is made', () => {
-    const { transport } = scripted();
+    const { fetcher } = scripted();
     for (const bad of [
       'http://cdn.jsdelivr.net/agent-profile.json',
       'https://user:pw@cdn.jsdelivr.net/p.json',
@@ -79,7 +121,7 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
       'not a url',
     ]) {
       expect(validProfileUrl(bad)).toBe(false);
-      expect(() => createCatalogSource({ transport, profileUrl: bad })).toThrow(RangeError);
+      expect(() => createCatalogSource({ fetcher, profileUrl: bad })).toThrow(RangeError);
     }
     expect(validProfileUrl(AGENT_PROFILE_URL)).toBe(true);
   });
@@ -94,8 +136,8 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
     ['a limit of 0', { limit: 0 }],
   ])('makes no request for %s and says why', async (_, extra) => {
     const c = clock();
-    const { transport, sent } = scripted(ok());
-    const outcome = await createCatalogSource({ transport, now: c.now }).search(
+    const { fetcher, sent } = scripted(ok());
+    const outcome = await createCatalogSource({ fetcher, now: c.now }).search(
       searchRequest(c.now(), extra) as never,
       ticket(c.now()),
     );
@@ -109,9 +151,9 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
 
   it('hands the transport a signal that fires when the caller cancels', async () => {
     const c = clock();
-    const { transport, sent } = scripted({ hang: true });
+    const { fetcher, sent } = scripted({ hang: true });
     const controller = new AbortController();
-    const pending = createCatalogSource({ transport, now: c.now }).search(
+    const pending = createCatalogSource({ fetcher, now: c.now }).search(
       searchRequest(c.now(), { signal: controller.signal }),
       ticket(c.now()),
     );

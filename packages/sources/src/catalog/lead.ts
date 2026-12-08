@@ -82,6 +82,7 @@ export interface CatalogIdentifiers {
 }
 
 export interface CatalogLeadFields {
+  readonly id: string;
   readonly title: string;
   readonly variantTitle: string | null;
   readonly shop: CatalogShop;
@@ -102,6 +103,12 @@ export class CatalogLead {
   readonly source = 'shopify_global_catalog';
   /** A lead is never verified (S§8): only a read at the shop is. */
   readonly verified = false;
+  /**
+   * Opaque, random, and meaningful only to the source that made the lead: the search stream names
+   * a lead by it, and `CatalogSource.outboundLink(id)` gives its attributed link at click time
+   * while the 24-hour hold lasts.
+   */
+  readonly id: string;
   readonly title: string;
   readonly variantTitle: string | null;
   readonly shop: CatalogShop;
@@ -127,6 +134,7 @@ export class CatalogLead {
   readonly price: CatalogPriceHint | null;
 
   constructor(fields: CatalogLeadFields) {
+    this.id = fields.id;
     this.title = fields.title;
     this.variantTitle = fields.variantTitle;
     this.shop = Object.freeze({ ...fields.shop });

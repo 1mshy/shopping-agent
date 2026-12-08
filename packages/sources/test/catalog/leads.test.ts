@@ -16,8 +16,8 @@ import {
 
 async function answer(products: string[], extra: Record<string, unknown> = {}) {
   const c = clock();
-  const { transport } = scripted({ body: searchReply(products) });
-  return createCatalogSource({ transport, now: c.now }).search(
+  const { fetcher } = scripted({ body: searchReply(products) });
+  return createCatalogSource({ fetcher, now: c.now }).search(
     searchRequest(c.now(), extra),
     ticket(c.now()),
   );

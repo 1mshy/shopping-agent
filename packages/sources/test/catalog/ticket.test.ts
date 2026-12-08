@@ -56,8 +56,8 @@ describe('the job-path refusal', () => {
     ['an object made from its prototype', Object.create(UserSearchTicket.prototype)],
   ])('makes no request with %s', async (_, forged) => {
     const c = clock();
-    const { transport, sent } = scripted({ body });
-    const outcome = await createCatalogSource({ transport, now: c.now }).search(
+    const { fetcher, sent } = scripted({ body });
+    const outcome = await createCatalogSource({ fetcher, now: c.now }).search(
       searchRequest(c.now()),
       forged as UserSearchTicket,
     );
@@ -71,8 +71,8 @@ describe('the job-path refusal', () => {
 
   it("refuses a ticket once its search's deadline has passed", async () => {
     const c = clock();
-    const { transport, sent } = scripted({ body });
-    const source = createCatalogSource({ transport, now: c.now });
+    const { fetcher, sent } = scripted({ body });
+    const source = createCatalogSource({ fetcher, now: c.now });
     const t = ticket(c.now());
     c.set(t.deadline);
     expect(await source.search(searchRequest(c.now()), t)).toMatchObject({
@@ -85,8 +85,8 @@ describe('the job-path refusal', () => {
 
   it(`allows ${CATALOG_CALLS_PER_TICKET} searches per ticket, cached or not, and no more`, async () => {
     const c = clock();
-    const { transport, sent } = scripted({ body });
-    const source = createCatalogSource({ transport, now: c.now });
+    const { fetcher, sent } = scripted({ body });
+    const source = createCatalogSource({ fetcher, now: c.now });
     const t = ticket(c.now());
     for (let i = 0; i < CATALOG_CALLS_PER_TICKET; i++) {
       expect(await source.search(searchRequest(c.now(), { query: `q${i}` }), t)).toMatchObject({

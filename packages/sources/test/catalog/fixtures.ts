@@ -5,7 +5,7 @@
 // offer in ten in another currency). Not recordings: no Catalog answer is in this repository.
 import type { PageResult } from '@agentic-dasher/fetch';
 import type { FetchOutcome } from '@agentic-dasher/shared';
-import type { CatalogHttpRequest, CatalogTransport } from '../../src/index.ts';
+import type { CatalogFetcher, CatalogFetchRequest } from '../../src/index.ts';
 import { UserSearchTicket } from '../../src/index.ts';
 
 export const T0 = Date.UTC(2026, 11, 7, 12, 0, 0);
@@ -148,13 +148,13 @@ function outcomeFor(status: number, retryAfterMs: number | null): FetchOutcome {
   return { kind: 'network_error', rung: 'api', code: `HTTP_${status}` };
 }
 
-/** A transport that answers from a script, records every request and reaches no network. */
+/** A fetcher that answers from a script, records every request and reaches no network. */
 export function scripted(...scripts: Script[]): {
-  transport: CatalogTransport;
-  sent: CatalogHttpRequest[];
+  fetcher: CatalogFetcher;
+  sent: CatalogFetchRequest[];
 } {
-  const sent: CatalogHttpRequest[] = [];
-  const transport: CatalogTransport = async (request) => {
+  const sent: CatalogFetchRequest[] = [];
+  const get = async (request: CatalogFetchRequest): Promise<PageResult> => {
     sent.push(request);
     const script = scripts[Math.min(sent.length - 1, scripts.length - 1)] ?? {};
     if (script.throws) throw new Error('scripted transport failure');
@@ -186,7 +186,7 @@ export function scripted(...scripts: Script[]): {
       },
     };
   };
-  return { transport, sent };
+  return { fetcher: { get }, sent };
 }
 
 /** A ticket for a fast search that ends a minute after `now`. */

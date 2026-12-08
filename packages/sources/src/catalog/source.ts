@@ -1,9 +1,10 @@
 // The Shopify Global Catalog adapter (S§5.3): a switchable lead source for user-initiated searches
-// only, called once per fast search (S§5.6 step 2). It speaks plain JSON-RPC 2.0 to
-// `catalog.shopify.com/api/ucp/mcp` through the transport it is given, and it enforces Shopify's
-// terms in code:
+// only, called once per fast search (S§5.6 step 2). It asks the project's fetcher for packages/
+// fetch's Global Catalog operation (global-catalog.ts there): it hands over a validated value and
+// packages/fetch builds the one JSON-RPC POST to `catalog.shopify.com/api/ucp/mcp`, through the
+// guard, pacing and the wall classifier. It enforces Shopify's terms in code:
 //   - price and availability held at most 10 minutes, other metadata at most 24 hours (cache.ts,
-//     and `CatalogPriceHint.at`);
+//     `CatalogPriceHint.at`, and the outbound-link lookup below);
 //   - no Catalog payload persisted: this module imports no database, file or storage module, and a
 //     lead or a price hint refuses to be serialised (lead.ts);
 //   - attribution kept intact: a lead's `outboundUrl` and `checkoutUrl` are the Catalog's strings,
@@ -18,7 +19,7 @@
 import type {
   ABORT_CODE as FetchAbortCode,
   TIMEOUT_CODE as FetchTimeoutCode,
-  HeaderList,
+  GlobalCatalogSearch,
   PageResult,
 } from '@agentic-dasher/fetch';
 import {
@@ -28,23 +29,22 @@ import {
   MinorUnitCurrency,
 } from '@agentic-dasher/shared';
 import { type CatalogCache, createCatalogCache } from './cache.ts';
-import type { CatalogLead } from './lead.ts';
+import { CATALOG_METADATA_HOLD_MS, type CatalogLead } from './lead.ts';
 import { spendTicket, type TicketRefusal, type UserSearchTicket } from './ticket.ts';
 import {
   AGENT_PROFILE_URL,
   CATALOG_DEFAULT_LIMIT,
   CATALOG_ENDPOINT,
-  CATALOG_MAX_BODY_BYTES,
   CATALOG_MAX_LIMIT,
   CATALOG_MAX_QUERY_LENGTH,
-  CATALOG_REQUEST_HEADERS,
   type CatalogDropCounts,
   type CatalogQuery,
-  catalogRequestBody,
+  catalogSearchValue,
   isProfileCode,
   leadsOf,
   noDrops,
   PROFILE_REJECTION_RPC_CODE,
+  PROFILE_UNREACHABLE,
   readReply,
   validProfileUrl,
 } from './wire.ts';
@@ -56,31 +56,39 @@ const ABORT_CODE: typeof FetchAbortCode = 'ABORT_ERR';
 
 /** How long the source rests after a 429 that named no Retry-After. */
 export const CATALOG_RATE_LIMIT_PAUSE_MS = 60 * 1000;
+/** How long the source rests after Shopify could not fetch the profile (temporary, S§5.3). */
+export const CATALOG_PROFILE_UNREACHABLE_PAUSE_MS = 10 * 60 * 1000;
+/** Outbound links held for `outboundLink` at once (200 searches of 100 leads); oldest go first. */
+const MAX_LINKS = 20_000;
 
-/** The one request the adapter makes. Always a POST of `body` to `CATALOG_ENDPOINT`. */
-export interface CatalogHttpRequest {
+/**
+ * The one request the adapter makes: packages/fetch's Global Catalog operation, a subset of its
+ * `FetcherRequest`. packages/fetch builds the method, headers and body from `globalCatalogSearch`.
+ */
+export interface CatalogFetchRequest {
   readonly url: typeof CATALOG_ENDPOINT;
-  readonly method: 'POST';
-  readonly headers: HeaderList;
-  readonly body: string;
-  /** Epoch milliseconds on the source's clock: the request ends by then. */
+  readonly rung: 'api';
+  readonly pageKind: 'api';
+  readonly globalCatalogSearch: GlobalCatalogSearch;
+  /** Epoch milliseconds on the fetcher's clock: the request ends by then. */
   readonly deadline: number;
   /** Fires when the caller cancels or the deadline comes. */
   readonly signal: AbortSignal;
-  readonly maxBodyBytes: number;
 }
 
 /**
- * The transport door: one guarded request, answered as packages/fetch answers every request (a
- * typed `FetchOutcome`, and what was read whatever the outcome). It must not follow redirects.
+ * What the adapter needs of the project's fetcher (`createFetcher` in packages/fetch): its `get`.
+ * A `Fetcher` is one; a test may script it.
  */
-export type CatalogTransport = (request: CatalogHttpRequest) => Promise<PageResult>;
+export interface CatalogFetcher {
+  get(request: CatalogFetchRequest): Promise<PageResult>;
+}
 
 export interface CatalogSourceConfig {
-  readonly transport: CatalogTransport;
+  readonly fetcher: CatalogFetcher;
   /** The agent-profile URL (a setting); `AGENT_PROFILE_URL` when absent. */
   readonly profileUrl?: string;
-  /** Epoch milliseconds; the clock of deadlines, tickets and the cache. */
+  /** Epoch milliseconds: the clock of deadlines, tickets, rests and the cache. Use the fetcher's. */
   readonly now?: () => number;
 }
 
@@ -136,12 +144,17 @@ export type CatalogFailure =
   | 'invalid_request'
   /** The transport could not reach Shopify (`detail` carries its code). */
   | 'network'
-  /** The guarded fetcher refused the request (budget, host limit, the guard). */
+  /** The guarded fetcher refused the request (budget, host limit, robots, the guard). */
   | 'refused_by_policy'
   /** A wall in front of the endpoint. */
   | 'walled'
   /** A status that is not 2xx with no JSON-RPC reason. */
   | 'http'
+  /**
+   * Shopify could not fetch the agent profile (`profile_unreachable`): temporary, so not a
+   * settings error. The source rests `CATALOG_PROFILE_UNREACHABLE_PAUSE_MS`, then asks again.
+   */
+  | 'profile_unreachable'
   /** A JSON-RPC or UCP error that is not a profile rejection or a rate limit. */
   | 'catalog_error'
   /** A reply that is not the documented shape. */
@@ -193,6 +206,13 @@ export interface CatalogSource {
    * The ticket is spent by one call (see ticket.ts).
    */
   search(request: CatalogSearchRequest, ticket: UserSearchTicket): Promise<CatalogOutcome>;
+  /**
+   * The attributed outbound link of a lead this source returned, by its opaque `id`, byte for
+   * byte, while the 24-hour metadata hold lasts (`CATALOG_METADATA_HOLD_MS` after the Catalog
+   * answered); null afterwards or for an id it never made. For resolving a click: the search
+   * stream itself carries no Catalog-derived field.
+   */
+  outboundLink(leadId: string): string | null;
 }
 
 const NO_DROPS: CatalogDropCounts = Object.freeze(noDrops());
@@ -288,12 +308,12 @@ type Settled =
   | { readonly kind: 'cancelled' };
 
 /**
- * Runs the transport under the deadline and the caller's signal: whatever the transport does, the
- * call ends by the deadline or at the cancel, and the transport's own signal fires then too.
+ * Runs the fetcher under the deadline and the caller's signal: whatever it does, the call ends by
+ * the deadline or at the cancel, and the request's own signal fires then too.
  */
 async function exchange(
-  transport: CatalogTransport,
-  request: Omit<CatalogHttpRequest, 'signal'>,
+  fetcher: CatalogFetcher,
+  request: Omit<CatalogFetchRequest, 'signal'>,
   signal: AbortSignal,
   now: () => number,
 ): Promise<Settled> {
@@ -315,7 +335,7 @@ async function exchange(
     signal.addEventListener('abort', onAbort, { once: true });
   });
   const work = Promise.resolve()
-    .then(() => transport({ ...request, signal: controller.signal }))
+    .then(() => fetcher.get({ ...request, signal: controller.signal }))
     .then(
       (result): Settled => ({ kind: 'result', result }),
       (error: unknown): Settled => ({ kind: 'threw', error }),
@@ -335,12 +355,32 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSource 
       'the agent-profile URL must be an absolute https URL on a domain name, without credentials',
     );
   }
-  if (typeof config.transport !== 'function') throw new TypeError('a transport is required');
-  const { transport } = config;
+  const { fetcher } = config;
+  if (typeof fetcher?.get !== 'function') throw new TypeError('a fetcher is required');
   const now = config.now ?? Date.now;
   const cache: CatalogCache = createCatalogCache(now);
+  const links = new Map<string, { readonly url: string; readonly fetchedAt: number }>();
   let pausedUntil = 0;
+  let unreachableUntil = 0;
   let rejected: CatalogSettingsError | null = null;
+
+  /** Forgets every link past its 24 hours at `at` (insertion order is fetch order). */
+  function expireLinks(at: number): void {
+    for (const [id, link] of links) {
+      if (at - link.fetchedAt <= CATALOG_METADATA_HOLD_MS) break;
+      links.delete(id);
+    }
+  }
+
+  function remember(leads: readonly CatalogLead[]): void {
+    expireLinks(now());
+    for (const lead of leads)
+      links.set(lead.id, { url: lead.outboundUrl, fetchedAt: lead.fetchedAt });
+    for (const oldest of links.keys()) {
+      if (links.size <= MAX_LINKS) break;
+      links.delete(oldest);
+    }
+  }
 
   const failed = (reason: CatalogFailure, detail: string, attempted: boolean, walled = false) =>
     ({
@@ -356,6 +396,15 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSource 
   const rateLimited = (retryAfterMs: number | null, sent: boolean): CatalogOutcome => {
     if (sent) pausedUntil = now() + (retryAfterMs ?? CATALOG_RATE_LIMIT_PAUSE_MS);
     return { kind: 'rate_limited', retryAfterMs, pausedUntil, sent, coverage: coverage(true) };
+  };
+
+  const unreachable = (): CatalogOutcome => {
+    unreachableUntil = now() + CATALOG_PROFILE_UNREACHABLE_PAUSE_MS;
+    return failed(
+      'profile_unreachable',
+      `Shopify could not fetch the agent profile; the source rests until ${new Date(unreachableUntil).toISOString()}`,
+      true,
+    );
   };
 
   const profileRejected = (code: string, serverMessage: string | null): CatalogOutcome => {
@@ -417,6 +466,7 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSource 
     }
     const reply = readReply(response.text, response.contentType);
     if (reply.kind === 'rpc_error') {
+      if (reply.ucpCode === PROFILE_UNREACHABLE) return unreachable();
       if (reply.rpcCode === PROFILE_REJECTION_RPC_CODE || isProfileCode(reply.ucpCode)) {
         return profileRejected(reply.ucpCode ?? String(reply.rpcCode), reply.message);
       }
@@ -434,6 +484,7 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSource 
         true,
       );
     }
+    if (reply.kind === 'ucp_error' && reply.ucpCode === PROFILE_UNREACHABLE) return unreachable();
     if (reply.kind === 'ucp_error' && isProfileCode(reply.ucpCode)) {
       return profileRejected(reply.ucpCode ?? 'ucp_error', reply.message);
     }
@@ -454,6 +505,7 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSource 
     );
     Object.freeze(dropped);
     cache.set(key, fetchedAt, leads, dropped);
+    remember(leads);
     return answered(leads, dropped, 'network');
   }
 
@@ -486,32 +538,48 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSource 
         ]);
         const cached = cache.get(key);
         if (cached !== null) return answered(cached.leads, cached.dropped, 'cache');
+        if (now() < unreachableUntil) {
+          return failed(
+            'profile_unreachable',
+            `resting after Shopify could not fetch the agent profile, until ${new Date(unreachableUntil).toISOString()}; no request made`,
+            true,
+          );
+        }
         if (now() < pausedUntil) return rateLimited(null, false);
 
         const settled = await exchange(
-          transport,
+          fetcher,
           {
             url: CATALOG_ENDPOINT,
-            method: 'POST',
-            headers: CATALOG_REQUEST_HEADERS,
-            body: catalogRequestBody(query, profileUrl),
+            rung: 'api',
+            pageKind: 'api',
+            globalCatalogSearch: catalogSearchValue(query, profileUrl),
             deadline,
-            maxBodyBytes: CATALOG_MAX_BODY_BYTES,
           },
           signal,
           now,
         );
-        if (settled.kind === 'deadline' || settled.kind === 'cancelled')
+        if (settled.kind === 'deadline' || settled.kind === 'cancelled') {
           return timedOut(settled.kind);
+        }
         if (settled.kind === 'threw') {
           if (signal.aborted) return timedOut('cancelled');
           if (now() >= deadline) return timedOut('deadline');
-          return failed('network', 'the transport threw', true);
+          return failed('network', 'the fetcher threw', true);
         }
         return outcomeOf(settled.result, query, key, signal, deadline);
       } catch {
         return failed('invalid_response', 'the adapter could not read the answer', true);
       }
+    },
+
+    outboundLink(leadId) {
+      const at = now();
+      expireLinks(at);
+      const link = typeof leadId === 'string' ? links.get(leadId) : undefined;
+      return link !== undefined && at - link.fetchedAt <= CATALOG_METADATA_HOLD_MS
+        ? link.url
+        : null;
     },
   };
 }

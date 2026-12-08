@@ -1,6 +1,7 @@
 import { CoverageSource } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  CATALOG_PROFILE_UNREACHABLE_PAUSE_MS,
   CATALOG_RATE_LIMIT_PAUSE_MS,
   type CatalogOutcome,
   catalogCoverageSource,
@@ -19,10 +20,68 @@ import {
   ticket,
 } from './fixtures.ts';
 
+describe('profile_unreachable is temporary (S§5.3)', () => {
+  const unreachableBody = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    error: {
+      code: -32001,
+      message: 'UCP discovery failed',
+      data: { code: 'profile_unreachable', content: 'Unable to fetch agent profile: timeout' },
+    },
+  });
+
+  it('fails with that reason, rests 10 minutes without a request, then asks again', async () => {
+    const c = clock();
+    const { fetcher, sent } = scripted(
+      { status: 424, body: unreachableBody },
+      { body: searchReply([product('a', 'Sock', [{}])]) },
+    );
+    const source = createCatalogSource({ fetcher, now: c.now });
+    const first = await source.search(searchRequest(c.now()), ticket(c.now(), 'r1'));
+    expect(first).toMatchObject({
+      kind: 'failed',
+      reason: 'profile_unreachable',
+      coverage: { attempted: true, completed: false },
+    });
+    coverageOf(first);
+    const start = c.now();
+    c.set(start + CATALOG_PROFILE_UNREACHABLE_PAUSE_MS - 1);
+    expect(await source.search(searchRequest(c.now()), ticket(c.now(), 'r2'))).toMatchObject({
+      kind: 'failed',
+      reason: 'profile_unreachable',
+    });
+    expect(sent).toHaveLength(1);
+    c.set(start + CATALOG_PROFILE_UNREACHABLE_PAUSE_MS);
+    expect(await source.search(searchRequest(c.now()), ticket(c.now(), 'r3'))).toMatchObject({
+      kind: 'leads',
+      servedFrom: 'network',
+    });
+    expect(sent).toHaveLength(2);
+  });
+
+  it('is not a profile rejection, in a result either', async () => {
+    const inResult = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        structuredContent: {
+          ucp: { version: '2026-08-25', status: 'error' },
+          messages: [{ type: 'error', code: 'profile_unreachable', content: 'x' }],
+        },
+      },
+    });
+    expect((await once({ body: inResult })).outcome).toMatchObject({
+      kind: 'failed',
+      reason: 'profile_unreachable',
+    });
+  });
+});
+
 async function once(...scripts: Script[]) {
   const c = clock();
-  const { transport, sent } = scripted(...scripts);
-  const source = createCatalogSource({ transport, now: c.now });
+  const { fetcher, sent } = scripted(...scripts);
+  const source = createCatalogSource({ fetcher, now: c.now });
   const outcome = await source.search(searchRequest(c.now()), ticket(c.now()));
   return { outcome, sent, source, c };
 }
@@ -94,8 +153,8 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
 
   it('timed out: the deadline came while the transport was still working', async () => {
     const c = clock(Date.now());
-    const { transport, sent } = scripted({ hang: true });
-    const source = createCatalogSource({ transport, now: Date.now });
+    const { fetcher, sent } = scripted({ hang: true });
+    const source = createCatalogSource({ fetcher, now: Date.now });
     const outcome = await source.search(
       searchRequest(c.now(), { deadline: Date.now() + 30 }),
       ticket(c.now()),
@@ -118,8 +177,8 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
       (await once({ outcome: { kind: 'network_error', rung: 'api', code: 'ETIMEDOUT' } })).outcome,
     ).toMatchObject({ kind: 'timed_out', cause: 'deadline' });
     const c = clock();
-    const { transport, sent } = scripted({});
-    const source = createCatalogSource({ transport, now: c.now });
+    const { fetcher, sent } = scripted({});
+    const source = createCatalogSource({ fetcher, now: c.now });
     const late = await source.search(
       searchRequest(c.now(), { deadline: c.now() }),
       ticket(c.now()),
@@ -137,11 +196,11 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
 
   it('rate limited: a 429 names its wait, and the source rests until then without a request', async () => {
     const c = clock();
-    const { transport, sent } = scripted(
+    const { fetcher, sent } = scripted(
       { status: 429, body: RATE_LIMIT_BODY, retryAfterMs: 30_000 },
       { body: searchReply([product('a', 'Sock', [{}])]) },
     );
-    const source = createCatalogSource({ transport, now: c.now });
+    const source = createCatalogSource({ fetcher, now: c.now });
     const first = await source.search(searchRequest(c.now()), ticket(c.now(), 'r1'));
     expect(first).toMatchObject({
       kind: 'rate_limited',
