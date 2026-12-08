@@ -4,6 +4,7 @@ export * from './alerts/index.ts';
 export * from './currency/countries.ts';
 export * from './currency/locale.ts';
 export * from './currency/resolve.ts';
+export * from './discovery/index.ts';
 export * from './market/shopify.ts';
 export * from './market/storefront.ts';
 export * from './matching/index.ts';
