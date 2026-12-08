@@ -6,6 +6,8 @@ const REDACTED = '[REDACTED]';
 /** Shortest run of the key that `scrub` treats as a leak (as the wire recorder's leak check). */
 const LEAK_RUN = 8;
 
+const isWordChar = (ch: string | undefined) => ch !== undefined && /[A-Za-z0-9]/.test(ch);
+
 export class EndpointKey {
   readonly #value: string;
 
@@ -18,6 +20,15 @@ export class EndpointKey {
     return this.#value;
   }
 
+  /**
+   * Whether two keys hold the same value. Compare keys with this: the value is a private field,
+   * which Vitest's `toEqual` (and any structural comparison) cannot see, so it calls any two keys
+   * equal.
+   */
+  equals(other: EndpointKey): boolean {
+    return this.#value === other.#value;
+  }
+
   toString(): string {
     return REDACTED;
   }
@@ -27,21 +38,25 @@ export class EndpointKey {
   }
 
   /**
-   * The text with the key, and every run of 8 or more of its characters (a masked echo such as
-   * `sk-...WXYZ` keeps fewer), replaced by [REDACTED]. Adapters pass every provider message
-   * through this before it goes into a failure.
+   * The text with the key replaced by [REDACTED]. A key of 8 characters or more is caught in
+   * every run of 8 or more of its characters (a masked echo such as `sk-...WXYZ` keeps fewer). A
+   * shorter key is caught only whole, between non-alphanumeric characters, since any shorter run
+   * would hit ordinary words. Adapters pass every provider string through this before it goes
+   * into a failure.
    */
   scrub(text: string): string {
     const key = this.#value;
-    const run = Math.min(LEAK_RUN, key.length);
-    if (run === 0) return text;
+    if (key.length === 0) return text;
     const hidden = new Array<boolean>(text.length).fill(false);
-    for (let i = 0; i + run <= key.length; i++) {
-      const piece = key.slice(i, i + run);
+    const hide = (piece: string, wholeWord: boolean) => {
       for (let at = text.indexOf(piece); at !== -1; at = text.indexOf(piece, at + 1)) {
-        hidden.fill(true, at, at + run);
+        const end = at + piece.length;
+        if (wholeWord && (isWordChar(text[at - 1]) || isWordChar(text[end]))) continue;
+        hidden.fill(true, at, end);
       }
-    }
+    };
+    if (key.length < LEAK_RUN) hide(key, true);
+    else for (let i = 0; i + LEAK_RUN <= key.length; i++) hide(key.slice(i, i + LEAK_RUN), false);
     let out = '';
     for (let i = 0; i < text.length; i++) {
       if (!hidden[i]) out += text[i];

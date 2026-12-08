@@ -2,6 +2,7 @@
 // to one wire; nothing above this file needs a provider's name. Content is read by part type,
 // never by position, and the stop outcome is read before any content.
 import {
+  EFFORT_LEVELS,
   type EndpointCapabilities,
   effortRank,
   type LlmWire,
@@ -53,11 +54,13 @@ export type OpaqueData = { readonly [opaqueBrand]: true };
 /**
  * Content an adapter must send back unchanged in a later turn and that nothing above the seam may
  * parse, show or summarise: thinking blocks with their signature, redacted thinking, a reasoning
- * record. An adapter drops a part whose `wire` is not its own.
+ * record. It is bound to the wire and model that wrote it: an adapter drops a part whose `wire`
+ * is not its own or whose `model` is not the endpoint's (a transcript moved to another endpoint).
  */
 export interface OpaquePart {
   readonly type: 'opaque';
   readonly wire: LlmWire;
+  readonly model: string;
   readonly data: OpaqueData;
 }
 
@@ -74,7 +77,11 @@ export interface UserMessage {
   readonly content: readonly TextPart[];
 }
 
-/** A model turn, sent back exactly as the reply gave it (transcripts are append-only). */
+/**
+ * A model turn, sent back exactly as the reply gave it (transcripts are append-only). An adapter
+ * never sends an assistant message with no content (an empty reply, or one left empty once it has
+ * dropped opaque parts not its own): it leaves the message out.
+ */
 export interface AssistantMessage {
   readonly role: 'assistant';
   readonly content: readonly AssistantPart[];
@@ -157,7 +164,10 @@ export type StopOutcome =
   | { readonly kind: 'tool_use' }
   /** Cut short by the output cap or the context window: handled like a truncated batch. */
   | { readonly kind: 'truncated'; readonly limit: 'max_output_tokens' | 'context_window' }
-  /** Never retried with the same input; not a circuit-breaker failure. */
+  /**
+   * Never retried with the same input; not a circuit-breaker failure. A wire's content filter (a
+   * `content_filter` finish) is a refusal with that category, never a failure.
+   */
   | {
       readonly kind: 'refusal';
       readonly category: string | null;
@@ -196,7 +206,11 @@ export interface WireReply {
   /** In wire order. Read by type: a reply can begin with opaque parts. */
   readonly content: readonly AssistantPart[];
   readonly usage: Usage;
-  /** The provider's own cost as its decimal text (never through a float); null if none. */
+  /**
+   * The provider's own cost as its decimal text, never through a float; null if none.
+   * A cost the provider sends as a JSON number is taken as `String(number)`, its shortest
+   * round-trip text, which `nanosFromDecimal` reads exactly and rounds up.
+   */
   readonly providerCost: string | null;
   readonly responseId: string | null;
   readonly responseModel: string | null;
@@ -265,9 +279,9 @@ export function toolCall(id: string, name: string, rawArguments: string): ToolCa
   return { ...base, argumentsParsed: true, arguments: parsed as JsonObject };
 }
 
-/** Wraps wire data as an opaque part. For adapters only. */
-export function opaquePart(wire: LlmWire, data: JsonValue): OpaquePart {
-  return { type: 'opaque', wire, data: data as unknown as OpaqueData };
+/** Wraps wire data as an opaque part, bound to the wire and model that wrote it. Adapters only. */
+export function opaquePart(wire: LlmWire, model: string, data: JsonValue): OpaquePart {
+  return { type: 'opaque', wire, model, data: data as unknown as OpaqueData };
 }
 
 /** The wire data of an opaque part. For the adapter of `part.wire` only. */
@@ -276,10 +290,11 @@ export function opaqueData(part: OpaquePart): JsonValue {
 }
 
 /**
- * The effort to send to an endpoint, or null to send no effort field. A level the endpoint does
- * not list becomes the next listed level up (or its highest); `off` where reasoning cannot be
- * switched off becomes the lowest listed level, the floor. Unknown capabilities send what was
- * asked and let the endpoint answer.
+ * The effort to send to an endpoint, or null to send no effort field (only where the endpoint
+ * lists no levels at all). A level the endpoint does not list becomes the next listed level up
+ * (or its highest); `off` where reasoning cannot be switched off becomes the lowest listed level,
+ * the floor, or the lowest neutral level (`minimal`) while the levels are unknown, for the adapter
+ * to map. Otherwise unknown capabilities send what was asked and let the endpoint answer.
  */
 export function effectiveEffort(
   requested: ReasoningEffort,
@@ -288,7 +303,8 @@ export function effectiveEffort(
   const levels = capabilities.effortLevels;
   if (requested === 'off') {
     if (capabilities.supportsReasoningOff !== 'no') return 'off';
-    return levels?.[0] ?? null;
+    if (levels === null) return EFFORT_LEVELS[0];
+    return levels[0] ?? null;
   }
   if (levels === null) return requested;
   const up = levels.find((l) => effortRank(l) >= effortRank(requested));

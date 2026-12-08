@@ -127,7 +127,7 @@ describe('EndpointPrices (S§4.4, S§5.7)', () => {
 
   it('allows a missing price as null, never a float or a negative', () => {
     const standard = { ...prices.standard, cacheWriteNanosPerMTok: null };
-    expectValid(EndpointPrices, { ...prices, standard });
+    expectValid(EndpointPrices, { ...prices, standard, longPrompt: null });
     expectRefused(
       EndpointPrices,
       { ...prices, standard: { ...prices.standard, inputNanosPerMTok: 0.1 } },

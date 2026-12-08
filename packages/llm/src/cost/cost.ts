@@ -25,25 +25,36 @@ function cardFor(prices: EndpointPrices, inputTokens: number): EndpointPriceCard
 }
 
 /**
- * A cache count as the card needs it. Where the card prices the count, an unreported one makes the
- * cost unknown (undefined). Where it does not, an unreported count is 0: any such tokens are still
- * in the input and charged at the input price.
+ * A cache count as the card needs it; undefined makes the cost unknown. An unreported count is 0,
+ * so any such tokens stay in the uncached input and are charged at the input price, where that
+ * cannot under-count: the card does not price the count, or (`cheaperThanInput`, cache reads)
+ * prices it at most at the input price. An unreported cache-write count beside a cache-write price
+ * is unknown: a card prices cache writes wherever the provider bills them, dearer than input.
  */
-function cacheCount(count: number | null, price: number | null): number | undefined {
+function cacheCount(
+  count: number | null,
+  price: number | null,
+  inputPrice: number | null,
+  cheaperThanInput: boolean,
+): number | undefined {
   if (count !== null) return count;
-  return price === null ? 0 : undefined;
+  if (price === null) return 0;
+  return cheaperThanInput && inputPrice !== null && price <= inputPrice ? 0 : undefined;
 }
 
 /**
  * The cost of a call's usage at the endpoint's settings prices. Uncached input is input minus
  * cache reads minus cache writes; reasoning is part of output and not charged again. Unknown when
- * input or output was not reported, when a price is missing for a count above zero, when the card
- * has no price at all, or when the counts contradict each other.
+ * input or output was not reported, when a cache count the card needs was not (`cacheCount`), when
+ * a price is missing for a count above zero, when the card has no price at all, or when the counts
+ * contradict each other (cached above input, reasoning above output or not a count).
  */
 export function costFromPrices(usage: Usage, prices: EndpointPrices): RunCost {
   const input = usage['gen_ai.usage.input_tokens'];
   const output = usage['gen_ai.usage.output_tokens'];
   if (input === null || output === null) return UNKNOWN;
+  const reasoning = usage['gen_ai.usage.reasoning.output_tokens'];
+  if (reasoning !== null && (!isCount(reasoning) || reasoning > output)) return UNKNOWN;
   const card = cardFor(prices, input);
   const priced = [
     card.inputNanosPerMTok,
@@ -55,10 +66,14 @@ export function costFromPrices(usage: Usage, prices: EndpointPrices): RunCost {
   const read = cacheCount(
     usage['gen_ai.usage.cache_read.input_tokens'],
     card.cacheReadNanosPerMTok,
+    card.inputNanosPerMTok,
+    true,
   );
   const write = cacheCount(
     usage['gen_ai.usage.cache_write.input_tokens'],
     card.cacheWriteNanosPerMTok,
+    card.inputNanosPerMTok,
+    false,
   );
   if (read === undefined || write === undefined) return UNKNOWN;
   const parts: readonly [number, number | null][] = [
@@ -118,8 +133,12 @@ export function callCost(
  * The most a call can cost at the settings prices, to reserve against the spend cap before it is
  * sent: every input token at the dearest input-side price (input, cache read, cache write) and
  * every output token at the output price, on whichever card the prompt could be priced by. Unknown
- * without an input or output price on such a card; a call whose real cost turns out unknown is
- * then the harness's to account for.
+ * without an input or output price on such a card.
+ *
+ * Settling: a call that ends with a known cost settles at it. A failed call settles at the cost of
+ * the usage its failure carries where that is known; with no usage (`WireFailure.usage` null), or
+ * a cost that usage leaves unknown, at this full reservation, never at zero: tokens may have been
+ * billed before it failed.
  */
 export function worstCaseCost(
   prices: EndpointPrices,

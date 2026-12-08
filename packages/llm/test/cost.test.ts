@@ -144,10 +144,8 @@ describe('costFromPrices: unknown is never zero and never a partial sum', () => 
     expect(costFromPrices(usage(1000, 0, 0, 10), { ...haiku, standard: noInput })).toEqual(NONE);
   });
 
-  it('is unknown for a long prompt whose long card lacks the price', () => {
-    const card = { ...haiku.standard, inputNanosPerMTok: null };
-    const prices: EndpointPrices = { ...haiku, longPrompt: { aboveInputTokens: 100_000, card } };
-    expect(costFromPrices(usage(100_001, 0, 0, 0), prices)).toEqual(NONE);
+  it('is unknown for a long prompt whose cache-write count the long card needs', () => {
+    expect(costFromPrices(usage(100_001, 0, null, 0), haiku)).toEqual(NONE);
   });
 
   it('is unknown with no price at all, even for zero tokens', () => {
@@ -297,7 +295,15 @@ describe('worstCaseCost: the reservation before a call', () => {
     expect(worstCaseCost(haiku, 200_000, 1000)).toEqual(settings(50_750_000));
     const cheapLong: EndpointPrices = {
       ...haiku,
-      longPrompt: { aboveInputTokens: 100_000, card: { ...haiku.standard, inputNanosPerMTok: 1 } },
+      longPrompt: {
+        aboveInputTokens: 100_000,
+        card: {
+          inputNanosPerMTok: 1,
+          outputNanosPerMTok: 500_000_000,
+          cacheReadNanosPerMTok: 10_000_000,
+          cacheWriteNanosPerMTok: 125_000_000,
+        },
+      },
     };
     expect(worstCaseCost(cheapLong, 200_000, 1000)).toEqual(settings(25_500_000));
   });
