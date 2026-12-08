@@ -4,7 +4,7 @@
 import { eq, type SQL, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { type Database, openDatabase, schema } from '../src/index.ts';
-import { migratedDb, refusal, rows, seed, T1 } from './fixtures.ts';
+import { migratedDb, refusal, rows, searchEvents, seed, T1 } from './fixtures.ts';
 
 let db: Database;
 beforeEach(() => {
@@ -190,6 +190,14 @@ const GUARDED = [
     mayUpdate: true,
     mayDelete: false,
   },
+  // Migration 0010: the stream log the reconnect route replays (S§5.6). Deleted only with its run.
+  {
+    table: 'search_event',
+    change: "payload_json = '{}'",
+    otherKey: 'id = 99',
+    mayUpdate: false,
+    mayDelete: false,
+  },
 ] as const;
 
 function routes(table: string, change: string, otherKey: string | null) {
@@ -229,6 +237,8 @@ describe('append-only and audit tables refuse every rewrite route (items 4 and 7
       .run();
     db.orm.insert(schema.notificationEvent).values(rows.priceDrop).run();
     db.orm.insert(schema.delivery).values(rows.pendingDelivery).run();
+    db.orm.insert(schema.searchRun).values(rows.searchRun).run();
+    db.orm.insert(schema.searchEvent).values(searchEvents.slice(0, 1)).run();
     // The guard must not depend on a per-connection setting.
     db.exec('PRAGMA recursive_triggers = OFF');
   });
@@ -317,6 +327,11 @@ describe('integers JavaScript cannot read back (item 5)', () => {
       .insert(schema.run)
       .values({ ...rows.run, id: 78, ...r } as typeof schema.run.$inferInsert)
       .run();
+  const endpoint = (e: Record<string, unknown>) => () =>
+    db.orm
+      .insert(schema.llmEndpoint)
+      .values({ ...rows.llmEndpoint, ...e } as typeof schema.llmEndpoint.$inferInsert)
+      .run();
 
   const cases: [string, () => unknown, RegExp][] = [
     ['a sticker', observation({ sticker: raw(TOO_BIG), effective: null, landed: null }), /sticker/],
@@ -343,7 +358,29 @@ describe('integers JavaScript cannot read back (item 5)', () => {
           .run(),
       /cost_nanos/,
     ],
+    [
+      'an endpoint price',
+      endpoint({ inputPriceNanosPerMtok: raw(TOO_BIG) }),
+      /input_price_nanos_per_mtok/,
+    ],
+    [
+      'a second-card price',
+      endpoint({ tier2CacheWritePriceNanosPerMtok: raw(TOO_BIG) }),
+      /tier2_cache_write_price_nanos_per_mtok/,
+    ],
+    [
+      'a second-card threshold',
+      endpoint({ tier2ThresholdTokens: raw(TOO_BIG) }),
+      /tier2_threshold_tokens/,
+    ],
   ];
+
+  it('accepts endpoint prices up to 2^53 - 1', () => {
+    endpoint({ outputPriceNanosPerMtok: raw(MAX_SAFE) })();
+    expect(db.orm.select().from(schema.llmEndpoint).get()?.outputPriceNanosPerMtok).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+  });
 
   it.each(cases)('refuses 2^53 in %s', (_, act, column) => {
     const why = refusal(act);
@@ -396,6 +433,12 @@ describe('save first: a search before its interpretation (item 9)', () => {
         coverage: null,
         result: null,
         runId: null,
+        // Migration 0010: what the user typed and the market are written with it (S§2.9).
+        input: 'noise cancelling headphones',
+        country: 'CA',
+        currency: 'CAD',
+        language: 'en-CA',
+        createdAt: T1,
       })
       .run();
     expect(db.orm.select().from(schema.searchRun).get()?.intent).toBeNull();
