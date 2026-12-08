@@ -508,6 +508,115 @@ describe('migration gone_listings', () => {
   });
 });
 
+describe('migration phase2_state', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_phase2_state'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+
+  // A level-9 database holding what Phase 1 writes, and the two tables 0010 changes written with
+  // the columns they had before it (no build wrote either, but nothing in SQL stopped one).
+  const level9 = () => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, at));
+    db.exec(`INSERT INTO llm_endpoint (id, base_url, auth_enc, model_id, role, capabilities_json)
+      VALUES (1, 'http://localhost:11434/v1', NULL, 'qwen3:8b', 'judge', '{"supportsTools":true}');
+      INSERT INTO search_run (id, profile_id, intent_json, mode, budget_json, status, coverage_json,
+        result_json, run_id)
+      VALUES (1, 1, NULL, 'fast', '{}', 'completed', '{"sources":[]}', '{"exact":[]}', NULL),
+        (2, 1, NULL, 'fast', '{}', 'queued', NULL, NULL, NULL);`);
+    return db;
+  };
+
+  it('takes a fresh database from level 0 to level 10', () => {
+    expect(at).toBe(9);
+    const db = openDatabase(':memory:');
+    try {
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: 10,
+        applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      });
+      expect(tableNames(db)).toEqual(
+        expect.arrayContaining(['search_event', 'search_query_cache', 'search_engine_bucket']),
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('upgrades a level-9 database with rows in it, keeping every value and adding nulls', () => {
+    const db = level9();
+    try {
+      const tables = ['llm_endpoint', 'search_run', 'watch', 'listing', 'delivery', 'job_run'];
+      const before = tables.map((t) => db.orm.all(sql.raw(`SELECT * FROM ${t} ORDER BY 1`)));
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+
+      for (const [i, table] of tables.entries()) {
+        const old = before[i] as Record<string, unknown>[];
+        const width = Object.keys(old[0] ?? {}).length;
+        expect(old.length, table).toBeGreaterThan(0);
+        const after = db.orm.all(sql.raw(`SELECT * FROM ${table} ORDER BY 1`)) as Record<
+          string,
+          unknown
+        >[];
+        expect(after.map((r) => Object.fromEntries(Object.entries(r).slice(0, width)))).toEqual(
+          old,
+        );
+        // Only llm_endpoint and search_run gain columns; on rows written before 0010 they read as
+        // not recorded.
+        for (const r of after) {
+          for (const value of Object.values(r).slice(width)) expect(value, table).toBeNull();
+        }
+      }
+      for (const table of ['search_event', 'search_query_cache', 'search_engine_bucket']) {
+        expect(db.orm.get(sql.raw(`SELECT count(*) AS n FROM ${table}`)), table).toEqual({ n: 0 });
+      }
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // The rules of 0010 hold from here on. A legacy endpoint is in use for its role, so a second
+      // judge is refused until it is switched off; a new endpoint states its wire and name.
+      const judge = `INSERT INTO llm_endpoint (id, base_url, model_id, role, wire, name, created_at,
+        updated_at, consecutive_failures) VALUES (2, 'https://api.anthropic.com', 'claude-haiku-5-5',
+        'judge', 'anthropic_messages', 'Haiku', '2026-12-07T10:00:00.000Z',
+        '2026-12-07T10:00:00.000Z', 0)`;
+      expect(refusal(() => db.exec(judge))).toMatch(/UNIQUE constraint failed: llm_endpoint.role/);
+      db.exec("UPDATE llm_endpoint SET disabled_at = '2026-12-07T09:59:00.000Z' WHERE id = 1");
+      db.exec(judge);
+      expect(
+        refusal(() =>
+          db.exec(
+            `INSERT INTO llm_endpoint (id, base_url, model_id, role) VALUES (3, 'x', 'y', 'chat')`,
+          ),
+        ),
+      ).toMatch(/states its wire/);
+
+      // A legacy search run keeps its nulls and can still finish; a new one is saved with its
+      // input, time and market, and its events are logged.
+      db.exec("UPDATE search_run SET status = 'failed' WHERE id = 2");
+      expect(
+        refusal(() =>
+          db.exec(`INSERT INTO search_run (id, profile_id, mode, budget_json, status)
+            VALUES (3, 1, 'fast', '{}', 'queued')`),
+        ),
+      ).toMatch(/input, creation time and market/);
+      db.exec(`INSERT INTO search_run (id, profile_id, mode, budget_json, status, input, country,
+          currency, language, created_at)
+        VALUES (3, 1, 'fast', '{}', 'queued', 'usb-c charger', 'CA', 'CAD', 'en-CA',
+          '2026-12-07T10:00:00.000Z');
+        INSERT INTO search_event (id, search_run_id, profile_id, seq, event, payload_json, created_at)
+        VALUES (1, 3, 1, 1, 'end', '{"status":"failed","coverage":{"sources":[]}}',
+          '2026-12-07T10:00:01.000Z');`);
+      expect(db.orm.get(sql`select count(*) as n from search_event`)).toEqual({ n: 1 });
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('migration tranco_list', () => {
   // Found by name, so the test still holds if the file is renumbered when it merges.
   const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_tranco_list'));

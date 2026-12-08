@@ -1,11 +1,14 @@
 // S§4.2 User intent. Save first (S§2.9): nothing here needs a price, a product or a store.
 import type {
+  CountryCode,
   GoneReason,
+  LanguageTag,
   MinorUnitCurrency,
   ReferenceKind,
   SearchIntent,
   SearchMode,
   SearchRunStatus,
+  StreamEvent,
   WatchKind,
   WatchListingAddedBy,
   WatchListingRole,
@@ -137,6 +140,19 @@ export const searchRun = sqliteTable(
     coverage: text('coverage_json', { mode: 'json' }),
     result: text('result_json', { mode: 'json' }),
     runId: integer('run_id'),
+    // Migration 0010: null only on a search written before it (the trigger
+    // search_run_intake_complete refuses a new search without its input, time and market).
+    /** What the user typed: a name, a description or a link, as typed. */
+    input: text('input'),
+    /** The market the request ran under (S§2.3): all three or none. */
+    country: text('country').$type<CountryCode>(),
+    currency: text('currency').$type<MinorUnitCurrency>(),
+    language: text('language').$type<LanguageTag>(),
+    /** Saved (S§2.9); ended exactly when completed, cancelled or failed. */
+    createdAt: timestamp('created_at'),
+    endedAt: timestamp('ended_at'),
+    /** When the cancel door asked the search to stop (S§6). */
+    cancelRequestedAt: timestamp('cancel_requested_at'),
   },
   (t) => [
     foreignKey({
@@ -144,5 +160,34 @@ export const searchRun = sqliteTable(
       foreignColumns: [run.id, run.profileId],
     }).onDelete('restrict'),
     index('search_run_run_idx').on(t.runId),
+    /** The parent key of a search event's (search_run_id, profile_id) (migration 0010). */
+    uniqueIndex('search_run_id_profile_idx').on(t.id, t.profileId),
+  ],
+);
+
+/**
+ * The durable log of a search's progress stream (S§5.6, migration 0010): one row per SSE event,
+ * which the reconnect route replays after the client's last id. `seq` starts at 1 and rises by 1
+ * per run, and `end` is last; `payload` is the StreamEvent without `event` and `seq`. The
+ * migration's triggers refuse UPDATE, REPLACE, a gap, anything after `end`, and a DELETE while the
+ * run exists; deleting the run deletes its log.
+ */
+export const searchEvent = sqliteTable(
+  'search_event',
+  {
+    id: id(),
+    searchRunId: integer('search_run_id').notNull(),
+    profileId: profileId(),
+    seq: integer('seq').notNull(),
+    event: text('event').$type<StreamEvent['event']>().notNull(),
+    payload: text('payload_json', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp('created_at').notNull(),
+  },
+  (t) => [
+    unique().on(t.searchRunId, t.seq),
+    foreignKey({
+      columns: [t.searchRunId, t.profileId],
+      foreignColumns: [searchRun.id, searchRun.profileId],
+    }).onDelete('cascade'),
   ],
 );

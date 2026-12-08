@@ -37,6 +37,8 @@ const OWNERSHIP: Record<string, 'user' | 'catalogue' | 'operational' | 'root' | 
   session: 'user',
   // Migration 0009: the page URLs a watch's lookups never add back (S§5.8 gone listings).
   watch_blocked_url: 'user',
+  // Migration 0010: the durable log of a search's progress stream (S§5.6 reconnect route).
+  search_event: 'user',
   // Catalogue: what the engine read about stores, products and prices, shared by every profile.
   store: 'catalogue',
   host_access: 'catalogue',
@@ -61,6 +63,10 @@ const OWNERSHIP: Record<string, 'user' | 'catalogue' | 'operational' | 'root' | 
   // Per-host pacing, persisted across restarts (S§5.1, migration 0002).
   host_pacing: 'operational',
   rdap_request_start: 'operational',
+  // Migration 0010: the web-search query cache and per-engine token buckets (S§5.3), install-wide
+  // like the pacing they sit beside. No Shopify Catalog payload is ever written to either.
+  search_query_cache: 'operational',
+  search_engine_bucket: 'operational',
   // The profile itself, and the migration runner's own bookkeeping.
   profile: 'root',
   schema_migration: 'runner',
@@ -94,6 +100,22 @@ const AMOUNTS: Record<string, { currency: string; columns: string[] }[]> = {
     { currency: 'cost_currency', columns: ['cost_nanos'] },
   ],
   run_step: [{ currency: 'cost_currency', columns: ['cost_nanos'] }],
+  // Migration 0010: nano-units of price_currency per million tokens (S§5.7 Cost), both rate cards.
+  llm_endpoint: [
+    {
+      currency: 'price_currency',
+      columns: [
+        'input_price_nanos_per_mtok',
+        'output_price_nanos_per_mtok',
+        'cache_read_price_nanos_per_mtok',
+        'cache_write_price_nanos_per_mtok',
+        'tier2_input_price_nanos_per_mtok',
+        'tier2_output_price_nanos_per_mtok',
+        'tier2_cache_read_price_nanos_per_mtok',
+        'tier2_cache_write_price_nanos_per_mtok',
+      ],
+    },
+  ],
 };
 
 /** Columns whose names look like money but are not amounts, each with the reason. */
@@ -196,20 +218,14 @@ describe('money columns (S§2.2)', () => {
   });
 
   it('bounds every amount and token count to what JavaScript reads back exactly (2^53 - 1)', () => {
-    const tokens = [
-      'max_input_tokens',
-      'input_tokens',
-      'cache_read_input_tokens',
-      'cache_write_input_tokens',
-      'output_tokens',
-      'reasoning_output_tokens',
-    ];
+    // Every column counting LLM tokens ends in `_tokens` (the usage record, the input cap and, from
+    // 0010, the second rate card's prompt-length threshold).
     for (const table of tableNames(db)) {
       const ddl = tableSql(db, table);
       const amounts = (AMOUNTS[table] ?? []).flatMap((g) => g.columns);
       const counted = columnsOf(db, table)
         .map((c) => c.name)
-        .filter((c) => tokens.includes(c));
+        .filter((c) => c.endsWith('_tokens'));
       for (const column of [...amounts, ...counted]) {
         expect(ddl, `${table}.${column}`).toMatch(
           new RegExp(`\\b${column} BETWEEN [01] AND 9007199254740991\\b`),
@@ -335,6 +351,11 @@ const NAMED_CHECKS = [
   'listing_check_errors',
   'listing_check_gone',
   'listing_identifiers',
+  'llm_endpoint_breaker',
+  'llm_endpoint_price_currency',
+  'llm_endpoint_probe',
+  'llm_endpoint_second_card',
+  'llm_endpoint_times',
   'match_verdict_model_fields',
   'notification_event_rests_on',
   'owner_password_phc',
@@ -357,6 +378,8 @@ const NAMED_CHECKS = [
   'run_step_output_includes_reasoning',
   'run_step_tool_call',
   'run_turns_within_cap',
+  'search_run_market',
+  'search_run_times',
   'session_order',
   'session_token_hash',
   'setting_one_value',
@@ -373,6 +396,7 @@ const TRIGGERS = [
   'delivery_no_replace',
   'event_append_only',
   'event_no_replace',
+  'llm_endpoint_complete',
   'notification_event_append_only',
   'notification_event_kept',
   'notification_event_no_replace',
@@ -382,6 +406,11 @@ const TRIGGERS = [
   'restock_coverage_append_only',
   'restock_coverage_kept',
   'restock_coverage_no_replace',
+  'search_event_append_only',
+  'search_event_in_sequence',
+  'search_event_kept',
+  'search_event_no_replace',
+  'search_run_intake_complete',
   'watch_intake_complete',
 ];
 
@@ -392,8 +421,10 @@ const TRIGGERS = [
  */
 // 0006 adds the RDAP slot range and start timestamp; 0007 the Tranco seven; 0008 the two
 // listing JSON columns; 0009 four on listing_check's gone columns, one on listing.identifiers_json,
-// one on watch.lookup_generation and three on watch_blocked_url.
-const CHECK_COUNT = 197;
+// one on watch.lookup_generation and three on watch_blocked_url. 0010 adds 48 (7 named): 24 on
+// llm_endpoint (5 named), 9 on search_run (2 named), 4 on search_event, 7 on search_query_cache
+// and 4 on search_engine_bucket.
+const CHECK_COUNT = 245;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -492,6 +523,39 @@ describe('what only the SQL holds', () => {
       listing: ['variant_pin_json', 'variants_seen_json', 'identifiers_json'],
       // 0009: the gone reads since the page last answered, and a moved URL (S§5.8).
       listing_check: ['gone_since', 'gone_reason', 'gone_reads', 'moved_to'],
+      // 0010: the endpoint's wire, name, times, prices, probe time and circuit breaker (S§4.4,
+      // S§5.7).
+      llm_endpoint: [
+        'wire',
+        'name',
+        'created_at',
+        'updated_at',
+        'disabled_at',
+        'price_currency',
+        'input_price_nanos_per_mtok',
+        'output_price_nanos_per_mtok',
+        'cache_read_price_nanos_per_mtok',
+        'cache_write_price_nanos_per_mtok',
+        'tier2_threshold_tokens',
+        'tier2_input_price_nanos_per_mtok',
+        'tier2_output_price_nanos_per_mtok',
+        'tier2_cache_read_price_nanos_per_mtok',
+        'tier2_cache_write_price_nanos_per_mtok',
+        'capabilities_probed_at',
+        'consecutive_failures',
+        'last_failure_at',
+        'breaker_open_until',
+      ],
+      // 0010: what the user typed, the market, and the search's times (S§4.2, S§6).
+      search_run: [
+        'input',
+        'country',
+        'currency',
+        'language',
+        'created_at',
+        'ended_at',
+        'cancel_requested_at',
+      ],
     };
     for (const [table, columns] of Object.entries(added)) {
       const all = columnsOf(db, table);
