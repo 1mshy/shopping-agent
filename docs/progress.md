@@ -18,6 +18,20 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-07 · The WireAdapter seam (P2-1a, PR 61)
+
+`packages/llm` holds the seam every wire adapter and the harness are written against, and `packages/shared/src/llm.ts` the records the database stores and the UI edits. Two green CI checks; lint, typecheck, test and build exit 0.
+
+- **One neutral request:** ordered system blocks; messages; assistant parts read by type, with an opaque part (tagged with its wire and model) that an adapter returns unchanged; tools with a strict flag; tool choice; a native structured-output mode; a neutral effort level; a required output cap; a cacheable-prefix mark; the AbortSignal and a deadline. There is no sampling field.
+- **One neutral reply:** the stop outcome first (end of turn, tool use, truncated, refusal), parts, usage under the run step's `gen_ai.usage.*` names (null is not reported), the provider's cost as decimal text, ids, finish reasons, the request id, timings.
+- **Typed failures** with a fixed retry and breaker policy per kind, built so the key cannot appear in them. A refusal is a stop outcome, not a failure. A failure carries the usage seen before it failed.
+- **Cost** in exact integers, rounded up once: `none` rather than zero or a partial sum; a worst-case reservation before a call; a failed call settles at its usage with the output raised to the request's maximum, or at the reservation, never at zero.
+- **Records:** `EndpointCapabilities` (flags are yes, no or unknown; unknown until probed), `EndpointPrices` (nano-units per million tokens, an optional whole second card), `LlmEndpoint` without its key, deliberately stricter than migration 0010.
+- **Reviews.** Two independent reviews, neither with a critical or high finding. The first: 3 medium, 12 low. The second, of the fix round: 2 medium, 5 low, both mediums in what the first round had decided (a failed call settled at its partial usage misses output billed before the cut; with rate limits no longer counting against the breaker, an exhausted quota sent as a 429 would be retried for ever, so a 429 whose body names quota or the key is now an auth failure). The reviewers' random cases against their own references, 640,000 in all, found no cost below the true cost and none above the reservation. The second fix round was read by the orchestrator and not reviewed a third time.
+- **Decided here, the owner may overrule** (S§5.7 edited): the breaker counts a failed call once, not each retry; a rate limit, a refusal, a bad request and a cancel do not count. An unreported cache-read count priced at most the input price is charged as uncached input; an unreported cache-write count beside a price leaves the cost unknown.
+- **Not carried by the neutral shapes:** the 5-minute and 1-hour cache-write split (one cache-write price is assumed), rate-limit headers on a successful reply, `service_tier`, and the stop reasons `stop_sequence` and `pause_turn`, which an adapter reports as an invalid response.
+- Not verified: no adapter exists yet, so the shapes were checked against the recordings by reading them, not by replaying them.
+
 ### 2026-12-07 · Owner's word on live requests and the open questions
 
 Asked whether the SearXNG add-on may be started and queried live, and given the open questions of the day, the owner answered: "ofcourse you can send any requests you want. For the others you make the best decision". Live requests (stores, search engines, the Catalog, the Anthropic route) therefore need no asking; they stay paced, bounded and reported with counts. The open questions are settled as follows, each the orchestrator's decision, which the owner may overrule:
