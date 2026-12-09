@@ -42,12 +42,11 @@ describe('events', () => {
       'model_call',
       'step_started:execute_tool',
       'tool_call',
-      'step_started:chat',
-      'model_call',
-      'step_started:execute_tool',
-      'tool_call',
+      // One turn is left: it is the forced finish's final call (whose tool call is not run).
       'budget_hit',
       'forced_finish',
+      'step_started:chat',
+      'model_call',
       'run_ended',
     ]);
     const first = result.events[2];
@@ -133,6 +132,59 @@ describe('foldRun', () => {
     });
     // The payload keeps every attempt for the 14 days before it is trimmed.
     expect(chat?.payload).toMatchObject({ attempts: [{ failure: { kind: 'overloaded' } }, {}] });
+  });
+
+  it('gives the run the sum of its steps, a reply with no reported usage making a count null', async () => {
+    const fake = new FakeAdapter([
+      { reply: callEcho('c1', 'a', { usage: usage(400, 30, 300, 0, 10) }) },
+      { failure: wireFailure('network') },
+      { reply: callEcho('c2', 'b', { usage: usage(null, null, null, null, null) }) },
+      { failure: wireFailure('server_error', { status: 500 }) },
+      { failure: wireFailure('server_error', { status: 500 }) },
+      { failure: wireFailure('server_error', { status: 500 }) },
+    ]);
+    const result = await drive(runAgent(agentOptions(endpointFor(fake))));
+    const { record, steps } = foldRun(result.events, ids);
+    const chats = steps.filter((s) => s['gen_ai.operation.name'] === 'chat');
+    expect(chats).toHaveLength(3);
+    const keys = [
+      'gen_ai.usage.input_tokens',
+      'gen_ai.usage.cache_read.input_tokens',
+      'gen_ai.usage.cache_write.input_tokens',
+      'gen_ai.usage.output_tokens',
+      'gen_ai.usage.reasoning.output_tokens',
+    ] as const;
+    // Step 2 replied with nothing reported: its counts are null. Step 3 failed with no usage.
+    for (const k of keys) {
+      expect(chats.map((s) => s[k])).toEqual([usage(400, 30, 300, 0, 10)[k], null, null]);
+    }
+    // The run's sum: null wherever a reply did not report, folded while running or ended.
+    const running = foldRun(
+      result.events.filter((e) => e.type !== 'run_ended'),
+      ids,
+    ).record;
+    for (const k of keys) {
+      expect(record[k]).toBeNull();
+      expect(running[k]).toBeNull();
+      expect(result.usage[k]).toBeNull();
+    }
+
+    // A step that failed with no usage adds nothing: the run's sum is the other step's.
+    const other = new FakeAdapter([
+      { reply: callEcho('c1', 'a', { usage: usage(400, 30, 300, 0, 10) }) },
+      ...Array.from({ length: 3 }, () => ({ failure: wireFailure('network') })),
+    ]);
+    const second = await drive(runAgent(agentOptions(endpointFor(other))));
+    const folded = foldRun(second.events, ids).record;
+    const stillRunning = foldRun(
+      second.events.filter((e) => e.type !== 'run_ended'),
+      ids,
+    ).record;
+    for (const k of keys) {
+      expect(second.usage[k]).toBe(usage(400, 30, 300, 0, 10)[k]);
+      expect(folded[k]).toBe(second.usage[k]);
+      expect(stillRunning[k]).toBe(second.usage[k]);
+    }
   });
 
   it('folds a run still going into a running record', () => {

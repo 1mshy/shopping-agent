@@ -1,7 +1,13 @@
 // Shared test fixtures for the harness: a fake clock (Vitest's fake timers, which also drive the
 // FakeAdapter's delays), one endpoint with simple prices, a recording breaker and an echo tool.
 
-import { type Message, toolCall, type Usage, type WireReply } from '@agentic-dasher/llm';
+import {
+  EndpointKey,
+  type Message,
+  toolCall,
+  type Usage,
+  type WireReply,
+} from '@agentic-dasher/llm';
 import { type FakeAdapter, fakeReply } from '@agentic-dasher/llm/testing';
 import {
   type EndpointCapabilities,
@@ -13,6 +19,7 @@ import { vi } from 'vitest';
 import { z } from 'zod';
 import {
   type AgentOptions,
+  type CallSpec,
   defineTool,
   type EndpointBreaker,
   type RunEndpoint,
@@ -133,6 +140,24 @@ export const USER: readonly Message[] = [
 /** The finisher every test uses: its output names why it ran. */
 export function finisher(state: { readonly reason: { readonly kind: string } }): string {
   return `finisher:${state.reason.kind}`;
+}
+
+/** A single call for `run.call`: a judge prompt over USER. */
+export function callSpec(endpoint: RunEndpoint, patch: Partial<CallSpec> = {}): CallSpec {
+  return {
+    endpoint,
+    promptVersion: 'judge-1',
+    system: [{ text: 'Judge.' }],
+    messages: USER,
+    effort: 'low',
+    maxOutputTokens: 300,
+    ...patch,
+  };
+}
+
+/** The endpoint with a key, as a saved endpoint row has one. */
+export function withKey<E extends RunEndpoint>(endpoint: E, secret: string): E {
+  return { ...endpoint, endpoint: { ...endpoint.endpoint, key: new EndpointKey(secret) } };
 }
 
 export function agentOptions(

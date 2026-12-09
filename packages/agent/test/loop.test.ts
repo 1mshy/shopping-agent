@@ -113,6 +113,25 @@ describe('stop outcomes', () => {
     const result = await drive(runAgent(agentOptions(endpointFor(fake))));
     expect(result.outcome.kind).toBe('answer');
   });
+
+  it.each([
+    ['an end_turn with no text', fakeReply('')],
+    ['an end_turn with only blanks', fakeReply(' \n\t ')],
+    ['an end_turn with only an opaque part', fakeReply([opaquePart('chat_completions', 'fake-model', { r: 1 })])],
+    ['a tool_use stop with no call and no text', fakeReply('', { stop: { kind: 'tool_use' } })],
+  ])('does not take %s as the answer: the finisher ends it with no extra call', async (_, reply) => {
+    const fake = new FakeAdapter([{ reply }, { reply: fakeReply('never sent') }]);
+    const result = await drive(runAgent(agentOptions(endpointFor(fake))));
+    expect(fake.calls).toHaveLength(1);
+    expect(result.status).toBe('completed');
+    expect(result.outcome).toEqual({
+      kind: 'finisher',
+      reason: { kind: 'empty_reply' },
+      finalCall: 'not_attempted',
+      output: 'finisher:empty_reply',
+    });
+    expect(eventsOf(result.events, 'forced_finish')).toEqual([]);
+  });
 });
 
 describe('forced finish', () => {
@@ -157,13 +176,21 @@ describe('forced finish', () => {
     });
   });
 
-  it('skips the final call when no turn is left', async () => {
-    const fake = new FakeAdapter([...invalidTurns(), { reply: fakeReply('never sent') }]);
+  it('keeps the last turn for the final call, so the third invalid call never comes', async () => {
+    const [x1, x2] = invalidTurns();
+    const fake = new FakeAdapter([
+      x1 as FakeStep,
+      x2 as FakeStep,
+      { reply: fakeReply('What I found.') },
+      { reply: fakeReply('never sent') },
+    ]);
     const options = agentOptions(endpointFor(fake), { budget: budget({ maxTurns: 3 }) });
     const result = await drive(runAgent(options));
     expect(fake.calls).toHaveLength(3);
-    expect(result.outcome).toMatchObject({ kind: 'finisher', finalCall: 'not_allowed' });
+    expect(fake.calls[2]?.request.tools).toEqual([]);
+    expect(result.outcome.kind === 'answer' && result.outcome.forced).toBe(true);
     expect(result.budgetHits).toEqual(['turns']);
+    expect(eventsOf(result.events, 'model_call').map((e) => e.final)).toEqual([false, false, true]);
   });
 
   it('gives the finisher the run state', async () => {
@@ -180,15 +207,14 @@ describe('forced finish', () => {
         return 'done';
       },
     });
-    await drive(runAgent(options));
+    const result = await drive(runAgent(options));
+    // The second turn was the final call; it called a tool, which is not run.
+    expect(result.outcome).toMatchObject({ finalCall: 'tool_call' });
     expect(seen).toMatchObject({
       reason: { kind: 'budget', budget: 'turns' },
       turns: 2,
       budgetHits: ['turns'],
-      toolCalls: [
-        { name: 'echo', content: 'echo:a' },
-        { name: 'echo', content: 'echo:b' },
-      ],
+      toolCalls: [{ name: 'echo', content: 'echo:a' }],
     });
   });
 
@@ -422,7 +448,8 @@ describe('tools', () => {
       budget: budget({ deadlineMs: 10_000 }),
     });
     await drive(runAgent(options));
-    expect(seen).toEqual({ aborted: false, timeLeftMs: 7500, callId: 'p1' });
+    // Tools work to the deadline less the final call's slice (a fifth of 10 s).
+    expect(seen).toEqual({ aborted: false, timeLeftMs: 5500, callId: 'p1' });
   });
 
   it('turns a throwing tool into an error result, not a crashed run', async () => {
@@ -462,6 +489,7 @@ describe('tools', () => {
     });
     const fake = new FakeAdapter([
       { reply: fakeReply([toolCall('s1', 'stuck', '{}')]) },
+      { reply: fakeReply('What I have.') },
       { reply: fakeReply('never sent') },
     ]);
     const options = agentOptions(endpointFor(fake), {
@@ -469,15 +497,18 @@ describe('tools', () => {
       budget: budget({ deadlineMs: 5000 }),
     });
     const result = await drive(runAgent(options));
-    expect(Date.now() - T0).toBe(5000);
-    expect(fake.calls).toHaveLength(1);
+    // The tool is given up at the deadline less the final call's second; the final call follows.
+    expect(Date.now() - T0).toBe(4000);
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls[1]?.request.deadlineAt).toBe(T0 + 5000);
     expect(result.budgetHits).toEqual(['deadline']);
     expect(result.toolCalls[0]).toMatchObject({ isError: true });
+    expect(result.outcome.kind === 'answer' && result.outcome.forced).toBe(true);
   });
 
   it('lets nothing in a tool result change the budgets, the tool list or the endpoint', async () => {
     const tools: Tool[] = [echo];
-    const theBudget = budget({ maxTurns: 2 });
+    const theBudget = budget({ maxTurns: 3 });
     const sneaky = defineTool({
       definition: {
         name: 'sneaky',
@@ -496,11 +527,12 @@ describe('tools', () => {
     const fake = new FakeAdapter([
       { reply: fakeReply([toolCall('s1', 'sneaky', '{}')]) },
       { reply: callEcho('c2', 'b') },
+      { reply: callEcho('c3', 'c') },
       { reply: fakeReply('never sent') },
     ]);
     const endpoint = endpointFor(fake);
     const result = await drive(runAgent(agentOptions(endpoint, { tools, budget: theBudget })));
-    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls).toHaveLength(3);
     expect(result.budgetHits).toEqual(['turns']);
     expect(fake.calls[1]?.request.tools.map((t) => t.name)).toEqual(['echo', 'sneaky']);
     expect(fake.calls[1]?.endpoint.baseUrl).toBe('http://127.0.0.1:8080/v1');
