@@ -103,10 +103,12 @@ function randomRun(seed: number) {
 const invalid = (l: RankListing) => l.observation?.observedAt === BAD_TIME;
 
 /**
- * S§5.5 as corrected in review round 2: with the exact listings in one currency, condition and
- * market (listings whose condition is new or unstated are judged together; retail and marketplace
- * are not told apart), a price under 60% of the median of the others (50% with 2-3 listings) is
- * an outlier. Verified prices in the intent currency, not out of stock, not at a blocked store.
+ * S§5.5 as corrected in review rounds 2 and 3: with the exact listings in one currency, condition
+ * and market (listings whose condition is new or unstated are judged together; retail and
+ * marketplace are not told apart), a price under 60% of the median of the others (50% with 2-3
+ * listings) is an outlier, when at least half the set's listings, itself counted, are priced
+ * above it ÷ that share (round 3, ruling A). Verified prices in the intent currency, at a store
+ * not blocked, in stock or not (round 3, ruling B).
  */
 function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<number> {
   const conditionClass = (l: RankListing) =>
@@ -119,8 +121,7 @@ function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<
       l.trustTier !== 'blocked' &&
       o !== null &&
       o.currency === intent.currency &&
-      o.effective !== null &&
-      o.availability !== 'out'
+      o.effective !== null
     );
   });
   const out = new Set<number>();
@@ -137,9 +138,34 @@ function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<
         ? 2n * (others[(m - 1) / 2] as bigint)
         : (others[m / 2 - 1] as bigint) + (others[m / 2] as bigint);
     const share = set.length >= 4 ? 6n : 5n;
-    if (20n * BigInt(x.observation?.effective ?? 0) < share * twice) out.add(x.listingId);
+    const p = BigInt(x.observation?.effective ?? 0);
+    const above = set.filter((y) => BigInt(y.observation?.effective ?? 0) * share > p * 10n);
+    if (20n * p < share * twice && 2 * above.length >= set.length) out.add(x.listingId);
   }
   return out;
+}
+
+/**
+ * Rulings D and E of review round 3: the rows that deny a qualifying row "cheapest of N" when
+ * cheaper than it: the other qualifying rows of its condition and, for a new row, the offers of
+ * unstated condition that meet every headline condition but the stated one.
+ */
+function deniers(
+  l: RankListing,
+  q: readonly RankListing[],
+  all: readonly RankListing[],
+  intent: RankIntent,
+  basis: PriceBasis,
+  outliers: Set<number>,
+): RankListing[] {
+  const same = q.filter((y) => y !== l && y.condition === l.condition);
+  if (l.condition !== 'new') return same;
+  const unstated = all.filter(
+    (y) =>
+      y.condition === 'unknown' &&
+      qualifies({ ...y, condition: 'new' }, { ...intent, conditions: ['new'] }, basis, outliers),
+  );
+  return [...same, ...unstated];
 }
 
 /** The headline conditions, on the input alone. */
@@ -181,6 +207,8 @@ describe('rankResult against an independent reference', () => {
       newJudgedWithUnknown: 0,
       invalidListings: 0,
       labelled: 0,
+      denied: 0,
+      outOfStockJudged: 0,
     };
     const failures: string[] = [];
     for (let seed = 1; seed <= RUNS; seed++) {
@@ -196,6 +224,7 @@ describe('rankResult against an independent reference', () => {
       for (const id of outliers) {
         const l = byId.get(id) as RankListing;
         reach.outliers++;
+        if (l.observation?.availability === 'out') reach.outOfStockJudged++;
         if (l.channel === 'marketplace') reach.marketplaceOutliers++;
         if (l.condition === 'unknown') reach.unknownConditionOutliers++;
         const set = run.listings.filter((y) => y !== l && y.verdict?.relation === 'exact');
@@ -228,10 +257,17 @@ describe('rankResult against an independent reference', () => {
         }
       }
       // Every qualifying row: its peers, and "cheapest of N" only when nothing cheaper qualifies.
+      // Since review round 3 (rulings D and E), a row with a cheaper denier is given only the
+      // peers cheaper than it, so that judgeDeal cannot label it whatever their age.
       for (const l of q) {
         const peers = q.filter((y) => y !== l && y.condition === l.condition);
+        const denied = deniers(l, q, run.listings, run.intent, run.basis, outliers).some(
+          (y) => amount(y) < amount(l),
+        );
+        if (denied) reach.denied++;
         const got = dealPeers(res, l.listingId);
         const want = peers
+          .filter((y) => !denied || amount(y) < amount(l))
           .map((y) => [y.listingId, amount(y)])
           .sort((a, b) => (a[0] as number) - (b[0] as number));
         if (JSON.stringify(got.map((p) => [p.listingId, p.effective])) !== JSON.stringify(want)) {
@@ -263,7 +299,7 @@ describe('rankResult against an independent reference', () => {
         }
         if (judged.value.label === 'cheapest_of_n') {
           reach.labelled++;
-          if (peers.some((y) => amount(y) < amount(l))) {
+          if (denied) {
             failures.push(`seed ${seed}: ${l.listingId} labelled cheapest beside a cheaper offer`);
           }
           const stores = new Set([l, ...peers].map((y) => y.storeId)).size;
@@ -297,10 +333,11 @@ describe('rankResult against an independent reference', () => {
     }
     expect(failures.slice(0, 20)).toEqual([]);
     // Floors that fail if the generator stops reaching a case, at about 60% of what it reaches
-    // now (of 12,000 runs: headlines 6526, none 5474, on the delivered basis 3222, outliers
-    // 4805, marketplace outliers 465, retail outliers beside marketplace listings 3300,
-    // unknown-condition outliers 310, new outliers beside unknown-condition listings 2097,
-    // invalid listings 1075, rows labelled cheapest of N 3579).
+    // now (of 12,000 runs, after review round 3: headlines 6521, none 5479, on the delivered
+    // basis 3219, outliers 4724, marketplace outliers 551, retail outliers beside marketplace
+    // listings 3175, unknown-condition outliers 354, new outliers beside unknown-condition
+    // listings 2057, invalid listings 1075, rows labelled cheapest of N 3628, rows denied the
+    // label by a cheaper row 5001, out-of-stock outliers 231).
     expect(reach.headlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.4);
     expect(reach.none, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.3);
     expect(reach.deliveredHeadlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.2);
@@ -311,5 +348,74 @@ describe('rankResult against an independent reference', () => {
     expect(reach.newJudgedWithUnknown, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.1);
     expect(reach.invalidListings, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.05);
     expect(reach.labelled, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.2);
+    expect(reach.denied, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.2);
+    expect(reach.outOfStockJudged, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.01);
+  });
+
+  it('never labels a row "cheapest of N" beside a cheaper denier, whatever the reads’ ages', () => {
+    // Review round 3, ruling D: judgeDeal leaves out a peer read over 7 days before now; the row a
+    // stale cheaper one sits above must still not claim the label.
+    const NOW = '2026-12-08T12:00:00.000Z';
+    const AGES = [
+      '2026-12-08T10:00:00.000Z',
+      '2026-11-30T10:00:00.000Z',
+      '2026-11-20T10:00:00.000Z',
+    ];
+    const failures: string[] = [];
+    let staleDenied = 0;
+    for (let seed = 1; seed <= 4_000; seed++) {
+      const base = randomRun(seed);
+      const rand = generator(seed * 13 + 5);
+      const listings = base.listings.map((l) =>
+        l.observation === null || invalid(l)
+          ? l
+          : { ...l, observation: { ...l.observation, observedAt: pick(rand, AGES) } },
+      );
+      const run = { ...base, listings };
+      const r = rankResult(run);
+      if (!r.ok) {
+        failures.push(`seed ${seed}: refused`);
+        continue;
+      }
+      const outliers = refOutliers(run.intent, listings);
+      const q = listings.filter((l) => qualifies(l, run.intent, run.basis, outliers));
+      const amount = (l: RankListing) =>
+        (run.basis === 'delivered' ? l.observation?.landed : l.observation?.effective) as number;
+      for (const l of q) {
+        const cheaper = deniers(l, q, listings, run.intent, run.basis, outliers).filter(
+          (y) => amount(y) < amount(l),
+        );
+        if (cheaper.length > 0 && cheaper.every((y) => y.observation?.observedAt !== AGES[0])) {
+          staleDenied++;
+        }
+        const judged = judgeDeal({
+          now: NOW,
+          listing: {
+            listingId: l.listingId,
+            storeId: l.storeId,
+            currency: 'CAD',
+            condition: l.condition,
+            market: 'CA',
+          },
+          history: [
+            {
+              id: l.observation?.id ?? 0,
+              observedAt: l.observation?.observedAt ?? '',
+              effective: amount(l),
+              currency: 'CAD',
+              availability: l.observation?.availability ?? 'unknown',
+            },
+          ],
+          peers: dealPeers(r.value, l.listingId),
+        });
+        if (!judged.ok) failures.push(`seed ${seed}: judgeDeal refused ${judged.refusal.code}`);
+        else if (judged.value.label === 'cheapest_of_n' && cheaper.length > 0) {
+          failures.push(`seed ${seed}: ${l.listingId} labelled beside ${cheaper.length} cheaper`);
+        }
+      }
+    }
+    expect(failures.slice(0, 10)).toEqual([]);
+    // Rows whose every cheaper denier was read over 7 days before now: 959 of 4,000 runs.
+    expect(staleDenied).toBeGreaterThan(575);
   });
 });

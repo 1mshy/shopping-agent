@@ -130,6 +130,36 @@ interface ValueGroup {
   readonly listingIds: number[];
 }
 
+/** One offer of one value of an attribute, before outliers are taken out. */
+interface Member {
+  readonly value: string;
+  readonly price: number;
+  readonly listingId: number;
+  /** The outlier rule set it apart. */
+  readonly outlier: boolean;
+}
+
+/**
+ * The offers of one value, without those the outlier rule set apart, unless every offer of the
+ * value was set apart and there are at least CLARIFY_MIN_GROUP of them: a price step an open
+ * attribute explains is a question, not only a suspicion (PR 70's third review, ruling C). Null
+ * when none is left.
+ */
+function valueGroup(key: string, members: readonly Member[]): ValueGroup | null {
+  const whole = members.length >= CLARIFY_MIN_GROUP && members.every((m) => m.outlier);
+  const kept = whole ? members : members.filter((m) => !m.outlier);
+  const first = kept[0];
+  if (first === undefined) return null;
+  let label = first.value;
+  for (const m of kept) if (m.value < label) label = m.value;
+  return {
+    key,
+    label,
+    prices: kept.map((m) => m.price),
+    listingIds: kept.map((m) => m.listingId),
+  };
+}
+
 /** The words of an attribute name, camel case split, in lower case. */
 function wordsOf(name: string): string[] {
   return name
@@ -148,10 +178,17 @@ function cosmetic(name: string): boolean {
  * The chip, or why none. Definitions (the spec gives "about 15%" and nothing else):
  * - Candidates: offers judged `exact` or `variant` (the asked product and its variants), retail,
  *   new or of unknown condition, in a store that is not blocked, with a verified item price in the
- *   intent currency and not out of stock, that the ranked result neither sets apart as an outlier
- *   nor as an invalid listing. Their attribute values are the options their pages state; a value
- *   is compared as letters and digits in lower case ("256 GB" is "256gb"). A listing that breaks a
- *   must-have of the intent, as the matcher's `checkMustHave` reads its options, is not one.
+ *   intent currency and not known to be out of stock (unknown stock may headline, so it may be
+ *   asked about), that the ranked result placed and did not set apart as an invalid listing nor as
+ *   an outlier. Their attribute values are the options their pages state; a value is compared as
+ *   letters and digits in lower case ("256 GB" is "256gb"). A listing that breaks a must-have of
+ *   the intent, as the matcher's `checkMustHave` reads its options, is not one.
+ * - The exception for outliers (PR 70's third review, ruling C): when every offer of one value of
+ *   an attribute was set apart as an outlier and there are at least CLARIFY_MIN_GROUP of them,
+ *   that value's offers are candidates for that attribute. A price step an open attribute
+ *   explains (two 128 GB offers at 100 beside two 512 GB at 200, all judged exact) is a question,
+ *   not only a suspicion; the headline and the "set apart" reason are unchanged. A value with
+ *   offers that were not set apart keeps only those, so one misread cannot make a question.
  * - An open attribute: one the intent's must-haves do not name, none of whose values is a
  *   must-have's value (so `Capacity: 256 GB` is fixed by `storage: 256 GB`), and not cosmetic (a
  *   colour, shade, finish or pattern word in its name and no size or amount word), whose split is
@@ -171,16 +208,22 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
   const { currency, mustHave } = input.intent;
   const fixed = new Set(mustHave.map((m) => attributeKey(m.attribute)));
   const fixedValues = new Set(mustHave.map((m) => compactKey(m.value)).filter((v) => v !== ''));
-  const setApart = new Set(
-    input.result.apart
-      .filter((r) => r.exclusions.includes('outlier') || r.apart === 'invalid_listing')
-      .map((r) => r.listingId),
-  );
-  const byAttribute = new Map<string, Map<string, ValueGroup>>();
+  const { result } = input;
+  const rows = [...result.groups.exact, ...result.groups.substitute, ...result.groups.used];
+  // Only listings the ranked result placed and found valid: one it left out (no usable id) or set
+  // apart as invalid is never read further, so nothing a single listing holds can throw here.
+  const placed = new Set(rows.map((r) => r.listingId));
+  const outliers = new Set<number>();
+  for (const r of result.apart) {
+    if (r.apart === 'invalid_listing') continue;
+    placed.add(r.listingId);
+    if (r.exclusions.includes('outlier')) outliers.add(r.listingId);
+  }
+  const membersByAttribute = new Map<string, Map<string, Member[]>>();
   for (const l of input.listings) {
+    if (typeof l !== 'object' || l === null || !placed.has(l.listingId)) continue;
     const o = l.observation;
     const relation = l.verdict?.relation;
-    if (setApart.has(l.listingId)) continue;
     if (relation !== 'exact' && relation !== 'variant') continue;
     if (l.channel !== 'retail' || (l.condition !== 'new' && l.condition !== 'unknown')) continue;
     if (l.trustTier === 'blocked' || o === null || o.availability === 'out') continue;
@@ -208,21 +251,32 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
       const held = values.get(attribute);
       if (held === undefined || value < held) values.set(attribute, value);
     }
+    const outlier = outliers.has(l.listingId);
     for (const [attribute, value] of values) {
-      const groups = byAttribute.get(attribute) ?? new Map<string, ValueGroup>();
-      byAttribute.set(attribute, groups);
+      const groups = membersByAttribute.get(attribute) ?? new Map<string, Member[]>();
+      membersByAttribute.set(attribute, groups);
       const key = compactKey(value);
-      const group = groups.get(key) ?? { key, label: value, prices: [], listingIds: [] };
-      groups.set(key, group);
-      if (value < group.label) group.label = value;
-      group.prices.push(o.effective);
-      group.listingIds.push(l.listingId);
+      const members = groups.get(key) ?? [];
+      groups.set(key, members);
+      members.push({ value, price: o.effective, listingId: l.listingId, outlier });
     }
+  }
+  const byAttribute = new Map<string, Map<string, ValueGroup>>();
+  for (const [attribute, members] of membersByAttribute) {
+    const groups = new Map<string, ValueGroup>();
+    for (const [key, of] of members) {
+      const group = valueGroup(key, of);
+      if (group !== null) groups.set(key, group);
+    }
+    if (groups.size > 0) byAttribute.set(attribute, groups);
   }
   // A must-have's value in an attribute fixes it, whatever its name.
   for (const [attribute, groups] of byAttribute) {
     if ([...groups.keys()].some((k) => fixedValues.has(k))) byAttribute.delete(attribute);
   }
+  // Quadratic in the distinct attribute names (about 5 s at 4,000 names, PR 70's third review);
+  // it stays, as a run's candidates state tens of names, and it goes with the name grouping once
+  // the matcher exports its option identity.
   const ambiguous = new Set<string>();
   const attributes = [...byAttribute.keys()];
   for (const a of attributes) {

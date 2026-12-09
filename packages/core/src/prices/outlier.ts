@@ -1,6 +1,8 @@
 // S§5.5 outlier rule. With ≥4 exact listings in one currency, condition and market, a price under
-// 60% of their median (50% with 2-3 listings) is never ranked first, is shown separately with the
-// reason, and needs a second read within 1% before it can alert. Pure: no clock, no I/O.
+// 60% of the median of the others (50% with 2-3 listings) is never ranked first, is shown
+// separately with the reason, and needs a second read within 1% before it can alert. A search
+// result adds a guard (`bulkGuard`): there the bulk of a set is never the outlier. Pure: no clock,
+// no I/O.
 //
 // Definitions:
 // - The listing count n includes the candidate: it is the number of exact listings in the set.
@@ -8,10 +10,25 @@
 // - The median is that of the OTHER listings' prices (leave-one-out): a candidate never pulls the
 //   baseline it is judged against towards itself, which matters most with 2 or 3 listings (a
 //   misread 4000 beside a real 10000 would pass at 50% of their joint median of 7000).
-// - "Under" is strict and exact: outlier ⇔ price × 10,000 < share × median, cross-multiplied in
-//   BigInt against the exact median (a half unit with an even count of others). The median shown
-//   is rounded half up (the settled rule); the threshold shown is the smallest amount that is not
-//   an outlier, so "outlier ⇔ price < threshold" holds exactly.
+// - (1) "Under" is strict and exact: p × 10,000 < share × median, cross-multiplied in BigInt
+//   against the exact median (a half unit with an even count of others). Without the guard, p is
+//   an outlier exactly when (1) holds: the plain rule, which alerts and judgeDeal use.
+// - (2) The bulk guard, on only when the caller asks (`{ bulkGuard: true }`; the search result
+//   does): at least half of the n listings, the candidate counted in n, are priced above
+//   p ÷ share: q × share > p × 10,000, again cross-multiplied, so no division and no float. With
+//   the guard p is an outlier only when (1) and (2) hold. With few listings one absurd high price
+//   moves the median of the others (100, 100 and a lost decimal point at 10,000); (2) keeps it
+//   from setting the bulk apart (PR 70's third review, ruling A). A lone low price passes (2) by
+//   construction. (1) and (2) together are exactly "under the share of the LOWER middle value of
+//   the others": nothing changes with an even n, and an odd-sized set is judged against the lower
+//   of its others' two middle prices. Alerts keep the plain rule: there a price set apart costs
+//   only a confirming read, while the guard would let 5499 beside 10000 and 12000 alert as a 45%
+//   drop with no second read.
+// - The median shown is rounded half up (the settled rule); the threshold shown is the smallest
+//   amount that does not meet (1), so "(1) ⇔ price < threshold" holds exactly; with the guard,
+//   the count behind (2) is shown beside it.
+// - One sort per set: each leave-one-out median, and each count behind (2), is read from the set's
+//   sorted prices, so a set of n listings is decided in O(n log n).
 // - Mixed currencies, conditions or markets are refused, never filtered; `unknown` currency and
 //   `unknown` condition are never compared.
 // - A confirming read is a later read of the same listing on the same read path and rung (the
@@ -36,7 +53,6 @@ import {
   type PricesResult,
   refuse,
   timestampMs,
-  twiceMedian,
 } from './common.ts';
 
 /** One exact listing's current price. */
@@ -59,12 +75,35 @@ export interface OutlierRule {
   readonly thresholdBp: 6000 | 5000;
   /** The median of the other listings' prices, rounded half up for display. */
   readonly median: Money;
-  /** The observations of the other listings, ascending. */
+  /**
+   * The observations of the other listings, ascending. Built when first read (and then kept), so
+   * that deciding a large set stays O(n log n): every decision would otherwise hold n - 1 ids.
+   */
   readonly medianOf: readonly number[];
-  /** The smallest price that is not an outlier: outlier ⇔ price < threshold. */
+  /**
+   * The smallest price that is not under the share of the median (condition 1): price < threshold
+   * ⇔ (1). Without the bulk guard, outlier ⇔ price < threshold; with it, the price is an outlier
+   * when (1) and (2) hold (see `pricedAboveBound`).
+   */
   readonly threshold: Money;
   /** The price as a share of the exact median, rounded up; null when the median is zero. */
   readonly priceOfMedianBp: number | null;
+  /**
+   * Condition 2, set only when the bulk guard is on: how many listings of the set are priced
+   * above price ÷ share. The price is then set apart only when it is under the threshold and this
+   * is at least half of `listingCount`.
+   */
+  readonly pricedAboveBound?: number;
+}
+
+/** How the rule is applied. */
+export interface OutlierOptions {
+  /**
+   * The search result's guard (S§5.5): a price is set apart only when, besides the plain rule, at
+   * least half the set is priced above it ÷ the share, so the bulk of a set is never the outlier.
+   * Off by default: alerts and deal verdicts keep the plain rule.
+   */
+  readonly bulkGuard?: boolean;
 }
 
 export interface OutlierDecision {
@@ -120,35 +159,88 @@ function checkSet(listings: readonly ExactListingPrice[]): PricesResult<Money['c
   return ok(minorUnitCurrency(first.currency) as Money['currency']);
 }
 
+/** A checked set, sorted once: what every decision in it reads. */
+interface SortedSet {
+  readonly count: number;
+  readonly currency: Money['currency'];
+  /** Every listing's effective price, ascending. */
+  readonly prices: readonly number[];
+  /** Every listing's observation id, ascending (ids are distinct). */
+  readonly observationIds: readonly number[];
+}
+
+function sortSet(listings: readonly ExactListingPrice[], currency: Money['currency']): SortedSet {
+  return {
+    count: listings.length,
+    currency,
+    prices: listings.map((l) => l.effective).sort((a, b) => a - b),
+    observationIds: listings.map((l) => l.observationId).sort((a, b) => a - b),
+  };
+}
+
+/** The first index in an ascending array whose value meets `at` (monotone), or its length. */
+function firstIndex(sorted: readonly number[], at: (value: number) => boolean): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (at(sorted[mid] as number)) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
 function decideOne(
-  listings: readonly ExactListingPrice[],
+  set: SortedSet,
   candidate: ExactListingPrice,
-  currency: Money['currency'],
+  bulkGuard: boolean,
 ): OutlierDecision {
-  const others = listings.filter((l) => l !== candidate);
+  const { count, currency, prices, observationIds } = set;
   const base = {
     listingId: candidate.listingId,
     observationId: candidate.observationId,
     price: { amountMinor: candidate.effective, currency },
-    listingCount: listings.length,
+    listingCount: count,
   };
-  if (others.length === 0) return { ...base, outlier: false, rule: null, reason: null };
-  const thresholdBp = listings.length >= 4 ? 6000 : 5000;
-  const twice = twiceMedian(others.map((l) => l.effective));
+  if (count === 1) return { ...base, outlier: false, rule: null, reason: null };
+  const thresholdBp = count >= 4 ? 6000 : 5000;
+  const share = BigInt(thresholdBp);
   const price = BigInt(candidate.effective);
-  // price < thresholdBp / 10,000 × twice / 2  ⇔  price × 20,000 < thresholdBp × twice.
-  const scaledLimit = BigInt(thresholdBp) * twice;
-  const outlier = price * 20_000n < scaledLimit;
+  // The others, sorted: the set's sorted prices without one occurrence of the candidate's price
+  // (equal prices are interchangeable), read in place.
+  const own = firstIndex(prices, (v) => v >= candidate.effective);
+  const other = (j: number): bigint => BigInt(prices[j < own ? j : j + 1] as number);
+  const m = count - 1;
+  // Twice the exact median of the others, as `twiceMedian` computes it.
+  const twice = m % 2 === 1 ? 2n * other((m - 1) / 2) : other(m / 2 - 1) + other(m / 2);
+  // (1) price < share / 10,000 × twice / 2  ⇔  price × 20,000 < share × twice.
+  const scaledLimit = share * twice;
+  const underShare = price * 20_000n < scaledLimit;
+  // (2), with the guard: q > price ÷ (share / 10,000)  ⇔  q × share > price × 10,000, over all n.
+  const bound = price * 10_000n;
+  const pricedAboveBound = bulkGuard
+    ? count - firstIndex(prices, (v) => BigInt(v) * share > bound)
+    : null;
+  const outlier = underShare && (pricedAboveBound === null || 2 * pricedAboveBound >= count);
   const threshold = (scaledLimit + 19_999n) / 20_000n; // ceil(scaledLimit / 20,000)
+  let medianOf: readonly number[] | undefined;
+  const ownObservation = candidate.observationId;
   return {
     ...base,
     outlier,
     rule: {
       thresholdBp,
       median: { amountMinor: medianHalfUp(twice), currency },
-      medianOf: others.map((l) => l.observationId).sort((a, b) => a - b),
+      get medianOf(): readonly number[] {
+        if (medianOf === undefined) {
+          const at = firstIndex(observationIds, (id) => id >= ownObservation);
+          medianOf = [...observationIds.slice(0, at), ...observationIds.slice(at + 1)];
+        }
+        return medianOf;
+      },
       threshold: { amountMinor: Number(threshold), currency },
       priceOfMedianBp: twice === 0n ? null : basisPoints(price * 2n, twice, 'up'),
+      ...(pricedAboveBound === null ? {} : { pricedAboveBound }),
     },
     reason: outlier
       ? thresholdBp === 6000
@@ -165,6 +257,7 @@ function decideOne(
 export function assessOutlier(
   listings: readonly ExactListingPrice[],
   candidateListingId: number,
+  options: OutlierOptions = {},
 ): PricesResult<OutlierDecision> {
   const checked = checkSet(listings);
   if (!checked.ok) return checked;
@@ -172,16 +265,19 @@ export function assessOutlier(
   if (candidate === undefined) {
     return refuse('not_in_group', `listing ${candidateListingId} is not among the listings given`);
   }
-  return ok(decideOne(listings, candidate, checked.value));
+  return ok(decideOne(sortSet(listings, checked.value), candidate, options.bulkGuard === true));
 }
 
-/** `assessOutlier` for every listing of the set, in the order given. */
+/** `assessOutlier` for every listing of the set, in the order given. One sort for the set. */
 export function assessOutliers(
   listings: readonly ExactListingPrice[],
+  options: OutlierOptions = {},
 ): PricesResult<readonly OutlierDecision[]> {
   const checked = checkSet(listings);
   if (!checked.ok) return checked;
-  return ok(listings.map((l) => decideOne(listings, l, checked.value)));
+  const set = sortSet(listings, checked.value);
+  const bulkGuard = options.bulkGuard === true;
+  return ok(listings.map((l) => decideOne(set, l, bulkGuard)));
 }
 
 /** A read of a listing, as `price_observation` stores it. */
