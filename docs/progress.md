@@ -18,6 +18,29 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-08 · Stopped at the owner's word; four units built and awaiting review
+
+The owner asked the run to stop once the running agents finished. Four units are built, pass lint, typecheck, test and build on their branches merged with main, are green in CI, and are **not merged, because none has had its independent review**: the Shopify Catalog adapter (PR 64), the search providers and SearXNG add-on (PR 65), the native Anthropic Messages adapter (PR 66) and the harness core (PR 67). Each gets its own entry here when it merges. The handoff is in `docs/orchestration.md`. Measured so far, by live request:
+
+- **SearXNG add-on** (orchestrator, 2026-12-08 03:32 UTC, PR 65's compose profile in its own compose project, image `searxng/searxng:2026.12.6-410179429` pinned by digest): healthy 12 s after start; only DuckDuckGo and Brave loaded; 6 of 6 product queries (en-CA three times, en-US, de-DE, fr-CA) answered by both engines with 34 or 35 hits each (DuckDuckGo 10, Brave 24 or 25) in 0.5 to 1.0 s, no unresponsive engine; the HTML format answered 403 as configured. Container and network removed. n = 6, one run, one IP address; it says nothing about throttling under real use. The queries went to SearXNG directly, not through the project's provider code.
+- **Anthropic adapter, live** (the unit's agent, `claude-haiku-5-5`): 9 requests, $0.00089 at list prices. A thinking block returned after a tool call was accepted; a repeated prefix wrote and then read 3,514 cached tokens; a forced truncation, `output_config.format`, a strict forced tool and `tool_choice: none` (an empty reply) ended as their typed outcomes; two costs matched a hand calculation. The SDK's unpacked size is 18.0 MB and the server bundle grows by 3.55 MB; the image was not measured.
+- **Shopify Catalog, live** (the unit's agent): 4 keyless requests in all (two before and two through the guarded fetcher), each HTTP 200 with 19 or 20 leads; 1 of 40 offers dropped for another currency; no GTIN in any answer; bodies of 121,474 and 123,714 bytes for 20 products.
+- **LLM spend in Phase 2 so far:** $0.00089 of the $25 set for the phase.
+
+### 2026-12-07 · The WireAdapter seam (P2-1a, PR 61)
+
+`packages/llm` holds the seam every wire adapter and the harness are written against, and `packages/shared/src/llm.ts` the records the database stores and the UI edits. Two green CI checks; lint, typecheck, test and build exit 0.
+
+- **One neutral request:** ordered system blocks; messages; assistant parts read by type, with an opaque part (tagged with its wire and model) that an adapter returns unchanged; tools with a strict flag; tool choice; a native structured-output mode; a neutral effort level; a required output cap; a cacheable-prefix mark; the AbortSignal and a deadline. There is no sampling field.
+- **One neutral reply:** the stop outcome first (end of turn, tool use, truncated, refusal), parts, usage under the run step's `gen_ai.usage.*` names (null is not reported), the provider's cost as decimal text, ids, finish reasons, the request id, timings.
+- **Typed failures** with a fixed retry and breaker policy per kind, built so the key cannot appear in them. A refusal is a stop outcome, not a failure. A failure carries the usage seen before it failed.
+- **Cost** in exact integers, rounded up once: `none` rather than zero or a partial sum; a worst-case reservation before a call; a failed call settles at its usage with the output raised to the request's maximum, or at the reservation, never at zero.
+- **Records:** `EndpointCapabilities` (flags are yes, no or unknown; unknown until probed), `EndpointPrices` (nano-units per million tokens, an optional whole second card), `LlmEndpoint` without its key, deliberately stricter than migration 0010.
+- **Reviews.** Two independent reviews, neither with a critical or high finding. The first: 3 medium, 12 low. The second, of the fix round: 2 medium, 5 low, both mediums in what the first round had decided (a failed call settled at its partial usage misses output billed before the cut; with rate limits no longer counting against the breaker, an exhausted quota sent as a 429 would be retried for ever, so a 429 whose body names quota or the key is now an auth failure). The reviewers' random cases against their own references, 640,000 in all, found no cost below the true cost and none above the reservation. The second fix round was read by the orchestrator and not reviewed a third time.
+- **Decided here, the owner may overrule** (S§5.7 edited): the breaker counts a failed call once, not each retry; a rate limit, a refusal, a bad request and a cancel do not count. An unreported cache-read count priced at most the input price is charged as uncached input; an unreported cache-write count beside a price leaves the cost unknown.
+- **Not carried by the neutral shapes:** the 5-minute and 1-hour cache-write split (one cache-write price is assumed), rate-limit headers on a successful reply, `service_tier`, and the stop reasons `stop_sequence` and `pause_turn`, which an adapter reports as an invalid response.
+- Not verified: no adapter exists yet, so the shapes were checked against the recordings by reading them, not by replaying them.
+
 ### 2026-12-07 · Owner's word on live requests and the open questions
 
 Asked whether the SearXNG add-on may be started and queried live, and given the open questions of the day, the owner answered: "ofcourse you can send any requests you want. For the others you make the best decision". Live requests (stores, search engines, the Catalog, the Anthropic route) therefore need no asking; they stay paced, bounded and reported with counts. The open questions are settled as follows, each the orchestrator's decision, which the owner may overrule:
