@@ -208,8 +208,9 @@ describe('assessOutliers: the bulk of a set is never the outlier (S§5.5, review
     expect(apart([60, 100, 100, 200, 200])).toEqual([false, false, false, false, false]);
     // Four of five above it.
     expect(apart([60, 101, 101, 200, 200])).toEqual([true, false, false, false, false]);
-    // Three of six above it: exactly half, the candidate counted in the six.
-    expect(apart([60, 100, 100, 200, 200, 200])).toEqual([true, false, false, false, false, false]);
+    // Three of six above it: exactly half, the candidate counted in the six. The 100s go too: the
+    // others' median is 200, and three of six are above their bound of 166.67.
+    expect(apart([60, 100, 100, 200, 200, 200])).toEqual([true, true, true, false, false, false]);
   });
 
   it('keeps the rule it shows (median, threshold) and says how many are above the bound', () => {

@@ -378,6 +378,13 @@ describe('clarifyChip', () => {
       withOptions(10, { Size: 'B' }),
     ]);
     expect(d).toEqual({ ask: false, reason: 'no_open_split' });
+    // Nor offer it as an option when another split asks.
+    const asked = decide([
+      ...[1, 2, 3].map(() => withOptions(100, { Size: 'A' })),
+      ...[1, 2, 3].map(() => withOptions(200, { Size: 'B' })),
+      withOptions(10, { Size: 'C' }),
+    ]);
+    expect(asked.ask && asked.chip.options.map((o) => o.key)).toEqual(['a', 'b']);
   });
 
   it('admits offers of unknown stock as candidates, which may headline (review round 3, F)', () => {

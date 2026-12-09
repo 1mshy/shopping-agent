@@ -21,7 +21,10 @@
 //   part); a price in another currency than the intent's (never converted, never interleaved);
 //   over the budget; a condition the intent did not ask, for a row that would be exact (moved out
 //   of the exact group with its reason, S§5.6 step 6); an outlier (S§5.5, shown separately; new and unstated conditions form one
-//   comparison set, each other condition its own, retail and marketplace together).
+//   comparison set, each other condition its own, retail and marketplace together, out-of-stock
+//   listings in it; the bulk of a set is never the outlier).
+// - left out (counted in `leftOut`, nowhere else): a listing without a usable id, which nothing
+//   could refer to; it does not refuse the run.
 //
 // Ordering, within a group: verified price in the intent currency and not out of stock first
 // ("ranked"), then out of stock, then found without a verified price. Ranked rows by item price

@@ -166,6 +166,12 @@ export interface SearchResult {
   readonly noHeadline: 'no_listings' | 'none_qualifies' | null;
   readonly groups: Readonly<Record<ResultGroup, readonly ResultRow[]>>;
   readonly apart: readonly ResultRow[];
+  /**
+   * Set only when some input listings could not be placed: a listing without a usable id (not an
+   * object, or a `listingId` that is not a positive safe integer) cannot be referred to, so it is
+   * in no group and not apart; it is counted here instead of refusing the run.
+   */
+  readonly leftOut?: { readonly count: number; readonly reason: 'no_usable_listing_id' };
 }
 
 export type RankRefusal = {
@@ -203,12 +209,23 @@ function invalid(detail: string): RankResult {
   return { ok: false, refusal: { code: 'invalid_input', detail } };
 }
 
+/** An object (not null, not an array). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** A listing that can be referred to: an object with a usable listing id. */
+function usable(l: unknown): l is RankListing {
+  return isRecord(l) && isId(l.listingId);
+}
+
 /**
  * Checks the run's own input: the intent, its budget, and that each listing and observation id is
  * one listing's. A refusal, or null when the run can be ranked. A problem of one listing is not
- * the run's: `problemOf` sets that listing apart and the rest is ranked (S§2 invariant 8).
+ * the run's: `problemOf` sets that listing apart and the rest is ranked (S§2 invariant 8), and a
+ * listing without a usable id is left out and counted (PR 70's third review, ruling G).
  */
-function check(input: RankInput): RankResult | null {
+function check(input: RankInput, listingsIn: readonly RankListing[]): RankResult | null {
   const { intent } = input;
   if (minorUnitCurrency(intent.currency) === null) return invalid('the intent currency');
   if (!isMarket(intent.location.country)) return invalid('the intent country');
@@ -218,14 +235,13 @@ function check(input: RankInput): RankResult | null {
   }
   const listings = new Set<number>();
   const observations = new Set<number>();
-  for (const l of input.listings) {
-    if (!isId(l.listingId)) return invalid(`a listing id that is not an id: ${l.listingId}`);
+  for (const l of listingsIn) {
     if (listings.has(l.listingId)) {
       return { ok: false, refusal: { code: 'duplicate_listing', detail: `${l.listingId}` } };
     }
     listings.add(l.listingId);
-    const id = l.observation?.id;
-    if (id === undefined || !isId(id)) continue;
+    const id = isRecord(l.observation) ? l.observation.id : undefined;
+    if (!isId(id)) continue;
     if (observations.has(id)) {
       return { ok: false, refusal: { code: 'duplicate_observation', detail: `${id}` } };
     }
@@ -238,17 +254,25 @@ function check(input: RankInput): RankResult | null {
 function problemOf(l: RankListing): string | null {
   const problems: string[] = [];
   if (!isId(l.storeId)) problems.push('storeId is not an id');
+  if (typeof l.host !== 'string') problems.push('host is not text');
   if (!TRUST_TIERS.includes(l.trustTier)) problems.push('trustTier is outside its vocabulary');
   if (!CONDITIONS.includes(l.condition)) problems.push('condition is outside its vocabulary');
   if (!LISTING_CHANNELS.includes(l.channel)) problems.push('channel is outside its vocabulary');
-  if (l.verdict !== null && !MATCH_RELATIONS.includes(l.verdict.relation)) {
-    problems.push('verdict.relation is outside its vocabulary');
-  }
-  if (l.verdict !== null && !DECIDED_BY_VALUES.includes(l.verdict.decidedBy)) {
-    problems.push('verdict.decidedBy is outside its vocabulary');
+  if (l.options !== undefined && !isRecord(l.options)) problems.push('options is not an object');
+  if (l.verdict !== null && !isRecord(l.verdict)) {
+    problems.push('verdict is missing or not an object (null when not judged)');
+  } else if (l.verdict !== null) {
+    if (!MATCH_RELATIONS.includes(l.verdict.relation)) {
+      problems.push('verdict.relation is outside its vocabulary');
+    }
+    if (!DECIDED_BY_VALUES.includes(l.verdict.decidedBy)) {
+      problems.push('verdict.decidedBy is outside its vocabulary');
+    }
   }
   const o = l.observation;
-  if (o !== null) {
+  if (o !== null && !isRecord(o)) {
+    problems.push('observation is missing or not an object (null when no price was read)');
+  } else if (o !== null) {
     const amounts = [o.effective, o.landed].filter((a) => a !== null);
     if (!isId(o.id)) problems.push('observation.id is not an id');
     if (amounts.some((a) => !isAmount(a))) {
@@ -273,15 +297,17 @@ function problemOf(l: RankListing): string | null {
 
 /**
  * The S§5.5 outlier decisions of the valid listings judged exact with a verified price in the
- * intent currency, in stock or of unknown stock, at a store not blocked. "One currency, condition
- * and market" names no channel, so retail and marketplace listings judge each other; listings
- * whose condition is new or unstated are judged together (stores often leave the condition
- * unstated), and each other condition is its own set. `assessOutlier` refuses an unknown
- * condition, so the new-or-unstated set is handed to it as new.
+ * intent currency, at a store not blocked, whatever their stock: an out-of-stock listing read in
+ * the run judges and is judged, though it never headlines (PR 70's third review, ruling B; else a
+ * misread 0.01 in stock beside three real offers out of stock would be alone and headline). "One
+ * currency, condition and market" names no channel, so retail and marketplace listings judge each
+ * other; listings whose condition is new or unstated are judged together (stores often leave the
+ * condition unstated), and each other condition is its own set. `assessOutlier` refuses an
+ * unknown condition, so the new-or-unstated set is handed to it as new.
  *
- * A consequence the spec's rule on few listings brings, stated, not changed: a listing over the
- * budget still sits in its set (budget 1000 and offers at 900, 950 and 5000 make both cheap ones
- * outliers under the 50% rule, and there is no headline).
+ * A listing over the budget still sits in its set; since the rule's second condition (the bulk of
+ * a set is never the outlier) it cannot set the cheaper offers apart on its own: budget 1000 and
+ * offers at 900, 950 and 5000 headline 900.
  */
 function outliers(
   listings: readonly RankListing[],
@@ -293,7 +319,7 @@ function outliers(
   for (const l of listings) {
     const o = l.observation;
     if (l.verdict?.relation !== 'exact' || l.trustTier === 'blocked' || o === null) continue;
-    if (o.currency !== currency || o.effective === null || o.availability === 'out') continue;
+    if (o.currency !== currency || o.effective === null) continue;
     const condition: Condition = l.condition === 'unknown' ? 'new' : l.condition;
     const price = {
       listingId: l.listingId,
@@ -438,8 +464,8 @@ function compareWork(a: Work, b: Work, basis: PriceBasis): number {
 
 /** A listing set apart for a problem of its own: no price, no group, its problem stated. */
 function invalidRow(l: RankListing, problem: string): Work {
-  const o = l.observation;
-  const verdict = l.verdict;
+  const o = isRecord(l.observation) ? l.observation : null;
+  const verdict = isRecord(l.verdict) ? l.verdict : null;
   const relation =
     verdict !== null && MATCH_RELATIONS.includes(verdict.relation) ? verdict.relation : 'unknown';
   return {
@@ -449,7 +475,7 @@ function invalidRow(l: RankListing, problem: string): Work {
       listingId: l.listingId,
       observationId: o !== null && isId(o.id) ? o.id : null,
       storeId: l.storeId,
-      host: l.host,
+      host: typeof l.host === 'string' ? l.host : '',
       channel: LISTING_CHANNELS.includes(l.channel) ? l.channel : null,
       condition: CONDITIONS.includes(l.condition) ? l.condition : 'unknown',
       trustTier: TRUST_TIERS.includes(l.trustTier) ? l.trustTier : null,
@@ -472,21 +498,28 @@ function invalidRow(l: RankListing, problem: string): Work {
   };
 }
 
-/** Ranks, groups and picks the headline. Refuses only the run's own input; never throws on it. */
+/**
+ * Ranks, groups and picks the headline. Refuses only the run's own input (the intent, a listing or
+ * observation id given twice); never throws on it. Nothing one listing holds refuses the run or
+ * throws: a listing with a wrong value is set apart as `invalid_listing`, and one without a usable
+ * id is left out and counted in `leftOut`.
+ */
 export function rankResult(input: RankInput): RankResult {
-  const refused = check(input);
+  const listings = input.listings.filter(usable);
+  const leftOut = input.listings.length - listings.length;
+  const refused = check(input, listings);
   if (refused !== null) return refused;
   const currency = minorUnitCurrency(input.intent.currency) as MinorUnitCurrency;
   const basis = input.basis ?? 'item';
   const problems = new Map<number, string>();
-  for (const l of input.listings) {
+  for (const l of listings) {
     const problem = problemOf(l);
     if (problem !== null) problems.set(l.listingId, problem);
   }
-  const valid = input.listings.filter((l) => !problems.has(l.listingId));
+  const valid = listings.filter((l) => !problems.has(l.listingId));
   const decisions = outliers(valid, input.intent, currency);
   if (!(decisions instanceof Map)) return decisions;
-  const work = input.listings
+  const work = listings
     .map((l) => {
       const problem = problems.get(l.listingId);
       return problem !== undefined
@@ -523,36 +556,71 @@ export function rankResult(input: RankInput): RankResult {
         headline !== null ? null : input.listings.length === 0 ? 'no_listings' : 'none_qualifies',
       groups: { exact: inGroup('exact'), substitute: inGroup('substitute'), used: inGroup('used') },
       apart: rows.filter((r) => r.group === null),
+      ...(leftOut > 0
+        ? { leftOut: { count: leftOut, reason: 'no_usable_listing_id' as const } }
+        : {}),
     },
   };
 }
 
 /**
- * The peers `judgeDeal` compares a listing with for "cheapest of N stores" (S§5.5): exactly the
- * offers a headline is chosen from, that is the other rows with no headline exclusion, of the
- * listing's own condition (judgeDeal compares within one condition), on the result's own basis:
- * on the delivered basis each peer's compared price is its delivered total (every qualifying row
- * has one there), and the caller gives judgeDeal the listing's own delivered totals as its
- * history. N then counts their distinct stores, never listings, and no row can carry the label
- * while a cheaper qualifying row of its condition exists on that basis. The rows left out
- * (outliers, caution or blocked stores, marketplace listings, invalid listings, offers without a
- * verified price, in another currency, over the budget or of a condition not asked) are on the
- * board with their reasons. A listing that does not qualify itself gets no peers.
+ * The peers `judgeDeal` compares a listing with for "cheapest of N stores" (S§5.5): the offers a
+ * headline is chosen from, that is the other rows with no headline exclusion, of the listing's
+ * own condition (judgeDeal compares within one condition), on the result's own basis: on the
+ * delivered basis each peer's compared price is its delivered total (every qualifying row has one
+ * there), and the caller gives judgeDeal the listing's own delivered totals as its history. N then
+ * counts their distinct stores, never listings. The rows left out (outliers, caution or blocked
+ * stores, marketplace listings, invalid listings, offers without a verified price, in another
+ * currency, over the budget or of a condition not asked) are on the board with their reasons. A
+ * listing that does not qualify itself gets no peers.
+ *
+ * The invariant (PR 70's third review, rulings D and E): no row carries the label while a cheaper
+ * row of the result that qualifies for the headline is in its comparison, on the result's basis.
+ * Its comparison is the qualifying rows of its condition and, for a new row, the offers of
+ * unstated condition that meet every headline condition but a stated one (new and unstated are
+ * one comparison here, as in the outlier rule; N still counts the row's own condition only, and
+ * judgeDeal refuses an unknown condition as a peer). judgeDeal alone cannot keep it: it leaves out
+ * a peer read over 7 days before `now`, so a stale cheaper headline would let a dearer fresh row
+ * claim the label. A row with a cheaper row in its comparison is therefore given only its peers
+ * cheaper than it, never the dearer ones or a tie: judgeDeal then finds it not the cheapest when
+ * one of them is fresh, and finds no peers when none is (or when the cheaper row is of unstated
+ * condition); either way no label. The other rows get every peer, as before.
  *
  * N is not `Headline.qualifiedStores`: that counts the stores of every qualifying offer, of every
  * condition asked; N counts those of the listing's own condition only.
  */
 export function dealPeers(result: SearchResult, listingId: number): readonly PeerPrice[] {
-  const rows = [...result.groups.exact, ...result.groups.substitute, ...result.groups.used];
-  const qualified = [...rows, ...result.apart].filter((r) => r.exclusions.length === 0);
+  const rows = [
+    ...result.groups.exact,
+    ...result.groups.substitute,
+    ...result.groups.used,
+    ...result.apart,
+  ];
+  const compared = (r: ResultRow): Money | null =>
+    result.basis === 'delivered' ? r.delivered : r.price;
+  const qualified = rows.filter((r) => r.exclusions.length === 0);
   const own = qualified.find((r) => r.listingId === listingId);
-  if (own === undefined) return [];
+  const ownPrice = own === undefined ? null : compared(own);
+  if (own === undefined || ownPrice === null) return [];
+  const cheaper = (r: ResultRow): boolean => {
+    const price = compared(r);
+    return price !== null && price.amountMinor < ownPrice.amountMinor;
+  };
+  // An offer of unstated condition that would qualify but for it (its only exclusion).
+  const unstated = (r: ResultRow): boolean =>
+    r.condition === 'unknown' &&
+    r.exclusions.length === 1 &&
+    r.exclusions[0] === 'condition_unknown';
+  const denied =
+    qualified.some((r) => r !== own && r.condition === own.condition && cheaper(r)) ||
+    (own.condition === 'new' && rows.some((r) => unstated(r) && cheaper(r)));
   const peers: PeerPrice[] = [];
   for (const r of qualified) {
     const { observationId, observedAt } = r;
-    const price = result.basis === 'delivered' ? r.delivered : r.price;
+    const price = compared(r);
     if (r === own || r.condition !== own.condition) continue;
     if (observationId === null || observedAt === null || price === null) continue;
+    if (denied && !cheaper(r)) continue;
     peers.push({
       listingId: r.listingId,
       storeId: r.storeId,
