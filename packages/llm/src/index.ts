@@ -8,3 +8,4 @@ export * from './cost/cost.ts';
 export * from './seam/failure.ts';
 export * from './seam/key.ts';
 export * from './seam/seam.ts';
+export * from './structured/index.ts';
