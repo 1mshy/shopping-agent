@@ -112,6 +112,19 @@ export interface MoneyCapUnenforcedEvent {
   readonly role: LlmEndpointRole;
 }
 
+/**
+ * The endpoint's breaker (its storage) failed or did not answer within ADAPTER_GRACE_MS. A failed
+ * or late `is_open` is read as closed (the call itself will show the endpoint's state); a failed or
+ * late record is dropped. Each operation and reason at most once a run.
+ */
+export interface BreakerUnavailableEvent {
+  readonly type: 'breaker_unavailable';
+  readonly at: number;
+  readonly role: LlmEndpointRole;
+  readonly operation: 'is_open' | 'record_success' | 'record_failure';
+  readonly reason: 'failed' | 'late';
+}
+
 export type FinishReason =
   /** `finishTurn` said the task is done (a `finish` tool was called). */
   | { readonly kind: 'finished' }
@@ -154,5 +167,6 @@ export type RunEvent =
   | ToolCallEvent
   | BudgetHitEvent
   | MoneyCapUnenforcedEvent
+  | BreakerUnavailableEvent
   | ForcedFinishEvent
   | RunEndedEvent;

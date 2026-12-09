@@ -75,28 +75,36 @@ import {
   type StepSums,
 } from './budget.ts';
 import { type Clock, systemClock } from './clock.ts';
-import type { AttemptRecord, MoneyCapUnenforcedEvent, RunEndedEvent, RunEvent } from './events.ts';
+import type {
+  AttemptRecord,
+  BreakerUnavailableEvent,
+  MoneyCapUnenforcedEvent,
+  RunEndedEvent,
+  RunEvent,
+} from './events.ts';
+import { cutText } from './text.ts';
 
 /**
  * The circuit breaker of one endpoint (S§5.7 "Reliability"). The harness asks and reports; storage
- * and the 3-failures, 300-s rule are the caller's.
+ * and the 3-failures, 300-s rule are the caller's. A breaker may throw, reject or stall: the run
+ * waits for it at most ADAPTER_GRACE_MS (and not past a cancel), reads a failed or late `isOpen` as
+ * closed, drops a failed or late record, and says so in a `breaker_unavailable` event.
  */
 export interface EndpointBreaker {
   isOpen(): boolean | Promise<boolean>;
   /** A call got a reply (any stop outcome, a refusal included). */
   recordSuccess(): void | Promise<void>;
   /**
-   * A call failed, once per call, by its last attempt's kind, only for kinds that count. Never for
-   * a call that was cancelled or that ended as the run's deadline, whatever the kind; a timeout
-   * only when its attempt ran at least BREAKER_TIMEOUT_MIN_MS, or the per-call limit if shorter.
+   * A call failed and one of its attempts was evidence against the endpoint: once per call, with
+   * the kind of its last attempt that was (`Run`'s `#evidence`). A cancel is never evidence.
    */
   recordFailure(kind: WireFailureKind): void | Promise<void>;
 }
 
 /**
- * A timeout tells the breaker of a slow endpoint only when the attempt that timed out had run this
- * long, or the run type's per-call limit where that is shorter: an attempt cut sooner was squeezed
- * by what was left of the call, which is no sign of the endpoint.
+ * A timeout is evidence of a slow endpoint only when the attempt that timed out had run this long,
+ * or the run type's per-call limit where that is shorter: an attempt cut sooner was squeezed by
+ * what was left of the call or the run, which is no sign of the endpoint.
  */
 export const BREAKER_TIMEOUT_MIN_MS = 20_000;
 
@@ -253,6 +261,7 @@ export class Run {
   readonly #ledger: SpendLedger;
   readonly #hits: BudgetKind[] = [];
   readonly #unenforced = new Set<MoneyCapUnenforcedEvent['reason']>();
+  readonly #breakerNoted = new Set<string>();
   #turns = 0;
   #steps = 0;
   #inFlight = 0;
@@ -363,7 +372,8 @@ export class Run {
 
   async #call(spec: CallSpec, options: CallOptions): Promise<CallResult> {
     if (this.cancelled) return { kind: 'cancelled' };
-    const open = await spec.endpoint.breaker.isOpen();
+    const breaker = spec.endpoint.breaker;
+    const open = await this.#ask(spec.endpoint, 'is_open', () => breaker.isOpen(), false);
     if (this.cancelled) return { kind: 'cancelled' };
     if (open) return { kind: 'breaker_open' };
     const request = requestOf(spec);
@@ -401,6 +411,8 @@ export class Run {
     const { index, startedAt, callDeadline } = step;
     const attempts: AttemptRecord[] = [];
     let held = step.firstHold;
+    /** The kind of the last attempt that was evidence about the endpoint. */
+    let evidence: WireFailureKind | null = null;
     let result: CallResult;
     let last: WireResult;
     let waitedMs = 0;
@@ -417,11 +429,14 @@ export class Run {
         break;
       }
       const failure = last.failure;
+      evidence = this.#evidence(failure, attempts.at(-1), callDeadline) ?? evidence;
       if (this.cancelled) {
         result = { kind: 'cancelled' };
         break;
       }
-      if (failure.kind === 'timeout' && this.clock.now() >= deadlineAt) {
+      // Whatever kind the adapter gave it, a failure at the deadline the call worked to ends the
+      // call as that deadline, so the loop's final call still runs in the time kept for it.
+      if (this.clock.now() >= deadlineAt) {
         result = { kind: 'budget', budget: 'deadline' };
         break;
       }
@@ -477,32 +492,110 @@ export class Run {
       usage: usage ?? NULL_USAGE,
       cost: cost ?? NONE,
     });
-    await this.#report(spec.endpoint.breaker, result, attempts.at(-1));
+    await this.#report(spec.endpoint, result, evidence);
     if (result.kind === 'budget') this.recordHit(result.budget);
     return result;
   }
 
   /**
-   * Tells the breaker how the call went (S§5.7 "Reliability"), once: a reply is a success; a call
-   * cancelled or ended as the deadline it worked to is nothing, whatever its failure's kind; a
-   * failure counts by its kind, and a timeout only if its attempt ran long enough to show a slow
-   * endpoint (BREAKER_TIMEOUT_MIN_MS, or the per-call limit where shorter).
+   * What a failed attempt tells about the endpoint (S§5.7 "Reliability"), or null for nothing:
+   * - nothing once the run's cancel has fired: a failure seen after it is the cancel's doing,
+   *   whatever kind the adapter gave it;
+   * - at or after the deadline the attempt worked to (the call deadline), a `timeout` whatever kind
+   *   the adapter gave, if the attempt ran long enough to show a slow endpoint (below);
+   * - before it, its kind where the seam's policy counts it, and an adapter's own `timeout` again
+   *   only if the attempt ran long enough.
+   * Long enough is BREAKER_TIMEOUT_MIN_MS, or the per-call limit where that is shorter.
+   */
+  #evidence(
+    failure: WireFailure,
+    attempt: AttemptRecord | undefined,
+    callDeadline: number,
+  ): WireFailureKind | null {
+    if (this.cancelled || attempt === undefined) return null;
+    const floor = Math.min(BREAKER_TIMEOUT_MIN_MS, this.#perCallMs ?? BREAKER_TIMEOUT_MIN_MS);
+    const ranLong = attempt.endedAt - attempt.startedAt >= floor;
+    if (attempt.endedAt >= callDeadline) return ranLong ? 'timeout' : null;
+    if (!failure.countsForBreaker) return null;
+    if (failure.kind === 'timeout' && !ranLong) return null;
+    return failure.kind;
+  }
+
+  /**
+   * Tells the breaker what the call showed of the endpoint, once: a reply is a success; otherwise
+   * the kind of its last attempt that was evidence, or nothing.
    */
   async #report(
-    breaker: EndpointBreaker,
+    endpoint: RunEndpoint,
     result: CallResult,
-    last: AttemptRecord | undefined,
+    evidence: WireFailureKind | null,
   ): Promise<void> {
-    if (result.kind === 'reply') return breaker.recordSuccess();
-    if (result.kind === 'cancelled') return;
-    if (result.kind === 'budget' && result.budget === 'deadline') return;
-    const failure = last?.failure ?? null;
-    if (last === undefined || failure === null || !failure.countsForBreaker) return;
-    if (failure.kind === 'timeout') {
-      const floor = Math.min(BREAKER_TIMEOUT_MIN_MS, this.#perCallMs ?? BREAKER_TIMEOUT_MIN_MS);
-      if (last.endedAt - last.startedAt < floor) return;
+    const breaker = endpoint.breaker;
+    if (result.kind === 'reply') {
+      await this.#ask(endpoint, 'record_success', () => breaker.recordSuccess(), undefined);
+    } else if (evidence !== null) {
+      await this.#ask(endpoint, 'record_failure', () => breaker.recordFailure(evidence), undefined);
     }
-    return breaker.recordFailure(failure.kind);
+  }
+
+  /**
+   * One call to the endpoint's breaker, which is storage and may fail or stall: it never throws,
+   * and it is not waited for past ADAPTER_GRACE_MS or a cancel that fires while it runs. A failed
+   * or late answer is `fallback` (an `isOpen` reads as closed, a record is dropped) and is noted
+   * once a run in a `breaker_unavailable` event. A record made after the cancel (the evidence of an
+   * attempt before it) is still waited for, up to the grace period.
+   */
+  async #ask<T>(
+    endpoint: RunEndpoint,
+    operation: BreakerUnavailableEvent['operation'],
+    op: () => T | Promise<T>,
+    fallback: T,
+  ): Promise<T> {
+    let answer: T | Promise<T>;
+    try {
+      answer = op();
+    } catch {
+      this.#unavailable(endpoint.role, operation, 'failed');
+      return fallback;
+    }
+    // A breaker that answers at once is not waited for at all.
+    const thenable =
+      typeof answer === 'object' &&
+      answer !== null &&
+      typeof (answer as { then?: unknown }).then === 'function';
+    if (!thenable) return answer as T;
+    const stop = new AbortController();
+    const waitFor = this.signal.aborted ? stop.signal : AbortSignal.any([stop.signal, this.signal]);
+    const work = Promise.resolve(answer).then(
+      (value) => ({ ok: true as const, value }),
+      () => ({ ok: false as const }),
+    );
+    const late = this.clock.sleep(ADAPTER_GRACE_MS, waitFor).then(() => null);
+    try {
+      const done = await Promise.race([work, late]);
+      if (done === null) {
+        if (!this.cancelled) this.#unavailable(endpoint.role, operation, 'late');
+        return fallback;
+      }
+      if (!done.ok) {
+        this.#unavailable(endpoint.role, operation, 'failed');
+        return fallback;
+      }
+      return done.value;
+    } finally {
+      stop.abort();
+    }
+  }
+
+  #unavailable(
+    role: LlmEndpointRole,
+    operation: BreakerUnavailableEvent['operation'],
+    reason: BreakerUnavailableEvent['reason'],
+  ): void {
+    const key = `${operation}:${reason}`;
+    if (this.#breakerNoted.has(key)) return;
+    this.#breakerNoted.add(key);
+    this.emit({ type: 'breaker_unavailable', at: this.clock.now(), role, operation, reason });
   }
 
   /**
@@ -530,8 +623,8 @@ export class Run {
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         // Scrubbed before it is cut, so a cut cannot leave part of the key behind.
-        const message = `the adapter threw: ${key === null ? text : key.scrub(text)}`;
-        const failure = wireFailure('invalid_response', { message: message.slice(0, 500) });
+        const message = cutText(`the adapter threw: ${text}`, 500, key);
+        const failure = wireFailure('invalid_response', { message });
         return { ok: false, failure: { ...failure, retryable: false, countsForBreaker: false } };
       }
     };

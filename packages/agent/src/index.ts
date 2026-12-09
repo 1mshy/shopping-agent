@@ -7,4 +7,5 @@ export * from './run/events.ts';
 export * from './run/loop.ts';
 export * from './run/record.ts';
 export * from './run/run.ts';
+export * from './run/text.ts';
 export * from './run/tools.ts';

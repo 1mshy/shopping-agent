@@ -518,7 +518,12 @@ describe('tools', () => {
 
   it('keeps a number or boolean content as its text', async () => {
     const counted = defineTool({
-      definition: { name: 'count', description: 'x', inputSchema: { type: 'object' }, strict: false },
+      definition: {
+        name: 'count',
+        description: 'x',
+        inputSchema: { type: 'object' },
+        strict: false,
+      },
       schema: z.object({}),
       execute: () => ({ content: 7 as unknown as string, isError: false }),
     });

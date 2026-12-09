@@ -50,7 +50,7 @@ export const REPLY_COST = 120 * NANOS_PER_TOKEN;
 export class RecordingBreaker implements EndpointBreaker {
   open = false;
   readonly log: string[] = [];
-  isOpen(): boolean {
+  isOpen(): boolean | Promise<boolean> {
     return this.open;
   }
   recordSuccess(): void {

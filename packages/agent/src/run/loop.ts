@@ -5,8 +5,8 @@
 // last turn (with one turn left the next call is the final call), the last `finalCallMs` of the
 // deadline (normal calls and tools work to the deadline less that slice), and, before each normal
 // call, money for a final call on the transcript so far. The finisher runs alone when the run was
-// cancelled, the endpoint's breaker is open, or the transcript grew past what the money left
-// covers. Hitting a budget is not a failure: the run completes with its hits listed.
+// cancelled, the endpoint's breaker is open (the run then fails, as when the breaker refuses a
+// normal call), or the transcript grew past what the money left covers. Hitting a budget is not a failure: the run completes with its hits listed.
 import {
   type JsonObject,
   type Message,
@@ -27,6 +27,7 @@ import {
   type RunTotals,
   startRun,
 } from './run.ts';
+import { cutText } from './text.ts';
 import {
   type BeforeToolCall,
   checkCall,
@@ -163,6 +164,35 @@ const DEADLINE: ToolResult = {
   content: errorContent('deadline', 'The run reached its deadline before the tool finished.'),
   isError: true,
 };
+
+/**
+ * What a tool returned, as the model sees it: a string, or an object whose `content` is text (a
+ * string, number or boolean). Null for anything else, a `content` getter that throws included: a
+ * tool's output never breaks the run.
+ */
+function toolResult(out: unknown): ToolResult | null {
+  try {
+    if (typeof out === 'string') return { content: out, isError: false };
+    if (typeof out !== 'object' || out === null) return null;
+    const { content, isError } = out as { readonly content?: unknown; readonly isError?: unknown };
+    const text =
+      typeof content === 'string' || typeof content === 'number' || typeof content === 'boolean'
+        ? String(content)
+        : null;
+    return text === null ? null : { content: text, isError: isError === true };
+  } catch {
+    return null;
+  }
+}
+
+/** The text of what a tool threw; never throws itself. */
+function errorText(error: unknown): string {
+  try {
+    return error instanceof Error ? error.message : String(error);
+  } catch {
+    return 'the tool threw a value that has no text';
+  }
+}
 
 /**
  * Runs the loop under a run of its own (started here, ended here). Throws only for a programming
@@ -350,7 +380,8 @@ class Loop<F> {
         // Sent and cut at the deadline is a failed call; refused before it was sent, not allowed.
         return this.#finish(reason, this.#run.turns > turns ? 'failed' : 'not_allowed');
       case 'breaker_open':
-        return this.#finish(reason, 'not_allowed');
+        // The endpoint is down: the run failed, whatever stopped it before.
+        return this.#finish({ kind: 'breaker_open' }, 'not_allowed', 'failed');
       case 'failed':
         return this.#finish(reason, 'failed');
     }
@@ -552,24 +583,23 @@ class Loop<F> {
       controller.abort(new Error('deadline'));
       return DEADLINE;
     });
+    const key = this.#endpoint.endpoint.key;
+    const failed = (message: string): ToolResult => ({
+      // Scrubbed before it is cut, so a cut cannot leave part of the key behind.
+      content: errorContent('tool_failed', cutText(message, 500, key)),
+      isError: true,
+    });
     const work = Promise.resolve()
       .then(() =>
         p.tool.execute(p.args, { signal: controller.signal, timeLeftMs, callId: p.call.id }),
       )
       .then(
-        (out): ToolResult =>
-          typeof out === 'string'
-            ? { content: out, isError: false }
-            : { content: String(out.content), isError: out.isError === true },
-        (error: unknown): ToolResult => {
-          const message = error instanceof Error ? error.message : String(error);
-          return { content: errorContent('tool_failed', message.slice(0, 500)), isError: true };
-        },
+        (out) => toolResult(out) ?? failed(`the tool ${p.call.name} returned no text result`),
+        (error: unknown) => failed(errorText(error)),
       );
     const result = await Promise.race([work, cancelled, deadline]);
     stopWaiting.abort();
     run.signal.removeEventListener('abort', onAbort);
-    const key = this.#endpoint.endpoint.key;
     const content = key === null ? result.content : key.scrub(result.content);
     return this.#record(p.index, p.call, { ...result, content }, null, true, startedAt);
   }

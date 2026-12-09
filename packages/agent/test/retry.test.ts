@@ -321,57 +321,59 @@ describe('the breaker', () => {
     expect(endpoint.breaker.log).toEqual(['failure:overloaded']);
   });
 
-  it.each([
-    'network',
-    'bad_request',
-    'aborted',
-  ] as const)('takes a %s failure at the deadline as the deadline', async (kind) => {
-    // An adapter that reports its deadline as another kind of failure.
-    const adapter: WireAdapter = {
-      wire: 'chat_completions',
-      call: (_endpoint, request) =>
-        new Promise((resolve) => {
-          setTimeout(
-            () => resolve({ ok: false, failure: wireFailure(kind) }),
-            request.deadlineAt - Date.now(),
-          );
-        }),
-    };
-    const endpoint = { ...endpointFor(new FakeAdapter()), adapter };
-    const result = await drive(
-      runAgent(agentOptions(endpoint, { budget: budget({ deadlineMs: 50_000 }) })),
-    );
-    // The normal call ends at the work deadline (40 s) as the deadline, not as a failed run: the
-    // final call follows, and ends at the run deadline the same way.
-    expect(result.status).toBe('completed');
-    expect(result.budgetHits).toEqual(['deadline']);
-    expect(eventsOf(result.events, 'model_call').map((e) => e.final)).toEqual([false, true]);
-    expect(result.outcome).toMatchObject({
-      kind: 'finisher',
-      reason: { kind: 'budget', budget: 'deadline' },
-      finalCall: 'failed',
-    });
-    // At its deadline, after 40 s, the first call is a timeout; the final call ran only 10 s.
-    expect(endpoint.breaker.log).toEqual(['failure:timeout']);
-  });
+  it.each(['network', 'bad_request', 'aborted'] as const)(
+    'takes a %s failure at the deadline as the deadline',
+    async (kind) => {
+      // An adapter that reports its deadline as another kind of failure.
+      const adapter: WireAdapter = {
+        wire: 'chat_completions',
+        call: (_endpoint, request) =>
+          new Promise((resolve) => {
+            setTimeout(
+              () => resolve({ ok: false, failure: wireFailure(kind) }),
+              request.deadlineAt - Date.now(),
+            );
+          }),
+      };
+      const endpoint = { ...endpointFor(new FakeAdapter()), adapter };
+      const result = await drive(
+        runAgent(agentOptions(endpoint, { budget: budget({ deadlineMs: 50_000 }) })),
+      );
+      // The normal call ends at the work deadline (40 s) as the deadline, not as a failed run: the
+      // final call follows, and ends at the run deadline the same way.
+      expect(result.status).toBe('completed');
+      expect(result.budgetHits).toEqual(['deadline']);
+      expect(eventsOf(result.events, 'model_call').map((e) => e.final)).toEqual([false, true]);
+      expect(result.outcome).toMatchObject({
+        kind: 'finisher',
+        reason: { kind: 'budget', budget: 'deadline' },
+        finalCall: 'failed',
+      });
+      // At its deadline, after 40 s, the first call is a timeout; the final call ran only 10 s.
+      expect(endpoint.breaker.log).toEqual(['failure:timeout']);
+    },
+  );
 
   it.each([
     [24_000, 'completed', ['failure:timeout']],
     [23_990, 'failed', ['failure:timeout']],
-  ] as const)('with a per-call limit of %i ms against a 24 s work deadline, ends %s', async (perCallMs, status, log) => {
-    const fake = new FakeAdapter([
-      { reply: fakeReply('never'), delayMs: 10_000_000 },
-      { reply: fakeReply('never'), delayMs: 10_000_000 },
-    ]);
-    const endpoint = endpointFor(fake);
-    const result = await drive(
-      runAgent(agentOptions(endpoint, { perCallMs, budget: budget({ deadlineMs: 30_000 }) })),
-    );
-    // A per-call limit equal to the work deadline is the deadline; an earlier one is a failed call.
-    expect(result.status).toBe(status);
-    expect(endpoint.breaker.log).toEqual(log);
-    expect(fake.calls).toHaveLength(status === 'completed' ? 2 : 1);
-  });
+  ] as const)(
+    'with a per-call limit of %i ms against a 24 s work deadline, ends %s',
+    async (perCallMs, status, log) => {
+      const fake = new FakeAdapter([
+        { reply: fakeReply('never'), delayMs: 10_000_000 },
+        { reply: fakeReply('never'), delayMs: 10_000_000 },
+      ]);
+      const endpoint = endpointFor(fake);
+      const result = await drive(
+        runAgent(agentOptions(endpoint, { perCallMs, budget: budget({ deadlineMs: 30_000 }) })),
+      );
+      // A per-call limit equal to the work deadline is the deadline; an earlier one is a failed call.
+      expect(result.status).toBe(status);
+      expect(endpoint.breaker.log).toEqual(log);
+      expect(fake.calls).toHaveLength(status === 'completed' ? 2 : 1);
+    },
+  );
 
   it('counts a timeout only after the attempt ran the per-call limit or 20 s, whichever is less', async () => {
     expect(BREAKER_TIMEOUT_MIN_MS).toBe(20_000);

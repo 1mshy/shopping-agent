@@ -279,8 +279,8 @@ function evidence(
   perCallMs: number | null,
 ): WireFailureKind | null {
   if (attempt.failure === null) return null;
-  // Cancels fall 5 ms off the grid, so a failure never arrives at the very instant of one.
-  if (cancelledAt !== null && attempt.endedAt > cancelledAt) return null;
+  // Cancels fall 5 ms off the grid: a failure at that very instant is the cancel's own doing.
+  if (cancelledAt !== null && attempt.endedAt >= cancelledAt) return null;
   const ran = attempt.endedAt - attempt.startedAt;
   const long = ran >= Math.min(perCallMs ?? 20_000, 20_000);
   if (attempt.endedAt >= callDeadline) return long ? 'timeout' : null;
@@ -549,6 +549,13 @@ describe('invariants over random loop runs', () => {
         worstAtPrices(shape, sent.messages, capOut),
       );
     }
+    // A failure at or past the work deadline, whatever its kind, ends the call as the deadline:
+    // a run fails on a model call only when that call failed before the work deadline.
+    if (result.outcome.kind === 'finisher' && result.outcome.reason.kind === 'model_failed') {
+      const last = calls.at(-1);
+      expect(last?.final).toBe(false);
+      expect(last?.endedAt).toBeLessThan(softDeadline);
+    }
     // A forced finish happens only with a turn left for it.
     if (finals.length === 1) expect(result.turns).toBeLessThanOrEqual(theBudget.maxTurns);
     // An empty reply to a normal call is never the answer.
@@ -628,5 +635,14 @@ describe('invariants over random concurrent single calls', () => {
     const replies = eventsOf(run.events, 'model_call').filter((e) => e.reply !== null);
     expect(results.filter((r) => r.kind === 'reply')).toHaveLength(replies.length);
     expect(endpoint.breaker.log).toEqual(expectedBreaker(run.events, cancel.at, perCallMs));
+    // A failure at or past the run's deadline, whatever its kind, ends the call as the deadline
+    // (calls refused at the gate add more such results), and a failed call failed before it.
+    const failedCalls = eventsOf(run.events, 'model_call').filter((e) => e.reply === null);
+    const live = (e: ModelCallEvent) => cancel.at === null || e.endedAt < cancel.at;
+    const atDeadline = failedCalls.filter((e) => live(e) && e.endedAt >= deadlineAt).length;
+    const beforeDeadline = failedCalls.filter((e) => e.endedAt < deadlineAt).length;
+    const asDeadline = results.filter((r) => r.kind === 'budget' && r.budget === 'deadline');
+    expect(asDeadline.length).toBeGreaterThanOrEqual(atDeadline);
+    expect(results.filter((r) => r.kind === 'failed').length).toBeLessThanOrEqual(beforeDeadline);
   });
 });

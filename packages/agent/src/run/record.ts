@@ -4,6 +4,7 @@
 import { RunRecord, RunStep } from '@agentic-dasher/shared';
 import { type RunSums, runSums } from './budget.ts';
 import type { ModelCallEvent, RunEvent, ToolCallEvent } from './events.ts';
+import { cutText } from './text.ts';
 import { TOOL_NAME } from './tools.ts';
 
 export interface RunIds {
@@ -15,10 +16,10 @@ export interface RunIds {
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-/** A provider string bounded for a column: null when empty, cut to `max` characters. */
+/** A provider string bounded for a column: null when empty, cut to `max` on a code point. */
 function bounded(text: string | null, max: number): string | null {
   if (text === null || text === '') return null;
-  return text.slice(0, max);
+  return cutText(text, max);
 }
 
 function chatStep(e: ModelCallEvent, ids: RunIds): RunStep {
@@ -35,13 +36,13 @@ function chatStep(e: ModelCallEvent, ids: RunIds): RunStep {
     role: e.role,
     promptVersion: e.promptVersion,
     'gen_ai.provider.name': e.wire,
-    'gen_ai.request.model': e.requestModel.slice(0, 200),
+    'gen_ai.request.model': cutText(e.requestModel, 200),
     'gen_ai.response.model': bounded(reply?.responseModel ?? null, 200),
     'gen_ai.response.id': bounded(reply?.responseId ?? null, 200),
     'gen_ai.response.finish_reasons': (reply?.finishReasons ?? [])
       .filter((r) => r !== '')
       .slice(0, 16)
-      .map((r) => r.slice(0, 64)),
+      .map((r) => cutText(r, 64)),
     ...e.usage,
     cost: e.cost,
   };

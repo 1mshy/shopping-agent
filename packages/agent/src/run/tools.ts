@@ -4,6 +4,7 @@
 import type { JsonValue, ToolCallPart, ToolDefinition } from '@agentic-dasher/llm';
 import { Refusal } from '@agentic-dasher/shared';
 import type { z } from 'zod';
+import { cutText } from './text.ts';
 
 export interface ToolContext {
   /**
@@ -44,7 +45,9 @@ export const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
  */
 export function refusal(code: string, whatTheEngineSaw: string, hint: string): Refusal {
   const saw =
-    whatTheEngineSaw.length > 500 ? `${whatTheEngineSaw.slice(0, 499)}…` : whatTheEngineSaw;
+    whatTheEngineSaw.length > 500
+      ? `${cutText(whatTheEngineSaw, 499)}…`
+      : cutText(whatTheEngineSaw, 500);
   return Refusal.parse({ code, whatTheEngineSaw: saw || 'nothing', hint });
 }
 
@@ -75,7 +78,8 @@ export type CallVerdict =
   | { readonly ok: true; readonly tool: Tool; readonly args: unknown }
   | { readonly ok: false; readonly refusal: Refusal };
 
-const quoted = (text: string) => JSON.stringify(text.length > 80 ? `${text.slice(0, 80)}…` : text);
+const quoted = (text: string) =>
+  JSON.stringify(text.length > 80 ? `${cutText(text, 80)}…` : cutText(text, 80));
 
 /**
  * The checks before a tool runs, in order: the tool is on the run's allow-list, its arguments

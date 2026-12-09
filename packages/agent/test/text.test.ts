@@ -6,14 +6,7 @@ import { FakeAdapter, fakeReply } from '@agentic-dasher/llm/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { cutText, defineTool, foldRun, refusal, runAgent } from '../src/index.ts';
-import {
-  agentOptions,
-  drive,
-  endpointFor,
-  eventsOf,
-  useFakeClock,
-  withKey,
-} from './helpers.ts';
+import { agentOptions, drive, endpointFor, eventsOf, useFakeClock, withKey } from './helpers.ts';
 
 beforeEach(useFakeClock);
 afterEach(() => {
@@ -90,7 +83,12 @@ describe('cuts in the harness', () => {
 
   it('scrubs a tool error before it cuts it, so a key across the cut leaves nothing', async () => {
     const thrower = defineTool({
-      definition: { name: 'boom', description: 'x', inputSchema: { type: 'object' }, strict: false },
+      definition: {
+        name: 'boom',
+        description: 'x',
+        inputSchema: { type: 'object' },
+        strict: false,
+      },
       schema: z.object({}),
       execute: () => {
         // 495 characters, then the key: only "sk-AB" would be left by a cut made first.
@@ -110,7 +108,12 @@ describe('cuts in the harness', () => {
 
   it('cuts a tool error on a code-point boundary', async () => {
     const thrower = defineTool({
-      definition: { name: 'boom', description: 'x', inputSchema: { type: 'object' }, strict: false },
+      definition: {
+        name: 'boom',
+        description: 'x',
+        inputSchema: { type: 'object' },
+        strict: false,
+      },
       schema: z.object({}),
       execute: () => {
         throw new Error(`${'x'.repeat(499)}${SMILE}`);
@@ -146,7 +149,8 @@ describe('cuts in the harness', () => {
     ]);
     const result = await drive(runAgent(agentOptions(endpointFor(fake))));
     const { steps } = foldRun(result.events, { runId: 1, profileId: 1, stepId: (i) => i + 1 });
-    const model = steps[0]?.['gen_ai.operation.name'] === 'chat' ? steps[0]['gen_ai.response.model'] : null;
+    const model =
+      steps[0]?.['gen_ai.operation.name'] === 'chat' ? steps[0]['gen_ai.response.model'] : null;
     expect(model).toBe('m'.repeat(199));
   });
 });
