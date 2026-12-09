@@ -3,6 +3,7 @@
 // POST and its body) is pinned in packages/fetch/test/fetcher/global-catalog.test.ts.
 import {
   CookieJars,
+  claimGlobalCatalogDoor,
   classifyResponse,
   createFetcher,
   type ExchangeContext,
@@ -13,8 +14,8 @@ import {
   type TransportResponse,
 } from '@agentic-dasher/fetch';
 import { describe, expect, it } from 'vitest';
-import { AGENT_PROFILE_URL, createCatalogSource } from '../../src/index.ts';
-import { clock, LINK_A, product, searchReply, searchRequest, ticket } from './fixtures.ts';
+import { AGENT_PROFILE_URL } from '../../src/index.ts';
+import { catalog, clock, LINK_A, product, searchReply } from './fixtures.ts';
 
 const ENDPOINT = 'https://catalog.shopify.com/api/ucp/mcp';
 
@@ -70,12 +71,30 @@ function bound(reply: Reply) {
     sleep: async (ms) => c.set(c.now() + ms),
     random: () => 0.5,
   });
-  const source = createCatalogSource({ fetcher, now: c.now });
-  const search = () => source.search(searchRequest(c.now()), ticket(c.now()));
-  return { ...net, search, source };
+  // What the composition root does at start-up: claim the door once, hand it to the source.
+  const { source, once } = catalog(claimGlobalCatalogDoor(fetcher), c);
+  return { ...net, search: () => once(), source, fetcher };
 }
 
 describe('bound to the real fetcher', () => {
+  it('reaches the Catalog only through the door: the fetcher itself refuses it', async () => {
+    const b = bound({ status: 200, body: searchReply([]) });
+    // The door is claimed: nothing else can claim it again.
+    expect(() => claimGlobalCatalogDoor(b.fetcher)).toThrow(/already claimed/);
+    // Code that holds only the fetcher cannot POST to the Catalog with it.
+    await expect(
+      b.fetcher.get({
+        url: ENDPOINT,
+        rung: 'api',
+        pageKind: 'api',
+        deadline: clock().now() + 1000,
+        signal: new AbortController().signal,
+        globalCatalogSearch: {},
+      } as never),
+    ).rejects.toThrow(/only through its door/);
+    expect(b.hops).toEqual([]);
+  });
+
   it('goes through the guard to the one endpoint with the value, anonymously', async () => {
     const b = bound({
       status: 200,

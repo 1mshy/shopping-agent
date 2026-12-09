@@ -22,9 +22,12 @@ import {
 } from '@agentic-dasher/shared';
 import type { CookieJars } from '../cookies/index.ts';
 import {
+  GLOBAL_CATALOG_ENDPOINT,
   type GlobalCatalogSearch,
+  type GlobalCatalogSnapshot,
   isGlobalCatalogEndpoint,
-  validGlobalCatalogSearch,
+  isGlobalCatalogSnapshot,
+  snapshotGlobalCatalogSearch,
 } from '../global-catalog.ts';
 import { type OwnNetwork, parseTarget } from '../guard/index.ts';
 import {
@@ -91,11 +94,6 @@ export interface FetcherDeps {
 
 export interface FetcherRequest {
   readonly catalogSearch?: StoreCatalogSearch;
-  /**
-   * Shopify's Global Catalog search (global-catalog.ts): with it, the request is the one POST
-   * packages/fetch builds from this value, to `GLOBAL_CATALOG_ENDPOINT` only, on the `api` rung.
-   */
-  readonly globalCatalogSearch?: GlobalCatalogSearch;
   /** Make each redirect a separate guarded, paced request (including its robots policy). */
   readonly redirect?: 'manual';
   /** Anonymous public metadata lookups do not send or retain cookies. */
@@ -139,7 +137,54 @@ export interface FetcherResult extends PageResult {
 }
 
 export interface Fetcher {
+  /** A GET (or the per-store catalog POST). Refuses the Global Catalog: that has its own door. */
   get(request: FetcherRequest): Promise<FetcherResult>;
+}
+
+/** One Global Catalog search through the door: the value, and when the request must end. */
+export interface GlobalCatalogDoorRequest {
+  /** Read once at the door into a validated snapshot (global-catalog.ts). */
+  readonly search: GlobalCatalogSearch;
+  /** Epoch milliseconds on the fetcher's clock: waiting and the request itself end by then. */
+  readonly deadline: number;
+  readonly signal: AbortSignal;
+  readonly budget?: RequestBudget;
+  readonly wireBudget?: RequestBudget;
+}
+
+/**
+ * The only way to Shopify's Global Catalog (S§5.3): the one POST packages/fetch builds from the
+ * value, to `GLOBAL_CATALOG_ENDPOINT` only, on the `api` rung (page kind `api`), through robots,
+ * the playbook's gate, pacing, the budgets, the guard and the wall classifier like every other
+ * request, anonymously, with no redirect followed and a 1 MiB body cap.
+ */
+export interface GlobalCatalogDoor {
+  search(request: GlobalCatalogDoorRequest): Promise<FetcherResult>;
+}
+
+type DoorSearch = (request: GlobalCatalogDoorRequest) => Promise<FetcherResult>;
+
+/** Each fetcher's door until it is claimed; then the fetcher is in `claimedDoors`. */
+const unclaimedDoors = new WeakMap<Fetcher, DoorSearch>();
+const claimedDoors = new WeakSet<Fetcher>();
+
+/**
+ * Claims the fetcher's Global Catalog door. Callable once per fetcher: a second claim throws. The
+ * composition root claims it at start-up and hands it to the Catalog source alone, so code that
+ * merely holds the `Fetcher` (job code does) cannot POST to the Catalog: `get` refuses it.
+ */
+export function claimGlobalCatalogDoor(fetcher: Fetcher): GlobalCatalogDoor {
+  const search = unclaimedDoors.get(fetcher);
+  if (search === undefined) {
+    throw new Error(
+      claimedDoors.has(fetcher)
+        ? 'the Global Catalog door of this fetcher is already claimed'
+        : 'not a fetcher createFetcher made',
+    );
+  }
+  unclaimedDoors.delete(fetcher);
+  claimedDoors.add(fetcher);
+  return Object.freeze({ search: (request: GlobalCatalogDoorRequest) => search(request) });
 }
 
 interface Paced {
@@ -180,7 +225,7 @@ function watched(network: HttpNetwork, beforeExchange: () => void): HttpNetwork 
 
 function pageRequestOf(request: {
   readonly catalogSearch?: StoreCatalogSearch;
-  readonly globalCatalogSearch?: GlobalCatalogSearch;
+  readonly globalCatalogSearch?: GlobalCatalogSnapshot;
   readonly redirect?: 'manual';
   readonly credentials?: 'omit';
   readonly url: string;
@@ -296,121 +341,155 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
     }
   }
 
-  return {
+  /** Steps 1-6 for one request; `door` is the Global Catalog value, only ever from the door. */
+  async function run(
+    request: FetcherRequest,
+    door: GlobalCatalogSnapshot | undefined,
+  ): Promise<FetcherResult> {
+    const { rung, deadline, signal, budget, wireBudget } = request;
+    if (rung !== 'api' && rung !== 'http')
+      throw new RangeError(`not an HTTP rung: ${String(rung)}`);
+    const pageKind = PageKind.parse(request.pageKind);
+    if (!Number.isFinite(deadline)) throw new RangeError(`deadline must be a number: ${deadline}`);
+    if (
+      request.catalogSearch &&
+      (rung !== 'api' ||
+        !isStoreCatalogEndpoint(request.url) ||
+        !validStoreCatalogSearch(request.catalogSearch))
+    )
+      throw new RangeError('Invalid storefront catalog search');
+    if (
+      door !== undefined &&
+      (rung !== 'api' ||
+        request.catalogSearch !== undefined ||
+        !isGlobalCatalogEndpoint(request.url) ||
+        !isGlobalCatalogSnapshot(door))
+    )
+      throw new RangeError('Invalid global catalog search');
+    const pageRequest =
+      door === undefined
+        ? pageRequestOf(request)
+        : pageRequestOf({ ...request, globalCatalogSearch: door });
+    const done = (
+      outcome: FetchOutcome,
+      extra: Partial<Pick<FetcherResult, 'robots' | 'closedUntil'>> = {},
+    ): FetcherResult => ({ outcome, response: null, robots: null, closedUntil: null, ...extra });
+
+    if (signal.aborted) return done({ kind: 'network_error', rung, code: ABORT_CODE });
+    if (now() >= deadline) return done({ kind: 'network_error', rung, code: TIMEOUT_CODE });
+    if ((budget !== undefined && budget.remaining <= 0) || wireBudget?.remaining === 0)
+      return done(refusal(rung, 'budget'));
+
+    const parsed = parseTarget(request.url);
+    if (!parsed.ok) {
+      // The guard refuses this URL before any lookup or connection; fetchPage says so in the
+      // guard's own words. The network handed to it reaches nothing, whatever happens.
+      const result = await fetchPage(pageRequest, pageDeps(NO_NETWORK));
+      return { ...result, robots: null, closedUntil: null };
+    }
+    const target = parsed.target;
+    const host = hostKey(target);
+
+    // 1. robots.txt
+    let robots: RobotsCheck | null = null;
+    const mode = await deps.robotsMode();
+    if (!(ROBOTS_MODES as readonly string[]).includes(mode)) {
+      throw new RangeError(`not a robots mode: ${String(mode)}`);
+    }
+    if (mode !== 'ignore') {
+      const robotsUrl = robotsUrlOf(target.href);
+      const robotsRequest = pageRequestOf({
+        url: robotsUrl,
+        rung: ROBOTS_RUNG,
+        ...(request.catalogSearch || door || request.credentials
+          ? { credentials: 'omit' as const }
+          : {}),
+        deadline,
+        signal,
+      });
+      const { answer, cached } = await robotsCache.answer(robotsUrl, async () => {
+        return (await paced(host, robotsRequest, budget, wireBudget)).result;
+      });
+      robots = {
+        mode,
+        robotsUrl,
+        state: answer.state,
+        verdict: robotsVerdict(answer, target.href),
+        outcome: answer.outcome,
+        cached,
+      };
+      if (mode === 'respect') {
+        if (robots.verdict === 'disallowed') return done(refusal(rung, 'robots'), { robots });
+        // Permission could not be established because the network failed: the request ends
+        // with that failure and is not made (see robots/policy.ts).
+        if (answer.state === 'failed' && answer.outcome.kind === 'network_error') {
+          return done({ kind: 'network_error', rung, code: answer.outcome.code }, { robots });
+        }
+      }
+    }
+
+    // A robots fetch can spend the final exchange. Avoid waiting for a host that cannot be contacted.
+    if (wireBudget?.remaining === 0) return done(refusal(rung, 'budget'), { robots });
+
+    // 2. The playbook's gate.
+    const until = closedUntil(deps.playbook.read(host, pageKind), rung, now());
+    if (until !== null) {
+      return done(refusal(rung, 'host_limit'), { robots, closedUntil: until });
+    }
+
+    // 3-5. Pacing, budget, fetchPage. A request's own session starts as a read-only copy of the
+    // host's shared cookies.
+    request.session?.seedFrom(deps.jars);
+    const result = await paced(host, pageRequest, budget, wireBudget, request.session);
+
+    // 6. The playbook. An optional request (currency steering) writes nothing to it: a wall on
+    // it must not close the rung for the host's other reads (pacing and pauses still apply).
+    if (!request.optional && result.reached && changesPlaybook(result.result.outcome)) {
+      try {
+        const key = { host, pageKind };
+        const next = recordOutcome(
+          deps.playbook.read(host, pageKind),
+          key,
+          result.result.outcome,
+          now(),
+        );
+        if (next !== null) deps.playbook.write(next);
+      } catch (error) {
+        onStoreError(error);
+      }
+    }
+    return { ...result.result, robots, closedUntil: result.closedUntil };
+  }
+
+  const fetcher: Fetcher = {
     async get(request) {
-      const { rung, deadline, signal, budget, wireBudget } = request;
-      if (rung !== 'api' && rung !== 'http')
-        throw new RangeError(`not an HTTP rung: ${String(rung)}`);
-      const pageKind = PageKind.parse(request.pageKind);
-      if (!Number.isFinite(deadline))
-        throw new RangeError(`deadline must be a number: ${deadline}`);
-      if (
-        request.catalogSearch &&
-        (rung !== 'api' ||
-          !isStoreCatalogEndpoint(request.url) ||
-          !validStoreCatalogSearch(request.catalogSearch))
-      )
-        throw new RangeError('Invalid storefront catalog search');
-      if (
-        request.globalCatalogSearch !== undefined &&
-        (rung !== 'api' ||
-          request.catalogSearch !== undefined ||
-          !isGlobalCatalogEndpoint(request.url) ||
-          !validGlobalCatalogSearch(request.globalCatalogSearch))
-      )
-        throw new RangeError('Invalid global catalog search');
-      const pageRequest = pageRequestOf(request);
-      const done = (
-        outcome: FetchOutcome,
-        extra: Partial<Pick<FetcherResult, 'robots' | 'closedUntil'>> = {},
-      ): FetcherResult => ({ outcome, response: null, robots: null, closedUntil: null, ...extra });
-
-      if (signal.aborted) return done({ kind: 'network_error', rung, code: ABORT_CODE });
-      if (now() >= deadline) return done({ kind: 'network_error', rung, code: TIMEOUT_CODE });
-      if ((budget !== undefined && budget.remaining <= 0) || wireBudget?.remaining === 0)
-        return done(refusal(rung, 'budget'));
-
-      const parsed = parseTarget(request.url);
-      if (!parsed.ok) {
-        // The guard refuses this URL before any lookup or connection; fetchPage says so in the
-        // guard's own words. The network handed to it reaches nothing, whatever happens.
-        const result = await fetchPage(pageRequest, pageDeps(NO_NETWORK));
-        return { ...result, robots: null, closedUntil: null };
+      if (typeof request === 'object' && request !== null && 'globalCatalogSearch' in request) {
+        throw new RangeError(
+          'the Global Catalog is reached only through its door (claimGlobalCatalogDoor)',
+        );
       }
-      const target = parsed.target;
-      const host = hostKey(target);
-
-      // 1. robots.txt
-      let robots: RobotsCheck | null = null;
-      const mode = await deps.robotsMode();
-      if (!(ROBOTS_MODES as readonly string[]).includes(mode)) {
-        throw new RangeError(`not a robots mode: ${String(mode)}`);
-      }
-      if (mode !== 'ignore') {
-        const robotsUrl = robotsUrlOf(target.href);
-        const robotsRequest = pageRequestOf({
-          url: robotsUrl,
-          rung: ROBOTS_RUNG,
-          ...(request.catalogSearch || request.globalCatalogSearch || request.credentials
-            ? { credentials: 'omit' as const }
-            : {}),
-          deadline,
-          signal,
-        });
-        const { answer, cached } = await robotsCache.answer(robotsUrl, async () => {
-          return (await paced(host, robotsRequest, budget, wireBudget)).result;
-        });
-        robots = {
-          mode,
-          robotsUrl,
-          state: answer.state,
-          verdict: robotsVerdict(answer, target.href),
-          outcome: answer.outcome,
-          cached,
-        };
-        if (mode === 'respect') {
-          if (robots.verdict === 'disallowed') return done(refusal(rung, 'robots'), { robots });
-          // Permission could not be established because the network failed: the request ends
-          // with that failure and is not made (see robots/policy.ts).
-          if (answer.state === 'failed' && answer.outcome.kind === 'network_error') {
-            return done({ kind: 'network_error', rung, code: answer.outcome.code }, { robots });
-          }
-        }
-      }
-
-      // A robots fetch can spend the final exchange. Avoid waiting for a host that cannot be contacted.
-      if (wireBudget?.remaining === 0) return done(refusal(rung, 'budget'), { robots });
-
-      // 2. The playbook's gate.
-      const until = closedUntil(deps.playbook.read(host, pageKind), rung, now());
-      if (until !== null) {
-        return done(refusal(rung, 'host_limit'), { robots, closedUntil: until });
-      }
-
-      // 3-5. Pacing, budget, fetchPage. A request's own session starts as a read-only copy of the
-      // host's shared cookies.
-      request.session?.seedFrom(deps.jars);
-      const result = await paced(host, pageRequest, budget, wireBudget, request.session);
-
-      // 6. The playbook. An optional request (currency steering) writes nothing to it: a wall on
-      // it must not close the rung for the host's other reads (pacing and pauses still apply).
-      if (!request.optional && result.reached && changesPlaybook(result.result.outcome)) {
-        try {
-          const key = { host, pageKind };
-          const next = recordOutcome(
-            deps.playbook.read(host, pageKind),
-            key,
-            result.result.outcome,
-            now(),
-          );
-          if (next !== null) deps.playbook.write(next);
-        } catch (error) {
-          onStoreError(error);
-        }
-      }
-      return { ...result.result, robots, closedUntil: result.closedUntil };
+      return run(request, undefined);
     },
   };
+  unclaimedDoors.set(fetcher, async (input) => {
+    // Each field is read once; the search value becomes a frozen, validated snapshot here.
+    const { search, deadline, signal, budget, wireBudget } = input;
+    const snapshot = snapshotGlobalCatalogSearch(search);
+    if (snapshot === null) throw new RangeError('Invalid global catalog search');
+    return run(
+      {
+        url: GLOBAL_CATALOG_ENDPOINT,
+        rung: 'api',
+        pageKind: 'api',
+        deadline,
+        signal,
+        ...(budget !== undefined ? { budget } : {}),
+        ...(wireBudget !== undefined ? { wireBudget } : {}),
+      },
+      snapshot,
+    );
+  });
+  return fetcher;
 }
 
 function refusal(rung: HttpRung, reason: PolicyRefusalReason): FetchOutcome {

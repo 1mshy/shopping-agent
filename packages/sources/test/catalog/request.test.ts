@@ -1,6 +1,7 @@
 import {
   validProfileUrl as fetchValidProfileUrl,
   GLOBAL_CATALOG_ENDPOINT,
+  GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH,
   globalCatalogBody,
   validGlobalCatalogSearch,
 } from '@agentic-dasher/fetch';
@@ -8,36 +9,29 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_PROFILE_URL,
   CATALOG_ENDPOINT,
+  CATALOG_MAX_PROFILE_URL_LENGTH,
   createCatalogSource,
   validProfileUrl,
 } from '../../src/index.ts';
-import { clock, product, scripted, searchReply, searchRequest, ticket } from './fixtures.ts';
+import { catalog, clock, product, scripted, searchReply, searchRequest } from './fixtures.ts';
 
 const ok = () => ({ body: searchReply([product('a', 'Sock', [{}])]) });
 
 describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
   it('asks packages/fetch for one Global Catalog search with the market always explicit', async () => {
     const c = clock();
-    const { fetcher, sent } = scripted(ok());
-    const source = createCatalogSource({ fetcher, now: c.now });
+    const { door, sent } = scripted(ok());
+    const { source, ticket } = catalog(door, c);
     const request = searchRequest(c.now(), { query: '  merino   wool socks ' });
-    await source.search(request, ticket(c.now()));
+    await source.search(request, ticket());
     expect(sent).toHaveLength(1);
     const [call] = sent;
-    expect(call?.url).toBe('https://catalog.shopify.com/api/ucp/mcp');
     expect(CATALOG_ENDPOINT).toBe(GLOBAL_CATALOG_ENDPOINT);
     if (call === undefined) throw new Error('no request');
-    // A value, never a method, a header or a body: packages/fetch builds those.
-    expect(Object.keys(call ?? {}).sort()).toEqual([
-      'deadline',
-      'globalCatalogSearch',
-      'pageKind',
-      'rung',
-      'signal',
-      'url',
-    ]);
-    expect(call).toMatchObject({ rung: 'api', pageKind: 'api', deadline: request.deadline });
-    expect(call?.globalCatalogSearch).toEqual({
+    // A value, never a URL, a method, a header or a body: packages/fetch builds those.
+    expect(Object.keys(call).sort()).toEqual(['deadline', 'search', 'signal']);
+    expect(call).toMatchObject({ deadline: request.deadline });
+    expect(call.search).toEqual({
       query: 'merino wool socks',
       country: 'CA',
       currency: 'CAD',
@@ -45,11 +39,9 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
       limit: 20,
       profileUrl: AGENT_PROFILE_URL,
     });
-    expect(validGlobalCatalogSearch(call?.globalCatalogSearch)).toBe(true);
+    expect(validGlobalCatalogSearch(call.search)).toBe(true);
     // The body packages/fetch builds from it is the documented one ([GC]).
-    expect(
-      JSON.parse(globalCatalogBody(GLOBAL_CATALOG_ENDPOINT, call.globalCatalogSearch)),
-    ).toEqual({
+    expect(JSON.parse(globalCatalogBody(GLOBAL_CATALOG_ENDPOINT, call.search))).toEqual({
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
@@ -73,15 +65,16 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
     );
     const c = clock();
     const own = 'https://profiles.agentic-dasher.test/agent-profile.json';
-    const { fetcher, sent } = scripted(ok());
-    await createCatalogSource({ fetcher, now: c.now, profileUrl: own }).search(
+    const { door, sent } = scripted(ok());
+    const { source, ticket } = catalog(door, c, { profileUrl: own });
+    await source.search(
       searchRequest(c.now(), {
         market: { country: 'DE', currency: 'EUR', language: 'de' },
         limit: 5,
       }),
-      ticket(c.now()),
+      ticket(),
     );
-    expect(sent[0]?.globalCatalogSearch).toMatchObject({
+    expect(sent[0]?.search).toMatchObject({
       country: 'DE',
       currency: 'EUR',
       language: 'de',
@@ -91,6 +84,8 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
   });
 
   it('keeps the same profile-URL rule as packages/fetch', () => {
+    expect(CATALOG_MAX_PROFILE_URL_LENGTH).toBe(GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH);
+    const long = (n: number) => `https://cdn.example.org/${'x'.repeat(n - 24)}`;
     for (const raw of [
       AGENT_PROFILE_URL,
       'https://profiles.agentic-dasher.test/agent-profile.json',
@@ -106,13 +101,17 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
       '/relative/p.json',
       'not a url',
       '',
+      long(2048),
+      long(2049),
     ]) {
-      expect(validProfileUrl(raw), raw).toBe(fetchValidProfileUrl(raw));
+      expect(validProfileUrl(raw), raw.slice(0, 60)).toBe(fetchValidProfileUrl(raw));
     }
+    expect(validProfileUrl(long(2048))).toBe(true);
+    expect(validProfileUrl(long(2049))).toBe(false);
   });
 
   it('refuses a profile URL Shopify could not fetch when the source is made', () => {
-    const { fetcher } = scripted();
+    const { door } = scripted();
     for (const bad of [
       'http://cdn.jsdelivr.net/agent-profile.json',
       'https://user:pw@cdn.jsdelivr.net/p.json',
@@ -121,7 +120,7 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
       'not a url',
     ]) {
       expect(validProfileUrl(bad)).toBe(false);
-      expect(() => createCatalogSource({ fetcher, profileUrl: bad })).toThrow(RangeError);
+      expect(() => createCatalogSource({ door, profileUrl: bad })).toThrow(RangeError);
     }
     expect(validProfileUrl(AGENT_PROFILE_URL)).toBe(true);
   });
@@ -131,16 +130,15 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
     ['a lower-case country', { market: { country: 'ca', currency: 'CAD', language: 'en-CA' } }],
     ['no currency', { market: { country: 'CA', language: 'en-CA' } }],
     ['the unknown currency', { market: { country: 'CA', currency: 'unknown', language: 'en' } }],
+    ['a lower-case currency', { market: { country: 'CA', currency: 'cad', language: 'en' } }],
     ['no language', { market: { country: 'CA', currency: 'CAD' } }],
     ['a limit over 50', { limit: 51 }],
     ['a limit of 0', { limit: 0 }],
   ])('makes no request for %s and says why', async (_, extra) => {
     const c = clock();
-    const { fetcher, sent } = scripted(ok());
-    const outcome = await createCatalogSource({ fetcher, now: c.now }).search(
-      searchRequest(c.now(), extra) as never,
-      ticket(c.now()),
-    );
+    const { door, sent } = scripted(ok());
+    const { source, ticket } = catalog(door, c);
+    const outcome = await source.search(searchRequest(c.now(), extra) as never, ticket());
     expect(outcome).toMatchObject({
       kind: 'failed',
       reason: 'invalid_request',
@@ -149,14 +147,12 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
     expect(sent).toHaveLength(0);
   });
 
-  it('hands the transport a signal that fires when the caller cancels', async () => {
+  it('hands the door a signal that fires when the caller cancels', async () => {
     const c = clock();
-    const { fetcher, sent } = scripted({ hang: true });
+    const { door, sent } = scripted({ hang: true });
     const controller = new AbortController();
-    const pending = createCatalogSource({ fetcher, now: c.now }).search(
-      searchRequest(c.now(), { signal: controller.signal }),
-      ticket(c.now()),
-    );
+    const { source, ticket } = catalog(door, c);
+    const pending = source.search(searchRequest(c.now(), { signal: controller.signal }), ticket());
     await new Promise((r) => setTimeout(r, 5));
     expect(sent[0]?.signal.aborted).toBe(false);
     controller.abort();

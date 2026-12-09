@@ -3,10 +3,29 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import * as sources from '../../src/index.ts';
-import { createCatalogSource } from '../../src/index.ts';
-import { clock, product, scripted, searchReply, searchRequest, T0, ticket } from './fixtures.ts';
+import { type CatalogLead, CatalogPriceHint } from '../../src/index.ts';
+import { catalog, LINK_A, product, scripted, searchReply } from './fixtures.ts';
+
+/** One lead with a price, from a search, and the outcome that carried it. */
+async function oneLead() {
+  const { door } = scripted({
+    body: searchReply([
+      product('a', 'Crew Sock', [
+        {
+          url: LINK_A,
+          amount: 1899,
+          seller: { name: 'Merino Co.', domain: 'merino-co.example' },
+        },
+      ]),
+    ]),
+  });
+  const outcome = await catalog(door).once();
+  if (outcome.kind !== 'leads') throw new Error('expected leads');
+  return [outcome.leads[0] as CatalogLead, outcome] as const;
+}
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../../src');
 const CATALOG = join(SRC, 'catalog');
@@ -85,30 +104,68 @@ describe('no Catalog payload is persisted', () => {
   });
 
   it('refuses to serialise a lead, a list of leads, a price hint or an outcome holding them', async () => {
-    const c = clock();
-    const { fetcher } = scripted({
-      body: searchReply([product('a', 'Crew Sock', [{ amount: 1899 }])]),
-    });
-    const outcome = await createCatalogSource({ fetcher, now: c.now }).search(
-      searchRequest(c.now()),
-      ticket(c.now()),
-    );
-    if (outcome.kind !== 'leads') throw new Error('expected leads');
-    const [lead] = outcome.leads;
-    expect(lead?.price?.at(T0)).not.toBeNull();
-    for (const value of [lead, outcome.leads, lead?.price, outcome, { rows: outcome.leads }]) {
+    const [lead, outcome] = await oneLead();
+    expect(lead.price?.at()).not.toBeNull();
+    for (const value of [lead, outcome.leads, lead.price, outcome, { rows: outcome.leads }]) {
       expect(() => JSON.stringify(value)).toThrow(/never serialised/);
     }
   });
 
+  describe('a lead does not serialise by accident: a copy carries no Catalog data', () => {
+    // What would leak: the title, the outbound link, the seller, the price.
+    const leaks = /Crew Sock|merino-co|Merino Co|1899|shopify_global_catalog/;
+
+    it('a spread, of the lead and of the lead `withoutPrice()` returns', async () => {
+      const [lead] = await oneLead();
+      for (const copy of [{ ...lead }, { ...lead.withoutPrice() }]) {
+        expect(Object.keys(copy)).toEqual([]);
+        expect(JSON.stringify(copy)).not.toMatch(leaks);
+      }
+    });
+
+    it('a rest-destructure', async () => {
+      const [lead, outcome] = await oneLead();
+      const { price: _price, ...rest } = lead;
+      expect(JSON.stringify(rest)).not.toMatch(leaks);
+      expect(JSON.stringify(outcome.leads.map(({ price: _p, ...l }) => l))).not.toMatch(leaks);
+    });
+
+    it('a structuredClone', async () => {
+      const [lead] = await oneLead();
+      const clone = structuredClone(lead);
+      expect(JSON.stringify(clone)).not.toMatch(leaks);
+      expect(clone).not.toBeInstanceOf(sources.CatalogLead);
+    });
+
+    it('util.inspect, as console.log prints it', async () => {
+      const [lead, outcome] = await oneLead();
+      for (const value of [lead, lead.price, outcome]) {
+        expect(inspect(value, { depth: 10, showHidden: true })).not.toMatch(leaks);
+      }
+      expect(inspect(lead)).toBe('CatalogLead [Shopify Catalog lead, not shown]');
+    });
+
+    it('a price hint copies to nothing, and its figures are only read by asking', async () => {
+      const [lead] = await oneLead();
+      const hint = lead.price as CatalogPriceHint;
+      expect(hint).toBeInstanceOf(CatalogPriceHint);
+      expect(JSON.stringify({ ...hint })).toBe('{}');
+      expect(JSON.stringify(structuredClone(hint))).toBe('{}');
+      expect(hint.at()).toMatchObject({ unverifiedMinor: 1899 });
+    });
+
+    it('reading a field is a deliberate property access', async () => {
+      const [lead] = await oneLead();
+      expect(lead.title).toBe('Crew Sock');
+      expect(lead.outboundUrl).toBe(LINK_A);
+      expect(lead.withoutPrice()).not.toBe(lead);
+      expect(lead.withoutPrice().title).toBe('Crew Sock');
+      expect(lead.withoutPrice().price).toBeNull();
+    });
+  });
+
   it('keeps a lead and its hint frozen', async () => {
-    const c = clock();
-    const { fetcher } = scripted({ body: searchReply([product('a', 'Sock', [{}])]) });
-    const outcome = await createCatalogSource({ fetcher, now: c.now }).search(
-      searchRequest(c.now()),
-      ticket(c.now()),
-    );
-    if (outcome.kind !== 'leads') throw new Error('expected leads');
+    const [, outcome] = await oneLead();
     const [lead] = outcome.leads;
     expect(Object.isFrozen(lead)).toBe(true);
     expect(Object.isFrozen(lead?.shop)).toBe(true);

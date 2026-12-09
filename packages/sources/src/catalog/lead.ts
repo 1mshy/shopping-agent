@@ -2,11 +2,17 @@
 // a shop, the product page to re-read there, what to match it by, and the link the user is finally
 // sent to. The Catalog's own price and availability ride along only to order which leads are read
 // first; they sit in a type that is not Money, not an observation and not a read, and that forgets
-// them 10 minutes after they were fetched (Shopify's caching limit, lab/catalog/SOURCES.md §5).
+// them 10 minutes after they were fetched (Shopify's caching limit, lab/catalog/SOURCES.md §5), on
+// a monotonic clock the source owns: no caller passes a time, and setting the wall clock back does
+// not extend the hold.
 //
-// Neither a lead nor a price hint can be serialised: `toJSON` throws, so `JSON.stringify` of a
+// A lead does not serialise by accident (S§5.3: no Catalog payload is persisted). Its data and a
+// price hint's live in private fields behind getters: `toJSON` throws, so `JSON.stringify` of a
 // lead, a list of leads or an outcome holding them fails instead of writing a Catalog payload to a
-// database column, a file or a log (S§5.3: no Catalog payload is persisted).
+// database column, a file or a log; a spread, a rest-destructure or a `structuredClone` copies own
+// enumerable properties only, of which there are none, so it carries no Catalog data; and
+// `util.inspect` (and so `console.log`) prints a fixed label. Reading a field is always a
+// deliberate property access.
 import type { MinorUnitCurrency } from '@agentic-dasher/shared';
 
 /** Price and availability may be held at most this long after they were fetched (Shopify's terms). */
@@ -16,6 +22,9 @@ export const CATALOG_METADATA_HOLD_MS = 24 * 60 * 60 * 1000;
 
 const NOT_STORED =
   'Shopify Catalog results are held in memory only and are never serialised or stored (S§5.3)';
+
+/** `util.inspect`'s hook, without loading node:util. */
+const INSPECT = Symbol.for('nodejs.util.inspect.custom');
 
 /** The Catalog's figure for one offer, while it may still be held. A hint, never a price. */
 export interface CatalogPriceReading {
@@ -29,31 +38,55 @@ export interface CatalogPriceReading {
 
 /**
  * The Catalog's price and availability of one offer, for ordering which leads to read first. The
- * figures are private: `at(now)` gives them only while `now` is within `CATALOG_PRICE_HOLD_MS` of
- * `fetchedAt`, and forgets them for good at the first ask after that.
+ * figures are private: `at()` gives them only while `clock` has moved at most
+ * `CATALOG_PRICE_HOLD_MS` since the hint was made, and forgets them for good at the first ask
+ * after that (or if the clock ever reads earlier than at the start).
  */
 export class CatalogPriceHint {
   #reading: CatalogPriceReading | null;
-  /** When the Catalog answered, epoch milliseconds. */
-  readonly fetchedAt: number;
-  /** The last instant the figures may be used: `fetchedAt + CATALOG_PRICE_HOLD_MS`. */
-  readonly expiresAt: number;
+  readonly #fetchedAt: number;
+  readonly #clock: () => number;
+  readonly #since: number;
 
-  constructor(reading: CatalogPriceReading, fetchedAt: number) {
-    this.#reading = Object.freeze({ ...reading });
-    this.fetchedAt = fetchedAt;
-    this.expiresAt = fetchedAt + CATALOG_PRICE_HOLD_MS;
+  /**
+   * `fetchedAt`: when the Catalog answered, epoch milliseconds (for display). `clock`: the
+   * source's monotonic clock in milliseconds; the hold runs on it from now.
+   */
+  constructor(reading: CatalogPriceReading, fetchedAt: number, clock: () => number) {
+    this.#reading = Object.freeze({
+      unverifiedMinor: reading.unverifiedMinor,
+      currency: reading.currency,
+      available: reading.available,
+    });
+    this.#fetchedAt = fetchedAt;
+    this.#clock = clock;
+    this.#since = clock();
     Object.freeze(this);
   }
 
-  /** The figures while they may be held, else null (and they are forgotten). */
-  at(now: number): CatalogPriceReading | null {
-    if (now > this.expiresAt) this.#reading = null;
+  /** When the Catalog answered, epoch milliseconds. */
+  get fetchedAt(): number {
+    return this.#fetchedAt;
+  }
+
+  /** The last instant the figures may be used, on the wall clock: `fetchedAt + 10 min`. */
+  get expiresAt(): number {
+    return this.#fetchedAt + CATALOG_PRICE_HOLD_MS;
+  }
+
+  /** The figures while they may be held, else null (and they are forgotten). Takes no time. */
+  at(): CatalogPriceReading | null {
+    const age = this.#clock() - this.#since;
+    if (!(age >= 0 && age <= CATALOG_PRICE_HOLD_MS)) this.#reading = null;
     return this.#reading;
   }
 
   toJSON(): never {
     throw new TypeError(NOT_STORED);
+  }
+
+  [INSPECT](): string {
+    return 'CatalogPriceHint [Shopify Catalog figures, not shown]';
   }
 }
 
@@ -97,63 +130,110 @@ export interface CatalogLeadFields {
 
 /**
  * One offer the Catalog named. Not verified and never shown as verified: the search re-reads
- * `readUrl` at the shop (S§5.3, S§5.6 step 4) and only that read can price it.
+ * `readUrl` at the shop (S§5.3, S§5.6 step 4) and only that read can price it. Its data is private
+ * (see the module comment); each getter below is the one way to it.
  */
 export class CatalogLead {
-  readonly source = 'shopify_global_catalog';
+  readonly #fields: CatalogLeadFields;
+
+  constructor(fields: CatalogLeadFields) {
+    this.#fields = Object.freeze({
+      id: fields.id,
+      title: fields.title,
+      variantTitle: fields.variantTitle,
+      shop: Object.freeze({ ...fields.shop }),
+      readUrl: fields.readUrl,
+      outboundUrl: fields.outboundUrl,
+      checkoutUrl: fields.checkoutUrl,
+      identifiers: Object.freeze({ ...fields.identifiers }),
+      options: Object.freeze({ ...fields.options }),
+      fetchedAt: fields.fetchedAt,
+      price: fields.price,
+    });
+    Object.freeze(this);
+  }
+
+  get source(): 'shopify_global_catalog' {
+    return 'shopify_global_catalog';
+  }
+
   /** A lead is never verified (S§8): only a read at the shop is. */
-  readonly verified = false;
+  get verified(): false {
+    return false;
+  }
+
   /**
    * Opaque, random, and meaningful only to the source that made the lead: the search stream names
    * a lead by it, and `CatalogSource.outboundLink(id)` gives its attributed link at click time
    * while the 24-hour hold lasts.
    */
-  readonly id: string;
-  readonly title: string;
-  readonly variantTitle: string | null;
-  readonly shop: CatalogShop;
+  get id(): string {
+    return this.#fields.id;
+  }
+
+  get title(): string {
+    return this.#fields.title;
+  }
+
+  get variantTitle(): string | null {
+    return this.#fields.variantTitle;
+  }
+
+  get shop(): CatalogShop {
+    return this.#fields.shop;
+  }
+
   /**
    * The product page to re-read at the shop: the link with the Catalog's attribution parameters
-   * (`_gsid`, `utm_*`, `shcgid`, `shclid`) taken off, so the engine's own read is not counted as a
-   * shopper's click. Never shown to the user; `outboundUrl` is.
+   * (`_gsid`, `utm_*`, `shcgid`, `shclid`) and fragment taken off, so the engine's own read is not
+   * counted as a shopper's click. Never shown to the user; `outboundUrl` is.
    */
-  readonly readUrl: string;
+  get readUrl(): string {
+    return this.#fields.readUrl;
+  }
+
   /**
    * The link the user is sent to: the Catalog's variant (else product) URL, byte for byte, every
    * attribution parameter intact. Never parsed and rebuilt.
    */
-  readonly outboundUrl: string;
-  /** The Catalog's checkout URL, byte for byte; null when it gave none. */
-  readonly checkoutUrl: string | null;
-  readonly identifiers: CatalogIdentifiers;
-  /** The variant's options as the Catalog names them ("Size": "10"). */
-  readonly options: Readonly<Record<string, string>>;
-  /** When the Catalog answered, epoch milliseconds. */
-  readonly fetchedAt: number;
-  /** The Catalog's price and availability, for ordering reads only; null when none or expired. */
-  readonly price: CatalogPriceHint | null;
-
-  constructor(fields: CatalogLeadFields) {
-    this.id = fields.id;
-    this.title = fields.title;
-    this.variantTitle = fields.variantTitle;
-    this.shop = Object.freeze({ ...fields.shop });
-    this.readUrl = fields.readUrl;
-    this.outboundUrl = fields.outboundUrl;
-    this.checkoutUrl = fields.checkoutUrl;
-    this.identifiers = Object.freeze({ ...fields.identifiers });
-    this.options = Object.freeze({ ...fields.options });
-    this.fetchedAt = fields.fetchedAt;
-    this.price = fields.price;
-    Object.freeze(this);
+  get outboundUrl(): string {
+    return this.#fields.outboundUrl;
   }
 
-  /** The same lead without the Catalog's price and availability (past their 10 minutes). */
+  /** The Catalog's checkout URL, byte for byte; null when it gave none or not a safe link. */
+  get checkoutUrl(): string | null {
+    return this.#fields.checkoutUrl;
+  }
+
+  get identifiers(): CatalogIdentifiers {
+    return this.#fields.identifiers;
+  }
+
+  /** The variant's options as the Catalog names them ("Size": "10"). */
+  get options(): Readonly<Record<string, string>> {
+    return this.#fields.options;
+  }
+
+  /** When the Catalog answered, epoch milliseconds. */
+  get fetchedAt(): number {
+    return this.#fields.fetchedAt;
+  }
+
+  /** The Catalog's price and availability, for ordering reads only; null when none or expired. */
+  get price(): CatalogPriceHint | null {
+    return this.#fields.price;
+  }
+
+  /** The same lead (another instance, the same private data) without the Catalog's price. */
   withoutPrice(): CatalogLead {
-    return this.price === null ? this : new CatalogLead({ ...this, price: null });
+    return this.#fields.price === null ? this : new CatalogLead({ ...this.#fields, price: null });
   }
 
   toJSON(): never {
     throw new TypeError(NOT_STORED);
+  }
+
+  [INSPECT](): string {
+    return 'CatalogLead [Shopify Catalog lead, not shown]';
   }
 }

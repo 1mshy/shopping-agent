@@ -1,26 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { type CatalogOutcome, createCatalogSource } from '../../src/index.ts';
+import { CATALOG_MAX_LINK_LENGTH, type CatalogOutcome } from '../../src/index.ts';
 import {
   CHECKOUT_A,
   CHECKOUT_B,
+  catalog,
   clock,
   LINK_A,
   LINK_B,
   product,
   scripted,
   searchReply,
-  searchRequest,
   T0,
-  ticket,
 } from './fixtures.ts';
 
 async function answer(products: string[], extra: Record<string, unknown> = {}) {
-  const c = clock();
-  const { fetcher } = scripted({ body: searchReply(products) });
-  return createCatalogSource({ fetcher, now: c.now }).search(
-    searchRequest(c.now(), extra),
-    ticket(c.now()),
-  );
+  const { door } = scripted({ body: searchReply(products) });
+  return catalog(door, clock()).once(extra);
 }
 
 function leadsOf(outcome: CatalogOutcome) {
@@ -77,7 +72,7 @@ describe('leads, not prices', () => {
       fetchedAt: T0,
     });
     expect(lead?.price?.fetchedAt).toBe(T0);
-    expect(lead?.price?.at(T0)).toEqual({
+    expect(lead?.price?.at()).toEqual({
       unverifiedMinor: 2499,
       currency: 'CAD',
       available: true,
@@ -102,7 +97,7 @@ describe('leads, not prices', () => {
       over_cap: 0,
       malformed: 0,
     });
-    for (const lead of leads) expect(lead.price?.at(T0)?.currency).toBe('CAD');
+    for (const lead of leads) expect(lead.price?.at()?.currency).toBe('CAD');
     expect(leads.map((l) => l.title)).not.toContain('Sock 3');
   });
 
@@ -114,7 +109,7 @@ describe('leads, not prices', () => {
       ],
       { market: { country: 'DE', currency: 'EUR', language: 'de-DE' } },
     );
-    expect(leadsOf(outcome).map((l) => l.price?.at(T0)?.currency)).toEqual(['EUR']);
+    expect(leadsOf(outcome).map((l) => l.price?.at()?.currency)).toEqual(['EUR']);
     expect(outcome.coverage.dropped.other_currency).toBe(1);
   });
 
@@ -199,6 +194,39 @@ describe('attribution kept intact (SOURCES.md §5 "Keep attribution intact")', (
     );
     expect(leads[1]?.outboundUrl).toContain('shcgid=cg_1A2b&shclid=cl_ZZ9+x');
     expect(leads[0]?.shop).toMatchObject({ name: 'Merino Co.', id: 'gid://shopify/Shop/77' });
+  });
+
+  it('keeps a checkout link only under the outbound link rule: absolute https, no user-info, bounded', async () => {
+    const long = `https://merino-co.example/cart/1:1?x=${'a'.repeat(CATALOG_MAX_LINK_LENGTH)}`;
+    const leads = leadsOf(
+      await answer([
+        product('a', 'Script', [{ url: `${LINK_A}&v=1`, checkoutUrl: 'javascript:alert(1)' }]),
+        product('b', 'Data', [{ url: `${LINK_A}&v=2`, checkoutUrl: 'data:text/html,<b>x</b>' }]),
+        product('c', 'Plain', [{ url: `${LINK_A}&v=3`, checkoutUrl: 'http://shop.example/cart' }]),
+        product('d', 'Creds', [
+          { url: `${LINK_A}&v=4`, checkoutUrl: 'https://u:p@shop.example/c' },
+        ]),
+        product('e', 'Relative', [{ url: `${LINK_A}&v=5`, checkoutUrl: '/cart/1:1' }]),
+        product('f', 'Long', [{ url: `${LINK_A}&v=6`, checkoutUrl: long }]),
+        product('g', 'Good', [{ url: `${LINK_A}&v=7`, checkoutUrl: CHECKOUT_A }]),
+      ]),
+    );
+    expect(leads.map((l) => [l.title, l.checkoutUrl])).toEqual([
+      ['Script', null],
+      ['Data', null],
+      ['Plain', null],
+      ['Creds', null],
+      ['Relative', null],
+      ['Long', null],
+      ['Good', CHECKOUT_A],
+    ]);
+  });
+
+  it('drops an offer whose outbound link is longer than the bound', async () => {
+    const long = `https://merino-co.example/products/x?y=${'a'.repeat(CATALOG_MAX_LINK_LENGTH)}`;
+    const outcome = await answer([product('a', 'Long', [{ url: long }]), product('b', 'Ok', [{}])]);
+    expect(leadsOf(outcome).map((l) => l.title)).toEqual(['Ok']);
+    expect(outcome.coverage.dropped.no_link).toBe(1);
   });
 
   it('re-reads the shop without the attribution parameters and keeps the variant', async () => {

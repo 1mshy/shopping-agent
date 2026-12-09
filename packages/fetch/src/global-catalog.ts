@@ -1,8 +1,15 @@
-// The second non-GET operation the public fetcher supports, beside the per-store one
+// The second non-GET operation packages/fetch supports, beside the per-store one
 // (store-catalog.ts): Shopify's Global Catalog search (S§5.3, lab/catalog/SOURCES.md). The rule is
-// the same: the caller supplies a small validated value, never a method, a header, a tool name or
-// an RPC body, and packages/fetch builds the one request that value allows, to the one endpoint.
-// A value with any key besides those of `GlobalCatalogSearch` is refused, not stripped.
+// the same: the caller supplies a small value, never a method, a header, a tool name or an RPC
+// body, and packages/fetch builds the one request that value allows, to the one endpoint.
+//
+// The value is read once. At the door (`claimGlobalCatalogDoor`, fetcher.ts) each field is read
+// exactly once, from an own data property, into a frozen snapshot of primitives
+// (`snapshotGlobalCatalogSearch`); the snapshot is validated, and every later layer (fetchPage,
+// the transport, the engine) receives the snapshot and builds the body from it alone. So a getter
+// or a proxy cannot answer one thing to the check and another to the body. A value with any own
+// key besides those of `GlobalCatalogSearch` (enumerable or not, a symbol included) or with an
+// accessor is refused, not stripped. Every string is bounded.
 //
 // No credentials: there is no Authorization header and no token exchange (S§5.3; the exchange's
 // documentation in SOURCES.md is too thin to build from).
@@ -22,7 +29,12 @@ export const GLOBAL_CATALOG_MAX_LIMIT = 50;
  */
 export const GLOBAL_CATALOG_MAX_BYTES = 1024 * 1024;
 
+/** The longest agent-profile URL sent (and accepted by `validProfileUrl`). */
+export const GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH = 2048;
+
 const MAX_QUERY_LENGTH = 512;
+/** `LanguageTag`'s own bound; the country and currency codes are 2 and 3 letters. */
+const MAX_LANGUAGE_LENGTH = 35;
 
 export interface GlobalCatalogSearch {
   readonly query: string;
@@ -38,50 +50,112 @@ export interface GlobalCatalogSearch {
   readonly profileUrl: string;
 }
 
-const KEYS = ['country', 'currency', 'language', 'limit', 'profileUrl', 'query'];
+declare const snapshotted: unique symbol;
+
+/**
+ * A `GlobalCatalogSearch` read once and validated: a frozen object of primitives that only
+ * `snapshotGlobalCatalogSearch` makes (checked at run time by `isGlobalCatalogSnapshot`). Not
+ * exported from the package: fetchPage and the transport accept no other value.
+ */
+export type GlobalCatalogSnapshot = GlobalCatalogSearch & { readonly [snapshotted]: true };
+
+const KEYS: readonly string[] = ['country', 'currency', 'language', 'limit', 'profileUrl', 'query'];
+
+const snapshots = new WeakSet<object>();
 
 /** True only for `GLOBAL_CATALOG_ENDPOINT` itself: no other scheme, host, port, path or query. */
-export function isGlobalCatalogEndpoint(raw: string): boolean {
+export function isGlobalCatalogEndpoint(raw: unknown): boolean {
   return raw === GLOBAL_CATALOG_ENDPOINT;
 }
 
 /**
- * True for a profile URL Shopify could fetch: absolute https, a registered domain name (not an
- * address, not a single label), no user-info, no fragment ([UCP-OV] Hosting). packages/sources
- * keeps the same rule; a test there pins that the two agree.
+ * True for a profile URL Shopify could fetch: at most `GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH`
+ * characters, absolute https, a registered domain name (not an address, not a single label), no
+ * user-info, no fragment ([UCP-OV] Hosting). packages/sources keeps the same rule; a test there
+ * pins that the two agree.
  */
-export function validProfileUrl(raw: string): boolean {
-  const url = typeof raw === 'string' ? URL.parse(raw) : null;
+export function validProfileUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string' || raw.length > GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH) return false;
+  const url = URL.parse(raw);
   if (url === null || url.protocol !== 'https:' || url.username || url.password || url.hash)
     return false;
   const host = url.hostname.toLowerCase();
   return host.includes('.') && !/^[\d.]+$/.test(host) && !host.startsWith('[');
 }
 
-/** True for a value with exactly the documented keys, each valid. */
-export function validGlobalCatalogSearch(search: unknown): search is GlobalCatalogSearch {
-  if (typeof search !== 'object' || search === null || Array.isArray(search)) return false;
-  const keys = Object.keys(search).sort();
-  if (keys.length !== KEYS.length || keys.some((key, i) => key !== KEYS[i])) return false;
-  const s = search as GlobalCatalogSearch;
-  return (
-    typeof s.query === 'string' &&
-    s.query.length <= MAX_QUERY_LENGTH &&
-    s.query.trim().length > 0 &&
-    CountryCode.safeParse(s.country).success &&
-    MinorUnitCurrency.safeParse(s.currency).success &&
-    LanguageTag.safeParse(s.language).success &&
-    Number.isInteger(s.limit) &&
-    s.limit >= 1 &&
-    s.limit <= GLOBAL_CATALOG_MAX_LIMIT &&
-    validProfileUrl(s.profileUrl)
-  );
+/** The value's own data properties, each read once; null for any other key or an accessor. */
+function ownFields(input: object): Map<string, unknown> | null {
+  const keys = Reflect.ownKeys(input);
+  if (keys.length !== KEYS.length) return null;
+  const fields = new Map<string, unknown>();
+  for (const key of keys) {
+    if (typeof key !== 'string' || !KEYS.includes(key) || fields.has(key)) return null;
+    const descriptor = Reflect.getOwnPropertyDescriptor(input, key);
+    if (descriptor === undefined || !('value' in descriptor)) return null;
+    fields.set(key, descriptor.value);
+  }
+  return fields;
 }
 
-/** The JSON-RPC body of the one request the value allows; a RangeError for anything else. */
-export function globalCatalogBody(endpoint: string, search: GlobalCatalogSearch): string {
-  if (!isGlobalCatalogEndpoint(endpoint) || !validGlobalCatalogSearch(search))
-    throw new RangeError('Invalid global catalog search');
+/**
+ * Reads `input` once into a frozen, validated snapshot of primitives; null when it is not exactly a
+ * valid `GlobalCatalogSearch` (see the module comment). A snapshot is returned as it is.
+ */
+export function snapshotGlobalCatalogSearch(input: unknown): GlobalCatalogSnapshot | null {
+  if (typeof input !== 'object' || input === null) return null;
+  if (snapshots.has(input)) return input as GlobalCatalogSnapshot;
+  let fields: Map<string, unknown> | null;
+  try {
+    fields = ownFields(input);
+  } catch {
+    return null; // a proxy whose traps throw
+  }
+  if (fields === null) return null;
+  const query = fields.get('query');
+  const country = fields.get('country');
+  const currency = fields.get('currency');
+  const language = fields.get('language');
+  const limit = fields.get('limit');
+  const profileUrl = fields.get('profileUrl');
+  if (
+    typeof query !== 'string' ||
+    typeof country !== 'string' ||
+    typeof currency !== 'string' ||
+    typeof language !== 'string' ||
+    typeof limit !== 'number' ||
+    typeof profileUrl !== 'string'
+  )
+    return null;
+  const valid =
+    query.length <= MAX_QUERY_LENGTH &&
+    query.trim().length > 0 &&
+    country.length === 2 &&
+    currency.length === 3 &&
+    language.length <= MAX_LANGUAGE_LENGTH &&
+    Number.isInteger(limit) &&
+    limit >= 1 &&
+    limit <= GLOBAL_CATALOG_MAX_LIMIT &&
+    CountryCode.safeParse(country).success &&
+    MinorUnitCurrency.safeParse(currency).success &&
+    LanguageTag.safeParse(language).success &&
+    validProfileUrl(profileUrl);
+  if (!valid) return null;
+  const snapshot = Object.freeze({ query, country, currency, language, limit, profileUrl });
+  snapshots.add(snapshot);
+  return snapshot as GlobalCatalogSnapshot;
+}
+
+/** True only for a snapshot `snapshotGlobalCatalogSearch` made. */
+export function isGlobalCatalogSnapshot(value: unknown): value is GlobalCatalogSnapshot {
+  return typeof value === 'object' && value !== null && snapshots.has(value);
+}
+
+/** True for a value with exactly the documented own data properties, each valid. */
+export function validGlobalCatalogSearch(search: unknown): search is GlobalCatalogSearch {
+  return snapshotGlobalCatalogSearch(search) !== null;
+}
+
+function bodyOf(snapshot: GlobalCatalogSnapshot): string {
   return JSON.stringify({
     jsonrpc: '2.0',
     id: 1,
@@ -89,17 +163,35 @@ export function globalCatalogBody(endpoint: string, search: GlobalCatalogSearch)
     params: {
       name: 'search_catalog',
       arguments: {
-        meta: { 'ucp-agent': { profile: search.profileUrl } },
+        meta: { 'ucp-agent': { profile: snapshot.profileUrl } },
         catalog: {
-          query: search.query.trim(),
+          query: snapshot.query.trim(),
           context: {
-            address_country: search.country,
-            currency: search.currency,
-            language: search.language,
+            address_country: snapshot.country,
+            currency: snapshot.currency,
+            language: snapshot.language,
           },
-          pagination: { limit: search.limit },
+          pagination: { limit: snapshot.limit },
         },
       },
     },
   });
+}
+
+/**
+ * The JSON-RPC body of the one request the value allows (read once, as at the door); a RangeError
+ * for anything else.
+ */
+export function globalCatalogBody(endpoint: string, search: unknown): string {
+  const snapshot = snapshotGlobalCatalogSearch(search);
+  if (!isGlobalCatalogEndpoint(endpoint) || snapshot === null)
+    throw new RangeError('Invalid global catalog search');
+  return bodyOf(snapshot);
+}
+
+/** The engine's body: only from a snapshot the door made (a RangeError for anything else). */
+export function globalCatalogSnapshotBody(endpoint: string, snapshot: unknown): string {
+  if (!isGlobalCatalogEndpoint(endpoint) || !isGlobalCatalogSnapshot(snapshot))
+    throw new RangeError('Invalid global catalog search');
+  return bodyOf(snapshot);
 }

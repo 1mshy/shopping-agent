@@ -5,15 +5,42 @@
 // offer in ten in another currency). Not recordings: no Catalog answer is in this repository.
 import type { PageResult } from '@agentic-dasher/fetch';
 import type { FetchOutcome } from '@agentic-dasher/shared';
-import type { CatalogFetcher, CatalogFetchRequest } from '../../src/index.ts';
-import { UserSearchTicket } from '../../src/index.ts';
+import type {
+  CatalogDoor,
+  CatalogDoorRequest,
+  CatalogSourceConfig,
+  UserSearchTicket,
+} from '../../src/index.ts';
+import { createCatalogSource } from '../../src/index.ts';
 
 export const T0 = Date.UTC(2026, 11, 7, 12, 0, 0);
 
+export interface TestClock {
+  /** The wall clock, epoch milliseconds. */
+  readonly now: () => number;
+  /** The monotonic clock: moves with `set` forward, never with `setWall`. */
+  readonly monotonic: () => number;
+  /** Time passes until the wall clock reads `t` (both clocks move by the same amount). */
+  readonly set: (t: number) => void;
+  /** The wall clock alone is set to `t` (an NTP step, a user's change): no time passes. */
+  readonly setWall: (t: number) => void;
+}
+
 /** A clock the test moves by hand. */
-export function clock(start = T0): { now: () => number; set: (t: number) => void } {
-  let t = start;
-  return { now: () => t, set: (next) => (t = next) };
+export function clock(start = T0): TestClock {
+  let wall = start;
+  let tick = 1_000;
+  return {
+    now: () => wall,
+    monotonic: () => tick,
+    set: (next) => {
+      tick += next - wall;
+      wall = next;
+    },
+    setWall: (next) => {
+      wall = next;
+    },
+  };
 }
 
 export const MARKET_CA = { country: 'CA', currency: 'CAD', language: 'en-CA' } as const;
@@ -148,13 +175,13 @@ function outcomeFor(status: number, retryAfterMs: number | null): FetchOutcome {
   return { kind: 'network_error', rung: 'api', code: `HTTP_${status}` };
 }
 
-/** A fetcher that answers from a script, records every request and reaches no network. */
+/** A door that answers from a script, records every request and reaches no network. */
 export function scripted(...scripts: Script[]): {
-  fetcher: CatalogFetcher;
-  sent: CatalogFetchRequest[];
+  door: CatalogDoor;
+  sent: CatalogDoorRequest[];
 } {
-  const sent: CatalogFetchRequest[] = [];
-  const get = async (request: CatalogFetchRequest): Promise<PageResult> => {
+  const sent: CatalogDoorRequest[] = [];
+  const search = async (request: CatalogDoorRequest): Promise<PageResult> => {
     sent.push(request);
     const script = scripts[Math.min(sent.length - 1, scripts.length - 1)] ?? {};
     if (script.throws) throw new Error('scripted transport failure');
@@ -177,7 +204,7 @@ export function scripted(...scripts: Script[]): {
       outcome: script.outcome ?? outcomeFor(status, script.retryAfterMs ?? null),
       response: {
         status,
-        finalUrl: request.url,
+        finalUrl: 'https://catalog.shopify.com/api/ucp/mcp',
         headers: { 'content-type': contentType },
         setCookies: [],
         contentType,
@@ -186,15 +213,32 @@ export function scripted(...scripts: Script[]): {
       },
     };
   };
-  return { fetcher: { get }, sent };
+  return { door: { search }, sent };
 }
 
-/** A ticket for a fast search that ends a minute after `now`. */
-export function ticket(now: number, searchRunId = 'run-1'): UserSearchTicket {
-  return UserSearchTicket.issue(
-    { trigger: 'user', searchRunId, runType: 'fast_search', deadline: now + 60_000 },
-    now,
-  );
+let runs = 0;
+
+/**
+ * A source on `door` and the clock `c`, and its issuer. `ticket()` issues one for a new fast-search
+ * run that ends a minute from now (or for the run and deadline given).
+ */
+export function catalog(
+  door: CatalogDoor,
+  c: TestClock = clock(),
+  extra: Partial<CatalogSourceConfig> = {},
+) {
+  const { source, issuer } = createCatalogSource({
+    door,
+    now: c.now,
+    monotonic: c.monotonic,
+    ...extra,
+  });
+  const ticket = (searchRunId = `run-${++runs}`, deadline = c.now() + 60_000): UserSearchTicket =>
+    issuer.issue({ trigger: 'user', searchRunId, runType: 'fast_search', deadline });
+  /** One search with a ticket of its own run. */
+  const once = (extraRequest: Record<string, unknown> = {}) =>
+    source.search(searchRequest(c.now(), extraRequest), ticket());
+  return { source, issuer, ticket, once, c };
 }
 
 /** A search request under a 40 s deadline (S§5.6) from `now`. */

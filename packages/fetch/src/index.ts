@@ -6,6 +6,7 @@ export {
   GLOBAL_CATALOG_ENDPOINT,
   GLOBAL_CATALOG_MAX_BYTES,
   GLOBAL_CATALOG_MAX_LIMIT,
+  GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH,
   type GlobalCatalogSearch,
   globalCatalogBody,
   isGlobalCatalogEndpoint,

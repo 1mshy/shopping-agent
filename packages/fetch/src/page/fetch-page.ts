@@ -5,9 +5,9 @@ import { FetchOutcome, type Rung } from '@agentic-dasher/shared';
 import type { CookieJars } from '../cookies/index.ts';
 import {
   GLOBAL_CATALOG_MAX_BYTES,
-  type GlobalCatalogSearch,
+  type GlobalCatalogSnapshot,
   isGlobalCatalogEndpoint,
-  validGlobalCatalogSearch,
+  isGlobalCatalogSnapshot,
 } from '../global-catalog.ts';
 import {
   DEFAULT_MAX_REDIRECTS,
@@ -71,8 +71,11 @@ export type PageRequest =
   | (RequestBase & {
       readonly rung: 'api';
       readonly catalogSearch?: StoreCatalogSearch;
-      /** The Global Catalog search (global-catalog.ts): a POST built here, never by the caller. */
-      readonly globalCatalogSearch?: GlobalCatalogSearch;
+      /**
+       * The Global Catalog search, as the fetcher's door snapshotted it (global-catalog.ts): a
+       * POST built from the snapshot, never by the caller. Nothing else is accepted here.
+       */
+      readonly globalCatalogSearch?: GlobalCatalogSnapshot;
     })
   /** A page, with an optional Referer, sent only where it is same-site (see `refererFor`). */
   | (RequestBase & { readonly rung: 'http'; readonly referer?: string });
@@ -159,13 +162,13 @@ export async function fetchPage(request: PageRequest, deps: PageFetcherDeps): Pr
   )
     throw new RangeError('Invalid storefront catalog search');
   // Read whatever the rung, so a value smuggled onto an \`http\` request is refused, not ignored.
-  const { globalCatalogSearch } = request as { globalCatalogSearch?: GlobalCatalogSearch };
+  const { globalCatalogSearch } = request as { globalCatalogSearch?: GlobalCatalogSnapshot };
   if (
     globalCatalogSearch !== undefined &&
     (rung !== 'api' ||
       catalogSearch !== undefined ||
       !isGlobalCatalogEndpoint(request.url) ||
-      !validGlobalCatalogSearch(globalCatalogSearch))
+      !isGlobalCatalogSnapshot(globalCatalogSearch))
   )
     throw new RangeError('Invalid global catalog search');
   const posts = !!catalogSearch || globalCatalogSearch !== undefined;

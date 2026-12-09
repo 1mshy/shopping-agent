@@ -1,7 +1,7 @@
 // The Global Catalog's wire (lab/catalog/SOURCES.md §1-§3): the value of one `search_catalog` call
 // (packages/fetch builds the JSON-RPC 2.0 `tools/call` from it, global-catalog.ts there; this
-// module builds no bytes that go on the wire), and the reading of its reply. Pure: no clock, no
-// network. Reply text is data (S§2.7): it is parsed with the bounded reader and nothing in it
+// module builds no bytes that go on the wire), and the reading of its reply. No clock of its own
+// (the price hints are handed the source's) and no network. Reply text is data (S§2.7): it is parsed with the bounded reader and nothing in it
 // is evaluated; amounts are read from their digits and never pass through a float (S§2.2).
 import type { GLOBAL_CATALOG_ENDPOINT, GlobalCatalogSearch } from '@agentic-dasher/fetch';
 import type { MinorUnitCurrency } from '@agentic-dasher/shared';
@@ -43,6 +43,14 @@ const READ_MAX_LENGTH = 2 * 1024 * 1024;
 export const CATALOG_MAX_LEADS = 100;
 /** The longest query sent (the storefront search uses the same bound). */
 export const CATALOG_MAX_QUERY_LENGTH = 512;
+/** The longest agent-profile URL (packages/fetch's `GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH`). */
+export const CATALOG_MAX_PROFILE_URL_LENGTH = 2048;
+/** The longest outbound or checkout link kept; a longer one is no link. */
+export const CATALOG_MAX_LINK_LENGTH = 2048;
+/** The longest wait a reply can name; a longer one is cut to this (one hour). */
+export const CATALOG_MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
+/** The longest server text kept, after it is made one line. */
+export const CATALOG_SERVER_TEXT_MAX = 200;
 
 /**
  * URL parameters taken off `readUrl` (never off `outboundUrl`): those [PP] documents as attribution
@@ -85,13 +93,14 @@ export interface CatalogQuery {
 }
 
 /**
- * True for a profile URL Shopify could fetch: absolute https, a registered domain name, no
- * credentials, no fragment ([UCP-OV] Hosting). Whether the host serves it right is Shopify's call.
- * The same rule as packages/fetch's `validProfileUrl`, kept here so this module loads nothing of
- * packages/fetch at run time; a test pins that the two agree.
+ * True for a profile URL Shopify could fetch: at most 2,048 characters, absolute https, a
+ * registered domain name, no credentials, no fragment ([UCP-OV] Hosting). Whether the host serves
+ * it right is Shopify's call. The same rule as packages/fetch's `validProfileUrl`, kept here so
+ * this module loads nothing of packages/fetch at run time; a test pins that the two agree.
  */
-export function validProfileUrl(raw: string): boolean {
-  const url = typeof raw === 'string' ? URL.parse(raw) : null;
+export function validProfileUrl(raw: unknown): boolean {
+  const url =
+    typeof raw === 'string' && raw.length <= CATALOG_MAX_PROFILE_URL_LENGTH ? URL.parse(raw) : null;
   if (url === null || url.protocol !== 'https:' || url.username || url.password || url.hash)
     return false;
   const host = url.hostname.toLowerCase();
@@ -117,11 +126,15 @@ export function catalogSearchValue(query: CatalogQuery, profileUrl: string): Glo
 /** What a reply says, before any lead is made of it. */
 export type CatalogReply =
   | { readonly kind: 'products'; readonly products: JsonArray }
-  /** A JSON-RPC error: the code, the UCP code in `error.data.code`, and a retry hint if any. */
+  /**
+   * A JSON-RPC error: the code, the UCP code in `error.data.code` (null unless it is a plain code,
+   * see `codeOf`), whether `error.data.code` was there at all, and a retry hint if any.
+   */
   | {
       readonly kind: 'rpc_error';
       readonly rpcCode: number | null;
       readonly ucpCode: string | null;
+      readonly ucpCodeSent: boolean;
       readonly message: string | null;
       readonly retryAfterMs: number | null;
     }
@@ -129,8 +142,25 @@ export type CatalogReply =
   | { readonly kind: 'ucp_error'; readonly ucpCode: string | null; readonly message: string | null }
   | { readonly kind: 'invalid'; readonly detail: string };
 
-const MESSAGE_MAX = 200;
-const short = (text: string | null) => (text === null ? null : text.slice(0, MESSAGE_MAX));
+/** C0 and C1 controls, line and paragraph separators, and the bidirectional overrides. */
+const CONTROL = /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+
+/**
+ * Server text as it may reach a settings error, a failure detail or a log: one line (each control
+ * character replaced by a space) and at most `CATALOG_SERVER_TEXT_MAX` characters, never cutting a
+ * character in two. Data, shown as is, never acted on (S§2.7).
+ */
+export function serverText(text: string | null): string | null {
+  if (text === null) return null;
+  const line = text.slice(0, CATALOG_SERVER_TEXT_MAX * 2).replace(CONTROL, ' ');
+  return [...line].slice(0, CATALOG_SERVER_TEXT_MAX).join('');
+}
+
+/** A UCP code as sent, if it is a plain code (`[a-z0-9_.-]{1,64}`, any case); else null. */
+function codeOf(value: JsonValue | undefined): string | null {
+  const code = asString(value);
+  return code !== null && /^[a-z0-9_.-]{1,64}$/i.test(code) ? code : null;
+}
 
 function parsed(text: string): JsonValue | null {
   const read = parseJson(text, { maxLength: READ_MAX_LENGTH, maxValues: 1_000_000 });
@@ -185,14 +215,19 @@ export function readReply(text: string, contentType: string | null): CatalogRepl
   const error = asObject(getPath(message, 'error'));
   if (error !== null) {
     const retrySeconds = integerOf(getPath(error, 'data', 'retry_after'));
+    const code = getPath(error, 'data', 'code');
     return {
       kind: 'rpc_error',
       rpcCode: integerOf(getPath(error, 'code')),
-      ucpCode: asString(getPath(error, 'data', 'code')),
-      message: short(
+      ucpCode: codeOf(code),
+      ucpCodeSent: code !== undefined,
+      message: serverText(
         asString(getPath(error, 'data', 'content')) ?? asString(getPath(error, 'message')),
       ),
-      retryAfterMs: retrySeconds !== null && retrySeconds >= 0 ? retrySeconds * 1000 : null,
+      retryAfterMs:
+        retrySeconds !== null && retrySeconds >= 0
+          ? Math.min(retrySeconds * 1000, CATALOG_MAX_RETRY_AFTER_MS)
+          : null,
     };
   }
   const result = asObject(getPath(message, 'result'));
@@ -209,8 +244,8 @@ export function readReply(text: string, contentType: string | null): CatalogRepl
     const first = (asArray(getPath(payload, 'messages')) ?? []).find((m) => asObject(m) !== null);
     return {
       kind: 'ucp_error',
-      ucpCode: asString(getPath(first, 'code')),
-      message: short(asString(getPath(first, 'content'))),
+      ucpCode: codeOf(getPath(first, 'code')),
+      message: serverText(asString(getPath(first, 'content'))),
     };
   }
   const products = asArray(getPath(payload, 'products'));
@@ -238,9 +273,12 @@ export function isProfileCode(code: string | null): boolean {
   );
 }
 
-/** An absolute https link with no credentials, else null. */
+/**
+ * An absolute https link with no credentials, at most `CATALOG_MAX_LINK_LENGTH` characters, else
+ * null. The rule of both the outbound and the checkout link.
+ */
 function linkOf(raw: string | null): URL | null {
-  const url = raw === null ? null : URL.parse(raw);
+  const url = raw === null || raw.length > CATALOG_MAX_LINK_LENGTH ? null : URL.parse(raw);
   return url !== null && url.protocol === 'https:' && !url.username && !url.password ? url : null;
 }
 
@@ -266,12 +304,15 @@ function optionsOf(row: JsonValue | null): Record<string, string> {
 /**
  * Leads of a reply's products: one per offer (variant, or the product when it lists none), in the
  * Catalog's order. An offer priced in another currency than `currency` is dropped and counted.
- * The price hint is kept only for an integer amount in minor units that is a safe integer.
+ * The price hint is kept only for an integer amount in minor units that is a safe integer; its
+ * hold runs on `clock`, the source's monotonic clock. A checkout link that breaks the outbound
+ * link's rule is dropped (null), the lead kept.
  */
 export function leadsOf(
   products: JsonArray,
   currency: MinorUnitCurrency,
   fetchedAt: number,
+  clock: () => number,
 ): { leads: CatalogLead[]; dropped: Record<CatalogDropReason, number> } {
   const dropped = noDrops();
   const leads: CatalogLead[] = [];
@@ -324,8 +365,10 @@ export function leadsOf(
                 available: asBoolean(getPath(row, 'availability', 'available')),
               },
               fetchedAt,
+              clock,
             )
           : null;
+      const checkout = asString(getPath(row, 'checkout_url'));
       const seller = (key: string) => asString(getPath(row, 'seller', key));
       leads.push(
         new CatalogLead({
@@ -340,7 +383,7 @@ export function leadsOf(
           },
           readUrl: readUrlOf(link),
           outboundUrl: outbound,
-          checkoutUrl: asString(getPath(row, 'checkout_url')),
+          checkoutUrl: linkOf(checkout) === null ? null : checkout,
           identifiers: {
             productId: asString(getPath(product, 'id')),
             variantId: asString(getPath(row, 'id')),

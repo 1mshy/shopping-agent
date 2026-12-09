@@ -7,7 +7,7 @@
 // it costs well under a millisecond, and no pooled connection can outlive the hop it was pinned
 // for.
 import { Impit } from 'impit';
-import { globalCatalogBody } from '../global-catalog.ts';
+import { globalCatalogSnapshotBody } from '../global-catalog.ts';
 import { storeCatalogBody } from '../store-catalog.ts';
 import { ABORT_CODE, type EngineResponse, type HttpEngine, TIMEOUT_CODE } from './types.ts';
 
@@ -83,7 +83,7 @@ export function impitEngine(): HttpEngine {
             : request.globalCatalogSearch
               ? {
                   method: 'POST',
-                  body: globalCatalogBody(request.url, request.globalCatalogSearch),
+                  body: globalCatalogSnapshotBody(request.url, request.globalCatalogSearch),
                 }
               : { method: 'GET' }),
           redirect: 'manual',

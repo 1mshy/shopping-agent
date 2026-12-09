@@ -1,14 +1,16 @@
 import { CoverageSource } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  CATALOG_MAX_RETRY_AFTER_MS,
+  CATALOG_PROFILE_REJECTION_HOLD_MS,
   CATALOG_PROFILE_UNREACHABLE_PAUSE_MS,
   CATALOG_RATE_LIMIT_PAUSE_MS,
   type CatalogOutcome,
   catalogCoverageSource,
-  createCatalogSource,
 } from '../../src/index.ts';
 import {
   CAPABILITIES_INCOMPATIBLE_BODY,
+  catalog,
   clock,
   PROFILE_MALFORMED_BODY,
   product,
@@ -17,8 +19,10 @@ import {
   scripted,
   searchReply,
   searchRequest,
-  ticket,
 } from './fixtures.ts';
+
+const leadsBody = () => searchReply([product('a', 'Sock', [{}])]);
+const rpcError = (error: unknown) => JSON.stringify({ jsonrpc: '2.0', id: 1, error });
 
 describe('profile_unreachable is temporary (S§5.3)', () => {
   const unreachableBody = JSON.stringify({
@@ -33,12 +37,9 @@ describe('profile_unreachable is temporary (S§5.3)', () => {
 
   it('fails with that reason, rests 10 minutes without a request, then asks again', async () => {
     const c = clock();
-    const { fetcher, sent } = scripted(
-      { status: 424, body: unreachableBody },
-      { body: searchReply([product('a', 'Sock', [{}])]) },
-    );
-    const source = createCatalogSource({ fetcher, now: c.now });
-    const first = await source.search(searchRequest(c.now()), ticket(c.now(), 'r1'));
+    const { door, sent } = scripted({ status: 424, body: unreachableBody }, { body: leadsBody() });
+    const { source, ticket } = catalog(door, c);
+    const first = await source.search(searchRequest(c.now()), ticket());
     expect(first).toMatchObject({
       kind: 'failed',
       reason: 'profile_unreachable',
@@ -47,13 +48,13 @@ describe('profile_unreachable is temporary (S§5.3)', () => {
     coverageOf(first);
     const start = c.now();
     c.set(start + CATALOG_PROFILE_UNREACHABLE_PAUSE_MS - 1);
-    expect(await source.search(searchRequest(c.now()), ticket(c.now(), 'r2'))).toMatchObject({
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
       kind: 'failed',
       reason: 'profile_unreachable',
     });
     expect(sent).toHaveLength(1);
     c.set(start + CATALOG_PROFILE_UNREACHABLE_PAUSE_MS);
-    expect(await source.search(searchRequest(c.now()), ticket(c.now(), 'r3'))).toMatchObject({
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
       kind: 'leads',
       servedFrom: 'network',
     });
@@ -80,10 +81,10 @@ describe('profile_unreachable is temporary (S§5.3)', () => {
 
 async function once(...scripts: Script[]) {
   const c = clock();
-  const { fetcher, sent } = scripted(...scripts);
-  const source = createCatalogSource({ fetcher, now: c.now });
-  const outcome = await source.search(searchRequest(c.now()), ticket(c.now()));
-  return { outcome, sent, source, c };
+  const { door, sent } = scripted(...scripts);
+  const { source, ticket } = catalog(door, c);
+  const outcome = await source.search(searchRequest(c.now()), ticket());
+  return { outcome, sent, source, ticket, c };
 }
 
 /** The coverage entry must be one packages/shared accepts. */
@@ -152,12 +153,16 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
   });
 
   it('timed out: the deadline came while the transport was still working', async () => {
-    const c = clock(Date.now());
-    const { fetcher, sent } = scripted({ hang: true });
-    const source = createCatalogSource({ fetcher, now: Date.now });
+    const { door, sent } = scripted({ hang: true });
+    const { source, issuer } = catalog(door, clock(), { now: Date.now });
     const outcome = await source.search(
-      searchRequest(c.now(), { deadline: Date.now() + 30 }),
-      ticket(c.now()),
+      searchRequest(Date.now(), { deadline: Date.now() + 30 }),
+      issuer.issue({
+        trigger: 'user',
+        searchRunId: 'run-hang',
+        runType: 'fast_search',
+        deadline: Date.now() + 60_000,
+      }),
     );
     expect(outcome).toMatchObject({
       kind: 'timed_out',
@@ -177,18 +182,15 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
       (await once({ outcome: { kind: 'network_error', rung: 'api', code: 'ETIMEDOUT' } })).outcome,
     ).toMatchObject({ kind: 'timed_out', cause: 'deadline' });
     const c = clock();
-    const { fetcher, sent } = scripted({});
-    const source = createCatalogSource({ fetcher, now: c.now });
-    const late = await source.search(
-      searchRequest(c.now(), { deadline: c.now() }),
-      ticket(c.now()),
-    );
+    const { door, sent } = scripted({});
+    const { source, ticket } = catalog(door, c);
+    const late = await source.search(searchRequest(c.now(), { deadline: c.now() }), ticket());
     expect(late).toMatchObject({ kind: 'timed_out', cause: 'deadline' });
     const controller = new AbortController();
     controller.abort();
     const cancelled = await source.search(
       searchRequest(c.now(), { signal: controller.signal }),
-      ticket(c.now()),
+      ticket(),
     );
     expect(cancelled).toMatchObject({ kind: 'timed_out', cause: 'cancelled' });
     expect(sent).toHaveLength(0);
@@ -196,12 +198,12 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
 
   it('rate limited: a 429 names its wait, and the source rests until then without a request', async () => {
     const c = clock();
-    const { fetcher, sent } = scripted(
+    const { door, sent } = scripted(
       { status: 429, body: RATE_LIMIT_BODY, retryAfterMs: 30_000 },
-      { body: searchReply([product('a', 'Sock', [{}])]) },
+      { body: leadsBody() },
     );
-    const source = createCatalogSource({ fetcher, now: c.now });
-    const first = await source.search(searchRequest(c.now()), ticket(c.now(), 'r1'));
+    const { source, ticket } = catalog(door, c);
+    const first = await source.search(searchRequest(c.now()), ticket());
     expect(first).toMatchObject({
       kind: 'rate_limited',
       retryAfterMs: 30_000,
@@ -211,16 +213,13 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
     });
     coverageOf(first);
     c.set(c.now() + 29_999);
-    const resting = await source.search(
-      searchRequest(c.now(), { query: 'other' }),
-      ticket(c.now(), 'r2'),
-    );
+    const resting = await source.search(searchRequest(c.now(), { query: 'other' }), ticket());
     expect(resting).toMatchObject({ kind: 'rate_limited', sent: false });
     expect(sent).toHaveLength(1);
     c.set(c.now() + 1);
-    expect(
-      await source.search(searchRequest(c.now(), { query: 'other' }), ticket(c.now(), 'r3')),
-    ).toMatchObject({ kind: 'leads' });
+    expect(await source.search(searchRequest(c.now(), { query: 'other' }), ticket())).toMatchObject(
+      { kind: 'leads' },
+    );
     expect(sent).toHaveLength(2);
   });
 
@@ -237,8 +236,27 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
     });
   });
 
+  it('rate limited: a wait over an hour, from the header or the body, is cut to an hour', async () => {
+    expect(CATALOG_MAX_RETRY_AFTER_MS).toBe(60 * 60 * 1000);
+    const fromBody = await once({
+      status: 429,
+      body: rpcError({ code: -32000, message: 'x', data: { retry_after: 1e9 } }),
+      retryAfterMs: null,
+    });
+    expect(fromBody.outcome).toMatchObject({
+      kind: 'rate_limited',
+      retryAfterMs: CATALOG_MAX_RETRY_AFTER_MS,
+      pausedUntil: fromBody.c.now() + CATALOG_MAX_RETRY_AFTER_MS,
+    });
+    const fromHeader = await once({ status: 429, body: RATE_LIMIT_BODY, retryAfterMs: 9e12 });
+    expect(fromHeader.outcome).toMatchObject({ retryAfterMs: CATALOG_MAX_RETRY_AFTER_MS });
+  });
+
   it('profile rejection: -32001 with a profile_* code, as seen live on 2026-11-23', async () => {
-    const { outcome, sent, source, c } = await once({ status: 422, body: PROFILE_MALFORMED_BODY });
+    const { outcome, sent, source, ticket, c } = await once({
+      status: 422,
+      body: PROFILE_MALFORMED_BODY,
+    });
     expect(outcome).toMatchObject({
       kind: 'profile_rejected',
       sent: true,
@@ -255,25 +273,18 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
     expect(outcome.settingsError.message).toContain('profile_malformed');
     coverageOf(outcome);
     // Every request is refused alike: the source does not send another one.
-    const again = await source.search(
-      searchRequest(c.now(), { query: 'other' }),
-      ticket(c.now(), 'r2'),
-    );
+    const again = await source.search(searchRequest(c.now(), { query: 'other' }), ticket());
     expect(again).toMatchObject({ kind: 'profile_rejected', sent: false });
     expect(sent).toHaveLength(1);
   });
 
   it('profile rejection: -32001 without a UCP code, a profile_* code alone, and capabilities_incompatible', async () => {
-    const bare = JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32001, message: 'x' } });
+    const bare = rpcError({ code: -32001, message: 'x' });
     expect((await once({ status: 424, body: bare })).outcome).toMatchObject({
       kind: 'profile_rejected',
       settingsError: { code: '-32001' },
     });
-    const tooLarge = JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      error: { code: -32602, message: 'x', data: { code: 'profile_too_large' } },
-    });
+    const tooLarge = rpcError({ code: -32602, message: 'x', data: { code: 'profile_too_large' } });
     expect((await once({ status: 400, body: tooLarge })).outcome).toMatchObject({
       kind: 'profile_rejected',
       settingsError: { code: 'profile_too_large' },
@@ -284,42 +295,146 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
     });
   });
 
-  it.each<[string, Script, string, boolean]>([
-    ['a server error', { status: 503, body: 'down', contentType: 'text/html' }, 'http', false],
-    ['a wall', { status: 403, body: '<html>', contentType: 'text/html' }, 'walled', true],
-    ['a body that is not JSON', { body: '<html>' }, 'invalid_response', false],
+  it.each<[string, Script, string]>([
     [
-      'a reply to another id',
-      { body: '{"jsonrpc":"2.0","id":2,"result":{}}' },
-      'invalid_response',
-      false,
+      'an MCP request timeout (-32001 with its own code) on a 504',
+      {
+        status: 504,
+        body: rpcError({
+          code: -32001,
+          message: 'Request timed out',
+          data: { code: 'request_timeout' },
+        }),
+      },
+      'http',
     ],
+    [
+      'a bare -32001 on a 503',
+      { status: 503, body: rpcError({ code: -32001, message: 'x' }) },
+      'http',
+    ],
+    ['a profile code on a 502', { status: 502, body: PROFILE_MALFORMED_BODY }, 'http'],
+    [
+      '-32001 with a code that is not a profile code, on a 4xx',
+      {
+        status: 408,
+        body: rpcError({ code: -32001, message: 'x', data: { code: 'request_timeout' } }),
+      },
+      'catalog_error',
+    ],
+    [
+      '-32001 with a code that is not a plain code',
+      { status: 400, body: rpcError({ code: -32001, message: 'x', data: { code: 'bad code!' } }) },
+      'catalog_error',
+    ],
+  ])('not a profile rejection: %s', async (_, script, reason) => {
+    const { outcome, sent, source, ticket, c } = await once(script, { body: leadsBody() });
+    expect(outcome).toMatchObject({ kind: 'failed', reason });
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
+      kind: 'leads',
+    });
+    expect(sent).toHaveLength(2);
+  });
+
+  it('not a profile rejection: a 429 carrying -32001 is a rate limit, its wait honoured', async () => {
+    const { outcome, c } = await once({
+      status: 429,
+      body: rpcError({ code: -32001, message: 'slow down' }),
+      retryAfterMs: 1000,
+    });
+    expect(outcome).toMatchObject({
+      kind: 'rate_limited',
+      retryAfterMs: 1000,
+      pausedUntil: c.now() + 1000,
+    });
+  });
+
+  it('a profile rejection lifts after 24 hours on the source clock', async () => {
+    const { outcome, sent, source, ticket, c } = await once(
+      { status: 422, body: PROFILE_MALFORMED_BODY },
+      { body: leadsBody() },
+    );
+    expect(outcome).toMatchObject({ kind: 'profile_rejected' });
+    const start = c.now();
+    c.set(start + CATALOG_PROFILE_REJECTION_HOLD_MS - 1);
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
+      kind: 'profile_rejected',
+      sent: false,
+    });
+    // Setting the wall clock forward does not lift it; time passing does.
+    c.setWall(start + 7 * CATALOG_PROFILE_REJECTION_HOLD_MS);
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
+      kind: 'profile_rejected',
+      sent: false,
+    });
+    c.set(c.now() + 1);
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
+      kind: 'leads',
+    });
+    expect(sent).toHaveLength(2);
+  });
+
+  it('a profile rejection lifts as soon as the profile URL setting changes', async () => {
+    const c = clock();
+    const { door, sent } = scripted(
+      { status: 422, body: PROFILE_MALFORMED_BODY },
+      { body: leadsBody() },
+    );
+    let setting =
+      'https://cdn.jsdelivr.net/gh/1mshy/shopping-agent@agent-profile-v1/lab/catalog/agent-profile.json';
+    const { source, ticket } = catalog(door, c, { profileUrl: () => setting });
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
+      kind: 'profile_rejected',
+    });
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
+      kind: 'profile_rejected',
+      sent: false,
+    });
+    setting = 'https://profiles.agentic-dasher.test/agent-profile.json';
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
+      kind: 'leads',
+    });
+    expect(sent.map((r) => r.search.profileUrl)).toEqual([
+      'https://cdn.jsdelivr.net/gh/1mshy/shopping-agent@agent-profile-v1/lab/catalog/agent-profile.json',
+      'https://profiles.agentic-dasher.test/agent-profile.json',
+    ]);
+    setting = 'http://not-https.example/p.json';
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
+      kind: 'failed',
+      reason: 'invalid_request',
+      coverage: { attempted: false },
+    });
+    expect(sent).toHaveLength(2);
+  });
+
+  it.each<[string, Script, string]>([
+    ['a server error', { status: 503, body: 'down', contentType: 'text/html' }, 'http'],
+    ['a wall', { status: 403, body: '<html>', contentType: 'text/html' }, 'walled'],
+    ['a body that is not JSON', { body: '<html>' }, 'invalid_response'],
+    ['a reply to another id', { body: '{"jsonrpc":"2.0","id":2,"result":{}}' }, 'invalid_response'],
     [
       'a result with no products',
       { body: '{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{}}}' },
       'invalid_response',
-      false,
     ],
     [
       'another JSON-RPC error',
       { status: 400, body: '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad"}}' },
       'catalog_error',
-      false,
     ],
     [
       'a network failure',
       { outcome: { kind: 'network_error', rung: 'api', code: 'ECONNRESET' } },
       'network',
-      false,
     ],
     [
       'a policy refusal',
       { outcome: { kind: 'refused_by_policy', rung: 'api', reason: 'budget' } },
       'refused_by_policy',
-      false,
     ],
-    ['a transport that throws', { throws: true }, 'network', false],
-  ])('any other failure: %s', async (_, script, reason, walled) => {
+    ['a transport that throws', { throws: true }, 'network'],
+  ])('any other failure: %s', async (_, script, reason) => {
+    const walled = reason === 'walled';
     const { outcome } = await once(script);
     expect(outcome).toMatchObject({
       kind: 'failed',
@@ -334,5 +449,55 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
       enabled: false,
       attempted: false,
     });
+  });
+});
+
+describe("Shopify's strings and codes are bounded before they reach a setting, a detail or a log", () => {
+  const noisy = `line one\nline two\r\u0000\u001b[31m\u202eevil\u2028${'x'.repeat(500)}`;
+
+  it('a server message is one line, at most 200 characters', async () => {
+    const { outcome } = await once({
+      status: 422,
+      body: rpcError({
+        code: -32001,
+        message: 'x',
+        data: { code: 'profile_malformed', content: noisy },
+      }),
+    });
+    if (outcome.kind !== 'profile_rejected') throw new Error(outcome.kind);
+    const message = outcome.settingsError.serverMessage ?? '';
+    expect(message).toMatch(/^line one line two/);
+    expect(message).not.toMatch(/[\p{Cc}\u2028\u202e]/u);
+    expect(message.length).toBeLessThanOrEqual(200);
+  });
+
+  it('keeps a UCP code only if it is a plain code of at most 64 characters', async () => {
+    for (const code of ['bad\ncode', 'a'.repeat(65), '<script>', 'profile_x y']) {
+      const { outcome } = await once({
+        status: 400,
+        body: rpcError({ code: -32602, message: 'x', data: { code } }),
+      });
+      expect(outcome).toMatchObject({ kind: 'failed', reason: 'catalog_error' });
+      if (outcome.kind !== 'failed') throw new Error(outcome.kind);
+      expect(outcome.detail).toBe('JSON-RPC error -32602');
+    }
+    const plain = await once({
+      status: 400,
+      body: rpcError({ code: -32602, message: 'x', data: { code: 'Some.Code-1_x' } }),
+    });
+    expect(plain.outcome).toMatchObject({ detail: 'JSON-RPC error -32602 (Some.Code-1_x)' });
+    const ucp = await once({
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          structuredContent: {
+            ucp: { status: 'error' },
+            messages: [{ type: 'error', code: 'odd\ncode', content: noisy }],
+          },
+        },
+      }),
+    });
+    expect(ucp.outcome).toMatchObject({ kind: 'failed', detail: 'UCP error without a code' });
   });
 });
