@@ -114,6 +114,7 @@ describe('the 14-day trim', () => {
       trimmedSteps: 1,
       batches: 1,
       cutoff: iso(T0 + 1500),
+      busy: false,
     });
     expect(payloads()).toEqual([false, true]);
     clock.ms = T0 + 3000 + PAYLOAD_RETENTION_MS;

@@ -22,10 +22,17 @@
 // the run back on its next write (store.ts).
 import { type Database, schema } from '@agentic-dasher/db';
 import { eq, sql } from 'drizzle-orm';
-import { immediate } from '../scheduler/store.ts';
 import { iso, ms } from '../scheduler/time.ts';
-import { INTERRUPTED, RUN_LEASE_MS, type RunsProcess, THIS_PROCESS } from './process.ts';
+import {
+  databaseKey,
+  INTERRUPTED,
+  RUN_LEASE_MS,
+  type RunsProcess,
+  runKey,
+  THIS_PROCESS,
+} from './process.ts';
 import type { RunDetail } from './store.ts';
+import { briefly } from './tx.ts';
 
 export { INTERRUPTED };
 
@@ -61,21 +68,32 @@ export interface RepairResult {
   readonly held: readonly HeldRun[];
 }
 
-/** Closes every abandoned run in one transaction. */
+/**
+ * Closes every abandoned run in one transaction, which waits at most RUN_LOCK_WAIT_MS for the
+ * lock (tx.ts): a RunStoreBusyError when it did not get it, and nothing was changed. A released run
+ * is forgotten once this has closed it, or found it no longer `running`.
+ */
 export function closeAbandonedRuns(options: RepairOptions): RepairResult {
   const { db } = options;
   const process = options.process ?? THIS_PROCESS;
   const leaseMs = options.leaseMs ?? RUN_LEASE_MS;
   const closed: number[] = [];
   const held: HeldRun[] = [];
-  immediate(db, () => {
+  const forget: string[] = [];
+  briefly(db, () => {
     const nowMs = options.now();
     const running = db.orm.select().from(run).where(eq(run.status, 'running')).all();
+    const runningKeys = new Set(running.map((r) => runKey(db, r.id)));
+    const prefix = `${databaseKey(db)}#`;
+    for (const key of process.released) {
+      if (key.startsWith(prefix) && !runningKeys.has(key)) forget.push(key);
+    }
     for (const row of running) {
+      const key = runKey(db, row.id);
       const detail = (row.detail ?? {}) as RunDetail;
       const beat = typeof detail.heartbeatAt === 'string' ? detail.heartbeatAt : null;
-      if (!process.released.has(row.id)) {
-        if (process.open.has(row.id)) continue;
+      if (!process.released.has(key)) {
+        if (process.open.has(key)) continue;
         const unchanged = options.seen?.has(row.id) === true && options.seen.get(row.id) === beat;
         const leaseEndsAt = Math.min(
           (beat === null ? Number.NaN : ms(beat)) + leaseMs,
@@ -115,9 +133,11 @@ export function closeAbandonedRuns(options: RepairOptions): RepairResult {
         })
         .where(eq(run.id, row.id))
         .run();
-      process.released.delete(row.id);
+      forget.push(key);
       closed.push(row.id);
     }
   });
+  // Only once the transaction has committed.
+  for (const key of forget) process.released.delete(key);
   return { closed, held };
 }

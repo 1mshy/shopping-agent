@@ -125,10 +125,15 @@ describe('rendering', () => {
     expect(text).toContain('{{request}}');
   });
 
-  it('renders a value the same bytes whichever Unicode form it came in (NFC)', () => {
-    const composed = renderPrompt(EXAMPLE_PROMPT, { request: 'café kettle', title: 'x' });
-    const decomposed = renderPrompt(EXAMPLE_PROMPT, { request: 'café kettle', title: 'x' });
-    expect(JSON.stringify(decomposed)).toBe(JSON.stringify(composed));
+  it('renders a value exactly as given: no Unicode normalisation of a code or a title', () => {
+    // An ohm sign, an angstrom sign, a compatibility ideograph and a decomposed e-acute: each is
+    // data the model must see as it is.
+    for (const value of ['10 \u2126 resistor', '1 \u212B', '\uF900 pot', 'cafe\u0301']) {
+      const text = renderPrompt(EXAMPLE_PROMPT, { request: value, title: 'x' }).messages[0]
+        ?.content[0]?.text as string;
+      const element = /<data name="request">(.*?)<\/data>/s.exec(text);
+      expect(JSON.parse(element?.[1] ?? 'null'), value).toBe(value);
+    }
   });
 
   it('refuses a missing value, a value with no slot and a value that is not text', () => {

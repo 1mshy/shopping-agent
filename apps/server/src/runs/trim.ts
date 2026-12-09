@@ -11,11 +11,15 @@
 // Bounded batches: each batch is one IMMEDIATE transaction of at most `batchSize` steps (default
 // TRIM_BATCH_SIZE), and the job yields to the event loop between batches, so neither the write lock
 // nor the process is held for long. A batch commits on its own, so the trim is idempotent and a
-// restart in the middle loses nothing: the next run starts where this one stopped.
+// restart in the middle loses nothing: the next run starts where this one stopped. A batch waits
+// at most RUN_LOCK_WAIT_MS for the lock (tx.ts); one that does not get it ends this pass (`busy`),
+// and the next pass carries on.
+
+import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { type Database, schema } from '@agentic-dasher/db';
 import { sql } from 'drizzle-orm';
-import { immediate } from '../scheduler/store.ts';
 import { iso } from '../scheduler/time.ts';
+import { briefly } from './tx.ts';
 
 const { runStep } = schema;
 
@@ -33,6 +37,8 @@ export interface TrimProgress {
   readonly batches: number;
   /** Steps that ended at or before this instant were due. */
   readonly cutoff: string;
+  /** A batch did not get the lock in time and the pass stopped there. */
+  readonly busy: boolean;
 }
 
 export interface TrimOptions {
@@ -63,24 +69,30 @@ export async function trimPayloads(options: TrimOptions): Promise<TrimProgress> 
   let batches = 0;
   for (;;) {
     signal.throwIfAborted();
-    const changed = immediate(db, () => {
-      // started_at <= ended_at, so the first bound only lets the retention index
-      // (run_step_payload_retention_idx: started_at, where the payload is not null) narrow the scan.
-      const result = db.orm.run(sql`
-        update ${runStep} set payload_json = null where id in (
-          select id from ${runStep}
-          where payload_json is not null and started_at <= ${cutoff} and ended_at <= ${cutoff}
-          order by started_at, id
-          limit ${batchSize}
-        )`);
-      return result.changes;
-    });
+    let changed: number;
+    try {
+      changed = briefly(db, () => {
+        // started_at <= ended_at, so the first bound only lets the retention index
+        // (run_step_payload_retention_idx: started_at, where the payload is not null) narrow the scan.
+        const result = db.orm.run(sql`
+          update ${runStep} set payload_json = null where id in (
+            select id from ${runStep}
+            where payload_json is not null and started_at <= ${cutoff} and ended_at <= ${cutoff}
+            order by started_at, id
+            limit ${batchSize}
+          )`);
+        return result.changes;
+      });
+    } catch (error) {
+      if (error instanceof RunStoreBusyError) return { trimmedSteps, batches, cutoff, busy: true };
+      throw error;
+    }
     if (changed === 0) break;
     trimmedSteps += changed;
     batches += 1;
-    options.onBatch?.({ trimmedSteps, batches, cutoff });
+    options.onBatch?.({ trimmedSteps, batches, cutoff, busy: false });
     if (changed < batchSize) break;
     await between(signal);
   }
-  return { trimmedSteps, batches, cutoff };
+  return { trimmedSteps, batches, cutoff, busy: false };
 }

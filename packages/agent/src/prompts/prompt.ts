@@ -17,8 +17,8 @@
 //   quoted data: a `<data name="…">` element holding the value as a JSON string with `<` and `>`
 //   escaped, so no value can close its element or open another, and page text and listing titles
 //   stay data, never instructions (S§2.7). A prompt with slots must tell the model so (DATA_NOTICE).
-//   Each value is normalised to NFC first, so the same text renders to the same bytes whichever
-//   Unicode form it came in (a decomposed "é" from one page, a composed one from another).
+//   A value is rendered exactly as given, never normalised: the same string always renders to the
+//   same bytes, and a code such as an ohm sign (U+2126) reaches the model as it was read.
 import { createHash } from 'node:crypto';
 import type { SystemBlock, UserMessage } from '@agentic-dasher/llm';
 import { Version } from '@agentic-dasher/shared';
@@ -118,11 +118,9 @@ export function definePrompt(source: PromptSource): Prompt {
   return Object.freeze({ task, version, system, user, slots: Object.freeze(slots), bytes });
 }
 
-/** A value as quoted data: NFC, as a JSON string in which `<` and `>` are escaped. */
+/** A value as quoted data, exactly as given: a JSON string in which `<` and `>` are escaped. */
 function quoted(name: string, value: string): string {
-  const json = JSON.stringify(value.normalize('NFC'))
-    .replaceAll('<', '\\u003c')
-    .replaceAll('>', '\\u003e');
+  const json = JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
   return `<data name="${name}">${json}</data>`;
 }
 

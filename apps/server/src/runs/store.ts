@@ -4,7 +4,7 @@
 // `detail_json` (migration 0011), stamped every RUN_HEARTBEAT_MS while the run is open, so the
 // run-records job (job.ts) can close a run whose process died (repair.ts).
 //
-// A write waits at most RUN_LOCK_WAIT_MS for the write lock (`briefly`), so a database another
+// A write waits at most RUN_LOCK_WAIT_MS for the write lock (`briefly`, tx.ts), so a database another
 // connection holds blocks the event loop for about that long, not the connection's 5-s busy
 // timeout; one that does not get the lock throws RunStoreBusyError and the recorder writes it later
 // (recorder.ts). A heartbeat that does not get the lock is skipped.
@@ -37,9 +37,15 @@ import { type Database, schema } from '@agentic-dasher/db';
 import type { JsonValue } from '@agentic-dasher/llm';
 import { RunRecord, RunStep } from '@agentic-dasher/shared';
 import { and, asc, desc, eq, inArray, lt, or, type SQL, sql } from 'drizzle-orm';
-import { immediate } from '../scheduler/store.ts';
 import { iso, type Now, nodeTimers, type Timers } from '../scheduler/time.ts';
-import { INTERRUPTED, RUN_HEARTBEAT_MS, type RunsProcess, THIS_PROCESS } from './process.ts';
+import {
+  INTERRUPTED,
+  RUN_HEARTBEAT_MS,
+  type RunsProcess,
+  runKey,
+  THIS_PROCESS,
+} from './process.ts';
+import { briefly } from './tx.ts';
 
 const { run, runStep } = schema;
 type RunRow = typeof run.$inferSelect;
@@ -56,47 +62,6 @@ export interface RunDetail {
   readonly totals?: string;
   /** A run the repair closed and its own process took back: when each happened. */
   readonly interrupted?: { readonly closedAt: string | null; readonly reopenedAt: string };
-}
-
-/** How long a run-record write waits for the database's write lock. */
-export const RUN_LOCK_WAIT_MS = 250;
-
-function isBusy(error: unknown): boolean {
-  for (let e: unknown = error; e instanceof Error; e = e.cause) {
-    const code = (e as { code?: unknown }).code;
-    if (typeof code === 'string' && code.startsWith('SQLITE_BUSY')) return true;
-  }
-  return false;
-}
-
-/**
- * Runs `fn` in a BEGIN IMMEDIATE transaction that waits at most RUN_LOCK_WAIT_MS for the write
- * lock. How: the connection's busy timeout (5,000 ms, set in packages/db open.ts) is read with
- * `PRAGMA busy_timeout`, set to RUN_LOCK_WAIT_MS, and set back to what was read in a `finally`.
- * Reading, lowering, the transaction and restoring are one synchronous block (better-sqlite3 is
- * synchronous), so no other code can use the connection while its timeout is lowered. A lock not
- * obtained in time is a RunStoreBusyError: nothing was written.
- */
-export function briefly<T>(db: Database, fn: () => T): T {
-  const row = db.orm.get<{ timeout: number }>(sql`pragma busy_timeout`);
-  const before = row?.timeout;
-  if (!(typeof before === 'number' && Number.isSafeInteger(before) && before >= 0)) {
-    throw new Error('SqliteRunStore: the connection has no busy timeout to restore');
-  }
-  db.exec(`PRAGMA busy_timeout = ${RUN_LOCK_WAIT_MS}`);
-  try {
-    return immediate(db, fn);
-  } catch (error) {
-    if (isBusy(error)) {
-      throw new RunStoreBusyError(
-        `the database was locked for more than ${RUN_LOCK_WAIT_MS} ms; nothing was written`,
-        { cause: error },
-      );
-    }
-    throw error;
-  } finally {
-    db.exec(`PRAGMA busy_timeout = ${before}`);
-  }
 }
 
 export interface SqliteRunStoreOptions {
@@ -308,8 +273,8 @@ export class SqliteRunStore implements RunStore, RunReader {
   }
 
   insertStep(runId: number, step: NewStep, progress: RunProgress): void {
-    briefly(this.#db, () => {
-      const row = this.#writableRow(runId);
+    const reopened = briefly(this.#db, () => {
+      const { row, reopened } = this.#writableRow(runId);
       this.#db.orm
         .insert(runStep)
         .values(stepColumns(runId, row.profileId, step))
@@ -319,12 +284,15 @@ export class SqliteRunStore implements RunStore, RunReader {
         .set({ ...progressColumns(progress), detail: this.#beat(row) })
         .where(eq(run.id, runId))
         .run();
+      return reopened;
     });
+    // Held again only once the reopen has committed.
+    if (reopened) this.#open(runId);
   }
 
   endRun(runId: number, end: RunEnd): void {
     briefly(this.#db, () => {
-      const row = this.#writableRow(runId);
+      const { row } = this.#writableRow(runId);
       // A run its process took back keeps the note of its interruption; otherwise no detail.
       const interrupted = (row.detail as RunDetail | null)?.interrupted;
       this.#db.orm
@@ -347,7 +315,7 @@ export class SqliteRunStore implements RunStore, RunReader {
    */
   release(runId: number): void {
     this.#forget(runId);
-    this.#process.released.add(runId);
+    this.#process.released.add(runKey(this.#db, runId));
   }
 
   /**
@@ -380,7 +348,7 @@ export class SqliteRunStore implements RunStore, RunReader {
 
   #forget(runId: number): void {
     this.#mine.delete(runId);
-    this.#process.open.delete(runId);
+    this.#process.open.delete(runKey(this.#db, runId));
     if (this.#mine.size === 0 && this.#timer !== null) {
       this.#timers.clearTimeout(this.#timer);
       this.#timer = null;
@@ -433,13 +401,15 @@ export class SqliteRunStore implements RunStore, RunReader {
   }
 
   /**
-   * The run's row, to write to: running, or closed by the repair as interrupted while this process
-   * (the instance its detail names) was alive, which reopens it. Anything else is refused.
+   * The run's row, to write to inside the caller's transaction: running, or closed by the repair as
+   * interrupted while this process (the instance its detail names) was alive, which reopens it.
+   * Anything else is refused. A reopen changes no tracking here: the caller tracks the run once its
+   * transaction has committed, so a reopen that is rolled back leaves nothing behind.
    */
-  #writableRow(runId: number): RunRow {
+  #writableRow(runId: number): { row: RunRow; reopened: boolean } {
     const row = this.#db.orm.select().from(run).where(eq(run.id, runId)).get();
     if (row === undefined) throw new Error(`SqliteRunStore: no run ${runId}`);
-    if (row.status === 'running') return row;
+    if (row.status === 'running') return { row, reopened: false };
     const detail = (row.detail ?? {}) as RunDetail;
     if (
       row.status === 'failed' &&
@@ -457,8 +427,10 @@ export class SqliteRunStore implements RunStore, RunReader {
         .set({ status: 'running', endedAt: null, detail: { ...reopened } })
         .where(eq(run.id, runId))
         .run();
-      this.#open(runId);
-      return { ...row, status: 'running', endedAt: null, detail: { ...reopened } };
+      return {
+        row: { ...row, status: 'running', endedAt: null, detail: { ...reopened } },
+        reopened: true,
+      };
     }
     throw new Error(`SqliteRunStore: run ${runId} is ${row.status}, not running`);
   }
@@ -469,7 +441,7 @@ export class SqliteRunStore implements RunStore, RunReader {
 
   #open(runId: number): void {
     this.#mine.add(runId);
-    this.#process.open.add(runId);
+    this.#process.open.add(runKey(this.#db, runId));
     this.#arm();
   }
 

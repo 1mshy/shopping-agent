@@ -3,7 +3,9 @@
 import { EndpointKey, toolCall } from '@agentic-dasher/llm';
 import { FakeAdapter, fakeReply } from '@agentic-dasher/llm/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
+  defineTool,
   type NewRun,
   type NewStep,
   type RecorderFailure,
@@ -162,7 +164,30 @@ describe('a store that cannot get its lock in time', () => {
     expect(stored?.steps.map((s) => s.index)).toEqual([0, 1, 2, 3, 4]);
   });
 
-  it('reports once and releases the run when the end still cannot be written', async () => {
+  it('retries a busy end every second, and ends the run once the lock is free', async () => {
+    const store = new BusyStore();
+    store.busy.set('end_run', 5);
+    const failures: RecorderFailure[] = [];
+    const recorder = recordRun({
+      store,
+      profileId: 1,
+      secrets: [],
+      onStoreError: (f) => failures.push(f),
+    });
+    await drive(
+      runAgent(agentOptions(endpointFor(new FakeAdapter(SCRIPT())), { onEvent: recorder.onEvent })),
+    );
+    expect(store.inner.getRun(1)?.record.status).toBe('running');
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(store.log.filter((l) => l === 'busy:end_run')).toHaveLength(5);
+    expect(store.inner.getRun(1)?.record.status).toBe('running');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.inner.getRun(1)?.record.status).toBe('completed');
+    expect(failures).toEqual([]);
+    expect(store.log.some((l) => l.startsWith('release'))).toBe(false);
+  });
+
+  it('reports once and releases the run when the end still cannot be written after 30 s', async () => {
     const store = new BusyStore();
     store.busy.set('end_run', 99);
     const failures: RecorderFailure[] = [];
@@ -175,11 +200,60 @@ describe('a store that cannot get its lock in time', () => {
     await drive(
       runAgent(agentOptions(endpointFor(new FakeAdapter(SCRIPT())), { onEvent: recorder.onEvent })),
     );
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(failures).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    // One try at the run's end, then 30 retries a second apart.
+    expect(store.log.filter((l) => l === 'busy:end_run')).toHaveLength(31);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(failures).toEqual([expect.objectContaining({ operation: 'end_run', runId: 1 })]);
     expect(failures[0]?.error).toBeInstanceOf(RunStoreBusyError);
     expect(store.log.at(-1)).toBe('release:1');
     expect(store.inner.getRun(1)?.record.status).toBe('running');
     expect(store.inner.getRun(1)?.steps).toHaveLength(5);
+  });
+
+  it('reports once, releases and stops when more than 8 MiB of payload waits', async () => {
+    const big = defineTool({
+      definition: {
+        name: 'big',
+        description: 'A page.',
+        inputSchema: { type: 'object' },
+        strict: false,
+      },
+      schema: z.object({ n: z.number() }),
+      execute: () => 'x'.repeat(800_000),
+    });
+    const store = new BusyStore();
+    const failures: RecorderFailure[] = [];
+    const recorder = recordRun({
+      store,
+      profileId: 1,
+      secrets: [],
+      onStoreError: (f) => failures.push(f),
+    });
+    // Twelve tool steps of about 800 KB each: far fewer than 64, more than 8 MiB in all. The
+    // arguments differ, so the repeat detector refuses none of them.
+    const calls = Array.from({ length: 12 }, (_, i) =>
+      toolCall(`p${i}`, 'big', JSON.stringify({ n: i })),
+    );
+    const fake = new FakeAdapter([{ reply: fakeReply(calls) }, { reply: fakeReply('done') }]);
+    let busyFrom = false;
+    await drive(
+      runAgent(
+        agentOptions(endpointFor(fake), {
+          tools: [big],
+          onEvent: (event) => {
+            if (event.type === 'step_started' && event.index === 1) busyFrom = true;
+            store.alwaysBusy = busyFrom;
+            recorder.onEvent(event);
+          },
+        }),
+      ),
+    );
+    expect(failures).toEqual([expect.objectContaining({ operation: 'insert_step', runId: 1 })]);
+    expect(String(failures[0]?.error)).toMatch(/8 MiB/);
+    expect(store.inner.getRun(1)?.steps.map((s) => s.index)).toEqual([0]);
   });
 
   it('reports once, releases and stops when more than 64 steps wait', async () => {
