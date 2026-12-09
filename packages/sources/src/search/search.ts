@@ -5,7 +5,9 @@
 // 1. its cached answer, if one is fresh and has a valid hit, is the outcome: no token is taken and
 //    no request is sent;
 // 2. each of its engines takes a token, unless it is backing off or its bucket is empty, in which
-//    case it is skipped and not asked; a provider with no engine left is skipped;
+//    case it is skipped and not asked; a provider with no engine left is skipped; when the
+//    deadline or a cancel came while the tokens were taken, they are given back and the provider
+//    is not tried;
 // 3. it is asked, with the engines that hold a token, and raced against the caller's deadline and
 //    signal: a provider that does not heed them is cut there all the same (its engines are reported
 //    timed out, and its late answer is ignored).
@@ -33,6 +35,7 @@ import {
   engineKey,
   KEY_REJECTED_BACKOFF_MS,
   MAX_ENGINE_BACKOFF_MS,
+  returnToken,
   type TokenAdmission,
   takeToken,
 } from './bucket.ts';
@@ -45,20 +48,20 @@ import {
 } from './cache.ts';
 import { normaliseMarket, normaliseQuery } from './normalise.ts';
 import { checkPurpose, type RediscoveryLedger, type RediscoveryRun } from './purpose.ts';
-import { PROVIDER_ID } from './searxng.ts';
 import { afterMs } from './service.ts';
-import type {
-  EngineAnswer,
-  EngineReport,
-  ProviderAnswer,
-  ProviderReport,
-  SearchMarket,
-  SearchOptions,
-  SearchProvider,
-  WebSearchHit,
-  WebSearchOutcome,
-  WebSearchRefusal,
-  WebSearchStatus,
+import {
+  type EngineAnswer,
+  type EngineReport,
+  PROVIDER_ID,
+  type ProviderAnswer,
+  type ProviderReport,
+  type SearchMarket,
+  type SearchOptions,
+  type SearchProvider,
+  type WebSearchHit,
+  type WebSearchOutcome,
+  type WebSearchRefusal,
+  type WebSearchStatus,
 } from './types.ts';
 
 /** At most this many hits are kept from one answer. */
@@ -302,7 +305,7 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
       if (rediscovery !== null) {
         const used = outcome?.status === 'answered' || outcome?.status === 'empty';
         try {
-          deps.rediscovery.settle(rediscovery.watchId, rediscovery.runId, used);
+          deps.rediscovery.settle(rediscovery.watchId, rediscovery.runId, used, now());
         } catch {
           // The outcome stands; a ledger that failed to settle keeps the watch held, never freer.
         }
@@ -400,6 +403,21 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
         continue;
       }
 
+      // A stop that landed while the tokens were taken: the provider is not asked, the tokens go
+      // back, and its engines are not reported (it was not tried).
+      stop = stopNow();
+      if (stop !== null) {
+        for (const engine of admitted) {
+          try {
+            returnToken(deps.buckets, engineKey(id, engine), now(), policy);
+          } catch {
+            // The token stays spent; the bucket refills it.
+          }
+        }
+        rest(index);
+        break;
+      }
+
       // 3. The request, raced against the deadline and the signal.
       const raced = await raceDeadline(
         () =>
@@ -450,8 +468,10 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
         let backoffUntil: string | null = null;
         if (wait !== null && provider.engines.includes(engine)) {
           try {
-            backOffEngine(deps.buckets, engineKey(id, engine), at + wait, at, policy);
-            backoffUntil = iso(at + wait);
+            // The instant stored: a longer back-off already running is kept, and reported.
+            backoffUntil = iso(
+              backOffEngine(deps.buckets, engineKey(id, engine), at + wait, at, policy),
+            );
           } catch {
             backoffUntil = null;
           }

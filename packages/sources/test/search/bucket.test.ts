@@ -11,6 +11,7 @@ import {
   engineKey,
   memoryBucketStore,
   refillBucket,
+  returnToken,
   sqliteBucketStore,
   takeToken,
 } from '../../src/index.ts';
@@ -112,6 +113,29 @@ function contract(name: string, make: () => BucketStore): void {
       expect(takeToken(store, 'searxng:brave', T0 + ENGINE_BACKOFF_MS, POLICY).kind).toBe(
         'admitted',
       );
+    });
+
+    it('gives a token back, never above the bucket size, and keeps a back-off', () => {
+      const store = make();
+      takeToken(store, 'searxng:brave', T0, POLICY);
+      takeToken(store, 'searxng:brave', T0, POLICY);
+      returnToken(store, 'searxng:brave', T0, POLICY);
+      expect(store.read('searxng:brave')?.tokens).toBe(19);
+      returnToken(store, 'searxng:brave', T0, POLICY);
+      returnToken(store, 'searxng:brave', T0, POLICY);
+      expect(store.read('searxng:brave')?.tokens).toBe(20);
+      backOffEngine(store, 'searxng:brave', T0 + ENGINE_BACKOFF_MS, T0, POLICY);
+      returnToken(store, 'searxng:brave', T0, POLICY);
+      expect(store.read('searxng:brave')).toMatchObject({
+        tokens: 20,
+        backoffUntil: T0 + ENGINE_BACKOFF_MS,
+      });
+    });
+
+    it('reports the back-off it stored: a longer one already running is kept', () => {
+      const store = make();
+      expect(backOffEngine(store, 'tavily', T0 + 3_600_000, T0, POLICY)).toBe(T0 + 3_600_000);
+      expect(backOffEngine(store, 'tavily', T0 + 600_000, T0, POLICY)).toBe(T0 + 3_600_000);
     });
 
     it('never shortens a back-off already running', () => {

@@ -5,6 +5,7 @@ import { CoverageRecord, CoverageSource } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   BUCKET_CAPACITY,
+  backOffEngine,
   createExaProvider,
   createSearxngProvider,
   createTavilyProvider,
@@ -651,6 +652,27 @@ describe('a re-discovery run (S§5.3: it runs at most daily; S§5.6 step 2 makes
     expect((await web.search('tv', MARKET, run(5, 'd3'))).reason).toBe('rediscovery_daily');
   });
 
+  it('sends at most 4 requests for one run whose searches all time out (R1)', async () => {
+    let sent = 0;
+    const slow = fake('tavily', ['tavily'], () => {
+      sent++;
+      return new Promise<ProviderAnswer>(() => undefined);
+    });
+    const web = createWebSearch(deps([slow], { now: Date.now }));
+    const outcomes = [];
+    for (let i = 0; i < 12; i++) {
+      outcomes.push(
+        await web.search('widget', MARKET, {
+          purpose: { kind: 'rediscovery', watchId: 1, runId: 'same' },
+          deadline: Date.now() + 5,
+          signal: new AbortController().signal,
+        }),
+      );
+    }
+    expect(sent).toBe(4);
+    expect(outcomes.slice(4).every((o) => o.reason === 'rediscovery_run_cap')).toBe(true);
+  });
+
   it('touches the ledger only for a search that is sent', async () => {
     const first = fake('searxng', ['duckduckgo'], answering('https://a.example/p'));
     const web = createWebSearch(deps([first]));
@@ -820,6 +842,65 @@ describe('a provider that ignores the deadline and the signal', () => {
     });
     expect(outcome.status).toBe('answered');
     expect(activeTimers()).toBeLessThanOrEqual(timersBefore);
+  });
+});
+
+describe('a stop between the tokens and the request', () => {
+  it('gives the tokens back and reports the provider not tried, its engines not asked', async () => {
+    const controller = new AbortController();
+    const inner = memoryBucketStore();
+    // The cancel lands while the last engine's token is taken.
+    const buckets = {
+      read: inner.read,
+      update<T>(engine: string, fn: Parameters<typeof inner.update<T>>[1]): T {
+        const result = inner.update(engine, fn);
+        if (engine === 'searxng:brave') controller.abort();
+        return result;
+      },
+    };
+    const first = fake('searxng', ['duckduckgo', 'brave'], answering('https://a.example/p'));
+    const second = fake('tavily', ['tavily'], answering('https://b.example/p'));
+    const outcome = await createWebSearch(deps([first, second], { buckets })).search(
+      'pi 5',
+      MARKET,
+      options({ signal: controller.signal }),
+    );
+    expect(outcome.status).toBe('cancelled');
+    expect(first.calls).toHaveLength(0);
+    expect(outcome.providers).toEqual([
+      { provider: 'searxng', status: 'not_tried', reason: null },
+      { provider: 'tavily', status: 'not_tried', reason: null },
+    ]);
+    expect(outcome.engines).toEqual([]);
+    expect(inner.read('searxng:duckduckgo')?.tokens).toBe(BUCKET_CAPACITY);
+    expect(inner.read('searxng:brave')?.tokens).toBe(BUCKET_CAPACITY);
+  });
+});
+
+describe('the reported back-off', () => {
+  it('is the instant stored, when a longer back-off was already running', async () => {
+    const buckets = memoryBucketStore();
+    const first = fake('searxng', ['duckduckgo'], (req) => {
+      // Another search backs the engine off for an hour while this one is in flight.
+      backOffEngine(buckets, 'searxng:duckduckgo', T0 + 3_600_000, T0);
+      return {
+        ok: true,
+        hits: [],
+        engines: req.engines.map((engine) => ({
+          engine,
+          status: 'throttled' as const,
+          reason: 'too_many_requests' as const,
+          hits: 0,
+        })),
+      };
+    });
+    const outcome = await createWebSearch(deps([first], { buckets })).search(
+      'pi 5',
+      MARKET,
+      options(),
+    );
+    expect(buckets.read('searxng:duckduckgo')?.backoffUntil).toBe(T0 + 3_600_000);
+    expect(outcome.engines[0]?.backoffUntil).toBe('2026-12-07T10:00:00.000Z');
   });
 });
 
@@ -1052,6 +1133,50 @@ describe('end to end on SearXNG and SQLite', () => {
     const other = await again.search('raspberry pi 4', MARKET, options());
     expect(other.engines.find((e) => e.engine === 'searxng:brave')?.status).toBe('skipped_backoff');
     expect(server.seen[1]?.url.searchParams.get('engines')).toBe('duckduckgo');
+  });
+
+  it('keeps a hit an asked engine also found when the instance answered from an engine with no token', async () => {
+    // An instance that ignores `engines=`: Brave is backing off and was not asked.
+    server.script(() => ({
+      body: searxngBody([
+        { url: 'https://s1.example/p/1', engine: 'brave', engines: ['brave', 'duckduckgo'] },
+        { url: 'https://s2.example/p/2', engine: 'brave', engines: ['brave', 'duckduckgo'] },
+        { url: 'https://s3.example/p/3', engine: 'duckduckgo', engines: ['duckduckgo', 'brave'] },
+        { url: 'https://s4.example/p/4', engine: 'brave' },
+      ]),
+    }));
+    const buckets = memoryBucketStore();
+    backOffEngine(buckets, 'searxng:brave', T0 + 600_000, T0);
+    const web = createWebSearch(
+      deps([createSearxngProvider({ id: 'searxng', baseUrl: server.origin })], { buckets }),
+    );
+    const outcome = await web.search('pi 5', MARKET, options());
+    expect(server.seen[0]?.url.searchParams.get('engines')).toBe('duckduckgo');
+    expect(outcome.hits.map((h) => [h.url, h.engine])).toEqual([
+      ['https://s1.example/p/1', 'searxng:duckduckgo'],
+      ['https://s2.example/p/2', 'searxng:duckduckgo'],
+      ['https://s3.example/p/3', 'searxng:duckduckgo'],
+    ]);
+    expect(outcome.engines.map((e) => [e.engine, e.status, e.hits])).toEqual([
+      ['searxng:duckduckgo', 'answered', 3],
+      ['searxng:brave', 'skipped_backoff', 0],
+    ]);
+  });
+
+  it('falls through, sending nothing to SearXNG, when the query is only SearXNG syntax marks', async () => {
+    const second = fake('tavily', ['tavily'], answering('https://b.example/p'));
+    const web = createWebSearch(
+      deps([createSearxngProvider({ id: 'searxng', baseUrl: server.origin }), second]),
+    );
+    const outcome = await web.search('! ? : < !!', MARKET, options());
+    expect(server.seen).toHaveLength(0);
+    expect(outcome.provider).toBe('tavily');
+    expect(second.calls[0]?.query).toBe('! ? : < !!');
+    expect(outcome.providers[0]).toEqual({
+      provider: 'searxng',
+      status: 'fell_through',
+      reason: 'internal',
+    });
   });
 
   it('keeps a Tavily key out of the whole outcome when Tavily fails', async () => {

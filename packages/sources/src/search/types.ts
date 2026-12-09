@@ -247,6 +247,9 @@ export interface ProviderAnswer {
   readonly engines: readonly EngineAnswer[];
 }
 
+/** A provider id: it keys cache entries and qualifies engine keys. */
+export const PROVIDER_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+
 /** One web-search provider. Its `query` should not throw; if it does, that is a failure. */
 export interface SearchProvider {
   /** `[a-z0-9][a-z0-9_-]{0,47}`: keys its cache entries and qualifies its engines. */

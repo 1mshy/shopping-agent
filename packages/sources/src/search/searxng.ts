@@ -33,13 +33,14 @@ import {
   serviceEndpoint,
   serviceRequest,
 } from './service.ts';
-import type {
-  EngineAnswer,
-  ProviderAnswer,
-  ProviderHit,
-  ProviderReason,
-  SearchMarket,
-  SearchProvider,
+import {
+  type EngineAnswer,
+  PROVIDER_ID,
+  type ProviderAnswer,
+  type ProviderHit,
+  type ProviderReason,
+  type SearchMarket,
+  type SearchProvider,
 } from './types.ts';
 
 /** The add-on on the compose network (docker/compose.yaml, profile `searxng`). */
@@ -49,8 +50,6 @@ export const SEARXNG_DEFAULT_ENGINES: readonly string[] = ['duckduckgo', 'brave'
 /** The largest answer read. A page of SearXNG results is a few tens of kilobytes. */
 export const SEARXNG_MAX_BYTES = 2_000_000;
 
-/** A provider id: it keys cache entries and qualifies engine keys. */
-export const PROVIDER_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 /** A SearXNG engine name as settings.yml names engines (`duckduckgo`, `google news`, `brave.images`). */
 const ENGINE_NAME = /^[a-z0-9][a-z0-9 ._-]{0,62}$/;
 
@@ -113,8 +112,22 @@ function failed(
   };
 }
 
-/** Reads a JSON answer; null when it is not the shape get_json_response builds. */
-function readAnswer(body: unknown, asked: readonly string[]): ProviderAnswer | null {
+/**
+ * Reads a JSON answer; null when it is not the shape get_json_response builds. `asked` are the
+ * engines asked (they hold a token); `own` every engine of this provider.
+ *
+ * A merged hit names every engine that found it (`engines`), and an instance that ignores
+ * `engines=` may answer from engines that were not asked. So each hit goes to the first asked
+ * engine that found it (its primary engine first). A hit no asked engine found is dropped when one
+ * of this provider's engines that was not asked found it (that engine held no token), and kept
+ * under its primary engine when only engines this provider does not list found it. An engine's
+ * count is the hits kept that it found, so the report and the hits returned agree.
+ */
+function readAnswer(
+  body: unknown,
+  asked: readonly string[],
+  own: readonly string[],
+): ProviderAnswer | null {
   if (typeof body !== 'object' || body === null) return null;
   const { results, unresponsive_engines: dead } = body as Record<string, unknown>;
   if (!Array.isArray(results)) return null;
@@ -125,13 +138,23 @@ function readAnswer(body: unknown, asked: readonly string[]): ProviderAnswer | n
   for (const result of results) {
     if (typeof result !== 'object' || result === null) continue;
     const r = result as Record<string, unknown>;
-    const engine = text(r.engine).toLowerCase();
-    if (typeof r.url !== 'string' || !ENGINE_NAME.test(engine)) continue;
-    hits.push({ url: r.url, title: text(r.title), snippet: text(r.content), engine });
-    const all = Array.isArray(r.engines) ? r.engines : [engine];
-    const names = new Set([engine, ...all.map((e) => text(e).toLowerCase())]);
+    const primary = text(r.engine).toLowerCase();
+    if (typeof r.url !== 'string' || !ENGINE_NAME.test(primary)) continue;
+    const all = Array.isArray(r.engines) ? r.engines : [];
+    const names = [...new Set([primary, ...all.map((e) => text(e).toLowerCase())])].filter((name) =>
+      ENGINE_NAME.test(name),
+    );
+    const engine = names.find((name) => asked.includes(name));
+    if (engine === undefined && names.some((name) => own.includes(name))) continue;
+    hits.push({
+      url: r.url,
+      title: text(r.title),
+      snippet: text(r.content),
+      engine: engine ?? primary,
+    });
     for (const name of names) {
-      if (ENGINE_NAME.test(name)) found.set(name, (found.get(name) ?? 0) + 1);
+      // An engine of this provider that was not asked is reported as skipped by the caller.
+      if (asked.includes(name) || !own.includes(name)) found.set(name, (found.get(name) ?? 0) + 1);
     }
   }
 
@@ -180,11 +203,18 @@ export function createSearxngProvider(config: SearxngConfig): SearchProvider {
     id: config.id,
     engines,
     async query(request) {
+      const asked = request.engines;
+      const q = searxngQueryText(request.query);
+      if (q === '') {
+        // Only syntax marks: nothing is left to search for, so nothing is sent. `internal` is the
+        // closest reason (no request failed); the search falls through with the text as it was.
+        return failed(asked, 'internal', { status: 'errored', reason: 'internal' });
+      }
       const url = new URL(endpoint);
       // SearXNG's own engine timeout, inside ours: a second short of the deadline, 1 to 10 s.
       const seconds = Math.min(10, Math.max(1, (request.deadline - request.now() - 1_000) / 1_000));
       url.search = new URLSearchParams({
-        q: searxngQueryText(request.query),
+        q,
         format: 'json',
         language: searxngLanguage(request.market),
         engines: request.engines.join(','),
@@ -201,7 +231,6 @@ export function createSearxngProvider(config: SearxngConfig): SearchProvider {
         now: request.now,
         maxBytes: SEARXNG_MAX_BYTES,
       });
-      const asked = request.engines;
       if (response.kind === 'failed') {
         switch (response.reason) {
           case 'timed_out':
@@ -240,7 +269,7 @@ export function createSearxngProvider(config: SearxngConfig): SearchProvider {
           response.status,
         );
       }
-      const answer = readAnswer(parseJson(response.body), asked);
+      const answer = readAnswer(parseJson(response.body), asked, engines);
       return answer ?? failed(asked, 'bad_response', { status: 'errored', reason: 'bad_response' });
     },
   };

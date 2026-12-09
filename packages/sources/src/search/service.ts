@@ -77,9 +77,13 @@ const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * Calls `fire` once `ms` have passed: one timer, re-armed in steps of at most 2^31-1 ms, so a far
- * deadline does not fire at once. Returns the function that cancels it.
+ * deadline does not fire at once. Returns the function that cancels it. Throws a RangeError for a
+ * delay that is not a finite number (NaN would re-arm for ever, Infinity never fire).
  */
 export function afterMs(ms: number, fire: () => void): () => void {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) {
+    throw new RangeError('a timer delay is a finite number of milliseconds');
+  }
   let left = Math.max(0, Math.ceil(ms));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const step = (): void => {

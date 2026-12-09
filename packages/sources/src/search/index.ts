@@ -15,6 +15,7 @@ export {
   MAX_ENGINE_BACKOFF_MS,
   memoryBucketStore,
   refillBucket,
+  returnToken,
   type TokenAdmission,
   takeToken,
 } from './bucket.ts';
@@ -33,7 +34,9 @@ export type { KeyedConfig } from './keyed.ts';
 export { MAX_QUERY_CHARS, normaliseMarket, normaliseQuery } from './normalise.ts';
 export {
   MAX_REDISCOVERY_CALLS,
+  MAX_REDISCOVERY_SEARCHES_PER_DAY,
   memoryRediscoveryLedger,
+  REDISCOVERY_IN_FLIGHT_MS,
   REDISCOVERY_INTERVAL_MS,
   type RediscoveryAdmission,
   type RediscoveryLedger,

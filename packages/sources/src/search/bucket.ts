@@ -116,11 +116,34 @@ export function takeToken(
   });
 }
 
-/** The engine backs off until `until` (a back-off already running longer is kept). */
+/**
+ * The engine backs off until `until` (a back-off already running longer is kept). Returns the
+ * instant stored, which is what a report shows.
+ */
 export function backOffEngine(
   store: BucketStore,
   engine: string,
   until: number,
+  now: number,
+  policy: BucketPolicy = DEFAULT_BUCKET_POLICY,
+): number {
+  assertEngineKey(engine);
+  assertPolicy(policy);
+  return store.update(engine, (stored) => {
+    const row = refillBucket(stored ?? fresh(now, policy), now, policy);
+    const target = Math.ceil(until);
+    const backoffUntil = row.backoffUntil === null ? target : Math.max(row.backoffUntil, target);
+    return { row: { ...row, backoffUntil }, result: backoffUntil };
+  });
+}
+
+/**
+ * Gives back one query taken for a request that was not sent: one token more, never above the
+ * bucket's size. A back-off is kept. One atomic `update`, as a take is.
+ */
+export function returnToken(
+  store: BucketStore,
+  engine: string,
   now: number,
   policy: BucketPolicy = DEFAULT_BUCKET_POLICY,
 ): void {
@@ -128,9 +151,9 @@ export function backOffEngine(
   assertPolicy(policy);
   store.update(engine, (stored) => {
     const row = refillBucket(stored ?? fresh(now, policy), now, policy);
-    const target = Math.ceil(until);
-    const backoffUntil = row.backoffUntil === null ? target : Math.max(row.backoffUntil, target);
-    return { row: { ...row, backoffUntil }, result: undefined };
+    const tokens = Math.min(policy.capacity, row.tokens + 1);
+    const refilledAt = tokens >= policy.capacity ? Math.ceil(now) : row.refilledAt;
+    return { row: { ...row, tokens, refilledAt }, result: undefined };
   });
 }
 

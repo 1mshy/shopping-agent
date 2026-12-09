@@ -60,7 +60,7 @@ services:
     tmpfs:
       - /etc/searxng:uid=977,gid=977,mode=0755
       - /var/cache/searxng:uid=977,gid=977,mode=0755
-      - /tmp
+      - /tmp:size=64m
     mem_limit: 512m
     pids_limit: 256
     networks:

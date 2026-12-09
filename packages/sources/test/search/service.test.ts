@@ -5,7 +5,12 @@ import type { AddressInfo } from 'node:net';
 import { createServer as createSocketServer } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { parseServiceUrl, serviceEndpoint, serviceRequest } from '../../src/search/service.ts';
+import {
+  afterMs,
+  parseServiceUrl,
+  serviceEndpoint,
+  serviceRequest,
+} from '../../src/search/service.ts';
 import { FakeClock, type ScriptedServer, scriptedServer } from './helpers.ts';
 
 interface Raw {
@@ -86,6 +91,16 @@ describe('parseServiceUrl', () => {
     ]) {
       expect(parseServiceUrl(bad), bad).toBeNull();
     }
+  });
+});
+
+describe('afterMs', () => {
+  it('refuses a delay that is not a finite number', () => {
+    for (const ms of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => afterMs(ms, () => undefined), String(ms)).toThrow(RangeError);
+    }
+    const cancel = afterMs(1_000, () => undefined);
+    cancel();
   });
 });
 

@@ -7,6 +7,8 @@
 // used meanwhile, so a late purge only costs disk. A hit is cleaned again when it is read
 // (search.ts), and an entry with no valid hit left is a miss. In memory here; SQLite in sqlite.ts.
 
+import { PROVIDER_ID } from './types.ts';
+
 /** An entry is used while younger than this. */
 export const SEARCH_CACHE_TTL_MS = 86_400_000;
 
@@ -53,8 +55,15 @@ export function isCatalogProviderId(provider: string): boolean {
   return typeof provider !== 'string' || /^(catalog|shopify)/i.test(provider);
 }
 
-/** Throws a RangeError for a key whose provider this cache must never store (isCatalogProviderId). */
+/**
+ * Throws a RangeError for a key whose provider is not a provider id (PROVIDER_ID, the rule
+ * createWebSearch enforces: so no space, invisible or fullwidth letter can disguise one), or is
+ * one this cache must never store (isCatalogProviderId).
+ */
 export function assertCacheKey(key: CacheKey): void {
+  if (typeof key?.provider !== 'string' || !PROVIDER_ID.test(key.provider)) {
+    throw new RangeError('not a provider id');
+  }
   if (isCatalogProviderId(key.provider)) {
     throw new RangeError('the search cache stores nothing from the Shopify Catalog');
   }

@@ -70,7 +70,20 @@ function contract(name: string, make: () => QueryCache): void {
 
     it('refuses a Shopify Catalog provider: nothing from the Catalog is stored here', () => {
       const cache = make();
-      for (const provider of ['catalog', 'catalog-ucp', 'shopify', 'shopify_catalog']) {
+      for (const provider of [
+        'catalog',
+        'catalog-ucp',
+        'shopify',
+        'shopify_catalog',
+        // Anything that is not a provider id at all, a disguised Catalog among them.
+        ' catalog',
+        '​catalog',
+        'ｃatalog',
+        'Catalog',
+        'searxng ',
+        '',
+        'x'.repeat(49),
+      ]) {
         const key = { ...KEY, provider };
         expect(
           () => cache.put(key, { hits: HITS, engines: ['x'], fetchedAt: T0 }),

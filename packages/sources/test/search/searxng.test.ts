@@ -211,6 +211,41 @@ describe('createSearxngProvider', () => {
     ]);
   });
 
+  it('gives a merged hit to the first asked engine that found it, and drops one only engines not asked found', async () => {
+    server.script(() => ({
+      body: searxngBody([
+        { url: 'https://s1.example/p', engine: 'brave', engines: ['brave', 'duckduckgo'] },
+        { url: 'https://s2.example/p', engine: 'duckduckgo', engines: ['duckduckgo', 'brave'] },
+        { url: 'https://s3.example/p', engine: 'brave' },
+        // Not asked and not this provider's (an external instance's own engine): kept.
+        { url: 'https://s4.example/p', engine: 'bing' },
+        // Found by no asked engine, but by one of this provider's engines that was not asked.
+        { url: 'https://s5.example/p', engine: 'bing', engines: ['bing', 'brave'] },
+      ]),
+    }));
+    const answer = await provider().query(request({ engines: ['duckduckgo'] }));
+    expect(answer.hits.map((h) => [h.url, h.engine])).toEqual([
+      ['https://s1.example/p', 'duckduckgo'],
+      ['https://s2.example/p', 'duckduckgo'],
+      ['https://s4.example/p', 'bing'],
+    ]);
+    expect(answer.engines).toEqual([
+      { engine: 'duckduckgo', status: 'answered', hits: 2 },
+      { engine: 'bing', status: 'answered', hits: 1 },
+    ]);
+  });
+
+  it('sends nothing when the query is only SearXNG syntax marks', async () => {
+    const answer = await provider().query(request({ query: '!! ? : < !?' }));
+    expect(server.seen).toHaveLength(0);
+    expect(answer.ok).toBe(false);
+    expect(answer.reason).toBe('internal');
+    expect(answer.engines.map((e) => [e.engine, e.status, e.reason])).toEqual([
+      ['duckduckgo', 'errored', 'internal'],
+      ['brave', 'errored', 'internal'],
+    ]);
+  });
+
   it('fails the request on a refusal, a redirect, a non-JSON body or the wrong shape', async () => {
     const cases: Array<[() => object, string, number | undefined]> = [
       [() => ({ status: 403, body: 'Forbidden' }), 'http_error', 403],
