@@ -482,6 +482,54 @@ describe('tools', () => {
     expect(fake.calls[1]?.request.messages.at(-1)).toMatchObject({ isError: true, callId: 'b1' });
   });
 
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a number', 42],
+    ['an object with no content', { text: 'x' }],
+    ['an object whose content is an object', { content: { a: 1 } }],
+    ['an object whose content is null', { content: null }],
+    [
+      'an object whose content throws',
+      {
+        get content(): string {
+          throw new Error('getter');
+        },
+      },
+    ],
+  ])('turns a tool that returns %s into an error result naming it', async (_, value) => {
+    const odd = defineTool({
+      definition: { name: 'odd', description: 'x', inputSchema: { type: 'object' }, strict: false },
+      schema: z.object({}),
+      execute: () => value as unknown as string,
+    });
+    const fake = new FakeAdapter([
+      { reply: fakeReply([toolCall('o1', 'odd', '{}')]) },
+      { reply: fakeReply('sorry') },
+    ]);
+    const result = await drive(runAgent(agentOptions(endpointFor(fake), { tools: [odd] })));
+    expect(result.status).toBe('completed');
+    expect(result.outcome.kind).toBe('answer');
+    expect(result.toolCalls[0]).toMatchObject({ executed: true, isError: true, refusal: null });
+    const content = JSON.parse(result.toolCalls[0]?.content ?? '{}');
+    expect(content.error).toBe('tool_failed');
+    expect(content.message).toContain('odd');
+  });
+
+  it('keeps a number or boolean content as its text', async () => {
+    const counted = defineTool({
+      definition: { name: 'count', description: 'x', inputSchema: { type: 'object' }, strict: false },
+      schema: z.object({}),
+      execute: () => ({ content: 7 as unknown as string, isError: false }),
+    });
+    const fake = new FakeAdapter([
+      { reply: fakeReply([toolCall('n1', 'count', '{}')]) },
+      { reply: fakeReply('ok') },
+    ]);
+    const result = await drive(runAgent(agentOptions(endpointFor(fake), { tools: [counted] })));
+    expect(result.toolCalls[0]).toMatchObject({ content: '7', isError: false });
+  });
+
   it('stops waiting for a tool at the run deadline', async () => {
     const stuck = defineTool({
       definition: {

@@ -103,11 +103,21 @@ function outputCount(g: Generator, maxOut: number): number {
   return g.next() < 0.12 ? g.int(maxOut + 1, g.pick([maxOut * 3, 30_000])) : g.int(0, maxOut);
 }
 
-function randomScript(g: Generator, knownCost: boolean, maxOut: number, tools: boolean) {
+/**
+ * A script of 40 steps. `ties` are delays that land a call started at the run's start, or at the
+ * work deadline, exactly on a deadline, so replies and failures at a deadline are on the grid.
+ */
+function randomScript(
+  g: Generator,
+  knownCost: boolean,
+  maxOut: number,
+  tools: boolean,
+  ties: readonly number[],
+) {
   const steps: FakeStep[] = [];
   for (let i = 0; i < 40; i++) {
     // 60 s is a black-holed endpoint: some deadline or per-call limit cuts it.
-    const delayMs = g.pick([0, 0, 100, 2000, 9000, 9000, 60_000]);
+    const delayMs = g.pick([0, 0, 100, 2000, 9000, 9000, 60_000, ...ties]);
     const input = g.int(1, 100);
     const u = knownCost || g.next() < 0.7 ? usage(input, outputCount(g, maxOut)) : usage(null, 5);
     const roll = g.next();
@@ -257,16 +267,33 @@ const COUNTS_FOR_BREAKER: ReadonlySet<WireFailureKind> = new Set([
 ]);
 
 /**
- * What the breaker should have heard (S§5.7 "Reliability"), from the events alone: a success per
- * reply; for a failed call, nothing if it was cancelled or ended as the run's deadline, nothing for
- * a kind that does not count or a timeout of an attempt shorter than min(per-call limit, 20 s), and
- * otherwise its last attempt's kind.
+ * What one failed attempt tells about the endpoint (S§5.7 "Reliability"), from the rule: nothing
+ * once the cancel had fired; at or past the deadline it worked to, a timeout if it ran 20 s (or the
+ * per-call limit, if less), whatever kind it came back as; before it, its kind if that kind counts,
+ * a timeout again only after that long.
  */
+function evidence(
+  attempt: { startedAt: number; endedAt: number; failure: { kind: WireFailureKind } | null },
+  callDeadline: number,
+  cancelledAt: number | null,
+  perCallMs: number | null,
+): WireFailureKind | null {
+  if (attempt.failure === null) return null;
+  // Cancels fall 5 ms off the grid, so a failure never arrives at the very instant of one.
+  if (cancelledAt !== null && attempt.endedAt > cancelledAt) return null;
+  const ran = attempt.endedAt - attempt.startedAt;
+  const long = ran >= Math.min(perCallMs ?? 20_000, 20_000);
+  if (attempt.endedAt >= callDeadline) return long ? 'timeout' : null;
+  const kind = attempt.failure.kind;
+  if (!COUNTS_FOR_BREAKER.has(kind)) return null;
+  return kind === 'timeout' && !long ? null : kind;
+}
+
+/** What the breaker should have heard: a success per reply, else a call's last evidence, if any. */
 function expectedBreaker(
   events: readonly RunEvent[],
   cancelledAt: number | null,
   perCallMs: number | null,
-  deadlineOf: (e: ModelCallEvent) => number,
 ): string[] {
   const log: string[] = [];
   for (const e of eventsOf(events, 'model_call')) {
@@ -274,17 +301,32 @@ function expectedBreaker(
       log.push('success');
       continue;
     }
-    const kind = e.failure?.kind;
-    if (kind === undefined) throw new Error('a model call with neither reply nor failure');
-    if (cancelledAt !== null && e.endedAt >= cancelledAt) continue;
-    if (kind === 'timeout' && e.endedAt >= deadlineOf(e)) continue;
-    if (!COUNTS_FOR_BREAKER.has(kind)) continue;
-    const last = e.attempts.at(-1);
-    const ran = last === undefined ? 0 : last.endedAt - last.startedAt;
-    if (kind === 'timeout' && ran < Math.min(perCallMs ?? 20_000, 20_000)) continue;
-    log.push(`failure:${kind}`);
+    const kinds = e.attempts
+      .map((a) => evidence(a, requested(e).deadlineAt, cancelledAt, perCallMs))
+      .filter((k) => k !== null);
+    const last = kinds.at(-1);
+    if (last !== undefined) log.push(`failure:${last}`);
   }
   return log;
+}
+
+/**
+ * The most a call could cost at PRICES ($1 per million tokens of every kind), restated from S§5.7:
+ * the request's UTF-8 JSON size plus 2,048 tokens of overhead, and its output cap.
+ */
+function worstAtPrices(
+  request: { system: unknown; tools: unknown; toolChoice: unknown; output: unknown },
+  messages: unknown,
+  maxOutputTokens: number,
+): number {
+  const json = JSON.stringify([
+    request.system,
+    messages,
+    request.tools,
+    request.toolChoice,
+    request.output,
+  ]);
+  return (Buffer.byteLength(json, 'utf8') + 2048 + maxOutputTokens) * 1000;
 }
 
 /** The invariants every run keeps, loop or single calls. */
@@ -376,35 +418,41 @@ describe('invariants over random loop runs', () => {
     const g = generator(seed);
     const knownCost = g.next() < 0.6;
     const maxOutputTokens = g.int(20, 400);
-    const fake = new FakeAdapter(randomScript(g, knownCost, maxOutputTokens, true));
+    const deadlineMs = g.int(10, 400) * 100;
+    const finalCallMs = Math.min(15_000, Math.floor(deadlineMs / 5));
+    const workMs = deadlineMs - finalCallMs;
+    // Ties: a first call landing on the work deadline, a final call landing on the run deadline.
+    const script = randomScript(g, knownCost, maxOutputTokens, true, [workMs, finalCallMs]);
+    const fake = new FakeAdapter(script);
     const { adapter, starts } = timed(g, fake);
+    const choiceNone = g.pick(['yes', 'no', 'unknown'] as const);
     const base = endpointFor(fake, {
       prices: g.pick(PRICE_CHOICES),
-      capabilities: { supportsToolChoiceNone: g.pick(['yes', 'no', 'unknown'] as const) },
+      capabilities: { supportsToolChoiceNone: choiceNone },
     });
     const endpoint = { ...base, adapter };
     endpoint.breaker.open = g.next() < 0.03;
     const cap = g.int(2_500_000, 20_000_000);
-    const deadlineMs = g.int(10, 400) * 100;
     const theBudget = budget({
       maxTurns: g.int(1, 6),
       deadlineMs,
       maxInputTokens: g.int(50, 600),
       maxSpend: { amountNanos: cap, currency: 'USD' },
     });
-    const finalCallMs = Math.min(15_000, Math.floor(deadlineMs / 5));
-    const perCallMs = g.pick([null, 5000]);
+    // A per-call limit equal to the work deadline is a tie too.
+    const perCallMs = g.pick([null, 5000, workMs]);
     const controller = new AbortController();
     const cancel = maybeCancel(g, controller, 30_000);
     let callsAtCancel: number | null = null;
     controller.signal.addEventListener('abort', () => {
       callsAtCancel = fake.calls.length;
     });
+    const finalMax = g.pick([undefined, maxOutputTokens + 50, 10]);
     const options = agentOptions(endpoint, {
       tools: [echo, sleepy],
       budget: theBudget,
       maxOutputTokens,
-      finalMaxOutputTokens: g.pick([undefined, maxOutputTokens + 50, 10]),
+      finalMaxOutputTokens: finalMax,
       perCallMs,
       signal: controller.signal,
       onTruncated: () => g.pick(['finisher', 'forced_finish', 'answer'] as const),
@@ -434,9 +482,7 @@ describe('invariants over random loop runs', () => {
       expect(sentBy).toBeLessThanOrEqual(e.final ? deadlineAt : softDeadline);
     }
     // The breaker heard what the reference says, once per call.
-    expect(endpoint.breaker.log).toEqual(
-      expectedBreaker(events, cancel.at, perCallMs, (e) => (e.final ? deadlineAt : softDeadline)),
-    );
+    expect(endpoint.breaker.log).toEqual(expectedBreaker(events, cancel.at, perCallMs));
 
     // The forced finish: at most one final call, the last, after its forced_finish event.
     const finals = calls.filter((e) => e.final);
@@ -462,6 +508,47 @@ describe('invariants over random loop runs', () => {
       expect(finals.length === 1 || spendHit).toBe(true);
       if (finals.length === 0) expect(result.outcome).toMatchObject({ finalCall: 'not_allowed' });
     }
+    // The money kept back: before each normal call there was room for a final call on the
+    // transcript as it stood. So where costs stay within their reservations, a final call after a
+    // turns or deadline stop is refused only if its worst case on the final transcript exceeds the
+    // one the last normal call's check covered.
+    const normals = calls.filter((e) => !e.final);
+    const lastNormal = normals.at(-1);
+    const overran = calls.some((e) =>
+      e.attempts.some(
+        (a) =>
+          a.reply !== null &&
+          (a.reply.usage['gen_ai.usage.output_tokens'] ?? 0) > requested(e).maxOutputTokens,
+      ),
+    );
+    if (
+      reason?.kind === 'budget' &&
+      (reason.budget === 'turns' || reason.budget === 'deadline') &&
+      result.outcome.kind === 'finisher' &&
+      result.outcome.finalCall === 'not_allowed' &&
+      endpoint.prices === PRICES &&
+      !overran &&
+      cancel.at === null &&
+      !endpoint.breaker.open &&
+      lastNormal !== undefined
+    ) {
+      const sent = lastNormal.request as unknown as {
+        system: unknown;
+        messages: unknown;
+        tools: unknown;
+        output: unknown;
+      };
+      const shape = {
+        system: sent.system,
+        tools: choiceNone === 'yes' ? sent.tools : [],
+        toolChoice: { type: choiceNone === 'yes' ? 'none' : 'auto' },
+        output: sent.output,
+      };
+      const capOut = finalMax ?? maxOutputTokens;
+      expect(worstAtPrices(shape, result.transcript, capOut)).toBeGreaterThan(
+        worstAtPrices(shape, sent.messages, capOut),
+      );
+    }
     // A forced finish happens only with a turn left for it.
     if (finals.length === 1) expect(result.turns).toBeLessThanOrEqual(theBudget.maxTurns);
     // An empty reply to a normal call is never the answer.
@@ -481,20 +568,22 @@ describe('invariants over random concurrent single calls', () => {
     const g = generator(seed + 10_000);
     const knownCost = g.next() < 0.6;
     const maxOutputTokens = g.int(20, 400);
-    const fake = new FakeAdapter(randomScript(g, knownCost, maxOutputTokens, false));
+    const deadlineMs = g.int(10, 120) * 100;
+    // Ties: a call started with the run landing exactly on its deadline.
+    const script = randomScript(g, knownCost, maxOutputTokens, false, [deadlineMs]);
+    const fake = new FakeAdapter(script);
     const { adapter, starts } = timed(g, fake);
     const base = endpointFor(fake, { role: 'judge', prices: g.pick(PRICE_CHOICES) });
     const endpoint = { ...base, adapter };
     endpoint.breaker.open = g.next() < 0.03;
     const cap = g.int(2_000_000, 15_000_000);
-    const deadlineMs = g.int(10, 120) * 100;
     const theBudget = budget({
       maxTurns: g.int(1, 10),
       deadlineMs,
       maxInputTokens: g.int(50, 600),
       maxSpend: { amountNanos: cap, currency: 'USD' },
     });
-    const perCallMs = g.pick([null, 4000]);
+    const perCallMs = g.pick([null, 4000, deadlineMs]);
     const controller = new AbortController();
     const run = startRun({
       type: 'fast_search',
@@ -538,8 +627,6 @@ describe('invariants over random concurrent single calls', () => {
     expect(results).toHaveLength(pending.length);
     const replies = eventsOf(run.events, 'model_call').filter((e) => e.reply !== null);
     expect(results.filter((r) => r.kind === 'reply')).toHaveLength(replies.length);
-    expect(endpoint.breaker.log).toEqual(
-      expectedBreaker(run.events, cancel.at, perCallMs, () => deadlineAt),
-    );
+    expect(endpoint.breaker.log).toEqual(expectedBreaker(run.events, cancel.at, perCallMs));
   });
 });

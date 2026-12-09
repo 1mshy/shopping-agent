@@ -201,8 +201,9 @@ describe('deadline', () => {
       reason: { kind: 'model_failed', failure: 'timeout' },
     });
     expect(result.budgetHits).toEqual([]);
-    // The retry that timed out had run 4 s of the 20 s limit: not counted (retry.test.ts).
-    expect(endpoint.breaker.log).toEqual([]);
+    // The retry that timed out had run 4 s of the 20 s limit, which is no evidence: the overloaded
+    // first attempt is (retry.test.ts).
+    expect(endpoint.breaker.log).toEqual(['failure:overloaded']);
   });
 });
 
