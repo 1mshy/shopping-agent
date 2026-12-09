@@ -5,6 +5,7 @@
 export * from './anthropic/index.ts';
 export * from './chat-completions/index.ts';
 export * from './cost/cost.ts';
+export * from './probe/index.ts';
 export * from './seam/failure.ts';
 export * from './seam/key.ts';
 export * from './seam/seam.ts';

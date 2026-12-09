@@ -90,6 +90,12 @@ const isRedirect = (status: number) => status >= 300 && status <= 399;
 export const MAX_ERROR_BODY_BYTES = 64 * 1024;
 
 /**
+ * The most of a 2xx JSON body (a model record, a page of the model list, a token count) that is
+ * read; the rest is never read, so a longer one fails to parse.
+ */
+export const MAX_JSON_BODY_BYTES = 4 * 1024 * 1024;
+
+/**
  * Whether a key can be sent as a header value unchanged: printable ASCII, no leading or trailing
  * space (which a header would lose), no control character, CR and LF above all.
  */
@@ -121,7 +127,8 @@ type Accept = 'text/event-stream' | 'application/json';
  * `anthropic-version`, `accept`, `content-type` (with a body), and a fixed `user-agent`. No
  * `anthropic-beta` is sent: the adapter asks for none, and one it asks for later is added here by
  * name. The redirect mode is `manual`, so a redirect answer comes back here and is refused. The
- * body of any other non-2xx answer is cut at MAX_ERROR_BODY_BYTES before the SDK reads it.
+ * body of any other non-2xx answer is cut at MAX_ERROR_BODY_BYTES before the SDK reads it, and a
+ * 2xx JSON body at MAX_JSON_BODY_BYTES (an event stream is bounded by its call's deadline).
  *
  * The HTTP client adds headers of its own on the wire, which no fetch caller can drop: `host`,
  * `connection`, `content-length`, `accept-encoding`, `accept-language` and `sec-fetch-mode`.
@@ -142,16 +149,17 @@ function wireFetch(base: MessagesFetch, key: string, accept: Accept): MessagesFe
       await response.body?.cancel().catch(() => {});
       throw new RedirectRefused(isRedirect(response.status) ? response.status : null);
     }
-    return response.ok ? response : boundedBody(response);
+    if (!response.ok) return boundedBody(response, MAX_ERROR_BODY_BYTES);
+    return accept === 'application/json' ? boundedBody(response, MAX_JSON_BODY_BYTES) : response;
   };
 }
 
-/** The response with its body cut at MAX_ERROR_BODY_BYTES; the rest is never read. */
-async function boundedBody(response: Response): Promise<Response> {
+/** The response with its body cut at `limit` bytes; the rest is never read. */
+async function boundedBody(response: Response, limit: number): Promise<Response> {
   const source = response.body;
   if (source === null) return response;
   const reader = source.getReader();
-  let left = MAX_ERROR_BODY_BYTES;
+  let left = limit;
   const finish = (controller: ReadableStreamDefaultController<Uint8Array>) => {
     controller.close();
     reader.cancel().catch(() => {});
