@@ -31,6 +31,46 @@ function consistent(s: Accounting, ctx: z.RefinementCtx): void {
 }
 
 /**
+ * Why the candidate filter (S§5.3, S§5.6 step 3) did not read a web-search hit: the values and
+ * order of packages/core `CANDIDATE_DROP_REASONS`, which a core test keeps equal to this list.
+ */
+export const HIT_DROP_REASONS = [
+  'not_a_link',
+  'duplicate',
+  'denied_host',
+  'not_a_product_page',
+  'per_host_cap',
+  'host_cap',
+] as const;
+export type HitDropReason = (typeof HIT_DROP_REASONS)[number];
+
+/**
+ * An engine's hits the candidate filter dropped, counted by reason, each hit once (added in
+ * P2-6a1). Absent when none was dropped; a store cut by `host_cap` is also its own store entry,
+ * enabled and not attempted.
+ */
+const DroppedHits = z.strictObject(
+  Object.fromEntries(HIT_DROP_REASONS.map((r) => [r, z.int().nonnegative()])) as Record<
+    HitDropReason,
+    z.ZodInt
+  >,
+);
+
+function droppedNeedsAttempt(
+  s: { attempted: boolean; droppedHits?: Record<HitDropReason, number> | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  const any = s.droppedHits !== undefined && Object.values(s.droppedHits).some((n) => n > 0);
+  if (any && !s.attempted) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['droppedHits'],
+      message: 'droppedHits needs an attempt',
+    });
+  }
+}
+
+/**
  * One source of a search (S§5.6 step 2). A web-search source is one engine, so an unresponsive
  * engine shows as its own entry (attempted, not completed, timed out). A store is keyed by host;
  * `storeId` is null for a host not yet in the directory (a store is added only after a read).
@@ -38,8 +78,14 @@ function consistent(s: Accounting, ctx: z.RefinementCtx): void {
 export const CoverageSource = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('catalog'), ...accounting }).superRefine(consistent),
   z
-    .strictObject({ kind: z.literal('web_search'), engine: SourceId, ...accounting })
-    .superRefine(consistent),
+    .strictObject({
+      kind: z.literal('web_search'),
+      engine: SourceId,
+      ...accounting,
+      droppedHits: DroppedHits.optional(),
+    })
+    .superRefine(consistent)
+    .superRefine(droppedNeedsAttempt),
   z
     .strictObject({ kind: z.literal('store'), host: Host, storeId: Id.nullable(), ...accounting })
     .superRefine(consistent),
