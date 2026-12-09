@@ -505,4 +505,16 @@ describe('found while fixing', () => {
     expect(f).toMatchObject({ kind: 'invalid_response', status: 200 });
     expect(f.message).toBe('upstream failed [REDACTED]');
   });
+
+  it('fails invalid_response on two calls at different indexes with the same id', async () => {
+    const body = [
+      chunk({ tool_calls: [{ index: 0, id: 'dup', function: { name: 'f', arguments: '{}' } }] }),
+      chunk({ tool_calls: [{ index: 1, id: 'dup', function: { name: 'g', arguments: '{}' } }] }),
+      chunk({}, 'tool_calls'),
+      DONE,
+    ];
+    const f = failure(await run({ body }));
+    expect(f.kind).toBe('invalid_response');
+    expect(f.message).toMatch(/same id/);
+  });
 });
