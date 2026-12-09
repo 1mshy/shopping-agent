@@ -10,6 +10,7 @@ import {
 } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  APART_REASONS,
   type PriceBasis,
   type RankIntent,
   type RankListing,
@@ -31,12 +32,17 @@ function randomRun(seed: number): {
   const listings: RankListing[] = [];
   for (let i = 0; i < n; i++) {
     const id = seed * 100 + i + 1;
-    const currency = pick(rand, ['CAD', 'CAD', 'CAD', 'CAD', 'USD', 'EUR', 'unknown'] as const);
+    // Half the listings are clean (exact, new, known store, CAD, in stock, retail) but for their
+    // price and delivered total, so qualifying offers compete with each other, not only with noise.
+    const clean = rand(2) === 0;
+    const currency = clean
+      ? 'CAD'
+      : pick(rand, ['CAD', 'CAD', 'CAD', 'CAD', 'USD', 'EUR', 'unknown'] as const);
     const effective =
       currency === 'unknown' || rand(8) === 0 ? null : pick(rand, [0, 900, 1000, 1000, 1200, 4000]);
     const landed =
       effective === null || rand(2) === 0 ? null : effective + pick(rand, [0, 100, 200]);
-    listings.push({
+    const random: RankListing = {
       listingId: id,
       storeId: 1 + rand(6),
       host: pick(rand, ['a.example.ca', 'b.example.ca', 'c.example.com']),
@@ -61,9 +67,26 @@ function randomRun(seed: number): {
               landed,
               availability: pick(rand, ['in', 'in', ...AVAILABILITIES]),
             },
-    });
+    };
+    listings.push(
+      clean && random.observation !== null
+        ? {
+            ...random,
+            channel: 'retail',
+            condition: 'new',
+            trustTier: 'known',
+            verdict: { relation: 'exact', decidedBy: 'rules' },
+            observation: { ...random.observation, availability: 'in' },
+          }
+        : random,
+    );
   }
-  const conditions: Condition[] = rand(4) === 0 ? ['new', 'refurbished'] : ['new'];
+  const conditions = pick<Condition[]>(rand, [
+    ['new'],
+    ['new'],
+    ['new', 'refurbished'],
+    ['used_good', 'refurbished'],
+  ]);
   const intent: RankIntent = {
     ...INTENT,
     conditions,
@@ -104,9 +127,13 @@ describe('rankResult properties', () => {
   });
 
   it('places every listing exactly once, and each group holds only its own', () => {
+    const reasons = new Set<string>();
+    const sections = new Set<string>();
     for (let seed = 1; seed <= RUNS; seed++) {
       const run = randomRun(seed);
       const r = ranked(run);
+      for (const row of allRows(r)) reasons.add(row.apart ?? '');
+      for (const row of allRows(r)) sections.add(row.section ?? '');
       const placed = allRows(r).map((row) => row.listingId);
       expect([...placed].sort((a, b) => a - b)).toEqual(
         run.listings.map((l) => l.listingId).sort((a, b) => a - b),
@@ -126,6 +153,9 @@ describe('rankResult properties', () => {
       // A substitute never appears in the exact group.
       for (const row of r.groups.exact) expect(row.relation).toBe('exact');
     }
+    // The runs exercise every placement, so the properties above are not vacuous.
+    expect([...reasons].sort()).toEqual(['', ...APART_REASONS].sort());
+    expect([...sections].sort()).toEqual(['', 'out_of_stock', 'ranked', 'unpriced']);
   });
 
   it('never orders an offer in another currency against the intent currency', () => {
