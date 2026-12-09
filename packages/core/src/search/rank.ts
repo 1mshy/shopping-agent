@@ -305,7 +305,7 @@ function problemOf(l: RankListing): string | null {
  * condition unstated), and each other condition is its own set. `assessOutlier` refuses an
  * unknown condition, so the new-or-unstated set is handed to it as new.
  *
- * A listing over the budget still sits in its set; since the rule's second condition (the bulk of
+ * A listing over the budget still sits in its set; since the search result's bulk guard (the bulk of
  * a set is never the outlier) it cannot set the cheaper offers apart on its own: budget 1000 and
  * offers at 900, 950 and 5000 headline 900.
  */
@@ -335,7 +335,8 @@ function outliers(
   }
   const decisions = new Map<number, OutlierDecision>();
   for (const set of sets.values()) {
-    const judged = assessOutliers(set);
+    // The search result's guard: the bulk of a set is never the outlier (S§5.5).
+    const judged = assessOutliers(set, { bulkGuard: true });
     if (!judged.ok) return invalid(`outlier rule: ${judged.refusal.code}`);
     for (const d of judged.value) decisions.set(d.listingId, d);
   }

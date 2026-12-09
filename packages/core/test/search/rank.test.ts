@@ -843,6 +843,18 @@ describe('review round 3: the bulk of a set is never the outlier (ruling A)', ()
     expect(r.headline?.listingId).not.toBe(bad.listingId);
   });
 
+  it('leaves judgeDeal its plain rule: the kept 100 is denied "cheapest of N" as an outlier', () => {
+    // The ranker's bulk guard keeps both 100s; judgeDeal's own check (the plain rule, as alerts
+    // use it) still finds 100 under 50% of the others' median 5050, so no label: the safe side.
+    const a = listing(100_00);
+    const b = listing(100_00);
+    const r = rank([a, b, listing(10_000_00)]);
+    expect(r.headline?.listingId).toBe(a.listingId);
+    const judged = judgeOne(a, r);
+    expect(judged.label).toBeNull();
+    expect(judged.unjudged).toContainEqual({ tier: 'cheapest_of_n', reason: 'outlier' });
+  });
+
   it('headlines a retail 100 when one marketplace listing asks 10,000', () => {
     const r = rank([
       listing(100_00),

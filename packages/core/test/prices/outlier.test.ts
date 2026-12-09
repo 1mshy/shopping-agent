@@ -173,10 +173,14 @@ describe('assessOutlier and assessOutliers: refusals', () => {
   });
 });
 
-describe('assessOutliers: the bulk of a set is never the outlier (S§5.5, review round 3)', () => {
+describe('assessOutliers with the bulk guard: the bulk is never the outlier (S§5.5, review round 3)', () => {
+  const GUARD = { bulkGuard: true } as const;
   /** Which prices of the set are set apart, in the order given. */
   function apart(prices: readonly number[]): boolean[] {
-    const result = assessOutliers(prices.map((p) => listing(p)));
+    const result = assessOutliers(
+      prices.map((p) => listing(p)),
+      GUARD,
+    );
     if (!result.ok) throw new Error(`refused: ${result.refusal.code}`);
     return result.value.map((d) => d.outlier);
   }
@@ -215,7 +219,7 @@ describe('assessOutliers: the bulk of a set is never the outlier (S§5.5, review
 
   it('keeps the rule it shows (median, threshold) and says how many are above the bound', () => {
     const set = [listing(100_00), listing(100_00), listing(10_000_00)];
-    const result = assessOutliers(set);
+    const result = assessOutliers(set, GUARD);
     if (!result.ok) throw new Error(result.refusal.code);
     expect(result.value[0]).toMatchObject({
       outlier: false,
@@ -233,11 +237,47 @@ describe('assessOutliers: the bulk of a set is never the outlier (S§5.5, review
 
   it('decides the same through assessOutlier as through assessOutliers', () => {
     const set = [listing(100), listing(100), listing(200), listing(200), listing(7)];
-    const all = assessOutliers(set);
-    if (!all.ok) throw new Error(all.refusal.code);
-    for (const [i, l] of set.entries()) {
-      expect(assessOutlier(set, l.listingId)).toEqual({ ok: true, value: all.value[i] });
+    for (const options of [GUARD, {}, { bulkGuard: false }]) {
+      const all = assessOutliers(set, options);
+      if (!all.ok) throw new Error(all.refusal.code);
+      for (const [i, l] of set.entries()) {
+        expect(assessOutlier(set, l.listingId, options)).toEqual({ ok: true, value: all.value[i] });
+      }
     }
+  });
+
+  it('is off by default: the plain rule, as alerts and judgeDeal use it, and no count', () => {
+    const set = [listing(100_00), listing(100_00), listing(10_000_00)];
+    for (const result of [assessOutliers(set), assessOutliers(set, { bulkGuard: false })]) {
+      if (!result.ok) throw new Error(result.refusal.code);
+      expect(result.value.map((d) => d.outlier)).toEqual([true, true, false]);
+      for (const d of result.value) expect(d.rule).not.toHaveProperty('pricedAboveBound');
+    }
+    // The case that keeps the guard off the alert path: 5499 beside 10000 and 12000 is set apart
+    // by the plain rule (a second read before it can alert), not with the guard.
+    const drop = [listing(5_499), listing(10_000), listing(12_000)];
+    const plain = assessOutliers(drop);
+    const guarded = assessOutliers(drop, GUARD);
+    expect(plain.ok && plain.value[0]?.outlier).toBe(true);
+    expect(guarded.ok && guarded.value[0]?.outlier).toBe(false);
+  });
+
+  it('judges an odd-sized set against the lower middle of the others, an even-sized one as before', () => {
+    // Five listings: the others' middle prices are 200 and 300; the guard compares with 200.
+    const odd = [
+      listing(119),
+      listing(120),
+      listing(100),
+      listing(200),
+      listing(300),
+      listing(400),
+    ];
+    const five = (i: number) => {
+      const set = [odd[i] as ExactListingPrice, ...odd.slice(2, 6)];
+      const r = assessOutlier(set, (odd[i] as ExactListingPrice).listingId, GUARD);
+      return r.ok && r.value.outlier;
+    };
+    expect([five(0), five(1)]).toEqual([true, false]);
   });
 });
 
