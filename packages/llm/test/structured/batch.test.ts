@@ -349,3 +349,143 @@ describe('salvageArray, property', () => {
     }
   });
 });
+
+describe('salvageArray, review round 3: a closed array with a bracket-free tail', () => {
+  it('a cut in a courtesy line, or inside the closing fence, keeps the whole array', () => {
+    const items = [{ id: 'a' }, { id: 'b' }];
+    expect(salvageArray('{"items":[{"id":"a"},{"id":"b"}]}\nLet me kn')).toEqual(items);
+    expect(salvageArray('[{"id":"a"},{"id":"b"}]\nHope this he')).toEqual(items);
+    expect(salvageArray('```json\n[{"id":"a"},{"id":"b"}]\n``')).toEqual(items);
+    expect(salvageArray('~~~json\n{"items":[{"id":"a"},{"id":"b"}]}\n~~~\nDone')).toEqual(items);
+    expect(salvageArray('{"items":[{"id":"a"},{"id":"b"}]} trailing')).toEqual(items);
+    expect(salvageArray('{"items":[{"id":"a"},{"id":"b"}]\n')).toEqual(items);
+  });
+
+  it('a bracket after the close still gives nothing', () => {
+    expect(salvageArray('[{"id":"a"}]\nSee [1]')).toEqual([]);
+    expect(salvageArray('{"items":[{"id":"a"}]}}')).toEqual([]);
+    expect(salvageArray('[{"id":"a"}]}')).toEqual([]);
+    expect(salvageArray('{"items":[{"id":"a"}]} and {"x":1')).toEqual([]);
+    expect(salvageArray('{"items":[{"id":"a"}],"n":1')).toEqual([]);
+  });
+});
+
+describe('salvageArray, the third reviewer probes', () => {
+  const table: [string, string, unknown[]][] = [
+    ['number last token', '[{"id":"a","score":12', []],
+    ['scalar array 3', '[1, 2, 3', [1, 2]],
+    ['scalar array 3,', '[1, 2, 3,', [1, 2, 3]],
+    ['true cut', '[true, tr', [true]],
+    ['true complete no follow', '[true, true', [true]],
+    ['null', '[null, null ', [null, null]],
+    [
+      'string with },{',
+      '[{"id":"a","n":"x"},{"id":"b","n":"},{\\"id\\":\\"c',
+      [{ id: 'a', n: 'x' }],
+    ],
+    ['element closing brace', '[{"id":"a"},{"id":"b"}', [{ id: 'a' }, { id: 'b' }]],
+    ['ws before items', '{ \n "items" : [ {"id":"a"} , {"id":', [{ id: 'a' }]],
+    ['escaped items key', '{"\\u0069tems":[{"id":"a"},', []],
+    ['nested items', '[{"items":[{"id":"x"}]},{"id":', [{ items: [{ id: 'x' }] }]],
+    ['prose first', 'Here:\n[{"id":"a"},', []],
+    ['first key not items', '{"notes":[], "items":[{"id":"a"},', []],
+    ['dup items cut in second', '{"items":[{"id":"a"}],"items":[{"id":"b"},{"id"', []],
+    ['dup key element', '[{"id":"a","id":"b"},{"id"', []],
+    ['16 digits element', '[{"id":"a","n":1234567890123456},{"id"', []],
+    ['cut inside escape', '[{"id":"a"},{"id":"b\\', [{ id: 'a' }]],
+    ['fence no newline', '```', []],
+    ['BOM start', '﻿[{"id":"a"},{', [{ id: 'a' }]],
+    ['NBSP between', '[{"id":"a"}, {"id":"b"}', []],
+    ['minus cut', '[1, -', [1]],
+    ['raw control in string', '[{"id":"a\u0001"},', []],
+    ['single quote', "[{'id':'a'},", []],
+    ['items null', '{"items":null', []],
+    ['items object', '{"items":{"a":1}', []],
+    ['underflow element', '[{"id":"a","n":1e-400},{', []],
+  ];
+  for (const [label, text, expected] of table) {
+    it(label, () => expect(salvageArray(text)).toEqual(expected));
+  }
+});
+
+describe('salvageArray, property: every cut equals the complete elements (seeded)', () => {
+  it('600 arrays in six forms, with a tail after the close', () => {
+    let s = 77;
+    const next = () => {
+      s = (s * 1103515245 + 12345) & 0x7fffffff;
+      return s / 0x7fffffff;
+    };
+    const int = (lo: number, hi: number) => lo + Math.floor(next() * (hi - lo + 1));
+    const one = <T>(xs: readonly T[]) => xs[int(0, xs.length - 1)] as T;
+    type El = { text: string; scalar: boolean };
+    const element = (depth = 0): El => {
+      switch (int(0, depth > 1 ? 4 : 7)) {
+        case 0:
+          return { text: String(int(0, 999)), scalar: true };
+        case 1:
+          return { text: one(['true', 'false', 'null', '-1.5', '1e3', '0']), scalar: true };
+        case 2:
+          return {
+            text: JSON.stringify(one(['x', '},{', '"]}', '\\', 'a\nb', '{"id":"z"}', '```'])),
+            scalar: false,
+          };
+        case 3:
+          return { text: `{"id":"i${int(0, 9)}","n":"},{\\"id\\":\\"q\\"}"}`, scalar: false };
+        case 4:
+          return { text: `{"id":"a","score":${int(1, 99999)}}`, scalar: false };
+        case 5:
+          return {
+            text: `[${Array.from({ length: int(0, 3) }, () => element(depth + 1).text).join(', ')}]`,
+            scalar: false,
+          };
+        case 6:
+          return {
+            text: `{"items":[${Array.from({ length: int(0, 2) }, () => element(depth + 1).text).join(',')}],"ok":${one(['true', '12'])}}`,
+            scalar: false,
+          };
+        default:
+          return { text: '{ "id" : "b" ,\n "v" : [ 1 , 2 ] }', scalar: false };
+      }
+    };
+    const forms = ['bare', 'wrap', 'wrap-spaced', 'fence-bare', 'fence-wrap', 'crlf-wrap'] as const;
+    let cuts = 0;
+    const bad: string[] = [];
+    for (let b = 0; b < 600; b++) {
+      const form = one(forms);
+      const els = Array.from({ length: int(0, 6) }, () => element());
+      const sep = () => one([',', ', ', ',\n  ', ' ,', ',\r\n']);
+      let text = {
+        bare: '[',
+        wrap: '{"items":[',
+        'wrap-spaced': '{ \n "items" : [ ',
+        'fence-bare': '```json\n[',
+        'fence-wrap': '```\n{"items": [',
+        'crlf-wrap': '{\r\n  "items": [\r\n',
+      }[form];
+      const ends: number[] = [];
+      els.forEach((e, i) => {
+        if (i > 0) text += sep();
+        text += e.text;
+        ends.push(text.length);
+      });
+      text += form.includes('wrap') ? ' ]\n}' : ']';
+      const closed = text.length - (form.includes('wrap') ? 3 : 0);
+      if (form.startsWith('fence')) text += '\n```';
+      text += one(['', '\nLet me know if you need more.', ' Done.']);
+      const all = els.map((e) => JSON.stringify(JSON.parse(e.text)));
+      for (let c = 0; c <= text.length; c++) {
+        cuts++;
+        const got = salvageArray(text.slice(0, c)).map((x) => JSON.stringify(x));
+        const expected =
+          c >= closed
+            ? all
+            : els.flatMap((e, i) => (c >= (ends[i] ?? 0) + (e.scalar ? 1 : 0) ? [all[i]] : []));
+        if (JSON.stringify(got) !== JSON.stringify(expected) && bad.length < 3) {
+          bad.push(`${form} cut=${c} ${JSON.stringify(text.slice(0, c))} => ${got.join(',')}`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(cuts).toBeGreaterThan(40_000);
+  });
+});
