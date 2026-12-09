@@ -598,3 +598,138 @@ describe('dealPeers: the comparison behind "cheapest of N stores"', () => {
     expect(dealPeers(result, 999_999)).toEqual([]);
   });
 });
+
+/** judgeDeal of a listing whose one observation is today's, against the peers given. */
+function judgeOne(l: RankListing, result: SearchResult) {
+  const judged = judgeDeal({
+    now: '2026-12-08T12:00:00.000Z',
+    listing: {
+      listingId: l.listingId,
+      storeId: l.storeId,
+      currency: 'CAD',
+      condition: l.condition,
+      market: 'CA',
+    },
+    history: [
+      {
+        id: l.observation?.id ?? 0,
+        observedAt: l.observation?.observedAt ?? '',
+        effective: l.observation?.effective ?? null,
+        currency: 'CAD',
+        availability: 'in',
+      },
+    ],
+    peers: dealPeers(result, l.listingId),
+  });
+  if (!judged.ok) throw new Error(judged.refusal.code);
+  return judged.value;
+}
+
+describe('review round 1: dealPeers are the offers the headline was chosen from', () => {
+  it('leaves the outlier out, so the headline can be "cheapest of N" (item 1)', () => {
+    const head = listing(10_000);
+    const b = listing(10_100);
+    const c = listing(10_200);
+    const misread = listing(1_000);
+    const r = rank([head, b, c, misread]);
+    expect(r.headline?.listingId).toBe(head.listingId);
+    expect(rowOf(r, misread.listingId).apart).toBe('outlier');
+    expect(dealPeers(r, head.listingId).map((p) => p.listingId)).toEqual([
+      b.listingId,
+      c.listingId,
+    ]);
+    const judged = judgeOne(head, r);
+    expect(judged.label).toBe('cheapest_of_n');
+    expect(judged.cheapestOfN?.storeCount).toBe(3);
+  });
+
+  it('leaves out every row with a headline exclusion, and gives none to such a row', () => {
+    const own = listing(10_000);
+    const peer = listing(10_500);
+    const excluded = [
+      listing(9_000, { trustTier: 'caution' }),
+      listing(9_000, { channel: 'marketplace' }),
+      listing(9_000, { observation: { availability: 'out' } }),
+      listing(9_000, { condition: 'unknown' }),
+      listing(12_000),
+    ];
+    const r = rank([own, peer, ...excluded], { budget: { amountMinor: 11_000, currency: 'CAD' } });
+    expect(dealPeers(r, own.listingId).map((p) => p.listingId)).toEqual([peer.listingId]);
+    expect(dealPeers(r, excluded[0]?.listingId ?? 0)).toEqual([]);
+  });
+
+  it('compares within the headline’s condition when two conditions were asked', () => {
+    const own = listing(10_000);
+    const refurb = listing(8_000, { condition: 'refurbished' });
+    const peer = listing(10_500);
+    const r = rank([own, refurb, peer], { conditions: ['new', 'refurbished'] });
+    expect(dealPeers(r, own.listingId).map((p) => p.listingId)).toEqual([peer.listingId]);
+    expect(judgeOne(own, r).label).toBe('cheapest_of_n');
+  });
+});
+
+describe('review round 1: outlier sets', () => {
+  it('judges unknown-condition listings against each other when no new ones exist (item 4)', () => {
+    const ls = [
+      listing(10_000, { condition: 'unknown' }),
+      listing(10_000, { condition: 'unknown' }),
+      listing(10_000, { condition: 'unknown' }),
+      listing(1_000, { condition: 'unknown' }),
+    ];
+    const r = rank(ls);
+    expect(rowOf(r, ls[3]?.listingId ?? 0).apart).toBe('outlier');
+    expect(r.groups.exact[0]?.listingId).not.toBe(ls[3]?.listingId);
+  });
+
+  it('judges an unknown-condition listing against new and unknown together, a new one against new', () => {
+    const newCheap = listing(1_000);
+    const unknowns = [10_000, 10_000, 10_000].map((p) => listing(p, { condition: 'unknown' }));
+    const r = rank([newCheap, ...unknowns]);
+    // Alone among new listings, the new one is not judged against unknown-condition prices.
+    expect(rowOf(r, newCheap.listingId).apart).toBeNull();
+    expect(r.headline?.listingId).toBe(newCheap.listingId);
+    const unknownCheap = listing(1_000, { condition: 'unknown' });
+    const r2 = rank([unknownCheap, listing(10_000), listing(10_000, { condition: 'unknown' })]);
+    expect(rowOf(r2, unknownCheap.listingId).outlier).toMatchObject({
+      outlier: true,
+      listingCount: 3,
+    });
+  });
+
+  it('never lets a marketplace price judge a retail one, or the reverse (item 6)', () => {
+    const retail = listing(5_900);
+    const market = [10_000, 10_000, 10_000].map((p) => listing(p, { channel: 'marketplace' }));
+    const r = rank([retail, ...market]);
+    expect(rowOf(r, retail.listingId).apart).toBeNull();
+    expect(r.headline?.listingId).toBe(retail.listingId);
+    const cheapMarket = listing(1_000, { channel: 'marketplace' });
+    const r2 = rank([cheapMarket, ...market, listing(1_000), listing(1_000)]);
+    expect(rowOf(r2, cheapMarket.listingId).apart).toBe('outlier');
+  });
+});
+
+describe('review round 1: input checks', () => {
+  it('refuses a budget in another currency than the intent (item 7)', () => {
+    const r = rankResult({
+      intent: { ...INTENT, budget: { amountMinor: 1_000, currency: 'JPY' } },
+      listings: [listing(900)],
+    });
+    expect(r.ok ? null : r.refusal.code).toBe('invalid_input');
+  });
+
+  it('refuses an observation time that is not a S§4 instant (item 8)', () => {
+    for (const observedAt of ['garbage', '2026-12-08T10:00:00Z', '2026-02-30T10:00:00.000Z']) {
+      const r = rankResult({
+        intent: INTENT,
+        listings: [listing(1, { observation: { observedAt } })],
+      });
+      expect(r.ok ? null : r.refusal.code).toBe('invalid_input');
+    }
+  });
+
+  it('refuses a decidedBy outside its vocabulary (item 8)', () => {
+    const verdict = { relation: 'exact', decidedBy: 'robot' } as unknown as RankListing['verdict'];
+    const r = rankResult({ intent: INTENT, listings: [listing(1, { verdict })] });
+    expect(r.ok ? null : r.refusal.code).toBe('invalid_input');
+  });
+});

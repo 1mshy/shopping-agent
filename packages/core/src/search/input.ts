@@ -18,7 +18,7 @@ export type SearchInputDecision =
       readonly input:
         | { readonly kind: 'url'; readonly url: string }
         | { readonly kind: 'gtin'; readonly name: string; readonly gtin: string }
-        | { readonly kind: 'model_name'; readonly name: string; readonly codes: readonly string[] };
+        | { readonly kind: 'model_name'; readonly name: string; readonly code: string };
       /** As watch intake keys it (`url:` or `query:`). */
       readonly key: string;
     }
@@ -54,7 +54,7 @@ export function searchInputPath(raw: string): SearchInputDecision {
     return {
       ok: true,
       path: 'deterministic',
-      input: { kind: 'model_name', name, codes },
+      input: { kind: 'model_name', name, code: codes[0] ?? '' },
       key: n.key,
     };
   }

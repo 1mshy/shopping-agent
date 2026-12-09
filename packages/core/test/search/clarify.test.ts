@@ -45,7 +45,8 @@ describe('clarifyChip', () => {
     expect(at.ask).toBe(true);
     if (!at.ask) return;
     expect(at.chip).toMatchObject({
-      attribute: 'storage',
+      // The matcher's attribute identity: storage, storage_capacity and capacity are one.
+      attribute: 'capacity',
       spreadBp: 1_500,
       default: 'show_all_grouped',
     });
@@ -152,14 +153,95 @@ describe('clarifyChip', () => {
       withOptions(12_000, { Storage: '512 GB', RAM: '8 GB' }),
       withOptions(12_000, { Storage: '512 GB', RAM: '16 GB' }),
     ]);
-    expect(r.ask && r.chip.attribute).toBe('storage');
+    expect(r.ask && r.chip.attribute).toBe('capacity');
     const tie = decide([
-      withOptions(10_000, { Storage: '256 GB', RAM: '8 GB' }),
-      withOptions(10_000, { Storage: '256 GB', RAM: '8 GB' }),
-      withOptions(13_000, { Storage: '512 GB', RAM: '16 GB' }),
-      withOptions(13_000, { Storage: '512 GB', RAM: '16 GB' }),
+      withOptions(10_000, { Size: '13 inch', RAM: '8 GB' }),
+      withOptions(10_000, { Size: '13 inch', RAM: '8 GB' }),
+      withOptions(13_000, { Size: '15 inch', RAM: '16 GB' }),
+      withOptions(13_000, { Size: '15 inch', RAM: '16 GB' }),
     ]);
     expect(tie.ask && tie.chip.attribute).toBe('ram');
+  });
+
+  it('never asks about what a must-have fixes, under any of the matcher’s names (item 3)', () => {
+    const capacity = [
+      withOptions(10_000, { Capacity: '256 GB' }),
+      withOptions(10_000, { Capacity: '256GB' }),
+      withOptions(
+        15_000,
+        { Capacity: '512 GB' },
+        { verdict: { relation: 'variant', decidedBy: 'rules' } },
+      ),
+      withOptions(
+        15_000,
+        { Capacity: '512GB' },
+        { verdict: { relation: 'variant', decidedBy: 'rules' } },
+      ),
+    ];
+    for (const attribute of ['storage', 'Storage Capacity', 'capacity']) {
+      expect(decide(capacity, [{ attribute, value: '256 GB' }])).toEqual({
+        ask: false,
+        reason: 'no_open_split',
+      });
+    }
+    const colour = [
+      withOptions(10_000, { Colour: 'Black', Size: 'S' }),
+      withOptions(10_000, { Colour: 'Black', Size: 'S' }),
+      withOptions(20_000, { Colour: 'Black', Size: 'L' }),
+      withOptions(20_000, { Colour: 'Black', Size: 'L' }),
+    ];
+    expect(decide(colour).ask).toBe(true);
+    expect(decide(colour, [{ attribute: 'size', value: 'M' }]).ask).toBe(false);
+  });
+
+  it('leaves out a listing that breaks a must-have of the intent (item 3)', () => {
+    const r = decide(
+      [
+        withOptions(10_000, { RAM: '16 GB', Storage: '256 GB' }),
+        withOptions(10_000, { RAM: '16 GB', Storage: '256 GB' }),
+        withOptions(
+          20_000,
+          { RAM: '8 GB', Storage: '512 GB' },
+          {
+            verdict: { relation: 'variant', decidedBy: 'rules' },
+          },
+        ),
+        withOptions(
+          20_000,
+          { RAM: '8 GB', Storage: '512 GB' },
+          {
+            verdict: { relation: 'variant', decidedBy: 'rules' },
+          },
+        ),
+      ],
+      [{ attribute: 'ram', value: '16 GB' }],
+    );
+    expect(r).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('treats colour names in their many forms as cosmetic (item 10)', () => {
+    for (const name of [
+      'Colour Name',
+      'Color Family',
+      'Case Color',
+      'Colorway',
+      'Kolor',
+      'Cor',
+      'Färg',
+      'Farbe',
+      'Couleur',
+      'Finish',
+      'Pattern',
+    ]) {
+      const mk = (p: number, v: string) => withOptions(p, { [name]: v });
+      const d = decide([
+        mk(10_000, 'Black'),
+        mk(10_000, 'Black'),
+        mk(15_000, 'Gold'),
+        mk(15_000, 'Gold'),
+      ]);
+      expect([name, d]).toEqual([name, { ask: false, reason: 'no_open_split' }]);
+    }
   });
 
   it('asks when the cheaper median is zero and the dearer is not', () => {

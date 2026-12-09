@@ -202,17 +202,86 @@ describe('buildCoverage', () => {
     expect(coverageRecord(start)).toEqual({ sources: [] });
   });
 
-  it('refuses one listing key under two sources', () => {
+  it('counts a Catalog lead verified at its shop under both sources (review round 1, item 2)', () => {
+    const shop = store('shop.example.ca', 5);
     const { record, refused } = buildCoverage([
-      ev('source_enabled', store('a.example.ca')),
-      ev('source_attempted', store('a.example.ca')),
       ev('source_enabled', catalog),
+      ev('source_enabled', shop),
       ev('source_attempted', catalog),
-      listingEv(true, store('a.example.ca'), 'url:https://a.example.ca/p'),
-      listingEv(false, catalog, 'url:https://a.example.ca/p'),
+      ev('source_attempted', shop),
+      listingEv(false, catalog, 'k1'),
+      listingEv(true, shop, 'k1'),
+      listingEv(false, shop, 'k1'),
+      ev('source_completed', catalog),
+      ev('source_completed', shop),
     ]);
-    expect(refused.map((r) => r.refusal.code)).toEqual(['listing_key_conflict']);
-    expect(record.sources.map((s) => s.verified + s.foundUnverified)).toEqual([0, 1]);
+    expect(refused).toEqual([]);
+    expect(record.sources.map((s) => [s.kind, s.foundUnverified, s.verified])).toEqual([
+      ['catalog', 1, 0],
+      ['store', 0, 1],
+    ]);
+  });
+
+  it('refuses what is not an event, without throwing (item 9)', () => {
+    for (const bad of [null, undefined, 'source_enabled', 7, {}, { type: 'source_enabled' }]) {
+      const fed = feedCoverage(startCoverage(), bad as unknown as CoverageEvent);
+      expect(fed.ok ? null : fed.refusal.code).toBe('invalid_event');
+    }
+    expect(buildCoverage([null as unknown as CoverageEvent]).refused).toHaveLength(1);
+  });
+
+  it('keeps every state it returned unchanged, when feeding continues from an older one', () => {
+    const s0 = startCoverage();
+    const fed = [ev('source_enabled', catalog), ev('source_attempted', catalog)].reduce((s, e) => {
+      const f = feedCoverage(s, e);
+      if (!f.ok) throw new Error(f.refusal.code);
+      return f.state;
+    }, s0);
+    const feed = (s: typeof s0, e: CoverageEvent) => {
+      const f = feedCoverage(s, e);
+      if (!f.ok) throw new Error(f.refusal.code);
+      return f.state;
+    };
+    const a = feed(fed, listingEv(true, catalog, 'a'));
+    const ab = feed(a, listingEv(false, catalog, 'b'));
+    const ac = feed(a, listingEv(true, catalog, 'c'));
+    const acCut = feed(ac, { type: 'run_cut' });
+    const abDone = feed(ab, ev('source_completed', catalog));
+    const counts = (s: typeof s0) =>
+      coverageRecord(s).sources.map((x) => [
+        x.foundUnverified,
+        x.verified,
+        x.completed,
+        x.timedOut,
+      ]);
+    expect(counts(s0)).toEqual([]);
+    expect(counts(fed)).toEqual([[0, 0, false, false]]);
+    expect(counts(a)).toEqual([[0, 1, false, false]]);
+    expect(counts(ab)).toEqual([[1, 1, false, false]]);
+    expect(counts(ac)).toEqual([[0, 2, false, false]]);
+    expect(counts(acCut)).toEqual([[0, 2, false, true]]);
+    expect(counts(abDone)).toEqual([[1, 1, true, false]]);
+    // A branch fed after the cut of another stays open.
+    expect(feedCoverage(ab, listingEv(true, catalog, 'd')).ok).toBe(true);
+    expect(feedCoverage(acCut, listingEv(true, catalog, 'd')).ok).toBe(false);
+  });
+
+  it('feeds 20,000 listings under one source in well under a second (item 9)', () => {
+    const shop = store('shop.example.ca', 5);
+    let s = startCoverage();
+    const t0 = Date.now();
+    for (const e of [
+      ev('source_enabled', shop),
+      ev('source_attempted', shop),
+      ...Array.from({ length: 20_000 }, (_, i) => listingEv(i % 3 === 0, shop, `k${i}`)),
+    ]) {
+      const f = feedCoverage(s, e);
+      if (!f.ok) throw new Error(f.refusal.code);
+      s = f.state;
+    }
+    const record = coverageRecord(s);
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(record.sources[0]).toMatchObject({ verified: 6_667, foundUnverified: 13_333 });
   });
 
   it('refuses a source beyond the 500 the record holds', () => {
@@ -255,7 +324,10 @@ function randomLog(seed: number): Log {
           ? source.engine
           : source.kind;
     for (let i = rand(6); i > 0; i--) {
-      chain.push(listingEv(rand(2) === 0, source, `key:${tag}:${rand(4)}`));
+      // Some keys are reported by several sources (a lead and the shop that verified it).
+      chain.push(
+        listingEv(rand(2) === 0, source, `key:${rand(3) === 0 ? 'shared' : tag}:${rand(4)}`),
+      );
     }
     if (source.kind === 'web_search') {
       for (let i = rand(5); i > 0; i--) {

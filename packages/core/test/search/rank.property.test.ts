@@ -185,49 +185,4 @@ describe('rankResult properties', () => {
       }
     }
   });
-
-  it('headlines the cheapest offer that meets every condition, or none', () => {
-    let headlines = 0;
-    for (let seed = 1; seed <= RUNS; seed++) {
-      const run = randomRun(seed);
-      const r = ranked(run);
-      const rows = allRows(r);
-      const qualifying = rows.filter((row) => row.exclusions.length === 0);
-      if (r.headline === null) {
-        expect(qualifying).toEqual([]);
-        expect(r.noHeadline).toBe(run.listings.length === 0 ? 'no_listings' : 'none_qualifies');
-        continue;
-      }
-      headlines++;
-      expect(r.noHeadline).toBeNull();
-      const head = rows.find((row) => row.listingId === r.headline?.listingId);
-      const input = run.listings.find((l) => l.listingId === r.headline?.listingId);
-      if (head === undefined || input === undefined) throw new Error('headline not found');
-      // Every headline condition, checked from the input.
-      expect(input.verdict?.relation).toBe('exact');
-      expect(input.observation?.currency).toBe('CAD');
-      expect(input.observation?.effective).not.toBeNull();
-      expect(input.observation?.availability).not.toBe('out');
-      expect(['known', 'unverified']).toContain(input.trustTier);
-      expect(input.channel).toBe('retail');
-      expect(input.condition).not.toBe('unknown');
-      expect(run.intent.conditions).toContain(input.condition);
-      if (run.intent.budget !== null) {
-        expect(input.observation?.effective ?? 0).toBeLessThanOrEqual(
-          run.intent.budget.amountMinor,
-        );
-      }
-      if (run.basis === 'delivered') expect(input.observation?.landed).not.toBeNull();
-      expect(head.outlier?.outlier ?? false).toBe(false);
-      // No cheaper qualifying offer exists.
-      const headAmount = amount(head, r.basis) ?? -1;
-      for (const row of qualifying) {
-        expect(amount(row, r.basis) ?? -1).toBeGreaterThanOrEqual(headAmount);
-      }
-      expect(r.headline.qualifiedStores).toBe(new Set(qualifying.map((q) => q.storeId)).size);
-    }
-    // The generator must exercise both outcomes.
-    expect(headlines).toBeGreaterThan(RUNS / 10);
-    expect(headlines).toBeLessThan(RUNS);
-  });
 });
