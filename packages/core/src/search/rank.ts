@@ -4,6 +4,7 @@ import {
   type Availability,
   CONDITIONS,
   type Condition,
+  DECIDED_BY_VALUES,
   type DecidedBy,
   LISTING_CHANNELS,
   type ListingChannel,
@@ -18,13 +19,7 @@ import {
   type TrustTier,
   UNKNOWN_CURRENCY,
 } from '@agentic-dasher/shared';
-import {
-  isAmount,
-  isId,
-  isMarket,
-  minorUnitCurrency,
-  type PricesResult,
-} from '../prices/common.ts';
+import { isAmount, isId, isMarket, minorUnitCurrency, timestampMs } from '../prices/common.ts';
 import {
   assessOutlier,
   assessOutliers,
@@ -141,7 +136,12 @@ export interface Headline {
   readonly listingId: number;
   readonly observationId: number;
   readonly basis: PriceBasis;
+  /** The item price, which the budget is compared with. */
   readonly price: Money;
+  /**
+   * The delivered total. On the delivered basis it is what the headline was chosen by, and it can
+   * be above the budget, since the budget is compared with the item price: the UI labels that.
+   */
   readonly delivered: Money | null;
   readonly group: ResultGroup;
   readonly availability: Availability;
@@ -199,8 +199,13 @@ function invalid(detail: string): RankResult {
 
 /** Checks the input's values; a refusal, or null when it can be ranked. */
 function check(input: RankInput): RankResult | null {
-  if (minorUnitCurrency(input.intent.currency) === null) return invalid('the intent currency');
-  if (!isMarket(input.intent.location.country)) return invalid('the intent country');
+  const { intent } = input;
+  if (minorUnitCurrency(intent.currency) === null) return invalid('the intent currency');
+  if (!isMarket(intent.location.country)) return invalid('the intent country');
+  const budget = intent.budget;
+  if (budget !== null && (budget.currency !== intent.currency || !isAmount(budget.amountMinor))) {
+    return invalid('a budget is an amount in the intent currency');
+  }
   const listings = new Set<number>();
   const observations = new Set<number>();
   for (const l of input.listings) {
@@ -213,7 +218,9 @@ function check(input: RankInput): RankResult | null {
       TRUST_TIERS.includes(l.trustTier) &&
       CONDITIONS.includes(l.condition) &&
       LISTING_CHANNELS.includes(l.channel) &&
-      (l.verdict === null || MATCH_RELATIONS.includes(l.verdict.relation));
+      (l.verdict === null ||
+        (MATCH_RELATIONS.includes(l.verdict.relation) &&
+          DECIDED_BY_VALUES.includes(l.verdict.decidedBy)));
     if (!vocab) return invalid(`listing ${l.listingId}: a value outside its vocabulary`);
     const o = l.observation;
     if (o === null) continue;
@@ -228,9 +235,10 @@ function check(input: RankInput): RankResult | null {
       amounts.some((a) => !isAmount(a)) ||
       (unknown ? amounts.length > 0 : minorUnitCurrency(o.currency) === null) ||
       (o.landed !== null && (o.effective === null || o.landed < o.effective)) ||
-      !AVAILABILITIES.includes(o.availability)
+      !AVAILABILITIES.includes(o.availability) ||
+      timestampMs(o.observedAt) === null
     ) {
-      return invalid(`observation ${o.id}: amounts, currency or stock`);
+      return invalid(`observation ${o.id}: amounts, currency, stock or time`);
     }
   }
   return null;
@@ -238,47 +246,58 @@ function check(input: RankInput): RankResult | null {
 
 /**
  * The S§5.5 outlier decisions of the listings judged exact with a verified price in the intent
- * currency, in stock or of unknown stock, at a store not blocked: within each known condition,
- * and a listing of unknown condition against the new ones (it may be new, and an unknown is never
- * the favourable case, so it is not left unjudged).
+ * currency, in stock or of unknown stock, at a store not blocked. The project's reading of "one
+ * currency, condition and market": retail and marketplace listings are judged apart, so a
+ * marketplace price never judges a retail one or the reverse; within a channel a listing of a
+ * known condition is judged against that condition's listings, and one of unknown condition
+ * against the new and unknown-condition listings together (it may be new, and an unknown is never
+ * the favourable case, so it is never left unjudged while others exist).
  */
 function outliers(
   input: RankInput,
   currency: MinorUnitCurrency,
 ): Map<number, OutlierDecision> | RankResult {
   const market = input.intent.location.country;
-  const byCondition = new Map<Condition, ExactListingPrice[]>();
+  const sets = new Map<string, ExactListingPrice[]>();
+  const unknowns: { readonly channel: string; readonly price: ExactListingPrice }[] = [];
   for (const l of input.listings) {
     const o = l.observation;
     if (l.verdict?.relation !== 'exact' || l.trustTier === 'blocked' || o === null) continue;
     if (o.currency !== currency || o.effective === null || o.availability === 'out') continue;
+    // assessOutlier refuses an unknown condition, so the new-or-unknown set is judged as new.
+    const condition: Condition = l.condition === 'unknown' ? 'new' : l.condition;
+    const { listingId } = l;
     const price = {
-      listingId: l.listingId,
+      listingId,
       observationId: o.id,
       effective: o.effective,
       currency,
-      condition: l.condition,
+      condition,
       market,
     };
-    const set = byCondition.get(l.condition) ?? [];
-    byCondition.set(l.condition, set);
+    if (l.condition === 'unknown') {
+      unknowns.push({ channel: l.channel, price });
+      continue;
+    }
+    const key = `${l.channel}:${l.condition}`;
+    const set = sets.get(key) ?? [];
+    sets.set(key, set);
     set.push(price);
   }
   const decisions = new Map<number, OutlierDecision>();
-  const add = (r: PricesResult<readonly OutlierDecision[]>): RankResult | null => {
-    if (!r.ok) return invalid(`outlier rule: ${r.refusal.code}`);
-    for (const d of r.value) decisions.set(d.listingId, d);
-    return null;
-  };
-  for (const [condition, set] of byCondition) {
-    const refused = condition === 'unknown' ? null : add(assessOutliers(set));
-    if (refused !== null) return refused;
+  for (const set of sets.values()) {
+    const judged = assessOutliers(set);
+    if (!judged.ok) return invalid(`outlier rule: ${judged.refusal.code}`);
+    for (const d of judged.value) decisions.set(d.listingId, d);
   }
-  const asNew = byCondition.get('new') ?? [];
-  for (const u of byCondition.get('unknown') ?? []) {
-    const one = assessOutlier([...asNew, { ...u, condition: 'new' }], u.listingId);
-    const refused = add(one.ok ? { ok: true, value: [one.value] } : one);
-    if (refused !== null) return refused;
+  for (const { channel, price } of unknowns) {
+    const others = unknowns.filter((u) => u.channel === channel).map((u) => u.price);
+    const judged = assessOutlier(
+      [...(sets.get(`${channel}:new`) ?? []), ...others],
+      price.listingId,
+    );
+    if (!judged.ok) return invalid(`outlier rule: ${judged.refusal.code}`);
+    decisions.set(price.listingId, judged.value);
   }
   return decisions;
 }
@@ -394,7 +413,7 @@ function compareWork(a: Work, b: Work, basis: PriceBasis): number {
     cmp(TRUST_RANK[x.trustTier], TRUST_RANK[y.trustTier]) ||
     cmp(a.landed === null ? 1 : 0, b.landed === null ? 1 : 0) ||
     cmp(a.landed ?? 0, b.landed ?? 0) ||
-    cmp(y.observedAt ?? '', x.observedAt ?? '') ||
+    cmp(timestampMs(y.observedAt) ?? -1, timestampMs(x.observedAt) ?? -1) ||
     cmp(x.host, y.host) ||
     cmp(x.listingId, y.listingId)
   );
@@ -445,24 +464,23 @@ export function rankResult(input: RankInput): RankResult {
 }
 
 /**
- * The peers `judgeDeal` compares a listing with for "cheapest of N stores" (S§5.5): the other
- * listings judged exact, with a verified price in the intent currency and the same condition, in
- * a store that is not blocked. Its N counts their distinct stores, never listings.
+ * The peers `judgeDeal` compares a listing with for "cheapest of N stores" (S§5.5): exactly the
+ * offers a headline is chosen from, that is the other rows with no headline exclusion, of the
+ * listing's own condition (judgeDeal compares within one condition). N then counts their distinct
+ * stores, never listings, and the label is true of the offers that qualified; the rows left out
+ * (outliers, caution or blocked stores, marketplace listings, offers without a verified price, in
+ * another currency, over the budget or of a condition not asked) are on the board with their
+ * reasons. A listing that does not qualify itself gets no peers.
  */
 export function dealPeers(result: SearchResult, listingId: number): readonly PeerPrice[] {
   const rows = [...result.groups.exact, ...result.groups.substitute, ...result.groups.used];
-  const all = [...rows, ...result.apart];
-  const comparable = (r: ResultRow) =>
-    r.relation === 'exact' &&
-    r.trustTier !== 'blocked' &&
-    r.condition !== 'unknown' &&
-    r.price?.currency === result.currency;
-  const own = all.find((r) => r.listingId === listingId);
-  if (own === undefined || !comparable(own)) return [];
+  const qualified = [...rows, ...result.apart].filter((r) => r.exclusions.length === 0);
+  const own = qualified.find((r) => r.listingId === listingId);
+  if (own === undefined) return [];
   const peers: PeerPrice[] = [];
-  for (const r of all) {
+  for (const r of qualified) {
     const { observationId, observedAt, price } = r;
-    if (r === own || !comparable(r) || r.condition !== own.condition) continue;
+    if (r === own || r.condition !== own.condition) continue;
     if (observationId === null || observedAt === null || price === null) continue;
     peers.push({
       listingId: r.listingId,

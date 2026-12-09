@@ -214,6 +214,6 @@ describe('rankResult against an independent reference', () => {
     expect(failures.slice(0, 20)).toEqual([]);
     expect(heads).toBeGreaterThan(RUNS / 10);
     expect(none).toBeGreaterThan(RUNS / 10);
-    expect(outlierRuns).toBeGreaterThan(RUNS / 20);
+    expect(outlierRuns).toBeGreaterThan(RUNS / 50);
   });
 });

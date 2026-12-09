@@ -2,8 +2,9 @@
 // on an attribute the intent leaves open and the groups' median prices differ by about 15% or
 // more, with a default that never blocks. Pure. See the definitions at `clarifyChip`.
 import type { Money } from '@agentic-dasher/shared';
+import { analyseListing } from '../matching/analyse.ts';
 import { compactKey } from '../matching/codes.ts';
-import { attributeKey } from '../matching/must-have.ts';
+import { attributeKey, checkMustHave } from '../matching/must-have.ts';
 import { basisPoints, isAmount, medianHalfUp, twiceMedian } from '../prices/common.ts';
 import type { RankIntent, RankListing } from './rank.ts';
 
@@ -11,17 +12,51 @@ import type { RankIntent, RankListing } from './rank.ts';
 export const CLARIFY_SPREAD_BP = 1_500;
 /** Listings a value needs before its median counts towards a split. */
 export const CLARIFY_MIN_GROUP = 2;
-/** A split on these is cosmetic: the results are grouped and nothing is asked. */
-export const COSMETIC_ATTRIBUTES: ReadonlySet<string> = new Set([
+/**
+ * An attribute whose name has one of these words is cosmetic: its split is grouped and never
+ * asked. Colour in the languages stores write it (the matcher's colour names, colour, color and
+ * farbe, among them), and finish and pattern.
+ */
+export const COSMETIC_WORDS: ReadonlySet<string> = new Set([
   'colour',
+  'colours',
   'color',
+  'colors',
+  'colourway',
+  'colorway',
+  'colourways',
+  'colorways',
   'farbe',
+  'farben',
   'couleur',
+  'couleurs',
   'colore',
+  'colori',
   'kleur',
+  'kleuren',
+  'kolor',
+  'kolory',
+  'cor',
+  'cores',
+  'färg',
+  'farge',
+  'farve',
+  'väri',
+  'barva',
   'finish',
+  'finishes',
   'pattern',
+  'patterns',
 ]);
+
+/** True when a word of the attribute's name is a colour, finish or pattern word. */
+function cosmetic(name: string): boolean {
+  const words = name
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^\p{L}]+/u);
+  return words.some((w) => COSMETIC_WORDS.has(w));
+}
 
 export interface ClarifyInput {
   readonly intent: Pick<RankIntent, 'currency' | 'mustHave'>;
@@ -67,8 +102,10 @@ interface ValueGroup {
  *   new or of unknown condition, in a store that is not blocked, with a verified item price in the
  *   intent currency and not out of stock. Their attribute values are the options their pages
  *   state; a value is compared as letters and digits in lower case ("256 GB" is "256gb").
- * - An open attribute: one the intent's must-haves do not name, and not cosmetic (colour, finish,
- *   pattern), whose split is grouped and never asked.
+ *   A listing that breaks a must-have of the intent, as the matcher's `checkMustHave` reads its
+ *   options, is not a candidate.
+ * - An open attribute: one the intent's must-haves do not name, and not cosmetic (a word of its
+ *   name is a colour, finish or pattern word), whose split is grouped and never asked.
  * - A split: at least two values with CLARIFY_MIN_GROUP candidates each. The spread compares the
  *   dearest and cheapest of those values' exact medians: it asks when the dearer is at least 115%
  *   of the cheaper (cross-multiplied, so 14.99% does not ask and 15% does).
@@ -86,13 +123,32 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
     if (l.channel !== 'retail' || (l.condition !== 'new' && l.condition !== 'unknown')) continue;
     if (l.trustTier === 'blocked' || o === null || o.availability === 'out') continue;
     if (o.currency !== currency || !isAmount(o.effective)) continue;
+    const options = l.options ?? {};
+    if (input.intent.mustHave.length > 0) {
+      const v = analyseListing({
+        title: '',
+        brand: null,
+        mpn: null,
+        gtin: null,
+        variant: options,
+        url: null,
+      });
+      const check = checkMustHave(
+        input.intent.mustHave,
+        v.own,
+        v.prepared,
+        v.variantTokens,
+        options,
+      );
+      if (check.kind === 'conflict') continue;
+    }
     // One value per attribute and listing: the first in code-unit order when names collide.
     const values = new Map<string, string>();
-    for (const [name, raw] of Object.entries(l.options ?? {})) {
+    for (const [name, raw] of Object.entries(options)) {
       const attribute = attributeKey(name);
       const value = typeof raw === 'string' ? raw.trim() : '';
       if (attribute === 'attribute' || fixed.has(attribute)) continue;
-      if (COSMETIC_ATTRIBUTES.has(attribute) || compactKey(value) === '') continue;
+      if (cosmetic(name) || compactKey(value) === '') continue;
       const held = values.get(attribute);
       if (held === undefined || value < held) values.set(attribute, value);
     }

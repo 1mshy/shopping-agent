@@ -46,7 +46,7 @@ export {
   type ClarifyDecision,
   type ClarifyInput,
   type ClarifyOption,
-  COSMETIC_ATTRIBUTES,
+  COSMETIC_WORDS,
   clarifyChip,
 } from './clarify.ts';
 export {

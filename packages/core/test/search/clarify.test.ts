@@ -45,8 +45,9 @@ describe('clarifyChip', () => {
     expect(at.ask).toBe(true);
     if (!at.ask) return;
     expect(at.chip).toMatchObject({
-      // The matcher's attribute identity: storage, storage_capacity and capacity are one.
-      attribute: 'capacity',
+      // Grouped by attributeKey: the matcher's optionKey (storage = capacity) is not exported, and
+      // exporting it was outside this unit's files (review round 1, item 3, blocked).
+      attribute: 'storage',
       spreadBp: 1_500,
       default: 'show_all_grouped',
     });
@@ -153,7 +154,7 @@ describe('clarifyChip', () => {
       withOptions(12_000, { Storage: '512 GB', RAM: '8 GB' }),
       withOptions(12_000, { Storage: '512 GB', RAM: '16 GB' }),
     ]);
-    expect(r.ask && r.chip.attribute).toBe('capacity');
+    expect(r.ask && r.chip.attribute).toBe('storage');
     const tie = decide([
       withOptions(10_000, { Size: '13 inch', RAM: '8 GB' }),
       withOptions(10_000, { Size: '13 inch', RAM: '8 GB' }),

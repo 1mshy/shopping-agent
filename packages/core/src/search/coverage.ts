@@ -1,6 +1,7 @@
 // The coverage record of a search (S§2 invariant 8, S§4.2 `search_run.coverage_json`), folded
-// from the pipeline's events one at a time. The state is a set of facts, so any order of the same
-// events that respects causality gives the same record, and the record of any prefix is valid.
+// from the pipeline's events one at a time. What is recorded is a set of facts, so any order of
+// the same events that respects causality gives the same record, and the record of any prefix is
+// valid.
 import { type CoverageRecord, Host, Id, SourceId } from '@agentic-dasher/shared';
 import { CANDIDATE_DROP_REASONS, type CandidateDropReason } from '../discovery/candidates.ts';
 
@@ -14,10 +15,15 @@ export type CoverageSourceRef =
 /**
  * What the pipeline reports. Causality: a source is enabled before it is attempted, and attempted
  * before anything else is reported of it; `run_cut` (the deadline or a cancel) is last, and every
- * attempted source that has not completed then counts as timed out. A listing is reported under
- * the source that read it, by its listing key (S§5.3), and counted once; a verified report wins
- * over an unpriced one. A dropped hit is reported under the engine that returned it, by the
- * pipeline's index for that hit.
+ * attempted source that has not completed then counts as timed out. Events after the cut are
+ * refused, so the pipeline feeds a read's result before it cuts the run.
+ *
+ * A listing is reported, by its listing key (S§5.3), under each source that found or read it: a
+ * Catalog lead later verified at its shop is unpriced under the Catalog and verified under the
+ * store. Within a source a key counts once, at its best state there (verified over unpriced). The
+ * record has no run-level totals: per-source counts are what the UI shows, and summing them over
+ * sources can count one listing twice. A dropped hit is reported under the engine that returned
+ * it, by the pipeline's index for that hit.
  */
 export type CoverageEvent =
   | {
@@ -47,7 +53,6 @@ export const COVERAGE_REFUSALS = [
   'not_enabled', // Attempted before it was enabled.
   'not_attempted', // A result of a source never attempted.
   'store_id_conflict', // One host reported with two store ids.
-  'listing_key_conflict', // One listing key reported under two sources.
   'hit_conflict', // One hit dropped for two reasons.
   'too_many_sources', // Beyond the record's 500 sources.
   'after_cut', // An event after `run_cut`.
@@ -57,185 +62,293 @@ export type CoverageRefusal = {
   readonly detail: string;
 };
 
-/** What has been reported of one source: facts only, so their order does not matter. */
-interface SourceFacts {
-  readonly ref: CoverageSourceRef;
-  readonly storeId: number | null;
-  readonly enabled: boolean;
-  readonly attempted: boolean;
-  readonly completed: boolean;
-  readonly walled: boolean;
-  readonly timedOut: boolean;
-  /** Listing key → verified. */
-  readonly listings: ReadonlyMap<string, boolean>;
-  /** Dropped hit index → reason (web search only). */
-  readonly hits: ReadonlyMap<number, CandidateDropReason>;
-}
-
-/** Immutable: feeding returns a new state and leaves the one given as it was. */
+/**
+ * A moment of the fold: immutable as a caller sees it, so every state returned keeps its record.
+ * Behind it, the states of one line of feeding share a journal in which every fact is stamped
+ * with the version that added it; a state reads the facts stamped at or before its own version.
+ * Feeding the latest state of a journal appends in place (O(1) per event); feeding an older one
+ * first copies the facts it can see into a new journal (O(facts)), so its later states never
+ * disturb the others.
+ */
 export interface CoverageState {
-  readonly cut: boolean;
-  readonly sources: ReadonlyMap<string, SourceFacts>;
+  readonly version: number;
 }
 
 export type CoverageFeed =
   | { readonly ok: true; readonly state: CoverageState }
   | { readonly ok: false; readonly refusal: CoverageRefusal };
 
+const NEVER = Number.POSITIVE_INFINITY;
 const MAX_SOURCES = 500;
 const MAX_KEY_LENGTH = 4096;
 const KIND_ORDER = ['catalog', 'web_search', 'store', 'marketplace'] as const;
+const SOURCE_EVENTS = new Set([
+  'source_enabled',
+  'source_attempted',
+  'source_completed',
+  'source_walled',
+  'source_timed_out',
+  'listing_unpriced',
+  'listing_verified',
+  'hit_dropped',
+]);
+
+/** One source's facts, each stamped with the version that set it (NEVER: not set). */
+interface SourceEntry {
+  readonly ref: CoverageSourceRef;
+  readonly enabledAt: number;
+  storeId: number | null;
+  storeIdAt: number;
+  attemptedAt: number;
+  completedAt: number;
+  walledAt: number;
+  timedOutAt: number;
+  /** Counts at the journal's head version. */
+  found: number;
+  verified: number;
+  readonly drops: Record<CandidateDropReason, number>;
+}
+
+interface Journal {
+  head: number;
+  cutAt: number;
+  readonly sources: Map<string, SourceEntry>;
+  /** `<source key>\n<listing key>` → when found and when verified. */
+  readonly listings: Map<string, { readonly at: number; verifiedAt: number }>;
+  /** `<source key>\n<hit>` → when and why it was dropped. */
+  readonly hits: Map<string, { readonly at: number; readonly reason: CandidateDropReason }>;
+}
+
+const journals = new WeakMap<CoverageState, Journal>();
+
+function stateOf(journal: Journal): CoverageState {
+  const state = Object.freeze({ version: journal.head });
+  journals.set(state, journal);
+  return state;
+}
 
 function refuse(code: CoverageRefusal['code'], detail: string): CoverageFeed {
   return { ok: false, refusal: { code, detail } };
 }
 
-/** The source's key (as the shared schema keys it), or null when it is malformed. */
-function keyOf(ref: unknown): string | null {
+const noDrops = () =>
+  Object.fromEntries(CANDIDATE_DROP_REASONS.map((r) => [r, 0])) as Record<
+    CandidateDropReason,
+    number
+  >;
+
+/** The source's key (as the shared schema keys it) and a copy of its name, or null. */
+function readRef(
+  ref: unknown,
+): { key: string; ref: CoverageSourceRef; storeId: number | null } | null {
   if (typeof ref !== 'object' || ref === null) return null;
   const r = ref as Record<string, unknown>;
-  switch (r.kind) {
-    case 'catalog':
-      return 'catalog';
-    case 'web_search':
-      return SourceId.safeParse(r.engine).success ? `web_search:${r.engine}` : null;
-    case 'marketplace':
-      return SourceId.safeParse(r.adapterId).success ? `marketplace:${r.adapterId}` : null;
-    case 'store': {
-      const id = r.storeId;
-      const idOk = id === undefined || id === null || Id.safeParse(id).success;
-      return Host.safeParse(r.host).success && idOk ? `store:${r.host}` : null;
-    }
-    default:
-      return null;
+  if (r.kind === 'catalog') return { key: 'catalog', ref: { kind: 'catalog' }, storeId: null };
+  if (r.kind === 'web_search' && SourceId.safeParse(r.engine).success) {
+    const engine = r.engine as string;
+    return { key: `web_search:${engine}`, ref: { kind: 'web_search', engine }, storeId: null };
   }
+  if (r.kind === 'marketplace' && SourceId.safeParse(r.adapterId).success) {
+    const adapterId = r.adapterId as string;
+    return {
+      key: `marketplace:${adapterId}`,
+      ref: { kind: 'marketplace', adapterId },
+      storeId: null,
+    };
+  }
+  if (r.kind === 'store' && Host.safeParse(r.host).success) {
+    const id = r.storeId ?? null;
+    if (id !== null && !Id.safeParse(id).success) return null;
+    const host = r.host as string;
+    return { key: `store:${host}`, ref: { kind: 'store', host }, storeId: id as number | null };
+  }
+  return null;
 }
 
 export function startCoverage(): CoverageState {
-  return { cut: false, sources: new Map() };
-}
-
-/** Feeds one event. A refused event changes nothing; the refusal says why. */
-export function feedCoverage(state: CoverageState, event: CoverageEvent): CoverageFeed {
-  const type: unknown = (event as { type?: unknown } | null)?.type;
-  if (type === 'run_cut') return { ok: true, state: { ...state, cut: true } };
-  const key = keyOf((event as { source?: unknown }).source);
-  if (key === null || typeof type !== 'string') return refuse('invalid_event', String(type));
-  if (state.cut) return refuse('after_cut', `${type} of ${key} after the run was cut`);
-  const held = state.sources.get(key);
-  const ref = (event as { source: CoverageSourceRef }).source;
-  if (held === undefined && type !== 'source_enabled') {
-    return refuse('not_enabled', `${type} of ${key}, never enabled`);
-  }
-  if (held === undefined && state.sources.size >= MAX_SOURCES) {
-    return refuse('too_many_sources', `${key} beyond ${MAX_SOURCES}`);
-  }
-  const reportedId = ref.kind === 'store' ? (ref.storeId ?? null) : null;
-  const storeId = held?.storeId ?? reportedId;
-  if (reportedId !== null && storeId !== reportedId) {
-    return refuse('store_id_conflict', `${key} is store ${storeId}, reported as ${reportedId}`);
-  }
-  const base: SourceFacts = held ?? {
-    ref,
-    storeId,
-    enabled: true,
-    attempted: false,
-    completed: false,
-    walled: false,
-    timedOut: false,
+  return stateOf({
+    head: 0,
+    cutAt: NEVER,
+    sources: new Map(),
     listings: new Map(),
     hits: new Map(),
-  };
-  const facts = applyEvent(base, storeId, event, key, state);
-  if ('code' in facts) return { ok: false, refusal: facts };
-  const sources = new Map(state.sources);
-  sources.set(key, facts);
-  return { ok: true, state: { cut: false, sources } };
+  });
 }
 
-/** The facts of one source after an event, or the refusal. */
-function applyEvent(
-  held: SourceFacts,
-  storeId: number | null,
-  event: CoverageEvent,
-  key: string,
-  state: CoverageState,
-): SourceFacts | CoverageRefusal {
-  const facts = { ...held, storeId };
-  const no = (code: CoverageRefusal['code'], detail: string) => ({ code, detail });
-  if (event.type === 'source_enabled') return facts;
-  if (event.type === 'source_attempted') return { ...facts, attempted: true };
-  if (!held.attempted) return no('not_attempted', `${event.type} of ${key}, never attempted`);
-  switch (event.type) {
-    case 'source_completed':
-      return { ...facts, completed: true };
-    case 'source_walled':
-      return { ...facts, walled: true };
-    case 'source_timed_out':
-      return { ...facts, timedOut: true };
-    case 'listing_unpriced':
-    case 'listing_verified': {
-      const listingKey: unknown = event.listingKey;
-      if (
-        typeof listingKey !== 'string' ||
-        listingKey === '' ||
-        listingKey.length > MAX_KEY_LENGTH
-      ) {
-        return no('invalid_event', `a listing key of ${key}`);
-      }
-      for (const [other, s] of state.sources) {
-        if (other !== key && s.listings.has(listingKey)) {
-          return no('listing_key_conflict', `${listingKey} under ${other} and ${key}`);
-        }
-      }
-      const listings = new Map(held.listings);
-      listings.set(
-        listingKey,
-        event.type === 'listing_verified' || held.listings.get(listingKey) === true,
-      );
-      return { ...facts, listings };
-    }
-    case 'hit_dropped': {
-      const { hit, reason } = event;
-      if (
-        event.source.kind !== 'web_search' ||
-        !Number.isSafeInteger(hit) ||
-        hit < 0 ||
-        !CANDIDATE_DROP_REASONS.includes(reason)
-      ) {
-        return no('invalid_event', `a dropped hit of ${key}`);
-      }
-      const was = held.hits.get(hit);
-      if (was !== undefined && was !== reason) {
-        return no('hit_conflict', `hit ${hit} of ${key}: ${was} and ${reason}`);
-      }
-      const hits = new Map(held.hits);
-      hits.set(hit, reason);
-      return { ...facts, hits };
-    }
-    default:
-      return no('invalid_event', String((event as { type: unknown }).type));
+/** A new journal holding what `version` of `j` can see, with that version as its head. */
+function fork(j: Journal, version: number): Journal {
+  const seen = (at: number) => (at <= version ? at : NEVER);
+  const sources = new Map<string, SourceEntry>();
+  for (const [key, s] of j.sources) {
+    if (s.enabledAt > version) continue;
+    const storeVisible = s.storeIdAt <= version;
+    sources.set(key, {
+      ...s,
+      storeId: storeVisible ? s.storeId : null,
+      storeIdAt: storeVisible ? s.storeIdAt : NEVER,
+      attemptedAt: seen(s.attemptedAt),
+      completedAt: seen(s.completedAt),
+      walledAt: seen(s.walledAt),
+      timedOutAt: seen(s.timedOutAt),
+      found: 0,
+      verified: 0,
+      drops: noDrops(),
+    });
   }
+  const listings = new Map<string, { readonly at: number; verifiedAt: number }>();
+  for (const [key, l] of j.listings) {
+    if (l.at > version) continue;
+    const entry = { at: l.at, verifiedAt: seen(l.verifiedAt) };
+    listings.set(key, entry);
+    const s = sources.get(key.slice(0, key.indexOf('\n'))) as SourceEntry;
+    s.found += 1;
+    if (entry.verifiedAt !== NEVER) s.verified += 1;
+  }
+  const hits = new Map<string, { readonly at: number; readonly reason: CandidateDropReason }>();
+  for (const [key, h] of j.hits) {
+    if (h.at > version) continue;
+    hits.set(key, h);
+    (sources.get(key.slice(0, key.indexOf('\n'))) as SourceEntry).drops[h.reason] += 1;
+  }
+  return { head: version, cutAt: seen(j.cutAt), sources, listings, hits };
+}
+
+/** Feeds one event. A refused event changes nothing; the refusal says why. Never throws. */
+export function feedCoverage(state: CoverageState, event: CoverageEvent): CoverageFeed {
+  const held = journals.get(state);
+  if (held === undefined) return refuse('invalid_event', 'not a state of this fold');
+  const type: unknown = typeof event === 'object' && event !== null ? event.type : undefined;
+  if (type === 'run_cut') {
+    if (held.cutAt <= state.version) return { ok: true, state };
+    const j = held.head === state.version ? held : fork(held, state.version);
+    j.head += 1;
+    j.cutAt = j.head;
+    return { ok: true, state: stateOf(j) };
+  }
+  if (typeof type !== 'string' || !SOURCE_EVENTS.has(type)) {
+    return refuse('invalid_event', `not an event: ${String(type)}`);
+  }
+  const e = event as Exclude<CoverageEvent, { readonly type: 'run_cut' }>;
+  const named = readRef(e.source);
+  if (named === null) return refuse('invalid_event', `${type} of a malformed source`);
+  const { key } = named;
+  if (held.cutAt <= state.version) return refuse('after_cut', `${type} of ${key} after the cut`);
+  // Every check below reads what this state can see; nothing is written until they all pass.
+  const visible = (at: number) => at <= state.version;
+  const found = held.sources.get(key);
+  const s = found !== undefined && visible(found.enabledAt) ? found : undefined;
+  if (s === undefined && type !== 'source_enabled') {
+    return refuse('not_enabled', `${type} of ${key}, never enabled`);
+  }
+  if (s === undefined) {
+    let count = 0;
+    for (const x of held.sources.values()) if (visible(x.enabledAt)) count += 1;
+    if (count >= MAX_SOURCES) return refuse('too_many_sources', `${key} beyond ${MAX_SOURCES}`);
+  }
+  const storeId = s !== undefined && visible(s.storeIdAt) ? s.storeId : null;
+  if (named.storeId !== null && storeId !== null && storeId !== named.storeId) {
+    return refuse('store_id_conflict', `${key} is store ${storeId}, reported as ${named.storeId}`);
+  }
+  if (s !== undefined && type !== 'source_enabled' && type !== 'source_attempted') {
+    if (!visible(s.attemptedAt)) return refuse('not_attempted', `${type} of ${key}`);
+  }
+  let entryKey = '';
+  if (e.type === 'listing_unpriced' || e.type === 'listing_verified') {
+    const listingKey: unknown = e.listingKey;
+    if (typeof listingKey !== 'string' || listingKey === '' || listingKey.length > MAX_KEY_LENGTH) {
+      return refuse('invalid_event', `a listing key of ${key}`);
+    }
+    entryKey = `${key}\n${listingKey}`;
+  }
+  if (e.type === 'hit_dropped') {
+    const { hit, reason } = e;
+    if (
+      named.ref.kind !== 'web_search' ||
+      !Number.isSafeInteger(hit) ||
+      hit < 0 ||
+      !CANDIDATE_DROP_REASONS.includes(reason)
+    ) {
+      return refuse('invalid_event', `a dropped hit of ${key}`);
+    }
+    entryKey = `${key}\n${hit}`;
+    const was = held.hits.get(entryKey);
+    if (was !== undefined && visible(was.at) && was.reason !== reason) {
+      return refuse('hit_conflict', `hit ${hit} of ${key}: ${was.reason} and ${reason}`);
+    }
+  }
+
+  const j = held.head === state.version ? held : fork(held, state.version);
+  const v = j.head + 1;
+  j.head = v;
+  let entry = j.sources.get(key);
+  if (entry === undefined) {
+    entry = {
+      ref: named.ref,
+      enabledAt: v,
+      storeId: null,
+      storeIdAt: NEVER,
+      attemptedAt: NEVER,
+      completedAt: NEVER,
+      walledAt: NEVER,
+      timedOutAt: NEVER,
+      found: 0,
+      verified: 0,
+      drops: noDrops(),
+    };
+    j.sources.set(key, entry);
+  }
+  if (named.storeId !== null && entry.storeIdAt === NEVER) {
+    entry.storeId = named.storeId;
+    entry.storeIdAt = v;
+  }
+  const stamp = (at: number) => (at === NEVER ? v : at);
+  if (e.type === 'source_attempted') entry.attemptedAt = stamp(entry.attemptedAt);
+  if (e.type === 'source_completed') entry.completedAt = stamp(entry.completedAt);
+  if (e.type === 'source_walled') entry.walledAt = stamp(entry.walledAt);
+  if (e.type === 'source_timed_out') entry.timedOutAt = stamp(entry.timedOutAt);
+  if (e.type === 'listing_unpriced' || e.type === 'listing_verified') {
+    const verified = e.type === 'listing_verified';
+    const listing = j.listings.get(entryKey);
+    if (listing === undefined) {
+      j.listings.set(entryKey, { at: v, verifiedAt: verified ? v : NEVER });
+      entry.found += 1;
+      if (verified) entry.verified += 1;
+    } else if (verified && listing.verifiedAt === NEVER) {
+      listing.verifiedAt = v;
+      entry.verified += 1;
+    }
+  }
+  if (e.type === 'hit_dropped' && !j.hits.has(entryKey)) {
+    j.hits.set(entryKey, { at: v, reason: e.reason });
+    entry.drops[e.reason] += 1;
+  }
+  return { ok: true, state: stateOf(j) };
 }
 
 /** The record at this moment: every source once, by kind, then by name. */
 export function coverageRecord(state: CoverageState): CoverageRecord {
-  const entries = [...state.sources.entries()].sort(([a, x], [b, y]) => {
+  const held = journals.get(state);
+  if (held === undefined) return { sources: [] };
+  // The head's running counts are its own; an older state reads a copy of what it saw.
+  const j = held.head === state.version ? held : fork(held, state.version);
+  const cut = j.cutAt !== NEVER;
+  const entries = [...j.sources.entries()].sort(([a, x], [b, y]) => {
     const kind = KIND_ORDER.indexOf(x.ref.kind) - KIND_ORDER.indexOf(y.ref.kind);
     return kind !== 0 ? kind : a < b ? -1 : a > b ? 1 : 0;
   });
   return {
     sources: entries.map(([, s]) => {
-      const verified = [...s.listings.values()].filter(Boolean).length;
+      const attempted = s.attemptedAt !== NEVER;
+      const completed = s.completedAt !== NEVER;
       const accounting = {
-        enabled: s.enabled,
-        attempted: s.attempted,
-        completed: s.completed,
-        walled: s.walled,
+        enabled: true,
+        attempted,
+        completed,
+        walled: s.walledAt !== NEVER,
         // The deadline or a cancel cut every source that had not finished (S§6).
-        timedOut: s.attempted && !s.completed && (s.timedOut || state.cut),
-        foundUnverified: s.listings.size - verified,
-        verified,
+        timedOut: attempted && !completed && (s.timedOutAt !== NEVER || cut),
+        foundUnverified: s.found - s.verified,
+        verified: s.verified,
       };
       const ref = s.ref;
       if (ref.kind === 'catalog') return { kind: 'catalog', ...accounting };
@@ -245,12 +358,10 @@ export function coverageRecord(state: CoverageState): CoverageRecord {
       if (ref.kind === 'store') {
         return { kind: 'store', host: ref.host, storeId: s.storeId, ...accounting };
       }
-      if (s.hits.size === 0) return { kind: 'web_search', engine: ref.engine, ...accounting };
-      const droppedHits = Object.fromEntries(CANDIDATE_DROP_REASONS.map((r) => [r, 0])) as {
-        [R in CandidateDropReason]: number;
-      };
-      for (const reason of s.hits.values()) droppedHits[reason] += 1;
-      return { kind: 'web_search', engine: ref.engine, ...accounting, droppedHits };
+      const dropped = Object.values(s.drops).some((n) => n > 0);
+      return dropped
+        ? { kind: 'web_search', engine: ref.engine, ...accounting, droppedHits: { ...s.drops } }
+        : { kind: 'web_search', engine: ref.engine, ...accounting };
     }),
   };
 }

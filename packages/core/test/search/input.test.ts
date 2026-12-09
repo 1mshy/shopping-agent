@@ -106,7 +106,7 @@ describe('searchInputPath', () => {
     ['mp3 player', 'interpret'],
     ['usb3 hub', 'interpret'],
     ['A4 paper', 'interpret'],
-    [`${'x'.repeat(999)} AB12`, 'interpret'],
+    [`${'x'.repeat(990)} AB12`, 'interpret'],
     ['javascript:alert(1)', 'interpret'],
     ['0 36000 29145 2', 'gtin:00036000291452'],
     ['0-36000-29145-2', 'gtin:00036000291452'],
