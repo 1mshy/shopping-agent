@@ -101,7 +101,11 @@ function stopOutcome(
   }
 }
 
-/** One content block as it accumulates. Opaque blocks keep every field the wire sent. */
+/**
+ * One content block as it accumulates. Opaque blocks keep every field the wire sent. `unknown`
+ * says the block's type is none this adapter reads (S§5.7): it is held opaque all the same, and
+ * `json` gathers its `input_json_delta` fragments.
+ */
 type Block =
   | { readonly kind: 'text'; text: string }
   | {
@@ -111,7 +115,14 @@ type Block =
       json: string;
       readonly start: unknown;
     }
-  | { readonly kind: 'opaque'; readonly data: Obj };
+  | { readonly kind: 'opaque'; readonly data: Obj; readonly unknown: boolean; json: string };
+
+const opaque = (block: Obj, unknown = false): Block => ({
+  kind: 'opaque',
+  data: { ...block },
+  unknown,
+  json: '',
+});
 
 function startBlock(block: unknown): Block | string {
   if (!isObject(block)) return 'a content block that is not an object';
@@ -128,13 +139,48 @@ function startBlock(block: unknown): Block | string {
       if (str(block.thinking) === null || str(block.signature) === null) {
         return 'a thinking block without its text or signature';
       }
-      return { kind: 'opaque', data: { ...block } };
+      return opaque(block);
     case 'redacted_thinking':
       if (str(block.data) === null) return 'a redacted_thinking block without data';
-      return { kind: 'opaque', data: { ...block } };
+      return opaque(block);
     default:
-      return `a content block of type ${String(block.type)}, which this adapter does not read`;
+      // A block type added later is kept in its place, opaque, and goes back unchanged: failing
+      // the call on it would fail every call to an endpoint that sends it, and open the breaker.
+      if (typeof block.type !== 'string' || block.type === '') {
+        return 'a content block without a type';
+      }
+      return opaque(block, true);
   }
+}
+
+/**
+ * A delta on a block of a type this adapter does not read, folded into the raw block: the
+ * fragments of `input_json_delta` gather into `json` (for `input`, at the end, as a tool call's
+ * do), a `citations_delta` adds its citation to `citations`, and any other delta's string fields
+ * are appended to the block's fields of the same name (`text_delta`'s `text`, say). A delta of
+ * another shape is a problem, as on a known block.
+ */
+function applyUnknownDelta(block: Block & { kind: 'opaque' }, delta: Obj): boolean {
+  if (delta.type === 'input_json_delta') {
+    if (typeof delta.partial_json !== 'string') return false;
+    block.json += delta.partial_json;
+    return true;
+  }
+  if (delta.type === 'citations_delta') {
+    const citations = block.data.citations ?? [];
+    if (!Array.isArray(citations) || delta.citation === undefined) return false;
+    block.data.citations = [...citations, delta.citation];
+    return true;
+  }
+  const fields = Object.entries(delta).filter(([name]) => name !== 'type');
+  if (fields.length === 0) return false;
+  for (const [name, value] of fields) {
+    const current = block.data[name] ?? '';
+    if (typeof value !== 'string' || typeof current !== 'string') return false;
+  }
+  for (const [name, value] of fields)
+    block.data[name] = `${String(block.data[name] ?? '')}${value}`;
+  return true;
 }
 
 /** Applies a delta; returns a problem in words, or null. */
@@ -153,6 +199,7 @@ function applyDelta(block: Block, delta: unknown): string | null {
     block.json += delta.partial_json;
     return null;
   }
+  if (block.kind === 'opaque' && block.unknown && applyUnknownDelta(block, delta)) return null;
   if (block.kind === 'opaque' && block.data.type === 'thinking') {
     if (type === 'thinking_delta' && typeof delta.thinking === 'string') {
       block.data.thinking = `${String(block.data.thinking)}${delta.thinking}`;
@@ -166,10 +213,26 @@ function applyDelta(block: Block, delta: unknown): string | null {
   return `a ${String(type)} delta on a ${block.kind === 'opaque' ? String(block.data.type) : block.kind} block`;
 }
 
+function jsonObject(text: string): Obj | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return isObject(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 function partOf(block: Block, model: string): AssistantPart {
   if (block.kind === 'text') return { type: 'text', text: block.text };
-  if (block.kind === 'opaque')
+  if (block.kind === 'opaque') {
+    // An unknown block's input fragments become its `input` when they parse to an object; when
+    // they do not (a block cut by max_tokens), the block keeps the `input` it started with.
+    if (block.json !== '') {
+      const input = jsonObject(block.json);
+      if (input !== null) block.data.input = input;
+    }
     return opaquePart('anthropic_messages', model, block.data as JsonValue);
+  }
   // Arguments arrive as `input_json_delta` fragments, the first one empty; a block that came
   // whole (a non-streamed reply) has its `input` already.
   const start = block.start;
@@ -267,7 +330,11 @@ export class StreamReader {
         this.#sawDelta = true;
         const delta = isObject(event.delta) ? event.delta : {};
         this.#stopReason = str(delta.stop_reason) ?? this.#stopReason;
-        this.#stopDetails = delta.stop_details ?? null;
+        // A later delta that carries no stop details keeps the earlier ones (a refusal's
+        // category and explanation).
+        if (delta.stop_details !== undefined && delta.stop_details !== null) {
+          this.#stopDetails = delta.stop_details;
+        }
         this.#deltaUsage = rawUsage(event.usage) ?? this.#deltaUsage;
         return null;
       }

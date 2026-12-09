@@ -13,6 +13,7 @@ import {
   failureKindForResponse,
   parseRetryAfter,
   type WireFailure,
+  type WireFailureDetails,
   type WireFailureKind,
   wireFailure,
 } from '../seam/failure.ts';
@@ -128,57 +129,86 @@ class CallGuard {
 
 const describe = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/** A failure from whatever the transport threw, unless the call's own end explains it. */
+/** The longest message a failure carries, the provider's included. */
+const MAX_MESSAGE = 500;
+
+/**
+ * A failure as `wireFailure` builds it, with its message scrubbed of the key and then cut to
+ * MAX_MESSAGE characters: scrubbed first, so a key at the cut leaves no piece of itself behind.
+ */
+function failure(
+  kind: WireFailureKind,
+  details: WireFailureDetails = {},
+  key: EndpointKey | null = null,
+): WireFailure {
+  const raw = details.message ?? null;
+  const scrubbed = raw === null || key === null ? raw : key.scrub(raw);
+  const message =
+    scrubbed !== null && scrubbed.length > MAX_MESSAGE
+      ? `${scrubbed.slice(0, MAX_MESSAGE)}…`
+      : scrubbed;
+  return wireFailure(kind, { ...details, message }, key);
+}
+
+/**
+ * A failure from whatever the transport threw, unless the call's own end explains it. `requestId`
+ * is the one from the response headers, once they came: every failure after them carries it.
+ */
 function failureFromError(
   err: unknown,
   guard: CallGuard,
   usage: Usage | null,
   key: EndpointKey,
+  requestId: string | null = null,
 ): WireFailure {
-  if (guard.cause !== null) return wireFailure(guard.cause, { usage });
+  if (guard.cause !== null) return failure(guard.cause, { usage, requestId }, key);
   const e = classifyError(err);
   switch (e.kind) {
     case 'http':
-      return wireFailure(
+      return failure(
         failureKindForResponse(e.status, e.errorType, e.errorCode),
         {
           status: e.status,
           providerErrorType: e.errorType,
           providerErrorCode: e.errorCode,
           message: e.message,
-          requestId: e.requestId,
+          requestId: e.requestId ?? requestId,
           retryAfterMs: parseRetryAfter(e.retryAfter, Date.now()),
           usage,
         },
         key,
       );
     case 'stream_error':
-      return wireFailure(
+      return failure(
         failureKindForResponse(200, e.errorType, e.errorCode),
         {
           status: 200,
           providerErrorType: e.errorType,
           providerErrorCode: e.errorCode,
           message: e.message,
-          requestId: e.requestId,
+          requestId: e.requestId ?? requestId,
           usage,
         },
         key,
       );
+    case 'redirect':
+      // The base URL leads elsewhere: the endpoint is unusable until the owner fixes it, as with a
+      // 404 for a wrong base URL. Never retried, and nothing was sent anywhere else.
+      return failure('not_found', { status: e.status, message: e.message, usage, requestId }, key);
     case 'aborted':
-      return wireFailure('aborted', { usage });
+      return failure('aborted', { usage, requestId }, key);
     case 'timeout':
-      return wireFailure('timeout', { usage });
+      return failure('timeout', { usage, requestId }, key);
     case 'connection':
-      return wireFailure('network', { message: e.message, usage }, key);
+      return failure('network', { message: e.message, usage, requestId }, key);
     case 'unparseable':
-      return wireFailure(
+      return failure(
         'invalid_response',
-        { message: `unparseable event: ${e.message}`, usage },
+        { message: `unparseable event: ${e.message}`, usage, requestId },
         key,
       );
     case 'other':
-      return wireFailure('invalid_response', { message: e.message, usage }, key);
+      return failure('invalid_response', { message: e.message, usage, requestId }, key);
   }
 }
 
@@ -188,7 +218,7 @@ const fail = (
   key: EndpointKey | null = null,
 ): { ok: false; failure: WireFailure } => ({
   ok: false,
-  failure: wireFailure(kind, { message }, key),
+  failure: failure(kind, { message }, key),
 });
 
 /** Nothing sent when the call has already ended or cannot be made. */
@@ -265,19 +295,25 @@ export class MessagesAdapter implements WireAdapter {
     } catch (err) {
       return { ok: false, failure: failureFromError(err, guard, null, key) };
     }
-    if (opened === ENDED) return { ok: false, failure: wireFailure(guard.cause ?? 'aborted') };
-    const ctx = { model: endpoint.model, key, requestId: opened.requestId, sentAt };
+    if (opened === ENDED) return { ok: false, failure: failure(guard.cause ?? 'aborted') };
+    // From here on the response headers have come: every failure carries their request id.
+    const requestId = opened.requestId;
+    const failed = (
+      kind: WireFailureKind,
+      details: WireFailureDetails,
+    ): { ok: false; failure: WireFailure } => ({
+      ok: false,
+      failure: failure(kind, { ...details, requestId }, key),
+    });
+    const thrown = (err: unknown, usage: Usage | null): { ok: false; failure: WireFailure } => ({
+      ok: false,
+      failure: failureFromError(err, guard, usage, key, requestId),
+    });
+    const ctx = { model: endpoint.model, key, requestId, sentAt };
     const done = (finished: Finished): WireResult =>
       finished.ok
         ? finished
-        : {
-            ok: false,
-            failure: wireFailure(
-              'invalid_response',
-              { message: finished.message, usage: finished.usage },
-              key,
-            ),
-          };
+        : failed('invalid_response', { message: finished.message, usage: finished.usage });
 
     const mediaType = opened.contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
     if (mediaType === 'application/json' || mediaType.endsWith('+json')) {
@@ -285,9 +321,9 @@ export class MessagesAdapter implements WireAdapter {
       try {
         text = await guard.race(opened.text());
       } catch (err) {
-        return { ok: false, failure: failureFromError(err, guard, null, key) };
+        return thrown(err, null);
       }
-      if (text === ENDED) return { ok: false, failure: wireFailure(guard.cause ?? 'aborted') };
+      if (text === ENDED) return failed(guard.cause ?? 'aborted', {});
       return done(readWholeMessage(text, ctx, performance.now()));
     }
 
@@ -301,34 +337,28 @@ export class MessagesAdapter implements WireAdapter {
       try {
         step = await guard.race(events.next());
       } catch (err) {
-        return { ok: false, failure: failureFromError(err, guard, reader.usageSoFar(), key) };
+        return thrown(err, reader.usageSoFar());
       }
       if (step === ENDED) {
         stop();
-        // A reply read to its message_stop is whole, whatever ended the call just after.
-        if (reader.stopped) break;
-        return {
-          ok: false,
-          failure: wireFailure(guard.cause ?? 'aborted', { usage: reader.usageSoFar() }),
-        };
+        return failed(guard.cause ?? 'aborted', { usage: reader.usageSoFar() });
       }
       if (step.done) break;
       const problem = reader.handle(step.value, performance.now());
       if (problem !== null) {
         stop();
-        return {
-          ok: false,
-          failure: wireFailure(
-            'invalid_response',
-            { message: problem, usage: reader.usageSoFar() },
-            key,
-          ),
-        };
+        return failed('invalid_response', { message: problem, usage: reader.usageSoFar() });
+      }
+      // message_stop makes the reply final and billed: nothing after it is read, so an `error`
+      // event that follows cannot turn a whole reply into a failure the harness would pay again.
+      if (reader.stopped) {
+        stop();
+        break;
       }
     }
     // The SDK's stream ends quietly when its signal fires, so the call's own end is checked first.
     if (guard.cause !== null && !reader.stopped) {
-      return { ok: false, failure: wireFailure(guard.cause, { usage: reader.usageSoFar() }) };
+      return failed(guard.cause, { usage: reader.usageSoFar() });
     }
     return done(reader.finish(performance.now()));
   }
@@ -354,7 +384,7 @@ export class MessagesAdapter implements WireAdapter {
         } catch (err) {
           return { ok: false, failure: failureFromError(err, guard, null, pre.key) };
         }
-        if (raw === ENDED) return { ok: false, failure: wireFailure(guard.cause ?? 'aborted') };
+        if (raw === ENDED) return { ok: false, failure: failure(guard.cause ?? 'aborted') };
         const value = read(raw);
         if (value === null) return fail('invalid_response', `the reply is not ${what}`);
         return { ok: true, value };
@@ -398,7 +428,13 @@ export class MessagesAdapter implements WireAdapter {
     );
   }
 
-  /** `POST /v1/messages/count_tokens`: the input tokens of a request's prompt. */
+  /**
+   * `POST /v1/messages/count_tokens`: the input tokens of a request's prompt (system, messages,
+   * tools, tool choice), as the recording `messages-count-tokens` sent it. It sends no `thinking`
+   * and no `output_config`, which a call does send, so it is the prompt's count and not the input
+   * a call is billed for: a call with `output_config.format` or a thinking mode can be billed for
+   * more (unmeasured here). Not for reserving a call's cost.
+   */
   async countTokens(
     endpoint: WireEndpoint,
     request: MessagesCountTokensRequest,

@@ -8,6 +8,12 @@ const LEAK_RUN = 8;
 
 const isWordChar = (ch: string | undefined) => ch !== undefined && /[A-Za-z0-9]/.test(ch);
 
+/**
+ * ASCII letters lower-cased, every other character kept: case folding that never changes the
+ * length, so a position in the folded text is the same position in the text.
+ */
+const fold = (text: string) => text.replace(/[A-Z]+/g, (s) => s.toLowerCase());
+
 export class EndpointKey {
   readonly #value: string;
 
@@ -42,12 +48,14 @@ export class EndpointKey {
    * every run of 8 or more of its characters (a masked echo such as `sk-...WXYZ` keeps fewer). A
    * shorter key is caught only whole and not inside a longer word, since any shorter run would hit
    * ordinary words: on a side where the key's own edge character is alphanumeric, the text beside
-   * it must not be, unless it is another copy of the key. Adapters pass every provider string
+   * it must not be, unless it is another copy of the key. Letter case is ignored (ASCII letters),
+   * since a provider may echo the key upper- or lower-cased. Adapters pass every provider string
    * through this before it goes into a failure.
    */
-  scrub(text: string): string {
-    const key = this.#value;
-    if (key.length === 0) return text;
+  scrub(original: string): string {
+    const key = fold(this.#value);
+    if (key.length === 0) return original;
+    const text = fold(original);
     const hidden = new Array<boolean>(text.length).fill(false);
     const bounded = (at: number, end: number) => {
       const left =
@@ -68,8 +76,8 @@ export class EndpointKey {
     if (key.length < LEAK_RUN) hide(key, true);
     else for (let i = 0; i + LEAK_RUN <= key.length; i++) hide(key.slice(i, i + LEAK_RUN), false);
     let out = '';
-    for (let i = 0; i < text.length; i++) {
-      if (!hidden[i]) out += text[i];
+    for (let i = 0; i < original.length; i++) {
+      if (!hidden[i]) out += original[i];
       else if (i === 0 || !hidden[i - 1]) out += REDACTED;
     }
     return out;

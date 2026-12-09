@@ -10,6 +10,13 @@
 // ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN), its default credential chain (profiles on disk,
 // workload identity) is switched off, and the key goes in `x-api-key` as a default header, which
 // the SDK's header check accepts as authentication (client.ts, `validateHeaders`).
+//
+// What goes on the wire is not left to the SDK (S§5.7 "Transport", S§5.15). The fetch it is handed
+// (`wireFetch`) rebuilds every request's headers from an allow-list, whatever the SDK put there:
+// the SDK's constructor always merges ANTHROPIC_CUSTOM_HEADERS from the environment (a second
+// credential, a beta flag), and it adds `x-stainless-*` platform headers. The same fetch never
+// follows a redirect: undici keeps `x-api-key` across origins and a 307 or 308 sends the prompt
+// again, so a redirect answer is a failure (`RedirectRefused`), same-origin included.
 import Anthropic from '@anthropic-ai/sdk';
 
 /**
@@ -56,16 +63,67 @@ export interface CallLimits {
   readonly timeoutMs: number;
 }
 
-function client(target: TransportTarget, limits: CallLimits): Anthropic {
+/** The redirect statuses; a 304 or another 3xx is not one, and is read as no reply. */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * A redirect answer, which this wire never follows. Its message names the status only: the
+ * `Location` can carry a query (a signed URL, a token) and is never read.
+ */
+export class RedirectRefused extends Error {
+  readonly status: number | null;
+
+  constructor(status: number | null) {
+    super(
+      `the endpoint answered ${status === null ? 'with a redirect' : `${status}, a redirect`}, which is never followed; check the base URL`,
+    );
+    this.name = 'RedirectRefused';
+    this.status = status;
+  }
+}
+
+/** What a request accepts: an event stream for a call, JSON for everything else. */
+type Accept = 'text/event-stream' | 'application/json';
+
+/**
+ * The fetch the SDK is handed. The headers sent are exactly these, rebuilt for each request from
+ * the adapter's own values, and every header the SDK built is dropped: `x-api-key`,
+ * `anthropic-version`, `accept`, `content-type` (with a body), and a fixed `user-agent`. No
+ * `anthropic-beta` is sent: the adapter asks for none, and one it asks for later is added here by
+ * name. The redirect mode is `manual`, so a redirect answer comes back here and is refused.
+ */
+function wireFetch(base: MessagesFetch, key: string, accept: Accept): MessagesFetch {
+  return async (input, init) => {
+    const headers = new Headers({
+      accept,
+      'anthropic-version': MESSAGES_API_VERSION,
+      'user-agent': MESSAGES_USER_AGENT,
+      'x-api-key': key,
+    });
+    if (init?.body !== undefined && init.body !== null) {
+      headers.set('content-type', 'application/json');
+    }
+    const response = await base(input, { ...init, headers, redirect: 'manual' });
+    if (response.type === 'opaqueredirect' || REDIRECT_STATUSES.has(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      throw new RedirectRefused(REDIRECT_STATUSES.has(response.status) ? response.status : null);
+    }
+    return response;
+  };
+}
+
+function client(target: TransportTarget, limits: CallLimits, accept: Accept): Anthropic {
+  const base: MessagesFetch = target.fetch ?? ((input, init) => globalThis.fetch(input, init));
   return new KeyOnlyClient({
     apiKey: null,
     authToken: null,
     baseURL: messagesSdkBaseUrl(target.baseUrl),
-    ...(target.fetch === undefined ? {} : { fetch: target.fetch }),
+    fetch: wireFetch(base, target.key, accept),
     maxRetries: 0,
     timeout: limits.timeoutMs,
     logLevel: 'off',
     openTelemetry: false,
+    // For the SDK's own header check only: `wireFetch` decides what is sent.
     defaultHeaders: { 'x-api-key': target.key, 'anthropic-version': MESSAGES_API_VERSION },
   });
 }
@@ -96,7 +154,7 @@ export async function openMessages(
   limits: CallLimits,
 ): Promise<OpenedReply> {
   const params = { ...body, stream: true } as unknown as Anthropic.MessageCreateParamsStreaming;
-  const { data, response } = await client(target, limits)
+  const { data, response } = await client(target, limits, 'text/event-stream')
     .messages.create(params, options(limits))
     .withResponse();
   return {
@@ -114,7 +172,7 @@ export async function countTokens(
   limits: CallLimits,
 ): Promise<unknown> {
   const params = body as unknown as Anthropic.MessageCountTokensParams;
-  return client(target, limits).messages.countTokens(params, options(limits));
+  return client(target, limits, 'application/json').messages.countTokens(params, options(limits));
 }
 
 /** `GET /v1/models/{id}`: the model record, as JSON. */
@@ -123,15 +181,18 @@ export async function retrieveModel(
   model: string,
   limits: CallLimits,
 ): Promise<unknown> {
-  return client(target, limits).models.retrieve(model, {}, options(limits));
+  return client(target, limits, 'application/json').models.retrieve(model, {}, options(limits));
 }
 
 /** At most this many pages of `GET /v1/models` (20 models each) are read. */
 const MAX_MODEL_PAGES = 10;
 
-/** `GET /v1/models`, every page up to MAX_MODEL_PAGES: the model records, as JSON. */
+/**
+ * `GET /v1/models`, every page up to MAX_MODEL_PAGES: the model records, as JSON. Each next page
+ * is requested with the first page's options, so the call's signal ends the paging.
+ */
 export async function listModels(target: TransportTarget, limits: CallLimits): Promise<unknown[]> {
-  let page = await client(target, limits).models.list({}, options(limits));
+  let page = await client(target, limits, 'application/json').models.list({}, options(limits));
   const out: unknown[] = [...page.data];
   for (let n = 1; n < MAX_MODEL_PAGES && page.hasNextPage(); n++) {
     page = await page.getNextPage();
@@ -140,7 +201,10 @@ export async function listModels(target: TransportTarget, limits: CallLimits): P
   return out;
 }
 
-/** What went wrong, read from whatever the SDK (or the fetch under it) threw. */
+/**
+ * What went wrong, read from whatever the SDK (or the fetch under it) threw. Messages are as the
+ * provider or the runtime gave them, uncapped: the adapter scrubs them of the key, then caps them.
+ */
 export type TransportError =
   /** An HTTP error status. */
   | {
@@ -160,6 +224,8 @@ export type TransportError =
       readonly message: string | null;
       readonly requestId: string | null;
     }
+  /** A redirect answer, refused (`RedirectRefused`). */
+  | { readonly kind: 'redirect'; readonly status: number | null; readonly message: string }
   | { readonly kind: 'aborted' }
   | { readonly kind: 'timeout' }
   | { readonly kind: 'connection'; readonly message: string }
@@ -167,9 +233,6 @@ export type TransportError =
   | { readonly kind: 'unparseable'; readonly message: string }
   | { readonly kind: 'other'; readonly message: string };
 
-const MAX_MESSAGE = 500;
-const short = (text: string) =>
-  text.length > MAX_MESSAGE ? `${text.slice(0, MAX_MESSAGE)}…` : text;
 const str = (x: unknown): string | null => (typeof x === 'string' ? x : null);
 
 function bodyRequestId(body: unknown): string | null {
@@ -178,18 +241,32 @@ function bodyRequestId(body: unknown): string | null {
     : null;
 }
 
+/** The refused redirect behind an error, if any: the SDK wraps what the fetch threw as its cause. */
+function refusedRedirect(err: unknown): RedirectRefused | null {
+  let e: unknown = err;
+  for (let depth = 0; depth < 5 && typeof e === 'object' && e !== null; depth++) {
+    if (e instanceof RedirectRefused) return e;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
 export function classifyError(err: unknown): TransportError {
+  const redirect = refusedRedirect(err);
+  if (redirect !== null) {
+    return { kind: 'redirect', status: redirect.status, message: redirect.message };
+  }
   if (err instanceof Anthropic.APIUserAbortError) return { kind: 'aborted' };
   if (err instanceof Anthropic.APIConnectionTimeoutError) return { kind: 'timeout' };
   if (err instanceof Anthropic.APIConnectionError) {
-    return { kind: 'connection', message: short(err.message) };
+    return { kind: 'connection', message: err.message };
   }
   if (err instanceof Anthropic.APIError) {
     const requestId = str(err.requestID) ?? bodyRequestId(err.error);
     const common = {
       errorType: str(err.type),
       errorCode: err.errorCode,
-      message: err.apiMessage ?? short(err.message),
+      message: err.apiMessage ?? err.message,
       requestId,
     };
     if (typeof err.status === 'number') {
@@ -203,6 +280,6 @@ export function classifyError(err: unknown): TransportError {
     return { kind: 'stream_error', ...common };
   }
   if (err instanceof Error && err.name === 'AbortError') return { kind: 'aborted' };
-  if (err instanceof SyntaxError) return { kind: 'unparseable', message: short(err.message) };
-  return { kind: 'other', message: short(err instanceof Error ? err.message : String(err)) };
+  if (err instanceof SyntaxError) return { kind: 'unparseable', message: err.message };
+  return { kind: 'other', message: err instanceof Error ? err.message : String(err) };
 }
