@@ -415,14 +415,19 @@ describe('rankResult: outliers (S§5.5, through assessOutliers)', () => {
     expect(rowOf(r, unknownCheap.listingId).apart).toBe('outlier');
   });
 
-  it('leaves listings in another currency or out of stock out of the median', () => {
+  it('leaves listings in another currency out of the median, and counts out-of-stock ones', () => {
+    // Review round 3, ruling B: an out-of-stock exact listing read in the run is in the set.
     const cheap = listing(5_000);
     const r = rank([
       cheap,
       listing(10_000, { observation: { currency: 'USD' } }),
       listing(10_000, { observation: { availability: 'out' } }),
     ]);
-    expect(rowOf(r, cheap.listingId).outlier).toMatchObject({ outlier: false, rule: null });
+    expect(rowOf(r, cheap.listingId).outlier).toMatchObject({
+      outlier: false,
+      listingCount: 2,
+      rule: { median: { amountMinor: 10_000 } },
+    });
     expect(r.headline?.listingId).toBe(cheap.listingId);
   });
 });
@@ -647,7 +652,8 @@ describe('review round 1: dealPeers are the offers the headline was chosen from'
       listing(9_000, { trustTier: 'caution' }),
       listing(9_000, { channel: 'marketplace' }),
       listing(9_000, { observation: { availability: 'out' } }),
-      listing(9_000, { condition: 'unknown' }),
+      // Dearer than own: a cheaper one would deny own the label (review round 3, ruling E).
+      listing(10_200, { condition: 'unknown' }),
       listing(12_000),
     ];
     const r = rank([own, peer, ...excluded], { budget: { amountMinor: 11_000, currency: 'CAD' } });
@@ -727,17 +733,16 @@ describe('review round 2: outlier comparison sets', () => {
     expect(r.headline?.listingId).toBe(refurb.listingId);
   });
 
-  it('keeps an over-budget exact listing in the comparison set (a case for the owner)', () => {
+  it('keeps an over-budget exact listing in the comparison set, where it cannot set the bulk apart', () => {
+    // Review round 3, ruling A: 900 and 950 are the bulk of {900, 950, 5000}; neither is an outlier.
     const a = listing(900);
     const b = listing(950);
     const over = listing(5_000);
     const r = rank([a, b, over], { budget: { amountMinor: 1_000, currency: 'CAD' } });
-    expect([rowOf(r, a.listingId).apart, rowOf(r, b.listingId).apart]).toEqual([
-      'outlier',
-      'outlier',
-    ]);
+    expect([rowOf(r, a.listingId).apart, rowOf(r, b.listingId).apart]).toEqual([null, null]);
+    expect(rowOf(r, a.listingId).outlier).toMatchObject({ outlier: false, listingCount: 3 });
     expect(rowOf(r, over.listingId).apart).toBe('over_budget');
-    expect(r.headline).toBeNull();
+    expect(r.headline).toMatchObject({ listingId: a.listingId, price: { amountMinor: 900 } });
   });
 });
 
@@ -749,9 +754,12 @@ describe('review round 2: deal peers on the result basis (item 4)', () => {
     const noTotal = listing(800, { observation: { availability: 'unknown' } });
     const r = rank([h, l, m, noTotal], {}, 'delivered');
     expect(r.headline?.listingId).toBe(h.listingId);
+    // l (1,200 delivered) has a cheaper row in its comparison, h (1,000): since review round 3
+    // (ruling D) it is given only the rows cheaper than it, never the dearer m.
     const peers = dealPeers(r, l.listingId);
-    expect(peers.map((p) => [p.listingId, p.effective])).toEqual([
-      [h.listingId, 1_000],
+    expect(peers.map((p) => [p.listingId, p.effective])).toEqual([[h.listingId, 1_000]]);
+    expect(dealPeers(r, h.listingId).map((p) => [p.listingId, p.effective])).toEqual([
+      [l.listingId, 1_200],
       [m.listingId, 1_150],
     ]);
     const judge = (x: RankListing, amount: number) =>
@@ -820,5 +828,226 @@ describe('review round 2: one bad listing is set apart, the rest ranked (item 5)
     expect(rankResult({ intent: INTENT, listings: [a, a] }).ok).toBe(false);
     const jpy = { ...INTENT, budget: { amountMinor: 1_000, currency: 'JPY' as const } };
     expect(rankResult({ intent: jpy, listings: [listing(900)] }).ok).toBe(false);
+  });
+});
+
+describe('review round 3: the bulk of a set is never the outlier (ruling A)', () => {
+  const outliers = (r: SearchResult) => r.apart.filter((x) => x.apart === 'outlier');
+
+  it('headlines 100 beside a second 100 and a lost decimal point at 10,000', () => {
+    const a = listing(100_00);
+    const b = listing(100_00);
+    const bad = listing(10_000_00);
+    const r = rank([a, b, bad]);
+    expect(outliers(r)).toEqual([]);
+    expect(r.headline?.price.amountMinor).toBe(100_00);
+    expect(r.headline?.listingId).not.toBe(bad.listingId);
+  });
+
+  it('headlines a retail 100 when one marketplace listing asks 10,000', () => {
+    const r = rank([
+      listing(100_00),
+      listing(100_00),
+      listing(10_000_00, { channel: 'marketplace' }),
+    ]);
+    expect(outliers(r)).toEqual([]);
+    expect(r.headline?.price.amountMinor).toBe(100_00);
+  });
+
+  it('headlines 900 under a budget of 1,000 beside 950 and 5,000', () => {
+    const a = listing(900);
+    const r = rank([a, listing(950), listing(5_000)], {
+      budget: { amountMinor: 1_000, currency: 'CAD' },
+    });
+    expect(r.headline?.listingId).toBe(a.listingId);
+  });
+
+  it('still sets apart a lone 10 beside three at 100', () => {
+    const cheap = listing(10);
+    const r = rank([cheap, listing(100), listing(100), listing(100)]);
+    expect(outliers(r).map((x) => x.listingId)).toEqual([cheap.listingId]);
+    expect(r.headline?.price.amountMinor).toBe(100);
+  });
+
+  it('sets both 100s apart beside two at 200 (exactly half are above 166.67)', () => {
+    const a = listing(100);
+    const b = listing(100);
+    const r = rank([a, b, listing(200), listing(200)]);
+    expect(ids(outliers(r)).sort((x, y) => x - y)).toEqual([a.listingId, b.listingId]);
+    expect(r.headline?.price.amountMinor).toBe(200);
+  });
+
+  it('keeps the two-listing rule: 100 beside 250 is set apart', () => {
+    const a = listing(100);
+    const b = listing(250);
+    const r = rank([a, b]);
+    expect(ids(outliers(r))).toEqual([a.listingId]);
+    expect(r.headline?.listingId).toBe(b.listingId);
+  });
+});
+
+describe('review round 3: out-of-stock listings are in the comparison set (ruling B)', () => {
+  it('sets apart a misread 0.01 in stock beside three at 1,000.00 out of stock: no headline', () => {
+    const misread = listing(1);
+    const real = [1, 2, 3].map(() => listing(100_000, { observation: { availability: 'out' } }));
+    const r = rank([misread, ...real]);
+    expect(rowOf(r, misread.listingId)).toMatchObject({
+      apart: 'outlier',
+      outlier: { outlier: true, listingCount: 4 },
+    });
+    expect(r.headline).toBeNull();
+  });
+
+  it('judges an out-of-stock listing too, though it can never headline', () => {
+    const out = listing(1, { observation: { availability: 'out' } });
+    const r = rank([out, listing(1_000), listing(1_000), listing(1_000)]);
+    expect(rowOf(r, out.listingId)).toMatchObject({
+      apart: 'outlier',
+      exclusions: ['outlier', 'out_of_stock'],
+    });
+    expect(r.headline?.price.amountMinor).toBe(1_000);
+  });
+
+  it('still leaves listings at a blocked store out of it', () => {
+    const cheap = listing(1);
+    const blocked = [1, 2, 3].map(() => listing(1_000, { trustTier: 'blocked' }));
+    const r = rank([cheap, ...blocked]);
+    expect(rowOf(r, cheap.listingId).outlier).toMatchObject({ outlier: false, rule: null });
+    expect(r.headline?.listingId).toBe(cheap.listingId);
+  });
+});
+
+describe('review round 3: no dearer row is "cheapest of N" (rulings D and E)', () => {
+  it('a stale cheaper headline still denies the label to a dearer fresh row (D)', () => {
+    // A is the headline at 100, read 8 days before now; B at 110 and C at 120 are fresh.
+    const a = listing(100, { observation: { observedAt: '2026-11-30T10:00:00.000Z' } });
+    const b = listing(110);
+    const c = listing(120);
+    const r = rank([a, b, c]);
+    expect(r.headline?.listingId).toBe(a.listingId);
+    expect(judgeOne(b, r).label).not.toBe('cheapest_of_n');
+    expect(judgeOne(c, r).label).not.toBe('cheapest_of_n');
+    // B is given only the cheaper A: judgeDeal leaves it out as stale, and B has no peers.
+    expect(dealPeers(r, b.listingId).map((p) => p.listingId)).toEqual([a.listingId]);
+    expect(judgeOne(b, r).unjudged).toContainEqual({ tier: 'cheapest_of_n', reason: 'no_peers' });
+  });
+
+  it('a fresh cheaper row still makes the reason "not cheapest" (D)', () => {
+    const a = listing(100);
+    const b = listing(110);
+    const r = rank([a, b, listing(120)]);
+    expect(judgeOne(b, r).unjudged).toContainEqual({
+      tier: 'cheapest_of_n',
+      reason: 'not_cheapest',
+    });
+    expect(judgeOne(a, r)).toMatchObject({
+      label: 'cheapest_of_n',
+      cheapestOfN: { storeCount: 3 },
+    });
+  });
+
+  it('a cheaper unstated-condition offer denies the label to a new row (E)', () => {
+    const u = listing(80, { condition: 'unknown' });
+    const a = listing(100);
+    const b = listing(120);
+    const r = rank([u, a, b]);
+    expect(ids(r.groups.exact)).toEqual([u.listingId, a.listingId, b.listingId]);
+    expect(judgeOne(a, r).label).not.toBe('cheapest_of_n');
+    expect(judgeOne(b, r).label).not.toBe('cheapest_of_n');
+  });
+
+  it('a dearer unstated-condition offer does not, and N counts the row’s own condition (E)', () => {
+    const u = listing(130, { condition: 'unknown' });
+    const a = listing(100);
+    const b = listing(120);
+    const r = rank([u, a, b]);
+    expect(judgeOne(a, r)).toMatchObject({
+      label: 'cheapest_of_n',
+      cheapestOfN: { storeCount: 2 },
+    });
+  });
+
+  it('an unstated-condition offer that could not headline but for its condition does not count (E)', () => {
+    for (const overrides of [
+      { trustTier: 'caution' },
+      { channel: 'marketplace' },
+      { observation: { availability: 'out' } },
+      { trustTier: 'blocked' },
+      { verdict: { relation: 'variant', decidedBy: 'rules' } },
+      { observation: { currency: 'USD' } },
+    ] as const) {
+      const u = listing(80, { condition: 'unknown', ...overrides } as ListingOverrides);
+      const a = listing(100);
+      const r = rank([u, a, listing(120)]);
+      expect([overrides, judgeOne(a, r).label]).toEqual([overrides, 'cheapest_of_n']);
+    }
+  });
+});
+
+describe('review round 3: one malformed listing never throws or refuses the run (ruling G)', () => {
+  it('sets apart a listing whose verdict is missing', () => {
+    const broken = { ...listing(100), verdict: undefined } as unknown as RankListing;
+    const good = listing(120);
+    const r = rank([broken, good]);
+    expect(rowOf(r, broken.listingId)).toMatchObject({ apart: 'invalid_listing', group: null });
+    expect(rowOf(r, broken.listingId).problem).toContain('verdict');
+    expect(r.headline?.listingId).toBe(good.listingId);
+  });
+
+  it('sets apart a listing whose observation is missing', () => {
+    const broken = { ...listing(100), observation: undefined } as unknown as RankListing;
+    const good = listing(120);
+    const r = rank([broken, good]);
+    expect(rowOf(r, broken.listingId)).toMatchObject({ apart: 'invalid_listing', group: null });
+    expect(rowOf(r, broken.listingId).problem).toContain('observation');
+    expect(r.headline?.listingId).toBe(good.listingId);
+  });
+
+  it('sets apart a listing whose options are not an object', () => {
+    const broken = { ...listing(100), options: 'Storage: 128 GB' } as unknown as RankListing;
+    const r = rank([broken, listing(120)]);
+    expect(rowOf(r, broken.listingId).apart).toBe('invalid_listing');
+  });
+
+  it('leaves out a listing without a usable id, counts it, and ranks the rest', () => {
+    const good = listing(120);
+    const noId = [
+      { ...listing(100), listingId: 0 },
+      { ...listing(100), listingId: -4 },
+      { ...listing(100), listingId: 1.5 },
+      // Its observation id is the good listing's: that is no reason to refuse the run.
+      {
+        ...listing(100, { observation: { id: good.observation?.id ?? 0 } }),
+        listingId: Number.NaN,
+      },
+      null,
+      'a listing',
+    ] as unknown as RankListing[];
+    const r = rankResult({ intent: INTENT, listings: [...noId, good] });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.headline?.listingId).toBe(good.listingId);
+    expect(r.value.leftOut).toEqual({ count: 6, reason: 'no_usable_listing_id' });
+    expect([...r.value.groups.exact, ...r.value.apart].map((x) => x.listingId)).toEqual([
+      good.listingId,
+    ]);
+  });
+
+  it('says nothing of listings left out when none was', () => {
+    expect(rank([listing(100)])).not.toHaveProperty('leftOut');
+  });
+});
+
+describe('review round 3: one sort per comparison set (ruling H)', () => {
+  it('ranks 20,000 exact listings of one set in well under 2 s, with the same decisions', () => {
+    const ls = Array.from({ length: 20_000 }, (_, i) => listing(10_000 + (i % 997)));
+    const misread = listing(1);
+    const started = performance.now();
+    const r = rank([...ls, misread]);
+    const ms = performance.now() - started;
+    expect(ms).toBeLessThan(2_000);
+    expect(rowOf(r, misread.listingId).apart).toBe('outlier');
+    expect(r.headline?.price.amountMinor).toBe(10_000);
+    expect(r.apart).toHaveLength(1);
   });
 });

@@ -321,6 +321,105 @@ describe('clarifyChip', () => {
     expect(r).toEqual({ ask: false, reason: 'no_open_split' });
   });
 
+  it('asks about a price step the outlier rule set apart whole: two tiers judged exact (review round 3, C)', () => {
+    const cheap = [
+      withOptions(100_00, { Storage: '128 GB' }),
+      withOptions(100_00, { Storage: '128 GB' }),
+    ];
+    const dear = [
+      withOptions(200_00, { Storage: '512 GB' }),
+      withOptions(200_00, { Storage: '512 GB' }),
+    ];
+    const listings = [...cheap, ...dear];
+    const ranked = rankResult({ intent: INTENT, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    // The headline and the reason are unchanged: the cheaper tier stays apart until answered.
+    expect(ranked.value.apart.map((r) => [r.listingId, r.apart])).toEqual(
+      cheap
+        .map((l) => [l.listingId, 'outlier'])
+        .sort((a, b) => (a[0] as number) - (b[0] as number)),
+    );
+    expect(ranked.value.headline?.price.amountMinor).toBe(200_00);
+    const d = decide(listings);
+    expect(d.ask).toBe(true);
+    if (!d.ask) return;
+    expect(d.chip.attribute).toBe('storage');
+    expect(d.chip.options.map((o) => [o.key, o.median.amountMinor, o.listingIds])).toEqual([
+      ['128gb', 100_00, cheap.map((l) => l.listingId)],
+      ['512gb', 200_00, dear.map((l) => l.listingId)],
+    ]);
+    expect(d.chip.spreadBp).toBe(10_000);
+  });
+
+  it('asks about an asymmetric step: two at 100 with 128 GB, four at 200 with 512 GB (C)', () => {
+    const d = decide([
+      withOptions(100_00, { Storage: '128 GB' }),
+      withOptions(100_00, { Storage: '128 GB' }),
+      ...[1, 2, 3, 4].map(() => withOptions(200_00, { Storage: '512 GB' })),
+    ]);
+    expect(d.ask && d.chip.options.map((o) => o.key)).toEqual(['128gb', '512gb']);
+  });
+
+  it('does not let one misread manufacture a question: B {100, 10} beside A {100, 100} (C)', () => {
+    const d = decide([
+      withOptions(100, { Size: 'A' }),
+      withOptions(100, { Size: 'A' }),
+      withOptions(100, { Size: 'B' }),
+      withOptions(10, { Size: 'B' }),
+    ]);
+    expect(d).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('does not take back a value of a single offer set apart (C)', () => {
+    const d = decide([
+      withOptions(100, { Size: 'A' }),
+      withOptions(100, { Size: 'A' }),
+      withOptions(100, { Size: 'A' }),
+      withOptions(10, { Size: 'B' }),
+    ]);
+    expect(d).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('admits offers of unknown stock as candidates, which may headline (review round 3, F)', () => {
+    const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
+    const d = decide([
+      withOptions(100, { Storage: '128 GB' }, variant),
+      withOptions(100, { Storage: '128 GB' }, variant),
+      withOptions(
+        200,
+        { Storage: '256 GB' },
+        { ...variant, observation: { availability: 'unknown' } },
+      ),
+      withOptions(
+        200,
+        { Storage: '256 GB' },
+        { ...variant, observation: { availability: 'unknown' } },
+      ),
+    ]);
+    expect(d.ask).toBe(true);
+  });
+
+  it('never throws on a listing left out of the ranked result or set apart as invalid (G)', () => {
+    const good = [
+      withOptions(100, { Storage: '128 GB' }),
+      withOptions(100, { Storage: '128 GB' }),
+      withOptions(130, { Storage: '256 GB' }),
+      withOptions(130, { Storage: '256 GB' }),
+    ];
+    const odd = [
+      null,
+      { ...withOptions(1, { Storage: '1 TB' }), listingId: 0 },
+      { ...withOptions(1, { Storage: '1 TB' }), verdict: undefined },
+      { ...withOptions(1, { Storage: '1 TB' }), observation: undefined },
+      { ...withOptions(1, {}), options: 'Storage' },
+    ] as unknown as RankListing[];
+    const listings = [...odd, ...good];
+    const ranked = rankResult({ intent: INTENT, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    const d = clarifyChip({ intent: INTENT, listings, result: ranked.value });
+    expect(d.ask && d.chip.options.map((o) => o.key)).toEqual(['128gb', '256gb']);
+  });
+
   it('treats shade words as cosmetic, unless the name also names a size (item 8)', () => {
     const split = (name: string) =>
       decide([

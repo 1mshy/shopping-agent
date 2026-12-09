@@ -173,6 +173,73 @@ describe('assessOutlier and assessOutliers: refusals', () => {
   });
 });
 
+describe('assessOutliers: the bulk of a set is never the outlier (S§5.5, review round 3)', () => {
+  /** Which prices of the set are set apart, in the order given. */
+  function apart(prices: readonly number[]): boolean[] {
+    const result = assessOutliers(prices.map((p) => listing(p)));
+    if (!result.ok) throw new Error(`refused: ${result.refusal.code}`);
+    return result.value.map((d) => d.outlier);
+  }
+
+  it('sets nothing apart beside one lost decimal point: 100, 100 and 10,000', () => {
+    expect(apart([100_00, 100_00, 10_000_00])).toEqual([false, false, false]);
+  });
+
+  it('sets nothing apart at 900 and 950 beside 5,000', () => {
+    expect(apart([900, 950, 5_000])).toEqual([false, false, false]);
+  });
+
+  it('sets a lone low price apart: 10 beside three at 100', () => {
+    expect(apart([10, 100, 100, 100])).toEqual([true, false, false, false]);
+  });
+
+  it('sets the cheaper half apart when exactly half the set is above the bound: 100, 100, 200, 200', () => {
+    // The bound is 100 ÷ 60% = 166.67: two of the four listings are above it.
+    expect(apart([100, 100, 200, 200])).toEqual([true, true, false, false]);
+  });
+
+  it('keeps the two-listing rule: 100 beside 250 is set apart', () => {
+    expect(apart([100, 250])).toEqual([true, false]);
+  });
+
+  it('counts only prices strictly above price ÷ share, and the candidate in the set size', () => {
+    // 60 at 60%: the bound is exactly 100, and 100 is not above it. The others' median is 150, so
+    // the first condition holds; two of five above the bound is under half.
+    expect(apart([60, 100, 100, 200, 200])).toEqual([false, false, false, false, false]);
+    // Four of five above it.
+    expect(apart([60, 101, 101, 200, 200])).toEqual([true, false, false, false, false]);
+    // Three of six above it: exactly half, the candidate counted in the six.
+    expect(apart([60, 100, 100, 200, 200, 200])).toEqual([true, false, false, false, false, false]);
+  });
+
+  it('keeps the rule it shows (median, threshold) and says how many are above the bound', () => {
+    const set = [listing(100_00), listing(100_00), listing(10_000_00)];
+    const result = assessOutliers(set);
+    if (!result.ok) throw new Error(result.refusal.code);
+    expect(result.value[0]).toMatchObject({
+      outlier: false,
+      reason: null,
+      listingCount: 3,
+      rule: {
+        thresholdBp: 5000,
+        median: { amountMinor: 505_000 },
+        threshold: { amountMinor: 252_500 },
+        pricedAboveBound: 1,
+      },
+    });
+    expect(result.value[2]?.rule?.pricedAboveBound).toBe(0);
+  });
+
+  it('decides the same through assessOutlier as through assessOutliers', () => {
+    const set = [listing(100), listing(100), listing(200), listing(200), listing(7)];
+    const all = assessOutliers(set);
+    if (!all.ok) throw new Error(all.refusal.code);
+    for (const [i, l] of set.entries()) {
+      expect(assessOutlier(set, l.listingId)).toEqual({ ok: true, value: all.value[i] });
+    }
+  });
+});
+
 describe('confirmOutlierRead: a second read within 1%', () => {
   function read(id: number, effective: number | null, overrides: Partial<ConfirmingRead> = {}) {
     return {
