@@ -185,7 +185,11 @@ export function failureKindForResponse(
   return failureKindForStatus(status);
 }
 
-const MAX_RETRY_AFTER_MS = Number.MAX_SAFE_INTEGER;
+/**
+ * The longest wait a `retry-after` is read as: 24 hours. A longer one (a misconfigured server's
+ * `315360000`) is clamped to it; the harness refuses to wait past its deadline anyway.
+ */
+export const MAX_RETRY_AFTER_MS = 86_400_000;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTH = `(${MONTHS.join('|')})`;
 const TIME = '([0-9]{2}):([0-9]{2}):([0-9]{2})';
@@ -236,8 +240,8 @@ function httpDate(text: string, nowMs: number): number | null {
 /**
  * A `retry-after` header in milliseconds: delay-seconds (RFC 9110 §10.2.3), also with a decimal
  * fraction as some servers send, rounded up to the next millisecond; or an HTTP date in one of
- * its three forms, read as GMT whatever the machine's time zone, of which a past one is 0. Null
- * when absent, of no such shape, not a real date, or beyond the safe integer range.
+ * its three forms, read as GMT whatever the machine's time zone, of which a past one is 0. Either
+ * is clamped to MAX_RETRY_AFTER_MS. Null when absent, of no such shape, or not a real date.
  */
 export function parseRetryAfter(value: string | null, nowMs: number): number | null {
   if (value === null) return null;
@@ -248,8 +252,8 @@ export function parseRetryAfter(value: string | null, nowMs: number): number | n
     const millis = BigInt(seconds[1] ?? '0') * 1000n + BigInt(fraction.slice(0, 3).padEnd(3, '0'));
     const rest = /[1-9]/.test(fraction.slice(3)) ? 1n : 0n;
     const total = millis + rest;
-    return total <= BigInt(MAX_RETRY_AFTER_MS) ? Number(total) : null;
+    return total <= BigInt(MAX_RETRY_AFTER_MS) ? Number(total) : MAX_RETRY_AFTER_MS;
   }
   const at = httpDate(text, nowMs);
-  return at === null ? null : Math.max(0, at - nowMs);
+  return at === null ? null : Math.min(MAX_RETRY_AFTER_MS, Math.max(0, at - nowMs));
 }

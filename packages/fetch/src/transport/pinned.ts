@@ -148,6 +148,7 @@ async function exchange(
     url: target.href,
     proxyUrl: ticket.proxyUrl,
     ...(context.catalogSearch ? { catalogSearch: context.catalogSearch } : {}),
+    ...(context.globalCatalogSearch ? { globalCatalogSearch: context.globalCatalogSearch } : {}),
     headers,
     signal: hop.signal,
     timeoutMs: remaining,

@@ -2,6 +2,17 @@
 // playbook. Each part lives in its own directory under `src/` and is re-exported here.
 export * from './cookies/index.ts';
 export * from './fetcher/index.ts';
+export {
+  GLOBAL_CATALOG_ENDPOINT,
+  GLOBAL_CATALOG_MAX_BYTES,
+  GLOBAL_CATALOG_MAX_LIMIT,
+  GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH,
+  type GlobalCatalogSearch,
+  globalCatalogBody,
+  isGlobalCatalogEndpoint,
+  validGlobalCatalogSearch,
+  validProfileUrl,
+} from './global-catalog.ts';
 export * from './guard/index.ts';
 export * from './pacing/index.ts';
 export * from './page/index.ts';

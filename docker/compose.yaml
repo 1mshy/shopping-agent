@@ -1,5 +1,5 @@
-# One file, add-ons as profiles (S§5.14). The `browser` and `searxng` profiles arrive in
-# Phases 6 and 2.
+# One file, add-ons as profiles (S§5.14). The `searxng` profile is below; the `browser` profile
+# arrives in Phase 6. The core works with every profile off.
 name: agentic-dasher
 
 services:
@@ -18,6 +18,75 @@ services:
       FETCH_DENY_CIDRS: ${FETCH_DENY_CIDRS:-}
     volumes:
       - data:/data
+    networks:
+      - default
+      - searxng
+
+  # Open-web search for discovery (S§3.1, S§5.3): `docker compose --profile searxng up -d`. The core
+  # reaches it at http://searxng:8080 on the `searxng` network, which only the core also joins, so a
+  # later add-on does not share it; it publishes no host port. Upstream image, pinned by tag and by
+  # its multi-arch index digest, both read from Docker Hub on 2026-12-07 (tag pushed 2026-12-06).
+  # Settings: addons/searxng/settings.yml, mounted read-only outside /etc/searxng, where the image's
+  # entrypoint writes a settings file of its own.
+  # The secret key only signs this instance's cookies: set SEARXNG_SECRET to keep one, else a random
+  # one is generated at every start, and the service refuses to start without one. None is
+  # committed. Hardened: it runs as the image's own `searxng` user (977; the image's default is
+  # root, and its entrypoint does not drop it), with no new privileges, no capability at all, a
+  # read-only root with tmpfs where the image writes, and bounded memory and processes. Started
+  # this way against the pinned image on 2026-12-08: healthy in 4 s, and 2 of 2 searches answered
+  # by both engines.
+  searxng:
+    profiles: [searxng]
+    image: searxng/searxng:2026.12.6-410179429@sha256:649ac027b32c7175cd21f7dfb52d2aac208a4366d8fdb5df9861320b8c377581
+    init: true
+    restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        SEARXNG_SECRET="$${SEARXNG_SECRET:-$$(head -c 32 /dev/urandom | base64 | tr -dc A-Za-z0-9)}"
+        if [ -z "$$SEARXNG_SECRET" ]; then
+          echo "searxng: no secret key (set SEARXNG_SECRET, or check head, base64 and tr in the image)" >&2
+          exit 1
+        fi
+        export SEARXNG_SECRET
+        exec /usr/local/searxng/entrypoint.sh
+    user: "977:977"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /etc/searxng:uid=977,gid=977,mode=0755
+      - /var/cache/searxng:uid=977,gid=977,mode=0755
+      - /tmp:size=64m
+    mem_limit: 512m
+    pids_limit: 256
+    networks:
+      - searxng
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+      SEARXNG_SETTINGS_PATH: /etc/searxng-dasher/settings.yml
+    volumes:
+      - ../addons/searxng/settings.yml:/etc/searxng-dasher/settings.yml:ro
+    expose:
+      - "8080"
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/searxng/.venv/bin/python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+networks:
+  # The search add-on's own network: the add-on and the core only. Not internal: SearXNG must reach
+  # the search engines.
+  searxng: {}
 
 volumes:
   data:

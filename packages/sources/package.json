@@ -13,8 +13,10 @@
   },
   "dependencies": {
     "@agentic-dasher/core": "workspace:*",
+    "@agentic-dasher/db": "workspace:*",
     "@agentic-dasher/fetch": "workspace:*",
     "@agentic-dasher/shared": "workspace:*",
+    "drizzle-orm": "1.0.0-rc.5",
     "parse5": "8.0.1"
   }
 }
