@@ -89,6 +89,11 @@ describe('extractJson', () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
+  it('never takes a value from inside a broken or too-deep one', () => {
+    expect(reason('{"a": {"b": 1}, oops}')).toBe('not_found');
+    expect(value('{"a": {"b": 1}, oops} then {"c": 2}')).toEqual({ c: 2 });
+  });
+
   it('finds nothing in invalid or unclosed JSON', () => {
     expect(reason('{"a": }')).toBe('not_found');
     expect(reason('{"a": 1')).toBe('not_found');

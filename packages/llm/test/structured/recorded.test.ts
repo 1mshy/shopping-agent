@@ -2,7 +2,14 @@
 // sends matches what was recorded as sent, and what came back reads as the value.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { askStructured, chooseRung, type Message, toolCall } from '../../src/index.ts';
+import {
+  askStructured,
+  chooseRung,
+  type Message,
+  toolCall,
+  type WireFailure,
+  type WireReply,
+} from '../../src/index.ts';
 import { fakeReply } from '../../src/testing.ts';
 import { caps, harness, MSG_FORMAT, MSG_TOOL_AUTO, MSG_TOOL_FORCED, step } from './helpers.ts';
 import { recorded } from './recorded.ts';
@@ -26,12 +33,12 @@ const COMPAT = caps({
 const dig = (v: unknown, ...path: string[]): unknown =>
   path.reduce<unknown>((at, k) => (at as Record<string, unknown> | undefined)?.[k], v);
 
-function stepOf(path: string) {
+function stepOf(path: string): {
+  body: Record<string, unknown>;
+  step: { reply: WireReply } | { failure: WireFailure };
+} {
   const r = recorded(path);
-  return {
-    body: r.body,
-    step: 'reply' in r.outcome ? { reply: r.outcome.reply } : { failure: r.outcome.failure },
-  };
+  return { body: r.body, step: r.outcome };
 }
 
 describe('recorded replies', () => {

@@ -31,45 +31,45 @@ function everyCombination(): Flags[] {
  * The table, row by row: the first row whose `yes` flags are all yes wins. Written out here as the
  * spec states it, not computed the way the implementation does.
  */
-type Row = { readonly when: readonly (typeof FLAGS)[number][]; readonly then: LadderRung };
+type Row = { readonly when: readonly (typeof FLAGS)[number][]; readonly gives: LadderRung };
 const CHAT_COMPLETIONS: readonly Row[] = [
   {
     when: ['supportsJsonSchema', 'supportsStrictMode'],
-    then: { rung: 'json_schema', strict: true, forced: false },
+    gives: { rung: 'json_schema', strict: true, forced: false },
   },
-  { when: ['supportsJsonObject'], then: { rung: 'json_object', strict: false, forced: false } },
+  { when: ['supportsJsonObject'], gives: { rung: 'json_object', strict: false, forced: false } },
   {
     when: ['supportsTools', 'supportsForcedToolChoice', 'supportsStrictMode'],
-    then: { rung: 'tool', strict: true, forced: true },
+    gives: { rung: 'tool', strict: true, forced: true },
   },
   {
     when: ['supportsTools', 'supportsForcedToolChoice'],
-    then: { rung: 'tool', strict: false, forced: true },
+    gives: { rung: 'tool', strict: false, forced: true },
   },
-  { when: [], then: { rung: 'text', strict: false, forced: false } },
+  { when: [], gives: { rung: 'text', strict: false, forced: false } },
 ];
 const MESSAGES: readonly Row[] = [
-  { when: ['supportsJsonSchema'], then: { rung: 'json_schema', strict: true, forced: false } },
+  { when: ['supportsJsonSchema'], gives: { rung: 'json_schema', strict: true, forced: false } },
   {
     when: ['supportsTools', 'supportsForcedToolChoice', 'supportsStrictMode'],
-    then: { rung: 'tool', strict: true, forced: true },
+    gives: { rung: 'tool', strict: true, forced: true },
   },
   {
     when: ['supportsTools', 'supportsForcedToolChoice'],
-    then: { rung: 'tool', strict: false, forced: true },
+    gives: { rung: 'tool', strict: false, forced: true },
   },
   {
     when: ['supportsTools', 'supportsStrictMode'],
-    then: { rung: 'tool', strict: true, forced: false },
+    gives: { rung: 'tool', strict: true, forced: false },
   },
-  { when: ['supportsTools'], then: { rung: 'tool', strict: false, forced: false } },
-  { when: [], then: { rung: 'text', strict: false, forced: false } },
+  { when: ['supportsTools'], gives: { rung: 'tool', strict: false, forced: false } },
+  { when: [], gives: { rung: 'text', strict: false, forced: false } },
 ];
 
 function expected(table: readonly Row[], flags: Flags): LadderRung {
   const row = table.find((r) => r.when.every((f) => flags[f] === 'yes'));
   if (row === undefined) throw new Error('the table has no default row');
-  return row.then;
+  return row.gives;
 }
 
 const TABLES: readonly [LlmWire, readonly Row[]][] = [

@@ -131,7 +131,7 @@ describe('exportSchema, not strict', () => {
     const schema = z.object({ a: z.string().min(1).optional(), b: z.record(z.string(), z.int()) });
     const s = sent(schema, false, false);
     expect(dig(s.schema, '$schema')).toBeUndefined();
-    expect(dig(s.schema, 'required')).toBeUndefined();
+    expect(dig(s.schema, 'required')).toEqual(['b']);
     expect(dig(s.schema, 'properties', 'a', 'minLength')).toBe(1);
     expect(s.relaxed).toEqual([]);
   });
