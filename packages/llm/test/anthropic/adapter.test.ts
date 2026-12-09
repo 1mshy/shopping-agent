@@ -2,7 +2,7 @@
 // evals/wire do not hold (a refusal, an error event mid-stream, a stream cut short, the deadline,
 // an abort, a 529 with retry-after, an echoed key), and the request it builds.
 import { type EndpointCapabilities, UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MESSAGES_USER_AGENT } from '../../src/anthropic/transport.ts';
 import {
   assertRequestRules,
@@ -447,7 +447,7 @@ describe('content', () => {
   });
 
   it('a content block of a type it does not know is kept opaque, as the wire sent it', async () => {
-    const block = { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} };
+    const block = { type: 'future_block', id: 'fb_0', name: 'something', input: {} };
     const fetch = scriptedFetch({
       chunks: [
         messageStart(),
@@ -1317,5 +1317,211 @@ describe('a redirect, on a scripted transport', () => {
     expect(JSON.stringify(failure)).not.toContain('elsewhere');
     expect(JSON.stringify(failure)).not.toContain('secret-sig');
     expect(fetch.seen).toHaveLength(1);
+  });
+});
+
+/** A stream of one block (`block`), its deltas, a stop reason and message_stop. */
+const oneBlockStream = (block: unknown, deltas: unknown[], stopReason = 'end_turn') => [
+  messageStart(),
+  sse('content_block_start', { type: 'content_block_start', index: 0, content_block: block }),
+  ...deltas.map((delta) =>
+    sse('content_block_delta', { type: 'content_block_delta', index: 0, delta }),
+  ),
+  sse('content_block_stop', { type: 'content_block_stop', index: 0 }),
+  messageDelta(stopReason),
+  messageStop(),
+];
+
+describe('deltas on a block of an unknown type', () => {
+  it('a <field>_delta is appended to a string field the block started with', async () => {
+    const fetch = scriptedFetch({
+      chunks: oneBlockStream({ type: 'future_block', id: 'fb', text: 'a' }, [
+        { type: 'text_delta', text: 'b' },
+        { type: 'text_delta', text: 'c' },
+      ]),
+    });
+    const [part] = replyOf(await run(fetch)).content;
+    if (part?.type !== 'opaque') throw new Error('opaque');
+    expect(opaqueData(part)).toEqual({ type: 'future_block', id: 'fb', text: 'abc' });
+  });
+
+  it.each([
+    [
+      'a delta whose type does not name the field',
+      { type: 'future_block', id: 'abc' },
+      { type: 'future_delta', id: 'def' },
+    ],
+    [
+      'a field the block never had',
+      { type: 'future_block' },
+      { type: 'future_delta', newfield: 'a' },
+    ],
+    ['a field it never had, named by the delta', { type: 'future_block' }, { type: 'note_delta', note: 'a' }],
+    ['a field that is not a string', { type: 'future_block', n: 1 }, { type: 'n_delta', n: '2' }],
+    [
+      'a delta with a field beside the named one',
+      { type: 'future_block', text: '' },
+      { type: 'text_delta', text: 'a', extra: 'b' },
+    ],
+    ['a non-string value', { type: 'future_block', text: '' }, { type: 'text_delta', text: 1 }],
+    ['the type field', { type: 'future_block' }, { type: 'type_delta', type: 'x' }],
+    [
+      'an inherited name',
+      { type: 'future_block' },
+      JSON.parse('{"type":"__proto___delta","__proto__":"x"}'),
+    ],
+  ])('%s is a problem, and nothing is sent back', async (_, block, delta) => {
+    const fetch = scriptedFetch({ chunks: oneBlockStream(block, [delta]) });
+    const failure = failureOf(await run(fetch));
+    expect(failure.kind).toBe('invalid_response');
+    expect(failure.message).toContain('delta');
+    expect(({} as Record<string, unknown>).x).toBeUndefined();
+  });
+});
+
+describe('server-side tool blocks', () => {
+  it.each([
+    'server_tool_use',
+    'mcp_tool_use',
+    'mcp_tool_result',
+    'web_search_tool_result',
+    'code_execution_tool_result',
+  ])('a %s block fails the call, naming its type', async (type) => {
+    const fetch = scriptedFetch({
+      chunks: oneBlockStream({ type, id: 'srv_1', name: 'web_search', input: {} }, []),
+    });
+    const failure = failureOf(await run(fetch));
+    expect(failure.kind).toBe('invalid_response');
+    expect(failure.message).toContain(type);
+  });
+
+  it('in a whole JSON message too', async () => {
+    const fetch = scriptedFetch({
+      headers: { 'content-type': 'application/json' },
+      chunks: [
+        JSON.stringify({
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-haiku-5-5',
+          content: [{ type: 'server_tool_use', id: 's', name: 'web_search', input: {} }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 3, output_tokens: 2 },
+        }),
+      ],
+    });
+    expect(failureOf(await run(fetch)).message).toContain('server_tool_use');
+  });
+
+  it('a tool_use stop with no tool call fails, with the usage seen', async () => {
+    const fetch = scriptedFetch({ chunks: completeStream('I will look that up.', 'tool_use') });
+    const failure = failureOf(await run(fetch));
+    expect(failure.kind).toBe('invalid_response');
+    expect(failure.message).toContain('tool_use');
+    expect(failure.usage?.['gen_ai.usage.output_tokens']).toBe(7);
+  });
+});
+
+describe('a capped message is well-formed', () => {
+  const errorBody = (message: string) => ({
+    status: 400,
+    headers: { 'content-type': 'application/json' },
+    chunks: [JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } })],
+  });
+
+  it('the cut never splits a surrogate pair', async () => {
+    const failure = failureOf(await run(scriptedFetch(errorBody(`${'x'.repeat(499)}😀tail`))));
+    expect(failure.message).toBe(`${'x'.repeat(499)}…`);
+    expect(failure.message?.isWellFormed()).toBe(true);
+  });
+
+  it('a pair just inside the cap is kept whole', async () => {
+    const failure = failureOf(await run(scriptedFetch(errorBody(`${'x'.repeat(498)}😀tail`))));
+    expect(failure.message).toBe(`${'x'.repeat(498)}😀…`);
+  });
+
+  it('a lone surrogate from the provider is replaced', async () => {
+    const failure = failureOf(await run(scriptedFetch(errorBody('bad \ud800 text'))));
+    expect(failure.message).toBe('bad � text');
+  });
+});
+
+describe('a huge error body', () => {
+  /** A 400 whose body is `total` bytes, the key near its start; counts the bytes read. */
+  function hugeErrorFetch(total: number) {
+    let read = 0;
+    const encoder = new TextEncoder();
+    const head = encoder.encode(`{"type":"error","error":{"message":"bad key ${KEY} `);
+    const filler = encoder.encode('y'.repeat(16 * 1024));
+    const fetch = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              if (read >= total) return controller.close();
+              const chunk = read === 0 ? head : filler;
+              read += chunk.length;
+              controller.enqueue(chunk);
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      );
+    return Object.assign(fetch, { seen: [], read: () => read });
+  }
+
+  it('is read to 64 KiB at most, and its message is scrubbed and capped', async () => {
+    const fetch = hugeErrorFetch(5 * 1024 * 1024);
+    const failure = failureOf(await run(fetch));
+    expect(failure.kind).toBe('bad_request');
+    expect(fetch.read()).toBeLessThanOrEqual(64 * 1024 + 16 * 1024);
+    expect(failure.message?.length).toBeLessThanOrEqual(501);
+    expect(failure.message).toContain('bad key [REDACTED]');
+    expect(failure.message).not.toContain(KEY.slice(10, 20));
+  });
+
+  it('is scrubbed only up to the cap and the key length', async () => {
+    const scrub = vi.spyOn(EndpointKey.prototype, 'scrub');
+    try {
+      failureOf(await run(hugeErrorFetch(1024 * 1024)));
+      const lengths = scrub.mock.calls.map(([text]) => text.length);
+      expect(lengths.length).toBeGreaterThan(0);
+      expect(Math.max(...lengths)).toBeLessThanOrEqual(500 + KEY.length);
+    } finally {
+      scrub.mockRestore();
+    }
+  });
+});
+
+describe('a key a header cannot carry', () => {
+  it.each([
+    ['a CR LF', 'sk-ant-abcdefgh\r\nX-Evil: 1'],
+    ['a control character', 'sk-ant-abc\u0007defgh'],
+    ['a non-ASCII character', 'sk-ant-ключ-abcdefgh'],
+    ['a leading space', ' sk-ant-abcdefgh'],
+    ['a tab', 'sk-ant-abc\tdefgh'],
+    ['nothing', ''],
+  ])('holding %s fails auth before anything is sent', async (_, key) => {
+    const fetch = scriptedFetch({ chunks: completeStream('must not be asked for') });
+    const failure = failureOf(await run(fetch, request(), endpoint({ key: new EndpointKey(key) })));
+    expect(failure).toMatchObject({ kind: 'auth', retryable: false, status: null });
+    expect(failure.message).toMatch(/key/);
+    if (key.length > 0) expect(failure.message).not.toContain('abcdefgh');
+    expect(fetch.seen).toHaveLength(0);
+    const probe = await new MessagesAdapter({ fetch }).getModel(
+      endpoint({ key: new EndpointKey(key) }),
+      { signal: new AbortController().signal, deadlineAt: Date.now() + 5_000 },
+    );
+    expect(probe.ok ? null : probe.failure.kind).toBe('auth');
+    expect(fetch.seen).toHaveLength(0);
+  });
+
+  it('says what is wrong without the key', async () => {
+    const fetch = scriptedFetch();
+    const failure = failureOf(
+      await run(fetch, request(), endpoint({ key: new EndpointKey('sk-ant-abc\r\ndefgh') })),
+    );
+    expect(failure.message).toBe('the endpoint key holds characters a header cannot carry');
   });
 });

@@ -178,4 +178,50 @@ describe('a redirect is never followed', () => {
     expect(hits).toHaveLength(1);
     expectRedirectFailure(failure, 307);
   });
+
+  it.each(
+    routes.flatMap((route) => [300, 304, 305, 306, 399].map((status) => [route, status] as const)),
+  )('%s answered %i: refused like any redirect, not retried', async (route, status) => {
+    const other = await otherHost();
+    const first = await redirecting(status, (path) => `http://127.0.0.1:${other.port}${path}`);
+    const failure = await send(route, first.port);
+    expect(other.received).toEqual([]);
+    expect(first.hits).toHaveLength(1);
+    expectRedirectFailure(failure, status);
+  });
+
+  it('a 302 with no Location is refused the same way', async () => {
+    const port = await listen((req, res) => {
+      req.resume();
+      res.writeHead(302);
+      res.end();
+    });
+    expectRedirectFailure(await send('messages', port), 302);
+  });
+
+  it('a redirect on the second page of the model list reaches nobody', async () => {
+    const other = await otherHost();
+    const hits: string[] = [];
+    const port = await listen((req, res) => {
+      hits.push(req.url ?? '');
+      req.resume();
+      if ((req.url ?? '').includes('after_id')) {
+        res.writeHead(307, { location: `http://127.0.0.1:${other.port}/v1/models?after_id=m1` });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          data: [{ id: 'm1', type: 'model' }],
+          has_more: true,
+          first_id: 'm1',
+          last_id: 'm1',
+        }),
+      );
+    });
+    expectRedirectFailure(await send('models.list', port), 307);
+    expect(hits).toHaveLength(2);
+    expect(other.received).toEqual([]);
+  });
 });

@@ -456,17 +456,49 @@ describe('scrub ignores case', () => {
     expect(key.scrub(`masked sk-...${echoed.slice(-4)}`)).toBe(`masked sk-...${echoed.slice(-4)}`);
   });
 
-  it('catches a short key as a whole word in any case, and still not inside a longer word', () => {
-    const short = new EndpointKey('abc123');
-    expect(short.scrub('key ABC123 was refused')).toBe('key [REDACTED] was refused');
-    expect(short.scrub('aBc123aBC123')).toBe('[REDACTED]');
-    expect(short.scrub('XABC123 ABC1234')).toBe('XABC123 ABC1234');
-  });
-
   it('keeps the rest of the text as it was', () => {
     expect(key.scrub(`Bad Key ${secret.toUpperCase()} – Ünïcode İ stays`)).toBe(
       'Bad Key [REDACTED] – Ünïcode İ stays',
     );
+  });
+});
+
+describe('a key shorter than 8 characters is scrubbed by exact case only', () => {
+  it('so ordinary words that differ in case are kept', () => {
+    expect(new EndpointKey('is').scrub('This IS what it is. Is it?')).toBe(
+      'This IS what it [REDACTED]. Is it?',
+    );
+    expect(new EndpointKey('a').scrub('a cat, A dog')).toBe('[REDACTED] cat, A dog');
+    const short = new EndpointKey('abc123');
+    expect(short.scrub('key abc123 and ABC123')).toBe('key [REDACTED] and ABC123');
+  });
+
+  it('at the boundary: 7 characters by exact case, 8 in any case', () => {
+    expect(new EndpointKey('abcd123').scrub('x ABCD123 abcd123')).toBe('x ABCD123 [REDACTED]');
+    expect(new EndpointKey('abcd1234').scrub('x ABCD1234 abcd1234')).toBe(
+      'x [REDACTED] [REDACTED]',
+    );
+  });
+});
+
+describe('scrub never splits a surrogate pair', () => {
+  it('hides the whole character where a run of the key ends inside one', () => {
+    // The run `abcdefg\ud83d` of the key matches the first half of 😁 (😁).
+    const out = new EndpointKey('abcdefg😀hij').scrub('got abcdefg😁 ok');
+    expect(out).toBe('got [REDACTED] ok');
+    expect(out.isWellFormed()).toBe(true);
+  });
+
+  it('hides the whole character where a run of the key starts inside one', () => {
+    // The run `\ude00abcdefg` of the key matches the second half of 🈀 (🈀).
+    const out = new EndpointKey('xyz😀abcdefgh').scrub('got 🈀abcdefg ok');
+    expect(out).toBe('got [REDACTED] ok');
+    expect(out.isWellFormed()).toBe(true);
+  });
+
+  it('keeps an emoji next to a scrubbed key whole', () => {
+    const secret = 'sk-test-0123456789abcdefABCDEF';
+    expect(new EndpointKey(secret).scrub(`😀${secret}😀`)).toBe('😀[REDACTED]😀');
   });
 });
 
