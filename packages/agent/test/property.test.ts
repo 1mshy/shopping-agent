@@ -99,13 +99,15 @@ const PRICE_CHOICES: readonly (EndpointPrices | null)[] = [
 
 /** An output count: mostly within the request's cap, sometimes past it (a provider that overran). */
 function outputCount(g: Generator, maxOut: number): number {
-  return g.next() < 0.12 ? g.int(maxOut + 1, maxOut * 3) : g.int(0, maxOut);
+  // Far past it at times, so the settled cost passes the reservation and the cap.
+  return g.next() < 0.12 ? g.int(maxOut + 1, g.pick([maxOut * 3, 30_000])) : g.int(0, maxOut);
 }
 
 function randomScript(g: Generator, knownCost: boolean, maxOut: number, tools: boolean) {
   const steps: FakeStep[] = [];
   for (let i = 0; i < 40; i++) {
-    const delayMs = g.pick([0, 0, 100, 2000, 9000]);
+    // 60 s is a black-holed endpoint: some deadline or per-call limit cuts it.
+    const delayMs = g.pick([0, 0, 100, 2000, 9000, 9000, 60_000]);
     const input = g.int(1, 100);
     const u = knownCost || g.next() < 0.7 ? usage(input, outputCount(g, maxOut)) : usage(null, 5);
     const roll = g.next();
@@ -151,29 +153,44 @@ function randomScript(g: Generator, knownCost: boolean, maxOut: number, tools: b
   return steps;
 }
 
-/** The adapter, recording when each call started on the fake clock. */
-function timed(fake: FakeAdapter): { adapter: WireAdapter; starts: number[] } {
+/**
+ * The adapter, recording when each call started on the fake clock. Some runs get an adapter that
+ * reports a cancel as another kind (a network error, a timeout), as a real one may.
+ */
+function timed(
+  g: Generator,
+  fake: FakeAdapter,
+): { adapter: WireAdapter; starts: number[]; abortAs: WireFailureKind } {
   const starts: number[] = [];
+  const abortAs = g.pick(['aborted', 'aborted', 'network', 'timeout'] as const);
   const adapter: WireAdapter = {
     wire: fake.wire,
-    call: (endpoint, request) => {
+    call: async (endpoint, request) => {
       starts.push(Date.now());
-      return fake.call(endpoint, request);
+      const result = await fake.call(endpoint, request);
+      if (!result.ok && result.failure.kind === 'aborted' && request.signal.aborted) {
+        return { ok: false, failure: wireFailure(abortAs) };
+      }
+      return result;
     },
   };
-  return { adapter, starts };
+  return { adapter, starts, abortAs };
 }
 
-/** Arms a cancel 5 ms past a multiple of 10 ms (see the top of this file); records when it fired. */
+/**
+ * Arms a cancel 5 ms past a multiple of 10 ms (see the top of this file), early in the run more
+ * often than not; records when it fired.
+ */
 function maybeCancel(g: Generator, controller: AbortController, maxMs: number) {
   const fired: { at: number | null } = { at: null };
-  if (g.next() < 0.3) {
+  if (g.next() < 0.35) {
+    const within = g.pick([3000, 10_000, maxMs]);
     setTimeout(
       () => {
         fired.at = Date.now();
         controller.abort();
       },
-      g.int(0, maxMs / 10) * 10 + 5,
+      g.int(0, within / 10) * 10 + 5,
     );
   }
   return fired;
@@ -308,6 +325,18 @@ function checkCommon(
     if (!overran) expect(cost).toBeLessThanOrEqual(cap);
     if (cost > cap) expect(totals.budgetHits).toContain('spend');
   }
+  // A spend hit is recorded as the money passes the cap, not only when a later call is refused:
+  // by the time the calls ended so far have settled more than the cap, the hit is in the events.
+  if (calls.every((e) => e.cost.source !== 'none' && e.cost.currency === 'USD')) {
+    let settled = 0;
+    for (const e of calls) {
+      settled += e.cost.source === 'none' ? 0 : e.cost.amountNanos;
+      if (settled <= cap) continue;
+      const before = events.slice(0, events.indexOf(e));
+      expect(before.some((x) => x.type === 'budget_hit' && x.budget === 'spend')).toBe(true);
+      break;
+    }
+  }
   if (pricesKnown) {
     // Attempts settle at their reservation at most (unless the reply overran), never at zero.
     for (const e of calls) {
@@ -316,7 +345,8 @@ function checkCommon(
         if (a.reservation.source === 'none' || a.cost.source === 'none') continue;
         expect(a.cost.amountNanos).toBeGreaterThan(0);
         const out = a.reply?.usage['gen_ai.usage.output_tokens'] ?? 0;
-        if (out <= maxOut) expect(a.cost.amountNanos).toBeLessThanOrEqual(a.reservation.amountNanos);
+        if (out <= maxOut)
+          expect(a.cost.amountNanos).toBeLessThanOrEqual(a.reservation.amountNanos);
       }
     }
   }
@@ -347,7 +377,7 @@ describe('invariants over random loop runs', () => {
     const knownCost = g.next() < 0.6;
     const maxOutputTokens = g.int(20, 400);
     const fake = new FakeAdapter(randomScript(g, knownCost, maxOutputTokens, true));
-    const { adapter, starts } = timed(fake);
+    const { adapter, starts } = timed(g, fake);
     const base = endpointFor(fake, {
       prices: g.pick(PRICE_CHOICES),
       capabilities: { supportsToolChoiceNone: g.pick(['yes', 'no', 'unknown'] as const) },
@@ -415,7 +445,9 @@ describe('invariants over random loop runs', () => {
     expect(forced.length).toBeLessThanOrEqual(1);
     if (finals.length === 1) {
       expect(calls.at(-1)?.final).toBe(true);
-      expect(events.indexOf(forced[0] as RunEvent)).toBeLessThan(events.indexOf(finals[0] as RunEvent));
+      expect(events.indexOf(forced[0] as RunEvent)).toBeLessThan(
+        events.indexOf(finals[0] as RunEvent),
+      );
     }
     // After a turns or deadline stop the final call is made, unless the run was cancelled, the
     // endpoint was open, or the money left could not cover it (a spend hit then says why).
@@ -450,7 +482,7 @@ describe('invariants over random concurrent single calls', () => {
     const knownCost = g.next() < 0.6;
     const maxOutputTokens = g.int(20, 400);
     const fake = new FakeAdapter(randomScript(g, knownCost, maxOutputTokens, false));
-    const { adapter, starts } = timed(fake);
+    const { adapter, starts } = timed(g, fake);
     const base = endpointFor(fake, { role: 'judge', prices: g.pick(PRICE_CHOICES) });
     const endpoint = { ...base, adapter };
     endpoint.breaker.open = g.next() < 0.03;

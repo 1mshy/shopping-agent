@@ -116,7 +116,12 @@ describe('the endpoint key', () => {
 
   it('is scrubbed from a tool result before the model, an event or the record sees it', async () => {
     const nested = defineTool({
-      definition: { name: 'nested', description: 'x', inputSchema: { type: 'object' }, strict: false },
+      definition: {
+        name: 'nested',
+        description: 'x',
+        inputSchema: { type: 'object' },
+        strict: false,
+      },
       schema: z.object({}),
       execute: () => {
         throw new Error(`an inner model call failed for key ${secret}`);

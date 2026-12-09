@@ -224,31 +224,30 @@ describe('the breaker', () => {
     expect(endpoint.breaker.log).toEqual([]);
   });
 
-  it.each([
-    'network',
-    'timeout',
-    'server_error',
-  ] as const)('hears nothing of a cancelled call an adapter ended as %s', async (kind) => {
-    const controller = new AbortController();
-    // An adapter that reports the abort as something else.
-    const adapter: WireAdapter = {
-      wire: 'chat_completions',
-      call: (_endpoint, request) =>
-        new Promise((resolve) => {
-          request.signal.addEventListener('abort', () =>
-            resolve({ ok: false, failure: wireFailure(kind) }),
-          );
-        }),
-    };
-    const endpoint = { ...endpointFor(new FakeAdapter()), adapter };
-    const pending = runAgent(agentOptions(endpoint, { signal: controller.signal }));
-    await vi.advanceTimersByTimeAsync(30_000);
-    controller.abort();
-    const result = await drive(pending);
-    expect(result.status).toBe('cancelled');
-    expect(eventsOf(result.events, 'model_call')[0]?.failure?.kind).toBe(kind);
-    expect(endpoint.breaker.log).toEqual([]);
-  });
+  it.each(['network', 'timeout', 'server_error'] as const)(
+    'hears nothing of a cancelled call an adapter ended as %s',
+    async (kind) => {
+      const controller = new AbortController();
+      // An adapter that reports the abort as something else.
+      const adapter: WireAdapter = {
+        wire: 'chat_completions',
+        call: (_endpoint, request) =>
+          new Promise((resolve) => {
+            request.signal.addEventListener('abort', () =>
+              resolve({ ok: false, failure: wireFailure(kind) }),
+            );
+          }),
+      };
+      const endpoint = { ...endpointFor(new FakeAdapter()), adapter };
+      const pending = runAgent(agentOptions(endpoint, { signal: controller.signal }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      controller.abort();
+      const result = await drive(pending);
+      expect(result.status).toBe('cancelled');
+      expect(eventsOf(result.events, 'model_call')[0]?.failure?.kind).toBe(kind);
+      expect(endpoint.breaker.log).toEqual([]);
+    },
+  );
 
   it('hears nothing of calls the run deadline cut, however many', async () => {
     const fake = new FakeAdapter([
@@ -266,6 +265,17 @@ describe('the breaker', () => {
       { kind: 'budget', budget: 'deadline' },
       { kind: 'budget', budget: 'deadline' },
     ]);
+    expect(endpoint.breaker.log).toEqual([]);
+  });
+
+  it('hears nothing of a call that ended as the run deadline, however long it ran', async () => {
+    const fake = new FakeAdapter([{ reply: fakeReply('never'), delayMs: 60_000 }]);
+    const endpoint = endpointFor(fake, { role: 'judge' });
+    const run = startRun({ type: 'fast_search', budget: budget({ deadlineMs: 30_000 }) });
+    const result = await drive(run.call(callSpec(endpoint)));
+    run.end('completed');
+    expect(result).toEqual({ kind: 'budget', budget: 'deadline' });
+    expect(Date.now() - T0).toBe(30_000);
     expect(endpoint.breaker.log).toEqual([]);
   });
 

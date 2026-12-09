@@ -1,8 +1,12 @@
 // The run loop (S§5.7): model call, tools, repeat until the model answers or something stops it.
 // A budget, three invalid calls or three identical calls stop it mid-task: the loop then makes one
-// tool-less final call where turns, time and money allow it, and otherwise (or when that call
-// comes back empty, refused, cut or failed) ends with the caller's deterministic finisher. Hitting
-// a budget is not a failure: the run completes with its hits listed.
+// tool-less final call and, when that call cannot be made or comes back empty, refused, cut or
+// failed, ends with the caller's deterministic finisher. The loop keeps what that call needs: the
+// last turn (with one turn left the next call is the final call), the last `finalCallMs` of the
+// deadline (normal calls and tools work to the deadline less that slice), and, before each normal
+// call, money for a final call on the transcript so far. The finisher runs alone when the run was
+// cancelled, the endpoint's breaker is open, or the transcript grew past what the money left
+// covers. Hitting a budget is not a failure: the run completes with its hits listed.
 import {
   type JsonObject,
   type Message,
@@ -101,6 +105,12 @@ export interface AgentOptions<F> extends RunOptions {
   readonly maxOutputTokens: number;
   /** The final call's output cap; the normal one when absent. */
   readonly finalMaxOutputTokens?: number;
+  /**
+   * The end of the deadline kept for the final call: normal calls and tools work to `deadlineAt -
+   * finalCallMs`. A whole number of milliseconds below the deadline; default
+   * `Math.min(15_000, Math.floor(deadlineMs / 5))`.
+   */
+  readonly finalCallMs?: number;
   readonly cachePrefix?: boolean;
   /** A pure function from run state to the result, for every way the model does not answer. */
   readonly finisher: (state: FinisherState) => F;
@@ -173,6 +183,19 @@ export async function runAgent<F>(options: AgentOptions<F>): Promise<AgentResult
   const definitions: readonly ToolDefinition[] = structuredClone(
     [...tools.values()].map((t) => t.definition),
   );
+  const deadlineMs = options.budget?.deadlineMs;
+  const finalCallMs = options.finalCallMs;
+  if (
+    finalCallMs !== undefined &&
+    !(
+      Number.isSafeInteger(finalCallMs) &&
+      finalCallMs >= 0 &&
+      typeof deadlineMs === 'number' &&
+      finalCallMs < deadlineMs
+    )
+  ) {
+    throw new Error('runAgent: finalCallMs is a whole number of milliseconds below the deadline');
+  }
   const endpoint = { ...options.endpoint };
   const run = startRun(options);
   const loop = new Loop(run, options, endpoint, tools, definitions);
@@ -196,6 +219,8 @@ class Loop<F> {
   readonly #repeats = new Map<string, number>();
   #invalid = 0;
   #lastReply: WireReply | null = null;
+  /** What normal calls and tools work to: the run's deadline less the final call's slice. */
+  readonly #workDeadline: number;
 
   constructor(
     run: Run,
@@ -211,11 +236,28 @@ class Loop<F> {
     this.#tools = tools;
     this.#definitions = definitions;
     this.#transcript = [...options.messages];
+    const slice = options.finalCallMs ?? Math.min(15_000, Math.floor(run.budget.deadlineMs / 5));
+    this.#workDeadline = run.deadlineAt - slice;
   }
 
   async run(): Promise<AgentResult<F>> {
     for (;;) {
-      const result = await this.#run.callModel(this.#spec(false), false);
+      if (this.#run.cancelled) return this.#finish({ kind: 'cancelled' }, 'not_attempted');
+      // What is left of time and turns is kept for the final call.
+      if (this.#run.clock.now() >= this.#workDeadline) {
+        this.#run.recordHit('deadline');
+        return this.#forcedFinish({ kind: 'budget', budget: 'deadline' });
+      }
+      if (this.#run.turns + 1 >= this.#run.budget.maxTurns) {
+        this.#run.recordHit('turns');
+        return this.#forcedFinish({ kind: 'budget', budget: 'turns' });
+      }
+      const messages = this.#messages();
+      const result = await this.#run.callModel(this.#spec(false, messages), {
+        final: false,
+        deadlineAt: this.#workDeadline,
+        keepFor: this.#spec(true, messages),
+      });
       switch (result.kind) {
         case 'cancelled':
           return this.#finish({ kind: 'cancelled' }, 'not_attempted');
@@ -243,9 +285,9 @@ class Loop<F> {
           return this.#finish({ kind: 'truncated' }, 'not_attempted');
         }
         case 'end_turn':
-          return this.#answer(reply, false);
+          return this.#answerOrEmpty(reply, calls);
         case 'tool_use': {
-          if (calls.length === 0) return this.#answer(reply, false);
+          if (calls.length === 0) return this.#answerOrEmpty(reply, calls);
           const stop = await this.#runTools(calls);
           if (this.#run.cancelled) return this.#finish({ kind: 'cancelled' }, 'not_attempted');
           const { reason: _, ...state } = this.#state({ kind: 'finished' });
@@ -258,13 +300,24 @@ class Loop<F> {
     }
   }
 
-  #spec(final: boolean): CallSpec {
+  /** The messages to send: the transcript through `transformContext`, as a copy either way. */
+  #messages(): readonly Message[] {
+    // Neither the hook nor an adapter can touch the transcript kept here.
+    const hook = this.#options.transformContext;
+    return hook ? hook([...this.#transcript]) : [...this.#transcript];
+  }
+
+  /**
+   * A call on `messages`. The final call offers no tool: `tool_choice: none` with the tools kept
+   * where the endpoint is known to accept it, else no tools at all. A transcript that holds tool
+   * calls and results with no tools offered is valid on the Messages wire: checked live on
+   * 2026-12-08 against `claude-haiku-5-5`, one request each with no `tools` field, with `tools: []`
+   * and with tools and `tool_choice: none`, all three 200 with a text answer (n = 1 per shape, one
+   * model). Other wires and models are not checked.
+   */
+  #spec(final: boolean, messages: readonly Message[] = this.#messages()): CallSpec {
     const o = this.#options;
     const choiceNone = this.#endpoint.endpoint.capabilities.supportsToolChoiceNone === 'yes';
-    // A copy either way: neither the hook nor an adapter can touch the transcript kept here.
-    const messages = o.transformContext
-      ? o.transformContext([...this.#transcript])
-      : [...this.#transcript];
     return {
       endpoint: this.#endpoint,
       promptVersion: o.promptVersion,
@@ -287,11 +340,15 @@ class Loop<F> {
 
   async #forcedFinish(reason: FinishReason): Promise<AgentResult<F>> {
     this.#run.emit({ type: 'forced_finish', at: this.#run.clock.now(), reason });
-    const result = await this.#run.callModel(this.#spec(true), true);
+    const turns = this.#run.turns;
+    // Up to the run's own deadline: the slice kept for it is this call's.
+    const result = await this.#run.callModel(this.#spec(true), { final: true });
     switch (result.kind) {
       case 'cancelled':
         return this.#finish({ kind: 'cancelled' }, 'not_attempted');
       case 'budget':
+        // Sent and cut at the deadline is a failed call; refused before it was sent, not allowed.
+        return this.#finish(reason, this.#run.turns > turns ? 'failed' : 'not_allowed');
       case 'breaker_open':
         return this.#finish(reason, 'not_allowed');
       case 'failed':
@@ -340,6 +397,18 @@ class Loop<F> {
 
   #answer(reply: WireReply, forced: boolean): AgentResult<F> {
     return this.#result(this.#run.end('completed', 'answer'), { kind: 'answer', reply, forced });
+  }
+
+  /**
+   * A normal call's reply with no tool call to run: the answer, unless it holds no text. An empty
+   * reply is no answer, and it ends through the finisher with no final call: the model was just
+   * asked and said nothing.
+   */
+  #answerOrEmpty(reply: WireReply, calls: readonly ToolCallPart[]): AgentResult<F> {
+    if (calls.length === 0 && textOf(reply.content).trim() === '') {
+      return this.#finish({ kind: 'empty_reply' }, 'not_attempted');
+    }
+    return this.#answer(reply, false);
   }
 
   #refusal(category: string | null, explanation: string | null): AgentResult<F> {
@@ -456,13 +525,17 @@ class Loop<F> {
     return null;
   }
 
-  /** Runs one tool against the run's cancel and deadline; never throws. */
+  /**
+   * Runs one tool against the run's cancel and the deadline tools work to; never throws. What it
+   * returns or throws is scrubbed of the endpoint's key before the model, an event or the record
+   * sees it (a tool that makes model calls of its own may carry the same key).
+   */
   async #execute(p: Planned): Promise<ToolCallRecord> {
     const run = this.#run;
     const startedAt = run.clock.now();
     run.emit({ type: 'step_started', at: startedAt, index: p.index, operation: 'execute_tool' });
     if (run.cancelled) return this.#record(p.index, p.call, CANCELLED, null, false, startedAt);
-    const timeLeftMs = run.timeLeft();
+    const timeLeftMs = Math.max(0, this.#workDeadline - run.clock.now());
     if (timeLeftMs <= 0) return this.#record(p.index, p.call, DEADLINE, null, false, startedAt);
     const controller = new AbortController();
     const stopWaiting = new AbortController();
@@ -496,6 +569,8 @@ class Loop<F> {
     const result = await Promise.race([work, cancelled, deadline]);
     stopWaiting.abort();
     run.signal.removeEventListener('abort', onAbort);
-    return this.#record(p.index, p.call, result, null, true, startedAt);
+    const key = this.#endpoint.endpoint.key;
+    const content = key === null ? result.content : key.scrub(result.content);
+    return this.#record(p.index, p.call, { ...result, content }, null, true, startedAt);
   }
 }

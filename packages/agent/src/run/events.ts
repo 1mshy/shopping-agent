@@ -63,7 +63,10 @@ export interface ModelCallEvent {
   readonly reply: WireReply | null;
   /** The last attempt's failure, or null when it replied. */
   readonly failure: WireFailure | null;
-  /** The sum over attempts that reported usage; all null when none did. */
+  /**
+   * The sum over the attempts: a reply's usage always counts (a count it did not report makes the
+   * sum's null), a failed attempt's only when it saw some. All null when nothing counted.
+   */
   readonly usage: Usage;
   /** The sum of what every attempt settled at; `none` when any is unknown. */
   readonly cost: RunCost;
@@ -94,9 +97,13 @@ export interface BudgetHitEvent {
 }
 
 /**
- * The money cap cannot be guaranteed: the endpoint has no prices to reserve on (`no_prices`), its
- * prices are in another currency than the cap (`currency_mismatch`), or a call's cost came back
- * unknown (`cost_unknown`), so the run's recorded cost is unknown. Each reason at most once a run.
+ * The money cap cannot be guaranteed. `no_prices`: the endpoint has no prices, or no input or no
+ * output price, so a call's worst case is unknown and nothing is reserved for it; the cap then
+ * stops calls only on costs that come back known (the provider's figure, or usage the prices can
+ * cost), since an unknown cost books nothing, and is otherwise not enforced at all.
+ * `currency_mismatch`: its prices are in another currency than the cap, and nothing is booked.
+ * `cost_unknown`: a call's cost came back unknown, so the run's recorded cost is unknown. Each
+ * reason at most once a run.
  */
 export interface MoneyCapUnenforcedEvent {
   readonly type: 'money_cap_unenforced';
@@ -112,6 +119,8 @@ export type FinishReason =
   | { readonly kind: 'invalid_calls' }
   | { readonly kind: 'repeated_call' }
   | { readonly kind: 'truncated' }
+  /** A normal call came back with no text and no tool call: no answer, and no final call either. */
+  | { readonly kind: 'empty_reply' }
   | { readonly kind: 'refusal' }
   | { readonly kind: 'model_failed'; readonly failure: WireFailure['kind'] }
   | { readonly kind: 'breaker_open' }

@@ -72,9 +72,19 @@ export class SpendLedger {
     return true;
   }
 
+  /** Whether `nanos` more would fit under the cap now; holds nothing. */
+  fits(nanos: number): boolean {
+    return this.#settled + this.#reserved + nanos <= this.limit.amountNanos;
+  }
+
   /** For a call that cannot reserve (no prices to bound it): true while the cap is not reached. */
   hasRoom(): boolean {
     return this.#settled + this.#reserved < this.limit.amountNanos;
+  }
+
+  /** Whether what is settled has passed the cap (a reply billed beyond its reservation). */
+  get overspent(): boolean {
+    return this.#settled > this.limit.amountNanos;
   }
 
   /** Releases a reservation (0 for none) and books what the call settled at. */
@@ -89,22 +99,42 @@ export const ZERO_USAGE: Usage = Object.fromEntries(USAGE_KEYS.map((k) => [k, 0]
 /** Usage with every count unreported. */
 export const NULL_USAGE: Usage = Object.fromEntries(USAGE_KEYS.map((k) => [k, null])) as Usage;
 
+/** Whether a usage reports no count at all. */
+export function isUnreported(usage: Usage): boolean {
+  return USAGE_KEYS.every((k) => usage[k] === null);
+}
+
 /**
- * The sum of two usages; null while nothing has been added. A usage with every count null (a failed
- * attempt that saw none, a call with no reported usage) adds nothing. Otherwise a count is null when
- * either side did not report it, so a total is never a partial sum passed off as whole (null is
- * "not reported", never zero).
+ * The sum of two usages; null while nothing has been added (`b` null adds nothing). A count is
+ * null when either side did not report it, so a total is never a partial sum passed off as whole
+ * (null is "not reported", never zero). What counts is the caller's: a reply's usage always does,
+ * even with every count unreported; a failed attempt's only when it saw some (`attemptUsage`).
  */
 export function addUsage(a: Usage | null, b: Usage | null): Usage | null {
-  if (b === null || USAGE_KEYS.every((k) => b[k] === null)) return a;
+  if (b === null) return a;
   if (a === null) return b;
   const sum = (x: number | null, y: number | null) => (x === null || y === null ? null : x + y);
   return Object.fromEntries(USAGE_KEYS.map((k) => [k, sum(a[k], b[k])])) as Usage;
 }
 
+/**
+ * What an attempt adds to its step's usage: a reply's usage, whatever it reports; a failure's
+ * usage when it saw some; nothing for a failure that saw none (it read and wrote nothing known).
+ */
+export function attemptUsage(
+  reply: { readonly usage: Usage } | null,
+  failure: { readonly usage: Usage | null } | null,
+): Usage | null {
+  if (reply !== null) return reply.usage;
+  const seen = failure?.usage ?? null;
+  return seen === null || isUnreported(seen) ? null : seen;
+}
+
 export interface StepSums {
   readonly usage: Usage;
   readonly cost: RunCost;
+  /** The step's reply, null when it failed: a failed step with no usage adds nothing to the run. */
+  readonly reply: object | null;
 }
 
 export interface RunSums {
@@ -115,9 +145,11 @@ export interface RunSums {
 }
 
 /**
- * A run's totals from its model calls: one turn each; usage summed (zero with no call); cost summed
- * in the spend currency, `none` when any cost is unknown or in another currency, and known zero with
- * no call; the hits as recorded, less `spend` where the cost is unknown (S§4.4).
+ * A run's totals from its model calls: one turn each; usage summed (zero with no call; a count null
+ * where a step that replied did not report it; a step that failed having seen no usage adds
+ * nothing); cost summed in the spend currency, `none` when any cost is unknown or in another
+ * currency, and known zero with no call; the hits as recorded, less `spend` where the cost is
+ * unknown (S§4.4).
  */
 export function runSums(
   steps: readonly StepSums[],
@@ -127,7 +159,7 @@ export function runSums(
   let usage: Usage | null = null;
   let cost: RunCost | null = null;
   for (const s of steps) {
-    usage = addUsage(usage, s.usage);
+    if (s.reply !== null || !isUnreported(s.usage)) usage = addUsage(usage, s.usage);
     cost = addCost(cost, s.cost);
   }
   let total: RunCost = cost ?? { source: 'settings', amountNanos: 0, currency: spend.currency };

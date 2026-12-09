@@ -6,9 +6,12 @@ import { Refusal } from '@agentic-dasher/shared';
 import type { z } from 'zod';
 
 export interface ToolContext {
-  /** Aborts when the run is cancelled or reaches its deadline. */
+  /**
+   * Aborts when the run is cancelled or reaches the deadline tools work to: the run's, less the
+   * slice the loop keeps for its final call.
+   */
   readonly signal: AbortSignal;
-  /** Milliseconds left before the run's deadline when the tool started. */
+  /** Milliseconds left before the deadline tools work to when the tool started. */
   readonly timeLeftMs: number;
   readonly callId: string;
 }

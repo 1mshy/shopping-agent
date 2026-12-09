@@ -117,21 +117,27 @@ describe('stop outcomes', () => {
   it.each([
     ['an end_turn with no text', fakeReply('')],
     ['an end_turn with only blanks', fakeReply(' \n\t ')],
-    ['an end_turn with only an opaque part', fakeReply([opaquePart('chat_completions', 'fake-model', { r: 1 })])],
+    [
+      'an end_turn with only an opaque part',
+      fakeReply([opaquePart('chat_completions', 'fake-model', { r: 1 })]),
+    ],
     ['a tool_use stop with no call and no text', fakeReply('', { stop: { kind: 'tool_use' } })],
-  ])('does not take %s as the answer: the finisher ends it with no extra call', async (_, reply) => {
-    const fake = new FakeAdapter([{ reply }, { reply: fakeReply('never sent') }]);
-    const result = await drive(runAgent(agentOptions(endpointFor(fake))));
-    expect(fake.calls).toHaveLength(1);
-    expect(result.status).toBe('completed');
-    expect(result.outcome).toEqual({
-      kind: 'finisher',
-      reason: { kind: 'empty_reply' },
-      finalCall: 'not_attempted',
-      output: 'finisher:empty_reply',
-    });
-    expect(eventsOf(result.events, 'forced_finish')).toEqual([]);
-  });
+  ])(
+    'does not take %s as the answer: the finisher ends it with no extra call',
+    async (_, reply) => {
+      const fake = new FakeAdapter([{ reply }, { reply: fakeReply('never sent') }]);
+      const result = await drive(runAgent(agentOptions(endpointFor(fake))));
+      expect(fake.calls).toHaveLength(1);
+      expect(result.status).toBe('completed');
+      expect(result.outcome).toEqual({
+        kind: 'finisher',
+        reason: { kind: 'empty_reply' },
+        finalCall: 'not_attempted',
+        output: 'finisher:empty_reply',
+      });
+      expect(eventsOf(result.events, 'forced_finish')).toEqual([]);
+    },
+  );
 });
 
 describe('forced finish', () => {
