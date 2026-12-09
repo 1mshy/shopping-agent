@@ -1,6 +1,6 @@
 // Batches (S§5.7 "bare `[]` and truncated batches are detected"): the per-id check of an answer,
-// and the salvage of the complete items of an array cut off mid-way. The salvage reads exactly what
-// a full parse of the same reply on the same rung would have read, up to the cut.
+// and the salvage of the complete items of an array cut off at the output cap: every element it
+// gives is one the model wrote complete, in order, in the one array the ladder asked for.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { checkBatch, extractJson, salvageArray } from '../../src/index.ts';
@@ -136,93 +136,96 @@ describe('checkBatch', () => {
 });
 
 describe('salvageArray', () => {
-  it('keeps the items before a cut inside a string', () => {
-    expect(salvageArray('[{"id":"a","v":1},{"id":"b","note":"hel', null)).toEqual([
-      { id: 'a', v: 1 },
-    ]);
-  });
-
-  it('keeps the items before a cut inside a nested object', () => {
-    expect(salvageArray('[{"id":"a","x":{"y":1}},{"id":"b","x":{"y":', null)).toEqual([
+  it('keeps the items before a cut inside a string, a nested object, or between items', () => {
+    expect(salvageArray('[{"id":"a","v":1},{"id":"b","note":"hel')).toEqual([{ id: 'a', v: 1 }]);
+    expect(salvageArray('[{"id":"a","x":{"y":1}},{"id":"b","x":{"y":')).toEqual([
       { id: 'a', x: { y: 1 } },
     ]);
-  });
-
-  it('keeps every item when the cut falls between items', () => {
-    expect(salvageArray('[{"id":"a"},{"id":"b"},', null)).toEqual([{ id: 'a' }, { id: 'b' }]);
-    expect(salvageArray('[{"id":"a"},{"id":"b"}', null)).toEqual([{ id: 'a' }, { id: 'b' }]);
-    expect(salvageArray('[{"id":"a"},\n  ', null)).toEqual([{ id: 'a' }]);
+    expect(salvageArray('[{"id":"a"},{"id":"b"},')).toEqual([{ id: 'a' }, { id: 'b' }]);
+    expect(salvageArray('[{"id":"a"},{"id":"b"}')).toEqual([{ id: 'a' }, { id: 'b' }]);
+    expect(salvageArray('[{"id":"a"},\n  ')).toEqual([{ id: 'a' }]);
   });
 
   it('keeps nothing when the cut falls right after [', () => {
-    expect(salvageArray('[', null)).toEqual([]);
-    expect(salvageArray('[\n  ', 'items')).toEqual([]);
+    expect(salvageArray('[')).toEqual([]);
+    expect(salvageArray('{"items": [\n  ')).toEqual([]);
   });
 
   it('is not fooled by brackets, braces and escaped quotes in strings', () => {
-    expect(salvageArray(String.raw`[{"id":"a","t":"]}\"[{"},{"id":"b","t":"\"]`, null)).toEqual([
+    expect(salvageArray(String.raw`[{"id":"a","t":"]}\"[{"},{"id":"b","t":"\"]`)).toEqual([
       { id: 'a', t: ']}"[{' },
     ]);
   });
 
-  it('reads the `items` property of a wrapper on a wrapper rung, and nothing else', () => {
-    expect(salvageArray('{"items":[{"id":"a"},{"id":"b"', 'items')).toEqual([{ id: 'a' }]);
-    expect(salvageArray('{"verdicts": [{"id":"a"}, {"id":', 'items')).toEqual([]);
-    const decoy = '{"notes":[{"id":"a","match":true}],"items":[{"id":"a","match":false},{"id":"b"';
-    expect(salvageArray(decoy, 'items')).toEqual([{ id: 'a', match: false }]);
-    expect(salvageArray('{"notes":[{"id":"a"}],"ite', 'items')).toEqual([]);
+  it('reads the wrapper only when its first key is `items` holding an array', () => {
+    expect(salvageArray('{"items":[{"id":"a"},{"id":"b"')).toEqual([{ id: 'a' }]);
+    expect(salvageArray('{"verdicts": [{"id":"a"}, {"id":')).toEqual([]);
+    expect(salvageArray('{"notes":[{"id":"a","match":true}],"items":[{"id":"a"},')).toEqual([]);
+    expect(salvageArray('{"meta":{"items":[{"id":"x"}]},"items":[{"id":"a"},')).toEqual([]);
+    expect(salvageArray('{"items":{"a":[1,2')).toEqual([]);
   });
 
-  it('salvages no wrapper cut open on the text rung, where more keys could follow', () => {
-    expect(salvageArray('{"verdicts": [{"id":"a"}, {"id":', null)).toEqual([]);
-    expect(salvageArray('{"verdicts": [{"id":"a"}]}', null)).toEqual([{ id: 'a' }]);
-    expect(salvageArray('{"verdicts": [{"id":"a"}], "n": 1}', null)).toEqual([]);
+  it('reads after an opening fence line only, never after prose', () => {
+    expect(salvageArray('```json\n[{"id":"a"},{"id":')).toEqual([{ id: 'a' }]);
+    expect(salvageArray('```json\n{"items":[{"id":"a"},{"id":')).toEqual([{ id: 'a' }]);
+    expect(salvageArray('Here they are:\n```json\n[{"id":"a"},{"id":')).toEqual([]);
+    expect(salvageArray('Here: [{"id":"a"},{"id":')).toEqual([]);
+    expect(salvageArray('a [x {"items":[{"id":"a"},')).toEqual([]);
   });
 
-  it('reads the array after prose and an opening fence', () => {
-    expect(salvageArray('Here they are:\n```json\n[{"id":"a"},{"id":', null)).toEqual([
-      { id: 'a' },
-    ]);
-    expect(salvageArray('See [the list]: [{"id":"a"},{"id":', null)).toEqual([{ id: 'a' }]);
+  it('gives nothing after a syntax error anywhere before the end of the text', () => {
+    expect(salvageArray('[{"id":"a"}, oops, {"id":"b"')).toEqual([]);
+    expect(salvageArray('[{"id":"a"} {"id":"b"}, {"id":"c"')).toEqual([]);
+    expect(salvageArray('[{"id":"a"},,{"id":"b"},')).toEqual([]);
+    expect(salvageArray('[{"id":"a"},{"id":"b",},{"id":"c"')).toEqual([]);
+    expect(salvageArray("[{'id':'a'},{")).toEqual([]);
+    expect(salvageArray('[{"id":"a","t":"x\ny"},{')).toEqual([]);
   });
 
-  it('salvages nothing when a complete value came before the cut one', () => {
-    expect(salvageArray('Example: [{"id":"z"}]\nAnswer: [{"id":"a"},{"id":', null)).toEqual([]);
+  it('gives nothing when anything but the wrapper close follows the array close', () => {
+    const dup = '{"items":[{"id":"a","match":true}],"items":[{"id":"a","match":false},{"id":"b"';
+    expect(salvageArray(dup)).toEqual([]);
+    expect(salvageArray('[{"id":"a"}] and [{"id":"b"},')).toEqual([]);
+    expect(salvageArray('[{"id":"a"}]\n')).toEqual([{ id: 'a' }]);
+    expect(salvageArray('{"items":[{"id":"a"}]}')).toEqual([{ id: 'a' }]);
+    expect(salvageArray('{"items":[{"id":"a"}],"notes":[1]}')).toEqual([]);
+  });
+
+  it('gives nothing for an element with a number past 15 digits or a key given twice', () => {
+    const big = '{"items":[{"id":"a","match":true},{"n":9007199254740993},{"id":"b","match":true}';
+    expect(salvageArray(big)).toEqual([]);
+    expect(salvageArray('[{"id":"a","id":"b"},{"id":"c"},')).toEqual([]);
   });
 
   it('keeps a scalar item only once a delimiter follows it', () => {
-    expect(salvageArray('[1, 2, 3', null)).toEqual([1, 2]);
-    expect(salvageArray('[1, 2, -', null)).toEqual([1, 2]);
-    expect(salvageArray('[1, 2, 3\n', null)).toEqual([1, 2, 3]);
-    expect(salvageArray('["a", "b", "c"', null)).toEqual(['a', 'b', 'c']);
-    expect(salvageArray('[true, nul', null)).toEqual([true]);
-    expect(salvageArray('[{"id":"a","score":1', null)).toEqual([]);
+    expect(salvageArray('[1, 2, 3')).toEqual([1, 2]);
+    expect(salvageArray('[1, 2, -')).toEqual([1, 2]);
+    expect(salvageArray('[1, 2, 3\n')).toEqual([1, 2, 3]);
+    expect(salvageArray('["a", "b", "c"')).toEqual(['a', 'b', 'c']);
+    expect(salvageArray('[true, nul')).toEqual([true]);
+    expect(salvageArray('[{"id":"a","score":1')).toEqual([]);
   });
 
-  it('stops before an item holding an integer it cannot read exactly', () => {
-    expect(salvageArray('[{"id":"a"},{"id":"b","n":12345678901234567890},{"id":"c"', null)).toEqual(
-      [{ id: 'a' }],
-    );
+  it('finds nothing where there is no array, and stops at the depth bound', () => {
+    expect(salvageArray('I cannot help with that.')).toEqual([]);
+    expect(salvageArray('{"id":"a"}')).toEqual([]);
+    expect(salvageArray('')).toEqual([]);
+    expect(salvageArray(`[{"id":"a"},${'['.repeat(200)}`)).toEqual([{ id: 'a' }]);
+    expect(salvageArray(`[{"id":"a"},${'['.repeat(70)}1${']'.repeat(70)},`)).toEqual([]);
   });
 
-  it('reads a complete array whole', () => {
-    expect(salvageArray('[{"id":"a"},{"id":"b"}]', null)).toEqual([{ id: 'a' }, { id: 'b' }]);
-    expect(salvageArray('{"items":[{"id":"a"}],"notes":[1]}', 'items')).toEqual([{ id: 'a' }]);
-  });
-
-  it('finds nothing where there is no array', () => {
-    expect(salvageArray('I cannot help with that.', null)).toEqual([]);
-    expect(salvageArray('{"id":"a"}', 'items')).toEqual([]);
-    expect(salvageArray('', null)).toEqual([]);
-  });
-
-  it('stops at the depth bound', () => {
-    const deep = `[{"id":"a"},${'['.repeat(200)}`;
-    expect(salvageArray(deep, null)).toEqual([{ id: 'a' }]);
+  it('the reviewer reproductions (round 2)', () => {
+    const draft =
+      'I considered [{"id":"a","match":true}, and then decided:\n[{"id":"a","match":false}, {"id":"b",';
+    expect(salvageArray(draft)).toEqual([]);
+    expect(salvageArray('[{"id":"a"}')).toEqual([{ id: 'a' }]);
+    const misaligned =
+      'Listing "cable [2m" judged:\n[{"id":"a","ok":false,"note":"x ] [{\\"id\\":\\"b\\"';
+    expect(salvageArray(misaligned)).toEqual([]);
   });
 });
 
-// ---- Property: a salvage is a prefix of what the full parse reads ----
+// ---- Properties ----
 
 let seed = 12345;
 const rnd = () => {
@@ -230,13 +233,13 @@ const rnd = () => {
   return seed / 0x7fffffff;
 };
 const pick = <T>(a: readonly T[]): T => a[Math.floor(rnd() * a.length)] as T;
-const STR = ['a', 'é', '😀', '\\', '"', '\n', '\u0001', '{', ']', ',', ' ', 'x', 'items'];
+const STR = ['a', 'é', '😀', '\\', '"', '\n', '\u0001', '{', ']', ',', ' ', 'x', 'items', '`'];
 function genValue(depth: number): unknown {
   switch (Math.floor(rnd() * (depth > 3 ? 5 : 7))) {
     case 0:
       return Math.floor(rnd() * 2000) - 1000;
     case 1:
-      return rnd() * 100;
+      return Math.round(rnd() * 10000) / 100;
     case 2:
       return pick([true, false, null]);
     case 3:
@@ -255,54 +258,93 @@ function genValue(depth: number): unknown {
 const isRecord = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x);
 
-/** The items a full parse of the text reads on a rung, written out from the ladder's rules. */
-function fullItems(text: string, wrapKey: 'items' | null): unknown[] {
+/** What a full parse gives the ladder (rule A, then rule B's unwrap), written out here. */
+function fullItems(text: string): unknown[] | null {
   const read = extractJson(text);
-  if (!read.ok) return [];
+  if (!read.ok) return null;
   let value = read.value;
-  if (wrapKey !== null) {
-    if (isRecord(value) && Object.hasOwn(value, wrapKey)) value = value[wrapKey];
-  } else if (isRecord(value)) {
-    const keys = Object.keys(value);
-    if (keys.length === 1 && Array.isArray(value[keys[0] ?? ''])) value = value[keys[0] ?? ''];
+  if (isRecord(value) && Object.keys(value).length === 1 && Object.hasOwn(value, 'items')) {
+    value = value.items;
   }
-  return Array.isArray(value) ? value : [];
+  return Array.isArray(value) ? value : null;
 }
 
+const isPrefix = (got: unknown[], of: readonly unknown[]) =>
+  got.length <= of.length && got.every((g, i) => JSON.stringify(g) === JSON.stringify(of[i]));
+
 describe('salvageArray, property', () => {
-  it('every cut of every form gives a prefix of the full parse, and the whole at the end', () => {
+  it('13 renderings at every cut: elements come from the asked array, a prefix of the full parse', () => {
     let checked = 0;
     const bad: string[] = [];
-    for (let t = 0; t < 150; t++) {
+    for (let t = 0; t < 120; t++) {
       const arr = Array.from({ length: 1 + Math.floor(rnd() * 5) }, () => genValue(0));
-      const decoy = Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => genValue(1));
-      const j = (x: unknown, indent?: number) => JSON.stringify(x, null, indent);
-      const forms: [string, 'items' | null][] = [
-        [j(arr), null],
-        [j(arr, 2), null],
-        [`Here you go:\n\`\`\`json\n${j(arr)}\n\`\`\``, null],
-        [`Answer: ${j(arr)}\nThat is all.`, null],
-        [j({ verdicts: arr }), null],
-        [j(arr), 'items'],
-        [j({ items: arr }), 'items'],
-        [j({ notes: decoy, items: arr }), 'items'],
-        [j({ items: arr, notes: decoy }, 1), 'items'],
-        [j({ n: 1, s: 'x]', items: arr, after: decoy }), 'items'],
+      const decoy = [{ id: 'i0', match: true, note: 'decoy' }];
+      const d = JSON.stringify(decoy);
+      const ind = rnd() < 0.5 ? 2 : undefined;
+      const a = JSON.stringify(arr, null, ind);
+      // [label, text, the array the ladder asks for (null: no cut may give anything), where
+      // that array closes (every cut past it gives nothing)]
+      const forms: [string, string, readonly unknown[] | null][] = [
+        ['bare', a, arr],
+        ['bare-compact', JSON.stringify(arr), arr],
+        ['wrap', JSON.stringify({ items: arr }, null, ind), arr],
+        ['wrap-compact', JSON.stringify({ items: arr }), arr],
+        ['decoy-before', `{"notes":${d},"items":${a}}`, null],
+        ['decoy-after', `{"items":${a},"notes":${d}}`, arr],
+        ['decoy-nested', `{"meta":{"items":${d}},"items":${a}}`, null],
+        ['fenced', `Here:\n\`\`\`json\n${a}\n\`\`\`\nDone.`, null],
+        ['prose', `The verdicts follow. ${a}`, null],
+        ['prose-stray', `The listing "cable [2m" fits. ${a}`, null],
+        ['prose-draft', `Draft [${JSON.stringify(decoy[0])}, hmm. ${a}`, null],
+        ['dup-items', `{"items":${d},"items":${a}}`, decoy],
+        ['wrap-fenced', `\`\`\`json\n${JSON.stringify({ items: arr })}\n\`\`\``, arr],
       ];
-      for (const [full, wrapKey] of forms) {
-        const whole = fullItems(full, wrapKey).map((x) => JSON.stringify(x));
-        for (let cut = 0; cut <= full.length; cut++) {
-          const got = salvageArray(full.slice(0, cut), wrapKey).map((x) => JSON.stringify(x));
+      for (const [label, text, asked] of forms) {
+        const full = fullItems(text);
+        // Past the asked array's close and the comma after it, a cut gives nothing.
+        const after =
+          label === 'decoy-after'
+            ? text.lastIndexOf('],"notes"') + 2
+            : label === 'dup-items'
+              ? text.indexOf('],"items"') + 2
+              : text.length + 1;
+        for (let cut = 0; cut <= text.length; cut++) {
+          const got = salvageArray(text.slice(0, cut));
           checked++;
-          const prefix = got.length <= whole.length && got.every((g, i) => g === whole[i]);
-          const atEnd = cut < full.length || got.length === whole.length;
-          if ((!prefix || !atEnd) && bad.length < 3) {
-            bad.push(`${wrapKey} ${full.slice(0, cut)} => ${got.join(',')} | ${whole.join(',')}`);
+          const fromAsked =
+            asked === null || cut >= after ? got.length === 0 : isPrefix(got, asked);
+          const prefixOfFull = full === null || isPrefix(got, full);
+          if ((!fromAsked || !prefixOfFull) && bad.length < 3) {
+            const shown = JSON.stringify(text.slice(0, cut));
+            bad.push(`${label} cut=${cut} ${shown} => ${JSON.stringify(got)}`);
           }
         }
+        if (label === 'decoy-after' || label === 'dup-items') expect(full).toBeNull();
       }
     }
     expect(bad).toEqual([]);
     expect(checked).toBeGreaterThan(50_000);
+  });
+
+  it('a syntax error between elements gives nothing at every cut past it', () => {
+    for (let t = 0; t < 200; t++) {
+      const arr = Array.from({ length: 2 + Math.floor(rnd() * 4) }, () => ({
+        id: `i${t}`,
+        v: genValue(1),
+      }));
+      const text = JSON.stringify(arr);
+      const bounds: number[] = [];
+      let at = 1;
+      for (const el of arr) {
+        at += JSON.stringify(el).length;
+        bounds.push(at);
+        at += 1;
+      }
+      const where = pick(bounds.slice(0, -1));
+      const broken = `${text.slice(0, where)} oops${text.slice(where)}`;
+      for (let cut = where + 2; cut <= broken.length; cut++) {
+        expect({ t, cut, got: salvageArray(broken.slice(0, cut)) }).toEqual({ t, cut, got: [] });
+      }
+    }
   });
 });

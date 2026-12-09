@@ -1,7 +1,14 @@
-// Property tests, seeded so a failure reproduces: random valid values of a few schemas rendered in
-// the reply shape of every rung come back exactly; random corruptions never come back as a value
-// that fails the schema; a reply with no single answer is never read; and a batch returns exactly
-// what its answers said, per id, by rules written out here apart from the implementation.
+// Property tests, seeded so a failure reproduces. What is returned is what the model answered, or
+// nothing:
+// - random valid values rendered as the three readable shapes (whole text; one fence with
+//   bracket-free prose around it; bracket-free prose around the value), or as tool arguments,
+//   come back exactly;
+// - every other rendering (an echoed example before or after, a draft, stray brackets in prose,
+//   two fences, a broken answer beside a valid echo, a value inside a string, another wrapper) is a
+//   miss, and after a clean repair the repair's value comes back;
+// - random corruptions never come back as a value that fails the schema;
+// - a batch returns exactly what its answers said, per id, by rules written out here apart from
+//   the implementation (rule E for the repair).
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -51,7 +58,8 @@ const CHARS = [
   '/',
 ];
 const str = (r: Rng) => Array.from({ length: r.int(0, 12) }, () => r.pick(CHARS)).join('');
-const num = (r: Rng) => (r.next() < 0.5 ? r.int(-1e6, 1e6) : (r.next() - 0.5) * 1e6) + 0;
+/** At most 8 significant digits: well inside rule C. */
+const num = (r: Rng) => (r.next() < 0.5 ? r.int(-1e6, 1e6) : r.int(-1e8, 1e8) / 100) + 0;
 
 const SCHEMAS = [
   {
@@ -91,22 +99,71 @@ const SCHEMAS = [
 ] as const;
 
 const MESSAGES: readonly Message[] = [{ role: 'user', content: [{ type: 'text', text: 'Go.' }] }];
+const F = '```';
 
-/** The text a rung's reply carries for a value: wrapped where the rung wraps a non-object root. */
-function render(r: Rng, rung: string, value: unknown): string {
-  const wrapped = rung !== 'text' && Array.isArray(value) ? { items: value } : value;
-  const json = r.next() < 0.5 ? JSON.stringify(wrapped) : JSON.stringify(wrapped, null, 2);
-  if (rung !== 'text') return json;
-  switch (r.int(0, 3)) {
+/** JSON with object keys sorted: likeness as the model sent it. */
+function canon(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+  if (typeof v === 'object' && v !== null) {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canon(o[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/** Prose with no bracket and no fence line. */
+const WORDS = ['Here', 'is', 'the', 'answer:', 'I', 'checked.', '"quoted', "it's", 'fine.', '—'];
+const MORE = ['`code`', '<b>', '1.', '*', 'colon:', 'é', 'Done', '(see', 'below)'];
+const prose = (r: Rng) =>
+  Array.from({ length: r.int(0, 6) }, () => r.pick([...WORDS, ...MORE])).join(r.pick([' ', '\n']));
+
+/** The value as JSON: an array root bare or in `{"items": …}` (always wrapped as tool arguments). */
+function payload(r: Rng, value: unknown, tool: boolean): string {
+  const wrap = Array.isArray(value) && (tool || r.next() < 0.5);
+  return JSON.stringify(wrap ? { items: value } : value, null, r.next() < 0.5 ? 2 : undefined);
+}
+
+/** One of the three readable shapes (rules A1 to A3). */
+function readable(r: Rng, json: string): string {
+  switch (r.int(0, 2)) {
     case 0:
       return json;
     case 1:
-      return `\`\`\`json\n${json}\n\`\`\``;
-    case 2:
-      return `Here is the answer:\n${json}\nThat is all.`;
+      return `${prose(r)}\n${F}${r.pick(['json', '', 'JSON'])}\n${json}\n${F}\n${prose(r)}`;
     default:
-      return `Sure.\n\n\`\`\`\n${json}\n\`\`\`\nAnything else?`;
+      return `${prose(r)} ${json} ${prose(r)}`;
   }
+}
+
+const STRAY = ['The listing "cable [2m" fits.', 'Use {curly braces.', 'See [1].', 'a ] b', 'x } y'];
+
+/** A text that holds the model's answer `json` but is no single answer by the rules. */
+function unreadable(r: Rng, json: string, other: string, value: unknown): string {
+  const fence = (x: string) => `${F}json\n${x}\n${F}`;
+  const broken = r.pick([
+    json.slice(0, -1),
+    `${json.slice(0, -1)},${json.slice(-1)}`,
+    `${json.slice(0, -1)}${json.endsWith('}') ? ']' : '}'}`,
+  ]);
+  const kinds = [
+    () => `Format: ${other}\nAnswer: ${json}`,
+    () => `${json}\nFor example: ${other}`,
+    () => `Draft: ${other}\nFinal:\n${fence(json)}`,
+    () => `${r.pick(STRAY)}\n${json}`,
+    () => `${json}\n${r.pick(STRAY)}`,
+    () => `${r.pick(STRAY)}\n${fence(json)}`,
+    () => `${fence(r.next() < 0.5 ? json : other)}\nand\n${fence(json)}`,
+    () => `Format: ${other}\nAnswer: ${broken}`,
+    () => `${broken}`,
+    () => JSON.stringify(json),
+    ...(Array.isArray(value)
+      ? [() => JSON.stringify({ items: value, n: 1 }), () => JSON.stringify({ results: value })]
+      : []),
+  ];
+  return r.pick(kinds)();
 }
 
 function replyOf(rung: string, text: string, name: string, stop?: WireReply['stop']): WireReply {
@@ -115,6 +172,77 @@ function replyOf(rung: string, text: string, name: string, stop?: WireReply['sto
     ? fakeReply([toolCall('c1', name, text)], overrides)
     : fakeReply(text, overrides);
 }
+
+async function run(
+  steps: FakeStep[],
+  s: (typeof SCHEMAS)[number],
+  rung: (typeof EVERY_RUNG)[number],
+) {
+  const h = harness(steps, rung.capabilities, rung.wire);
+  const out = await askStructured({
+    name: s.name,
+    schema: s.schema as z.ZodType,
+    wire: rung.wire,
+    capabilities: rung.capabilities,
+    system: [],
+    messages: MESSAGES,
+    call: h.call,
+  });
+  return { out, calls: h.fake.calls.length };
+}
+
+describe('property: what is returned is what the model answered, or nothing', () => {
+  it('a value in a readable shape comes back exactly (seeded)', async () => {
+    const r = rng(20261208);
+    for (let i = 0; i < 500; i++) {
+      const s = r.pick(SCHEMAS);
+      const rung = r.pick(EVERY_RUNG);
+      const value = s.gen(r);
+      const json = payload(r, value, rung.rung === 'tool');
+      const text = rung.rung === 'tool' ? json : readable(r, json);
+      const { out } = await run([{ reply: replyOf(rung.rung, text, s.name) }], s, rung);
+      expect({ i, rung: rung.label, text, out }).toMatchObject({
+        i,
+        out: { ok: true, value, repaired: false },
+      });
+    }
+  });
+
+  it('any other rendering is a miss; the clean repair comes back exactly (seeded)', async () => {
+    const r = rng(42);
+    for (let i = 0; i < 600; i++) {
+      const s = r.pick(SCHEMAS);
+      const rung = r.pick(EVERY_RUNG);
+      const tool = rung.rung === 'tool';
+      const value = s.gen(r);
+      let other = s.gen(r);
+      while (canon(other) === canon(value)) other = s.gen(r);
+      const json = payload(r, value, tool);
+      const otherJson = payload(r, other, tool);
+      let first: WireReply;
+      if (tool) {
+        const two = [toolCall('c1', s.name, json), toolCall('c2', s.name, otherJson)];
+        first = r.pick([
+          fakeReply(two),
+          fakeReply([toolCall('c1', s.name, json.slice(0, -1))]),
+          ...(Array.isArray(value)
+            ? [fakeReply([toolCall('c1', s.name, JSON.stringify({ items: value, n: 1 }))])]
+            : []),
+        ]);
+      } else {
+        first = fakeReply(unreadable(r, json, otherJson, value));
+      }
+      const second = s.gen(r);
+      const clean = replyOf(rung.rung, payload(r, second, tool), s.name);
+      const { out, calls } = await run([{ reply: first }, { reply: clean }], s, rung);
+      expect({ i, rung: rung.label, first: first.content, out }).toMatchObject({
+        i,
+        out: { ok: true, value: second, repaired: true },
+      });
+      expect(calls).toBe(2);
+    }
+  });
+});
 
 function corrupt(r: Rng, text: string): string {
   const at = r.int(0, Math.max(0, text.length - 1));
@@ -138,36 +266,6 @@ function corrupt(r: Rng, text: string): string {
   }
 }
 
-describe('property: the ladder returns exactly the value sent, on every rung', () => {
-  it('for random valid values (seeded)', async () => {
-    const r = rng(20261208);
-    for (let i = 0; i < 400; i++) {
-      const s = r.pick(SCHEMAS);
-      const rung = r.pick(EVERY_RUNG);
-      const value = s.gen(r);
-      const text = render(r, rung.rung, value);
-      const h = harness(
-        [{ reply: replyOf(rung.rung, text, s.name) }],
-        rung.capabilities,
-        rung.wire,
-      );
-      const out = await askStructured({
-        name: s.name,
-        schema: s.schema as z.ZodType,
-        wire: rung.wire,
-        capabilities: rung.capabilities,
-        system: [],
-        messages: MESSAGES,
-        call: h.call,
-      });
-      expect({ i, rung: rung.label, text, out }).toMatchObject({
-        i,
-        out: { ok: true, value, repaired: false },
-      });
-    }
-  });
-});
-
 describe('property: a corrupted reply never comes back as a value that fails the schema', () => {
   it('for random corruptions of both replies (seeded)', async () => {
     const r = rng(7);
@@ -175,99 +273,22 @@ describe('property: a corrupted reply never comes back as a value that fails the
     for (let i = 0; i < 600; i++) {
       const s = r.pick(SCHEMAS);
       const rung = r.pick(EVERY_RUNG);
+      const tool = rung.rung === 'tool';
       const steps: FakeStep[] = [0, 1].map(() => {
-        const text = corrupt(r, render(r, rung.rung, s.gen(r)));
+        const json = payload(r, s.gen(r), tool);
+        const text = corrupt(r, tool ? json : readable(r, json));
         const stop =
           r.next() < 0.1 ? ({ kind: 'truncated', limit: 'max_output_tokens' } as const) : undefined;
         return { reply: replyOf(rung.rung, text, s.name, stop) };
       });
-      const h = harness(steps, rung.capabilities, rung.wire);
-      const out = await askStructured({
-        name: s.name,
-        schema: s.schema as z.ZodType,
-        wire: rung.wire,
-        capabilities: rung.capabilities,
-        system: [],
-        messages: MESSAGES,
-        call: h.call,
-      });
-      expect(h.fake.calls.length).toBeLessThanOrEqual(2);
+      const { out, calls } = await run(steps, s, rung);
+      expect(calls).toBeLessThanOrEqual(2);
       if (out.ok) {
         returned++;
         expect({ i, ok: s.schema.safeParse(out.value).success }).toEqual({ i, ok: true });
       }
     }
-    // Some corruptions leave a valid value (a deleted space); the property must have been exercised.
     expect(returned).toBeGreaterThan(0);
-  });
-});
-
-/** JSON with object keys sorted: likeness as the model sent it. */
-function canon(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
-  if (typeof v === 'object' && v !== null) {
-    const o = v as Record<string, unknown>;
-    return `{${Object.keys(o)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${canon(o[k])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(v);
-}
-
-/** A reply that holds no answer the ladder may take: unclosed, mis-closed, two that differ. */
-function breaking(r: Rng, rung: string, json: string, other: string, name: string): WireReply {
-  const last = json.trimEnd().length - 1;
-  const closer = json[last] === '}' ? ']' : '}';
-  const kind = r.int(0, rung === 'tool' ? 1 : 3);
-  if (rung === 'tool' && kind === 1) {
-    return fakeReply([toolCall('c1', name, json), toolCall('c2', name, other)]);
-  }
-  const text =
-    kind === 0
-      ? json.slice(0, last)
-      : kind === 1
-        ? `${json.slice(0, last)}${closer}`
-        : kind === 2
-          ? `${json}\nor perhaps\n${other}`
-          : `${json.slice(0, last)}, "alt": ${other}`;
-  return replyOf(rung, text, name);
-}
-
-describe('property: what is returned is what the model answered, or nothing', () => {
-  it('a reply with no single answer is never read; the repair comes back exactly (seeded)', async () => {
-    const r = rng(42);
-    for (let i = 0; i < 500; i++) {
-      const s = r.pick(SCHEMAS);
-      const rung = r.pick(EVERY_RUNG);
-      const wrap = (v: unknown) => (rung.rung !== 'text' && Array.isArray(v) ? { items: v } : v);
-      const first = s.gen(r);
-      let other = s.gen(r);
-      while (canon(other) === canon(first)) other = s.gen(r);
-      const second = s.gen(r);
-      const bad = breaking(
-        r,
-        rung.rung,
-        JSON.stringify(wrap(first)),
-        JSON.stringify(wrap(other)),
-        s.name,
-      );
-      const good = replyOf(rung.rung, render(r, rung.rung, second), s.name);
-      const h = harness([{ reply: bad }, { reply: good }], rung.capabilities, rung.wire);
-      const out = await askStructured({
-        name: s.name,
-        schema: s.schema as z.ZodType,
-        wire: rung.wire,
-        capabilities: rung.capabilities,
-        system: [],
-        messages: MESSAGES,
-        call: h.call,
-      });
-      expect({ i, rung: rung.label, out }).toMatchObject({
-        i,
-        out: { ok: true, value: second, repaired: true },
-      });
-    }
   });
 });
 
@@ -319,18 +340,41 @@ function statusOf(els: readonly Raw[], ids: readonly string[]): Status {
   return out;
 }
 
-/** The array text, and where each element starts, in the shape the rung reads. */
-function arrayText(r: Rng, rung: string, els: readonly Raw[], decoy: readonly Raw[]) {
+type Form = 'bare' | 'wrap' | 'prose' | 'decoy-before' | 'decoy-after';
+/** Whether a form, complete, is read; and whether a cut of it salvages its elements. */
+const READ: Record<Form, boolean> = {
+  bare: true,
+  wrap: true,
+  prose: true,
+  'decoy-before': false,
+  'decoy-after': false,
+};
+const SALVAGED: Record<Form, boolean> = {
+  bare: true,
+  wrap: true,
+  prose: false,
+  'decoy-before': false,
+  'decoy-after': true,
+};
+
+/** The array text in a form, where each element starts, and where the array's content ends. */
+function arrayText(form: Form, els: readonly Raw[], decoy: readonly Raw[]) {
   const parts = els.map((e) => JSON.stringify(e));
-  const decoyText = JSON.stringify(decoy);
-  const where = rung === 'text' ? 0 : r.int(0, 2);
-  const head =
-    rung === 'text'
-      ? 'Verdicts:\n['
-      : where === 1
-        ? `{"notes":${decoyText},"items":[`
-        : '{"items":[';
-  const tail = rung === 'text' ? ']' : where === 2 ? `],"notes":${decoyText}}` : ']}';
+  const d = JSON.stringify(decoy);
+  const head = {
+    bare: '[',
+    wrap: '{"items":[',
+    prose: 'Verdicts follow:\n[',
+    'decoy-before': `{"notes":${d},"items":[`,
+    'decoy-after': '{"items":[',
+  }[form];
+  const tail = {
+    bare: ']',
+    wrap: ']}',
+    prose: ']',
+    'decoy-before': ']}',
+    'decoy-after': `],"notes":${d}}`,
+  }[form];
   const starts: number[] = [];
   let text = head;
   parts.forEach((p, i) => {
@@ -347,21 +391,24 @@ describe('property: batches return exactly what the answers said, per id (seeded
     let repairs = 0;
     let cuts = 0;
     let conflicts = 0;
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 700; i++) {
       const rung = r.pick(EVERY_RUNG);
+      const tool = rung.rung === 'tool';
       const pool = [...POOL];
       const ids = Array.from(
         { length: r.int(1, 5) },
         () => pool.splice(r.int(0, pool.length - 1), 1)[0] as string,
       );
       const els1 = answer(r, ids);
-      const els2 = answer(r, ids);
       const decoy = ids.map((id) => ({ id, ok: true, note: 'decoy' }));
-      const a1 = arrayText(r, rung.rung, els1, decoy);
-      const a2 = arrayText(r, rung.rung, els2, decoy);
+      const forms: Form[] = tool
+        ? ['bare', 'wrap', 'decoy-before', 'decoy-after']
+        : ['bare', 'wrap', 'prose', 'decoy-before', 'decoy-after'];
+      const form1 = r.pick(forms.filter((f) => !(tool && f === 'bare')));
+      const a1 = arrayText(form1, els1, decoy);
       const truncate = r.next() < 0.25;
       let text1 = a1.text;
-      let seen1 = els1;
+      let seen1: Raw[] | null = READ[form1] ? els1 : null;
       if (truncate) {
         const k = r.int(0, els1.length);
         const start = a1.starts[k];
@@ -370,8 +417,16 @@ describe('property: batches return exactly what the answers said, per id (seeded
           start === undefined
             ? a1.text.slice(0, a1.end)
             : a1.text.slice(0, start) + partial.slice(0, r.int(0, partial.length - 1));
-        seen1 = els1.slice(0, k);
+        seen1 = SALVAGED[form1] ? els1.slice(0, k) : [];
       }
+      const s1 = statusOf(seen1 ?? [], ids);
+      const standing = ids.filter((id) => typeof s1.get(id) === 'object');
+      const needed = ids.filter((id) => !standing.includes(id));
+      const repaired = !truncate && (seen1 === null || needed.length > 0);
+      // The repair answers every id, or only those asked for.
+      const els2 = answer(r, r.next() < 0.5 ? ids : needed);
+      const form2: Form = tool ? 'wrap' : r.pick(['bare', 'wrap'] as const);
+      const a2 = arrayText(form2, els2, decoy);
       const stop = truncate
         ? ({ kind: 'truncated', limit: 'max_output_tokens' } as const)
         : undefined;
@@ -393,20 +448,18 @@ describe('property: batches return exactly what the answers said, per id (seeded
         call: h.call,
       });
 
-      const s1 = statusOf(seen1, ids);
-      const missing1 = ids.filter((id) => typeof s1.get(id) !== 'object');
-      const repaired = !truncate && missing1.length > 0;
+      // Rule E, written out: an id that stands keeps its item unless the repair gives it
+      // differently (then neither stands); a needed id takes the repair's valid item.
       const s2 = statusOf(els2, ids);
       const final = new Map<string, unknown>();
       for (const id of ids) {
         const one = s1.get(id);
         const two = repaired ? s2.get(id) : undefined;
-        if (two === undefined) {
-          if (typeof one === 'object') final.set(id, one.value);
-        } else if (typeof two === 'object') {
-          if (typeof one === 'object' && one.raw !== two.raw) conflicts++;
-          else final.set(id, two.value);
-        }
+        if (typeof one === 'object') {
+          if (two === undefined || (typeof two === 'object' && two.raw === one.raw)) {
+            final.set(id, one.value);
+          } else conflicts++;
+        } else if (typeof two === 'object') final.set(id, two.value);
       }
       const items = ids.filter((id) => final.has(id)).map((id) => final.get(id));
       const missingIds = ids.filter((id) => !final.has(id));
@@ -421,23 +474,36 @@ describe('property: batches return exactly what the answers said, per id (seeded
       if (repaired) repairs++;
       if (truncate) cuts++;
 
+      // The repair names the ids still needed, and never one that stands.
+      if (repaired && seen1 !== null) {
+        const sent = JSON.stringify(h.requests()[1]?.messages.slice(MESSAGES.length + 1));
+        const named = (id: string) =>
+          sent.includes(JSON.stringify(JSON.stringify(id)).slice(1, -1));
+        for (const id of needed)
+          expect({ i, id, named: named(id) }).toEqual({ i, id, named: true });
+        for (const id of standing) {
+          expect({ i, id, named: named(id) }).toEqual({ i, id, named: false });
+        }
+      }
+
       // items, missingIds, complete, miss and issues never contradict one another.
-      const standing = new Set(out.items.map((x) => x.id));
-      expect(ids.filter((id) => !standing.has(id))).toEqual(out.missingIds);
+      const stands = new Set(out.items.map((x) => x.id));
+      expect(ids.filter((id) => !stands.has(id))).toEqual(out.missingIds);
       expect(out.complete).toBe(out.missingIds.length === 0);
       expect(out.miss === null).toBe(out.complete);
       for (const issue of out.issues) {
+        // A first-answer issue may be cured by the repair; a repair issue or a conflict never is.
         const decisive =
           issue.kind === 'conflicting_answers' ||
           ((issue.kind === 'duplicate_id' || issue.kind === 'invalid_item') &&
-            issue.answer === (out.repaired ? 'repair' : 'first'));
+            (issue.answer === 'repair' || !out.repaired));
         if (decisive && issue.id !== null && ids.includes(issue.id)) {
-          expect({ i, issue, stands: standing.has(issue.id) }).toMatchObject({ stands: false });
+          expect({ i, issue, stands: stands.has(issue.id) }).toMatchObject({ stands: false });
         }
       }
     }
-    expect(repairs).toBeGreaterThan(50);
-    expect(cuts).toBeGreaterThan(50);
-    expect(conflicts).toBeGreaterThan(5);
+    expect(repairs).toBeGreaterThan(80);
+    expect(cuts).toBeGreaterThan(80);
+    expect(conflicts).toBeGreaterThan(10);
   });
 });

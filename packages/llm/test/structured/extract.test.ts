@@ -1,6 +1,6 @@
-// The text extractor (S§5.7 text rung): the one JSON value in free text, fenced or bare, with
-// prose around it; never evaluated; bounded in size and depth. What it returns is what the model
-// answered, or nothing: never a value from inside a broken one, never one of two that differ.
+// The text extractor (S§5.7): a reply's text is read by three rules and nothing else (whole; one
+// fence with bracket-free prose around it; bracket-free prose around one value). Anything else is a
+// miss. No candidate is ever taken from inside or beside another, and nothing is "first".
 import { describe, expect, it } from 'vitest';
 import { EXTRACT_LIMITS, extractJson } from '../../src/index.ts';
 
@@ -14,116 +14,178 @@ const reason = (text: string) => {
   if (out.ok) throw new Error(`expected no value, got ${JSON.stringify(out.value)}`);
   return out.reason;
 };
-const FENCE = '```';
+const F = '```';
 
-describe('extractJson', () => {
-  it('reads a bare object, a bare array and a bare scalar', () => {
+describe('extractJson, the three rules', () => {
+  it('rule 1: the whole text is one JSON value', () => {
     expect(value('{"a": 1}')).toEqual({ a: 1 });
     expect(value('  [1, 2]\n')).toEqual([1, 2]);
     expect(value('42')).toBe(42);
     expect(value('"x"')).toBe('x');
-    expect(value('\uFEFF{"a": 1}')).toEqual({ a: 1 });
+    expect(value('true')).toBe(true);
+    expect(value('﻿{"match": true}')).toEqual({ match: true });
+    expect(value(`{"a":"${F}"}`)).toEqual({ a: F });
   });
 
-  it('reads a fenced value, with or without a language tag', () => {
-    expect(value(`${FENCE}json\n{"a": 1}\n${FENCE}`)).toEqual({ a: 1 });
-    expect(value(`${FENCE}\n[{"a": 1}]\n${FENCE}`)).toEqual([{ a: 1 }]);
-    expect(value(`${FENCE}JSON\n{"a": 1}${FENCE}`)).toEqual({ a: 1 });
+  it('rule 2: one fence, its content one value, no bracket outside it', () => {
+    expect(value(`${F}json\n{"a": 1}\n${F}`)).toEqual({ a: 1 });
+    expect(value(`${F}\n[{"a": 1}]\n${F}`)).toEqual([{ a: 1 }]);
+    expect(
+      value(`Sure! Here it is:\n${F}json\n{"a": [1, {"b": 2}]}\n${F}\nAnything else?`),
+    ).toEqual({ a: [1, { b: 2 }] });
+    expect(value(`  ${F}JSON\n{"a": "${F}"}\n  ${F}  `)).toEqual({ a: F });
   });
 
-  it('reads the value with prose before and after', () => {
+  it('rule 3: bracket-free prose, then one value, then bracket-free prose', () => {
     expect(value('Here you go:\n{"a": 1}\nHope that helps.')).toEqual({ a: 1 });
-    expect(value(`Sure! ${FENCE}json\n{"a": [1, {"b": 2}]}\n${FENCE} Anything else?`)).toEqual({
-      a: [1, { b: 2 }],
-    });
+    expect(value('He said "wait. {"match": true}')).toEqual({ match: true });
+    expect(value('The answer: [1, {"b": "]"}] — done.')).toEqual([1, { b: ']' }]);
   });
 
-  it('passes over braces in the prose before a fenced value', () => {
-    expect(value(`Use {curly} braces:\n${FENCE}json\n{"a": 1}\n${FENCE}`)).toEqual({ a: 1 });
+  it('a closing fence on the content line is no fence line: a miss', () => {
+    expect(reason(`${F}JSON\n{"a": 1}${F}`)).toBe('ambiguous');
+    expect(reason(`Sure ${F}json\n{"a": 1}\n${F}`)).toBe('ambiguous');
   });
 
-  it('skips braces in prose that are not JSON', () => {
-    expect(value('I {think} this is it: {"a": 1}')).toEqual({ a: 1 });
-    expect(value('See [the note]: ["x"]')).toEqual(['x']);
+  it('anything else is a miss: not_json without a bracket, otherwise ambiguous', () => {
+    expect(reason('The answer is true')).toBe('not_json');
+    expect(reason('no json here')).toBe('not_json');
+    expect(reason('{"a": }')).toBe('ambiguous');
+    expect(reason('{"a": 1')).toBe('ambiguous');
+    expect(reason("{'a': 1}")).toBe('ambiguous');
+    expect(reason('{"a": "x\ny"}')).toBe('ambiguous');
+    expect(reason('{"a": 1} and then [')).toBe('ambiguous');
+    expect(reason('a ] b {"a": 1}')).toBe('ambiguous');
   });
 
-  it('calls two values that differ ambiguous, never the first', () => {
-    expect(reason('{"a": 1} and also {"b": 2}')).toBe('ambiguous');
-    expect(reason('[1]\n[2]')).toBe('ambiguous');
-    expect(reason('See [1] and [the note]: ["x"]')).toBe('ambiguous');
-    expect(reason('Example from prompt: {"match":true}\nMy answer: {"match":false}')).toBe(
-      'ambiguous',
-    );
-    expect(reason('{"a":1}\nWait, correction: {"a":2}')).toBe('ambiguous');
-    expect(reason(`Draft {"a":1}\n${FENCE}json\n{"a":2}\n${FENCE}`)).toBe('ambiguous');
-    expect(reason(`see ${FENCE}{"a":1}${FENCE} and {"a":2}`)).toBe('ambiguous');
+  it('two fences, an unclosed fence, or a bracket outside the fence is a miss', () => {
+    expect(reason(`${F}json\n{"a": 1}\n${F}\n${F}json\n{"a": 1}\n${F}`)).toBe('ambiguous');
+    expect(reason(`${F}json\n{"a": 1}`)).toBe('ambiguous');
+    expect(reason(`See [1].\n${F}json\n{"a": 1}\n${F}`)).toBe('ambiguous');
+    expect(reason(`${F}json\n{"a": 1}\n${F}\nAlso }`)).toBe('ambiguous');
   });
 
-  it('reads values that are all alike as the one answer, whatever their key order', () => {
-    expect(value('{"a": 1, "b": [2]}\nAgain: {"b": [2], "a": 1}')).toEqual({ a: 1, b: [2] });
-    expect(value(`${FENCE}json\n[1]\n${FENCE}\nThat is [1].`)).toEqual([1]);
-  });
-
-  it('calls a text past the bound on places tried ambiguous, even when all alike', () => {
-    const n = EXTRACT_LIMITS.maxCandidates;
-    expect(value('{"a":1} '.repeat(n))).toEqual({ a: 1 });
-    expect(reason('{"a":1} '.repeat(n + 1))).toBe('ambiguous');
-    expect(reason(`${'[x] '.repeat(n)} {"a":1}`)).toBe('ambiguous');
-  });
-
-  it('is not fooled by braces and brackets inside strings', () => {
-    expect(value('{"a": "}{][", "b": "{"}')).toEqual({ a: '}{][', b: '{' });
-    expect(value('note: {"t": "a } b"} end')).toEqual({ t: 'a } b' });
-    expect(value(`{"a":"${FENCE}"}`)).toEqual({ a: FENCE });
-  });
-
-  it('reads escaped quotes and backslashes', () => {
-    expect(value(String.raw`{"a": "say \"hi\" }", "b": "c:\\"}`)).toEqual({
-      a: 'say "hi" }',
-      b: 'c:\\',
-    });
-  });
-
-  it('never evaluates anything', () => {
-    expect(reason('{"a": 1 + 2}')).toBe('not_found');
-    expect(reason('{"a": new Date()}')).toBe('not_found');
-    expect(reason('{"a":NaN} then nothing')).toBe('not_found');
-    const v = value('{"__proto__": {"polluted": true}}') as Record<string, unknown>;
-    expect(Object.hasOwn(v, '__proto__')).toBe(true);
-    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-  });
-
-  it('refuses nesting past the bound and accepts it at the bound', () => {
+  it('a value nested past the depth bound is too_deep, never skipped', () => {
     const at = EXTRACT_LIMITS.maxDepth;
     expect(value(`${'['.repeat(at)}1${']'.repeat(at)}`)).toBeDefined();
     expect(reason(`${'['.repeat(at + 1)}1${']'.repeat(at + 1)}`)).toBe('too_deep');
     expect(reason(`text ${'{"a":'.repeat(at + 1)}1${'}'.repeat(at + 1)}`)).toBe('too_deep');
   });
 
-  it('refuses a huge input without reading it', () => {
-    const huge = `{"a": "${'x'.repeat(EXTRACT_LIMITS.maxChars)}"}`;
-    expect(reason(huge)).toBe('too_large');
+  it('refuses a huge input without reading it, and an empty one is empty', () => {
+    expect(reason(`{"a": "${'x'.repeat(EXTRACT_LIMITS.maxChars)}"}`)).toBe('too_large');
+    expect(reason('')).toBe('empty');
+    expect(reason(' \n\t ')).toBe('empty');
   });
 
+  it('never evaluates anything', () => {
+    expect(reason('{"a": 1 + 2}')).toBe('ambiguous');
+    const v = value('{"__proto__": {"polluted": true}}') as Record<string, unknown>;
+    expect(Object.hasOwn(v, '__proto__')).toBe(true);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('an object giving a key twice is not one answer', () => {
+    expect(reason('{"match": true, "match": false}')).toBe('duplicate_key');
+    expect(reason('{"items":[{"id":"a"}],"items":[{"id":"b"}]}')).toBe('duplicate_key');
+    expect(value('{"a": {"k": 1}, "b": {"k": 2}}')).toEqual({ a: { k: 1 }, b: { k: 2 } });
+    expect(value('[{"k": 1}, {"k": 2}]')).toEqual([{ k: 1 }, { k: 2 }]);
+  });
+});
+
+describe('rule C: numbers with more than 15 significant digits are invalid', () => {
+  it('in every form', () => {
+    for (const n of [
+      '9007199254740992',
+      '9007199254740991',
+      '9007199254740993.0',
+      '9007199254740993e0',
+      '19.990000000000000000000000000001',
+      '12345678901234567890',
+      '-1234567890123456',
+      '1.234567890123456e5',
+    ]) {
+      expect({ n, r: reason(`{"n": ${n}}`) }).toEqual({ n, r: 'inexact_number' });
+    }
+    expect(reason('1e400')).toBe('inexact_number');
+  });
+
+  it('15 or fewer significant digits, zeros at either end not counted', () => {
+    expect(value('{"n": 999999999999999}')).toEqual({ n: 999999999999999 });
+    expect(value('{"n": 19.990000000000000}')).toEqual({ n: 19.99 });
+    expect(value('{"n": 0.000000000000000000123}')).toEqual({ n: 1.23e-19 });
+    expect(value('{"n": 1.5e300}')).toEqual({ n: 1.5e300 });
+    expect(Object.is((value('{"n": -0}') as { n: number }).n, -0)).toBe(true);
+  });
+
+  it('digits inside strings and keys are not numbers', () => {
+    expect(value('{"n": "9007199254740993"}')).toEqual({ n: '9007199254740993' });
+    expect(value('{"9007199254740993": 1}')).toEqual({ '9007199254740993': 1 });
+  });
+});
+
+describe('the reviewer reproductions (round 2), each a miss or the one value', () => {
+  const ambiguous: [string, string][] = [
+    ['echo then unclosed', 'Format: {"match": false}\nMy answer: {"match": true, "reason": "fits"'],
+    ['echo then trailing comma', 'Format: {"match": false}\nMy answer: {"match": true,}'],
+    ['echo then python', 'Format: {"match": false}\nMy answer: {\'match\': True}'],
+    ['echo then misclosed', 'Format: {"match": false}\nMy answer: {"match": true]'],
+    ['echo then comment', 'Format: {"match": false}\nAnswer:\n{"match": true // fits\n}'],
+    ['echo then NaN', 'e.g. {"match": false, "score": 0}\nAnswer: {"match": true, "score": NaN}'],
+    ['echo then valid', 'Format: {"match": false}\nMy answer: {"match": true}'],
+    ['stray { prose', 'Use {curly braces. Answer: {"match": false}'],
+    ['stray [ note', 'a [note: {"match": true}'],
+    ['listing title [', 'The listing "USB-C cable [2m" is the product.\n{"match": true}'],
+    ['quoted brace', 'He wrote "{" then {"match": true}'],
+    ['citation [1]', `Per the listing [1], it fits.\n${F}json\n{"match": true}\n${F}`],
+    ['inline {} then fenced', `Not an empty object {} but:\n${F}json\n{"match": true}\n${F}`],
+    ['inline [] then fenced', `Not [] but:\n${F}json\n{"match": true}\n${F}`],
+    ['quoted id fragment', `You asked for {"id": …}:\n${F}json\n{"match": true}\n${F}`],
+    ['md link + placeholder', 'See [the docs](http://x) and {placeholder}.\n{"match": true}'],
+    ['confidence after', '{"match": true}\n{"confidence": 0.9}'],
+    ['draft then final', 'Draft: {"match": false}\nFinal: {"match": true}'],
+    ['other lang fence', `${F}js\nif (a) { b(); \n${F}\n{"match": true}`],
+    ['other lang fence unbalanced', `${F}js\nfunction f() {\n${F}\n{"match": true}`],
+    ['1 vs 1.0', '{"n": 1} {"n": 1.0}'],
+    ['think tag', '<think>maybe {"match": false}</think>\n{"match": true}'],
+    ['real newline in string', '{"a": "x\ny"}'],
+    ['deep 65 then other', `${'['.repeat(65)}${']'.repeat(65)} {"match": false}`],
+    ['inline fence', `see ${F}{"a":1}${F} and {"a":2}`],
+    [
+      'misaligned quote',
+      'The listing "Cable [2m" matches; reason below.\n{"match": false, "reason": "seller lists ] [true] as tags"}',
+    ],
+  ];
+  for (const [label, text] of ambiguous) {
+    it(`${label}: ambiguous`, () => expect(reason(text)).toBe('ambiguous'));
+  }
+
+  it('the rest', () => {
+    expect(value('He said "wait. {"match": true}')).toEqual({ match: true });
+    expect(reason('The answer is true')).toBe('not_json');
+    expect(value('"yes"')).toBe('yes');
+    expect(reason(`${'['.repeat(65)}${']'.repeat(65)}`)).toBe('too_deep');
+  });
+});
+
+describe('extractJson, time', () => {
   it('stays fast on large adversarial inputs', () => {
     const N = EXTRACT_LIMITS.maxChars;
-    const near = `{"a":${'1'.repeat(4000)}x}`;
-    const big = `x{"a":"${'b'.repeat(Math.floor(N / 70))}"]`;
     const inputs = [
       '{'.repeat(N - 1),
       `x${'{'.repeat(N - 1)}`,
       `x${'["'.repeat(N / 2 - 1)}`,
-      `["${'x['.repeat(N / 2 - 2)}`,
       '[" '.repeat(Math.floor(N / 3) - 1),
-      `x${near.repeat(Math.floor((N - 1) / near.length))}`,
-      big.repeat(Math.floor(N / big.length)),
       `x${'['.repeat(N / 2 - 1)}${']'.repeat(N / 2 - 1)}`,
-      `x${'['.repeat(N - 2)}`,
-      `${FENCE}\n${'{'.repeat(N - 10)}\n${FENCE}`,
+      `${F}\n${'{'.repeat(N - 10)}\n${F}`,
       `x{"${'a'.repeat(N - 3)}`,
       `x${'{"a":['.repeat(Math.floor(N / 7))}`,
       '{"a":1} x '.repeat(Math.floor(N / 10)),
       `[${'1,'.repeat(Math.floor(N / 2) - 2)}1]`,
+      `${'{'.repeat(64)}${'x'.repeat(200_000)}`,
+      '[{"a":1}'.repeat(30_000),
+      `{"a":"${'\\"'.repeat(100_000)}`,
+      `${'\n```\n'.repeat(Math.floor(N / 5))}`,
     ];
     for (const [i, input] of inputs.entries()) {
       expect(input.length).toBeLessThanOrEqual(N);
@@ -131,51 +193,5 @@ describe('extractJson', () => {
       extractJson(input);
       expect({ i, fast: performance.now() - started < 250 }).toEqual({ i, fast: true });
     }
-  });
-
-  it('never takes a value from inside a broken or too-deep one', () => {
-    expect(reason('{"a": {"b": 1}, oops}')).toBe('not_found');
-    expect(value('{"a": {"b": 1}, oops} then {"c": 2}')).toEqual({ c: 2 });
-  });
-
-  it('never takes a value from inside an unclosed outer value: the search ends there', () => {
-    expect(reason('{"match": false, "why": "colour differs", "alt": {"match": true}')).toBe(
-      'not_found',
-    );
-    expect(reason('Answer: [{"id": "a"}, {"id": "b"}')).toBe('not_found');
-    expect(value('{"a": 1} and then {"match": false, "alt": {"match": true}')).toEqual({ a: 1 });
-  });
-
-  it('never takes a value from inside a mis-closed outer value, and resumes after it', () => {
-    expect(reason('{"match": false, "alt": {"match": true}]')).toBe('not_found');
-    expect(reason('[{"match": true}}')).toBe('not_found');
-    expect(value('{"a": {"b": 1}] then {"c": 2}')).toEqual({ c: 2 });
-  });
-
-  it('refuses an integer the parser cannot hold exactly', () => {
-    expect(reason('{"id":12345678901234567890}')).toBe('inexact_number');
-    expect(reason('9007199254740993')).toBe('inexact_number');
-    expect(reason('Here: [1, -9007199254740993]')).toBe('inexact_number');
-    expect(value('{"n": 9007199254740991, "m": -9007199254740991}')).toEqual({
-      n: 9007199254740991,
-      m: -9007199254740991,
-    });
-    expect(value('{"s": "12345678901234567890", "x": 1.5e300, "y": 0.1}')).toEqual({
-      s: '12345678901234567890',
-      x: 1.5e300,
-      y: 0.1,
-    });
-  });
-
-  it('finds nothing in invalid or unclosed JSON', () => {
-    expect(reason('{"a": }')).toBe('not_found');
-    expect(reason('{"a": 1')).toBe('not_found');
-    expect(reason("{'a': 1}")).toBe('not_found');
-    expect(reason('no json here')).toBe('not_found');
-  });
-
-  it('calls an empty reply empty', () => {
-    expect(reason('')).toBe('empty');
-    expect(reason(' \n\t ')).toBe('empty');
   });
 });

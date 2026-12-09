@@ -170,12 +170,39 @@ describe('wrapper objects and bare arrays', () => {
     }
   });
 
-  it('takes a one-key wrapper where the text rung asked for a bare array', async () => {
-    for (const text of ['["a"]', '{"items":["a"]}', 'Here: {"results": ["a"]}']) {
+  it('asks for the wrapper on the text rung too, and takes it or the bare array', async () => {
+    for (const text of ['["a"]', '{"items":["a"]}', 'Here: {"items": ["a"]}']) {
       const h = harness([step(fakeReply(text))], TEXT_ONLY);
       const r = await ask(h, TEXT_ONLY, 'chat_completions', Names, 'names');
       expect(r).toMatchObject({ ok: true, value: ['a'] });
+      expect(h.requests()[0]?.system.at(-1)?.text).toContain('"items"');
     }
+  });
+
+  it('never unwraps another key, or the wrapper key beside another (rule B)', async () => {
+    const cases: [z.ZodType, string, string][] = [
+      [Names, '{"results": ["a"]}', '["a"]'],
+      [Names, '{"error": ["listing not found"]}', '["a"]'],
+      [Names, '{"items": ["a"], "n": 1}', '["a"]'],
+      [z.boolean(), '{"value": true, "why": "x"}', 'true'],
+    ];
+    for (const capabilities of [TEXT_ONLY, CC_JSON_OBJECT]) {
+      for (const [schema, first, second] of cases) {
+        const h = harness([step(fakeReply(first)), step(fakeReply(second))], capabilities);
+        const r = await ask(h, capabilities, 'chat_completions', schema, 'm');
+        expect({ first, r }).toMatchObject({ first, r: { ok: true, repaired: true } });
+      }
+    }
+  });
+
+  it('takes a bare object root with a key named like the wrapper as it stands', async () => {
+    const schema = z.object({ value: z.string(), match: z.boolean() }).nullable();
+    const h = harness([step(fakeReply('{"value": "x", "match": true}'))], CC_JSON_OBJECT);
+    expect(await ask(h, CC_JSON_OBJECT, 'chat_completions', schema, 'm')).toMatchObject({
+      ok: true,
+      value: { value: 'x', match: true },
+      repaired: false,
+    });
   });
 
   it('does not unwrap an object with more than one key', async () => {
@@ -425,8 +452,8 @@ describe('what is returned is what the model answered, or nothing (review round 
     const h = harness([step(fakeReply(two)), step(fakeReply('{"match":false}'))], TEXT_ONLY);
     const r = await ask(h, TEXT_ONLY, 'chat_completions', Match, 'm');
     expect(r).toMatchObject({ ok: true, value: { match: false }, repaired: true });
-    expect(lastText(h)).toMatch(/more than one/);
-    expect(lastText(h)).toMatch(/alone/);
+    expect(lastText(h)).toMatch(/not one JSON value alone/);
+    expect(lastText(h)).toMatch(/the JSON value alone, nothing before or after it/);
   });
 
   it('returns two differing answers twice as an ambiguous miss', async () => {
@@ -513,5 +540,156 @@ describe('what is returned is what the model answered, or nothing (review round 
     if (r.ok || r.miss.kind !== 'refusal') throw new Error('expected a refusal');
     expect(r.miss.description?.isWellFormed()).toBe(true);
     expect(r.miss.description?.length).toBeLessThanOrEqual(300);
+  });
+});
+
+describe('the reviewer ladder cases (round 2): a miss, then the clean repair', () => {
+  const Match = z.object({ match: z.boolean() });
+  const repairText = (h: ReturnType<typeof harness>) => {
+    const last = h.requests()[1]?.messages.at(-1);
+    return last?.role === 'user' ? (last.content[0]?.text ?? '') : '';
+  };
+  const cases: [string, string, z.ZodType, string, unknown][] = [
+    [
+      'echo then broken answer',
+      'The format is {"match": false}.\nMy answer: {"match": true,}',
+      Match,
+      '{"match": true}',
+      { match: true },
+    ],
+    [
+      'echo then valid answer',
+      'Format: {"match": false}\nMy answer: {"match": true}',
+      Match,
+      '{"match": true}',
+      { match: true },
+    ],
+    [
+      'stray [ in a listing title',
+      'The listing "USB-C cable [2m" is the product.\n{"match": true}',
+      Match,
+      '{"match": true}',
+      { match: true },
+    ],
+    [
+      'misaligned quote, array schema',
+      'The listing "Cable [2m" matches; reason below.\n{"match": false, "reason": "seller lists ] [true] as tags"}',
+      z.array(z.boolean()),
+      '[false]',
+      [false],
+    ],
+    [
+      'number past 15 digits',
+      '{"n": 9007199254740993.0}',
+      z.object({ n: z.int() }),
+      '{"n": 7}',
+      { n: 7 },
+    ],
+    [
+      'citation then fenced',
+      'Per the listing [1] it fits.\n```json\n{"match": true}\n```',
+      Match,
+      '{"match": true}',
+      { match: true },
+    ],
+    [
+      'answer then confidence',
+      '{"match": true}\n{"confidence": 0.9}',
+      Match,
+      '{"match": true}',
+      { match: true },
+    ],
+    ['scalar schema in prose', 'The answer is true', z.boolean(), 'true', true],
+    [
+      'text rung, another key',
+      '{"error": ["listing not found"]}',
+      z.array(z.string()),
+      '["x"]',
+      ['x'],
+    ],
+  ];
+  for (const [label, first, schema, second, expected] of cases) {
+    it(label, async () => {
+      const h = harness([step(fakeReply(first)), step(fakeReply(second))], TEXT_ONLY);
+      const r = await ask(h, TEXT_ONLY, 'chat_completions', schema, 'judge');
+      expect(r).toMatchObject({ ok: true, value: expected, repaired: true });
+      expect(repairText(h)).toMatch(/nothing before or after it/);
+    });
+  }
+
+  it('json_object: `{"value": "x"}` for a union root is the wrapped "x" (documented)', async () => {
+    const schema = z.union([z.object({ value: z.string() }), z.string()]);
+    const h = harness([step(fakeReply('{"value": "x"}'))], CC_JSON_OBJECT);
+    expect(await ask(h, CC_JSON_OBJECT, 'chat_completions', schema, 'judge')).toMatchObject({
+      ok: true,
+      value: 'x',
+    });
+  });
+
+  const toolCases: [string, [string, string][], boolean][] = [
+    [
+      'tool: alike calls in another key order',
+      [
+        ['judge', '{"match":true,"a":1}'],
+        ['judge', '{"a":1,"match":true}'],
+      ],
+      false,
+    ],
+    [
+      'tool: two calls that differ',
+      [
+        ['judge', '{"match":true}'],
+        ['judge', '{"match":false}'],
+      ],
+      true,
+    ],
+    [
+      'tool: three calls, two agree',
+      [
+        ['judge', '{"match":true}'],
+        ['judge', '{"match":true}'],
+        ['judge', '{"match":false}'],
+      ],
+      true,
+    ],
+    ['tool: JSON then garbage', [['judge', '{"match":false} extra']], true],
+    [
+      'tool: another tool beside ours',
+      [
+        ['other', '{"match":false}'],
+        ['judge', '{"match":true}'],
+      ],
+      false,
+    ],
+    ['tool: a key given twice', [['judge', '{"match":false,"match":true}']], true],
+  ];
+  for (const [label, calls, repaired] of toolCases) {
+    it(label, async () => {
+      const first = fakeReply(calls.map(([n, a], i) => toolCall(`c${i}`, n, a)));
+      const h = harness(
+        [step(first), step(fakeReply([toolCall('z', 'judge', '{"match":true}')]))],
+        CC_TOOL,
+      );
+      const r = await ask(h, CC_TOOL, 'chat_completions', Match, 'judge');
+      expect(r).toMatchObject({ ok: true, value: { match: true }, repaired });
+    });
+  }
+
+  it("keeps the protocol's call id and tool name in the repair's tool results, uncapped", async () => {
+    const id = `call_${'x'.repeat(300)}`;
+    const name = `other_${'y'.repeat(300)}`;
+    const first = fakeReply([toolCall(id, name, '{}')]);
+    const h = harness(
+      [step(first), step(fakeReply([toolCall('z', 'judge', '{"match":true}')]))],
+      CC_TOOL,
+    );
+    await ask(h, CC_TOOL, 'chat_completions', Match, 'judge');
+    expect(h.requests()[1]?.messages.at(-2)).toMatchObject({ role: 'assistant' });
+    expect(h.requests()[1]?.messages.at(-1)).toMatchObject({
+      role: 'tool_result',
+      callId: id,
+      name,
+      isError: true,
+    });
   });
 });
