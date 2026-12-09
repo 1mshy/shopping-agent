@@ -180,3 +180,83 @@ describe('exportSchema, wrapping', () => {
     expect(JSON.stringify(s.schema)).toContain('"$ref":"#/properties/items"');
   });
 });
+
+describe('exportSchema, review round 1', () => {
+  it("never cuts the caller's description; the hint is bounded on its own", () => {
+    const desc = `${'Judge strictly. '.repeat(30)}END`;
+    const s = sent(z.object({ t: z.string().min(1).describe(desc) }), true, true);
+    const d = dig(s.schema, 'properties', 't', 'description') as string;
+    expect(d.startsWith(desc)).toBe(true);
+    expect(d).toContain('minLength');
+    const long = z.object({ t: z.string().regex(new RegExp(`^${'😀'.repeat(400)}$`)) });
+    const hint = dig(sent(long, true, true).schema, 'properties', 't', 'description') as string;
+    expect(hint.length).toBeLessThanOrEqual(300);
+    expect(hint.isWellFormed()).toBe(true);
+  });
+
+  it('refuses a property named __proto__, strict or not', () => {
+    const schema = z.object({ ['__proto__']: z.string(), b: z.string() });
+    expect(refused(schema, true)).toMatch(/__proto__/);
+    expect(refused(schema, false)).toMatch(/__proto__/);
+  });
+
+  it('exports the same schema the same way every time', () => {
+    const make = () => z.object({ b: z.string(), a: z.number().min(1) });
+    expect(JSON.stringify(exportSchema(make(), { strict: true, wrap: true }))).toBe(
+      JSON.stringify(exportSchema(make(), { strict: true, wrap: true })),
+    );
+  });
+
+  it('carries or refuses each zod type in a strict mode as surveyed', () => {
+    const survey: [string, z.ZodType, boolean][] = [
+      ['enum', z.object({ v: z.enum(['a', 'b']) }), true],
+      ['literal', z.object({ v: z.literal('a') }), true],
+      [
+        'discriminated union',
+        z.discriminatedUnion('k', [
+          z.object({ k: z.literal('a'), x: z.string() }),
+          z.object({ k: z.literal('b'), y: z.number() }),
+        ]),
+        true,
+      ],
+      ['nullable', z.object({ v: z.string().nullable() }), true],
+      ['nested arrays', z.array(z.array(z.int())), true],
+      ['date', z.object({ d: z.date() }), false],
+      ['bigint', z.object({ d: z.bigint() }), false],
+      ['default', z.object({ d: z.string().default('x') }), false],
+      ['coerce', z.object({ d: z.coerce.number() }), true],
+      ['transform', z.object({ d: z.string().transform((s) => s.length) }), true],
+      ['pipe', z.object({ d: z.string().pipe(z.coerce.number()) }), true],
+      ['refine', z.object({ d: z.string().refine((s) => s.length > 2) }), true],
+      ['catch', z.object({ d: z.string().catch('x') }), true],
+      ['brand', z.object({ d: z.string().brand('Id') }), true],
+      ['strict object', z.strictObject({ a: z.string() }), true],
+      ['loose object', z.looseObject({ a: z.string() }), false],
+      ['record', z.record(z.string(), z.string()), false],
+      ['tuple', z.tuple([z.string(), z.number()]), false],
+      [
+        'intersection',
+        z.intersection(z.object({ a: z.string() }), z.object({ b: z.string() })),
+        true,
+      ],
+      ['optional', z.object({ a: z.string().optional() }), false],
+      ['any', z.object({ a: z.any() }), false],
+      ['proto key', z.object({ ['__proto__']: z.string() }), false],
+      ['odd description', z.object({ a: z.string().describe('quote " \\ \n 😀') }), true],
+      ['bounds', z.object({ a: z.number().nonnegative().max(10) }), true],
+      ['string root', z.string(), true],
+      ['email', z.object({ e: z.email() }), true],
+      ['uuid', z.object({ e: z.uuid() }), true],
+      ['set', z.object({ e: z.set(z.string()) }), false],
+      ['never', z.object({ e: z.never() }), false],
+      ['nan', z.object({ e: z.nan() }), false],
+      ['null', z.object({ e: z.null() }), true],
+      ['mixed union', z.union([z.string(), z.number(), z.object({ a: z.string() })]), true],
+    ];
+    const got = survey.map(([label, schema]) => [
+      label,
+      exportSchema(schema, { strict: true, wrap: true }).ok,
+    ]);
+    expect(got).toEqual(survey.map(([label, , ok]) => [label, ok]));
+  });
+});

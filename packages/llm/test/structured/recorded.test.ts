@@ -12,7 +12,7 @@ import {
 } from '../../src/index.ts';
 import { fakeReply } from '../../src/testing.ts';
 import { caps, harness, MSG_FORMAT, MSG_TOOL_AUTO, MSG_TOOL_FORCED, step } from './helpers.ts';
-import { recorded } from './recorded.ts';
+import { chatReply, messagesReply, recorded } from './recorded.ts';
 
 const Product = z.object({ brand: z.string(), model: z.string() });
 const Price = z.object({ product: z.string(), store: z.string() });
@@ -174,6 +174,65 @@ describe('recorded replies', () => {
       call: h.call,
     });
     expect(r).toMatchObject({ ok: false, miss: { kind: 'truncated', limit: 'max_output_tokens' } });
+    expect(h.fake.calls).toHaveLength(1);
+  });
+
+  it('messages-thinking-summarized: the thinking block goes back unchanged in the repair', async () => {
+    const { step: s } = stepOf('anthropic/claude-haiku-5-5/messages-thinking-summarized.json');
+    if (!('reply' in s)) throw new Error('the recording is a reply');
+    const [thinking, text] = s.reply.content;
+    expect(thinking?.type).toBe('opaque');
+    expect(text).toEqual({ type: 'text', text: 'No' });
+    const h = harness([s, step(fakeReply('{"prime": false}'))], caps(), 'anthropic_messages');
+    const r = await askStructured({
+      name: 'prime',
+      schema: z.object({ prime: z.boolean() }),
+      wire: 'anthropic_messages',
+      capabilities: caps(),
+      system: [],
+      messages: MESSAGES,
+      call: h.call,
+    });
+    expect(r).toMatchObject({ ok: true, value: { prime: false }, repaired: true });
+    const sentBack = h.requests()[1]?.messages[MESSAGES.length];
+    expect(JSON.stringify(sentBack)).toBe(
+      JSON.stringify({ role: 'assistant', content: s.reply.content }),
+    );
+    expect(JSON.stringify(sentBack)).toContain('"signature":"CAQSjwUK');
+  });
+
+  it('the reader gives a refusal stop, and the ladder never repairs it', async () => {
+    const events = [
+      { type: 'message_start', message: { model: 'claude-haiku-5-5' } },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'refusal', stop_details: { category: 'cyber' } },
+      },
+    ];
+    const reply = messagesReply(events);
+    expect(reply.stop).toEqual({ kind: 'refusal', category: 'cyber', explanation: null });
+    expect(chatReply([{ choices: [{ delta: {}, finish_reason: 'content_filter' }] }]).stop).toEqual(
+      {
+        kind: 'refusal',
+        category: 'content_filter',
+        explanation: null,
+      },
+    );
+    const h = harness(
+      [{ reply }, step(fakeReply('{"prime": false}'))],
+      caps(),
+      'anthropic_messages',
+    );
+    const r = await askStructured({
+      name: 'prime',
+      schema: z.object({ prime: z.boolean() }),
+      wire: 'anthropic_messages',
+      capabilities: caps(),
+      system: [],
+      messages: MESSAGES,
+      call: h.call,
+    });
+    expect(r).toMatchObject({ ok: false, miss: { kind: 'refusal', category: 'cyber' } });
     expect(h.fake.calls).toHaveLength(1);
   });
 });

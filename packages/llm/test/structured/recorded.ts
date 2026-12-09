@@ -1,9 +1,11 @@
 // The recorded exchanges of evals/wire as neutral replies, for the ladder's tests. The adapters are
-// not in main yet, so this folds the recorded SSE itself, as little as these tests need: text, tool
-// calls, the stop reason and usage. It is a test reader, not an adapter.
+// not in main yet, so this folds the recorded SSE itself into the neutral reply they give: text,
+// tool calls, thinking as opaque parts, the stop outcome (a refusal as the refusal stop) and usage.
+// It is a test reader, not an adapter.
 import { readFileSync } from 'node:fs';
 import {
   type AssistantPart,
+  opaquePart,
   type StopOutcome,
   toolCall,
   type Usage,
@@ -13,7 +15,7 @@ import {
 } from '../../src/index.ts';
 import { fakeReply } from '../../src/testing.ts';
 
-type Obj = Record<string, unknown>;
+export type Obj = Record<string, unknown>;
 const FIXTURES = new URL('../../../../evals/wire/fixtures/', import.meta.url);
 
 export interface Recorded {
@@ -44,41 +46,87 @@ function usage(input: number | null, output: number | null): Usage {
   };
 }
 
-function messagesReply(events: Obj[]): WireReply {
-  const blocks: { kind: string; id: string; name: string; text: string }[] = [];
+/**
+ * A Messages stream as the adapter reads it: text, tool calls, and thinking blocks as opaque parts
+ * (the block as the wire sent it, signature included); `max_tokens` and `refusal` as their stops.
+ */
+export function messagesReply(events: Obj[]): WireReply {
+  const blocks: {
+    kind: string;
+    id: string;
+    name: string;
+    text: string;
+    signature: string;
+    data: unknown;
+  }[] = [];
   let stopReason = '';
+  let details: Obj = {};
+  let model = '';
   let u = usage(null, null);
   for (const e of events) {
-    if (e.type === 'content_block_start') {
+    if (e.type === 'message_start') {
+      model = String(obj(e.message).model ?? '');
+    } else if (e.type === 'content_block_start') {
       const b = obj(e.content_block);
       blocks.push({
         kind: String(b.type),
         id: String(b.id ?? ''),
         name: String(b.name ?? ''),
-        text: '',
+        text: String(b.text ?? b.thinking ?? ''),
+        signature: String(b.signature ?? ''),
+        data: b.data,
       });
     } else if (e.type === 'content_block_delta') {
       const d = obj(e.delta);
       const block = blocks[Number(e.index)];
-      if (block !== undefined) block.text += String(d.text ?? d.partial_json ?? '');
+      if (block === undefined) continue;
+      if (d.type === 'signature_delta') block.signature += String(d.signature ?? '');
+      else block.text += String(d.text ?? d.partial_json ?? d.thinking ?? '');
     } else if (e.type === 'message_delta') {
-      stopReason = String(obj(e.delta).stop_reason);
+      const delta = obj(e.delta);
+      stopReason = String(delta.stop_reason);
+      details = obj(delta.stop_details);
       const mu = obj(e.usage);
       u = usage(num(mu.input_tokens), num(mu.output_tokens));
     }
   }
-  const content: AssistantPart[] = blocks.map((b) =>
-    b.kind === 'tool_use' ? toolCall(b.id, b.name, b.text) : { type: 'text', text: b.text },
-  );
+  const content: AssistantPart[] = blocks.map((b) => {
+    if (b.kind === 'tool_use') return toolCall(b.id, b.name, b.text);
+    if (b.kind === 'thinking') {
+      return opaquePart('anthropic_messages', model, {
+        type: 'thinking',
+        thinking: b.text,
+        signature: b.signature,
+      });
+    }
+    if (b.kind === 'redacted_thinking') {
+      return opaquePart('anthropic_messages', model, {
+        type: 'redacted_thinking',
+        data: String(b.data ?? ''),
+      });
+    }
+    return { type: 'text', text: b.text };
+  });
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
   const stop: StopOutcome =
     stopReason === 'max_tokens'
       ? { kind: 'truncated', limit: 'max_output_tokens' }
-      : { kind: stopReason === 'tool_use' ? 'tool_use' : 'end_turn' };
+      : stopReason === 'model_context_window_exceeded'
+        ? { kind: 'truncated', limit: 'context_window' }
+        : stopReason === 'refusal'
+          ? {
+              kind: 'refusal',
+              category: str(details.category),
+              explanation: str(details.explanation),
+            }
+          : { kind: stopReason === 'tool_use' ? 'tool_use' : 'end_turn' };
   return fakeReply(content, { stop, usage: u, finishReasons: [stopReason] });
 }
 
-function chatReply(events: Obj[]): WireReply {
+/** A Chat Completions stream: text, tool calls, `length` truncated, `content_filter` a refusal. */
+export function chatReply(events: Obj[]): WireReply {
   let text = '';
+  let refusal = '';
   const calls: { id: string; name: string; args: string }[] = [];
   let finish = '';
   let u = usage(null, null);
@@ -86,6 +134,7 @@ function chatReply(events: Obj[]): WireReply {
     const choice = obj((e.choices as unknown[] | undefined)?.[0]);
     const delta = obj(choice.delta);
     if (typeof delta.content === 'string') text += delta.content;
+    if (typeof delta.refusal === 'string') refusal += delta.refusal;
     for (const tc of (delta.tool_calls as unknown[] | undefined) ?? []) {
       const t = obj(tc);
       const fn = obj(t.function);
@@ -106,10 +155,15 @@ function chatReply(events: Obj[]): WireReply {
     ...(text === '' ? [] : [{ type: 'text', text } as const]),
     ...calls.map((c) => toolCall(c.id, c.name, c.args)),
   ];
+  const explanation = refusal === '' ? null : refusal;
   const stop: StopOutcome =
     finish === 'length'
       ? { kind: 'truncated', limit: 'max_output_tokens' }
-      : { kind: calls.length > 0 ? 'tool_use' : 'end_turn' };
+      : finish === 'content_filter'
+        ? { kind: 'refusal', category: 'content_filter', explanation }
+        : explanation !== null
+          ? { kind: 'refusal', category: null, explanation }
+          : { kind: calls.length > 0 ? 'tool_use' : 'end_turn' };
   return fakeReply(content, { stop, usage: u, finishReasons: [finish] });
 }
 
