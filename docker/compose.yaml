@@ -26,12 +26,15 @@ services:
   # reaches it at http://searxng:8080 on the `searxng` network, which only the core also joins, so a
   # later add-on does not share it; it publishes no host port. Upstream image, pinned by tag and by
   # its multi-arch index digest, both read from Docker Hub on 2026-12-07 (tag pushed 2026-12-06).
-  # Settings: addons/searxng/settings.yml, mounted read-only outside /etc/searxng, because the
-  # image's entrypoint chowns that directory and would take over a bind mount of this repository.
+  # Settings: addons/searxng/settings.yml, mounted read-only outside /etc/searxng, where the image's
+  # entrypoint writes a settings file of its own.
   # The secret key only signs this instance's cookies: set SEARXNG_SECRET to keep one, else a random
   # one is generated at every start, and the service refuses to start without one. None is
-  # committed. Hardened: no new privileges, every capability dropped but the four the entrypoint
-  # needs to chown its config directory and drop to its own user, and bounded memory and processes.
+  # committed. Hardened: it runs as the image's own `searxng` user (977; the image's default is
+  # root, and its entrypoint does not drop it), with no new privileges, no capability at all, a
+  # read-only root with tmpfs where the image writes, and bounded memory and processes. Started
+  # this way against the pinned image on 2026-12-08: healthy in 4 s, and 2 of 2 searches answered
+  # by both engines.
   searxng:
     profiles: [searxng]
     image: searxng/searxng:2026.12.6-410179429@sha256:649ac027b32c7175cd21f7dfb52d2aac208a4366d8fdb5df9861320b8c377581
@@ -48,15 +51,16 @@ services:
         fi
         export SEARXNG_SECRET
         exec /usr/local/searxng/entrypoint.sh
+    user: "977:977"
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cap_add:
-      - CHOWN
-      - SETUID
-      - SETGID
-      - DAC_OVERRIDE
+    read_only: true
+    tmpfs:
+      - /etc/searxng:uid=977,gid=977,mode=0755
+      - /var/cache/searxng:uid=977,gid=977,mode=0755
+      - /tmp
     mem_limit: 512m
     pids_limit: 256
     networks:
