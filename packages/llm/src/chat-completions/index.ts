@@ -6,5 +6,7 @@ export {
   type ChatCompletionsAdapterOptions,
   type ChatCompletionsFetch,
   type ChatCompletionsLimits,
+  type JsonRequest,
+  type JsonResult,
 } from './adapter.ts';
 export { chatCompletionsBaseUrlProblem } from './request.ts';
