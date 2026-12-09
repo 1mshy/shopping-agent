@@ -4,6 +4,12 @@
 import { FetchOutcome, type Rung } from '@agentic-dasher/shared';
 import type { CookieJars } from '../cookies/index.ts';
 import {
+  GLOBAL_CATALOG_MAX_BYTES,
+  type GlobalCatalogSnapshot,
+  isGlobalCatalogEndpoint,
+  isGlobalCatalogSnapshot,
+} from '../global-catalog.ts';
+import {
   DEFAULT_MAX_REDIRECTS,
   type GuardedNet,
   guardedFetch,
@@ -62,7 +68,15 @@ interface RequestBase {
 
 export type PageRequest =
   /** A platform or public endpoint, asked for JSON. */
-  | (RequestBase & { readonly rung: 'api'; readonly catalogSearch?: StoreCatalogSearch })
+  | (RequestBase & {
+      readonly rung: 'api';
+      readonly catalogSearch?: StoreCatalogSearch;
+      /**
+       * The Global Catalog search, as the fetcher's door snapshotted it (global-catalog.ts): a
+       * POST built from the snapshot, never by the caller. Nothing else is accepted here.
+       */
+      readonly globalCatalogSearch?: GlobalCatalogSnapshot;
+    })
   /** A page, with an optional Referer, sent only where it is same-site (see `refererFor`). */
   | (RequestBase & { readonly rung: 'http'; readonly referer?: string });
 
@@ -147,17 +161,30 @@ export async function fetchPage(request: PageRequest, deps: PageFetcherDeps): Pr
     (!isStoreCatalogEndpoint(request.url) || !validStoreCatalogSearch(catalogSearch))
   )
     throw new RangeError('Invalid storefront catalog search');
-  const anonymous = !!catalogSearch || request.credentials === 'omit';
+  // Read whatever the rung, so a value smuggled onto an \`http\` request is refused, not ignored.
+  const { globalCatalogSearch } = request as { globalCatalogSearch?: GlobalCatalogSnapshot };
+  if (
+    globalCatalogSearch !== undefined &&
+    (rung !== 'api' ||
+      catalogSearch !== undefined ||
+      !isGlobalCatalogEndpoint(request.url) ||
+      !isGlobalCatalogSnapshot(globalCatalogSearch))
+  )
+    throw new RangeError('Invalid global catalog search');
+  const posts = !!catalogSearch || globalCatalogSearch !== undefined;
+  const anonymous = posts || request.credentials === 'omit';
   const requestedCap =
     request.maxBodyBytes ?? (rung === 'api' ? JSON_MAX_BODY_BYTES : PAGE_MAX_BODY_BYTES);
   const maxBodyBytes = catalogSearch
     ? Math.min(requestedCap, STORE_CATALOG_MAX_BYTES)
-    : requestedCap;
+    : globalCatalogSearch !== undefined
+      ? Math.min(requestedCap, GLOBAL_CATALOG_MAX_BYTES)
+      : requestedCap;
   const referer = request.rung === 'http' ? request.referer : undefined;
 
   const headersFor = (url: string): HeaderList => {
     const list: [string, string][] = [];
-    if (catalogSearch)
+    if (posts)
       list.push(
         ['accept', 'application/json, text/event-stream'],
         ['content-type', 'application/json'],
@@ -177,6 +204,7 @@ export async function fetchPage(request: PageRequest, deps: PageFetcherDeps): Pr
     signal,
     headersFor,
     ...(catalogSearch ? { catalogSearch } : {}),
+    ...(globalCatalogSearch !== undefined ? { globalCatalogSearch } : {}),
   });
   // Every hop's Set-Cookie goes into its host's jar, redirects included.
   const session: GuardedNet<TransportResponse> = {
@@ -197,7 +225,7 @@ export async function fetchPage(request: PageRequest, deps: PageFetcherDeps): Pr
 
   const result = await guardedFetch({ url: request.url, rung }, session, {
     maxBodyBytes,
-    ...(catalogSearch || request.redirect ? { redirect: 'manual' } : {}),
+    ...(posts || request.redirect ? { redirect: 'manual' } : {}),
     ...(deps.deniedNetworks ? { deniedNetworks: deps.deniedNetworks } : {}),
     maxRedirects: deps.maxRedirects ?? DEFAULT_MAX_REDIRECTS,
   });

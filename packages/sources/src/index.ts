@@ -2,6 +2,7 @@
 // routes and hand-written adapters. Each part lives in its own directory under `src/` and is
 // re-exported here.
 
+export * from './catalog/index.ts';
 export { amazonStorefront, searchAmazon } from './directory/amazon.ts';
 export { searchBestBuyCanada } from './directory/bestbuy.ts';
 export {
@@ -31,6 +32,7 @@ export {
 } from './read/decide.ts';
 export { type ListingReadResult, readListing } from './read/ladder.ts';
 export { createSteeringMemory, STEERING_HOLD_MS } from './read/steer.ts';
+export * from './search/index.ts';
 export {
   CONFIDENCE,
   type DocumentReading,

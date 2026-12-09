@@ -16,6 +16,16 @@ The API answers when it is opened by an IP address, `localhost`, a single-label 
 
 Docker exposes the container’s interfaces to the fetch guard. Set `FETCH_DENY_CIDRS` to your router’s current WAN address and any local public prefixes, including your delegated IPv6 prefix. Use a comma-separated list of IP addresses or CIDRs in the environment or Compose `.env`. For example, `FETCH_DENY_CIDRS=192.0.2.40,2001:db8:1234::/48` uses documentation addresses. Replace them with your own values. Invalid entries stop startup. Recreate the container when the addresses change. These refusals apply alongside the built-in ranges and interface checks on each request and redirect.
 
+## Web search
+
+Open-web discovery is optional; the core works without it. The bundled add-on is a private [SearXNG](https://docs.searxng.org/) instance with DuckDuckGo and Brave (Google off), started as a Compose profile:
+
+```sh
+docker compose --profile searxng up -d
+```
+
+It publishes no port: the core reaches it at `http://searxng:8080` on a Compose network of its own, `searxng`, which only the add-on and the core join. On that network the add-on can also reach the core's HTTP port (8080); the core's API is behind its login (every route except `/api/health` needs a session), as it is from anywhere else. The container runs as the image's own `searxng` user (uid 977) rather than root, with no new privileges, every Linux capability dropped, a read-only root file system (with in-memory file systems where the image writes: its config and cache directories, and `/tmp` capped at 64 MB), 512 MB of memory and 256 processes at most. Its settings are [`addons/searxng/settings.yml`](addons/searxng/settings.yml) (JSON only, limiter and anything that calls out off); restart the service after editing them. Set `SEARXNG_SECRET` to keep a fixed secret key; otherwise a random one is generated at each start, and the service refuses to start if it cannot make one. Instead of the add-on you can point the app at your own SearXNG instance (its `search.formats` must include `json`; its URL may have a path, but not `//`, a backslash, a query or login details), or give it a Tavily or Exa key; the add-on is tried first, then your instance, then the key. Each engine gets at most 20 queries an hour, an engine that refuses (too many requests, a CAPTCHA) rests for 10 minutes, a key that Tavily or Exa refuses or whose quota is spent rests for an hour, and a query asked again within 24 hours is answered from a cache. Public engines throttle at real use, so a search may report engines that did not answer. Watch sweeps never search the web; a watch looks for new stores at most once a day (one lookup of up to four searches; a lookup where every search failed lets another try, but a watch makes at most eight searches a day). (The settings that choose the external URL and the keys arrive with the search pipeline.)
+
 ## Develop
 
 Requirements: Node.js 26 (`engines >= 24.12`; see `.nvmrc`) and pnpm 12 (`corepack` is not bundled with Node 26, so install pnpm with `npm i -g pnpm@12`).
