@@ -25,9 +25,12 @@ const REFUSED_DOMAIN = 'anthropic.com';
 
 /**
  * Why a base URL cannot be used on this wire, or null. Anthropic's OpenAI-compatibility endpoint
- * (any host that is `anthropic.com` or under it) is refused with a pointer to the Messages wire
- * (S§5.7); the settings form can show the same text when such an endpoint is saved. A `?` or `#`
- * anywhere is refused, even with nothing after it, since the path is appended to the text.
+ * (any host that is `anthropic.com` or under it, trailing dots ignored) is refused with a pointer
+ * to the Messages wire (S§5.7). A `?` or `#` anywhere is refused, even with nothing after it, and
+ * so is any whitespace, control character or backslash, which a URL parser would silently drop,
+ * encode or turn into a slash. The adapter calls this before every call; the endpoint service
+ * (unit P2-1e) must call it when an endpoint is saved, so the refusal S§5.7 describes is shown
+ * then, with the same text.
  */
 export function chatCompletionsBaseUrlProblem(baseUrl: string): string | null {
   let url: URL;
@@ -41,7 +44,10 @@ export function chatCompletionsBaseUrlProblem(baseUrl: string): string | null {
   if (baseUrl.includes('?') || baseUrl.includes('#')) {
     return 'the base URL carries a query or fragment';
   }
-  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (/[\s\p{Cc}\\]/u.test(baseUrl)) {
+    return 'the base URL holds whitespace, a control character or a backslash';
+  }
+  const host = url.hostname.toLowerCase().replace(/\.+$/, '');
   if (host === REFUSED_DOMAIN || host.endsWith(`.${REFUSED_DOMAIN}`)) {
     return (
       "Anthropic's OpenAI-compatibility endpoint is not a supported route for Claude: " +
@@ -49,6 +55,15 @@ export function chatCompletionsBaseUrlProblem(baseUrl: string): string | null {
     );
   }
   return null;
+}
+
+/**
+ * `{baseUrl}/chat/completions`, joined onto the parsed URL's origin and path (trailing slashes
+ * removed), never onto the raw text, so what is fetched is what the check parsed.
+ */
+function completionsUrl(baseUrl: string): string {
+  const url = new URL(baseUrl);
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}/chat/completions`;
 }
 
 const unsupported = (message: string): BuiltRequest => ({
@@ -184,6 +199,5 @@ export function buildRequest(endpoint: WireEndpoint, request: WireRequest): Buil
   }
   const effort = effectiveEffort(request.effort, caps);
   if (effort !== null) body.reasoning_effort = effort === 'off' ? 'none' : effort;
-  const url = `${endpoint.baseUrl.replace(/\/+$/, '')}/chat/completions`;
-  return { ok: true, url, body, stream };
+  return { ok: true, url: completionsUrl(endpoint.baseUrl), body, stream };
 }

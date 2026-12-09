@@ -301,7 +301,8 @@ export class ChatCompletionsAdapter implements WireAdapter {
     const thinking = endpoint.capabilities.thinkingFormat;
     const reader = new ReplyReader({
       maxToolCalls: this.#limits.maxToolCalls,
-      stripThinkTags: thinking === 'think_tags' || thinking === 'unknown',
+      think:
+        thinking === 'think_tags' ? 'leading_or_close' : thinking === 'unknown' ? 'leading' : 'off',
     });
     const type = mediaType(response);
     const whole =
@@ -372,6 +373,7 @@ export class ChatCompletionsAdapter implements WireAdapter {
       requestId,
       headerCost: headerCost(response.headers.get('x-litellm-response-cost')),
       clean: (text) => providerText(text, key, MAX_FIELD_CHARS),
+      holdsKey: (text) => key !== null && key.scrub(text) !== text,
     });
     return done.ok ? done : problemFailure(done.problem);
   }

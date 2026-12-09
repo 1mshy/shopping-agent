@@ -84,15 +84,17 @@ export function headerCost(text: string | null): string | null {
 }
 
 /**
- * Content as a string, or as an array of parts of which only `text` parts are read, in order.
- * Other part types (`image_url`, `input_audio`, `file`, `refusal`, vendor thinking parts) are
- * ignored.
+ * Content as a string, or as an array of parts: `text` parts are text and `refusal` parts are
+ * refusal text, each read in order. Other part types (`image_url`, `input_audio`, `file`, vendor
+ * thinking parts) are ignored.
  */
-function contentText(v: unknown): unknown {
-  if (!Array.isArray(v)) return v;
-  return v
-    .map((p) => (isObj(p) && p.type === 'text' && typeof p.text === 'string' ? p.text : ''))
-    .join('');
+function contentParts(v: unknown): { text: unknown; refusal: unknown } {
+  if (!Array.isArray(v)) return { text: v, refusal: undefined };
+  const of = (type: string, field: string) =>
+    v
+      .map((p) => (isObj(p) && p.type === type && typeof p[field] === 'string' ? p[field] : ''))
+      .join('');
+  return { text: of('text', 'text'), refusal: of('refusal', 'refusal') };
 }
 
 /** A later usage replaces an earlier one count by count, never with a count it does not report. */
@@ -149,20 +151,33 @@ export function errorOf(v: Obj, namedError: boolean): ReplyProblem | null {
   };
 }
 
+/** The longest tool-call id kept; a longer one fails the reply, since an id is never cut. */
+const MAX_TOOL_CALL_ID = 200;
+
 const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
+/** A reasoning text worth a part: not empty and not only whitespace. */
+const said = (text: string) => text.trim() !== '';
+
 /**
- * The leading `<think>` blocks of the whole text, as reasoning. Only a block at the very start
- * (after optional whitespace, the tag in any ASCII case) is reasoning, and it runs to the first
- * `</think>`; further blocks count only while they follow with nothing but whitespace between.
- * A leading block that never closes makes the rest reasoning (the reply was cut while thinking).
- * The whitespace after the last block is dropped; the text after it is never touched, so a
- * `<think>` anywhere else is the model's text. Run on the joined text, so chunk boundaries do
- * not matter.
+ * `<think>` reasoning out of the whole text (`think` decides how much is read; the flag is the
+ * probe's, never guessed). Run on the joined text, so chunk boundaries do not matter.
+ *
+ * - Leading blocks (`leading` and `leading_or_close`): only a block at the very start (after
+ *   optional whitespace, the tag in any ASCII case) is reasoning, and it runs to the first
+ *   `</think>`; further blocks count only while they follow with nothing but whitespace between.
+ *   A leading block that never closes makes the rest reasoning (the reply was cut while
+ *   thinking). The whitespace after the last block is dropped; the text after it is never
+ *   touched, so a `<think>` anywhere else is the model's text.
+ * - A closing tag alone (`leading_or_close`, where `thinkingFormat` is `think_tags`): a text with
+ *   no leading block that holds `</think>` is reasoning up to the first one, the shape of chat
+ *   templates that open `<think>` in the prompt; the text after it, leading whitespace dropped,
+ *   is the answer.
  */
-function leadingThink(text: string): { text: string; thought: string } {
+function thinkTags(text: string, think: ThinkTags): { text: string; thought: string } {
   const OPEN = '<think>';
   const CLOSE = '</think>';
+  if (think === 'off') return { text, thought: '' };
   const thoughts: string[] = [];
   let rest = text;
   for (;;) {
@@ -178,8 +193,13 @@ function leadingThink(text: string): { text: string; thought: string } {
     thoughts.push(rest.slice(after, close));
     rest = rest.slice(close + CLOSE.length);
   }
-  if (thoughts.length === 0) return { text, thought: '' };
-  return { text: rest.trimStart(), thought: thoughts.filter((t) => t !== '').join('\n\n') };
+  if (thoughts.length === 0) {
+    const close = think === 'leading_or_close' ? asciiLower(text).indexOf(CLOSE) : -1;
+    if (close === -1) return { text, thought: '' };
+    thoughts.push(text.slice(0, close));
+    rest = text.slice(close + CLOSE.length);
+  }
+  return { text: rest.trimStart(), thought: thoughts.filter(said).join('\n\n') };
 }
 
 interface PendingCall {
@@ -197,14 +217,22 @@ export interface FinishContext {
   readonly requestId: string | null;
   /** The cost a response header reported (LiteLLM), already read by `headerCost`. */
   readonly headerCost: string | null;
-  /** Scrubs a provider string of the key and caps it: ids, the model, finish reasons. */
+  /** Scrubs a provider string of the key and caps it: the response id, model, finish reasons. */
   readonly clean: (text: string) => string;
+  /** Whether the key's scrub would change the text. */
+  readonly holdsKey: (text: string) => boolean;
 }
+
+/**
+ * `leading_or_close` where `thinkingFormat` is `think_tags`, `leading` where it is `unknown`,
+ * `off` (the text as sent) under any other value.
+ */
+export type ThinkTags = 'off' | 'leading' | 'leading_or_close';
 
 export interface ReaderOptions {
   readonly maxToolCalls: number;
-  /** Take a leading `<think>` block as reasoning (`thinkingFormat` think_tags or unknown). */
-  readonly stripThinkTags: boolean;
+  /** How `<think>` tags in the text are read: see `thinkTags`. */
+  readonly think: ThinkTags;
 }
 
 export class ReplyReader {
@@ -280,13 +308,15 @@ export class ReplyReader {
     if (!Array.isArray(choices)) return invalid('choices is not a list');
     for (const choice of choices) {
       if (!isObj(choice)) return invalid('a choice is not an object');
-      // After the finish reason only usage is read. Choices other than 0 are ignored; a server
-      // that sends several choices with no index has them read as one, up to the first finish.
+      // After the finish reason only usage is read: a refusal or tool-call delta that comes later
+      // is dropped on purpose. Choices other than 0 are ignored; a server that sends several
+      // choices with no index has them read as one, up to the first finish. Only a non-empty
+      // string is a finish reason: some servers send `""` or null on every chunk before the last.
       if ((choice.index ?? 0) !== 0 || this.#finish.length > 0) continue;
       const problem = this.#delta(choice.delta, now);
       if (problem !== null) return problem;
       const finish = choice.finish_reason;
-      if (typeof finish === 'string') this.#finish.push(finish);
+      if (typeof finish === 'string' && finish !== '') this.#finish.push(finish);
     }
     return null;
   }
@@ -299,7 +329,9 @@ export class ReplyReader {
       this.#firstAt ??= now;
       return to + v;
     };
-    this.#text = add(contentText(d.content), this.#text);
+    const parts = contentParts(d.content);
+    this.#text = add(parts.text, this.#text);
+    this.#refusal = add(parts.refusal, this.#refusal);
     this.#refusal = add(d.refusal, this.#refusal);
     this.#reasoning = add(d.reasoning, this.#reasoning);
     this.#reasoningContent = add(d.reasoning_content, this.#reasoningContent);
@@ -325,9 +357,16 @@ export class ReplyReader {
     const index = typeof tc.index === 'number' && Number.isSafeInteger(tc.index) ? tc.index : null;
     let call: PendingCall | undefined;
     if (index !== null) {
-      // A new id at an open index is a new call: some layers send every parallel call at 0.
       call = this.#open.get(index);
-      if (call !== undefined && call.id !== null && id !== null && call.id !== id) {
+      // A different name at an open index is a new call once the open one has arguments or the
+      // delta brings a different id (some layers send every parallel call at index 0).
+      const otherId = id !== null && call?.id != null && call.id !== id;
+      if (
+        call !== undefined &&
+        name !== null &&
+        name !== call.name &&
+        (call.args !== '' || otherId)
+      ) {
         call = undefined;
       }
     } else if (id !== null) {
@@ -346,9 +385,13 @@ export class ReplyReader {
       this.#calls.push(call);
       if (index !== null) this.#open.set(index, call);
     }
+    // The first id stands: a later fragment of the call with a fresh id (proxies that invent one
+    // per chunk) continues it. A name equal to the open call's is a server repeating it on every
+    // delta and adds nothing; a different one before any arguments, with no differing id, is the
+    // name arriving in pieces. What this cannot tell apart: a name sent as two identical pieces
+    // (`a`, `a` read as `a`), and a second call of the same name at the same index with no id
+    // before the first has arguments; no known server does either.
     call.id ??= id;
-    // A name may come in pieces; a piece equal to the name so far is a server repeating the
-    // whole name on every delta, and adds nothing.
     if (name !== null && name !== call.name) call.name += name;
     if (typeof fn.arguments === 'string') call.args += fn.arguments;
     else if (isObj(fn.arguments)) call.args += JSON.stringify(fn.arguments);
@@ -401,26 +444,31 @@ export class ReplyReader {
     if (pending.some((c) => c.name === '')) return fail(invalid('a tool call has no name'));
     const ids = pending.flatMap((c) => (c.id === null ? [] : [c.id]));
     if (new Set(ids).size !== ids.length) return fail(invalid('two tool calls have the same id'));
+    // An id goes back to the server in the next request, so it is never altered: one too long to
+    // keep or holding a run of the key fails the reply (the message does not quote it).
+    if (ids.some((id) => id.length > MAX_TOOL_CALL_ID)) {
+      return fail(invalid(`a tool call id is longer than ${MAX_TOOL_CALL_ID} characters`));
+    }
+    if (ids.some(ctx.holdsKey))
+      return fail(invalid('a tool call id holds a run of the endpoint key'));
     const stop = this.#stop(reason, pending.length);
     if ('message' in stop) return fail(stop);
 
     const content: AssistantPart[] = [];
     const reasoning = (data: JsonValue) =>
       content.push(opaquePart('chat_completions', ctx.model, data));
-    if (this.#reasoning !== '') reasoning({ field: 'reasoning', text: this.#reasoning });
-    if (this.#reasoningContent !== '') {
+    if (said(this.#reasoning)) reasoning({ field: 'reasoning', text: this.#reasoning });
+    if (said(this.#reasoningContent)) {
       reasoning({ field: 'reasoning_content', text: this.#reasoningContent });
     }
     if (this.#thinkingBlocks.length > 0) {
       reasoning({ field: 'thinking_blocks', blocks: this.#thinkingBlocks });
     }
-    const { text, thought } = this.#options.stripThinkTags
-      ? leadingThink(this.#text)
-      : { text: this.#text, thought: '' };
-    if (thought !== '') reasoning({ field: 'think_tags', text: thought });
+    const { text, thought } = thinkTags(this.#text, this.#options.think);
+    if (said(thought)) reasoning({ field: 'think_tags', text: thought });
     if (text !== '') content.push({ type: 'text', text });
     for (const c of pending) {
-      const id = c.id === null ? `call_${randomHex(24)}` : ctx.clean(c.id);
+      const id = c.id ?? `call_${randomHex(24)}`;
       content.push(toolCall(id, c.name, c.args));
     }
 

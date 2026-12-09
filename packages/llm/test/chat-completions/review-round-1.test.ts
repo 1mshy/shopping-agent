@@ -173,8 +173,10 @@ describe('3. provider strings on a reply are scrubbed of the key and capped', ()
     ]);
   });
 
-  it('scrubs and caps finish reasons and tool-call ids, and leaves model-written text alone', async () => {
-    const r = reply(
+  it('keeps the key out of tool-call ids and finish reasons', async () => {
+    // Round 2 ruled that a tool-call id is never altered: one holding the key fails the reply
+    // (review-round-2.test.ts, item 4) rather than coming back scrubbed.
+    const keyed = failure(
       await run({
         body: [
           chunk({ tool_calls: [{ index: 0, id: `call-${KEY_TEXT}`, function: { name: 'f' } }] }),
@@ -183,7 +185,7 @@ describe('3. provider strings on a reply are scrubbed of the key and capped', ()
         ],
       }),
     );
-    expect(toolCallsOf(r.content)[0]?.id).toBe('call-[REDACTED]');
+    expect(keyed.kind).toBe('invalid_response');
     const odd = failure(
       await run({ body: [chunk({}, `odd-${KEY_TEXT}-${'z'.repeat(500)}`), DONE] }),
     );
