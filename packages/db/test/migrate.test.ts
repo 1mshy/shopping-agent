@@ -681,6 +681,89 @@ describe('migration tranco_list', () => {
   });
 });
 
+describe('migration run_detail', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_run_detail'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+
+  // A level-10 database holding harness runs as 0001 stores them: a finished run with a model call
+  // and a tool call, and one left running.
+  const level10 = () => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, at));
+    db.exec(`INSERT INTO run (id, profile_id, type, status, started_at, ended_at, max_turns,
+        deadline_ms, max_input_tokens, max_spend_nanos, spend_currency, budget_hits_json, turns,
+        input_tokens, cache_read_input_tokens, cache_write_input_tokens, output_tokens,
+        reasoning_output_tokens, cost_source, cost_nanos, cost_currency)
+      VALUES (1, 1, 'chat', 'completed', '2026-12-07T10:00:00.000Z', '2026-12-07T10:00:05.000Z', 8,
+        90000, 100000, 50000000, 'USD', '["turns"]', 1, 120, 0, 0, 30, 5, 'settings', 150000,
+        'USD'),
+        (2, 1, 'fast_search', 'running', '2026-12-07T10:01:00.000Z', NULL, 1, 20000, 8000,
+        1000000, 'USD', '[]', 0, 0, 0, 0, 0, 0, 'none', NULL, NULL);
+      INSERT INTO run_step (id, run_id, profile_id, step_index, operation_name, started_at,
+        ended_at, payload_json, role, prompt_version, provider_name, request_model, response_model,
+        response_id, finish_reasons_json, input_tokens, cache_read_input_tokens,
+        cache_write_input_tokens, output_tokens, reasoning_output_tokens, cost_source, cost_nanos,
+        cost_currency, tool_name, tool_call_id, refusal_json)
+      VALUES (1, 1, 1, 0, 'chat', '2026-12-07T10:00:00.000Z', '2026-12-07T10:00:03.000Z',
+        '{"request":{},"attempts":[]}', 'chat', 'chat-1', 'anthropic_messages', 'claude-haiku-5-5',
+        'claude-haiku-5-5', 'msg_1', '["tool_use"]', 120, 0, 0, 30, 5, 'settings', 150000, 'USD',
+        NULL, NULL, NULL),
+        (2, 1, 1, 1, 'execute_tool', '2026-12-07T10:00:03.000Z', '2026-12-07T10:00:04.000Z', NULL,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        'search_products', 'call_1',
+        '{"code":"unknown_tool","whatTheEngineSaw":"a call","hint":"Call a tool."}');`);
+    return db;
+  };
+
+  it('takes a fresh database from level 0 to level 11', () => {
+    expect(at).toBe(10);
+    const db = openDatabase(':memory:');
+    try {
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: 11,
+        applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('upgrades a level-10 database with runs in it, keeping every value and adding a null', () => {
+    const db = level10();
+    try {
+      const before = ['run', 'run_step'].map((t) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`)),
+      );
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+      const [runs, steps] = before as [Record<string, unknown>[], Record<string, unknown>[]];
+      expect(runs).toHaveLength(2);
+      const after = db.orm.all<Record<string, unknown>>(sql`SELECT * FROM run ORDER BY 1`);
+      expect(after.map(({ detail_json: _, ...rest }) => rest)).toEqual(runs);
+      expect(after.map((r) => r.detail_json)).toEqual([null, null]);
+      expect(db.orm.all(sql`SELECT * FROM run_step ORDER BY 1`)).toEqual(steps);
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // The legacy running run can be closed with a reason; the detail holds a JSON object only.
+      db.exec(`UPDATE run SET status = 'failed', ended_at = '2026-12-07T10:02:00.000Z',
+        detail_json = '{"error":"interrupted"}' WHERE id = 2`);
+      for (const bad of [`'[]'`, `'"interrupted"'`, `'{"error":'`]) {
+        expect(
+          refusal(() => db.exec(`UPDATE run SET detail_json = ${bad} WHERE id = 1`)),
+          bad,
+        ).toMatch(/CHECK constraint failed/);
+      }
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('MIGRATIONS', () => {
   // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
   // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.

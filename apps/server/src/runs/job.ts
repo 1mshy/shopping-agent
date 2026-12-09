@@ -1,0 +1,83 @@
+// The run-records job (S§4.4 `run`, `run_step`; S§5.8 scheduler): closes the harness runs a dead
+// process left running (repair.ts), then trims the payloads older than 14 days (trim.ts). The
+// scheduler runs every cron job once at boot, so a run a crash left behind is closed at the next
+// start; a run another process may still hold (its heartbeat is fresh) is looked at again once its
+// lease has run out, within the same job run. No model, no network: no DNS gate.
+import type { Database } from '@agentic-dasher/db';
+import type { JobDefinition } from '../scheduler/index.ts';
+import { type Now, nodeTimers, sleepUntil, type Timers } from '../scheduler/time.ts';
+import { RUN_LEASE_MS, type RunsProcess } from './process.ts';
+import { closeAbandonedRuns } from './repair.ts';
+import { type TrimOptions, trimPayloads } from './trim.ts';
+
+export const RUN_RECORDS_JOB_NAME = 'run-records';
+
+export interface RunRecordsJobOptions {
+  readonly db: Database;
+  readonly now: Now;
+  /** For the wait on another process's lease; Node's, unref'd, by default. */
+  readonly timers?: Timers;
+  readonly process?: RunsProcess;
+  readonly leaseMs?: number;
+  /** croner syntax, UTC. Hourly at minute 7 by default, so a payload is trimmed within the hour. */
+  readonly cron?: string;
+  readonly deadlineMs?: number;
+  readonly batchSize?: number;
+  readonly between?: TrimOptions['between'];
+}
+
+/** What the job's `job_run` detail holds (Diagnostics). */
+export interface RunRecordsDetail {
+  /** Steps whose payload was trimmed by this run. */
+  readonly trimmedSteps: number;
+  readonly batches: number;
+  /** Steps that ended at or before this instant were due. */
+  readonly cutoff: string | null;
+  /** Runs a dead process left running, closed `failed` by this run. */
+  readonly closedRuns: number;
+}
+
+export function runRecordsJob(options: RunRecordsJobOptions): JobDefinition {
+  const { db, now, cron = '7 * * * *', deadlineMs = 10 * 60_000 } = options;
+  const timers = options.timers ?? nodeTimers;
+  const repair = () =>
+    closeAbandonedRuns({
+      db,
+      now,
+      ...(options.process ? { process: options.process } : {}),
+      ...(options.leaseMs ? { leaseMs: options.leaseMs } : {}),
+    });
+  return {
+    name: RUN_RECORDS_JOB_NAME,
+    cron,
+    deadlineMs,
+    networkGate: false,
+    handler: async (context) => {
+      let detail: RunRecordsDetail = { trimmedSteps: 0, batches: 0, cutoff: null, closedRuns: 0 };
+      const report = (patch: Partial<RunRecordsDetail>) => {
+        detail = { ...detail, ...patch };
+        context.report({ ...detail });
+      };
+      const first = repair();
+      report({ closedRuns: first.closed.length });
+      const trim = await trimPayloads({
+        db,
+        now,
+        signal: context.signal,
+        ...(options.batchSize ? { batchSize: options.batchSize } : {}),
+        ...(options.between ? { between: options.between } : {}),
+        onBatch: (progress) => report(progress),
+      });
+      report(trim);
+      // A run whose heartbeat was fresh may belong to a process that has just died (a restart):
+      // once the last such lease has run out, look again.
+      if (first.held.length > 0) {
+        const until = Math.max(...first.held.map((h) => h.leaseEndsAt));
+        const lease = options.leaseMs ?? RUN_LEASE_MS;
+        await sleepUntil(now, timers, until, lease, context.signal);
+        report({ closedRuns: detail.closedRuns + repair().closed.length });
+      }
+      return { ...detail };
+    },
+  };
+}

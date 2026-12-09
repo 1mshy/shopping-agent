@@ -18,6 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-08 · Run records, payload trim, versioned prompts, stored-run replay (P2-3b, stacked on PR 67)
+
+Spec edits (S§4.4 `run`, S§5.7 "Prompts"), decided here and open to the owner's overrule: migration 0011 adds one nullable column, `run.detail_json`, because the `run` table had no place for the recording process and its heartbeat (to tell a live run from one a dead process left) or for why such a run was closed; it follows `job_run`. A step payload is bounded at 1 MiB and stored truncated with a marker above it; the trim nulls a payload once 14 days have passed since the step ended, hourly, in batches of 100, running runs not exempt. "Under 800 tokens" is checked as at most 2,400 UTF-8 bytes of a prompt file's text (no tokenizer; 3 bytes a token, under the 3.36 of the one recording that pairs English text with a token count, `messages-cache-first`).
+
 ### 2026-12-08 · Stopped at the owner's word; four units built and awaiting review
 
 The owner asked the run to stop once the running agents finished. Four units are built, pass lint, typecheck, test and build on their branches merged with main, are green in CI, and are **not merged, because none has had its independent review**: the Shopify Catalog adapter (PR 64), the search providers and SearXNG add-on (PR 65), the native Anthropic Messages adapter (PR 66) and the harness core (PR 67). Each gets its own entry here when it merges. The handoff is in `docs/orchestration.md`. Measured so far, by live request:
