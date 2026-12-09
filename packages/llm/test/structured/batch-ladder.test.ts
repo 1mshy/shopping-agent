@@ -312,24 +312,38 @@ describe('askStructuredBatch', () => {
     expect(h.fake.calls).toHaveLength(0);
   });
 
-  it('salvages the `items` the rung asked for, never a decoy array before it', async () => {
+  it('salvages only from `items` as the first key: never a decoy array before it', async () => {
     const Match = z.object({ id: z.string(), match: z.boolean() });
-    const raw = '{"notes":[{"id":"a","match":true}],"items":[{"id":"a","match":false},{"id":"b"';
-    const cut = fakeReply([toolCall('c1', 'judge', raw)], {
+    const capabilities = { ...MSG_TOOL_AUTO, supportsStrictMode: 'no' } as const;
+    const cases: [string, unknown[]][] = [
+      ['{"notes":[{"id":"a","match":true}],"items":[{"id":"a","match":false},{"id":"b"', []],
+      ['{"items":[{"id":"a","match":false},{"id":"b"', [{ id: 'a', match: false }]],
+    ];
+    for (const [raw, items] of cases) {
+      const cut = fakeReply([toolCall('c1', 'judge', raw)], {
+        stop: { kind: 'truncated', limit: 'max_output_tokens' },
+      });
+      const h = harness([step(cut)], capabilities, 'anthropic_messages');
+      const out = await askStructuredBatch({
+        name: 'judge',
+        batch: { item: Match, idKey: 'id', ids: ['a', 'b'] },
+        wire: 'anthropic_messages',
+        capabilities,
+        system: [],
+        messages: MESSAGES,
+        call: h.call,
+      });
+      expect(out).toMatchObject({ items, miss: { kind: 'truncated' } });
+    }
+  });
+
+  it('salvages nothing from a cut reply with two calls to the tool', async () => {
+    const raw = '{"items":[{"id":"a","verdict":"exact"},{"id":"b"';
+    const cut = fakeReply([toolCall('c1', 'verdicts', raw), toolCall('c2', 'verdicts', raw)], {
       stop: { kind: 'truncated', limit: 'max_output_tokens' },
     });
-    const capabilities = { ...MSG_TOOL_AUTO, supportsStrictMode: 'no' } as const;
-    const h = harness([step(cut)], capabilities, 'anthropic_messages');
-    const out = await askStructuredBatch({
-      name: 'judge',
-      batch: { item: Match, idKey: 'id', ids: ['a', 'b'] },
-      wire: 'anthropic_messages',
-      capabilities,
-      system: [],
-      messages: MESSAGES,
-      call: h.call,
-    });
-    expect(out).toMatchObject({ items: [{ id: 'a', match: false }], missingIds: ['b'] });
+    const h = harness([step(cut)], CC_TOOL);
+    expect(await judge(h, CC_TOOL)).toMatchObject({ items: [], missingIds: IDS });
   });
 
   it('resolves with outputs JSON cannot hold or compare: BigInt and Set', async () => {

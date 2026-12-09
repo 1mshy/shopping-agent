@@ -3,8 +3,8 @@
 // with zod and makes at most one repair retry. It never calls an adapter itself: every call, the
 // repair included, goes through the caller's function, so the run's budgets gate it (S§2.6), and it
 // does no money arithmetic. What it returns is what the model answered, or nothing: a value that
-// passed the zod schema and is the one answer the reply held, never a part of a broken one, one of
-// two that differ, or a batch item two answers disagree on.
+// passed the zod schema and is the one answer the reply held by the extractor's rules (extract.ts),
+// never a part of a broken one, one of several, or a batch item two answers disagree on.
 import type { EndpointCapabilities, LlmWire } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import {
@@ -28,8 +28,15 @@ import {
   describeBatch,
   salvageArray,
 } from './batch.ts';
-import { clip, describeIssues, schemaNames } from './describe.ts';
-import { canonical, depthWithin, EXTRACT_LIMITS, extractJson, numbersExact } from './extract.ts';
+import { clip, describeIssues, idList, schemaNames } from './describe.ts';
+import {
+  canonical,
+  depthWithin,
+  EXTRACT_LIMITS,
+  type ExtractFailure,
+  extractJson,
+  literalProblem,
+} from './extract.ts';
 import { chooseRung, type LadderRung } from './rung.ts';
 import { exportSchema, type RelaxedKeyword, type SentSchema, unwrap } from './schema.ts';
 
@@ -79,8 +86,9 @@ export interface StructuredBatchRequest<S extends z.ZodType, E> extends Ask<E> {
 }
 
 /**
- * What made a reply unusable (`invalid`): no answer, no JSON (or an integer it cannot read
- * exactly), several differing JSON values, a zod failure, or a batch short of ids.
+ * What made a reply unusable (`invalid`): no answer, no JSON value (or a number past 15
+ * significant digits), not one JSON value alone (or a key given twice, or tool calls that differ),
+ * a zod failure, or a batch short of ids.
  */
 export type InvalidProblem = 'no_value' | 'not_json' | 'ambiguous' | 'schema' | 'batch';
 
@@ -144,6 +152,8 @@ type Judged<V> =
       readonly ok: false;
       readonly problem: InvalidProblem;
       readonly description: string;
+      /** What the repair asks for, in fixed words and asked ids; the whole answer by default. */
+      readonly scope?: string;
       readonly v: V | null;
     };
 type Read =
@@ -160,23 +170,28 @@ interface Ran<V, E> {
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const AUTO: ToolChoice = { type: 'auto' };
 const MAX_EXPLANATION = 300;
-const INEXACT =
-  'it holds an integer too large to be read exactly; write such numbers (ids, amounts) as strings';
-const EXTRACT_PROBLEM = {
+const PROBLEM: { readonly [K in ExtractFailure]: readonly [InvalidProblem, string] } = {
   empty: ['no_value', 'the reply holds no answer'],
-  not_found: ['not_json', 'the reply holds no complete JSON object or array'],
+  not_json: ['not_json', 'the reply holds no JSON value'],
   too_large: ['not_json', `the reply is longer than ${EXTRACT_LIMITS.maxChars} characters`],
   too_deep: ['not_json', `the reply nests deeper than ${EXTRACT_LIMITS.maxDepth} levels`],
-  ambiguous: ['ambiguous', 'the reply holds more than one JSON value, and they differ'],
-  inexact_number: ['not_json', INEXACT],
-} as const;
+  ambiguous: ['ambiguous', 'the reply is not one JSON value alone'],
+  inexact_number: [
+    'not_json',
+    'it holds a number with more than 15 significant digits; write such numbers (ids, amounts) as strings',
+  ],
+  duplicate_key: ['ambiguous', 'an object in it gives the same key twice'],
+};
+
+const missOf = (reason: ExtractFailure): Read => {
+  const [problem, description] = PROBLEM[reason];
+  return { ok: false, problem, description };
+};
 
 function readValue(reply: WireReply, rung: LadderRung, name: string, sent: SentSchema): Read {
   if (rung.rung !== 'tool') {
     const found = extractJson(textOf(reply.content));
-    if (found.ok) return { ok: true, value: unwrap(found.value, sent) };
-    const [problem, description] = EXTRACT_PROBLEM[found.reason];
-    return { ok: false, problem, description };
+    return found.ok ? { ok: true, value: unwrap(found.value, sent) } : missOf(found.reason);
   }
   const calls = toolCallsOf(reply.content).filter((c) => c.name === name);
   const [first] = calls;
@@ -197,16 +212,18 @@ function readValue(reply: WireReply, rung: LadderRung, name: string, sent: SentS
   ) {
     return { ok: false, problem: 'not_json', description: 'the arguments are too large or deep' };
   }
-  if (!calls.every((c) => numbersExact(c.rawArguments))) {
-    return { ok: false, problem: 'not_json', description: INEXACT };
+  for (const c of calls) {
+    const problem = literalProblem(c.rawArguments);
+    if (problem !== null) return missOf(problem);
   }
   return { ok: true, value: unwrap(first.arguments, sent) };
 }
 
-/** The text a truncated reply carries, for the salvage of a batch. */
+/** The text a truncated reply carries, for the salvage of a batch: on the tool rung, one call only. */
 function cutText(reply: WireReply, rung: LadderRung, name: string): string {
   if (rung.rung !== 'tool') return textOf(reply.content);
-  return toolCallsOf(reply.content).find((c) => c.name === name)?.rawArguments ?? '';
+  const calls = toolCallsOf(reply.content).filter((c) => c.name === name);
+  return calls.length === 1 ? (calls[0]?.rawArguments ?? '') : '';
 }
 
 const jsonInstruction = (schema: string) =>
@@ -243,14 +260,17 @@ function piecesFor(rung: LadderRung, sent: SentSchema, ask: Ask<unknown>) {
 
 /**
  * What goes after the reply on the repair: an error result for each tool call it made (both wires
- * require one), and a user message unless the tool rung's own call carries the word. Built only
- * from `problem` (fixed words and the schema's names) and the tool's name.
+ * require one), and a user message unless the tool rung's own call carries the word. The words are
+ * fixed, the schema's names and asked ids (`problem`, `scope`), and the tool's name. Each result
+ * goes back under its call's id and name as the reply gave them: those are the protocol's (the
+ * wire pairs a result with its call by them), so they are neither rewritten nor capped.
  */
 function repairMessages(
   reply: WireReply,
   rung: LadderRung,
   name: string,
   problem: string,
+  scope: string,
 ): Message[] {
   const what = problem.replace(/\.$/, '');
   const calls = toolCallsOf(reply.content);
@@ -258,14 +278,14 @@ function repairMessages(
     role: 'tool_result',
     callId: c.id,
     name: c.name,
-    content: `Not accepted: ${what}. Call ${name} once, with the complete corrected arguments.`,
+    content: `Not accepted: ${what}. Call ${name} once, with ${scope} as its arguments.`,
     isError: true,
   }));
   if (rung.rung === 'tool' && calls.length > 0) return results;
   const again =
     rung.rung === 'tool'
-      ? `Call the tool ${name} exactly once; its arguments are the answer.`
-      : 'Reply again with the corrected answer alone: one JSON value, nothing else.';
+      ? `Call the tool ${name} exactly once, with ${scope} as its arguments.`
+      : `Reply with ${scope}. Write the JSON value alone, nothing before or after it.`;
   const text = `Your previous answer could not be used: ${what}. ${again}`;
   return [...results, { role: 'user', content: [{ type: 'text', text }] }];
 }
@@ -274,13 +294,13 @@ async function climb<V, E>(
   ask: Ask<E>,
   schema: z.ZodType,
   judge: (value: unknown, sent: SentSchema, answer: BatchAnswer) => Judged<V>,
-  salvage: ((text: string, sent: SentSchema, answer: BatchAnswer) => V) | null,
+  salvage: ((text: string, answer: BatchAnswer) => V) | null,
 ): Promise<Ran<V, E>> {
   if (!NAME.test(ask.name)) {
     throw new RangeError(`a structured-output name is 1-64 of A-Za-z0-9_- (${clip(ask.name, 80)})`);
   }
   const rung = chooseRung(ask.wire, ask.capabilities);
-  const exported = exportSchema(schema, { strict: rung.strict, wrap: rung.rung !== 'text' });
+  const exported = exportSchema(schema, { strict: rung.strict, wrap: true });
   const usage: Usage[] = [];
   const trace = { rung, repaired: false, usage, relaxed: exported.ok ? exported.sent.relaxed : [] };
   const judged: V[] = [];
@@ -306,7 +326,7 @@ async function climb<V, E>(
       return end({ kind: 'refusal', category: stop.category, description });
     }
     if (stop.kind === 'truncated') {
-      if (salvage !== null) judged.push(salvage(cutText(reply, rung, ask.name), sent, answer));
+      if (salvage !== null) judged.push(salvage(cutText(reply, rung, ask.name), answer));
       return end({ kind: 'truncated', limit: stop.limit });
     }
     const read = readValue(reply, rung, ask.name, sent);
@@ -316,10 +336,11 @@ async function climb<V, E>(
     if (attempt > 0) {
       return end({ kind: 'invalid', problem: j.problem, description: j.description });
     }
+    const scope = j.scope ?? 'the corrected answer';
     messages = [
       ...messages,
       { role: 'assistant', content: reply.content },
-      ...repairMessages(reply, rung, ask.name, j.description),
+      ...repairMessages(reply, rung, ask.name, j.description, scope),
     ];
     trace.repaired = true;
   }
@@ -348,81 +369,98 @@ export async function askStructured<S extends z.ZodType, E>(
   return { ...ran.trace, ok: false, miss };
 }
 
+interface Merged<T> {
+  readonly items: readonly T[];
+  readonly missingIds: readonly string[];
+  readonly conflicts: readonly BatchIssue[];
+}
+
 /**
- * Asks for one item of `batch.item` per id in `batch.ids` (an array; wrapped as `{"items": […]}`
- * where the rung needs an object). The repair is spent on a wrong count; a cut answer gives its
- * complete items. After a repair, per id:
- * - the repair does not mention it: the first answer's valid item stands;
- * - the repair answered it invalidly or twice differently: nothing stands (never refilled);
- * - both answered it validly and differently (`conflicting_answers`): nothing stands;
- * - otherwise the repair's item stands.
- * The ladder does not loop: missing ids are the caller's to ask again.
+ * The items that stand after the first answer and the repair, per id: an id that stood after the
+ * first answer keeps its item unless the repair gives it differently or invalidly (then neither
+ * stands: `conflicting_answers`); any other id takes the repair's valid item, or is missing.
+ */
+function merge<T>(
+  ids: readonly string[],
+  first: BatchCheck<T> | undefined,
+  repair: BatchCheck<T> | undefined,
+): Merged<T> {
+  const items: T[] = [];
+  const missingIds: string[] = [];
+  const conflicts: BatchIssue[] = [];
+  for (const id of ids) {
+    const before = first?.sent.get(id);
+    let from = before !== undefined ? first : repair;
+    if (before !== undefined && repair?.mentioned.has(id) && repair.sent.get(id) !== before) {
+      from = undefined;
+      const description = `id ${JSON.stringify(clip(id, 64))} was answered differently in the first answer and the repair`;
+      conflicts.push({
+        kind: 'conflicting_answers',
+        answer: 'repair',
+        id,
+        index: null,
+        description,
+      });
+    }
+    if (from?.items.has(id)) items.push(from.items.get(id) as T);
+    else missingIds.push(id);
+  }
+  return { items, missingIds, conflicts };
+}
+
+/**
+ * Asks for one item of `batch.item` per id in `batch.ids` (asked for as `{"items": […]}`, the bare
+ * array taken too). The repair is spent on a wrong count, and asks only for the ids still needed
+ * (missing, invalid, or given twice differently): a resend of the whole batch risked losing good
+ * answers, since a borderline verdict that flips in the resend withdraws both. In the repair's
+ * answer an item for an id asked for again is judged as in the first; an item for an id that
+ * already stands is ignored when alike and withdraws both when it differs; an unknown id is dropped
+ * and reported. A cut answer gives its complete items (`salvageArray`). The ladder does not loop:
+ * missing ids are the caller's to ask again.
  */
 export async function askStructuredBatch<S extends z.ZodType, E>(
   request: StructuredBatchRequest<S, E>,
 ): Promise<StructuredBatchResult<z.output<S>, E>> {
   const { batch } = request;
+  const n = batch.ids.length;
   assertDistinctIds(batch.ids);
   const names = schemaNames(batch.item);
+  let first: BatchCheck<z.output<S>> | undefined;
   const ran = await climb<BatchCheck<z.output<S>>, E>(
     request,
     z.array(batch.item),
-    (value, sent, answer) => {
+    (value, _sent, answer) => {
       if (!Array.isArray(value)) {
-        const where = sent.wrapKey === null ? '' : ` under "${sent.wrapKey}"`;
-        return { ok: false, problem: 'schema', description: `expected an array${where}`, v: null };
+        const description = 'expected an array, alone or as {"items": [...]}';
+        return { ok: false, problem: 'schema', description, v: null };
       }
       const check = checkBatch(batch, value, answer, names);
-      if (check.missing.length === 0) return { ok: true, v: check };
-      const description = describeBatch(check, batch.ids.length);
-      return { ok: false, problem: 'batch', description, v: check };
+      if (answer === 'first') first = check;
+      const m =
+        answer === 'first' ? merge(batch.ids, check, undefined) : merge(batch.ids, first, check);
+      if (m.missingIds.length === 0) return { ok: true, v: check };
+      const description = describeBatch(check, m.items.length, n);
+      const scope = `items for these ids only: ${idList(m.missingIds)}`;
+      return { ok: false, problem: 'batch', description, scope, v: check };
     },
-    (text, sent, answer) =>
-      checkBatch(
-        batch,
-        salvageArray(text, sent.wrapKey === 'items' ? 'items' : null),
-        answer,
-        names,
-      ),
+    (text, answer) => checkBatch(batch, salvageArray(text), answer, names),
   );
-  const first = ran.judged.find((c) => c.answer === 'first');
+  const firstCheck = ran.judged.find((c) => c.answer === 'first');
   const repair = ran.judged.find((c) => c.answer === 'repair');
-  const items: z.output<S>[] = [];
-  const missingIds: string[] = [];
-  const conflicts: BatchIssue[] = [];
-  for (const id of batch.ids) {
-    let from: BatchCheck<z.output<S>> | undefined = first;
-    if (repair?.mentioned.has(id)) {
-      from = repair;
-      const before = first?.sent.get(id);
-      const after = repair.sent.get(id);
-      if (before !== undefined && after !== undefined && before !== after) {
-        from = undefined;
-        const description = `id ${JSON.stringify(clip(id, 64))} was answered differently in the first answer and the repair`;
-        conflicts.push({
-          kind: 'conflicting_answers',
-          answer: 'repair',
-          id,
-          index: null,
-          description,
-        });
-      }
-    }
-    if (from?.items.has(id)) items.push(from.items.get(id) as z.output<S>);
-    else missingIds.push(id);
-  }
-  const complete = missingIds.length === 0;
-  const fallback = {
+  const m = merge(batch.ids, firstCheck, repair);
+  const complete = m.missingIds.length === 0;
+  const short = {
     kind: 'invalid',
     problem: 'batch',
-    description: `valid items for ${items.length} of the ${batch.ids.length} ids asked`,
+    description: `valid items for ${m.items.length} of the ${n} ids asked; missing: ${idList(m.missingIds)}`,
   } as const;
+  const keep = ran.miss !== null && !(ran.miss.kind === 'invalid' && ran.miss.problem === 'batch');
   return {
     ...ran.trace,
-    items,
+    items: m.items,
     complete,
-    missingIds,
-    issues: [...(first?.issues ?? []), ...(repair?.issues ?? []), ...conflicts],
-    miss: complete ? null : (ran.miss ?? fallback),
+    missingIds: m.missingIds,
+    issues: [...(firstCheck?.issues ?? []), ...(repair?.issues ?? []), ...m.conflicts],
+    miss: complete ? null : keep ? ran.miss : short,
   };
 }

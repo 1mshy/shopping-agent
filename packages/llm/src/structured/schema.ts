@@ -210,21 +210,15 @@ export function exportSchema(
 }
 
 /**
- * The caller's value out of what a reply held. Where the rung sent a wrapper, the wrapper's
- * property is taken, and a bare value accepted too. That holds even where the caller's own schema
- * could have been that object: for a union root, `{"value": "x"}` is read as the wrapped `"x"`,
- * which is what was asked for. On the text rung (no wrapper sent), an array asked for and answered
- * as an object of one array-valued property is that array.
+ * The caller's value out of what a reply held (rule B, the same on every rung). Where the root is
+ * not an object the ladder asks for `{"items": […]}` (array root) or `{"value": …}` (any other),
+ * and takes back exactly that wrapper (an object whose only key is the wrapper key) or the bare
+ * root value. An object with any other key, or with another key beside the wrapper key, is not
+ * unwrapped: it is validated as it stands. For a union root, `{"value": "x"}` is read as the wrapped
+ * `"x"`, which is what was asked for.
  */
-export function unwrap(value: unknown, sent: Pick<SentSchema, 'wrapKey' | 'rootIsArray'>): unknown {
-  const record = isObject(value) ? (value as Record<string, unknown>) : null;
-  if (sent.wrapKey !== null) {
-    return record !== null && Object.hasOwn(record, sent.wrapKey) ? record[sent.wrapKey] : value;
-  }
-  if (sent.rootIsArray && record !== null) {
-    const keys = Object.keys(record);
-    const only = keys.length === 1 && keys[0] !== undefined ? record[keys[0]] : undefined;
-    if (Array.isArray(only)) return only;
-  }
-  return value;
+export function unwrap(value: unknown, sent: Pick<SentSchema, 'wrapKey'>): unknown {
+  if (sent.wrapKey === null || !isObject(value)) return value;
+  const keys = Object.keys(value);
+  return keys.length === 1 && keys[0] === sent.wrapKey ? value[sent.wrapKey] : value;
 }

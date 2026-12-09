@@ -1,67 +1,40 @@
-// The text extractor (S§5.7, the text rung, and every rung whose answer arrives as text): the one
-// JSON value in free text, bare or fenced, with prose around it. What it returns is what the model
-// answered, or nothing:
-// - the whole text, when it is one JSON value, is the answer;
-// - otherwise every complete top-level object or array is found; exactly one, or several that are
-//   all alike (keys in any order), is the answer; several that differ are `ambiguous`, never "the
-//   first";
-// - nothing inside a candidate that failed is ever a candidate: after an unclosed one the search
-//   ends (the rest of the text is inside it), after a mis-closed or unparseable one it resumes
-//   past the whole span scanned;
-// - an integer literal a double cannot hold exactly (beyond 2^53) makes the value invalid
-//   (`inexact_number`): ask for ids and amounts as strings.
-// It only scans and calls JSON.parse, never evaluates anything, and is bounded in input size,
-// nesting depth and the number of places it tries (past that bound it is `ambiguous`).
+// The text extractor (S§5.7): the text and json_object rungs, and a native structured-output text
+// part. There is no scanning for candidates: no value is ever taken from inside or beside another,
+// and nothing is "first". Let T be the reply's text, trimmed. It is read by the first of these
+// that applies, and by nothing else:
+// 1. T as a whole is one JSON value.
+// 2. T holds exactly one fenced code block (a fence line opens it and another closes it), no
+//    bracket (`{ [ ] }`) anywhere outside that block, and the block's content is one JSON value.
+// 3. T holds no fence line, and the span from its first `{` or `[` to its last `}` or `]` is one
+//    JSON value, with no bracket in the prose before or after that span.
+// Anything else is a miss: `not_json` when T holds no bracket, otherwise `ambiguous`. An echoed
+// example beside the answer is a miss too: that costs the one repair, the price of the rule.
+// "One JSON value" is a span JSON.parse accepts, within the size and depth bounds, in which no
+// numeric literal has more than 15 significant digits (a double holds 15 exactly; ask for ids and
+// amounts as strings) or overflows, and no object gives a key twice.
 export const EXTRACT_LIMITS = {
   /** Longer text is refused unread. */
   maxChars: 262_144,
   /** Deeper nesting is refused (`[[1]]` is 2 deep). */
   maxDepth: 64,
-  /** Openers (`{`, `[`) tried; a text with more is ambiguous. */
-  maxCandidates: 64,
 } as const;
 
 export type ExtractFailure =
   | 'empty'
   | 'too_large'
   | 'too_deep'
-  | 'not_found'
+  | 'not_json'
   | 'ambiguous'
-  | 'inexact_number';
+  | 'inexact_number'
+  | 'duplicate_key';
 
 export type Extracted =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly reason: ExtractFailure };
 
-export type Scan =
-  | { readonly end: number }
-  | { readonly fail: 'cut' | 'too_deep' }
-  | { readonly fail: 'mismatch'; readonly at: number };
-
-/**
- * Scans the object or array opening at `start` to just past its matching close, reading strings
- * and their escapes so a bracket inside one is not counted.
- */
-export function scanContainer(text: string, start: number, maxDepth: number): Scan {
-  const closers: string[] = [];
-  let inString = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i];
-    if (inString) {
-      if (ch === '\\') i++;
-      else if (ch === '"') inString = false;
-    } else if (ch === '"') {
-      inString = true;
-    } else if (ch === '{' || ch === '[') {
-      closers.push(ch === '{' ? '}' : ']');
-      if (closers.length > maxDepth) return { fail: 'too_deep' };
-    } else if (ch === '}' || ch === ']') {
-      if (closers.pop() !== ch) return { fail: 'mismatch', at: i };
-      if (closers.length === 0) return { end: i + 1 };
-    }
-  }
-  return { fail: 'cut' };
-}
+const FENCE = '```';
+const BRACKET = /[{}[\]]/;
+const MAX_SIGNIFICANT = 15;
 
 /** Just past the string opening at `start`, or -1 when it is not closed. */
 export function scanString(text: string, start: number): number {
@@ -73,39 +46,48 @@ export function scanString(text: string, start: number): number {
   return -1;
 }
 
-const isDigit = (ch: string | undefined) => ch !== undefined && ch >= '0' && ch <= '9';
-const NUMBER_CHAR = /[0-9.eE+-]/;
+const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
 
-/**
- * Whether every integer literal in the JSON text (outside strings) is one a double holds exactly.
- * A fraction or an exponent is read as the approximate number it is.
- */
-export function numbersExact(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '"') {
-      const end = scanString(text, i);
-      if (end === -1) return true;
-      i = end - 1;
-    } else if (ch === '-' || isDigit(ch)) {
-      let j = i + 1;
-      while (j < text.length && NUMBER_CHAR.test(text[j] ?? '')) j++;
-      const token = text.slice(i, j);
-      if (/^-?[0-9]+$/.test(token) && !Number.isSafeInteger(Number(token))) return false;
-      i = j - 1;
-    }
-  }
-  return true;
+/** At most 15 significant digits (zeros at either end of the digits not counted), and finite. */
+function exactNumber(token: string): boolean {
+  const digits = (token.replace('-', '').split(/[eE]/)[0] ?? '')
+    .replace('.', '')
+    .replace(/^0+/, '')
+    .replace(/0+$/, '');
+  return digits.length <= MAX_SIGNIFICANT && Number.isFinite(Number(token));
 }
 
-export type Parsed = { ok: true; value: unknown; exact: boolean } | { ok: false };
-
-export function parseJson(text: string): Parsed {
-  try {
-    return { ok: true, value: JSON.parse(text), exact: numbersExact(text) };
-  } catch {
-    return { ok: false };
+/** In JSON text that parsed: a number rule C refuses, or an object giving a key twice. */
+export function literalProblem(json: string): 'inexact_number' | 'duplicate_key' | null {
+  const objects: (Set<string> | null)[] = [];
+  let atKey = false;
+  for (let i = 0; i < json.length; i++) {
+    const ch = json[i] ?? '';
+    if (ch === '"') {
+      const end = scanString(json, i);
+      const keys = objects.at(-1);
+      if (atKey && keys) {
+        const key = JSON.parse(json.slice(i, end)) as string;
+        if (keys.has(key)) return 'duplicate_key';
+        keys.add(key);
+      }
+      atKey = false;
+      i = end - 1;
+    } else if (ch === '{' || ch === '[') {
+      objects.push(ch === '{' ? new Set() : null);
+      atKey = ch === '{';
+    } else if (ch === '}' || ch === ']') {
+      objects.pop();
+    } else if (ch === ',') {
+      atKey = objects.at(-1) instanceof Set;
+    } else if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      NUMBER.lastIndex = i;
+      const token = NUMBER.exec(json)?.[0] ?? ch;
+      if (!exactNumber(token)) return 'inexact_number';
+      i += token.length - 1;
+    }
   }
+  return null;
 }
 
 /** Whether a parsed value nests no deeper than `max`, checked without recursion. */
@@ -133,77 +115,46 @@ export function canonical(v: unknown): string {
   return JSON.stringify(v) ?? 'null';
 }
 
-export interface Found {
-  readonly value: unknown;
-  readonly exact: boolean;
-}
-
-export interface Walk {
-  /** The complete top-level values that parse, in order. */
-  readonly values: readonly Found[];
-  /** Where an unclosed top-level value opens (the search ended there), if one does. */
-  readonly cutAt: number | null;
-  /** A candidate nested deeper than the bound. */
-  readonly deep: boolean;
-  /** More openers than the bound on places tried. */
-  readonly overflow: boolean;
-}
-
-/** Every complete top-level object or array in `text`, under the rules above. */
-export function topLevel(text: string): Walk {
-  const opener = /[{[]/g;
-  const values: Found[] = [];
-  let deep = false;
-  for (let tried = 0; ; tried++) {
-    const m = opener.exec(text);
-    if (m === null) return { values, cutAt: null, deep, overflow: false };
-    if (tried >= EXTRACT_LIMITS.maxCandidates) return { values, cutAt: null, deep, overflow: true };
-    let scan = scanContainer(text, m.index, EXTRACT_LIMITS.maxDepth);
-    const tooDeep = 'fail' in scan && scan.fail === 'too_deep';
-    if (tooDeep) {
-      deep = true;
-      scan = scanContainer(text, m.index, Number.POSITIVE_INFINITY);
-    }
-    if ('end' in scan) {
-      if (!tooDeep) {
-        const parsed = parseJson(text.slice(m.index, scan.end));
-        if (parsed.ok) values.push({ value: parsed.value, exact: parsed.exact });
-      }
-      opener.lastIndex = scan.end;
-    } else if (scan.fail === 'mismatch') {
-      opener.lastIndex = scan.at + 1;
-    } else {
-      return { values, cutAt: m.index, deep, overflow: false };
-    }
+/** The span as one JSON value; null when JSON.parse refuses it. */
+export function readOne(span: string): Extracted | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(span);
+  } catch {
+    return null;
   }
-}
-
-/** The one answer among the values found, or why there is none. */
-export function single(values: readonly Found[]): Extracted | null {
-  const [first] = values;
-  if (first === undefined) return null;
-  const key = canonical(first.value);
-  if (values.some((v) => canonical(v.value) !== key)) return { ok: false, reason: 'ambiguous' };
-  if (values.some((v) => !v.exact)) return { ok: false, reason: 'inexact_number' };
-  return { ok: true, value: first.value };
+  if (!depthWithin(value, EXTRACT_LIMITS.maxDepth)) return { ok: false, reason: 'too_deep' };
+  const problem = literalProblem(span);
+  return problem === null ? { ok: true, value } : { ok: false, reason: problem };
 }
 
 export function extractJson(text: string): Extracted {
   if (text.length > EXTRACT_LIMITS.maxChars) return { ok: false, reason: 'too_large' };
-  const trimmed = text.trim();
-  if (trimmed === '') return { ok: false, reason: 'empty' };
-  const first = trimmed[0];
-  if (first !== '{' && first !== '[') {
-    const parsed = parseJson(trimmed);
-    if (parsed.ok) return parsed.exact ? parsed : { ok: false, reason: 'inexact_number' };
-  } else {
-    const scan = scanContainer(trimmed, 0, EXTRACT_LIMITS.maxDepth);
-    if ('end' in scan && scan.end === trimmed.length) {
-      const parsed = parseJson(trimmed);
-      if (parsed.ok) return parsed.exact ? parsed : { ok: false, reason: 'inexact_number' };
-    }
+  const t = text.trim();
+  if (t === '') return { ok: false, reason: 'empty' };
+  const whole = readOne(t);
+  if (whole !== null) return whole;
+  const miss: Extracted = { ok: false, reason: BRACKET.test(t) ? 'ambiguous' : 'not_json' };
+  const lines = t.split('\n');
+  const fences = lines.flatMap((line, i) => (line.trimStart().startsWith(FENCE) ? [i] : []));
+  if (fences.length > 0) {
+    const [open, close] = fences;
+    if (fences.length !== 2 || open === undefined || close === undefined) return miss;
+    if (lines[close]?.trim() !== FENCE) return miss;
+    const outside = [...lines.slice(0, open + 1), ...lines.slice(close)].join('\n');
+    if (BRACKET.test(outside)) return miss;
+    return (
+      readOne(
+        lines
+          .slice(open + 1, close)
+          .join('\n')
+          .trim(),
+      ) ?? miss
+    );
   }
-  const walk = topLevel(text);
-  if (walk.overflow) return { ok: false, reason: 'ambiguous' };
-  return single(walk.values) ?? { ok: false, reason: walk.deep ? 'too_deep' : 'not_found' };
+  const first = t.search(/[{[]/);
+  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));
+  if (first === -1 || last < first) return miss;
+  if (BRACKET.test(t.slice(0, first)) || BRACKET.test(t.slice(last + 1))) return miss;
+  return readOne(t.slice(first, last + 1)) ?? miss;
 }

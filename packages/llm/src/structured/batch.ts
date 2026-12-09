@@ -1,19 +1,10 @@
 // Batches (S§5.6 batched judge, S§5.7 "bare `[]` and truncated batches are detected"): an answer
-// that should hold one item per id asked is checked per id, and an array cut off mid-way gives up
-// the complete items before the cut. Likeness is decided on the elements as the model sent them
-// (keys in any order), never on a schema's outputs, so no output type can make a check throw.
+// that should hold one item per id asked is checked per id, and an answer cut off at the output cap
+// gives up the complete items before the cut. Likeness is decided on the elements as the model sent
+// them (keys in any order), never on a schema's outputs, so no output type can make a check throw.
 import type { z } from 'zod';
 import { clip, describeIssues, idList, MAX_DESCRIPTION, MAX_ID, schemaNames } from './describe.ts';
-import {
-  canonical,
-  EXTRACT_LIMITS,
-  parseJson,
-  scanContainer,
-  scanString,
-  single,
-  topLevel,
-} from './extract.ts';
-import { unwrap } from './schema.ts';
+import { canonical, EXTRACT_LIMITS, readOne } from './extract.ts';
 
 /** What a batched ask expects: items of `item`, one per id in `ids`, the id read at `idKey`. */
 export interface BatchSpec<S extends z.ZodType = z.ZodType> {
@@ -32,8 +23,8 @@ export type BatchAnswer = 'first' | 'repair';
  * - `duplicate_id`: an id given again differently, or once valid and once not: no copy stands and
  *   the id is missing, since the ladder cannot tell which is meant.
  * - `invalid_item`: an item that fails the item schema; its id, when readable, is missing.
- * - `conflicting_answers`: an id answered validly in the first answer and in the repair,
- *   differently: it stands as neither and is missing.
+ * - `conflicting_answers`: an id that stood after the first answer and that the repair gave
+ *   differently (or invalidly): it stands as neither and is missing.
  */
 export interface BatchIssue {
   readonly kind:
@@ -111,12 +102,8 @@ export function checkBatch<S extends z.ZodType>(
     const alike = before.raw !== null && before.raw === raw;
     if (!alike) before.clash = true;
     const how = alike ? 'repeated_id' : 'duplicate_id';
-    issue(
-      how,
-      id,
-      index,
-      `${where}: id ${JSON.stringify(id)} is given more than once${alike ? ', alike' : ', differently'}`,
-    );
+    const said = `id ${JSON.stringify(id)} is given more than once${alike ? ', alike' : ', differently'}`;
+    issue(how, id, index, `${where}: ${said}`);
   });
   const items = new Map<string, z.output<S>>();
   const sent = new Map<string, string>();
@@ -131,12 +118,12 @@ export function checkBatch<S extends z.ZodType>(
   return { answer, items, sent, mentioned: new Set(seen.keys()), issues, missing };
 }
 
-/** What was wrong with a batch answer, for a repair message or a miss; bounded, no model text. */
-export function describeBatch(check: BatchCheck<unknown>, asked: number): string {
-  const parts = [
-    `it has valid items for ${asked - check.missing.length} of the ${asked} ids asked.`,
-  ];
-  if (check.missing.length > 0) parts.push(`Missing ids: ${idList(check.missing)}.`);
+/**
+ * What was wrong with a batch answer, for a repair message or a miss: bounded, the schema's names,
+ * asked ids and fixed words only. The ids still needed are named by the repair's own request.
+ */
+export function describeBatch(check: BatchCheck<unknown>, stands: number, asked: number): string {
+  const parts = [`it has valid items for ${stands} of the ${asked} ids asked.`];
   const unknown = check.issues.filter((i) => i.kind === 'unknown_id').length;
   if (unknown > 0) {
     parts.push(`${unknown} item${unknown === 1 ? ' has an id' : 's have ids'} not asked for.`);
@@ -153,97 +140,124 @@ export function describeBatch(check: BatchCheck<unknown>, asked: number): string
   return clip(parts.join(' '), MAX_DESCRIPTION);
 }
 
-const WHITESPACE = new Set([' ', '\t', '\n', '\r']);
-const skip = (text: string, i: number) => {
-  let j = i;
-  while (j < text.length && WHITESPACE.has(text[j] ?? '')) j++;
-  return j;
+// ---- Salvage: a strict JSON walk over a cut answer ----
+
+type At = number | 'cut' | 'error';
+const WS = new Set([' ', '\t', '\n', '\r']);
+const ws = (t: string, from: number) => {
+  let i = from;
+  while (i < t.length && WS.has(t[i] ?? '')) i++;
+  return i;
 };
+const SCALAR = /[-+.\w]*/y;
+const LITERAL = /^(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)$/;
 
-/**
- * Just past the JSON value at `i`, or -1 when it is cut (or too deep). A number or literal is only
- * complete once a delimiter follows it: `[1, 2` may have been `[1, 23`.
- */
-function valueEnd(text: string, i: number, maxDepth: number): number {
-  const ch = text[i];
-  if (ch === '{' || ch === '[') {
-    const scan = scanContainer(text, i, maxDepth);
-    return 'end' in scan ? scan.end : -1;
+/** Just past the string at `i`; `cut` at the end of the text; `error` on a raw control character. */
+function str(t: string, i: number): At {
+  if (t[i] !== '"') return 'error';
+  for (let j = i + 1; j < t.length; j++) {
+    const c = t.charCodeAt(j);
+    if (c === 0x5c) j++;
+    else if (c === 0x22) return j + 1;
+    else if (c < 0x20) return 'error';
   }
-  if (ch === '"') return scanString(text, i);
-  let j = i;
-  while (j < text.length && !',]}'.includes(text[j] ?? '') && !WHITESPACE.has(text[j] ?? '')) j++;
-  return j < text.length && j > i ? j : -1;
+  return 'cut';
 }
 
-/** The complete elements of the array opening at `open`, up to the cut or the close. */
-function elements(text: string, open: number, depth: number): unknown[] {
-  const out: unknown[] = [];
-  let i = open + 1;
-  for (;;) {
-    i = skip(text, i);
-    const ch = text[i];
-    if (ch === undefined || ch === ']') return out;
-    if (ch === ',') {
-      i++;
-      continue;
+/**
+ * Just past the JSON value at `from`; `cut` when the text ends inside it; `error` at the first
+ * syntax error. A number or literal is complete only once something follows it (`1` may be `12`).
+ */
+function value(t: string, from: number, depth: number): At {
+  let i = ws(t, from);
+  if (i >= t.length) return 'cut';
+  const open = t[i];
+  if (open === '"') return str(t, i);
+  if (open === '{' || open === '[') {
+    if (depth >= EXTRACT_LIMITS.maxDepth) return 'error';
+    const close = open === '{' ? '}' : ']';
+    i = ws(t, i + 1);
+    if (i >= t.length) return 'cut';
+    if (t[i] === close) return i + 1;
+    for (;;) {
+      if (open === '{') {
+        const key = str(t, i);
+        if (typeof key !== 'number') return key;
+        i = ws(t, key);
+        if (i >= t.length) return 'cut';
+        if (t[i] !== ':') return 'error';
+        i++;
+      }
+      const end = value(t, i, depth + 1);
+      if (typeof end !== 'number') return end;
+      i = ws(t, end);
+      if (i >= t.length) return 'cut';
+      if (t[i] === close) return i + 1;
+      if (t[i] !== ',') return 'error';
+      i = ws(t, i + 1);
+      if (i >= t.length) return 'cut';
     }
-    const end = valueEnd(text, i, EXTRACT_LIMITS.maxDepth - depth);
-    if (end === -1) return out;
-    const parsed = parseJson(text.slice(i, end));
-    if (!parsed.ok || !parsed.exact) return out;
-    out.push(parsed.value);
-    i = end;
   }
+  SCALAR.lastIndex = i;
+  const token = SCALAR.exec(t)?.[0] ?? '';
+  if (i + token.length >= t.length) return 'cut';
+  return LITERAL.test(token) ? i + token.length : 'error';
 }
 
-/** The array under `key` of the top-level object opening at `open`, read up to the cut. */
-function wrapped(text: string, open: number, key: string): unknown[] {
-  let i = open + 1;
-  for (let props = 0; props < 1024; props++) {
-    i = skip(text, i);
-    if (text[i] !== '"') return [];
-    const keyEnd = scanString(text, i);
-    if (keyEnd === -1) return [];
-    const name = parseJson(text.slice(i, keyEnd));
-    i = skip(text, keyEnd);
-    if (text[i] !== ':') return [];
-    i = skip(text, i + 1);
-    if (name.ok && name.value === key) return text[i] === '[' ? elements(text, i, 2) : [];
-    const end = valueEnd(text, i, EXTRACT_LIMITS.maxDepth - 1);
-    if (end === -1) return [];
-    i = skip(text, end);
-    if (text[i] !== ',') return [];
-    i++;
-  }
-  return [];
+/** After the array's close: nothing more, or the wrapper's close and nothing more. */
+function closesThere(t: string, i: number, wrapped: boolean): boolean {
+  let j = ws(t, i + 1);
+  if (wrapped && t[j] === '}') j = ws(t, j + 1);
+  return j >= t.length;
 }
 
 /**
- * The complete elements of an answer cut off mid-way. The property it keeps: for any cut of a
- * reply, the elements are a prefix of the items a full parse of the whole reply reads on the same
- * rung (`wrapKey` as the rung sent it). So it reads:
- * - a reply with no value cut open: as the full parse would (`extractJson`'s rules, then unwrap);
- * - a top-level array cut open, with no complete value before it: its elements;
- * - a top-level object cut open, on a wrapper rung only: the elements of its `items` property
- *   (other properties before it are passed over whole; one cut before `items` gives nothing);
- * - anything else nothing: a wrapper cut open on the text rung (more keys could follow, and the
- *   full parse unwraps only an object of one key), a complete value before the cut one (the full
- *   parse would find two), an element holding an integer it cannot read exactly, and what is past.
- * A second `items` key after the first (JSON.parse keeps the last) cannot be seen before the cut.
- * Bounded like the extractor; never evaluates anything.
+ * The complete elements of a batch answer cut off at the output cap; called only for a reply whose
+ * stop outcome is a truncation. The trimmed text, after an opening fence line if it starts with
+ * one, must begin with `[` (the bare array) or with `{` whose first key is `items` holding an array
+ * (the wrapper the ladder asked for): prose before it gives nothing. From there the walk is strict
+ * JSON, and complete elements are returned only if it ends by running out of text: a syntax error
+ * anywhere before the end, an element with a number past 15 significant digits or a key given
+ * twice, or anything after the array's close but the wrapper's close, gives nothing.
+ * The property: every element returned is one the model wrote complete, in order, in the one array
+ * the ladder asked for; and for a reply whose full parse (the extractor's rules, then the wrapper
+ * rule) gives the ladder an array, salvage of any cut of it is a prefix of that array. A cut that
+ * ends inside the asked array is byte for byte such a cut, whatever was to follow it.
  */
-export function salvageArray(text: string, wrapKey: 'items' | null): unknown[] {
-  const bounded = text.slice(0, EXTRACT_LIMITS.maxChars);
-  const walk = topLevel(bounded);
-  if (walk.overflow) return [];
-  if (walk.cutAt === null) {
-    const one = single(walk.values);
-    if (one === null || !one.ok) return [];
-    const items = unwrap(one.value, { wrapKey, rootIsArray: true });
-    return Array.isArray(items) ? items : [];
+export function salvageArray(text: string): unknown[] {
+  let t = text.slice(0, EXTRACT_LIMITS.maxChars).trimStart();
+  if (t.startsWith('```')) {
+    const newline = t.indexOf('\n');
+    if (newline === -1) return [];
+    t = t.slice(newline + 1).trimStart();
   }
-  if (walk.values.length > 0) return [];
-  if (bounded[walk.cutAt] === '[') return elements(bounded, walk.cutAt, 1);
-  return wrapKey === null ? [] : wrapped(bounded, walk.cutAt, wrapKey);
+  const wrapped = t[0] === '{';
+  let i = 0;
+  if (wrapped) {
+    const start = ws(t, 1);
+    const key = str(t, start);
+    if (typeof key !== 'number' || t.slice(start, key) !== '"items"') return [];
+    i = ws(t, key);
+    if (t[i] !== ':') return [];
+    i = ws(t, i + 1);
+  }
+  if (t[i] !== '[') return [];
+  const out: unknown[] = [];
+  i = ws(t, i + 1);
+  if (i >= t.length) return out;
+  if (t[i] === ']') return closesThere(t, i, wrapped) ? out : [];
+  for (;;) {
+    const end = value(t, i, wrapped ? 2 : 1);
+    if (end === 'cut') return out;
+    if (end === 'error') return [];
+    const element = readOne(t.slice(i, end));
+    if (element === null || !element.ok) return [];
+    out.push(element.value);
+    i = ws(t, end);
+    if (i >= t.length) return out;
+    if (t[i] === ']') return closesThere(t, i, wrapped) ? out : [];
+    if (t[i] !== ',') return [];
+    i = ws(t, i + 1);
+    if (i >= t.length) return out;
+  }
 }

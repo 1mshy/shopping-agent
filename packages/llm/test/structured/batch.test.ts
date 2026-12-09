@@ -210,7 +210,8 @@ describe('salvageArray', () => {
     expect(salvageArray('I cannot help with that.')).toEqual([]);
     expect(salvageArray('{"id":"a"}')).toEqual([]);
     expect(salvageArray('')).toEqual([]);
-    expect(salvageArray(`[{"id":"a"},${'['.repeat(200)}`)).toEqual([{ id: 'a' }]);
+    expect(salvageArray(`[{"id":"a"},${'['.repeat(200)}`)).toEqual([]);
+    expect(salvageArray(`[{"id":"a"},${'['.repeat(62)}`)).toEqual([{ id: 'a' }]);
     expect(salvageArray(`[{"id":"a"},${'['.repeat(70)}1${']'.repeat(70)},`)).toEqual([]);
   });
 
