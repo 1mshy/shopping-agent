@@ -423,8 +423,8 @@ const TRIGGERS = [
 // listing JSON columns; 0009 four on listing_check's gone columns, one on listing.identifiers_json,
 // one on watch.lookup_generation and three on watch_blocked_url. 0010 adds 48 (7 named): 24 on
 // llm_endpoint (5 named), 9 on search_run (2 named), 4 on search_event, 7 on search_query_cache
-// and 4 on search_engine_bucket.
-const CHECK_COUNT = 245;
+// and 4 on search_engine_bucket. 0011 adds one, on run.detail_json.
+const CHECK_COUNT = 246;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -556,6 +556,8 @@ describe('what only the SQL holds', () => {
         'ended_at',
         'cancel_requested_at',
       ],
+      // 0011: who is recording a harness run, and why one a dead process left was closed.
+      run: ['detail_json'],
     };
     for (const [table, columns] of Object.entries(added)) {
       const all = columnsOf(db, table);
