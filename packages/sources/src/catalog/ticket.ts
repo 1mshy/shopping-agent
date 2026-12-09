@@ -15,12 +15,16 @@
 //     after the issue on the source's monotonic clock too, so no job can hold a standing ticket and
 //     setting the wall clock back does not extend one;
 //   - calls are counted per search run, not per ticket: at most `CATALOG_CALLS_PER_SEARCH_RUN` for
-//     one `searchRunId`, however many tickets are issued for it, so one user search cannot become a
-//     harvesting loop ("No bulk harvesting", lab/catalog/SOURCES.md §5). A second ticket for a live
-//     run shares its count and its end; once a run is over, no ticket is issued for its id again;
-//   - the bookkeeping is bounded: a run is forgotten `CATALOG_RUN_MEMORY_MS` after it ended, and
-//     at most `CATALOG_MAX_TRACKED_RUNS` are remembered (when that many are, issuing is refused
-//     rather than forgetting a live one).
+//     one `searchRunId` while the source remembers the run (its lifetime and an hour after), in
+//     this process, however many tickets are issued for it meanwhile, so one user search cannot
+//     become a harvesting loop ("No bulk harvesting", lab/catalog/SOURCES.md §5). A second ticket
+//     for a live run shares its count and its end; once a run is over, no ticket is issued for its
+//     id while it is remembered. After that (75 minutes after its first ticket at the latest) the
+//     id is forgotten and would get calls again, and a restart forgets every run: the caller's run
+//     ids are fresh `search_run` row ids, and durable counting, if wanted, is P2-6a's;
+//   - the bookkeeping is bounded: a run is forgotten `CATALOG_RUN_MEMORY_MS` after its lifetime
+//     ends, and at most `CATALOG_MAX_TRACKED_RUNS` are remembered (when that many are, issuing is
+//     refused rather than forgetting a live one).
 // The search caps its request's deadline at its ticket's (source.ts).
 import type { RunType } from '@agentic-dasher/shared';
 
@@ -35,7 +39,7 @@ export type UserSearchRunType = (typeof USER_SEARCH_RUN_TYPES)[number];
 export const CATALOG_CALLS_PER_SEARCH_RUN = 3;
 /** The furthest a ticket's end may be from its issue: a dig-deeper job's 10 min, with room. */
 export const CATALOG_TICKET_MAX_LIFETIME_MS = 15 * 60 * 1000;
-/** How long after a run's tickets end its id is still remembered (and refused). */
+/** How long a run's id is still remembered (and refused) after its lifetime ends. */
 export const CATALOG_RUN_MEMORY_MS = 60 * 60 * 1000;
 /** The most search runs the issuer remembers at once. */
 export const CATALOG_MAX_TRACKED_RUNS = 10_000;

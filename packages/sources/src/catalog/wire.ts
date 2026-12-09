@@ -93,14 +93,20 @@ export interface CatalogQuery {
 }
 
 /**
- * True for a profile URL Shopify could fetch: at most 2,048 characters, absolute https, a
- * registered domain name, no credentials, no fragment ([UCP-OV] Hosting). Whether the host serves
- * it right is Shopify's call. The same rule as packages/fetch's `validProfileUrl`, kept here so
- * this module loads nothing of packages/fetch at run time; a test pins that the two agree.
+ * True for a profile URL Shopify could fetch: at most 2,048 characters with no whitespace or
+ * control character (the URL parser strips them, but the request carries the string as given),
+ * absolute https, a registered domain name, no credentials, no fragment ([UCP-OV] Hosting).
+ * Whether the host serves it right is Shopify's call. The same rule as packages/fetch's
+ * `validProfileUrl`, kept here so this module loads nothing of packages/fetch at run time; a test
+ * pins that the two agree.
  */
 export function validProfileUrl(raw: unknown): boolean {
   const url =
-    typeof raw === 'string' && raw.length <= CATALOG_MAX_PROFILE_URL_LENGTH ? URL.parse(raw) : null;
+    typeof raw === 'string' &&
+    raw.length <= CATALOG_MAX_PROFILE_URL_LENGTH &&
+    !/[\s\p{Cc}]/u.test(raw)
+      ? URL.parse(raw)
+      : null;
   if (url === null || url.protocol !== 'https:' || url.username || url.password || url.hash)
     return false;
   const host = url.hostname.toLowerCase();
@@ -127,14 +133,15 @@ export function catalogSearchValue(query: CatalogQuery, profileUrl: string): Glo
 export type CatalogReply =
   | { readonly kind: 'products'; readonly products: JsonArray }
   /**
-   * A JSON-RPC error: the code, the UCP code in `error.data.code` (null unless it is a plain code,
-   * see `codeOf`), whether `error.data.code` was there at all, and a retry hint if any.
+   * A JSON-RPC error: the code, the UCP code in `error.data.code` (lower case; null unless it is
+   * a plain code, see `codeOf`), whether `error.data` was there at all (and not null), and a retry
+   * hint if any.
    */
   | {
       readonly kind: 'rpc_error';
       readonly rpcCode: number | null;
       readonly ucpCode: string | null;
-      readonly ucpCodeSent: boolean;
+      readonly dataSent: boolean;
       readonly message: string | null;
       readonly retryAfterMs: number | null;
     }
@@ -142,24 +149,40 @@ export type CatalogReply =
   | { readonly kind: 'ucp_error'; readonly ucpCode: string | null; readonly message: string | null }
   | { readonly kind: 'invalid'; readonly detail: string };
 
-/** C0 and C1 controls, line and paragraph separators, and the bidirectional overrides. */
-const CONTROL = /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+/**
+ * Every control (Cc) and format (Cf) character (the bidirectional marks and isolates, zero-width
+ * characters, the soft hyphen, the byte-order mark), the line and paragraph separators, and the
+ * replacement character a lone surrogate became.
+ */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\u2028\u2029\ufffd]/gu;
 
 /**
- * Server text as it may reach a settings error, a failure detail or a log: one line (each control
- * character replaced by a space) and at most `CATALOG_SERVER_TEXT_MAX` characters, never cutting a
- * character in two. Data, shown as is, never acted on (S§2.7).
+ * Server text as it may reach a settings error, a failure detail or a log: well-formed (a lone
+ * surrogate is replaced), one line (each control or format character replaced by a space) and at
+ * most `CATALOG_SERVER_TEXT_MAX` UTF-16 code units, cut on a code-point boundary. Data, shown as
+ * is, never acted on (S§2.7).
  */
 export function serverText(text: string | null): string | null {
   if (text === null) return null;
-  const line = text.slice(0, CATALOG_SERVER_TEXT_MAX * 2).replace(CONTROL, ' ');
-  return [...line].slice(0, CATALOG_SERVER_TEXT_MAX).join('');
+  const line = text
+    .slice(0, CATALOG_SERVER_TEXT_MAX + 1)
+    .toWellFormed()
+    .replace(UNPRINTABLE, ' ');
+  let out = '';
+  for (const point of line) {
+    if (out.length + point.length > CATALOG_SERVER_TEXT_MAX) break;
+    out += point;
+  }
+  return out;
 }
 
-/** A UCP code as sent, if it is a plain code (`[a-z0-9_.-]{1,64}`, any case); else null. */
+/**
+ * A UCP code as sent, if it is a plain code (`[a-z0-9_.-]{1,64}`, any case), in lower case so it
+ * is compared case-insensitively; else null.
+ */
 function codeOf(value: JsonValue | undefined): string | null {
   const code = asString(value);
-  return code !== null && /^[a-z0-9_.-]{1,64}$/i.test(code) ? code : null;
+  return code !== null && /^[a-z0-9_.-]{1,64}$/i.test(code) ? code.toLowerCase() : null;
 }
 
 function parsed(text: string): JsonValue | null {
@@ -215,12 +238,13 @@ export function readReply(text: string, contentType: string | null): CatalogRepl
   const error = asObject(getPath(message, 'error'));
   if (error !== null) {
     const retrySeconds = integerOf(getPath(error, 'data', 'retry_after'));
+    const data = getPath(error, 'data');
     const code = getPath(error, 'data', 'code');
     return {
       kind: 'rpc_error',
       rpcCode: integerOf(getPath(error, 'code')),
       ucpCode: codeOf(code),
-      ucpCodeSent: code !== undefined,
+      dataSent: data !== undefined && data !== null,
       message: serverText(
         asString(getPath(error, 'data', 'content')) ?? asString(getPath(error, 'message')),
       ),
@@ -254,9 +278,15 @@ export function readReply(text: string, contentType: string | null): CatalogRepl
     : { kind: 'products', products };
 }
 
-/** UCP's discovery failure codes ([UCP-OV], [PROF]) that refuse every request alike. */
+/**
+ * UCP's documented discovery failure codes that refuse every request alike ([UCP-OV], [PROF];
+ * lab/catalog/SOURCES.md §3), and nothing wider: an undocumented `profile_*` code fails its search
+ * as a `catalog_error` and the next search asks again.
+ */
 const PROFILE_CODES = new Set([
   'invalid_profile_url',
+  'profile_malformed',
+  'profile_too_large',
   'version_unsupported',
   'capabilities_incompatible',
 ]);
@@ -264,13 +294,9 @@ export const PROFILE_REJECTION_RPC_CODE = -32001;
 /** Shopify could not fetch the profile: temporary (a host outage), not a rejection (S§5.3). */
 export const PROFILE_UNREACHABLE = 'profile_unreachable';
 
-/** True for a code that says the agent profile itself was refused. */
+/** True for a documented code that says the agent profile itself was refused (any case). */
 export function isProfileCode(code: string | null): boolean {
-  return (
-    code !== null &&
-    code !== PROFILE_UNREACHABLE &&
-    (code.startsWith('profile_') || PROFILE_CODES.has(code))
-  );
+  return code !== null && PROFILE_CODES.has(code.toLowerCase());
 }
 
 /**

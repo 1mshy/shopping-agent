@@ -74,7 +74,11 @@ export class CatalogPriceHint {
     return this.#fetchedAt + CATALOG_PRICE_HOLD_MS;
   }
 
-  /** The figures while they may be held, else null (and they are forgotten). Takes no time. */
+  /**
+   * The figures while they may be held, else null (and they are forgotten). Takes no time. What it
+   * returns is a frozen plain object: reading it is a deliberate act, and a caller that keeps it
+   * keeps the figures past the hold. Use it at once, to order reads; never store it.
+   */
   at(): CatalogPriceReading | null {
     const age = this.#clock() - this.#since;
     if (!(age >= 0 && age <= CATALOG_PRICE_HOLD_MS)) this.#reading = null;
@@ -179,6 +183,10 @@ export class CatalogLead {
     return this.#fields.variantTitle;
   }
 
+  /**
+   * A frozen plain object, as are `identifiers` and `options`: once read, it is the caller's data,
+   * serialisable like any object. Read what is needed, when it is needed; never store it.
+   */
   get shop(): CatalogShop {
     return this.#fields.shop;
   }

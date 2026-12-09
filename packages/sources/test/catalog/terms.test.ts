@@ -1,6 +1,6 @@
 // "No Catalog payload written to the product database" (S§5.3), pinned on the module itself: what
 // it loads at run time, what it exports, and what happens when a result is serialised.
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
@@ -173,5 +173,59 @@ describe('no Catalog payload is persisted', () => {
     expect(() => {
       (lead as { verified: boolean }).verified = true;
     }).toThrow(TypeError);
+  });
+});
+
+// "Never called from watches, sweeps or scheduled jobs" holds by composition: one fetcher is built
+// and its door claimed at the composition root, and only there is the source (and its ticket
+// issuer) made. Not a defence against hostile code in the process; a check that the project's own
+// code does not reach the Catalog by convenience.
+describe('who may claim the door and build the source', () => {
+  const ROOT = resolve(SRC, '../../..');
+  const NAMES = /\b(?:claimGlobalCatalogDoor|createCatalogSource)\b/;
+  const ALLOWED_DIRS = ['packages/fetch/src/', 'packages/sources/src/catalog/'];
+  const ALLOWED_FILES = [
+    'packages/fetch/src/index.ts',
+    'packages/sources/src/index.ts',
+    // The one composition file; it references neither today.
+    'apps/server/src/runtime.ts',
+  ];
+  const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
+
+  /** Every code file under `apps/*\/src` and `packages/*\/src`, relative to the repository root. */
+  function sourceFiles(): string[] {
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== 'node_modules') walk(path);
+        } else if (entry.isFile() && CODE.test(entry.name)) {
+          files.push(relative(ROOT, path).split('\\').join('/'));
+        }
+      }
+    };
+    for (const group of ['apps', 'packages']) {
+      for (const entry of readdirSync(join(ROOT, group), { withFileTypes: true })) {
+        const src = join(ROOT, group, entry.name, 'src');
+        if (entry.isDirectory() && existsSync(src)) walk(src);
+      }
+    }
+    return files;
+  }
+
+  it('references claimGlobalCatalogDoor and createCatalogSource only where allowed', () => {
+    const files = sourceFiles();
+    // The walk sees the whole tree, the defining modules included.
+    expect(files).toContain('packages/fetch/src/fetcher/fetcher.ts');
+    expect(files).toContain('packages/sources/src/catalog/source.ts');
+    expect(files).toContain('apps/server/src/runtime.ts');
+    const referencing = files.filter((f) => NAMES.test(readFileSync(join(ROOT, f), 'utf8')));
+    expect(referencing).toContain('packages/fetch/src/fetcher/fetcher.ts');
+    expect(referencing).toContain('packages/sources/src/catalog/source.ts');
+    const outside = referencing.filter(
+      (f) => !ALLOWED_FILES.includes(f) && !ALLOWED_DIRS.some((dir) => f.startsWith(dir)),
+    );
+    expect(outside).toEqual([]);
   });
 });

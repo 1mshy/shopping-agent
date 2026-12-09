@@ -103,11 +103,58 @@ describe('the request (lab/catalog/SOURCES.md §1-§2)', () => {
       '',
       long(2048),
       long(2049),
+      'https://cdn.exa\nmple.org/p.json',
+      '  https://cdn.example.org/p.json  ',
+      'https://cdn.example.org/p\t.json',
+      'https://cdn.example.org/p\u0000.json',
+      'https://cdn.example.org/p .json',
     ]) {
-      expect(validProfileUrl(raw), raw.slice(0, 60)).toBe(fetchValidProfileUrl(raw));
+      expect(validProfileUrl(raw), JSON.stringify(raw.slice(0, 60))).toBe(
+        fetchValidProfileUrl(raw),
+      );
     }
     expect(validProfileUrl(long(2048))).toBe(true);
     expect(validProfileUrl(long(2049))).toBe(false);
+  });
+
+  it('refuses a profile URL with whitespace or a control character', () => {
+    const { door } = scripted();
+    for (const bad of [
+      'https://cdn.exa\nmple.org/p.json',
+      '  https://cdn.example.org/p.json  ',
+      'https://cdn.example.org/p\t.json',
+      'https://cdn.example.org/p\u0000.json',
+    ]) {
+      expect(validProfileUrl(bad), JSON.stringify(bad)).toBe(false);
+      expect(() => createCatalogSource({ door, profileUrl: bad })).toThrow(RangeError);
+    }
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['no signal', { signal: undefined }],
+    ['a signal that is not an AbortSignal', { signal: { aborted: false } }],
+    ['no deadline', { deadline: undefined }],
+    ['a deadline that is not a number', { deadline: '9999999999999' }],
+    ['an infinite deadline', { deadline: Number.POSITIVE_INFINITY }],
+  ])('sends nothing and spends no call for %s', async (_, extra) => {
+    const c = clock();
+    const { door, sent } = scripted(ok());
+    const { source, ticket } = catalog(door, c);
+    const t = ticket();
+    const outcome = await source.search(searchRequest(c.now(), extra) as never, t);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(outcome).toMatchObject({
+      kind: 'failed',
+      reason: 'invalid_request',
+      coverage: { attempted: false },
+    });
+    expect(sent).toHaveLength(0);
+    // The run still has all its calls.
+    for (let i = 0; i < 3; i++) {
+      expect(await source.search(searchRequest(c.now(), { query: `q${i}` }), t)).toMatchObject({
+        kind: 'leads',
+      });
+    }
   });
 
   it('refuses a profile URL Shopify could not fetch when the source is made', () => {

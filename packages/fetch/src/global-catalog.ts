@@ -70,12 +70,14 @@ export function isGlobalCatalogEndpoint(raw: unknown): boolean {
 
 /**
  * True for a profile URL Shopify could fetch: at most `GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH`
- * characters, absolute https, a registered domain name (not an address, not a single label), no
- * user-info, no fragment ([UCP-OV] Hosting). packages/sources keeps the same rule; a test there
- * pins that the two agree.
+ * characters with no whitespace or control character (the URL parser strips them, but the body
+ * carries the string as given), absolute https, a registered domain name (not an address, not a
+ * single label), no user-info, no fragment ([UCP-OV] Hosting). packages/sources keeps the same
+ * rule; a test there pins that the two agree.
  */
 export function validProfileUrl(raw: unknown): boolean {
   if (typeof raw !== 'string' || raw.length > GLOBAL_CATALOG_MAX_PROFILE_URL_LENGTH) return false;
+  if (/[\s\p{Cc}]/u.test(raw)) return false;
   const url = URL.parse(raw);
   if (url === null || url.protocol !== 'https:' || url.username || url.password || url.hash)
     return false;

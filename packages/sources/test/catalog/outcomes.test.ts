@@ -1,5 +1,6 @@
 import { CoverageSource } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
+import { serverText } from '../../src/catalog/wire.ts';
 import {
   CATALOG_MAX_RETRY_AFTER_MS,
   CATALOG_PROFILE_REJECTION_HOLD_MS,
@@ -327,6 +328,38 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
       { status: 400, body: rpcError({ code: -32001, message: 'x', data: { code: 'bad code!' } }) },
       'catalog_error',
     ],
+    // -32001 with any `data` member at all is not the bare rejection (MCP SDKs send
+    // `data: { timeout }` for a request timeout).
+    ...(
+      [
+        ['a string', 'a string'],
+        ["the MCP SDK's timeout shape", { timeout: 60_000 }],
+        ['a null code', { code: null }],
+        ['an empty code', { code: '' }],
+        ['a number code', { code: 123 }],
+        ['an empty object', {}],
+        ['an array', []],
+      ] as const
+    ).flatMap(([name, data]) =>
+      [422, 200].map((status): [string, Script, string] => [
+        `-32001 whose data is ${name}, at ${status}`,
+        { status, body: rpcError({ code: -32001, message: 'x', data }) },
+        'catalog_error',
+      ]),
+    ),
+    ...[408, 307, 201].map((status): [string, Script, string] => [
+      `a bare -32001 at ${status}`,
+      { status, body: rpcError({ code: -32001, message: 'x' }) },
+      'catalog_error',
+    ]),
+    [
+      'an undocumented profile_* code',
+      {
+        status: 422,
+        body: rpcError({ code: -32001, message: 'x', data: { code: 'profile_odd' } }),
+      },
+      'catalog_error',
+    ],
   ])('not a profile rejection: %s', async (_, script, reason) => {
     const { outcome, sent, source, ticket, c } = await once(script, { body: leadsBody() });
     expect(outcome).toMatchObject({ kind: 'failed', reason });
@@ -347,6 +380,63 @@ describe('outcomes, each with what the coverage record needs (S§2.8)', () => {
       retryAfterMs: 1000,
       pausedUntil: c.now() + 1000,
     });
+  });
+
+  it('profile rejection: a bare -32001 (no data, or data null) at a 4xx or a 200, and codes in any case', async () => {
+    for (const [status, body] of [
+      [422, rpcError({ code: -32001, message: 'x' })],
+      [400, rpcError({ code: -32001, message: 'x', data: null })],
+      [200, rpcError({ code: -32001, message: 'x' })],
+    ] as const) {
+      expect((await once({ status, body })).outcome, String(status)).toMatchObject({
+        kind: 'profile_rejected',
+        settingsError: { code: '-32001' },
+      });
+    }
+    for (const code of ['PROFILE_MALFORMED', 'Profile_Malformed', 'Invalid_Profile_URL']) {
+      const body = rpcError({ code: -32001, message: 'x', data: { code } });
+      expect((await once({ status: 422, body })).outcome, code).toMatchObject({
+        kind: 'profile_rejected',
+        settingsError: { code: code.toLowerCase() },
+      });
+    }
+  });
+
+  it('rests after a 429 on the monotonic clock: setting the wall clock forward does not end it', async () => {
+    const c = clock();
+    const { door, sent } = scripted(
+      { status: 429, body: RATE_LIMIT_BODY, retryAfterMs: 30 * 60 * 1000 },
+      { body: leadsBody() },
+    );
+    const { source, ticket } = catalog(door, c);
+    expect(await source.search(searchRequest(c.now()), ticket())).toMatchObject({
+      kind: 'rate_limited',
+      sent: true,
+    });
+    c.setWall(c.now() + 60 * 60 * 1000);
+    expect(await source.search(searchRequest(c.now(), { query: 'other' }), ticket())).toMatchObject(
+      { kind: 'rate_limited', sent: false, pausedUntil: c.now() + 30 * 60 * 1000 },
+    );
+    expect(sent).toHaveLength(1);
+    c.set(c.now() + 30 * 60 * 1000);
+    expect(await source.search(searchRequest(c.now(), { query: 'other' }), ticket())).toMatchObject(
+      { kind: 'leads' },
+    );
+    expect(sent).toHaveLength(2);
+  });
+
+  it('rests after profile_unreachable on the monotonic clock: setting the wall clock back does not extend it', async () => {
+    const c = clock();
+    const body = rpcError({ code: -32001, message: 'x', data: { code: 'profile_unreachable' } });
+    const { door, sent } = scripted({ status: 424, body }, { body: leadsBody() });
+    const { source, ticket } = catalog(door, c);
+    await source.search(searchRequest(c.now()), ticket());
+    c.setWall(c.now() - 24 * 60 * 60 * 1000);
+    c.set(c.now() + CATALOG_PROFILE_UNREACHABLE_PAUSE_MS);
+    expect(await source.search(searchRequest(c.now(), { query: 'other' }), ticket())).toMatchObject(
+      { kind: 'leads' },
+    );
+    expect(sent).toHaveLength(2);
   });
 
   it('a profile rejection lifts after 24 hours on the source clock', async () => {
@@ -471,6 +561,22 @@ describe("Shopify's strings and codes are bounded before they reach a setting, a
     expect(message.length).toBeLessThanOrEqual(200);
   });
 
+  it('replaces every control and format character and lone surrogate, and caps at 200 UTF-16 units on a code-point boundary', () => {
+    for (const ch of ['؜', '​', '‍', '﻿', '­', '⁦', '\u0085']) {
+      expect(serverText(`a${ch}b`), ch.codePointAt(0)?.toString(16)).toBe('a b');
+    }
+    for (const lone of ['a\ud800b', 'a\udc00b', `${'x'.repeat(199)}\ud83d`]) {
+      expect(serverText(lone)?.isWellFormed(), JSON.stringify(lone)).toBe(true);
+    }
+    const emoji = serverText('😀'.repeat(300)) ?? '';
+    expect(emoji.length).toBe(200);
+    expect(emoji.isWellFormed()).toBe(true);
+    const odd = serverText(`x${'😀'.repeat(300)}`) ?? '';
+    expect(odd.length).toBe(199);
+    expect(odd.isWellFormed()).toBe(true);
+    expect(serverText('plain text')).toBe('plain text');
+  });
+
   it('keeps a UCP code only if it is a plain code of at most 64 characters', async () => {
     for (const code of ['bad\ncode', 'a'.repeat(65), '<script>', 'profile_x y']) {
       const { outcome } = await once({
@@ -485,7 +591,7 @@ describe("Shopify's strings and codes are bounded before they reach a setting, a
       status: 400,
       body: rpcError({ code: -32602, message: 'x', data: { code: 'Some.Code-1_x' } }),
     });
-    expect(plain.outcome).toMatchObject({ detail: 'JSON-RPC error -32602 (Some.Code-1_x)' });
+    expect(plain.outcome).toMatchObject({ detail: 'JSON-RPC error -32602 (some.code-1_x)' });
     const ucp = await once({
       body: JSON.stringify({
         jsonrpc: '2.0',

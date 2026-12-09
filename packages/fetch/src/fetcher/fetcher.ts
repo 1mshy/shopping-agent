@@ -169,9 +169,20 @@ const unclaimedDoors = new WeakMap<Fetcher, DoorSearch>();
 const claimedDoors = new WeakSet<Fetcher>();
 
 /**
- * Claims the fetcher's Global Catalog door. Callable once per fetcher: a second claim throws. The
- * composition root claims it at start-up and hands it to the Catalog source alone, so code that
- * merely holds the `Fetcher` (job code does) cannot POST to the Catalog: `get` refuses it.
+ * Claims the fetcher's Global Catalog door. Callable once per fetcher: a second claim throws.
+ *
+ * What this guarantees, and what it does not: the aim is that the project's own code cannot reach
+ * the Catalog by convenience, not that hostile code in the same process cannot. Code that merely
+ * holds the `Fetcher` (job code does) cannot POST to the Catalog: `get` never builds that request.
+ * But "once" is once per fetcher, and building another fetcher and claiming its door uses public
+ * exports; the term holds by composition. One fetcher is built and its door claimed at the
+ * composition root (`apps/server/src/runtime.ts`), which hands the door to the Catalog source
+ * alone; a test in packages/sources (test/catalog/terms.test.ts) fails if this function or
+ * `createCatalogSource` is referenced anywhere else.
+ *
+ * Claim it on the fetcher `createFetcher` returned, before it is wrapped: runtime.ts wraps the
+ * fetcher (`fetcherWithSessionDrop` returns a new object), and a wrapper is not a fetcher this
+ * function knows.
  */
 export function claimGlobalCatalogDoor(fetcher: Fetcher): GlobalCatalogDoor {
   const search = unclaimedDoors.get(fetcher);
@@ -223,18 +234,24 @@ function watched(network: HttpNetwork, beforeExchange: () => void): HttpNetwork 
   };
 }
 
-function pageRequestOf(request: {
-  readonly catalogSearch?: StoreCatalogSearch;
-  readonly globalCatalogSearch?: GlobalCatalogSnapshot;
-  readonly redirect?: 'manual';
-  readonly credentials?: 'omit';
-  readonly url: string;
-  readonly rung: HttpRung;
-  readonly deadline: number;
-  readonly signal: AbortSignal;
-  readonly referer?: string | undefined;
-  readonly maxBodyBytes?: number | undefined;
-}): PageRequest {
+/**
+ * The page request of a fetcher request. The Global Catalog search comes only as `door`, the
+ * door's own argument: nothing here reads a Catalog field from the request.
+ */
+function pageRequestOf(
+  request: {
+    readonly catalogSearch?: StoreCatalogSearch;
+    readonly redirect?: 'manual';
+    readonly credentials?: 'omit';
+    readonly url: string;
+    readonly rung: HttpRung;
+    readonly deadline: number;
+    readonly signal: AbortSignal;
+    readonly referer?: string | undefined;
+    readonly maxBodyBytes?: number | undefined;
+  },
+  door?: GlobalCatalogSnapshot,
+): PageRequest {
   const base = {
     ...(request.redirect ? { redirect: request.redirect } : {}),
     ...(request.credentials ? { credentials: request.credentials } : {}),
@@ -248,9 +265,7 @@ function pageRequestOf(request: {
         ...base,
         rung: 'api',
         ...(request.catalogSearch ? { catalogSearch: request.catalogSearch } : {}),
-        ...(request.globalCatalogSearch
-          ? { globalCatalogSearch: request.globalCatalogSearch }
-          : {}),
+        ...(door !== undefined ? { globalCatalogSearch: door } : {}),
       }
     : {
         ...base,
@@ -366,10 +381,7 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
         !isGlobalCatalogSnapshot(door))
     )
       throw new RangeError('Invalid global catalog search');
-    const pageRequest =
-      door === undefined
-        ? pageRequestOf(request)
-        : pageRequestOf({ ...request, globalCatalogSearch: door });
+    const pageRequest = pageRequestOf(request, door);
     const done = (
       outcome: FetchOutcome,
       extra: Partial<Pick<FetcherResult, 'robots' | 'closedUntil'>> = {},
@@ -463,7 +475,13 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
 
   const fetcher: Fetcher = {
     async get(request) {
-      if (typeof request === 'object' && request !== null && 'globalCatalogSearch' in request) {
+      // A clear error for a mistaken caller. Not what keeps the Catalog out: nothing on this path
+      // reads a Catalog field from the request (see `pageRequestOf`).
+      if (
+        typeof request === 'object' &&
+        request !== null &&
+        ('globalCatalogSearch' in request || Object.hasOwn(request, 'globalCatalogSearch'))
+      ) {
         throw new RangeError(
           'the Global Catalog is reached only through its door (claimGlobalCatalogDoor)',
         );

@@ -3,9 +3,12 @@
 // on the source's own monotonic clock: no caller passes a time, and the wall clock moving does not
 // move the holds.
 import { describe, expect, it } from 'vitest';
+import { createCatalogCache } from '../../src/catalog/cache.ts';
+import { noDrops } from '../../src/catalog/wire.ts';
 import {
   CATALOG_METADATA_HOLD_MS,
   CATALOG_PRICE_HOLD_MS,
+  type CatalogLead,
   type CatalogOutcome,
   CatalogPriceHint,
 } from '../../src/index.ts';
@@ -165,6 +168,22 @@ describe('the cache', () => {
       servedFrom: 'network',
     });
     expect(sent).toHaveLength(2);
+  });
+
+  it('stores a frozen copy of the array it is given, whoever calls it', () => {
+    const c = clock();
+    const cache = createCatalogCache(c.monotonic);
+    const lead = { withoutPrice: () => lead } as unknown as CatalogLead;
+    const given: CatalogLead[] = [lead];
+    cache.set('k', given, noDrops());
+    given.push(lead);
+    given.length = 0;
+    const held = cache.get('k');
+    expect(held?.leads).toHaveLength(1);
+    expect(Object.isFrozen(held?.leads)).toBe(true);
+    expect(Object.isFrozen(given)).toBe(false);
+    c.set(T0 + CATALOG_PRICE_HOLD_MS + 1);
+    expect(Object.isFrozen(cache.get('k')?.leads)).toBe(true);
   });
 
   it('hands out frozen leads arrays: no caller can change what another is served', async () => {

@@ -237,6 +237,43 @@ describe('the door is claimed once, and only through it is the Catalog reached',
       expect(fetchPackage, name).not.toHaveProperty(name);
     }
   });
+
+  // Even with a real snapshot in hand, the ordinary get never reads a Catalog field from its
+  // request: the search reaches the request builder only as the door's own argument.
+  const getRequest = () => ({
+    url: endpoint,
+    pageKind: 'api',
+    deadline: 30_000,
+    signal: new AbortController().signal,
+  });
+
+  it('makes no POST when a getter adds the field after the check', async () => {
+    const s = setup(ok());
+    const snapshot = snapshotGlobalCatalogSearch(search);
+    const request: Record<string, unknown> = getRequest();
+    Object.defineProperty(request, 'rung', {
+      enumerable: true,
+      get() {
+        request.globalCatalogSearch = snapshot;
+        return 'api';
+      },
+    });
+    await s.fetcher.get(request as never).catch(() => null);
+    expect(wire.mock.calls.map(([, o]) => o.method ?? 'GET')).not.toContain('POST');
+    expect(wire.mock.calls.every(([, o]) => o.body === undefined)).toBe(true);
+  });
+
+  it('makes no POST when a proxy hides the field from `in`', async () => {
+    const s = setup(ok());
+    const target = {
+      ...getRequest(),
+      rung: 'api',
+      globalCatalogSearch: snapshotGlobalCatalogSearch(search),
+    };
+    const proxy = new Proxy(target, { has: (t, k) => k !== 'globalCatalogSearch' && k in t });
+    await s.fetcher.get(proxy as never).catch(() => null);
+    expect(wire.mock.calls.map(([, o]) => o.method ?? 'GET')).not.toContain('POST');
+  });
 });
 
 describe('the value is read once into a frozen snapshot (S§5.3)', () => {
@@ -320,6 +357,22 @@ describe('the value is read once into a frozen snapshot (S§5.3)', () => {
     expect(validGlobalCatalogSearch({ ...search, language: `en-${'a'.repeat(40)}` })).toBe(false);
     expect(validGlobalCatalogSearch({ ...search, country: 'CAN' })).toBe(false);
     expect(validGlobalCatalogSearch({ ...search, query: 'a'.repeat(513) })).toBe(false);
+  });
+
+  it('refuses a profile URL with whitespace or a control character (the URL parser would strip them, the body would not)', () => {
+    for (const profileUrl of [
+      'https://cdn.exa\nmple.org/p.json',
+      '  https://cdn.example.org/p.json  ',
+      'https://cdn.example.org/p\t.json',
+      'https://cdn.example.org/p.json\r',
+      'https://cdn.example.org/p\u0000.json',
+      'https://cdn.example.org/p .json',
+      '﻿https://cdn.example.org/p.json',
+    ]) {
+      expect(validProfileUrl(profileUrl), JSON.stringify(profileUrl)).toBe(false);
+      expect(validGlobalCatalogSearch({ ...search, profileUrl })).toBe(false);
+      expect(() => globalCatalogBody(endpoint, { ...search, profileUrl })).toThrow(RangeError);
+    }
   });
 
   it('checks each field with typeof: an object with a trim() is not a query', () => {

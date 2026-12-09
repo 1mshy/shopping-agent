@@ -252,6 +252,13 @@ export interface CatalogSource {
 /**
  * The source and its ticket issuer. The composition root keeps them apart: the source goes to the
  * search pipeline, the issuer to the search-run service alone (see ticket.ts).
+ *
+ * The aim is that the project's own code cannot reach the Catalog by convenience, not that hostile
+ * code in the same process cannot: `createCatalogSource` and `claimGlobalCatalogDoor` are public
+ * exports, and another source (with a fresh issuer) on another fetcher's door could be built. The
+ * term holds by composition: one fetcher is built, its door claimed and this source made at the
+ * composition root (`apps/server/src/runtime.ts`), and test/catalog/terms.test.ts fails if either
+ * function is referenced anywhere else.
  */
 export interface CatalogSourceAndIssuer {
   readonly source: CatalogSource;
@@ -312,10 +319,22 @@ const TICKET_DETAIL: Record<TicketRefusal, string> = {
   spent: 'the search run has made all the Catalog searches one user search may make',
 };
 
-/** The query and market as sent, or why they cannot be. */
-function checked(
-  request: CatalogSearchRequest,
-): { ok: true; query: CatalogQuery } | { ok: false; detail: string } {
+/**
+ * The query and market as sent, the deadline and the signal, or why they cannot be. Each field is
+ * read once here; the search uses what this returns.
+ */
+function checked(request: CatalogSearchRequest):
+  | {
+      ok: true;
+      query: CatalogQuery;
+      deadline: number;
+      signal: AbortSignal;
+    }
+  | { ok: false; detail: string } {
+  if (typeof request !== 'object' || request === null) {
+    return { ok: false, detail: 'the request is not an object' };
+  }
+  const { deadline, signal } = request;
   const query = typeof request.query === 'string' ? request.query.trim().replace(/\s+/g, ' ') : '';
   const limit = request.limit ?? CATALOG_DEFAULT_LIMIT;
   const market = request.market ?? ({} as Partial<CatalogMarket>);
@@ -329,11 +348,16 @@ function checked(
     !language.success && 'the language is not a BCP 47 tag',
     (!Number.isInteger(limit) || limit < 1 || limit > CATALOG_MAX_LIMIT) &&
       `the limit is not 1..${CATALOG_MAX_LIMIT}`,
-    !Number.isFinite(request.deadline) && 'the deadline is not a number',
+    !Number.isFinite(deadline) && 'the deadline is not a finite number',
+    !(signal instanceof AbortSignal) && 'the signal is not an AbortSignal',
   ].filter((p): p is string => typeof p === 'string');
-  if (problems.length > 0 || !language.success) return { ok: false, detail: problems.join('; ') };
+  if (problems.length > 0 || !language.success || !(signal instanceof AbortSignal)) {
+    return { ok: false, detail: problems.join('; ') };
+  }
   return {
     ok: true,
+    deadline,
+    signal,
     query: {
       query,
       country: market.country as string,
@@ -391,13 +415,25 @@ async function exchange(
   }
 }
 
-/** A JSON-RPC error that says the agent profile itself was refused (S§5.3), at a 4xx or 2xx. */
-function isProfileRejection(reply: CatalogReply): boolean {
+/** A status at which a bare `-32001` is the profile rejection: a 200, or a 4xx but 408 and 429. */
+const bareRejectionStatus = (status: number) =>
+  status === 200 || (status >= 400 && status <= 499 && status !== 408 && status !== 429);
+
+/**
+ * An error that says the agent profile itself was refused (S§5.3), for what was observed and what
+ * is documented and nothing wider: a documented profile code (any case), or a JSON-RPC `-32001`
+ * with no `data` member at all (absent or null) at `bareRejectionStatus`. The spike's one refusal
+ * (docs/spikes/b-shopify-catalog.md) was a 422 whose `-32001` carried `data.code:
+ * "profile_malformed"`; it recorded no bare `-32001`. Any other `-32001` (MCP SDKs send one with
+ * `data: { timeout }` for a request timeout) fails its search alone. The caller has already
+ * taken a 429 as a rate limit and a 5xx as a transient failure.
+ */
+function isProfileRejection(reply: CatalogReply, status: number): boolean {
   if (reply.kind === 'ucp_error') return isProfileCode(reply.ucpCode);
   if (reply.kind !== 'rpc_error') return false;
   return (
     isProfileCode(reply.ucpCode) ||
-    (reply.rpcCode === PROFILE_REJECTION_RPC_CODE && !reply.ucpCodeSent)
+    (reply.rpcCode === PROFILE_REJECTION_RPC_CODE && !reply.dataSent && bareRejectionStatus(status))
   );
 }
 
@@ -420,8 +456,13 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSourceA
   const book = createTicketBook(now, monotonic);
   const cache: CatalogCache = createCatalogCache(monotonic);
   const links = new Map<string, { readonly url: string; readonly since: number }>();
-  let pausedUntil = 0;
-  let unreachableUntil = 0;
+  // The rests, on the monotonic clock: a wall-clock jump neither ends nor extends them. Outcomes
+  // report them as epoch times, from the wall clock and the time left.
+  let pausedUntilTick = Number.NEGATIVE_INFINITY;
+  let unreachableUntilTick = Number.NEGATIVE_INFINITY;
+  const left = (until: number) => Math.max(0, until - monotonic());
+  const resting = (until: number) => monotonic() < until;
+  const epochOf = (until: number) => now() + left(until);
   let rejected: { readonly error: CatalogSettingsError; readonly since: number } | null = null;
 
   /** Forgets every link past its 24 hours (insertion order is fetch order). */
@@ -456,15 +497,16 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSourceA
   const rateLimited = (named: number | null, sent: boolean): CatalogOutcome => {
     const retryAfterMs =
       named === null ? null : Math.min(Math.max(0, named), CATALOG_MAX_RETRY_AFTER_MS);
-    if (sent) pausedUntil = now() + (retryAfterMs ?? CATALOG_RATE_LIMIT_PAUSE_MS);
+    if (sent) pausedUntilTick = monotonic() + (retryAfterMs ?? CATALOG_RATE_LIMIT_PAUSE_MS);
+    const pausedUntil = epochOf(pausedUntilTick);
     return { kind: 'rate_limited', retryAfterMs, pausedUntil, sent, coverage: coverage(true) };
   };
 
   const unreachable = (): CatalogOutcome => {
-    unreachableUntil = now() + CATALOG_PROFILE_UNREACHABLE_PAUSE_MS;
+    unreachableUntilTick = monotonic() + CATALOG_PROFILE_UNREACHABLE_PAUSE_MS;
     return failed(
       'profile_unreachable',
-      `Shopify could not fetch the agent profile; the source rests until ${new Date(unreachableUntil).toISOString()}`,
+      `Shopify could not fetch the agent profile; the source rests until ${new Date(epochOf(unreachableUntilTick)).toISOString()}`,
       true,
     );
   };
@@ -555,13 +597,13 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSourceA
       const named = `JSON-RPC error ${reply.rpcCode ?? 'without a code'}${reply.ucpCode ? ` (${reply.ucpCode})` : ''}`;
       // A 5xx is a transient failure, never a rejection (an MCP server's -32001 is a timeout).
       if (transient) return failed('http', `HTTP ${response.status}: ${named}`, true);
-      if (isProfileRejection(reply)) {
+      if (isProfileRejection(reply, response.status)) {
         return profileRejected(reply.ucpCode ?? String(reply.rpcCode), reply.message, profileUrl);
       }
       return failed('catalog_error', named, true);
     }
     if (reply.kind === 'ucp_error' && reply.ucpCode === PROFILE_UNREACHABLE) return unreachable();
-    if (reply.kind === 'ucp_error' && !transient && isProfileRejection(reply)) {
+    if (reply.kind === 'ucp_error' && !transient && isProfileRejection(reply, response.status)) {
       return profileRejected(reply.ucpCode ?? 'ucp_error', reply.message, profileUrl);
     }
     if (outcome.kind === 'wall') return failed('walled', 'a wall answered', true, true);
@@ -589,8 +631,7 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSourceA
   const source: CatalogSource = Object.freeze({
     async search(request: CatalogSearchRequest, ticket: UserSearchTicket): Promise<CatalogOutcome> {
       try {
-        const spent = book.spend(ticket);
-        if (!spent.ok) return failed('ticket_refused', TICKET_DETAIL[spent.refusal], false);
+        // What cannot be sent is refused before the ticket is spent or anything is scheduled.
         const check = checked(request);
         if (!check.ok) return failed('invalid_request', check.detail, false);
         let profileUrl: unknown;
@@ -602,10 +643,11 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSourceA
         if (typeof profileUrl !== 'string' || !validProfileUrl(profileUrl)) {
           return failed('invalid_request', PROFILE_SETTING_INVALID, false);
         }
-        const { query } = check;
-        const { signal } = request;
+        const spent = book.spend(ticket);
+        if (!spent.ok) return failed('ticket_refused', TICKET_DETAIL[spent.refusal], false);
+        const { query, signal } = check;
         // The request ends by the search's deadline or the ticket's end, whichever is first.
-        const deadline = Math.min(request.deadline, spent.deadline);
+        const deadline = Math.min(check.deadline, spent.deadline);
         if (signal?.aborted) return timedOut('cancelled');
         if (now() >= deadline) return timedOut('deadline');
         const rejection = rejectionFor(profileUrl);
@@ -627,14 +669,14 @@ export function createCatalogSource(config: CatalogSourceConfig): CatalogSourceA
         ]);
         const cached = cache.get(key);
         if (cached !== null) return answered(cached.leads, cached.dropped, 'cache');
-        if (now() < unreachableUntil) {
+        if (resting(unreachableUntilTick)) {
           return failed(
             'profile_unreachable',
-            `resting after Shopify could not fetch the agent profile, until ${new Date(unreachableUntil).toISOString()}; no request made`,
+            `resting after Shopify could not fetch the agent profile, until ${new Date(epochOf(unreachableUntilTick)).toISOString()}; no request made`,
             true,
           );
         }
-        if (now() < pausedUntil) return rateLimited(null, false);
+        if (resting(pausedUntilTick)) return rateLimited(null, false);
 
         const settled = await exchange(
           door,
