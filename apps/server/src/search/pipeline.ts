@@ -1,0 +1,853 @@
+// One fast search, rules only (S§5.6, P2-6a2), after its row was saved:
+//   intent (stage 1) → fan out in parallel (stage 2: the Catalog, two web searches, the
+//   directory's shops) → candidates (stage 3) → reads with the HTTP reader ladder (stage 4) →
+//   tiers 1-2 (stage 5) → rank and group in code (stage 6) → saved result and `end`.
+// Every arm and every read gets the run's one AbortSignal and deadline and is raced against them,
+// so nothing holds the run past the cut. Each read's result is fed to the coverage record the
+// moment it arrives, so the cut never loses one; at the cut, the arms' last accounting runs, then
+// `run_cut`. Reads start as soon as an arm names a candidate, at most `readsPerSearch` at once.
+//
+// Catalog-derived, as this module reads the term (S§5.3): any value taken from a Catalog answer
+// (a lead's title, seller, identifiers, options, price hint, links, attribution, id). The line in
+// code: a lead gives the pipeline its `readUrl` (attribution already off) and that URL's host, in
+// memory, and nothing else is read from it; its progress block shows only the shop's origin; a
+// row, a candidate or a verdict exists for it only when the shop's own page answered that URL with
+// an observation (`saveRead`), and every field shown or stored is that read's. The coverage record
+// counts the Catalog's leads, as S§4.2 says it does: counts are the pipeline's facts, not payload.
+import {
+  CANDIDATE_HOSTS,
+  CANDIDATE_LINKS_PER_HOST,
+  type CandidateDropReason,
+  type CoverageEvent,
+  type CoverageSourceRef,
+  coverageRecord,
+  currencyForCountry,
+  decideMatch,
+  feedCoverage,
+  type KnownStore,
+  listingKey,
+  normaliseWatchInput,
+  pickCandidates,
+  type RankListing,
+  rankResult,
+  regionalListingUrl,
+  type SearchHit,
+  type SearchInputDecision,
+  type SearchResult,
+  type Storefront,
+  startCoverage,
+} from '@agentic-dasher/core';
+import type { Database } from '@agentic-dasher/db';
+import { bindReaderGet, createRequestBudget, type Fetcher } from '@agentic-dasher/fetch';
+import {
+  type CoverageRecord,
+  type CoverageSource,
+  MATCH_RELATIONS,
+  type MatchRelation,
+  type SearchIntent,
+  StreamBlock,
+  type SummarySegment,
+} from '@agentic-dasher/shared';
+import {
+  amazonStorefront,
+  catalogCoverageSource,
+  coverageEngineId,
+  type EndpointReader,
+  type EngineReport,
+  type ListingRead,
+  type ListingReadResult,
+  type Market,
+  type SteeringMemory,
+  type WebSearch,
+} from '@agentic-dasher/sources';
+import type { Timers } from '../scheduler/time.ts';
+import type { ReadListingFn } from '../sweep/check.ts';
+import { CHECK_REQUEST_BUDGET } from '../sweep/policy.ts';
+import { CUT, type Deadline } from './deadline.ts';
+import type { EventLog } from './events.ts';
+import { plannedIntent, readIntent, typedIntent, webQueries } from './intent.ts';
+import { readHints, type SavedRead, saveRead, storefrontOf, updateOpenRun } from './store.ts';
+import {
+  CATALOG_SEARCH_LIMIT,
+  type CatalogDeps,
+  type DirectorySearch,
+  type DirectoryStore,
+  type ModelSteps,
+  type SearchLogRecord,
+  STORE_SEARCH_LINKS,
+  type StoredResult,
+} from './types.ts';
+
+/** The web search and the Catalog end this much before the run, so their own report arrives. */
+const REPORT_MARGIN_MS = 1_000;
+/** S§5.9 Wave 1 marketplace adapters: not built yet, so never asked (shown so). */
+const MARKETPLACES_NOT_BUILT = [
+  'kijiji',
+  'craigslist',
+  'offerup',
+  'marktplaats',
+  'kleinanzeigen',
+  'gumtree',
+  'subito',
+];
+const AMAZON_COUNTRIES = ['CA', 'US', 'DE', 'GB', 'FR', 'IT', 'ES', 'JP', 'AU', 'NL'];
+const CATALOG: CoverageSourceRef = { kind: 'catalog' };
+/** A web search whose report never came: surfaced as one engine that did not answer. */
+const UNREPORTED: CoverageSourceRef = { kind: 'web_search', engine: 'web-search' };
+
+export interface PipelineDeps {
+  readonly db: Database;
+  readonly now: () => number;
+  readonly timers: Timers;
+  readonly webSearch: WebSearch | null;
+  readonly catalog: CatalogDeps | null;
+  readonly directory: DirectorySearch | null;
+  readonly readListing: ReadListingFn;
+  readonly endpointReaders: readonly EndpointReader[];
+  readonly models: ModelSteps;
+  readonly readsPerSearch: number;
+  readonly steering: SteeringMemory;
+  readonly log: (record: SearchLogRecord) => void;
+}
+
+export interface RunInput {
+  readonly id: number;
+  readonly market: Market;
+  readonly input: Extract<SearchInputDecision, { ok: true }>;
+  readonly deadline: Deadline;
+  /** The run's guarded fetcher (deadline.ts `guardFetcher`). */
+  readonly fetcher: Fetcher;
+  readonly events: EventLog;
+}
+
+export interface RunOutcome {
+  readonly status: 'completed' | 'cancelled' | 'failed';
+  readonly intent: SearchIntent | null;
+  readonly coverage: CoverageRecord;
+  readonly result: StoredResult;
+}
+
+/** A listing to read, under every source that named it (S§5.3 listing key). */
+interface Entry {
+  readonly link: string;
+  readonly host: string;
+  readonly key: string;
+  readonly origins: CoverageSourceRef[];
+  /** Named by the Catalog alone: its progress block shows the shop's origin only. */
+  catalogOnly: boolean;
+  state: 'queued' | 'reading' | 'verified' | 'unpriced' | 'cut';
+  read: ListingRead | null;
+  saved: SavedRead | null;
+  done: Promise<void>;
+}
+
+/** Amazon's regional storefronts (S§2.3), for `regionalListingUrl`; the link's own first. */
+function amazonStorefronts(host: string): readonly [Storefront, ...Storefront[]] | null {
+  const fronts: Storefront[] = [];
+  for (const country of AMAZON_COUNTRIES) {
+    const origin = amazonStorefront(country);
+    const currency = currencyForCountry(country);
+    if (origin !== null && currency !== null) {
+      fronts.push({ host: new URL(origin).hostname.replace(/^www\./, ''), country, currency });
+    }
+  }
+  const own = fronts.find((f) => f.host === host);
+  if (own === undefined) return null;
+  return [own, ...fronts.filter((f) => f !== own)];
+}
+
+function regional(url: string, market: Market): string {
+  const host = URL.parse(url)
+    ?.hostname.toLowerCase()
+    .replace(/^www\./, '');
+  const storefronts = host === undefined ? null : amazonStorefronts(host);
+  if (storefronts === null) return url;
+  const moved = regionalListingUrl({ url, market, storefronts, listingId: 'amazon_asin' });
+  return moved.kind === 'rewritten' ? moved.url : url;
+}
+
+function link(raw: string): string | null {
+  const n = normaliseWatchInput(raw);
+  return n.ok && n.kind === 'product' ? n.value : null;
+}
+
+/** A small FIFO limiter: at most `limit` tasks at once; none starts once the run is cut. */
+function limiter(limit: number, cut: () => boolean, signal: AbortSignal) {
+  let active = 0;
+  const waiting: (() => Promise<void>)[] = [];
+  const idle: (() => void)[] = [];
+  const pump = () => {
+    if (cut()) waiting.length = 0;
+    while (active < limit && waiting.length > 0) {
+      const task = waiting.shift() as () => Promise<void>;
+      active += 1;
+      void task().finally(() => {
+        active -= 1;
+        pump();
+      });
+    }
+    if (active === 0 && waiting.length === 0) for (const resolve of idle.splice(0)) resolve();
+  };
+  signal.addEventListener('abort', pump);
+  return {
+    push(task: () => Promise<void>) {
+      waiting.push(task);
+      pump();
+    },
+    idle: () =>
+      new Promise<void>((resolve) => {
+        idle.push(resolve);
+        pump();
+      }),
+  };
+}
+
+export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<RunOutcome> {
+  const { db, now, log } = deps;
+  const { id, market, deadline, events, fetcher } = run;
+  const searchRunId = id;
+  const cutNow = () => deadline.cut() !== null;
+
+  // The coverage record, fed as things happen (packages/core search/coverage.ts).
+  let state = startCoverage();
+  const feed = (event: CoverageEvent) => {
+    const fed = feedCoverage(state, event);
+    if (fed.ok) state = fed.state;
+    else if (fed.refusal.code !== 'after_cut') {
+      log({ level: 'warn', event: 'coverage_refused', searchRunId, code: fed.refusal.code });
+    }
+  };
+  const attempt = (source: CoverageSourceRef) => {
+    feed({ type: 'source_enabled', source });
+    feed({ type: 'source_attempted', source });
+  };
+  const beforeCut: (() => void)[] = [];
+  /** Stores attempted (host → id), reads in flight per host, and searches not settled. */
+  const stores = new Map<string, number | null>();
+  const inFlight = new Map<string, number>();
+  const searching = new Set<string>();
+  const failedStores = new Set<string>();
+  const storeRef = (host: string, storeId: number | null): CoverageSourceRef => ({
+    kind: 'store',
+    host,
+    storeId,
+  });
+
+  const entries = new Map<string, Entry>();
+  const queue = limiter(deps.readsPerSearch, cutNow, deadline.signal);
+
+  const listingEvent = (source: CoverageSourceRef, key: string, verified: boolean) =>
+    feed({ type: verified ? 'listing_verified' : 'listing_unpriced', source, listingKey: key });
+
+  async function readOne(e: Entry): Promise<void> {
+    if (cutNow()) return;
+    e.state = 'reading';
+    const hints = readHints(db, e.link);
+    const before = storeRef(e.host, hints.storeId);
+    attempt(before);
+    stores.set(e.host, stores.get(e.host) ?? hints.storeId);
+    inFlight.set(e.host, (inFlight.get(e.host) ?? 0) + 1);
+    const shownUrl = e.catalogOnly ? `https://${e.host}/` : e.link;
+    const blockId = events.block({
+      type: 'store_read',
+      state: 'reading',
+      host: e.host,
+      storeId: hints.storeId,
+      url: shownUrl,
+      observationId: null,
+      price: null,
+      wallVendor: null,
+    });
+    const context = {
+      get: bindReaderGet(fetcher, {
+        pageKind: 'product',
+        deadline: deadline.at,
+        signal: deadline.signal,
+        budget: createRequestBudget(CHECK_REQUEST_BUDGET),
+      }),
+      now,
+      steering: deps.steering,
+    };
+    const { storeId: _, ...request } = hints;
+    let result: ListingReadResult | typeof CUT;
+    try {
+      result = await deadline.race(
+        deps.readListing({ url: e.link, market, ...request }, deps.endpointReaders, context),
+      );
+    } catch (error) {
+      log({ level: 'warn', event: 'reader_error', searchRunId, error: String(error) });
+      result = {
+        kind: 'failed',
+        reason: 'no_price',
+        detail: 'the reader threw',
+        fetch: null,
+        methods: [],
+        candidates: [],
+      };
+    }
+    if (result === CUT) {
+      e.state = 'cut';
+      return;
+    }
+    inFlight.set(e.host, (inFlight.get(e.host) ?? 1) - 1);
+    let saved: SavedRead | null = null;
+    if (result.kind === 'read') {
+      e.read = result.read;
+      try {
+        const out = saveRead(db, e.link, result.read, new Date(Math.floor(now())).toISOString());
+        if (out.kind === 'saved') saved = out.saved;
+      } catch (error) {
+        // Locked past the bound, or a row that would not write: the read stays unpriced here.
+        log({ level: 'warn', event: 'read_not_saved', searchRunId, error: String(error) });
+      }
+    }
+    const wall = result.kind === 'failed' && result.fetch?.kind === 'wall' ? result.fetch : null;
+    const o = saved?.observation;
+    const verified = o !== undefined && o.sticker !== null && o.currency !== 'unknown';
+    e.saved = saved;
+    e.state = verified ? 'verified' : 'unpriced';
+    const at = storeRef(e.host, saved?.storeId ?? hints.storeId);
+    if (wall !== null) feed({ type: 'source_walled', source: at });
+    for (const source of [at, ...e.origins]) listingEvent(source, e.key, verified);
+    if (blockId !== null) {
+      events.patch(blockId, [
+        {
+          op: 'replace',
+          path: '/state',
+          value: verified ? 'priced' : wall ? 'walled' : 'no_price',
+        },
+        { op: 'replace', path: '/storeId', value: saved?.storeId ?? hints.storeId },
+        { op: 'replace', path: '/observationId', value: verified ? (o?.id ?? null) : null },
+        {
+          op: 'replace',
+          path: '/price',
+          value: verified && o ? { amountMinor: o.sticker, currency: o.currency } : null,
+        },
+        { op: 'replace', path: '/wallVendor', value: wall?.vendor ?? null },
+      ]);
+    }
+    if (saved !== null && o !== undefined) {
+      const money = (amount: number | null) =>
+        amount !== null && o.currency !== 'unknown'
+          ? { amountMinor: amount, currency: o.currency }
+          : null;
+      events.block({
+        type: 'candidate',
+        listingId: saved.listingId,
+        storeId: saved.storeId,
+        host: saved.host,
+        url: e.link,
+        title: saved.title.slice(0, 500),
+        condition: saved.condition,
+        trustTier: saved.trustTier,
+        observation: {
+          id: o.id,
+          observedAt: o.observedAt,
+          itemPrice: money(o.effective),
+          landed: money(o.landed),
+          taxIncluded: o.taxIncluded,
+          readPath: o.readPath,
+          rung: o.rung,
+        },
+      });
+    }
+  }
+
+  /** A candidate named by `origin`: read once per listing key, reported under every source. */
+  function add(raw: string, origin: CoverageSourceRef | null): Entry | null {
+    const url = link(raw);
+    const key = url === null ? null : listingKey({ url, sku: null });
+    if (url === null || key === null) return null;
+    const host = storefrontOf(url).host;
+    let e = entries.get(key);
+    if (e === undefined) {
+      e = {
+        link: url,
+        host,
+        key,
+        origins: [],
+        catalogOnly: origin?.kind === 'catalog',
+        state: 'queued',
+        read: null,
+        saved: null,
+        done: Promise.resolve(),
+      };
+      entries.set(key, e);
+      const entry = e;
+      e.done = new Promise<void>((resolve) => {
+        queue.push(() =>
+          readOne(entry)
+            .catch((error: unknown) => {
+              // A database error around the read: logged; the run goes on without this listing.
+              log({ level: 'error', event: 'read_crashed', searchRunId, error: String(error) });
+            })
+            .finally(resolve),
+        );
+      });
+    } else if (origin?.kind !== 'catalog') {
+      e.catalogOnly = false;
+    }
+    if (origin !== null && !e.origins.some((s) => JSON.stringify(s) === JSON.stringify(origin))) {
+      e.origins.push(origin);
+      if (e.state === 'verified' || e.state === 'unpriced') {
+        listingEvent(origin, key, e.state === 'verified');
+      } else {
+        listingEvent(origin, key, false);
+      }
+    }
+    return e;
+  }
+
+  let intent: SearchIntent | null = null;
+  try {
+    return await stages();
+  } catch (error) {
+    // A crash: nothing more starts, and the run ends failed, saying so, with the record of what
+    // it had reached.
+    deadline.dispose();
+    log({ level: 'error', event: 'search_crashed', searchRunId, error: String(error) });
+    feed({ type: 'run_cut' });
+    return {
+      status: 'failed',
+      intent,
+      coverage: finalCoverage(coverageRecord(state), deps.catalog !== null),
+      result: {
+        kind: 'failed',
+        code: 'crashed',
+        detail: (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(
+          0,
+          200,
+        ),
+      },
+    };
+  }
+
+  async function stages(): Promise<RunOutcome> {
+    // Stage 1: the intent.
+    const decision = run.input;
+    let queries: readonly string[] = [];
+    let planQueries: readonly string[] = [];
+    let query: string | null = null;
+    if (decision.path === 'deterministic' && decision.input.kind === 'url') {
+      const pasted = add(decision.input.url, null);
+      if (pasted !== null) {
+        await deadline.race(pasted.done);
+        const named = readIntent(pasted.read, pasted.host, market);
+        intent = named?.intent ?? null;
+        if (named?.searchable) {
+          query = named.intent.name;
+          queries = webQueries(query, market);
+        }
+      }
+    } else {
+      const barcode =
+        decision.path === 'deterministic' && decision.input.kind === 'gtin' ? decision.input : null;
+      const text = barcode?.name ?? (decision.path === 'interpret' ? decision.name : '');
+      const gtin = barcode?.gtin ?? null;
+      const interpret = decision.path === 'interpret' ? deps.models.interpret : undefined;
+      if (interpret !== undefined && !cutNow()) {
+        try {
+          const answer = await deadline.race(
+            interpret({ text, market, signal: deadline.signal, deadline: deadline.at }),
+          );
+          const answered = answer === CUT ? null : plannedIntent(answer, market);
+          if (answered !== null) {
+            intent = answered.intent;
+            planQueries = answered.queries;
+            query = answered.intent.name;
+            queries = webQueries(query, market);
+          } else if (answer !== CUT) {
+            log({ level: 'warn', event: 'interpret_refused', searchRunId });
+          }
+        } catch (error) {
+          log({ level: 'warn', event: 'interpret_failed', searchRunId, error: String(error) });
+        }
+      }
+      if (intent === null) {
+        intent = typedIntent(text, market, gtin);
+        query = text;
+        queries = webQueries(text, market);
+      }
+    }
+    if (intent === null) throw new Error('no intent could be built for the input');
+    const planned: SearchIntent = intent;
+    events.block({ type: 'plan', mode: 'fast', intent: planned, queries: [...planQueries] });
+    updateOpenRun(db, id, { intent: planned });
+
+    // Stage 2 and 3: the fan-out, each arm raced against the cut, naming candidates as it goes.
+    const known: readonly DirectoryStore[] = deps.directory?.stores(market) ?? [];
+
+    async function catalogArm(): Promise<void> {
+      const catalog = deps.catalog;
+      if (catalog === null) return;
+      feed({ type: 'source_enabled', source: CATALOG });
+      if (query === null || cutNow()) return;
+      let ticket: ReturnType<CatalogDeps['issuer']['issue']>;
+      try {
+        ticket = catalog.issuer.issue({
+          trigger: 'user',
+          searchRunId: String(id),
+          runType: 'fast_search',
+          deadline: deadline.at,
+        });
+      } catch (error) {
+        log({ level: 'warn', event: 'catalog_ticket_refused', searchRunId, error: String(error) });
+        return;
+      }
+      attempt(CATALOG);
+      const outcome = await deadline.race(
+        catalog.source.search(
+          {
+            query,
+            market,
+            limit: CATALOG_SEARCH_LIMIT,
+            deadline: deadline.at - REPORT_MARGIN_MS,
+            signal: deadline.signal,
+          },
+          ticket,
+        ),
+      );
+      if (outcome === CUT) return;
+      const c = outcome.coverage;
+      if (c.walled) feed({ type: 'source_walled', source: CATALOG });
+      if (c.completed) feed({ type: 'source_completed', source: CATALOG });
+      if (c.timedOut) feed({ type: 'source_timed_out', source: CATALOG });
+      if (outcome.kind !== 'leads') return;
+      const perHost = new Map<string, number>();
+      for (const lead of outcome.leads) {
+        const url = link(lead.readUrl);
+        if (url === null) continue;
+        const host = storefrontOf(url).host;
+        const n = perHost.get(host) ?? 0;
+        if (n >= STORE_SEARCH_LINKS) continue;
+        perHost.set(host, n + 1);
+        add(url, CATALOG);
+      }
+    }
+
+    function engineEvents(report: EngineReport): void {
+      const source: CoverageSourceRef = {
+        kind: 'web_search',
+        engine: coverageEngineId(report.engine),
+      };
+      feed({ type: 'source_enabled', source });
+      if (report.status === 'skipped_no_tokens' || report.status === 'skipped_backoff') return;
+      feed({ type: 'source_attempted', source });
+      if (report.status === 'answered' || report.status === 'empty' || report.status === 'cached') {
+        feed({ type: 'source_completed', source });
+      }
+      if (report.status === 'throttled') feed({ type: 'source_walled', source });
+      if (report.status === 'timed_out') feed({ type: 'source_timed_out', source });
+    }
+
+    async function webArm(): Promise<void> {
+      const web = deps.webSearch;
+      if (web === null || queries.length === 0) return;
+      const found: { hit: SearchHit; engine: CoverageSourceRef & { kind: 'web_search' } }[] = [];
+      const accounted = new Set<number>();
+      const hostCounts = new Map<string, number>();
+      const knownStores: KnownStore[] = known.map((s) => ({
+        host: s.host,
+        country: null,
+        searchable: true,
+      }));
+      const drop = (hit: number, reason: CandidateDropReason) => {
+        accounted.add(hit);
+        const source = found[hit]?.engine;
+        if (source !== undefined) feed({ type: 'hit_dropped', source, hit, reason });
+      };
+      // The candidate filter over every hit so far; a later pass never reads a store past the caps.
+      const pick = (final: boolean) => {
+        const hits = found.map((f) => ({ ...f.hit, url: regional(f.hit.url, market) }));
+        const picked = pickCandidates({
+          hits,
+          query: queries[0] ?? '',
+          market,
+          known: knownStores,
+        });
+        for (const store of picked.stores) {
+          for (const l of store.links) {
+            if (accounted.has(l.hit)) continue;
+            const n = hostCounts.get(store.host) ?? 0;
+            if (n < CANDIDATE_LINKS_PER_HOST && (n > 0 || hostCounts.size < CANDIDATE_HOSTS)) {
+              accounted.add(l.hit);
+              hostCounts.set(store.host, n + 1);
+              add(l.url, found[l.hit]?.engine ?? null);
+            } else if (final) {
+              drop(l.hit, n > 0 ? 'per_host_cap' : 'host_cap');
+            }
+          }
+        }
+        if (final) for (const d of picked.dropped) if (!accounted.has(d.hit)) drop(d.hit, d.reason);
+      };
+      beforeCut.push(() => pick(true));
+      await Promise.all(
+        queries.map(async (q) => {
+          if (cutNow()) return;
+          let reported = false;
+          beforeCut.push(() => {
+            if (!reported) attempt(UNREPORTED);
+          });
+          const outcome = await deadline.race(
+            web.search(
+              q,
+              { country: market.country, language: market.language },
+              {
+                purpose: { kind: 'user_search' },
+                deadline: deadline.at - REPORT_MARGIN_MS,
+                signal: deadline.signal,
+              },
+            ),
+          );
+          if (outcome === CUT) return;
+          reported = true;
+          for (const report of outcome.engines) engineEvents(report);
+          for (const hit of outcome.hits) {
+            const engine = { kind: 'web_search' as const, engine: coverageEngineId(hit.engine) };
+            attempt(engine);
+            found.push({ hit, engine });
+          }
+          pick(false);
+        }),
+      );
+      if (!cutNow()) pick(true);
+    }
+
+    async function directoryArm(): Promise<void> {
+      const directory = deps.directory;
+      if (directory === null || query === null) return;
+      const q = query;
+      await Promise.all(
+        known.map(async (store) => {
+          const source = storeRef(store.host, store.storeId);
+          feed({ type: 'source_enabled', source });
+          if (cutNow()) return;
+          attempt(source);
+          stores.set(store.host, store.storeId);
+          searching.add(store.host);
+          let report: Awaited<ReturnType<DirectorySearch['search']>> | typeof CUT;
+          try {
+            report = await deadline.race(
+              directory.search(store, q, market, deadline.signal, deadline.at, fetcher),
+            );
+          } catch (error) {
+            log({ level: 'warn', event: 'store_search_failed', searchRunId, error: String(error) });
+            report = { state: 'failed', walled: false };
+          }
+          if (report === CUT) return;
+          searching.delete(store.host);
+          if (report.state === 'failed') {
+            failedStores.add(store.host);
+            if (report.walled) feed({ type: 'source_walled', source });
+            return;
+          }
+          if (report.state === 'answered') {
+            for (const url of report.urls.slice(0, STORE_SEARCH_LINKS)) add(url, source);
+          }
+        }),
+      );
+    }
+
+    if (!cutNow()) {
+      await Promise.all([catalogArm(), webArm(), directoryArm()]);
+      await deadline.race(queue.idle());
+    }
+
+    // The coverage record: the arms' last accounting and the stores whose work ended, then the cut.
+    for (const hook of beforeCut) hook();
+    for (const [host, storeId] of stores) {
+      if ((inFlight.get(host) ?? 0) === 0 && !searching.has(host) && !failedStores.has(host)) {
+        feed({ type: 'source_completed', source: storeRef(host, storeId) });
+      }
+    }
+    const reason = deadline.cut();
+    if (reason !== null) feed({ type: 'run_cut' });
+
+    // Stage 5: tiers 1-2 on what each listing's own page states, then the judge if one is injected.
+    const asked = {
+      name: planned.name,
+      brand: planned.brand,
+      model: planned.model,
+      mpn: planned.mpn,
+      gtin: planned.gtin,
+      mustHave: planned.mustHave,
+      packQuantity: planned.packQuantity,
+    };
+    const read = [...entries.values()].filter(
+      (e): e is Entry & { saved: SavedRead; read: ListingRead } =>
+        e.saved !== null && e.read !== null,
+    );
+    const verdicts = new Map<
+      number,
+      { relation: MatchRelation; decidedBy: 'identifier' | 'rules' | 'model' }
+    >();
+    for (const e of read) {
+      const d = decideMatch({
+        asked,
+        listing: {
+          title: e.read.title ?? '',
+          brand: e.read.identifiers.brand,
+          mpn: e.read.identifiers.mpn,
+          gtin: e.read.identifiers.gtin,
+          variant: e.read.variant,
+          url: e.link,
+        },
+      });
+      verdicts.set(e.saved.listingId, { relation: d.relation, decidedBy: d.decidedBy });
+    }
+    let rulesOnly = true;
+    const judge = deps.models.judge;
+    const undecided = read.filter((e) => verdicts.get(e.saved.listingId)?.relation === 'unknown');
+    if (judge !== undefined && reason === null && undecided.length > 0) {
+      try {
+        const answer = await deadline.race(
+          judge({
+            intent: planned,
+            listings: undecided.map((e) => ({
+              listingId: e.saved.listingId,
+              title: e.saved.title,
+              brand: e.read.identifiers.brand,
+              mpn: e.read.identifiers.mpn,
+              gtin: e.read.identifiers.gtin,
+              variant: e.read.variant,
+            })),
+            signal: deadline.signal,
+            deadline: deadline.at,
+          }),
+        );
+        if (answer !== CUT) {
+          rulesOnly = false;
+          for (const v of answer) {
+            if (
+              verdicts.get(v.listingId)?.relation === 'unknown' &&
+              MATCH_RELATIONS.includes(v.relation)
+            ) {
+              verdicts.set(v.listingId, { relation: v.relation, decidedBy: 'model' });
+            }
+          }
+        }
+      } catch (error) {
+        log({ level: 'warn', event: 'judge_failed', searchRunId, error: String(error) });
+      }
+    }
+
+    // Stage 6: rank and group in code (packages/core rankResult).
+    const listings = new Map<number, RankListing>();
+    for (const e of read) {
+      const s = e.saved;
+      listings.set(s.listingId, {
+        listingId: s.listingId,
+        storeId: s.storeId,
+        host: s.host,
+        channel: 'retail',
+        condition: s.condition,
+        trustTier: s.trustTier,
+        verdict: verdicts.get(s.listingId) ?? null,
+        observation: s.observation,
+        options: e.read.variant,
+      });
+    }
+    const ranked = rankResult({ intent: planned, listings: [...listings.values()] });
+    if (!ranked.ok) throw new Error(`ranking refused: ${ranked.refusal.code}`);
+    const result = ranked.value;
+    for (const row of [
+      ...result.groups.exact,
+      ...result.groups.substitute,
+      ...result.groups.used,
+      ...result.apart,
+    ]) {
+      events.block({
+        type: 'verdict',
+        listingId: row.listingId,
+        relation: row.relation,
+        decidedBy: row.decidedBy ?? 'rules',
+        group: row.group,
+        deal: null,
+        shareAtOrBelow90dBp: null,
+      });
+    }
+    const summarise = deps.models.summarise;
+    if (summarise !== undefined && deadline.cut() === null) {
+      try {
+        const segments = await deadline.race(
+          summarise({ result, signal: deadline.signal, deadline: deadline.at }),
+        );
+        const block = { type: 'summary' as const, segments: segments === CUT ? [] : [...segments] };
+        if (StreamBlock.safeParse(block).success && valuesOfResult(block.segments, result)) {
+          events.block(block);
+        }
+      } catch (error) {
+        log({ level: 'warn', event: 'summarise_failed', searchRunId, error: String(error) });
+      }
+    }
+    const coverage = finalCoverage(coverageRecord(state), deps.catalog !== null);
+    events.block({ type: 'coverage', coverage });
+    return {
+      status: reason === 'cancelled' ? 'cancelled' : 'completed',
+      intent: planned,
+      coverage,
+      result: { kind: 'ranked', result, rulesOnly },
+    };
+  }
+}
+
+/**
+ * Whether every value in a summary is one the result itself holds (S§2.1: numbers never come from
+ * the model): a price is a row's price beside that row's observation, a store is a row's host, a
+ * count is one code counted. A summary with any other value is not shown at all.
+ */
+function valuesOfResult(segments: readonly SummarySegment[], result: SearchResult): boolean {
+  const rows = [
+    ...result.groups.exact,
+    ...result.groups.substitute,
+    ...result.groups.used,
+    ...result.apart,
+  ];
+  const counts = new Set([
+    rows.length,
+    result.apart.length,
+    result.groups.exact.length,
+    result.groups.substitute.length,
+    result.groups.used.length,
+    result.headline?.qualifiedStores ?? 0,
+  ]);
+  return segments.every((s) => {
+    switch (s.kind) {
+      case 'text':
+        return true;
+      case 'money':
+        return rows.some(
+          (r) =>
+            r.observationId === s.observationId &&
+            r.price?.amountMinor === s.amount.amountMinor &&
+            r.price.currency === s.amount.currency,
+        );
+      case 'store':
+        return rows.some((r) => r.host === s.host);
+      default:
+        return counts.has(s.n);
+    }
+  });
+}
+
+/** The record with the sources this build never asks: the Catalog switched off, marketplaces. */
+export function finalCoverage(record: CoverageRecord, catalogConfigured: boolean): CoverageRecord {
+  const off: CoverageSource[] = MARKETPLACES_NOT_BUILT.map((adapterId) => ({
+    kind: 'marketplace',
+    adapterId,
+    enabled: false,
+    attempted: false,
+    completed: false,
+    walled: false,
+    timedOut: false,
+    foundUnverified: 0,
+    verified: 0,
+  }));
+  return {
+    sources: [
+      ...(catalogConfigured ? [] : [catalogCoverageSource(null)]),
+      ...record.sources,
+      ...off,
+    ],
+  };
+}
