@@ -16,10 +16,12 @@
 // - exact: relation `exact` (a substitute is never shown as an exact match, S§5.4); else
 // - substitute: variant, bundle, other_model, other_line, and `unknown` or no verdict
 //   (identity unconfirmed, labelled so).
-// - apart (group null), the first that applies: blocked store; not the product (accessory or
+// - apart (group null), the first that applies: an invalid listing (a value of its own is
+//   wrong, said in `problem`; the rest is still ranked, S§2.8); blocked store; not the product (accessory or
 //   part); a price in another currency than the intent's (never converted, never interleaved);
 //   over the budget; a condition the intent did not ask, for a row that would be exact (moved out
-//   of the exact group with its reason, S§5.6 step 6); an outlier (S§5.5, shown separately).
+//   of the exact group with its reason, S§5.6 step 6); an outlier (S§5.5, shown separately; new and unstated conditions form one
+//   comparison set, each other condition its own, retail and marketplace together).
 //
 // Ordering, within a group: verified price in the intent currency and not out of stock first
 // ("ranked"), then out of stock, then found without a verified price. Ranked rows by item price
@@ -48,6 +50,7 @@ export {
   type ClarifyOption,
   COSMETIC_WORDS,
   clarifyChip,
+  SIZING_WORDS,
 } from './clarify.ts';
 export {
   buildCoverage,

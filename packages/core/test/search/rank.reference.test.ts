@@ -34,12 +34,12 @@ function randomRun(seed: number) {
         : pick(rand, [0, 100, 500, 900, 999, 1000, 1000, 1000, 1001, 1100, 1200]);
     const landed =
       effective === null || rand(3) === 0 ? null : effective + pick(rand, [0, 0, 1, 50, 300]);
-    listings.push({
+    const listing: RankListing = {
       listingId: id,
       storeId: 1 + rand(5),
       host: pick(rand, ['a.ca', 'b.ca', 'c.com']),
-      channel: rand(3) === 0 ? 'marketplace' : 'retail',
-      condition: pick(rand, ['new', 'new', 'new', 'new', ...CONDS]),
+      channel: rand(2) === 0 ? 'marketplace' : 'retail',
+      condition: pick(rand, ['new', 'new', 'new', 'unknown', ...CONDS]),
       trustTier: pick(rand, ['known', 'known', 'known', 'known', ...TIERS]),
       verdict:
         rand(12) === 0
@@ -62,7 +62,27 @@ function randomRun(seed: number) {
               landed,
               availability: pick(rand, ['in', 'in', 'in', 'unknown', 'out'] as const),
             },
-    });
+    };
+    // Half the listings are clean offers that differ only in price and delivered total, so
+    // qualifying offers compete with each other and labels are reached, not only noise.
+    const o = listing.observation;
+    listings.push(
+      rand(2) === 0 && o !== null && o.currency === 'CAD' && o.effective !== null
+        ? {
+            ...listing,
+            channel: 'retail',
+            condition: 'new',
+            trustTier: 'known',
+            verdict: { relation: 'exact', decidedBy: 'rules' },
+            observation: {
+              ...o,
+              observedAt: '2026-12-08T10:00:00.000Z',
+              availability: 'in',
+              landed: o.landed ?? o.effective + 100,
+            },
+          }
+        : listing,
+    );
   }
   const conditions = pick(rand, [
     ['new'],
@@ -276,16 +296,20 @@ describe('rankResult against an independent reference', () => {
       }
     }
     expect(failures.slice(0, 20)).toEqual([]);
-    // Floors that fail if the generator stops reaching a case.
-    expect(reach.headlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.3);
-    expect(reach.none).toBeGreaterThan(RUNS * 0.1);
-    expect(reach.deliveredHeadlines).toBeGreaterThan(RUNS * 0.1);
-    expect(reach.outliers).toBeGreaterThan(RUNS * 0.15);
-    expect(reach.marketplaceOutliers).toBeGreaterThan(RUNS * 0.05);
-    expect(reach.retailJudgedByMarketplace).toBeGreaterThan(RUNS * 0.05);
-    expect(reach.unknownConditionOutliers).toBeGreaterThan(RUNS * 0.01);
-    expect(reach.newJudgedWithUnknown).toBeGreaterThan(RUNS * 0.03);
-    expect(reach.invalidListings).toBeGreaterThan(RUNS * 0.05);
-    expect(reach.labelled).toBeGreaterThan(RUNS * 0.2);
+    // Floors that fail if the generator stops reaching a case, at about 60% of what it reaches
+    // now (of 12,000 runs: headlines 6526, none 5474, on the delivered basis 3222, outliers
+    // 4805, marketplace outliers 465, retail outliers beside marketplace listings 3300,
+    // unknown-condition outliers 310, new outliers beside unknown-condition listings 2097,
+    // invalid listings 1075, rows labelled cheapest of N 3579).
+    expect(reach.headlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.4);
+    expect(reach.none, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.3);
+    expect(reach.deliveredHeadlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.2);
+    expect(reach.outliers, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.25);
+    expect(reach.marketplaceOutliers, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.025);
+    expect(reach.retailJudgedByMarketplace, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.15);
+    expect(reach.unknownConditionOutliers, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.015);
+    expect(reach.newJudgedWithUnknown, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.1);
+    expect(reach.invalidListings, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.05);
+    expect(reach.labelled, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.2);
   });
 });

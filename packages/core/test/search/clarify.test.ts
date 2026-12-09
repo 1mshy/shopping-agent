@@ -195,8 +195,8 @@ describe('clarifyChip', () => {
     const colour = [
       withOptions(10_000, { Colour: 'Black', Size: 'S' }),
       withOptions(10_000, { Colour: 'Black', Size: 'S' }),
-      withOptions(20_000, { Colour: 'Black', Size: 'L' }),
-      withOptions(20_000, { Colour: 'Black', Size: 'L' }),
+      withOptions(15_000, { Colour: 'Black', Size: 'L' }),
+      withOptions(15_000, { Colour: 'Black', Size: 'L' }),
     ];
     expect(decide(colour).ask).toBe(true);
     expect(decide(colour, [{ attribute: 'size', value: 'M' }]).ask).toBe(false);

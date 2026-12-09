@@ -49,6 +49,7 @@ export type CoverageEvent =
   | { readonly type: 'run_cut' };
 
 export const COVERAGE_REFUSALS = [
+  'not_a_state', // A state this fold did not return (a copy, a spread, a JSON round trip).
   'invalid_event', // Not an event of this shape, or an id, host or key outside its form.
   'not_enabled', // Attempted before it was enabled.
   'not_attempted', // A result of a source never attempted.
@@ -216,7 +217,7 @@ function fork(j: Journal, version: number): Journal {
 /** Feeds one event. A refused event changes nothing; the refusal says why. Never throws. */
 export function feedCoverage(state: CoverageState, event: CoverageEvent): CoverageFeed {
   const held = journals.get(state);
-  if (held === undefined) return refuse('invalid_event', 'not a state of this fold');
+  if (held === undefined) return refuse('not_a_state', 'not a state this fold returned');
   const type: unknown = typeof event === 'object' && event !== null ? event.type : undefined;
   if (type === 'run_cut') {
     if (held.cutAt <= state.version) return { ok: true, state };
@@ -325,10 +326,17 @@ export function feedCoverage(state: CoverageState, event: CoverageEvent): Covera
   return { ok: true, state: stateOf(j) };
 }
 
-/** The record at this moment: every source once, by kind, then by name. */
+/**
+ * The record at this moment: every source once, by kind, then by name. Throws a TypeError, the
+ * only throw of this module, for a state this fold did not return (a copy, a spread, a JSON
+ * round trip): it has no facts behind it, and an empty record saved in its place would erase
+ * the run's coverage. That is a programming error, not an input to refuse.
+ */
 export function coverageRecord(state: CoverageState): CoverageRecord {
   const held = journals.get(state);
-  if (held === undefined) return { sources: [] };
+  if (held === undefined) {
+    throw new TypeError('coverageRecord: not a state this fold returned (a copy loses its facts)');
+  }
   // The head's running counts are its own; an older state reads a copy of what it saw.
   const j = held.head === state.version ? held : fork(held, state.version);
   const cut = j.cutAt !== NEVER;
