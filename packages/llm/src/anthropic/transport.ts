@@ -18,6 +18,9 @@ import Anthropic from '@anthropic-ai/sdk';
  */
 export const MESSAGES_API_VERSION = '2026-10-21';
 
+/** The user agent of every request: fixed and generic, naming no SDK, runtime or platform. */
+export const MESSAGES_USER_AGENT = 'agentic-dasher';
+
 /** A fetch function, as the SDK's `fetch` option takes it. */
 export type MessagesFetch = (
   input: string | URL | Request,

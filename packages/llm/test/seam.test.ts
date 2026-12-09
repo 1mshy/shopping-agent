@@ -9,6 +9,7 @@ import {
   failureKindForErrorType,
   failureKindForResponse,
   failureKindForStatus,
+  MAX_RETRY_AFTER_MS,
   opaqueData,
   opaquePart,
   parseRetryAfter,
@@ -335,7 +336,8 @@ describe('wire failures', () => {
     expect(parseRetryAfter('3.0', now)).toBe(3000);
     expect(parseRetryAfter('Tue, 24 Nov 2026 15:49:33 GMT', now)).toBe(10_000);
     expect(parseRetryAfter('Tue, 24 Nov 2026 15:49:13 GMT', now)).toBe(0);
-    for (const v of ['soon', '-1', '1e3', '1.', '.5', '99999999999999999999']) {
+    // A wait past the safe integer range is clamped like any long one (below), not refused.
+    for (const v of ['soon', '-1', '1e3', '1.', '.5']) {
       expect(parseRetryAfter(v, now), v).toBeNull();
     }
     expect(parseRetryAfter(null, now)).toBeNull();
@@ -384,7 +386,8 @@ describe('review round 2: retry-after dates', () => {
     expect(parseRetryAfter('Mon, 07 Dec 2026 12:00:10 GMT', now)).toBe(10_000);
     expect(parseRetryAfter('Monday, 07-Dec-26 12:00:10 GMT', now)).toBe(10_000);
     expect(parseRetryAfter('Mon Dec  7 12:00:10 2026', now)).toBe(10_000);
-    expect(parseRetryAfter('Thu Dec 17 12:00:10 2026', now)).toBe(10 * 86_400_000 + 10_000);
+    // A two-digit asctime day; 10 days ahead is past the 24-hour clamp.
+    expect(parseRetryAfter('Thu Dec 17 12:00:10 2026', now)).toBe(MAX_RETRY_AFTER_MS);
     for (const v of [
       'Mon, 2030',
       'Mon, garbage 12',
@@ -432,5 +435,58 @@ describe('review round 2: short-key scrub', () => {
     // Still not inside a longer word.
     expect(new EndpointKey('abc1234').scrub('xabc1234 abc12345')).toBe('xabc1234 abc12345');
     expect(new EndpointKey('-abc').scrub('x-abcd')).toBe('x-abcd');
+  });
+});
+
+describe('scrub ignores case', () => {
+  const secret = 'sk-test-0123456789abcdefABCDEF';
+  const key = new EndpointKey(secret);
+  const swapped = [...secret]
+    .map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase()))
+    .join('');
+
+  it.each([
+    ['upper-cased', secret.toUpperCase()],
+    ['lower-cased', secret.toLowerCase()],
+    ['mixed', swapped],
+  ])('catches the key %s, whole and in any 8-character run', (_, echoed) => {
+    expect(key.scrub(`invalid key: ${echoed}.`)).toBe('invalid key: [REDACTED].');
+    expect(key.scrub(`ending ${echoed.slice(-14)}`)).toBe('ending [REDACTED]');
+    // Fewer than 8 characters of it are still kept, in any case.
+    expect(key.scrub(`masked sk-...${echoed.slice(-4)}`)).toBe(`masked sk-...${echoed.slice(-4)}`);
+  });
+
+  it('catches a short key as a whole word in any case, and still not inside a longer word', () => {
+    const short = new EndpointKey('abc123');
+    expect(short.scrub('key ABC123 was refused')).toBe('key [REDACTED] was refused');
+    expect(short.scrub('aBc123aBC123')).toBe('[REDACTED]');
+    expect(short.scrub('XABC123 ABC1234')).toBe('XABC123 ABC1234');
+  });
+
+  it('keeps the rest of the text as it was', () => {
+    expect(key.scrub(`Bad Key ${secret.toUpperCase()} – Ünïcode İ stays`)).toBe(
+      'Bad Key [REDACTED] – Ünïcode İ stays',
+    );
+  });
+});
+
+describe('retry-after is clamped', () => {
+  const now = Date.parse('2026-12-07T12:00:00.000Z');
+
+  it('to 24 hours', () => {
+    expect(MAX_RETRY_AFTER_MS).toBe(86_400_000);
+    expect(parseRetryAfter('86399', now)).toBe(86_399_000);
+    expect(parseRetryAfter('86400', now)).toBe(86_400_000);
+    expect(parseRetryAfter('86400.001', now)).toBe(86_400_000);
+    expect(parseRetryAfter('86401', now)).toBe(86_400_000);
+    expect(parseRetryAfter('315360000', now)).toBe(86_400_000);
+    expect(parseRetryAfter('99999999999999999999', now)).toBe(86_400_000);
+  });
+
+  it('for an HTTP date too', () => {
+    expect(parseRetryAfter('Tue, 08 Dec 2026 12:00:00 GMT', now)).toBe(86_400_000);
+    expect(parseRetryAfter('Tue, 08 Dec 2026 12:00:01 GMT', now)).toBe(86_400_000);
+    expect(parseRetryAfter('Tue, 08 Dec 2026 11:59:59 GMT', now)).toBe(86_399_000);
+    expect(parseRetryAfter('Fri, 07 Dec 2125 12:00:00 GMT', now)).toBe(86_400_000);
   });
 });

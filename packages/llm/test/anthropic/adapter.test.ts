@@ -3,6 +3,7 @@
 // an abort, a 529 with retry-after, an echoed key), and the request it builds.
 import { type EndpointCapabilities, UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
+import { MESSAGES_USER_AGENT } from '../../src/anthropic/transport.ts';
 import {
   assertRequestRules,
   EndpointKey,
@@ -130,18 +131,43 @@ describe('transport', () => {
     expect(fetch.seen[0]?.url).toBe('http://127.0.0.1:8080/proxy/v1/messages');
   });
 
-  describe('with Anthropic credentials in the environment', () => {
+  describe('with Anthropic credentials and headers in the environment', () => {
     const saved = { ...process.env };
+    const ENV = [
+      'ANTHROPIC_API_KEY',
+      'ANTHROPIC_AUTH_TOKEN',
+      'ANTHROPIC_BASE_URL',
+      'ANTHROPIC_CUSTOM_HEADERS',
+    ];
     afterEach(() => {
-      for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL']) {
+      for (const k of ENV) {
         if (saved[k] === undefined) delete process.env[k];
         else process.env[k] = saved[k];
       }
     });
-    it('uses only the endpoint key and base URL', async () => {
+    const setEnvironment = () => {
       process.env.ANTHROPIC_API_KEY = 'env-api-key-must-not-be-sent';
       process.env.ANTHROPIC_AUTH_TOKEN = 'env-auth-token-must-not-be-sent';
       process.env.ANTHROPIC_BASE_URL = 'https://example.invalid';
+      // The SDK's constructor reads this and merges it under the client's own headers.
+      process.env.ANTHROPIC_CUSTOM_HEADERS = [
+        'anthropic-beta: some-beta-must-not-be-sent',
+        'Authorization: Bearer env-bearer-must-not-be-sent',
+        'X-Api-Key: env-x-api-key-must-not-be-sent',
+        'Anthropic-Version: 2023-06-01',
+      ].join('\n');
+    };
+    /** The whole header set the adapter sends, and nothing else. */
+    const allowed = (accept: string, body: boolean) => ({
+      accept,
+      'anthropic-version': '2026-10-21',
+      ...(body ? { 'content-type': 'application/json' } : {}),
+      'user-agent': MESSAGES_USER_AGENT,
+      'x-api-key': KEY,
+    });
+
+    it('uses only the endpoint key and base URL', async () => {
+      setEnvironment();
       const fetch = scriptedFetch({ chunks: completeStream('hi') });
       replyOf(await run(fetch));
       const seen = fetch.seen[0];
@@ -149,6 +175,36 @@ describe('transport', () => {
       expect(seen?.headers.authorization).toBeUndefined();
       expect(seen?.headers['x-api-key']).toBe(KEY);
       expect(JSON.stringify(seen)).not.toContain('must-not-be-sent');
+    });
+
+    it('sends exactly the allow-listed headers on a call, whatever the environment adds', async () => {
+      setEnvironment();
+      const fetch = scriptedFetch({ chunks: completeStream('hi') });
+      replyOf(await run(fetch));
+      expect(fetch.seen[0]?.headers).toEqual(allowed('text/event-stream', true));
+    });
+
+    it('sends exactly the allow-listed headers on each probe request', async () => {
+      setEnvironment();
+      const json = (body: unknown) => ({
+        headers: { 'content-type': 'application/json' },
+        chunks: [JSON.stringify(body)],
+      });
+      const fetch = scriptedFetch(
+        json({ input_tokens: 5 }),
+        json({ id: 'claude-haiku-5-5', type: 'model' }),
+        json({ data: [{ id: 'claude-haiku-5-5', type: 'model' }], has_more: false }),
+      );
+      const adapter = new MessagesAdapter({ fetch });
+      const limits = { signal: new AbortController().signal, deadlineAt: Date.now() + 5_000 };
+      expect(await adapter.countTokens(endpoint(), request())).toEqual({ ok: true, value: 5 });
+      expect((await adapter.getModel(endpoint(), limits)).ok).toBe(true);
+      expect((await adapter.listModels(endpoint(), limits)).ok).toBe(true);
+      expect(fetch.seen.map((s) => [s.method, s.headers])).toEqual([
+        ['POST', allowed('application/json', true)],
+        ['GET', allowed('application/json', false)],
+        ['GET', allowed('application/json', false)],
+      ]);
     });
   });
 
@@ -390,27 +446,138 @@ describe('content', () => {
     ]);
   });
 
-  it('a content block of a type it does not know is invalid_response', async () => {
+  it('a content block of a type it does not know is kept opaque, as the wire sent it', async () => {
+    const block = { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} };
+    const fetch = scriptedFetch({
+      chunks: [
+        messageStart(),
+        sse('content_block_start', { type: 'content_block_start', index: 0, content_block: block }),
+        sse('content_block_stop', { type: 'content_block_stop', index: 0 }),
+        messageDelta('end_turn'),
+        messageStop(),
+      ],
+    });
+    const reply = replyOf(await run(fetch));
+    expect(reply.stop).toEqual({ kind: 'end_turn' });
+    expect(reply.content).toEqual([opaquePart('anthropic_messages', 'claude-haiku-5-5', block)]);
+  });
+
+  it('an unknown block between thinking and text ends a normal reply and goes back unchanged', async () => {
+    const unknown = (data: Record<string, unknown>) =>
+      sse('content_block_delta', { type: 'content_block_delta', index: 1, delta: data });
     const fetch = scriptedFetch({
       chunks: [
         messageStart(),
         sse('content_block_start', {
           type: 'content_block_start',
           index: 0,
+          content_block: { type: 'thinking', thinking: '', signature: '' },
+        }),
+        sse('content_block_delta', {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'Hm.' },
+        }),
+        sse('content_block_delta', {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'signature_delta', signature: 'SIG1' },
+        }),
+        sse('content_block_stop', { type: 'content_block_stop', index: 0 }),
+        sse('content_block_start', {
+          type: 'content_block_start',
+          index: 1,
           content_block: {
-            type: 'server_tool_use',
-            id: 'srvtoolu_1',
-            name: 'web_search',
+            type: 'future_block',
+            id: 'fb_1',
+            note: '',
             input: {},
+            nested: { kept: [1, 'two', null] },
           },
+        }),
+        unknown({ type: 'input_json_delta', partial_json: '{"q": ' }),
+        unknown({ type: 'input_json_delta', partial_json: '"x"}' }),
+        unknown({ type: 'note_delta', note: 'part one, ' }),
+        unknown({ type: 'note_delta', note: 'part two' }),
+        sse('content_block_stop', { type: 'content_block_stop', index: 1 }),
+        textBlock(2, 'Done'),
+        messageDelta('end_turn'),
+        messageStop(),
+      ],
+    });
+    const reply = replyOf(await run(fetch));
+    expect(reply.stop).toEqual({ kind: 'end_turn' });
+    expect(reply.content.map((p) => p.type)).toEqual(['opaque', 'opaque', 'text']);
+    const thinking = { type: 'thinking', thinking: 'Hm.', signature: 'SIG1' };
+    const future = {
+      type: 'future_block',
+      id: 'fb_1',
+      note: 'part one, part two',
+      input: { q: 'x' },
+      nested: { kept: [1, 'two', null] },
+    };
+    const [first, second] = reply.content;
+    if (first?.type !== 'opaque' || second?.type !== 'opaque') throw new Error('opaque');
+    expect(opaqueData(first)).toEqual(thinking);
+    expect(opaqueData(second)).toEqual(future);
+    expect(second.wire).toBe('anthropic_messages');
+    expect(second.model).toBe('claude-haiku-5-5');
+
+    const next = scriptedFetch({ chunks: completeStream('ok') });
+    replyOf(
+      await run(
+        next,
+        request({
+          messages: [user('q'), { role: 'assistant', content: reply.content }, user('q2')],
+        }),
+      ),
+    );
+    const assistant = (bodyOf(next).messages as Record<string, unknown>[])[1];
+    expect(JSON.stringify(assistant)).toBe(
+      JSON.stringify({
+        role: 'assistant',
+        content: [thinking, future, { type: 'text', text: 'Done' }],
+      }),
+    );
+  });
+
+  it('a whole JSON message with an unknown block keeps it opaque in its place', async () => {
+    const block = { type: 'future_block', id: 'fb_2', payload: { a: 1 } };
+    const fetch = scriptedFetch({
+      headers: { 'content-type': 'application/json' },
+      chunks: [
+        JSON.stringify({
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-haiku-5-5',
+          content: [block, { type: 'text', text: 'hi' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 3, output_tokens: 2 },
+        }),
+      ],
+    });
+    const reply = replyOf(await run(fetch));
+    expect(reply.content).toEqual([
+      opaquePart('anthropic_messages', 'claude-haiku-5-5', block),
+      { type: 'text', text: 'hi' },
+    ]);
+  });
+
+  it('a content block with no type at all is still invalid_response', async () => {
+    const fetch = scriptedFetch({
+      chunks: [
+        messageStart(),
+        sse('content_block_start', {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { id: 'x' },
         }),
         messageDelta('end_turn'),
         messageStop(),
       ],
     });
-    const failure = failureOf(await run(fetch));
-    expect(failure.kind).toBe('invalid_response');
-    expect(failure.message).toContain('server_tool_use');
+    expect(failureOf(await run(fetch)).kind).toBe('invalid_response');
   });
 
   it('measures the first token and the output rate', async () => {
@@ -940,5 +1107,215 @@ describe('assertRequestRules', () => {
 
   it('rejects what is not a body', () => {
     expect(requestRuleViolations(null)).toEqual(['the body is not an object']);
+  });
+});
+
+describe('the request id of a failure after the response headers', () => {
+  const H = { 'content-type': 'text/event-stream', 'request-id': 'req_hdr_1' };
+
+  it.each([
+    ['a stream cut before message_stop', [messageStart(), textBlock(0, 'cut')]],
+    ['an unknown stop reason', completeStream('x', 'pause_turn')],
+    ['data that is not JSON', [messageStart(), 'event: content_block_start\ndata: {nope\n\n']],
+    [
+      'a problem the reader finds',
+      [messageStart(), sse('content_block_delta', { type: 'content_block_delta', index: 9 })],
+    ],
+    [
+      'an error event mid-stream',
+      [
+        messageStart(),
+        sse('error', { type: 'error', error: { type: 'overloaded_error', message: 'o' } }),
+      ],
+    ],
+  ])('%s carries the request-id header', async (_, chunks) => {
+    const failure = failureOf(await run(scriptedFetch({ headers: H, chunks })));
+    expect(failure.requestId).toBe('req_hdr_1');
+  });
+
+  it('a 200 JSON body that is not a message carries it', async () => {
+    const fetch = scriptedFetch({
+      headers: { 'content-type': 'application/json', 'request-id': 'req_hdr_1' },
+      chunks: ['{"type":"something_else"}'],
+    });
+    expect(failureOf(await run(fetch)).requestId).toBe('req_hdr_1');
+  });
+
+  it('the deadline mid-stream carries it', async () => {
+    const fetch = scriptedFetch({ headers: H, chunks: [messageStart()], hang: true });
+    const failure = failureOf(await run(fetch, request({ deadlineAt: Date.now() + 150 })));
+    expect(failure.kind).toBe('timeout');
+    expect(failure.requestId).toBe('req_hdr_1');
+  });
+
+  it('an abort mid-stream carries it', async () => {
+    const controller = new AbortController();
+    const fetch = scriptedFetch({ headers: H, chunks: [messageStart()], hang: true });
+    setTimeout(() => controller.abort(), 50);
+    const failure = failureOf(await run(fetch, request({ signal: controller.signal })));
+    expect(failure.kind).toBe('aborted');
+    expect(failure.requestId).toBe('req_hdr_1');
+  });
+
+  it('is scrubbed of the key', async () => {
+    const fetch = scriptedFetch({
+      headers: { ...H, 'request-id': `req_${KEY}` },
+      chunks: [messageStart()],
+    });
+    expect(failureOf(await run(fetch)).requestId).toBe('req_[REDACTED]');
+  });
+});
+
+describe('message_stop makes the reply final', () => {
+  it('an error event after message_stop leaves the reply whole', async () => {
+    const fetch = scriptedFetch({
+      chunks: [
+        ...completeStream('hi'),
+        sse('error', { type: 'error', error: { type: 'overloaded_error', message: 'x' } }),
+      ],
+    });
+    const reply = replyOf(await run(fetch));
+    expect(reply.content).toEqual([{ type: 'text', text: 'hi' }]);
+    expect(fetch.seen).toHaveLength(1);
+  });
+
+  it('stops reading at message_stop, without waiting for the body to end', async () => {
+    const fetch = scriptedFetch({ chunks: completeStream('hi'), hang: true });
+    const started = Date.now();
+    const reply = replyOf(await run(fetch, request({ deadlineAt: Date.now() + 5_000 })));
+    expect(reply.content).toEqual([{ type: 'text', text: 'hi' }]);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe('the refusal details', () => {
+  const details = { type: 'refusal', category: 'cyber', explanation: 'nope' };
+
+  it.each([
+    ['no stop_details at all', {}],
+    ['stop_details null', { stop_reason: null, stop_details: null }],
+  ])('are kept when a later message_delta has %s', async (_, delta) => {
+    const fetch = scriptedFetch({
+      chunks: [
+        messageStart(),
+        textBlock(0, 'no'),
+        messageDelta('refusal', {}, details),
+        sse('message_delta', { type: 'message_delta', delta, usage: { output_tokens: 9 } }),
+        messageStop(),
+      ],
+    });
+    const reply = replyOf(await run(fetch));
+    expect(reply.stop).toEqual({ kind: 'refusal', category: 'cyber', explanation: 'nope' });
+    expect(reply.usage['gen_ai.usage.output_tokens']).toBe(9);
+  });
+});
+
+describe('the length of a provider message', () => {
+  const long = 'x'.repeat(5_000);
+
+  it('an HTTP error body is capped', async () => {
+    const fetch = scriptedFetch({
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+      chunks: [
+        JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: long } }),
+      ],
+    });
+    const failure = failureOf(await run(fetch));
+    expect(failure.kind).toBe('bad_request');
+    expect(failure.message).toBe(`${'x'.repeat(500)}…`);
+  });
+
+  it('an error event is capped', async () => {
+    const fetch = scriptedFetch({
+      chunks: [
+        messageStart(),
+        sse('error', { type: 'error', error: { type: 'overloaded_error', message: long } }),
+      ],
+    });
+    expect(failureOf(await run(fetch)).message).toBe(`${'x'.repeat(500)}…`);
+  });
+
+  it('is capped after scrubbing, so a key at the cut leaves no piece of itself', async () => {
+    const fetch = scriptedFetch({
+      status: 401,
+      headers: { 'content-type': 'application/json' },
+      chunks: [
+        JSON.stringify({
+          type: 'error',
+          error: { type: 'authentication_error', message: `${'x'.repeat(495)}${KEY} tail` },
+        }),
+      ],
+    });
+    expect(failureOf(await run(fetch)).message).toBe(`${'x'.repeat(495)}[REDA…`);
+  });
+});
+
+describe('listing models', () => {
+  const page = (n: number) => ({
+    headers: { 'content-type': 'application/json' },
+    chunks: [
+      JSON.stringify({
+        data: [{ id: `model-${n}`, type: 'model' }],
+        has_more: true,
+        first_id: `model-${n}`,
+        last_id: `model-${n}`,
+      }),
+    ],
+  });
+
+  it('reads at most 10 pages', async () => {
+    const fetch = scriptedFetch(...Array.from({ length: 12 }, (_, n) => page(n)));
+    const result = await new MessagesAdapter({ fetch }).listModels(endpoint(), {
+      signal: new AbortController().signal,
+      deadlineAt: Date.now() + 5_000,
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result.failure));
+    expect(result.value.map((m) => m.id)).toEqual(
+      Array.from({ length: 10 }, (_, n) => `model-${n}`),
+    );
+    expect(fetch.seen).toHaveLength(10);
+    expect(fetch.seen[1]?.url).toBe('https://api.anthropic.com/v1/models?after_id=model-0');
+  });
+
+  it('ends at the deadline while paging, and asks for no further page', async () => {
+    const fetch = scriptedFetch(page(0), { noHeaders: true }, page(2));
+    const started = Date.now();
+    const result = await new MessagesAdapter({ fetch }).listModels(endpoint(), {
+      signal: new AbortController().signal,
+      deadlineAt: Date.now() + 200,
+    });
+    expect(result.ok ? null : result.failure.kind).toBe('timeout');
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fetch.seen).toHaveLength(2);
+  });
+
+  it('ends on an abort while paging', async () => {
+    const controller = new AbortController();
+    const fetch = scriptedFetch(page(0), { noHeaders: true }, page(2));
+    setTimeout(() => controller.abort(), 50);
+    const result = await new MessagesAdapter({ fetch }).listModels(endpoint(), {
+      signal: controller.signal,
+      deadlineAt: Date.now() + 5_000,
+    });
+    expect(result.ok ? null : result.failure.kind).toBe('aborted');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fetch.seen).toHaveLength(2);
+  });
+});
+
+describe('a redirect, on a scripted transport', () => {
+  it('is a not_found failure naming the status, never the Location', async () => {
+    const fetch = scriptedFetch({
+      status: 308,
+      headers: { location: 'https://elsewhere.invalid/v1/messages?sig=secret-sig' },
+    });
+    const failure = failureOf(await run(fetch));
+    expect(failure).toMatchObject({ kind: 'not_found', status: 308, retryable: false });
+    expect(failure.message).toContain('308');
+    expect(JSON.stringify(failure)).not.toContain('elsewhere');
+    expect(JSON.stringify(failure)).not.toContain('secret-sig');
+    expect(fetch.seen).toHaveLength(1);
   });
 });

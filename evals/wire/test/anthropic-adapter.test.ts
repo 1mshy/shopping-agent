@@ -496,6 +496,36 @@ describe('Messages fixtures replayed through the adapter', () => {
     expect(result.value.map((m) => m.id)).toContain(MODEL);
   });
 
+  it('sends the headers the recordings sent, and no other', async () => {
+    // What undici adds on the wire itself (accept-encoding) is not in the fetch's headers.
+    const recordedHeaders = (f: WireFixture) =>
+      Object.entries(f.request.headers)
+        .filter(([name]) => name !== 'accept-encoding')
+        .map(([name, value]) => [name, name === 'user-agent' || name === 'x-api-key' ? '*' : value])
+        .sort();
+    const sentHeaders = (init: RequestInit | undefined) =>
+      [...new Headers(init?.headers).entries()]
+        .map(([name, value]) => [name, name === 'user-agent' || name === 'x-api-key' ? '*' : value])
+        .sort();
+    const stream = fixture('messages-stream');
+    const model = fixture('messages-model-get');
+    const replay = useReplayFetch([expecting(stream, withDefaults(recorded(stream))), model]);
+    const sent: string[][][] = [];
+    const adapter = new MessagesAdapter({
+      fetch: (input, init) => {
+        sent.push(sentHeaders(init));
+        return replay(input, init);
+      },
+    });
+    replyOf(await adapter.call(endpoint(), request()));
+    const got = await adapter.getModel(endpoint(), {
+      signal: new AbortController().signal,
+      deadlineAt: Date.now() + 30_000,
+    });
+    expect(got.ok).toBe(true);
+    expect(sent).toEqual([recordedHeaders(stream), recordedHeaders(model)]);
+  });
+
   it('every recorded request but the sampling one keeps the request rules', () => {
     const names = [
       'messages-cache-first',
