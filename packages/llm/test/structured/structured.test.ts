@@ -1,0 +1,402 @@
+// The ladder end to end over the fake adapter (S§5.7): each rung, zod validation, the one repair
+// retry, what is never repaired, and append-only transcripts.
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import {
+  askStructured,
+  type Message,
+  opaquePart,
+  type SystemBlock,
+  toolCall,
+  wireFailure,
+} from '../../src/index.ts';
+import { fakeReply } from '../../src/testing.ts';
+import {
+  CC_JSON_OBJECT,
+  CC_JSON_SCHEMA,
+  CC_TOOL,
+  EVERY_RUNG,
+  harness,
+  MSG_FORMAT,
+  MSG_TOOL_AUTO,
+  MSG_TOOL_FORCED,
+  replyFor,
+  step,
+  TEXT_ONLY,
+} from './helpers.ts';
+
+const Product = z.object({ brand: z.string(), model: z.string() });
+const KINDLE = { brand: 'Amazon', model: 'Kindle Paperwhite' };
+const KINDLE_JSON = JSON.stringify(KINDLE);
+const SYSTEM: readonly SystemBlock[] = Object.freeze([{ text: 'You describe products.' }]);
+const MESSAGES: readonly Message[] = Object.freeze([
+  { role: 'user', content: [{ type: 'text', text: 'Describe the Kindle Paperwhite.' }] },
+] as const);
+
+function ask<S extends z.ZodType>(
+  h: ReturnType<typeof harness>,
+  capabilities: Parameters<typeof harness>[1],
+  wire: 'chat_completions' | 'anthropic_messages',
+  schema: S,
+  name = 'product_record',
+) {
+  return askStructured({
+    name,
+    schema,
+    wire,
+    capabilities,
+    system: SYSTEM,
+    messages: MESSAGES,
+    call: h.call,
+  });
+}
+
+describe('each rung, first time right', () => {
+  it('Chat Completions json_schema: the schema as the native output, no added text', async () => {
+    const h = harness([step(fakeReply(KINDLE_JSON))], CC_JSON_SCHEMA);
+    const r = await ask(h, CC_JSON_SCHEMA, 'chat_completions', Product);
+    expect(r).toMatchObject({ ok: true, value: KINDLE, repaired: false });
+    expect(r.rung).toEqual({ rung: 'json_schema', strict: true, forced: false });
+    expect(r.usage).toHaveLength(1);
+    const [req] = h.requests();
+    expect(req?.output).toMatchObject({ rung: 'json_schema', name: 'product_record' });
+    expect(req?.tools).toEqual([]);
+    expect(req?.toolChoice).toEqual({ type: 'auto' });
+    expect(req?.system).toEqual(SYSTEM);
+    expect(req?.messages).toEqual(MESSAGES);
+  });
+
+  it('Chat Completions json_object: the wrapped schema in an added instruction', async () => {
+    const h = harness([step(fakeReply('```json\n{"items":["a","b"]}\n```'))], CC_JSON_OBJECT);
+    const r = await ask(h, CC_JSON_OBJECT, 'chat_completions', z.array(z.string()), 'names');
+    expect(r).toMatchObject({ ok: true, value: ['a', 'b'] });
+    const [req] = h.requests();
+    expect(req?.output?.rung).toBe('json_object');
+    expect(req?.system.slice(0, 1)).toEqual(SYSTEM);
+    expect(req?.system).toHaveLength(2);
+    expect(req?.system[1]?.text).toContain('"items"');
+  });
+
+  it('Chat Completions forced tool: a strict tool named for the schema, forced', async () => {
+    const h = harness([step(replyFor('tool', KINDLE_JSON, 'product_record'))], CC_TOOL);
+    const r = await ask(h, CC_TOOL, 'chat_completions', Product);
+    expect(r).toMatchObject({ ok: true, value: KINDLE });
+    const [req] = h.requests();
+    expect(req?.output).toBeNull();
+    expect(req?.tools).toEqual([expect.objectContaining({ name: 'product_record', strict: true })]);
+    expect(req?.toolChoice).toEqual({ type: 'tool', name: 'product_record' });
+  });
+
+  it('text rung: no tools, no native mode, the value found in prose', async () => {
+    const h = harness(
+      [step(fakeReply(`Sure!\n\`\`\`json\n${KINDLE_JSON}\n\`\`\`\nDone.`))],
+      TEXT_ONLY,
+    );
+    const r = await ask(h, TEXT_ONLY, 'chat_completions', Product);
+    expect(r).toMatchObject({ ok: true, value: KINDLE });
+    const [req] = h.requests();
+    expect(req?.output).toBeNull();
+    expect(req?.tools).toEqual([]);
+    expect(req?.system[1]?.text).toContain('"brand"');
+  });
+
+  it('Messages format: a reply that begins with a thinking block', async () => {
+    const thinking = opaquePart('anthropic_messages', 'fake-model', { type: 'thinking' });
+    const reply = fakeReply([thinking, { type: 'text', text: KINDLE_JSON }]);
+    const h = harness([step(reply)], MSG_FORMAT, 'anthropic_messages');
+    const r = await ask(h, MSG_FORMAT, 'anthropic_messages', Product);
+    expect(r).toMatchObject({ ok: true, value: KINDLE });
+    expect(h.requests()[0]?.output?.rung).toBe('json_schema');
+  });
+
+  it('Messages forced tool', async () => {
+    const h = harness(
+      [step(replyFor('tool', KINDLE_JSON, 'product_record'))],
+      MSG_TOOL_FORCED,
+      'anthropic_messages',
+    );
+    const r = await ask(h, MSG_TOOL_FORCED, 'anthropic_messages', Product);
+    expect(r).toMatchObject({ ok: true, value: KINDLE });
+    expect(h.requests()[0]?.toolChoice).toEqual({ type: 'tool', name: 'product_record' });
+  });
+
+  it('Messages auto tool: no call made is a miss the repair can fix', async () => {
+    const h = harness(
+      [step(fakeReply(KINDLE_JSON)), step(replyFor('tool', KINDLE_JSON, 'product_record'))],
+      MSG_TOOL_AUTO,
+      'anthropic_messages',
+    );
+    const r = await ask(h, MSG_TOOL_AUTO, 'anthropic_messages', Product);
+    expect(r).toMatchObject({ ok: true, value: KINDLE, repaired: true });
+    expect(r.rung).toEqual({ rung: 'tool', strict: true, forced: false });
+    expect(r.usage).toHaveLength(2);
+    const second = h.requests()[1];
+    expect(second?.toolChoice).toEqual({ type: 'auto' });
+    const last = second?.messages.at(-1);
+    expect(last?.role).toBe('user');
+    expect(JSON.stringify(last)).toContain('product_record');
+  });
+
+  it('returns zod output, transforms applied, for every rung', async () => {
+    const schema = z.object({ n: z.string().transform((s) => s.length) });
+    for (const r of EVERY_RUNG) {
+      const h = harness([step(replyFor(r.rung, '{"n":"abcd"}', 'm'))], r.capabilities, r.wire);
+      const out = await askStructured({
+        name: 'm',
+        schema,
+        wire: r.wire,
+        capabilities: r.capabilities,
+        system: [],
+        messages: MESSAGES,
+        call: h.call,
+      });
+      expect({ label: r.label, out }).toMatchObject({
+        label: r.label,
+        out: { ok: true, value: { n: 4 } },
+      });
+      expect(out.rung.rung).toBe(r.rung);
+    }
+  });
+});
+
+describe('wrapper objects and bare arrays', () => {
+  const Names = z.array(z.string());
+
+  it('unwraps the wrapper a strict rung asked for, and takes a bare array there too', async () => {
+    for (const text of ['{"items":["a"]}', '["a"]']) {
+      const h = harness([step(fakeReply(text))], CC_JSON_SCHEMA);
+      const r = await ask(h, CC_JSON_SCHEMA, 'chat_completions', Names, 'names');
+      expect(r).toMatchObject({ ok: true, value: ['a'] });
+    }
+  });
+
+  it('takes a one-key wrapper where the text rung asked for a bare array', async () => {
+    for (const text of ['["a"]', '{"items":["a"]}', 'Here: {"results": ["a"]}']) {
+      const h = harness([step(fakeReply(text))], TEXT_ONLY);
+      const r = await ask(h, TEXT_ONLY, 'chat_completions', Names, 'names');
+      expect(r).toMatchObject({ ok: true, value: ['a'] });
+    }
+  });
+
+  it('does not unwrap an object with more than one key', async () => {
+    const h = harness(
+      [step(fakeReply('{"a":["x"],"b":["y"]}')), step(fakeReply('["x"]'))],
+      TEXT_ONLY,
+    );
+    const r = await ask(h, TEXT_ONLY, 'chat_completions', Names, 'names');
+    expect(r).toMatchObject({ ok: true, value: ['x'], repaired: true });
+  });
+});
+
+describe('the one repair retry', () => {
+  const Priced = z.object({ title: z.string().max(10), cents: z.int().positive() });
+  const DISTINCT = 'ZQX-distinct-marker-ZQX';
+
+  it('repairs a zod failure, stating paths and messages, never echoing the output', async () => {
+    const bad = JSON.stringify({ title: DISTINCT, cents: -5 });
+    const good = '{"title":"Kindle","cents":14999}';
+    const h = harness([step(fakeReply(bad)), step(fakeReply(good))], CC_JSON_SCHEMA);
+    const r = await ask(h, CC_JSON_SCHEMA, 'chat_completions', Priced, 'priced');
+    expect(r).toMatchObject({ ok: true, value: { title: 'Kindle', cents: 14999 }, repaired: true });
+    expect(r.usage).toHaveLength(2);
+    const second = h.requests()[1];
+    const repair = second?.messages.at(-1);
+    const text = JSON.stringify(repair);
+    expect(text).toContain('title');
+    expect(text).toContain('cents');
+    expect(text).not.toContain(DISTINCT);
+    expect(text.length).toBeLessThan(2000);
+  });
+
+  it('returns a second failure as a miss and makes no third call', async () => {
+    const bad = '{"title":"Kindle","cents":-1}';
+    const h = harness(
+      [step(fakeReply(bad)), step(fakeReply(bad)), step(fakeReply('{"title":"x","cents":1}'))],
+      CC_JSON_SCHEMA,
+    );
+    const r = await ask(h, CC_JSON_SCHEMA, 'chat_completions', Priced, 'priced');
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.miss).toMatchObject({ kind: 'invalid', problem: 'schema' });
+    expect(r.repaired).toBe(true);
+    expect(h.fake.calls).toHaveLength(2);
+    expect(h.fake.remaining).toBe(1);
+  });
+
+  it('repairs a reply that is not JSON, or empty', async () => {
+    for (const first of ['I think it is an Amazon Kindle.', '']) {
+      const h = harness([step(fakeReply(first)), step(fakeReply(KINDLE_JSON))], TEXT_ONLY);
+      const r = await ask(h, TEXT_ONLY, 'chat_completions', Product);
+      expect(r).toMatchObject({ ok: true, value: KINDLE, repaired: true });
+    }
+  });
+
+  it('repairs tool arguments that did not parse, answering the call with an error result', async () => {
+    const broken = fakeReply([toolCall('call_9', 'product_record', '{"brand": "Amaz')]);
+    const h = harness(
+      [step(broken), step(replyFor('tool', KINDLE_JSON, 'product_record'))],
+      CC_TOOL,
+    );
+    const r = await ask(h, CC_TOOL, 'chat_completions', Product);
+    expect(r).toMatchObject({ ok: true, value: KINDLE, repaired: true });
+    const tail = h.requests()[1]?.messages.slice(MESSAGES.length);
+    expect(tail?.[0]).toEqual({ role: 'assistant', content: broken.content });
+    expect(tail?.[1]).toMatchObject({
+      role: 'tool_result',
+      callId: 'call_9',
+      name: 'product_record',
+      isError: true,
+    });
+    expect(tail).toHaveLength(2);
+  });
+
+  it('accepts several calls with the same arguments, and repairs several that differ', async () => {
+    const same = fakeReply([
+      toolCall('c1', 'product_record', KINDLE_JSON),
+      toolCall('c2', 'product_record', KINDLE_JSON),
+    ]);
+    const h1 = harness([step(same)], CC_TOOL);
+    expect(await ask(h1, CC_TOOL, 'chat_completions', Product)).toMatchObject({ ok: true });
+
+    const differ = fakeReply([
+      toolCall('c1', 'product_record', KINDLE_JSON),
+      toolCall('c2', 'product_record', '{"brand":"Kobo","model":"Clara"}'),
+    ]);
+    const h2 = harness(
+      [step(differ), step(replyFor('tool', KINDLE_JSON, 'product_record'))],
+      CC_TOOL,
+    );
+    const r = await ask(h2, CC_TOOL, 'chat_completions', Product);
+    expect(r).toMatchObject({ ok: true, value: KINDLE, repaired: true });
+    const results = h2.requests()[1]?.messages.filter((m) => m.role === 'tool_result');
+    expect(results?.map((m) => (m.role === 'tool_result' ? m.callId : null))).toEqual(['c1', 'c2']);
+  });
+
+  it('leaves the earlier transcript byte for byte unchanged, opaque parts included', async () => {
+    const thinking = opaquePart('anthropic_messages', 'fake-model', {
+      type: 'thinking',
+      thinking: 'hmm',
+      signature: 'sig==',
+    });
+    const first = fakeReply([thinking, { type: 'text', text: 'not json' }]);
+    const h = harness([step(first), step(fakeReply(KINDLE_JSON))], TEXT_ONLY, 'anthropic_messages');
+    const before = JSON.stringify(MESSAGES);
+    const r = await ask(h, TEXT_ONLY, 'anthropic_messages', Product);
+    expect(r.ok).toBe(true);
+    const [one, two] = h.requests();
+    expect(JSON.stringify(MESSAGES)).toBe(before);
+    expect(JSON.stringify(two?.messages.slice(0, one?.messages.length))).toBe(
+      JSON.stringify(one?.messages),
+    );
+    expect(JSON.stringify(two?.system)).toBe(JSON.stringify(one?.system));
+    const assistant = two?.messages[MESSAGES.length];
+    expect(JSON.stringify(assistant)).toBe(
+      JSON.stringify({ role: 'assistant', content: first.content }),
+    );
+    expect(two?.messages).toHaveLength(MESSAGES.length + 2);
+  });
+});
+
+describe('never repaired', () => {
+  it('a refusal: typed, with a bounded explanation, one call', async () => {
+    const refusal = fakeReply('', {
+      stop: { kind: 'refusal', category: 'cyber', explanation: `no ${'x'.repeat(5000)}` },
+    });
+    const h = harness([step(refusal), step(fakeReply(KINDLE_JSON))], CC_JSON_SCHEMA);
+    const r = await ask(h, CC_JSON_SCHEMA, 'chat_completions', Product);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.miss).toMatchObject({ kind: 'refusal', category: 'cyber' });
+    if (r.miss.kind !== 'refusal') return;
+    expect(r.miss.description?.length).toBeLessThanOrEqual(300);
+    expect(h.fake.calls).toHaveLength(1);
+  });
+
+  it('a truncation: typed, one call', async () => {
+    const cut = fakeReply('{"brand": "Ama', {
+      stop: { kind: 'truncated', limit: 'max_output_tokens' },
+    });
+    const h = harness([step(cut), step(fakeReply(KINDLE_JSON))], CC_JSON_SCHEMA);
+    const r = await ask(h, CC_JSON_SCHEMA, 'chat_completions', Product);
+    expect(r).toMatchObject({
+      ok: false,
+      miss: { kind: 'truncated', limit: 'max_output_tokens' },
+      repaired: false,
+    });
+    expect(h.fake.calls).toHaveLength(1);
+  });
+
+  it('a call that produced no reply: its reason passed through unchanged', async () => {
+    const failure = wireFailure('overloaded', { status: 529 });
+    const h = harness([{ failure }, step(fakeReply(KINDLE_JSON))], CC_JSON_SCHEMA);
+    const r = await ask(h, CC_JSON_SCHEMA, 'chat_completions', Product);
+    expect(r.ok).toBe(false);
+    if (r.ok || r.miss.kind !== 'no_reply') throw new Error('expected no_reply');
+    expect(r.miss.reason).toBe(failure);
+    expect(r.usage).toEqual([]);
+    expect(h.fake.calls).toHaveLength(1);
+  });
+
+  it('a repair call that produced no reply: the first usage kept', async () => {
+    const failure = wireFailure('timeout');
+    const h = harness([step(fakeReply('nope')), { failure }], TEXT_ONLY);
+    const r = await ask(h, TEXT_ONLY, 'chat_completions', Product);
+    expect(r).toMatchObject({ ok: false, miss: { kind: 'no_reply' }, repaired: true });
+    expect(r.usage).toHaveLength(1);
+  });
+
+  it('a refusal on the repair call', async () => {
+    const refusal = fakeReply('', { stop: { kind: 'refusal', category: null, explanation: null } });
+    const h = harness([step(fakeReply('nope')), step(refusal)], TEXT_ONLY);
+    const r = await ask(h, TEXT_ONLY, 'chat_completions', Product);
+    expect(r).toMatchObject({ ok: false, miss: { kind: 'refusal' }, repaired: true });
+    expect(r.usage).toHaveLength(2);
+  });
+});
+
+describe('refused before any call', () => {
+  const Optional = z.object({ brand: z.string(), note: z.string().optional() });
+
+  it('a schema a strict rung cannot carry: a typed reason, no call', async () => {
+    for (const [capabilities, wire] of [
+      [CC_JSON_SCHEMA, 'chat_completions'],
+      [CC_TOOL, 'chat_completions'],
+      [MSG_FORMAT, 'anthropic_messages'],
+    ] as const) {
+      const h = harness([], capabilities, wire);
+      const r = await ask(h, capabilities, wire, Optional);
+      expect(r).toMatchObject({ ok: false, miss: { kind: 'schema_unsupported' }, usage: [] });
+      if (!r.ok) expect(JSON.stringify(r.miss)).toContain('note');
+      expect(h.fake.calls).toHaveLength(0);
+    }
+  });
+
+  it('the same schema on a rung that is not strict', async () => {
+    for (const capabilities of [CC_JSON_OBJECT, TEXT_ONLY]) {
+      const h = harness([step(fakeReply('{"brand":"Amazon"}'))], capabilities);
+      const r = await ask(h, capabilities, 'chat_completions', Optional);
+      expect(r).toMatchObject({ ok: true, value: { brand: 'Amazon' } });
+    }
+  });
+
+  it('reports constraints left out of a strict schema', async () => {
+    const h = harness([step(fakeReply('{"code":"AB"}'))], CC_JSON_SCHEMA);
+    const r = await ask(
+      h,
+      CC_JSON_SCHEMA,
+      'chat_completions',
+      z.object({ code: z.string().min(2) }),
+    );
+    expect(r.relaxed).toEqual([{ path: '#/properties/code', keyword: 'minLength' }]);
+  });
+
+  it('a name the wires cannot carry is a caller bug', async () => {
+    const h = harness([], TEXT_ONLY);
+    await expect(ask(h, TEXT_ONLY, 'chat_completions', Product, 'has space')).rejects.toThrow(
+      /name/,
+    );
+    await expect(ask(h, TEXT_ONLY, 'chat_completions', Product, 'x'.repeat(65))).rejects.toThrow(
+      /name/,
+    );
+  });
+});
