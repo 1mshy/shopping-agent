@@ -125,6 +125,12 @@ describe('rendering', () => {
     expect(text).toContain('{{request}}');
   });
 
+  it('renders a value the same bytes whichever Unicode form it came in (NFC)', () => {
+    const composed = renderPrompt(EXAMPLE_PROMPT, { request: 'café kettle', title: 'x' });
+    const decomposed = renderPrompt(EXAMPLE_PROMPT, { request: 'café kettle', title: 'x' });
+    expect(JSON.stringify(decomposed)).toBe(JSON.stringify(composed));
+  });
+
   it('refuses a missing value, a value with no slot and a value that is not text', () => {
     expect(() => renderPrompt(EXAMPLE_PROMPT, { request: 'x' })).toThrow(
       /no value for the slot \{\{title\}\}/,
@@ -156,7 +162,7 @@ describe('the registry', () => {
 
   it('puts the version into the run record of every call made with it', async () => {
     const store = new MemoryRunStore();
-    const recorder = recordRun({ store, profileId: 1 });
+    const recorder = recordRun({ store, profileId: 1, secrets: [] });
     const run = startRun({ type: 'fast_search', budget: budget(), onEvent: recorder.onEvent });
     const rendered = renderPrompt(EXAMPLE_PROMPT, { request: 'kettle', title: 'Kettle' });
     const fake = new FakeAdapter([{ reply: fakeReply('yes') }]);

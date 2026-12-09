@@ -2,10 +2,18 @@
 // running, the 14-day payload trim and the job that runs both.
 export { RUN_RECORDS_JOB_NAME, type RunRecordsDetail, runRecordsJob } from './job.ts';
 export { RUN_HEARTBEAT_MS, RUN_LEASE_MS, RunsProcess, THIS_PROCESS } from './process.ts';
-export { closeAbandonedRuns, INTERRUPTED, type RepairResult } from './repair.ts';
 export {
+  closeAbandonedRuns,
+  type HeldRun,
+  INTERRUPTED,
+  type RepairResult,
+  TOTALS_UNKNOWN,
+} from './repair.ts';
+export {
+  briefly,
   createSqliteRunStore,
   endReasonOf,
+  RUN_LOCK_WAIT_MS,
   type RunDetail,
   SqliteRunStore,
   type SqliteRunStoreOptions,

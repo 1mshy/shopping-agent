@@ -75,7 +75,7 @@ const SCRIPT = () => [
 describe('the recorder', () => {
   it('writes the run as it starts, each step as it ends and the totals at the end', async () => {
     const store = new LoggingStore();
-    const recorder = recordRun({ store, profileId: 1 });
+    const recorder = recordRun({ store, profileId: 1, secrets: [] });
     const snapshots: unknown[] = [];
     const result = await drive(
       runAgent(
@@ -132,7 +132,7 @@ describe('the recorder', () => {
 
   it('keeps the totals of a running run equal to its stored steps, budget hits included', async () => {
     const store = new MemoryRunStore();
-    const recorder = recordRun({ store, profileId: 1 });
+    const recorder = recordRun({ store, profileId: 1, secrets: [] });
     const fake = new FakeAdapter([{ reply: callEcho('c1', 'a') }, { reply: fakeReply('final') }]);
     const result = await drive(
       runAgent(
@@ -156,6 +156,7 @@ describe('the recorder', () => {
     const recorder = recordRun({
       store,
       profileId: 1,
+      secrets: [],
       onStoreError: (failure) => {
         failures.push(failure);
         throw new Error('a reporter that throws');
@@ -184,7 +185,12 @@ describe('the recorder', () => {
     const store = new LoggingStore();
     store.failOn = 'insert_run';
     const failures: RecorderFailure[] = [];
-    const recorder = recordRun({ store, profileId: 1, onStoreError: (f) => failures.push(f) });
+    const recorder = recordRun({
+      store,
+      profileId: 1,
+      secrets: [],
+      onStoreError: (f) => failures.push(f),
+    });
     const result = await drive(
       runAgent(
         agentOptions(endpointFor(new FakeAdapter([{ reply: fakeReply('hi') }])), {
@@ -220,7 +226,7 @@ describe('the recorder', () => {
       { reply: fakeReply('done') },
     ]);
     const store = new LoggingStore();
-    const recorder = recordRun({ store, profileId: 1 });
+    const recorder = recordRun({ store, profileId: 1, secrets: [] });
     await drive(
       runAgent(agentOptions(endpointFor(fake), { tools: [slow], onEvent: recorder.onEvent })),
     );
@@ -246,7 +252,12 @@ describe('the recorder', () => {
   it('records one run: a second run_started is a reported misuse', async () => {
     const store = new MemoryRunStore();
     const failures: RecorderFailure[] = [];
-    const recorder = recordRun({ store, profileId: 1, onStoreError: (f) => failures.push(f) });
+    const recorder = recordRun({
+      store,
+      profileId: 1,
+      secrets: [],
+      onStoreError: (f) => failures.push(f),
+    });
     for (let i = 0; i < 2; i++) {
       const fake = new FakeAdapter([{ reply: fakeReply('hi') }]);
       await drive(runAgent(agentOptions(endpointFor(fake), { onEvent: recorder.onEvent })));
@@ -274,7 +285,7 @@ describe('the payload bound', () => {
       { reply: fakeReply('done') },
     ]);
     const store = new MemoryRunStore();
-    const recorder = recordRun({ store, profileId: 1, payloadLimitBytes: 4096 });
+    const recorder = recordRun({ store, profileId: 1, secrets: [], payloadLimitBytes: 4096 });
     await drive(
       runAgent(agentOptions(endpointFor(fake), { tools: [big, echo], onEvent: recorder.onEvent })),
     );

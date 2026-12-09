@@ -17,20 +17,21 @@
 //   quoted data: a `<data name="…">` element holding the value as a JSON string with `<` and `>`
 //   escaped, so no value can close its element or open another, and page text and listing titles
 //   stay data, never instructions (S§2.7). A prompt with slots must tell the model so (DATA_NOTICE).
+//   Each value is normalised to NFC first, so the same text renders to the same bytes whichever
+//   Unicode form it came in (a decomposed "é" from one page, a composed one from another).
 import { createHash } from 'node:crypto';
 import type { SystemBlock, UserMessage } from '@agentic-dasher/llm';
 import { Version } from '@agentic-dasher/shared';
 
 /**
- * The most a prompt file's own text (system and user template, without the values) may take, in
- * UTF-8 bytes: 2,400, standing in for "under 800 tokens" at 3 bytes a token. No tokenizer is
- * available here. Tokens never outnumber UTF-8 bytes on the byte-level BPE tokenizers this project
- * targets (`inputTokenBound`), but that bound (800 bytes) would cap a prompt at about a quarter of
- * what the spec allows. The one recording that pairs a known English text with a token count,
- * `evals/wire/fixtures/anthropic/claude-haiku-5-5/messages-cache-first.json`, wrote 3,628 cache
- * tokens for 12,182 bytes of system text (3.36 bytes a token, framing included); 3 bytes a token is
- * below that. It does not hold for text that tokenizes denser than that one sample (long runs of
- * digits or symbols, non-Latin scripts); prompt files are English prose written in this repository.
+ * The check CI can run for the rule "under 800 tokens" (S§5.7) without a tokenizer: a prompt
+ * file's own text (system and user template, without the values) is at most 2,400 UTF-8 bytes. The
+ * rule stays 800 tokens; this is a stand-in for it, at 3 bytes a token, calibrated on one English
+ * sample: `evals/wire/fixtures/anthropic/claude-haiku-5-5/messages-cache-first.json` wrote 3,628
+ * cache tokens for 12,182 bytes of system text (3.36 bytes a token, framing included). Dense text
+ * (digits, JSON, non-Latin scripts) tokenizes at fewer bytes a token, so it can pass this check and
+ * still exceed 800 tokens. Where a recorded call has counted a prompt's tokens, that count replaces
+ * this check.
  */
 export const PROMPT_MAX_BYTES = 2400;
 
@@ -117,9 +118,11 @@ export function definePrompt(source: PromptSource): Prompt {
   return Object.freeze({ task, version, system, user, slots: Object.freeze(slots), bytes });
 }
 
-/** A value as quoted data: a JSON string in which `<` and `>` are escaped. */
+/** A value as quoted data: NFC, as a JSON string in which `<` and `>` are escaped. */
 function quoted(name: string, value: string): string {
-  const json = JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+  const json = JSON.stringify(value.normalize('NFC'))
+    .replaceAll('<', '\\u003c')
+    .replaceAll('>', '\\u003e');
   return `<data name="${name}">${json}</data>`;
 }
 

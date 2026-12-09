@@ -4,6 +4,16 @@
 // `detail_json` (migration 0011), stamped every RUN_HEARTBEAT_MS while the run is open, so the
 // run-records job (job.ts) can close a run whose process died (repair.ts).
 //
+// A write waits at most RUN_LOCK_WAIT_MS for the write lock (`briefly`), so a database another
+// connection holds blocks the event loop for about that long, not the connection's 5-s busy
+// timeout; one that does not get the lock throws RunStoreBusyError and the recorder writes it later
+// (recorder.ts). A heartbeat that does not get the lock is skipped.
+//
+// A run the repair closed as interrupted while its process was in fact alive (a loop that stalled,
+// a machine that slept past the lease) is taken back by that process: its next step or end, from
+// the instance the run's detail names, reopens it (`running` again, the interruption kept in
+// `detail_json`), and the run then ends normally. A run closed for any other reason stays closed.
+//
 // The store knows nothing of the Shopify Global Catalog. Callers must not put Catalog-derived
 // content into a run (S§5.3: nothing derived from the Catalog is persisted); unit P2-6c owns that
 // rule. Every step payload is bounded (PAYLOAD_LIMIT_BYTES) here as well as in the recorder, so no
@@ -20,6 +30,7 @@ import {
   type RunQuery,
   type RunReader,
   type RunStore,
+  RunStoreBusyError,
   type StoredRun,
 } from '@agentic-dasher/agent';
 import { type Database, schema } from '@agentic-dasher/db';
@@ -28,7 +39,7 @@ import { RunRecord, RunStep } from '@agentic-dasher/shared';
 import { and, asc, desc, eq, inArray, lt, or, type SQL, sql } from 'drizzle-orm';
 import { immediate } from '../scheduler/store.ts';
 import { iso, type Now, nodeTimers, type Timers } from '../scheduler/time.ts';
-import { RUN_HEARTBEAT_MS, type RunsProcess, THIS_PROCESS } from './process.ts';
+import { INTERRUPTED, RUN_HEARTBEAT_MS, type RunsProcess, THIS_PROCESS } from './process.ts';
 
 const { run, runStep } = schema;
 type RunRow = typeof run.$inferSelect;
@@ -39,7 +50,53 @@ type Usage = Pick<RunRecord, Exclude<keyof RunProgress, 'turns' | 'budgetHits' |
 export interface RunDetail {
   readonly instance?: string;
   readonly heartbeatAt?: string;
+  /** Why the repair closed the run (INTERRUPTED). */
   readonly error?: string;
+  /** Set by the repair: why the run's totals are null. */
+  readonly totals?: string;
+  /** A run the repair closed and its own process took back: when each happened. */
+  readonly interrupted?: { readonly closedAt: string | null; readonly reopenedAt: string };
+}
+
+/** How long a run-record write waits for the database's write lock. */
+export const RUN_LOCK_WAIT_MS = 250;
+
+function isBusy(error: unknown): boolean {
+  for (let e: unknown = error; e instanceof Error; e = e.cause) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === 'string' && code.startsWith('SQLITE_BUSY')) return true;
+  }
+  return false;
+}
+
+/**
+ * Runs `fn` in a BEGIN IMMEDIATE transaction that waits at most RUN_LOCK_WAIT_MS for the write
+ * lock. How: the connection's busy timeout (5,000 ms, set in packages/db open.ts) is read with
+ * `PRAGMA busy_timeout`, set to RUN_LOCK_WAIT_MS, and set back to what was read in a `finally`.
+ * Reading, lowering, the transaction and restoring are one synchronous block (better-sqlite3 is
+ * synchronous), so no other code can use the connection while its timeout is lowered. A lock not
+ * obtained in time is a RunStoreBusyError: nothing was written.
+ */
+export function briefly<T>(db: Database, fn: () => T): T {
+  const row = db.orm.get<{ timeout: number }>(sql`pragma busy_timeout`);
+  const before = row?.timeout;
+  if (!(typeof before === 'number' && Number.isSafeInteger(before) && before >= 0)) {
+    throw new Error('SqliteRunStore: the connection has no busy timeout to restore');
+  }
+  db.exec(`PRAGMA busy_timeout = ${RUN_LOCK_WAIT_MS}`);
+  try {
+    return immediate(db, fn);
+  } catch (error) {
+    if (isBusy(error)) {
+      throw new RunStoreBusyError(
+        `the database was locked for more than ${RUN_LOCK_WAIT_MS} ms; nothing was written`,
+        { cause: error },
+      );
+    }
+    throw error;
+  } finally {
+    db.exec(`PRAGMA busy_timeout = ${before}`);
+  }
 }
 
 export interface SqliteRunStoreOptions {
@@ -224,7 +281,7 @@ export class SqliteRunStore implements RunStore, RunReader {
       throw new Error('SqliteRunStore: a run is inserted as it starts, running');
     }
     const detail: RunDetail = { instance: this.#process.id, heartbeatAt: iso(this.#now()) };
-    const id = immediate(this.#db, () => {
+    const id = briefly(this.#db, () => {
       const row = this.#db.orm
         .insert(run)
         .values({
@@ -251,8 +308,8 @@ export class SqliteRunStore implements RunStore, RunReader {
   }
 
   insertStep(runId: number, step: NewStep, progress: RunProgress): void {
-    immediate(this.#db, () => {
-      const row = this.#runningRow(runId);
+    briefly(this.#db, () => {
+      const row = this.#writableRow(runId);
       this.#db.orm
         .insert(runStep)
         .values(stepColumns(runId, row.profileId, step))
@@ -266,45 +323,68 @@ export class SqliteRunStore implements RunStore, RunReader {
   }
 
   endRun(runId: number, end: RunEnd): void {
+    briefly(this.#db, () => {
+      const row = this.#writableRow(runId);
+      // A run its process took back keeps the note of its interruption; otherwise no detail.
+      const interrupted = (row.detail as RunDetail | null)?.interrupted;
+      this.#db.orm
+        .update(run)
+        .set({
+          status: end.status,
+          endedAt: end.endedAt,
+          ...progressColumns(end),
+          detail: interrupted === undefined ? null : { interrupted },
+        })
+        .where(and(eq(run.id, runId), eq(run.status, 'running')))
+        .run();
+    });
+    this.#forget(runId);
+  }
+
+  /**
+   * The recorder gave the run up after a store failure: nothing will write or end it. It is no
+   * longer kept alive, and the repair closes it at once (repair.ts).
+   */
+  release(runId: number): void {
+    this.#forget(runId);
+    this.#process.released.add(runId);
+  }
+
+  /**
+   * Stamps the heartbeat on every run this store has open. Skipped when the lock is not free within
+   * RUN_LOCK_WAIT_MS: the next one, RUN_HEARTBEAT_MS later, tries again.
+   */
+  heartbeat(): void {
+    const ids = [...this.#mine];
+    if (ids.length === 0) return;
     try {
-      immediate(this.#db, () => {
-        this.#runningRow(runId);
+      briefly(this.#db, () => {
         this.#db.orm
           .update(run)
-          .set({ status: end.status, endedAt: end.endedAt, ...progressColumns(end), detail: null })
-          .where(and(eq(run.id, runId), eq(run.status, 'running')))
+          .set({
+            detail: sql`json_set(coalesce(${run.detail}, '{}'), '$.heartbeatAt', ${iso(this.#now())})`,
+          })
+          .where(and(inArray(run.id, ids), eq(run.status, 'running')))
           .run();
       });
-    } finally {
-      this.release(runId);
+    } catch (error) {
+      if (error instanceof RunStoreBusyError) return;
+      throw error;
     }
   }
 
-  release(runId: number): void {
+  /** Stops the heartbeat and stops holding every open run (shutdown): their leases run out. */
+  close(): void {
+    for (const id of [...this.#mine]) this.#forget(id);
+  }
+
+  #forget(runId: number): void {
     this.#mine.delete(runId);
-    this.#process.openOn(this.#db).delete(runId);
+    this.#process.open.delete(runId);
     if (this.#mine.size === 0 && this.#timer !== null) {
       this.#timers.clearTimeout(this.#timer);
       this.#timer = null;
     }
-  }
-
-  /** Stamps the heartbeat on every run this store has open. */
-  heartbeat(): void {
-    const ids = [...this.#mine];
-    if (ids.length === 0) return;
-    this.#db.orm
-      .update(run)
-      .set({
-        detail: sql`json_set(coalesce(${run.detail}, '{}'), '$.heartbeatAt', ${iso(this.#now())})`,
-      })
-      .where(and(inArray(run.id, ids), eq(run.status, 'running')))
-      .run();
-  }
-
-  /** Stops the heartbeat and lets every open run go (shutdown). */
-  close(): void {
-    for (const id of [...this.#mine]) this.release(id);
   }
 
   getRun(runId: number): StoredRun | null {
@@ -352,13 +432,35 @@ export class SqliteRunStore implements RunStore, RunReader {
     return { runs, next };
   }
 
-  #runningRow(runId: number): RunRow {
+  /**
+   * The run's row, to write to: running, or closed by the repair as interrupted while this process
+   * (the instance its detail names) was alive, which reopens it. Anything else is refused.
+   */
+  #writableRow(runId: number): RunRow {
     const row = this.#db.orm.select().from(run).where(eq(run.id, runId)).get();
     if (row === undefined) throw new Error(`SqliteRunStore: no run ${runId}`);
-    if (row.status !== 'running') {
-      throw new Error(`SqliteRunStore: run ${runId} is ${row.status}, not running`);
+    if (row.status === 'running') return row;
+    const detail = (row.detail ?? {}) as RunDetail;
+    if (
+      row.status === 'failed' &&
+      detail.error === INTERRUPTED &&
+      detail.instance === this.#process.id
+    ) {
+      const at = iso(this.#now());
+      const reopened: RunDetail = {
+        instance: this.#process.id,
+        heartbeatAt: at,
+        interrupted: { closedAt: row.endedAt, reopenedAt: at },
+      };
+      this.#db.orm
+        .update(run)
+        .set({ status: 'running', endedAt: null, detail: { ...reopened } })
+        .where(eq(run.id, runId))
+        .run();
+      this.#open(runId);
+      return { ...row, status: 'running', endedAt: null, detail: { ...reopened } };
     }
-    return row;
+    throw new Error(`SqliteRunStore: run ${runId} is ${row.status}, not running`);
   }
 
   #beat(row: RunRow): Record<string, unknown> {
@@ -367,7 +469,7 @@ export class SqliteRunStore implements RunStore, RunReader {
 
   #open(runId: number): void {
     this.#mine.add(runId);
-    this.#process.openOn(this.#db).add(runId);
+    this.#process.open.add(runId);
     this.#arm();
   }
 

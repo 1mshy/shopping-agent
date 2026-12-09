@@ -3,22 +3,28 @@
 // every tool either answered from the record or run live. No endpoint is called. The replay fails
 // loudly, naming the step, wherever the run now differs from the one stored.
 //
-//   const result = await replayAgent(stored, options, { tools: 'recorded' });
+//   const result = await replayAgent(stored, options, { secrets: [key], tools: 'recorded' });
 //
-// What is compared, step by step (the step's index is in every mismatch):
+// What is compared (a mismatch names the step's index, or the run, and the JSON path):
+// - the run: its type and its four budgets (maxTurns, deadlineMs, maxInputTokens, maxSpend);
 // - the order of steps: each step the harness starts must be the stored step of that index, of the
 //   same kind (model call or tool call), and every stored step must be replayed;
-// - a model call's request, every field of it (system text, messages, tools, tool choice, output
-//   schema, effort, output cap, cache flag), as JSON, on every attempt; not its deadline (an
-//   instant) and not its AbortSignal;
+// - a model call's request on every attempt, as JSON, every field: system, messages, tools,
+//   toolChoice, output, effort, maxOutputTokens, cachePrefix;
 // - a model call's prompt version, endpoint role, wire and requested model, and how many attempts
 //   it made, each a reply or a failure of the same kind as recorded;
 // - a tool call's tool name, call id, raw arguments, whether it ran, its refusal, its result and
 //   whether that was an error;
 // - when the run ends (`check`): its status, turns, usage, cost and budget hits.
-// Ignored: every time (event and attempt instants, deadlines, durations) and the AbortSignal. The
-// replayed replies are the recorded ones, timing fields included, so they compare equal anyway.
+// Not compared: instants (of events, attempts and steps, and durations), the request's
+// `deadlineAt`, and its AbortSignal. The replayed replies are the recorded ones, timing included.
+//
+// The stored run was scrubbed of the endpoint keys by the recorder (recorder.ts). The replay takes
+// the same `secrets` and scrubs what the run now does the same way before comparing, so a run whose
+// input held a key replays unchanged, and no mismatch carries a key: its message shows the step,
+// the path and a preview of each side of at most 200 characters, cut on a code-point boundary.
 import {
+  type EndpointKey,
   type JsonValue,
   type WireAdapter,
   type WireEndpoint,
@@ -29,7 +35,7 @@ import {
   wireFailure,
 } from '@agentic-dasher/llm';
 import type { LlmWire, RunStep } from '@agentic-dasher/shared';
-import { isTruncatedPayload } from '../record/payload.ts';
+import { isTruncatedPayload, scrubJson } from '../record/payload.ts';
 import type { StoredRun } from '../record/store.ts';
 import type { RunEvent } from '../run/events.ts';
 import { type AgentOptions, type AgentResult, runAgent } from '../run/loop.ts';
@@ -38,6 +44,8 @@ import { cutText } from '../run/text.ts';
 import type { Tool, ToolContext, ToolOutput } from '../run/tools.ts';
 
 export interface ReplayOptions {
+  /** The keys the recorder scrubbed (required, as for the recorder; `[]` for a keyless endpoint). */
+  readonly secrets: readonly (EndpointKey | null)[];
   /** `recorded` (default): a tool call gets its recorded result. `live`: the tools run. */
   readonly tools?: 'recorded' | 'live';
   /**
@@ -49,7 +57,11 @@ export interface ReplayOptions {
   readonly recordedTiming?: boolean;
 }
 
-/** A stored run that cannot be replayed: still running, or a step's payload trimmed or truncated. */
+/**
+ * A stored run that cannot be replayed, refused before anything is replayed: still running, ended
+ * by someone other than the harness (interrupted), with a step missing, or with a step's payload
+ * trimmed or truncated.
+ */
 export class ReplayUnavailableError extends Error {
   override name = 'ReplayUnavailableError';
 }
@@ -61,11 +73,13 @@ export class ReplayMismatchError extends Error {
   readonly stepIndex: number | null;
   /** What differs, as a JSON path into the compared value. */
   readonly path: string;
+  /** The two sides, already scrubbed of the replay's secrets. */
   readonly expected: unknown;
   readonly actual: unknown;
 
   constructor(stepIndex: number | null, path: string, expected: unknown, actual: unknown) {
     const where = stepIndex === null ? 'the run' : `step ${stepIndex}`;
+    // cutText cuts on a code-point boundary and leaves the text well-formed.
     const show = (v: unknown) => cutText(JSON.stringify(v) ?? String(v), 200);
     super(
       `replay differs at ${where}, ${path}: recorded ${show(expected)}, replayed ${show(actual)}`,
@@ -168,17 +182,30 @@ export class Replay {
   readonly #seen = new Set<number>();
   readonly #mode: 'recorded' | 'live';
   readonly #timing: boolean;
+  readonly #keys: readonly EndpointKey[];
+  readonly #firstWire: LlmWire;
   #current: { readonly chat: ChatRecording; attempt: number } | null = null;
   #mismatch: ReplayMismatchError | null = null;
   /** Answers the run's model calls from the record. */
   readonly adapter: WireAdapter;
 
-  constructor(stored: StoredRun, options: ReplayOptions = {}) {
+  constructor(stored: StoredRun, options: ReplayOptions) {
     this.#record = stored.record;
     this.#mode = options.tools ?? 'recorded';
     this.#timing = options.recordedTiming ?? false;
+    this.#keys = options.secrets.filter((k): k is EndpointKey => k !== null);
+    const id = stored.record.id;
     if (stored.record.status === 'running') {
-      throw new ReplayUnavailableError(`run ${stored.record.id} has not ended`);
+      throw new ReplayUnavailableError(`run ${id} has not ended`);
+    }
+    if (stored.endReason !== null) {
+      throw new ReplayUnavailableError(
+        `run ${id} was not ended by the harness: ${stored.endReason}`,
+      );
+    }
+    const indexes = new Set(stored.steps.map((s) => s.index));
+    for (let i = 0; i < stored.steps.length; i++) {
+      if (!indexes.has(i)) throw new ReplayUnavailableError(`run ${id}: step ${i} is missing`);
     }
     let wire: LlmWire | null = null;
     for (const step of stored.steps) {
@@ -203,8 +230,13 @@ export class Replay {
         this.#tools.push({ step, payload: payload as unknown as ToolPayload, used: false });
       }
     }
+    this.#firstWire = wire ?? 'chat_completions';
+    const replay = this;
     this.adapter = {
-      wire: wire ?? 'chat_completions',
+      /** The wire of the model-call step under way (a run may call endpoints on several wires). */
+      get wire(): LlmWire {
+        return replay.#wire();
+      },
       call: (endpoint, request) => this.#call(endpoint, request),
     };
   }
@@ -233,6 +265,9 @@ export class Replay {
   readonly onEvent = (event: RunEvent): void => {
     if (this.#mismatch !== null) return;
     switch (event.type) {
+      case 'run_started':
+        this.#runStarted(event);
+        return;
       case 'step_started': {
         const step = this.#steps.get(event.index);
         if (step === undefined) {
@@ -292,7 +327,28 @@ export class Replay {
   }
 
   #fail(stepIndex: number | null, path: string, expected: unknown, actual: unknown): void {
-    this.#mismatch ??= new ReplayMismatchError(stepIndex, path, expected, actual);
+    const clean = (v: unknown) => (v === undefined ? v : scrubJson(toJson(v), this.#keys));
+    this.#mismatch ??= new ReplayMismatchError(stepIndex, path, clean(expected), clean(actual));
+  }
+
+  /** What the run now does, as JSON scrubbed the way the recorder scrubbed what it stored. */
+  #scrubbed(value: unknown): JsonValue {
+    return scrubJson(toJson(value), this.#keys);
+  }
+
+  #wire(): LlmWire {
+    const current = this.#current;
+    return current === null
+      ? this.#firstWire
+      : (current.chat.step['gen_ai.provider.name'] as LlmWire);
+  }
+
+  /** The run's type and budgets against the record's. */
+  #runStarted(event: Extract<RunEvent, { type: 'run_started' }>): void {
+    const expected = { type: this.#record.type, budget: this.#record.budget };
+    const actual = this.#scrubbed({ type: event.runType, budget: event.budget });
+    const d = firstDifference(expected, actual, '$.run');
+    if (d !== null) this.#fail(null, d.path, d.expected, d.actual);
   }
 
   async #call(_endpoint: WireEndpoint, request: WireRequest): Promise<WireResult> {
@@ -309,7 +365,7 @@ export class Replay {
     }
     const { signal: _signal, deadlineAt, ...rest } = request;
     const { deadlineAt: _recorded, ...expected } = asObject(chat.request) ?? {};
-    const d = firstDifference(expected, toJson(rest), '$.request');
+    const d = firstDifference(expected, this.#scrubbed(rest), '$.request');
     if (d !== null) {
       this.#fail(index, d.path, d.expected, d.actual);
       return this.#stopped();
@@ -371,13 +427,13 @@ export class Replay {
       requestModel: s['gen_ai.request.model'],
       attempts: chat.attempts.map((a) => a.failure?.kind ?? 'reply'),
     };
-    const actual = {
+    const actual = this.#scrubbed({
       promptVersion: event.promptVersion,
       role: event.role,
       wire: event.wire,
       requestModel: cutText(event.requestModel, 200),
       attempts: event.attempts.map((a) => a.failure?.kind ?? 'reply'),
-    };
+    });
     const d = firstDifference(expected, actual);
     if (d !== null) this.#fail(event.index, d.path, d.expected, d.actual);
   }
@@ -399,7 +455,7 @@ export class Replay {
       content: p.content,
       isError: p.isError,
     };
-    const actual = toJson({
+    const actual = this.#scrubbed({
       name: event.name,
       callId: bounded(event.callId, 200),
       arguments: event.rawArguments,
@@ -414,7 +470,7 @@ export class Replay {
 }
 
 /** A replay of a stored run; see `Replay`. Throws ReplayUnavailableError for a run it cannot. */
-export function createReplay(stored: StoredRun, options: ReplayOptions = {}): Replay {
+export function createReplay(stored: StoredRun, options: ReplayOptions): Replay {
   return new Replay(stored, options);
 }
 
@@ -426,7 +482,7 @@ export function createReplay(stored: StoredRun, options: ReplayOptions = {}): Re
 export async function replayAgent<F>(
   stored: StoredRun,
   options: AgentOptions<F>,
-  replayOptions: ReplayOptions = {},
+  replayOptions: ReplayOptions,
 ): Promise<AgentResult<F>> {
   const replay = createReplay(stored, replayOptions);
   const outer = options.onEvent;

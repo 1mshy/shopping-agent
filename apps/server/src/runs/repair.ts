@@ -1,39 +1,64 @@
 // Closes harness runs a dead process left `running` (S§4.4 `run`), as the scheduler ends a dead
-// process's `job_run` (scheduler.ts `#recoverAtBoot`): `failed`, with a reason that says so, keeping
-// what the run had written (its steps and their totals). Run by the run-records job (job.ts) at
-// every boot and on its cadence.
+// process's `job_run` (scheduler.ts `#recoverAtBoot`). Run by the run-records job (job.ts) at every
+// boot and on its cadence.
 //
-// A running run is abandoned when no store of this process holds it open and either
-// - its detail names this process: this process stopped writing it (a recorder whose store failed
-//   releases the run, recorder.ts), so nothing will end it; or
-// - it names another process (or none, a row from before 0011) whose heartbeat is older than the
-//   lease, or missing: that process is gone, or has not stamped for RUN_LEASE_MS.
-// A run another process holds with a fresh heartbeat is left to it; the caller may look again once
-// its lease has run out.
+// The rule. A run that is `running` is abandoned, and closed, when either
+// - its own recorder released it after a store failure (`release`, recorder.ts) in this process:
+//   nothing will write or end it, so it is closed at once; or
+// - its lease has run out, whatever instance it names: its heartbeat is RUN_LEASE_MS old or more,
+//   or missing (a row from before 0011). A lease never ends later than now plus RUN_LEASE_MS, so a
+//   heartbeat in the future (a clock stepped back) cannot hold a run for ever; and a run whose
+//   heartbeat is unchanged since a pass at least a lease ago (`seen`) is abandoned too, which is
+//   how such a run is closed.
+// A run a store of this process holds open is live, whatever its heartbeat says (this process is
+// running the repair). That a run is not in this process's open set is never by itself a reason to
+// close it: another connection, or another process, may be recording it.
+//
+// A closed run is `failed`, ends no earlier than it started or than its last step ended, keeps its
+// steps (each with its own usage and cost) and its turns, and has its totals set to unknown: cost
+// `none`, null amount and currency, every usage count null, no spend hit. A model call may have been
+// in flight, and billed, when the run was cut, so its steps no longer add up to what it cost. Its
+// `detail_json` says so, with the reason and the instance it named; that instance may still take
+// the run back on its next write (store.ts).
 import { type Database, schema } from '@agentic-dasher/db';
 import { eq, sql } from 'drizzle-orm';
 import { immediate } from '../scheduler/store.ts';
 import { iso, ms } from '../scheduler/time.ts';
-import { RUN_LEASE_MS, type RunsProcess, THIS_PROCESS } from './process.ts';
+import { INTERRUPTED, RUN_LEASE_MS, type RunsProcess, THIS_PROCESS } from './process.ts';
 import type { RunDetail } from './store.ts';
+
+export { INTERRUPTED };
 
 const { run, runStep } = schema;
 
-/** The reason a closed run carries. */
-export const INTERRUPTED = 'interrupted: the process recording it stopped before the run ended';
+/** What `detail_json.totals` says of a closed run. */
+export const TOTALS_UNKNOWN =
+  'unknown: the run was interrupted, and a model call may have been in flight and billed';
 
 export interface RepairOptions {
   readonly db: Database;
   readonly now: () => number;
   readonly process?: RunsProcess;
   readonly leaseMs?: number;
+  /**
+   * Heartbeats seen by an earlier pass at least a lease ago, by run id: a run whose heartbeat is
+   * still the one seen is abandoned, whatever the heartbeat's instant.
+   */
+  readonly seen?: ReadonlyMap<number, string | null>;
+}
+
+/** A run left to its process for now, with the heartbeat seen and when its lease runs out. */
+export interface HeldRun {
+  readonly id: number;
+  readonly heartbeatAt: string | null;
+  readonly leaseEndsAt: number;
 }
 
 export interface RepairResult {
   /** The runs closed `failed`, by id. */
   readonly closed: readonly number[];
-  /** Runs another live process may still hold, with the instant their lease runs out. */
-  readonly held: readonly { readonly id: number; readonly leaseEndsAt: number }[];
+  /** Runs whose lease has not run out. */
+  readonly held: readonly HeldRun[];
 }
 
 /** Closes every abandoned run in one transaction. */
@@ -41,36 +66,56 @@ export function closeAbandonedRuns(options: RepairOptions): RepairResult {
   const { db } = options;
   const process = options.process ?? THIS_PROCESS;
   const leaseMs = options.leaseMs ?? RUN_LEASE_MS;
-  const open = process.openOn(db);
   const closed: number[] = [];
-  const held: { id: number; leaseEndsAt: number }[] = [];
+  const held: HeldRun[] = [];
   immediate(db, () => {
     const nowMs = options.now();
     const running = db.orm.select().from(run).where(eq(run.status, 'running')).all();
     for (const row of running) {
-      if (open.has(row.id)) continue;
       const detail = (row.detail ?? {}) as RunDetail;
-      if (detail.instance !== process.id) {
-        const beat = typeof detail.heartbeatAt === 'string' ? ms(detail.heartbeatAt) : Number.NaN;
-        const leaseEndsAt = beat + leaseMs;
-        if (leaseEndsAt > nowMs) {
-          held.push({ id: row.id, leaseEndsAt });
+      const beat = typeof detail.heartbeatAt === 'string' ? detail.heartbeatAt : null;
+      if (!process.released.has(row.id)) {
+        if (process.open.has(row.id)) continue;
+        const unchanged = options.seen?.has(row.id) === true && options.seen.get(row.id) === beat;
+        const leaseEndsAt = Math.min(
+          (beat === null ? Number.NaN : ms(beat)) + leaseMs,
+          nowMs + leaseMs,
+        );
+        if (!unchanged && leaseEndsAt > nowMs) {
+          held.push({ id: row.id, heartbeatAt: beat, leaseEndsAt });
           continue;
         }
       }
-      // It ends no earlier than it started or than its last step ended.
       const last = db.orm
         .select({ endedAt: sql<string | null>`max(${runStep.endedAt})` })
         .from(runStep)
         .where(eq(runStep.runId, row.id))
         .get();
       const endedMs = Math.max(nowMs, ms(row.startedAt), last?.endedAt ? ms(last.endedAt) : 0);
-      const reason: RunDetail = { error: INTERRUPTED };
+      const reason: RunDetail = {
+        error: INTERRUPTED,
+        ...(typeof detail.instance === 'string' ? { instance: detail.instance } : {}),
+        totals: TOTALS_UNKNOWN,
+      };
       db.orm
         .update(run)
-        .set({ status: 'failed', endedAt: iso(endedMs), detail: { ...reason } })
+        .set({
+          status: 'failed',
+          endedAt: iso(endedMs),
+          costSource: 'none',
+          costNanos: null,
+          costCurrency: null,
+          inputTokens: null,
+          cacheReadInputTokens: null,
+          cacheWriteInputTokens: null,
+          outputTokens: null,
+          reasoningOutputTokens: null,
+          budgetHits: row.budgetHits.filter((h) => h !== 'spend'),
+          detail: { ...reason },
+        })
         .where(eq(run.id, row.id))
         .run();
+      process.released.delete(row.id);
       closed.push(row.id);
     }
   });

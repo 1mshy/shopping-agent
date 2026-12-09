@@ -44,12 +44,15 @@ const options = (patch: Partial<AgentOptions<string>> = {}) =>
 
 async function recorded(): Promise<{ result: AgentResult<string>; stored: StoredRun }> {
   const store = new MemoryRunStore();
-  const recorder = recordRun({ store, profileId: 1 });
+  const recorder = recordRun({ store, profileId: 1, secrets: [] });
   const result = await drive(runAgent(options({ onEvent: recorder.onEvent })));
   const stored = store.getRun(recorder.runId ?? 0);
   if (stored === null) throw new Error('the run was not stored');
   return { result, stored };
 }
+
+/** The endpoints of these runs have no key. */
+const NO_KEYS = { secrets: [] };
 
 /** The replay's endpoint has no script: a model call that reaches it fails the test. */
 const noEndpoint = () => endpointFor(new FakeAdapter([]));
@@ -71,7 +74,7 @@ describe('stored-run replay', () => {
 
     for (const tools of ['recorded', 'live'] as const) {
       const replayed = await drive(
-        replayAgent(stored, options({ endpoint: noEndpoint() }), { tools }),
+        replayAgent(stored, options({ endpoint: noEndpoint() }), { tools, secrets: [] }),
       );
       expect(eventsModuloTime(replayed.events), tools).toEqual(eventsModuloTime(result.events));
       expect(replayed.outcome, tools).toEqual(result.outcome);
@@ -102,16 +105,18 @@ describe('stored-run replay', () => {
         return `echo:${text}`;
       },
     });
-    await drive(replayAgent(stored, options({ endpoint: noEndpoint(), tools: [spy] })));
+    await drive(replayAgent(stored, options({ endpoint: noEndpoint(), tools: [spy] }), NO_KEYS));
     expect(ran).toEqual([]);
   });
 
   it('fails at step 0 when the prompt version changed', async () => {
     const { stored } = await recorded();
     const error = await drive(
-      replayAgent(stored, options({ endpoint: noEndpoint(), promptVersion: 'chat-2' })).catch(
-        (e: unknown) => e,
-      ),
+      replayAgent(
+        stored,
+        options({ endpoint: noEndpoint(), promptVersion: 'chat-2' }),
+        NO_KEYS,
+      ).catch((e: unknown) => e),
     );
     expect(error).toBeInstanceOf(ReplayMismatchError);
     expect(error).toMatchObject({
@@ -128,6 +133,7 @@ describe('stored-run replay', () => {
       replayAgent(
         stored,
         options({ endpoint: noEndpoint(), system: [{ text: 'You help people shop!' }] }),
+        NO_KEYS,
       ).catch((e: unknown) => e),
     );
     expect(error).toMatchObject({ stepIndex: 0, path: '$.request.system[0].text' });
@@ -152,6 +158,7 @@ describe('stored-run replay', () => {
     const error = await drive(
       replayAgent(stored, options({ endpoint: noEndpoint(), tools: [shout] }), {
         tools: 'live',
+        secrets: [],
       }).catch((e: unknown) => e),
     );
     // Step 3 is the second tool call (echo b); step 1 (echo a) still matches.
@@ -172,6 +179,7 @@ describe('stored-run replay', () => {
           endpoint: noEndpoint(),
           retry: { maxAttempts: 1, baseDelayMs: 1000, maxDelayMs: 10_000 },
         }),
+        NO_KEYS,
       ).catch((e: unknown) => e),
     );
     // With one attempt the retried call now fails where the recording retried it.
@@ -184,25 +192,27 @@ describe('stored-run replay', () => {
       ...stored,
       steps: stored.steps.map((s, i) => (i === 2 ? { ...s, payload: null } : s)),
     };
-    expect(() => createReplay(trimmed)).toThrow(ReplayUnavailableError);
-    expect(() => createReplay(trimmed)).toThrow(/step 2's payload was trimmed/);
+    expect(() => createReplay(trimmed, { secrets: [] })).toThrow(ReplayUnavailableError);
+    expect(() => createReplay(trimmed, { secrets: [] })).toThrow(/step 2's payload was trimmed/);
     const truncated = {
       ...stored,
       steps: stored.steps.map((s, i) =>
         i === 1 ? { ...s, payload: { truncated: true, bytes: 9, limit: 8, head: '' } } : s,
       ),
     };
-    expect(() => createReplay(truncated)).toThrow(/step 1's payload was truncated/);
+    expect(() => createReplay(truncated, { secrets: [] })).toThrow(
+      /step 1's payload was truncated/,
+    );
     const running = {
       ...stored,
       record: { ...stored.record, status: 'running' as const, endedAt: null },
     };
-    expect(() => createReplay(running)).toThrow(/has not ended/);
+    expect(() => createReplay(running, { secrets: [] })).toThrow(/has not ended/);
   });
 
   it('replays a run whose path depended on time, with the recorded timing', async () => {
     const store = new MemoryRunStore();
-    const recorder = recordRun({ store, profileId: 1 });
+    const recorder = recordRun({ store, profileId: 1, secrets: [] });
     // The first call runs into the deadline normal calls work to (10 s less the 2-s final slice):
     // a forced finish on the deadline, and the final call answers.
     const timed = (
@@ -218,11 +228,13 @@ describe('stored-run replay', () => {
     const stored = store.getRun(recorder.runId ?? 0) as StoredRun;
 
     const replayed = await drive(
-      replayAgent(stored, timed(noEndpoint()), { recordedTiming: true }),
+      replayAgent(stored, timed(noEndpoint()), { recordedTiming: true, secrets: [] }),
     );
     expect(eventsModuloTime(replayed.events)).toEqual(eventsModuloTime(result.events));
     // Without the timing the timeout comes back at once, before any deadline: another path.
-    const error = await drive(replayAgent(stored, timed(noEndpoint())).catch((e: unknown) => e));
+    const error = await drive(
+      replayAgent(stored, timed(noEndpoint()), NO_KEYS).catch((e: unknown) => e),
+    );
     expect(error).toBeInstanceOf(ReplayMismatchError);
   });
 });

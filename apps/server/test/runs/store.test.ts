@@ -436,7 +436,7 @@ describe('reading runs back', () => {
     const { result, runId } = await recordInto(store, script, make);
     expect(result.outcome).toMatchObject({ kind: 'answer', forced: true });
     const stored = store.getRun(runId) as StoredRun;
-    const replayed = await drive(replayAgent(stored, make(new FakeAdapter([]))));
+    const replayed = await drive(replayAgent(stored, make(new FakeAdapter([])), { secrets: [] }));
     expect(eventsModuloTime(replayed.events)).toEqual(eventsModuloTime(result.events));
     expect(replayed.outcome).toEqual(result.outcome);
     for (const k of ['status', 'turns', 'usage', 'cost', 'budgetHits'] as const) {
@@ -448,7 +448,7 @@ describe('reading runs back', () => {
 describe('while a run is recorded', () => {
   it('carries this process and a heartbeat, stamped every 5 s, cleared at the end', async () => {
     // Not driven: the test moves the clock itself.
-    const recorder = recordRun({ store, profileId: 1 });
+    const recorder = recordRun({ store, profileId: 1, secrets: [] });
     const fake = new FakeAdapter([{ reply: fakeReply('slow'), delayMs: 12_000 }]);
     const pending = runAgent({ ...agentOptions(endpointFor(fake)), onEvent: recorder.onEvent });
     await vi.advanceTimersByTimeAsync(1);
@@ -462,7 +462,7 @@ describe('while a run is recorded', () => {
     });
     await drive(pending);
     expect(runRows(db)[0]).toMatchObject({ status: 'completed', detail: null });
-    expect(store.process.openOn(db).size).toBe(0);
+    expect(store.process.open.size).toBe(0);
   });
 
   it('refuses a step or an end once the run is no longer running', () => {

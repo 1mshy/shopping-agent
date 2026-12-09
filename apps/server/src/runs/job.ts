@@ -40,12 +40,14 @@ export interface RunRecordsDetail {
 export function runRecordsJob(options: RunRecordsJobOptions): JobDefinition {
   const { db, now, cron = '7 * * * *', deadlineMs = 10 * 60_000 } = options;
   const timers = options.timers ?? nodeTimers;
-  const repair = () =>
+  const lease = options.leaseMs ?? RUN_LEASE_MS;
+  const repair = (seen?: ReadonlyMap<number, string | null>) =>
     closeAbandonedRuns({
       db,
       now,
+      leaseMs: lease,
       ...(options.process ? { process: options.process } : {}),
-      ...(options.leaseMs ? { leaseMs: options.leaseMs } : {}),
+      ...(seen ? { seen } : {}),
     });
   return {
     name: RUN_RECORDS_JOB_NAME,
@@ -70,12 +72,14 @@ export function runRecordsJob(options: RunRecordsJobOptions): JobDefinition {
       });
       report(trim);
       // A run whose heartbeat was fresh may belong to a process that has just died (a restart):
-      // once the last such lease has run out, look again.
+      // once the last such lease has run out (at most one lease from the first pass), look again,
+      // once. A run whose heartbeat has not moved since is abandoned (a dead process, or one whose
+      // heartbeat was in the future); one stamped since is left for the next hourly pass.
       if (first.held.length > 0) {
-        const until = Math.max(...first.held.map((h) => h.leaseEndsAt));
-        const lease = options.leaseMs ?? RUN_LEASE_MS;
+        const until = Math.min(Math.max(...first.held.map((h) => h.leaseEndsAt)), now() + lease);
         await sleepUntil(now, timers, until, lease, context.signal);
-        report({ closedRuns: detail.closedRuns + repair().closed.length });
+        const seen = new Map(first.held.map((h) => [h.id, h.heartbeatAt]));
+        report({ closedRuns: detail.closedRuns + repair(seen).closed.length });
       }
       return { ...detail };
     },

@@ -224,7 +224,9 @@ describe('a run its process left running', () => {
     clock.ms = Date.parse(lastBeat) + RUN_LEASE_MS - 1;
     expect(closeAbandonedRuns({ db, now: clock.now, process: me })).toEqual({
       closed: [],
-      held: [{ id: runId, leaseEndsAt: Date.parse(lastBeat) + RUN_LEASE_MS }],
+      held: [
+        { id: runId, heartbeatAt: lastBeat, leaseEndsAt: Date.parse(lastBeat) + RUN_LEASE_MS },
+      ],
     });
     clock.ms += 1;
     expect(closeAbandonedRuns({ db, now: clock.now, process: me }).closed).toEqual([runId]);
@@ -232,12 +234,12 @@ describe('a run its process left running', () => {
       status: 'failed',
       endedAt: iso(clock.ms),
       turns: 2,
-      detail: { error: INTERRUPTED },
+      detail: { error: INTERRUPTED, instance: 'dead' },
     });
     expect(stepRows(db)).toEqual(beforeSteps);
     expect(dead.getRun(runId)?.endReason).toBe(INTERRUPTED);
-    // A step the dead store still tried to write is refused.
-    expect(() => dead.insertStep(runId, toolStep(4), ZERO_PROGRESS)).toThrow(/not running/);
+    // A step another process tries to write is refused (its own may take the run back: store.ts).
+    expect(() => storeOf(me).insertStep(runId, toolStep(4), ZERO_PROGRESS)).toThrow(/not running/);
   });
 
   it('ends no earlier than its last step', () => {

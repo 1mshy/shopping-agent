@@ -14,7 +14,10 @@ import type { RunRecord, RunStatus, RunStep, RunType } from '@agentic-dasher/sha
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type UsageKey = (typeof USAGE_KEYS)[number];
 
-/** A run as it starts: status `running`, no end, zero totals. The store gives it its id. */
+/**
+ * A run as it starts: status `running`, no end, no turn, and totals not known yet (cost `none`,
+ * usage null: nothing has been counted, which is not zero). The store gives it its id.
+ */
 export type NewRun = Omit<RunRecord, 'id'>;
 
 /** An ended step. The store gives it its id, and its run's id and profile. */
@@ -30,14 +33,26 @@ export interface RunEnd extends RunProgress {
 }
 
 /**
+ * A write that did not get the store's lock in time and wrote nothing: the same write can be tried
+ * again. The recorder keeps such writes and tries them again later (recorder.ts); any other error
+ * is final.
+ */
+export class RunStoreBusyError extends Error {
+  override name = 'RunStoreBusyError';
+}
+
+/**
  * Writes one run incrementally. Each method either does all of its write or none of it (the SQLite
- * store runs each in one transaction), and throws when it cannot: the recorder catches, reports
- * and stops (recorder.ts), so a store never has to protect the run from itself.
+ * store runs each in one transaction), and throws when it cannot: RunStoreBusyError when the lock
+ * was not free in time, any other error when the write cannot be done. The recorder catches both
+ * (recorder.ts), so a store never has to protect the run from itself.
  *
  * What a store holds for a run that is still going when its process dies: the run row as
  * `running`, with the totals of the steps that had ended and been written, and those steps. A step
  * still in flight is lost (a step is written when it ends). The SQLite store's run-records job
- * later closes such a run `failed` with a reason that says so, keeping its steps and totals.
+ * later closes such a run `failed` with a reason that says so, keeping its steps (each with its own
+ * usage and cost) and setting the run's totals to unknown (cost `none`, usage null), since a call
+ * in flight may have been billed.
  */
 export interface RunStore {
   /** Inserts the run row as it starts and returns its id. */
