@@ -316,7 +316,7 @@ describe('property: generated replies, through the ladder (seeded)', () => {
     const r = rng(1234);
     const counts = { total: 0, read: 0, limit: 0, repaired: 0, lost: 0, wrong: 0 };
     const wrong: string[] = [];
-    for (let i = 0; i < 40_000; i++) {
+    for (let i = 0; i < 60_000; i++) {
       const root = r.pick(ROOTS);
       const ans = root.gen(r);
       let other = root.gen(r);
@@ -373,8 +373,8 @@ describe('property: generated replies, through the ladder (seeded)', () => {
     expect(wrong).toEqual([]);
     expect(counts.wrong).toBe(0);
     expect(counts.lost).toBe(0);
-    expect(counts.read).toBeGreaterThan(2000);
-    expect(counts.repaired).toBeGreaterThan(20_000);
+    expect(counts.read).toBeGreaterThan(3000);
+    expect(counts.repaired).toBeGreaterThan(50_000);
     // The stated limit is real, and only for object roots: report it, keep it small.
     expect(counts.limit).toBeLessThan(counts.total / 10);
     console.info(`generator: ${JSON.stringify(counts)}`);

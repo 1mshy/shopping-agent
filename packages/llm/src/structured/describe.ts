@@ -8,7 +8,8 @@ import { z } from 'zod';
 
 const MAX_ISSUES = 8;
 const MAX_MESSAGE = 160;
-const MAX_IDS = 50;
+/** A batch asks for at most this many ids, each at most this long (UTF-16 units): a caller bug. */
+export const MAX_IDS = 200;
 export const MAX_ID = 64;
 export const MAX_DESCRIPTION = 1500;
 
@@ -77,9 +78,11 @@ export function describeIssues(error: z.ZodError, root: string, names: ReadonlyS
   return clip(`${shown.join('; ')}${more > 0 ? `; and ${more} more` : ''}`, MAX_DESCRIPTION);
 }
 
-/** `"a", "b" and 3 more`, each id capped: the caller's ids only. */
+/**
+ * `"a", "b"`: every id, whole, JSON-quoted. Only the caller's ids, which a batch bounds (at most
+ * MAX_IDS ids of at most MAX_ID units), so the list is at most 200 × (6 × 64 + 4) = 77,600
+ * characters (every character escaped as `\uXXXX`), and about 13,600 for plain ids.
+ */
 export function idList(ids: readonly string[]): string {
-  const shown = ids.slice(0, MAX_IDS).map((id) => JSON.stringify(clip(id, MAX_ID)));
-  const more = ids.length - shown.length;
-  return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  return ids.map((id) => JSON.stringify(id)).join(', ');
 }

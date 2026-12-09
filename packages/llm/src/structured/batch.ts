@@ -3,8 +3,16 @@
 // gives up the complete items before the cut. Likeness is decided on the elements as the model sent
 // them (keys in any order), never on a schema's outputs, so no output type can make a check throw.
 import type { z } from 'zod';
-import { clip, describeIssues, idList, MAX_DESCRIPTION, MAX_ID, schemaNames } from './describe.ts';
-import { canonical, EXTRACT_LIMITS, readOne } from './extract.ts';
+import {
+  clip,
+  describeIssues,
+  idList,
+  MAX_DESCRIPTION,
+  MAX_ID,
+  MAX_IDS,
+  schemaNames,
+} from './describe.ts';
+import { canonical, EXTRACT_LIMITS, FENCE_LINE, readOne } from './extract.ts';
 
 /** What a batched ask expects: items of `item`, one per id in `ids`, the id read at `idKey`. */
 export interface BatchSpec<S extends z.ZodType = z.ZodType> {
@@ -58,8 +66,16 @@ export interface BatchCheck<T> {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-export function assertDistinctIds(ids: readonly string[]): void {
+/**
+ * A caller bug, thrown: an id asked twice, more than 200 ids, or an id longer than 64 UTF-16
+ * units. The bounds let a repair name every id still needed, whole.
+ */
+export function assertBatchIds(ids: readonly string[]): void {
   if (new Set(ids).size !== ids.length) throw new RangeError('a batch asks for an id twice');
+  if (ids.length > MAX_IDS) throw new RangeError(`a batch asks for more than ${MAX_IDS} ids`);
+  if (ids.some((id) => id.length > MAX_ID)) {
+    throw new RangeError(`a batch id is longer than ${MAX_ID} characters`);
+  }
 }
 
 export function checkBatch<S extends z.ZodType>(
@@ -68,7 +84,7 @@ export function checkBatch<S extends z.ZodType>(
   answer: BatchAnswer = 'first',
   names: ReadonlySet<string> = schemaNames(spec.item),
 ): BatchCheck<z.output<S>> {
-  assertDistinctIds(spec.ids);
+  assertBatchIds(spec.ids);
   const asked = new Set(spec.ids);
   const seen = new Map<string, { value: z.output<S> | null; raw: string | null; clash: boolean }>();
   const issues: BatchIssue[] = [];
@@ -204,11 +220,17 @@ function value(t: string, from: number, depth: number): At {
   return LITERAL.test(token) ? i + token.length : 'error';
 }
 
-/** After the array's close: nothing more, or the wrapper's close and nothing more. */
+/**
+ * After the array's close: the wrapper's close if wrapped (or the end of the text before it), then
+ * a tail with no bracket (a courtesy line, a closing fence), which is ignored.
+ */
 function closesThere(t: string, i: number, wrapped: boolean): boolean {
   let j = ws(t, i + 1);
-  if (wrapped && t[j] === '}') j = ws(t, j + 1);
-  return j >= t.length;
+  if (wrapped && j < t.length) {
+    if (t[j] !== '}') return false;
+    j++;
+  }
+  return !/[{}[\]]/.test(t.slice(j));
 }
 
 /**
@@ -217,8 +239,9 @@ function closesThere(t: string, i: number, wrapped: boolean): boolean {
  * one, must begin with `[` (the bare array) or with `{` whose first key is `items` holding an array
  * (the wrapper the ladder asked for): prose before it gives nothing. From there the walk is strict
  * JSON, and complete elements are returned only if it ends by running out of text: a syntax error
- * anywhere before the end, an element with a number past 15 significant digits or a key given
- * twice, or anything after the array's close but the wrapper's close, gives nothing.
+ * anywhere before the end, an element with a number rule C refuses or a key given twice, or a
+ * bracket after the array's (and wrapper's) close, gives nothing; a bracket-free tail after the
+ * close (a courtesy line, a closing fence) is ignored and the whole array returned.
  * The property: every element returned is one the model wrote complete, in order, in the one array
  * the ladder asked for; and for a reply whose full parse (the extractor's rules, then the wrapper
  * rule) gives the ladder an array, salvage of any cut of it is a prefix of that array. A cut that
@@ -226,7 +249,7 @@ function closesThere(t: string, i: number, wrapped: boolean): boolean {
  */
 export function salvageArray(text: string): unknown[] {
   let t = text.slice(0, EXTRACT_LIMITS.maxChars).trimStart();
-  if (t.startsWith('```')) {
+  if (FENCE_LINE.test(t)) {
     const newline = t.indexOf('\n');
     if (newline === -1) return [];
     t = t.slice(newline + 1).trimStart();

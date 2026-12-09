@@ -5,6 +5,7 @@
 // does no money arithmetic. What it returns is what the model answered, or nothing: a value that
 // passed the zod schema and is the one answer the reply held by the extractor's rules (extract.ts),
 // never a part of a broken one, one of several, or a batch item two answers disagree on.
+import { isDeepStrictEqual } from 'node:util';
 import type { EndpointCapabilities, LlmWire } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import {
@@ -19,7 +20,7 @@ import {
   type WireReply,
 } from '../seam/seam.ts';
 import {
-  assertDistinctIds,
+  assertBatchIds,
   type BatchAnswer,
   type BatchCheck,
   type BatchIssue,
@@ -190,8 +191,8 @@ const missOf = (reason: ExtractFailure): Read => {
 
 function readValue(reply: WireReply, rung: LadderRung, name: string, sent: SentSchema): Read {
   if (rung.rung !== 'tool') {
-    const found = extractJson(textOf(reply.content));
-    return found.ok ? { ok: true, value: unwrap(found.value, sent) } : missOf(found.reason);
+    const found = extractJson(textOf(reply.content), { preamble: sent.preamble });
+    return found.ok ? { ok: true, value: found.value } : missOf(found.reason);
   }
   const calls = toolCallsOf(reply.content).filter((c) => c.name === name);
   const [first] = calls;
@@ -216,7 +217,7 @@ function readValue(reply: WireReply, rung: LadderRung, name: string, sent: SentS
     const problem = literalProblem(c.rawArguments);
     if (problem !== null) return missOf(problem);
   }
-  return { ok: true, value: unwrap(first.arguments, sent) };
+  return { ok: true, value: first.arguments };
 }
 
 /** The text a truncated reply carries, for the salvage of a batch: on the tool rung, one call only. */
@@ -293,7 +294,7 @@ function repairMessages(
 async function climb<V, E>(
   ask: Ask<E>,
   schema: z.ZodType,
-  judge: (value: unknown, sent: SentSchema, answer: BatchAnswer) => Judged<V>,
+  judge: (raw: unknown, sent: SentSchema, answer: BatchAnswer, rung: LadderRung) => Judged<V>,
   salvage: ((text: string, answer: BatchAnswer) => V) | null,
 ): Promise<Ran<V, E>> {
   if (!NAME.test(ask.name)) {
@@ -330,7 +331,7 @@ async function climb<V, E>(
       return end({ kind: 'truncated', limit: stop.limit });
     }
     const read = readValue(reply, rung, ask.name, sent);
-    const j: Judged<V> = read.ok ? judge(read.value, sent, answer) : { ...read, v: null };
+    const j: Judged<V> = read.ok ? judge(read.value, sent, answer, rung) : { ...read, v: null };
     if (j.v !== null) judged.push(j.v);
     if (j.ok) return end(null);
     if (attempt > 0) {
@@ -355,8 +356,20 @@ export async function askStructured<S extends z.ZodType, E>(
   const ran = await climb<{ value: z.output<S> }, E>(
     request,
     schema,
-    (value, sent) => {
+    (raw, sent, _answer, rung) => {
+      const value = unwrap(raw, sent);
       const parsed = schema.safeParse(value);
+      // A root that can itself be the wrapper-shaped object: where no strict mode enforced the
+      // wrapper, the reply is read both ways. One valid, or both valid and equal, is the answer;
+      // both valid and different is no single answer.
+      if (value !== raw && !rung.strict) {
+        const asIs = schema.safeParse(raw);
+        if (asIs.success && parsed.success && !isDeepStrictEqual(asIs.data, parsed.data)) {
+          const description = 'the reply reads two ways: as the wrapper, and as the value itself';
+          return { ok: false, problem: 'ambiguous', description, v: null };
+        }
+        if (asIs.success) return { ok: true, v: { value: asIs.data } };
+      }
       if (parsed.success) return { ok: true, v: { value: parsed.data } };
       const description = describeIssues(parsed.error, sent.wrapKey ?? '', names);
       return { ok: false, problem: 'schema', description, v: null };
@@ -423,13 +436,14 @@ export async function askStructuredBatch<S extends z.ZodType, E>(
 ): Promise<StructuredBatchResult<z.output<S>, E>> {
   const { batch } = request;
   const n = batch.ids.length;
-  assertDistinctIds(batch.ids);
+  assertBatchIds(batch.ids);
   const names = schemaNames(batch.item);
   let first: BatchCheck<z.output<S>> | undefined;
   const ran = await climb<BatchCheck<z.output<S>>, E>(
     request,
     z.array(batch.item),
-    (value, _sent, answer) => {
+    (raw, sent, answer) => {
+      const value = unwrap(raw, sent);
       if (!Array.isArray(value)) {
         const description = 'expected an array, alone or as {"items": [...]}';
         return { ok: false, problem: 'schema', description, v: null };

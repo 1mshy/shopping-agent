@@ -18,6 +18,11 @@ export interface SentSchema {
   readonly wrapKey: 'items' | 'value' | null;
   /** The caller's schema has an array at its root. */
   readonly rootIsArray: boolean;
+  /**
+   * Prose may stand before the value in a text answer (extract.ts): the root is an object, or an
+   * array of objects. A scalar, an enum or an array of scalars is read with no preamble.
+   */
+  readonly preamble: boolean;
   readonly relaxed: readonly RelaxedKeyword[];
 }
 
@@ -197,6 +202,7 @@ export function exportSchema(
     body = rest;
   }
   const rootIsArray = body.type === 'array';
+  const preamble = objectValued(body) || (rootIsArray && objectValued(body.items));
   const wrapKey = options.wrap && body.type !== 'object' ? (rootIsArray ? 'items' : 'value') : null;
   return {
     ok: true,
@@ -204,9 +210,18 @@ export function exportSchema(
       schema: wrapKey === null ? body : wrap(body, wrapKey),
       wrapKey,
       rootIsArray,
+      preamble,
       relaxed,
     },
   };
+}
+
+/** Whether every value of a schema node is an object: `type: object`, or a union of such. */
+function objectValued(node: JsonValue | undefined): boolean {
+  if (!isObject(node)) return false;
+  if (node.type === 'object') return true;
+  const branches = node.anyOf ?? node.oneOf;
+  return Array.isArray(branches) && branches.length > 0 && branches.every(objectValued);
 }
 
 /**
@@ -214,8 +229,9 @@ export function exportSchema(
  * not an object the ladder asks for `{"items": […]}` (array root) or `{"value": …}` (any other),
  * and takes back exactly that wrapper (an object whose only key is the wrapper key) or the bare
  * root value. An object with any other key, or with another key beside the wrapper key, is not
- * unwrapped: it is validated as it stands. For a union root, `{"value": "x"}` is read as the wrapped
- * `"x"`, which is what was asked for.
+ * unwrapped: it is validated as it stands. Where the root can itself be such an object (a nullable
+ * object, a union with an object, unknown) and no strict mode enforced the wrapper, the ladder
+ * validates the reply both ways (structured.ts).
  */
 export function unwrap(value: unknown, sent: Pick<SentSchema, 'wrapKey'>): unknown {
   if (sent.wrapKey === null || !isObject(value)) return value;

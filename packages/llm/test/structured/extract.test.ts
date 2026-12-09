@@ -30,16 +30,16 @@ describe('extractJson, the three rules', () => {
   it('rule 2: one fence, its content one value, no bracket outside it', () => {
     expect(value(`${F}json\n{"a": 1}\n${F}`)).toEqual({ a: 1 });
     expect(value(`${F}\n[{"a": 1}]\n${F}`)).toEqual([{ a: 1 }]);
-    expect(
-      value(`Sure! Here it is:\n${F}json\n{"a": [1, {"b": 2}]}\n${F}\nAnything else?`),
-    ).toEqual({ a: [1, { b: 2 }] });
+    expect(value(`Sure! Here it is:\n${F}json\n{"a": [1, {"b": 2}]}\n${F}`)).toEqual({
+      a: [1, { b: 2 }],
+    });
     expect(value(`  ${F}JSON\n{"a": "${F}"}\n  ${F}  `)).toEqual({ a: F });
   });
 
-  it('rule 3: bracket-free prose, then one value, then bracket-free prose', () => {
-    expect(value('Here you go:\n{"a": 1}\nHope that helps.')).toEqual({ a: 1 });
+  it('rule 3: bracket-free prose, then one value ending the text', () => {
+    expect(value('Here you go:\n{"a": 1}')).toEqual({ a: 1 });
     expect(value('He said "wait. {"match": true}')).toEqual({ match: true });
-    expect(value('The answer: [1, {"b": "]"}] — done.')).toEqual([1, { b: ']' }]);
+    expect(value('The answer: [1, {"b": "]"}]')).toEqual([1, { b: ']' }]);
   });
 
   it('a closing fence on the content line is no fence line: a miss', () => {

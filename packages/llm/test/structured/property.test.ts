@@ -1,7 +1,7 @@
 // Property tests, seeded so a failure reproduces. What is returned is what the model answered, or
 // nothing:
 // - random valid values rendered as the three readable shapes (whole text; one fence with
-//   bracket-free prose around it; bracket-free prose around the value), or as tool arguments,
+//   bracket-free prose before it; bracket-free prose before the value), or as tool arguments,
 //   come back exactly;
 // - every other rendering (an echoed example before or after, a draft, stray brackets in prose,
 //   two fences, a broken answer beside a valid echo, a value inside a string, another wrapper) is a
@@ -132,9 +132,9 @@ function readable(r: Rng, json: string): string {
     case 0:
       return json;
     case 1:
-      return `${prose(r)}\n${F}${r.pick(['json', '', 'JSON'])}\n${json}\n${F}\n${prose(r)}`;
+      return `${prose(r)}\n${F}${r.pick(['json', '', 'JSON'])}\n${json}\n${F}`;
     default:
-      return `${prose(r)} ${json} ${prose(r)}`;
+      return `${prose(r)} ${json}`;
   }
 }
 
