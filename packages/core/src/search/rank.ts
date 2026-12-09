@@ -73,6 +73,7 @@ export interface RankInput {
 
 /** Why a row cannot headline, in this order. */
 export const HEADLINE_EXCLUSIONS = [
+  'invalid_listing',
   'blocked_store',
   'not_the_product',
   'identity_unconfirmed',
@@ -92,6 +93,7 @@ export type HeadlineExclusion = (typeof HEADLINE_EXCLUSIONS)[number];
 
 /** Why a row is shown apart from the groups, in precedence order. */
 export const APART_REASONS = [
+  'invalid_listing',
   'blocked_store',
   'not_the_product',
   'other_currency',
@@ -130,6 +132,8 @@ export interface ResultRow {
   readonly exclusions: readonly HeadlineExclusion[];
   /** The S§5.5 outlier decision when the row was judged; carries the median and threshold. */
   readonly outlier: OutlierDecision | null;
+  /** Set exactly when the row is apart as `invalid_listing`: what is wrong, at most 200 characters. */
+  readonly problem: string | null;
 }
 
 export interface Headline {
@@ -314,6 +318,7 @@ function exclusionsOf(
   const home = priced && o?.currency === intent.currency;
   const budget = intent.budget;
   const holds: Record<HeadlineExclusion, boolean> = {
+    invalid_listing: false,
     blocked_store: l.trustTier === 'blocked',
     not_the_product: relation === 'accessory_or_part',
     identity_unconfirmed: relation === 'unknown',
@@ -381,6 +386,7 @@ function toRow(
       observedAt: o?.observedAt ?? null,
       exclusions,
       outlier,
+      problem: null,
     },
   };
 }

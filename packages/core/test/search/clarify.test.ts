@@ -7,6 +7,7 @@ import {
   type ClarifyInput,
   clarifyChip,
   type RankListing,
+  rankResult,
 } from '../../src/index.ts';
 import { generator, INTENT, type ListingOverrides, listing, shuffle } from './fixtures.ts';
 
@@ -22,7 +23,13 @@ function decide(
   listings: readonly RankListing[],
   mustHave: ClarifyInput['intent']['mustHave'] = [],
 ): ClarifyDecision {
-  return clarifyChip({ intent: { currency: INTENT.currency, mustHave }, listings });
+  const ranked = rankResult({ intent: { ...INTENT, mustHave }, listings });
+  if (!ranked.ok) throw new Error(ranked.refusal.code);
+  return clarifyChip({
+    intent: { currency: INTENT.currency, mustHave },
+    listings,
+    result: ranked.value,
+  });
 }
 
 function storageSplit(cheap: number, dear: number): RankListing[] {
@@ -98,7 +105,7 @@ describe('clarifyChip', () => {
   });
 
   it('lists every value seen as an option, even one too thin to count', () => {
-    const r = decide([...storageSplit(10_000, 20_000), withOptions(30_000, { Storage: '1 TB' })]);
+    const r = decide([...storageSplit(10_000, 12_000), withOptions(13_000, { Storage: '1 TB' })]);
     expect(r.ask && r.chip.options.map((o) => o.key)).toEqual(['256gb', '512gb', '1tb']);
   });
 
@@ -246,9 +253,13 @@ describe('clarifyChip', () => {
   });
 
   it('asks when the cheaper median is zero and the dearer is not', () => {
-    const r = decide(storageSplit(0, 100));
+    // Variants: the outlier rule judges exact listings only, so a zero price stays a candidate.
+    const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
+    const split = (cheap: number, dear: number) =>
+      storageSplit(cheap, dear).map((l) => ({ ...l, ...variant }));
+    const r = decide(split(0, 100));
     expect(r.ask && r.chip.spreadBp).toBeNull();
-    expect(decide(storageSplit(0, 0))).toEqual({ ask: false, reason: 'spread_under_threshold' });
+    expect(decide(split(0, 0))).toEqual({ ask: false, reason: 'spread_under_threshold' });
   });
 
   it('gives the same answer for any order of the listings', () => {
@@ -264,5 +275,88 @@ describe('clarifyChip', () => {
     expect(expected.ask && expected.chip.options[0]?.listingIds).toEqual(
       [listings[5]?.listingId, listings[6]?.listingId].sort((a, b) => (a ?? 0) - (b ?? 0)),
     );
+  });
+
+  it('asks about neither of two names that share a value (review round 2, item 6)', () => {
+    const r = decide([
+      withOptions(1_000, { Storage: '128 GB' }),
+      withOptions(1_000, { Storage: '128 GB' }),
+      withOptions(1_300, { Storage: '256 GB' }),
+      withOptions(1_300, { Storage: '256 GB' }),
+      withOptions(1_000, { Capacity: '128 GB' }),
+      withOptions(1_300, { Capacity: '256GB' }),
+    ]);
+    expect(r).toEqual({ ask: false, reason: 'attribute_names_differ' });
+    // Another attribute can still be asked.
+    const sized = decide([
+      withOptions(1_000, { Storage: '128 GB', Size: 'S' }),
+      withOptions(1_000, { Storage: '128 GB', Size: 'S' }),
+      withOptions(1_300, { Capacity: '128 GB', Size: 'L' }),
+      withOptions(1_300, { Capacity: '128 GB', Size: 'L' }),
+    ]);
+    expect(sized.ask && sized.chip.attribute).toBe('size');
+  });
+
+  it('treats an attribute holding a must-have value as fixed, whatever its name', () => {
+    const r = decide(
+      [
+        withOptions(1_000, { Capacity: '256 GB' }),
+        withOptions(1_000, { Capacity: '256 GB' }),
+        withOptions(1_300, { Capacity: '256 GB (2 x 128 GB)' }),
+        withOptions(1_300, { Capacity: '256 GB (2 x 128 GB)' }),
+      ],
+      [{ attribute: 'storage', value: '256 GB' }],
+    );
+    expect(r).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('leaves out a listing the outlier rule sets apart (item 7)', () => {
+    const r = decide([
+      withOptions(1_000, { Size: 'S' }),
+      withOptions(1_000, { Size: 'S' }),
+      withOptions(1_000, { Size: 'L' }),
+      withOptions(1, { Size: 'L' }),
+      withOptions(1, { Size: 'L' }),
+    ]);
+    expect(r).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('treats shade words as cosmetic, unless the name also names a size (item 8)', () => {
+    const split = (name: string) =>
+      decide([
+        withOptions(1_000, { [name]: 'A1' }),
+        withOptions(1_000, { [name]: 'A1' }),
+        withOptions(1_300, { [name]: 'B2' }),
+        withOptions(1_300, { [name]: 'B2' }),
+      ]);
+    for (const name of [
+      'Farbton',
+      'Shade',
+      'Shades',
+      'Hue',
+      'Hues',
+      'Tint',
+      'Tints',
+      'Tone',
+      'Tones',
+    ]) {
+      expect([name, split(name).ask]).toEqual([name, false]);
+    }
+    for (const name of [
+      'Colour/Size',
+      'Color Size',
+      'Colour and Storage',
+      'Colour Capacity',
+      'Color Memory',
+      'Colour Length',
+      'Color Width',
+      'Colour Pack',
+      'Color Quantity',
+      'Decor',
+      'Encoder',
+      'Corsair Model',
+    ]) {
+      expect([name, split(name).ask]).toEqual([name, true]);
+    }
   });
 });

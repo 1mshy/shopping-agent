@@ -1,6 +1,14 @@
 // S§5.6 step 6: ranking, grouping and the headline in code (S§2 invariants 2, 5, 8 and 10; S§5.4
 // result groups; S§5.5 outlier rule, store trust, item price and delivered total).
-import { StreamBlock } from '@agentic-dasher/shared';
+import {
+  type Availability,
+  type Condition,
+  type DecidedBy,
+  type ListingChannel,
+  type MatchRelation,
+  StreamBlock,
+  type TrustTier,
+} from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
   type APART_REASONS,
@@ -11,11 +19,12 @@ import {
   type RankInput,
   type RankIntent,
   type RankListing,
+  type RankObservation,
   type ResultRow,
   rankResult,
   type SearchResult,
 } from '../../src/index.ts';
-import { INTENT, listing } from './fixtures.ts';
+import { INTENT, type ListingOverrides, listing } from './fixtures.ts';
 
 function rank(
   listings: readonly RankListing[],
@@ -538,18 +547,6 @@ describe('rankResult: refusals', () => {
     const r = rankResult({ intent: INTENT, listings: [a, b] });
     expect(r.ok ? null : r.refusal.code).toBe('duplicate_observation');
   });
-
-  it('refuses an amount that is not a non-negative safe integer, or one beside unknown currency', () => {
-    for (const observation of [
-      { effective: -1 },
-      { effective: 1.5 },
-      { landed: 2 ** 53 },
-      { currency: 'unknown' as const, effective: 5 },
-    ]) {
-      const r = rankResult({ intent: INTENT, listings: [listing(1, { observation })] });
-      expect(r.ok ? null : r.refusal.code).toBe('invalid_input');
-    }
-  });
 });
 
 describe('dealPeers: the comparison behind "cheapest of N stores"', () => {
@@ -680,56 +677,148 @@ describe('review round 1: outlier sets', () => {
     expect(rowOf(r, ls[3]?.listingId ?? 0).apart).toBe('outlier');
     expect(r.groups.exact[0]?.listingId).not.toBe(ls[3]?.listingId);
   });
-
-  it('judges an unknown-condition listing against new and unknown together, a new one against new', () => {
-    const newCheap = listing(1_000);
-    const unknowns = [10_000, 10_000, 10_000].map((p) => listing(p, { condition: 'unknown' }));
-    const r = rank([newCheap, ...unknowns]);
-    // Alone among new listings, the new one is not judged against unknown-condition prices.
-    expect(rowOf(r, newCheap.listingId).apart).toBeNull();
-    expect(r.headline?.listingId).toBe(newCheap.listingId);
-    const unknownCheap = listing(1_000, { condition: 'unknown' });
-    const r2 = rank([unknownCheap, listing(10_000), listing(10_000, { condition: 'unknown' })]);
-    expect(rowOf(r2, unknownCheap.listingId).outlier).toMatchObject({
-      outlier: true,
-      listingCount: 3,
-    });
-  });
-
-  it('never lets a marketplace price judge a retail one, or the reverse (item 6)', () => {
-    const retail = listing(5_900);
-    const market = [10_000, 10_000, 10_000].map((p) => listing(p, { channel: 'marketplace' }));
-    const r = rank([retail, ...market]);
-    expect(rowOf(r, retail.listingId).apart).toBeNull();
-    expect(r.headline?.listingId).toBe(retail.listingId);
-    const cheapMarket = listing(1_000, { channel: 'marketplace' });
-    const r2 = rank([cheapMarket, ...market, listing(1_000), listing(1_000)]);
-    expect(rowOf(r2, cheapMarket.listingId).apart).toBe('outlier');
-  });
 });
 
-describe('review round 1: input checks', () => {
-  it('refuses a budget in another currency than the intent (item 7)', () => {
-    const r = rankResult({
-      intent: { ...INTENT, budget: { amountMinor: 1_000, currency: 'JPY' } },
-      listings: [listing(900)],
-    });
-    expect(r.ok ? null : r.refusal.code).toBe('invalid_input');
+describe('review round 2: outlier comparison sets', () => {
+  it('lets marketplace and retail listings of one condition judge each other (item 1)', () => {
+    const retail = listing(100);
+    const market = [1_000, 1_000, 1_000].map((p) => listing(p, { channel: 'marketplace' }));
+    const r = rank([retail, ...market]);
+    expect(rowOf(r, retail.listingId)).toMatchObject({ apart: 'outlier', group: null });
+    expect(r.headline).toBeNull();
+    const usedRetail = listing(100, { condition: 'used_good' });
+    const usedMarket = [1_000, 1_000, 1_000].map((p) =>
+      listing(p, { condition: 'used_good', channel: 'marketplace' }),
+    );
+    const r2 = rank([usedRetail, ...usedMarket], { conditions: ['used_good'] });
+    expect(rowOf(r2, usedRetail.listingId).apart).toBe('outlier');
   });
 
-  it('refuses an observation time that is not a S§4 instant (item 8)', () => {
-    for (const observedAt of ['garbage', '2026-12-08T10:00:00Z', '2026-02-30T10:00:00.000Z']) {
-      const r = rankResult({
-        intent: INTENT,
-        listings: [listing(1, { observation: { observedAt } })],
-      });
-      expect(r.ok ? null : r.refusal.code).toBe('invalid_input');
+  it('judges new and unknown-condition listings together, symmetrically (item 2)', () => {
+    const newCheap = listing(100);
+    const unknowns = [1_000, 1_000, 1_000].map((p) => listing(p, { condition: 'unknown' }));
+    const r = rank([newCheap, ...unknowns]);
+    expect(rowOf(r, newCheap.listingId).apart).toBe('outlier');
+    expect(r.headline).toBeNull();
+    // The same price set apart whichever of the two conditions the cheap listing states.
+    for (const condition of ['new', 'unknown'] as const) {
+      const cheap = listing(55, { condition });
+      const others = [
+        listing(100),
+        listing(100, { condition: 'unknown' }),
+        listing(100, { condition: 'unknown' }),
+      ];
+      const decided = rowOf(rank([cheap, ...others]), cheap.listingId);
+      expect([condition, decided.apart, decided.outlier?.listingCount]).toEqual([
+        condition,
+        'outlier',
+        4,
+      ]);
     }
   });
 
-  it('refuses a decidedBy outside its vocabulary (item 8)', () => {
-    const verdict = { relation: 'exact', decidedBy: 'robot' } as unknown as RankListing['verdict'];
-    const r = rankResult({ intent: INTENT, listings: [listing(1, { verdict })] });
-    expect(r.ok ? null : r.refusal.code).toBe('invalid_input');
+  it('judges each used condition apart from new and from the other used conditions', () => {
+    const refurb = listing(100, { condition: 'refurbished' });
+    const others = [1_000, 1_000, 1_000].map((p) => listing(p, { condition: 'used_good' }));
+    const r = rank([refurb, ...others, listing(1_000), listing(1_000)], {
+      conditions: ['refurbished', 'used_good', 'new'],
+    });
+    expect(rowOf(r, refurb.listingId).outlier).toMatchObject({ outlier: false, rule: null });
+    expect(r.headline?.listingId).toBe(refurb.listingId);
+  });
+
+  it('keeps an over-budget exact listing in the comparison set (a case for the owner)', () => {
+    const a = listing(900);
+    const b = listing(950);
+    const over = listing(5_000);
+    const r = rank([a, b, over], { budget: { amountMinor: 1_000, currency: 'CAD' } });
+    expect([rowOf(r, a.listingId).apart, rowOf(r, b.listingId).apart]).toEqual([
+      'outlier',
+      'outlier',
+    ]);
+    expect(rowOf(r, over.listingId).apart).toBe('over_budget');
+    expect(r.headline).toBeNull();
+  });
+});
+
+describe('review round 2: deal peers on the result basis (item 4)', () => {
+  it('compares delivered totals on the delivered basis, and only rows that have one', () => {
+    const h = listing(1_000, { observation: { landed: 1_000 } });
+    const l = listing(900, { observation: { landed: 1_200 } });
+    const m = listing(1_100, { observation: { landed: 1_150 } });
+    const noTotal = listing(800, { observation: { availability: 'unknown' } });
+    const r = rank([h, l, m, noTotal], {}, 'delivered');
+    expect(r.headline?.listingId).toBe(h.listingId);
+    const peers = dealPeers(r, l.listingId);
+    expect(peers.map((p) => [p.listingId, p.effective])).toEqual([
+      [h.listingId, 1_000],
+      [m.listingId, 1_150],
+    ]);
+    const judge = (x: RankListing, amount: number) =>
+      judgeOne(
+        { ...x, observation: { ...(x.observation as RankObservation), effective: amount } },
+        r,
+      );
+    expect(judge(l, 1_200).label).not.toBe('cheapest_of_n');
+    expect(judge(h, 1_000).label).toBe('cheapest_of_n');
+  });
+});
+
+describe('review round 2: one bad listing is set apart, the rest ranked (item 5)', () => {
+  const bad: readonly (readonly [string, ListingOverrides])[] = [
+    [
+      'an observation time that is not a S§4 instant',
+      { observation: { observedAt: '2026-12-08 10:00' } },
+    ],
+    ['another bad time', { observation: { observedAt: '2026-02-30T10:00:00.000Z' } }],
+    [
+      'a decidedBy outside its vocabulary',
+      { verdict: { relation: 'exact', decidedBy: 'llm' as DecidedBy } },
+    ],
+    [
+      'a relation outside its vocabulary',
+      { verdict: { relation: 'same' as MatchRelation, decidedBy: 'rules' } },
+    ],
+    ['a condition outside its vocabulary', { condition: 'mint' as Condition }],
+    ['a trust tier outside its vocabulary', { trustTier: 'trusted' as TrustTier }],
+    ['a channel outside its vocabulary', { channel: 'auction' as ListingChannel }],
+    ['a store id that is not an id', { storeId: 0 }],
+    ['an observation id that is not an id', { observation: { id: -3 } }],
+    ['a negative amount', { observation: { effective: -1 } }],
+    ['an amount beside unknown currency', { observation: { currency: 'unknown', effective: 5 } }],
+    ['a delivered total under the item price', { observation: { landed: 10 } }],
+    ['a fractional amount', { observation: { effective: 1.5 } }],
+    ['an amount beyond the safe range', { observation: { landed: 2 ** 53 } }],
+    [
+      'a stock value outside its vocabulary',
+      { observation: { availability: 'maybe' as Availability } },
+    ],
+  ];
+  for (const [name, overrides] of bad) {
+    it(`sets apart ${name}`, () => {
+      const good = listing(1_000);
+      const broken = listing(500, overrides);
+      const r = rank([broken, good]);
+      expect(r.headline?.listingId).toBe(good.listingId);
+      const row = rowOf(r, broken.listingId);
+      expect(row).toMatchObject({
+        apart: 'invalid_listing',
+        group: null,
+        section: null,
+        exclusions: ['invalid_listing'],
+        price: null,
+        delivered: null,
+      });
+      expect(row.problem?.length).toBeGreaterThan(0);
+      expect(row.problem?.length).toBeLessThanOrEqual(200);
+      expect(r.apart.map((x) => x.listingId)).toEqual([broken.listingId]);
+    });
+  }
+
+  it('still refuses the run for its own input', () => {
+    const a = listing(1);
+    expect(rankResult({ intent: INTENT, listings: [a, a] }).ok).toBe(false);
+    const jpy = { ...INTENT, budget: { amountMinor: 1_000, currency: 'JPY' as const } };
+    expect(rankResult({ intent: jpy, listings: [listing(900)] }).ok).toBe(false);
   });
 });

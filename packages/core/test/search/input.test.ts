@@ -1,15 +1,15 @@
-// S§5.6 step 1: the interpret call is skipped for exact URLs and clear names (S§5.4). A clear name
-// is narrow on purpose: a wrongly skipped call loses what the person typed (review round 1, item 5).
+// S§5.6 step 1: the interpret call is skipped only for an exact URL or a barcode alone (review
+// round 2 of PR 70: a rule that guesses a name is clear loses what the user typed).
 import { describe, expect, it } from 'vitest';
 import { normaliseWatchInput, searchInputPath } from '../../src/index.ts';
 
-/** The decision in one line: `interpret`, `url`, `gtin:<14 digits>`, `code:<code>` or a refusal. */
+/** The decision in one line: `interpret`, `url`, `gtin:<14 digits>` or a refusal. */
 function decided(raw: string): string {
   const d = searchInputPath(raw);
   if (!d.ok) return `refused:${d.refusal}`;
   if (d.path === 'interpret') return 'interpret';
   const i = d.input;
-  return i.kind === 'url' ? 'url' : i.kind === 'gtin' ? `gtin:${i.gtin}` : `code:${i.code}`;
+  return i.kind === 'url' ? 'url' : i.kind === 'gtin' ? `gtin:${i.gtin}` : 'name';
 }
 
 describe('searchInputPath', () => {
@@ -28,117 +28,108 @@ describe('searchInputPath', () => {
     });
   });
 
-  it('takes a valid barcode down the deterministic path, as 14 digits', () => {
+  it('takes a valid barcode alone down the deterministic path, as 14 digits', () => {
     expect(searchInputPath(' 4006381333931 ')).toEqual({
       ok: true,
       path: 'deterministic',
       input: { kind: 'gtin', name: '4006381333931', gtin: '04006381333931' },
       key: 'query:4006381333931',
     });
+    for (const [raw, gtin] of [
+      ['9780306406157', '09780306406157'],
+      ['978-0-306-40615-7', '09780306406157'],
+      ['036000291452', '00036000291452'],
+      ['0 36000 29145 2', '00036000291452'],
+      ['0-36000-29145-2', '00036000291452'],
+      ['96385074', '00000096385074'],
+      ['00012345600012', '00012345600012'],
+    ] as const) {
+      expect([raw, decided(raw)]).toEqual([raw, `gtin:${gtin}`]);
+    }
   });
 
-  it('takes a short name with one model code down the deterministic path', () => {
+  // Every name the two reviews listed: each is interpreted, however clear it looks.
+  const names: readonly string[] = [
+    // Round 1.
+    'iphone 15',
+    'ps5 console',
+    '2024 calendar',
+    'Sony WH-1000XM5',
+    'WH-1000XM5',
+    'Samsung SM-S928B/DS',
+    'Logitech MX Master 3S',
+    '036000291453',
+    '+1 416 555 0199',
+    '4165550199',
+    'order 112-1234567-1234567',
+    'Order 1234567890',
+    '０３６０００２９１４５２',
+    'Dell XPS 9530',
+    'Canon EOS R50',
+    'Bosch GSR 18V-55',
+    'Windows 11 Pro',
+    'size 10 shoes',
+    'USB-C 100W charger',
+    'Pixel 8a case',
+    'H&M 2024 jeans',
+    'coffee 1000g',
+    'ikea 2025 catalogue',
+    'Lego 75313',
+    'ram 32GB DDR5',
+    'tv 65 inch 4k 120hz',
+    'Galaxy S24 Ultra 512GB',
+    'RTX 4090',
+    'Intel i7-13700K',
+    'B0CHX1W1XY',
+    'amazon B0CHX1W1XY',
+    'LG OLED65C3PUA',
+    'Samsung QN65QN90C',
+    'used Sony WH-1000XM5 under 200',
+    'Sony WH-1000XM5 or Bose QC45',
+    'COVID19 test kit',
+    'H264 encoder',
+    'usb3 hub',
+    `${'x'.repeat(990)} AB12`,
+    'javascript:alert(1)',
+    '000000000000',
+    '00000000',
+    'DeWalt DCD793D1',
+    'dcd793d1',
+    // Round 2.
+    'WH-1000XM5 black',
+    '2x WH-1000XM5',
+    'WH-1000XM5 <200',
+    'WH-1000XM5/QC45',
+    'WH-1000XM5,QC45',
+    'WH-1000XM5 gebrauchte',
+    'WH-1000XM5 segunda mano',
+    'WH-1000XM5 case',
+    'WH-1000XM5 billig',
+    'WH-1000XM5 64GB',
+    'WH-1000XM5 (used)',
+    'WH-1000XM5 Ｕｓｅｄ',
+    'WH-1000XM5 except black',
+    'WH-1000XM5 C$200',
+    'WH-1000XM5 2-pack',
+    'ＷＨ－１０００ＸＭ５',
+    'Nikon Z6-II',
+    'Garmin Fenix-7',
+    'DCD793D1 DCD796D2',
+  ];
+  for (const name of names) {
+    it(`interprets ${JSON.stringify(name.length > 40 ? `${name.slice(0, 12)}…` : name)}`, () => {
+      expect(decided(name)).toBe('interpret');
+    });
+  }
+
+  it('keeps the name as intake normalised it, with its intake key', () => {
     expect(searchInputPath('DeWalt  DCD793D1')).toEqual({
       ok: true,
-      path: 'deterministic',
-      input: { kind: 'model_name', name: 'DeWalt DCD793D1', code: 'dcd793d1' },
+      path: 'interpret',
+      name: 'DeWalt DCD793D1',
       key: 'query:dewalt dcd793d1',
     });
   });
-
-  // Every input the reviewer listed, with the rule's answer.
-  const table: readonly (readonly [string, string])[] = [
-    ['iphone 15', 'interpret'],
-    ['ps5 console', 'interpret'],
-    ['2024 calendar', 'interpret'],
-    ['Sony WH-1000XM5', 'code:wh1000xm5'],
-    ['WH-1000XM5', 'code:wh1000xm5'],
-    ['Samsung SM-S928B/DS', 'code:sms928bds'],
-    ['Logitech MX Master 3S', 'interpret'],
-    ['9780306406157', 'gtin:09780306406157'],
-    ['978-0-306-40615-7', 'gtin:09780306406157'],
-    ['036000291452', 'gtin:00036000291452'],
-    ['036000291453', 'interpret'],
-    ['96385074', 'gtin:00000096385074'],
-    ['00012345600012', 'gtin:00012345600012'],
-    ['+1 416 555 0199', 'interpret'],
-    ['4165550199', 'interpret'],
-    ['order 112-1234567-1234567', 'interpret'],
-    ['Order 1234567890', 'interpret'],
-    ['０３６０００２９１４５２', 'interpret'],
-    ['Dell XPS 9530', 'interpret'],
-    ['Canon EOS R50', 'interpret'],
-    ['Bosch GSR 18V-55', 'code:18v55'],
-    ['Windows 11 Pro', 'interpret'],
-    ['size 10 shoes', 'interpret'],
-    ['USB-C 100W charger', 'interpret'],
-    ['Pixel 8a case', 'interpret'],
-    ['H&M 2024 jeans', 'interpret'],
-    ['coffee 1000g', 'interpret'],
-    ['ikea 2025 catalogue', 'interpret'],
-    ['Lego 75313', 'interpret'],
-    ['ram 32GB DDR5', 'interpret'],
-    ['tv 65 inch 4k 120hz', 'interpret'],
-    ['Galaxy S24 Ultra 512GB', 'interpret'],
-    ['RTX 4090', 'interpret'],
-    ['Nvidia RTX 4090', 'interpret'],
-    ['Intel i7-13700K', 'code:i713700k'],
-    ['M2 MacBook Air', 'interpret'],
-    ['AirPods Pro 2', 'interpret'],
-    ['Nike Air Max 270', 'interpret'],
-    ['Tesla Model 3 floor mats', 'interpret'],
-    ['B0CHX1W1XY', 'code:b0chx1w1xy'],
-    ['amazon B0CHX1W1XY', 'code:b0chx1w1xy'],
-    ['LG OLED65C3PUA', 'code:oled65c3pua'],
-    ['Samsung QN65QN90C', 'code:qn65qn90c'],
-    ['HDMI 2.1 cable', 'interpret'],
-    ['WiFi 6E router', 'interpret'],
-    ['1080p webcam', 'interpret'],
-    ['iPhone 15 Pro Max 256GB', 'interpret'],
-    ['cheap 1TB SSD', 'interpret'],
-    ['case for Sony WH-1000XM5', 'interpret'],
-    ['Sony WH-1000XM5 replacement ear pads', 'interpret'],
-    ['used Sony WH-1000XM5 under 200', 'interpret'],
-    ['Sony WH-1000XM5 or Bose QC45', 'interpret'],
-    // A word of letters and digits 6 long is a code by the rule, whatever it names.
-    ['COVID19 test kit', 'code:covid19'],
-    ['H264 encoder', 'interpret'],
-    ['mp3 player', 'interpret'],
-    ['usb3 hub', 'interpret'],
-    ['A4 paper', 'interpret'],
-    [`${'x'.repeat(990)} AB12`, 'interpret'],
-    ['javascript:alert(1)', 'interpret'],
-    ['0 36000 29145 2', 'gtin:00036000291452'],
-    ['0-36000-29145-2', 'gtin:00036000291452'],
-    ['000000000000', 'interpret'],
-    ['00000000', 'interpret'],
-    // Beyond the reviewer's list: each word class that sends a name to the interpret call.
-    ['Sony WH-1000XM5 WH-1000XM4', 'interpret'],
-    ['refurbished WH-1000XM5', 'interpret'],
-    ['WH-1000XM5 open box', 'interpret'],
-    ['WH-1000XM5 open-box', 'interpret'],
-    ['WH-1000XM5 gebraucht', 'interpret'],
-    ['WH-1000XM5 reconditionné', 'interpret'],
-    ['WH-1000XM5 usato', 'interpret'],
-    ['new WH-1000XM5', 'interpret'],
-    ['WH-1000XM5 $200', 'interpret'],
-    ['WH-1000XM5 200€', 'interpret'],
-    ['WH-1000XM5 200cad', 'interpret'],
-    ['WH-1000XM5 CAD', 'interpret'],
-    ['WH-1000XM5 max', 'interpret'],
-    ['WH-1000XM5 below', 'interpret'],
-    ['WH-1000XM5 vs XM4', 'interpret'],
-    ['WH-1000XM5 with case', 'interpret'],
-    ['WH-1000XM5 without case', 'interpret'],
-    ['Sony and WH-1000XM5', 'interpret'],
-    ['Sony WH-1000XM5 black', 'code:wh1000xm5'],
-  ];
-
-  for (const [input, expected] of table) {
-    it(`decides ${JSON.stringify(input.length > 40 ? `${input.slice(0, 12)}…` : input)}`, () => {
-      expect(decided(input)).toBe(expected);
-    });
-  }
 
   it('refuses what watch intake refuses, with its reason', () => {
     for (const raw of [

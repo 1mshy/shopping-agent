@@ -6,7 +6,7 @@ import { analyseListing } from '../matching/analyse.ts';
 import { compactKey } from '../matching/codes.ts';
 import { attributeKey, checkMustHave } from '../matching/must-have.ts';
 import { basisPoints, isAmount, medianHalfUp, twiceMedian } from '../prices/common.ts';
-import type { RankIntent, RankListing } from './rank.ts';
+import type { RankIntent, RankListing, SearchResult } from './rank.ts';
 
 /** The spread that asks: the dearer group's median at least 115% of the cheaper one's. */
 export const CLARIFY_SPREAD_BP = 1_500;
@@ -61,6 +61,8 @@ function cosmetic(name: string): boolean {
 export interface ClarifyInput {
   readonly intent: Pick<RankIntent, 'currency' | 'mustHave'>;
   readonly listings: readonly RankListing[];
+  /** The ranked result of these listings: the outlier rule's decisions are taken from it. */
+  readonly result: SearchResult;
 }
 
 export interface ClarifyOption {

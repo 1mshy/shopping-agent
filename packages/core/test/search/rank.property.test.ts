@@ -61,7 +61,11 @@ function randomRun(seed: number): {
           ? null
           : {
               id: id + 1_000_000,
-              observedAt: pick(rand, ['2026-12-08T10:00:00.000Z', '2026-12-08T09:00:00.000Z']),
+              // One in 30 is not a S§4 instant: that listing is set apart as invalid_listing.
+              observedAt:
+                rand(30) === 0
+                  ? '2026-12-08 10:00'
+                  : pick(rand, ['2026-12-08T10:00:00.000Z', '2026-12-08T09:00:00.000Z']),
               currency,
               effective,
               landed,

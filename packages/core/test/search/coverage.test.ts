@@ -230,6 +230,23 @@ describe('buildCoverage', () => {
     expect(buildCoverage([null as unknown as CoverageEvent]).refused).toHaveLength(1);
   });
 
+  it('throws on reading a state that is not this fold’s, and refuses to feed it (round 2, item 9)', () => {
+    const fed = feedCoverage(startCoverage(), ev('source_enabled', catalog));
+    if (!fed.ok) throw new Error(fed.refusal.code);
+    const copies = [
+      { ...fed.state },
+      Object.assign({}, fed.state),
+      JSON.parse(JSON.stringify(fed.state)) as typeof fed.state,
+      { version: 1 },
+    ];
+    for (const copy of copies) {
+      expect(() => coverageRecord(copy)).toThrow(TypeError);
+      const refused = feedCoverage(copy, { type: 'run_cut' });
+      expect(refused.ok ? null : refused.refusal.code).toBe('not_a_state');
+    }
+    expect(coverageRecord(fed.state).sources).toHaveLength(1);
+  });
+
   it('keeps every state it returned unchanged, when feeding continues from an older one', () => {
     const s0 = startCoverage();
     const fed = [ev('source_enabled', catalog), ev('source_attempted', catalog)].reduce((s, e) => {

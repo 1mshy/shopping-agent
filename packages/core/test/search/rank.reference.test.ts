@@ -1,10 +1,11 @@
-// An independent reference for the headline (review round 1, item 11; after the reviewer's
-// brute-force check of PR 70). It recomputes from the input listings and the spec's sentences
-// alone, and never reads a row's exclusions or outlier decision, which offers qualify, which are
-// outliers, which is lowest, how many stores qualified and who the deal peers are, on both bases.
+// An independent reference for the headline, written from the spec's sentences and the rulings of
+// PR 70's reviews, never from rank.ts: which offers qualify, which are outliers, which is lowest,
+// how many stores qualified, who each qualifying row's deal peers are and whether "cheapest of N"
+// can be claimed, on both bases. It reads a row's exclusions only to compare them.
 import { describe, expect, it } from 'vitest';
 import {
   dealPeers,
+  judgeDeal,
   type PriceBasis,
   type RankIntent,
   type RankListing,
@@ -15,56 +16,56 @@ import {
 import { generator, INTENT, pick, shuffle } from './fixtures.ts';
 
 const RUNS = 12_000;
-const CONDS = ['new', 'open_box', 'refurbished', 'used_like_new', 'used_good', 'unknown'] as const;
-const RELS = [
-  'exact',
-  'variant',
-  'bundle',
-  'accessory_or_part',
-  'other_model',
-  'other_line',
-  'unknown',
-] as const;
+const CONDS = ['new', 'refurbished', 'used_good', 'used_fair', 'unknown'] as const;
+const RELS = ['exact', 'variant', 'accessory_or_part', 'other_model', 'unknown'] as const;
 const TIERS = ['known', 'unverified', 'caution', 'blocked'] as const;
+const BAD_TIME = '2026-12-08 10:00';
 
 function randomRun(seed: number) {
   const rand = generator(seed);
-  const n = rand(16);
+  const n = rand(12);
   const listings: RankListing[] = [];
   for (let i = 0; i < n; i++) {
-    const id = pick(rand, [1, 2, 9, 10, 11, 100]) * 1000 + seed * 50 + i;
-    const currency = pick(rand, ['CAD', 'CAD', 'CAD', 'CAD', 'USD', 'JPY', 'unknown'] as const);
+    const id = seed * 50 + i + 1;
+    const currency = pick(rand, ['CAD', 'CAD', 'CAD', 'CAD', 'CAD', 'USD', 'unknown'] as const);
     const effective =
-      currency === 'unknown' || rand(7) === 0
+      currency === 'unknown' || rand(10) === 0
         ? null
-        : pick(rand, [0, 1, 500, 999, 1000, 1000, 1001, 1200, 2000]);
+        : pick(rand, [0, 100, 500, 900, 999, 1000, 1000, 1000, 1001, 1100, 1200]);
     const landed =
-      effective === null || rand(2) === 0 ? null : effective + pick(rand, [0, 0, 1, 300]);
+      effective === null || rand(3) === 0 ? null : effective + pick(rand, [0, 0, 1, 50, 300]);
     listings.push({
       listingId: id,
-      storeId: 1 + rand(4),
-      host: pick(rand, ['a.ca', 'a.ca', 'b.ca']),
-      channel: rand(5) === 0 ? 'marketplace' : 'retail',
-      condition: pick(rand, ['new', 'new', 'new', ...CONDS]),
-      trustTier: pick(rand, ['known', 'known', ...TIERS]),
+      storeId: 1 + rand(5),
+      host: pick(rand, ['a.ca', 'b.ca', 'c.com']),
+      channel: rand(3) === 0 ? 'marketplace' : 'retail',
+      condition: pick(rand, ['new', 'new', 'new', 'new', ...CONDS]),
+      trustTier: pick(rand, ['known', 'known', 'known', 'known', ...TIERS]),
       verdict:
-        rand(8) === 0
+        rand(12) === 0
           ? null
-          : { relation: pick(rand, ['exact', 'exact', 'exact', ...RELS]), decidedBy: 'rules' },
+          : {
+              relation: pick(rand, ['exact', 'exact', 'exact', 'exact', 'exact', ...RELS]),
+              decidedBy: 'rules',
+            },
       observation:
-        rand(9) === 0
+        rand(12) === 0
           ? null
           : {
               id: id + 7_000_000,
-              observedAt: pick(rand, ['2026-12-08T10:00:00.000Z', '2026-12-08T10:00:00.500Z']),
+              observedAt:
+                rand(40) === 0
+                  ? BAD_TIME
+                  : pick(rand, ['2026-12-08T10:00:00.000Z', '2026-12-08T10:00:00.500Z']),
               currency,
               effective,
               landed,
-              availability: pick(rand, ['in', 'in', 'unknown', 'out'] as const),
+              availability: pick(rand, ['in', 'in', 'in', 'unknown', 'out'] as const),
             },
     });
   }
   const conditions = pick(rand, [
+    ['new'],
     ['new'],
     ['new', 'refurbished'],
     ['used_good'],
@@ -73,22 +74,27 @@ function randomRun(seed: number) {
   const intent: RankIntent = {
     ...INTENT,
     conditions: [...conditions],
-    budget: rand(3) === 0 ? { amountMinor: pick(rand, [999, 1000, 1001]), currency: 'CAD' } : null,
+    budget: rand(4) === 0 ? { amountMinor: pick(rand, [999, 1000, 1001]), currency: 'CAD' } : null,
   };
   const basis: PriceBasis = rand(2) === 0 ? 'delivered' : 'item';
   return { intent, listings, basis };
 }
 
+const invalid = (l: RankListing) => l.observation?.observedAt === BAD_TIME;
+
 /**
- * S§5.5: among exact listings in one currency, condition and market, a price under 60% of the
- * median of the others (50% with 2-3 listings) is an outlier. The project's reading: retail and
- * marketplace listings are judged apart; a new listing against the new ones; a listing of unknown
- * condition against the new and unknown ones together. Leave-one-out medians, strict "under".
+ * S§5.5 as corrected in review round 2: with the exact listings in one currency, condition and
+ * market (listings whose condition is new or unstated are judged together; retail and marketplace
+ * are not told apart), a price under 60% of the median of the others (50% with 2-3 listings) is
+ * an outlier. Verified prices in the intent currency, not out of stock, not at a blocked store.
  */
 function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<number> {
+  const conditionClass = (l: RankListing) =>
+    l.condition === 'unknown' || l.condition === 'new' ? 'new_or_unstated' : l.condition;
   const eligible = listings.filter((l) => {
     const o = l.observation;
     return (
+      !invalid(l) &&
       l.verdict?.relation === 'exact' &&
       l.trustTier !== 'blocked' &&
       o !== null &&
@@ -99,13 +105,7 @@ function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<
   });
   const out = new Set<number>();
   for (const x of eligible) {
-    const set = eligible.filter(
-      (y) =>
-        y.channel === x.channel &&
-        (x.condition === 'unknown'
-          ? y.condition === 'new' || y.condition === 'unknown'
-          : y.condition === x.condition),
-    );
+    const set = eligible.filter((y) => conditionClass(y) === conditionClass(x));
     if (set.length < 2) continue;
     const others = set
       .filter((y) => y !== x)
@@ -117,13 +117,12 @@ function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<
         ? 2n * (others[(m - 1) / 2] as bigint)
         : (others[m / 2 - 1] as bigint) + (others[m / 2] as bigint);
     const share = set.length >= 4 ? 6n : 5n;
-    // price < share/10 × twice/2  ⇔  20 × price < share × twice
     if (20n * BigInt(x.observation?.effective ?? 0) < share * twice) out.add(x.listingId);
   }
   return out;
 }
 
-/** The headline conditions, from the brief and S§5.4-5.5, on the input alone. */
+/** The headline conditions, on the input alone. */
 function qualifies(
   l: RankListing,
   intent: RankIntent,
@@ -131,7 +130,7 @@ function qualifies(
   outliers: Set<number>,
 ): boolean {
   const o = l.observation;
-  if (o === null || l.verdict?.relation !== 'exact') return false;
+  if (invalid(l) || o === null || l.verdict?.relation !== 'exact') return false;
   if (l.trustTier !== 'known' && l.trustTier !== 'unverified') return false;
   if (l.channel !== 'retail') return false;
   if (o.currency !== intent.currency || o.effective === null) return false;
@@ -150,10 +149,19 @@ const allRows = (r: SearchResult): ResultRow[] => [
 ];
 
 describe('rankResult against an independent reference', () => {
-  it('agrees on qualifying offers, outliers, the headline, its stores and its deal peers', () => {
-    let heads = 0;
-    let none = 0;
-    let outlierRuns = 0;
+  it('agrees on qualifying offers, outliers, the headline, its stores, peers and labels', () => {
+    const reach = {
+      headlines: 0,
+      none: 0,
+      deliveredHeadlines: 0,
+      outliers: 0,
+      marketplaceOutliers: 0,
+      retailJudgedByMarketplace: 0,
+      unknownConditionOutliers: 0,
+      newJudgedWithUnknown: 0,
+      invalidListings: 0,
+      labelled: 0,
+    };
     const failures: string[] = [];
     for (let seed = 1; seed <= RUNS; seed++) {
       const run = randomRun(seed);
@@ -164,56 +172,120 @@ describe('rankResult against an independent reference', () => {
       }
       const res = r.value;
       const outliers = refOutliers(run.intent, run.listings);
-      if (outliers.size > 0) outlierRuns++;
+      const byId = new Map(run.listings.map((l) => [l.listingId, l]));
+      for (const id of outliers) {
+        const l = byId.get(id) as RankListing;
+        reach.outliers++;
+        if (l.channel === 'marketplace') reach.marketplaceOutliers++;
+        if (l.condition === 'unknown') reach.unknownConditionOutliers++;
+        const set = run.listings.filter((y) => y !== l && y.verdict?.relation === 'exact');
+        if (l.channel === 'retail' && set.some((y) => y.channel === 'marketplace')) {
+          reach.retailJudgedByMarketplace++;
+        }
+        if (l.condition === 'new' && set.some((y) => y.condition === 'unknown')) {
+          reach.newJudgedWithUnknown++;
+        }
+      }
+      reach.invalidListings += run.listings.filter(invalid).length;
       const q = run.listings.filter((l) => qualifies(l, run.intent, run.basis, outliers));
       const amount = (l: RankListing) =>
         (run.basis === 'delivered' ? l.observation?.landed : l.observation?.effective) as number;
       for (const row of allRows(res)) {
-        const l = run.listings.find((x) => x.listingId === row.listingId) as RankListing;
-        if ((row.exclusions.length === 0) !== qualifies(l, run.intent, run.basis, outliers)) {
+        const l = byId.get(row.listingId) as RankListing;
+        if ((row.exclusions.length === 0) !== q.includes(l)) {
           failures.push(`seed ${seed}: listing ${row.listingId} ${row.exclusions} vs reference`);
         }
         if (row.exclusions.includes('outlier') !== outliers.has(row.listingId)) {
           failures.push(`seed ${seed}: listing ${row.listingId} outlier vs reference`);
         }
+        if ((row.apart === 'invalid_listing') !== invalid(l)) {
+          failures.push(`seed ${seed}: listing ${row.listingId} invalid vs reference`);
+        }
       }
       for (const g of ['exact', 'substitute', 'used'] as const) {
         for (const row of res.groups[g]) {
-          if (outliers.has(row.listingId))
-            failures.push(`seed ${seed}: outlier ${row.listingId} in ${g}`);
+          if (outliers.has(row.listingId)) failures.push(`seed ${seed}: outlier in ${g}`);
+        }
+      }
+      // Every qualifying row: its peers, and "cheapest of N" only when nothing cheaper qualifies.
+      for (const l of q) {
+        const peers = q.filter((y) => y !== l && y.condition === l.condition);
+        const got = dealPeers(res, l.listingId);
+        const want = peers
+          .map((y) => [y.listingId, amount(y)])
+          .sort((a, b) => (a[0] as number) - (b[0] as number));
+        if (JSON.stringify(got.map((p) => [p.listingId, p.effective])) !== JSON.stringify(want)) {
+          failures.push(`seed ${seed}: peers of ${l.listingId}`);
+        }
+        const judged = judgeDeal({
+          now: '2026-12-08T12:00:00.000Z',
+          listing: {
+            listingId: l.listingId,
+            storeId: l.storeId,
+            currency: 'CAD',
+            condition: l.condition,
+            market: 'CA',
+          },
+          history: [
+            {
+              id: l.observation?.id ?? 0,
+              observedAt: l.observation?.observedAt ?? '',
+              effective: amount(l),
+              currency: 'CAD',
+              availability: l.observation?.availability ?? 'unknown',
+            },
+          ],
+          peers: got,
+        });
+        if (!judged.ok) {
+          failures.push(`seed ${seed}: judgeDeal refused ${judged.refusal.code}`);
+          continue;
+        }
+        if (judged.value.label === 'cheapest_of_n') {
+          reach.labelled++;
+          if (peers.some((y) => amount(y) < amount(l))) {
+            failures.push(`seed ${seed}: ${l.listingId} labelled cheapest beside a cheaper offer`);
+          }
+          const stores = new Set([l, ...peers].map((y) => y.storeId)).size;
+          if (judged.value.cheapestOfN?.storeCount !== stores) {
+            failures.push(`seed ${seed}: N of ${l.listingId}`);
+          }
         }
       }
       if (q.length === 0) {
-        none++;
+        reach.none++;
         if (res.headline !== null) failures.push(`seed ${seed}: headline though none qualifies`);
         continue;
       }
-      heads++;
+      reach.headlines++;
+      if (run.basis === 'delivered') reach.deliveredHeadlines++;
       if (res.headline === null) {
         failures.push(`seed ${seed}: no headline though ${q.length} qualify`);
         continue;
       }
-      const h = run.listings.find((l) => l.listingId === res.headline?.listingId) as RankListing;
+      const h = byId.get(res.headline.listingId) as RankListing;
       if (!q.includes(h)) failures.push(`seed ${seed}: headline ${h.listingId} does not qualify`);
       const min = Math.min(...q.map(amount));
       if (amount(h) !== min) failures.push(`seed ${seed}: headline ${amount(h)}, lowest ${min}`);
       if (res.headline.qualifiedStores !== new Set(q.map((l) => l.storeId)).size) {
         failures.push(`seed ${seed}: qualifiedStores`);
       }
-      const peers = q
-        .filter((l) => l !== h && l.condition === h.condition)
-        .map((l) => l.listingId)
-        .sort((a, b) => a - b);
-      const got = dealPeers(res, h.listingId).map((p) => p.listingId);
-      if (JSON.stringify(got) !== JSON.stringify(peers)) failures.push(`seed ${seed}: deal peers`);
       if (seed % 10 === 0) {
         const p = rankResult({ ...run, listings: shuffle(generator(seed * 7 + 1), run.listings) });
         if (JSON.stringify(p) !== JSON.stringify(r)) failures.push(`seed ${seed}: permutation`);
       }
     }
     expect(failures.slice(0, 20)).toEqual([]);
-    expect(heads).toBeGreaterThan(RUNS / 10);
-    expect(none).toBeGreaterThan(RUNS / 10);
-    expect(outlierRuns).toBeGreaterThan(RUNS / 50);
+    // Floors that fail if the generator stops reaching a case.
+    expect(reach.headlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.3);
+    expect(reach.none).toBeGreaterThan(RUNS * 0.1);
+    expect(reach.deliveredHeadlines).toBeGreaterThan(RUNS * 0.1);
+    expect(reach.outliers).toBeGreaterThan(RUNS * 0.15);
+    expect(reach.marketplaceOutliers).toBeGreaterThan(RUNS * 0.05);
+    expect(reach.retailJudgedByMarketplace).toBeGreaterThan(RUNS * 0.05);
+    expect(reach.unknownConditionOutliers).toBeGreaterThan(RUNS * 0.01);
+    expect(reach.newJudgedWithUnknown).toBeGreaterThan(RUNS * 0.03);
+    expect(reach.invalidListings).toBeGreaterThan(RUNS * 0.05);
+    expect(reach.labelled).toBeGreaterThan(RUNS * 0.2);
   });
 });
