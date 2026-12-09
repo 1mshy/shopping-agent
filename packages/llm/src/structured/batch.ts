@@ -1,9 +1,19 @@
 // Batches (S§5.6 batched judge, S§5.7 "bare `[]` and truncated batches are detected"): an answer
 // that should hold one item per id asked is checked per id, and an array cut off mid-way gives up
-// the complete items before the cut.
+// the complete items before the cut. Likeness is decided on the elements as the model sent them
+// (keys in any order), never on a schema's outputs, so no output type can make a check throw.
 import type { z } from 'zod';
-import { clip, describeIssues, idList, MAX_DESCRIPTION, MAX_ID } from './describe.ts';
-import { EXTRACT_LIMITS, parseJson, scanContainer, scanString } from './extract.ts';
+import { clip, describeIssues, idList, MAX_DESCRIPTION, MAX_ID, schemaNames } from './describe.ts';
+import {
+  canonical,
+  EXTRACT_LIMITS,
+  parseJson,
+  scanContainer,
+  scanString,
+  single,
+  topLevel,
+} from './extract.ts';
+import { unwrap } from './schema.ts';
 
 /** What a batched ask expects: items of `item`, one per id in `ids`, the id read at `idKey`. */
 export interface BatchSpec<S extends z.ZodType = z.ZodType> {
@@ -13,24 +23,42 @@ export interface BatchSpec<S extends z.ZodType = z.ZodType> {
   readonly ids: readonly string[];
 }
 
+/** Which answer an issue is about: the first, or the one repair. */
+export type BatchAnswer = 'first' | 'repair';
+
 /**
  * - `unknown_id`: an item for an id not asked for; dropped.
- * - `duplicate_id`: an id given again. Copies alike stand as one; copies that differ (or of which
- *   one is invalid) stand as none, and the id is missing: the ladder cannot tell which is meant.
+ * - `repeated_id`: an id given again, alike (keys in any order); one copy stands.
+ * - `duplicate_id`: an id given again differently, or once valid and once not: no copy stands and
+ *   the id is missing, since the ladder cannot tell which is meant.
  * - `invalid_item`: an item that fails the item schema; its id, when readable, is missing.
+ * - `conflicting_answers`: an id answered validly in the first answer and in the repair,
+ *   differently: it stands as neither and is missing.
  */
 export interface BatchIssue {
-  readonly kind: 'unknown_id' | 'duplicate_id' | 'invalid_item';
+  readonly kind:
+    | 'unknown_id'
+    | 'repeated_id'
+    | 'duplicate_id'
+    | 'invalid_item'
+    | 'conflicting_answers';
+  readonly answer: BatchAnswer;
   /** The id as given, capped; null when it could not be read. */
   readonly id: string | null;
-  /** The item's place in the answer. */
-  readonly index: number;
+  /** The item's place in the answer; null for a conflict between answers. */
+  readonly index: number | null;
+  /** Fixed words, the schema's names and asked ids only: it may go into a repair message. */
   readonly description: string;
 }
 
 export interface BatchCheck<T> {
+  readonly answer: BatchAnswer;
   /** The items that stand, by id, in the order the ids were asked. */
   readonly items: ReadonlyMap<string, T>;
+  /** Each standing item's element as sent, keys sorted: how two answers are compared. */
+  readonly sent: ReadonlyMap<string, string>;
+  /** The asked ids the answer gave any element for, valid or not. */
+  readonly mentioned: ReadonlySet<string>;
   readonly issues: readonly BatchIssue[];
   /** Ids asked with no item standing, in the order asked. */
   readonly missing: readonly string[];
@@ -39,16 +67,6 @@ export interface BatchCheck<T> {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** JSON with object keys sorted, to compare two copies of an item. */
-function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
-  if (isRecord(v)) {
-    const keys = Object.keys(v).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
-  }
-  return JSON.stringify(v) ?? 'null';
-}
-
 export function assertDistinctIds(ids: readonly string[]): void {
   if (new Set(ids).size !== ids.length) throw new RangeError('a batch asks for an id twice');
 }
@@ -56,66 +74,82 @@ export function assertDistinctIds(ids: readonly string[]): void {
 export function checkBatch<S extends z.ZodType>(
   spec: BatchSpec<S>,
   elements: readonly unknown[],
+  answer: BatchAnswer = 'first',
+  names: ReadonlySet<string> = schemaNames(spec.item),
 ): BatchCheck<z.output<S>> {
   assertDistinctIds(spec.ids);
   const asked = new Set(spec.ids);
-  const seen = new Map<string, { value: z.output<S> | null; key: string | null; clash: boolean }>();
+  const seen = new Map<string, { value: z.output<S> | null; raw: string | null; clash: boolean }>();
   const issues: BatchIssue[] = [];
+  const issue = (kind: BatchIssue['kind'], id: string | null, index: number, description: string) =>
+    issues.push({ kind, answer, id: id === null ? null : clip(id, MAX_ID), index, description });
   elements.forEach((element, index) => {
-    const parsed = spec.item.safeParse(element);
-    const source = parsed.success ? parsed.data : element;
-    const raw = isRecord(source) ? source[spec.idKey] : undefined;
-    const id = typeof raw === 'string' ? raw : null;
     const where = `items[${index}]`;
-    if (id === null || !parsed.success) {
-      const description = parsed.success
-        ? `${where}: no string "${spec.idKey}"`
-        : describeIssues(parsed.error, where);
-      issues.push({
-        kind: 'invalid_item',
-        id: id === null ? null : clip(id, MAX_ID),
-        index,
-        description,
-      });
-      if (id === null) return;
+    const rawId = isRecord(element) ? element[spec.idKey] : undefined;
+    const parsed = spec.item.safeParse(element);
+    const parsedId = parsed.success && isRecord(parsed.data) ? parsed.data[spec.idKey] : undefined;
+    const id = typeof rawId === 'string' ? rawId : typeof parsedId === 'string' ? parsedId : null;
+    const known = id !== null && asked.has(id);
+    if (!parsed.success) {
+      const what = describeIssues(parsed.error, where, names);
+      issue('invalid_item', id, index, known ? `${what} (id ${JSON.stringify(id)})` : what);
+    } else if (id === null) {
+      issue('invalid_item', null, index, `${where}: no string "${spec.idKey}"`);
     }
-    if (!asked.has(id)) {
-      if (parsed.success) {
-        const description = `${where}: ${JSON.stringify(clip(id, MAX_ID))} is not an id asked for`;
-        issues.push({ kind: 'unknown_id', id: clip(id, MAX_ID), index, description });
-      }
+    if (id === null) return;
+    if (!known) {
+      if (parsed.success) issue('unknown_id', id, index, `${where}: an id that was not asked for`);
       return;
     }
     const value = parsed.success ? parsed.data : null;
-    const key = parsed.success ? canonical(parsed.data) : null;
+    const raw = parsed.success ? canonical(element) : null;
     const before = seen.get(id);
     if (before === undefined) {
-      seen.set(id, { value, key, clash: false });
+      seen.set(id, { value, raw, clash: false });
       return;
     }
-    const alike = before.key !== null && before.key === key;
+    const alike = before.raw !== null && before.raw === raw;
     if (!alike) before.clash = true;
-    const description = `${where}: id ${JSON.stringify(clip(id, MAX_ID))} is given more than once${alike ? ', alike' : ', differently'}`;
-    issues.push({ kind: 'duplicate_id', id, index, description });
+    const how = alike ? 'repeated_id' : 'duplicate_id';
+    issue(
+      how,
+      id,
+      index,
+      `${where}: id ${JSON.stringify(id)} is given more than once${alike ? ', alike' : ', differently'}`,
+    );
   });
   const items = new Map<string, z.output<S>>();
+  const sent = new Map<string, string>();
   const missing: string[] = [];
   for (const id of spec.ids) {
     const s = seen.get(id);
-    if (s !== undefined && !s.clash && s.value !== null) items.set(id, s.value);
-    else missing.push(id);
+    if (s !== undefined && !s.clash && s.value !== null && s.raw !== null) {
+      items.set(id, s.value);
+      sent.set(id, s.raw);
+    } else missing.push(id);
   }
-  return { items, issues, missing };
+  return { answer, items, sent, mentioned: new Set(seen.keys()), issues, missing };
 }
 
-/** What was wrong with a batch answer, for a repair message or a miss; bounded. */
+/** What was wrong with a batch answer, for a repair message or a miss; bounded, no model text. */
 export function describeBatch(check: BatchCheck<unknown>, asked: number): string {
   const parts = [
     `it has valid items for ${asked - check.missing.length} of the ${asked} ids asked.`,
   ];
   if (check.missing.length > 0) parts.push(`Missing ids: ${idList(check.missing)}.`);
-  for (const issue of check.issues.slice(0, 8)) parts.push(`${issue.description}.`);
-  if (check.issues.length > 8) parts.push(`And ${check.issues.length - 8} more problems.`);
+  const unknown = check.issues.filter((i) => i.kind === 'unknown_id').length;
+  if (unknown > 0) {
+    parts.push(`${unknown} item${unknown === 1 ? ' has an id' : 's have ids'} not asked for.`);
+  }
+  const twice = [
+    ...new Set(
+      check.issues.flatMap((i) => (i.kind === 'duplicate_id' && i.id !== null ? [i.id] : [])),
+    ),
+  ];
+  if (twice.length > 0) parts.push(`Given more than once, differently: ${idList(twice)}.`);
+  const invalid = check.issues.filter((i) => i.kind === 'invalid_item');
+  for (const i of invalid.slice(0, 8)) parts.push(`${i.description}.`);
+  if (invalid.length > 8) parts.push(`And ${invalid.length - 8} more invalid items.`);
   return clip(parts.join(' '), MAX_DESCRIPTION);
 }
 
@@ -142,51 +176,74 @@ function valueEnd(text: string, i: number, maxDepth: number): number {
   return j < text.length && j > i ? j : -1;
 }
 
-/** Where the array to salvage opens: the first `[`, or the first array value of a wrapper object. */
-function arrayStart(text: string): number {
-  const open = text.search(/[{[]/);
-  if (open === -1 || text[open] === '[') return open;
-  let i = open + 1;
-  for (let props = 0; props < 64; props++) {
-    i = skip(text, i);
-    if (text[i] !== '"') return -1;
-    i = skip(text, scanString(text, i));
-    if (i <= 0 || text[i] !== ':') return -1;
-    i = skip(text, i + 1);
-    if (text[i] === '[') return i;
-    const end = valueEnd(text, i, EXTRACT_LIMITS.maxDepth);
-    if (end === -1) return -1;
-    i = skip(text, end);
-    if (text[i] !== ',') return -1;
-    i++;
-  }
-  return -1;
-}
-
-/**
- * The complete elements of the array in `text` that was cut off (prose, an opening fence or a
- * wrapper object before it are passed over), up to the cut; empty when there is no array. A
- * complete array gives all its elements. Bounded like the extractor; never evaluates anything.
- */
-export function salvageArray(text: string): unknown[] {
-  const bounded = text.slice(0, EXTRACT_LIMITS.maxChars);
-  const start = arrayStart(bounded);
+/** The complete elements of the array opening at `open`, up to the cut or the close. */
+function elements(text: string, open: number, depth: number): unknown[] {
   const out: unknown[] = [];
-  if (start === -1) return out;
-  let i = start + 1;
+  let i = open + 1;
   for (;;) {
-    i = skip(bounded, i);
-    const ch = bounded[i];
+    i = skip(text, i);
+    const ch = text[i];
     if (ch === undefined || ch === ']') return out;
     if (ch === ',') {
       i++;
       continue;
     }
-    const end = valueEnd(bounded, i, EXTRACT_LIMITS.maxDepth - 1);
+    const end = valueEnd(text, i, EXTRACT_LIMITS.maxDepth - depth);
     if (end === -1) return out;
-    const parsed = parseJson(bounded.slice(i, end));
-    if (!parsed.ok) return out;
+    const parsed = parseJson(text.slice(i, end));
+    if (!parsed.ok || !parsed.exact) return out;
     out.push(parsed.value);
     i = end;
   }
+}
+
+/** The array under `key` of the top-level object opening at `open`, read up to the cut. */
+function wrapped(text: string, open: number, key: string): unknown[] {
+  let i = open + 1;
+  for (let props = 0; props < 1024; props++) {
+    i = skip(text, i);
+    if (text[i] !== '"') return [];
+    const keyEnd = scanString(text, i);
+    if (keyEnd === -1) return [];
+    const name = parseJson(text.slice(i, keyEnd));
+    i = skip(text, keyEnd);
+    if (text[i] !== ':') return [];
+    i = skip(text, i + 1);
+    if (name.ok && name.value === key) return text[i] === '[' ? elements(text, i, 2) : [];
+    const end = valueEnd(text, i, EXTRACT_LIMITS.maxDepth - 1);
+    if (end === -1) return [];
+    i = skip(text, end);
+    if (text[i] !== ',') return [];
+    i++;
+  }
+  return [];
+}
+
+/**
+ * The complete elements of an answer cut off mid-way. The property it keeps: for any cut of a
+ * reply, the elements are a prefix of the items a full parse of the whole reply reads on the same
+ * rung (`wrapKey` as the rung sent it). So it reads:
+ * - a reply with no value cut open: as the full parse would (`extractJson`'s rules, then unwrap);
+ * - a top-level array cut open, with no complete value before it: its elements;
+ * - a top-level object cut open, on a wrapper rung only: the elements of its `items` property
+ *   (other properties before it are passed over whole; one cut before `items` gives nothing);
+ * - anything else nothing: a wrapper cut open on the text rung (more keys could follow, and the
+ *   full parse unwraps only an object of one key), a complete value before the cut one (the full
+ *   parse would find two), an element holding an integer it cannot read exactly, and what is past.
+ * A second `items` key after the first (JSON.parse keeps the last) cannot be seen before the cut.
+ * Bounded like the extractor; never evaluates anything.
+ */
+export function salvageArray(text: string, wrapKey: 'items' | null): unknown[] {
+  const bounded = text.slice(0, EXTRACT_LIMITS.maxChars);
+  const walk = topLevel(bounded);
+  if (walk.overflow) return [];
+  if (walk.cutAt === null) {
+    const one = single(walk.values);
+    if (one === null || !one.ok) return [];
+    const items = unwrap(one.value, { wrapKey, rootIsArray: true });
+    return Array.isArray(items) ? items : [];
+  }
+  if (walk.values.length > 0) return [];
+  if (bounded[walk.cutAt] === '[') return elements(bounded, walk.cutAt, 1);
+  return wrapKey === null ? [] : wrapped(bounded, walk.cutAt, wrapKey);
 }

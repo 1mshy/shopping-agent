@@ -2,7 +2,9 @@
 // it picks the rung, asks through the injected call, reads the answer out of the reply, validates it
 // with zod and makes at most one repair retry. It never calls an adapter itself: every call, the
 // repair included, goes through the caller's function, so the run's budgets gate it (S§2.6), and it
-// does no money arithmetic. Whatever the rung, a value returned has passed the zod schema.
+// does no money arithmetic. What it returns is what the model answered, or nothing: a value that
+// passed the zod schema and is the one answer the reply held, never a part of a broken one, one of
+// two that differ, or a batch item two answers disagree on.
 import type { EndpointCapabilities, LlmWire } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import {
@@ -18,6 +20,7 @@ import {
 } from '../seam/seam.ts';
 import {
   assertDistinctIds,
+  type BatchAnswer,
   type BatchCheck,
   type BatchIssue,
   type BatchSpec,
@@ -25,10 +28,10 @@ import {
   describeBatch,
   salvageArray,
 } from './batch.ts';
-import { clip, describeIssues } from './describe.ts';
-import { depthWithin, EXTRACT_LIMITS, extractJson } from './extract.ts';
+import { clip, describeIssues, schemaNames } from './describe.ts';
+import { canonical, depthWithin, EXTRACT_LIMITS, extractJson, numbersExact } from './extract.ts';
 import { chooseRung, type LadderRung } from './rung.ts';
-import { exportSchema, type RelaxedKeyword, type SentSchema } from './schema.ts';
+import { exportSchema, type RelaxedKeyword, type SentSchema, unwrap } from './schema.ts';
 
 // ---- The injected call ----
 
@@ -76,8 +79,14 @@ export interface StructuredBatchRequest<S extends z.ZodType, E> extends Ask<E> {
 }
 
 /**
+ * What made a reply unusable (`invalid`): no answer, no JSON (or an integer it cannot read
+ * exactly), several differing JSON values, a zod failure, or a batch short of ids.
+ */
+export type InvalidProblem = 'no_value' | 'not_json' | 'ambiguous' | 'schema' | 'batch';
+
+/**
  * Why there is no value. Only `invalid` follows a repair (or comes from it); the others are never
- * repaired. Descriptions are bounded and never echo the model's output beyond a capped slice.
+ * repaired. Descriptions are bounded, and only a refusal's carries model text (its own words).
  */
 export type StructuredMiss<E> =
   /** The schema cannot be sent on the chosen rung; no call was made. */
@@ -87,15 +96,11 @@ export type StructuredMiss<E> =
   | {
       readonly kind: 'refusal';
       readonly category: string | null;
-      /** The model's explanation, at most 300 characters. */
+      /** The model's explanation, at most 300 characters, cut on a code-point boundary. */
       readonly description: string | null;
     }
   | { readonly kind: 'truncated'; readonly limit: 'max_output_tokens' | 'context_window' }
-  | {
-      readonly kind: 'invalid';
-      readonly problem: 'no_value' | 'not_json' | 'schema' | 'batch';
-      readonly description: string;
-    };
+  | { readonly kind: 'invalid'; readonly problem: InvalidProblem; readonly description: string };
 
 export interface LadderTrace {
   readonly rung: LadderRung;
@@ -112,6 +117,12 @@ export type StructuredResult<T, E> = LadderTrace &
     | { readonly ok: false; readonly miss: StructuredMiss<E> }
   );
 
+/**
+ * A batch result. `items`, `missingIds`, `complete` and `issues` never contradict one another:
+ * every id asked is in exactly one of `items` and `missingIds`; `complete` is "no id missing", and
+ * `miss` is null exactly then; no item stands for an id that an issue of the answer it came from
+ * says was invalid or given twice differently, or that the two answers disagree on.
+ */
 export interface StructuredBatchResult<T, E> extends LadderTrace {
   /** The items that stand, in the order the ids were asked; each passed the item schema. */
   readonly items: readonly T[];
@@ -119,7 +130,7 @@ export interface StructuredBatchResult<T, E> extends LadderTrace {
   readonly complete: boolean;
   /** Ids to ask again for, in a new call of the caller's. */
   readonly missingIds: readonly string[];
-  /** What was wrong with the last answer read, per id. */
+  /** What was wrong, per id, in both answers, each issue naming the answer it is about. */
   readonly issues: readonly BatchIssue[];
   /** Why the result is partial; null when complete. */
   readonly miss: StructuredMiss<E> | null;
@@ -127,16 +138,17 @@ export interface StructuredBatchResult<T, E> extends LadderTrace {
 
 // ---- The ladder ----
 
-type Problem = 'no_value' | 'not_json' | 'schema' | 'batch';
 type Judged<V> =
   | { readonly ok: true; readonly v: V }
   | {
       readonly ok: false;
-      readonly problem: Problem;
+      readonly problem: InvalidProblem;
       readonly description: string;
       readonly v: V | null;
     };
-type Read = { ok: true; value: unknown } | { ok: false; problem: Problem; description: string };
+type Read =
+  | { ok: true; value: unknown }
+  | { ok: false; problem: InvalidProblem; description: string };
 
 interface Ran<V, E> {
   readonly trace: LadderTrace;
@@ -148,32 +160,16 @@ interface Ran<V, E> {
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const AUTO: ToolChoice = { type: 'auto' };
 const MAX_EXPLANATION = 300;
+const INEXACT =
+  'it holds an integer too large to be read exactly; write such numbers (ids, amounts) as strings';
 const EXTRACT_PROBLEM = {
   empty: ['no_value', 'the reply holds no answer'],
-  not_found: ['not_json', 'the reply holds no JSON object or array'],
+  not_found: ['not_json', 'the reply holds no complete JSON object or array'],
   too_large: ['not_json', `the reply is longer than ${EXTRACT_LIMITS.maxChars} characters`],
   too_deep: ['not_json', `the reply nests deeper than ${EXTRACT_LIMITS.maxDepth} levels`],
+  ambiguous: ['ambiguous', 'the reply holds more than one JSON value, and they differ'],
+  inexact_number: ['not_json', INEXACT],
 } as const;
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
-
-/**
- * The caller's value out of what the reply held. Where the rung wrapped a non-object root, the
- * wrapper's property is taken, and a bare value accepted too; on the text rung, an array asked for
- * and answered as an object of one array-valued property is that array.
- */
-function unwrap(value: unknown, sent: SentSchema): unknown {
-  if (sent.wrapKey !== null) {
-    return isRecord(value) && Object.hasOwn(value, sent.wrapKey) ? value[sent.wrapKey] : value;
-  }
-  if (sent.rootIsArray && isRecord(value)) {
-    const keys = Object.keys(value);
-    const only = keys.length === 1 && keys[0] !== undefined ? value[keys[0]] : undefined;
-    if (Array.isArray(only)) return only;
-  }
-  return value;
-}
 
 function readValue(reply: WireReply, rung: LadderRung, name: string, sent: SentSchema): Read {
   if (rung.rung !== 'tool') {
@@ -187,19 +183,22 @@ function readValue(reply: WireReply, rung: LadderRung, name: string, sent: SentS
   if (first === undefined) {
     return { ok: false, problem: 'no_value', description: `no call to the tool ${name} was made` };
   }
-  const args = calls.map((c) => (c.argumentsParsed ? JSON.stringify(c.arguments) : null));
+  const args = calls.map((c) => (c.argumentsParsed ? canonical(c.arguments) : null));
   if (!first.argumentsParsed || args.includes(null)) {
     return { ok: false, problem: 'not_json', description: 'the arguments are not a JSON object' };
   }
   if (new Set(args).size > 1) {
     const description = `the tool ${name} was called ${calls.length} times with different arguments`;
-    return { ok: false, problem: 'no_value', description };
+    return { ok: false, problem: 'ambiguous', description };
   }
   if (
-    first.rawArguments.length > EXTRACT_LIMITS.maxChars ||
+    calls.some((c) => c.rawArguments.length > EXTRACT_LIMITS.maxChars) ||
     !depthWithin(first.arguments, EXTRACT_LIMITS.maxDepth)
   ) {
     return { ok: false, problem: 'not_json', description: 'the arguments are too large or deep' };
+  }
+  if (!calls.every((c) => numbersExact(c.rawArguments))) {
+    return { ok: false, problem: 'not_json', description: INEXACT };
   }
   return { ok: true, value: unwrap(first.arguments, sent) };
 }
@@ -244,7 +243,8 @@ function piecesFor(rung: LadderRung, sent: SentSchema, ask: Ask<unknown>) {
 
 /**
  * What goes after the reply on the repair: an error result for each tool call it made (both wires
- * require one), and a user message unless the tool rung's own call carries the word.
+ * require one), and a user message unless the tool rung's own call carries the word. Built only
+ * from `problem` (fixed words and the schema's names) and the tool's name.
  */
 function repairMessages(
   reply: WireReply,
@@ -265,7 +265,7 @@ function repairMessages(
   const again =
     rung.rung === 'tool'
       ? `Call the tool ${name} exactly once; its arguments are the answer.`
-      : 'Reply again with the complete corrected JSON value only.';
+      : 'Reply again with the corrected answer alone: one JSON value, nothing else.';
   const text = `Your previous answer could not be used: ${what}. ${again}`;
   return [...results, { role: 'user', content: [{ type: 'text', text }] }];
 }
@@ -273,8 +273,8 @@ function repairMessages(
 async function climb<V, E>(
   ask: Ask<E>,
   schema: z.ZodType,
-  judge: (value: unknown, sent: SentSchema) => Judged<V>,
-  salvage: ((text: string) => V) | null,
+  judge: (value: unknown, sent: SentSchema, answer: BatchAnswer) => Judged<V>,
+  salvage: ((text: string, sent: SentSchema, answer: BatchAnswer) => V) | null,
 ): Promise<Ran<V, E>> {
   if (!NAME.test(ask.name)) {
     throw new RangeError(`a structured-output name is 1-64 of A-Za-z0-9_- (${clip(ask.name, 80)})`);
@@ -294,6 +294,7 @@ async function climb<V, E>(
   const pieces = piecesFor(rung, sent, ask);
   let messages = ask.messages;
   for (let attempt = 0; ; attempt++) {
+    const answer: BatchAnswer = attempt === 0 ? 'first' : 'repair';
     const result = await ask.call({ ...pieces, messages });
     if (!result.ok) return end({ kind: 'no_reply', reason: result.reason });
     const reply = result.reply;
@@ -305,15 +306,16 @@ async function climb<V, E>(
       return end({ kind: 'refusal', category: stop.category, description });
     }
     if (stop.kind === 'truncated') {
-      if (salvage !== null) judged.push(salvage(cutText(reply, rung, ask.name)));
+      if (salvage !== null) judged.push(salvage(cutText(reply, rung, ask.name), sent, answer));
       return end({ kind: 'truncated', limit: stop.limit });
     }
     const read = readValue(reply, rung, ask.name, sent);
-    const j: Judged<V> = read.ok ? judge(read.value, sent) : { ...read, v: null };
+    const j: Judged<V> = read.ok ? judge(read.value, sent, answer) : { ...read, v: null };
     if (j.v !== null) judged.push(j.v);
     if (j.ok) return end(null);
-    if (attempt > 0)
+    if (attempt > 0) {
       return end({ kind: 'invalid', problem: j.problem, description: j.description });
+    }
     messages = [
       ...messages,
       { role: 'assistant', content: reply.content },
@@ -328,13 +330,14 @@ export async function askStructured<S extends z.ZodType, E>(
   request: StructuredRequest<S, E>,
 ): Promise<StructuredResult<z.output<S>, E>> {
   const { schema } = request;
+  const names = schemaNames(schema);
   const ran = await climb<{ value: z.output<S> }, E>(
     request,
     schema,
     (value, sent) => {
       const parsed = schema.safeParse(value);
       if (parsed.success) return { ok: true, v: { value: parsed.data } };
-      const description = describeIssues(parsed.error, sent.wrapKey ?? '');
+      const description = describeIssues(parsed.error, sent.wrapKey ?? '', names);
       return { ok: false, problem: 'schema', description, v: null };
     },
     null,
@@ -348,38 +351,67 @@ export async function askStructured<S extends z.ZodType, E>(
 /**
  * Asks for one item of `batch.item` per id in `batch.ids` (an array; wrapped as `{"items": […]}`
  * where the rung needs an object). The repair is spent on a wrong count; a cut answer gives its
- * complete items. Items the repair lacks are taken from the first answer, the repair's standing
- * over the first's for the same id. The ladder does not loop: missing ids are the caller's to ask.
+ * complete items. After a repair, per id:
+ * - the repair does not mention it: the first answer's valid item stands;
+ * - the repair answered it invalidly or twice differently: nothing stands (never refilled);
+ * - both answered it validly and differently (`conflicting_answers`): nothing stands;
+ * - otherwise the repair's item stands.
+ * The ladder does not loop: missing ids are the caller's to ask again.
  */
 export async function askStructuredBatch<S extends z.ZodType, E>(
   request: StructuredBatchRequest<S, E>,
 ): Promise<StructuredBatchResult<z.output<S>, E>> {
   const { batch } = request;
   assertDistinctIds(batch.ids);
+  const names = schemaNames(batch.item);
   const ran = await climb<BatchCheck<z.output<S>>, E>(
     request,
     z.array(batch.item),
-    (value, sent) => {
+    (value, sent, answer) => {
       if (!Array.isArray(value)) {
         const where = sent.wrapKey === null ? '' : ` under "${sent.wrapKey}"`;
         return { ok: false, problem: 'schema', description: `expected an array${where}`, v: null };
       }
-      const check = checkBatch(batch, value);
+      const check = checkBatch(batch, value, answer, names);
       if (check.missing.length === 0) return { ok: true, v: check };
       const description = describeBatch(check, batch.ids.length);
       return { ok: false, problem: 'batch', description, v: check };
     },
-    (text) => checkBatch(batch, salvageArray(text)),
+    (text, sent, answer) =>
+      checkBatch(
+        batch,
+        salvageArray(text, sent.wrapKey === 'items' ? 'items' : null),
+        answer,
+        names,
+      ),
   );
+  const first = ran.judged.find((c) => c.answer === 'first');
+  const repair = ran.judged.find((c) => c.answer === 'repair');
   const items: z.output<S>[] = [];
   const missingIds: string[] = [];
+  const conflicts: BatchIssue[] = [];
   for (const id of batch.ids) {
-    const from = ran.judged.findLast((c) => c.items.has(id));
-    if (from === undefined) missingIds.push(id);
-    else items.push(from.items.get(id) as z.output<S>);
+    let from: BatchCheck<z.output<S>> | undefined = first;
+    if (repair?.mentioned.has(id)) {
+      from = repair;
+      const before = first?.sent.get(id);
+      const after = repair.sent.get(id);
+      if (before !== undefined && after !== undefined && before !== after) {
+        from = undefined;
+        const description = `id ${JSON.stringify(clip(id, 64))} was answered differently in the first answer and the repair`;
+        conflicts.push({
+          kind: 'conflicting_answers',
+          answer: 'repair',
+          id,
+          index: null,
+          description,
+        });
+      }
+    }
+    if (from?.items.has(id)) items.push(from.items.get(id) as z.output<S>);
+    else missingIds.push(id);
   }
   const complete = missingIds.length === 0;
-  const last = ran.judged.at(-1);
   const fallback = {
     kind: 'invalid',
     problem: 'batch',
@@ -390,7 +422,7 @@ export async function askStructuredBatch<S extends z.ZodType, E>(
     items,
     complete,
     missingIds,
-    issues: last?.issues ?? [],
+    issues: [...(first?.issues ?? []), ...(repair?.issues ?? []), ...conflicts],
     miss: complete ? null : (ran.miss ?? fallback),
   };
 }

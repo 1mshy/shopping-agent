@@ -4,6 +4,7 @@
 // every keyword left out is reported. Nothing in it is relied on: the reply is validated by zod.
 import { z } from 'zod';
 import type { JsonObject, JsonValue } from '../seam/seam.ts';
+import { clip } from './describe.ts';
 
 /** A keyword a strict schema left out (or `oneOf` read as `anyOf`), at a JSON pointer. */
 export interface RelaxedKeyword {
@@ -108,11 +109,36 @@ function strictNode(node: JsonValue, path: string, relaxed: RelaxedKeyword[], de
     throw new Refused(`${path} has no type: strict modes need one`);
   }
   if (hints.length > 0) {
-    const hint = `(also: ${hints.join(', ')})`;
-    const text = typeof out.description === 'string' ? `${out.description} ${hint}` : hint;
-    out.description = text.slice(0, MAX_HINT);
+    // The caller's description is never cut; the hint is bounded on its own.
+    const hint = clip(`(also: ${hints.join(', ')})`, MAX_HINT);
+    out.description = typeof out.description === 'string' ? `${out.description} ${hint}` : hint;
   }
   return out as JsonObject;
+}
+
+/**
+ * A property named `__proto__` anywhere: it cannot be carried through the plain objects the
+ * schema is rebuilt in (an assignment would set a prototype, not a property), so it is refused.
+ */
+function protoProperty(node: unknown): string | null {
+  const stack: [unknown, string][] = [[node, '#']];
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    const [v, path] = next;
+    if (Array.isArray(v)) {
+      for (const [i, x] of v.entries()) stack.push([x, `${path}/${i}`]);
+    } else if (isObject(v)) {
+      const props = v.properties;
+      const required = v.required;
+      if (
+        (isObject(props) && Object.hasOwn(props, '__proto__')) ||
+        (Array.isArray(required) && required.includes('__proto__'))
+      ) {
+        return path;
+      }
+      for (const [k, x] of Object.entries(v)) stack.push([x, `${path}/${k}`]);
+    }
+  }
+  return null;
 }
 
 /** The schema with each `$ref: "#"` (the root, in a recursive schema) pointed at `to`. */
@@ -155,6 +181,8 @@ export function exportSchema(
     const message = e instanceof Error ? e.message : String(e);
     return { ok: false, reason: `the schema cannot be written as JSON Schema: ${message}` };
   }
+  const proto = protoProperty(exported);
+  if (proto !== null) return { ok: false, reason: `${proto} has a property named __proto__` };
   const relaxed: RelaxedKeyword[] = [];
   let body: JsonObject;
   if (options.strict) {
@@ -179,4 +207,24 @@ export function exportSchema(
       relaxed,
     },
   };
+}
+
+/**
+ * The caller's value out of what a reply held. Where the rung sent a wrapper, the wrapper's
+ * property is taken, and a bare value accepted too. That holds even where the caller's own schema
+ * could have been that object: for a union root, `{"value": "x"}` is read as the wrapped `"x"`,
+ * which is what was asked for. On the text rung (no wrapper sent), an array asked for and answered
+ * as an object of one array-valued property is that array.
+ */
+export function unwrap(value: unknown, sent: Pick<SentSchema, 'wrapKey' | 'rootIsArray'>): unknown {
+  const record = isObject(value) ? (value as Record<string, unknown>) : null;
+  if (sent.wrapKey !== null) {
+    return record !== null && Object.hasOwn(record, sent.wrapKey) ? record[sent.wrapKey] : value;
+  }
+  if (sent.rootIsArray && record !== null) {
+    const keys = Object.keys(record);
+    const only = keys.length === 1 && keys[0] !== undefined ? record[keys[0]] : undefined;
+    if (Array.isArray(only)) return only;
+  }
+  return value;
 }
