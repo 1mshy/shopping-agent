@@ -1,14 +1,18 @@
 // A Chat Completions reply, streamed or whole, read into the neutral reply (S§5.7). Chunks are
 // folded into one state: text, the wire's refusal text, reasoning from three field names
-// (`reasoning`, `reasoning_content`, LiteLLM's `thinking_blocks`) and from `<think>` tags in the
-// text, tool calls assembled by index, finish reasons, usage and the provider's cost. The stop
-// outcome is decided from the finish reason before any content is read into parts.
+// (`reasoning`, `reasoning_content`, LiteLLM's `thinking_blocks`) and from a leading `<think>`
+// block in the text, tool calls assembled by index, the finish reason, usage and the provider's
+// cost. Only choice 0 is read (a choice with no index counts as 0), and after its finish reason
+// only usage is read from later chunks. The stop outcome is decided from the refusal text and the
+// finish reason before any content is read into parts.
 //
 // What this reader detects as an invalid response: an event or body that is not a JSON object (a
 // bare `[]` included), a stream that ended with no finish reason (cut short), a `tool_calls`
-// finish with no call, a call with no name, an unknown finish reason, and more tool calls than
-// the bound. A truncated reply (`length`) is a typed stop outcome, not a failure; whether a
-// structured reply's items are all there is the structured-output ladder's to check.
+// finish with no call, a call with no name, two calls with one id, an unknown finish reason, a
+// legacy `function_call` finish (legacy function calling is not supported: tools are sent as
+// `tools`), and more tool calls than the bound. A truncated reply (`length`) is a typed stop
+// outcome, not a failure; whether a structured reply's items are all there is the
+// structured-output ladder's to check.
 import { nanosFromDecimal } from '../cost/cost.ts';
 import {
   type AssistantPart,
@@ -70,6 +74,35 @@ export const decimalCost = (text: string | null): string | null =>
   text !== null && nanosFromDecimal(text.trim()) !== null ? text.trim() : null;
 
 /**
+ * LiteLLM's `x-litellm-response-cost`: a zero there is not reported, since LiteLLM sends 0 for a
+ * model it has no price for, and an unknown cost is never zero (S§5.7). A zero in the body's own
+ * `usage.cost` stays a reported zero.
+ */
+export function headerCost(text: string | null): string | null {
+  const cost = decimalCost(text);
+  return cost !== null && nanosFromDecimal(cost) === 0 ? null : cost;
+}
+
+/**
+ * Content as a string, or as an array of parts of which only `text` parts are read, in order.
+ * Other part types (`image_url`, `input_audio`, `file`, `refusal`, vendor thinking parts) are
+ * ignored.
+ */
+function contentText(v: unknown): unknown {
+  if (!Array.isArray(v)) return v;
+  return v
+    .map((p) => (isObj(p) && p.type === 'text' && typeof p.text === 'string' ? p.text : ''))
+    .join('');
+}
+
+/** A later usage replaces an earlier one count by count, never with a count it does not report. */
+function mergeUsage(before: Usage | null, next: Usage): Usage | null {
+  const keys = Object.keys(next) as (keyof Usage)[];
+  if (before === null) return keys.some((k) => next[k] !== null) ? next : null;
+  return Object.fromEntries(keys.map((k) => [k, next[k] ?? before[k]])) as Usage;
+}
+
+/**
  * JSON, keeping the source text of `usage.cost` (the body's own digits, never through a double):
  * the reviver sees each `cost` number with its holder, which is the `usage` object itself.
  */
@@ -116,22 +149,37 @@ export function errorOf(v: Obj, namedError: boolean): ReplyProblem | null {
   };
 }
 
-/** `<think>…</think>` blocks out of the text; an unclosed one takes the rest. */
-function stripThink(text: string): { text: string; thought: string } {
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/**
+ * The leading `<think>` blocks of the whole text, as reasoning. Only a block at the very start
+ * (after optional whitespace, the tag in any ASCII case) is reasoning, and it runs to the first
+ * `</think>`; further blocks count only while they follow with nothing but whitespace between.
+ * A leading block that never closes makes the rest reasoning (the reply was cut while thinking).
+ * The whitespace after the last block is dropped; the text after it is never touched, so a
+ * `<think>` anywhere else is the model's text. Run on the joined text, so chunk boundaries do
+ * not matter.
+ */
+function leadingThink(text: string): { text: string; thought: string } {
   const OPEN = '<think>';
   const CLOSE = '</think>';
-  let out = '';
-  let thought = '';
+  const thoughts: string[] = [];
   let rest = text;
   for (;;) {
-    const open = rest.indexOf(OPEN);
-    if (open === -1) return { text: out + rest, thought };
-    out += rest.slice(0, open);
-    const close = rest.indexOf(CLOSE, open + OPEN.length);
-    if (close === -1) return { text: out, thought: thought + rest.slice(open + OPEN.length) };
-    thought += rest.slice(open + OPEN.length, close);
-    rest = rest.slice(close + CLOSE.length).replace(/^\s+/, '');
+    const start = rest.length - rest.trimStart().length;
+    if (asciiLower(rest.slice(start, start + OPEN.length)) !== OPEN) break;
+    const after = start + OPEN.length;
+    const close = asciiLower(rest).indexOf(CLOSE, after);
+    if (close === -1) {
+      thoughts.push(rest.slice(after));
+      rest = '';
+      break;
+    }
+    thoughts.push(rest.slice(after, close));
+    rest = rest.slice(close + CLOSE.length);
   }
+  if (thoughts.length === 0) return { text, thought: '' };
+  return { text: rest.trimStart(), thought: thoughts.filter((t) => t !== '').join('\n\n') };
 }
 
 interface PendingCall {
@@ -145,19 +193,31 @@ export interface FinishContext {
   readonly sentAt: number;
   readonly now: number;
   readonly streamed: boolean;
+  /** Already scrubbed and capped. */
   readonly requestId: string | null;
-  /** The cost a response header reported (LiteLLM), already checked as decimal text. */
+  /** The cost a response header reported (LiteLLM), already read by `headerCost`. */
   readonly headerCost: string | null;
+  /** Scrubs a provider string of the key and caps it: ids, the model, finish reasons. */
+  readonly clean: (text: string) => string;
+}
+
+export interface ReaderOptions {
+  readonly maxToolCalls: number;
+  /** Take a leading `<think>` block as reasoning (`thinkingFormat` think_tags or unknown). */
+  readonly stripThinkTags: boolean;
 }
 
 export class ReplyReader {
-  readonly #maxToolCalls: number;
+  readonly #options: ReaderOptions;
   #text = '';
   #refusal = '';
   #reasoning = '';
   #reasoningContent = '';
   #thinkingBlocks: JsonValue[] = [];
-  readonly #calls = new Map<number, PendingCall>();
+  /** Every call, in the order it opened. */
+  readonly #calls: PendingCall[] = [];
+  /** The call open at each wire index. */
+  readonly #open = new Map<number, PendingCall>();
   readonly #finish: string[] = [];
   #usage: Usage | null = null;
   #cost: string | null = null;
@@ -167,8 +227,8 @@ export class ReplyReader {
   /** `data: [DONE]` was read: nothing after it counts. */
   done = false;
 
-  constructor(maxToolCalls: number) {
-    this.#maxToolCalls = maxToolCalls;
+  constructor(options: ReaderOptions) {
+    this.#options = options;
   }
 
   /** The usage seen so far, for a failure. */
@@ -183,6 +243,9 @@ export class ReplyReader {
       return null;
     }
     const parsed = parseKeepingCost(e.data);
+    if (parsed === null && e.event === 'error') {
+      return { kind: 'provider_error', type: null, code: null, message: e.data };
+    }
     if (parsed === null) return invalid('an event is not JSON');
     if (Array.isArray(parsed.value)) return invalid('an event is a JSON array (a bare [])');
     if (!isObj(parsed.value)) return invalid('an event is not a JSON object');
@@ -211,17 +274,19 @@ export class ReplyReader {
   #chunk(v: Obj, cost: string | null, now: number): ReplyProblem | null {
     if (this.#id === null && typeof v.id === 'string') this.#id = v.id;
     if (this.#model === null && typeof v.model === 'string') this.#model = v.model;
-    if (isObj(v.usage)) this.#usage = usageOf(v.usage);
+    if (isObj(v.usage)) this.#usage = mergeUsage(this.#usage, usageOf(v.usage));
     if (cost !== null) this.#cost = cost;
     const choices = v.choices ?? [];
     if (!Array.isArray(choices)) return invalid('choices is not a list');
     for (const choice of choices) {
       if (!isObj(choice)) return invalid('a choice is not an object');
-      if ((choice.index ?? 0) !== 0) continue;
+      // After the finish reason only usage is read. Choices other than 0 are ignored; a server
+      // that sends several choices with no index has them read as one, up to the first finish.
+      if ((choice.index ?? 0) !== 0 || this.#finish.length > 0) continue;
       const problem = this.#delta(choice.delta, now);
       if (problem !== null) return problem;
       const finish = choice.finish_reason;
-      if (typeof finish === 'string' && finish !== this.#finish.at(-1)) this.#finish.push(finish);
+      if (typeof finish === 'string') this.#finish.push(finish);
     }
     return null;
   }
@@ -234,7 +299,7 @@ export class ReplyReader {
       this.#firstAt ??= now;
       return to + v;
     };
-    this.#text = add(d.content, this.#text);
+    this.#text = add(contentText(d.content), this.#text);
     this.#refusal = add(d.refusal, this.#refusal);
     this.#reasoning = add(d.reasoning, this.#reasoning);
     this.#reasoningContent = add(d.reasoning_content, this.#reasoningContent);
@@ -256,38 +321,58 @@ export class ReplyReader {
     if (!isObj(tc)) return invalid('a tool call is not an object');
     const fn = isObj(tc.function) ? tc.function : {};
     const id = typeof tc.id === 'string' && tc.id !== '' ? tc.id : null;
-    let index = typeof tc.index === 'number' && Number.isSafeInteger(tc.index) ? tc.index : null;
-    if (index === null) {
-      // No index: a call sent whole (Ollama). A new call, unless its id names an open one.
-      for (const [i, c] of this.#calls) if (id !== null && c.id === id) index = i;
-      index ??= Math.max(-1, ...this.#calls.keys()) + 1;
+    const name = typeof fn.name === 'string' && fn.name !== '' ? fn.name : null;
+    const index = typeof tc.index === 'number' && Number.isSafeInteger(tc.index) ? tc.index : null;
+    let call: PendingCall | undefined;
+    if (index !== null) {
+      // A new id at an open index is a new call: some layers send every parallel call at 0.
+      call = this.#open.get(index);
+      if (call !== undefined && call.id !== null && id !== null && call.id !== id) {
+        call = undefined;
+      }
+    } else if (id !== null) {
+      // No index (Ollama sends each call whole): the open call of its id, if the delta only
+      // adds arguments; a second whole call with the same id could not be answered apart.
+      call = this.#calls.find((c) => c.id === id);
+      if (call !== undefined && name !== null) return invalid('two tool calls have the same id');
+    } else if (name === null) {
+      call = this.#calls.at(-1); // neither index, id nor name: more of the last call
     }
-    let call = this.#calls.get(index);
     if (call === undefined) {
-      if (this.#calls.size >= this.#maxToolCalls) {
-        return invalid(`the reply has more than ${this.#maxToolCalls} tool calls`);
+      if (this.#calls.length >= this.#options.maxToolCalls) {
+        return invalid(`the reply has more than ${this.#options.maxToolCalls} tool calls`);
       }
       call = { id: null, name: '', args: '' };
-      this.#calls.set(index, call);
+      this.#calls.push(call);
+      if (index !== null) this.#open.set(index, call);
     }
     call.id ??= id;
-    if (call.name === '' && typeof fn.name === 'string') call.name = fn.name;
+    // A name may come in pieces; a piece equal to the name so far is a server repeating the
+    // whole name on every delta, and adds nothing.
+    if (name !== null && name !== call.name) call.name += name;
     if (typeof fn.arguments === 'string') call.args += fn.arguments;
     else if (isObj(fn.arguments)) call.args += JSON.stringify(fn.arguments);
     return null;
   }
 
-  /** The stop outcome from the finish reason (and the wire's refusal text), before any content. */
+  /**
+   * The stop outcome, before any content: refusal text makes the reply a refusal whatever its
+   * finish reason; otherwise the finish reason decides.
+   */
   #stop(reason: string, calls: number): StopOutcome | ReplyProblem {
     const refusal = this.#refusal.trim() === '' ? null : this.#refusal;
+    if (refusal !== null) {
+      const category = reason === 'content_filter' ? 'content_filter' : null;
+      return { kind: 'refusal', category, explanation: refusal };
+    }
     switch (reason) {
       case 'stop':
-        if (refusal !== null) return { kind: 'refusal', category: null, explanation: refusal };
         // Some servers finish a turn of tool calls with `stop`.
         return { kind: calls > 0 ? 'tool_use' : 'end_turn' };
       case 'tool_calls':
+        return calls > 0 ? { kind: 'tool_use' } : invalid('a tool_calls finish with no tool call');
       case 'function_call':
-        return calls > 0 ? { kind: 'tool_use' } : invalid(`a ${reason} finish with no tool call`);
+        return invalid('a function_call finish: legacy function calling is not supported');
       case 'length':
         return { kind: 'truncated', limit: 'max_output_tokens' };
       case 'content_filter':
@@ -312,8 +397,10 @@ export class ReplyReader {
         ),
       );
     }
-    const pending = [...this.#calls.entries()].sort(([a], [b]) => a - b).map(([, c]) => c);
+    const pending = this.#calls;
     if (pending.some((c) => c.name === '')) return fail(invalid('a tool call has no name'));
+    const ids = pending.flatMap((c) => (c.id === null ? [] : [c.id]));
+    if (new Set(ids).size !== ids.length) return fail(invalid('two tool calls have the same id'));
     const stop = this.#stop(reason, pending.length);
     if ('message' in stop) return fail(stop);
 
@@ -327,11 +414,14 @@ export class ReplyReader {
     if (this.#thinkingBlocks.length > 0) {
       reasoning({ field: 'thinking_blocks', blocks: this.#thinkingBlocks });
     }
-    const { text, thought } = stripThink(this.#text);
+    const { text, thought } = this.#options.stripThinkTags
+      ? leadingThink(this.#text)
+      : { text: this.#text, thought: '' };
     if (thought !== '') reasoning({ field: 'think_tags', text: thought });
     if (text !== '') content.push({ type: 'text', text });
     for (const c of pending) {
-      content.push(toolCall(c.id ?? `call_${randomHex(24)}`, c.name, c.args));
+      const id = c.id === null ? `call_${randomHex(24)}` : ctx.clean(c.id);
+      content.push(toolCall(id, c.name, c.args));
     }
 
     const usage = this.#usage ?? NO_USAGE;
@@ -345,9 +435,9 @@ export class ReplyReader {
         content,
         usage,
         providerCost: this.#cost ?? ctx.headerCost,
-        responseId: this.#id,
-        responseModel: this.#model,
-        finishReasons: [...this.#finish],
+        responseId: this.#id === null ? null : ctx.clean(this.#id),
+        responseModel: this.#model === null ? null : ctx.clean(this.#model),
+        finishReasons: this.#finish.map(ctx.clean),
         requestId: ctx.requestId,
         timing: {
           durationMs: Math.max(0, Math.round(ctx.now - ctx.sentAt)),

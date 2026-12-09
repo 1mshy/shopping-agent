@@ -301,7 +301,8 @@ describe('6 and 7. provider strings in a failure are capped, whole characters on
   });
 
   it('caps the error type, the error code and a body request id at 200 characters', async () => {
-    const big = 'x'.repeat(50_000);
+    // Three 20,000-character strings: inside the 64 KiB read of an error body.
+    const big = 'x'.repeat(20_000);
     const f = failure(
       await run(errorStep({ error: { message: 'm', type: big, code: big }, request_id: big })),
     );

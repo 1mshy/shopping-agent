@@ -7,9 +7,15 @@
 // owns them). The caller's AbortSignal and the deadline end the call at any point, body included.
 // The base URL is the operator's and may be a LAN or loopback address (Ollama), so it does not go
 // through the SSRF guard; the key therefore goes to that origin only: redirects are not followed.
-// The key is in the Authorization header and nowhere else, and every provider string in a failure
-// is scrubbed of it and capped. Everything read is bounded: a line, the body, the tool calls, and
-// the time by the deadline.
+// The key is in the Authorization header and nowhere else (a key a header cannot carry fails `auth`
+// before anything is sent), and every provider string in a failure or a reply (ids, the model,
+// finish reasons, error type, code and message) is scrubbed of it and capped on a code-point
+// boundary; text and tool arguments the model wrote are content and are left as sent. Everything
+// read is bounded: a line, the body, the tool calls, and the time by the deadline.
+//
+// Known limit: with `NODE_USE_ENV_PROXY=1` (or another process-wide dispatcher) Node's fetch sends
+// these requests through the environment's proxy, which can read the key of a plain-http LAN
+// endpoint. That is the operator's own process setting; the adapter does not override it.
 import type { LlmWire } from '@agentic-dasher/shared';
 import {
   failureKindForResponse,
@@ -21,7 +27,7 @@ import {
 } from '../seam/failure.ts';
 import type { EndpointKey } from '../seam/key.ts';
 import type { WireAdapter, WireEndpoint, WireRequest, WireResult } from '../seam/seam.ts';
-import { decimalCost, errorOf, type ReplyProblem, ReplyReader, str } from './reply.ts';
+import { errorOf, headerCost, type ReplyProblem, ReplyReader, str } from './reply.ts';
 import { buildRequest, chatCompletionsBaseUrlProblem } from './request.ts';
 import { SseDecoder, SseLimitError } from './sse.ts';
 
@@ -43,8 +49,11 @@ export const CHAT_COMPLETIONS_LIMITS: ChatCompletionsLimits = {
   maxErrorBodyBytes: 64 * 1024,
 };
 
-/** The most characters of a provider's text kept in a failure. */
+/** The most characters kept of a provider's message, and of any other provider string. */
 const MAX_MESSAGE_CHARS = 1000;
+const MAX_FIELD_CHARS = 200;
+/** Printable ASCII with no space at either end: what an Authorization header can carry. */
+const HEADER_SAFE_KEY = /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/;
 
 export type ChatCompletionsFetch = (
   input: string | URL | Request,
@@ -117,12 +126,28 @@ const failed = (
 
 const invalid = (message: string): ReplyProblem => ({ kind: 'invalid', message });
 
-/** A provider's text for a failure: scrubbed of the key before it is cut, then capped. */
-function capped(text: string | null, key: EndpointKey | null): string | null {
-  if (text === null) return null;
-  const clean = key === null ? text : key.scrub(text);
-  return clean.length > MAX_MESSAGE_CHARS ? `${clean.slice(0, MAX_MESSAGE_CHARS)}…` : clean;
+/**
+ * A provider's string as a failure or reply may carry it: only the first `max` characters plus
+ * the key's length are scrubbed (so a key across the cut is still found, and the scrub never runs
+ * over a stream-sized string), then the result is cut to `max` on a code-point boundary and any
+ * lone surrogate replaced, so it is well-formed.
+ */
+function providerText(text: string, key: EndpointKey | null, max: number): string {
+  const room = key === null ? 0 : key.reveal().length;
+  const head = text.length > max + room ? text.slice(0, max + room) : text;
+  const clean = key === null ? head : key.scrub(head);
+  let cut = clean.length > max ? clean.slice(0, max) : clean;
+  if (cut.length < clean.length) {
+    const last = cut.charCodeAt(cut.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  }
+  return cut.toWellFormed();
 }
+
+const message = (text: string | null, key: EndpointKey | null) =>
+  text === null ? null : providerText(text, key, MAX_MESSAGE_CHARS);
+const field = (text: string | null, key: EndpointKey | null) =>
+  text === null ? null : providerText(text, key, MAX_FIELD_CHARS);
 
 function describe(err: unknown): string {
   if (!(err instanceof Error)) return String(err);
@@ -158,16 +183,16 @@ function errorFailure(
   const obj = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed);
   const error = obj ? errorOf(parsed as Record<string, unknown>, true) : null;
   const e = error?.kind === 'provider_error' ? error : null;
-  const message = e?.message ?? (text.trim() === '' ? null : text);
+  const said = e?.message ?? (text.trim() === '' ? null : text);
   const bodyId = obj ? str((parsed as Record<string, unknown>).request_id) : null;
   return failed(
     failureKindForResponse(status, e?.type ?? null, e?.code ?? null),
     {
       status,
-      providerErrorType: e?.type ?? null,
-      providerErrorCode: e?.code ?? null,
-      message: capped(message, key),
-      requestId: requestId ?? bodyId,
+      providerErrorType: field(e?.type ?? null, key),
+      providerErrorCode: field(e?.code ?? null, key),
+      message: message(said, key),
+      requestId: requestId ?? field(bodyId, key),
       retryAfterMs: retryAfterMs(headers),
     },
     key,
@@ -189,6 +214,11 @@ export class ChatCompletionsAdapter implements WireAdapter {
     try {
       const problem = chatCompletionsBaseUrlProblem(endpoint.baseUrl);
       if (problem !== null) return failed('not_found', { message: problem });
+      if (endpoint.key !== null && !HEADER_SAFE_KEY.test(endpoint.key.reveal())) {
+        return failed('auth', {
+          message: 'the endpoint key holds characters a header cannot carry',
+        });
+      }
       if (request.signal.aborted) return failed('aborted');
       if (!(request.deadlineAt > Date.now())) {
         return failed('timeout', { message: 'the deadline has passed' });
@@ -236,12 +266,15 @@ export class ChatCompletionsAdapter implements WireAdapter {
       );
     } catch (err) {
       if (guard.cause !== null) return failed(guard.cause);
-      return failed('network', { message: capped(describe(err), key) }, key);
+      return failed('network', { message: message(describe(err), key) }, key);
     }
     if (response === ENDED) return failed(guard.cause ?? 'aborted');
 
     const status = response.status;
-    const requestId = response.headers.get('x-request-id') ?? response.headers.get('request-id');
+    const requestId = field(
+      response.headers.get('x-request-id') ?? response.headers.get('request-id'),
+      key,
+    );
     if (response.type === 'opaqueredirect' || (status >= 300 && status < 400) || status === 0) {
       response.body?.cancel().catch(() => {});
       const message =
@@ -261,11 +294,15 @@ export class ChatCompletionsAdapter implements WireAdapter {
           return null;
         },
       );
-      if (read.kind === 'ended') return failed(read.cause, { status });
+      if (read.kind === 'ended') return failed(read.cause, { status, requestId });
       return errorFailure(status, utf8(parts), response.headers, requestId, key);
     }
 
-    const reader = new ReplyReader(this.#limits.maxToolCalls);
+    const thinking = endpoint.capabilities.thinkingFormat;
+    const reader = new ReplyReader({
+      maxToolCalls: this.#limits.maxToolCalls,
+      stripThinkTags: thinking === 'think_tags' || thinking === 'unknown',
+    });
     const type = mediaType(response);
     const whole =
       type === 'application/json' || type.endsWith('+json') || (type === '' && !built.stream);
@@ -280,9 +317,9 @@ export class ChatCompletionsAdapter implements WireAdapter {
             failureKindForResponse(status, p.type, p.code),
             {
               status,
-              providerErrorType: p.type,
-              providerErrorCode: p.code,
-              message: capped(p.message, key),
+              providerErrorType: field(p.type, key),
+              providerErrorCode: field(p.code, key),
+              message: message(p.message, key),
               requestId,
               usage: reader.usage,
             },
@@ -310,10 +347,12 @@ export class ChatCompletionsAdapter implements WireAdapter {
         return null;
       },
     );
-    if (read.kind === 'ended') return failed(read.cause, { status, usage: reader.usage });
+    if (read.kind === 'ended') {
+      return failed(read.cause, { status, requestId, usage: reader.usage });
+    }
     if (read.kind === 'cut') {
-      const message = capped(read.message, key);
-      return failed('network', { status, message, requestId, usage: reader.usage }, key);
+      const text = message(read.message, key);
+      return failed('network', { status, message: text, requestId, usage: reader.usage }, key);
     }
     if (read.kind === 'problem') return problemFailure(read.problem);
     if (whole) {
@@ -331,7 +370,8 @@ export class ChatCompletionsAdapter implements WireAdapter {
       now: performance.now(),
       streamed: !whole,
       requestId,
-      headerCost: decimalCost(response.headers.get('x-litellm-response-cost')),
+      headerCost: headerCost(response.headers.get('x-litellm-response-cost')),
+      clean: (text) => providerText(text, key, MAX_FIELD_CHARS),
     });
     return done.ok ? done : problemFailure(done.problem);
   }

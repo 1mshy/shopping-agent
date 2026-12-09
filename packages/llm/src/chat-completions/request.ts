@@ -21,12 +21,13 @@ export type BuiltRequest =
   | { readonly ok: true; readonly url: string; readonly body: Body; readonly stream: boolean }
   | { readonly ok: false; readonly failure: WireFailure };
 
-const REFUSED_HOST = 'api.anthropic.com';
+const REFUSED_DOMAIN = 'anthropic.com';
 
 /**
  * Why a base URL cannot be used on this wire, or null. Anthropic's OpenAI-compatibility endpoint
- * is refused with a pointer to the Messages wire (S§5.7); the settings form can show the same
- * text when such an endpoint is saved.
+ * (any host that is `anthropic.com` or under it) is refused with a pointer to the Messages wire
+ * (S§5.7); the settings form can show the same text when such an endpoint is saved. A `?` or `#`
+ * anywhere is refused, even with nothing after it, since the path is appended to the text.
  */
 export function chatCompletionsBaseUrlProblem(baseUrl: string): string | null {
   let url: URL;
@@ -37,8 +38,11 @@ export function chatCompletionsBaseUrlProblem(baseUrl: string): string | null {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'the base URL is not http(s)';
   if (url.username !== '' || url.password !== '') return 'the base URL carries user-info';
-  if (url.search !== '' || url.hash !== '') return 'the base URL carries a query or fragment';
-  if (url.hostname.toLowerCase().replace(/\.$/, '') === REFUSED_HOST) {
+  if (baseUrl.includes('?') || baseUrl.includes('#')) {
+    return 'the base URL carries a query or fragment';
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (host === REFUSED_DOMAIN || host.endsWith(`.${REFUSED_DOMAIN}`)) {
     return (
       "Anthropic's OpenAI-compatibility endpoint is not a supported route for Claude: " +
       'use the Anthropic Messages wire (anthropic_messages) for this endpoint'
