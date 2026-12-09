@@ -209,6 +209,8 @@ Running log of this session; the units table above stays the source for status.
 - **Cut and rulings for P2-6a2** (orchestrator; the owner may overrule): the re-discovery ledger's table leaves the unit (P2-6a3), since nothing consumes re-discovery yet and the unit then needs no migration; with no model configured, a name becomes an intent whose product text is the typed text exactly, no rule infers a condition, a budget or a quantity from it, the two web searches are the text and the text plus the country's name, and what tiers 1-2 cannot confirm is shown unconfirmed; the unit writes the search event log (sequence from 1) and P2-6b serves it; the live smoke is run by the orchestrator with `scripts/search-smoke.ts`.
 - **Rulings for P2-1d** (orchestrator): a failed step leaves its flags `unknown` and the probe goes on, failing as a whole only when the endpoint cannot be reached or authenticated; side doors on another origin never receive the key; the prefill from models.dev and OpenRouter's list is a separate module, off by a parameter, and what the endpoint reports wins; no flag is added for servers that need reasoning sent back (nothing would read it).
 
+- **Owner, 2026-12-08** ("why are you using a local 0.6b model? as long as it works at a minimum with claude api's haiuku 5.5 I'm fine with that for now", then: the plan for this phase may be edited where it contradicts). The orchestrator had pulled `qwen3:0.6b` into the machine's Ollama for the probe matrix; it is removed again. `docs/plan.md` edited: the Phase 2 probe gate is the Anthropic endpoint with Haiku 5.5; the five other servers move to Phase 7. So: no local model, no OpenRouter spend, no llama.cpp container this phase; live model traffic is Haiku 5.5 on the native API only. P2-1d still builds the Chat Completions probe (its adapter is merged and the wizard offers "OpenAI-compatible"), tested against scripted servers only.
+
 ### Phase 2 exit gates
 
 | Gate (plan P2 exit criteria) | Value | Status | What closes it |
@@ -219,7 +221,7 @@ Running log of this session; the units table above stays the source for status.
 | Fast mode p50 ≤30 s, p95 ≤60 s; median spend ≤$0.01, cap $0.03; tokens reported | — | open | P2-9a, live, with a spend cap per run |
 | Judge lift over the P1 rules-only baseline | — | open | P2-9a |
 | Model outage drill | — | open | P2-G |
-| Probe matrix | — | pending-owner for five servers | Endpoints for OpenRouter, OpenAI, vLLM, Ollama and llama.cpp (deferred by the owner 2026-11-23); Anthropic alone does not hold the gate |
+| Probe (Anthropic, Claude Haiku 5.5) | — | open | P2-1d, then the live probe of the Anthropic endpoint. **Changed by the owner 2026-12-08:** working with Haiku 5.5 through the Claude API is enough for now, and the plan was edited on that word; the five other servers are Phase 7's probe matrix and no longer a Phase 2 gate |
 | Native Anthropic adapter | — | open | P2-2, then live checks; two new recordings need the owner's go-ahead and a spend cap |
 | Cancel returns partial evidence, no model call after it | — | open | P2-G |
 
@@ -227,7 +229,6 @@ Running log of this session; the units table above stays the source for status.
 
 On 2026-12-07 the owner allowed live requests without asking and left the open questions to the orchestrator; the decisions are in the progress log of that day (breaker policy, tracking parameters, spend caps of $3 / $10 / $25, local Ollama and llama.cpp for the probe matrix, OpenRouter with the shell's key under $1 unless the owner objects).
 
-- Endpoints for OpenAI and vLLM, or the word that the probe-matrix gate may hold without them.
 - A Tavily or Exa key if those providers are to be tested live.
 - A person's check of the 37 held-out `exact` labels, if the identity-precision figure is to be more than "against model labels".
 - Whether `optionKey` in `packages/core/src/matching/must-have.ts` may be exported (an agent's edit to it was refused by the session's auto-mode check on 2026-12-08, and the orchestrator did not make it).
