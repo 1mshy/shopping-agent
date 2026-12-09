@@ -10,7 +10,7 @@ import { EndpointKey, type Message, type WireEndpoint, type WireRequest } from '
 export interface SeenRequest {
   readonly url: string;
   readonly method: string;
-  readonly redirect: RequestRedirect;
+  readonly redirect: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Record<string, unknown>;
 }
