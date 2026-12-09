@@ -218,7 +218,7 @@ export function tavilyCountry(country: string): string | null {
 
 /** Tavily as a provider (`tavily`, one engine). Throws a RangeError for an endpoint it cannot use. */
 export function createTavilyProvider(config: KeyedConfig): SearchProvider {
-  const endpoint = keyedEndpoint(config.endpoint ?? TAVILY_ENDPOINT, 'Tavily');
+  const endpoint = keyedEndpoint(config.endpoint ?? TAVILY_ENDPOINT, 'Tavily', TAVILY_ENDPOINT);
   const { key } = config;
   return {
     id: ENGINE,
@@ -256,9 +256,12 @@ export function createTavilyProvider(config: KeyedConfig): SearchProvider {
         return keyedFailure(ENGINE, transportFailure(response), response.status);
       }
       const status = response.status;
-      if (status === 401) return keyedFailure(ENGINE, UNAUTHORIZED, status);
+      // 401 is the documented bad key; 403 is taken the same way. 432 to 434 are the documented
+      // plan, pay-as-you-go and flex limits; 402 is taken the same way. Each rests the engine an
+      // hour (search.ts).
+      if (status === 401 || status === 403) return keyedFailure(ENGINE, UNAUTHORIZED, status);
       if (status === 429) return keyedFailure(ENGINE, throttled(response.headers), status);
-      if (status === 432 || status === 433 || status === 434) {
+      if (status === 402 || status === 432 || status === 433 || status === 434) {
         return keyedFailure(ENGINE, QUOTA, status);
       }
       if (status !== 200) return keyedFailure(ENGINE, HTTP_ERROR, status);

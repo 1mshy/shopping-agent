@@ -45,7 +45,7 @@ function snippetOf(result: Record<string, unknown>): string {
 
 /** Exa as a provider (`exa`, one engine). Throws a RangeError for an endpoint it cannot use. */
 export function createExaProvider(config: KeyedConfig): SearchProvider {
-  const endpoint = keyedEndpoint(config.endpoint ?? EXA_ENDPOINT, 'Exa');
+  const endpoint = keyedEndpoint(config.endpoint ?? EXA_ENDPOINT, 'Exa', EXA_ENDPOINT);
   const { key } = config;
   return {
     id: ENGINE,
@@ -74,6 +74,7 @@ export function createExaProvider(config: KeyedConfig): SearchProvider {
         return keyedFailure(ENGINE, transportFailure(response), response.status);
       }
       const status = response.status;
+      // 401 and 403: the key; 402: credits or budget spent. Each rests the engine an hour.
       if (status === 401 || status === 403) return keyedFailure(ENGINE, UNAUTHORIZED, status);
       if (status === 402) return keyedFailure(ENGINE, QUOTA, status);
       if (status === 429) return keyedFailure(ENGINE, throttled(response.headers), status);

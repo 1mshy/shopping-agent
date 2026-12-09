@@ -54,6 +54,20 @@ describe('the add-on defaults', () => {
       createSearxngProvider({ id: 'searxng', baseUrl: 'http://searxng:8080', engines: [] }),
     ).toThrow(RangeError);
   });
+
+  it('refuses a base path that could change the host (`//`, a backslash), so nothing is sent elsewhere', async () => {
+    const otherHost = new URL(server.origin).host;
+    for (const baseUrl of [
+      `http://127.0.0.1:9//${otherHost}/`,
+      'http://searxng:8080//169.254.169.254/',
+      'http://searxng:8080/searx//x/',
+      `http://127.0.0.1:9/\\\\${otherHost}/`,
+      'http://searxng:8080/a\\b/',
+    ]) {
+      expect(() => createSearxngProvider({ id: 'searxng', baseUrl }), baseUrl).toThrow(RangeError);
+    }
+    expect(server.seen).toHaveLength(0);
+  });
 });
 
 describe('searxngLanguage', () => {
@@ -71,6 +85,16 @@ describe('searxngQueryText', () => {
     // `!bang` picks an engine or category, `!!` redirects, `:xx` sets the language, `<n` a timeout.
     expect(searxngQueryText('!go pi 5 :fr <3 !! case')).toBe('go pi 5 fr 3 case');
     expect(searxngQueryText('usb-c hub')).toBe('usb-c hub');
+  });
+
+  it('strips `?` too, which older SearXNG versions parsed as an engine mark', () => {
+    expect(searxngQueryText('?brave tv')).toBe('brave tv');
+    expect(searxngQueryText('??x')).toBe('x');
+    expect(searxngQueryText('!?x')).toBe('x');
+    expect(searxngQueryText('?:<!x tv')).toBe('x tv');
+    // A word that is only marks goes; a mark inside or at the end of a word stays.
+    expect(searxngQueryText('tv !?:< ?! case')).toBe('tv case');
+    expect(searxngQueryText('what? 4k:hdr a<b')).toBe('what? 4k:hdr a<b');
   });
 });
 
@@ -96,6 +120,13 @@ describe('createSearxngProvider', () => {
     });
     expect(seen?.headers.accept).toBe('application/json');
     expect(seen?.headers.cookie).toBeUndefined();
+  });
+
+  it('appends /search to the base path, with or without its final slash', async () => {
+    for (const base of [server.origin, `${server.origin}/`, `${server.origin}/searx`]) {
+      await createSearxngProvider({ id: 'searxng', baseUrl: base }).query(request());
+    }
+    expect(server.seen.map((s) => s.url.pathname)).toEqual(['/search', '/search', '/searx/search']);
   });
 
   it('reads the hits and which engines answered, were empty or did not answer', async () => {

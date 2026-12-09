@@ -146,7 +146,9 @@ describe('createTavilyProvider', () => {
   it('maps the documented error statuses', async () => {
     const cases: Array<[number, Record<string, string>, string, string, number | undefined]> = [
       [401, {}, 'errored', 'unauthorized', undefined],
+      [403, {}, 'errored', 'unauthorized', undefined],
       [429, { 'retry-after': '60' }, 'throttled', 'too_many_requests', 60_000],
+      [402, {}, 'errored', 'quota', undefined],
       [432, {}, 'errored', 'quota', undefined],
       [433, {}, 'errored', 'quota', undefined],
       [400, {}, 'errored', 'http_error', undefined],
@@ -249,6 +251,41 @@ describe('createExaProvider', () => {
     expect((await provider().query(request())).engines).toEqual([
       { engine: 'exa', status: 'empty', hits: 0 },
     ]);
+  });
+});
+
+describe('the endpoint a key is sent to', () => {
+  const make = [
+    (endpoint: string) => createTavilyProvider({ key: key(TAVILY_KEY), endpoint }),
+    (endpoint: string) => createExaProvider({ key: key(EXA_KEY), endpoint }),
+  ];
+
+  it('is the provider’s documented https origin, or a literal loopback address', () => {
+    for (const create of make) {
+      expect(() => create('https://evil.example/search')).toThrow(RangeError);
+      expect(() => create('https://api.tavily.com.evil.example/search')).toThrow(RangeError);
+      expect(() => create('http://localhost:1/search')).toThrow(RangeError);
+      expect(() => create('http://localhost./search')).toThrow(RangeError);
+      expect(() => create('http://127.0.0.2/search')).toThrow(RangeError);
+      expect(() => create('http://127.0.0.1:1/search')).not.toThrow();
+      expect(() => create('http://[::1]:1/search')).not.toThrow();
+    }
+    expect(() => make[0]?.('https://api.tavily.com/search')).not.toThrow();
+    expect(() => make[1]?.('https://api.exa.ai/search')).not.toThrow();
+    expect(() => make[0]?.('https://api.exa.ai/search')).toThrow(RangeError);
+  });
+
+  it('refuses a path with an empty segment or a backslash, and never sends elsewhere', async () => {
+    const otherHost = new URL(server.origin).host;
+    for (const create of make) {
+      for (const endpoint of [
+        `http://127.0.0.1:9//${otherHost}/search`,
+        `http://127.0.0.1:9/\\${otherHost}/search`,
+      ]) {
+        expect(() => create(endpoint), endpoint).toThrow(RangeError);
+      }
+    }
+    expect(server.seen).toHaveLength(0);
   });
 });
 

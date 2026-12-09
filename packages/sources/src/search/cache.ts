@@ -1,8 +1,11 @@
 // The 24-hour web-search cache (S§5.3; migration 0010 `search_query_cache`): one entry per
 // provider, normalised query (normalise.ts) and market. Only an answer with hits is written (an
 // empty answer from free engines is too often a quiet failure to keep for a day). An entry is used
-// while it is younger than 24 hours, never from its 24th hour on, and `purgeExpired` deletes it; a
-// scheduled job calls `purgeSearchCache` (sqlite.ts). In memory here; SQLite in sqlite.ts.
+// while it is younger than 24 hours, never from its 24th hour on, and `purgeExpired` deletes it.
+// Nothing schedules the purge yet: the unit that wires the server's jobs (P2-6a) is to call
+// `purgeSearchCache` (sqlite.ts) on a schedule, hourly or at least daily; an expired entry is never
+// used meanwhile, so a late purge only costs disk. A hit is cleaned again when it is read
+// (search.ts), and an entry with no valid hit left is a miss. In memory here; SQLite in sqlite.ts.
 
 /** An entry is used while younger than this. */
 export const SEARCH_CACHE_TTL_MS = 86_400_000;
@@ -38,6 +41,23 @@ export interface QueryCache {
   put(key: CacheKey, answer: CachedAnswer): void;
   /** Deletes every entry 24 hours old or older at `now`; returns how many. */
   purgeExpired(now: number): number;
+}
+
+/**
+ * True for a provider id this cache must never key: one that starts with `catalog` or `shopify`.
+ * Nothing from the Shopify Global Catalog may be stored (S§5.3: "no Catalog payload written to the
+ * product database"; its prices are held at most 10 minutes), so the cache refuses such an id, and
+ * createWebSearch refuses such a provider.
+ */
+export function isCatalogProviderId(provider: string): boolean {
+  return typeof provider !== 'string' || /^(catalog|shopify)/i.test(provider);
+}
+
+/** Throws a RangeError for a key whose provider this cache must never store (isCatalogProviderId). */
+export function assertCacheKey(key: CacheKey): void {
+  if (isCatalogProviderId(key.provider)) {
+    throw new RangeError('the search cache stores nothing from the Shopify Catalog');
+  }
 }
 
 /** True while an entry fetched at `fetchedAt` may answer at `now`. */
@@ -78,10 +98,12 @@ export function memoryQueryCache(): QueryCache {
   const entries = new Map<string, CachedAnswer>();
   return {
     get(key, now) {
+      assertCacheKey(key);
       const entry = entries.get(keyOf(key));
       return entry !== undefined && isFresh(entry.fetchedAt, now) ? entry : null;
     },
     put(key, answer) {
+      assertCacheKey(key);
       entries.set(keyOf(key), {
         hits: answer.hits.map((h) => ({ ...h })),
         engines: [...answer.engines],

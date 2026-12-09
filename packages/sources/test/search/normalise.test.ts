@@ -30,6 +30,16 @@ describe('normaliseQuery', () => {
     }
   });
 
+  it('is idempotent for every code point of the Basic Multilingual Plane', () => {
+    const unstable: string[] = [];
+    for (let cp = 0x20; cp < 0x10000; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const once = normaliseQuery(`a${String.fromCodePoint(cp)}b`);
+      if (once !== null && normaliseQuery(once) !== once) unstable.push(cp.toString(16));
+    }
+    expect(unstable).toEqual([]);
+  });
+
   it('refuses an empty query and one longer than the limit', () => {
     expect(normaliseQuery('')).toBeNull();
     expect(normaliseQuery(' \t​ ')).toBeNull();

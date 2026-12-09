@@ -5,6 +5,7 @@ import { type Database, schema } from '@agentic-dasher/db';
 import { and, eq, lte } from 'drizzle-orm';
 import { assertEngineKey, type BucketRow, type BucketStore } from './bucket.ts';
 import {
+  assertCacheKey,
   type CacheKey,
   isFresh,
   type QueryCache,
@@ -99,6 +100,7 @@ export function sqliteQueryCache(db: Database): QueryCache {
     );
   return {
     get(key, now) {
+      assertCacheKey(key);
       const row = db.orm.select().from(searchQueryCache).where(where(key)).get();
       if (row === undefined) return null;
       const fetchedAt = fromStored(row.fetchedAt);
@@ -106,6 +108,7 @@ export function sqliteQueryCache(db: Database): QueryCache {
       return { hits: storedHits(row.results), engines: storedEngines(row.engines), fetchedAt };
     },
     put(key, answer) {
+      assertCacheKey(key);
       const values = {
         results: answer.hits.map(({ url, title, snippet, engine }) => ({
           url,

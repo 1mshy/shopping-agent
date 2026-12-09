@@ -2,22 +2,38 @@
 // mapping of an HTTP failure to the report's fixed vocabulary. No response text is ever kept, so a
 // service that echoes the key back in an error cannot get it into a report.
 import type { SecretKey } from './secret.ts';
-import { isLoopbackHost, parseServiceUrl, retryAfterMs, type ServiceResponse } from './service.ts';
+import {
+  isLoopbackHost,
+  parseServiceUrl,
+  retryAfterMs,
+  type ServiceResponse,
+  serviceEndpoint,
+} from './service.ts';
 import type { EngineAnswer, ProviderAnswer, ProviderReason } from './types.ts';
 
 export interface KeyedConfig {
   readonly key: SecretKey;
-  /** Overrides the documented endpoint (tests). https, or http on a loopback host only. */
+  /**
+   * Overrides the documented endpoint (tests): a path on the provider's documented https origin,
+   * or on a literal loopback address (127.0.0.1, [::1]).
+   */
   readonly endpoint?: string;
 }
 
-/** The endpoint a key may be sent to: https, or plain http to a loopback test server. */
-export function keyedEndpoint(text: string, name: string): URL {
+/**
+ * The endpoint a key may be sent to: `text` when its origin is the provider's documented one
+ * (`documented`, an https URL), or a literal loopback address for a scripted test server. Anything
+ * else is refused, so a user's key never goes to another host.
+ */
+export function keyedEndpoint(text: string, name: string, documented: string): URL {
   const url = parseServiceUrl(text);
-  if (url === null || (url.protocol !== 'https:' && !isLoopbackHost(url))) {
-    throw new RangeError(`the ${name} endpoint must be https (http only on a loopback host)`);
+  const home = new URL(documented).origin;
+  if (url === null || (url.origin !== home && !isLoopbackHost(url))) {
+    throw new RangeError(
+      `the ${name} endpoint must be on ${home} (or a loopback address, for tests)`,
+    );
   }
-  return url;
+  return serviceEndpoint(url, '');
 }
 
 export type HttpFailure = { reason: ProviderReason; engine: Omit<EngineAnswer, 'engine' | 'hits'> };

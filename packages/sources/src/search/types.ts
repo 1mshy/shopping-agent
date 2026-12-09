@@ -34,16 +34,24 @@ export interface WebSearchHit {
 
 /**
  * Why the caller searches the web (S§5.3: watch sweeps never call web search; watch re-discovery
- * runs at most daily). A user's own search, or one watch's daily re-discovery. There is no sweep
- * purpose: a sweep has no way to state one, and anything else is refused.
+ * runs at most daily). A user's own search, or one search of one run of a watch's re-discovery.
+ * There is no sweep purpose: a sweep has no way to state one, and anything else is refused.
+ *
+ * `runId` names the run (1 to 64 of `A-Z a-z 0-9 . _ : -`, the caller's choice, e.g. its job run
+ * id): the searches of one run share it, up to 4 (S§5.6 step 2 makes two, in parallel), and the
+ * daily limit counts runs (purpose.ts).
  */
 export type SearchPurpose =
   | { readonly kind: 'user_search' }
-  | { readonly kind: 'rediscovery'; readonly watchId: number };
+  | { readonly kind: 'rediscovery'; readonly watchId: number; readonly runId: string };
 
 export interface SearchOptions {
   readonly purpose: SearchPurpose;
-  /** Epoch ms. No request starts at or after it, and a request in flight is cut at it. */
+  /**
+   * Epoch ms, a finite number (anything else is refused before anything is sent). No request
+   * starts at or after it, and a request in flight is cut at it, whether or not the provider
+   * heeds it.
+   */
   readonly deadline: number;
   /** The caller's cancel. */
   readonly signal: AbortSignal;
@@ -155,7 +163,11 @@ export interface ProviderReport {
  * - `empty`: a provider answered with nothing from every engine it asked;
  * - `no_answer`: every provider fell through or was skipped;
  * - `timed_out` / `cancelled`: the deadline or the caller's cancel ended it before an answer;
- * - `refused`: the stated purpose is not allowed (`purpose`, `rediscovery_daily`);
+ * - `refused`: the stated purpose or the options are not allowed: `purpose` (no purpose a caller
+ *   may state, a re-discovery without a usable watch or run id, a signal that is not an
+ *   AbortSignal, or a deadline that is not a finite number), `rediscovery_daily` (another run of
+ *   the watch holds it, or one was used less than 24 hours ago), `rediscovery_run_cap` (this run
+ *   has made its 4 searches);
  * - `invalid`: the query or the market cannot be keyed (`query`, `market`).
  */
 export type WebSearchStatus =
@@ -167,12 +179,20 @@ export type WebSearchStatus =
   | 'refused'
   | 'invalid';
 
-export type WebSearchRefusal = 'purpose' | 'rediscovery_daily' | 'query' | 'market';
+export type WebSearchRefusal =
+  | 'purpose'
+  | 'rediscovery_daily'
+  | 'rediscovery_run_cap'
+  | 'query'
+  | 'market';
 
 export interface WebSearchOutcome {
   readonly status: WebSearchStatus;
   readonly reason: WebSearchRefusal | null;
-  /** The normalised query that was sent and keys the cache; '' when it could not be normalised. */
+  /**
+   * The normalised query, which keys the cache and is what a provider is given (SearXNG takes its
+   * query-syntax marks off before sending it); '' when it could not be normalised.
+   */
   readonly query: string;
   /** The market as normalised; null when it could not be. */
   readonly market: SearchMarket | null;

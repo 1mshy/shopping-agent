@@ -1,5 +1,7 @@
-// The normalised query that keys the 24-hour cache (S§5.3) and is what is sent, so a cached answer
-// is always the answer to the text that keys it; and the market a search is asked under.
+// The normalised query that keys the 24-hour cache (S§5.3) and is what every provider is given, so
+// a cached answer is always the answer to the text that keys it (the SearXNG provider then takes
+// SearXNG's query-syntax marks off the start of each word before sending it, searxng.ts); and the
+// market a search is asked under.
 import type { SearchMarket } from './types.ts';
 
 /** The longest normalised query, in code points (the cache's query_key holds at most 512). */

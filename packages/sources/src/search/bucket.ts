@@ -17,6 +17,12 @@ export const BUCKET_REFILL_MS = 3_600_000 / BUCKET_CAPACITY;
 export const ENGINE_BACKOFF_MS = 600_000;
 /** A Retry-After longer than the back-off is honoured, up to this. */
 export const MAX_ENGINE_BACKOFF_MS = 3_600_000;
+/**
+ * An engine whose key was refused or whose quota is spent (a keyed provider's `unauthorized` or
+ * `quota`) is not asked for an hour, so a bad key is sent once an hour, not with every query its
+ * bucket allows.
+ */
+export const KEY_REJECTED_BACKOFF_MS = 3_600_000;
 
 export interface BucketPolicy {
   /** The bucket's size, in whole queries. */

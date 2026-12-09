@@ -68,6 +68,18 @@ function contract(name: string, make: () => QueryCache): void {
       expect(cache.purgeExpired(T0 + SEARCH_CACHE_TTL_MS + 1_000)).toBe(0);
     });
 
+    it('refuses a Shopify Catalog provider: nothing from the Catalog is stored here', () => {
+      const cache = make();
+      for (const provider of ['catalog', 'catalog-ucp', 'shopify', 'shopify_catalog']) {
+        const key = { ...KEY, provider };
+        expect(
+          () => cache.put(key, { hits: HITS, engines: ['x'], fetchedAt: T0 }),
+          provider,
+        ).toThrow(RangeError);
+        expect(() => cache.get(key, T0), provider).toThrow(RangeError);
+      }
+    });
+
     it('does not use an entry stamped after now (a clock that went back)', () => {
       const cache = make();
       cache.put(KEY, { hits: HITS, engines: ['brave'], fetchedAt: T0 + 60_000 });

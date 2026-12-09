@@ -2,10 +2,13 @@
 // a token bucket per engine, the 24-hour cache, the caller's purpose, and a report of every engine.
 //
 // For each provider in the configured order (the add-on, an external SearXNG, then Tavily or Exa):
-// 1. its cached answer, if one is fresh, is the outcome: no token is taken and no request is sent;
+// 1. its cached answer, if one is fresh and has a valid hit, is the outcome: no token is taken and
+//    no request is sent;
 // 2. each of its engines takes a token, unless it is backing off or its bucket is empty, in which
 //    case it is skipped and not asked; a provider with no engine left is skipped;
-// 3. it is asked, with the engines that hold a token, under the caller's deadline and signal.
+// 3. it is asked, with the engines that hold a token, and raced against the caller's deadline and
+//    signal: a provider that does not heed them is cut there all the same (its engines are reported
+//    timed out, and its late answer is ignored).
 //
 // Falling through: the next provider is tried when this one was skipped, or its request failed
 // (network, HTTP status, redirect, body, timeout), or it returned no hit while at least one of its
@@ -14,7 +17,13 @@
 // every engine answered and found nothing is the answer too ("empty"): the query found nothing, and
 // spending a user's key on it would find nothing more. No provider is tried after the deadline or a
 // cancel. An engine that refused (TooManyRequests, a CAPTCHA, access denied) backs off for 600 s,
-// or for a longer Retry-After up to an hour. Only an answer with hits is cached.
+// or for a longer Retry-After up to an hour; one whose key was refused or whose quota is spent backs
+// off for an hour. Only an answer with hits is cached.
+//
+// A hit from one of the provider's own engines that was not asked (it held no token, or was backing
+// off) is dropped: an instance that ignores `engines=` cannot spend past the buckets, and the report
+// that the engine was not asked stays true. A hit from an engine the provider does not list at all
+// is kept and reported (an external instance may run engines of its own).
 import {
   type BucketPolicy,
   type BucketStore,
@@ -22,14 +31,22 @@ import {
   DEFAULT_BUCKET_POLICY,
   ENGINE_BACKOFF_MS,
   engineKey,
+  KEY_REJECTED_BACKOFF_MS,
   MAX_ENGINE_BACKOFF_MS,
   type TokenAdmission,
   takeToken,
 } from './bucket.ts';
-import type { CachedAnswer, CacheKey, QueryCache, StoredHit } from './cache.ts';
+import {
+  type CachedAnswer,
+  type CacheKey,
+  isCatalogProviderId,
+  type QueryCache,
+  type StoredHit,
+} from './cache.ts';
 import { normaliseMarket, normaliseQuery } from './normalise.ts';
-import { checkPurpose, type RediscoveryLedger } from './purpose.ts';
+import { checkPurpose, type RediscoveryLedger, type RediscoveryRun } from './purpose.ts';
 import { PROVIDER_ID } from './searxng.ts';
+import { afterMs } from './service.ts';
 import type {
   EngineAnswer,
   EngineReport,
@@ -88,8 +105,11 @@ function hitUrl(value: string): string | null {
   }
 }
 
-/** The provider's hits as stored hits: valid links once each, bounded plain text, at most 50. */
-function cleanHits(hits: readonly unknown[]): StoredHit[] {
+/**
+ * The hits as stored hits: valid links once each, from an engine `allowed` takes, bounded plain
+ * text, at most 50.
+ */
+function cleanHits(hits: readonly unknown[], allowed: (engine: string) => boolean): StoredHit[] {
   const out: StoredHit[] = [];
   const seen = new Set<string>();
   for (const item of Array.isArray(hits) ? hits : []) {
@@ -97,6 +117,7 @@ function cleanHits(hits: readonly unknown[]): StoredHit[] {
     if (typeof item !== 'object' || item === null) continue;
     const { url, title, snippet, engine } = item as Record<string, unknown>;
     if (typeof url !== 'string' || typeof engine !== 'string' || engine === '') continue;
+    if (!allowed(engine)) continue;
     const href = hitUrl(url);
     if (href === null || seen.has(href)) continue;
     seen.add(href);
@@ -140,12 +161,77 @@ function validAnswer(value: unknown): value is ProviderAnswer {
   return typeof a.ok === 'boolean' && Array.isArray(a.hits) && Array.isArray(a.engines);
 }
 
+type Raced =
+  | { readonly kind: 'answer'; readonly reply: unknown }
+  | { readonly kind: 'threw' }
+  | { readonly kind: 'stopped'; readonly reason: 'timed_out' | 'cancelled' };
+
+/**
+ * `work` raced against the deadline and the signal: whichever comes first. A provider that does
+ * not heed them is not waited for, and what it answers later is dropped. The timer and the abort
+ * listener are removed as soon as the race is decided.
+ */
+function raceDeadline(
+  work: () => Promise<unknown>,
+  deadline: number,
+  now: () => number,
+  signal: AbortSignal,
+): Promise<Raced> {
+  return new Promise<Raced>((resolve) => {
+    let decided = false;
+    let cancelTimer = (): void => undefined;
+    const onAbort = (): void => decide({ kind: 'stopped', reason: 'cancelled' });
+    function decide(result: Raced): void {
+      if (decided) return;
+      decided = true;
+      cancelTimer();
+      signal.removeEventListener('abort', onAbort);
+      resolve(result);
+    }
+    if (signal.aborted) return decide({ kind: 'stopped', reason: 'cancelled' });
+    const remaining = deadline - now();
+    if (!(remaining > 0)) return decide({ kind: 'stopped', reason: 'timed_out' });
+    signal.addEventListener('abort', onAbort, { once: true });
+    cancelTimer = afterMs(remaining, () =>
+      decide({ kind: 'stopped', reason: signal.aborted ? 'cancelled' : 'timed_out' }),
+    );
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(work());
+    } catch {
+      return decide({ kind: 'threw' });
+    }
+    pending.then(
+      (reply) => decide({ kind: 'answer', reply }),
+      () => decide({ kind: 'threw' }),
+    );
+  });
+}
+
+/** Every asked engine failed the same way. */
+function allFailed(
+  engines: readonly string[],
+  reason: ProviderAnswer['reason'],
+  engine: Pick<EngineAnswer, 'status' | 'reason'>,
+): ProviderAnswer {
+  return {
+    ok: false,
+    ...(reason === undefined ? {} : { reason }),
+    hits: [],
+    engines: engines.map((name) => ({ engine: name, ...engine, hits: 0 })),
+  };
+}
+
 /** The web search over `deps.providers`. Throws a RangeError for a provider list it cannot use. */
 export function createWebSearch(deps: WebSearchDeps): WebSearch {
   const ids = new Set<string>();
   for (const p of deps.providers) {
     if (!PROVIDER_ID.test(p.id) || ids.has(p.id) || p.engines.length === 0) {
       throw new RangeError('providers need distinct ids ([a-z0-9][a-z0-9_-]*) and an engine each');
+    }
+    // Nothing from the Shopify Global Catalog goes through here: this module caches what it gets.
+    if (isCatalogProviderId(p.id)) {
+      throw new RangeError('a web-search provider id may not start with catalog or shopify');
     }
     ids.add(p.id);
   }
@@ -178,8 +264,8 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
       engines,
     });
 
-    const admittedPurpose = checkPurpose(options?.purpose, deps.rediscovery, now());
-    if (!admittedPurpose.ok) return end('refused', { reason: admittedPurpose.reason });
+    const purpose = checkPurpose(options?.purpose);
+    if (!purpose.ok) return end('refused', { reason: purpose.reason });
     const normalised = normaliseQuery(query);
     if (normalised === null) return end('invalid', { reason: 'query' });
     key = normalised;
@@ -187,11 +273,56 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
     if (normalMarket === null) return end('invalid', { reason: 'market' });
     const { deadline, signal } = options;
     if (!(signal instanceof AbortSignal)) return end('refused', { reason: 'purpose' });
+    // A deadline that is not a finite number is no deadline a request can keep: refused, as options
+    // the caller may not give, before anything is sent.
+    if (typeof deadline !== 'number' || !Number.isFinite(deadline)) {
+      return end('refused', { reason: 'purpose' });
+    }
     if (signal.aborted) return end('cancelled');
     if (!(deadline > now())) return end('timed_out');
-    if (admittedPurpose.watchId !== null) deps.rediscovery.record(admittedPurpose.watchId, now());
 
-    const searchMarket = normalMarket;
+    // The re-discovery ledger is asked last, so only a search that is sent counts in a run.
+    const rediscovery: RediscoveryRun | null = purpose.rediscovery;
+    if (rediscovery !== null) {
+      let admission: string;
+      try {
+        admission = deps.rediscovery.admit(rediscovery.watchId, rediscovery.runId, now());
+      } catch {
+        // A ledger that cannot answer never lets a second run through.
+        admission = 'held';
+      }
+      if (admission === 'run_cap') return end('refused', { reason: 'rediscovery_run_cap' });
+      if (admission !== 'admitted') return end('refused', { reason: 'rediscovery_daily' });
+    }
+    let outcome: WebSearchOutcome | null = null;
+    try {
+      outcome = await searchProviders(key, normalMarket, deadline, signal, providers, engines, end);
+      return outcome;
+    } finally {
+      if (rediscovery !== null) {
+        const used = outcome?.status === 'answered' || outcome?.status === 'empty';
+        try {
+          deps.rediscovery.settle(rediscovery.watchId, rediscovery.runId, used);
+        } catch {
+          // The outcome stands; a ledger that failed to settle keeps the watch held, never freer.
+        }
+      }
+    }
+  }
+
+  async function searchProviders(
+    key: string,
+    searchMarket: SearchMarket,
+    deadline: number,
+    signal: AbortSignal,
+    providers: ProviderReport[],
+    engines: EngineReport[],
+    end: (
+      status: WebSearchStatus,
+      over?: Partial<Omit<WebSearchOutcome, 'status' | 'reason'>>,
+    ) => WebSearchOutcome,
+  ): Promise<WebSearchOutcome> {
+    const { now } = deps;
     let stop: 'timed_out' | 'cancelled' | null = null;
     const stopNow = (): 'timed_out' | 'cancelled' | null =>
       signal.aborted ? 'cancelled' : now() >= deadline ? 'timed_out' : null;
@@ -209,7 +340,7 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
       }
       const id = provider.id;
 
-      // 1. The cache: no token, no request.
+      // 1. The cache: no token, no request. An entry with no valid hit left is a miss.
       const cacheKey: CacheKey = {
         provider: id,
         queryKey: key,
@@ -222,16 +353,16 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
       } catch {
         cached = null;
       }
-      if (cached !== null && cached.hits.length > 0) {
-        const hits = cleanHits(cached.hits);
+      const cachedHits = cached === null ? [] : cleanHits(cached.hits, () => true);
+      if (cached !== null && cachedHits.length > 0) {
         for (const engine of cached.engines) {
-          const count = hits.filter((h) => h.engine === engine).length;
+          const count = cachedHits.filter((h) => h.engine === engine).length;
           engines.push(report(id, engine, 'cached', { hits: count }));
         }
         providers.push({ provider: id, status: 'cached', reason: null });
         rest(index + 1);
         return end('answered', {
-          hits: asHits(id, hits),
+          hits: asHits(id, cachedHits),
           provider: id,
           fromCache: { fetchedAt: iso(cached.fetchedAt) },
         });
@@ -269,31 +400,32 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
         continue;
       }
 
-      // 3. The request.
+      // 3. The request, raced against the deadline and the signal.
+      const raced = await raceDeadline(
+        () =>
+          provider.query({
+            query: key,
+            market: searchMarket,
+            engines: admitted,
+            deadline,
+            signal,
+            now,
+          }),
+        deadline,
+        now,
+        signal,
+      );
       let answer: ProviderAnswer;
-      try {
-        const reply: unknown = await provider.query({
-          query: key,
-          market: searchMarket,
-          engines: admitted,
-          deadline,
-          signal,
-          now,
+      if (raced.kind === 'stopped') {
+        stop = raced.reason;
+        answer = allFailed(admitted, raced.reason, {
+          status: 'timed_out',
+          reason: raced.reason === 'cancelled' ? 'cancelled' : 'deadline',
         });
-        if (!validAnswer(reply)) throw new TypeError('not a provider answer');
-        answer = reply;
-      } catch {
-        answer = {
-          ok: false,
-          reason: 'internal',
-          hits: [],
-          engines: admitted.map((engine) => ({
-            engine,
-            status: 'errored',
-            reason: 'internal',
-            hits: 0,
-          })),
-        };
+      } else if (raced.kind === 'answer' && validAnswer(raced.reply)) {
+        answer = raced.reply;
+      } else {
+        answer = allFailed(admitted, 'internal', { status: 'errored', reason: 'internal' });
       }
 
       const byEngine = new Map<string, EngineAnswer>();
@@ -305,12 +437,18 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
       const at = now();
       const answered: string[] = [];
       const reportOf = (engine: string, e: EngineAnswer): EngineReport => {
+        let wait: number | null = null;
+        if (e.status === 'throttled') {
+          const asked = Number.isFinite(e.retryAfterMs) ? (e.retryAfterMs as number) : 0;
+          wait = Math.min(MAX_ENGINE_BACKOFF_MS, Math.max(ENGINE_BACKOFF_MS, asked));
+        } else if (
+          e.status === 'errored' &&
+          (e.reason === 'unauthorized' || e.reason === 'quota')
+        ) {
+          wait = KEY_REJECTED_BACKOFF_MS;
+        }
         let backoffUntil: string | null = null;
-        if (e.status === 'throttled' && provider.engines.includes(engine)) {
-          const wait = Math.min(
-            MAX_ENGINE_BACKOFF_MS,
-            Math.max(ENGINE_BACKOFF_MS, e.retryAfterMs ?? 0),
-          );
+        if (wait !== null && provider.engines.includes(engine)) {
           try {
             backOffEngine(deps.buckets, engineKey(id, engine), at + wait, at, policy);
             backoffUntil = iso(at + wait);
@@ -345,7 +483,11 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
         }
       }
 
-      const hits = cleanHits(answer.hits);
+      // A hit from one of this provider's engines that was not asked is not used, nor cached.
+      const hits = cleanHits(
+        answer.hits,
+        (engine) => admitted.includes(engine) || !provider.engines.includes(engine),
+      );
       if (hits.length > 0) {
         try {
           deps.cache.put(cacheKey, { hits, engines: answered, fetchedAt: at });

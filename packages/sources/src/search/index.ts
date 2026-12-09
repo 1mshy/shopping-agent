@@ -11,6 +11,7 @@ export {
   DEFAULT_BUCKET_POLICY,
   ENGINE_BACKOFF_MS,
   engineKey,
+  KEY_REJECTED_BACKOFF_MS,
   MAX_ENGINE_BACKOFF_MS,
   memoryBucketStore,
   refillBucket,
@@ -20,6 +21,7 @@ export {
 export {
   type CachedAnswer,
   type CacheKey,
+  isCatalogProviderId,
   memoryQueryCache,
   type QueryCache,
   SEARCH_CACHE_TTL_MS,
@@ -30,8 +32,10 @@ export { createExaProvider, EXA_ENDPOINT } from './exa.ts';
 export type { KeyedConfig } from './keyed.ts';
 export { MAX_QUERY_CHARS, normaliseMarket, normaliseQuery } from './normalise.ts';
 export {
+  MAX_REDISCOVERY_CALLS,
   memoryRediscoveryLedger,
   REDISCOVERY_INTERVAL_MS,
+  type RediscoveryAdmission,
   type RediscoveryLedger,
 } from './purpose.ts';
 export { createWebSearch, MAX_HITS, type WebSearch, type WebSearchDeps } from './search.ts';

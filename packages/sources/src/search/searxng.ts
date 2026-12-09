@@ -18,12 +18,21 @@
 //   "HTTP error", "parsing error", …), prefixed "Suspended: " while SearXNG itself suspends the
 //   engine. The UI locale picks the translation, so the request sets `locale=en`.
 // - searx/webapp.py `pre_request`: request parameters are also read as preferences (`locale`).
-// - searx/query.py RawTextQuery: inside `q`, a word starting with `!` selects engines or
-//   categories, `!!` redirects to an external site or the first result, `:xx` sets the language and
-//   `<n` the timeout. searxngQueryText strips those marks so the query text cannot pick engines past
-//   the token buckets, or redirect.
+// - searx/query.py RawTextQuery (master, read 2026-12-08): inside `q`, a word starting with `!`
+//   selects engines or categories (BangParser checks `raw_value[0] == '!'`), `!!name` is an external
+//   bang that redirects and a bare `!!` redirects to the first result ("feeling lucky"), `:xx` sets
+//   the language and `<n` the timeout. Older SearXNG versions also parsed a word starting with `?`
+//   as an engine or category mark, and an external SearXNG URL may run any version. So
+//   searxngQueryText strips `!`, `?`, `:` and `<` from the start of every word: the query text
+//   cannot pick engines past the token buckets, redirect, or change the language or timeout.
 import { primaryLanguage } from './normalise.ts';
-import { parseJson, parseServiceUrl, retryAfterMs, serviceRequest } from './service.ts';
+import {
+  parseJson,
+  parseServiceUrl,
+  retryAfterMs,
+  serviceEndpoint,
+  serviceRequest,
+} from './service.ts';
 import type {
   EngineAnswer,
   ProviderAnswer,
@@ -60,11 +69,16 @@ export function searxngLanguage(market: SearchMarket): string {
   return /^[a-z]{2,3}$/.test(language) ? `${language}-${market.country}` : 'auto';
 }
 
-/** The query with SearXNG's query-syntax marks taken off each word (`!`, `:`, `<`). */
+/**
+ * The query as sent to SearXNG: the normalised query with SearXNG's query-syntax marks taken off
+ * the start of each word. `!` (a bang; `!!` an external bang or "feeling lucky"), `:` (language)
+ * and `<` (timeout) are parsed by SearXNG today; `?` is not, but older versions parsed it as an
+ * engine mark, so it goes too. A word that is only marks is dropped.
+ */
 export function searxngQueryText(query: string): string {
   return query
     .split(' ')
-    .map((word) => word.replace(/^[!:<]+/, ''))
+    .map((word) => word.replace(/^[!?:<]+/, ''))
     .filter((word) => word !== '')
     .join(' ');
 }
@@ -148,7 +162,7 @@ export function createSearxngProvider(config: SearxngConfig): SearchProvider {
   const base = parseServiceUrl(config.baseUrl);
   if (base === null) {
     throw new RangeError(
-      'the SearXNG URL must be http or https, without user-info, query or fragment',
+      'the SearXNG URL must be http or https, without user-info, query, fragment, `//` or `\\`',
     );
   }
   const engines = [...(config.engines ?? SEARXNG_DEFAULT_ENGINES)];
@@ -159,8 +173,8 @@ export function createSearxngProvider(config: SearxngConfig): SearchProvider {
   ) {
     throw new RangeError('SearXNG engines: one or more distinct lower-case engine names');
   }
-  const path = base.pathname.endsWith('/') ? base.pathname : `${base.pathname}/`;
-  const endpoint = new URL(`${path}search`, base);
+  // Set on a copy of the base, never resolved against it, and checked to keep the base's origin.
+  const endpoint = serviceEndpoint(base, 'search');
 
   return {
     id: config.id,

@@ -1,9 +1,11 @@
 // The web-search interface (S§5.3): provider order and fall-through, the token buckets, the
 // back-off, the 24-hour cache, the caller's purpose, the deadline and abort, and the engine report.
+import { getEventListeners } from 'node:events';
 import { CoverageRecord, CoverageSource } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   BUCKET_CAPACITY,
+  createExaProvider,
   createSearxngProvider,
   createTavilyProvider,
   createWebSearch,
@@ -245,6 +247,14 @@ describe('provider order', () => {
       options(),
     );
     expect(other.read('tavily')?.backoffUntil).toBe(T0 + 3_600_000);
+    // A Retry-After that is not a number is no reason to skip the 600 s.
+    const third = memoryBucketStore();
+    await createWebSearch(deps([throttled(Number.NaN)], { buckets: third })).search(
+      'q',
+      MARKET,
+      options(),
+    );
+    expect(third.read('tavily')?.backoffUntil).toBe(T0 + ENGINE_BACKOFF_MS);
   });
 
   it('takes an answer where every asked engine found nothing as the answer: no fall-through, no cache', async () => {
@@ -351,6 +361,23 @@ describe('hits', () => {
     // The snippet is carried as text only: what it says is not read.
     expect(top?.snippet).toBe('Was $10 Now $5');
   });
+
+  it('turns bidi controls and control characters in a title into one plain line', async () => {
+    const first = fake('searxng', ['duckduckgo'], () => ({
+      ok: true,
+      hits: [
+        {
+          url: 'https://a.example/p',
+          title: 'a‮b⁦c\nd\u0000e f',
+          snippet: '',
+          engine: 'duckduckgo',
+        },
+      ],
+      engines: [{ engine: 'duckduckgo', status: 'answered', hits: 1 }],
+    }));
+    const outcome = await createWebSearch(deps([first])).search('pi 5', MARKET, options());
+    expect(outcome.hits[0]?.title).toBe('a b c d e f');
+  });
 });
 
 describe('the 24-hour cache', () => {
@@ -451,19 +478,187 @@ describe('the caller’s purpose', () => {
   it('runs a watch’s re-discovery at most once a day', async () => {
     const first = fake('searxng', ['duckduckgo'], answering('https://a.example/p'));
     const web = createWebSearch(deps([first]));
-    const rediscover = (watchId: number) =>
+    const rediscover = (watchId: number, runId: string) =>
       web.search(
-        `watch ${watchId}`,
+        `watch ${watchId} ${runId}`,
         MARKET,
-        options({ purpose: { kind: 'rediscovery', watchId } }),
+        options({ purpose: { kind: 'rediscovery', watchId, runId } }),
       );
-    expect((await rediscover(7)).status).toBe('answered');
+    expect((await rediscover(7, 'day-1')).status).toBe('answered');
     clock.advance(REDISCOVERY_INTERVAL_MS - 1);
-    expect(await rediscover(7)).toMatchObject({ status: 'refused', reason: 'rediscovery_daily' });
-    expect((await rediscover(8)).status).toBe('answered');
+    expect(await rediscover(7, 'day-2')).toMatchObject({
+      status: 'refused',
+      reason: 'rediscovery_daily',
+    });
+    expect((await rediscover(8, 'day-2')).status).toBe('answered');
     clock.advance(1);
-    expect((await rediscover(7)).status).toBe('answered');
+    expect((await rediscover(7, 'day-2')).status).toBe('answered');
     expect(REDISCOVERY_INTERVAL_MS).toBe(86_400_000);
+  });
+
+  it('refuses a re-discovery purpose without a usable run id', async () => {
+    const first = fake('searxng', ['duckduckgo'], answering('https://a.example/p'));
+    const web = createWebSearch(deps([first]));
+    for (const runId of [undefined, '', 7, 'x'.repeat(65), 'a b']) {
+      const purpose = { kind: 'rediscovery', watchId: 7, runId } as unknown;
+      expect(
+        await web.search('pi 5', MARKET, options({ purpose: purpose as SearchOptions['purpose'] })),
+      ).toMatchObject({ status: 'refused', reason: 'purpose' });
+    }
+    expect(first.calls).toHaveLength(0);
+  });
+});
+
+describe('a re-discovery run (S§5.3: it runs at most daily; S§5.6 step 2 makes two searches)', () => {
+  const run = (watchId: number, runId: string) =>
+    options({ purpose: { kind: 'rediscovery', watchId, runId } });
+  const failing = (req: ProviderRequest): ProviderAnswer => ({
+    ok: false,
+    reason: 'network_error',
+    hits: [],
+    engines: req.engines.map((engine) => ({
+      engine,
+      status: 'errored' as const,
+      reason: 'network_error' as const,
+      hits: 0,
+    })),
+  });
+
+  it('admits both searches of one run in parallel (name; name + country)', async () => {
+    const first = fake('searxng', ['duckduckgo'], answering('https://a.example/p'));
+    const web = createWebSearch(deps([first]));
+    const [a, b] = await Promise.all([
+      web.search('sony wh-1000xm5', MARKET, run(3, 'r1')),
+      web.search('sony wh-1000xm5 canada', MARKET, run(3, 'r1')),
+    ]);
+    expect([a.status, b.status]).toEqual(['answered', 'answered']);
+    expect(first.calls).toHaveLength(2);
+    // The run was used: another run of the watch waits its day.
+    expect(await web.search('sony', MARKET, run(3, 'r2'))).toMatchObject({
+      status: 'refused',
+      reason: 'rediscovery_daily',
+    });
+  });
+
+  it('admits at most 4 searches of one run', async () => {
+    const first = fake('searxng', ['duckduckgo'], answering('https://a.example/p'));
+    const web = createWebSearch(deps([first]));
+    const outcomes = [];
+    for (let i = 0; i < 5; i++) outcomes.push(await web.search(`q ${i}`, MARKET, run(3, 'r1')));
+    expect(outcomes.map((o) => o.status)).toEqual([
+      'answered',
+      'answered',
+      'answered',
+      'answered',
+      'refused',
+    ]);
+    expect(outcomes[4]?.reason).toBe('rediscovery_run_cap');
+    expect(first.calls).toHaveLength(4);
+  });
+
+  it('does not use up the day when every provider failed: the watch is released', async () => {
+    const broken = fake('searxng', ['duckduckgo'], failing);
+    const web = createWebSearch(deps([broken]));
+    const [a, b] = await Promise.all([
+      web.search('tv', MARKET, run(7, 'r1')),
+      web.search('tv canada', MARKET, run(7, 'r1')),
+    ]);
+    expect([a.status, b.status]).toEqual(['no_answer', 'no_answer']);
+    clock.advance(60_000);
+    expect((await web.search('tv', MARKET, run(7, 'r2'))).status).toBe('no_answer');
+  });
+
+  it('counts a run as used when one of its searches answered, even if the other failed', async () => {
+    let calls = 0;
+    const flaky = fake('searxng', ['duckduckgo'], (req) =>
+      calls++ === 0 ? failing(req) : answering('https://a.example/p')(req),
+    );
+    const web = createWebSearch(deps([flaky]));
+    expect((await web.search('tv', MARKET, run(7, 'r1'))).status).toBe('no_answer');
+    // The watch was released after the failed search: the same run takes it again.
+    expect((await web.search('tv canada', MARKET, run(7, 'r1'))).status).toBe('answered');
+    expect(await web.search('tv', MARKET, run(7, 'r2'))).toMatchObject({
+      status: 'refused',
+      reason: 'rediscovery_daily',
+    });
+  });
+
+  it('counts an empty answer and a cached answer as used', async () => {
+    const cache = memoryQueryCache();
+    const empty = fake('searxng', ['duckduckgo'], answering());
+    const web = createWebSearch(deps([empty], { cache }));
+    expect((await web.search('tv', MARKET, run(1, 'r1'))).status).toBe('empty');
+    expect((await web.search('tv', MARKET, run(1, 'r2'))).reason).toBe('rediscovery_daily');
+
+    cache.put(
+      { provider: 'searxng', queryKey: 'radio', ...MARKET },
+      { hits: [hit('https://a.example/p', 'duckduckgo')], engines: ['duckduckgo'], fetchedAt: T0 },
+    );
+    expect((await web.search('radio', MARKET, run(2, 'r1'))).fromCache).not.toBeNull();
+    expect((await web.search('radio', MARKET, run(2, 'r2'))).reason).toBe('rediscovery_daily');
+  });
+
+  it('admits exactly one of two runs racing for one watch', async () => {
+    const first = fake('searxng', ['duckduckgo'], async (req) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return answering('https://a.example/p')(req);
+    });
+    const web = createWebSearch(deps([first]));
+    const outcomes = await Promise.all([
+      web.search('tv', MARKET, run(9, 'a')),
+      web.search('tv', MARKET, run(9, 'b')),
+      web.search('tv uk', MARKET, run(9, 'b')),
+    ]);
+    expect(outcomes.map((o) => [o.status, o.reason])).toEqual([
+      ['answered', null],
+      ['refused', 'rediscovery_daily'],
+      ['refused', 'rediscovery_daily'],
+    ]);
+    expect(first.calls).toHaveLength(1);
+  });
+
+  it('holds a watch while a failing run is in flight, and releases it when its last search ends', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow = fake('searxng', ['duckduckgo'], async (req) => {
+      await gate;
+      return failing(req);
+    });
+    const web = createWebSearch(deps([slow]));
+    const pending = web.search('tv', MARKET, run(4, 'a'));
+    expect((await web.search('tv', MARKET, run(4, 'b'))).reason).toBe('rediscovery_daily');
+    release();
+    expect((await pending).status).toBe('no_answer');
+    expect((await web.search('tv', MARKET, run(4, 'b'))).status).toBe('no_answer');
+  });
+
+  it('waits 24 hours from the start of a used run, to the millisecond', async () => {
+    const first = fake('searxng', ['duckduckgo'], (req) => {
+      // The run takes 20 s: the day counts from its start, so a daily job keeps its slot.
+      clock.advance(20_000);
+      return answering('https://a.example/p')(req);
+    });
+    const web = createWebSearch(deps([first]));
+    expect((await web.search('tv', MARKET, run(5, 'd1'))).status).toBe('answered');
+    clock.set(T0 + REDISCOVERY_INTERVAL_MS - 1);
+    expect((await web.search('tv', MARKET, run(5, 'd2'))).reason).toBe('rediscovery_daily');
+    clock.set(T0 + REDISCOVERY_INTERVAL_MS);
+    expect((await web.search('tv', MARKET, run(5, 'd2'))).status).toBe('answered');
+    // A clock that went back keeps the watch waiting.
+    clock.set(T0);
+    expect((await web.search('tv', MARKET, run(5, 'd3'))).reason).toBe('rediscovery_daily');
+  });
+
+  it('touches the ledger only for a search that is sent', async () => {
+    const first = fake('searxng', ['duckduckgo'], answering('https://a.example/p'));
+    const web = createWebSearch(deps([first]));
+    expect((await web.search('   ', MARKET, run(6, 'a'))).status).toBe('invalid');
+    expect((await web.search('tv', MARKET, { ...run(6, 'a'), deadline: clock.now() })).status).toBe(
+      'timed_out',
+    );
+    expect((await web.search('tv', MARKET, run(6, 'b'))).status).toBe('answered');
   });
 });
 
@@ -539,6 +734,212 @@ describe('deadline and abort', () => {
     const outcome = await createWebSearch(deps([first, second])).search('pi 5', MARKET, options());
     expect(outcome.status).toBe('timed_out');
     expect(second.calls).toHaveLength(0);
+  });
+});
+
+describe('a provider that ignores the deadline and the signal', () => {
+  // Real time here: the provider never answers, so only the race against the deadline ends it.
+  const hangs = (onCall?: () => void): FakeProvider =>
+    fake('searxng', ['duckduckgo', 'brave'], () => {
+      onCall?.();
+      return new Promise<ProviderAnswer>(() => undefined);
+    });
+  const activeTimers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+
+  it('is cut at the deadline: its engines timed out, nothing cached, the next provider not tried', async () => {
+    const cache = memoryQueryCache();
+    const second = fake('tavily', ['tavily'], answering('https://b.example/p'));
+    const web = createWebSearch(deps([hangs(), second], { cache, now: Date.now }));
+    const signal = new AbortController().signal;
+    const timersBefore = activeTimers();
+    const started = Date.now();
+    const outcome = await web.search('pi 5', MARKET, {
+      purpose: { kind: 'user_search' },
+      deadline: Date.now() + 100,
+      signal,
+    });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(outcome.status).toBe('timed_out');
+    expect(outcome.providers).toEqual([
+      { provider: 'searxng', status: 'fell_through', reason: 'timed_out' },
+      { provider: 'tavily', status: 'not_tried', reason: null },
+    ]);
+    expect(outcome.engines.map((e) => [e.engine, e.status, e.reason])).toEqual([
+      ['searxng:duckduckgo', 'timed_out', 'deadline'],
+      ['searxng:brave', 'timed_out', 'deadline'],
+    ]);
+    expect(second.calls).toHaveLength(0);
+    // No timer and no abort listener is left behind.
+    expect(activeTimers()).toBeLessThanOrEqual(timersBefore);
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+  });
+
+  it('is cut by a cancel, and its late answer is ignored and not cached', async () => {
+    const cache = memoryQueryCache();
+    let answer: (a: ProviderAnswer) => void = () => undefined;
+    const late = fake('searxng', ['duckduckgo'], () => {
+      return new Promise<ProviderAnswer>((resolve) => {
+        answer = resolve;
+      });
+    });
+    const web = createWebSearch(deps([late], { cache, now: Date.now }));
+    const controller = new AbortController();
+    const pending = web.search('pi 5', MARKET, {
+      purpose: { kind: 'user_search' },
+      deadline: Date.now() + 60_000,
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 20);
+    const outcome = await pending;
+    expect(outcome.status).toBe('cancelled');
+    expect(outcome.engines.map((e) => [e.status, e.reason])).toEqual([['timed_out', 'cancelled']]);
+    expect(outcome.providers[0]).toEqual({
+      provider: 'searxng',
+      status: 'fell_through',
+      reason: 'cancelled',
+    });
+    const asked = late.calls[0];
+    if (asked === undefined) throw new Error('not asked');
+    answer(answering('https://a.example/p')(asked));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(cache.get({ provider: 'searxng', queryKey: 'pi 5', ...MARKET }, Date.now())).toBeNull();
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('keeps no timer when it answers in time, even under a deadline weeks away', async () => {
+    const slowish = fake('searxng', ['duckduckgo'], async (req) => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return answering('https://a.example/p')(req);
+    });
+    const web = createWebSearch(deps([slowish], { now: Date.now }));
+    const timersBefore = activeTimers();
+    const outcome = await web.search('pi 5', MARKET, {
+      purpose: { kind: 'user_search' },
+      deadline: Date.now() + 40 * 86_400_000,
+      signal: new AbortController().signal,
+    });
+    expect(outcome.status).toBe('answered');
+    expect(activeTimers()).toBeLessThanOrEqual(timersBefore);
+  });
+});
+
+describe('a deadline that is not a finite number', () => {
+  it('is refused before anything is sent', async () => {
+    const first = fake('searxng', ['duckduckgo'], answering('https://a.example/p'));
+    const web = createWebSearch(deps([first]));
+    for (const deadline of [Number.POSITIVE_INFINITY, Number.NaN, '9' as unknown as number]) {
+      expect(await web.search('pi 5', MARKET, options({ deadline }))).toMatchObject({
+        status: 'refused',
+        reason: 'purpose',
+        hits: [],
+      });
+    }
+    expect(first.calls).toHaveLength(0);
+  });
+});
+
+describe('an engine that held no token', () => {
+  it('has its hits dropped and keeps its skipped report; an engine the provider does not list is kept', async () => {
+    const cache = memoryQueryCache();
+    const policy = { capacity: 1, refillMs: 3_600_000 };
+    const buckets = memoryBucketStore();
+    // An instance that ignores `engines=` and answers from every engine it has.
+    const ignoresEngines = fake('searxng', ['duckduckgo', 'brave'], () => ({
+      ok: true,
+      hits: [
+        hit('https://brave.example/p', 'brave'),
+        hit('https://ddg.example/p', 'duckduckgo'),
+        hit('https://bing.example/p', 'bing'),
+      ],
+      engines: [
+        { engine: 'duckduckgo', status: 'answered', hits: 1 },
+        { engine: 'brave', status: 'answered', hits: 1 },
+        { engine: 'bing', status: 'answered', hits: 1 },
+      ],
+    }));
+    const web = createWebSearch(deps([ignoresEngines], { cache, buckets, bucketPolicy: policy }));
+    // Brave's only token is spent elsewhere.
+    await createWebSearch(
+      deps([fake('searxng', ['brave'], answering('https://x.example/p'))], {
+        buckets,
+        bucketPolicy: policy,
+      }),
+    ).search('spend', MARKET, options());
+
+    const outcome = await web.search('pi 5', MARKET, options());
+    expect(ignoresEngines.calls[0]?.engines).toEqual(['duckduckgo']);
+    expect(outcome.hits.map((h) => [h.url, h.engine])).toEqual([
+      ['https://ddg.example/p', 'searxng:duckduckgo'],
+      ['https://bing.example/p', 'searxng:bing'],
+    ]);
+    expect(outcome.engines.map((e) => [e.engine, e.status, e.hits])).toEqual([
+      ['searxng:duckduckgo', 'answered', 1],
+      ['searxng:brave', 'skipped_no_tokens', 0],
+      ['searxng:bing', 'answered', 1],
+    ]);
+    const cached = cache.get({ provider: 'searxng', queryKey: 'pi 5', ...MARKET }, clock.now());
+    expect(cached?.hits.map((h) => h.engine)).toEqual(['duckduckgo', 'bing']);
+    expect(cached?.engines).toEqual(['duckduckgo', 'bing']);
+  });
+
+  it('answers nothing when the only hits came from engines that held no token', async () => {
+    const cache = memoryQueryCache();
+    const buckets = memoryBucketStore();
+    const policy = { capacity: 1, refillMs: 3_600_000 };
+    const braveOnly = fake('searxng', ['duckduckgo', 'brave'], (req) => ({
+      ok: true,
+      hits: [hit('https://brave.example/p', 'brave')],
+      engines: [
+        ...req.engines.map((engine) => ({ engine, status: 'empty' as const, hits: 0 })),
+        { engine: 'brave', status: 'answered' as const, hits: 1 },
+      ],
+    }));
+    const web = createWebSearch(deps([braveOnly], { cache, buckets, bucketPolicy: policy }));
+    await createWebSearch(
+      deps([fake('searxng', ['brave'], answering('https://x.example/p'))], {
+        buckets,
+        bucketPolicy: policy,
+      }),
+    ).search('spend', MARKET, options());
+    const outcome = await web.search('pi 5', MARKET, options());
+    expect(outcome.hits).toEqual([]);
+    expect(outcome.status).toBe('no_answer');
+    expect(outcome.engines.find((e) => e.engine === 'searxng:brave')?.status).toBe(
+      'skipped_no_tokens',
+    );
+    expect(cache.get({ provider: 'searxng', queryKey: 'pi 5', ...MARKET }, clock.now())).toBeNull();
+  });
+});
+
+describe('a cached entry', () => {
+  it('with no valid hit left after cleaning is a cache miss', async () => {
+    const cache = memoryQueryCache();
+    cache.put(
+      { provider: 'searxng', queryKey: 'pi 5', ...MARKET },
+      {
+        hits: [hit('javascript:alert(1)', 'duckduckgo'), hit('/relative', 'duckduckgo')],
+        engines: ['duckduckgo'],
+        fetchedAt: T0 - 1_000,
+      },
+    );
+    const first = fake('searxng', ['duckduckgo'], answering('https://a.example/p'));
+    const outcome = await createWebSearch(deps([first], { cache })).search(
+      'pi 5',
+      MARKET,
+      options(),
+    );
+    expect(first.calls).toHaveLength(1);
+    expect(outcome.fromCache).toBeNull();
+    expect(outcome.hits.map((h) => h.url)).toEqual(['https://a.example/p']);
+  });
+});
+
+describe('provider ids', () => {
+  it('refuses an id that starts with catalog or shopify: nothing from the Catalog is stored here', () => {
+    for (const id of ['catalog', 'catalog-ucp', 'shopify', 'shopify_catalog']) {
+      expect(() => createWebSearch(deps([fake(id, ['x'], answering())])), id).toThrow(RangeError);
+    }
+    expect(() => createWebSearch(deps([fake('searxng', ['x'], answering())]))).not.toThrow();
   });
 });
 
@@ -671,5 +1072,47 @@ describe('end to end on SearXNG and SQLite', () => {
       reason: 'unauthorized',
     });
     expect(JSON.stringify(outcome)).not.toContain('SECRET');
+  });
+
+  it('rests a keyed engine for an hour after its key is refused or out of quota', async () => {
+    const cases: Array<[number, 'tavily' | 'exa', string]> = [
+      [401, 'tavily', 'unauthorized'],
+      [403, 'tavily', 'unauthorized'],
+      [432, 'tavily', 'quota'],
+      [401, 'exa', 'unauthorized'],
+      [402, 'exa', 'quota'],
+    ];
+    for (const [status, id, reason] of cases) {
+      clock.set(T0);
+      server.seen.length = 0;
+      server.script(() => ({ status, body: { error: 'no' } }));
+      const key = secretKey('k-SECRET-123');
+      if (key === null) throw new Error('key');
+      const endpoint = `${server.origin}/search`;
+      const provider =
+        id === 'tavily'
+          ? createTavilyProvider({ key, endpoint })
+          : createExaProvider({ key, endpoint });
+      const buckets = memoryBucketStore();
+      const web = createWebSearch(deps([provider], { buckets }));
+      const outcome = await web.search('pi 5', MARKET, options());
+      expect(outcome.engines, `${id} ${status}`).toEqual([
+        {
+          engine: id,
+          provider: id,
+          status: 'errored',
+          reason,
+          hits: 0,
+          backoffUntil: '2026-12-07T10:00:00.000Z',
+        },
+      ]);
+      clock.advance(3_600_000 - 1);
+      const resting = await web.search('pi 6', MARKET, options());
+      expect(resting.engines[0]?.status).toBe('skipped_backoff');
+      expect(server.seen).toHaveLength(1);
+      clock.advance(1);
+      await web.search('pi 7', MARKET, options());
+      expect(server.seen).toHaveLength(2);
+    }
   });
 });
