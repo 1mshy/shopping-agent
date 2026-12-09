@@ -37,7 +37,7 @@ describe('the candidate filter in the pipeline (S§5.3, S§5.6 step 3)', () => {
       'https://three.example.ca/products/widget-pro-a',
       'https://three.example.ca/products/widget-pro-b',
       'https://three.example.ca/products/widget-pro-c',
-      'https://news.example.com/about-us',
+      'https://shop.example.com/about-us',
       'https://three.example.ca/products/widget-pro-a',
       'not a link',
     ]);

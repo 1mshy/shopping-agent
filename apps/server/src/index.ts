@@ -75,6 +75,8 @@ const background = createRuntime({
   market: () => userMarket(settings),
   robotsMode: () => settings.get('fetch.robots'),
   now,
+  // The operator's SearXNG (the add-on is http://searxng:8080); unset: the search has no web search.
+  search: { searxngUrl: process.env.SEARXNG_URL?.trim() || null },
 });
 const watches = createWatchService({
   db,

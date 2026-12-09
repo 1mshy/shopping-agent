@@ -41,8 +41,10 @@ interface Timing {
   readonly hang?: true;
 }
 
-export type ReadStep = Timing &
-  (
+export type ReadStep = Timing & {
+  /** After the delay, one more request (the ladder's page fetch after the platform endpoint). */
+  readonly again?: true;
+} & (
     | { readonly read: Partial<ListingRead> }
     | { readonly fail: 'wall' | 'no_price' | 'network' }
     | { readonly throws: true }
@@ -125,6 +127,7 @@ export class World {
       await context.get({ url: request.url, rung: 'http' });
       const step = this.reads.get(request.url)?.shift() ?? { fail: 'no_price' as const };
       await this.wait(step);
+      if (step.again) await context.get({ url: `${request.url}#page`, rung: 'http' });
       return resultOf(step, request.url);
     } finally {
       this.inFlightReads -= 1;
@@ -324,7 +327,7 @@ export function hits(engine: string, ...urls: string[]): WebSearchHit[] {
 
 function webOutcome(
   query: string,
-  market: Market,
+  market: { readonly country: string; readonly language: string },
   partial: Partial<WebSearchOutcome>,
 ): WebSearchOutcome {
   const found = partial.hits ?? [];

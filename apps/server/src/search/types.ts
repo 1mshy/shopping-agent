@@ -107,12 +107,14 @@ export type StoreSearchReport =
 export interface DirectorySearch {
   /** The stores to search for this market: at most `DIRECTORY_STORES`, the user's country first. */
   stores(market: Market): readonly DirectoryStore[];
+  /** `fetcher` is the run's guarded one: no request starts once the run is cut. */
   search(
     store: DirectoryStore,
     query: string,
     market: Market,
     signal: AbortSignal,
     deadline: number,
+    fetcher: Fetcher,
   ): Promise<StoreSearchReport>;
 }
 
@@ -178,6 +180,8 @@ export type StoredResult =
       /** True when no judge ran: what tiers 1-2 could not decide is shown unconfirmed. */
       readonly rulesOnly: boolean;
     }
+  /** Cancelled while it waited its turn: nothing was asked. */
+  | { readonly kind: 'not_started' }
   | {
       readonly kind: 'failed';
       /** `crashed`: the pipeline threw; `interrupted`: the process that ran it ended. */

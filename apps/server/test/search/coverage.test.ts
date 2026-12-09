@@ -190,7 +190,16 @@ describe('the invariants on the search path (S§2)', () => {
 
   it('stores a read of unknown currency with no amount and never shows it as priced', async () => {
     const id = await run({
-      [page('unk')]: [{ read: { title: 'Widget Pro', currency: 'unknown', sticker: null } }],
+      [page('unk')]: [
+        {
+          read: {
+            title: 'Widget Pro',
+            currency: 'unknown',
+            sticker: null,
+            candidates: [{ method: 'json_ld', confidence: 0.5, value: '12,99' }],
+          },
+        },
+      ],
     });
     const obs = w.db.orm.select().from(schema.priceObservation).all();
     expect(obs).toHaveLength(1);
@@ -215,7 +224,7 @@ describe('the invariants on the search path (S§2)', () => {
           [
             {
               delayMs: (delays[i] ?? 0) * SEC,
-              read: { title: 'Widget Pro', sticker: 1_000 * (i + 1) },
+              read: { title: 'Widget Pro', sticker: 1_000 + 100 * i },
             },
           ],
         ]),

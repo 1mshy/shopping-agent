@@ -28,12 +28,35 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const deadline = Date.parse('2026-12-08T10:00:00.000Z') + 40 * SEC;
-    expect(new Set(w.requests.map((r) => r.signal)).size).toBe(1);
+    // One signal everywhere; the Catalog source ties its own request's signal to it.
+    const own = w.requests.filter((r) => r.url !== 'catalog');
+    expect(new Set(own.map((r) => r.signal)).size).toBe(1);
+    expect(own[0]?.signal.aborted).toBe(true);
     // The web search and the Catalog are given the deadline less a margin for their own report.
     for (const r of w.requests) expect(r.deadline).toBeLessThanOrEqual(deadline);
     const reads = w.requests.filter((r) => r.url.startsWith('https://'));
     expect(reads.length).toBe(4);
     for (const r of reads) expect(r.deadline).toBe(deadline);
+  });
+
+  it("a cancel reaches the Catalog's request through the run's signal", async () => {
+    w = new World();
+    w.catalogLeads([{ url: `${page('lead')}?_gsid=1` }]);
+    w.catalogTiming = { hang: true };
+    const svc = w.build({ catalog: w.catalog() });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.advance(SEC);
+    const sent = w.catalogSent[0];
+    expect(sent?.signal.aborted).toBe(false);
+    svc.cancel(started.searchRunId);
+    await w.finish(started.searchRunId);
+    expect(sent?.signal.aborted).toBe(true);
+    expect(w.run(started.searchRunId)?.status).toBe('cancelled');
+    expect(w.coverage(started.searchRunId).find((s) => s.kind === 'catalog')).toMatchObject({
+      attempted: true,
+      timedOut: true,
+    });
   });
 
   it('ends at the deadline when an arm hangs and ignores the signal, with what it read', async () => {
@@ -107,6 +130,22 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     expect(JSON.stringify(row?.result)).toContain('"amountMinor":1000');
     const folded = foldStream(w.events(started.searchRunId));
     expect(folded.ok && folded.end?.status).toBe('cancelled');
+  });
+
+  it('a read already under way starts no further request after a cancel', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+    // The read's second request comes 5 s in, ignoring the signal; the cancel comes at 2 s.
+    w.reads.set(page('a'), [{ delayMs: 5 * SEC, again: true, read: { title: 'Widget Pro' } }]);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.advance(2 * SEC);
+    svc.cancel(started.searchRunId);
+    await w.finish(started.searchRunId);
+    await w.advance(10 * SEC);
+    expect(w.requests.map((r) => r.url)).not.toContain(`${page('a')}#page`);
+    expect(w.requests.filter((r) => r.afterAbort)).toEqual([]);
   });
 
   it('a cancel of a run still queued ends it with no request at all', async () => {
