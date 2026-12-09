@@ -1,0 +1,281 @@
+// Points 7, 8 and 12 of P2-6a2: an honest coverage record (S§2.8), the invariants of S§2 on the
+// search path (prices are integer minor units in their listing's currency, never converted or
+// defaulted; ranking is code; unknown is a value), and the bounds on how much runs at once.
+import { schema } from '@agentic-dasher/db';
+import { afterEach, describe, expect, it } from 'vitest';
+import { hits, SEC, World } from './harness.ts';
+
+const ENGINE = 'searxng:duckduckgo';
+const page = (host: string) => `https://${host}.example.ca/products/widget-pro`;
+type Source = Record<string, unknown>;
+
+describe('the coverage record (S§2.8)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('names every source asked, skipped, failed, timed out or throttled, with its state', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', {
+      outcome: {
+        hits: hits(ENGINE, page('walled'), page('fine')),
+        engines: [
+          {
+            engine: 'searxng:duckduckgo',
+            provider: 'searxng',
+            status: 'answered',
+            reason: null,
+            hits: 2,
+            backoffUntil: null,
+          },
+          {
+            engine: 'searxng:brave',
+            provider: 'searxng',
+            status: 'throttled',
+            reason: 'captcha',
+            hits: 0,
+            backoffUntil: null,
+          },
+        ],
+      },
+    });
+    w.webAnswers.set('Widget Pro Canada', {
+      outcome: {
+        status: 'no_answer',
+        engines: [
+          {
+            engine: 'searxng:duckduckgo',
+            provider: 'searxng',
+            status: 'skipped_no_tokens',
+            reason: null,
+            hits: 0,
+            backoffUntil: null,
+          },
+          {
+            engine: 'searxng:mojeek',
+            provider: 'searxng',
+            status: 'timed_out',
+            reason: 'deadline',
+            hits: 0,
+            backoffUntil: null,
+          },
+        ],
+      },
+    });
+    w.reads.set(page('walled'), [{ fail: 'wall' }]);
+    w.reads.set(page('fine'), [{ read: { title: 'Widget Pro' } }]);
+    w.directoryStores = [
+      { storeId: 1, host: 'skip.example.ca', marketPrefix: '' },
+      { storeId: 2, host: 'down.example.ca', marketPrefix: '' },
+    ];
+    w.directoryAnswers.set('skip.example.ca', { report: { state: 'skipped' } });
+    w.directoryAnswers.set('down.example.ca', { report: { state: 'failed', walled: false } });
+    const catalog = w.catalog(); // its door answers a server error
+    const svc = w.build({ catalog });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    const sources = w.coverage(started.searchRunId);
+    const by = (pred: (s: Source) => boolean) => sources.find(pred);
+    expect(by((s) => s.kind === 'catalog')).toMatchObject({
+      enabled: true,
+      attempted: true,
+      completed: false,
+    });
+    expect(by((s) => s.engine === 'searxng-duckduckgo')).toMatchObject({
+      attempted: true,
+      completed: true,
+    });
+    expect(by((s) => s.engine === 'searxng-brave')).toMatchObject({
+      attempted: true,
+      walled: true,
+      completed: false,
+    });
+    expect(by((s) => s.engine === 'searxng-mojeek')).toMatchObject({
+      attempted: true,
+      timedOut: true,
+    });
+    expect(by((s) => s.host === 'skip.example.ca')).toMatchObject({
+      attempted: true,
+      completed: true,
+      verified: 0,
+    });
+    expect(by((s) => s.host === 'down.example.ca')).toMatchObject({
+      attempted: true,
+      completed: false,
+    });
+    expect(by((s) => s.host === 'walled.example.ca')).toMatchObject({
+      walled: true,
+      verified: 0,
+      foundUnverified: 1,
+    });
+    expect(by((s) => s.host === 'fine.example.ca')).toMatchObject({ completed: true, verified: 1 });
+    // Marketplaces: not asked, not built.
+    const markets = sources.filter((s) => s.kind === 'marketplace');
+    expect(markets.length).toBeGreaterThan(0);
+    for (const m of markets) expect(m).toMatchObject({ enabled: false, attempted: false });
+  });
+
+  it('surfaces a web search that never reported as an engine entry that timed out', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { hang: true, outcome: {} });
+    w.webAnswers.set('Widget Pro Canada', { hang: true, outcome: {} });
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    const sources = w.coverage(started.searchRunId);
+    expect(sources.filter((s) => s.kind === 'web_search')).toEqual([
+      expect.objectContaining({
+        engine: 'web-search',
+        attempted: true,
+        completed: false,
+        timedOut: true,
+      }),
+    ]);
+  });
+
+  it('counts nothing verified that was not read at the shop in this run', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a'), page('b')) } });
+    w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: null, availability: 'in' } }]);
+    w.reads.set(page('b'), [{ fail: 'no_price' }]);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    const sources = w.coverage(started.searchRunId);
+    for (const s of sources) expect(s.verified).toBe(0);
+    expect(sources.find((s) => s.engine === 'searxng-duckduckgo')).toMatchObject({
+      foundUnverified: 2,
+    });
+  });
+});
+
+describe('the invariants on the search path (S§2)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  async function run(reads: Record<string, Parameters<World['reads']['set']>[1]>) {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, ...Object.keys(reads)) } });
+    for (const [url, steps] of Object.entries(reads)) w.reads.set(url, steps);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    return started.searchRunId;
+  }
+
+  it('keeps a price in its listing currency, as integer minor units, never converted', async () => {
+    const id = await run({
+      [page('usd')]: [{ read: { title: 'Widget Pro', currency: 'USD', sticker: 4_000 } }],
+      [page('cad')]: [{ read: { title: 'Widget Pro', currency: 'CAD', sticker: 5_000 } }],
+    });
+    const obs = w.db.orm.select().from(schema.priceObservation).all();
+    expect(obs.map((o) => [o.currency, o.sticker]).sort()).toEqual([
+      ['CAD', 5_000],
+      ['USD', 4_000],
+    ]);
+    const result = w.run(id)?.result as {
+      result: { headline: { price: unknown }; apart: { apart: string; price: unknown }[] };
+    };
+    expect(result.result.headline.price).toEqual({ amountMinor: 5_000, currency: 'CAD' });
+    expect(result.result.apart).toEqual([
+      expect.objectContaining({
+        apart: 'other_currency',
+        price: { amountMinor: 4_000, currency: 'USD' },
+      }),
+    ]);
+  });
+
+  it('stores a read of unknown currency with no amount and never shows it as priced', async () => {
+    const id = await run({
+      [page('unk')]: [{ read: { title: 'Widget Pro', currency: 'unknown', sticker: null } }],
+    });
+    const obs = w.db.orm.select().from(schema.priceObservation).all();
+    expect(obs).toHaveLength(1);
+    expect(obs[0]).toMatchObject({ currency: 'unknown', sticker: null, effective: null });
+    const events = w.rawEvents(id);
+    expect(events).not.toContain('"state":"priced"');
+  });
+
+  it('keeps unknown stock unknown', async () => {
+    await run({
+      [page('stock')]: [{ read: { title: 'Widget Pro', availability: 'unknown', sticker: 3_000 } }],
+    });
+    const obs = w.db.orm.select().from(schema.priceObservation).all();
+    expect(obs[0]?.availability).toBe('unknown');
+  });
+
+  it('ranks in code: the same reads finishing in another order give the same result', async () => {
+    const reads = (delays: number[]) =>
+      Object.fromEntries(
+        ['a', 'b', 'c'].map((h, i) => [
+          page(h),
+          [
+            {
+              delayMs: (delays[i] ?? 0) * SEC,
+              read: { title: 'Widget Pro', sticker: 1_000 * (i + 1) },
+            },
+          ],
+        ]),
+      );
+    // Row ids and read times follow the order reads finished in; what is ranked must not.
+    const shape = (id: number) => {
+      const stored = w.run(id)?.result as {
+        result: {
+          headline: { price: unknown } | null;
+          groups: Record<string, { host: string; price: unknown; section: string }[]>;
+        };
+      };
+      return {
+        headline: stored.result.headline?.price,
+        groups: Object.entries(stored.result.groups).map(([g, rows]) => [
+          g,
+          rows.map((r) => [r.host, r.price, r.section]),
+        ]),
+      };
+    };
+    const one = shape(await run(reads([1, 2, 3])));
+    w.dispose();
+    const two = shape(await run(reads([3, 1, 2])));
+    expect(two).toEqual(one);
+    expect(one.headline).toEqual({ amountMinor: 1_000, currency: 'CAD' });
+  });
+});
+
+describe('how much runs at once', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('runs at most maxSearches searches; a further one waits queued and sends nothing', async () => {
+    w = new World();
+    for (const q of ['one', 'two']) w.webAnswers.set(q, { delayMs: 10 * SEC, outcome: {} });
+    const svc = w.build({ limits: { maxSearches: 2 } });
+    const ids = ['one', 'two', 'three'].map((input) => {
+      const s = svc.start({ input });
+      if (!s.ok) throw new Error('not started');
+      return s;
+    });
+    expect(ids.map((s) => s.status)).toEqual(['running', 'running', 'queued']);
+    await w.advance(5 * SEC);
+    expect(w.webCalls.map((c) => c.query)).not.toContain('three');
+    expect(w.run(ids[2]?.searchRunId as number)?.status).toBe('queued');
+    for (const s of ids) await w.finish(s.searchRunId);
+    expect(w.webCalls.map((c) => c.query)).toContain('three');
+    for (const s of ids) expect(w.run(s.searchRunId)?.status).toBe('completed');
+  });
+
+  it('has at most readsPerSearch reads of one run in flight', async () => {
+    w = new World();
+    const urls = Array.from({ length: 9 }, (_, i) => page(`r${i}`));
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, ...urls) } });
+    for (const u of urls) w.reads.set(u, [{ delayMs: 2 * SEC, read: { title: 'Widget Pro' } }]);
+    const svc = w.build({ limits: { readsPerSearch: 3 } });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    expect(w.readCalls).toHaveLength(9);
+    expect(w.maxInFlightReads).toBe(3);
+  });
+});

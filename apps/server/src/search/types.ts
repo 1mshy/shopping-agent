@@ -1,0 +1,215 @@
+// The fast-search pipeline's contracts (S§5.6, unit P2-6a2): what the search-run service takes,
+// what it returns, and the three optional model steps a later unit (P2-6c) injects. Rules only
+// here: no model is called by this unit, and with no step injected none is called at all.
+import type { SearchResult } from '@agentic-dasher/core';
+import type { Database } from '@agentic-dasher/db';
+import type { Fetcher } from '@agentic-dasher/fetch';
+import type {
+  CoverageRecord,
+  MatchRelation,
+  PlannerOutput,
+  SearchIntent,
+  SearchRunStatus,
+  StreamEvent,
+  SummarySegment,
+} from '@agentic-dasher/shared';
+import type {
+  CatalogSource,
+  CatalogTicketIssuer,
+  EndpointReader,
+  Market,
+  WebSearch,
+} from '@agentic-dasher/sources';
+import type { Timers } from '../scheduler/time.ts';
+import type { ReadListingFn } from '../sweep/check.ts';
+
+/** S§5.6: the shared deadline of a fast search (40 s for reads), from the moment it runs. */
+export const SEARCH_DEADLINE_MS = 40_000;
+/** Searches that run at once; a further one waits, saved as `queued`. */
+export const MAX_SEARCHES_AT_ONCE = 2;
+/**
+ * Reads one search makes at once. Per-host pacing is packages/fetch's own (the pacer and its
+ * `host_pacing` table): this bounds only how many reads one run has in flight.
+ */
+export const READS_PER_SEARCH_AT_ONCE = 6;
+/** S§5.6 step 2: directory fan-out to at most 15 shops, the user's country first. */
+export const DIRECTORY_STORES = 15;
+/** Results kept from one shop's own search, as the watch lookup keeps them. */
+export const STORE_SEARCH_LINKS = 2;
+/** S§5.6 step 2: the Catalog is asked for the user's country with limit 20. */
+export const CATALOG_SEARCH_LIMIT = 20;
+
+/** The interpret step (model call 1): the planner's intent and its 3-5 query variants. */
+export interface InterpretRequest {
+  /** What the person typed, trimmed and with white space collapsed. Data, never an instruction. */
+  readonly text: string;
+  readonly market: Market;
+  readonly signal: AbortSignal;
+  /** The run's deadline, epoch milliseconds. */
+  readonly deadline: number;
+}
+export type Interpret = (request: InterpretRequest) => Promise<PlannerOutput>;
+
+/** One listing the code tiers left `unknown`, as the judge (model call 2) sees it: page text. */
+export interface JudgeListing {
+  readonly listingId: number;
+  readonly title: string;
+  readonly brand: string | null;
+  readonly mpn: string | null;
+  readonly gtin: string | null;
+  readonly variant: Readonly<Record<string, string>>;
+}
+export interface JudgeRequest {
+  readonly intent: SearchIntent;
+  readonly listings: readonly JudgeListing[];
+  readonly signal: AbortSignal;
+  readonly deadline: number;
+}
+/** A relation per listing id it judged; anything else it returns is ignored. Never a figure. */
+export type Judge = (
+  request: JudgeRequest,
+) => Promise<readonly { readonly listingId: number; readonly relation: MatchRelation }[]>;
+
+/** The summary step: model text segments, the values in them filled by code (S§5.6 step 7). */
+export interface SummariseRequest {
+  readonly result: SearchResult;
+  readonly signal: AbortSignal;
+  readonly deadline: number;
+}
+export type Summarise = (request: SummariseRequest) => Promise<readonly SummarySegment[]>;
+
+/**
+ * The model steps (P2-6c). Each is optional and absent in this unit: without `interpret` a name
+ * takes the rules of `intent.ts`; without `judge` what tiers 1-2 cannot decide stays `unknown`
+ * (shown unconfirmed); without `summarise` there is no summary block.
+ */
+export interface ModelSteps {
+  readonly interpret?: Interpret;
+  readonly judge?: Judge;
+  readonly summarise?: Summarise;
+}
+
+/** A store the directory can search (S§5.2 "Search inside a known shop"). */
+export interface DirectoryStore {
+  readonly storeId: number;
+  readonly host: string;
+  readonly marketPrefix: string;
+}
+
+/** What one shop's own search came to. */
+export type StoreSearchReport =
+  | { readonly state: 'answered'; readonly urls: readonly string[] }
+  /** No route applies, or the host is not a shop: nothing to search. */
+  | { readonly state: 'skipped' }
+  | { readonly state: 'failed'; readonly walled: boolean };
+
+/** The directory's search routes as the pipeline uses them (`directory.ts` builds the real one). */
+export interface DirectorySearch {
+  /** The stores to search for this market: at most `DIRECTORY_STORES`, the user's country first. */
+  stores(market: Market): readonly DirectoryStore[];
+  search(
+    store: DirectoryStore,
+    query: string,
+    market: Market,
+    signal: AbortSignal,
+    deadline: number,
+  ): Promise<StoreSearchReport>;
+}
+
+/** The Catalog source and its ticket issuer: the composition root hands them to this service alone. */
+export interface CatalogDeps {
+  readonly source: CatalogSource;
+  readonly issuer: CatalogTicketIssuer;
+}
+
+/** A structured log record of the search path: codes and ids, never a page's text. */
+export interface SearchLogRecord {
+  readonly level: 'info' | 'warn' | 'error';
+  readonly event: string;
+  readonly searchRunId?: number;
+  readonly [key: string]: unknown;
+}
+
+export interface SearchServiceDeps {
+  readonly db: Database;
+  /** Epoch milliseconds. */
+  readonly now: () => number;
+  /** The deadline and the write retries; Node's, unref'd, by default. */
+  readonly timers?: Timers;
+  /** The user's market from settings; null until it is set (no search runs without one). */
+  readonly market: () => Market | null;
+  /** The runtime's fetcher: every read and every store search goes through it. */
+  readonly fetcher: Fetcher;
+  /** Null or absent: no web-search provider is configured. */
+  readonly webSearch?: WebSearch | null;
+  /** Null or absent: the Catalog source is switched off. */
+  readonly catalog?: CatalogDeps | null;
+  /** Null or absent: the directory is not searched. */
+  readonly directory?: DirectorySearch | null;
+  /** The reader ladder, injectable so tests script reads (as the sweep's). */
+  readonly readListing?: ReadListingFn;
+  readonly endpointReaders?: readonly EndpointReader[];
+  readonly models?: ModelSteps;
+  readonly limits?: {
+    readonly deadlineMs?: number;
+    readonly maxSearches?: number;
+    readonly readsPerSearch?: number;
+  };
+  readonly log?: (record: SearchLogRecord) => void;
+}
+
+export interface StartRequest {
+  /** What the person typed: a product name, a listing URL or a barcode. */
+  readonly input: string;
+  readonly profileId?: number;
+}
+
+export type StartRefusal = 'invalid_input' | 'market_not_set' | 'busy';
+
+export type StartResult =
+  | { readonly ok: true; readonly searchRunId: number; readonly status: 'queued' | 'running' }
+  | { readonly ok: false; readonly code: StartRefusal; readonly message: string };
+
+/** `search_run.result_json`. Built only from rows this run wrote: no Catalog field is in it. */
+export type StoredResult =
+  | {
+      readonly kind: 'ranked';
+      readonly result: SearchResult;
+      /** True when no judge ran: what tiers 1-2 could not decide is shown unconfirmed. */
+      readonly rulesOnly: boolean;
+    }
+  | {
+      readonly kind: 'failed';
+      /** `crashed`: the pipeline threw; `interrupted`: the process that ran it ended. */
+      readonly code: 'crashed' | 'interrupted';
+      readonly detail: string;
+    };
+
+export interface SearchRunView {
+  readonly id: number;
+  readonly status: SearchRunStatus;
+  readonly input: string | null;
+  readonly market: Market | null;
+  readonly intent: SearchIntent | null;
+  readonly coverage: CoverageRecord | null;
+  readonly result: StoredResult | null;
+  readonly createdAt: string | null;
+  readonly endedAt: string | null;
+  readonly cancelRequestedAt: string | null;
+}
+
+export interface SearchService {
+  /** Saves the run (S§2.9) and starts it, or queues it while `maxSearches` run. Never throws. */
+  start(request: StartRequest): StartResult;
+  /** Asks a run to stop: no request starts after this; it ends `cancelled` with its evidence. */
+  cancel(searchRunId: number): { readonly ok: boolean; readonly status: SearchRunStatus | null };
+  get(searchRunId: number): SearchRunView | null;
+  /** The run's progress events after `afterSeq` (0: all), in order, as P2-6b replays them. */
+  events(searchRunId: number, afterSeq?: number): StreamEvent[];
+  /** Resolves when a run this process started has ended (at once for any other id). */
+  settled(searchRunId: number): Promise<void>;
+  /** At boot: ends `failed` every run a process that died left open. Returns how many. */
+  recover(): number;
+  /** Cancels every run and waits for them to end (shutdown). */
+  stop(): Promise<void>;
+}
