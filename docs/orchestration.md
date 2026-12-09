@@ -102,7 +102,7 @@ In every review round of this session the reviewer found defects in the previous
 
 #### Housekeeping
 
-Agent worktrees of this session are under `.claude/worktrees/`; the reviewers' hold uncommitted scratch tests (`zz-review-*`), whose cases the fix rounds carried into the suites. None is needed to continue. One flaky timeout was seen once in `apps/server/test/runtime/runtime.test.ts` ("reads a watched listing on the schedule…") on a loaded machine.
+Agent worktrees of this session are under `.claude/worktrees/`; the reviewers' hold uncommitted scratch tests (`zz-review-*`), whose cases the fix rounds carried into the suites. None is needed to continue. Seven merged PR branches are still on the remote (`p2/catalog`, `p2/chat-completions`, `p2/harness-core`, `p2/run-records`, `p2/search-core`, `p2/search-providers`, `p2/structured-output`): deleting them was refused to the orchestrator by the session's auto-mode check, so they are the owner's to delete. CI on `6e09c30`, the commit holding all the merged code, is green. One flaky timeout was seen once in `apps/server/test/runtime/runtime.test.ts` ("reads a watched listing on the schedule…") on a loaded machine.
 
 ### Resumed 2026-12-08 (owner: "Continue implementing phase 2. Use a maximum of 3 agents at once.")
 
