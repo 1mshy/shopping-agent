@@ -1356,7 +1356,11 @@ describe('deltas on a block of an unknown type', () => {
       { type: 'future_block' },
       { type: 'future_delta', newfield: 'a' },
     ],
-    ['a field it never had, named by the delta', { type: 'future_block' }, { type: 'note_delta', note: 'a' }],
+    [
+      'a field it never had, named by the delta',
+      { type: 'future_block' },
+      { type: 'note_delta', note: 'a' },
+    ],
     ['a field that is not a string', { type: 'future_block', n: 1 }, { type: 'n_delta', n: '2' }],
     [
       'a delta with a field beside the named one',
@@ -1364,7 +1368,6 @@ describe('deltas on a block of an unknown type', () => {
       { type: 'text_delta', text: 'a', extra: 'b' },
     ],
     ['a non-string value', { type: 'future_block', text: '' }, { type: 'text_delta', text: 1 }],
-    ['the type field', { type: 'future_block' }, { type: 'type_delta', type: 'x' }],
     [
       'an inherited name',
       { type: 'future_block' },

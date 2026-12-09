@@ -31,6 +31,7 @@ import {
   type CallLimits,
   classifyError,
   countTokens,
+  isHeaderSafeKey,
   listModels,
   type MessagesFetch,
   openMessages,
@@ -132,21 +133,35 @@ const describe = (err: unknown) => (err instanceof Error ? err.message : String(
 /** The longest message a failure carries, the provider's included. */
 const MAX_MESSAGE = 500;
 
+/** The first `n` code units of `text`, one fewer where the cut would split a surrogate pair. */
+function cut(text: string, n: number): string {
+  if (text.length <= n) return text;
+  const last = text.charCodeAt(n - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? n - 1 : n);
+}
+
 /**
- * A failure as `wireFailure` builds it, with its message scrubbed of the key and then cut to
- * MAX_MESSAGE characters: scrubbed first, so a key at the cut leaves no piece of itself behind.
+ * A message as a failure carries it: cut to MAX_MESSAGE plus the key's length (so the scrub never
+ * works on more than that, and a key that starts before the cap is still whole), scrubbed of the
+ * key, cut to MAX_MESSAGE, never inside a surrogate pair, with "…" where anything was cut, and
+ * well-formed (a lone surrogate the provider sent becomes U+FFFD).
  */
+function boundedMessage(raw: string, key: EndpointKey | null): string {
+  const head = cut(raw, MAX_MESSAGE + (key === null ? 0 : key.reveal().length));
+  const scrubbed = key === null ? head : key.scrub(head);
+  const capped = cut(scrubbed, MAX_MESSAGE);
+  const shortened = capped.length < scrubbed.length || head.length < raw.length;
+  return `${capped}${shortened ? '…' : ''}`.toWellFormed();
+}
+
+/** A failure as `wireFailure` builds it, with its message as `boundedMessage` makes it. */
 function failure(
   kind: WireFailureKind,
   details: WireFailureDetails = {},
   key: EndpointKey | null = null,
 ): WireFailure {
   const raw = details.message ?? null;
-  const scrubbed = raw === null || key === null ? raw : key.scrub(raw);
-  const message =
-    scrubbed !== null && scrubbed.length > MAX_MESSAGE
-      ? `${scrubbed.slice(0, MAX_MESSAGE)}…`
-      : scrubbed;
+  const message = raw === null ? null : boundedMessage(raw, key);
   return wireFailure(kind, { ...details, message }, key);
 }
 
@@ -232,6 +247,13 @@ function precheck(
     return fail('timeout', 'the deadline has passed');
   }
   if (endpoint.key === null) return fail('auth', 'the endpoint has no key');
+  // A key a header cannot carry would fail inside the HTTP client, as a retryable error that
+  // counts for the breaker; it is the owner's to fix, so it is `auth`, and nothing of it is shown.
+  const value = endpoint.key.reveal();
+  if (value === '') return fail('auth', 'the endpoint key is empty');
+  if (!isHeaderSafeKey(value)) {
+    return fail('auth', 'the endpoint key holds characters a header cannot carry');
+  }
   return { ok: true, key: endpoint.key };
 }
 

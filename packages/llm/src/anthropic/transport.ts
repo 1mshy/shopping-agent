@@ -43,8 +43,28 @@ export function messagesSdkBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
 }
 
-/** The SDK client with its credential chain switched off: only the key given is ever sent. */
+type ClientOptions = NonNullable<ConstructorParameters<typeof Anthropic>[0]>;
+
+/**
+ * The SDK client with its credential chain switched off (only the key given is ever sent), and
+ * with no header from the environment. SDK 1.12.0's constructor always merges
+ * ANTHROPIC_CUSTOM_HEADERS into its options' `defaultHeaders`, and its per-request header building
+ * (private `buildHeaders`, which cannot be overridden from TypeScript) reads them from `_options`
+ * and throws on a line it cannot build, before the fetch is ever called. So right after `super()`
+ * the default headers are set back to the adapter's own. `_options` is not in the SDK's types; if
+ * a later SDK moves it, this throws rather than let the environment back in, and the tests in
+ * test/anthropic/environment.test.ts fail.
+ */
 class KeyOnlyClient extends Anthropic {
+  constructor(options: ClientOptions, ownHeaders: Readonly<Record<string, string>>) {
+    super(options);
+    const self = this as unknown as { _options?: unknown };
+    if (typeof self._options !== 'object' || self._options === null) {
+      throw new Error('the SDK client keeps no _options: its default headers cannot be reset');
+    }
+    self._options = { ...self._options, defaultHeaders: { ...ownHeaders } };
+  }
+
   protected override _shouldResolveDefaultCredentials(): boolean {
     return false;
   }
@@ -63,12 +83,22 @@ export interface CallLimits {
   readonly timeoutMs: number;
 }
 
-/** The redirect statuses; a 304 or another 3xx is not one, and is read as no reply. */
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+/** Every 3xx is refused as a redirect: none is a reply, and a 300 or 305 names another place too. */
+const isRedirect = (status: number) => status >= 300 && status <= 399;
+
+/** The most of a non-2xx body that is read: an error body is short, a hostile one need not be. */
+export const MAX_ERROR_BODY_BYTES = 64 * 1024;
 
 /**
- * A redirect answer, which this wire never follows. Its message names the status only: the
- * `Location` can carry a query (a signed URL, a token) and is never read.
+ * Whether a key can be sent as a header value unchanged: printable ASCII, no leading or trailing
+ * space (which a header would lose), no control character, CR and LF above all.
+ */
+export const isHeaderSafeKey = (key: string) =>
+  /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(key);
+
+/**
+ * A redirect answer (any 3xx), which this wire never follows. Its message names the status only:
+ * the `Location` can carry a query (a signed URL, a token) and is never read.
  */
 export class RedirectRefused extends Error {
   readonly status: number | null;
@@ -90,7 +120,11 @@ type Accept = 'text/event-stream' | 'application/json';
  * the adapter's own values, and every header the SDK built is dropped: `x-api-key`,
  * `anthropic-version`, `accept`, `content-type` (with a body), and a fixed `user-agent`. No
  * `anthropic-beta` is sent: the adapter asks for none, and one it asks for later is added here by
- * name. The redirect mode is `manual`, so a redirect answer comes back here and is refused.
+ * name. The redirect mode is `manual`, so a redirect answer comes back here and is refused. The
+ * body of any other non-2xx answer is cut at MAX_ERROR_BODY_BYTES before the SDK reads it.
+ *
+ * The HTTP client adds headers of its own on the wire, which no fetch caller can drop: `host`,
+ * `connection`, `content-length`, `accept-encoding`, `accept-language` and `sec-fetch-mode`.
  */
 function wireFetch(base: MessagesFetch, key: string, accept: Accept): MessagesFetch {
   return async (input, init) => {
@@ -104,28 +138,71 @@ function wireFetch(base: MessagesFetch, key: string, accept: Accept): MessagesFe
       headers.set('content-type', 'application/json');
     }
     const response = await base(input, { ...init, headers, redirect: 'manual' });
-    if (response.type === 'opaqueredirect' || REDIRECT_STATUSES.has(response.status)) {
+    if (response.type === 'opaqueredirect' || isRedirect(response.status)) {
       await response.body?.cancel().catch(() => {});
-      throw new RedirectRefused(REDIRECT_STATUSES.has(response.status) ? response.status : null);
+      throw new RedirectRefused(isRedirect(response.status) ? response.status : null);
     }
-    return response;
+    return response.ok ? response : boundedBody(response);
   };
+}
+
+/** The response with its body cut at MAX_ERROR_BODY_BYTES; the rest is never read. */
+async function boundedBody(response: Response): Promise<Response> {
+  const source = response.body;
+  if (source === null) return response;
+  const reader = source.getReader();
+  let left = MAX_ERROR_BODY_BYTES;
+  const finish = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+    controller.close();
+    reader.cancel().catch(() => {});
+  };
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) return controller.close();
+        const chunk = value.byteLength > left ? value.subarray(0, left) : value;
+        left -= chunk.byteLength;
+        if (chunk.byteLength > 0) controller.enqueue(chunk);
+        if (left <= 0) finish(controller);
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  try {
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  } catch {
+    // A status the Response constructor refuses (600 and up): not an HTTP error status at all.
+    await reader.cancel().catch(() => {});
+    throw new Error(`the endpoint answered status ${response.status}, which is not an HTTP status`);
+  }
 }
 
 function client(target: TransportTarget, limits: CallLimits, accept: Accept): Anthropic {
   const base: MessagesFetch = target.fetch ?? ((input, init) => globalThis.fetch(input, init));
-  return new KeyOnlyClient({
-    apiKey: null,
-    authToken: null,
-    baseURL: messagesSdkBaseUrl(target.baseUrl),
-    fetch: wireFetch(base, target.key, accept),
-    maxRetries: 0,
-    timeout: limits.timeoutMs,
-    logLevel: 'off',
-    openTelemetry: false,
-    // For the SDK's own header check only: `wireFetch` decides what is sent.
-    defaultHeaders: { 'x-api-key': target.key, 'anthropic-version': MESSAGES_API_VERSION },
-  });
+  // For the SDK's own header check only: `wireFetch` decides what is sent.
+  const ownHeaders = { 'x-api-key': target.key, 'anthropic-version': MESSAGES_API_VERSION };
+  return new KeyOnlyClient(
+    {
+      apiKey: null,
+      authToken: null,
+      baseURL: messagesSdkBaseUrl(target.baseUrl),
+      fetch: wireFetch(base, target.key, accept),
+      maxRetries: 0,
+      timeout: limits.timeoutMs,
+      logLevel: 'off',
+      openTelemetry: false,
+      defaultHeaders: ownHeaders,
+    },
+    ownHeaders,
+  );
 }
 
 const options = (limits: CallLimits) => ({

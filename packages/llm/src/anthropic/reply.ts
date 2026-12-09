@@ -124,6 +124,10 @@ const opaque = (block: Obj, unknown = false): Block => ({
   json: '',
 });
 
+/** A block of a server-side tool: its call (`server_tool_use`, `mcp_…`) or its result. */
+const isServerToolBlock = (type: string) =>
+  type === 'server_tool_use' || type.startsWith('mcp_') || type.endsWith('_tool_result');
+
 function startBlock(block: unknown): Block | string {
   if (!isObject(block)) return 'a content block that is not an object';
   switch (block.type) {
@@ -144,21 +148,28 @@ function startBlock(block: unknown): Block | string {
       if (str(block.data) === null) return 'a redacted_thinking block without data';
       return opaque(block);
     default:
-      // A block type added later is kept in its place, opaque, and goes back unchanged: failing
-      // the call on it would fail every call to an endpoint that sends it, and open the breaker.
       if (typeof block.type !== 'string' || block.type === '') {
         return 'a content block without a type';
       }
+      // S§5.7: no server-side tools are ever asked for, so one of their blocks is a wrong
+      // answer, never kept or sent back.
+      if (isServerToolBlock(block.type)) {
+        return `a ${block.type} block, from a server-side tool this adapter never asks for`;
+      }
+      // A block type added later is kept in its place, opaque, and goes back unchanged: failing
+      // the call on it would fail every call to an endpoint that sends it, and open the breaker.
       return opaque(block, true);
   }
 }
 
 /**
- * A delta on a block of a type this adapter does not read, folded into the raw block: the
- * fragments of `input_json_delta` gather into `json` (for `input`, at the end, as a tool call's
- * do), a `citations_delta` adds its citation to `citations`, and any other delta's string fields
- * are appended to the block's fields of the same name (`text_delta`'s `text`, say). A delta of
- * another shape is a problem, as on a known block.
+ * A delta on a block of a type this adapter does not read, folded into the raw block, or false
+ * when it cannot be (a problem, as on a known block). Three shapes only:
+ * - `input_json_delta`: its fragments gather into `json`, for `input` at the end (as a tool call's);
+ * - `citations_delta`: its citation is added to `citations`;
+ * - `<field>_delta` with exactly one other member, `<field>`, a string: appended to the block's own
+ *   `<field>`, which must already be a string (`text_delta` → `text`). No field is ever added, and
+ *   none is changed by a delta that does not name it.
  */
 function applyUnknownDelta(block: Block & { kind: 'opaque' }, delta: Obj): boolean {
   if (delta.type === 'input_json_delta') {
@@ -172,14 +183,15 @@ function applyUnknownDelta(block: Block & { kind: 'opaque' }, delta: Obj): boole
     block.data.citations = [...citations, delta.citation];
     return true;
   }
-  const fields = Object.entries(delta).filter(([name]) => name !== 'type');
-  if (fields.length === 0) return false;
-  for (const [name, value] of fields) {
-    const current = block.data[name] ?? '';
-    if (typeof value !== 'string' || typeof current !== 'string') return false;
-  }
-  for (const [name, value] of fields)
-    block.data[name] = `${String(block.data[name] ?? '')}${value}`;
+  const field = typeof delta.type === 'string' ? /^(.+)_delta$/.exec(delta.type)?.[1] : undefined;
+  if (field === undefined || field === 'type' || field === '__proto__') return false;
+  const members = Object.keys(delta);
+  if (members.length !== 2 || !Object.hasOwn(delta, field)) return false;
+  const value = delta[field];
+  if (typeof value !== 'string' || !Object.hasOwn(block.data, field)) return false;
+  const current = block.data[field];
+  if (typeof current !== 'string') return false;
+  block.data[field] = `${current}${value}`;
   return true;
 }
 
@@ -401,6 +413,9 @@ function finishReply(read: Read, ctx: ReplyContext, now: number): Finished {
       message: `stop reason ${read.stopReason}, which the neutral outcome cannot hold`,
       usage: read.usage,
     };
+  }
+  if (stop.kind === 'tool_use' && !read.content.some((p) => p.type === 'tool_call')) {
+    return { ok: false, message: 'stop reason tool_use with no tool call', usage: read.usage };
   }
   const output = read.usage['gen_ai.usage.output_tokens'];
   const generating = read.firstTokenAt === null ? 0 : (now - read.firstTokenAt) / 1000;

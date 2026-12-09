@@ -48,14 +48,17 @@ export class EndpointKey {
    * every run of 8 or more of its characters (a masked echo such as `sk-...WXYZ` keeps fewer). A
    * shorter key is caught only whole and not inside a longer word, since any shorter run would hit
    * ordinary words: on a side where the key's own edge character is alphanumeric, the text beside
-   * it must not be, unless it is another copy of the key. Letter case is ignored (ASCII letters),
-   * since a provider may echo the key upper- or lower-cased. Adapters pass every provider string
-   * through this before it goes into a failure.
+   * it must not be, unless it is another copy of the key. A key of 8 characters or more is found
+   * whatever the case of its ASCII letters, since a provider may echo it upper- or lower-cased; a
+   * shorter one (a local server's dummy key) only in its exact case, or `is` would blank "This".
+   * A hidden run never ends or starts inside a surrogate pair: the whole character goes. Adapters
+   * pass every provider string through this before it goes into a failure.
    */
   scrub(original: string): string {
-    const key = fold(this.#value);
+    const anyCase = this.#value.length >= LEAK_RUN;
+    const key = anyCase ? fold(this.#value) : this.#value;
     if (key.length === 0) return original;
-    const text = fold(original);
+    const text = anyCase ? fold(original) : original;
     const hidden = new Array<boolean>(text.length).fill(false);
     const bounded = (at: number, end: number) => {
       const left =
@@ -75,6 +78,20 @@ export class EndpointKey {
     };
     if (key.length < LEAK_RUN) hide(key, true);
     else for (let i = 0; i + LEAK_RUN <= key.length; i++) hide(key.slice(i, i + LEAK_RUN), false);
+    // Widen each hidden run to whole characters: half a surrogate pair left behind is not text.
+    const high = (i: number) => {
+      const c = original.charCodeAt(i);
+      return c >= 0xd800 && c <= 0xdbff;
+    };
+    const low = (i: number) => {
+      const c = original.charCodeAt(i);
+      return c >= 0xdc00 && c <= 0xdfff;
+    };
+    for (let i = 0; i < original.length; i++) {
+      if (!hidden[i]) continue;
+      if (high(i) && low(i + 1)) hidden[i + 1] = true;
+      if (low(i) && i > 0 && high(i - 1)) hidden[i - 1] = true;
+    }
     let out = '';
     for (let i = 0; i < original.length; i++) {
       if (!hidden[i]) out += original[i];

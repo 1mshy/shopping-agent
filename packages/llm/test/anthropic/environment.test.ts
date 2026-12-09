@@ -98,9 +98,12 @@ function expectAllowListed(pairs: [string, string][], accept: string, body: bool
   });
   // Each header once: nothing appended beside the adapter's own value.
   expect(ours).toHaveLength(body ? 5 : 4);
-  expect(pairs.map(([name]) => name).filter((n) => CLIENT_OWN.includes(n)).sort()).toEqual(
-    body ? CLIENT_OWN : CLIENT_OWN.filter((n) => n !== 'content-length'),
-  );
+  expect(
+    pairs
+      .map(([name]) => name)
+      .filter((n) => CLIENT_OWN.includes(n))
+      .sort(),
+  ).toEqual(body ? CLIENT_OWN : CLIENT_OWN.filter((n) => n !== 'content-length'));
 }
 
 describe('ANTHROPIC_CUSTOM_HEADERS', () => {
