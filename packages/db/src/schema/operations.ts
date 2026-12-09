@@ -105,6 +105,11 @@ export const run = sqliteTable(
     /** Integer nano-units; null exactly when the source is `none`. */
     costNanos: integer('cost_nanos'),
     costCurrency: text('cost_currency').$type<MinorUnitCurrency>(),
+    /**
+     * Migration 0011: the recording process's instance and heartbeat while running; why the run
+     * was closed when a dead process left it running. Null on a run the harness ended.
+     */
+    detail: text('detail_json', { mode: 'json' }).$type<Record<string, unknown>>(),
   },
   (t) => [unique().on(t.id, t.profileId)],
 );

@@ -20,6 +20,7 @@ import {
 import type { Market } from '@agentic-dasher/sources';
 import { OUTBOX_JOB_NAME, outboxJob } from './notify/index.ts';
 import { BACKUP_JOB_NAME, backupJob } from './ops/backup.ts';
+import { RUN_RECORDS_JOB_NAME, runRecordsJob } from './runs/index.ts';
 import {
   createScheduler,
   type JobDefinition,
@@ -70,7 +71,12 @@ export interface Runtime {
   jobs(): readonly JobHealth[];
 }
 
-export const JOB_NAMES = [SWEEP_JOB_NAME, OUTBOX_JOB_NAME, BACKUP_JOB_NAME] as const;
+export const JOB_NAMES = [
+  SWEEP_JOB_NAME,
+  OUTBOX_JOB_NAME,
+  BACKUP_JOB_NAME,
+  RUN_RECORDS_JOB_NAME,
+] as const;
 
 /**
  * The process's fetcher with the HTTP rung's session drop: a walled answer clears that site's
@@ -139,6 +145,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   );
   scheduler.register(outboxJob({ db: options.db, secrets: options.secrets, now, onError }));
   scheduler.register(backupJob({ db: options.db, dir: join(options.dataDir, 'backups'), now }));
+  scheduler.register(runRecordsJob({ db: options.db, now }));
   for (const job of options.jobs?.({ fetcher }) ?? []) scheduler.register(job);
 
   return {
