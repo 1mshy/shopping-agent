@@ -1,21 +1,36 @@
 // How the board follows a run's stream (S§5.6, S§5.12; P2-7a fix round 1), as plain decisions.
 // The source is closed only on `end`, on a message the reducer refuses, on unmount, when the
 // browser was refused a reconnect (a 204, a 404, a 429: the source is then CLOSED), or after
-// ERRORS_BEFORE_GIVING_UP errors in a row with no message between them. An error on a run that
-// has ended lets the browser reconnect, so a replay goes on from its last id.
+// errors in a row with no message between them, at least ERRORS_BEFORE_GIVING_UP of them spanning
+// at least GIVE_UP_AFTER_MS since the first (P2-7a-f1: the server's `retry` is 3 s, and a restart
+// can take longer than five of them). An error on a run that has ended lets the browser
+// reconnect, so a replay goes on from its last id.
 import type { CancelSearchResponse, SearchRunResponse } from '@agentic-dasher/shared';
+import type { Worded } from '../strings.ts';
 import type { LiveState } from './live.ts';
 
 export const ERRORS_BEFORE_GIVING_UP = 5;
+export const GIVE_UP_AFTER_MS = 60_000;
 
-/** After an error: the errors in a row so far, and whether (and why) to close the source. */
+/** The errors in a row since the last message: how many, and when the first came. */
+export interface StreamErrors {
+  readonly count: number;
+  readonly sinceMs: number | null;
+}
+
+/** No error since the last message (also what a message resets the row to). */
+export const NO_ERRORS: StreamErrors = { count: 0, sinceMs: null };
+
+/** After an error at `nowMs`: the row so far, and whether (and why) to close the source. */
 export function afterStreamError(
-  errorsInRow: number,
+  errors: StreamErrors,
   closed: boolean,
-): { errorsInRow: number; close: 'refused' | 'gave_up' | null } {
-  const n = errorsInRow + 1;
-  if (closed) return { errorsInRow: n, close: 'refused' };
-  return { errorsInRow: n, close: n >= ERRORS_BEFORE_GIVING_UP ? 'gave_up' : null };
+  nowMs: number,
+): { row: StreamErrors; close: 'refused' | 'gave_up' | null } {
+  const row = { count: errors.count + 1, sinceMs: errors.sinceMs ?? nowMs };
+  if (closed) return { row, close: 'refused' };
+  const gaveUp = row.count >= ERRORS_BEFORE_GIVING_UP && nowMs - row.sinceMs >= GIVE_UP_AFTER_MS;
+  return { row, close: gaveUp ? 'gave_up' : null };
 }
 
 /**
@@ -32,21 +47,46 @@ export function canFollowAgain(b: {
   return b.run.status === 'running' || b.run.status === 'queued';
 }
 
-/** Reads of the run that may overlap: an answer is applied only if no later one has been. */
-export function latestOnly(): { issue(): number; apply(n: number): boolean } {
-  let issued = 0;
-  let applied = 0;
-  return {
-    issue: () => {
-      issued += 1;
-      return issued;
-    },
-    apply: (n) => {
-      if (n <= applied) return false;
-      applied = n;
-      return true;
-    },
-  };
+/**
+ * The run as the board's reads have left it (P2-7a-f1): reads may overlap, and an answer, a
+ * success or a failure, is applied only if no later read has been. An applied success clears the
+ * read's failure; an applied failure keeps the run already shown.
+ */
+export interface Reads {
+  readonly issued: number;
+  readonly applied: number;
+  readonly run: SearchRunResponse | null;
+  /** The last applied read's failure in words; null once a later read succeeded. */
+  readonly error: Worded | null;
+  readonly notFound: boolean;
+}
+
+export type ReadAnswer =
+  | { readonly ok: true; readonly run: SearchRunResponse }
+  | { readonly ok: false; readonly error: Worded; readonly notFound: boolean };
+
+export const NO_READS: Reads = { issued: 0, applied: 0, run: null, error: null, notFound: false };
+
+/** A read is sent: its number is the result's `issued`. */
+export function issueRead(r: Reads): Reads {
+  return { ...r, issued: r.issued + 1 };
+}
+
+/** The answer to read `n`; the same state when a later read has been applied. */
+export function readAnswered(r: Reads, n: number, answer: ReadAnswer): Reads {
+  if (n <= r.applied) return r;
+  return answer.ok
+    ? { ...r, applied: n, run: answer.run, error: null, notFound: false }
+    : { ...r, applied: n, error: answer.error, notFound: answer.notFound };
+}
+
+/**
+ * The cancel's answer counts as a read issued when it arrives: any read issued before it is ignored
+ * afterwards. It is not a read of the whole run, so a read's failure stays.
+ */
+export function cancelAnswered(r: Reads, res: CancelSearchResponse): Reads {
+  const n = r.issued + 1;
+  return { ...r, issued: n, applied: n, run: afterCancel(r.run, res) };
 }
 
 /** The run as the cancel's answer leaves it: its status, when the server gave one. */
