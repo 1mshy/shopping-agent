@@ -141,10 +141,40 @@ export function modeVerdict(r: Outcome): CapabilityFlag {
 export const toolVerdict = (r: Outcome): CapabilityFlag =>
   (callsOf(r) ?? 0) > 0 ? 'yes' : refused(r) ? 'no' : 'unknown';
 
-/** A rate in tokens per second as the record holds it: positive and finite, or null. */
+/**
+ * The fewest output tokens, by the provider's own usage, a rate is measured over: step 2's whole
+ * capped count. A reply that stopped short (a word or two) is the gap between two deltas, not a rate.
+ */
+export const RATE_MIN_OUTPUT_TOKENS = 16;
+/**
+ * The shortest interval, from the first content or reasoning delta to the end of the stream, a rate
+ * is measured over. Chunks that arrive together are under a millisecond apart, and network and
+ * proxy buffering holds chunks back by tens of milliseconds (a 40 ms delayed ACK); 250 ms keeps
+ * that a small part of the interval. Haiku 5.5's recorded 16-token stream came as two chunks 47 ms
+ * apart: no rate.
+ */
+export const RATE_MIN_INTERVAL_MS = 250;
+
+/**
+ * Output tokens per second as the record holds it, or null unless the stream gave a usable
+ * interval: at least RATE_MIN_OUTPUT_TOKENS output tokens by the provider's usage, over at least
+ * RATE_MIN_INTERVAL_MS from the first content or reasoning delta to the end of the stream, both
+ * times on the adapter's monotonic clock (`performance.now()`: `durationMs` less `firstTokenMs`).
+ * The adapter's own `outputTokensPerSecond` is not taken: it divides by whatever interval it saw.
+ * With step 2's cap of 16 tokens a figure exists only for an endpoint at or below 64 tokens per
+ * second; a faster one stays null rather than being measured from a few chunks.
+ */
 export const rate = (r: Outcome): number | null => {
-  const tps = replyOf(r)?.timing.outputTokensPerSecond ?? null;
-  return tps !== null && Number.isFinite(tps) && tps > 0 ? tps : null;
+  const reply = replyOf(r);
+  if (reply === null) return null;
+  const { durationMs, firstTokenMs } = reply.timing;
+  const output = reply.usage['gen_ai.usage.output_tokens'];
+  if (firstTokenMs === null || output === null) return null;
+  if (!Number.isSafeInteger(output) || output < RATE_MIN_OUTPUT_TOKENS) return null;
+  const interval = durationMs - firstTokenMs;
+  if (!Number.isFinite(interval) || interval < RATE_MIN_INTERVAL_MS) return null;
+  const tps = output / (interval / 1000);
+  return Number.isFinite(tps) && tps > 0 ? tps : null;
 };
 
 /** Step 7's verdict from the repeated prefix's second reply. */

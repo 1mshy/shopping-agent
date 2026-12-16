@@ -27,6 +27,12 @@ export interface Prefill {
   readonly contextLength: number | null;
   readonly maxOutputTokens: number | null;
   readonly prices: EndpointPrices | null;
+  /**
+   * Present when the list states a price `prices` does not hold: a long-prompt card it could not
+   * read as exactly one whole card (`longPrompt` is then null, the first card kept), or a tier
+   * of another kind. In words, capped; the prefill's exchange shows it as `seen.priceNote`.
+   */
+  readonly priceNote?: string;
 }
 
 export const PREFILL_MS = 5_000;
@@ -76,32 +82,114 @@ function card(c: Obj, per: 'token' | 'million', names: readonly string[]): Endpo
 
 const whole = (c: EndpointPriceCard) => Object.values(c).every((p) => p !== null);
 
+type WholeCard = { [K in keyof EndpointPriceCard]: number };
+type LongPrompt = NonNullable<EndpointPrices['longPrompt']>;
+
 /**
- * Prices in the ledger's form (USD). A second card stands only whole and beside a whole first one
- * (S§4.4); models.dev names it `context_over_<N>k`, priced above N thousand prompt tokens.
+ * The most a second card's price may be: USD 10,000 per million tokens, in nano-units, some
+ * sixteen times the dearest price any public list showed (USD 600 per million output tokens). A
+ * larger figure is a catalogue error, not a price.
+ */
+const MAX_SECOND_CARD_NANOS = 10_000 * 1_000_000_000;
+
+/** A second card with all four prices, each a usable one, or why it is not. */
+function wholeCard(c: Obj, per: 'token' | 'million', names: readonly string[]): WholeCard | string {
+  const read = card(c, per, names);
+  const fields = Object.keys(read) as (keyof EndpointPriceCard)[];
+  for (const [i, field] of fields.entries()) {
+    const p = read[field];
+    const name = names[i] ?? field;
+    if (p === null) return `no usable ${name} price (missing, negative or not a decimal)`;
+    if (p > MAX_SECOND_CARD_NANOS) return `a ${name} price above USD 10,000 per million tokens`;
+  }
+  return read as WholeCard;
+}
+
+const sameCard = (a: LongPrompt, b: LongPrompt) =>
+  a.aboveInputTokens === b.aboveInputTokens &&
+  (Object.keys(a.card) as (keyof WholeCard)[]).every((k) => a.card[k] === b.card[k]);
+
+/**
+ * The long-prompt cards a price record lists, and what kept any other out, in words. models.dev
+ * lists one per `cost.tiers[]` entry whose `tier` is `{ type: "context", size: N }` (priced above
+ * N prompt tokens); older entries name it `context_over_<N>k` (above N thousand). A tier of another
+ * type is no long-prompt card and is not guessed at; it is only noted. A context tier that cannot
+ * be read (no usable size, a price missing or out of bounds) is `unreadable`: the record has a
+ * card the prefill cannot give.
+ */
+function longPromptCards(
+  c: Obj,
+  per: 'token' | 'million',
+  names: readonly string[],
+): { cards: LongPrompt[]; unreadable: boolean; notes: string[] } {
+  const cards: LongPrompt[] = [];
+  const notes: string[] = [];
+  let unreadable = false;
+  const take = (where: string, size: number | null, from: Obj) => {
+    if (size === null) {
+      notes.push(`${where} is a context tier with no usable size`);
+      unreadable = true;
+      return;
+    }
+    const second = wholeCard(from, per, names);
+    if (typeof second === 'string') {
+      notes.push(`${where} (above ${size} prompt tokens) has ${second}`);
+      unreadable = true;
+      return;
+    }
+    const found = { aboveInputTokens: size, card: second };
+    if (!cards.some((k) => sameCard(k, found))) cards.push(found);
+  };
+  for (const k of Object.keys(c)) {
+    const m = /^context_over_([0-9]{1,6})k$/.exec(k);
+    if (m !== null) take(k, count(Number(m[1]) * 1000), obj(c[k]));
+  }
+  const tiers = c.tiers;
+  if (tiers !== undefined && !Array.isArray(tiers)) {
+    notes.push('tiers is not a list');
+    unreadable = true;
+  }
+  if (Array.isArray(tiers)) {
+    for (const [i, t] of tiers.entries()) {
+      const tier = obj(obj(t).tier);
+      if (tier.type !== 'context') {
+        const type = typeof tier.type === 'string' ? `"${tier.type.slice(0, 40)}"` : 'missing';
+        notes.push(`tiers[${i}] is not a long-prompt card (type ${type}), so it was not read`);
+        continue;
+      }
+      take(`tiers[${i}]`, count(tier.size), obj(t));
+    }
+  }
+  return { cards, unreadable, notes };
+}
+
+/**
+ * Prices in the ledger's form (USD), and a note in words when the record lists a price the result
+ * does not hold. A second card stands only whole, beside a whole first one (S§4.4), and only when
+ * the record lists exactly one that can be read: the price record holds one second card, so with
+ * two, or one unreadable, `longPrompt` is null and the note says why. The first card is kept.
  */
 function pricesOf(
   c: Obj,
   per: 'token' | 'million',
   names: readonly string[],
-): EndpointPrices | null {
+): { prices: EndpointPrices | null; note: string | null } {
   const standard = card(c, per, names);
-  if (Object.values(standard).every((p) => p === null)) return null;
+  if (Object.values(standard).every((p) => p === null)) return { prices: null, note: null };
+  const { cards, unreadable, notes } = longPromptCards(c, per, names);
   let longPrompt: EndpointPrices['longPrompt'] = null;
-  const over = Object.keys(c)
-    .map((k) => /^context_over_([0-9]{1,6})k$/.exec(k))
-    .filter((m) => m !== null)
-    .sort((a, b) => Number(a[1]) - Number(b[1]))[0];
-  if (over !== undefined && whole(standard)) {
-    const second = card(obj(c[over[0]]), per, names);
-    if (whole(second) && Number(over[1]) > 0) {
-      longPrompt = {
-        aboveInputTokens: Number(over[1]) * 1000,
-        card: second as { [K in keyof EndpointPriceCard]: number },
-      };
-    }
+  if (cards.length > 1) {
+    notes.push(`${cards.length} long-prompt cards listed and the price record holds one`);
+  } else if (cards.length === 1 && !unreadable) {
+    if (whole(standard)) longPrompt = cards[0] ?? null;
+    else notes.push('a second card stands only beside a whole first card');
   }
-  return { currency: 'USD', standard, longPrompt };
+  const missed = longPrompt === null && (cards.length > 0 || unreadable);
+  const note =
+    notes.length === 0
+      ? null
+      : `${missed ? 'no long-prompt card taken: prices above its threshold are not known; ' : ''}${notes.join('; ')}`;
+  return { prices: { currency: 'USD', standard, longPrompt }, note };
 }
 
 const MODELS_DEV = ['input', 'output', 'cache_read', 'cache_write'] as const;
@@ -115,7 +203,7 @@ export const PER_TOKEN_PRICE_NAMES = [
 
 /** Prices from a per-token `pricing` record (OpenRouter's), as step 1 reads it from the endpoint. */
 export const perTokenPrices = (pricing: unknown): EndpointPrices | null =>
-  pricesOf(obj(pricing), 'token', PER_TOKEN_PRICE_NAMES);
+  pricesOf(obj(pricing), 'token', PER_TOKEN_PRICE_NAMES).prices;
 
 /** Where the prefill looks for an endpoint, or null for none. */
 function catalogueFor(
@@ -179,7 +267,10 @@ export async function prefillFromCatalogues(
     asked: `GET ${where.base}${where.path} (no key)`,
     status: result.ok ? status : result.failure.status,
     outcome: result.ok ? 'reply' : result.failure.kind,
-    seen: { found: prefill !== null },
+    seen: {
+      found: prefill !== null,
+      ...(prefill?.priceNote === undefined ? {} : { priceNote: prefill.priceNote }),
+    },
     message: result.ok
       ? null
       : result.failure.message === null
@@ -190,24 +281,36 @@ export async function prefillFromCatalogues(
 }
 
 function find(provider: string | null, model: string, parsed: unknown): Prefill | null {
+  const withNote = (
+    found: Omit<Prefill, 'prices' | 'priceNote'>,
+    priced: { prices: EndpointPrices | null; note: string | null },
+  ): Prefill => ({
+    ...found,
+    prices: priced.prices,
+    ...(priced.note === null ? {} : { priceNote: capped(priced.note) }),
+  });
   if (provider === null) {
     const list = obj(parsed).data;
     const item = Array.isArray(list) ? list.map(obj).find((m) => m.id === model) : undefined;
     if (item === undefined) return null;
-    return {
-      source: 'openrouter',
-      contextLength: count(item.context_length),
-      maxOutputTokens: count(obj(item.top_provider).max_completion_tokens),
-      prices: pricesOf(obj(item.pricing), 'token', PER_TOKEN_PRICE_NAMES),
-    };
+    return withNote(
+      {
+        source: 'openrouter',
+        contextLength: count(item.context_length),
+        maxOutputTokens: count(obj(item.top_provider).max_completion_tokens),
+      },
+      pricesOf(obj(item.pricing), 'token', PER_TOKEN_PRICE_NAMES),
+    );
   }
   const item = obj(obj(obj(obj(parsed)[provider]).models)[model]);
   if (Object.keys(item).length === 0) return null;
   const limit = obj(item.limit);
-  return {
-    source: 'models.dev',
-    contextLength: count(limit.context),
-    maxOutputTokens: count(limit.output),
-    prices: pricesOf(obj(item.cost), 'million', MODELS_DEV),
-  };
+  return withNote(
+    {
+      source: 'models.dev',
+      contextLength: count(limit.context),
+      maxOutputTokens: count(limit.output),
+    },
+    pricesOf(obj(item.cost), 'million', MODELS_DEV),
+  );
 }
