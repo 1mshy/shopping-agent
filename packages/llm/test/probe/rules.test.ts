@@ -367,11 +367,14 @@ describe('bounded', () => {
   it('ends at the overall deadline, the steps left skipped and their flags unknown', async () => {
     const fetch = server((req) => (completion(req) ? { hang: true } : null));
     const started = Date.now();
-    const r = ok(await run(fetch, { deadlineMs: 400 }));
+    // The chat request timed out, so no baseline was accepted: the probe has failed as
+    // unavailable (round 3, M3), its steps returned with it.
+    const r = await run(fetch, { deadlineMs: 400 });
     expect(Date.now() - started).toBeLessThan(2000);
+    expect(r).toMatchObject({ ok: false, reason: 'unavailable' });
     expect(r.steps.at(-1)?.status).toBe('skipped');
-    expect(r.capabilities.supportsTools).toBe('unknown');
-    expect(r.capabilities.contextLength).toBe(8192);
+    expect(r.steps[2]?.flags.supportsTools).toBeUndefined();
+    expect(r.steps[0]?.flags.contextLength).toBe(8192);
   });
 
   it('honours the signal inside a step: no request after the cancel', async () => {

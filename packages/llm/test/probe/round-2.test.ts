@@ -225,8 +225,11 @@ describe('H2. a flag is no only on a differential', () => {
         return messagesError('effort: not supported by this model');
       return messagesError('unreached', 500, 'api_error');
     });
-    const r = ok(await result);
-    expect(noes(r.capabilities, ['supportsDeveloperRole'])).toEqual([]);
+    // No baseline: the probe has failed (round 3, M3), its steps returned with it.
+    const r = await result;
+    expect(r).toMatchObject({ ok: false, reason: 'unavailable' });
+    const flags = Object.assign({}, ...r.steps.map((s) => s.flags)) as EndpointCapabilities;
+    expect(noes(flags, ['supportsDeveloperRole'])).toEqual([]);
     // The baseline (no effort, the adapter's thinking field) was not accepted: nothing more sent.
     const posts = fetch.seen.filter(post);
     expect(posts).toHaveLength(1);
@@ -321,10 +324,13 @@ describe('H2. a flag is no only on a differential', () => {
     const { result, fetch } = cc(
       over((req) => (isCompletion(req) ? ccError('everything is wrong') : null)),
     );
-    const r = ok(await result);
+    // No baseline: the probe has failed (round 3, M3), its steps returned with it.
+    const r = await result;
+    expect(r).toMatchObject({ ok: false, reason: 'refused' });
     expect(r.steps.slice(2).map((s) => s.status)).toEqual(Array(5).fill('skipped'));
     expect(r.steps[2]?.note).toMatch(/baseline/);
-    expect(noes(r.capabilities)).toEqual([]);
+    const flags = Object.assign({}, ...r.steps.map((s) => s.flags)) as EndpointCapabilities;
+    expect(noes(flags)).toEqual([]);
     // max_tokens, then max_completion_tokens: the only two baselines there are.
     expect(fetch.seen.filter(isCompletion)).toHaveLength(2);
   });
