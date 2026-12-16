@@ -424,8 +424,9 @@ const TRIGGERS = [
 // one on watch.lookup_generation and three on watch_blocked_url. 0010 adds 48 (7 named): 24 on
 // llm_endpoint (5 named), 9 on search_run (2 named), 4 on search_event, 7 on search_query_cache
 // and 4 on search_engine_bucket. 0011 adds one, on run.detail_json; 0012 one, on
-// price_observation.origin; 0013 one, on llm_endpoint.record_meta_json.
-const CHECK_COUNT = 248;
+// price_observation.origin; 0013 one, on llm_endpoint.record_meta_json; 0014 one, on
+// watch_listing.tracked_since.
+const CHECK_COUNT = 249;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -516,6 +517,8 @@ describe('what only the SQL holds', () => {
         // 0009: the lookup asked for again while it runs (S§5.8).
         'lookup_generation',
       ],
+      // 0014: when the watch began tracking the listing (S§5.2 "Currency steering").
+      watch_listing: ['tracked_since'],
       job: ['retry_at'],
       job_run: ['reason', 'coalesced_slots', 'detail_json'],
       channel: ['name', 'created_at', 'disabled_at', 'removed_at'],

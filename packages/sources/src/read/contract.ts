@@ -142,7 +142,7 @@ export type StoreSwitchKind =
  * - `held`: a steer of this store and market to this currency did not take within
  *   `STEERING_HOLD_MS`; not asked again yet.
  * - `gave_up`: the listing has no currency yet, its last `STEER_GIVE_UP_AFTER` checks failed and
- *   it was first seen `STEER_GIVE_UP_AFTER_MS` ago or more; steering is not asked and the store's
+ *   `listingSince` is `STEER_GIVE_UP_AFTER_MS` ago or more; steering is not asked and the store's
  *   own read stands (to be adopted).
  * - `failed`: the switch was asked and no steered read stating the target currency came of it.
  */
@@ -205,9 +205,11 @@ export interface ReadRequest {
    */
   readonly failedChecks?: number;
   /**
-   * When the listing was first seen (`listing.first_seen_at`), epoch milliseconds. A listing with
-   * no currency yet gives up steering only once `STEER_GIVE_UP_AFTER_MS` have passed since then
-   * as well. Absent: never gives up.
+   * When a watch began tracking the listing, epoch milliseconds: the sweep sends the earliest
+   * `watch_listing.tracked_since` of an active watch's tracked link (migration 0014), else
+   * `listing.first_seen_at`; a search's read sends `first_seen_at`. A listing with no currency yet
+   * gives up steering only once `STEER_GIVE_UP_AFTER_MS` have passed since then as well. Absent:
+   * never gives up.
    */
   readonly listingSince?: number;
   /**

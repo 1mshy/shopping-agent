@@ -214,7 +214,16 @@ describe('POST /watches by link (save first, S§2.9)', () => {
       },
     ]);
     expect(db.orm.select().from(schema.watchListing).all()).toEqual([
-      { id: 1, profileId: 1, watchId: 1, listingId: 1, role: 'tracked', addedBy: 'user' },
+      {
+        id: 1,
+        profileId: 1,
+        watchId: 1,
+        listingId: 1,
+        role: 'tracked',
+        addedBy: 'user',
+        // Migration 0014: tracked from the instant its listing was created (P2-F4).
+        trackedSince: T0_ISO,
+      },
     ]);
     expect(db.orm.select().from(schema.listingCheck).all()).toEqual([
       {

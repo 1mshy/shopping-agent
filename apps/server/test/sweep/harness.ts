@@ -199,10 +199,12 @@ export function follow(
   watchId: number,
   listingId: number,
   addedBy: 'user' | 'discovery' = 'user',
+  // Migration 0014; null (as a row before it) leaves the sweep on `listing.first_seen_at`.
+  trackedSince: string | null = null,
 ): void {
   db.orm
     .insert(schema.watchListing)
-    .values({ profileId: PROFILE, watchId, listingId, role: 'tracked', addedBy })
+    .values({ profileId: PROFILE, watchId, listingId, role: 'tracked', addedBy, trackedSince })
     .run();
 }
 

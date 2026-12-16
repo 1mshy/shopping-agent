@@ -116,7 +116,7 @@ export const STEER_BACKOFF_MS = 6 * 3600_000;
 /** A listing with no currency yet gives up steering after this many failed checks in a row… */
 export const STEER_GIVE_UP_AFTER = 3;
 /**
- * …and only once this long has passed since it was first seen: the back-off expires several
+ * …and only once this long has passed since `listingSince` (a watch began tracking it): the back-off expires several
  * times first, so a store that honours the currency again is steered before anything is adopted.
  */
 export const STEER_GIVE_UP_AFTER_MS = 24 * 3600_000;
@@ -145,7 +145,7 @@ export function steeringGivenUp(request: ReadRequest, now: number): boolean {
 
 /** The detail of a read whose steering was given up. */
 export function gaveUpDetail(request: ReadRequest, target: MinorUnitCurrency): string {
-  return `steering to ${target} given up: the listing has no currency yet, its last ${request.failedChecks ?? 0} checks failed and it was first seen ${iso(request.listingSince ?? Number.NaN)}; the store's own currency stands`;
+  return `steering to ${target} given up: the listing has no currency yet, its last ${request.failedChecks ?? 0} checks failed and it has been tracked (with no watch, known) since ${iso(request.listingSince ?? Number.NaN)}; the store's own currency stands`;
 }
 
 /**

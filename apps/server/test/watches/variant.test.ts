@@ -40,6 +40,7 @@ const PAGE = 'https://ca.store.example.com/products/a1-mini';
 
 let dir: string;
 let db: Database;
+let nowMs: number;
 let due: number;
 let app: ReturnType<typeof createWatchRoutes>;
 
@@ -49,9 +50,10 @@ beforeEach(() => {
   migrate(db);
   ensureDefaultProfile(db);
   due = 0;
+  nowMs = T0;
   const service = createWatchService({
     db,
-    now: () => T0,
+    now: () => nowMs,
     market: () => CA,
     onListingsDue: () => {
       due++;
@@ -378,6 +380,36 @@ describe('switching to another variant', () => {
     expect(roles.map((l) => [l.listingId, l.role])).toEqual([
       [old?.id, 'excluded'],
       [combo.listingId, 'tracked'],
+    ]);
+  });
+
+  it('a switch tracks the chosen listing from the instant of the switch (migration 0014)', async () => {
+    const w = await watchOf(PAGE);
+    pinnedByDefault(PAGE);
+    const old = listingOf(PAGE);
+    const since = () =>
+      db.orm
+        .select()
+        .from(schema.watchListing)
+        .all()
+        .map((l) => [l.listingId, l.role, l.trackedSince]);
+    expect(since()).toEqual([[old?.id, 'tracked', '2026-11-29T09:00:00.000Z']]);
+    nowMs = T0 + 3_600_000;
+    const first = await call('POST', `/watches/${w.id}/listings/${old?.id}/variant`, {
+      key: 'sku:COMBO',
+    });
+    const combo = first.json.listing as WatchListingView;
+    // The new listing's row is tracked from now; the old one, excluded, keeps its instant.
+    expect(since()).toEqual([
+      [old?.id, 'excluded', '2026-11-29T09:00:00.000Z'],
+      [combo.listingId, 'tracked', '2026-11-29T10:00:00.000Z'],
+    ]);
+    nowMs = T0 + 2 * 3_600_000;
+    await call('POST', `/watches/${w.id}/listings/${combo.listingId}/variant`, { key: 'sku:A1' });
+    // Back to tracked from excluded: the instant of that change.
+    expect(since()).toEqual([
+      [old?.id, 'tracked', '2026-11-29T11:00:00.000Z'],
+      [combo.listingId, 'excluded', '2026-11-29T10:00:00.000Z'],
     ]);
   });
 

@@ -881,6 +881,99 @@ describe('migration endpoint_record_meta', () => {
   });
 });
 
+describe('migration watch_listing_tracked_since', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_watch_listing_tracked_since'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  // Beside LEVEL_1_ROWS (listing 1 first seen 11-17 09:00, watch 1 made 11-17 08:59, tracked): a
+  // listing first seen before a watch made later (a search's listing), and rows of other roles.
+  const MORE_ROWS = `
+INSERT INTO listing (id, store_id, channel, url_canonical, seller_kind, condition, currency, title,
+  variant_json, trackable, first_seen_at, last_seen_at, consecutive_errors)
+  VALUES (2, 1, 'retail', 'https://shop.example.ca/products/b', 'first_party', 'new', 'CAD', 'B',
+  '{}', 1, '2026-11-10T09:00:00.000Z', '2026-11-10T09:00:00.000Z', 0);
+INSERT INTO watch (id, profile_id, kind, input, market, rules_json, cooldown_s, created_at)
+  VALUES (2, 1, 'product', 'https://shop.example.ca/products/b', 'CA', '{}', 43200,
+  '2026-11-18T10:00:00.000Z');
+INSERT INTO watch_listing (id, profile_id, watch_id, listing_id, role, added_by)
+  VALUES (2, 1, 2, 2, 'tracked', 'user'), (3, 1, 1, 2, 'candidate', 'discovery'),
+  (4, 1, 2, 1, 'excluded', 'user');
+`;
+  const schemaRows = (db: Database) =>
+    db.orm.all<{ type: string; name: string; sql: string | null }>(
+      sql`select type, name, sql from sqlite_master
+        where not (type = 'table' and name = 'watch_listing') order by type, name`,
+    );
+
+  it('takes a fresh database from level 0 to level 14', () => {
+    expect(at).toBe(13);
+    const db = openDatabase(':memory:');
+    try {
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: 14,
+        applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('upgrades a level-13 database: a tracked link gets the later of first seen and its watch made, others null', () => {
+    const db = openDatabase(':memory:');
+    const fresh = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, 1));
+      db.exec(LEVEL_1_ROWS);
+      db.exec(MORE_ROWS);
+      migrate(db, MIGRATIONS.slice(0, at));
+      const tables = ['watch_listing', 'listing', 'watch'];
+      const before = tables.map((t) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`)),
+      );
+      const schemaBefore = schemaRows(db);
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+      const [links, ...rest] = before as Record<string, unknown>[][];
+      expect(links).toHaveLength(4);
+      const after = db.orm.all<Record<string, unknown>>(
+        sql`SELECT * FROM watch_listing ORDER BY 1`,
+      );
+      expect(after.map(({ tracked_since: _, ...row }) => row)).toEqual(links);
+      expect(after.map((r) => r.tracked_since)).toEqual([
+        // Listing first seen after its watch was made: first seen.
+        '2026-11-17T09:00:00.000Z',
+        // Listing first seen before its watch was made (a search's): the watch's creation.
+        '2026-11-18T10:00:00.000Z',
+        null,
+        null,
+      ]);
+      for (const [i, table] of tables.slice(1).entries()) {
+        expect(db.orm.all(sql.raw(`SELECT * FROM ${table} ORDER BY 1`)), table).toEqual(rest[i]);
+      }
+      // Every index, trigger and other table as it was; the table's own CREATE gains the column.
+      expect(schemaRows(db)).toEqual(schemaBefore);
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+      // Run again, nothing happens; a fresh database ends in the same schema.
+      expect(migrate(db)).toEqual({ level: MIGRATIONS.length, applied: [] });
+      migrate(fresh);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      // Only a timestamp in 0001's form.
+      db.exec(`UPDATE watch_listing SET tracked_since = '2026-12-16T09:00:00.000Z' WHERE id = 3`);
+      for (const bad of [`''`, `'yesterday'`, `'2026-12-16 09:00:00'`]) {
+        expect(
+          refusal(() => db.exec(`UPDATE watch_listing SET tracked_since = ${bad} WHERE id = 3`)),
+          bad,
+        ).toMatch(/CHECK constraint failed/);
+      }
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+});
+
 describe('MIGRATIONS', () => {
   // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
   // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.

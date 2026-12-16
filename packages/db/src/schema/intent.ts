@@ -86,6 +86,11 @@ export const watchListing = sqliteTable(
       .references(() => listing.id, { onDelete: 'restrict' }),
     role: text('role').$type<WatchListingRole>().notNull(),
     addedBy: text('added_by').$type<WatchListingAddedBy>().notNull(),
+    /**
+     * Migration 0014: the instant the row last took the role `tracked` (S§5.2 "Currency
+     * steering"); a write that keeps it tracked leaves it, and null on a row never tracked.
+     */
+    trackedSince: text('tracked_since'),
   },
   (t) => [
     unique().on(t.watchId, t.listingId),
