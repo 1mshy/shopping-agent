@@ -13,8 +13,10 @@ import { buildBoard, errorText } from '../../search/board.ts';
 import {
   afterStreamError,
   cancelAnswered,
+  cancelSent,
   canFollowAgain,
   issueRead,
+  monotonicMs,
   NO_ERRORS,
   NO_READS,
   type Reads,
@@ -63,10 +65,24 @@ function useSearchRun(id: number) {
     }
   }, [id, commitReads]);
 
-  /** The cancel's answer: any read issued before it is ignored afterwards. */
+  /** A cancel is sent: it is numbered now, like a read, before its request goes. */
+  const cancelSending = useCallback(() => {
+    commitReads(cancelSent(readsRef.current));
+    return readsRef.current.issued;
+  }, [commitReads]);
+
+  /**
+   * The cancel's answer: its status is applied only if no later read has been. When the stream
+   * has stopped on `end` or a refused message by now (read from the ref, not the render that sent
+   * the cancel), the run is read again so a read newer than the cancel comes.
+   */
   const cancelled = useCallback(
-    (res: CancelSearchResponse) => commitReads(cancelAnswered(readsRef.current, res)),
-    [commitReads],
+    (n: number, res: CancelSearchResponse, followedWhenSent: boolean) => {
+      commitReads(cancelAnswered(readsRef.current, n, res));
+      const live = liveRef.current;
+      if (!followedWhenSent || live.end !== null || live.broken !== null) void readRun();
+    },
+    [commitReads, readRun],
   );
 
   // Read once when the board opens: its status, its input and whether it exists.
@@ -113,7 +129,7 @@ function useSearchRun(id: number) {
       },
       (closed) => {
         if (stopped) return;
-        const step = afterStreamError(errors, closed, Date.now());
+        const step = afterStreamError(errors, closed, monotonicMs());
         errors = step.row;
         if (step.close === null) return;
         stop();
@@ -137,6 +153,7 @@ function useSearchRun(id: number) {
     live,
     run: reads.run,
     readRun,
+    cancelSending,
     cancelled,
     readError: reads.error,
     streamError,
@@ -163,6 +180,7 @@ export function RunView({
     live,
     run,
     readRun,
+    cancelSending,
     cancelled,
     readError,
     streamError,
@@ -213,9 +231,9 @@ export function RunView({
 
   const cancel = () =>
     act(async () => {
+      const n = cancelSending();
       const res = await request<CancelSearchResponse>('POST', `/search/${id}/cancel`, {});
-      cancelled(res);
-      if (!following) void readRun();
+      cancelled(n, res, following);
     }, 'cancel');
   const refine = (attribute: string, value: string) =>
     act(async () => {

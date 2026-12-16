@@ -21,7 +21,15 @@ export interface StreamErrors {
 /** No error since the last message (also what a message resets the row to). */
 export const NO_ERRORS: StreamErrors = { count: 0, sinceMs: null };
 
-/** After an error at `nowMs`: the row so far, and whether (and why) to close the source. */
+/**
+ * The clock the give-up rule reads: monotonic, so a wall clock stepped forward or back (a sync, a
+ * sleep) neither gives up early nor never (P2-7a-f1 fix round).
+ */
+export function monotonicMs(): number {
+  return performance.now();
+}
+
+/** After an error at `nowMs` (from `monotonicMs`): the row so far, and whether (and why) to close the source. */
 export function afterStreamError(
   errors: StreamErrors,
   closed: boolean,
@@ -81,12 +89,21 @@ export function readAnswered(r: Reads, n: number, answer: ReadAnswer): Reads {
 }
 
 /**
- * The cancel's answer counts as a read issued when it arrives: any read issued before it is ignored
- * afterwards. It is not a read of the whole run, so a read's failure stays.
+ * A cancel is sent: it takes the next read number, like a read (P2-7a-f1 fix round). Its number
+ * is the result's `issued`.
  */
-export function cancelAnswered(r: Reads, res: CancelSearchResponse): Reads {
-  const n = r.issued + 1;
-  return { ...r, issued: n, applied: n, run: afterCancel(r.run, res) };
+export function cancelSent(r: Reads): Reads {
+  return issueRead(r);
+}
+
+/**
+ * The answer to the cancel numbered `n`: its status is applied to the run only if no later read
+ * has been applied, and then any read sent before the cancel is ignored. It is not a read of the
+ * whole run, so a read's failure stays. What the answer says to the person is not decided here.
+ */
+export function cancelAnswered(r: Reads, n: number, res: CancelSearchResponse): Reads {
+  if (n <= r.applied) return r;
+  return { ...r, applied: n, run: afterCancel(r.run, res) };
 }
 
 /** The run as the cancel's answer leaves it: its status, when the server gave one. */

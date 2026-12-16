@@ -1,15 +1,17 @@
 // How the board follows a run's stream (S§5.6, S§5.12; P2-7a fix round 1): when it closes its
 // source, when it lets the browser reconnect, and which read of the run it keeps.
 import type { SearchRunResponse } from '@agentic-dasher/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   afterCancel,
   afterStreamError,
   cancelAnswered,
+  cancelSent,
   canFollowAgain,
   ERRORS_BEFORE_GIVING_UP,
   GIVE_UP_AFTER_MS,
   issueRead,
+  monotonicMs,
   NO_ERRORS,
   NO_READS,
   type Reads,
@@ -194,26 +196,122 @@ describe('reads of the run, their failures and a cancel (P2-7a-f1)', () => {
     ).toBeNull();
   });
 
-  it("counts a cancel's answer as a read issued when it arrives: an older read is ignored", () => {
-    const opened = issue(NO_READS);
-    const shown = readAnswered(opened.reads, opened.n, { ok: true, run: run('queued', false) });
-    const inFlight = issue(shown); // issued before the cancel answers
-    const cancelled = cancelAnswered(inFlight.reads, { ok: true, status: 'cancelled' });
-    expect(cancelled.run?.status).toBe('cancelled');
-    const stale = readAnswered(cancelled, inFlight.n, { ok: true, run: run('queued', false) });
+  it('keeps a failure over an older success that answers later (case E)', () => {
+    const older = issue(NO_READS);
+    const newer = issue(older.reads);
+    const bad = readAnswered(newer.reads, newer.n, { ok: false, error: failed, notFound: false });
+    const late = readAnswered(bad, older.n, { ok: true, run: run('completed', true) });
+    expect(late).toBe(bad);
+    expect(late.error).toEqual(failed);
+    expect(late.run).toBeNull();
+  });
+});
+
+describe('a cancel numbered when it is sent (P2-7a-f1 fix round)', () => {
+  const failed = { text: 'The server cannot be reached.', code: null };
+  const issue = (r: Reads) => {
+    const next = issueRead(r);
+    return { reads: next, n: next.issued };
+  };
+  const ranked = run('completed', true);
+  const opened = () => {
+    const first = issue(NO_READS);
+    return readAnswered(first.reads, first.n, { ok: true, run: run('running', false) });
+  };
+  const send = (r: Reads) => {
+    const next = cancelSent(r);
+    return { reads: next, n: next.issued };
+  };
+
+  it('A: cancel sent, `end` read issued, cancel answers, then the read: the ranked result holds', () => {
+    const cancel = send(opened()); // 2
+    const atEnd = issue(cancel.reads); // 3
+    const answered = cancelAnswered(atEnd.reads, cancel.n, { ok: false, status: 'completed' });
+    expect(answered.run?.status).toBe('completed');
+    const final = readAnswered(answered, atEnd.n, { ok: true, run: ranked });
+    expect(final.run).toBe(ranked);
+    expect(final.error).toBeNull();
+  });
+
+  it("B: the `end` read answers before the cancel: the cancel's run state is dropped", () => {
+    const cancel = send(opened()); // 2
+    const atEnd = issue(cancel.reads); // 3
+    const read = readAnswered(atEnd.reads, atEnd.n, { ok: true, run: ranked });
+    const answered = cancelAnswered(read, cancel.n, { ok: true, status: 'cancelled' });
+    expect(answered).toBe(read);
+    expect(answered.run).toBe(ranked);
+  });
+
+  it('C: cancel sent while the open read is in flight; it answers first; the open read is dropped; `end` heals', () => {
+    const first = issue(NO_READS); // 1
+    const cancel = send(first.reads); // 2
+    const answered = cancelAnswered(cancel.reads, cancel.n, { ok: true, status: 'cancelled' });
+    expect(answered.run).toBeNull(); // nothing to apply the status to yet
+    const stale = readAnswered(answered, first.n, { ok: true, run: run('queued', false) });
+    expect(stale).toBe(answered);
+    const atEnd = issue(stale); // 3
+    const healed = readAnswered(atEnd.reads, atEnd.n, { ok: true, run: run('cancelled', true) });
+    expect(healed.run?.status).toBe('cancelled');
+    expect(healed.run?.result?.kind).toBe('ranked');
+  });
+
+  it('D: not followed: a read issued after the answer is newer than the cancel and is applied', () => {
+    const cancel = send(opened()); // 2
+    const answered = cancelAnswered(cancel.reads, cancel.n, { ok: true, status: 'cancelled' });
+    expect(answered.run?.status).toBe('cancelled');
+    const after = issue(answered); // 3
+    expect(after.n).toBeGreaterThan(cancel.n);
+    expect(readAnswered(after.reads, after.n, { ok: true, run: ranked }).run).toBe(ranked);
+  });
+
+  it('applies the cancel over an older read that answers after it (the first finding)', () => {
+    const shown = opened(); // 1 applied
+    const inFlight = issue(shown); // 2, sent before the cancel
+    const cancel = send(inFlight.reads); // 3
+    const answered = cancelAnswered(cancel.reads, cancel.n, { ok: true, status: 'cancelled' });
+    const stale = readAnswered(answered, inFlight.n, { ok: true, run: run('queued', false) });
     expect(stale.run?.status).toBe('cancelled');
-    // A read issued after the cancel's answer is applied.
-    const later = issue(cancelled);
-    expect(
-      readAnswered(later.reads, later.n, { ok: true, run: run('completed', true) }).run?.status,
-    ).toBe('completed');
   });
 
   it("leaves a read failure in place on a cancel's answer (it is not a read of the whole run)", () => {
     const first = issue(NO_READS);
     const bad = readAnswered(first.reads, first.n, { ok: false, error: failed, notFound: false });
-    const cancelled = cancelAnswered(bad, { ok: true, status: 'cancelled' });
-    expect(cancelled.error).toEqual(failed);
-    expect(cancelled.run).toBeNull();
+    const cancel = send(bad);
+    const answered = cancelAnswered(cancel.reads, cancel.n, { ok: true, status: 'cancelled' });
+    expect(answered.error).toEqual(failed);
+    expect(answered.run).toBeNull();
+  });
+});
+
+describe('the give-up clock', () => {
+  /** Five errors 3 s apart, then one at 61 s, each timed with `monotonicMs`, the wall clock moved. */
+  const withClocks = (wallStepMs: number) => {
+    let mono = 1000;
+    let wall = 1_800_000_000_000;
+    const perf = vi.spyOn(performance, 'now').mockImplementation(() => mono);
+    const date = vi.spyOn(Date, 'now').mockImplementation(() => wall);
+    try {
+      let row = NO_ERRORS;
+      const closes: Array<'refused' | 'gave_up' | null> = [];
+      for (const sec of [0, 3, 6, 9, 12, 61]) {
+        mono = 1000 + sec * 1000;
+        wall = 1_800_000_000_000 + sec * 1000 + (sec >= 6 ? wallStepMs : 0);
+        const step = afterStreamError(row, false, monotonicMs());
+        row = step.row;
+        closes.push(step.close);
+      }
+      return closes;
+    } finally {
+      perf.mockRestore();
+      date.mockRestore();
+    }
+  };
+
+  it('is not fooled by a wall clock stepped forward an hour', () => {
+    expect(withClocks(3_600_000)).toEqual([null, null, null, null, null, 'gave_up']);
+  });
+
+  it('still gives up at 60 s when the wall clock steps back an hour', () => {
+    expect(withClocks(-3_600_000)).toEqual([null, null, null, null, null, 'gave_up']);
   });
 });
