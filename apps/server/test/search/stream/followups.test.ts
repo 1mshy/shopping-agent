@@ -1,0 +1,256 @@
+// P2-F5, the follow-ups of PR 76's stream (S§5.6 "Progress stream"): a closed stream's undrained
+// connection is destroyed after `stallMs` (item 3, real sockets); the stream's waits read a
+// monotonic clock, not the wall clock (item 4); a slow client that does read is never dropped
+// (item 5). Item 2 (a 204 at open for a run nobody holds) is not here: it needs the newest row's
+// stamp, which only events.ts may read.
+import { type ClientRequest, get, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { DEFAULT_PROFILE_ID, schema } from '@agentic-dasher/db';
+import { serve } from '@hono/node-server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSearchRoutes } from '../../../src/search/routes.ts';
+import { STREAM_LIMITS, type StreamLimits } from '../../../src/search/stream/stream.ts';
+import type { SearchService } from '../../../src/search/types.ts';
+import { SEC, T0, World } from '../harness.ts';
+import { Log, received, table } from './log.ts';
+import { readAll, SseReader } from './sse.ts';
+
+const MIN = 60 * SEC;
+type Limits = Partial<StreamLimits> & { readonly streamsPerProfile?: number };
+
+/** The routes on the world's fake time; `now` (the wall clock) may be stepped apart from it. */
+function routes(w: World, svc: SearchService, limits: Limits = {}, now = w.clock.now) {
+  return createSearchRoutes({
+    db: w.db,
+    search: svc,
+    timers: w.timers,
+    now,
+    monotonic: w.clock.now,
+    limits,
+  });
+}
+
+async function connect(app: ReturnType<typeof createSearchRoutes>, id: number, after?: number) {
+  const headers: Record<string, string> =
+    after === undefined ? {} : { 'last-event-id': String(after) };
+  const res = await app.request(`/search/${id}/events`, { headers });
+  return { res, reader: new SseReader(res.status === 200 ? res.body : new Response('').body) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Item 4: the stream's own waits read the monotonic clock, never the wall clock.
+
+describe('item 4: the stream’s waits read a monotonic clock', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('closes a dead run’s stream after idleMs although the wall clock stepped back an hour', async () => {
+    w = new World();
+    const svc = w.build();
+    const log = new Log(w);
+    log.blocks(1);
+    let step = 0;
+    const app = routes(w, svc, {}, () => w.clock.now() + step);
+    const { res, reader } = await connect(app, log.id);
+    expect(res.status).toBe(200);
+    await reader.next(5);
+    step = -60 * MIN;
+    await w.advance(STREAM_LIMITS.idleMs + SEC);
+    await readAll(reader, (ms) => w.advance(ms), { rounds: 5 });
+    expect(reader.comments().at(-1)).toMatch(/not running/);
+  });
+
+  it('keeps a client that takes nothing for one heartbeat when the wall clock steps forward', async () => {
+    w = new World();
+    const svc = w.build();
+    const log = new Log(w);
+    log.blocks(300);
+    let step = 0;
+    const limits = { paceBytes: 4_096, pageRows: 20 };
+    const app = routes(w, svc, limits, () => w.clock.now() + step);
+    const { reader } = await connect(app, log.id);
+    for (let i = 0; i < 3; i++) await reader.next(5);
+    // The queue is full at a heartbeat, then the wall clock jumps an hour, then a second heartbeat
+    // finds it full again: 15 s of the monotonic clock, nothing near the stall bound.
+    await w.advance(STREAM_LIMITS.heartbeatMs);
+    step = 60 * MIN;
+    await w.advance(STREAM_LIMITS.heartbeatMs);
+    log.end();
+    await readAll(reader, (ms) => w.advance(ms), { stepMs: 250 });
+    expect(received(reader)).toEqual(table(w, log.id));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Item 5: a slow client that does read is not dropped.
+
+describe('item 5: a slow client that reads between heartbeats', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('is never dropped, though its queue is full at every heartbeat past the stall bound', async () => {
+    w = new World();
+    const log = new Log(w);
+    log.blocks(600);
+    const limits = { paceBytes: 4_096, pageRows: 20 };
+    const reader = log.open(0, limits);
+    for (let i = 0; i < 3; i++) await reader.next(5);
+    // Six heartbeats (90 s, past the 60 s stall bound), the queue full at each; between them the
+    // client takes more than a page, so the stream reads again.
+    for (let beat = 0; beat < 6; beat++) {
+      await w.advance(STREAM_LIMITS.heartbeatMs);
+      for (let i = 0; i < 25; i++) {
+        const got = await reader.next(5);
+        expect(got).not.toBe('eof');
+      }
+    }
+    expect(6 * STREAM_LIMITS.heartbeatMs).toBeGreaterThan(STREAM_LIMITS.stallMs);
+    log.end();
+    await readAll(reader, (ms) => w.advance(ms), { stepMs: 250 });
+    expect(received(reader)).toEqual(table(w, log.id));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Item 3: a stream that has closed while its client is not reading; real sockets.
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function connections(server: Server): Promise<number> {
+  return new Promise((resolve, reject) =>
+    server.getConnections((error, n) => (error ? reject(error) : resolve(n))),
+  );
+}
+
+describe('item 3: a closed stream whose client stops reading, on real sockets', () => {
+  let w: World;
+  let server: Server | null = null;
+  const clients: ClientRequest[] = [];
+  afterEach(async () => {
+    for (const c of clients) c.destroy();
+    clients.length = 0;
+    if (server !== null) {
+      server.closeAllConnections();
+      await new Promise((r) => server?.close(r));
+      server = null;
+    }
+    vi.restoreAllMocks();
+    w.dispose();
+  });
+
+  async function listen(app: ReturnType<typeof createSearchRoutes>): Promise<number> {
+    const s = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }) as Server;
+    server = s;
+    await new Promise<void>((r) => (s.listening ? r() : s.once('listening', () => r())));
+    return (s.address() as AddressInfo).port;
+  }
+
+  /** A client that takes the head of the response and then reads nothing. */
+  function paused(port: number, path: string): Promise<number> {
+    return new Promise<number>((resolve, reject) => {
+      let answered = false;
+      const req = get({ host: '127.0.0.1', port, path, agent: false }, (res: IncomingMessage) => {
+        answered = true;
+        res.pause();
+        res.on('error', () => {});
+        resolve(res.statusCode ?? 0);
+      });
+      req.on('error', (e) => {
+        if (!answered) reject(e);
+      });
+      clients.push(req);
+    });
+  }
+
+  async function settle(s: Server): Promise<number> {
+    let open = await connections(s);
+    for (let i = 0; i < 60 && open > 0; i++) {
+      await sleep(50);
+      open = await connections(s);
+    }
+    return open;
+  }
+
+  /** About 1.5 MB of rows, then (when `ended`) the run's `end`, written by no service. */
+  function bigLog(ended: boolean): Log {
+    const log = new Log(w);
+    const pad = 'x'.repeat(1_500);
+    w.exec('BEGIN');
+    for (let seq = 1; seq <= 1_000; seq++) {
+      w.db.orm
+        .insert(schema.searchEvent)
+        .values({
+          searchRunId: log.id,
+          profileId: DEFAULT_PROFILE_ID,
+          seq,
+          event: 'block',
+          payload: { block: { type: 'pad', pad } },
+          createdAt: T0,
+        })
+        .run();
+    }
+    w.exec('COMMIT');
+    if (ended) log.end();
+    return log;
+  }
+
+  for (const how of ['ends with its `end`', 'is stopped'] as const) {
+    it(`destroys the connection stallMs after the stream ${how}`, async () => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      w = new World();
+      const svc = w.build();
+      const log = bigLog(how === 'ends with its `end`');
+      const stallMs = 300;
+      const app = createSearchRoutes({
+        db: w.db,
+        search: svc,
+        // No heartbeat while the test runs: only the closed stream's own bound can act. Ended, the
+        // whole log fits the pace, so the stream reads to its `end` and closes with it queued.
+        limits: {
+          stallMs,
+          heartbeatMs: 10 * MIN,
+          ...(how === 'is stopped' ? {} : { paceBytes: 4 * 1024 * 1024 }),
+        },
+      });
+      const port = await listen(app);
+      const s = server as unknown as Server;
+      expect(await paused(port, `/search/${log.id}/events`)).toBe(200);
+      expect(await connections(s)).toBe(1);
+      if (how === 'is stopped') {
+        await sleep(100);
+        await svc.stop();
+      }
+      expect(await settle(s)).toBe(0);
+      // Closed normally, not dropped by the stall rule (which ends the body in an error).
+      expect(errors.mock.calls.flat().map(String).join('\n')).not.toMatch(/StreamStalled/);
+    }, 20_000);
+  }
+
+  it('leaves a client that reads to the end alone', async () => {
+    w = new World();
+    const svc = w.build();
+    const log = bigLog(true);
+    const app = createSearchRoutes({
+      db: w.db,
+      search: svc,
+      limits: { stallMs: 5_000, heartbeatMs: 10 * MIN },
+    });
+    const port = await listen(app);
+    const bytes = await new Promise<number>((resolve, reject) => {
+      const req = get(
+        { host: '127.0.0.1', port, path: `/search/${log.id}/events`, agent: false },
+        (res) => {
+          let n = 0;
+          res.on('data', (chunk: Buffer) => {
+            n += chunk.length;
+          });
+          res.on('end', () => resolve(n));
+          res.on('error', reject);
+        },
+      );
+      req.on('error', reject);
+      clients.push(req);
+    });
+    expect(bytes).toBeGreaterThan(1_500_000);
+  }, 20_000);
+});

@@ -13,9 +13,15 @@
 //                              (204: the cursor is at or past the run's stored `end`; a HEAD
 //                              answers the same status and headers and opens no stream)
 //
+// A stream that has closed (its `end`, the idle close, a stop) while its client is not reading
+// keeps what it queued behind the socket; when the response has not finished `stallMs` after the
+// close, the connection is destroyed, as the stall rule does to a stream still open.
+//
 // A refusal is `{ error: { code, message } }`: a code and a fixed sentence, never an error's text.
 // The stored result is returned as stored (rows of this run's own reads; the pipeline keeps every
 // Catalog-derived field out of it), except a failure, which is its code and a fixed sentence.
+
+import type { ServerResponse } from 'node:http';
 import { type Database, DEFAULT_PROFILE_ID, schema } from '@agentic-dasher/db';
 import {
   type CancelSearchResponse,
@@ -38,7 +44,7 @@ import type { z } from 'zod';
 import { jsonBody } from '../auth/http.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { tableSource } from './stream/source.ts';
-import { openStream, type StreamLimits } from './stream/stream.ts';
+import { openStream, STREAM_LIMITS, type StreamLimits } from './stream/stream.ts';
 import type { SearchService, StartResult, StoredResult } from './types.ts';
 
 /** Open streams per profile; one more is refused 429. */
@@ -51,7 +57,10 @@ export interface SearchRoutesDeps {
   /** The profile of the request's session; v1 has one (S§1.2). */
   readonly profileId?: (c: Context) => number;
   readonly timers?: Timers;
+  /** The wall clock, epoch ms; the streams' waits do not read it (they read `monotonic`). */
   readonly now?: () => number;
+  /** A monotonic clock, ms (`performance.now` by default): the streams' waits read it. */
+  readonly monotonic?: () => number;
   readonly limits?: Partial<StreamLimits> & { readonly streamsPerProfile?: number };
 }
 
@@ -103,7 +112,8 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
   const run = schema.searchRun;
   const profileOf = deps.profileId ?? (() => DEFAULT_PROFILE_ID);
   const timers = deps.timers ?? nodeTimers;
-  const now = deps.now ?? Date.now;
+  const monotonic = deps.monotonic ?? (() => performance.now());
+  const stallMs = deps.limits?.stallMs ?? STREAM_LIMITS.stallMs;
   const streamsPerProfile = deps.limits?.streamsPerProfile ?? STREAMS_PER_PROFILE;
   const streams = new Map<number, number>();
 
@@ -250,12 +260,20 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
       // HEAD and drops the body without cancelling it, so a stream here would never close).
       if (c.req.method === 'HEAD') return c.body(null, 200, SSE_HEADERS);
       let counted = false;
+      // The node adapter's response, when served by it (not under `app.request`).
+      const outgoing = (c.env as { outgoing?: ServerResponse } | undefined)?.outgoing;
       const release = () => {
         if (!counted) return;
         counted = false;
         const left = (streams.get(profileId) ?? 1) - 1;
         if (left > 0) streams.set(profileId, left);
         else streams.delete(profileId);
+        // Closed, perhaps with a queue its client is not taking: bounded as the stall rule is.
+        if (outgoing === undefined || outgoing.writableFinished || outgoing.destroyed) return;
+        const bound = timers.setTimeout(() => {
+          if (!outgoing.writableFinished && !outgoing.destroyed) outgoing.destroy();
+        }, stallMs);
+        outgoing.once('close', () => timers.clearTimeout(bound));
       };
       // The slot is the stream's: taken as it opens, given back if opening throws.
       streams.set(profileId, open + 1);
@@ -264,7 +282,7 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
       try {
         body = openStream(source, {
           timers,
-          now,
+          monotonic,
           afterSeq: after.data,
           ...(deps.limits ? { limits: deps.limits } : {}),
           onClose: release,

@@ -39,7 +39,14 @@ function counted(base: SearchService): { svc: SearchService; open: () => number 
 }
 
 function routes(w: World, svc: SearchService, limits: Limits = {}) {
-  return createSearchRoutes({ db: w.db, search: svc, timers: w.timers, now: w.clock.now, limits });
+  return createSearchRoutes({
+    db: w.db,
+    search: svc,
+    timers: w.timers,
+    now: w.clock.now,
+    monotonic: w.clock.now,
+    limits,
+  });
 }
 
 async function connect(
