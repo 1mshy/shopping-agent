@@ -633,6 +633,9 @@ describe('third review of PR 55: a failed steer never lets the store’s own cur
     expect(gaveUp.sent.map((s) => s.url)).toEqual([JS]);
     expect(read).toMatchObject({ currency: 'USD', sticker: 2599 });
     expect(read.steering).toMatchObject({ outcome: 'gave_up', target: 'CAD' });
+    expect(read.steering?.detail).toBe(
+      `steering to CAD given up: the listing has no currency yet, its last 3 checks failed and its give-up window began ${new Date(T - 25 * H).toISOString()}; the store's own currency stands`,
+    );
     // Still trying (a failed read): 3 failed checks within 24 h, 2 checks after 24 h, no known
     // age, and an adopted listing (which never gives up).
     for (const req of [

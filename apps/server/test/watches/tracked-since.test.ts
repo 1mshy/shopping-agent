@@ -136,6 +136,19 @@ describe('watch_listing.tracked_since', () => {
     expect(only(watchId)).toMatchObject({ role: 'tracked', trackedSince: clock.iso() });
   });
 
+  it('D: a discovery link inserted as a candidate has no time until it becomes tracked', async () => {
+    candidate = { ...result, brand: 'WidgetCo', mpn: 'QX200' };
+    const watchId = await create('Acme ZX100');
+    expect(only(watchId)).toMatchObject({ role: 'candidate', trackedSince: null });
+    clock.advance(60 * MIN);
+    await relookup(watchId);
+    expect(only(watchId)).toMatchObject({ role: 'candidate', trackedSince: null });
+    clock.advance(60 * MIN);
+    candidate = result;
+    await relookup(watchId);
+    expect(only(watchId)).toMatchObject({ role: 'tracked', trackedSince: clock.iso() });
+  });
+
   it('D: the person’s track moves it only from another role', async () => {
     const t0 = clock.iso();
     const watchId = await create('Acme ZX100');

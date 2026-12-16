@@ -145,7 +145,7 @@ export function steeringGivenUp(request: ReadRequest, now: number): boolean {
 
 /** The detail of a read whose steering was given up. */
 export function gaveUpDetail(request: ReadRequest, target: MinorUnitCurrency): string {
-  return `steering to ${target} given up: the listing has no currency yet, its last ${request.failedChecks ?? 0} checks failed and it has been tracked (with no watch, known) since ${iso(request.listingSince ?? Number.NaN)}; the store's own currency stands`;
+  return `steering to ${target} given up: the listing has no currency yet, its last ${request.failedChecks ?? 0} checks failed and its give-up window began ${iso(request.listingSince ?? Number.NaN)}; the store's own currency stands`;
 }
 
 /**
