@@ -6,14 +6,17 @@ import { analyseListing } from '../matching/analyse.ts';
 import { compactKey } from '../matching/codes.ts';
 import { attributeKey, checkMustHave } from '../matching/must-have.ts';
 import { basisPoints, isAmount, medianHalfUp, twiceMedian } from '../prices/common.ts';
-import type { RankIntent, RankListing, SearchResult } from './rank.ts';
+import { chipIntentProblem, type RankIntent, type RankListing, type SearchResult } from './rank.ts';
 
 /** The spread that asks: the dearer group's median at least 115% of the cheaper one's. */
 export const CLARIFY_SPREAD_BP = 1_500;
 /** Listings a value needs before its median counts towards a split. */
 export const CLARIFY_MIN_GROUP = 2;
-/** The largest price step the exception for outliers asks about: the dearer median ≤ 4 × cheaper. */
-const STEP_MAX_RATIO = 4n;
+/**
+ * The largest price step a question may name: the dearest value's median at most 4 times the
+ * cheapest's. A wider step is more likely a misread or another product than a choice to offer.
+ */
+export const CLARIFY_MAX_STEP = 4;
 
 /**
  * An attribute whose name has one of these words is cosmetic: its split is grouped and never
@@ -112,7 +115,10 @@ export interface ClarifyChip {
   readonly attribute: string;
   /** Every value seen, by median ascending, then key. */
   readonly options: readonly ClarifyOption[];
-  /** (dearer - cheaper) / cheaper median, basis points rounded down; null when cheaper is 0. */
+  /**
+   * (dearer - cheaper) / cheaper median, basis points rounded down; null when cheaper is 0, which
+   * the 4-times bound no longer lets ask (PR 73, fifth round).
+   */
   readonly spreadBp: number | null;
   /** Non-blocking: until the person picks, every option is shown, grouped. */
   readonly default: 'show_all_grouped';
@@ -122,7 +128,17 @@ export type ClarifyDecision =
   | { readonly ask: true; readonly chip: ClarifyChip }
   | {
       readonly ask: false;
-      readonly reason: 'no_open_split' | 'spread_under_threshold' | 'attribute_names_differ';
+      readonly reason:
+        | 'no_open_split'
+        | 'spread_under_threshold'
+        | 'attribute_names_differ'
+        | 'step_too_large';
+    }
+  | {
+      /** The intent is malformed (a must-have whose attribute is not text, ...): a refusal. */
+      readonly ask: false;
+      readonly reason: 'invalid_intent';
+      readonly detail: string;
     };
 
 interface ValueGroup {
@@ -137,7 +153,6 @@ interface Member {
   readonly value: string;
   readonly price: number;
   readonly listingId: number;
-  readonly storeId: number;
   /** The outlier rule set it apart. */
   readonly outlier: boolean;
 }
@@ -156,39 +171,15 @@ function valueGroup(key: string, kept: readonly Member[]): ValueGroup | null {
   };
 }
 
-/**
- * The values of one attribute: each value's offers that the outlier rule did not set apart, and,
- * by the exception for outliers (PR 70's third review, ruling C, bounded by PR 73's fourth round),
- * a value whose every offer was set apart when there are at least CLARIFY_MIN_GROUP of them, from
- * at least two stores, and its median and the nearest tier's are at most STEP_MAX_RATIO apart. The
- * nearest tier is the value with the lowest median among those with at least CLARIFY_MIN_GROUP
- * offers not set apart; without one, no exception.
- */
+/** The values of one attribute: each value's offers that the outlier rule did not set apart. */
 function valueGroups(members: ReadonlyMap<string, readonly Member[]>): Map<string, ValueGroup> {
   const groups = new Map<string, ValueGroup>();
-  const whole: [string, readonly Member[]][] = [];
   for (const [key, of] of members) {
     const kept = valueGroup(
       key,
       of.filter((m) => !m.outlier),
     );
     if (kept !== null) groups.set(key, kept);
-    else if (of.length >= CLARIFY_MIN_GROUP && new Set(of.map((m) => m.storeId)).size >= 2) {
-      whole.push([key, of]);
-    }
-  }
-  let nearest: bigint | null = null;
-  for (const g of groups.values()) {
-    if (g.prices.length < CLARIFY_MIN_GROUP) continue;
-    const twice = twiceMedian(g.prices);
-    if (nearest === null || twice < nearest) nearest = twice;
-  }
-  for (const [key, of] of whole) {
-    if (nearest === null) break;
-    const twice = twiceMedian(of.map((m) => m.price));
-    const [lo, hi] = twice < nearest ? [twice, nearest] : [nearest, twice];
-    const group = valueGroup(key, of);
-    if (hi <= STEP_MAX_RATIO * lo && group !== null) groups.set(key, group);
   }
   return groups;
 }
@@ -216,16 +207,8 @@ function cosmetic(name: string): boolean {
  *   an outlier. Their attribute values are the options their pages state; a value is compared as
  *   letters and digits in lower case ("256 GB" is "256gb"). A listing that breaks a must-have of
  *   the intent, as the matcher's `checkMustHave` reads its options, is not one.
- * - The exception for outliers (PR 70's third review, ruling C, bounded by PR 73's fourth round):
- *   when every offer of one value of an attribute was set apart as an outlier, there are at least
- *   CLARIFY_MIN_GROUP of them, they come from at least two stores, and the dearer of their median
- *   and the nearest tier's (the lowest median among the attribute's values with at least
- *   CLARIFY_MIN_GROUP offers not set apart) is at most 4 times the cheaper, that value's offers are
- *   candidates for that attribute. A price step an open attribute explains (two 128 GB offers at
- *   100 beside three 512 GB at 200, all judged exact) is a question, not only a suspicion; the
- *   headline and the "set apart" reason are unchanged. A value with offers that were not set apart
- *   keeps only those, so one misread cannot make a question, nor one store's, nor a step too large
- *   to be one product's (128 GB at 1.10 beside 256 GB at 101.00).
+ * - No exception for outliers (PR 73, fifth round, which removed round 3's): an offer the outlier
+ *   rule set apart is never a candidate.
  * - An open attribute: one the intent's must-haves do not name, none of whose values is a
  *   must-have's value (so `Capacity: 256 GB` is fixed by `storage: 256 GB`), and not cosmetic (a
  *   colour, shade, finish or pattern word in its name and no size or amount word), whose split is
@@ -240,8 +223,16 @@ function cosmetic(name: string): boolean {
  *   of the cheaper (cross-multiplied, so 14.99% does not ask and 15% does).
  * - Of several attributes that ask, the largest spread, then the first name; the chip offers every
  *   value seen for it, by median, then key.
+ * - The 4-times bound (PR 73, fifth round): no question when, among the values the question would
+ *   name, the dearest value's exact median is more than CLARIFY_MAX_STEP times the cheapest's
+ *   (`step_too_large`), whatever the offers' relation: 128 GB judged `variant` at 1.00 and 1.20
+ *   beside 256 GB at 100.00 asks nothing.
+ * - A malformed intent (a must-have that is not an attribute and a value, both text; no
+ *   must-haves; a currency that is not a minor-unit code) is refused as `invalid_intent`.
  */
 export function clarifyChip(input: ClarifyInput): ClarifyDecision {
+  const problem = chipIntentProblem(input.intent);
+  if (problem !== null) return { ask: false, reason: 'invalid_intent', detail: problem };
   const { currency, mustHave } = input.intent;
   const fixed = new Set(mustHave.map((m) => attributeKey(m.attribute)));
   const fixedValues = new Set(mustHave.map((m) => compactKey(m.value)).filter((v) => v !== ''));
@@ -299,7 +290,6 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
         value,
         price: o.effective,
         listingId: l.listingId,
-        storeId: l.storeId,
         outlier,
       });
     }
@@ -357,17 +347,21 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
         : 'no_open_split';
     return { ask: false, reason };
   }
-  const options = [...(byAttribute.get(best.attribute)?.values() ?? [])]
+  const named = [...(byAttribute.get(best.attribute)?.values() ?? [])]
     .map((g) => ({ g, twice: twiceMedian(g.prices) }))
     .sort((a, b) =>
       a.twice !== b.twice ? (a.twice < b.twice ? -1 : 1) : a.g.key < b.g.key ? -1 : 1,
-    )
-    .map(({ g, twice }) => ({
-      key: g.key,
-      label: g.label,
-      median: { amountMinor: medianHalfUp(twice), currency },
-      listingIds: [...g.listingIds].sort((a, b) => a - b),
-    }));
+    );
+  const cheapest = named[0]?.twice ?? 0n;
+  const dearest = named.at(-1)?.twice ?? 0n;
+  if (dearest > BigInt(CLARIFY_MAX_STEP) * cheapest)
+    return { ask: false, reason: 'step_too_large' };
+  const options = named.map(({ g, twice }) => ({
+    key: g.key,
+    label: g.label,
+    median: { amountMinor: medianHalfUp(twice), currency },
+    listingIds: [...g.listingIds].sort((a, b) => a - b),
+  }));
   return {
     ask: true,
     chip: {

@@ -185,7 +185,8 @@ export interface SearchResult {
 }
 
 export type RankRefusal = {
-  readonly code: 'invalid_input' | 'duplicate_listing' | 'duplicate_observation';
+  /** `invalid_intent`: the intent is malformed or holds a wrong value (PR 73, fifth round). */
+  readonly code: 'invalid_intent' | 'duplicate_listing' | 'duplicate_observation';
   readonly detail: string;
 };
 export type RankResult =
@@ -216,7 +217,7 @@ interface Work {
 }
 
 function invalid(detail: string): RankResult {
-  return { ok: false, refusal: { code: 'invalid_input', detail } };
+  return { ok: false, refusal: { code: 'invalid_intent', detail } };
 }
 
 /** An object (not null, not an array). */
@@ -229,13 +230,38 @@ function usable(l: unknown): l is RankListing {
   return isRecord(l) && isId(l.listingId);
 }
 
-/** Checks the run's intent and its budget: a refusal, or null when they can be ranked against. */
+/**
+ * What is wrong with the part of an intent the chip reads (its currency and must-haves), or null.
+ * The intent is what JSON can carry; a field missing or of the wrong type is a problem, not a
+ * throw (PR 73, fifth round).
+ */
+export function chipIntentProblem(intent: unknown): string | null {
+  if (!isRecord(intent)) return 'the intent is not an object';
+  if (minorUnitCurrency(intent.currency as ListingCurrency) === null) return 'the intent currency';
+  const { mustHave } = intent;
+  if (!Array.isArray(mustHave)) return 'the must-haves are not a list';
+  for (const m of mustHave) {
+    if (!isRecord(m) || typeof m.attribute !== 'string' || typeof m.value !== 'string') {
+      return 'a must-have is not an attribute and a value, both text';
+    }
+  }
+  return null;
+}
+
+/** Checks the run's intent: a refusal (`invalid_intent`), or null when it can be ranked against. */
 function checkIntent(input: RankInput): RankResult | null {
-  const { intent } = input;
-  if (minorUnitCurrency(intent.currency) === null) return invalid('the intent currency');
-  if (!isMarket(intent.location.country)) return invalid('the intent country');
-  const budget = intent.budget;
-  if (budget !== null && (budget.currency !== intent.currency || !isAmount(budget.amountMinor))) {
+  const intent: unknown = input.intent;
+  const chip = chipIntentProblem(intent);
+  if (chip !== null || !isRecord(intent)) return invalid(chip ?? 'the intent is not an object');
+  const { location, conditions, budget } = intent;
+  if (!isRecord(location) || !isMarket(location.country)) return invalid('the intent country');
+  if (!Array.isArray(conditions) || !conditions.every((c) => CONDITIONS.includes(c))) {
+    return invalid('the intent conditions are not a list of conditions');
+  }
+  if (
+    budget !== null &&
+    (!isRecord(budget) || budget.currency !== intent.currency || !isAmount(budget.amountMinor))
+  ) {
     return invalid('a budget is an amount in the intent currency');
   }
   return null;
@@ -317,14 +343,14 @@ function problemOf(l: RankListing): string | null {
 }
 
 /**
- * The search result's S§5.5 outlier decisions (src/search/outlier.ts: the store is the unit of
- * evidence) of the valid listings judged exact with a verified price in the intent currency, at a
- * store not blocked, whatever their stock: an out-of-stock listing judges and is judged, though a
- * buyable listing is judged by out-of-stock ones only when no other store has a buyable one, and
- * then needs two stores against it. "One currency, condition and market" names no channel, so
- * retail and marketplace listings judge each other; listings whose condition is new or unstated
- * are judged together (stores often leave the condition unstated), and each other condition is its
- * own set.
+ * The search result's S§5.5 outlier decisions (src/search/outlier.ts: stores are the voices, one
+ * price each) of the valid listings judged exact with a verified price in the intent currency, at
+ * a store not blocked, whatever their stock: an out-of-stock listing judges, backs and is judged,
+ * though a buyable listing is contradicted by out-of-stock ones only when no other store has a
+ * buyable one, and then only by two stores beyond 4 times. "One currency, condition and market"
+ * names no channel, so retail and marketplace listings judge each other; listings whose condition
+ * is new or unstated are judged together (stores often leave the condition unstated), and each
+ * other condition is its own set.
  *
  * A listing over the budget still sits in its set; one dearer store cannot set two cheaper ones
  * apart: budget 1000 and offers at 900, 950 and 5000 headline 900.

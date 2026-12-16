@@ -22,9 +22,10 @@
 //   over the budget; a condition the intent did not ask, for a row that would be exact (moved out
 //   of the exact group with its reason, S§5.6 step 6); an outlier (S§5.5, shown separately; new
 //   and unstated conditions form one comparison set, each other condition its own, retail and
-//   marketplace together, out-of-stock listings in it; the store is the unit of evidence: a
-//   listing is judged only against other stores' listings, and set apart only when more stores
-//   contradict its price than hold it; see outlier.ts).
+//   marketplace together, out-of-stock listings in it; stores are the voices, one price each: a
+//   listing is judged only against other stores' prices, a price no other store backs is set
+//   apart when another store contradicts it, and one other stores back only beyond a 4-times step
+//   and when at least as many stores contradict it as hold it; see outlier.ts).
 // - left out (counted in `leftOut`, nowhere else): a listing without a usable id, which nothing
 //   could refer to (none, or a malformed listing's id that another listing also has); it does not
 //   refuse the run.
@@ -50,6 +51,7 @@
 // `buildCoverage` folds the pipeline's events into the S§2.8 coverage record; `clarifyChip` is the
 // S§5.4 "Clarify in code" rule; `searchInputPath` decides when the interpret call is skipped.
 export {
+  CLARIFY_MAX_STEP,
   CLARIFY_MIN_GROUP,
   CLARIFY_SPREAD_BP,
   type ClarifyChip,

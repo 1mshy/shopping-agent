@@ -121,6 +121,8 @@ function randomSet(seed: number): OutlierOffer[] {
       big / 2n,
       (big + 1n) / 2n,
       big * 10n,
+      big * 3n,
+      big * 3n + 1n,
       big * 4n,
       big * 4n + 1n,
       big * 8n,
@@ -131,6 +133,19 @@ function randomSet(seed: number): OutlierOffer[] {
     return values.filter((v) => v >= 0n && v <= BigInt(MAX)).map(Number);
   };
   const pool = near(base);
+  // One set in eight: a buyable offer at store 1 beside out-of-stock stores priced from 2 to 8
+  // times it, so weak pools meet the 4-times step from both sides.
+  if (rand(8) === 0) {
+    const steps = [2n, 3n, 4n, 5n, 8n];
+    const others = Array.from({ length: 1 + rand(4) }, (_, i) => ({
+      storeId: 2 + i,
+      price: Number(
+        BigInt(base % 100_000) * (steps[rand(steps.length)] as bigint) + BigInt(rand(2)),
+      ),
+      out: true,
+    }));
+    return [{ storeId: 1, price: base % 100_000, out: false }, ...others];
+  }
   // One set in four has buyable offers at store 1 only, so its offers have weak witnesses.
   const onlyOneBuyable = rand(4) === 0;
   return Array.from({ length: n }, () => {
@@ -232,21 +247,26 @@ describe('the search result’s outlier rule against a brute-force reference (PR
       }
     }
     expect(failures.slice(0, 5)).toEqual([]);
-    // The generator reaches every branch (floors well under what it reaches; see the PR comment).
+    // The generator reaches every branch: floors at about 60% of what it reaches now (judged
+    // 260,407, unjudged 107,091, set apart 20,208, under the share but kept 12,977, weak pools
+    // 15,028, set apart by a weak pool 1,397, a weak pool kept for want of the 4-times step 782,
+    // set apart though another store agrees 9,148, kept beyond 4 times for want of stores above
+    // 6,984, a store agreeing only through an out-of-stock listing 31,342, share 60% 134,597, sets
+    // near 2^53 2,876, sets where a store lists twice 16,939).
     const floor = (key: keyof typeof reach, min: number) =>
       expect(reach[key], JSON.stringify(reach)).toBeGreaterThan(min);
-    floor('judged', SETS * 5);
-    floor('unjudged', SETS * 0.2);
-    floor('outliers', SETS * 0.5);
-    floor('shielded', SETS * 0.2);
-    floor('weak', SETS * 0.05);
-    floor('weakOutliers', SETS * 0.005);
-    floor('weakNearKept', SETS * 0.002);
-    floor('agreeAndApart', SETS * 0.02);
-    floor('agreeFarKept', SETS * 0.01);
-    floor('agreeByOutOfStock', SETS * 0.01);
-    floor('sixty', SETS * 2);
-    floor('huge', SETS * 0.05);
-    floor('sharedStore', SETS * 0.6);
+    floor('judged', 150_000);
+    floor('unjudged', 60_000);
+    floor('outliers', 12_000);
+    floor('shielded', 7_500);
+    floor('weak', 9_000);
+    floor('weakOutliers', 800);
+    floor('weakNearKept', 450);
+    floor('agreeAndApart', 5_400);
+    floor('agreeFarKept', 4_200);
+    floor('agreeByOutOfStock', 18_000);
+    floor('sixty', 80_000);
+    floor('huge', 1_700);
+    floor('sharedStore', 10_000);
   });
 });

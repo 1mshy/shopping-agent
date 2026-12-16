@@ -252,13 +252,14 @@ describe('clarifyChip', () => {
     }
   });
 
-  it('asks when the cheaper median is zero and the dearer is not', () => {
+  it('asks nothing when the cheaper median is zero and the dearer is not', () => {
     // Variants: the outlier rule judges exact listings only, so a zero price stays a candidate.
+    // PR 73, round 5: 100 is more than 4 times 0, so the 4-times bound asks nothing (was: asked,
+    // with spreadBp null).
     const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
     const split = (cheap: number, dear: number) =>
       storageSplit(cheap, dear).map((l) => ({ ...l, ...variant }));
-    const r = decide(split(0, 100));
-    expect(r.ask && r.chip.spreadBp).toBeNull();
+    expect(decide(split(0, 100))).toEqual({ ask: false, reason: 'step_too_large' });
     expect(decide(split(0, 0))).toEqual({ ask: false, reason: 'spread_under_threshold' });
   });
 

@@ -362,12 +362,12 @@ describe('rankResult against an independent reference', () => {
     }
     expect(failures.slice(0, 20)).toEqual([]);
     // Floors that fail if the generator stops reaching a case, at about 60% of what it reaches
-    // now (of 12,000 runs, after PR 73's fourth round: headlines 6659, none 5341, on the
-    // delivered basis 3282, outliers 3698, marketplace outliers 423, retail outliers beside
-    // marketplace listings 2513, unknown-condition outliers 267, new outliers beside
-    // unknown-condition listings 1632, invalid listings 1075, rows labelled cheapest of N 3319,
-    // rows denied the label by a cheaper row 5602, out-of-stock outliers 189). The outlier floor
-    // went from 25% to 18% of the runs with the store-based rule, which sets fewer apart.
+    // now (of 12,000 runs, after PR 73's fifth round: headlines 6665, none 5335, on the
+    // delivered basis 3287, outliers 3697, marketplace outliers 421, retail outliers beside
+    // marketplace listings 2512, unknown-condition outliers 265, new outliers beside
+    // unknown-condition listings 1624, invalid listings 1075, rows labelled cheapest of N 3345,
+    // rows denied the label by a cheaper row 5598, out-of-stock outliers 186). The outlier floor
+    // went from 25% to 18% of the runs in round 4, with the store-based rule.
     expect(reach.headlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.4);
     expect(reach.none, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.3);
     expect(reach.deliveredHeadlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.2);

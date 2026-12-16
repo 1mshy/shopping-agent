@@ -446,7 +446,7 @@ describe('rankResult: outliers (S§5.5, through assessOutliers)', () => {
     // buyable offer (was: listingCount 2).
     expect(rowOf(r, cheap.listingId).outlier).toMatchObject({
       outlier: false,
-      witnesses: 1,
+      poolStores: 1,
       weak: true,
       median: { amountMinor: 10_000 },
     });
@@ -740,7 +740,7 @@ describe('review round 2: outlier comparison sets', () => {
         listing(100, { condition: 'unknown' }),
       ];
       const decided = rowOf(rank([cheap, ...others]), cheap.listingId);
-      expect([condition, decided.apart, decided.outlier?.witnesses]).toEqual([
+      expect([condition, decided.apart, decided.outlier?.poolStores]).toEqual([
         condition,
         'outlier',
         3,
@@ -765,7 +765,7 @@ describe('review round 2: outlier comparison sets', () => {
     const over = listing(5_000);
     const r = rank([a, b, over], { budget: { amountMinor: 1_000, currency: 'CAD' } });
     expect([rowOf(r, a.listingId).apart, rowOf(r, b.listingId).apart]).toEqual([null, null]);
-    expect(rowOf(r, a.listingId).outlier).toMatchObject({ outlier: false, witnesses: 2 });
+    expect(rowOf(r, a.listingId).outlier).toMatchObject({ outlier: false, poolStores: 2 });
     expect(rowOf(r, over.listingId).apart).toBe('over_budget');
     expect(r.headline).toMatchObject({ listingId: a.listingId, price: { amountMinor: 900 } });
   });
@@ -929,7 +929,7 @@ describe('review round 3: out-of-stock listings are in the comparison set (rulin
     const r = rank([misread, ...real]);
     expect(rowOf(r, misread.listingId)).toMatchObject({
       apart: 'outlier',
-      outlier: { outlier: true, weak: true, witnesses: 3, above: 3 },
+      outlier: { outlier: true, weak: true, poolStores: 3, above: 3 },
     });
     expect(r.headline).toBeNull();
   });
@@ -1563,6 +1563,10 @@ describe('review round 5: the named cases of the amended rule', () => {
     const flipped = at(55, A);
     const r4 = rank([flipped, at(100, B), at(100, C), at(100, D)]);
     expect(setApart(r4)).toEqual([flipped.listingId]);
+    // Not any fourth store: one within the band backs it (agree 1, and 100 is not beyond 4 × 55).
+    const backed = at(55, A);
+    const r5 = rank([backed, at(100, B), at(100, C), at(60, D)]);
+    expect(setApart(r5)).toEqual([]);
   });
 
   it('keeps "cheapest of N" within the row’s own condition beside a cheaper refurbished headline', () => {

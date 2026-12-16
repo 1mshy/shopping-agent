@@ -1,25 +1,27 @@
-// S§5.5 in a search result: the outlier rule with the store as the unit of evidence (PR 73, fourth
-// round). The alert sweep and judgeDeal keep the plain rule of prices/outlier.ts; this module uses
-// only its share, `outlierThresholdBp`, and the doubled-median arithmetic of prices/common.ts.
+// S§5.5 in a search result: the outlier rule with stores as the voices, one price each (PR 73,
+// fifth round). The alert sweep and judgeDeal keep the plain rule of prices/outlier.ts; this
+// module uses only its share, `outlierThresholdBp`, and the doubled-median arithmetic of
+// prices/common.ts.
 //
 // For a listing L with price p at store S, in one comparison set (rank.ts builds the sets):
-// - Witnesses. L buyable (in stock or of unknown stock): the buyable listings of other stores; only
-//   when no other store has one, the out-of-stock listings of other stores, as weak witnesses. L
-//   out of stock: every listing of another store. No witness: L is not judged. A listing is never
-//   judged against its own store's listings.
-// - t = outlierThresholdBp(witness stores + 1), the +1 being S: stores, not listings, so a store
-//   that lists its product again cannot move another store's share from 50% to 60%.
-// - (a) the plain test against the witnesses: p × 20,000 < t × (twice the median of the witness
-//   listings' prices). The median is over listings, as the plain rule takes "the others"; (c)'s
-//   counts of stores are the guard against one store's duplicates.
-// - (b) above = stores with a witness q × t > p (q above L's bound p ÷ t); agree = stores with a
-//   witness q × t ≤ p and p × t ≤ q (each within the other's band). A store can count in both.
-// - (c) agree 0: above ≥ 1, or ≥ 2 with weak witnesses. agree ≥ 1: above > agree + 1 (more stores
-//   above than stores at this price, S included), and above ≥ 2 with weak witnesses.
-// L is set apart exactly when (a) and (c) hold. Integers only: BigInt where a product can pass
-// 2^53. O(n log n) for n offers: one sort per pool, the witnesses' median found by skipping S's
-// positions, `above` by binary search over the stores' dearest prices, and `agree` (distinct stores
-// in a price range) by one offline pass with a Fenwick tree per pool.
+// - The contradiction pool. L buyable (in stock or of unknown stock): the buyable listings of
+//   other stores; if no other store has one, the out-of-stock listings of other stores, and the
+//   pool is weak. L out of stock: every listing of another store (not weak). No store in the pool:
+//   L is not judged. A listing is never judged against its own store's listings.
+// - A store's price in the pool is its lowest listing price there: one price per store, so a
+//   store that lists its product again moves neither the median nor any count.
+// - t = outlierThresholdBp(stores in the pool + 1), the +1 being S.
+// - m = the median of the pool's store prices (twiceMedian's arithmetic, shown half up).
+// - above = pool stores whose price q has q × t > p (above L's bound p ÷ t).
+// - agree = other stores with at least one listing of any stock in the comparison set whose price
+//   q has q × t ≤ p and p × t ≤ q (each within the other's band): an out-of-stock store backs a
+//   price even when it cannot contradict one. A store can count in both.
+// - far = m is more than 4 times p.
+// L is set apart exactly when p × 20,000 < t × 2m and: agree 0 and not weak: above ≥ 1; agree 0
+// and weak: above ≥ 2 and far; agree ≥ 1: far and above ≥ agree + 1 (and above ≥ 2 when weak).
+// Integers only: BigInt where a product can pass 2^53. O(n log n) for n offers: one sort per
+// pool, the median found by skipping S's price, `above` by binary search over the store prices,
+// and `agree` (distinct stores in a price range) by one offline pass with a Fenwick tree.
 import type { MinorUnitCurrency, Money } from '@agentic-dasher/shared';
 import { medianHalfUp } from '../prices/common.ts';
 import { type OutlierRule, outlierThresholdBp } from '../prices/outlier.ts';
@@ -36,46 +38,88 @@ export interface OutlierOffer {
 /** The search result's outlier decision on one row: the decision and its figures, no ids. */
 export interface SearchOutlier {
   readonly outlier: boolean;
-  /** The plain rule's share for the witness stores and the row's own: 6000 or 5000. */
+  /** The plain rule's share for the pool's stores and the row's own: 6000 or 5000. */
   readonly thresholdBp: OutlierRule['thresholdBp'];
-  /** The median of the witness listings' prices, rounded half up for display. */
+  /** The median of the pool's store prices (each store's lowest), rounded half up for display. */
   readonly median: Money;
-  /** The smallest price that passes the plain test (a): under it, (a) holds. */
+  /** The smallest price not under the share of the median. */
   readonly threshold: Money;
-  /** Witness listings. */
-  readonly witnesses: number;
-  /** Distinct stores among them. */
-  readonly witnessStores: number;
-  /** Stores with a witness above the row's bound (price ÷ share). */
+  /** Stores in the contradiction pool. */
+  readonly poolStores: number;
+  /** Pool stores whose price is above the row's bound (price ÷ share). */
   readonly above: number;
-  /** Stores with a witness that agrees with the row's price. */
+  /** Other stores, of any stock, with a listing within the row's band. */
   readonly agree: number;
-  /** The witnesses are out-of-stock listings judging a buyable row: no other store has one. */
+  /** The pool is out-of-stock listings judging a buyable row: no other store has a buyable one. */
   readonly weak: boolean;
+  /** The median is more than 4 times the row's price: beyond a believable step. */
+  readonly far: boolean;
 }
 
 const MAX = BigInt(Number.MAX_SAFE_INTEGER);
 
-/** Some offers, by price ascending, with each store's positions and dearest price. */
-interface Pool {
+/** One price per store (its lowest), ascending, and where each store's price sits. */
+interface StorePool {
   readonly prices: readonly number[];
-  readonly stores: readonly number[];
-  /** Each store's positions in `prices`, ascending. */
-  readonly positions: ReadonlyMap<number, readonly number[]>;
-  /** Each store's dearest price, ascending. */
-  readonly maxima: readonly number[];
-  /** The witnesses' figures per excluded store, computed once. */
-  readonly witnessesOf: Map<number, Witnesses | null>;
+  readonly indexOf: ReadonlyMap<number, number>;
+  /** The pool's figures without one store, computed once per store. */
+  readonly without: Map<number, PoolFigures | null>;
 }
 
-interface Witnesses {
-  readonly count: number;
+interface PoolFigures {
+  /** Stores in the pool, the excluded one left out. */
   readonly stores: number;
+  /** The excluded store's position in `prices`, or -1. */
+  readonly excluded: number;
   readonly bp: bigint;
   readonly twice: bigint;
 }
 
-function makePool(offers: readonly OutlierOffer[]): Pool {
+function storePool(offers: readonly OutlierOffer[]): StorePool {
+  const lowest = new Map<number, number>();
+  for (const o of offers) {
+    const held = lowest.get(o.storeId);
+    if (held === undefined || o.price < held) lowest.set(o.storeId, o.price);
+  }
+  const order = [...lowest.entries()].sort((a, b) => a[1] - b[1]);
+  const indexOf = new Map<number, number>();
+  for (const [i, [store]] of order.entries()) indexOf.set(store, i);
+  return { prices: order.map(([, price]) => price), indexOf, without: new Map() };
+}
+
+/** The r-th smallest store price (from 0), the excluded position skipped. */
+function rankedPrice(pool: StorePool, excluded: number, r: number): bigint {
+  const index = excluded >= 0 && excluded <= r ? r + 1 : r;
+  return BigInt(pool.prices[index] as number);
+}
+
+/** The pool without store S: its store count, share and doubled median; null if no store is left. */
+function figuresWithout(pool: StorePool, storeId: number): PoolFigures | null {
+  const known = pool.without.get(storeId);
+  if (known !== undefined) return known;
+  const excluded = pool.indexOf.get(storeId) ?? -1;
+  const stores = pool.prices.length - (excluded >= 0 ? 1 : 0);
+  let f: PoolFigures | null = null;
+  if (stores > 0) {
+    // As twiceMedian: the middle value doubled for an odd count, the two middle ones summed.
+    const upper = rankedPrice(pool, excluded, Math.floor(stores / 2));
+    const twice =
+      stores % 2 === 1 ? 2n * upper : rankedPrice(pool, excluded, stores / 2 - 1) + upper;
+    f = { stores, excluded, bp: BigInt(outlierThresholdBp(stores + 1)), twice };
+  }
+  pool.without.set(storeId, f);
+  return f;
+}
+
+/** Every listing of the set by price ascending, with its store, for the agree pass. */
+interface Listings {
+  readonly prices: readonly number[];
+  readonly stores: readonly number[];
+  /** Each store's positions in `prices`, ascending. */
+  readonly positions: ReadonlyMap<number, readonly number[]>;
+}
+
+function listingIndex(offers: readonly OutlierOffer[]): Listings {
   const order = [...offers].sort((a, b) => a.price - b.price);
   const positions = new Map<number, number[]>();
   for (const [i, o] of order.entries()) {
@@ -83,39 +127,7 @@ function makePool(offers: readonly OutlierOffer[]): Pool {
     positions.set(o.storeId, at);
     at.push(i);
   }
-  const prices = order.map((o) => o.price);
-  const maxima = [...positions.values()]
-    .map((at) => prices[at[at.length - 1] as number] as number)
-    .sort((a, b) => a - b);
-  return { prices, stores: order.map((o) => o.storeId), positions, maxima, witnessesOf: new Map() };
-}
-
-/** The r-th smallest price (from 0) of the pool without the excluded positions (ascending). */
-function rankedPrice(pool: Pool, excluded: readonly number[], r: number): bigint {
-  let index = r;
-  for (const p of excluded) {
-    if (p <= index) index++;
-    else break;
-  }
-  return BigInt(pool.prices[index] as number);
-}
-
-/** The pool without store S's offers: its size, stores, share and doubled median; null if empty. */
-function witnessesOf(pool: Pool, storeId: number): Witnesses | null {
-  const known = pool.witnessesOf.get(storeId);
-  if (known !== undefined) return known;
-  const excluded = pool.positions.get(storeId) ?? [];
-  const count = pool.prices.length - excluded.length;
-  const stores = pool.positions.size - (excluded.length > 0 ? 1 : 0);
-  let w: Witnesses | null = null;
-  if (count > 0) {
-    // As twiceMedian: the middle value doubled for an odd count, the two middle ones summed.
-    const upper = rankedPrice(pool, excluded, Math.floor(count / 2));
-    const twice = count % 2 === 1 ? 2n * upper : rankedPrice(pool, excluded, count / 2 - 1) + upper;
-    w = { count, stores, bp: BigInt(outlierThresholdBp(stores + 1)), twice };
-  }
-  pool.witnessesOf.set(storeId, w);
-  return w;
+  return { prices: order.map((o) => o.price), stores: order.map((o) => o.storeId), positions };
 }
 
 /** The first index whose value is greater than `x` (values ascending). */
@@ -154,10 +166,10 @@ interface AgreeQuery {
 }
 
 /**
- * Distinct stores with an offer at positions from..to of the pool, for every query, store S's own
- * left out: a position counts when the previous position of its store is before `from`.
+ * Distinct stores with a listing at positions from..to, for every query, store S's own left out: a
+ * position counts when the previous position of its store is before `from`.
  */
-function agreeCounts(pool: Pool, queries: readonly AgreeQuery[]): Map<number, number> {
+function agreeCounts(pool: Listings, queries: readonly AgreeQuery[]): Map<number, number> {
   const n = pool.prices.length;
   const previous = new Int32Array(n);
   const last = new Map<number, number>();
@@ -196,75 +208,69 @@ function agreeCounts(pool: Pool, queries: readonly AgreeQuery[]): Map<number, nu
 
 /**
  * The search result's outlier decision for each offer of one comparison set, in the order given;
- * null for an offer with no witness (not judged).
+ * null for an offer whose contradiction pool has no store (not judged).
  */
 export function judgeOutliers(
   offers: readonly OutlierOffer[],
   currency: MinorUnitCurrency,
 ): readonly (SearchOutlier | null)[] {
-  const all = makePool(offers);
-  const buyable = makePool(offers.filter((o) => !o.out));
-  const outOfStock = makePool(offers.filter((o) => o.out));
+  const all = storePool(offers);
+  const buyable = storePool(offers.filter((o) => !o.out));
+  const outOfStock = storePool(offers.filter((o) => o.out));
+  const listings = listingIndex(offers);
   const money = (amountMinor: number): Money => ({ amountMinor, currency });
   const partial: (Judged | null)[] = [];
-  const queries = new Map<Pool, AgreeQuery[]>();
+  const queries: AgreeQuery[] = [];
   for (const [i, o] of offers.entries()) {
     let pool = all;
     let weak = false;
     if (!o.out) {
-      const own = buyable.positions.has(o.storeId) ? 1 : 0;
-      if (buyable.positions.size > own) pool = buyable;
+      const own = buyable.indexOf.has(o.storeId) ? 1 : 0;
+      if (buyable.prices.length > own) pool = buyable;
       else {
         pool = outOfStock;
         weak = true;
       }
     }
-    const w = witnessesOf(pool, o.storeId);
-    if (w === null) {
+    const f = figuresWithout(pool, o.storeId);
+    if (f === null) {
       partial.push(null);
       continue;
     }
     const p = BigInt(o.price);
-    // q is above the bound ⇔ q × bp > p × 10,000 ⇔ q > hi; it agrees ⇔ lo ≤ q ≤ hi.
-    const hiBig = (p * 10_000n) / w.bp;
+    // q is above the bound ⇔ q × bp > p × 10,000 ⇔ q > hi; it is in the band ⇔ lo ≤ q ≤ hi.
+    const hiBig = (p * 10_000n) / f.bp;
     const hi = Number(hiBig > MAX ? MAX : hiBig);
-    const lo = Number((p * w.bp + 9_999n) / 10_000n);
-    const ownMax = pool.positions.get(o.storeId);
-    const ownAbove =
-      ownMax !== undefined && (pool.prices[ownMax[ownMax.length - 1] as number] as number) > hi;
-    const above = pool.maxima.length - upperBound(pool.maxima, hi) - (ownAbove ? 1 : 0);
-    const list = queries.get(pool) ?? [];
-    queries.set(pool, list);
-    list.push({
+    const lo = Number((p * f.bp + 9_999n) / 10_000n);
+    const ownAbove = f.excluded >= 0 && (pool.prices[f.excluded] as number) > hi;
+    const above = pool.prices.length - upperBound(pool.prices, hi) - (ownAbove ? 1 : 0);
+    queries.push({
       offer: i,
-      from: lowerBound(pool.prices, lo),
-      to: upperBound(pool.prices, hi) - 1,
+      from: lowerBound(listings.prices, lo),
+      to: upperBound(listings.prices, hi) - 1,
       storeId: o.storeId,
     });
-    const scaled = w.bp * w.twice;
+    const scaled = f.bp * f.twice;
     partial.push({
       under: p * 20_000n < scaled,
-      thresholdBp: Number(w.bp) as OutlierRule['thresholdBp'],
-      median: money(medianHalfUp(w.twice)),
+      thresholdBp: Number(f.bp) as OutlierRule['thresholdBp'],
+      median: money(medianHalfUp(f.twice)),
       threshold: money(Number((scaled + 19_999n) / 20_000n)),
-      witnesses: w.count,
-      witnessStores: w.stores,
+      poolStores: f.stores,
       above,
       weak,
+      // m > 4p ⇔ twice > 8p.
+      far: f.twice > 8n * p,
     });
   }
-  const agree = new Map<number, number>();
-  for (const [pool, list] of queries) {
-    for (const [offer, count] of agreeCounts(pool, list)) agree.set(offer, count);
-  }
+  const agree = agreeCounts(listings, queries);
   return partial.map((x, i) => {
     if (x === null) return null;
-    const { under, above, weak, ...figures } = x;
+    const { under, above, weak, far, ...figures } = x;
     const agreeing = agree.get(i) ?? 0;
-    // Rule 3(c) as ruled; with agree ≥ 1, above > agree + 1 already makes above ≥ 3, so the weak
-    // clause there never decides (an equivalent mutant), and is kept to read as the rule does.
-    const contradicted =
-      agreeing === 0 ? above >= (weak ? 2 : 1) : above > agreeing + 1 && (!weak || above >= 2);
-    return { outlier: under && contradicted, ...figures, above, agree: agreeing, weak };
+    let setApart: boolean;
+    if (agreeing === 0) setApart = weak ? above >= 2 && far : above >= 1;
+    else setApart = far && above >= agreeing + 1 && (!weak || above >= 2);
+    return { outlier: under && setApart, ...figures, above, agree: agreeing, weak, far };
   });
 }
