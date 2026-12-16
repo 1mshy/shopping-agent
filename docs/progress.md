@@ -1,3 +1,15 @@
+### 2026-12-16 · Model steps, fix round 2 (P2-6c, PR 79)
+
+S§5.6 "Model steps": the pack quantity is never taken from the model (prompt `search-interpret-2` asks for null; code nulls it); a must-have's digits are compared after NFKC and by value in any script; what is enforced and what is not is stated, with the planner's steering of matching an open decision. Why: the review of fix round 1 reproduced "iPhone 15" with pack quantity 15 and a fullwidth `４TB` steering tiers 1-2 (the orchestrator's re-ruling).
+
+### 2026-12-16 · Model steps, fix round 1 (P2-6c, PR 79)
+
+S§5.6 "Model steps" rewritten after the live check and the review: the summary step is off by default and not wired (model wording cannot be checked for a false claim); a person's cached verdict is read in code for every listing, with or without a judge; a result is rules only unless a model verdict was applied; judge verdicts are written in one brief transaction; a figure in the planner's intent (pack quantity, a must-have's digits) must stand in the typed text; the judge's identifiers are cut and its cache key takes the variant the judge saw; four limits stated. Why: the review's one high and four mediums, the orchestrator's rulings.
+
+### 2026-12-16 · Model steps of the fast search (P2-6c)
+
+S§5.6 gains a "Model steps" paragraph: one `fast_search` run per search with its budgets (6 turns, 30,000 input tokens, USD 0.03 where prices are in US dollars, 20 s a call, the search's deadline), the roles and effort levels, one judge batch of at most 15 listings a search (§5.4 allows three; the orchestrator's ruling), the verdict cache read first, the summary's placeholders, and every step failing to "absent". Why: the spec left these open, and this unit is the first to send a model call through the harness.
+
 # Progress log
 
 Per phase: what shipped, measured numbers with sample sizes, and deviations from the spec with reasons (plan, cross-cutting tracks). The newest entry goes at the top of its phase.
