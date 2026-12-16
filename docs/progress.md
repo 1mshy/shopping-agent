@@ -18,6 +18,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-08 · Third session: three units built and open for review; the probe gate narrowed by the owner
+
+Nothing was merged. Open: the capability probe (PR 72), the search core's third review round (PR 73) and the search pipeline's I/O, rules only (PR 74). On each head lint, typecheck, test and build exit 0 (6,847, 6,843 and 6,852 tests). The handoff and the merge order are in `docs/orchestration.md`.
+
+- **Owner, 2026-12-08:** working with Claude Haiku 5.5 through the Claude API is enough for now. `docs/plan.md` Phase 2 exit criteria: the probe gate is the Anthropic endpoint; OpenRouter, OpenAI, vLLM, Ollama and llama.cpp move to Phase 7's probe matrix. No local model or other provider is used until asked for.
+- **Measured live:** the probe against `claude-haiku-5-5`, one run: 8 requests, 9,372 input tokens (3,627 cache write, 3,627 cache read), 322 output, about $0.0009. Record: context 1,000,000, max output 128,000, tools, forced tool choice, `tool_choice: none`, strict tool and cache read all yes. n = 1. Two defects found by that run and not yet fixed: the long-prompt rate card is missed (models.dev's `cost.tiers[]`), and tokens per second is not a measurement (96,773.8 on a 16-token reply).
+- **Review of the search core's last round** (independent; its own reference agreed with the code over 100,000 random runs): 3 high, 2 medium, 5 low, the highs in the outlier rule as ruled and as S§5.5 worded it. Fixed in PR 73 under two rulings the owner may overrule: in a search result the bulk is never the outlier (alerts keep the plain rule, since the same change there would alert on a 45% drop with no confirming read); a price step that an open attribute explains is asked about. 20,000 listings now rank in about 120 ms (29 s before).
+- **Not measured:** no Phase 2 exit gate has a value. The pipeline has not run live. No model call has gone through the harness. The image size with the Anthropic SDK is still unknown.
+- **Spec edits waiting in the open PRs:** S§5.4 (Clarify), S§5.5 (Outlier rule, the cheapest-of-N bullet), S§5.6 ("Rules only (P2-6a2)"), S§5.7 (a probe paragraph).
+
 ### 2026-12-08 · Eight units reviewed and merged; nothing wired into the server yet
 
 Merged by the orchestrator after the owner allowed `gh pr merge` in the session: the native Anthropic adapter (PR 66, `e818f31`), the harness core (PR 67, `bfd6919`), the Shopify Global Catalog source and its door (PR 64, `76454c2`), the search providers and SearXNG add-on (PR 65, `31a9776`), the Chat Completions adapter (PR 68, `9971e60`), the search result core (PR 70, `f328f72`), run records with migration 0011 (PR 71, `ded4701`) and the structured-output ladder (PR 69, `6e09c30`). On `6e09c30`: lint, typecheck, test and build exit 0; 299 test files, 6,803 tests; corpus 700 cases in 28 areas, 0 pending. The handoff, the order of what is left and the decisions for the owner are in `docs/orchestration.md`.
