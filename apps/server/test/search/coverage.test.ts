@@ -94,9 +94,11 @@ describe('the coverage record (S§2.8)', () => {
       attempted: true,
       timedOut: true,
     });
+    // Fix round 1: a shop whose search was skipped (no route, not a shop) was not asked.
     expect(by((s) => s.host === 'skip.example.ca')).toMatchObject({
-      attempted: true,
-      completed: true,
+      enabled: true,
+      attempted: false,
+      completed: false,
       verified: 0,
     });
     expect(by((s) => s.host === 'down.example.ca')).toMatchObject({
@@ -286,5 +288,206 @@ describe('how much runs at once', () => {
     await w.finish(started.searchRunId);
     expect(w.readCalls).toHaveLength(9);
     expect(w.maxInFlightReads).toBe(3);
+  });
+});
+
+describe('what the record calls completed (fix round 1, finding 4)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  async function one(
+    step: Parameters<World['reads']['set']>[1][number],
+    setUp: (w: World) => void = () => {},
+  ) {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('s')) } });
+    w.reads.set(page('s'), [step]);
+    setUp(w);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    return w.coverage(started.searchRunId);
+  }
+  const store = (sources: Source[], host = 's.example.ca') => sources.find((s) => s.host === host);
+
+  it('a read that failed on the network: attempted, not completed', async () => {
+    expect(store(await one({ fail: 'network' }))).toMatchObject({
+      attempted: true,
+      completed: false,
+      timedOut: false,
+      foundUnverified: 1,
+    });
+  });
+
+  it('a read that timed out: timed out, not completed', async () => {
+    expect(store(await one({ fail: 'timeout' }))).toMatchObject({
+      attempted: true,
+      completed: false,
+      timedOut: true,
+    });
+  });
+
+  it('a walled read: walled, not completed', async () => {
+    expect(store(await one({ fail: 'wall' }))).toMatchObject({
+      attempted: true,
+      walled: true,
+      completed: false,
+    });
+  });
+
+  it('a page that answered with no usable price: completed', async () => {
+    expect(store(await one({ fail: 'no_price' }))).toMatchObject({
+      attempted: true,
+      completed: true,
+      verified: 0,
+      foundUnverified: 1,
+    });
+  });
+
+  it('a read that ended in an observation: completed', async () => {
+    expect(store(await one({ read: { title: 'Widget Pro', sticker: 1_000 } }))).toMatchObject({
+      completed: true,
+      verified: 1,
+    });
+  });
+
+  it('a reader that threw: attempted, not completed', async () => {
+    expect(store(await one({ throws: true }))).toMatchObject({
+      attempted: true,
+      completed: false,
+    });
+  });
+
+  it('a directory shop whose search was skipped, where a read was made: attempted', async () => {
+    const sources = await one({ read: { title: 'Widget Pro', sticker: 1_000 } }, (w) => {
+      w.directoryStores = [{ storeId: 3, host: 's.example.ca', marketPrefix: '' }];
+      w.directoryAnswers.set('s.example.ca', { report: { state: 'skipped' } });
+    });
+    expect(store(sources)).toMatchObject({ attempted: true, completed: true, verified: 1 });
+  });
+
+  it('a directory shop whose search answered and whose reads observed: completed', async () => {
+    w = new World();
+    w.directoryStores = [{ storeId: 4, host: 'dir.example.ca', marketPrefix: '' }];
+    w.directoryAnswers.set('dir.example.ca', {
+      report: { state: 'answered', urls: [page('dir')] },
+    });
+    w.reads.set(page('dir'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
+    const svc = w.build({ webSearch: null });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    expect(store(w.coverage(started.searchRunId), 'dir.example.ca')).toMatchObject({
+      attempted: true,
+      completed: true,
+      verified: 1,
+    });
+  });
+
+  it('a directory search that threw: attempted, not completed, logged with a code', async () => {
+    w = new World();
+    w.directoryStores = [{ storeId: 4, host: 'dir.example.ca', marketPrefix: '' }];
+    const svc = w.build({
+      webSearch: null,
+      directory: {
+        stores: () => w.directoryStores,
+        search: async () => {
+          throw new TypeError('https://dir.example.ca/products/x broke');
+        },
+      },
+    });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    expect(store(w.coverage(started.searchRunId), 'dir.example.ca')).toMatchObject({
+      attempted: true,
+      completed: false,
+    });
+    expect(w.logs).toContainEqual(
+      expect.objectContaining({ event: 'store_search_failed', error: 'TypeError' }),
+    );
+  });
+
+  it('drops hits credited to an engine with no report in the same answer, and logs them', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', {
+      outcome: { hits: [...hits('searxng:bing', page('b')), ...hits(ENGINE, page('d'))] },
+    });
+    w.reads.set(page('d'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    expect(w.readCalls).toEqual([page('d')]);
+    const engines = w.coverage(started.searchRunId).filter((s) => s.kind === 'web_search');
+    expect(engines.map((s) => s.engine)).toEqual(['searxng-duckduckgo']);
+    expect(w.logs).toContainEqual(
+      expect.objectContaining({ event: 'hits_unreported_engine', hits: 1 }),
+    );
+  });
+});
+
+describe('an arm that throws (fix round 1, finding 7)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('a web search that throws: the run goes on, the source attempted and not completed', async () => {
+    w = new World();
+    w.directoryStores = [{ storeId: 5, host: 'd.example.ca', marketPrefix: '' }];
+    w.directoryAnswers.set('d.example.ca', {
+      delayMs: 3 * SEC,
+      report: { state: 'answered', urls: [page('d')] },
+    });
+    w.reads.set(page('d'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
+    const svc = w.build({
+      webSearch: {
+        search: async () => {
+          throw new Error('provider blew up at https://searx.example/search?q=x');
+        },
+      },
+    });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    const row = w.run(started.searchRunId);
+    expect(row?.status).toBe('completed');
+    expect(JSON.stringify(row?.result)).toContain('"amountMinor":4999');
+    const web = w.coverage(started.searchRunId).filter((s) => s.kind === 'web_search');
+    expect(web).toEqual([
+      expect.objectContaining({
+        engine: 'web-search',
+        attempted: true,
+        completed: false,
+        timedOut: false,
+      }),
+    ]);
+    expect(w.logs.filter((r) => r.event === 'web_search_failed')).toHaveLength(2);
+    expect(w.logs.find((r) => r.event === 'web_search_failed')).toMatchObject({ error: 'Error' });
+  });
+
+  it('a Catalog source that throws: the run goes on, the Catalog attempted and not completed', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+    w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
+    const real = w.catalog();
+    const source = {
+      search: async () => {
+        throw new RangeError('catalog exploded');
+      },
+    } as unknown as typeof real.source;
+    const svc = w.build({ catalog: { source, issuer: real.issuer } });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    expect(w.run(started.searchRunId)?.status).toBe('completed');
+    expect(w.coverage(started.searchRunId).find((s) => s.kind === 'catalog')).toMatchObject({
+      enabled: true,
+      attempted: true,
+      completed: false,
+    });
+    expect(w.logs).toContainEqual(
+      expect.objectContaining({ event: 'catalog_failed', error: 'RangeError' }),
+    );
   });
 });

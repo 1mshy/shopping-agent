@@ -2,6 +2,7 @@
 // read; an arm that hangs and ignores the signal cannot hold the run past the deadline; a read's
 // result reaches the coverage record before the run is cut; a cancelled or timed-out run ranks and
 // saves what it has; no request starts after a cancel. Then the same over random interleavings.
+import { schema } from '@agentic-dasher/db';
 import { foldStream } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { hits, SEC, World } from './harness.ts';
@@ -269,4 +270,97 @@ describe('random interleavings of arms, reads, failures, a cancel and the deadli
       }
     }
   }, 120_000);
+});
+
+describe('the final status and the cancel door (fix round 1, finding 5)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('a cancel while the judge runs ends the run cancelled', async () => {
+    w = new World();
+    const B = 'https://b.example.ca/products/acme-zx100-case';
+    w.webAnswers.set('Acme ZX100', { outcome: { hits: hits(ENGINE, B) } });
+    w.reads.set(B, [
+      {
+        read: {
+          title: 'Case for Acme ZX100',
+          identifiers: { brand: 'Acme', mpn: 'ZX100', gtin: null, sku: null, externalId: null },
+          sticker: 900,
+        },
+      },
+    ]);
+    let judged = 0;
+    const svc = w.build({
+      models: {
+        judge: () => {
+          judged += 1;
+          return new Promise(() => {});
+        },
+      },
+    });
+    const started = svc.start({ input: 'Acme ZX100' });
+    if (!started.ok) throw new Error('not started');
+    for (let i = 0; i < 20 && judged === 0; i++) await w.advance(100);
+    expect(judged).toBe(1);
+    svc.cancel(started.searchRunId);
+    await w.finish(started.searchRunId);
+    const row = w.run(started.searchRunId);
+    expect(row?.status).toBe('cancelled');
+    expect(row?.cancelRequestedAt).not.toBeNull();
+    const folded = foldStream(w.events(started.searchRunId));
+    expect(folded.ok && folded.end?.status).toBe('cancelled');
+  });
+
+  it('a cancel in the same tick as the start ends the run cancelled, having asked nothing', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+    w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    expect(svc.cancel(started.searchRunId)).toMatchObject({ ok: true });
+    await w.finish(started.searchRunId);
+    expect(w.requests).toEqual([]);
+    expect(w.webCalls).toEqual([]);
+    const row = w.run(started.searchRunId);
+    expect(row?.status).toBe('cancelled');
+    expect(row?.result).toEqual({ kind: 'not_started' });
+  });
+
+  it('a second cancel of a queued run answers cancelled', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { hang: true, outcome: {} });
+    const svc = w.build({ limits: { maxSearches: 1 } });
+    const first = svc.start({ input: 'Widget Pro' });
+    const second = svc.start({ input: 'Widget Pro' });
+    if (!first.ok || !second.ok) throw new Error('not started');
+    expect(second.status).toBe('queued');
+    expect(svc.cancel(second.searchRunId).status).toBe('cancelled');
+    expect(svc.cancel(second.searchRunId).status).toBe('cancelled');
+    await w.finish(second.searchRunId);
+    expect(svc.cancel(second.searchRunId).status).toBe('cancelled');
+    svc.cancel(first.searchRunId);
+    await w.finish(first.searchRunId);
+  });
+
+  it('refuses a start during stop, and stop resolves only when no run is live', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { delayMs: 5 * SEC, outcome: {} });
+    const svc = w.build({ limits: { maxSearches: 1 } });
+    const a = svc.start({ input: 'Widget Pro' });
+    const b = svc.start({ input: 'Widget Pro' });
+    if (!a.ok || !b.ok) throw new Error('not started');
+    await w.advance(SEC);
+    let stopped = false;
+    const stopping = svc.stop().then(() => {
+      stopped = true;
+    });
+    expect(svc.start({ input: 'Widget Pro' })).toMatchObject({ ok: false, code: 'busy' });
+    for (let i = 0; i < 20 && !stopped; i++) await w.advance(SEC);
+    await stopping;
+    for (const id of [a.searchRunId, b.searchRunId]) {
+      expect(w.run(id)?.endedAt, `run ${id}`).not.toBeNull();
+    }
+    expect(w.db.orm.select().from(schema.searchRun).all()).toHaveLength(2);
+  });
 });

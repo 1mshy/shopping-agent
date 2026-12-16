@@ -71,8 +71,11 @@ describe('the candidate filter in the pipeline (S§5.3, S§5.6 step 3)', () => {
   });
 });
 
-describe('the watch lookup uses the same filter (capCandidates moved onto pickCandidates)', () => {
-  it('drops a link that is not a product page and keeps two links per host', async () => {
+// Fix round 1 (ruling 6): the move of the watch lookup's caps onto `pickCandidates` is withdrawn.
+// Its results are a shop's own search results and a gone listing's redirect targets, not web hits:
+// they keep the lookup's own caps (2 per host, 25 hosts, in the order the source gave them).
+describe('the watch lookup keeps its own caps (pickCandidates is for web hits only)', () => {
+  it("keeps a shop's short product URLs and two links per host, in the source's order", async () => {
     const tmp = new TempDb();
     const clock = new Clock();
     const candidate = (url: string) => ({
@@ -94,7 +97,9 @@ describe('the watch lookup uses the same filter (capCandidates moved onto pickCa
         candidate('https://one.example.ca/products/acme-zx100'),
         candidate('https://one.example.ca/products/acme-zx100-black'),
         candidate('https://one.example.ca/products/acme-zx100-white'),
-        candidate('https://two.example.ca/pages/contact-us'),
+        // A Magento product URL and a BigCommerce one: no product segment, kept all the same.
+        candidate('https://magento.example.ca/acme-zx100.html'),
+        candidate('https://bigc.example.ca/acme-zx100/'),
       ],
     });
     try {
@@ -105,6 +110,8 @@ describe('the watch lookup uses the same filter (capCandidates moved onto pickCa
         .listings.map((l) => l.url)
         .sort();
       expect(urls).toEqual([
+        'https://bigc.example.ca/acme-zx100/',
+        'https://magento.example.ca/acme-zx100.html',
         'https://one.example.ca/products/acme-zx100',
         'https://one.example.ca/products/acme-zx100-black',
       ]);

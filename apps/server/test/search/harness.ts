@@ -4,6 +4,7 @@
 // request through the context's `get`, so the run's guarded fetcher sees every read.
 import { DEFAULT_PROFILE_ID, schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherRequest, FetcherResult } from '@agentic-dasher/fetch';
+import { TIMEOUT_CODE } from '@agentic-dasher/fetch';
 import type { SearchIntent, StreamEvent } from '@agentic-dasher/shared';
 import {
   type CatalogDoorRequest,
@@ -22,6 +23,7 @@ import type {
   DirectorySearch,
   DirectoryStore,
   ModelSteps,
+  SearchLogRecord,
   SearchService,
   SearchServiceDeps,
   StoreSearchReport,
@@ -46,7 +48,7 @@ export type ReadStep = Timing & {
   readonly again?: true;
 } & (
     | { readonly read: Partial<ListingRead> }
-    | { readonly fail: 'wall' | 'no_price' | 'network' }
+    | { readonly fail: 'wall' | 'no_price' | 'network' | 'timeout' }
     | { readonly throws: true }
   );
 
@@ -82,6 +84,8 @@ export class World {
   directoryStores: DirectoryStore[] = [];
   readonly directoryAnswers = new Map<string, Timing & { report: StoreSearchReport }>();
   service: SearchService | null = null;
+  /** Every log record the service wrote, in order. */
+  readonly logs: SearchLogRecord[] = [];
 
   get db() {
     return this.tmp.db;
@@ -218,7 +222,7 @@ export class World {
       directory: this.directory,
       readListing: this.readListing,
       endpointReaders: [],
-      log: () => {},
+      log: (record) => this.logs.push(record),
       ...extra,
     });
     return this.service;
@@ -285,6 +289,16 @@ export class World {
     );
   }
 
+  /** Runs SQL on the run's own connection (a PRAGMA, a TEMP trigger). */
+  exec(statement: string): void {
+    (this.db.orm as unknown as { $client: { exec(s: string): void } }).$client.exec(statement);
+  }
+
+  /** The database refuses every write (`PRAGMA query_only`): not a lock, so not RunStoreBusyError. */
+  readOnly(on: boolean): void {
+    this.exec(`PRAGMA query_only = ${on ? 'ON' : 'OFF'}`);
+  }
+
   dispose(): void {
     this.tmp.dispose();
   }
@@ -300,7 +314,9 @@ function resultOf(step: ReadStep, url: string): ListingReadResult {
         ? ({ kind: 'wall', rung: 'http', vendor: 'cloudflare', mode: 'challenge' } as const)
         : step.fail === 'network'
           ? ({ kind: 'network_error', rung: 'http', code: 'ECONNRESET' } as const)
-          : null;
+          : step.fail === 'timeout'
+            ? ({ kind: 'network_error', rung: 'http', code: TIMEOUT_CODE } as const)
+            : null;
     return {
       kind: 'failed',
       reason: fetch === null ? 'no_price' : 'fetch_failed',

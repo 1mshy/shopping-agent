@@ -1,0 +1,250 @@
+// Fix round 1 of P2-6a2, finding 1: the progress log never forms a gap, whatever a write meets.
+// A failed write keeps its events, in order, and tries again on the back-off, the busy error and
+// any other alike; the backlog is bounded (1,000 events, 8 MiB of payload), dropping the oldest
+// unwritten events and numbering what follows from what the database holds. A run's end is tried
+// with its pending events, then alone; it is retried on any error, then once a minute for 30
+// minutes, then left to boot recovery; meanwhile `cancel` and `get` say how the run ended.
+import { DEFAULT_PROFILE_ID, schema } from '@agentic-dasher/db';
+import { foldStream, type StreamBlock, StreamEvent } from '@agentic-dasher/shared';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createEventLog } from '../../src/search/events.ts';
+import { hits, SEC, World } from './harness.ts';
+
+const ENGINE = 'searxng:duckduckgo';
+const page = (host: string) => `https://${host}.example.ca/products/widget-pro`;
+const MIN = 60 * SEC;
+
+function expectGapless(w: World, id: number): void {
+  const events = w.events(id);
+  expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+  for (const e of events) expect(StreamEvent.safeParse(e).success).toBe(true);
+  expect(events.at(-1)?.event).toBe('end');
+  const folded = foldStream(events);
+  if (!folded.ok) throw new Error(folded.error);
+}
+
+describe('a write that fails for a reason other than the lock (S§4.2 search_event)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('keeps the events, writes them in order later, and ends the run with no gap', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a'), page('b')) } });
+    w.reads.set(page('a'), [{ delayMs: 2 * SEC, read: { title: 'Widget Pro', sticker: 4_999 } }]);
+    w.reads.set(page('b'), [{ delayMs: 4 * SEC, read: { title: 'Widget Pro', sticker: 5_999 } }]);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.advance(1_500);
+    w.readOnly(true);
+    await w.advance(1_000);
+    w.readOnly(false);
+    await w.finish(started.searchRunId);
+    expect(w.run(started.searchRunId)?.status).toBe('completed');
+    expectGapless(w, started.searchRunId);
+    const folded = foldStream(w.events(started.searchRunId));
+    if (!folded.ok) throw new Error(folded.error);
+    // Both reads' blocks are there: the one whose events met the refusal too.
+    expect(folded.blocks.filter((b) => b.type === 'store_read')).toHaveLength(2);
+    expect(folded.end).toMatchObject({ status: 'completed' });
+  });
+
+  it('writes the end alone, after what the database holds, when the pending events cannot be written', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+    w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
+    // Every block is refused for good (not a lock): only an `end` can be written.
+    w.exec(`CREATE TEMP TRIGGER refuse_blocks BEFORE INSERT ON search_event
+      WHEN NEW.event <> 'end' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    const row = w.run(started.searchRunId);
+    expect(row?.status).toBe('completed');
+    expect(row?.endedAt).not.toBeNull();
+    const events = w.events(started.searchRunId);
+    expect(events).toEqual([
+      { event: 'end', seq: 1, status: 'completed', coverage: row?.coverage },
+    ]);
+    expect(JSON.stringify(row?.coverage)).toContain('a.example.ca');
+  });
+
+  it('retries the end on any error, then once a minute, and says meanwhile how the run ended', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', {
+      delayMs: 2 * SEC,
+      outcome: { hits: hits(ENGINE, page('a')) },
+    });
+    w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.advance(SEC);
+    w.readOnly(true);
+    // Past the first schedule (about a minute) and into the minute schedule.
+    await w.advance(5 * MIN);
+    expect(w.run(started.searchRunId)?.status).toBe('running');
+    expect(svc.get(started.searchRunId)?.status).toBe('completed');
+    expect(svc.cancel(started.searchRunId).status).toBe('completed');
+    w.readOnly(false);
+    await w.advance(MIN + SEC);
+    const row = w.run(started.searchRunId);
+    expect(row?.status).toBe('completed');
+    expect(row?.endedAt).not.toBeNull();
+    expectGapless(w, started.searchRunId);
+    await svc.settled(started.searchRunId);
+  });
+
+  it('leaves the end to boot recovery after 30 minutes of refusals', async () => {
+    w = new World();
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    w.readOnly(true);
+    await w.advance(29 * MIN);
+    expect(svc.get(started.searchRunId)?.status).toBe('completed');
+    await w.advance(3 * MIN);
+    await svc.settled(started.searchRunId);
+    w.readOnly(false);
+    // Given up: the row is still open, and the next start's recovery ends it failed, with no gap.
+    expect(w.run(started.searchRunId)?.status).toBe('running');
+    expect(svc.recover()).toBe(1);
+    expect(w.run(started.searchRunId)?.status).toBe('failed');
+    expectGapless(w, started.searchRunId);
+  });
+
+  it('refuses a start as storage_failed, never throwing, when the database refuses the write', () => {
+    w = new World();
+    const svc = w.build();
+    w.readOnly(true);
+    let answer: unknown;
+    expect(() => {
+      answer = svc.start({ input: 'Widget Pro' });
+    }).not.toThrow();
+    expect(answer).toMatchObject({ ok: false, code: 'storage_failed' });
+    w.readOnly(false);
+    expect(w.db.orm.select().from(schema.searchRun).all()).toHaveLength(0);
+  });
+});
+
+describe('the backlog of unwritten events is bounded', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  function runRow(): number {
+    return w.db.orm
+      .insert(schema.searchRun)
+      .values({
+        profileId: DEFAULT_PROFILE_ID,
+        intent: null,
+        mode: 'fast',
+        budget: { deadlineMs: 40_000 },
+        status: 'running',
+        coverage: null,
+        result: null,
+        runId: null,
+        input: 'Widget',
+        country: 'CA',
+        currency: 'CAD',
+        language: 'en',
+        createdAt: w.clock.iso,
+        endedAt: null,
+        cancelRequestedAt: null,
+      })
+      .returning()
+      .get().id;
+  }
+
+  const read = (n: number): StreamBlock => ({
+    type: 'store_read',
+    state: 'reading',
+    host: `h${n}.example.ca`,
+    storeId: null,
+    url: `https://h${n}.example.ca/`,
+    observationId: null,
+    price: null,
+    wallVendor: null,
+  });
+
+  it('keeps the newest 1,000 events and numbers them after what the database holds', async () => {
+    w = new World();
+    const id = runRow();
+    const log = createEventLog({
+      db: w.db,
+      searchRunId: id,
+      profileId: DEFAULT_PROFILE_ID,
+      now: w.clock.now,
+      timers: w.timers,
+      log: (r) => w.logs.push(r),
+    });
+    for (let n = 1; n <= 5; n++) log.block(read(n));
+    expect(w.events(id)).toHaveLength(5);
+    w.readOnly(true);
+    for (let n = 6; n <= 1_105; n++) {
+      const blockId = log.block(read(n));
+      if (blockId !== null && n % 2 === 0) {
+        log.patch(blockId, [{ op: 'replace', path: '/state', value: 'no_price' }]);
+      }
+    }
+    await w.advance(SEC);
+    w.readOnly(false);
+    await w.advance(5 * SEC);
+    const events = w.events(id);
+    expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+    expect(events.length).toBeLessThanOrEqual(5 + 1_000);
+    expect(events.length).toBeGreaterThan(900);
+    // The oldest unwritten went; the newest is there; every patch names a block the log holds.
+    expect(JSON.stringify(events.at(-1))).toContain('h1105.example.ca');
+    expect(JSON.stringify(events)).not.toContain('"h6.example.ca"');
+    const folded = foldStream(events);
+    if (!folded.ok) throw new Error(folded.error);
+    expect(w.logs.some((r) => r.event === 'search_events_dropped')).toBe(true);
+  });
+
+  it('keeps at most 8 MiB of unwritten payload', async () => {
+    w = new World();
+    const id = runRow();
+    const log = createEventLog({
+      db: w.db,
+      searchRunId: id,
+      profileId: DEFAULT_PROFILE_ID,
+      now: w.clock.now,
+      timers: w.timers,
+      log: (r) => w.logs.push(r),
+    });
+    // A coverage block of 500 store sources is some 100 KB.
+    const coverage = {
+      sources: Array.from({ length: 500 }, (_, i) => ({
+        kind: 'store' as const,
+        host: `a-rather-long-host-name-for-the-bound-${i}.example.ca`,
+        storeId: i + 1,
+        enabled: true,
+        attempted: true,
+        completed: false,
+        walled: false,
+        timedOut: true,
+        foundUnverified: 0,
+        verified: 0,
+      })),
+    };
+    const one = Buffer.byteLength(
+      JSON.stringify({ blockId: 1, block: { type: 'coverage', coverage } }),
+    );
+    w.readOnly(true);
+    const total = Math.ceil((12 * 1024 * 1024) / one);
+    for (let n = 0; n < total; n++) log.block({ type: 'coverage', coverage });
+    w.readOnly(false);
+    await w.advance(5 * SEC);
+    const rows = w.db.orm
+      .select()
+      .from(schema.searchEvent)
+      .all()
+      .filter((r) => r.searchRunId === id);
+    const bytes = rows.reduce((sum, r) => sum + Buffer.byteLength(JSON.stringify(r.payload)), 0);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThan(total);
+    expect(bytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect(rows.map((r) => r.seq).sort((a, b) => a - b)).toEqual(rows.map((_, i) => i + 1));
+  });
+});

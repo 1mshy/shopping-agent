@@ -95,3 +95,35 @@ describe('the model steps, when injected', () => {
     expect(w.run(started.searchRunId)?.status).toBe('cancelled');
   });
 });
+
+describe('a summary figure can come from code only (S§2.1, fix round 1)', () => {
+  it('drops a summary whose text segment holds a digit, in any script', async () => {
+    for (const text of ['Lowest of 3 shops:', 'Lowest of ٣ shops:', 'Lowest at 49.99']) {
+      const w = new World();
+      try {
+        w.webAnswers.set('Acme ZX100', { outcome: { hits: hits(ENGINE, A) } });
+        w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+        const summarise: Summarise = async ({ result }) => {
+          const row = result.groups.exact[0];
+          if (row === undefined) return [];
+          return [
+            { kind: 'text', text },
+            { kind: 'store', host: row.host },
+          ];
+        };
+        const svc = w.build({ models: { summarise } });
+        const started = svc.start({ input: 'Acme ZX100' });
+        if (!started.ok) throw new Error('not started');
+        await w.finish(started.searchRunId);
+        const folded = foldStream(w.events(started.searchRunId));
+        if (!folded.ok) throw new Error(folded.error);
+        expect(
+          folded.blocks.filter((b) => b.type === 'summary'),
+          text,
+        ).toEqual([]);
+      } finally {
+        w.dispose();
+      }
+    }
+  });
+});
