@@ -76,7 +76,7 @@ interface Witnesses {
 }
 
 function makePool(offers: readonly OutlierOffer[]): Pool {
-  const order = offers.map((o) => o).sort((a, b) => a.price - b.price);
+  const order = [...offers].sort((a, b) => a.price - b.price);
   const positions = new Map<number, number[]>();
   for (const [i, o] of order.entries()) {
     const at = positions.get(o.storeId) ?? [];
@@ -261,6 +261,8 @@ export function judgeOutliers(
     if (x === null) return null;
     const { under, above, weak, ...figures } = x;
     const agreeing = agree.get(i) ?? 0;
+    // Rule 3(c) as ruled; with agree ≥ 1, above > agree + 1 already makes above ≥ 3, so the weak
+    // clause there never decides (an equivalent mutant), and is kept to read as the rule does.
     const contradicted =
       agreeing === 0 ? above >= (weak ? 2 : 1) : above > agreeing + 1 && (!weak || above >= 2);
     return { outlier: under && contradicted, ...figures, above, agree: agreeing, weak };
