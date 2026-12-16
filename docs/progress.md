@@ -18,6 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-16 · Spec edits of the search API's fix rounds (PR 76, open)
+
+- **Spec moved with PR 76 (S§5.6, S§5.12; the orchestrator's rulings, open to the owner):** a stalled stream is dropped with its queue; a HEAD opens no stream; a cursor at or past the stored `end` is a 204; a stream on a run no process here holds closes after 80 s with no new row; shutdown closes connections still open 2 s after the server stops; at most 8 searches of a profile wait `queued` (one more is 503 `busy`, unsaved); the chip offers only values a refine can take as a must-have (else `options_too_long`) and cuts nothing; a change of language alone is not a `market_changed` for a refine; the stream's two limits (session checked at open only; refine not run live) are stated.
+
 ### 2026-12-15 · Fourth session ends: three units merged, three open for review
 
 Merged: the search result core's later rounds (PR 73), the capability probe (PR 72) and the search pipeline with migration 0012 (PR 74); their entries are below. Open, each with lint, typecheck, test and build exit 0 on its head and two green CI checks, none reviewed at its current head: the endpoint service with migration 0013 (PR 75, 7,299 tests), the search API and progress stream (PR 76, 7,260 tests), and the hardening of the structured-output ladder and the run recorder (PR 77, 7,327 tests). The handoff and the order to close them are in `docs/orchestration.md`.

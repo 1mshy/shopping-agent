@@ -21,6 +21,7 @@ import type { AuthService } from './auth/types.ts';
 import type { LlmRoutes } from './llm/routes.ts';
 import type { LlmHealth } from './llm/service.ts';
 import type { NotifyRoutes } from './notify/routes.ts';
+import type { SearchRoutes } from './search/routes.ts';
 import { createSettingsRoutes, createSetupRoutes } from './settings/routes.ts';
 import type { SettingsService } from './settings/service.ts';
 import type { WatchRoutes } from './watches/routes.ts';
@@ -46,6 +47,8 @@ export interface ProtectedRoutes {
   readonly watches: WatchRoutes;
   /** LLM endpoints: /api/llm/… (llm/routes.ts, createLlmRoutes). Absent: those paths are 404. */
   readonly llm?: LlmRoutes;
+  /** Searches and their progress stream: /api/search… (search/routes.ts, createSearchRoutes). */
+  readonly search: SearchRoutes;
 }
 
 export interface AppDeps {
@@ -133,6 +136,7 @@ export function createApp(deps: AppDeps) {
       .route('/', deps.routes.notify)
       .route('/', deps.routes.watches)
       .route('/', deps.routes.llm ?? (new Hono<AppEnv>() as unknown as LlmRoutes))
+      .route('/', deps.routes.search)
   );
 }
 

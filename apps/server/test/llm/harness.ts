@@ -18,6 +18,8 @@ import { createApp } from '../../src/app.ts';
 import { type AppEnv, createAuthService, sessionOf } from '../../src/auth/index.ts';
 import { createLlmRoutes, createLlmService, type LlmService } from '../../src/llm/index.ts';
 import { createChannelService, createNotifyRoutes } from '../../src/notify/index.ts';
+import { createSearchService } from '../../src/search/index.ts';
+import { createSearchRoutes } from '../../src/search/routes.ts';
 import { createSecretBox, type SecretBox } from '../../src/secrets/index.ts';
 import { createSettingsService, userMarket } from '../../src/settings/index.ts';
 import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
@@ -177,6 +179,17 @@ export function rig(options: RigOptions = {}): Rig {
         profileId,
       }),
       llm: createLlmRoutes(service),
+      search: createSearchRoutes({
+        db,
+        search: createSearchService({
+          db,
+          now: clock.now,
+          market: () => userMarket(settings),
+          fetcher: { get: () => Promise.reject(new Error('no network in tests')) },
+        }),
+        now: clock.now,
+        profileId,
+      }),
     },
   });
   return Object.assign(r, {
