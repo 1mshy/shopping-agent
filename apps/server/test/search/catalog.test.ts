@@ -1,0 +1,114 @@
+// Point 2 of P2-6a2: the Catalog's terms in the pipeline (S§5.3). A lead only points at a shop:
+// what is shown and stored as verified comes from the re-read at the shop. Nothing a Catalog answer
+// carried (title, seller, price, link, attribution, lead id) reaches `search_event`,
+// `search_run.result_json` or a run record. The coverage record counts the Catalog's leads (code
+// facts about the call), as S§4.2 says it does.
+import { schema } from '@agentic-dasher/db';
+import { afterEach, describe, expect, it } from 'vitest';
+import { World } from './harness.ts';
+
+const LEAD_OK =
+  'https://merino-co.example.ca/products/crew-sock?variant=4452&_gsid=Kq7vZp&utm_source=shopify&utm_medium=catalog';
+const READ_OK = 'https://merino-co.example.ca/products/crew-sock?variant=4452';
+const LEAD_FAILS =
+  'https://trailfeet.example.ca/products/hiker-sock-secret-path?_gsid=9Yh2&utm_source=shopify';
+const READ_FAILS = 'https://trailfeet.example.ca/products/hiker-sock-secret-path';
+
+describe('the Catalog in the pipeline (S§5.3)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  async function run() {
+    w = new World();
+    w.catalogLeads([
+      { url: LEAD_OK, title: 'Zeta Catalog Crew Sock', seller: 'Merino Seller Co' },
+      { url: LEAD_FAILS, title: 'Omega Catalog Hiker', seller: 'Trailfeet Seller Inc' },
+    ]);
+    // The shop's own page answers for the first lead, with its own title and price.
+    w.reads.set(READ_OK, [{ read: { title: 'Crew Sock (shop page)', sticker: 2_500 } }]);
+    w.reads.set(READ_FAILS, [{ fail: 'network' }]);
+    const catalog = w.catalog();
+    const svc = w.build({ catalog });
+    const started = svc.start({ input: 'crew sock' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    return started.searchRunId;
+  }
+
+  it('asks the Catalog once for the user market and re-reads each lead at its shop without attribution', async () => {
+    const id = await run();
+    expect(w.catalogSent).toHaveLength(1);
+    expect(w.catalogSent[0]?.search).toMatchObject({
+      query: 'crew sock',
+      country: 'CA',
+      currency: 'CAD',
+      language: 'en',
+      limit: 20,
+    });
+    expect([...w.readCalls].sort()).toEqual([READ_FAILS, READ_OK].sort());
+    expect(w.run(id)?.status).toBe('completed');
+  });
+
+  it('writes nothing Catalog-derived to search_event, result_json or a run record', async () => {
+    const id = await run();
+    const stored = `${w.rawEvents(id)}\n${JSON.stringify(w.run(id)?.result)}`;
+    for (const leak of [
+      'Zeta Catalog',
+      'Omega Catalog',
+      'Seller',
+      'seller-',
+      '1899',
+      '18.99',
+      '_gsid',
+      'utm_',
+      'gid://shopify',
+      // The failed lead's product path: only a read at the shop could make it shown or stored.
+      'hiker-sock-secret-path',
+    ]) {
+      expect(stored, leak).not.toContain(leak);
+    }
+    // The verified lead is the shop's page, read in this run: its own title and price.
+    expect(stored).toContain('Crew Sock (shop page)');
+    expect(stored).toContain('"amountMinor":2500');
+    expect(w.run(id)?.runId).toBeNull();
+    expect(w.db.orm.select().from(schema.run).all()).toHaveLength(0);
+    // No listing for the lead whose shop read failed; the verified one is the shop's URL.
+    const listings = w.db.orm.select().from(schema.listing).all();
+    expect(listings.map((l) => l.urlCanonical)).toEqual([READ_OK]);
+  });
+
+  it('counts the leads under the Catalog, and a verified lead under both the Catalog and its shop', async () => {
+    const id = await run();
+    const sources = w.run(id)?.coverage as { sources: Record<string, unknown>[] };
+    expect(sources.sources.find((s) => s.kind === 'catalog')).toMatchObject({
+      enabled: true,
+      attempted: true,
+      completed: true,
+      foundUnverified: 1,
+      verified: 1,
+    });
+    expect(sources.sources.find((s) => s.host === 'merino-co.example.ca')).toMatchObject({
+      kind: 'store',
+      verified: 1,
+    });
+    expect(sources.sources.find((s) => s.host === 'trailfeet.example.ca')).toMatchObject({
+      kind: 'store',
+      attempted: true,
+      verified: 0,
+      foundUnverified: 1,
+    });
+  });
+
+  it('states the Catalog switched off when no source is configured', async () => {
+    w = new World();
+    const svc = w.build({ catalog: null });
+    const started = svc.start({ input: 'crew sock' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    const coverage = w.run(started.searchRunId)?.coverage as { sources: Record<string, unknown>[] };
+    expect(coverage.sources.find((s) => s.kind === 'catalog')).toMatchObject({
+      enabled: false,
+      attempted: false,
+    });
+  });
+});

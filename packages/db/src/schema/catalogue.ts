@@ -12,6 +12,7 @@ import type {
   ListingCurrency,
   ListingReadIdentifiers,
   MatchRelation,
+  ObservationOrigin,
   PageKind,
   PlaybookOutcomeKind,
   PriceComponent,
@@ -169,6 +170,9 @@ export const priceObservation = sqliteTable(
     readPath: text('read_path').$type<ReadMethod>().notNull(),
     rung: text('rung').$type<Rung>().notNull(),
     rawCandidates: text('raw_candidates_json', { mode: 'json' }).$type<RawCandidate[]>().notNull(),
+    // Migration 0012: who made it. Null is the sweep (and every row before 0012); `search` is a
+    // search run (S§5.6). The watch path reads origin-null rows only (apps/server sweep/rows.ts).
+    origin: text('origin').$type<ObservationOrigin>(),
   },
   (t) => [
     // The parent key of notification_event's (observation_id, listing_id).

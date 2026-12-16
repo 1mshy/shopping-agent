@@ -39,6 +39,7 @@ import { z } from 'zod';
 import { buildMessage, loadAlertRecords } from '../notify/message.ts';
 import { eventFromRow } from '../notify/store.ts';
 import type { JobHealth } from '../scheduler/index.ts';
+import { sweepObservation } from '../sweep/rows.ts';
 import { WatchError, type WatchErrorCode, type WatchService } from './service.ts';
 
 /** What `refresh()` answers: the scheduler's trigger result, without its promise. */
@@ -151,7 +152,7 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         availability: p.availability,
       })
       .from(p)
-      .where(eq(p.listingId, listingId))
+      .where(and(eq(p.listingId, listingId), sweepObservation()))
       .orderBy(asc(p.observedAt), asc(p.id))
       .all();
     // The line is the listing's own currency (S§2.2); the client draws the points in it and counts
@@ -197,7 +198,7 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         availability: p.availability,
       })
       .from(p)
-      .where(eq(p.listingId, listingId))
+      .where(and(eq(p.listingId, listingId), sweepObservation()))
       .orderBy(asc(p.observedAt), asc(p.id))
       .all();
     // Until the sweep records the listing's currency, the latest priced read's currency stands.
