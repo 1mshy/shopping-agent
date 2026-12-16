@@ -860,8 +860,7 @@ describe('a query watch with scripted candidates', () => {
       cand('https://a.example/p/1', 'Thing'),
       cand('https://a.example/p/2', 'Thing'),
       cand('https://a.example/p/3', 'Thing'),
-      // Product-shaped links (the filter is packages/core pickCandidates since P2-6a2).
-      ...Array.from({ length: 30 }, (_, i) => cand(`https://h${i}.example/p/${i}`, 'Thing')),
+      ...Array.from({ length: 30 }, (_, i) => cand(`https://h${i}.example/p`, 'Thing')),
       cand('javascript:alert(1)', 'Thing'),
     ];
     discover = async () => many;

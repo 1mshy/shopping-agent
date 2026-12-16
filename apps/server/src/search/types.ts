@@ -38,6 +38,11 @@ export const DIRECTORY_STORES = 15;
 export const STORE_SEARCH_LINKS = 2;
 /** S§5.6 step 2: the Catalog is asked for the user's country with limit 20. */
 export const CATALOG_SEARCH_LIMIT = 20;
+/**
+ * A listing a watch follows is the sweep's alone (S§5.6 "Rules only", S§5.8): a search shows its
+ * latest observation as verified when it is priced and at most this old, else as not verified.
+ */
+export const FOLLOWED_MAX_AGE_MS = 60 * 60_000;
 
 /** The interpret step (model call 1): the planner's intent and its 3-5 query variants. */
 export interface InterpretRequest {
@@ -124,7 +129,11 @@ export interface CatalogDeps {
   readonly issuer: CatalogTicketIssuer;
 }
 
-/** A structured log record of the search path: codes and ids, never a page's text. */
+/**
+ * A structured log record of the search path: an event code, ids, counts, and an error's class
+ * name (`error.name`, log.ts `errorName`) or a fixed code; never an error's message, a URL, a
+ * title, or any page or provider text.
+ */
 export interface SearchLogRecord {
   readonly level: 'info' | 'warn' | 'error';
   readonly event: string;
@@ -166,7 +175,11 @@ export interface StartRequest {
   readonly profileId?: number;
 }
 
-export type StartRefusal = 'invalid_input' | 'market_not_set' | 'busy';
+/**
+ * `busy`: the database was locked, or the service is stopping; `storage_failed`: the database
+ * refused to save the search for another reason (nothing was saved; nothing was asked).
+ */
+export type StartRefusal = 'invalid_input' | 'market_not_set' | 'busy' | 'storage_failed';
 
 export type StartResult =
   | { readonly ok: true; readonly searchRunId: number; readonly status: 'queued' | 'running' }
@@ -180,12 +193,13 @@ export type StoredResult =
       /** True when no judge ran: what tiers 1-2 could not decide is shown unconfirmed. */
       readonly rulesOnly: boolean;
     }
-  /** Cancelled while it waited its turn: nothing was asked. */
+  /** Cancelled before it started (queued, or in the tick it was started): nothing was asked. */
   | { readonly kind: 'not_started' }
   | {
       readonly kind: 'failed';
       /** `crashed`: the pipeline threw; `interrupted`: the process that ran it ended. */
       readonly code: 'crashed' | 'interrupted';
+      /** A fixed sentence, with the error's class name for a crash; never its message. */
       readonly detail: string;
     };
 
@@ -205,8 +219,12 @@ export interface SearchRunView {
 export interface SearchService {
   /** Saves the run (S§2.9) and starts it, or queues it while `maxSearches` run. Never throws. */
   start(request: StartRequest): StartResult;
-  /** Asks a run to stop: no request starts after this; it ends `cancelled` with its evidence. */
+  /**
+   * Asks a run to stop: no request starts after this; it ends `cancelled` with its evidence. A run
+   * whose end is decided (written, or waiting to be) answers with that end's status.
+   */
   cancel(searchRunId: number): { readonly ok: boolean; readonly status: SearchRunStatus | null };
+  /** The saved run; while its end waits to be written, with that end's status and record. */
   get(searchRunId: number): SearchRunView | null;
   /** The run's progress events after `afterSeq` (0: all), in order, as P2-6b replays them. */
   events(searchRunId: number, afterSeq?: number): StreamEvent[];
@@ -214,6 +232,9 @@ export interface SearchService {
   settled(searchRunId: number): Promise<void>;
   /** At boot: ends `failed` every run a process that died left open. Returns how many. */
   recover(): number;
-  /** Cancels every run and waits for them to end (shutdown). */
+  /**
+   * Cancels every run and resolves once no run is live (shutdown); a start meanwhile is refused
+   * `busy`. An end still waiting on the database is tried once more, then left to `recover`.
+   */
   stop(): Promise<void>;
 }

@@ -36,14 +36,34 @@ export function createDirectorySearch(deps: {
     },
     async search(store, query, market, signal, deadline, fetcher: Fetcher) {
       const directory = createStoreDirectory({ db, fetcher, now });
+      // Each outcome of the fingerprint, mapped on purpose (a throw passes to the pipeline, which
+      // counts it failed): `missing` (the row went) and `blocked` (trust) asked the shop nothing,
+      // so skipped; `cancelled` (the run was cut around it) failed; a fingerprint that is not a
+      // shop's is skipped when every probe settled (answered, or refused for its own path as
+      // `unexpired` in triage.ts counts it) and failed when a probe errored, walled for a wall.
       const fp = await directory.fingerprint({ storeId: store.storeId, market, signal, deadline });
-      if (fp.kind === 'cancelled') return { state: 'failed', walled: false };
-      if (fp.kind !== 'fresh' && fp.kind !== 'cached') return { state: 'skipped' };
+      switch (fp.kind) {
+        case 'missing':
+        case 'blocked':
+          return { state: 'skipped' };
+        case 'cancelled':
+          return { state: 'failed', walled: false };
+        case 'fresh':
+        case 'cached':
+          break;
+      }
       if (fp.isShop !== 'yes') {
-        const incomplete = fp.evidence.probes.some(
-          (p) => p.outcome !== 'ok' && p.outcome !== 'not_found',
+        const errored = fp.evidence.probes.filter(
+          (p) =>
+            p.outcome !== 'ok' &&
+            p.outcome !== 'not_found' &&
+            !(
+              p.outcome === 'refused_by_policy' &&
+              (p.reason === 'robots' || p.reason === 'body_size')
+            ),
         );
-        return incomplete ? { state: 'failed', walled: false } : { state: 'skipped' };
+        if (errored.length === 0) return { state: 'skipped' };
+        return { state: 'failed', walled: errored.some((p) => p.outcome === 'wall') };
       }
       const found = await searchStoreRoutes(
         { origin: `https://${store.host}`, marketPrefix: store.marketPrefix, market, query },

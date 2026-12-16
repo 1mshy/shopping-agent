@@ -163,9 +163,38 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
     expect(result.detail).toContain('DiskError');
     expect(result.detail).not.toContain('leak');
     expect(result.detail).not.toContain('x'.repeat(10));
+    all.push(...w.logs);
+    w.dispose();
+    // A model's intent refused; a store reported under two ids (the coverage fold refuses it).
+    await run((w) => {
+      w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('s')) } });
+      w.reads.set(page('s'), [{ read: { title: 'secret title', sticker: 1_000 } }]);
+      w.directoryStores = [{ storeId: 77, host: 's.example.ca', marketPrefix: '' }];
+      w.directoryAnswers.set('s.example.ca', { report: { state: 'skipped' } });
+      return { models: { interpret: async () => ({ not: 'a plan' }) as never } };
+    });
+    w.dispose();
+    // Every block refused for good: the end is written alone and the events are given up.
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, LEAK) } });
+    w.exec(`CREATE TEMP TRIGGER refuse_blocks BEFORE INSERT ON search_event
+      WHEN NEW.event <> 'end' BEGIN SELECT RAISE(ABORT, 'refused at ${LEAK}'); END`);
+    const refused = w.build().start({ input: 'Widget Pro' });
+    if (!refused.ok) throw new Error('not started');
+    await w.finish(refused.searchRunId);
+    // A start the database refuses to save.
+    w.readOnly(true);
+    expect(w.build().start({ input: 'Widget Pro' })).toMatchObject({ code: 'storage_failed' });
+    w.readOnly(false);
 
+    all.push(...w.logs);
     const events = new Set(all.map((r) => r.event));
     for (const event of [
+      'coverage_refused',
+      'interpret_refused',
+      'search_events_given_up',
+      'search_end_retry',
+      'search_not_saved',
       'reader_error',
       'hits_unreported_engine',
       'store_search_failed',

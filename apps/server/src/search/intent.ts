@@ -63,11 +63,15 @@ export function typedIntent(
 
 /**
  * A URL alone: the product is what the shop's own page states (its title, brand, MPN and a GTIN
- * whose check digit holds), never a guess from the URL. With no title read, the shop's host
- * names it, and there is nothing to search for elsewhere.
+ * whose check digit holds), never a guess from the URL; for a listing a watch follows, what its
+ * rows hold of the page (it is not read). With no title, the shop's host names it, and there is
+ * nothing to search for elsewhere.
  */
 export function readIntent(
-  read: ListingRead | null,
+  read: {
+    readonly title: string | null;
+    readonly identifiers: Pick<ListingRead['identifiers'], 'brand' | 'mpn' | 'gtin'>;
+  } | null,
   host: string,
   market: Market,
 ): { readonly intent: SearchIntent; readonly searchable: boolean } | null {

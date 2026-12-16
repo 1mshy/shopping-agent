@@ -3,6 +3,7 @@
 // defaulted; ranking is code; unknown is a value), and the bounds on how much runs at once.
 import { schema } from '@agentic-dasher/db';
 import { afterEach, describe, expect, it } from 'vitest';
+import { insertStore } from '../sweep/harness.ts';
 import { hits, SEC, World } from './harness.ts';
 
 const ENGINE = 'searxng:duckduckgo';
@@ -361,7 +362,9 @@ describe('what the record calls completed (fix round 1, finding 4)', () => {
 
   it('a directory shop whose search was skipped, where a read was made: attempted', async () => {
     const sources = await one({ read: { title: 'Widget Pro', sticker: 1_000 } }, (w) => {
-      w.directoryStores = [{ storeId: 3, host: 's.example.ca', marketPrefix: '' }];
+      // The directory's stores are rows: the read finds the same store.
+      const storeId = insertStore(w.db, { host: 's.example.ca' });
+      w.directoryStores = [{ storeId, host: 's.example.ca', marketPrefix: '' }];
       w.directoryAnswers.set('s.example.ca', { report: { state: 'skipped' } });
     });
     expect(store(sources)).toMatchObject({ attempted: true, completed: true, verified: 1 });

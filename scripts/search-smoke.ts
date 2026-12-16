@@ -1,7 +1,9 @@
 // One fast search from the command line (unit P2-6a2's live smoke), rules only: a temporary
 // database, the server's own composition root (the real fetcher, the Shopify Global Catalog on its
 // door, the directory, and the SearXNG instance SEARXNG_URL names; without it, no web search), and
-// the market given. Prints the grouped result and the coverage record, then deletes the database.
+// the market given. Prints the grouped result (per row: its condition, trust tier and headline
+// exclusions), the coverage record, and the progress log's length and whether its sequence is
+// 1..n with no gap; then deletes the database.
 // It contacts stores, the Catalog and the search engine: run it only when live requests are meant.
 //
 // Usage: SEARXNG_URL=http://localhost:8888 node scripts/search-smoke.ts "<name, link or barcode>" [country] [currency] [language]
@@ -75,7 +77,10 @@ try {
         host: row.host,
         price: money(row.price),
         stock: row.availability ?? '-',
+        condition: row.condition,
+        trust: row.trustTier ?? '-',
         relation: `${row.relation} (${row.decidedBy ?? 'no verdict'})`,
+        exclusions: row.exclusions.length > 0 ? row.exclusions.join(',') : '-',
         url: url(row.listingId),
       })),
     );
@@ -101,6 +106,11 @@ try {
       unverified: s.foundUnverified,
       verified: s.verified,
     })),
+  );
+  const events = runtime.search.events(started.searchRunId);
+  const gapless = events.every((e, i) => e.seq === i + 1);
+  console.info(
+    `events: ${events.length}, sequence 1..${events.length} ${gapless ? 'with no gap' : 'HAS A GAP'}, last: ${events.at(-1)?.event ?? 'none'}`,
   );
 } finally {
   await runtime.stop();

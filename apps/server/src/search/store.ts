@@ -1,11 +1,18 @@
-// The search path's own writes: the `search_run` row (saved first, S§2.9; ended exactly once) and
-// what a read at a shop leaves (store, listing, observation). Every write is one synchronous
+// This module's own writes: the `search_run` row (saved first, S§2.9; ended exactly once) and
+// what a read at a shop leaves (store, listing, observation). Each of them is one synchronous
 // BEGIN IMMEDIATE transaction that waits at most 250 ms for the lock (`briefly`, runs/tx.ts) and
-// throws RunStoreBusyError when it did not get it: none is ever held across an await.
+// throws RunStoreBusyError when it did not get it: none is ever held across an await. (Not every
+// write of the search path: the directory's fingerprint and the fetcher's pacing write on their
+// own terms, in Phase 1 code.)
 //
 // Catalog-derived data cannot reach these tables through here: a row is written only for a read
 // the shop answered with an observation (`saveRead`), from that read's own fields, and the result
 // stored is the ranked rows of those observations.
+//
+// A listing a watch follows (any role, a watch not archived: S§5.8) is the sweep's alone: a search
+// neither reads nor writes it (`followedListing`), and `saveRead` checks it again inside its own
+// transaction, since a watch may start following the listing while the read is in flight.
+import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { buildObservationRecord, type RankObservation } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import {
@@ -22,7 +29,14 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { briefly } from '../runs/tx.ts';
-import { seenOf, selectorOf } from '../sweep/rows.ts';
+import {
+  type ListingRow,
+  latestObservation,
+  type ObservationRow,
+  type StoreRow,
+  seenOf,
+  selectorOf,
+} from '../sweep/rows.ts';
 import { type EventLog, endAbandoned } from './events.ts';
 import type { SearchRunView, StoredResult } from './types.ts';
 
@@ -88,7 +102,13 @@ export function updateOpenRun(
   }
 }
 
-/** Ends a run: its row and its progress log's `end`, in one transaction. Throws when locked. */
+/**
+ * Ends a run: its row and its progress log's `end`, in one transaction. First with the events
+ * still pending; when those cannot be written for a reason other than a locked database, the
+ * `end` alone, numbered after the last event the database holds (as `endAbandoned` does), with
+ * the run's real status and coverage. Throws RunStoreBusyError when locked, or whatever error the
+ * second write met: the caller tries again.
+ */
 export function finishRun(
   db: Database,
   events: EventLog,
@@ -102,21 +122,30 @@ export function finishRun(
     readonly at: string;
   },
 ): void {
-  briefly(db, () => {
-    events.endInside(end.status, end.coverage);
-    db.orm
-      .update(run)
-      .set({
-        status: end.status,
-        ...(end.intent !== null ? { intent: end.intent } : {}),
-        coverage: end.coverage,
-        result: end.result,
-        endedAt: end.at,
-        ...(end.cancelRequestedAt !== null ? { cancelRequestedAt: end.cancelRequestedAt } : {}),
-      })
-      .where(and(eq(run.id, end.id), isNull(run.endedAt)))
-      .run();
-  });
+  const write = (alone: boolean) =>
+    briefly(db, () => {
+      events.endInside(end.status, end.coverage, { alone });
+      db.orm
+        .update(run)
+        .set({
+          status: end.status,
+          ...(end.intent !== null ? { intent: end.intent } : {}),
+          coverage: end.coverage,
+          result: end.result,
+          endedAt: end.at,
+          ...(end.cancelRequestedAt !== null ? { cancelRequestedAt: end.cancelRequestedAt } : {}),
+        })
+        .where(and(eq(run.id, end.id), isNull(run.endedAt)))
+        .run();
+    });
+  try {
+    write(false);
+    events.ended();
+  } catch (error) {
+    if (error instanceof RunStoreBusyError) throw error;
+    write(true);
+    events.ended({ alone: true });
+  }
 }
 
 /**
@@ -180,6 +209,62 @@ export function storefrontOf(link: string): { host: string; marketPrefix: string
   return { host: url.hostname.toLowerCase(), marketPrefix: marketPrefixOf(url.pathname) };
 }
 
+function storeOf(db: Database, link: string): StoreRow | undefined {
+  const { host, marketPrefix } = storefrontOf(link);
+  return db.orm
+    .select()
+    .from(schema.store)
+    .where(and(eq(schema.store.host, host), eq(schema.store.marketPrefix, marketPrefix)))
+    .get();
+}
+
+function listingOf(db: Database, storeId: number, link: string): ListingRow | undefined {
+  return db.orm
+    .select()
+    .from(schema.listing)
+    .where(and(eq(schema.listing.storeId, storeId), eq(schema.listing.urlCanonical, link)))
+    .get();
+}
+
+/**
+ * Whether a watch that is not archived links the listing, in any role (S§4.2: a watch's status
+ * is derived; active and paused alike). The same join the sweep makes for "every watch that
+ * follows the listing" when it confirms a page gone (sweep/check.ts).
+ */
+export function followedByWatch(db: Database, listingId: number): boolean {
+  const { watch, watchListing } = schema;
+  return (
+    db.orm
+      .select({ watchId: watchListing.watchId })
+      .from(watchListing)
+      .innerJoin(watch, eq(watch.id, watchListing.watchId))
+      .where(and(eq(watchListing.listingId, listingId), isNull(watch.archivedAt)))
+      .limit(1)
+      .get() !== undefined
+  );
+}
+
+/** A listing a watch follows, as its rows hold it, with the sweep's latest observation of it. */
+export interface FollowedListing {
+  readonly listing: ListingRow;
+  readonly store: StoreRow;
+  /** The listing's latest observation (sweep/rows.ts `latestObservation`); null: never read. */
+  readonly latest: ObservationRow | null;
+}
+
+function followedOf(db: Database, store: StoreRow, listing: ListingRow): FollowedListing | null {
+  if (!followedByWatch(db, listing.id)) return null;
+  return { listing, store, latest: latestObservation(db, listing.id) ?? null };
+}
+
+/** The listing at this link when a watch follows it; null otherwise. Reads only. */
+export function followedListing(db: Database, link: string): FollowedListing | null {
+  const s = storeOf(db, link);
+  if (s === undefined) return null;
+  const l = listingOf(db, s.id, link);
+  return l === undefined ? null : followedOf(db, s, l);
+}
+
 /**
  * What the read of a link sends besides its URL, from the rows a past read or watch left: the
  * store's hints, the listing's pinned variant (a listing's history is one variant's, S§5.2) and its
@@ -191,12 +276,7 @@ export function readHints(
 ): Pick<ReadRequest, 'store' | 'variant' | 'listingCurrency' | 'failedChecks' | 'listingSince'> & {
   readonly storeId: number | null;
 } {
-  const { host, marketPrefix } = storefrontOf(link);
-  const s = db.orm
-    .select()
-    .from(schema.store)
-    .where(and(eq(schema.store.host, host), eq(schema.store.marketPrefix, marketPrefix)))
-    .get();
+  const s = storeOf(db, link);
   if (s === undefined) return { store: null, variant: null, storeId: null };
   const base = ListingCurrency.safeParse(s.baseCurrency);
   const store = {
@@ -206,11 +286,7 @@ export function readHints(
     baseCurrency: base.success ? base.data : ('unknown' as const),
     locale: null,
   };
-  const l = db.orm
-    .select()
-    .from(schema.listing)
-    .where(and(eq(schema.listing.storeId, s.id), eq(schema.listing.urlCanonical, link)))
-    .get();
+  const l = listingOf(db, s.id, link);
   if (l === undefined) return { store, variant: null, storeId: s.id };
   return {
     store,
@@ -232,93 +308,44 @@ export interface SavedRead {
   readonly observation: RankObservation & {
     readonly sticker: number | null;
     readonly taxIncluded: boolean | null;
-    readonly readPath: ListingRead['method'];
-    readonly rung: ListingRead['rung'];
+    readonly readPath: ObservationRow['readPath'];
+    /** A read's rung; a followed listing's observation may come from any rung the sweep used. */
+    readonly rung: ObservationRow['rung'];
   };
 }
 
 export type SaveOutcome =
   | { readonly kind: 'saved'; readonly saved: SavedRead }
   /** The read makes no observation (S§2.10: a failed read writes none); nothing was written. */
-  | { readonly kind: 'refused'; readonly reason: 'variant_not_found' | 'not_a_record' };
+  | { readonly kind: 'refused'; readonly reason: 'variant_not_found' | 'not_a_record' }
+  /** A watch follows the listing now: the read is dropped and nothing was written. */
+  | { readonly kind: 'followed'; readonly followed: FollowedListing };
 
 /**
  * One read at a shop, written as the sweep writes one (S§5.8): the store if new (added after a
  * direct read, S§5.2), the listing if new, the observation (append-only), the fields a listing
  * adopts while unknown. A variant taken by default is pinned at a listing's first priced read and
  * refused on a listing that already has prices (S§5.2 "Pinned at the first read").
+ *
+ * It decides before it writes: what exists, whether a watch follows the listing, the default-
+ * variant rule and the observation record; a read that makes no observation writes nothing.
  */
 export function saveRead(db: Database, link: string, read: ListingRead, at: string): SaveOutcome {
   const { host, marketPrefix } = storefrontOf(link);
   return briefly(db, (): SaveOutcome => {
-    const trust = initialStoreTrust(db, host);
-    db.orm
-      .insert(schema.store)
-      .values({
-        host,
-        marketPrefix,
-        platform: 'unknown',
-        platformEvidence: null,
-        country: null,
-        baseCurrency: 'unknown',
-        markets: null,
-        shipsTo: null,
-        searchRoute: null,
-        readRoute: null,
-        identifiersOffered: null,
-        isShop: 'unknown',
-        trustTier: trust.tier,
-        trustReasons: trust.reasons,
-        source: 'read',
-        fingerprintedAt: null,
-        consecutiveErrors: 0,
-        lastOkAt: null,
-        lastErrorAt: null,
-        lastError: null,
-      })
-      .onConflictDoNothing()
-      .run();
-    const s = db.orm
-      .select()
-      .from(schema.store)
-      .where(and(eq(schema.store.host, host), eq(schema.store.marketPrefix, marketPrefix)))
-      .get();
-    if (s === undefined) throw new Error(`store ${host} was not written`);
-    const title = read.title?.trim().slice(0, 500) || link;
-    db.orm
-      .insert(schema.listing)
-      .values({
-        productId: null,
-        storeId: s.id,
-        channel: 'retail',
-        urlCanonical: link,
-        externalId: read.identifiers.externalId,
-        sku: read.identifiers.sku,
-        sellerId: null,
-        sellerKind: 'first_party',
-        condition: read.condition,
-        currency: 'unknown',
-        title,
-        variant: {},
-        trackable: true,
-        firstSeenAt: at,
-        lastSeenAt: at,
-        goneAt: null,
-        consecutiveErrors: 0,
-      })
-      .onConflictDoNothing()
-      .run();
-    const l = db.orm
-      .select()
-      .from(schema.listing)
-      .where(and(eq(schema.listing.storeId, s.id), eq(schema.listing.urlCanonical, link)))
-      .get();
-    if (l === undefined) throw new Error(`listing ${link} was not written`);
+    // 1. Decide, reading only.
+    const s0 = storeOf(db, link);
+    const l0 = s0 === undefined ? undefined : listingOf(db, s0.id, link);
+    if (s0 !== undefined && l0 !== undefined) {
+      const followed = followedOf(db, s0, l0);
+      if (followed !== null) return { kind: 'followed', followed };
+    }
     const history =
+      l0 !== undefined &&
       db.orm
         .select({ id: schema.priceObservation.id })
         .from(schema.priceObservation)
-        .where(eq(schema.priceObservation.listingId, l.id))
+        .where(eq(schema.priceObservation.listingId, l0.id))
         .orderBy(desc(schema.priceObservation.id))
         .limit(1)
         .get() !== undefined;
@@ -335,7 +362,7 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
               label: c.label,
               named: c.named,
             });
-      if (history || l.variantPin != null || !parsed?.success) {
+      if (history || l0?.variantPin != null || !parsed?.success) {
         return { kind: 'refused', reason: 'variant_not_found' };
       }
       pin = parsed.data;
@@ -343,6 +370,69 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
     const record = buildObservationRecord({ ...read, observedAt: at });
     if (!record.ok) return { kind: 'refused', reason: 'not_a_record' };
     const r = record.value;
+    const title = read.title?.trim().slice(0, 500) || link;
+
+    // 2. Write: the store and the listing if new, the observation, what the listing adopts.
+    let s = s0;
+    if (s === undefined) {
+      const trust = initialStoreTrust(db, host);
+      db.orm
+        .insert(schema.store)
+        .values({
+          host,
+          marketPrefix,
+          platform: 'unknown',
+          platformEvidence: null,
+          country: null,
+          baseCurrency: 'unknown',
+          markets: null,
+          shipsTo: null,
+          searchRoute: null,
+          readRoute: null,
+          identifiersOffered: null,
+          isShop: 'unknown',
+          trustTier: trust.tier,
+          trustReasons: trust.reasons,
+          source: 'read',
+          fingerprintedAt: null,
+          consecutiveErrors: 0,
+          lastOkAt: null,
+          lastErrorAt: null,
+          lastError: null,
+        })
+        .onConflictDoNothing()
+        .run();
+      s = storeOf(db, link);
+      if (s === undefined) throw new Error('the store was not written');
+    }
+    let l = l0;
+    if (l === undefined) {
+      db.orm
+        .insert(schema.listing)
+        .values({
+          productId: null,
+          storeId: s.id,
+          channel: 'retail',
+          urlCanonical: link,
+          externalId: read.identifiers.externalId,
+          sku: read.identifiers.sku,
+          sellerId: null,
+          sellerKind: 'first_party',
+          condition: read.condition,
+          currency: 'unknown',
+          title,
+          variant: {},
+          trackable: true,
+          firstSeenAt: at,
+          lastSeenAt: at,
+          goneAt: null,
+          consecutiveErrors: 0,
+        })
+        .onConflictDoNothing()
+        .run();
+      l = listingOf(db, s.id, link);
+      if (l === undefined) throw new Error('the listing was not written');
+    }
     const observationId = db.orm
       .insert(schema.priceObservation)
       .values({

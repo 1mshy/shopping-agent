@@ -1,6 +1,7 @@
 // Points 1, 9 and 10 of P2-6a2: the run is saved before anything else (S§2.9), a run that crashes
-// or whose process died says so, the search path's own writes wait at most 250 ms for the lock and
-// never hold a transaction across an await, and the progress log is one numbered sequence.
+// or whose process died says so, the search modules' own writes (store.ts, events.ts) wait at most
+// 250 ms for the lock and never hold a transaction across an await, and the progress log is one
+// numbered sequence.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDatabase, schema } from '@agentic-dasher/db';

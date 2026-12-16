@@ -28,7 +28,6 @@ import {
   MATCHER_VERSION,
   type MatchAsked,
   normaliseWatchInput,
-  pickCandidates,
   regionalListingUrl,
   specFingerprint,
 } from '@agentic-dasher/core';
@@ -944,8 +943,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       const isBlocked = blockedFor(w.id);
       const asked = linkWatchAskedOf(db, w.id) ?? askedOf(w);
       const specFp = specFingerprint(askedOf(w));
-      const moved = movedCandidatesOf(w.id).filter((m) => !isBlocked(m.url));
-      for (const c of capCandidates(moved, asked.name)) {
+      for (const c of capCandidates(movedCandidatesOf(w.id).filter((m) => !isBlocked(m.url)))) {
         linkCandidate(w, c, asked, specFp, nowIso);
       }
       lookupDone(w, attempts);
@@ -1069,7 +1067,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       // Read again: a listing confirmed gone while discovery ran is not linked back.
       const blockedNow = blockedFor(w.id);
       const kept = [...moved, ...candidates].filter((c) => !blockedNow(c?.url));
-      for (const c of capCandidates(kept, name ?? asked.name)) {
+      for (const c of capCandidates(kept)) {
         const role = linkCandidate(w, c, asked, specFp, nowIso);
         if (role === 'tracked') tracked++;
       }
@@ -1079,35 +1077,26 @@ export function createWatchService(deps: WatchServiceDeps) {
   }
 
   /**
-   * The candidate filter (S§5.3, packages/core `pickCandidates`): product-shaped links, at most 2
-   * per host and 25 hosts, the user's country first; within a rank, in the order the source gave.
-   * A candidate whose URL is not an http(s) link is dropped. `query` is what was asked (it decides
-   * whether a descriptive slug names the product). No market set: no candidate is kept.
+   * The candidate filter's caps (S§5.3): at most 2 links per host and 25 hosts, in the order the
+   * source gave. A candidate whose URL is not an http(s) link is dropped.
    */
   function capCandidates(
     candidates: readonly Candidate[],
-    query: string,
   ): { c: Candidate; url: URL; link: string }[] {
-    const market = deps.market();
-    if (market === null) return [];
-    const picked = pickCandidates({
-      hits: candidates.map((c) => ({
-        url: typeof c?.url === 'string' ? c.url : '',
-        title: '',
-        snippet: '',
-        engine: 'store_search',
-      })),
-      query,
-      market,
-      limits: { hosts: MAX_CANDIDATE_HOSTS, linksPerHost: MAX_LINKS_PER_HOST },
-    });
+    const perHost = new Map<string, number>();
     const out: { c: Candidate; url: URL; link: string }[] = [];
-    for (const store of picked.stores) {
-      for (const l of store.links) {
-        const c = candidates[l.hit];
-        const url = URL.parse(l.url);
-        if (c !== undefined && url !== null) out.push({ c, url, link: l.url });
-      }
+    for (const c of candidates) {
+      if (typeof c?.url !== 'string') continue;
+      const n = normaliseWatchInput(c.url);
+      if (!n.ok || n.kind !== 'product') continue;
+      const url = URL.parse(n.value);
+      if (url === null) continue;
+      const host = url.hostname.toLowerCase();
+      const seen = perHost.get(host) ?? 0;
+      if (seen === 0 && perHost.size >= MAX_CANDIDATE_HOSTS) continue;
+      if (seen >= MAX_LINKS_PER_HOST) continue;
+      perHost.set(host, seen + 1);
+      out.push({ c, url, link: n.value });
     }
     return out;
   }
