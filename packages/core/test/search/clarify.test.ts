@@ -6,6 +6,7 @@ import {
   type ClarifyDecision,
   type ClarifyInput,
   clarifyChip,
+  type RankIntent,
   type RankListing,
   rankResult,
 } from '../../src/index.ts';
@@ -690,4 +691,116 @@ describe('review round 5: a malformed intent is a refusal, never a throw (C3)', 
       expect(d).toMatchObject({ ask: false, reason: 'invalid_intent' });
     });
   }
+});
+
+describe('review round 6: the chip reads what rankResult placed, and refuses what it refuses', () => {
+  const at = (price: number, storeId: number, storage: string, overrides: ListingOverrides = {}) =>
+    withOptions(price, { Storage: storage }, { storeId, ...overrides });
+  function run(listings: readonly RankListing[], intent: unknown = INTENT) {
+    const ranked = rankResult({ intent: INTENT, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    return {
+      ranked: ranked.value,
+      chip: clarifyChip({
+        intent: intent as ClarifyInput['intent'],
+        listings,
+        result: ranked.value,
+      }),
+    };
+  }
+
+  it('never reads a malformed copy that shares a valid listing’s id (it was left out)', () => {
+    const good = at(100, 1, 'a');
+    const { observation: _dropped, ...rest } = { ...good, storeId: 'x' };
+    const copy = rest as unknown as RankListing;
+    const { ranked, chip } = run([good, copy]);
+    expect(ranked.leftOut).toEqual({ count: 1, reason: 'no_usable_listing_id' });
+    expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('a left-out copy does not change the answer: four variants ask, with or without it', () => {
+    const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
+    const four = [
+      at(100, 1, 'a', variant),
+      at(100, 2, 'a', variant),
+      at(130, 3, 'b', variant),
+      at(130, 4, 'b', variant),
+    ];
+    const first = four[0] as RankListing;
+    const copy = {
+      ...first,
+      storeId: 'bad',
+      options: { Storage: 'c' },
+      observation: { ...first.observation, effective: 1_000 },
+    } as unknown as RankListing;
+    const keys = (d: ClarifyDecision) => (d.ask ? d.chip.options.map((o) => o.key) : d.reason);
+    expect(keys(run(four).chip)).toEqual(['a', 'b']);
+    const withCopy = run([...four, copy]);
+    expect(withCopy.ranked.leftOut).toEqual({ count: 1, reason: 'no_usable_listing_id' });
+    expect(keys(withCopy.chip)).toEqual(['a', 'b']);
+  });
+
+  it('takes an outlier from the row’s exclusions, though the row sits apart for its budget', () => {
+    // c at 27 is an outlier (agree 0, four stores above) and over the budget of 20, which is the
+    // reason it sits apart: still never a candidate.
+    const intent = { ...INTENT, budget: { amountMinor: 20, currency: 'CAD' as const } };
+    const listings = [
+      at(100, 2, 'a'),
+      at(100, 3, 'a'),
+      at(120, 4, 'b'),
+      at(120, 5, 'b'),
+      at(27, 1, 'c'),
+    ];
+    const ranked = rankResult({ intent, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    const c = ranked.value.apart.find((r) => r.listingId === listings[4]?.listingId);
+    expect(c).toMatchObject({ apart: 'over_budget', exclusions: ['over_budget', 'outlier'] });
+    const d = clarifyChip({ intent, listings, result: ranked.value });
+    expect(d.ask && d.chip.options.map((o) => o.key)).toEqual(['a', 'b']);
+  });
+
+  const good = [at(100, 1, 'a'), at(100, 2, 'a'), at(130, 3, 'b'), at(130, 4, 'b')];
+  for (const [name, intent] of [
+    ['location null', { ...INTENT, location: null }],
+    ['a location that is not an object', { ...INTENT, location: 'CA' }],
+    ['a location without a country', { ...INTENT, location: { postalCode: null } }],
+    ['conditions null', { ...INTENT, conditions: null }],
+    ['a condition outside its vocabulary', { ...INTENT, conditions: ['mint'] }],
+    ['a budget that is not money', { ...INTENT, budget: 1_000 }],
+    [
+      'a budget in another currency',
+      { ...INTENT, budget: { amountMinor: 1_000, currency: 'USD' } },
+    ],
+  ] as const) {
+    it(`refuses an intent with ${name}, as rankResult does`, () => {
+      expect(rankResult({ intent: intent as unknown as RankIntent, listings: good })).toMatchObject(
+        {
+          ok: false,
+          refusal: { code: 'invalid_intent' },
+        },
+      );
+      expect(run(good, intent).chip).toMatchObject({ ask: false, reason: 'invalid_intent' });
+    });
+  }
+
+  it('takes an intent of only its currency and must-haves, as its type allows', () => {
+    const d = run(good, { currency: 'CAD', mustHave: [] }).chip;
+    expect(d.ask).toBe(true);
+  });
+
+  it('refuses an input that is not one, never throws', () => {
+    const ranked = rankResult({ intent: INTENT, listings: good });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    for (const input of [
+      null,
+      { intent: INTENT, listings: null, result: ranked.value },
+      { intent: INTENT, listings: good, result: null },
+      { intent: INTENT, listings: good, result: { groups: null, apart: [] } },
+    ]) {
+      expect(clarifyChip(input as unknown as ClarifyInput)).toMatchObject({
+        ask: false,
+        reason: 'invalid_input',
+      });
+    }
+  });
 });

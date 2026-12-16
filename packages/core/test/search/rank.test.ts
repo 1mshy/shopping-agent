@@ -1625,3 +1625,18 @@ describe('review round 5: a malformed intent is a refusal, never a throw (C3)', 
     }
   });
 });
+
+describe('review round 6: an input that is not one is refused, never thrown', () => {
+  it('refuses a null input and listings that are not a list with invalid_input', () => {
+    for (const input of [
+      null,
+      undefined,
+      { intent: INTENT },
+      { intent: INTENT, listings: null },
+      { intent: INTENT, listings: 'a listing' },
+    ]) {
+      const r = rankResult(input as unknown as RankInput);
+      expect(r.ok ? null : r.refusal.code).toBe('invalid_input');
+    }
+  });
+});
