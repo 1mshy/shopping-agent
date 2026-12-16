@@ -49,7 +49,8 @@ export interface InterpretRequest {
   /** The run's deadline, epoch milliseconds. */
   readonly deadline: number;
 }
-export type Interpret = (request: InterpretRequest) => Promise<PlannerOutput>;
+/** Null (P2-6c): the step is absent for this run (it failed, and said so in its own log record). */
+export type Interpret = (request: InterpretRequest) => Promise<PlannerOutput | null>;
 
 /** One listing the code tiers left `unknown`, as the judge (model call 2) sees it: page text. */
 export interface JudgeListing {
@@ -66,10 +67,21 @@ export interface JudgeRequest {
   readonly signal: AbortSignal;
   readonly deadline: number;
 }
-/** A relation per listing id it judged; anything else it returns is ignored. Never a figure. */
-export type Judge = (
-  request: JudgeRequest,
-) => Promise<readonly { readonly listingId: number; readonly relation: MatchRelation }[]>;
+/**
+ * A relation per listing id it judged; anything else it returns is ignored. Never a figure.
+ * `decidedBy` (P2-6c): `person` for a person's override the verdict cache holds, which the judge
+ * returns in place of a model verdict; `model` when absent. Null: the step is absent for this run
+ * (nothing was judged; what tiers 1-2 left undecided stays unconfirmed, and the result is rules
+ * only).
+ */
+export type Judge = (request: JudgeRequest) => Promise<
+  | readonly {
+      readonly listingId: number;
+      readonly relation: MatchRelation;
+      readonly decidedBy?: 'model' | 'person';
+    }[]
+  | null
+>;
 
 /** The summary step: model text segments, the values in them filled by code (S§5.6 step 7). */
 export interface SummariseRequest {
@@ -77,18 +89,42 @@ export interface SummariseRequest {
   readonly signal: AbortSignal;
   readonly deadline: number;
 }
-export type Summarise = (request: SummariseRequest) => Promise<readonly SummarySegment[]>;
+/** Null (P2-6c): no summary for this run. */
+export type Summarise = (request: SummariseRequest) => Promise<readonly SummarySegment[] | null>;
 
 /**
- * The model steps (P2-6c). Each is optional and absent in this unit: without `interpret` a name
- * takes the rules of `intent.ts`; without `judge` what tiers 1-2 cannot decide stays `unknown`
- * (shown unconfirmed); without `summarise` there is no summary block.
+ * The model steps (P2-6c). Each is optional: without `interpret` a name takes the rules of
+ * `intent.ts`; without `judge` what tiers 1-2 cannot decide stays `unknown` (shown unconfirmed);
+ * without `summarise` there is no summary block.
  */
 export interface ModelSteps {
   readonly interpret?: Interpret;
   readonly judge?: Judge;
   readonly summarise?: Summarise;
 }
+
+/** P2-6c: what the model steps of one search are told about it when it starts running. */
+export interface ModelSearch {
+  readonly searchRunId: number;
+  readonly profileId: number;
+  /** Aborts when the search is cancelled (the cancel door, or shutdown); not at its deadline. */
+  readonly cancelled: AbortSignal;
+  /** The search's deadline, epoch milliseconds. */
+  readonly deadline: number;
+}
+
+/** P2-6c: the model steps of one search, with the hook that ends the search's model run. */
+export interface SearchModelSteps extends ModelSteps {
+  /**
+   * Called once, when the pipeline has returned (or thrown), before the search's end is written:
+   * waits for any model call still in flight and ends the model run (if one started) with the
+   * search's status. Never rejects.
+   */
+  readonly end?: (status: 'completed' | 'cancelled' | 'failed') => Promise<void>;
+}
+
+/** P2-6c: builds the model steps of one search; the composition root injects it. */
+export type ModelStepsFor = (search: ModelSearch) => SearchModelSteps;
 
 /** A store the directory can search (S§5.2 "Search inside a known shop"). */
 export interface DirectoryStore {
@@ -160,6 +196,11 @@ export interface SearchServiceDeps {
   readonly readListing?: ReadListingFn;
   readonly endpointReaders?: readonly EndpointReader[];
   readonly models?: ModelSteps;
+  /**
+   * P2-6c: the model steps per search (search/model). When given, each run takes the steps it
+   * returns instead of `models`; a throw leaves that run with `models`.
+   */
+  readonly modelsFor?: ModelStepsFor;
   readonly limits?: {
     readonly deadlineMs?: number;
     readonly maxSearches?: number;

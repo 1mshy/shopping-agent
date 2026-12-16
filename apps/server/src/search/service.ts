@@ -41,6 +41,7 @@ import {
   MAX_SEARCHES_AT_ONCE,
   READS_PER_SEARCH_AT_ONCE,
   SEARCH_DEADLINE_MS,
+  type SearchModelSteps,
   type SearchRunView,
   type SearchService,
   type SearchServiceDeps,
@@ -76,6 +77,8 @@ interface Live {
   readonly intent: SearchIntent | null;
   readonly events: EventLog;
   deadline: Deadline | null;
+  /** P2-6c: fires on a cancel only (not at the deadline), for the run's model steps. */
+  readonly modelCancel: AbortController;
   cancelAt: string | null;
   /** The end, once it is decided (written, or waiting to be). */
   ending: Ending | null;
@@ -248,21 +251,68 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
     }
     const deadline = createDeadline(now, timers, deadlineMs);
     run.deadline = deadline;
+    const models = modelsOf(run, deadline);
     let written = false;
     try {
-      const outcome = await runPipeline(pipeline, {
-        id: run.id,
-        market: run.market,
-        input: run.input,
-        intent: run.intent,
-        deadline,
-        fetcher: guardFetcher(deps.fetcher, deadline),
-        events: run.events,
-      });
+      let outcome: RunOutcome | null = null;
+      try {
+        outcome = await runPipeline(pipeline, {
+          id: run.id,
+          market: run.market,
+          input: run.input,
+          intent: run.intent,
+          deadline,
+          fetcher: guardFetcher(deps.fetcher, deadline),
+          events: run.events,
+          ...(models === null ? {} : { models }),
+        });
+      } finally {
+        // P2-6c: the model run ends before the search's end is written (it waits for a call
+        // still in flight, which the cancel or the deadline cuts short).
+        await endModels(run, models, outcome === null ? 'failed' : (outcome as RunOutcome).status);
+      }
       written = await end(run, outcome);
     } finally {
       deadline.dispose();
       landed(run, written, true);
+    }
+  }
+
+  /** P2-6c: this run's model steps, or null for the service's `models`. Never throws. */
+  function modelsOf(run: Live, deadline: Deadline): SearchModelSteps | null {
+    if (deps.modelsFor === undefined) return null;
+    try {
+      return deps.modelsFor({
+        searchRunId: run.id,
+        profileId: run.profileId,
+        cancelled: run.modelCancel.signal,
+        deadline: deadline.at,
+      });
+    } catch (error) {
+      log({
+        level: 'warn',
+        event: 'models_unavailable',
+        searchRunId: run.id,
+        error: errorName(error),
+      });
+      return null;
+    }
+  }
+
+  async function endModels(
+    run: Live,
+    models: SearchModelSteps | null,
+    status: RunOutcome['status'],
+  ): Promise<void> {
+    try {
+      await models?.end?.(status);
+    } catch (error) {
+      log({
+        level: 'warn',
+        event: 'models_end_failed',
+        searchRunId: run.id,
+        error: errorName(error),
+      });
     }
   }
 
@@ -290,6 +340,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
     }
     // Not launched yet (the same tick as `start`): `launch` sees `cancelAt` and asks nothing.
     if (run.deadline === null) return { ok: true, status: 'cancelled' };
+    run.modelCancel.abort();
     run.deadline.cancel();
     return { ok: true, status: 'running' };
   }
@@ -418,6 +469,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         intent,
         events,
         deadline: null,
+        modelCancel: new AbortController(),
         cancelAt: null,
         ending: null,
         wake: null,

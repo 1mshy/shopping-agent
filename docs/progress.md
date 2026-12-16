@@ -1,3 +1,7 @@
+### 2026-12-16 · Model steps of the fast search (P2-6c)
+
+S§5.6 gains a "Model steps" paragraph: one `fast_search` run per search with its budgets (6 turns, 30,000 input tokens, USD 0.03 where prices are in US dollars, 20 s a call, the search's deadline), the roles and effort levels, one judge batch of at most 15 listings a search (§5.4 allows three; the orchestrator's ruling), the verdict cache read first, the summary's placeholders, and every step failing to "absent". Why: the spec left these open, and this unit is the first to send a model call through the harness.
+
 # Progress log
 
 Per phase: what shipped, measured numbers with sample sizes, and deviations from the spec with reasons (plan, cross-cutting tracks). The newest entry goes at the top of its phase.

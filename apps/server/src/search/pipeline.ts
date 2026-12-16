@@ -149,6 +149,8 @@ export interface RunInput {
   /** The run's guarded fetcher (deadline.ts `guardFetcher`). */
   readonly fetcher: Fetcher;
   readonly events: EventLog;
+  /** P2-6c: this run's own model steps (service.ts `modelsFor`), in place of `deps.models`. */
+  readonly models?: ModelSteps;
 }
 
 export interface RunOutcome {
@@ -275,6 +277,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
   const { db, now, log } = deps;
   const { id, market, deadline, events, fetcher } = run;
   const searchRunId = id;
+  const models = run.models ?? deps.models;
   const cutNow = () => deadline.cut() !== null;
 
   // The coverage record, fed as things happen (packages/core search/coverage.ts).
@@ -539,19 +542,20 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         decision.path === 'deterministic' && decision.input.kind === 'gtin' ? decision.input : null;
       const text = barcode?.name ?? (decision.path === 'interpret' ? decision.name : '');
       const gtin = barcode?.gtin ?? null;
-      const interpret = decision.path === 'interpret' ? deps.models.interpret : undefined;
+      const interpret = decision.path === 'interpret' ? models.interpret : undefined;
       if (interpret !== undefined && !cutNow()) {
         try {
           const answer = await deadline.race(
             interpret({ text, market, signal: deadline.signal, deadline: deadline.at }),
           );
-          const answered = answer === CUT ? null : plannedIntent(answer, market);
+          // Null: the step is absent for this run and logged its own record (P2-6c).
+          const answered = answer === CUT || answer === null ? null : plannedIntent(answer, market);
           if (answered !== null) {
             intent = answered.intent;
             planQueries = answered.queries;
             query = answered.intent.name;
             queries = webQueries(query, market);
-          } else if (answer !== CUT) {
+          } else if (answer !== CUT && answer !== null) {
             log({ level: 'warn', event: 'interpret_refused', searchRunId });
           }
         } catch (error) {
@@ -869,7 +873,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     );
     const verdicts = new Map<
       number,
-      { relation: MatchRelation; decidedBy: 'identifier' | 'rules' | 'model' }
+      { relation: MatchRelation; decidedBy: 'identifier' | 'rules' | 'model' | 'person' }
     >();
     for (const e of read) {
       const d = decideMatch({
@@ -886,7 +890,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       verdicts.set(e.saved.listingId, { relation: d.relation, decidedBy: d.decidedBy });
     }
     let rulesOnly = true;
-    const judge = deps.models.judge;
+    const judge = models.judge;
     const undecided = read.filter((e) => verdicts.get(e.saved.listingId)?.relation === 'unknown');
     if (judge !== undefined && reason === null && undecided.length > 0) {
       try {
@@ -905,14 +909,17 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
             deadline: deadline.at,
           }),
         );
-        if (answer !== CUT) {
+        // Null: the step is absent for this run (P2-6c), and the result stays rules only.
+        if (answer !== CUT && answer !== null) {
           rulesOnly = false;
           for (const v of answer) {
             if (
               verdicts.get(v.listingId)?.relation === 'unknown' &&
               MATCH_RELATIONS.includes(v.relation)
             ) {
-              verdicts.set(v.listingId, { relation: v.relation, decidedBy: 'model' });
+              // A person's override from the verdict cache keeps its decider (P2-6c).
+              const decidedBy = v.decidedBy === 'person' ? 'person' : 'model';
+              verdicts.set(v.listingId, { relation: v.relation, decidedBy });
             }
           }
         }
@@ -956,13 +963,17 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         shareAtOrBelow90dBp: null,
       });
     }
-    const summarise = deps.models.summarise;
+    const summarise = models.summarise;
     if (summarise !== undefined && deadline.cut() === null) {
       try {
         const segments = await deadline.race(
           summarise({ result, signal: deadline.signal, deadline: deadline.at }),
         );
-        const block = { type: 'summary' as const, segments: segments === CUT ? [] : [...segments] };
+        // Null (P2-6c), like a cut: no segments, so the block does not validate and is not shown.
+        const block = {
+          type: 'summary' as const,
+          segments: segments === CUT || segments === null ? [] : [...segments],
+        };
         if (StreamBlock.safeParse(block).success && valuesOfResult(block.segments, result)) {
           events.block(block);
         }
