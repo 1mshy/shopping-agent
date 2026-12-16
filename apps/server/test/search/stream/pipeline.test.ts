@@ -2,10 +2,11 @@
 // to `cut` before the end (S§5.6); the clarifying chip (S§5.4) is a `clarify` block before the
 // coverage block and is kept in the stored result; a refined search runs a ready intent with no
 // interpret step.
+
+import { clarifyChip, type RankListing, rankResult } from '@agentic-dasher/core';
 import { schema } from '@agentic-dasher/db';
 import type { StreamBlock } from '@agentic-dasher/shared';
 import { ClarifyRecord, foldStream, SearchIntent } from '@agentic-dasher/shared';
-import { clarifyChip, type RankListing, rankResult } from '@agentic-dasher/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clarifyRecord, offerableIn } from '../../../src/search/pipeline.ts';
 import type { SearchLogRecord, StoredResult } from '../../../src/search/types.ts';

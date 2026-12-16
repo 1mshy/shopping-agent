@@ -214,7 +214,9 @@ describe('a stream on a run this process does not hold', () => {
     expect(said).toContain('GET /api/search/:id');
     expect(open()).toBe(0);
     expect(w.timers.size).toBe(timers);
-    expect((await connect(app, log.id)).res.status).toBe(200);
+    // The slot is free again, and the run's newest row is now 80 s old: the reconnect is a 204, so
+    // a browser stops (P2-F5 item 2; it was a 200 that streamed for another 80 s).
+    expect((await connect(app, log.id)).res.status).toBe(204);
   });
 
   it('counts the 80 s from the last row it sent, not from when it opened', async () => {

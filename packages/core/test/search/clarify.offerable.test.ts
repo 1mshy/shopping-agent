@@ -80,7 +80,10 @@ describe('clarifyChip with `offerable` (P2-F5 item 1)', () => {
   });
 
   it('does not ask when no value is offerable for its values: options_too_long', () => {
-    const listings = [...two(1_000, { Storage: '1 TB (€)' }), ...two(2_000, { Storage: '2 TB (€)' })];
+    const listings = [
+      ...two(1_000, { Storage: '1 TB (€)' }),
+      ...two(2_000, { Storage: '2 TB (€)' }),
+    ];
     expect(decide(listings, refine)).toEqual({ ask: false, reason: 'options_too_long' });
   });
 
@@ -141,10 +144,10 @@ describe('clarifyChip with no `offerable` is main’s (differential)', () => {
         listing(pick(rand, PRICES), {
           options,
           verdict: {
-            relation: rand(6) === 0 ? 'substitute' : pick(rand, ['exact', 'variant'] as const),
+            relation: rand(6) === 0 ? 'other_model' : pick(rand, ['exact', 'variant'] as const),
             decidedBy: 'rules',
           },
-          condition: rand(6) === 0 ? 'used' : pick(rand, ['new', 'unknown'] as const),
+          condition: rand(6) === 0 ? 'used_good' : pick(rand, ['new', 'unknown'] as const),
           ...(rand(12) === 0 ? { trustTier: 'blocked' as const } : {}),
         }),
       );
@@ -160,7 +163,11 @@ describe('clarifyChip with no `offerable` is main’s (differential)', () => {
       const mustHave = rand(4) === 0 ? [{ attribute: 'storage', value: '256 GB' }] : [];
       const ranked = rankResult({ intent: { ...INTENT, mustHave }, listings });
       if (!ranked.ok) throw new Error(ranked.refusal.code);
-      const input = { intent: { currency: INTENT.currency, mustHave }, listings, result: ranked.value };
+      const input = {
+        intent: { currency: INTENT.currency, mustHave },
+        listings,
+        result: ranked.value,
+      };
       const main = mainChip(input);
       expect(clarifyChip(input)).toEqual(main);
       expect(clarifyChip({ ...input, offerable: () => 'ok' })).toEqual(main);

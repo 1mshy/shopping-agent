@@ -1,8 +1,7 @@
-// P2-F5, the follow-ups of PR 76's stream (S§5.6 "Progress stream"): a closed stream's undrained
-// connection is destroyed after `stallMs` (item 3, real sockets); the stream's waits read a
-// monotonic clock, not the wall clock (item 4); a slow client that does read is never dropped
-// (item 5). Item 2 (a 204 at open for a run nobody holds) is not here: it needs the newest row's
-// stamp, which only events.ts may read.
+// P2-F5, the follow-ups of PR 76's stream (S§5.6 "Progress stream"): a run nobody holds and nobody
+// has written for `idleMs` answers 204 at open (item 2); a closed stream's undrained connection is
+// destroyed after `stallMs` (item 3, real sockets); the stream's waits read a monotonic clock, not
+// the wall clock (item 4); a slow client that does read is never dropped (item 5).
 import { type ClientRequest, get, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { DEFAULT_PROFILE_ID, schema } from '@agentic-dasher/db';
@@ -11,12 +10,36 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSearchRoutes } from '../../../src/search/routes.ts';
 import { STREAM_LIMITS, type StreamLimits } from '../../../src/search/stream/stream.ts';
 import type { SearchService } from '../../../src/search/types.ts';
-import { SEC, T0, World } from '../harness.ts';
+import { hits, SEC, T0, World } from '../harness.ts';
 import { Log, received, table } from './log.ts';
 import { readAll, SseReader } from './sse.ts';
 
 const MIN = 60 * SEC;
+const ENGINE = 'searxng:duckduckgo';
+const page = (host: string) => `https://${host}.example.ca/products/widget-pro`;
 type Limits = Partial<StreamLimits> & { readonly streamsPerProfile?: number };
+
+/** The service with its subscriptions counted. */
+function counted(base: SearchService): { svc: SearchService; open: () => number } {
+  let subscribed = 0;
+  const svc: SearchService = {
+    ...base,
+    subscribe(id, listener) {
+      const s = base.subscribe(id, listener);
+      subscribed += 1;
+      let gone = false;
+      return {
+        live: s.live,
+        unsubscribe() {
+          if (!gone) subscribed -= 1;
+          gone = true;
+          s.unsubscribe();
+        },
+      };
+    },
+  };
+  return { svc, open: () => subscribed };
+}
 
 /** The routes on the world's fake time; `now` (the wall clock) may be stepped apart from it. */
 function routes(w: World, svc: SearchService, limits: Limits = {}, now = w.clock.now) {
@@ -36,6 +59,102 @@ async function connect(app: ReturnType<typeof createSearchRoutes>, id: number, a
   const res = await app.request(`/search/${id}/events`, { headers });
   return { res, reader: new SseReader(res.status === 200 ? res.body : new Response('').body) };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Item 2: a run nobody holds, with no `end`, whose newest row (or creation) is older than idleMs.
+
+describe('item 2: a run nobody holds and nobody has written for idleMs', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('answers 204 on every open, whatever the cursor, and takes no slot', async () => {
+    w = new World();
+    const { svc, open } = counted(w.build());
+    // Left `running` by a process that died; its last row 10 minutes old.
+    const log = new Log(w);
+    log.blocks(2);
+    await w.advance(10 * MIN);
+    const app = routes(w, svc, { streamsPerProfile: 1 });
+    for (const after of [undefined, 0, 1, 2, 9]) {
+      const { res } = await connect(app, log.id, after);
+      expect(res.status).toBe(204);
+      expect(await res.text()).toBe('');
+    }
+    const head = await app.request(`/search/${log.id}/events`, { method: 'HEAD' });
+    expect(head.status).toBe(204);
+    expect(open()).toBe(0);
+    // No slot was taken: the one slot still opens a stream on a run written now.
+    const fresh = new Log(w);
+    fresh.blocks(1);
+    expect((await connect(app, fresh.id)).res.status).toBe(200);
+  });
+
+  it('answers 204 on a run with no row whose creation is idleMs old, and 200 just before', async () => {
+    w = new World();
+    const svc = w.build();
+    const log = new Log(w);
+    await w.advance(STREAM_LIMITS.idleMs - 1);
+    const before = await connect(routes(w, svc), log.id);
+    expect(before.res.status).toBe(200);
+    await before.reader.cancel();
+    await w.advance(1);
+    expect((await connect(routes(w, svc), log.id)).res.status).toBe(204);
+  });
+
+  it('streams as today when its newest row was written 5 s ago', async () => {
+    w = new World();
+    const svc = w.build();
+    const log = new Log(w);
+    log.blocks(2);
+    await w.advance(10 * MIN);
+    log.blocks(1, 2);
+    await w.advance(5 * SEC);
+    const { res, reader } = await connect(routes(w, svc), log.id);
+    expect(res.status).toBe(200);
+    for (let i = 0; i < 6; i++) await reader.next(5);
+    expect(received(reader)).toEqual(table(w, log.id));
+    expect(reader.done).toBe(false);
+  });
+
+  it('streams a run queued in this process with no row for 5 minutes', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+    w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
+    const svc = w.build({ limits: { maxSearches: 1, deadlineMs: 10 * MIN } });
+    if (!svc.start({ input: 'Widget Pro' }).ok) throw new Error('not started');
+    const second = svc.start({ input: 'Widget Pro' });
+    if (!second.ok) throw new Error('not started');
+    expect(second.status).toBe('queued');
+    await w.advance(5 * MIN);
+    expect(w.events(second.searchRunId)).toEqual([]);
+    const { res, reader } = await connect(routes(w, svc), second.searchRunId);
+    expect(res.status).toBe(200);
+    await reader.next(5);
+    expect(reader.done).toBe(false);
+  });
+
+  it('answers 204 to the reconnect after the idle close, so a browser stops', async () => {
+    w = new World();
+    const svc = w.build();
+    const log = new Log(w);
+    log.blocks(1);
+    const app = routes(w, svc);
+    const { reader } = await connect(app, log.id);
+    await readAll(reader, (ms) => w.advance(ms), { rounds: 100 });
+    expect(reader.comments().at(-1)).toMatch(/not running/);
+    expect((await connect(app, log.id, 1)).res.status).toBe(204);
+  });
+
+  it('compares the stored stamps with the wall clock: a wall clock an hour behind streams', async () => {
+    w = new World();
+    const svc = w.build();
+    const log = new Log(w);
+    log.blocks(1);
+    await w.advance(10 * MIN);
+    const app = routes(w, svc, {}, () => w.clock.now() - 60 * MIN);
+    expect((await connect(app, log.id)).res.status).toBe(200);
+  });
+});
 
 // ---------------------------------------------------------------------------------------------
 // Item 4: the stream's own waits read the monotonic clock, never the wall clock.
@@ -204,6 +323,8 @@ describe('item 3: a closed stream whose client stops reading, on real sockets', 
       const app = createSearchRoutes({
         db: w.db,
         search: svc,
+        // The rows are stamped T0: a wall clock at T0, so the open does not take the run as dead.
+        now: () => Date.parse(T0),
         // No heartbeat while the test runs: only the closed stream's own bound can act. Ended, the
         // whole log fits the pace, so the stream reads to its `end` and closes with it queued.
         limits: {

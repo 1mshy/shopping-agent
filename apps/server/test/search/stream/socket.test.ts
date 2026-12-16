@@ -77,6 +77,9 @@ describe('a client that takes nothing, on real sockets', () => {
     const app = createSearchRoutes({
       db: w.db,
       search: svc,
+      // The rows are stamped T0, and nobody holds the run: a wall clock at T0, so the open does not
+      // answer 204 for a run nobody has written for 80 s (P2-F5 item 2).
+      now: () => Date.parse(T0),
       limits: { stallMs: 300, heartbeatMs: 100 },
     });
     const s = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }) as Server;

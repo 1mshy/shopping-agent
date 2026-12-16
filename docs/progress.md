@@ -20,7 +20,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ### 2026-12-16 · Follow-ups of PRs 75 and 76 (P2-F5, open)
 
-- **Spec moved with P2-F5 (S§5.6 events paragraph, S§5.7 "Endpoint service"; the orchestrator's rulings, open to the owner):** a closed stream whose response has not finished a minute later has its connection destroyed; the stream's waits read a monotonic clock; a client that takes something between two heartbeats is not dropped; the probe part of a response keeps the code's own words for a figure's source, the failure reason and a difference's field (not the key itself) and scrubs every other string. Not built here: the chip's one decision over offerable options (item 1) and the 204 for a run nobody holds and nobody wrote for 80 s (item 2), both stopped and reported.
+- **Spec moved with P2-F5 (S§5.6 events paragraph, S§5.7 "Endpoint service"; the orchestrator's rulings, open to the owner):** a closed stream whose response has not finished a minute later has its connection destroyed; the stream's waits read a monotonic clock; a client that takes something between two heartbeats is not dropped; the probe part of a response keeps the code's own words for a figure's source, the failure reason and a difference's field (not the key itself) and scrubs every other string, step names included; the chip decides once, over the options a refine can take (`not_refinable` when none of the attribute's could be, `options_too_long` when fewer than two can, else the spread and step of those); a run nobody here holds, with no `end` and nothing written for 80 s, is a 204 at open.
 
 ### 2026-12-16 · Spec edits of the endpoint service's fix rounds (PR 75, open)
 

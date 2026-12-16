@@ -10,7 +10,9 @@
 //   POST /search/:id/refine    a new run: the stored intent plus an option the chip offered
 //                                                            201 | 400 | 404 | 409 | 503
 //   GET  /search/:id/events    the progress stream (stream/stream.ts)  200 | 204 | 400 | 404 | 429
-//                              (204: the cursor is at or past the run's stored `end`; a HEAD
+//                              (204: the cursor is at or past the run's stored `end`, or the run
+//                              is held by no process here, has no `end`, and its newest row, else
+//                              its creation, is `idleMs` or more old by the wall clock; a HEAD
 //                              answers the same status and headers and opens no stream)
 //
 // A stream that has closed (its `end`, the idle close, a stop) while its client is not reading
@@ -57,7 +59,7 @@ export interface SearchRoutesDeps {
   /** The profile of the request's session; v1 has one (S§1.2). */
   readonly profileId?: (c: Context) => number;
   readonly timers?: Timers;
-  /** The wall clock, epoch ms; the streams' waits do not read it (they read `monotonic`). */
+  /** The wall clock, epoch ms: compared with stored stamps at open; the streams' waits do not read it. */
   readonly now?: () => number;
   /** A monotonic clock, ms (`performance.now` by default): the streams' waits read it. */
   readonly monotonic?: () => number;
@@ -112,7 +114,9 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
   const run = schema.searchRun;
   const profileOf = deps.profileId ?? (() => DEFAULT_PROFILE_ID);
   const timers = deps.timers ?? nodeTimers;
+  const now = deps.now ?? Date.now;
   const monotonic = deps.monotonic ?? (() => performance.now());
+  const idleMs = deps.limits?.idleMs ?? STREAM_LIMITS.idleMs;
   const stallMs = deps.limits?.stallMs ?? STREAM_LIMITS.stallMs;
   const streamsPerProfile = deps.limits?.streamsPerProfile ?? STREAMS_PER_PROFILE;
   const streams = new Map<number, number>();
@@ -134,15 +138,17 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
   }
 
   /** The run id of the path when the run is the caller's, with its budget; else null (404). */
-  function owned(c: Context): { id: number; budget: unknown } | null {
+  function owned(c: Context): { id: number; budget: unknown; createdAt: string | null } | null {
     const id = EventCursor.safeParse(c.req.param('id'));
     if (!id.success || id.data === 0) return null;
     const row = db.orm
-      .select({ profileId: run.profileId, budget: run.budget })
+      .select({ profileId: run.profileId, budget: run.budget, createdAt: run.createdAt })
       .from(run)
       .where(eq(run.id, id.data))
       .get();
-    return row?.profileId === profileOf(c) ? { id: id.data, budget: row.budget } : null;
+    return row?.profileId === profileOf(c)
+      ? { id: id.data, budget: row.budget, createdAt: row.createdAt }
+      : null;
   }
 
   /** One query: the page, each run's headline price from its result and its store by the listing. */
@@ -252,7 +258,16 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
       // The client holds the whole log, `end` included: nothing to stream (an EventSource stops on
       // a 204 rather than reconnect). `end` is the last row, so "no row after the cursor" is it.
       const source = tableSource(db, search, own.id);
-      if (source.ended() && source.read(after.data, 1).length === 0) return c.body(null, 204);
+      const ended = source.ended();
+      if (ended && source.read(after.data, 1).length === 0) return c.body(null, 204);
+      // No process here holds it, it has no `end`, and nobody has written it for `idleMs`: its
+      // process died. A stream would close after `idleMs` and a browser reconnect to it for ever;
+      // a 204 stops it, whatever the cursor (GET /search/:id has its state). A run another live
+      // process writes has a recent row. Stored stamps are wall-clock times, so `now` reads them.
+      if (!ended && !source.held()) {
+        const at = Date.parse(source.lastRowAt() ?? own.createdAt ?? '');
+        if (now() - at >= idleMs) return c.body(null, 204);
+      }
       const profileId = profileOf(c);
       const open = streams.get(profileId) ?? 0;
       if (open >= streamsPerProfile) return refuse(c, 'too_many_streams');
