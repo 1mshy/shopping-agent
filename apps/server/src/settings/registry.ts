@@ -132,6 +132,14 @@ export const SETTING_DEFINITIONS = [
     description:
       'Fill a context size, output cap or price an LLM endpoint does not report from models.dev or OpenRouter, never with its key (S§5.7, owner decision 6). On by default.',
   }),
+  defineSetting({
+    key: 'setup.llmStepDone',
+    schema: z.boolean(),
+    default: false,
+    env: 'SETUP_LLM_STEP_DONE',
+    description:
+      'The first-run wizard\'s AI model step was passed (S§5.12 step 3): a save whose probe passed, or "No model yet". Once set, the step stays passed whatever happens to the endpoints. Off by default.',
+  }),
 ] as const;
 
 export type SettingDefinitions = readonly AnySettingDefinition[];

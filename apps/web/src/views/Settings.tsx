@@ -12,6 +12,7 @@ import { formatTime, Message } from '../ui.tsx';
 import { ChangePassword } from './ChangePassword.tsx';
 import { type Channel, ChannelForm, ChannelRow } from './Channels.tsx';
 import { FetchDiagnostics } from './FetchDiagnostics.tsx';
+import { EndpointList } from './llm/EndpointList.tsx';
 
 function settingText(s: SettingView | undefined): string {
   if (s === undefined || !s.isSet || s.value === null) return t.unknown;
@@ -118,6 +119,7 @@ export function SettingsView({ onChangeMarket }: { onChangeMarket: () => void })
         </div>
       )}
       <ChangePassword />
+      <EndpointList />
       <h2>{t.channelsTitle}</h2>
       {channels !== null && <ChannelForm changed={changed} />}
       {channels !== null && channels.length === 0 && <p className="muted">{t.noChannels}</p>}
