@@ -133,6 +133,7 @@ describe('the search routes (S§5.6, S§5.12)', () => {
       search: svc,
       timers: w.timers,
       now: w.clock.now,
+      monotonic: w.clock.now,
       profileId: (c) => Number(c.req.header('x-profile') ?? '1'),
     });
     const post = (path: string, body: unknown, profile = 1) =>
