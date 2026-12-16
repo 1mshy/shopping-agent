@@ -1,7 +1,8 @@
 // The server's background runtime: the one fetcher of the process, the scheduler with its jobs
 // (S§5.8), and the search-run service (S§5.6). Built once at start-up and stopped at shutdown.
-// Nothing here calls a model (S§2 invariant 4): the sweep, alert evaluation and delivery are code
-// only, and the search runs rules only until its model steps are injected (P2-6c).
+// Nothing on the sweep, alert or delivery path calls a model (S§2 invariant 4): those are code only.
+// The search's model steps (P2-6c) are composed here, for the search-run service alone, when an
+// `endpointFor` is given; without one the search runs rules only.
 //
 // The Shopify Global Catalog (S§5.3) is composed here and only here: the door is claimed on the
 // fetcher createFetcher made, before the session-drop wrapper (a wrapper is not a fetcher the door
@@ -38,7 +39,7 @@ import {
 import { LLM_HEALTH_JOB_NAME, llmHealthJob } from './llm/health.ts';
 import { OUTBOX_JOB_NAME, outboxJob } from './notify/index.ts';
 import { BACKUP_JOB_NAME, backupJob } from './ops/backup.ts';
-import { RUN_RECORDS_JOB_NAME, runRecordsJob } from './runs/index.ts';
+import { createSqliteRunStore, RUN_RECORDS_JOB_NAME, runRecordsJob } from './runs/index.ts';
 import {
   createScheduler,
   type JobDefinition,
@@ -47,7 +48,7 @@ import {
   type SchedulerOptions,
   type TriggerResult,
 } from './scheduler/index.ts';
-import type { Timers } from './scheduler/time.ts';
+import { nodeTimers, type Timers } from './scheduler/time.ts';
 import {
   createDirectorySearch,
   createSearchService,
@@ -56,6 +57,7 @@ import {
   type SearchServiceDeps,
   searchCachePurgeJob,
 } from './search/index.ts';
+import { createSearchModels, type EndpointFor } from './search/model/index.ts';
 import type { SecretBox } from './secrets/index.ts';
 import { SWEEP_JOB_NAME, type SweepDeps, sweepJob } from './sweep/index.ts';
 
@@ -89,6 +91,16 @@ export interface RuntimeOptions {
     readonly catalog?: boolean;
     readonly timers?: Timers;
     readonly limits?: SearchServiceDeps['limits'];
+    /**
+     * P2-6c: what serves the planner and judge roles (the endpoint service's `forRole`); absent:
+     * the search runs on rules only.
+     */
+    readonly endpointFor?: EndpointFor;
+    /** P2-6c, for tests and the smoke script: hears the model steps' run events and verdicts. */
+    readonly modelHooks?: Pick<
+      Parameters<typeof createSearchModels>[0],
+      'onEvent' | 'onVerdict' | 'clock' | 'summary'
+    >;
   };
   readonly onError?: (error: unknown, context: string) => void;
 }
@@ -181,9 +193,38 @@ export function createRuntime(options: RuntimeOptions): Runtime {
           rediscovery: memoryRediscoveryLedger(),
           now,
         });
+  const searchLog: SearchServiceDeps['log'] = (record) => {
+    // Codes and ids only (types.ts SearchLogRecord). An error goes to the runtime's handler.
+    if (record.level === 'error') onError(new Error(JSON.stringify(record)), 'search');
+    else if (record.level === 'warn') console.warn(`search: ${JSON.stringify(record)}`);
+  };
+  // P2-6c: the model steps, composed here with the endpoint service's `forRole`, asked afresh for
+  // each search. Their runs are recorded through this process's run store.
+  const endpointFor = options.search?.endpointFor;
+  const runStore =
+    endpointFor === undefined
+      ? null
+      : createSqliteRunStore({
+          db: options.db,
+          now,
+          onError: (error) => onError(error, 'run heartbeat'),
+        });
+  const modelsFor =
+    endpointFor === undefined || runStore === null
+      ? undefined
+      : createSearchModels({
+          db: options.db,
+          store: runStore,
+          endpointFor,
+          now,
+          timers: options.search?.timers ?? nodeTimers,
+          log: searchLog,
+          ...options.search?.modelHooks,
+        });
   const search = createSearchService({
     db: options.db,
     now,
+    ...(modelsFor === undefined ? {} : { modelsFor }),
     ...(options.search?.timers ? { timers: options.search.timers } : {}),
     market: options.market,
     fetcher,
@@ -191,11 +232,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     catalog,
     directory: createDirectorySearch({ db: options.db, now }),
     ...(options.search?.limits ? { limits: options.search.limits } : {}),
-    log: (record) => {
-      // Codes and ids only (types.ts SearchLogRecord). An error goes to the runtime's handler.
-      if (record.level === 'error') onError(new Error(JSON.stringify(record)), 'search');
-      else if (record.level === 'warn') console.warn(`search: ${JSON.stringify(record)}`);
-    },
+    log: searchLog,
   });
 
   const scheduler = createScheduler({
@@ -232,6 +269,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     },
     stop: async () => {
       await search.stop();
+      runStore?.close();
       await scheduler.stop();
     },
     refresh: () => scheduler.trigger(SWEEP_JOB_NAME),
