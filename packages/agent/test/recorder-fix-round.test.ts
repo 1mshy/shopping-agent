@@ -625,14 +625,15 @@ describe('P2-H2 (4): bounds at their edges', () => {
     return { sourceDepth: depthOf(source), step: store.inner.getRun(1)?.steps[0] };
   }
 
-  it(`a model call payload exactly ${PAYLOAD_MAX_DEPTH} deep is kept, ${PAYLOAD_MAX_DEPTH + 1} is the marker`, async () => {
+  it('a model call payload exactly 128 deep is kept, 129 deep is the marker', async () => {
+    expect(PAYLOAD_MAX_DEPTH).toBe(128);
     const probe = await firstStep(10);
     const offset = probe.sourceDepth - 10;
-    const at = await firstStep(PAYLOAD_MAX_DEPTH - offset);
-    expect(at.sourceDepth).toBe(PAYLOAD_MAX_DEPTH);
+    const at = await firstStep(128 - offset);
+    expect(at.sourceDepth).toBe(128);
     expect(isTruncatedPayload(at.step?.payload)).toBe(false);
-    const over = await firstStep(PAYLOAD_MAX_DEPTH + 1 - offset);
-    expect(over.sourceDepth).toBe(PAYLOAD_MAX_DEPTH + 1);
+    const over = await firstStep(129 - offset);
+    expect(over.sourceDepth).toBe(129);
     expect(isTruncatedPayload(over.step?.payload)).toBe(true);
   });
 
