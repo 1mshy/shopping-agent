@@ -325,6 +325,13 @@ export const llmEndpoint = sqliteTable(
     consecutiveFailures: integer('consecutive_failures'),
     lastFailureAt: timestamp('last_failure_at'),
     breakerOpenUntil: timestamp('breaker_open_until'),
+    // Migration 0013.
+    /**
+     * What the record cannot say in its columns (S§5.7 "Endpoint service"): where each figure came
+     * from, incomplete prices, hand edits and the last probe's outcome. Validated at the boundary
+     * (EndpointRecordMeta, packages/shared); null on a row written before 0013.
+     */
+    recordMeta: text('record_meta_json', { mode: 'json' }),
   },
   (t) => [uniqueIndex('llm_endpoint_role_idx').on(t.role).where(sql`${t.disabledAt} is null`)],
 );

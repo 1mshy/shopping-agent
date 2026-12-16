@@ -18,6 +18,8 @@ import { createGuard } from './auth/guard.ts';
 import { type AppEnv, apiError } from './auth/http.ts';
 import { createAuthRoutes } from './auth/routes.ts';
 import type { AuthService } from './auth/types.ts';
+import type { LlmRoutes } from './llm/routes.ts';
+import type { LlmHealth } from './llm/service.ts';
 import type { NotifyRoutes } from './notify/routes.ts';
 import type { SearchRoutes } from './search/routes.ts';
 import { createSettingsRoutes, createSetupRoutes } from './settings/routes.ts';
@@ -43,6 +45,8 @@ export interface ProtectedRoutes {
    * /api/refresh, /api/notifications, /api/diagnostics/… (watches/routes.ts, createWatchRoutes).
    */
   readonly watches: WatchRoutes;
+  /** LLM endpoints: /api/llm/… (llm/routes.ts, createLlmRoutes). Absent: those paths are 404. */
+  readonly llm?: LlmRoutes;
   /** Searches and their progress stream: /api/search… (search/routes.ts, createSearchRoutes). */
   readonly search: SearchRoutes;
 }
@@ -66,6 +70,8 @@ export interface AppDeps {
   /** Settings (settings/service.ts). */
   settings: SettingsService;
   routes: ProtectedRoutes;
+  /** Per role, whether an endpoint is configured and its breaker open, for health (no names). */
+  llmHealth?: () => LlmHealth;
 }
 
 export function createApp(deps: AppDeps) {
@@ -100,7 +106,14 @@ export function createApp(deps: AppDeps) {
           rungs: [...(deps.rungs ?? [])],
           jobs: [...(deps.jobs?.() ?? [])],
         };
-        return c.json(body, db === 'ok' ? 200 : 503);
+        // Read under a guard: a broken database leaves the answer as it always was, without `llm`.
+        let llm: object = {};
+        try {
+          if (deps.llmHealth !== undefined && db === 'ok') llm = { llm: deps.llmHealth() };
+        } catch {
+          llm = {};
+        }
+        return c.json({ ...body, ...llm }, db === 'ok' ? 200 : 503);
       })
       .route(
         '/auth',
@@ -122,6 +135,7 @@ export function createApp(deps: AppDeps) {
       .route('/settings', createSettingsRoutes(settings))
       .route('/', deps.routes.notify)
       .route('/', deps.routes.watches)
+      .route('/', deps.routes.llm ?? (new Hono<AppEnv>() as unknown as LlmRoutes))
       .route('/', deps.routes.search)
   );
 }
