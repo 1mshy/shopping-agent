@@ -36,7 +36,13 @@ function context(): JobContext {
 
 /** One run of the job, as a fresh job each time (a restart between runs changes nothing). */
 async function check(rr: Rig, secrets = rr.secrets) {
-  const job = llmHealthJob({ db: rr.db, secrets, now: rr.clock.now, fetch: rr.fetch, log: (l) => rr.logs.push(l) });
+  const job = llmHealthJob({
+    db: rr.db,
+    secrets,
+    now: rr.clock.now,
+    fetch: rr.fetch,
+    log: (l) => rr.logs.push(l),
+  });
   return job.handler(context());
 }
 
@@ -81,7 +87,13 @@ describe('the model health job (requirement 9)', () => {
 
   it('notifies once when an endpoint goes down, never again while down, once when it is back', async () => {
     r = rig();
-    await r.service.create(localEndpoint({ name: 'Basement GPU', baseUrl: 'http://127.0.0.1:8080/secret-path/v1' }), signal());
+    r.route = endpoints({ basePath: '/secret-path/v1' });
+    const base = 'http://127.0.0.1:8080/secret-path/v1';
+    const saved = await r.service.create(
+      localEndpoint({ name: 'Basement GPU', baseUrl: base }),
+      signal(),
+    );
+    expect(saved.endpoint.disabledAt).toBeNull();
     r.route = unreachable;
     await check(r);
     await check(r);
@@ -95,7 +107,7 @@ describe('the model health job (requirement 9)', () => {
     restarted.route = unreachable;
     await check(restarted);
     expect(events(r)).toHaveLength(1);
-    r.route = endpoints();
+    r.route = endpoints({ basePath: '/secret-path/v1' });
     await check(r);
     await check(r);
     const all = events(r);

@@ -21,7 +21,7 @@ import { createChannelService, createNotifyRoutes } from '../../src/notify/index
 import { createSecretBox, type SecretBox } from '../../src/secrets/index.ts';
 import { createSettingsService, userMarket } from '../../src/settings/index.ts';
 import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
-import { CHEAP, Clock, call, PASSWORD, TempDb, TEST_KEY, tokenOf } from '../auth/harness.ts';
+import { CHEAP, Clock, call, PASSWORD, TEST_KEY, TempDb, tokenOf } from '../auth/harness.ts';
 
 export { json, MODEL, type Reply, type Seen };
 
@@ -59,16 +59,29 @@ const unauthorised = (what: string, sent: string | undefined): Reply =>
  * key at all when `keyless`. A refusal echoes the key it was sent, as some providers do, so the
  * scrub is tested on a real echo.
  */
-export function endpoints(options: { keyless?: boolean; key?: string } = {}) {
+export function endpoints(options: { keyless?: boolean; key?: string; basePath?: string } = {}) {
   const expected = options.key ?? KEY;
+  const server =
+    options.basePath === undefined ? local : chatServer({ ...LOCAL, basePath: options.basePath });
   return (req: Seen): Reply => {
     if (new URL(req.url).host === 'api.anthropic.com') {
-      if (req.headers['x-api-key'] !== expected) return unauthorised('x-api-key', req.headers['x-api-key']);
+      if (req.headers['x-api-key'] !== expected)
+        return unauthorised('x-api-key', req.headers['x-api-key']);
       if (req.method === 'GET' && req.path === '/v1/models') {
         return json({
           data: [
-            { type: 'model', id: MODEL, display_name: 'Claude Haiku 5.5', created_at: '2026-10-01T00:00:00Z' },
-            { type: 'model', id: 'claude-other', display_name: 'Claude Other', created_at: '2026-09-01T00:00:00Z' },
+            {
+              type: 'model',
+              id: MODEL,
+              display_name: 'Claude Haiku 5.5',
+              created_at: '2026-10-01T00:00:00Z',
+            },
+            {
+              type: 'model',
+              id: 'claude-other',
+              display_name: 'Claude Other',
+              created_at: '2026-09-01T00:00:00Z',
+            },
           ],
           has_more: false,
           first_id: MODEL,
@@ -81,12 +94,14 @@ export function endpoints(options: { keyless?: boolean; key?: string } = {}) {
     if (options.keyless ? auth !== undefined : auth !== `Bearer ${expected}`) {
       return unauthorised('bearer token', auth);
     }
-    return local(req);
+    return server(req);
   };
 }
 
 /** A connection that cannot be made. */
-export const unreachable = (): Reply => ({ reject: new TypeError('fetch failed: connect ECONNREFUSED') });
+export const unreachable = (): Reply => ({
+  reject: new TypeError('fetch failed: connect ECONNREFUSED'),
+});
 
 export interface RigOptions {
   /** The secrets key (another one stands for a changed master key). */

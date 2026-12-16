@@ -53,7 +53,11 @@ describe('saving validates the endpoint (requirement 1)', () => {
 
   it('refuses a Chat Completions endpoint on anthropic.com or under it, pointing to the Messages wire', async () => {
     r = rig();
-    for (const baseUrl of ['https://api.anthropic.com/v1', 'https://anthropic.com/v1', 'https://x.anthropic.com./v1']) {
+    for (const baseUrl of [
+      'https://api.anthropic.com/v1',
+      'https://anthropic.com/v1',
+      'https://x.anthropic.com./v1',
+    ]) {
       const e = await refusal(r.service.create(localEndpoint({ baseUrl }), signal()));
       expect(e.fields).toEqual(['baseUrl']);
       expect(e.message).toMatch(/Messages wire/);
@@ -120,6 +124,25 @@ describe('saving validates the endpoint (requirement 1)', () => {
 });
 
 describe('the key (requirement 2)', () => {
+  it('is at least 8 characters when given, on both wires and for the model list', async () => {
+    r = rig();
+    for (const short of ['none', 'test', 'the', 'k-7char']) {
+      for (const body of [claude({ key: short }), localEndpoint({ key: short })]) {
+        const e = await refusal(r.service.create(body, signal()));
+        expect(e.message).toMatch(/leave the key empty for a server that needs none/);
+        expect(e.fields).toEqual(['key']);
+      }
+      const m = await refusal(r.service.listModels({ key: short }, signal()));
+      expect(m.message).toMatch(/leave the key empty/);
+    }
+    r.route = endpoints({ keyless: true });
+    const { endpoint } = await r.service.create(localEndpoint({ key: undefined }), signal());
+    const u = await refusal(r.service.update(endpoint.id, { key: 'none' }, signal()));
+    expect(u.message).toMatch(/leave the key empty/);
+    expect(sent(r).every((s) => s.headers.authorization === undefined)).toBe(true);
+    expect(count(r)).toBe(1);
+  });
+
   it('is stored only encrypted and the view says only that one is set', async () => {
     r = rig();
     const { endpoint } = await r.service.create(claude(), signal());
@@ -138,7 +161,11 @@ describe('the key (requirement 2)', () => {
     const a = (await r.service.create(claude(), signal())).endpoint;
     const b = (await r.service.create(claude({ name: 'Copy', role: 'chat' }), signal())).endpoint;
     const enc = rowOf(r.db, a.id)?.authEnc ?? null;
-    r.db.orm.update(schema.llmEndpoint).set({ authEnc: enc }).where(eq(schema.llmEndpoint.id, b.id)).run();
+    r.db.orm
+      .update(schema.llmEndpoint)
+      .set({ authEnc: enc })
+      .where(eq(schema.llmEndpoint.id, b.id))
+      .run();
     expect(r.service.get(a.id).keyState).toBe('set');
     expect(r.service.get(b.id).keyState).toBe('unreadable');
     expect(r.service.forRole('chat')).toBeNull();
@@ -153,7 +180,7 @@ describe('the key (requirement 2)', () => {
     expect(r.service.forRole('planner')?.endpoint.key?.equals(new EndpointKey(KEY))).toBe(true);
     r.route = endpoints({ key: OTHER_KEY });
     const res = await r.service.update(endpoint.id, { key: OTHER_KEY }, signal());
-    expect(res.probe.ok).toBe(true);
+    expect(res.probe?.ok).toBe(true);
     expect(sent(r).at(-1)?.headers.authorization).toBe(`Bearer ${OTHER_KEY}`);
   });
 
@@ -161,11 +188,19 @@ describe('the key (requirement 2)', () => {
     r = rig();
     const { endpoint } = await r.service.create(localEndpoint(), signal());
     r.route = endpoints({ keyless: true });
-    const moved = await r.service.update(endpoint.id, { baseUrl: 'http://127.0.0.1:9090/v1' }, signal());
+    const moved = await r.service.update(
+      endpoint.id,
+      { baseUrl: 'http://127.0.0.1:9090/v1' },
+      signal(),
+    );
     expect(moved.endpoint.keyState).toBe('none');
     expect(rowOf(r.db, endpoint.id)?.authEnc).toBeNull();
     // Nothing went to the new host with the old key.
-    expect(sent(r).filter((s) => s.url.includes(':9090')).every((s) => s.headers.authorization === undefined)).toBe(true);
+    expect(
+      sent(r)
+        .filter((s) => s.url.includes(':9090'))
+        .every((s) => s.headers.authorization === undefined),
+    ).toBe(true);
     // With a key in the same request, the new key is stored and sent.
     r.route = endpoints();
     const again = await r.service.update(endpoint.id, { baseUrl: LOCAL_BASE, key: KEY }, signal());
@@ -175,7 +210,13 @@ describe('the key (requirement 2)', () => {
   it('cannot move to the Messages wire without a key in the same request', async () => {
     r = rig();
     const local = await r.service.create(localEndpoint({ role: 'chat' }), signal());
-    const back = await refusal(r.service.update(local.endpoint.id, { wire: 'anthropic_messages', baseUrl: MESSAGES_BASE, model: MODEL }, signal()));
+    const back = await refusal(
+      r.service.update(
+        local.endpoint.id,
+        { wire: 'anthropic_messages', baseUrl: MESSAGES_BASE, model: MODEL },
+        signal(),
+      ),
+    );
     expect(back.fields).toEqual(['key']);
     expect(rowOf(r.db, local.endpoint.id)?.wire).toBe('chat_completions');
   });
@@ -190,7 +231,11 @@ describe('the key (requirement 2)', () => {
       signal(),
     );
     expect(moved.endpoint.keyState).toBe('none');
-    expect(sent(r).filter((s) => s.url.startsWith(LOCAL_BASE)).every((s) => s.headers.authorization === undefined)).toBe(true);
+    expect(
+      sent(r)
+        .filter((s) => s.url.startsWith(LOCAL_BASE))
+        .every((s) => s.headers.authorization === undefined),
+    ).toBe(true);
   });
 
   it('leaves the endpoint unusable, not crashed, when the master key changed', async () => {
@@ -209,15 +254,28 @@ describe('the key (requirement 2)', () => {
 describe('where the key may go (requirement 3)', () => {
   it('goes over plain http only to a local address or name', async () => {
     r = rig();
-    const e = await refusal(r.service.create(localEndpoint({ baseUrl: 'http://llm.example.com/v1' }), signal()));
+    const e = await refusal(
+      r.service.create(localEndpoint({ baseUrl: 'http://llm.example.com/v1' }), signal()),
+    );
     expect(e.fields).toEqual(['key']);
     expect(sent(r)).toHaveLength(0);
     r.route = endpoints({ keyless: true });
-    const keyless = await r.service.create(localEndpoint({ baseUrl: 'http://llm.example.com/v1', key: undefined }), signal());
+    const keyless = await r.service.create(
+      localEndpoint({ baseUrl: 'http://llm.example.com/v1', key: undefined }),
+      signal(),
+    );
     expect(keyless.probe.ok).toBe(true);
     r.route = endpoints();
-    for (const [i, baseUrl] of ['http://192.168.1.20:11434/v1', 'http://nas:8080/v1', 'http://box.lan/v1', 'https://llm.example.com/v1'].entries()) {
-      const ok = await r.service.create(localEndpoint({ baseUrl, role: 'judge', name: `n${i}`, enable: false }), signal());
+    for (const [i, baseUrl] of [
+      'http://192.168.1.20:11434/v1',
+      'http://nas:8080/v1',
+      'http://box.lan/v1',
+      'https://llm.example.com/v1',
+    ].entries()) {
+      const ok = await r.service.create(
+        localEndpoint({ baseUrl, role: 'judge', name: `n${i}`, enable: false }),
+        signal(),
+      );
       expect(ok.endpoint.keyState).toBe('set');
     }
   });
@@ -249,14 +307,20 @@ describe('where the key may go (requirement 3)', () => {
 });
 
 const CATALOGUE = readFileSync(
-  new URL('../../../../packages/llm/test/probe/fixtures/models-dev-claude-haiku-5-5.json', import.meta.url),
+  new URL(
+    '../../../../packages/llm/test/probe/fixtures/models-dev-claude-haiku-5-5.json',
+    import.meta.url,
+  ),
   'utf8',
 );
 
 describe('the probe on save (requirement 4)', () => {
   it('stores the capabilities, the prices as returned, when it ran, and returns sources and spend', async () => {
     r = rig();
-    r.prefillRoute = () => ({ headers: { 'content-type': 'application/json' }, chunks: [CATALOGUE] });
+    r.prefillRoute = () => ({
+      headers: { 'content-type': 'application/json' },
+      chunks: [CATALOGUE],
+    });
     r.clock.t = Date.parse('2026-12-15T10:00:00.000Z');
     const { endpoint, probe } = await r.service.create(claude(), signal());
     if (!probe.ok) throw new Error(probe.reason);
@@ -285,7 +349,11 @@ describe('the probe on save (requirement 4)', () => {
     const row = rowOf(r.db, endpoint.id);
     expect(row?.tier2ThresholdTokens).toBe(100_000);
     expect(row?.tier2OutputPriceNanosPerMtok).toBe(2_500_000_000);
-    expect(probe.sources).toEqual({ contextLength: 'endpoint', maxOutputTokens: 'endpoint', prices: 'models.dev' });
+    expect(probe.sources).toEqual({
+      contextLength: 'endpoint',
+      maxOutputTokens: 'endpoint',
+      prices: 'models.dev',
+    });
     expect(probe.prices).toEqual({ incomplete: false, note: null });
     expect(probe.spend.requests).toBeGreaterThan(0);
     expect(probe.spend.usage['gen_ai.usage.output_tokens']).toBeGreaterThan(0);
@@ -295,8 +363,13 @@ describe('the probe on save (requirement 4)', () => {
   it('marks prices from a prefill with a price note as incomplete', async () => {
     r = rig();
     const doc = JSON.parse(CATALOGUE);
-    doc.anthropic.models[MODEL].cost.tiers = [{ input: 1, output: 2, cache_read: 0.1, cache_write: 1, tier: { type: 'batch' } }];
-    r.prefillRoute = () => ({ headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify(doc)] });
+    doc.anthropic.models[MODEL].cost.tiers = [
+      { input: 1, output: 2, cache_read: 0.1, cache_write: 1, tier: { type: 'batch' } },
+    ];
+    r.prefillRoute = () => ({
+      headers: { 'content-type': 'application/json' },
+      chunks: [JSON.stringify(doc)],
+    });
     const { endpoint, probe } = await r.service.create(claude(), signal());
     if (!probe.ok) throw new Error(probe.reason);
     expect(endpoint.prices?.standard.inputNanosPerMTok).toBe(100_000_000);
@@ -319,7 +392,7 @@ describe('the probe on save (requirement 4)', () => {
     expect(probe.steps.length).toBeGreaterThan(0);
     // Fixed without re-entering everything: the key alone.
     const fixed = await r.service.update(endpoint.id, { key: KEY }, signal());
-    expect(fixed.probe.ok).toBe(true);
+    expect(fixed.probe?.ok).toBe(true);
     expect(fixed.endpoint.capabilitiesProbedAt).not.toBeNull();
   });
 

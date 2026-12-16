@@ -92,7 +92,12 @@ describe('the endpoint for a role (requirement 7)', () => {
     r.service.editRecord(endpoint.id, {
       prices: {
         currency: 'USD',
-        standard: { inputNanosPerMTok: 1, outputNanosPerMTok: 1, cacheReadNanosPerMTok: null, cacheWriteNanosPerMTok: null },
+        standard: {
+          inputNanosPerMTok: 1,
+          outputNanosPerMTok: 1,
+          cacheReadNanosPerMTok: null,
+          cacheWriteNanosPerMTok: null,
+        },
         longPrompt: null,
       },
     });
@@ -139,7 +144,8 @@ describe('the circuit breaker (requirement 8)', () => {
   it('counts whatever the harness reports, without deciding again what is evidence', async () => {
     r = rig();
     const { breaker } = await served(r);
-    for (const kind of ['rate_limited', 'bad_request', 'aborted'] as const) await breaker.recordFailure(kind);
+    for (const kind of ['rate_limited', 'bad_request', 'aborted'] as const)
+      await breaker.recordFailure(kind);
     expect(await breaker.isOpen()).toBe(true);
   });
 
@@ -164,7 +170,9 @@ describe('the circuit breaker (requirement 8)', () => {
     expect(r.logs.filter((l) => l.includes('breaker_opened'))).toHaveLength(1);
     r.clock.advance(10_000);
     await breaker.recordFailure('server_error');
-    expect(rowOf(r.db, id)?.breakerOpenUntil).toBe(new Date(r.clock.now() - 10_000 + 300_000).toISOString());
+    expect(rowOf(r.db, id)?.breakerOpenUntil).toBe(
+      new Date(r.clock.now() - 10_000 + 300_000).toISOString(),
+    );
   });
 
   it('drops a write that cannot get the lock quickly, logs it by code, and reads what it holds', async () => {

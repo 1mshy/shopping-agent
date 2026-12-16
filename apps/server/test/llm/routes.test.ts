@@ -2,7 +2,18 @@
 import { sql } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { call } from '../auth/harness.ts';
-import { claude, endpoints, KEY, leaks, localEndpoint, OTHER_KEY, type Rig, rig, signIn, unreachable } from './harness.ts';
+import {
+  claude,
+  endpoints,
+  KEY,
+  leaks,
+  localEndpoint,
+  OTHER_KEY,
+  type Rig,
+  rig,
+  signIn,
+  unreachable,
+} from './harness.ts';
 
 let r: Rig;
 afterEach(() => r?.dispose());
@@ -28,21 +39,39 @@ describe('the endpoint routes (requirement 10)', () => {
     const cookie = await signIn(r);
     const created = await call(r.app, '/api/llm/endpoints', { body: claude(), cookie });
     expect(created.status).toBe(201);
-    const { endpoint, probe } = (await created.json()) as { endpoint: { id: number }; probe: { ok: boolean } };
+    const { endpoint, probe } = (await created.json()) as {
+      endpoint: { id: number };
+      probe: { ok: boolean };
+    };
     expect(probe.ok).toBe(true);
     const id = endpoint.id;
-    const list = (await (await call(r.app, '/api/llm/endpoints', { cookie })).json()) as { endpoints: unknown[] };
+    const list = (await (await call(r.app, '/api/llm/endpoints', { cookie })).json()) as {
+      endpoints: unknown[];
+    };
     expect(list.endpoints).toHaveLength(1);
     expect((await call(r.app, `/api/llm/endpoints/${id}`, { cookie })).status).toBe(200);
     expect((await call(r.app, '/api/llm/endpoints/999', { cookie })).status).toBe(404);
     expect((await call(r.app, '/api/llm/endpoints/x', { cookie })).status).toBe(404);
-    const renamed = await call(r.app, `/api/llm/endpoints/${id}`, { method: 'PATCH', body: { name: 'Judge' }, cookie });
+    const renamed = await call(r.app, `/api/llm/endpoints/${id}`, {
+      method: 'PATCH',
+      body: { name: 'Judge' },
+      cookie,
+    });
     expect(((await renamed.json()) as { endpoint: { name: string } }).endpoint.name).toBe('Judge');
-    expect((await call(r.app, `/api/llm/endpoints/${id}/disable`, { body: {}, cookie })).status).toBe(200);
-    expect((await call(r.app, `/api/llm/endpoints/${id}/enable`, { body: {}, cookie })).status).toBe(200);
-    const second = await call(r.app, '/api/llm/endpoints', { body: claude({ name: 'Two' }), cookie });
+    expect(
+      (await call(r.app, `/api/llm/endpoints/${id}/disable`, { body: {}, cookie })).status,
+    ).toBe(200);
+    expect(
+      (await call(r.app, `/api/llm/endpoints/${id}/enable`, { body: {}, cookie })).status,
+    ).toBe(200);
+    const second = await call(r.app, '/api/llm/endpoints', {
+      body: claude({ name: 'Two' }),
+      cookie,
+    });
     expect(second.status).toBe(409);
-    expect((await call(r.app, `/api/llm/endpoints/${id}/probe`, { body: {}, cookie })).status).toBe(200);
+    expect((await call(r.app, `/api/llm/endpoints/${id}/probe`, { body: {}, cookie })).status).toBe(
+      200,
+    );
     const current = (await (await call(r.app, `/api/llm/endpoints/${id}`, { cookie })).json()) as {
       endpoint: { capabilities: Record<string, unknown> };
     };
@@ -52,7 +81,9 @@ describe('the endpoint routes (requirement 10)', () => {
       cookie,
     });
     expect(edit.status).toBe(200);
-    expect((await call(r.app, `/api/llm/endpoints/${id}`, { method: 'DELETE', cookie })).status).toBe(200);
+    expect(
+      (await call(r.app, `/api/llm/endpoints/${id}`, { method: 'DELETE', cookie })).status,
+    ).toBe(200);
     expect((await call(r.app, `/api/llm/endpoints/${id}`, { cookie })).status).toBe(404);
   });
 
@@ -87,7 +118,11 @@ describe('the endpoint routes (requirement 10)', () => {
     const text = await res.text();
     expect(text).not.toContain(marker);
     expect(JSON.parse(text).error.fields).toEqual(expect.arrayContaining(['name', 'key']));
-    const notJson = await call(r.app, '/api/llm/endpoints', { body: undefined, method: 'POST', cookie });
+    const notJson = await call(r.app, '/api/llm/endpoints', {
+      body: undefined,
+      method: 'POST',
+      cookie,
+    });
     expect(notJson.status).toBe(400);
   });
 
@@ -121,7 +156,10 @@ describe('the key never leaves the server', () => {
     await send('/api/llm/endpoints', { body: claude({ key: OTHER_KEY }) });
     await send('/api/llm/endpoints', { body: localEndpoint({ key: OTHER_KEY }) });
     await send('/api/llm/endpoints/1', { method: 'PATCH', body: { key: KEY } });
-    await send('/api/llm/endpoints/2', { method: 'PATCH', body: { key: KEY, model: 'local-model' } });
+    await send('/api/llm/endpoints/2', {
+      method: 'PATCH',
+      body: { key: KEY, model: 'local-model' },
+    });
     await send('/api/llm/endpoints/1/enable', { body: {} });
     await send('/api/llm/endpoints/2/enable', { body: {} });
     await send('/api/llm/endpoints');
@@ -134,7 +172,13 @@ describe('the key never leaves the server', () => {
     r.route = unreachable;
     await send('/api/llm/endpoints/2/probe', { body: {} });
     const { llmHealthJob } = await import('../../src/llm/index.ts');
-    await llmHealthJob({ db: r.db, secrets: r.secrets, now: r.clock.now, fetch: r.fetch, log: (l) => r.logs.push(l) }).handler({
+    await llmHealthJob({
+      db: r.db,
+      secrets: r.secrets,
+      now: r.clock.now,
+      fetch: r.fetch,
+      log: (l) => r.logs.push(l),
+    }).handler({
       signal: new AbortController().signal,
       runId: 1,
       reason: 'slot',
@@ -142,18 +186,25 @@ describe('the key never leaves the server', () => {
       startedAt: new Date().toISOString(),
       report: () => {},
     });
-    await send('/api/llm/endpoints/1', { method: 'PATCH', body: { name: 'x', key: 'bad key with spaces' } });
+    await send('/api/llm/endpoints/1', {
+      method: 'PATCH',
+      body: { name: 'x', key: 'bad key with spaces' },
+    });
     await send('/api/health');
     await send('/api/llm/endpoints/1', { method: 'DELETE' });
     await send('/api/llm/endpoints/2', { method: 'DELETE' });
 
     const stored: string[] = [];
-    const tables = r.db.orm.all<{ name: string }>(sql`select name from sqlite_master where type = 'table'`);
+    const tables = r.db.orm.all<{ name: string }>(
+      sql`select name from sqlite_master where type = 'table'`,
+    );
     for (const { name } of tables) {
       for (const row of r.db.orm.all<Record<string, unknown>>(sql.raw(`select * from "${name}"`))) {
         for (const [column, value] of Object.entries(row)) {
           if (column === 'auth_enc' || column === 'value_enc' || column === 'secret_enc') continue;
-          stored.push(String(value instanceof Uint8Array ? Buffer.from(value).toString('latin1') : value));
+          stored.push(
+            String(value instanceof Uint8Array ? Buffer.from(value).toString('latin1') : value),
+          );
         }
       }
     }

@@ -47,7 +47,11 @@ describe('the record edited by hand (requirement 5)', () => {
       expect(e.code).toBe('invalid');
     }
     r.clock.advance(1000);
-    const caps = { ...endpoint.capabilities, supportsForcedToolChoice: 'no' as const, contextLength: 32768 };
+    const caps = {
+      ...endpoint.capabilities,
+      supportsForcedToolChoice: 'no' as const,
+      contextLength: 32768,
+    };
     const edited = r.service.editRecord(endpoint.id, { capabilities: caps, prices: PRICES });
     expect(edited.capabilities).toEqual(caps);
     // A zero the person set is kept as zero; an unknown price stays null.
@@ -103,7 +107,8 @@ describe('roles (requirement 6)', () => {
   it('swaps in one transaction when asked', async () => {
     r = rig();
     const first = (await r.service.create(claude(), signal())).endpoint;
-    const second = (await r.service.create(claude({ name: 'Second', replace: true }), signal())).endpoint;
+    const second = (await r.service.create(claude({ name: 'Second', replace: true }), signal()))
+      .endpoint;
     expect(second.disabledAt).toBeNull();
     expect(r.service.get(first.id).disabledAt).not.toBeNull();
     expect(r.service.forRole('judge')?.endpointId).toBe(second.id);
@@ -174,7 +179,9 @@ describe('deletion (requirement 11)', () => {
       sql`insert into run_step (run_id, profile_id, step_index, operation_name, started_at, ended_at, role, prompt_version, provider_name, request_model, finish_reasons_json, cost_source)
           values (1, 1, 0, 'chat', ${t}, ${t}, 'judge', 'judge@1', 'anthropic', ${endpoint.model}, '["end_turn"]', 'none')`,
     );
-    const runsBefore = r.db.orm.all(sql`select * from run join run_step on run_step.run_id = run.id`);
+    const runsBefore = r.db.orm.all(
+      sql`select * from run join run_step on run_step.run_id = run.id`,
+    );
     r.service.remove(endpoint.id);
     expect(rowOf(r.db, endpoint.id)).toBeUndefined();
     expect(r.db.orm.select().from(schema.llmEndpoint).all()).toHaveLength(0);
@@ -183,9 +190,13 @@ describe('deletion (requirement 11)', () => {
       runsBefore,
     );
     // No table refers to an endpoint row, so no run record can lose one.
-    const tables = r.db.orm.all<{ name: string }>(sql`select name from sqlite_master where type = 'table'`);
+    const tables = r.db.orm.all<{ name: string }>(
+      sql`select name from sqlite_master where type = 'table'`,
+    );
     for (const { name } of tables) {
-      const keys = r.db.orm.all<{ table: string }>(sql.raw(`pragma foreign_key_list(${JSON.stringify(name)})`));
+      const keys = r.db.orm.all<{ table: string }>(
+        sql.raw(`pragma foreign_key_list(${JSON.stringify(name)})`),
+      );
       expect(keys.map((k) => k.table)).not.toContain('llm_endpoint');
     }
     expect(r.service.forRole('judge')).toBeNull();
