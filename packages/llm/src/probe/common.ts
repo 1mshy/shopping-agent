@@ -221,7 +221,9 @@ export function schemaVerdict(r: Outcome, refusedAlone: boolean): CapabilityFlag
   const v = objectOf(reply);
   const want = [...PROBE_SCHEMA.required].sort();
   const keys = v === null ? [] : Object.keys(v).sort();
-  return keys.length === want.length && keys.every((k, i) => k === want[i]) ? 'yes' : 'no';
+  // The schema's keys, each holding the schema's type (every PROBE_SCHEMA property is a string).
+  const exact = keys.length === want.length && keys.every((k, i) => k === want[i]);
+  return exact && keys.every((k) => typeof v?.[k] === 'string') ? 'yes' : 'no';
 }
 
 /** A tool step's verdict: a call back is yes, the tools refused on a differential no. */
@@ -322,8 +324,57 @@ export type StepFlags = Partial<EndpointCapabilities>;
 export interface StepResult {
   readonly flags: StepFlags;
   readonly note?: string;
-  /** Set when the steps after this one cannot be sent (no accepted baseline): why, in words. */
-  readonly halt?: string;
+  /** Set when the steps after this one cannot be sent (no accepted baseline): the probe fails. */
+  readonly halt?: Halt;
+}
+
+/** Why a probe with no accepted baseline failed, from the first chat request's answer. */
+export type NoBaselineReason = 'not_found' | 'refused' | 'unavailable';
+
+export interface Halt {
+  readonly reason: NoBaselineReason;
+  readonly message: string;
+}
+
+/**
+ * The failure of a probe with no accepted baseline, read from the first chat request's answer: a
+ * 404 (or a redirect, `not_found` too) is `not_found`, the chat path or the model does not exist at
+ * this base URL; another 4xx is `refused`, with the status; a 5xx, a 429, a timeout or an answer
+ * that could not be read is `unavailable`, worth trying again. `keep` scrubs and caps the
+ * provider's message.
+ */
+export function noBaseline(first: Outcome, keep: (text: string | null) => string | null): Halt {
+  const f = failureOf(first);
+  const said = (text: string) => {
+    const provider = keep(f?.message ?? null);
+    return provider === null ? text : `${text}: ${provider}`;
+  };
+  if (f === null) {
+    return {
+      reason: 'unavailable',
+      message: 'the first chat request had no reply the probe could use',
+    };
+  }
+  const status = f.status === null ? 'no status' : `status ${f.status}`;
+  if (f.kind === 'not_found') {
+    return {
+      reason: 'not_found',
+      message: said(
+        `the first chat request was answered ${status}: the chat path or the model does not exist at this base URL`,
+      ),
+    };
+  }
+  const client = f.status !== null && f.status >= 400 && f.status < 500 && f.status !== 429;
+  if (client || f.kind === 'bad_request' || f.kind === 'unsupported') {
+    return {
+      reason: 'refused',
+      message: said(`the first chat request was refused with ${status}`),
+    };
+  }
+  return {
+    reason: 'unavailable',
+    message: said(`the first chat request failed (${f.kind}, ${status}); try again later`),
+  };
 }
 
 export interface ProbeStep {
@@ -331,6 +382,6 @@ export interface ProbeStep {
   run(caps: EndpointCapabilities): Promise<StepResult>;
 }
 
-/** What a step's note says when no baseline was accepted. */
+/** What the skipped steps' notes say when no baseline was accepted. */
 export const NO_BASELINE =
   'no accepted baseline: the smallest request the adapter can send was not taken, so steps 3 to 7 are not sent and their flags stay unknown';

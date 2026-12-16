@@ -178,7 +178,7 @@ function wireFetch(base: MessagesFetch, key: string, accept: Accept): MessagesFe
     const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
     const json =
       accept === 'application/json' || type === 'application/json' || type.endsWith('+json');
-    return countedBody(
+    return bodyCount.wrap(
       response,
       json
         ? { total: MAX_JSON_BODY_BYTES, line: null }
@@ -190,35 +190,46 @@ function wireFetch(base: MessagesFetch, key: string, accept: Accept): MessagesFe
 const LF = 10;
 const CR = 13;
 
+/** The bounds of one 2xx body: `total` bytes in all, and `line` bytes without a break (or none). */
+export interface BodyLimits {
+  readonly total: number;
+  readonly line: number | null;
+}
+
 /**
- * The 2xx response with every body byte counted as it is read: past `total` bytes, or past `line`
- * bytes without a line break (CR or LF), the body errors with BodyTooLong and the source is
- * cancelled, which closes the connection. Nothing past the bound is handed on.
+ * A byte counter for one body: each chunk is passed to it in order, and it answers why that chunk
+ * takes the body past a bound, or null. One forward pass over each chunk's bytes, no rescans, and
+ * nothing held but two numbers: the bytes so far and the bytes since the last line break (CR or
+ * LF). A line of exactly `line` bytes, and a body of exactly `total`, pass; one byte more is cut.
  */
-function countedBody(response: Response, limits: { total: number; line: number | null }): Response {
-  const source = response.body;
-  if (source === null) return response;
-  const reader = source.getReader();
+export function bodyCounter(limits: BodyLimits): (chunk: Uint8Array) => string | null {
   let total = 0;
   let line = 0;
-  /** Why `chunk` takes the body past a bound, or null; counts the current line's bytes. */
-  const over = (chunk: Uint8Array): string | null => {
+  return (chunk) => {
     total += chunk.byteLength;
     if (total > limits.total) return `the response body is longer than ${limits.total} bytes`;
-    if (limits.line === null) return null;
-    let from = 0;
-    while (from <= chunk.byteLength) {
-      const lf = chunk.indexOf(LF, from);
-      const cr = chunk.indexOf(CR, from);
-      const end = lf === -1 ? cr : cr === -1 ? lf : Math.min(lf, cr);
-      line += (end === -1 ? chunk.byteLength : end) - from;
-      if (line > limits.line) return `an event-stream line is longer than ${limits.line} bytes`;
-      if (end === -1) break;
-      line = 0;
-      from = end + 1;
+    const max = limits.line;
+    if (max === null) return null;
+    for (let i = 0; i < chunk.length; i++) {
+      const b = chunk[i];
+      if (b === LF || b === CR) line = 0;
+      else if (++line > max) return `an event-stream line is longer than ${max} bytes`;
     }
     return null;
   };
+}
+
+/**
+ * The 2xx response with every body byte counted as it is read (`bodyCounter`): past a bound, the
+ * body errors with BodyTooLong and the source is cancelled, which closes the connection. Nothing
+ * past the bound is handed on. Reached through `bodyCount.wrap`, so a test can compare a call with
+ * and without it.
+ */
+function countedBody(response: Response, limits: BodyLimits): Response {
+  const source = response.body;
+  if (source === null) return response;
+  const reader = source.getReader();
+  const over = bodyCounter(limits);
   const body = new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
@@ -241,6 +252,9 @@ function countedBody(response: Response, limits: { total: number; line: number |
     headers: response.headers,
   });
 }
+
+/** The counting wrapper every 2xx body goes through (a test seam: tests may spy on `wrap`). */
+export const bodyCount = { wrap: countedBody };
 
 /** The response with its body cut at `limit` bytes; the rest is never read. */
 async function boundedBody(response: Response, limit: number): Promise<Response> {

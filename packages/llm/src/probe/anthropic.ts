@@ -33,6 +33,7 @@ import {
   LONG_PREFIX,
   NO_BASELINE,
   NONE_QUESTION,
+  noBaseline,
   noneVerdict,
   PARALLEL_QUESTION,
   PRIME_QUESTION,
@@ -191,7 +192,11 @@ export function messagesSteps(
             supportsUsageInStreaming: 'unknown',
             outputTokensPerSecond: null,
           } as const;
-          return { flags, note: `${NO_BASELINE}; ${note}`, halt: NO_BASELINE };
+          return {
+            flags,
+            note: `${NO_BASELINE}; ${note}`,
+            halt: noBaseline(a.r, (t) => run.keep(t)),
+          };
         }
         run.acceptBaseline();
         const out = reply.usage['gen_ai.usage.output_tokens'];

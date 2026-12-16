@@ -20,6 +20,7 @@ import { chatCompletionsBaseUrlProblem } from '../chat-completions/request.ts';
 import type { EndpointKey } from '../seam/key.ts';
 import { messagesSteps } from './anthropic.ts';
 import { chatCompletionsSteps } from './chat-completions.ts';
+import { type Halt, NO_BASELINE } from './common.ts';
 import { type PrefillSource, prefillFromCatalogues } from './prefill.ts';
 import {
   type ProbeExchange,
@@ -75,6 +76,54 @@ export interface ProbeOptions {
 /** Where a figure came from: the endpoint itself, or a prefill from a public model list. */
 export type FigureSource = 'endpoint' | PrefillSource;
 
+/**
+ * Why a probe failed as a whole. Nothing was sent for `invalid_base_url` (the base URL is not one the
+ * probe takes) or for `refused` when the wire cannot be probed. From step 2's first chat request:
+ * `unreachable` (it could not connect), `unauthenticated` (401, 403, or no key where the wire needs
+ * one); and when no baseline was accepted (S§5.7), from that request's answer: `not_found` (404:
+ * the chat path or the model does not exist at this base URL), `refused` (another 4xx, the status in
+ * the message), `unavailable` (a 5xx, a 429, a timeout: worth trying again). `aborted`: the caller's
+ * signal.
+ */
+export type ProbeFailureReason =
+  | 'unreachable'
+  | 'unauthenticated'
+  | 'refused'
+  | 'invalid_base_url'
+  | 'not_found'
+  | 'unavailable'
+  | 'aborted';
+
+/**
+ * Why a base URL cannot be probed, or null; the same check on both wires, before any request: no
+ * whitespace, control character or backslash anywhere; it parses; http or https; no user-info,
+ * query or fragment; and in its path, as written, no `.` or `..` segment (`%2e` included) and no
+ * empty segment (a single trailing slash is allowed). The endpoint service should run it on save.
+ */
+export function probeBaseUrlProblem(baseUrl: string): string | null {
+  if (/[\s\p{Cc}\\]/u.test(baseUrl)) {
+    return 'the base URL holds whitespace, a control character or a backslash';
+  }
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return 'the base URL is not a URL';
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'the base URL is not http(s)';
+  if (url.username !== '' || url.password !== '') return 'the base URL carries user-info';
+  if (baseUrl.includes('?') || baseUrl.includes('#')) {
+    return 'the base URL carries a query or fragment';
+  }
+  const path = /^[a-z][a-z0-9+.-]*:\/\/[^/]*(\/.*)?$/i.exec(baseUrl)?.[1] ?? '';
+  const segments = path.replace(/\/$/, '').split('/').slice(1);
+  if (segments.some((s) => s === '')) return 'the base URL path has an empty segment';
+  if (segments.some((s) => /^(?:\.|%2e){1,2}$/i.test(s))) {
+    return 'the base URL path has a . or .. segment';
+  }
+  return null;
+}
+
 export type ProbeResult =
   | {
       readonly ok: true;
@@ -97,12 +146,7 @@ export type ProbeResult =
        * endpoint record takes (user-info, a query or a fragment) or the wire refuses it. Nothing was
        * sent for either.
        */
-      readonly reason:
-        | 'unreachable'
-        | 'unauthenticated'
-        | 'refused'
-        | 'invalid_base_url'
-        | 'aborted';
+      readonly reason: ProbeFailureReason;
       readonly message: string;
       readonly steps: readonly ProbeStepOutcome[];
       readonly spend: ProbeSpend;
@@ -125,14 +169,14 @@ export async function probeEndpoint(options: ProbeOptions): Promise<ProbeResult>
     usage: { ...run.usage },
   });
   const steps: ProbeStepOutcome[] = [];
-  const fail = (
-    reason: 'unreachable' | 'unauthenticated' | 'refused' | 'invalid_base_url' | 'aborted',
-    message: string,
-  ) => ({ ok: false, reason, message, steps, spend: spend() }) as const;
+  const fail = (reason: ProbeFailureReason, message: string) =>
+    ({ ok: false, reason, message, steps, spend: spend() }) as const;
 
   if (options.wire === 'responses') return fail('refused', 'the probe has no Responses wire yet');
   // The base URL is checked here too, whatever the caller checked: the record's form on both
   // wires, and the Chat Completions wire's own refusals.
+  const shape = probeBaseUrlProblem(options.baseUrl);
+  if (shape !== null) return fail('invalid_base_url', shape);
   if (!EndpointBaseUrl.safeParse(options.baseUrl).success) {
     return fail(
       'invalid_base_url',
@@ -168,7 +212,7 @@ export async function probeEndpoint(options: ProbeOptions): Promise<ProbeResult>
         );
   try {
     let caps: EndpointCapabilities = { ...UNKNOWN_CAPABILITIES };
-    let halted: string | null = null;
+    let halted: Halt | null = null;
     for (const [i, step] of wire.steps.entries()) {
       if (caller.aborted || run.stop !== null) break;
       if (halted !== null || Date.now() >= end) {
@@ -178,7 +222,7 @@ export async function probeEndpoint(options: ProbeOptions): Promise<ProbeResult>
           status: 'skipped',
           exchanges: [],
           flags: {},
-          note: halted ?? 'the probe deadline had passed',
+          note: halted === null ? 'the probe deadline had passed' : NO_BASELINE,
         });
         continue;
       }
@@ -195,12 +239,13 @@ export async function probeEndpoint(options: ProbeOptions): Promise<ProbeResult>
         note: result.note ?? null,
       });
     }
-    if (caller.aborted || run.stop !== null) {
+    if (caller.aborted || run.stop !== null || halted !== null) {
       prefillStop.abort();
       prefillRequests = (await prefill?.catch(() => null))?.requests ?? 0;
-      return caller.aborted
-        ? fail('aborted', 'the probe was cancelled')
-        : fail(run.stop?.reason ?? 'unreachable', run.stop?.message ?? '');
+      if (caller.aborted) return fail('aborted', 'the probe was cancelled');
+      if (run.stop !== null) return fail(run.stop.reason, run.stop.message);
+      // No accepted baseline: the probe has failed, its steps and exchanges returned with it.
+      return fail(halted?.reason ?? 'unavailable', halted?.message ?? NO_BASELINE);
     }
 
     const late = wire.finish();

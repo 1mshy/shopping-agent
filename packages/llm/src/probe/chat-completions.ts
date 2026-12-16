@@ -35,6 +35,7 @@ import {
   modeVerdict,
   NO_BASELINE,
   NONE_QUESTION,
+  noBaseline,
   noneVerdict,
   PARALLEL_QUESTION,
   PRIME_QUESTION,
@@ -251,7 +252,11 @@ export function chatCompletionsSteps(
             outputTokensPerSecond: null,
             supportsDeveloperRole: 'unknown',
           } as const;
-          return { flags, note: `${NO_BASELINE}; ${note}`, halt: NO_BASELINE };
+          return {
+            flags,
+            note: `${NO_BASELINE}; ${note}`,
+            halt: noBaseline(a.r, (t) => run.keep(t)),
+          };
         }
         run.acceptBaseline();
         baseline = { field: chosen.field, stream: false };
@@ -406,7 +411,9 @@ export function chatCompletionsSteps(
             output: { rung: 'json_schema', name: 'probe_record', schema: PROBE_SCHEMA },
             maxOutputTokens: PROBE_CAPS.schema,
           },
-          { probed: 'json_schema' },
+          // The builder sends `strict: true` inside response_format while strict mode is not
+          // known, and no earlier request carried it: a 400 here is no differential (unknown).
+          { probed: 'json_schema', also: ['response_format.strict'] },
         );
         const forcedOk = caps.supportsForcedToolChoice === 'yes';
         const strict = await call(

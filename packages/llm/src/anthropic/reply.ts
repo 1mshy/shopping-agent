@@ -196,6 +196,20 @@ function applyUnknownDelta(block: Block & { kind: 'opaque' }, delta: Obj): boole
   return true;
 }
 
+/** Whether a delta carries non-empty text, thinking text or tool-argument text. */
+function carriesText(delta: unknown): boolean {
+  if (!isObject(delta)) return false;
+  const text =
+    delta.type === 'text_delta'
+      ? delta.text
+      : delta.type === 'thinking_delta'
+        ? delta.thinking
+        : delta.type === 'input_json_delta'
+          ? delta.partial_json
+          : null;
+  return typeof text === 'string' && text !== '';
+}
+
 /** Applies a delta; returns a problem in words, or null. */
 function applyDelta(block: Block, delta: unknown): string | null {
   if (!isObject(delta)) return 'a delta that is not an object';
@@ -336,7 +350,9 @@ export class StreamReader {
       case 'content_block_delta': {
         const block = this.#blocks.get(count(event.index) ?? -1);
         if (block === undefined) return 'a delta for a content block that was not started';
-        this.#token(now);
+        // Only a delta that carries text (text, thinking or tool-argument text) marks a token
+        // time: an empty delta or a signature carries no token.
+        if (carriesText(event.delta)) this.#token(now);
         return applyDelta(block, event.delta);
       }
       case 'content_block_stop':

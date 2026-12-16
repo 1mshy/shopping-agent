@@ -349,8 +349,14 @@ export class ReplyReader {
     this.#reasoningContent = add(d.reasoning_content, this.#reasoningContent);
     if (Array.isArray(d.thinking_blocks) && d.thinking_blocks.length > 0) {
       this.#thinkingBlocks.push(...(d.thinking_blocks as JsonValue[]));
-      this.#firstAt ??= now;
-      this.#lastAt = now;
+      // A block marks a token time only when it carries thinking text (not a signature alone).
+      const thought = d.thinking_blocks.some(
+        (b) => isObj(b) && typeof b.thinking === 'string' && b.thinking !== '',
+      );
+      if (thought) {
+        this.#firstAt ??= now;
+        this.#lastAt = now;
+      }
     }
     if (d.tool_calls === undefined || d.tool_calls === null) return null;
     if (!Array.isArray(d.tool_calls)) return invalid('tool_calls is not a list');
@@ -358,7 +364,12 @@ export class ReplyReader {
       const problem = this.#toolDelta(tc);
       if (problem !== null) return problem;
     }
-    if (d.tool_calls.length > 0) {
+    // Only tool-argument text marks a token time: an entry with no arguments carries none.
+    const argued = d.tool_calls.some((tc) => {
+      const fn = isObj(tc) ? tc.function : undefined;
+      return isObj(fn) && typeof fn.arguments === 'string' && fn.arguments !== '';
+    });
+    if (argued) {
       this.#firstAt ??= now;
       this.#lastAt = now;
     }

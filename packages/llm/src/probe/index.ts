@@ -13,8 +13,10 @@ export {
   PROBE_DEADLINE_MS,
   PROBE_STEP_MS,
   PROBE_WORST_CASE,
+  type ProbeFailureReason,
   type ProbeOptions,
   type ProbeResult,
+  probeBaseUrlProblem,
   probeEndpoint,
 } from './probe.ts';
 export type {
