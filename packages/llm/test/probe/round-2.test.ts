@@ -523,7 +523,7 @@ describe('M3 to M5. the prefill and the endpoint prices, by host', () => {
         ...GOOD,
         models: {
           data: [
-            { id: 'm', context_length: 32768, pricing: { prompt: '0.15', completion: '0.60' } },
+            { id: 'm', context_length: 32768, pricing: { prompt: '0.002', completion: '0.008' } },
           ],
         },
       }),
@@ -656,6 +656,18 @@ describe('M7. what the suite missed', () => {
       ),
     );
     expect(ok(await result).capabilities.supportsDeveloperRole).toBe('unknown');
+  });
+
+  it('parallel_tool_calls answered with a status other than 400 or 422 is not no', async () => {
+    // 413 is a bad request too, but not a refusal of the field: nothing is concluded from it.
+    const { result } = cc(
+      over((req) =>
+        forcedCC(req) && req.body.parallel_tool_calls !== undefined
+          ? ccError('payload too large', 413)
+          : null,
+      ),
+    );
+    expect(ok(await result).capabilities.supportsParallelToolCalls).toBe('unknown');
   });
 
   it('parallel_tool_calls refused on a differential is no', async () => {

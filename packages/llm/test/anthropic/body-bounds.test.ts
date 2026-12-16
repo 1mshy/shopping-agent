@@ -7,6 +7,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
+import { BodyTooLong, classifyError } from '../../src/anthropic/transport.ts';
 import {
   EndpointKey,
   MessagesAdapter,
@@ -154,10 +155,11 @@ describe('bounded 2xx bodies on the Messages wire', () => {
   }, 60_000);
 
   it('cuts a JSON reply to POST /v1/messages at 4 MiB', async () => {
+    // JSON whitespace, line breaks included: only the JSON bound can cut it at 4 MiB.
     const { port, pumped } = await pumping(
       'application/json',
-      '{"type":"message","content":[],"pad":"',
-      Buffer.alloc(MiB, 'x'),
+      '{"type":"message","content":[',
+      Buffer.from(`${' '.repeat(1023)}\n`.repeat(1024)),
     );
     const fetch = counting();
     const r = await new MessagesAdapter({ fetch }).call(endpoint(port), request(5000));
@@ -185,4 +187,13 @@ describe('bounded 2xx bodies on the Messages wire', () => {
     expect(fetch.read).toBeLessThanOrEqual(4 * MiB + SLACK);
     await closedSoon(pumped);
   }, 20_000);
+
+  it('reads a cut as a cut, whatever error the runtime wraps it in', () => {
+    // A read cancelled under a pending one can reject with an AbortError that carries the cause.
+    const cut = new BodyTooLong('an event-stream line is longer than 4194304 bytes');
+    const wrapped = Object.assign(new Error('This operation was aborted', { cause: cut }), {
+      name: 'AbortError',
+    });
+    expect(classifyError(wrapped)).toEqual({ kind: 'other', message: cut.message });
+  });
 });
