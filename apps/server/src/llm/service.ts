@@ -10,8 +10,9 @@
 // - Create: a probe that fails as a whole saves the endpoint switched off, with the reason, so a
 //   typo can be fixed without entering everything again. Update: a change that needs a probe is
 //   applied only if the probe passes; otherwise nothing about the row changes but a switch-off
-//   sent with it, which is never dropped. Removing the key alone needs no probe: it is applied and
-//   switches the endpoint off, and switching it on again needs a probe that passes.
+//   sent with it, dropped only when the whole request is refused 409 because the row changed during
+//   the probe. Removing the key alone needs no probe: it is applied and switches the endpoint off,
+//   and switching it on again needs a probe that passes.
 // - The record meta's strings are scrubbed of the key before they are stored and when shown.
 // - A probe never silently overwrites a record the endpoint already holds: it returns the
 //   difference for the person to apply (PUT …/record). A change of wire, base URL or model is a
@@ -34,7 +35,9 @@ import {
 } from '@agentic-dasher/llm';
 import {
   type EndpointCapabilities,
+  EndpointFigureSource,
   type EndpointPrices,
+  EndpointProbeFailure,
   type EndpointRecordMeta,
   LLM_ENDPOINT_ROLES,
   type LlmEndpointRole,
@@ -67,7 +70,6 @@ import {
   readKey,
   rowById,
   SERVED_WIRES,
-  scrubDeep,
   scrubMeta,
   scrubText,
   T,
@@ -301,25 +303,67 @@ export function createLlmService(deps: LlmServiceDeps) {
     return out;
   }
 
+  /**
+   * The probe as the routes return it. Every string value is scrubbed of the key unless it is
+   * exactly a word of the code's own vocabulary for its field, taken from the schemas that define
+   * it (a figure's source, the failure reason, a difference's field), and is not the key itself in
+   * any case; object keys, all of them the code's, are never rewritten. Any other string, all text
+   * a server wrote among it, is scrubbed (P2-F5 item 6). A step's name has no exported list, so it
+   * is scrubbed too: fail-safe.
+   */
   function probeView(
     r: ProbeResult,
     key: EndpointKey | null,
     applied: boolean,
     diff: Difference[] | null,
   ): ProbeView {
-    const scrub = <X>(v: X): X => (key === null ? v : scrubDeep(v, key));
-    if (!r.ok) return scrub(r);
-    const note = priceNote(r);
-    return scrub({
-      ok: true,
-      applied,
-      difference: diff,
-      sources: r.sources,
-      prices: { incomplete: note !== null, note },
-      steps: r.steps,
-      prefill: r.prefill,
-      spend: r.spend,
-    });
+    let view: ProbeView;
+    if (r.ok) {
+      const note = priceNote(r);
+      view = {
+        ok: true,
+        applied,
+        difference: diff,
+        sources: r.sources,
+        prices: { incomplete: note !== null, note },
+        steps: r.steps,
+        prefill: r.prefill,
+        spend: r.spend,
+      };
+    } else view = r;
+    if (key === null) return view;
+    const secret = key.reveal().toLowerCase();
+    const sources: ReadonlySet<string> = new Set(EndpointFigureSource.options);
+    const reasons: ReadonlySet<string> = new Set(EndpointProbeFailure.options);
+    const fields: ReadonlySet<string> = new Set([
+      ...Object.keys(UNKNOWN_CAPABILITIES).map((k) => `capabilities.${k}`),
+      'prices',
+    ]);
+    /** The vocabulary of the field at `path` (from the view's root), or null. */
+    const vocabulary = (path: readonly (string | number)[]): ReadonlySet<string> | null => {
+      const [a, b, c] = path;
+      if (path.length === 1 && a === 'reason' && !view.ok) return reasons;
+      if (path.length === 2 && a === 'sources' && view.ok) return sources;
+      if (path.length === 3 && a === 'difference' && c === 'field' && view.ok) {
+        return typeof b === 'number' ? fields : null;
+      }
+      return null;
+    };
+    const walk = (value: unknown, path: (string | number)[]): unknown => {
+      if (typeof value === 'string') {
+        const words = vocabulary(path);
+        const kept = words?.has(value) === true && value.toLowerCase() !== secret;
+        return kept ? value : scrubText(value, key);
+      }
+      if (Array.isArray(value)) return value.map((v, i) => walk(v, [...path, i]));
+      if (typeof value === 'object' && value !== null) {
+        return Object.fromEntries(
+          Object.entries(value).map(([k, v]) => [k, walk(v, [...path, k])]),
+        );
+      }
+      return value;
+    };
+    return walk(view, []) as ProbeView;
   }
 
   return {
@@ -383,7 +427,9 @@ export function createLlmService(deps: LlmServiceDeps) {
     /**
      * A change. One that needs a probe (wire, base URL, model or a new key) is applied only if the
      * probe passes; otherwise nothing changes but a switch-off sent with it, and the failure is
-     * returned with `applied: false`. Removing the key alone (`key: null`) needs no probe: it is
+     * returned with `applied: false`. That switch-off is dropped only when the whole request is
+     * refused 409 because the row changed while the probe ran. Removing the key alone (`key: null`)
+     * needs no probe: it is
      * applied and switches the endpoint off, its last probe cleared, so switching it on again needs
      * a probe that passes. `enable` switches the endpoint on (a passing probe, or a record with a
      * last probe that passed) or off; absent, its state is kept.
@@ -427,7 +473,8 @@ export function createLlmService(deps: LlmServiceDeps) {
       const release = hold([...new Set([row.role, role])]);
       try {
         const r = needsProbe ? await probe({ wire, baseUrl, model, key }, signal) : null;
-        // A failed (or cancelled) probe changes nothing but a switch-off, which is never dropped.
+        // A failed (or cancelled) probe changes nothing but a switch-off, dropped only with the whole
+        // request when the row changed during the probe (409).
         if (r !== null && !r.ok) {
           if (!on && enabled) {
             tx(() => {

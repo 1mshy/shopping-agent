@@ -30,6 +30,12 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-16 · Follow-ups of PRs 75 and 76 (P2-F5, open)
+
+- **Spec moved with P2-F5 (S§5.6 events paragraph, S§5.7 "Endpoint service"; the orchestrator's rulings, open to the owner):** a closed stream whose response has not finished a minute later has its connection destroyed; the stream's waits read a monotonic clock; a client that takes something between two heartbeats is not dropped; the probe part of a response keeps the code's own words for a figure's source, the failure reason and a difference's field (not the key itself) and scrubs every other string, step names included; the chip decides once, over the options a refine can take (`not_refinable` when none of the attribute's could be, `options_too_long` when fewer than two can, else the spread and step of those); a run nobody here holds, with no `end` and nothing written for 80 s, is a 204 at open.
+
+### 2026-12-16 · Spec edits of the endpoint service's fix rounds (PR 75, open)
+
 ### 2026-12-16 · Search results board (P2-7a)
 
 - **Spec moved with P2-7a (S§5.12 "Search results board"; the unit's decisions, open to the orchestrator and the owner):** the Search tab, the board and recent searches are built on the P2-6b API; groups, order, headline and figures are the stored result's, and while a run goes on the listings streamed so far are listed unranked; a row's title, link, read path, tax label and deal verdict come from the stream's blocks, joined by listing id (a reopened search replays its stream); the coverage strip counts the record's entries and adds "timed out"; the client's stream handling (close on `end` or on a message that does not apply, read the run on an error or a close, follow again after a 204 or a 429) is stated; "Dig deeper" is shown disabled, with no cost or time cap, until deep mode exists. The pipeline sends no deal verdict yet (`deal: null`), so no row shows one.

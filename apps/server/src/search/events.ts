@@ -299,6 +299,19 @@ export function readRows(db: Database, searchRunId: number, afterSeq: number, li
     .all();
 }
 
+/** The stored time of the run's newest event, or null when it has none (read only). */
+export function lastEventAt(db: Database, searchRunId: number): string | null {
+  const e = schema.searchEvent;
+  const last = db.orm
+    .select({ at: e.createdAt })
+    .from(e)
+    .where(eq(e.searchRunId, searchRunId))
+    .orderBy(desc(e.seq))
+    .limit(1)
+    .get();
+  return last?.at ?? null;
+}
+
 /** Whether the table holds the run's `end`. */
 export function hasEnd(db: Database, searchRunId: number): boolean {
   return lastHeld(db, searchRunId).end;
