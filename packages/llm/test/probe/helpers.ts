@@ -24,6 +24,8 @@ export interface Reply {
   readonly chunks?: readonly (string | Uint8Array)[];
   /** Keep the body (or, with no chunks, the headers) back until the request is aborted. */
   readonly hang?: boolean;
+  /** Milliseconds to wait before each chunk is delivered (by index); absent: none. */
+  readonly delaysMs?: readonly number[];
   readonly reject?: Error;
 }
 
@@ -65,6 +67,7 @@ export function routed(route: (req: Seen) => Reply): RoutedFetch {
       });
     }
     const chunks = [...(reply.chunks ?? [])];
+    const delays = [...(reply.delaysMs ?? [])];
     const encoder = new TextEncoder();
     const body = new ReadableStream<Uint8Array>(
       {
@@ -78,6 +81,9 @@ export function routed(route: (req: Seen) => Reply): RoutedFetch {
             controller.close();
             return;
           }
+          const wait = delays.shift() ?? 0;
+          if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+          if (signal?.aborted) return;
           controller.enqueue(typeof next === 'string' ? encoder.encode(next) : next);
         },
       },
@@ -106,22 +112,33 @@ export const noRecording = (what: string): Reply => ({
 
 const FIXTURES = new URL('../../../../evals/wire/fixtures/', import.meta.url);
 
-/** A committed recording's response, chunk for chunk. */
-export function recorded(set: 'anthropic' | 'anthropic-compat', name: string): Reply {
+/**
+ * A committed recording's response, chunk for chunk; `paced`: each chunk after the first held back
+ * by the gap the recorder saw before it (`atMs`), so the chunks arrive as far apart as they did.
+ */
+export function recorded(
+  set: 'anthropic' | 'anthropic-compat',
+  name: string,
+  paced = false,
+): Reply {
   const file = new URL(`${set}/claude-haiku-5-5/${name}.json`, FIXTURES);
   const f = JSON.parse(readFileSync(file, 'utf8')) as {
     response: {
       status: number;
       headers: Record<string, string>;
-      chunks: { utf8?: string; base64?: string }[];
+      chunks: { atMs?: number; utf8?: string; base64?: string }[];
     };
   };
+  const at = f.response.chunks.map((c) => c.atMs ?? 0);
   return {
     status: f.response.status,
     headers: f.response.headers,
     chunks: f.response.chunks.map((c) =>
       c.base64 !== undefined ? Uint8Array.from(Buffer.from(c.base64, 'base64')) : (c.utf8 ?? ''),
     ),
+    ...(paced
+      ? { delaysMs: at.map((t, i) => (i === 0 ? 0 : Math.max(0, t - (at[i - 1] ?? 0)))) }
+      : {}),
   };
 }
 
