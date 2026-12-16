@@ -253,6 +253,7 @@ const PAGE_THERE = { goneSince: null, goneReason: null, goneReads: null, movedTo
  */
 function endpointAnsweredSince(db: Database, store: StoreRow, sinceIso: string): boolean {
   if (store.platform !== 'shopify' && store.platform !== 'unknown') return false;
+  // Any origin, on purpose (not `sweepObservation`): a search's read through the endpoint is a fact about the store, not a price the rules decide on.
   const o = schema.priceObservation;
   const l = schema.listing;
   return (
@@ -725,7 +726,7 @@ async function runCheck(
         reason: 'variant_not_found',
         detail: history
           ? 'the read took a variant by default, and the listing already has prices of the variant it tracks'
-          : 'the read took a variant by default and named none that can be pinned',
+          : 'the read took a variant by default that cannot be pinned: it named none, or the listing is pinned already',
         fetch: null,
         methods: result.methods,
         candidates: result.candidates,

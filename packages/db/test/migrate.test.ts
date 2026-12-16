@@ -764,6 +764,72 @@ describe('migration run_detail', () => {
   });
 });
 
+describe('migration observation_origin', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_observation_origin'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const observation = (id: number, origin: string) =>
+    `INSERT INTO price_observation (id, listing_id, observed_at, currency, sticker, shipping_status,
+      missing_components_json, availability, read_path, rung, raw_candidates_json, origin)
+      VALUES (${id}, 1, '2026-12-15T09:00:00.000Z', 'CAD', 42999, 'unknown', '["shipping","tax"]',
+      'in', 'json_ld', 'http', '[{"method":"json_ld","confidence":0.9,"value":"429.99"}]',
+      ${origin})`;
+
+  it('takes a fresh database from level 0 to level 12', () => {
+    expect(at).toBe(11);
+    const db = openDatabase(':memory:');
+    try {
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: 12,
+        applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('upgrades a level-11 database: every observation keeps its values and reads as the sweep’s', () => {
+    const db = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, 1));
+      db.exec(LEVEL_1_ROWS);
+      migrate(db, MIGRATIONS.slice(0, at));
+      const tables = ['price_observation', 'listing', 'notification_event'];
+      const before = tables.map((t) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`)),
+      );
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+      const [observations, ...rest] = before as Record<string, unknown>[][];
+      expect(observations).toHaveLength(1);
+      const after = db.orm.all<Record<string, unknown>>(
+        sql`SELECT * FROM price_observation ORDER BY 1`,
+      );
+      expect(after.map(({ origin: _, ...row }) => row)).toEqual(observations);
+      expect(after.map((r) => r.origin)).toEqual([null]);
+      for (const [i, table] of tables.slice(1).entries()) {
+        expect(db.orm.all(sql.raw(`SELECT * FROM ${table} ORDER BY 1`)), table).toEqual(rest[i]);
+      }
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A search's observation says so; an empty origin is refused; the table stays append-only.
+      db.exec(observation(2, `'search'`));
+      db.exec(observation(3, 'NULL'));
+      expect(refusal(() => db.exec(observation(4, `''`)))).toMatch(/CHECK constraint failed/);
+      expect(
+        refusal(() => db.exec(`UPDATE price_observation SET origin = 'search' WHERE id = 1`)),
+      ).toMatch(/append-only/);
+      expect(refusal(() => db.exec('DELETE FROM price_observation WHERE id = 2'))).toMatch(
+        /kept forever|price_observation/,
+      );
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('MIGRATIONS', () => {
   // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
   // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.

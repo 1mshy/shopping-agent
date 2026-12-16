@@ -6,6 +6,7 @@ import {
   Availability,
   Condition,
   ListingChannel,
+  ObservationOrigin,
   PriceComponent,
   PriceUnit,
   ReadMethod,
@@ -182,6 +183,8 @@ const fields = z.strictObject({
   readPath: ReadMethod,
   rung: Rung,
   rawCandidates: z.array(RawCandidate).max(20),
+  /** Who made it (migration 0012): null or absent is the sweep; `search` a search run (S§5.6). */
+  origin: ObservationOrigin.nullable().optional(),
 });
 type Fields = z.infer<typeof fields>;
 

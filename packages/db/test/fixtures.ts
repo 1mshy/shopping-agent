@@ -190,6 +190,8 @@ export const rows = {
     readPath: 'platform_json',
     rung: 'api',
     rawCandidates: [{ method: 'platform_json', confidence: 0.95, value: '449.99' }],
+    // Migration 0012: the sweep's (null).
+    origin: null,
   } satisfies typeof schema.priceObservation.$inferInsert,
   verdict: {
     id: 1,

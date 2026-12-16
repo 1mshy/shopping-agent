@@ -78,7 +78,13 @@ import {
 } from '../sweep/identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from '../sweep/log.ts';
 import { GONE_RECHECK_MS } from '../sweep/policy.ts';
-import { immediate, pinOf, type StoreRow, variantsSeenOf } from '../sweep/rows.ts';
+import {
+  immediate,
+  pinOf,
+  type StoreRow,
+  sweepObservation,
+  variantsSeenOf,
+} from '../sweep/rows.ts';
 
 export { askedOf as askedFor } from '../sweep/identity.ts';
 
@@ -373,7 +379,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       .select({ effective: priceObservation.effective, currency: priceObservation.currency })
       .from(schema.notificationEvent)
       .innerJoin(priceObservation, eq(priceObservation.id, schema.notificationEvent.observationId))
-      .where(eq(schema.notificationEvent.id, latest.id))
+      .where(and(eq(schema.notificationEvent.id, latest.id), sweepObservation()))
       .get();
     return {
       eventId: latest.id,
@@ -485,6 +491,7 @@ export function createWatchService(deps: WatchServiceDeps) {
         .where(
           and(
             eq(priceObservation.listingId, r.listingId),
+            sweepObservation(),
             sql`${priceObservation.sticker} is not null`,
             currency === null
               ? sql`${priceObservation.currency} <> 'unknown'`
@@ -501,7 +508,7 @@ export function createWatchService(deps: WatchServiceDeps) {
     const newestObservation = o
       .select({ observedAt: priceObservation.observedAt })
       .from(priceObservation)
-      .where(eq(priceObservation.listingId, r.listingId))
+      .where(and(eq(priceObservation.listingId, r.listingId), sweepObservation()))
       .orderBy(desc(priceObservation.observedAt), desc(priceObservation.id))
       .limit(1)
       .get();
@@ -514,6 +521,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       .where(
         and(
           eq(priceObservation.listingId, r.listingId),
+          sweepObservation(),
           sql`${priceObservation.availability} <> 'unknown'`,
         ),
       )

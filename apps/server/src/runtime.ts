@@ -1,10 +1,17 @@
-// The server's background runtime: the one fetcher of the process, and the scheduler with its
-// jobs (S§5.8). Built once at start-up and stopped at shutdown. Nothing here calls a model
-// (S§2 invariant 4): the sweep, alert evaluation and delivery are code only.
+// The server's background runtime: the one fetcher of the process, the scheduler with its jobs
+// (S§5.8), and the search-run service (S§5.6). Built once at start-up and stopped at shutdown.
+// Nothing here calls a model (S§2 invariant 4): the sweep, alert evaluation and delivery are code
+// only, and the search runs rules only until its model steps are injected (P2-6c).
+//
+// The Shopify Global Catalog (S§5.3) is composed here and only here: the door is claimed on the
+// fetcher createFetcher made, before the session-drop wrapper (a wrapper is not a fetcher the door
+// knows), the source is made on that door, and the source with its ticket issuer goes to the
+// search-run service alone. The sweep gets no web search and the jobs get the fetcher alone.
 import { join } from 'node:path';
 import type { Database } from '@agentic-dasher/db';
 import {
   CookieJars,
+  claimGlobalCatalogDoor,
   classifyResponse,
   createFetcher,
   createHttpNetwork,
@@ -17,7 +24,17 @@ import {
   sqlitePacingStore,
   sqlitePlaybookStore,
 } from '@agentic-dasher/fetch';
-import type { Market } from '@agentic-dasher/sources';
+import {
+  createCatalogSource,
+  createSearxngProvider,
+  createWebSearch,
+  type Market,
+  memoryRediscoveryLedger,
+  SEARXNG_ADDON_URL,
+  sqliteBucketStore,
+  sqliteQueryCache,
+  type WebSearch,
+} from '@agentic-dasher/sources';
 import { OUTBOX_JOB_NAME, outboxJob } from './notify/index.ts';
 import { BACKUP_JOB_NAME, backupJob } from './ops/backup.ts';
 import { RUN_RECORDS_JOB_NAME, runRecordsJob } from './runs/index.ts';
@@ -29,6 +46,15 @@ import {
   type SchedulerOptions,
   type TriggerResult,
 } from './scheduler/index.ts';
+import type { Timers } from './scheduler/time.ts';
+import {
+  createDirectorySearch,
+  createSearchService,
+  SEARCH_CACHE_PURGE_JOB_NAME,
+  type SearchService,
+  type SearchServiceDeps,
+  searchCachePurgeJob,
+} from './search/index.ts';
 import type { SecretBox } from './secrets/index.ts';
 import { SWEEP_JOB_NAME, type SweepDeps, sweepJob } from './sweep/index.ts';
 
@@ -56,12 +82,21 @@ export interface RuntimeOptions {
   readonly jobs?: (context: { readonly fetcher: Fetcher }) => readonly JobDefinition[];
   /** Further sweep dependencies (a logger, scripted reads in tests). */
   readonly sweep?: Partial<Omit<SweepDeps, 'db' | 'fetcher' | 'market'>>;
+  /** The search: the operator's SearXNG URL (none: no web search), the Catalog switch (on). */
+  readonly search?: {
+    readonly searxngUrl?: string | null;
+    readonly catalog?: boolean;
+    readonly timers?: Timers;
+    readonly limits?: SearchServiceDeps['limits'];
+  };
   readonly onError?: (error: unknown, context: string) => void;
 }
 
 export interface Runtime {
   readonly fetcher: Fetcher;
   readonly scheduler: Scheduler;
+  /** The search-run service (P2-6b serves it). */
+  readonly search: SearchService;
   /** Registers the jobs' rows, ends runs a dead process left, and schedules the boot catch-up. */
   start(): void;
   stop(): Promise<void>;
@@ -76,6 +111,7 @@ export const JOB_NAMES = [
   OUTBOX_JOB_NAME,
   BACKUP_JOB_NAME,
   RUN_RECORDS_JOB_NAME,
+  SEARCH_CACHE_PURGE_JOB_NAME,
 ] as const;
 
 /**
@@ -111,20 +147,54 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     });
 
   const jars = new CookieJars();
-  const fetcher = fetcherWithSessionDrop(
-    createFetcher({
-      network: options.network ?? createHttpNetwork({ now }),
-      jars,
-      classify: classifyResponse,
-      ...(options.deniedNetworks ? { deniedNetworks: options.deniedNetworks } : {}),
-      pacing: sqlitePacingStore(options.db),
-      playbook: sqlitePlaybookStore(options.db),
-      robotsMode: options.robotsMode,
-      now,
-      onStoreError: (error) => onError(error, 'fetch store'),
-    }),
+  const inner = createFetcher({
+    network: options.network ?? createHttpNetwork({ now }),
     jars,
-  );
+    classify: classifyResponse,
+    ...(options.deniedNetworks ? { deniedNetworks: options.deniedNetworks } : {}),
+    pacing: sqlitePacingStore(options.db),
+    playbook: sqlitePlaybookStore(options.db),
+    robotsMode: options.robotsMode,
+    now,
+    onStoreError: (error) => onError(error, 'fetch store'),
+  });
+  // Claimed once, on the inner fetcher, before it is wrapped (see the header).
+  const catalogDoor = claimGlobalCatalogDoor(inner);
+  const fetcher = fetcherWithSessionDrop(inner, jars);
+  const catalog =
+    options.search?.catalog === false ? null : createCatalogSource({ door: catalogDoor, now });
+  const searxngUrl = options.search?.searxngUrl ?? null;
+  const webSearch: WebSearch | null =
+    searxngUrl === null
+      ? null
+      : createWebSearch({
+          providers: [
+            createSearxngProvider({
+              id: searxngUrl === SEARXNG_ADDON_URL ? 'searxng' : 'searxng-external',
+              baseUrl: searxngUrl,
+            }),
+          ],
+          buckets: sqliteBucketStore(options.db),
+          cache: sqliteQueryCache(options.db),
+          rediscovery: memoryRediscoveryLedger(),
+          now,
+        });
+  const search = createSearchService({
+    db: options.db,
+    now,
+    ...(options.search?.timers ? { timers: options.search.timers } : {}),
+    market: options.market,
+    fetcher,
+    webSearch,
+    catalog,
+    directory: createDirectorySearch({ db: options.db, now }),
+    ...(options.search?.limits ? { limits: options.search.limits } : {}),
+    log: (record) => {
+      // Codes and ids only (types.ts SearchLogRecord). An error goes to the runtime's handler.
+      if (record.level === 'error') onError(new Error(JSON.stringify(record)), 'search');
+      else if (record.level === 'warn') console.warn(`search: ${JSON.stringify(record)}`);
+    },
+  });
 
   const scheduler = createScheduler({
     db: options.db,
@@ -146,13 +216,21 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   scheduler.register(outboxJob({ db: options.db, secrets: options.secrets, now, onError }));
   scheduler.register(backupJob({ db: options.db, dir: join(options.dataDir, 'backups'), now }));
   scheduler.register(runRecordsJob({ db: options.db, now }));
+  scheduler.register(searchCachePurgeJob({ db: options.db, now }));
   for (const job of options.jobs?.({ fetcher }) ?? []) scheduler.register(job);
 
   return {
     fetcher,
     scheduler,
-    start: () => scheduler.start(),
-    stop: () => scheduler.stop(),
+    search,
+    start: () => {
+      search.recover();
+      scheduler.start();
+    },
+    stop: async () => {
+      await search.stop();
+      await scheduler.stop();
+    },
     refresh: () => scheduler.trigger(SWEEP_JOB_NAME),
     jobs: () => scheduler.health(),
   };
