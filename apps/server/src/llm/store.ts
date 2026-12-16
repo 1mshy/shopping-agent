@@ -1,6 +1,7 @@
 // The llm_endpoint row (S§4.4, migration 0010) as the endpoint service reads and writes it: the
 // request schemas the routes validate with, the row's view (never its key), the key at rest, and
 // the adapter built for a row. Shared by the service (service.ts) and the health job (health.ts).
+import { BlockList, isIPv4, isIPv6 } from 'node:net';
 import { type Database, schema } from '@agentic-dasher/db';
 import {
   ChatCompletionsAdapter,
@@ -56,18 +57,19 @@ const oneLine = (max: number) =>
     .regex(/^[^\p{Cc}\u2028\u2029]+$/u)
     .refine((s) => s.trim() === s);
 /**
- * Refusal of a key under KEY_MIN characters. Run records and log lines are scrubbed of the key by
- * string matching, and a short dummy key (`none`, `test`) would blank ordinary words in them.
+ * The one refusal of a key that is not one. Run records and log lines are scrubbed of the key by
+ * string matching, and a short dummy key (`none`, `test`) would blank ordinary words in them; a key
+ * of visible ASCII with no `"` or `\` is its own JSON-escaped form, so a JSON echo of it is caught.
  */
 export const KEY_TOO_SHORT =
-  'a key has at least 8 characters: leave the key empty for a server that needs none';
+  'a key is 8 to 1,000 characters of visible ASCII with no space, quote or backslash: leave the key empty for a server that needs none';
 export const KEY_MIN = 8;
-/** A key as a header carries it: printable ASCII, no space at either end, 8 to 1,000 characters. */
+/** A key: 8 to 1,000 characters from 0x21 to 0x7E, except `"` and `\`. */
 const Key = z
   .string()
   .min(KEY_MIN, KEY_TOO_SHORT)
-  .max(1000)
-  .regex(/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/);
+  .max(1000, KEY_TOO_SHORT)
+  .regex(/^[\x21\x23-\x5b\x5d-\x7e]+$/, KEY_TOO_SHORT);
 const fields = { name: oneLine(100), model: oneLine(200), role: LlmEndpointRole };
 
 export const CreateInput = z.strictObject({
@@ -114,9 +116,46 @@ export function parse<S extends z.ZodType>(s: S, input: unknown): z.output<S> {
 }
 
 /**
+ * The addresses a key may reach over plain http: loopback, private and link-local, and the shared
+ * address space of carrier-grade NAT (overlay networks such as Tailscale). An IPv4-mapped IPv6
+ * address is matched by its IPv4 address (BlockList does that); no other embedding is.
+ */
+const LOCAL_ADDRESSES = (() => {
+  const list = new BlockList();
+  for (const [net, bits] of [
+    ['127.0.0.0', 8],
+    ['10.0.0.0', 8],
+    ['172.16.0.0', 12],
+    ['192.168.0.0', 16],
+    ['169.254.0.0', 16],
+    ['100.64.0.0', 10],
+  ] as const) {
+    list.addSubnet(net, bits, 'ipv4');
+  }
+  list.addAddress('::1', 'ipv6');
+  list.addSubnet('fc00::', 7, 'ipv6');
+  list.addSubnet('fe80::', 10, 'ipv6');
+  return list;
+})();
+
+/**
+ * Whether a key may go to this host (as the URL parser wrote it) over plain http: a loopback,
+ * private or link-local address, or a local name (S§5.13's, never written with a trailing dot).
+ */
+function localTarget(url: URL): boolean {
+  const name = url.hostname;
+  if (isIPv4(name)) return LOCAL_ADDRESSES.check(name, 'ipv4');
+  if (name.startsWith('[')) {
+    const inner = name.slice(1, -1);
+    return isIPv6(inner) && LOCAL_ADDRESSES.check(inner, 'ipv6');
+  }
+  return !name.endsWith('.') && hostAllowed(url.host, []);
+}
+
+/**
  * The wire and base URL checks of a save (S§5.7, S§5.15): the probe's own check, the record's form,
  * the Chat Completions wire's refusals (Anthropic's compatibility endpoint), and a key sent over
- * plain http only to a local address or name (the names S§5.13 answers for), never across the
+ * plain http only to a loopback, private or link-local address or a local name, never across the
  * internet in clear.
  */
 export function checkTarget(wire: string, baseUrl: string, hasKey: boolean): ServedWire {
@@ -135,10 +174,9 @@ export function checkTarget(wire: string, baseUrl: string, hasKey: boolean): Ser
     throw new LlmError('invalid', 'the Messages wire needs a key', ['key']);
   }
   const url = new URL(baseUrl);
-  // A host written with a trailing dot is an absolute DNS name, never a local one.
-  const local = !url.hostname.endsWith('.') && hostAllowed(url.host, []);
-  if (hasKey && url.protocol === 'http:' && !local) {
-    const message = 'a key goes over plain http only to a local address or name: use https';
+  if (hasKey && url.protocol === 'http:' && !localTarget(url)) {
+    const message =
+      'a key goes over plain http only to a loopback, private or link-local address or a local name: use https';
     throw new LlmError('invalid', message, ['key']);
   }
   return wire as ServedWire;
@@ -250,6 +288,7 @@ export type EndpointView = LlmEndpoint & {
 
 export function viewOf(row: Row, secrets: SecretBox): EndpointView {
   const key = readKey(secrets, row);
+  const meta = metaOf(row);
   return {
     id: row.id,
     name: row.name ?? `endpoint ${row.id}`,
@@ -268,17 +307,50 @@ export function viewOf(row: Row, secrets: SecretBox): EndpointView {
     lastFailureAt: row.lastFailureAt,
     breakerOpenUntil: row.breakerOpenUntil,
     keyState: key === null ? 'none' : key === 'unreadable' ? 'unreadable' : 'set',
-    recordMeta: metaOf(row),
+    // Scrubbed again on the way out: a meta stored before its strings were scrubbed shows no key.
+    recordMeta: meta === null || key === null || key === 'unreadable' ? meta : scrubMeta(meta, key),
   };
 }
 
-/** The columns that make a connection: a breaker's reports count only for the one it was built for. */
-export type Connection = Pick<Row, 'createdAt' | 'wire' | 'baseUrl' | 'authEnc'>;
+/**
+ * A record meta with every string scrubbed of the key, the price note kept within its bound (a
+ * scrub can lengthen a text: `[REDACTED]` is longer than the run of 8 it hides).
+ */
+export function scrubMeta(meta: EndpointRecordMeta, key: EndpointKey): EndpointRecordMeta {
+  const out = scrubDeep(meta, key);
+  const note = out.prices.note;
+  if (note === null || note.length <= 1000) return out;
+  return { ...out, prices: { ...out.prices, note: note.slice(0, 1000).toWellFormed() } };
+}
+
+/**
+ * The columns that make a connection: the row's creation, its wire, base URL, model and key. A
+ * breaker's reports, its trial call and the health job's miss count belong to one connection.
+ */
+export type Connection = Pick<Row, 'createdAt' | 'wire' | 'baseUrl' | 'modelId' | 'authEnc'>;
 
 export function sameConnection(a: Connection, b: Connection): boolean {
   const key =
     a.authEnc === null ? b.authEnc === null : b.authEnc !== null && a.authEnc.equals(b.authEnc);
-  return key && a.createdAt === b.createdAt && a.wire === b.wire && a.baseUrl === b.baseUrl;
+  return (
+    key &&
+    a.createdAt === b.createdAt &&
+    a.wire === b.wire &&
+    a.baseUrl === b.baseUrl &&
+    a.modelId === b.modelId
+  );
+}
+
+/** A connection as a map key, with the row's id (two rows are two connections). */
+export function connectionKey(row: Connection & Pick<Row, 'id'>): string {
+  return JSON.stringify([
+    row.id,
+    row.createdAt,
+    row.wire,
+    row.baseUrl,
+    row.modelId,
+    row.authEnc === null ? null : Buffer.from(row.authEnc).toString('base64'),
+  ]);
 }
 
 const REDACTED = '[REDACTED]';

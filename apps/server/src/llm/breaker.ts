@@ -9,8 +9,11 @@
 // After the open window one trial call is let through, and the breaker reads open to every other
 // caller while it is out; its failure opens the window again at once, its success closes the
 // breaker. A trial that never reports (the harness reports nothing for a 429 or a cancel) frees the
-// next one after BREAKER_TRIAL_MS. A breaker belongs to the connection it was built for (the row's
-// creation, wire, base URL and key): a report that arrives after any of them changed is dropped.
+// next one after BREAKER_TRIAL_MS, and one whose start is later than now (a clock stepped back) is
+// over. A breaker belongs to the connection it was built for (the row's creation, wire, base URL,
+// model and key): a report that arrives after any of them changed is dropped. The trial belongs to
+// the connection too: the service holds one per connection and hands it to every served object it
+// builds for it, so an edit that builds a second object (a rename) does not let a second trial out.
 import { type EndpointBreaker, RunStoreBusyError } from '@agentic-dasher/agent';
 import type { Database } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
@@ -33,17 +36,24 @@ interface State {
   readonly openUntil: string | null;
 }
 
+/** The trial call of one connection: when it started, or null while none is out. */
+export interface Trial {
+  startedAt: number | null;
+}
+
 export interface BreakerOptions {
   readonly db: Database;
   readonly endpointId: number;
   /** The connection the served object was built for. */
   readonly connection: Connection;
+  /** The connection's trial, shared by every served object of the connection. */
+  readonly trial: Trial;
   readonly now: () => number;
   readonly log: (line: string) => void;
 }
 
 export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
-  const { db, endpointId: id, now, log, connection } = options;
+  const { db, endpointId: id, now, log, connection, trial } = options;
   /** The row's breaker state, or null when the row is gone or is now another connection. */
   const select = (): State | null => {
     const row = db.orm
@@ -54,6 +64,7 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
         createdAt: T.createdAt,
         wire: T.wire,
         baseUrl: T.baseUrl,
+        modelId: T.modelId,
         authEnc: T.authEnc,
       })
       .from(T)
@@ -65,8 +76,6 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
   let held: State = { failures: 0, lastFailureAt: null, openUntil: null };
   /** True while a write was dropped and none has landed since: the row is behind what is held. */
   let behind = false;
-  /** Until when the trial call after the window holds the others back. */
-  let trialUntil = 0;
 
   const read = (): State => {
     if (behind) return held;
@@ -122,17 +131,18 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
       }
       if (s.openUntil !== null && Date.parse(s.openUntil) > t) return true;
       if (s.failures < BREAKER_FAILURES) return false;
-      // After the window: one trial call at a time.
-      if (trialUntil > t) return true;
-      trialUntil = t + BREAKER_TRIAL_MS;
+      // After the window: one trial call at a time, for every served object of the connection.
+      const start = trial.startedAt;
+      if (start !== null && start <= t && t < start + BREAKER_TRIAL_MS) return true;
+      trial.startedAt = t;
       return false;
     },
     recordSuccess: () => {
-      trialUntil = 0;
+      trial.startedAt = null;
       write((s) => ({ ...s, failures: 0, openUntil: null }));
     },
     recordFailure: () => {
-      trialUntil = 0;
+      trial.startedAt = null;
       write((s) => {
         const t = now();
         const failures = s.failures + 1;

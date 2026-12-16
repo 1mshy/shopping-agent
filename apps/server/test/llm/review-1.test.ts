@@ -185,7 +185,9 @@ describe('M2: what the record cannot say in its columns', () => {
       .where(eq(T.id, endpoint.id))
       .run();
     expect(r.service.get(endpoint.id).recordMeta).toBeNull();
-    expect(r.service.forRole('planner')?.pricesIncomplete).toBe(false);
+    // Round 2, item 5: a meta that does not parse serves no prices (it was false in round 1).
+    expect(r.service.forRole('planner')?.prices).toBeNull();
+    expect(r.service.forRole('planner')?.pricesIncomplete).toBe(true);
   });
 });
 

@@ -4,7 +4,8 @@
 // endpoint, down means its breaker is open, its stored key cannot be decrypted, or the cheapest
 // keyed request on its wire, one that costs no tokens (the model record on the Messages wire,
 // `/models` on Chat Completions), is answered 401, or cannot connect or times out on two runs in a
-// row (counted in memory, so a restart starts the count again; one such run is not evidence either
+// row on the same connection (its creation, wire, base URL, model and key; counted in memory, so a
+// restart or a change of any of them starts the count again; one such run is not evidence either
 // way). Any other answer (a gateway's 403 on a side door, a 404, a 5xx) is not taken as down: the
 // breaker hears real calls.
 //
@@ -20,7 +21,7 @@ import { and, desc, eq, isNull, like } from 'drizzle-orm';
 import { recordEvent } from '../notify/record.ts';
 import type { JobDefinition } from '../scheduler/index.ts';
 import type { SecretBox } from '../secrets/index.ts';
-import { capabilitiesOf, type Row, readKey, T } from './store.ts';
+import { capabilitiesOf, connectionKey, type Row, readKey, T } from './store.ts';
 
 export const LLM_HEALTH_JOB_NAME = 'llm-health';
 /** Each endpoint's request: short, so four roles fit well inside the run's deadline. */
@@ -51,7 +52,7 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
   const { db, secrets, now } = options;
   const f = options.fetch === undefined ? {} : { fetch: options.fetch };
   const ms = options.requestMs ?? LLM_HEALTH_REQUEST_MS;
-  /** Per endpoint (id and creation instant): runs in a row whose free request could not reach it. */
+  /** Per connection (store.ts connectionKey): runs in a row whose free request could not reach it. */
   const misses = new Map<string, number>();
 
   async function downReason(row: Row, signal: AbortSignal): Promise<Down | null> {
@@ -108,7 +109,7 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
         if (context.signal.aborted) break;
         const reason = await downReason(row, context.signal);
         if (context.signal.aborted) break;
-        const id = `${row.id}:${row.createdAt}`;
+        const id = connectionKey(row);
         const missed = reason === 'unreachable' ? (misses.get(id) ?? 0) + 1 : 0;
         misses.set(id, missed);
         // One run that could not reach it is not evidence yet, of an outage or of a recovery.
