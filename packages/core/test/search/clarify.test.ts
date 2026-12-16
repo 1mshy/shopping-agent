@@ -6,6 +6,7 @@ import {
   type ClarifyDecision,
   type ClarifyInput,
   clarifyChip,
+  type RankIntent,
   type RankListing,
   rankResult,
 } from '../../src/index.ts';
@@ -252,13 +253,14 @@ describe('clarifyChip', () => {
     }
   });
 
-  it('asks when the cheaper median is zero and the dearer is not', () => {
+  it('asks nothing when the cheaper median is zero and the dearer is not', () => {
     // Variants: the outlier rule judges exact listings only, so a zero price stays a candidate.
+    // PR 73, round 5: 100 is more than 4 times 0, so the 4-times bound asks nothing (was: asked,
+    // with spreadBp null).
     const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
     const split = (cheap: number, dear: number) =>
       storageSplit(cheap, dear).map((l) => ({ ...l, ...variant }));
-    const r = decide(split(0, 100));
-    expect(r.ask && r.chip.spreadBp).toBeNull();
+    expect(decide(split(0, 100))).toEqual({ ask: false, reason: 'step_too_large' });
     expect(decide(split(0, 0))).toEqual({ ask: false, reason: 'spread_under_threshold' });
   });
 
@@ -321,6 +323,109 @@ describe('clarifyChip', () => {
     expect(r).toEqual({ ask: false, reason: 'no_open_split' });
   });
 
+  it('asks about a price step of two tiers judged exact, four stores (review round 3, C)', () => {
+    const cheap = [
+      withOptions(100_00, { Storage: '128 GB' }),
+      withOptions(100_00, { Storage: '128 GB' }),
+    ];
+    const dear = [
+      withOptions(200_00, { Storage: '512 GB' }),
+      withOptions(200_00, { Storage: '512 GB' }),
+    ];
+    const listings = [...cheap, ...dear];
+    const ranked = rankResult({ intent: INTENT, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    // PR 73, round 4: nothing is set apart (two stores above 100's bound, one agreeing), so the
+    // chip asks by its ordinary rule; was: both 100s apart, headline 200.
+    expect(ranked.value.apart).toEqual([]);
+    expect(ranked.value.headline?.price.amountMinor).toBe(100_00);
+    const d = decide(listings);
+    expect(d.ask).toBe(true);
+    if (!d.ask) return;
+    expect(d.chip.attribute).toBe('storage');
+    expect(d.chip.options.map((o) => [o.key, o.median.amountMinor, o.listingIds])).toEqual([
+      ['128gb', 100_00, cheap.map((l) => l.listingId)],
+      ['512gb', 200_00, dear.map((l) => l.listingId)],
+    ]);
+    expect(d.chip.spreadBp).toBe(10_000);
+  });
+
+  it('asks about an asymmetric step: two at 100 with 128 GB, four at 200 with 512 GB (C)', () => {
+    const d = decide([
+      withOptions(100_00, { Storage: '128 GB' }),
+      withOptions(100_00, { Storage: '128 GB' }),
+      ...[1, 2, 3, 4].map(() => withOptions(200_00, { Storage: '512 GB' })),
+    ]);
+    expect(d.ask && d.chip.options.map((o) => o.key)).toEqual(['128gb', '512gb']);
+  });
+
+  it('does not let one misread manufacture a question: B {100, 10} beside A {100, 100} (C)', () => {
+    const d = decide([
+      withOptions(100, { Size: 'A' }),
+      withOptions(100, { Size: 'A' }),
+      withOptions(100, { Size: 'B' }),
+      withOptions(10, { Size: 'B' }),
+    ]);
+    expect(d).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('does not take back a value of a single offer set apart (C)', () => {
+    const d = decide([
+      withOptions(100, { Size: 'A' }),
+      withOptions(100, { Size: 'A' }),
+      withOptions(100, { Size: 'A' }),
+      withOptions(10, { Size: 'B' }),
+    ]);
+    expect(d).toEqual({ ask: false, reason: 'no_open_split' });
+    // Nor offer it as an option when another split asks.
+    const asked = decide([
+      ...[1, 2, 3].map(() => withOptions(100, { Size: 'A' })),
+      ...[1, 2, 3].map(() => withOptions(200, { Size: 'B' })),
+      withOptions(10, { Size: 'C' }),
+    ]);
+    expect(asked.ask && asked.chip.options.map((o) => o.key)).toEqual(['a', 'b']);
+  });
+
+  it('admits offers of unknown stock as candidates, which may headline (review round 3, F)', () => {
+    const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
+    const d = decide([
+      withOptions(100, { Storage: '128 GB' }, variant),
+      withOptions(100, { Storage: '128 GB' }, variant),
+      withOptions(
+        200,
+        { Storage: '256 GB' },
+        { ...variant, observation: { availability: 'unknown' } },
+      ),
+      withOptions(
+        200,
+        { Storage: '256 GB' },
+        { ...variant, observation: { availability: 'unknown' } },
+      ),
+    ]);
+    expect(d.ask).toBe(true);
+  });
+
+  it('never throws on a listing left out of the ranked result or set apart as invalid (G)', () => {
+    const good = [
+      withOptions(100, { Storage: '128 GB' }),
+      withOptions(100, { Storage: '128 GB' }),
+      withOptions(130, { Storage: '256 GB' }),
+      withOptions(130, { Storage: '256 GB' }),
+    ];
+    const odd = [
+      null,
+      { ...withOptions(1, { Storage: '1 TB' }), listingId: 0 },
+      { ...withOptions(1, { Storage: '1 TB' }), verdict: undefined },
+      { ...withOptions(1, { Storage: '1 TB' }), observation: undefined },
+      { ...withOptions(1, {}), options: 'Storage' },
+    ] as unknown as RankListing[];
+    const listings = [...odd, ...good];
+    const ranked = rankResult({ intent: INTENT, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    const d = clarifyChip({ intent: INTENT, listings, result: ranked.value });
+    expect(d.ask && d.chip.options.map((o) => o.key)).toEqual(['128gb', '256gb']);
+  });
+
   it('treats shade words as cosmetic, unless the name also names a size (item 8)', () => {
     const split = (name: string) =>
       decide([
@@ -357,6 +462,345 @@ describe('clarifyChip', () => {
       'Corsair Model',
     ]) {
       expect([name, split(name).ask]).toEqual([name, true]);
+    }
+  });
+});
+
+describe('review rounds 4 and 5: the chip beside the store-based outlier rule', () => {
+  const at = (price: number, storeId: number, storage: string, overrides: ListingOverrides = {}) =>
+    withOptions(price, { Storage: storage }, { storeId, ...overrides });
+  function both(listings: readonly RankListing[]) {
+    const ranked = rankResult({ intent: INTENT, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    const chip = clarifyChip({ intent: INTENT, listings, result: ranked.value });
+    const apart = ranked.value.apart
+      .filter((r) => r.apart === 'outlier')
+      .map((r) => r.listingId)
+      .sort((a, b) => a - b);
+    return { result: ranked.value, chip, apart };
+  }
+  const keys = (d: ClarifyDecision) => (d.ask ? d.chip.options.map((o) => o.key) : d.reason);
+
+  it('256 GB at 10000@A, 10000@B; 512 GB at 20000@C, 20000@D: nothing apart, headline 10000, asks (M1)', () => {
+    const { result, chip, apart } = both([
+      at(10_000, 1, '256 GB'),
+      at(10_000, 2, '256 GB'),
+      at(20_000, 3, '512 GB'),
+      at(20_000, 4, '512 GB'),
+    ]);
+    expect(apart).toEqual([]);
+    expect(result.headline?.price.amountMinor).toBe(10_000);
+    expect(keys(chip)).toEqual(['256gb', '512gb']);
+  });
+
+  it('256 GB at 9000@A, 10000@B, 12500@C; 512 GB at 20000 at three more stores: headline 9000, asks (M2)', () => {
+    const { result, chip, apart } = both([
+      at(9_000, 1, '256 GB'),
+      at(10_000, 2, '256 GB'),
+      at(12_500, 3, '256 GB'),
+      at(20_000, 4, '512 GB'),
+      at(20_000, 5, '512 GB'),
+      at(20_000, 6, '512 GB'),
+    ]);
+    expect(apart).toEqual([]);
+    expect(result.headline?.price.amountMinor).toBe(9_000);
+    expect(keys(chip)).toEqual(['256gb', '512gb']);
+  });
+
+  it('7: 256 GB at 10000@A, 10000@B; 512 GB at 20000 at three more stores: nothing apart, headline 10000, asks (round 5; was: both apart)', () => {
+    // Round 4 set the 10000s apart (3 above > 1 agreeing + 1) and asked through the step. Round 5:
+    // 20000 is not beyond 4 times 10000, so a price another store backs is kept.
+    const cheap = [at(10_000, 1, '256 GB'), at(10_000, 2, '256 GB')];
+    const { result, chip, apart } = both([
+      ...cheap,
+      at(20_000, 3, '512 GB'),
+      at(20_000, 4, '512 GB'),
+      at(20_000, 5, '512 GB'),
+    ]);
+    expect(apart).toEqual([]);
+    expect(
+      result.groups.exact.find((r) => r.listingId === cheap[0]?.listingId)?.outlier,
+    ).toMatchObject({
+      agree: 1,
+      above: 3,
+      far: false,
+    });
+    expect(result.headline?.price.amountMinor).toBe(10_000);
+    expect(keys(chip)).toEqual(['256gb', '512gb']);
+  });
+
+  it('128/256/512 GB at 100 ×2 / 200 ×3 / 800 ×3 stores: nothing apart, and no question beyond 4 times (round 5; was: the 128s apart, asked)', () => {
+    const { chip, apart } = both([
+      at(100, 1, '128 GB'),
+      at(100, 2, '128 GB'),
+      at(200, 3, '256 GB'),
+      at(200, 4, '256 GB'),
+      at(200, 5, '256 GB'),
+      at(800, 6, '512 GB'),
+      at(800, 7, '512 GB'),
+      at(800, 8, '512 GB'),
+    ]);
+    expect(apart).toEqual([]);
+    // The values the question would name span 100 to 800: more than 4 times.
+    expect(chip).toEqual({ ask: false, reason: 'step_too_large' });
+  });
+
+  it('a step of exactly 4 times keeps both tiers and asks; just over it sets the cheap tier apart (round 5)', () => {
+    for (const [dear, apartCount, want] of [
+      [400, 0, ['128gb', '512gb']],
+      [401, 2, 'no_open_split'],
+    ] as const) {
+      const { chip, apart } = both([
+        at(100, 1, '128 GB'),
+        at(100, 2, '128 GB'),
+        at(dear, 3, '512 GB'),
+        at(dear, 4, '512 GB'),
+        at(dear, 5, '512 GB'),
+      ]);
+      expect([dear, apart.length, keys(chip)]).toEqual([dear, apartCount, want]);
+    }
+  });
+
+  it('asks about variants up to 4 times and not beyond, whatever their relation (round 5)', () => {
+    const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
+    for (const [dear, want] of [
+      [400, ['128gb', '512gb']],
+      [401, 'step_too_large'],
+    ] as const) {
+      const { chip, apart } = both([
+        at(100, 1, '128 GB', variant),
+        at(100, 2, '128 GB', variant),
+        at(dear, 3, '512 GB', variant),
+        at(dear, 4, '512 GB', variant),
+      ]);
+      expect([dear, apart.length, keys(chip)]).toEqual([dear, 0, want]);
+    }
+  });
+
+  it('16: 128 GB at 100@A, 120@B beside 256 GB at 10000@C, 10100@D, all exact: the cheap ones apart, no question', () => {
+    const cheap = [at(100, 1, '128 GB'), at(120, 2, '128 GB')];
+    const { chip, apart } = both([...cheap, at(10_000, 3, '256 GB'), at(10_100, 4, '256 GB')]);
+    expect(apart).toEqual(cheap.map((l) => l.listingId));
+    expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('counts every value the question would name in the 4-times bound, a thin one too', () => {
+    const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
+    const ls = (thin: number) => [
+      at(100, 1, '128 GB', variant),
+      at(100, 2, '128 GB', variant),
+      at(130, 3, '256 GB', variant),
+      at(130, 4, '256 GB', variant),
+      at(thin, 5, '512 GB', variant),
+    ];
+    // The chip offers every value seen, so a single 512 GB offer at 1000 is named: 10 times.
+    expect(both(ls(400)).chip.ask).toBe(true);
+    expect(both(ls(1_000)).chip).toEqual({ ask: false, reason: 'step_too_large' });
+  });
+
+  it('16: the same cheap listings judged variant: no question (the 4-times bound, C1)', () => {
+    const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
+    const { chip, apart } = both([
+      at(100, 1, '128 GB', variant),
+      at(120, 2, '128 GB', variant),
+      at(10_000, 3, '256 GB'),
+      at(10_100, 4, '256 GB'),
+    ]);
+    expect(apart).toEqual([]);
+    expect(chip).toEqual({ ask: false, reason: 'step_too_large' });
+  });
+
+  it('16: 128 GB at 100 at two stores and 256 GB at 200 at three: nothing apart, asks', () => {
+    const { chip, apart } = both([
+      at(100, 1, '128 GB'),
+      at(100, 2, '128 GB'),
+      at(200, 3, '256 GB'),
+      at(200, 4, '256 GB'),
+      at(200, 5, '256 GB'),
+    ]);
+    expect(apart).toEqual([]);
+    expect(keys(chip)).toEqual(['128gb', '256gb']);
+  });
+
+  it('asks nothing about two cheap 128 GB offers beside 256 GB at about 10000 (M3)', () => {
+    const { chip, apart } = both([
+      at(100, 1, '128 GB'),
+      at(120, 2, '128 GB'),
+      at(10_000, 3, '256 GB'),
+      at(10_100, 4, '256 GB'),
+      at(10_200, 5, '256 GB'),
+    ]);
+    expect(apart).toHaveLength(2);
+    expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('never takes a set-apart offer as a candidate, one store’s or not (round 5: no exception)', () => {
+    const { chip, apart } = both([
+      at(100, 1, '128 GB'),
+      at(100, 1, '128 GB'),
+      at(200, 2, '256 GB'),
+      at(200, 3, '256 GB'),
+      at(200, 4, '256 GB'),
+    ]);
+    expect(apart).toHaveLength(2);
+    expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('never lets an out-of-stock offer be a candidate', () => {
+    const out = { observation: { availability: 'out' as const } };
+    const { chip, apart } = both([
+      at(100, 1, '128 GB'),
+      at(100, 2, '128 GB'),
+      at(200, 3, '256 GB', out),
+      at(200, 4, '256 GB', out),
+    ]);
+    expect(apart).toEqual([]);
+    expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+});
+
+describe('review round 5: a malformed intent is a refusal, never a throw (C3)', () => {
+  const good = [
+    withOptions(100, { Storage: '128 GB' }),
+    withOptions(100, { Storage: '128 GB' }),
+    withOptions(130, { Storage: '256 GB' }),
+    withOptions(130, { Storage: '256 GB' }),
+  ];
+  const ranked = rankResult({ intent: INTENT, listings: good });
+  if (!ranked.ok) throw new Error(ranked.refusal.code);
+  for (const [name, intent] of [
+    [
+      'a must-have whose attribute is a number',
+      { currency: 'CAD', mustHave: [{ attribute: 5, value: 'x' }] },
+    ],
+    [
+      'a must-have whose value is not text',
+      { currency: 'CAD', mustHave: [{ attribute: 'storage', value: null }] },
+    ],
+    ['a must-have that is not an object', { currency: 'CAD', mustHave: ['storage'] }],
+    ['no must-haves', { currency: 'CAD' }],
+    ['a currency that is not a minor-unit code', { currency: 'nope', mustHave: [] }],
+    ['an intent that is not an object', null],
+  ] as const) {
+    it(`refuses ${name}`, () => {
+      const d = clarifyChip({
+        intent: intent as unknown as ClarifyInput['intent'],
+        listings: good,
+        result: ranked.value,
+      });
+      expect(d).toMatchObject({ ask: false, reason: 'invalid_intent' });
+    });
+  }
+});
+
+describe('review round 6: the chip reads what rankResult placed, and refuses what it refuses', () => {
+  const at = (price: number, storeId: number, storage: string, overrides: ListingOverrides = {}) =>
+    withOptions(price, { Storage: storage }, { storeId, ...overrides });
+  function run(listings: readonly RankListing[], intent: unknown = INTENT) {
+    const ranked = rankResult({ intent: INTENT, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    return {
+      ranked: ranked.value,
+      chip: clarifyChip({
+        intent: intent as ClarifyInput['intent'],
+        listings,
+        result: ranked.value,
+      }),
+    };
+  }
+
+  it('never reads a malformed copy that shares a valid listing’s id (it was left out)', () => {
+    const good = at(100, 1, 'a');
+    const { observation: _dropped, ...rest } = { ...good, storeId: 'x' };
+    const copy = rest as unknown as RankListing;
+    const { ranked, chip } = run([good, copy]);
+    expect(ranked.leftOut).toEqual({ count: 1, reason: 'no_usable_listing_id' });
+    expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('a left-out copy does not change the answer: four variants ask, with or without it', () => {
+    const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
+    const four = [
+      at(100, 1, 'a', variant),
+      at(100, 2, 'a', variant),
+      at(130, 3, 'b', variant),
+      at(130, 4, 'b', variant),
+    ];
+    const first = four[0] as RankListing;
+    const copy = {
+      ...first,
+      storeId: 'bad',
+      options: { Storage: 'c' },
+      observation: { ...first.observation, effective: 1_000 },
+    } as unknown as RankListing;
+    const keys = (d: ClarifyDecision) => (d.ask ? d.chip.options.map((o) => o.key) : d.reason);
+    expect(keys(run(four).chip)).toEqual(['a', 'b']);
+    const withCopy = run([...four, copy]);
+    expect(withCopy.ranked.leftOut).toEqual({ count: 1, reason: 'no_usable_listing_id' });
+    expect(keys(withCopy.chip)).toEqual(['a', 'b']);
+  });
+
+  it('takes an outlier from the row’s exclusions, though the row sits apart for its budget', () => {
+    // c at 27 is an outlier (agree 0, four stores above) and over the budget of 20, which is the
+    // reason it sits apart: still never a candidate.
+    const intent = { ...INTENT, budget: { amountMinor: 20, currency: 'CAD' as const } };
+    const listings = [
+      at(100, 2, 'a'),
+      at(100, 3, 'a'),
+      at(120, 4, 'b'),
+      at(120, 5, 'b'),
+      at(27, 1, 'c'),
+    ];
+    const ranked = rankResult({ intent, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    const c = ranked.value.apart.find((r) => r.listingId === listings[4]?.listingId);
+    expect(c).toMatchObject({ apart: 'over_budget', exclusions: ['over_budget', 'outlier'] });
+    const d = clarifyChip({ intent, listings, result: ranked.value });
+    expect(d.ask && d.chip.options.map((o) => o.key)).toEqual(['a', 'b']);
+  });
+
+  const good = [at(100, 1, 'a'), at(100, 2, 'a'), at(130, 3, 'b'), at(130, 4, 'b')];
+  for (const [name, intent] of [
+    ['location null', { ...INTENT, location: null }],
+    ['a location that is not an object', { ...INTENT, location: 'CA' }],
+    ['a location without a country', { ...INTENT, location: { postalCode: null } }],
+    ['conditions null', { ...INTENT, conditions: null }],
+    ['a condition outside its vocabulary', { ...INTENT, conditions: ['mint'] }],
+    ['a budget that is not money', { ...INTENT, budget: 1_000 }],
+    [
+      'a budget in another currency',
+      { ...INTENT, budget: { amountMinor: 1_000, currency: 'USD' } },
+    ],
+  ] as const) {
+    it(`refuses an intent with ${name}, as rankResult does`, () => {
+      expect(rankResult({ intent: intent as unknown as RankIntent, listings: good })).toMatchObject(
+        {
+          ok: false,
+          refusal: { code: 'invalid_intent' },
+        },
+      );
+      expect(run(good, intent).chip).toMatchObject({ ask: false, reason: 'invalid_intent' });
+    });
+  }
+
+  it('takes an intent of only its currency and must-haves, as its type allows', () => {
+    const d = run(good, { currency: 'CAD', mustHave: [] }).chip;
+    expect(d.ask).toBe(true);
+  });
+
+  it('refuses an input that is not one, never throws', () => {
+    const ranked = rankResult({ intent: INTENT, listings: good });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    for (const input of [
+      null,
+      { intent: INTENT, listings: null, result: ranked.value },
+      { intent: INTENT, listings: good, result: null },
+      { intent: INTENT, listings: good, result: { groups: null, apart: [] } },
+    ]) {
+      expect(clarifyChip(input as unknown as ClarifyInput)).toMatchObject({
+        ask: false,
+        reason: 'invalid_input',
+      });
     }
   });
 });
