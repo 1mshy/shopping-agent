@@ -892,15 +892,29 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     }
     // A person's verdict from the verdict cache replaces the code tier's, with or without a model
     // (P2-6c fix round 1): a read in code, so `rulesOnly` stands; such a listing is not judged.
-    try {
-      const specFp = specOf(planned);
-      for (const e of read) {
+    // One lookup that fails skips only its listing; the failures are one log record.
+    let personFailed = 0;
+    let personError: string | null = null;
+    const specFp = specOf(planned);
+    for (const e of read) {
+      try {
         const person = personVerdict(db, specFp, e.saved.listingId);
-        if (person !== null)
+        if (person !== null) {
           verdicts.set(e.saved.listingId, { relation: person, decidedBy: 'person' });
+        }
+      } catch (error) {
+        personFailed += 1;
+        personError ??= errorName(error);
       }
-    } catch (error) {
-      log({ level: 'warn', event: 'person_verdicts_unread', searchRunId, error: errorName(error) });
+    }
+    if (personFailed > 0) {
+      log({
+        level: 'warn',
+        event: 'person_verdicts_unread',
+        searchRunId,
+        failed: personFailed,
+        error: personError,
+      });
     }
     let rulesOnly = true;
     const judge = models.judge;

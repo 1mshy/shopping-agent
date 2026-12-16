@@ -326,7 +326,7 @@ describe('the model steps, each through the harness and the ladder', () => {
       });
       expect(end.cost.source === 'none' ? null : end.cost.amountNanos).toBe(run?.costNanos);
       expect(steps.map((x) => x.promptVersion)).toEqual([
-        'search-interpret-1',
+        'search-interpret-2',
         'search-judge-1',
         'search-summary-1',
       ]);
@@ -918,7 +918,30 @@ describe('fix round 1, item 5: figures in the intent come from the typed text', 
     PlannerOutput.parse({ ...PLAN, intent: { ...PLAN.intent, ...patch } });
   const cases: [string, Partial<PlannerOutput['intent']>, Partial<PlannerOutput['intent']>][] = [
     ['Duracell AA batteries', { packQuantity: 4 }, { packQuantity: null }],
-    ['Duracell AA 8 pack', { packQuantity: 8 }, { packQuantity: 8 }],
+    // Round 2: the pack quantity is never the model's (was: 8 kept).
+    ['Duracell AA 8 pack', { packQuantity: 8 }, { packQuantity: null }],
+    ['iPhone 15', { packQuantity: 15 }, { packQuantity: null }],
+    ['PS5 controller', { packQuantity: 5 }, { packQuantity: null }],
+    // Round 2: digits of any script, compared by value after NFKC.
+    ['Samsung 990 Pro', { mustHave: [{ attribute: 'capacity', value: '４TB' }] }, { mustHave: [] }],
+    [
+      'Samsung 990 Pro ２ＴＢ',
+      { mustHave: [{ attribute: 'capacity', value: '2TB' }] },
+      { mustHave: [{ attribute: 'capacity', value: '2TB' }] },
+    ],
+    [
+      'Samsung 990 Pro 2TB',
+      { mustHave: [{ attribute: 'capacity', value: '٢TB' }] },
+      { mustHave: [{ attribute: 'capacity', value: '٢TB' }] },
+    ],
+    [
+      'Samsung 990 Pro 2TB',
+      { mustHave: [{ attribute: 'capacity', value: '٤TB' }] },
+      { mustHave: [] },
+    ],
+    ['Samsung 990 Pro', { mustHave: [{ attribute: 'capacity', value: '²TB' }] }, { mustHave: [] }],
+    // Round 2: an own run of digits, not a substring of one.
+    ['AA 18 pack', { mustHave: [{ attribute: 'pack', value: '8 pack' }] }, { mustHave: [] }],
     [
       'Samsung 990 Pro 2TB with heatsink',
       {
@@ -1116,5 +1139,35 @@ describe('fix round 1, item 8: identifiers are cut before the judge sees them', 
     ]);
     expect(listings).not.toContain('X'.repeat(101));
     expect(listings.split('X'.repeat(100))).toHaveLength(4);
+  });
+});
+
+describe('fix round 2: the model verdict cache key uses the variant the judge is shown', () => {
+  it('two variants of one URL are two entries, and reading the first again makes no call', async () => {
+    const judged = () => ({ reply: reply('json_schema', 'search_judge', VERDICTS()) });
+    const s = setUp([], [judged(), judged()], { roles: { planner: false } });
+    const readB = (colour: string) => {
+      s.w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+      s.w.reads.set(B, [
+        {
+          read: {
+            title: 'Case for Acme ZX100',
+            identifiers: IDS,
+            variant: { Colour: colour },
+            sticker: 900,
+          },
+        },
+      ]);
+    };
+    readB('Red');
+    await search(s);
+    expect(s.judge.calls).toHaveLength(1);
+    readB('Blue');
+    await search(s);
+    expect(s.judge.calls).toHaveLength(2);
+    readB('Red');
+    await search(s);
+    expect(s.judge.calls).toHaveLength(2);
+    expect(rows(s.w).verdicts.filter((v) => v.decidedBy === 'model')).toHaveLength(2);
   });
 });

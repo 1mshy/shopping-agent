@@ -145,24 +145,37 @@ function reasonOf(result: Exclude<CallResult, { kind: 'reply' }>): Reason {
   return result.kind;
 }
 
-/** Every run of ASCII digits in a text. */
-const digitRuns = (text: string): string[] => text.match(/[0-9]+/g) ?? [];
+/**
+ * A text's decimal digits as ASCII, by value: NFKC first (fullwidth `２` becomes `2`), then every
+ * other decimal digit (`\p{Nd}`, which NFKC leaves as it is in scripts such as Arabic-Indic `٢`) is
+ * mapped to its value: its distance from the first digit of its block of consecutive digits, mod 10.
+ */
+export function asciiDigits(text: string): string {
+  return text.normalize('NFKC').replace(/\p{Nd}/gu, (d) => {
+    let cp = d.codePointAt(0) as number;
+    const at = cp;
+    while (/\p{Nd}/u.test(String.fromCodePoint(cp - 1))) cp -= 1;
+    return String((at - cp) % 10);
+  });
+}
+
+/** Every run of decimal digits in a text, by value. */
+const digitRuns = (text: string): string[] => asciiDigits(text).match(/[0-9]+/g) ?? [];
 
 /**
- * The planner's answer with no figure the person did not type (fix round 1, the orchestrator's
- * ruling): `packQuantity` is kept only when its number stands in the typed text as its own run of
- * digits, else null; a must-have whose value holds digits is kept only when every run of digits in
- * it is a run of digits in the typed text, else it is dropped. Number words are not read ("four
- * pack" gives no pack quantity). The name and the queries are search wording and stay as written.
+ * The planner's answer with no figure the person did not type (fix rounds 1 and 2, the
+ * orchestrator's rulings): the pack quantity is never the model's (always null); a must-have whose
+ * value holds digits is kept only when every run of digits in it (any script, by value, after NFKC)
+ * is a run of digits in the typed text, else it is dropped. The name, the queries, the brand, the
+ * model and must-haves without digits are search wording and stay as written.
  */
 export function typedFigures(plan: PlannerOutput, typed: string): PlannerOutput {
   const runs = new Set(digitRuns(typed));
-  const q = plan.intent.packQuantity;
   return {
     ...plan,
     intent: {
       ...plan.intent,
-      packQuantity: q !== null && runs.has(String(q)) ? q : null,
+      packQuantity: null,
       mustHave: plan.intent.mustHave.filter((m) => digitRuns(m.value).every((d) => runs.has(d))),
     },
   };

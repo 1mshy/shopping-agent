@@ -40,10 +40,15 @@ describe('the search prompts', () => {
       [SEARCH_JUDGE_PROMPT.version]: promptDigest(SEARCH_JUDGE_PROMPT),
       [SEARCH_SUMMARY_PROMPT.version]: promptDigest(SEARCH_SUMMARY_PROMPT),
     }).toEqual({
-      'search-interpret-1': 'f5577ab251445e8f856aae61998cd0908bbbc40ad9a70d3629929767d04e03be',
+      'search-interpret-2': '362d2d58a79e6877ade9ab81f33700b699d939f5538fd88ef0b728e22b19b25d',
       'search-judge-1': 'd890b2a400faebe824f96931e7827cc55249cd03ea0c712074c0d77b59f8503f',
       'search-summary-1': 'edae51986467c7ba5611996d8ca483021e96f0dbcdcd26f8214f196a8a60aa2a',
     });
+  });
+
+  it('the interpret prompt asks for no pack quantity (code never takes one from it)', () => {
+    expect(SEARCH_INTERPRET_PROMPT.version).toBe('search-interpret-2');
+    expect(SEARCH_INTERPRET_PROMPT.system).toContain('- packQuantity: always null.');
   });
 
   it('keep a hostile title in the user message, as quoted data', () => {
