@@ -18,6 +18,7 @@ import {
   type RoleOutcome,
   refusalSaid,
   rekeyBody,
+  rekeySaid,
   retryPlan,
   roleText,
   type Said,
@@ -432,7 +433,7 @@ export function RekeyForm({
     setSaid([]);
     try {
       const r = await request<UpdateResult>('PATCH', `/llm/endpoints/${endpoint.id}`, body);
-      onDone(r.endpoint, updateSaid(r));
+      onDone(r.endpoint, rekeySaid(r));
     } catch (err) {
       setSaid([refusalSaid(toRefusal(err))]);
     } finally {

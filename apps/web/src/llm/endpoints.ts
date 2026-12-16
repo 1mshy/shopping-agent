@@ -273,6 +273,33 @@ export function updateSaid(r: UpdateResult): Said[] {
   return out;
 }
 
+/**
+ * "Enter the key again" (a PATCH of the key alone, which neither switches on nor off): the key
+ * replaced, and whether the endpoint is still off; a failure changed nothing.
+ */
+export function rekeySaid(r: UpdateResult): Said[] {
+  if (!r.applied) return updateSaid(r);
+  const out: Said[] = [
+    {
+      kind: 'ok',
+      text: r.endpoint.disabledAt === null ? l.keyReplaced : l.keyReplacedStillOff,
+      code: null,
+    },
+  ];
+  if (r.probe?.ok === true && r.probe.prices.incomplete) {
+    out.push({ kind: 'warn', text: l.pricesIncompleteNow, code: null });
+  }
+  return out;
+}
+
+/** The record editor opened or closed: typed edits are forgotten either way. */
+export function toggleEditor(s: { editing: boolean; editedAt: string | null }): {
+  editing: boolean;
+  editedAt: string | null;
+} {
+  return { editing: !s.editing, editedAt: null };
+}
+
 /** "Test again" (POST …/probe): filled the record, agreed with it, or differs from it. */
 export function probeSaid(r: SaveResult): Said[] {
   const p = r.probe;
@@ -500,6 +527,20 @@ export function modelsBody(key: string): { key: string } | null {
   return k === '' ? null : { key: k };
 }
 
+/**
+ * A row's answer applied to the list as it is at write time (a functional state update): the row
+ * replaced, or dropped when removed; every other row, added or changed meanwhile, is kept.
+ */
+export function replaceOrDrop(
+  rows: readonly EndpointView[],
+  id: number,
+  next: EndpointView | null,
+): EndpointView[] {
+  return next === null
+    ? rows.filter((r) => r.id !== id)
+    : rows.map((r) => (r.id === id ? next : r));
+}
+
 /** A row's action answered: the row and its try-again entry are replaced alike (or dropped). */
 export function afterRowAction(
   state: { readonly endpoints: readonly EndpointView[]; readonly toFix: readonly EndpointView[] },
@@ -507,10 +548,7 @@ export function afterRowAction(
   next: EndpointView | null,
 ): { endpoints: EndpointView[]; toFix: EndpointView[] } {
   return {
-    endpoints:
-      next === null
-        ? state.endpoints.filter((r) => r.id !== id)
-        : state.endpoints.map((r) => (r.id === id ? next : r)),
+    endpoints: replaceOrDrop(state.endpoints, id, next),
     toFix: afterFix(state.toFix, id, next),
   };
 }

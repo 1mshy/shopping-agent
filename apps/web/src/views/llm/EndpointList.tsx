@@ -7,15 +7,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { request } from '../../http.ts';
 import {
   afterFix,
-  afterRowAction,
   type EndpointView,
   editLost,
   endpointRow,
   probeSaid,
   type RoleOutcome,
   refusalSaid,
+  replaceOrDrop,
   type Said,
   type SaveResult,
+  toggleEditor,
   toRefusal,
   wizardSummary,
 } from '../../llm/endpoints.ts';
@@ -129,7 +130,11 @@ function Row({
           type="button"
           aria-expanded={editing}
           disabled={busy !== null}
-          onClick={() => setEditing((v) => !v)}
+          onClick={() => {
+            const next = toggleEditor({ editing, editedAt });
+            setEditing(next.editing);
+            setEditedAt(next.editedAt);
+          }}
         >
           {l.editRecord}
         </button>
@@ -201,9 +206,10 @@ export function EndpointList() {
 
   function changed(id: number, next: EndpointView | null) {
     // The row and its try-again entry alike, so a later PATCH carries the fresh stamp.
-    const after = afterRowAction({ endpoints: endpoints ?? [], toFix }, id, next);
-    setEndpoints(after.endpoints);
-    setToFix(after.toFix);
+    // Functional updates: a row's answer arrives after an await, and is applied to the lists as
+    // they are then (another row may have changed, been removed or added meanwhile).
+    setEndpoints((rows) => replaceOrDrop(rows ?? [], id, next));
+    setToFix((rows) => afterFix(rows, id, next));
   }
 
   function saved(outcomes: RoleOutcome[]) {

@@ -23,11 +23,15 @@ import {
   recordSnapshot,
   refusalSaid,
   rekeyBody,
+  rekeySaid,
+  replaceOrDrop,
   retryPlan,
   type SaveResult,
   saveSaid,
   stepFor,
   stillMissing,
+  toggleEditor,
+  type UpdateResult,
   updateSaid,
   WIZARD_ROLES,
   wizardBodies,
@@ -699,5 +703,67 @@ describe('fix round 2', () => {
     expect(editLost('A', 'B', true)).toBe(true);
     expect(editLost('A', 'B', false)).toBe(false);
     expect(editLost('A', 'A', true)).toBe(false);
+  });
+});
+
+describe('fix round 3', () => {
+  const a = view({ id: 1, updatedAt: 'A0' });
+  const b = view({ id: 2, updatedAt: 'B0' });
+  const a1 = { ...a, updatedAt: 'A1' };
+  const bOff = { ...b, disabledAt: 'x', updatedAt: 'B1' };
+
+  it("M1 (a): A's slow answer applied after B was switched off keeps B's change", () => {
+    const afterB = replaceOrDrop([a, b], 2, bOff);
+    expect(replaceOrDrop(afterB, 1, a1)).toEqual([a1, bOff]);
+    // The other order gives the same list.
+    expect(replaceOrDrop(replaceOrDrop([a, b], 1, a1), 2, bOff)).toEqual([a1, bOff]);
+  });
+
+  it("M1 (b): A's slow answer applied after B was removed does not bring B back", () => {
+    const afterB = replaceOrDrop([a, b], 2, null);
+    expect(replaceOrDrop(afterB, 1, a1)).toEqual([a1]);
+    expect(replaceOrDrop(replaceOrDrop([a, b], 1, a1), 2, null)).toEqual([a1]);
+  });
+
+  it('M1 (c): an answer for a row leaves a row added meanwhile', () => {
+    const c = view({ id: 3 });
+    expect(replaceOrDrop([a, b, c], 1, a1)).toEqual([a1, b, c]);
+  });
+
+  const key = (over: Partial<EndpointView>, probe: UpdateResult['probe'], applied: boolean) =>
+    rekeySaid({ endpoint: view(over), probe, applied });
+
+  it('L1: a re-key says what happened, in the four outcomes', () => {
+    expect(key({ disabledAt: null }, okProbe, true)).toEqual([
+      { kind: 'ok', text: t.llm.keyReplaced, code: null },
+    ]);
+    expect(key({ disabledAt: 'x' }, okProbe, true)).toEqual([
+      { kind: 'ok', text: t.llm.keyReplacedStillOff, code: null },
+    ]);
+    for (const over of [{ disabledAt: null }, { disabledAt: 'x' }]) {
+      expect(key(over, failedProbe('unauthenticated'), false)).toEqual([
+        {
+          kind: 'error',
+          text: t.llm.notApplied(word(t.llm.probeFailure, 'unauthenticated')),
+          code: null,
+        },
+      ]);
+    }
+  });
+
+  it('L1: incomplete prices after a re-key are still said', () => {
+    const probe = { ...okProbe, prices: { incomplete: true, note: null } };
+    expect(key({}, probe, true).map((s) => s.text)).toEqual([
+      t.llm.keyReplaced,
+      t.llm.pricesIncompleteNow,
+    ]);
+  });
+
+  it('L2: toggling the editor forgets typed edits, so a fresh editor says nothing was lost', () => {
+    const toggled = toggleEditor({ editing: true, editedAt: 'A0' });
+    expect(toggled).toEqual({ editing: false, editedAt: null });
+    expect(toggleEditor(toggled)).toEqual({ editing: true, editedAt: null });
+    const e = toggleEditor(toggled);
+    expect(editLost(e.editedAt ?? '', 'A1', e.editedAt !== null)).toBe(false);
   });
 });

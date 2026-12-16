@@ -683,6 +683,9 @@ export const t = {
     changedMeanwhile:
       'It changed meanwhile, so nothing was saved: the values shown are the current ones.',
     editDropped: 'The record changed, so what you typed was not kept.',
+    keyReplaced: 'The key was replaced and the test passed.',
+    keyReplacedStillOff:
+      'The key was replaced and the test passed. The model is still switched off: use "Switch on" when you want it used.',
     rekey: 'Enter the key again',
     rekeySave: 'Save the key and test',
     rekeyEmpty: 'Type the key first.',
