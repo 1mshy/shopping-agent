@@ -21,6 +21,10 @@
 // Every candidate is read fresh, a listing a watch follows included, and its own observation is
 // shown; `saveRead` marks it as the search's, so the watch path never reads it (S§5.8).
 //
+// P2-6b: at the cut, every `store_read` block still `reading` is patched to `cut` before the end;
+// after ranking, the S§5.4 chip (`clarifyChip`) is a `clarify` block before the coverage block,
+// and its decision is kept in the stored result; a ready intent (a refined search) skips stage 1.
+//
 // Catalog-derived, as this module reads the term (S§5.3): any value taken from a Catalog answer
 // (a lead's title, seller, identifiers, options, price hint, links, attribution, id). The line in
 // code: a lead gives the pipeline its `readUrl` (attribution already off) and that URL's host, in
@@ -30,11 +34,14 @@
 // leads, as S§4.2 says it does: counts are the pipeline's facts, not payload. No log record carries
 // a URL, a title or an error's message (log.ts).
 import {
+  attributeKey,
   CANDIDATE_HOSTS,
   CANDIDATE_LINKS_PER_HOST,
   type CandidateDropReason,
+  type ClarifyDecision,
   type CoverageEvent,
   type CoverageSourceRef,
+  clarifyChip,
   coverageRecord,
   currencyForCountry,
   decideMatch,
@@ -60,6 +67,7 @@ import {
   TIMEOUT_CODE,
 } from '@agentic-dasher/fetch';
 import {
+  type ClarifyRecord,
   type CoverageRecord,
   type CoverageSource,
   MATCH_RELATIONS,
@@ -135,6 +143,8 @@ export interface RunInput {
   readonly id: number;
   readonly market: Market;
   readonly input: Extract<SearchInputDecision, { ok: true }>;
+  /** A ready intent (a refined search): stage 1 is skipped, no interpret step. */
+  readonly intent?: SearchIntent | null;
   readonly deadline: Deadline;
   /** The run's guarded fetcher (deadline.ts `guardFetcher`). */
   readonly fetcher: Fetcher;
@@ -168,6 +178,8 @@ interface Entry {
   /** Named by the Catalog alone: its progress block shows the shop's origin only. */
   catalogOnly: boolean;
   state: 'queued' | 'reading' | 'verified' | 'unpriced' | 'cut';
+  /** Its `store_read` block, while that block may still be patched to `cut`. */
+  blockId: number | null;
   page: PageFacts | null;
   saved: SavedRead | null;
   done: Promise<void>;
@@ -349,6 +361,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       price: null,
       wallVendor: null,
     });
+    e.blockId = blockId;
     const context = {
       get: bindReaderGet(fetcher, {
         pageKind: 'product',
@@ -438,6 +451,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         origins: [],
         catalogOnly: origin?.kind === 'catalog',
         state: 'queued',
+        blockId: null,
         page: null,
         saved: null,
         done: Promise.resolve(),
@@ -468,6 +482,15 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     return e;
   }
 
+  /** The reads the cut left unfinished: their blocks say `cut` (S§5.6), before the end. */
+  function cutReads(): void {
+    for (const e of entries.values()) {
+      if (e.blockId === null || (e.state !== 'reading' && e.state !== 'cut')) continue;
+      events.patch(e.blockId, [{ op: 'replace', path: '/state', value: 'cut' }]);
+      e.blockId = null;
+    }
+  }
+
   let intent: SearchIntent | null = null;
   try {
     return await stages();
@@ -477,6 +500,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     deadline.dispose();
     log({ level: 'error', event: 'search_crashed', searchRunId, error: errorName(error) });
     feed({ type: 'run_cut' });
+    cutReads();
     return {
       status: 'failed',
       intent,
@@ -495,7 +519,11 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     let queries: readonly string[] = [];
     let planQueries: readonly string[] = [];
     let query: string | null = null;
-    if (decision.path === 'deterministic' && decision.input.kind === 'url') {
+    if (run.intent) {
+      intent = run.intent;
+      query = intent.name;
+      queries = webQueries(query, market);
+    } else if (decision.path === 'deterministic' && decision.input.kind === 'url') {
       const pasted = add(decision.input.url, null);
       if (pasted !== null) {
         await deadline.race(pasted.done);
@@ -820,7 +848,10 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       }
     }
     const reason = deadline.cut();
-    if (reason !== null) feed({ type: 'run_cut' });
+    if (reason !== null) {
+      feed({ type: 'run_cut' });
+      cutReads();
+    }
 
     // Stage 5: tiers 1-2 on what each listing's own page states, then the judge if one is injected.
     const asked = {
@@ -939,6 +970,16 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         log({ level: 'warn', event: 'summarise_failed', searchRunId, error: errorName(error) });
       }
     }
+    const clarify = clarifyRecord(
+      clarifyChip({ intent: planned, listings: [...listings.values()], result }),
+      listings,
+      log,
+      searchRunId,
+    );
+    if (clarify.ask) {
+      const { ask: _, ...chip } = clarify;
+      events.block({ type: 'clarify', ...chip });
+    }
     const coverage = finalCoverage(coverageRecord(state), deps.catalog !== null);
     events.block({ type: 'coverage', coverage });
     // The final status, from the deadline's state now, after the judge and the summary: a cancel
@@ -947,9 +988,47 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       status: deadline.cut() === 'cancelled' ? 'cancelled' : 'completed',
       intent: planned,
       coverage,
-      result: { kind: 'ranked', result, rulesOnly },
+      result: { kind: 'ranked', result, rulesOnly, clarify },
     };
   }
+}
+
+/**
+ * The chip's decision as the stream shows it and the result keeps it (S§5.4): the attribute as the
+ * listings state it (the first such name in code-unit order), and per option its value, its offers,
+ * its distinct stores and its median (Money, computed by code). A refusal is logged with its code.
+ */
+export function clarifyRecord(
+  decision: ClarifyDecision,
+  listings: ReadonlyMap<number, RankListing>,
+  log: (record: SearchLogRecord) => void,
+  searchRunId: number,
+): ClarifyRecord {
+  if (!decision.ask) {
+    if (decision.reason === 'invalid_intent' || decision.reason === 'invalid_input') {
+      log({ level: 'warn', event: 'clarify_refused', searchRunId, code: decision.reason });
+    }
+    return { ask: false, reason: decision.reason };
+  }
+  const { chip } = decision;
+  const ids = chip.options.flatMap((o) => o.listingIds);
+  const stated = ids
+    .flatMap((id) => Object.keys(listings.get(id)?.options ?? {}))
+    .filter((name) => attributeKey(name) === chip.attribute && name.trim() !== '')
+    .sort()[0];
+  return {
+    ask: true,
+    attribute: (stated ?? chip.attribute).trim().slice(0, 200),
+    attributeKey: chip.attribute,
+    options: chip.options.map((o) => ({
+      value: o.label.slice(0, 200),
+      offers: o.listingIds.length,
+      stores: new Set(o.listingIds.map((id) => listings.get(id)?.storeId ?? -id)).size,
+      median: o.median,
+    })),
+    spreadBp: chip.spreadBp,
+    default: chip.default,
+  };
 }
 
 /**

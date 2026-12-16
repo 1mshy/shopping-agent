@@ -10,7 +10,9 @@
 // unwritten events are dropped (with the patches of a dropped block, which would name a block the
 // log does not hold), and what follows is numbered after what the database holds. The run's end is
 // written with what is pending, or alone when that cannot be written (store.ts `finishRun`).
-// Unit P2-6b serves the SSE and reconnect routes from this log; nothing here serves HTTP.
+// Unit P2-6b serves the SSE and reconnect routes from this log's table; nothing here serves HTTP.
+// `onWritten` is called after each write that committed (and after the `end`), so a stream learns
+// that the table holds more without polling.
 import { type Database, schema } from '@agentic-dasher/db';
 import {
   type CoverageRecord,
@@ -100,8 +102,10 @@ export function createEventLog(options: {
   readonly now: () => number;
   readonly timers: Timers;
   readonly log: (record: SearchLogRecord) => void;
+  readonly onWritten?: () => void;
 }): EventLog {
   const { db, searchRunId, profileId, now, timers, log } = options;
+  const written = options.onWritten ?? (() => {});
   let pending: Pending[] = [];
   let pendingBytes = 0;
   const droppedBlocks = new Set<number>();
@@ -138,6 +142,7 @@ export function createEventLog(options: {
       briefly(db, () => writeFirst(count));
       forget(count);
       attempts = 0;
+      written();
       if (droppedSinceWrite > 0) {
         log({
           level: 'warn',
@@ -253,6 +258,7 @@ export function createEventLog(options: {
         });
       }
       stop();
+      written();
     },
     close() {
       stop();
@@ -279,6 +285,23 @@ export function endAbandoned(
     payload: { status: 'failed', coverage },
     at,
   });
+}
+
+/** P2-6b's stream: at most `limit` of a run's rows after `afterSeq`, in seq order, as stored. */
+export function readRows(db: Database, searchRunId: number, afterSeq: number, limit: number) {
+  const e = schema.searchEvent;
+  return db.orm
+    .select({ seq: e.seq, event: e.event, payload: e.payload })
+    .from(e)
+    .where(and(eq(e.searchRunId, searchRunId), gt(e.seq, afterSeq)))
+    .orderBy(asc(e.seq))
+    .limit(limit)
+    .all();
+}
+
+/** Whether the table holds the run's `end`. */
+export function hasEnd(db: Database, searchRunId: number): boolean {
+  return lastHeld(db, searchRunId).end;
 }
 
 /** A run's events after `afterSeq`, in order, as StreamEvents. */

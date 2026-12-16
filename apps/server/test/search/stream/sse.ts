@@ -23,13 +23,15 @@ export function parseFrame(raw: string): Frame {
   }
   const retry = lines.length === 1 ? /^retry: (0|[1-9][0-9]*)$/.exec(lines[0] as string) : null;
   if (retry !== null) return { kind: 'retry', ms: Number(retry[1]) };
-  if (lines.length !== 3) throw new Error(`a frame of ${lines.length} lines: ${JSON.stringify(raw)}`);
+  if (lines.length !== 3)
+    throw new Error(`a frame of ${lines.length} lines: ${JSON.stringify(raw)}`);
   const [idLine, eventLine, dataLine] = lines as [string, string, string];
   const id = /^id: ([1-9][0-9]*)$/.exec(idLine);
   const event = /^event: (block|patch|end)$/.exec(eventLine);
   if (id === null) throw new Error(`not an id line: ${JSON.stringify(idLine)}`);
   if (event === null) throw new Error(`not an event line: ${JSON.stringify(eventLine)}`);
-  if (!dataLine.startsWith('data: ')) throw new Error(`not a data line: ${JSON.stringify(dataLine)}`);
+  if (!dataLine.startsWith('data: '))
+    throw new Error(`not a data line: ${JSON.stringify(dataLine)}`);
   const data: unknown = JSON.parse(dataLine.slice('data: '.length));
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     throw new Error('the data is not a JSON object');
@@ -49,7 +51,7 @@ export class SseReader {
   readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
   readonly #decoder = new TextDecoder();
   #buffer = '';
-  #pending: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
+  #pending: ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']> | null = null;
   #retries = 0;
   done = false;
   /** Every frame read so far, in order. */
@@ -71,7 +73,8 @@ export class SseReader {
         return frame;
       }
       if (this.done) {
-        if (this.#buffer !== '') throw new Error(`a frame cut off: ${JSON.stringify(this.#buffer)}`);
+        if (this.#buffer !== '')
+          throw new Error(`a frame cut off: ${JSON.stringify(this.#buffer)}`);
         return 'eof';
       }
       this.#pending ??= this.#reader.read();
@@ -89,7 +92,9 @@ export class SseReader {
   }
 
   messages(): Extract<Frame, { kind: 'message' }>[] {
-    return this.frames.filter((f): f is Extract<Frame, { kind: 'message' }> => f.kind === 'message');
+    return this.frames.filter(
+      (f): f is Extract<Frame, { kind: 'message' }> => f.kind === 'message',
+    );
   }
 
   comments(): string[] {

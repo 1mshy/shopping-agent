@@ -52,7 +52,11 @@ describe('the clarify block (S§5.4, S§5.6)', () => {
       options: [{ ...options[0], median }, options[1]],
     });
     expectRefused(StreamBlock, withMedian('$799.00'), 'options.0.median');
-    expectRefused(StreamBlock, withMedian({ amountMinor: 799.5, currency: 'CAD' }), 'options.0.median.amountMinor');
+    expectRefused(
+      StreamBlock,
+      withMedian({ amountMinor: 799.5, currency: 'CAD' }),
+      'options.0.median.amountMinor',
+    );
     expectRefused(StreamBlock, withMedian({ amountMinor: 79_900 }), 'options.0.median.currency');
   });
 
@@ -145,6 +149,8 @@ describe('the search API bodies and parameters', () => {
     expect(streamEventOf('block', 'x', data)).toBeNull();
     expect(streamEventOf('block', '3', '{')).toBeNull();
     expect(streamEventOf('patch', '3', data)).toBeNull();
-    expect(streamEventOf('block', '3', JSON.stringify({ seq: 9, blockId: 1, block: reading }))).toBeNull();
+    expect(
+      streamEventOf('block', '3', JSON.stringify({ seq: 9, blockId: 1, block: reading })),
+    ).toBeNull();
   });
 });

@@ -32,7 +32,7 @@ describe('a store read the cut left unfinished (S§5.6)', () => {
       outcome: { hits: hits(ENGINE, page('a'), page('b'), page('c')) },
     });
     w.reads.set(page('a'), [{ delayMs: SEC, read: { title: 'Widget Pro', sticker: 4_999 } }]);
-    w.reads.set(page('b'), [{ hang: true }]);
+    w.reads.set(page('b'), [{ hang: true, fail: 'no_price' }]);
     w.reads.set(page('c'), [{ delayMs: 2 * SEC, fail: 'wall' }]);
     const svc = w.build();
     const started = svc.start({ input: 'Widget Pro' });
@@ -54,7 +54,7 @@ describe('a store read the cut left unfinished (S§5.6)', () => {
   it('is patched to cut at a cancel too', async () => {
     w = new World();
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
-    w.reads.set(page('a'), [{ hang: true }]);
+    w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     const svc = w.build();
     const started = svc.start({ input: 'Widget Pro' });
     if (!started.ok) throw new Error('not started');
@@ -77,7 +77,9 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
     for (const [i, h] of hosts.entries()) {
       const storage = i < 2 ? '128 GB' : '256 GB';
       const sticker = (i < 2 ? cheap : dear) + i;
-      w.reads.set(page(h), [{ read: { title: 'Widget Pro', sticker, variant: { Storage: storage } } }]);
+      w.reads.set(page(h), [
+        { read: { title: 'Widget Pro', sticker, variant: { Storage: storage } } },
+      ]);
     }
     const svc = w.build();
     const started = svc.start({ input: 'Widget Pro' });
@@ -118,7 +120,10 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
     await w.finish(id);
     expect(blocks(w, id).some((b) => b.type === 'clarify')).toBe(false);
     const stored = w.run(id)?.result as StoredResult;
-    expect(stored).toMatchObject({ kind: 'ranked', clarify: { ask: false, reason: 'spread_under_threshold' } });
+    expect(stored).toMatchObject({
+      kind: 'ranked',
+      clarify: { ask: false, reason: 'spread_under_threshold' },
+    });
   });
 
   it('turns a refusal into no block and a coded log record, without its detail', () => {
@@ -182,7 +187,11 @@ describe('a refined search: a ready intent (S§5.4)', () => {
   it('refuses a ready intent made under another market, and an intent that does not validate', () => {
     w = new World();
     const svc = w.build();
-    const usd = { ...intent, currency: 'USD' as const, location: { country: 'US', postalCode: null } };
+    const usd = {
+      ...intent,
+      currency: 'USD' as const,
+      location: { country: 'US', postalCode: null },
+    };
     expect(svc.start({ input: 'Widget Pro', intent: usd })).toMatchObject({
       ok: false,
       code: 'market_changed',

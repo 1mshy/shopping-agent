@@ -6,7 +6,11 @@ import { briefly } from '../../../src/runs/tx.ts';
 import { createEventLog, type EventLog } from '../../../src/search/events.ts';
 import { saveRun } from '../../../src/search/store.ts';
 import { hasEnd, readRows } from '../../../src/search/stream/source.ts';
-import { openStream, type StreamLimits, type StreamSource } from '../../../src/search/stream/stream.ts';
+import {
+  openStream,
+  type StreamLimits,
+  type StreamSource,
+} from '../../../src/search/stream/stream.ts';
 import type { StreamSignal } from '../../../src/search/types.ts';
 import { CA, T0, type World } from '../harness.ts';
 import { SseReader } from './sse.ts';
@@ -101,4 +105,3 @@ export class Log {
     );
   }
 }
-

@@ -13,15 +13,14 @@
 // run's decided status. `stop` makes one last attempt for each held run and logs those it could
 // not end, which boot recovery ends `failed`.
 //
-// For P2-6b: `start`, `cancel`, `get`, `events(id, afterSeq)` (the reconnect replay) and
-// `settled`. For P2-6c: the optional `models` of the deps (types.ts `ModelSteps`). The stream will
-// need a way to say "not read before the cut": a `store_read` block whose read the deadline or a
-// cancel cut stays `reading` in the log, since the shared schema's states (`reading`, `priced`,
-// `no_price`, `walled`) have none for it; the coverage record says the store timed out.
+// P2-6b serves `start`, `cancel`, `get` and the progress log over HTTP (routes.ts, stream/): a
+// stream reads the table and learns of new rows through `subscribe`, which each run's EventLog
+// calls after a write commits. `start` may take a ready intent (a refined search): no interpret
+// step. For P2-6c: the optional `models` of the deps (types.ts `ModelSteps`).
 import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { searchInputPath } from '@agentic-dasher/core';
 import { DEFAULT_PROFILE_ID } from '@agentic-dasher/db';
-import type { SearchIntent } from '@agentic-dasher/shared';
+import { SearchIntent } from '@agentic-dasher/shared';
 import {
   createSteeringMemory,
   type Market,
@@ -45,6 +44,7 @@ import {
   type SearchService,
   type SearchServiceDeps,
   type StartResult,
+  type StreamSignal,
 } from './types.ts';
 
 /** How an end that could not be written is retried first (any error), in milliseconds. */
@@ -69,6 +69,8 @@ interface Live {
   readonly createdAt: string;
   readonly input: Extract<ReturnType<typeof searchInputPath>, { ok: true }>;
   readonly market: Market;
+  /** A ready intent (a refined search), or null. */
+  readonly intent: SearchIntent | null;
   readonly events: EventLog;
   deadline: Deadline | null;
   cancelAt: string | null;
@@ -109,6 +111,17 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
   const held = new Map<number, Live>();
   let running = 0;
   let stopping = false;
+  /** The streams' listeners, by run (P2-6b). */
+  const listeners = new Map<number, Set<(signal: StreamSignal) => void>>();
+  const notify = (id: number, signal: StreamSignal) => {
+    for (const listener of [...(listeners.get(id) ?? [])]) {
+      try {
+        listener(signal);
+      } catch {
+        // A listener only wakes its stream; nothing it does may stop a write.
+      }
+    }
+  };
 
   const notStarted = (): RunOutcome => ({
     status: 'cancelled',
@@ -156,6 +169,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
     live.delete(run.id);
     run.land();
     run.resolve();
+    notify(run.id, 'written');
   }
 
   /** Gives a held end up to boot recovery. */
@@ -237,6 +251,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         id: run.id,
         market: run.market,
         input: run.input,
+        intent: run.intent,
         deadline,
         fetcher: guardFetcher(deps.fetcher, deadline),
         events: run.events,
@@ -315,7 +330,12 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         return { ok: false, code: 'busy', message: 'Searches are stopping; try again shortly.' };
       }
       const input = searchInputPath(request.input);
-      if (!input.ok || (input.path === 'interpret' && nameOf(input.name) === null)) {
+      const ready = request.intent === undefined ? null : SearchIntent.safeParse(request.intent);
+      if (
+        !input.ok ||
+        (input.path === 'interpret' && nameOf(input.name) === null) ||
+        ready?.success === false
+      ) {
         return {
           ok: false,
           code: 'invalid_input',
@@ -325,6 +345,17 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
       const market = deps.market();
       if (market === null) {
         return { ok: false, code: 'market_not_set', message: 'Set your country first.' };
+      }
+      const intent = ready?.data ?? null;
+      if (
+        intent !== null &&
+        (intent.currency !== market.currency || intent.location.country !== market.country)
+      ) {
+        return {
+          ok: false,
+          code: 'market_changed',
+          message: 'Your country or currency changed since that search; search again.',
+        };
       }
       const profileId = request.profileId ?? DEFAULT_PROFILE_ID;
       const status = running + waiting.length < maxSearches ? 'running' : 'queued';
@@ -338,6 +369,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
           status,
           deadlineMs,
           at: createdAt,
+          ...(request.refines === undefined ? {} : { refines: request.refines }),
         });
       } catch (error) {
         if (error instanceof RunStoreBusyError) {
@@ -354,7 +386,15 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
       const landedPromise = new Promise<void>((r) => {
         land = r;
       });
-      const events = createEventLog({ db, searchRunId: id, profileId, now, timers, log });
+      const events = createEventLog({
+        db,
+        searchRunId: id,
+        profileId,
+        now,
+        timers,
+        log,
+        onWritten: () => notify(id, 'written'),
+      });
       const run: Live = {
         id,
         profileId,
@@ -362,6 +402,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         createdAt,
         input,
         market,
+        intent,
         events,
         deadline: null,
         cancelAt: null,
@@ -385,6 +426,19 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
     get,
     events: (searchRunId, afterSeq = 0) => readEvents(db, searchRunId, afterSeq),
     settled: (searchRunId) => live.get(searchRunId)?.done ?? Promise.resolve(),
+
+    subscribe(searchRunId, listener) {
+      const set = listeners.get(searchRunId) ?? new Set();
+      listeners.set(searchRunId, set);
+      set.add(listener);
+      return {
+        live: () => live.has(searchRunId),
+        unsubscribe() {
+          set.delete(listener);
+          if (set.size === 0 && listeners.get(searchRunId) === set) listeners.delete(searchRunId);
+        },
+      };
+    },
 
     recover() {
       try {
@@ -424,6 +478,8 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
             run.wake?.();
           }
         }
+        // Every run has ended or been left to boot recovery: the streams close (P2-6b).
+        for (const id of [...listeners.keys()]) notify(id, 'stop');
       } finally {
         stopping = false;
       }

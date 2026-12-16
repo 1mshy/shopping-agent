@@ -5,7 +5,7 @@
 // observation it was copied from; there is no formatted or float price anywhere. Percentages are
 // integer basis points computed by code (S§2.1).
 import { z } from 'zod';
-import { Id, modelText, Timestamp } from './common.ts';
+import { AttributeName, Id, modelText, Timestamp } from './common.ts';
 import { CoverageRecord } from './coverage.ts';
 import { SearchIntent } from './intent.ts';
 import { Money } from './money.ts';
@@ -141,6 +141,41 @@ const summary = z.strictObject({
 
 const coverage = z.strictObject({ type: z.literal('coverage'), coverage: CoverageRecord });
 
+/** A name or a value as a listing states it (page text: data, shown escaped). */
+const StatedText = z.string().min(1).max(200);
+
+/** One value the chip offers: its offers and stores, and their median item price (S§5.4). */
+export const ClarifyOption = z
+  .strictObject({
+    value: StatedText,
+    offers: z.int().min(1),
+    stores: z.int().min(1),
+    median: Money,
+  })
+  .refine((o) => o.stores <= o.offers, { path: ['stores'], message: 'more stores than offers' });
+
+/**
+ * The S§5.4 chip, computed by code (packages/core `clarifyChip`): `attribute` as the listings state
+ * it, `attributeKey` as a must-have names it. Medians are Money in the intent's currency, one
+ * currency for all; the spread is integer basis points (null when the cheaper median is 0).
+ */
+export const CLARIFY_CHIP_FIELDS = {
+  attribute: StatedText,
+  attributeKey: AttributeName,
+  options: z.array(ClarifyOption).min(2).max(100),
+  spreadBp: z.int().nonnegative().nullable(),
+  default: z.literal('show_all_grouped'),
+};
+/** The chip's medians are in one currency (a refinement of a chip-shaped object). */
+export function oneMedianCurrency(c: { readonly options: readonly { median: Money }[] }): boolean {
+  return new Set(c.options.map((o) => o.median.currency)).size === 1;
+}
+export const ONE_CURRENCY_ISSUE = { path: ['options'], message: 'the medians are in one currency' };
+
+const clarify = z
+  .strictObject({ type: z.literal('clarify'), ...CLARIFY_CHIP_FIELDS })
+  .refine(oneMedianCurrency, ONE_CURRENCY_ISSUE);
+
 /** A progress-stream block (S§5.6), discriminated on `type` (the `STREAM_BLOCK_TYPES`). */
 export const StreamBlock = z.discriminatedUnion('type', [
   plan,
@@ -149,6 +184,7 @@ export const StreamBlock = z.discriminatedUnion('type', [
   verdict,
   summary,
   coverage,
+  clarify,
 ]);
 export type StreamBlock = z.infer<typeof StreamBlock>;
 

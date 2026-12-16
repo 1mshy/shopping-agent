@@ -11,6 +11,7 @@ import { createDirectoryDiscovery } from './directory/discover.ts';
 import { createChannelService, createNotifyRoutes } from './notify/index.ts';
 import { ownerOnlyDir, prepareDatabaseFile } from './ops/files.ts';
 import { AVAILABLE_RUNGS, createRuntime } from './runtime.ts';
+import { createSearchRoutes } from './search/routes.ts';
 import { createSecretBox, KEY_FILE_NAME, loadOrCreateKey } from './secrets/index.ts';
 import { createSettingsService, userMarket } from './settings/index.ts';
 import { createWatchRoutes, createWatchService, watchLookupJob } from './watches/index.ts';
@@ -133,6 +134,11 @@ const api = createApp({
       jobs: () => background.jobs(),
       now,
       marketCountry: () => settings.get('market.country') ?? null,
+      profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
+    }),
+    search: createSearchRoutes({
+      db,
+      search: background.search,
       profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
     }),
   },

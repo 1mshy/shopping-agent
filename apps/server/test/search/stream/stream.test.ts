@@ -131,7 +131,9 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
       outcome: { hits: hits(ENGINE, page('a'), page('b'), page('c')) },
     });
     for (const [i, h] of ['a', 'b', 'c'].entries()) {
-      w.reads.set(page(h), [{ delayMs: (i + 1) * 3 * SEC, read: { title: 'Widget Pro', sticker: 4_999 + i } }]);
+      w.reads.set(page(h), [
+        { delayMs: (i + 1) * 3 * SEC, read: { title: 'Widget Pro', sticker: 4_999 + i } },
+      ]);
     }
     const svc = w.build();
     const started = svc.start({ input: 'Widget Pro' });
@@ -231,7 +233,7 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
   it('waits with heartbeats on a queued run, then follows it', async () => {
     w = new World();
     w.webAnswers.set('first', { outcome: { hits: hits(ENGINE, page('a')) } });
-    w.reads.set(page('a'), [{ hang: true }]);
+    w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     w.webAnswers.set('second', { outcome: { hits: hits(ENGINE, page('b')) } });
     w.reads.set(page('b'), [{ read: { title: 'second', sticker: 1_000 } }]);
     const svc = w.build({ limits: { maxSearches: 1 } });
@@ -240,8 +242,11 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
     if (!first.ok || !second.ok) throw new Error('not started');
     expect(second.status).toBe('queued');
     const { reader } = await connect(routes(w, svc), second.searchRunId);
-    await w.advance(31 * SEC);
-    for (let i = 0; i < 5; i++) await reader.next();
+    // A client that reads as frames come (a heartbeat goes only into an empty queue).
+    for (let s = 0; s < 31; s++) {
+      await w.advance(SEC);
+      await reader.next();
+    }
     expect(reader.messages()).toEqual([]);
     expect(reader.comments().length).toBeGreaterThanOrEqual(2);
     await readAll(reader, (ms) => w.advance(ms));
@@ -286,7 +291,7 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
   it('closes every stream cleanly at shutdown', async () => {
     w = new World();
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
-    w.reads.set(page('a'), [{ hang: true }]);
+    w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     const svc = w.build();
     const started = svc.start({ input: 'Widget Pro' });
     if (!started.ok) throw new Error('not started');
@@ -333,7 +338,7 @@ describe('a client that goes away (S§5.6)', () => {
   it('releases its subscription and timers: 200 connects and disconnects leave none', async () => {
     w = new World();
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
-    w.reads.set(page('a'), [{ hang: true }]);
+    w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     const base = w.build();
     let subscribed = 0;
     const svc: SearchService = {

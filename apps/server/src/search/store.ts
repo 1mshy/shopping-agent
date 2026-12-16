@@ -48,6 +48,8 @@ export function saveRun(
     readonly status: 'queued' | 'running';
     readonly deadlineMs: number;
     readonly at: string;
+    /** The run this one refines (P2-6b): `search_run` has no column for it, so the budget says. */
+    readonly refines?: number;
   },
 ): number {
   return briefly(
@@ -59,7 +61,10 @@ export function saveRun(
           profileId: values.profileId,
           intent: null,
           mode: 'fast',
-          budget: { deadlineMs: values.deadlineMs },
+          budget: {
+            deadlineMs: values.deadlineMs,
+            ...(values.refines === undefined ? {} : { refines: values.refines }),
+          },
           status: values.status,
           coverage: null,
           result: null,

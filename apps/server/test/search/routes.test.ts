@@ -1,6 +1,8 @@
 // P2-6b: the search API (S§5.6, S§5.12, S§5.13, S§5.15). First through the assembled app (the
 // session guard, CSRF and the mount), then the sub-app on scripted searches, with the profile taken
 // from a test header so that one profile's runs can be asked for by another.
+
+import { MAX_INPUT_CHARACTERS } from '@agentic-dasher/core';
 import { openDatabase, schema } from '@agentic-dasher/db';
 import {
   type SearchIntent,
@@ -8,7 +10,6 @@ import {
   type SearchRunResponse,
   StartSearchResponse,
 } from '@agentic-dasher/shared';
-import { MAX_INPUT_CHARACTERS } from '@agentic-dasher/core';
 import { sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -16,7 +17,6 @@ import { type AppEnv, sessionOf } from '../../src/auth/index.ts';
 import { createSearchService } from '../../src/search/index.ts';
 import { createSearchRoutes } from '../../src/search/routes.ts';
 import type { SearchService } from '../../src/search/types.ts';
-import { userMarket } from '../../src/settings/index.ts';
 import { call, type Harness, harness, setUp } from '../auth/harness.ts';
 import { CA, hits, SEC, World } from './harness.ts';
 import { SseReader } from './stream/sse.ts';
@@ -33,11 +33,11 @@ describe('the search routes in the assembled app (S§5.13)', () => {
   function build(): Harness {
     return harness({
       env: MARKET_ENV,
-      search: ({ db, now, settings }) => {
+      search: ({ db, now }) => {
         svc = createSearchService({
           db,
           now,
-          market: () => userMarket(settings),
+          market: () => CA,
           fetcher: { get: () => Promise.reject(new Error('no network in tests')) },
         });
         return createSearchRoutes({
@@ -97,13 +97,21 @@ describe('the search routes in the assembled app (S§5.13)', () => {
     const view = (await (
       await call(h.app, `/api/search/${started.searchRunId}`, { cookie: token })
     ).json()) as SearchRunResponse;
-    expect(view).toMatchObject({ id: started.searchRunId, status: 'completed', input: 'Widget Pro' });
-    const stream = await call(h.app, `/api/search/${started.searchRunId}/events`, { cookie: token });
+    expect(view).toMatchObject({
+      id: started.searchRunId,
+      status: 'completed',
+      input: 'Widget Pro',
+    });
+    const stream = await call(h.app, `/api/search/${started.searchRunId}/events`, {
+      cookie: token,
+    });
     expect(stream.status).toBe(200);
     const reader = new SseReader(stream.body);
     for (let i = 0; i < 50 && !reader.done; i++) await reader.next();
     expect(reader.messages().at(-1)).toMatchObject({ event: 'end' });
-    const list = (await (await call(h.app, '/api/search', { cookie: token })).json()) as SearchListPage;
+    const list = (await (
+      await call(h.app, '/api/search', { cookie: token })
+    ).json()) as SearchListPage;
     expect(list.items.map((i) => i.id)).toEqual([started.searchRunId]);
   });
 });
@@ -144,7 +152,7 @@ describe('the search routes (S§5.6, S§5.12)', () => {
   it('starts a search for the caller, running or queued, and refuses as the service does', async () => {
     w = new World();
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
-    w.reads.set(page('a'), [{ hang: true }]);
+    w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     const { post } = setup(w.build({ limits: { maxSearches: 1 } }));
     const first = await post('/search', { input: 'Widget Pro' }, 2);
     expect(await first.clone().json()).toMatchObject({ status: 'running' });
@@ -243,7 +251,11 @@ describe('the search routes (S§5.6, S§5.12)', () => {
         budget: { deadlineMs: 40_000 },
         status: 'failed',
         coverage: { sources: [] },
-        result: { kind: 'failed', code: 'crashed', detail: 'boom (InternalSecretError) at /srv/x.ts' },
+        result: {
+          kind: 'failed',
+          code: 'crashed',
+          detail: 'boom (InternalSecretError) at /srv/x.ts',
+        },
         runId: null,
         input: 'Widget Pro',
         country: 'CA',
@@ -266,7 +278,7 @@ describe('the search routes (S§5.6, S§5.12)', () => {
   it('cancels idempotently, for the profile that owns the run only', async () => {
     w = new World();
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
-    w.reads.set(page('a'), [{ hang: true }]);
+    w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     const { post } = setup();
     const id = await started(await post('/search', { input: 'Widget Pro' }));
     await w.advance(SEC);
@@ -492,7 +504,7 @@ describe('the search routes (S§5.6, S§5.12)', () => {
   it('limits streams per profile (429), and another profile keeps its own allowance', async () => {
     w = new World();
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
-    w.reads.set(page('a'), [{ hang: true }]);
+    w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     const { post, get } = setup();
     const mine = await started(await post('/search', { input: 'Widget Pro' }));
     const theirs = await started(await post('/search', { input: 'Widget Pro' }, 2));
