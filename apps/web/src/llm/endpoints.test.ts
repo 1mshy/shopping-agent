@@ -5,10 +5,13 @@ import { describe, expect, it } from 'vitest';
 import { t } from '../strings.ts';
 import {
   createBody,
+  decimalToNanos,
   type EndpointView,
   endpointRow,
   type FormInput,
   nanosText,
+  priceForm,
+  pricesFromForm,
   probeFailureText,
   probeSaid,
   refusalSaid,
@@ -430,5 +433,75 @@ describe('which step shows', () => {
     expect(stepFor({ password: true, locale: false, llm: false })).toBe('locale');
     expect(stepFor({ password: true, locale: true, llm: false })).toBe('llm');
     expect(stepFor({ password: true, locale: true, llm: true })).toBe('app');
+  });
+});
+
+describe('editing the record by hand', () => {
+  it('reads a typed price as nano-units by moving the point, by text', () => {
+    expect(decimalToNanos('')).toBeNull();
+    expect(decimalToNanos(' 3 ')).toBe(3_000_000_000);
+    expect(decimalToNanos('0.3')).toBe(300_000_000);
+    expect(decimalToNanos('3.75')).toBe(3_750_000_000);
+    expect(decimalToNanos('0.000000001')).toBe(1);
+    expect(decimalToNanos('0.0000000001')).toBeUndefined();
+    expect(decimalToNanos('-1')).toBeUndefined();
+    expect(decimalToNanos('1e3')).toBeUndefined();
+    expect(decimalToNanos('99999999')).toBeUndefined();
+  });
+
+  it('round-trips with nanosText', () => {
+    for (const n of [0, 1, 300_000_000, 3_750_000_000, 9_007_199_254_740_991]) {
+      expect(decimalToNanos(nanosText(n))).toBe(n);
+    }
+  });
+
+  const stored = {
+    currency: 'USD' as const,
+    standard: {
+      inputNanosPerMTok: 3_000_000_000,
+      outputNanosPerMTok: 15_000_000_000,
+      cacheReadNanosPerMTok: 300_000_000,
+      cacheWriteNanosPerMTok: 3_750_000_000,
+    },
+    longPrompt: null,
+  };
+
+  it('fills the price form from the stored prices and builds the body back unchanged', () => {
+    const form = priceForm(stored);
+    expect(form).toEqual({
+      currency: 'USD',
+      input: '3',
+      output: '15',
+      cacheRead: '0.3',
+      cacheWrite: '3.75',
+    });
+    expect(pricesFromForm(stored, form)).toEqual({ ok: true, prices: stored });
+  });
+
+  it('a blank price is missing (null), all blank clears the prices, a bad one names its field', () => {
+    const blank = { currency: 'usd', input: '1', output: '', cacheRead: '', cacheWrite: '' };
+    expect(pricesFromForm(null, blank)).toEqual({
+      ok: true,
+      prices: {
+        currency: 'USD',
+        standard: {
+          inputNanosPerMTok: 1_000_000_000,
+          outputNanosPerMTok: null,
+          cacheReadNanosPerMTok: null,
+          cacheWriteNanosPerMTok: null,
+        },
+        longPrompt: null,
+      },
+    });
+    const empty = { currency: '', input: '', output: '', cacheRead: '', cacheWrite: '' };
+    expect(pricesFromForm(stored, empty)).toEqual({ ok: true, prices: null });
+    expect(pricesFromForm(stored, { ...priceForm(stored), output: 'x' })).toEqual({
+      ok: false,
+      field: 'output',
+    });
+    expect(pricesFromForm(stored, { ...priceForm(stored), currency: '' })).toEqual({
+      ok: false,
+      field: 'currency',
+    });
   });
 });

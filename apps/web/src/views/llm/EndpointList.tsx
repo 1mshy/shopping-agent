@@ -1,7 +1,8 @@
 // Settings → AI models (S§5.12 Settings, S§5.7 "Endpoint service"; P2-7b): every endpoint with
 // its role, model, connection type, whether it is on, holds a key, is paused by its breaker, has
 // incomplete prices, and its last test in words; add (the wizard's form, any role), switch on or
-// off, test again, remove. Editing the capability record and the prices by hand is not built yet.
+// off, test again, remove, confirm incomplete prices, and edit the capability record and the prices
+// by hand (RecordEditor.tsx).
 import { useCallback, useEffect, useState } from 'react';
 import { request } from '../../http.ts';
 import {
@@ -18,6 +19,7 @@ import {
 import { t } from '../../strings.ts';
 import { formatTime, WordedText } from '../../ui.tsx';
 import { EndpointForm, FixEndpoint, SaidList } from './EndpointForm.tsx';
+import { RecordEditor } from './RecordEditor.tsx';
 
 const l = t.llm;
 
@@ -30,6 +32,7 @@ function Row({
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<readonly Said[]>([]);
+  const [editing, setEditing] = useState(false);
   const row = endpointRow(endpoint, Date.now(), (iso) => formatTime(iso));
   const path = `/llm/endpoints/${endpoint.id}`;
 
@@ -58,6 +61,15 @@ function Row({
     act(l.probing, async () => {
       const r = await request<SaveResult>('POST', `${path}/probe`, {});
       setSaid(probeSaid(r));
+      changed(r.endpoint);
+    });
+  const confirmPrices = () =>
+    act(t.saving, async () => {
+      const r = await request<{ endpoint: EndpointView }>('PUT', `${path}/record`, {
+        prices: endpoint.prices,
+        expectedUpdatedAt: endpoint.updatedAt,
+      });
+      setSaid([{ kind: 'ok', text: l.pricesConfirmed, code: null }]);
       changed(r.endpoint);
     });
   const remove = () => {
@@ -102,10 +114,33 @@ function Row({
         <button type="button" disabled={busy !== null} onClick={probe}>
           {l.probeAgain}
         </button>
+        {endpoint.recordMeta?.prices.incomplete === true && endpoint.prices !== null && (
+          <button type="button" disabled={busy !== null} onClick={confirmPrices}>
+            {l.confirmPrices}
+          </button>
+        )}
+        <button
+          type="button"
+          aria-expanded={editing}
+          disabled={busy !== null}
+          onClick={() => setEditing((v) => !v)}
+        >
+          {l.editRecord}
+        </button>
         <button type="button" disabled={busy !== null} onClick={remove}>
           {l.remove}
         </button>
       </div>
+      {editing && (
+        <RecordEditor
+          endpoint={endpoint}
+          onSaved={(next, lines) => {
+            setSaid(lines);
+            setEditing(false);
+            changed(next);
+          }}
+        />
+      )}
     </li>
   );
 }

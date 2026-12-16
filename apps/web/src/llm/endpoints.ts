@@ -357,3 +357,77 @@ export function stepFor(s: SetupStatusResponse): 'locale' | 'llm' | 'app' {
   if (!s.locale) return 'locale';
   return s.llm ? 'app' : 'llm';
 }
+
+// ---- Editing the record by hand (PUT …/record) ------------------------------------------------
+
+/**
+ * A typed price per million tokens as integer nano-units, the decimal point moved nine places by
+ * text: null when blank (a missing price, never zero), undefined when it is not a plain decimal
+ * of at most nine places or is beyond the record's bound.
+ */
+export function decimalToNanos(text: string): number | null | undefined {
+  const s = text.trim();
+  if (s === '') return null;
+  const m = /^(\d{1,7})(?:\.(\d{1,9}))?$/.exec(s);
+  if (m === null) return undefined;
+  const n = Number(`${m[1]}${(m[2] ?? '').padEnd(9, '0')}`);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+type Prices = NonNullable<LlmEndpoint['prices']>;
+
+/** The price form's fields as text: the stored figures written as decimals, blank when missing. */
+export interface PriceForm {
+  readonly currency: string;
+  readonly input: string;
+  readonly output: string;
+  readonly cacheRead: string;
+  readonly cacheWrite: string;
+}
+
+export function priceForm(p: Prices | null): PriceForm {
+  const text = (n: number | null | undefined) => (n == null ? '' : nanosText(n));
+  return {
+    currency: p?.currency ?? '',
+    input: text(p?.standard.inputNanosPerMTok),
+    output: text(p?.standard.outputNanosPerMTok),
+    cacheRead: text(p?.standard.cacheReadNanosPerMTok),
+    cacheWrite: text(p?.standard.cacheWriteNanosPerMTok),
+  };
+}
+
+/**
+ * The `prices` of a record edit: the standard card as typed (the long-prompt card is kept as
+ * stored), null when every field is blank, or the first field that cannot be read.
+ */
+export function pricesFromForm(
+  stored: Prices | null,
+  f: PriceForm,
+): { ok: true; prices: Prices | null } | { ok: false; field: keyof PriceForm } {
+  const fields = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
+  if (f.currency.trim() === '' && fields.every((k) => f[k].trim() === '')) {
+    return { ok: true, prices: null };
+  }
+  const currency = f.currency.trim().toUpperCase();
+  // The form of a code only: the server checks it is one with minor units, and says so.
+  if (!/^[A-Z]{3}$/.test(currency)) return { ok: false, field: 'currency' };
+  const read: Partial<Record<(typeof fields)[number], number | null>> = {};
+  for (const k of fields) {
+    const v = decimalToNanos(f[k]);
+    if (v === undefined) return { ok: false, field: k };
+    read[k] = v;
+  }
+  return {
+    ok: true,
+    prices: {
+      currency: currency as Prices['currency'],
+      standard: {
+        inputNanosPerMTok: read.input ?? null,
+        outputNanosPerMTok: read.output ?? null,
+        cacheReadNanosPerMTok: read.cacheRead ?? null,
+        cacheWriteNanosPerMTok: read.cacheWrite ?? null,
+      },
+      longPrompt: stored?.longPrompt ?? null,
+    },
+  };
+}

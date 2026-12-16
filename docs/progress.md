@@ -20,7 +20,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ### 2026-12-16 · The AI model step and Settings → AI models (P2-7b)
 
-- **Spec moved with P2-7b (S§5.12 "First-run wizard"; the unit's decisions, open to the orchestrator and the owner):** `GET /api/setup` gains `llm` (an endpoint switched on, or "No model yet" through the new setting `setup.llmSkipped`); the step saves the chosen model for `planner` then `judge` and is passed when either passes; a failed save is fixed in place (an update of that row) or removed; the key lives only in its password input and is cleared when the request settles; Settings lists, adds, switches, probes again and deletes endpoints. Editing the record and prices by hand has no UI yet.
+- **Spec moved with P2-7b (S§5.12 "First-run wizard"; the unit's decisions, open to the orchestrator and the owner):** `GET /api/setup` gains `llm` (an endpoint switched on, or "No model yet" through the new setting `setup.llmSkipped`); the step saves the chosen model for `planner` then `judge` and is passed when either passes; a failed save is fixed in place (an update of that row) or removed; the key lives only in its password input and is cleared when the request settles; Settings lists, adds, switches, probes again and deletes endpoints, confirms incomplete prices and edits the record and the standard price card by hand (the long-prompt card, the speed and the reasoning levels are kept as stored).
 
 ### 2026-12-16 · Search results board (P2-7a)
 

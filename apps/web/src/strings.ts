@@ -640,6 +640,11 @@ export const t = {
       role: 'Check what it is used for.',
       wire: 'Check the connection type.',
       enable: 'It cannot be switched on this way.',
+      capabilities:
+        'Check the capabilities: "Reasoning can be switched off" must agree with how it is switched off.',
+      prices:
+        'Check the prices: the currency must be one with minor units, and a second (long-prompt) card stands only beside a whole first card.',
+      expectedUpdatedAt: 'It changed meanwhile: reload and edit again.',
     } as Record<string, string>,
     serverSays: (message: string) => `(The server says: ${message})`,
     // The list
@@ -669,6 +674,46 @@ export const t = {
     probing: 'Testing (about 9 requests)…',
     add: 'Add a model',
     cancel: 'Cancel',
+    // Editing the record by hand
+    editRecord: 'Edit capabilities and prices',
+    confirmPrices: 'Confirm these prices',
+    pricesConfirmed: 'Prices confirmed: the spend cap now counts this model.',
+    recordSaved: 'Saved by hand.',
+    nothingChanged: 'Nothing was changed.',
+    pricesTitle: 'Prices per million tokens',
+    pricesHelp:
+      'As decimals in the currency billed, up to nine places. Leave a price blank if it is not known (blank is not free: 0 is). Leave every field blank to clear the prices.',
+    currencyLabel: 'Currency (ISO code)',
+    priceInput: 'Input',
+    priceOutput: 'Output (reasoning included)',
+    priceCacheRead: 'Cache read',
+    priceCacheWrite: 'Cache write',
+    priceBad: (field: string) => `"${field}" is not a price this record can hold.`,
+    capabilitiesTitle: 'Capabilities',
+    capabilitiesHelp:
+      'What the test found. Change one only if you know better: "unknown" is never read as "no".',
+    numberBad: (field: string) => `"${field}" must be a whole number above 0, or blank.`,
+    flag: { yes: 'yes', no: 'no', unknown: 'unknown' } as Record<string, string>,
+    capability: {
+      contextLength: 'Context size (tokens)',
+      maxOutputTokens: 'Output cap (tokens)',
+      maxTokensField: 'Field that caps output',
+      supportsDeveloperRole: 'Developer role',
+      supportsUsageInStreaming: 'Usage in streamed replies',
+      thinkingFormat: 'Where reasoning arrives',
+      supportsTools: 'Tool calls',
+      requiresToolResultName: 'Tool results need the tool name',
+      supportsForcedToolChoice: 'Forced tool choice',
+      supportsParallelToolCalls: 'Parallel tool calls',
+      supportsToolChoiceNone: 'Tool choice "none"',
+      supportsJsonSchema: 'JSON Schema output',
+      supportsStrictMode: 'Strict mode',
+      supportsJsonObject: 'JSON object output',
+      supportsReasoningOff: 'Reasoning can be switched off',
+      reasoningOffSwitch: 'How reasoning is switched off',
+      cachedTokensSeen: 'Cached tokens reported',
+    } as Record<string, string>,
+    keptAsStored: 'The speed and the reasoning levels are kept as the test found them.',
   },
 } as const;
 
