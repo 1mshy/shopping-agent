@@ -178,7 +178,7 @@ These are measured on the **held-out** products; revise the gate values in the s
 - Fast mode p50 ≤30 s and p95 ≤60 s. Median spend ≤$0.01 and hard cap $0.03 on the chosen default judge and planner models. Tokens per search are reported.
 - The tier-3 judge's lift over the P1 rules-only baseline is reported. If it adds less than its cost, the judge stays on for the ambiguous band only and the spec is updated.
 - **Model outage drill:** endpoint unreachable. Search still returns rules-only results labelled unconfirmed; watches and alerts are unaffected; the health notification fires once.
-- **Probe matrix:** the capability probe gives correct records for the native Anthropic API (the recorded fixtures plus the live endpoint), and for OpenRouter, OpenAI, vLLM, Ollama and llama.cpp (wire fixtures plus at least two live endpoints). The owner deferred those five recordings on 2026-11-23; each stays `pending-owner` until its endpoint is supplied, and the gate does not hold on Anthropic alone.
+- **Probe:** the capability probe gives a correct record for the native Anthropic API with Claude Haiku 5.5 (the recorded fixtures plus the live endpoint). That is the Phase 2 gate (owner, 2026-12-08: "as long as it works at a minimum with claude api's haiku 5.5 I'm fine with that for now"). The Chat Completions probe is built and tested against scripted servers only; its records for OpenRouter, OpenAI, vLLM, Ollama and llama.cpp (wire fixtures plus at least two live endpoints) are not a Phase 2 gate and move to Phase 7's probe matrix; until then no OpenAI-compatible server has been tested live.
 - **Native Anthropic adapter:** every recorded Messages fixture replays through the adapter with the stop outcome, usage and error it holds. On the live endpoint, over the search eval's runs: cache read tokens are above zero on a repeated multi-turn prefix; reasoning tokens are in every run record that thought; the cost computed from settings prices equals a hand calculation from the reported usage on 10 sampled calls; a truncation (forced live with a small `max_tokens`) and a refusal (from a scripted server, since a live one cannot be produced on demand) each end as their typed outcome, with no retry. No request carries a sampling parameter, a prefill or a thinking budget (asserted on the recorded requests of the eval).
 - Cancelling a run returns partial evidence, and no further model call is logged after the cancel.
 
@@ -339,7 +339,7 @@ These are measured on the **held-out** products; revise the gate values in the s
    - Upgrade path tested from every previous migration; backup and restore drill.
    - Optional update check (owner decision 12).
 2. **Provider breadth**
-   - Responses adapter if not already done. Probe-matrix CI against recorded fixtures for every supported server family. (The native Anthropic Messages adapter moved to P2 on 2026-11-24, owner decision 5.)
+   - Responses adapter if not already done. Probe-matrix CI against recorded fixtures for every supported server family, with at least two live endpoints among OpenRouter, OpenAI, vLLM, Ollama and llama.cpp (moved here from the Phase 2 exit criteria on 2026-12-08). (The native Anthropic Messages adapter moved to P2 on 2026-11-24, owner decision 5.)
 3. **Auth**
    - Generic OIDC (`openid-client`) and API tokens for automation.
 4. **Outward MCP server** (optional add-on, off by default)
