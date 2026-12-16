@@ -566,6 +566,8 @@ Running log of this session; the units table above stays the source for status. 
 - **PR 81 checked again on main with PR 86** (04:58; `8901dc0` merged with `41266ab`, no conflict): the four checks exit 0 (**7,934 tests, 364 files**).
 - **P2-F4-f1 started** (05:00; PR 86's builder resumed on `p2/link-time-2`, to push by 05:12): the two missing tests and the sentence. Migration 0014 is released and does not change.
 
+- **`docs/progress.md` tidied and the session's entry added** (05:02; checked with `git merge-tree` that PR 81 still merges cleanly): PR 79's three entries moved from above the file's title to the Phase 2 section, the empty duplicate heading removed, the merged units' titles say so (P2-F4's waits for its follow-up, which appends to that entry).
+
 ### Handoff, 2026-12-16, end of the fifth Phase 2 session (owner: "keep going until 6am")
 
 **To the next orchestrator.** This section is what to do next; the log above it has every finding, ruling and measurement of the session. Read `docs/orchestrator-prompt.md` first if you have not (its environment facts still hold: Node 26 by path, `npx -y pnpm@12.21.0`, the rtk hook, checks judged by exit code, Grep and Glob and any bash `grep` denied to you and to subagents, worktree agents starting from `origin/main`, at most three agents at a time). Two rules were added this session and are in the session's memory: **no PR merges until an independent reviewer has looked at the head that merges**, and a ruling of yours goes to a fixer with named cases to check first and a stop on any that cannot hold.
@@ -602,7 +604,7 @@ Running log of this session; the units table above stays the source for status. 
 3. **P2-6a3** (the re-discovery ledger's table, with its first consumer; migration **0015**, the next free number now that 0014 is P2-F4's).
 4. Small follow-ups, each a short unit: **P2-F6** (the chip's attribute choice; it changes which refusal reason wins, so give it named cases), then P2-9b, P2-F3, P2-G as in the units table.
 5. **Not yet units, seen live this session:** a reader should strip markup from a store's title before it is stored or judged (`Anker <b>737</b> Power Bank`); a shop reached under two hosts is two stores to the search (carried from the fourth session); the same store twice in one group with the same title and price (`www.staples.ca`, 04:05).
-6. **`docs/progress.md` needs one tidy commit** once PR 81 is in (before that it would give PR 81 a conflict): PR 79's three entries sit above the file's title, PR 80's merge left one empty duplicate heading ("Spec edits of the endpoint service's fix rounds (PR 75, open)"), and the P2-F5 entry's title still says "open".
+6. `docs/progress.md` was tidied at 05:02 and has the session's entry; the P2-7b entry arrives with PR 81.
 
 **Decisions I took in the owner's place this session (each is in the log with its reason; the owner may overrule any)**
 
@@ -626,7 +628,7 @@ Running log of this session; the units table above stays the source for status. 
 
 **Measured this session, by live request**
 
-- **Model calls through the harness, Anthropic `claude-haiku-5-5`:** 7 searches with 16 calls (median $0.000385 a search, the largest $0.0007; 2,507 to 3,900 input tokens; median 18.6 s; the recorded cost equal to a hand calculation on 16 of 16), then 3 on the fixed head (one call a search by default, about $0.00028), one end-to-end search in a browser (11.0 s, the judge deciding 3 listings, $0.000772, verdicts cached), and two in the last walk ($0.000278 and $0.000288, the second cancelled at 2.55 s with no model step after the cancel). Endpoint saves with their probes: about $0.0009 each, six of them. **About $0.02 this session; the phase's total is under $0.04 of the $25 set for it.** Every n here is small; none of it closes a gate.
+- **Model calls through the harness, Anthropic `claude-haiku-5-5`:** 7 searches with 16 calls (median $0.000385 a search, the largest $0.0007; 2,507 to 3,900 input tokens; median 18.6 s; the recorded cost equal to a hand calculation on 16 of 16), then 3 on the fixed head (one call a search by default, about $0.00028), one end-to-end search in a browser (11.0 s, the judge deciding 3 listings, $0.000772, verdicts cached), and two in the last walk ($0.000278 and $0.000288, the second cancelled at 2.55 s with no model step after the cancel). Endpoint saves with their probes: about $0.0009 each, six of them. Four more saves with their probes and one two-call search on the builds of PRs 81, 84 and 85 after that, about $0.007. **About $0.025 to $0.03 this session; the phase's total is under $0.05 of the $25 set for it.** Every n here is small; none of it closes a gate.
 - **Rules-only searches through the routes:** 3 (a stream cut and resumed equal to the whole stream; a cancel at 663 ms ending the stream 9 ms later). Board walks in a browser: 4.
 - The key was in no output, log, page or database file in clear, each time it was checked.
 
