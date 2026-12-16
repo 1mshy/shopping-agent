@@ -1,6 +1,6 @@
 // How the board follows a run's stream (S§5.6, S§5.12; P2-7a fix round 1): when it closes its
 // source, when it lets the browser reconnect, and which read of the run it keeps.
-import type { SearchRunResponse } from '@agentic-dasher/shared';
+import type { CancelSearchResponse, SearchRunResponse } from '@agentic-dasher/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
   afterCancel,
@@ -15,6 +15,7 @@ import {
   NO_ERRORS,
   NO_READS,
   type Reads,
+  readAfterCancel,
   readAnswered,
   type StreamErrors,
 } from './follow.ts';
@@ -313,5 +314,62 @@ describe('the give-up clock', () => {
 
   it('still gives up at 60 s when the wall clock steps back an hour', () => {
     expect(withClocks(-3_600_000)).toEqual([null, null, null, null, null, 'gave_up']);
+  });
+});
+
+describe('reading again after a cancel answers (P2-7a-f2)', () => {
+  const ended: LiveState = {
+    ...EMPTY_LIVE,
+    end: { event: 'end', seq: 3, status: 'completed', coverage: { sources: [] } },
+  };
+  const broken: LiveState = { ...EMPTY_LIVE, broken: 'malformed' };
+  const answer = (status: CancelSearchResponse['status'], ok = true): CancelSearchResponse => ({
+    ok,
+    status,
+  });
+
+  it('a: sent while followed, answer `running`, no `end`: no extra read (the stream brings `end`)', () => {
+    for (const status of ['running', 'queued'] as const) {
+      expect(
+        readAfterCancel({ followedWhenSent: true, live: EMPTY_LIVE, res: answer(status) }),
+      ).toBe(false);
+    }
+  });
+
+  it('b: sent while followed, `end` or a refused message seen by answer time: read', () => {
+    expect(readAfterCancel({ followedWhenSent: true, live: ended, res: answer('running') })).toBe(
+      true,
+    );
+    expect(readAfterCancel({ followedWhenSent: true, live: broken, res: answer('running') })).toBe(
+      true,
+    );
+  });
+
+  it('c: sent while not followed: read', () => {
+    expect(
+      readAfterCancel({ followedWhenSent: false, live: EMPTY_LIVE, res: answer('running') }),
+    ).toBe(true);
+  });
+
+  it('d: sent while followed (a stale render), nothing in the ref, an ended status: read', () => {
+    for (const status of ['completed', 'cancelled', 'failed'] as const) {
+      expect(
+        readAfterCancel({ followedWhenSent: true, live: EMPTY_LIVE, res: answer(status) }),
+      ).toBe(true);
+    }
+  });
+
+  it('e: an answer with no status decides from the other inputs only, and never throws', () => {
+    const noStatus = { ok: false } as unknown as CancelSearchResponse;
+    expect(readAfterCancel({ followedWhenSent: true, live: EMPTY_LIVE, res: noStatus })).toBe(
+      false,
+    );
+    expect(
+      readAfterCancel({ followedWhenSent: true, live: EMPTY_LIVE, res: answer(null, false) }),
+    ).toBe(false);
+    expect(readAfterCancel({ followedWhenSent: false, live: EMPTY_LIVE, res: noStatus })).toBe(
+      true,
+    );
+    expect(readAfterCancel({ followedWhenSent: true, live: ended, res: noStatus })).toBe(true);
   });
 });
