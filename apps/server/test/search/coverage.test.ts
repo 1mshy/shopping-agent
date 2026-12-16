@@ -652,3 +652,64 @@ describe('the web arm’s last pass is inside its catch (fix round 2)', () => {
     expect(JSON.stringify(w.run(started.searchRunId)?.result)).toContain('"amountMinor":4999');
   });
 });
+
+describe('the directory arm wholly inside its catch (fix round 3)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  async function run(directory: Parameters<World['build']>[0]) {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+    w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
+    const svc = w.build(directory);
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    return started.searchRunId;
+  }
+
+  it("the directory's store list throwing is the arm's failure: the run goes on, logged with a code", async () => {
+    const id = await run({
+      directory: {
+        stores: () => {
+          throw new RangeError('disk I/O error at https://leak.example.ca/');
+        },
+        search: async () => ({ state: 'skipped' }),
+      },
+    });
+    expect(w.run(id)?.status).toBe('completed');
+    expect(JSON.stringify(w.run(id)?.result)).toContain('"amountMinor":4999');
+    expect(w.logs).toContainEqual(
+      expect.objectContaining({ event: 'directory_failed', error: 'RangeError' }),
+    );
+  });
+
+  it("a malformed shop answer is that shop's failure: the run goes on", async () => {
+    const id = await run({
+      directory: {
+        stores: () => [{ storeId: 9, host: 'd.example.ca', marketPrefix: '' }],
+        search: async () => ({ state: 'answered', urls: null as unknown as string[] }),
+      },
+    });
+    expect(w.run(id)?.status).toBe('completed');
+    expect(JSON.stringify(w.run(id)?.result)).toContain('"amountMinor":4999');
+    expect(w.coverage(id).find((s) => s.host === 'd.example.ca')).toMatchObject({
+      attempted: true,
+      completed: false,
+    });
+    expect(w.logs).toContainEqual(
+      expect.objectContaining({ event: 'store_search_failed', storeId: 9, error: 'TypeError' }),
+    );
+  });
+
+  it('a store list that is not a list is the arm’s failure too', async () => {
+    const id = await run({
+      directory: {
+        stores: () => ({ length: 1 }) as never,
+        search: async () => ({ state: 'skipped' }),
+      },
+    });
+    expect(w.run(id)?.status).toBe('completed');
+    expect(w.logs).toContainEqual(expect.objectContaining({ event: 'directory_failed' }));
+  });
+});

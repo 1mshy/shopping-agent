@@ -65,12 +65,13 @@ describe('save first, then research (S§2.9)', () => {
 
   it('a run whose pipeline throws ends failed, saying so, with its coverage', async () => {
     w = new World();
+    // A step the pipeline reads outside every arm throws (since round 3 a directory that throws
+    // is that arm's failure, not the run's).
     const svc = w.build({
-      directory: {
-        stores: () => {
+      models: {
+        get interpret(): never {
           throw new Error('disk I/O error');
         },
-        search: async () => ({ state: 'skipped' }),
       },
     });
     const started = svc.start({ input: 'Widget Pro' });

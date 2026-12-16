@@ -156,11 +156,10 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
     w.dispose();
     // A crash, whose stored detail is a fixed sentence and the error's class name.
     const id = await run(() => ({
-      directory: {
-        stores: () => {
+      models: {
+        get interpret(): never {
           throw boom('DiskError');
         },
-        search: async () => ({ state: 'skipped' }),
       },
     }));
     const result = w.run(id)?.result as { kind: string; detail: string };
@@ -169,6 +168,16 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
     expect(result.detail).not.toContain('leak');
     expect(result.detail).not.toContain('x'.repeat(10));
     all.push(...w.logs);
+    w.dispose();
+    // The directory's store list throws.
+    await run(() => ({
+      directory: {
+        stores: () => {
+          throw boom('ListError');
+        },
+        search: async () => ({ state: 'skipped' }),
+      },
+    }));
     w.dispose();
     // A model's intent refused; a store the directory names that a read also reaches.
     await run((w) => {
@@ -202,6 +211,7 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
       'reader_error',
       'hits_unreported_engine',
       'store_search_failed',
+      'directory_failed',
       'web_search_failed',
       'catalog_failed',
       'interpret_failed',
