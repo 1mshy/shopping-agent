@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { request } from '../../http.ts';
 import {
+  afterFix,
   type EndpointView,
   endpointRow,
   probeSaid,
@@ -18,7 +19,7 @@ import {
 } from '../../llm/endpoints.ts';
 import { t } from '../../strings.ts';
 import { formatTime, WordedText } from '../../ui.tsx';
-import { EndpointForm, FixEndpoint, SaidList } from './EndpointForm.tsx';
+import { EndpointForm, FixEndpoint, RekeyForm, SaidList } from './EndpointForm.tsx';
 import { RecordEditor } from './RecordEditor.tsx';
 
 const l = t.llm;
@@ -33,6 +34,7 @@ function Row({
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<readonly Said[]>([]);
   const [editing, setEditing] = useState(false);
+  const [rekeying, setRekeying] = useState(false);
   const row = endpointRow(endpoint, Date.now(), (iso) => formatTime(iso));
   const path = `/llm/endpoints/${endpoint.id}`;
 
@@ -127,17 +129,40 @@ function Row({
         >
           {l.editRecord}
         </button>
+        <button
+          type="button"
+          aria-expanded={rekeying}
+          disabled={busy !== null}
+          onClick={() => setRekeying((v) => !v)}
+        >
+          {l.rekey}
+        </button>
         <button type="button" disabled={busy !== null} onClick={remove}>
           {l.remove}
         </button>
       </div>
+      {rekeying && (
+        <RekeyForm
+          endpoint={endpoint}
+          onDone={(next, lines) => {
+            setSaid(lines);
+            setRekeying(false);
+            changed(next);
+          }}
+        />
+      )}
       {editing && (
         <RecordEditor
+          key={endpoint.updatedAt}
           endpoint={endpoint}
           onSaved={(next, lines) => {
             setSaid(lines);
             setEditing(false);
             changed(next);
+          }}
+          onConflict={(fresh) => {
+            setSaid([{ kind: 'warn', text: l.changedMeanwhile, code: null }]);
+            if (fresh !== null) changed(fresh);
           }}
         />
       )}
@@ -198,9 +223,8 @@ export function EndpointList() {
           endpoint={e}
           onChanged={(next, lines) => {
             setSaid(lines);
-            if (next === null || next.disabledAt === null) {
-              setToFix((rows) => rows.filter((r) => r.id !== e.id));
-            }
+            // The server's answer replaces the entry, so a later PATCH carries its fresh stamp.
+            setToFix((rows) => afterFix(rows, e.id, next));
             void load();
           }}
         />

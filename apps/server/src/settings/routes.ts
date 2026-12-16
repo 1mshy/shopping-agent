@@ -62,10 +62,20 @@ export const LOCALE_SETTINGS = [
 export interface SetupRoutesDeps {
   readonly passwordSet: () => boolean;
   readonly isSet: (key: SettingKey) => boolean;
-  /** Whether the owner chose "No model yet" (the `setup.llmSkipped` setting). */
-  readonly llmSkipped: () => boolean;
-  /** Whether at least one LLM endpoint is switched on (passed from the composition root). */
+  /** Whether the wizard's AI model step was passed (the `setup.llmStepDone` setting). */
+  readonly llmStepDone: () => boolean;
+  /** Whether an endpoint for a role the search uses (`planner`, `judge`) is switched on. */
   readonly llmEnabled: () => boolean;
+}
+
+/** The step's answer: the setting, or an endpoint the search uses; the table read is guarded. */
+function llmStep(deps: SetupRoutesDeps): boolean {
+  if (deps.llmStepDone()) return true;
+  try {
+    return deps.llmEnabled();
+  } catch {
+    return false;
+  }
 }
 
 export function createSetupRoutes(deps: SetupRoutesDeps) {
@@ -74,7 +84,7 @@ export function createSetupRoutes(deps: SetupRoutesDeps) {
       {
         password: deps.passwordSet(),
         locale: LOCALE_SETTINGS.every((key) => deps.isSet(key)),
-        llm: deps.llmSkipped() || deps.llmEnabled(),
+        llm: llmStep(deps),
       },
       200,
     ),

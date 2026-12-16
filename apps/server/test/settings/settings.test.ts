@@ -46,7 +46,7 @@ describe('the registry', () => {
       ['auth.cookieSecure', 'auto', 'AUTH_COOKIE_SECURE', false],
       ['auth.trustProxy', false, 'AUTH_TRUST_PROXY', false],
       ['llm.prefill', true, 'LLM_PREFILL', false],
-      ['setup.llmSkipped', false, 'SETUP_LLM_SKIPPED', false],
+      ['setup.llmStepDone', false, 'SETUP_LLM_STEP_DONE', false],
     ]);
   });
 
@@ -311,7 +311,7 @@ describe('the settings API', () => {
       ['auth.cookieSecure', 'default', 'auto'],
       ['auth.trustProxy', 'default', false],
       ['llm.prefill', 'default', true],
-      ['setup.llmSkipped', 'default', false],
+      ['setup.llmStepDone', 'default', false],
     ]);
   });
 
@@ -403,7 +403,7 @@ describe('GET /api/setup', () => {
     expect(await res.json()).toEqual({ password: true, locale: true, llm: false });
 
     // "No model yet" passes the model step; taking it back shows the step again.
-    const skip = await call(h.app, '/api/settings/setup.llmSkipped', {
+    const skip = await call(h.app, '/api/settings/setup.llmStepDone', {
       method: 'PUT',
       cookie: token,
       body: { value: true },
@@ -411,7 +411,7 @@ describe('GET /api/setup', () => {
     expect(skip.status).toBe(200);
     res = await call(h.app, '/api/setup', { cookie: token });
     expect(await res.json()).toEqual({ password: true, locale: true, llm: true });
-    await call(h.app, '/api/settings/setup.llmSkipped', { method: 'DELETE', cookie: token });
+    await call(h.app, '/api/settings/setup.llmStepDone', { method: 'DELETE', cookie: token });
     res = await call(h.app, '/api/setup', { cookie: token });
     expect(await res.json()).toEqual({ password: true, locale: true, llm: false });
   });
@@ -421,7 +421,7 @@ describe('GET /api/setup', () => {
       const app = createSetupRoutes({
         passwordSet: () => true,
         isSet: () => true,
-        llmSkipped: () => skipped,
+        llmStepDone: () => skipped,
         llmEnabled: () => enabled,
       });
       return (await (await app.request('/')).json()) as { llm: boolean };
@@ -429,5 +429,22 @@ describe('GET /api/setup', () => {
     expect((await status(false, false)).llm).toBe(false);
     expect((await status(false, true)).llm).toBe(true);
     expect((await status(true, false)).llm).toBe(true);
+  });
+
+  it('answers from the setting alone when the endpoint table cannot be read', async () => {
+    const status = async (done: boolean) => {
+      const app = createSetupRoutes({
+        passwordSet: () => true,
+        isSet: () => true,
+        llmStepDone: () => done,
+        llmEnabled: () => {
+          throw new Error('no such table');
+        },
+      });
+      const res = await app.request('/');
+      return [res.status, ((await res.json()) as { llm: boolean }).llm];
+    };
+    expect(await status(true)).toEqual([200, true]);
+    expect(await status(false)).toEqual([200, false]);
   });
 });

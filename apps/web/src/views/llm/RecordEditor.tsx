@@ -16,7 +16,8 @@ import {
   type EndpointView,
   type PriceForm,
   priceForm,
-  pricesFromForm,
+  recordEditBody,
+  recordSnapshot,
   refusalSaid,
   type Said,
   toRefusal,
@@ -48,26 +49,27 @@ const label = (key: string) => worded(l.capability, key, key).text;
 export function RecordEditor({
   endpoint,
   onSaved,
+  onConflict,
 }: {
   endpoint: EndpointView;
   onSaved: (next: EndpointView, said: readonly Said[]) => void;
+  /** The endpoint changed meanwhile: the caller shows the fresh one (this editor remounts). */
+  onConflict: (fresh: EndpointView | null) => void;
 }) {
-  const [caps, setCaps] = useState<EndpointCapabilities>(endpoint.capabilities);
+  // One snapshot: the form and the stamp it is sent with are read together, at mount. The
+  // caller keys this editor by the endpoint's `updatedAt`, so a change under it remounts it.
+  const [snap] = useState(() => recordSnapshot(endpoint));
+  const [caps, setCaps] = useState<EndpointCapabilities>(snap.capabilities);
   const [numbers, setNumbers] = useState<Record<string, string>>(() =>
-    Object.fromEntries(NUMBERS.map((k) => [k, endpoint.capabilities[k]?.toString() ?? ''])),
+    Object.fromEntries(NUMBERS.map((k) => [k, snap.capabilities[k]?.toString() ?? ''])),
   );
-  const [prices, setPrices] = useState<PriceForm>(() => priceForm(endpoint.prices));
+  const [prices, setPrices] = useState<PriceForm>(() => priceForm(snap.prices));
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<readonly Said[]>([]);
   const prefix = `llm-record-${endpoint.id}`;
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    const p = pricesFromForm(endpoint.prices, prices);
-    if (!p.ok) {
-      const name = PRICE_FIELDS.find(([k]) => k === p.field)?.[1] ?? p.field;
-      return setSaid([{ kind: 'error', text: l.priceBad(name), code: null }]);
-    }
     const capabilities: Record<string, unknown> = { ...caps };
     for (const k of NUMBERS) {
       const text = (numbers[k] ?? '').trim();
@@ -80,10 +82,12 @@ export function RecordEditor({
       }
       capabilities[k] = Number(text);
     }
-    // Only what was changed is sent: a price edit marks the prices as set by hand.
-    const pricesChanged = JSON.stringify(prices) !== JSON.stringify(priceForm(endpoint.prices));
-    const capsChanged = JSON.stringify(capabilities) !== JSON.stringify(endpoint.capabilities);
-    if (!pricesChanged && !capsChanged) {
+    const built = recordEditBody(snap, capabilities, prices);
+    if (!built.ok) {
+      const name = PRICE_FIELDS.find(([k]) => k === built.field)?.[1] ?? built.field;
+      return setSaid([{ kind: 'error', text: l.priceBad(name), code: null }]);
+    }
+    if (built.body === null) {
       return setSaid([{ kind: 'warn', text: l.nothingChanged, code: null }]);
     }
     setBusy(true);
@@ -92,15 +96,20 @@ export function RecordEditor({
       const r = await request<{ endpoint: EndpointView }>(
         'PUT',
         `/llm/endpoints/${endpoint.id}/record`,
-        {
-          ...(capsChanged ? { capabilities } : {}),
-          ...(pricesChanged ? { prices: p.prices } : {}),
-          expectedUpdatedAt: endpoint.updatedAt,
-        },
+        built.body,
       );
       onSaved(r.endpoint, [{ kind: 'ok', text: l.recordSaved, code: null }]);
     } catch (err) {
-      setSaid([refusalSaid(toRefusal(err))]);
+      const refusal = toRefusal(err);
+      if (refusal.status === 409) {
+        // Read it again and show the fresh values; no retry on the stale stamp.
+        const fresh = await request<{ endpoint: EndpointView }>(
+          'GET',
+          `/llm/endpoints/${endpoint.id}`,
+        ).catch(() => null);
+        return onConflict(fresh?.endpoint ?? null);
+      }
+      setSaid([refusalSaid(refusal)]);
     } finally {
       setBusy(false);
     }

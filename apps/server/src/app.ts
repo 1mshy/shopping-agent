@@ -129,8 +129,14 @@ export function createApp(deps: AppDeps) {
         createSetupRoutes({
           passwordSet: () => auth.passwordSet(),
           isSet: (key) => settings.isSet(key),
-          llmSkipped: () => settings.get('setup.llmSkipped'),
-          llmEnabled: () => Object.values(deps.llmHealth?.() ?? {}).some((r) => r.configured),
+          llmStepDone: () => settings.get('setup.llmStepDone'),
+          // An install set up through the API: an endpoint on for a role the search uses.
+          llmEnabled: () => {
+            const health = deps.llmHealth?.();
+            return (
+              health?.['planner']?.configured === true || health?.['judge']?.configured === true
+            );
+          },
         }),
       )
       // Protected from here on (and above, except what OPEN_ROUTES lists).

@@ -4,21 +4,27 @@ import { EndpointProbeFailure, UNKNOWN_CAPABILITIES } from '@agentic-dasher/shar
 import { describe, expect, it } from 'vitest';
 import { t } from '../strings.ts';
 import {
+  afterFix,
   createBody,
   decimalToNanos,
   type EndpointView,
   endpointRow,
   type FormInput,
+  missingSaid,
   nanosText,
   priceForm,
   pricesFromForm,
   probeFailureText,
   probeSaid,
+  recordEditBody,
+  recordSnapshot,
   refusalSaid,
+  rekeyBody,
   retryPlan,
   type SaveResult,
   saveSaid,
   stepFor,
+  stillMissing,
   updateSaid,
   WIZARD_ROLES,
   wizardBodies,
@@ -503,5 +509,128 @@ describe('editing the record by hand', () => {
       ok: false,
       field: 'currency',
     });
+  });
+});
+
+describe('fix round 1', () => {
+  const stored = {
+    currency: 'USD' as const,
+    standard: {
+      inputNanosPerMTok: 3_000_000_000,
+      outputNanosPerMTok: 15_000_000_000,
+      cacheReadNanosPerMTok: 300_000_000,
+      cacheWriteNanosPerMTok: 3_750_000_000,
+    },
+    longPrompt: {
+      aboveInputTokens: 200_000,
+      card: {
+        inputNanosPerMTok: 6_000_000_000,
+        outputNanosPerMTok: 22_500_000_000,
+        cacheReadNanosPerMTok: 600_000_000,
+        cacheWriteNanosPerMTok: 7_500_000_000,
+      },
+    },
+  };
+
+  it('1: the record edit is built from its snapshot, stale stamp included', () => {
+    // The editor opened on an empty record (stamp A); a probe then filled it (stamp B).
+    const snap = recordSnapshot(view({ updatedAt: '2026-12-16T08:00:00.000Z' }));
+    const edited = { ...snap.capabilities, contextLength: 1000 };
+    const r = recordEditBody(snap, edited, priceForm(snap.prices));
+    expect(r).toEqual({
+      ok: true,
+      body: { capabilities: edited, expectedUpdatedAt: '2026-12-16T08:00:00.000Z' },
+    });
+  });
+
+  it('1: nothing changed sends nothing', () => {
+    const snap = recordSnapshot(view({ prices: stored }));
+    expect(recordEditBody(snap, snap.capabilities, priceForm(stored))).toEqual({
+      ok: true,
+      body: null,
+    });
+  });
+
+  it('7: prices changed is decided on the nano figures, not the typed text', () => {
+    const snap = recordSnapshot(view({ prices: stored }));
+    const same = { ...priceForm(stored), input: '3.0', currency: 'usd' };
+    expect(recordEditBody(snap, snap.capabilities, same)).toEqual({ ok: true, body: null });
+    const moved = { ...priceForm(stored), input: '4' };
+    const r = recordEditBody(snap, snap.capabilities, moved);
+    expect(r.ok && r.body?.prices?.standard.inputNanosPerMTok).toBe(4_000_000_000);
+  });
+
+  it('9: the long-prompt card is kept when the standard prices are edited', () => {
+    const r = pricesFromForm(stored, { ...priceForm(stored), output: '16' });
+    expect(r.ok && r.prices?.longPrompt).toEqual(stored.longPrompt);
+  });
+
+  it('2: an answer replaces the entry; one switched on or removed leaves the list to fix', () => {
+    const a = view({ id: 1, disabledAt: 'x', updatedAt: 'A' });
+    const b = view({ id: 2, disabledAt: 'x' });
+    const fresh = { ...a, updatedAt: 'B' };
+    expect(afterFix([a, b], 1, fresh)).toEqual([fresh, b]);
+    expect(afterFix([a, b], 1, { ...a, disabledAt: null })).toEqual([b]);
+    expect(afterFix([a, b], 2, null)).toEqual([a]);
+  });
+
+  it('4: entering the key again sends it trimmed with the stamp, never an empty key', () => {
+    const row = view({ updatedAt: 'S' });
+    expect(rekeyBody(row, ` ${KEY}\n`)).toEqual({ key: KEY, enable: true, expectedUpdatedAt: 'S' });
+    expect(rekeyBody(row, '')).toBeNull();
+    expect(rekeyBody(row, '  \n')).toBeNull();
+  });
+
+  it('6: the key is trimmed when a body is built', () => {
+    expect(createBody(openai, `${KEY}\n`).key).toBe(KEY);
+    expect(createBody(openai, ' \n')).not.toHaveProperty('key');
+    expect(wizardBodies(claude, ` ${KEY} `).every((b) => b.key === KEY)).toBe(true);
+    const plan = retryPlan(view(), claude, `${KEY}\r\n`);
+    expect(plan.kind === 'patch' && plan.body.key).toBe(KEY);
+    expect(retryPlan(view(), claude, '  ')).toEqual({ kind: 'probe' });
+  });
+
+  it('8: a role fixed leaves the other role named as missing', () => {
+    expect(stillMissing(['planner', 'judge'], 'planner')).toEqual(['judge']);
+    expect(missingSaid(['judge'])).toEqual([
+      { kind: 'warn', text: t.llm.missingRoles(word(t.llm.role, 'judge')), code: null },
+    ]);
+    expect(missingSaid([])).toEqual([]);
+  });
+
+  it('9: decimalToNanos refuses a figure past the safe-integer bound', () => {
+    expect(decimalToNanos('9007199.254740991')).toBe(9_007_199_254_740_991);
+    expect(decimalToNanos('9007199.254740992')).toBeUndefined();
+  });
+
+  it('9: a field word is used only for an own field, not an inherited name', () => {
+    const said = refusalSaid({ status: 400, code: 'invalid', message: 'm', fields: ['toString'] });
+    expect(said.text).toBe(`${word(t.llm.refusal, 'invalid')} ${t.llm.serverSays('m')}`);
+    const odd = refusalSaid({ status: 400, code: 'constructor', message: 'm', fields: [] });
+    expect(odd).toEqual({ kind: 'error', text: t.llm.refusalUnknown, code: 'constructor' });
+  });
+
+  it('9: a retry after the role or the wire changed sends that field', () => {
+    const row = view({ wire: 'chat_completions', baseUrl: 'https://a.example/v1', model: 'm' });
+    const same: FormInput = {
+      wire: 'chat_completions',
+      baseUrl: 'https://a.example/v1',
+      model: 'm',
+      role: 'judge',
+    };
+    const roleMoved = retryPlan(row, { ...same, role: 'planner' }, '');
+    expect(roleMoved.kind === 'patch' && roleMoved.body.role).toBe('planner');
+    const wireMoved = retryPlan(row, { ...same, wire: 'anthropic_messages' }, '');
+    expect(wireMoved.kind === 'patch' && wireMoved.body.wire).toBe('anthropic_messages');
+  });
+
+  it('9: a refused role is listed as missing', () => {
+    const refusal = { status: 400, code: 'invalid', message: 'm', fields: ['key'] };
+    const s = wizardSummary([
+      { role: 'planner', result: { endpoint: view({ role: 'planner' }), probe: okProbe } },
+      { role: 'judge', refusal },
+    ]);
+    expect(s.missing).toEqual(['judge']);
+    expect(s.said.at(-1)?.text).toBe(t.llm.missingRoles(word(t.llm.role, 'judge')));
   });
 });

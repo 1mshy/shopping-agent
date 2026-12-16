@@ -680,6 +680,11 @@ export const t = {
     pricesConfirmed: 'Prices confirmed: the spend cap now counts this model.',
     recordSaved: 'Saved by hand.',
     nothingChanged: 'Nothing was changed.',
+    changedMeanwhile:
+      'It changed meanwhile, so nothing was saved: the values shown are the current ones.',
+    rekey: 'Enter the key again',
+    rekeySave: 'Save the key and test',
+    rekeyEmpty: 'Type the key first.',
     pricesTitle: 'Prices per million tokens',
     pricesHelp:
       'As decimals in the currency billed, up to nine places. Leave a price blank if it is not known (blank is not free: 0 is). Leave every field blank to clear the prices.',

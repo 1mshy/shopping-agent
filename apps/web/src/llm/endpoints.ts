@@ -186,7 +186,7 @@ export interface CreateBody {
   readonly key?: string;
 }
 
-/** POST /llm/endpoints. The key goes in only when one was typed. */
+/** POST /llm/endpoints. The key goes in, trimmed, only when one was typed. */
 export function createBody(f: FormInput, key: string): CreateBody {
   return {
     name: l.defaultName(wireText(f.wire).text, roleText(f.role).text).slice(0, 100),
@@ -194,7 +194,7 @@ export function createBody(f: FormInput, key: string): CreateBody {
     ...(f.wire === 'chat_completions' ? { baseUrl: f.baseUrl.trim() } : {}),
     model: f.model.trim(),
     role: f.role,
-    ...(key === '' ? {} : { key }),
+    ...(key.trim() === '' ? {} : { key: key.trim() }),
   };
 }
 
@@ -231,7 +231,7 @@ export function retryPlan(row: EndpointView, f: FormInput, key: string): RetryPl
   }
   if (f.model.trim() !== row.model) body.model = f.model.trim();
   if (f.role !== row.role) body.role = f.role;
-  if (key !== '') body.key = key;
+  if (key.trim() !== '') body.key = key.trim();
   if (Object.keys(body).length === 0) return { kind: 'probe' };
   return { kind: 'patch', body: { ...body, enable: true, expectedUpdatedAt: row.updatedAt } };
 }
@@ -343,10 +343,7 @@ export function wizardSummary(outcomes: readonly RoleOutcome[]): WizardSummary {
       toFix.push(o.result.endpoint);
     }
   }
-  if (passed && missing.length > 0) {
-    const roles = missing.map((r) => roleText(r).text).join(', ');
-    out.push({ kind: 'warn', text: l.missingRoles(roles), code: null });
-  }
+  if (passed) out.push(...missingSaid(missing));
   return { passed, said: out, missing, toFix };
 }
 
@@ -430,4 +427,80 @@ export function pricesFromForm(
       longPrompt: stored?.longPrompt ?? null,
     },
   };
+}
+
+/** The editor's snapshot: the record and the stamp it was read with, taken together. */
+export interface RecordSnapshot {
+  readonly capabilities: LlmEndpoint['capabilities'];
+  readonly prices: Prices | null;
+  readonly updatedAt: string;
+}
+
+export function recordSnapshot(e: EndpointView): RecordSnapshot {
+  return { capabilities: e.capabilities, prices: e.prices, updatedAt: e.updatedAt };
+}
+
+export interface RecordEditBody {
+  readonly capabilities?: Readonly<Record<string, unknown>>;
+  readonly prices?: Prices | null;
+  readonly expectedUpdatedAt: string;
+}
+
+/**
+ * What a record edit sends: only the part changed against its snapshot (prices compared on the
+ * nano figures, not the typed text), with the snapshot's stamp; null when nothing changed.
+ */
+export function recordEditBody(
+  snap: RecordSnapshot,
+  capabilities: Readonly<Record<string, unknown>>,
+  form: PriceForm,
+): { ok: true; body: RecordEditBody | null } | { ok: false; field: keyof PriceForm } {
+  const p = pricesFromForm(snap.prices, form);
+  if (!p.ok) return p;
+  const pricesChanged = JSON.stringify(p.prices) !== JSON.stringify(snap.prices);
+  const capsChanged = JSON.stringify(capabilities) !== JSON.stringify(snap.capabilities);
+  if (!pricesChanged && !capsChanged) return { ok: true, body: null };
+  return {
+    ok: true,
+    body: {
+      ...(capsChanged ? { capabilities } : {}),
+      ...(pricesChanged ? { prices: p.prices } : {}),
+      expectedUpdatedAt: snap.updatedAt,
+    },
+  };
+}
+
+/** The list of endpoints to fix after an answer: replaced, or gone once on or removed. */
+export function afterFix(
+  rows: readonly EndpointView[],
+  id: number,
+  next: EndpointView | null,
+): EndpointView[] {
+  return next === null || next.disabledAt === null
+    ? rows.filter((r) => r.id !== id)
+    : rows.map((r) => (r.id === id ? next : r));
+}
+
+/** "Enter the key again": the trimmed key with the stamp, switching on; null for an empty key. */
+export function rekeyBody(
+  e: EndpointView,
+  key: string,
+): { key: string; enable: true; expectedUpdatedAt: string } | null {
+  const k = key.trim();
+  return k === '' ? null : { key: k, enable: true, expectedUpdatedAt: e.updatedAt };
+}
+
+/** The roles still without a model once one has been fixed. */
+export function stillMissing(
+  missing: readonly LlmEndpointRole[],
+  fixed: LlmEndpointRole,
+): LlmEndpointRole[] {
+  return missing.filter((r) => r !== fixed);
+}
+
+/** The sentence naming the roles without a model, or none. */
+export function missingSaid(missing: readonly LlmEndpointRole[]): Said[] {
+  if (missing.length === 0) return [];
+  const roles = missing.map((r) => roleText(r).text).join(', ');
+  return [{ kind: 'warn', text: l.missingRoles(roles), code: null }];
 }

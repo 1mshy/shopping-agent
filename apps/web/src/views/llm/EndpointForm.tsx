@@ -16,6 +16,7 @@ import {
   probeSaid,
   type RoleOutcome,
   refusalSaid,
+  rekeyBody,
   retryPlan,
   roleText,
   type Said,
@@ -59,12 +60,14 @@ function KeyInput({
   help,
   inputRef,
   required,
+  disabled,
 }: {
   id: string;
   label: string;
   help: string;
   inputRef: RefObject<HTMLInputElement | null>;
   required: boolean;
+  disabled: boolean;
 }) {
   return (
     <>
@@ -73,8 +76,13 @@ function KeyInput({
         id={id}
         ref={inputRef}
         type="password"
-        autoComplete="off"
+        // "off" is ignored on a password input: "new-password" keeps the owner's login password
+        // from being offered here, and the data attributes keep password managers away.
+        autoComplete="new-password"
+        data-1p-ignore
+        data-lpignore="true"
         spellCheck={false}
+        disabled={disabled}
         maxLength={1000}
         required={required}
         aria-describedby={`${id}-help`}
@@ -223,6 +231,7 @@ export function EndpointForm({
             help={l.keyHelp}
             inputRef={keyRef}
             required={anthropic}
+            disabled={busy !== null}
           />
           {anthropic ? (
             <>
@@ -380,6 +389,7 @@ export function FixEndpoint({
         help={l.keyAgainHelp}
         inputRef={keyRef}
         required={false}
+        disabled={busy}
       />
       <SaidList said={said} />
       {busy && <p className="muted">{l.retrying}</p>}
@@ -389,6 +399,58 @@ export function FixEndpoint({
         </button>
         <button type="button" disabled={busy} onClick={remove}>
           {l.remove}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * "Enter the key again" for an existing endpoint (an unreadable key, a wrong one): a PATCH of
+ * the key alone, switching it on when its probe passes. An empty key is never sent.
+ */
+export function RekeyForm({
+  endpoint,
+  onDone,
+}: {
+  endpoint: EndpointView;
+  onDone: (next: EndpointView, said: readonly Said[]) => void;
+}) {
+  const keyRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<readonly Said[]>([]);
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    const body = rekeyBody(endpoint, takeKey(keyRef));
+    if (body === null) return setSaid([{ kind: 'error', text: l.rekeyEmpty, code: null }]);
+    setBusy(true);
+    setSaid([]);
+    try {
+      const r = await request<UpdateResult>('PATCH', `/llm/endpoints/${endpoint.id}`, body);
+      onDone(r.endpoint, updateSaid(r));
+    } catch (err) {
+      setSaid([refusalSaid(toRefusal(err))]);
+    } finally {
+      clearKey(keyRef);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="card llm-rekey">
+      <KeyInput
+        id={`llm-rekey-${endpoint.id}`}
+        label={l.keyLabel}
+        help={l.keyHelp}
+        inputRef={keyRef}
+        required
+        disabled={busy}
+      />
+      <SaidList said={said} />
+      <div className="actions">
+        <button type="submit" className="primary" disabled={busy}>
+          {busy ? l.retrying : l.rekeySave}
         </button>
       </div>
     </form>
