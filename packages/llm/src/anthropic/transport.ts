@@ -18,6 +18,7 @@
 // follows a redirect: undici keeps `x-api-key` across origins and a 307 or 308 sends the prompt
 // again, so a redirect answer is a failure (`RedirectRefused`), same-origin included.
 import Anthropic from '@anthropic-ai/sdk';
+import { CHAT_COMPLETIONS_LIMITS } from '../chat-completions/adapter.ts';
 
 /**
  * The API version the recordings in evals/wire were made on (their request headers), and the one
@@ -90,6 +91,34 @@ const isRedirect = (status: number) => status >= 300 && status <= 399;
 export const MAX_ERROR_BODY_BYTES = 64 * 1024;
 
 /**
+ * The most of a 2xx JSON body (a model record, a page of the model list, a token count, a reply to
+ * `POST /v1/messages` that is not an event stream) that is read; a longer one is cut there and
+ * fails as `invalid_response`.
+ */
+export const MAX_JSON_BODY_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The most of a 2xx event stream that is read: a 128,000-token reply at one delta event per token
+ * is well under it.
+ */
+export const MAX_STREAM_BODY_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The longest event-stream line, in bytes: the Chat Completions decoder's line bound
+ * (`CHAT_COMPLETIONS_LIMITS.maxLineChars`, 4 Mi characters), counted here in bytes, which a line
+ * reaches no later than its characters.
+ */
+export const MAX_STREAM_LINE_BYTES = CHAT_COMPLETIONS_LIMITS.maxLineChars;
+
+/** A 2xx body cut at its bound; the adapter reads it as `invalid_response`. */
+export class BodyTooLong extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BodyTooLong';
+  }
+}
+
+/**
  * Whether a key can be sent as a header value unchanged: printable ASCII, no leading or trailing
  * space (which a header would lose), no control character, CR and LF above all.
  */
@@ -121,7 +150,10 @@ type Accept = 'text/event-stream' | 'application/json';
  * `anthropic-version`, `accept`, `content-type` (with a body), and a fixed `user-agent`. No
  * `anthropic-beta` is sent: the adapter asks for none, and one it asks for later is added here by
  * name. The redirect mode is `manual`, so a redirect answer comes back here and is refused. The
- * body of any other non-2xx answer is cut at MAX_ERROR_BODY_BYTES before the SDK reads it.
+ * body of any other non-2xx answer is cut at MAX_ERROR_BODY_BYTES before the SDK reads it. Every
+ * 2xx body is counted as it is read: a JSON body (asked for, or sent as the reply's media type)
+ * past MAX_JSON_BODY_BYTES, and an event stream past MAX_STREAM_BODY_BYTES in all or past
+ * MAX_STREAM_LINE_BYTES without a line break, ends in BodyTooLong, and the connection is cancelled.
  *
  * The HTTP client adds headers of its own on the wire, which no fetch caller can drop: `host`,
  * `connection`, `content-length`, `accept-encoding`, `accept-language` and `sec-fetch-mode`.
@@ -142,16 +174,94 @@ function wireFetch(base: MessagesFetch, key: string, accept: Accept): MessagesFe
       await response.body?.cancel().catch(() => {});
       throw new RedirectRefused(isRedirect(response.status) ? response.status : null);
     }
-    return response.ok ? response : boundedBody(response);
+    if (!response.ok) return boundedBody(response, MAX_ERROR_BODY_BYTES);
+    const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+    const json =
+      accept === 'application/json' || type === 'application/json' || type.endsWith('+json');
+    return bodyCount.wrap(
+      response,
+      json
+        ? { total: MAX_JSON_BODY_BYTES, line: null }
+        : { total: MAX_STREAM_BODY_BYTES, line: MAX_STREAM_LINE_BYTES },
+    );
   };
 }
 
-/** The response with its body cut at MAX_ERROR_BODY_BYTES; the rest is never read. */
-async function boundedBody(response: Response): Promise<Response> {
+const LF = 10;
+const CR = 13;
+
+/** The bounds of one 2xx body: `total` bytes in all, and `line` bytes without a break (or none). */
+export interface BodyLimits {
+  readonly total: number;
+  readonly line: number | null;
+}
+
+/**
+ * A byte counter for one body: each chunk is passed to it in order, and it answers why that chunk
+ * takes the body past a bound, or null. One forward pass over each chunk's bytes, no rescans, and
+ * nothing held but two numbers: the bytes so far and the bytes since the last line break (CR or
+ * LF). A line of exactly `line` bytes, and a body of exactly `total`, pass; one byte more is cut.
+ */
+export function bodyCounter(limits: BodyLimits): (chunk: Uint8Array) => string | null {
+  let total = 0;
+  let line = 0;
+  return (chunk) => {
+    total += chunk.byteLength;
+    if (total > limits.total) return `the response body is longer than ${limits.total} bytes`;
+    const max = limits.line;
+    if (max === null) return null;
+    for (let i = 0; i < chunk.length; i++) {
+      const b = chunk[i];
+      if (b === LF || b === CR) line = 0;
+      else if (++line > max) return `an event-stream line is longer than ${max} bytes`;
+    }
+    return null;
+  };
+}
+
+/**
+ * The 2xx response with every body byte counted as it is read (`bodyCounter`): past a bound, the
+ * body errors with BodyTooLong and the source is cancelled, which closes the connection. Nothing
+ * past the bound is handed on. Reached through `bodyCount.wrap`, so a test can compare a call with
+ * and without it.
+ */
+function countedBody(response: Response, limits: BodyLimits): Response {
   const source = response.body;
   if (source === null) return response;
   const reader = source.getReader();
-  let left = MAX_ERROR_BODY_BYTES;
+  const over = bodyCounter(limits);
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) return controller.close();
+        const problem = over(value);
+        if (problem === null) return controller.enqueue(value);
+        reader.cancel().catch(() => {});
+        controller.error(new BodyTooLong(problem));
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+/** The counting wrapper every 2xx body goes through (a test seam: tests may spy on `wrap`). */
+export const bodyCount = { wrap: countedBody };
+
+/** The response with its body cut at `limit` bytes; the rest is never read. */
+async function boundedBody(response: Response, limit: number): Promise<Response> {
+  const source = response.body;
+  if (source === null) return response;
+  const reader = source.getReader();
+  let left = limit;
   const finish = (controller: ReadableStreamDefaultController<Uint8Array>) => {
     controller.close();
     reader.cancel().catch(() => {});
@@ -318,21 +428,26 @@ function bodyRequestId(body: unknown): string | null {
     : null;
 }
 
-/** The refused redirect behind an error, if any: the SDK wraps what the fetch threw as its cause. */
-function refusedRedirect(err: unknown): RedirectRefused | null {
+/**
+ * The error of a class behind an error, if any: the SDK wraps what the fetch threw (a refused
+ * redirect) or what reading the body threw (a body past its bound) as its cause.
+ */
+function behind<T>(err: unknown, type: new (...args: never[]) => T): T | null {
   let e: unknown = err;
   for (let depth = 0; depth < 5 && typeof e === 'object' && e !== null; depth++) {
-    if (e instanceof RedirectRefused) return e;
+    if (e instanceof type) return e;
     e = (e as { cause?: unknown }).cause;
   }
   return null;
 }
 
 export function classifyError(err: unknown): TransportError {
-  const redirect = refusedRedirect(err);
+  const redirect = behind(err, RedirectRefused);
   if (redirect !== null) {
     return { kind: 'redirect', status: redirect.status, message: redirect.message };
   }
+  const tooLong = behind(err, BodyTooLong);
+  if (tooLong !== null) return { kind: 'other', message: tooLong.message };
   if (err instanceof Anthropic.APIUserAbortError) return { kind: 'aborted' };
   if (err instanceof Anthropic.APIConnectionTimeoutError) return { kind: 'timeout' };
   if (err instanceof Anthropic.APIConnectionError) {
