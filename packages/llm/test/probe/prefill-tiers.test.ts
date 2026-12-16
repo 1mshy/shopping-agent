@@ -204,6 +204,18 @@ describe("the prefill's second rate card", () => {
     }
   });
 
+  it('takes no card when another context tier cannot be read, though one can', async () => {
+    await noSecondCard(
+      catalogueWith((c) => {
+        c.tiers = [
+          tier(),
+          tier({ cache_write: undefined, tier: { type: 'context', size: 200000 } }),
+        ];
+      }),
+      /tiers\[1\] \(above 200000 prompt tokens\) has no usable cache_write price/,
+    );
+  });
+
   it('takes no second card beside an incomplete first card', async () => {
     const { prefill, note } = await prefillOf(
       catalogueWith((c) => {
