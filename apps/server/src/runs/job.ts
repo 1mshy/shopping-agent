@@ -1,9 +1,11 @@
-// The run-records job (S§4.4 `run`, `run_step`; S§5.8 scheduler): closes the harness runs a dead
-// process left running (repair.ts), then trims the payloads older than 14 days (trim.ts). The
+// The run-records job (S§4.4 `run`, `run_step`; S§5.8 scheduler): writes the run ends recorders
+// could not write within their retries (the pending list, recorder.ts, which also tries them itself
+// every 30 s), then closes the harness
+// runs whose lease ran out (repair.ts), then trims the payloads older than 14 days (trim.ts). The
 // scheduler runs every cron job once at boot, so a run a crash left behind is closed at the next
 // start; a run another process may still hold (its heartbeat is fresh) is looked at again once its
 // lease has run out, within the same job run. No model, no network: no DNS gate.
-import { RunStoreBusyError } from '@agentic-dasher/agent';
+import { PENDING_RUN_ENDS, type PendingRunEnds, RunStoreBusyError } from '@agentic-dasher/agent';
 import type { Database } from '@agentic-dasher/db';
 import type { JobDefinition } from '../scheduler/index.ts';
 import { type Now, nodeTimers, sleepUntil, type Timers } from '../scheduler/time.ts';
@@ -25,6 +27,8 @@ export interface RunRecordsJobOptions {
   readonly deadlineMs?: number;
   readonly batchSize?: number;
   readonly between?: TrimOptions['between'];
+  /** The run ends waiting for this job; the process's list (PENDING_RUN_ENDS) by default. */
+  readonly pendingEnds?: PendingRunEnds;
 }
 
 /** What the job's `job_run` detail holds (Diagnostics). */
@@ -41,12 +45,20 @@ export interface RunRecordsDetail {
    * left for the next pass: `repair`, `trim`.
    */
   readonly busy: readonly ('repair' | 'trim')[];
+  /** Run ends from the pending list written by this pass, first of all. */
+  readonly endsWritten: number;
+  /**
+   * Run ends left on the list for its own retries and the next pass: the pass stops at the first
+   * whose store was still busy, since the others wait for the same lock.
+   */
+  readonly endsWaiting: number;
 }
 
 export function runRecordsJob(options: RunRecordsJobOptions): JobDefinition {
   const { db, now, cron = '7 * * * *', deadlineMs = 10 * 60_000 } = options;
   const timers = options.timers ?? nodeTimers;
   const lease = options.leaseMs ?? RUN_LEASE_MS;
+  const pendingEnds = options.pendingEnds ?? PENDING_RUN_ENDS;
   const repair = (seen?: ReadonlyMap<number, string | null>) =>
     closeAbandonedRuns({
       db,
@@ -67,6 +79,8 @@ export function runRecordsJob(options: RunRecordsJobOptions): JobDefinition {
         cutoff: null,
         closedRuns: 0,
         busy: [],
+        endsWritten: 0,
+        endsWaiting: 0,
       };
       const report = (patch: Partial<RunRecordsDetail>) => {
         detail = { ...detail, ...patch };
@@ -83,6 +97,9 @@ export function runRecordsJob(options: RunRecordsJobOptions): JobDefinition {
           return null;
         }
       };
+      // The ends waiting first: a run whose end is written now is never closed as interrupted.
+      const ends = pendingEnds.writeAll();
+      report({ endsWritten: ends.written, endsWaiting: ends.waiting });
       const first = tryRepair();
       if (first !== null) report({ closedRuns: first.closed.length });
       const { busy: trimBusy, ...trim } = await trimPayloads({

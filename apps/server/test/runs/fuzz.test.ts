@@ -1,10 +1,16 @@
 // The recorder over the real SQLite store with a store that fails at random (busy or not), 300
 // seeds (from the second review of PR 71). Nothing escapes into the run; the store is reported at
-// most once; the stored steps are a contiguous prefix with no duplicate; a running run's stored
-// totals are the clean run's after as many steps, and an ended run is the clean run.
+// most twice (when the steps stop, and when the end is given up); the stored steps are a
+// contiguous prefix with no duplicate; a running run's stored totals are the clean run's after as
+// many steps; an ended run has the clean run's totals, and either every step and no report, or
+// the steps it stored, a report, and a row that names exactly how many steps it did not store
+// (B-1, the review of PR 71's last round: giving up on steps never gives up on the run row).
+// Each seed has its own pending list, drained by the list's own retries before the checks (the
+// fix round on PR 77): no end is left for the process-wide list.
 import {
   type NewRun,
   type NewStep,
+  PendingRunEnds,
   type RunEnd,
   type RunProgress,
   type RunStore,
@@ -128,10 +134,13 @@ describe('random store failures', () => {
         },
       };
       let reports = 0;
+      // Its own pending list, never the process's: drained below, so no end is left for another test.
+      const pending = new PendingRunEnds();
       const recorder = recordRun({
         store: flaky,
         profileId: 1,
         secrets: [],
+        pendingEnds: pending,
         onStoreError: () => {
           reports += 1;
           if (r() < 0.5) throw new Error('reporter throws');
@@ -144,14 +153,18 @@ describe('random store failures', () => {
             agentOptions(endpointFor(new FakeAdapter(script())), { onEvent: recorder.onEvent }),
           ),
         );
-        // A busy end is retried for up to 30 s.
+        // A busy end is retried for up to 30 s, then waits on the list, which tries it every 30 s.
         await vi.advanceTimersByTimeAsync(31_000);
+        for (let pass = 0; pass < 100 && pending.size > 0; pass++) {
+          await vi.advanceTimersByTimeAsync(30_000);
+        }
       } catch (e) {
         escaped = e;
       }
       if (escaped !== null) problems.push(`seed ${seed}: escaped ${String(escaped)}`);
-      if (reports > 1) problems.push(`seed ${seed}: ${reports} reports`);
-      if ((recorder.failure !== null) !== (reports === 1)) {
+      if (pending.size > 0) problems.push(`seed ${seed}: ${pending.size} ends left on the list`);
+      if (reports > 2) problems.push(`seed ${seed}: ${reports} reports`);
+      if ((recorder.failure !== null) !== reports >= 1) {
         problems.push(`seed ${seed}: failure/report mismatch`);
       }
       const rows = runRows(t.db);
@@ -172,13 +185,19 @@ describe('random store failures', () => {
           }
           if (recorder.failure === null) problems.push(`seed ${seed}: running without a report`);
         } else {
-          if (steps.length !== cleanSteps) {
-            problems.push(`seed ${seed}: ended with ${steps.length}/${cleanSteps} steps`);
+          const lost = (row.detail as { steps_not_recorded?: number } | null)?.steps_not_recorded;
+          if (steps.length === cleanSteps) {
+            if (lost !== undefined) problems.push(`seed ${seed}: every step, but ${lost} lost`);
+            if (recorder.failure !== null) problems.push(`seed ${seed}: ended but failure`);
+          } else {
+            if (lost !== cleanSteps - steps.length) {
+              problems.push(`seed ${seed}: ended with ${steps.length}/${cleanSteps}, lost ${lost}`);
+            }
+            if (recorder.failure === null) problems.push(`seed ${seed}: lost steps, no report`);
           }
           if (JSON.stringify(got) !== JSON.stringify(cleanFinal)) {
             problems.push(`seed ${seed}: end totals ${JSON.stringify(got)}`);
           }
-          if (recorder.failure !== null) problems.push(`seed ${seed}: ended but failure`);
         }
       } else if (steps.length > 0) {
         problems.push(`seed ${seed}: steps without run`);

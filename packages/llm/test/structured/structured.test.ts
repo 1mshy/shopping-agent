@@ -633,12 +633,13 @@ describe('the reviewer ladder cases (round 2): a miss, then the clean repair', (
     ],
     ['tool: JSON then garbage', [['judge', '{"match":false} extra']], true],
     [
+      // A-3: a call to another tool beside ours is a miss (was read, unrepaired).
       'tool: another tool beside ours',
       [
         ['other', '{"match":false}'],
         ['judge', '{"match":true}'],
       ],
-      false,
+      true,
     ],
     ['tool: a key given twice', [['judge', '{"match":false,"match":true}']], true],
   ];

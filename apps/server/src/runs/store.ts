@@ -62,6 +62,10 @@ export interface RunDetail {
   readonly totals?: string;
   /** A run the repair closed and its own process took back: when each happened. */
   readonly interrupted?: { readonly closedAt: string | null; readonly reopenedAt: string };
+  /** Set at the end of a run some of whose steps were not stored: how many (recorder.ts). */
+  readonly steps_not_recorded?: number;
+  /** ...and the code of the first store error that stopped them. */
+  readonly store_error?: string;
 }
 
 export interface SqliteRunStoreOptions {
@@ -206,6 +210,22 @@ function stepColumns(runId: number, profileId: number, step: NewStep) {
   };
 }
 
+/** The steps an ended run did not store, from its detail; undefined when it stored them all. */
+export function stepsNotRecordedOf(
+  r: Pick<RunRow, 'status' | 'detail'>,
+): { readonly count: number; readonly error: string } | undefined {
+  if (r.status === 'running') return undefined;
+  const detail = (r.detail ?? {}) as RunDetail;
+  const count = detail.steps_not_recorded;
+  if (typeof count !== 'number') return undefined;
+  return { count, error: typeof detail.store_error === 'string' ? detail.store_error : 'unknown' };
+}
+
+const withNotRecorded = (r: RunRow) => {
+  const stepsNotRecorded = stepsNotRecordedOf(r);
+  return stepsNotRecorded === undefined ? {} : { stepsNotRecorded };
+};
+
 /** Why a run ended other than by the harness, from its detail. */
 export function endReasonOf(r: Pick<RunRow, 'status' | 'detail'>): string | null {
   if (r.status === 'running') return null;
@@ -293,15 +313,21 @@ export class SqliteRunStore implements RunStore, RunReader {
   endRun(runId: number, end: RunEnd): void {
     briefly(this.#db, () => {
       const { row } = this.#writableRow(runId);
-      // A run its process took back keeps the note of its interruption; otherwise no detail.
+      // A run its process took back keeps the note of its interruption, and a run that did not
+      // store all its steps says how many and why; otherwise no detail.
       const interrupted = (row.detail as RunDetail | null)?.interrupted;
+      const lost = end.stepsNotRecorded;
+      const detail: RunDetail = {
+        ...(interrupted === undefined ? {} : { interrupted }),
+        ...(lost === undefined ? {} : { steps_not_recorded: lost.count, store_error: lost.error }),
+      };
       this.#db.orm
         .update(run)
         .set({
           status: end.status,
           endedAt: end.endedAt,
           ...progressColumns(end),
-          detail: interrupted === undefined ? null : { interrupted },
+          detail: Object.keys(detail).length === 0 ? null : { ...detail },
         })
         .where(and(eq(run.id, runId), eq(run.status, 'running')))
         .run();
@@ -365,7 +391,12 @@ export class SqliteRunStore implements RunStore, RunReader {
       .orderBy(asc(runStep.index))
       .all()
       .map(toRunStep);
-    return { record: toRunRecord(row), steps, endReason: endReasonOf(row) };
+    return {
+      record: toRunRecord(row),
+      steps,
+      endReason: endReasonOf(row),
+      ...withNotRecorded(row),
+    };
   }
 
   /** A page of runs newest first (by start, then id), by type and status. */
@@ -391,7 +422,7 @@ export class SqliteRunStore implements RunStore, RunReader {
       .all();
     const runs: ListedRun[] = rows
       .slice(0, limit)
-      .map((r) => ({ record: toRunRecord(r), endReason: endReasonOf(r) }));
+      .map((r) => ({ record: toRunRecord(r), endReason: endReasonOf(r), ...withNotRecorded(r) }));
     const last = runs.at(-1);
     const next =
       rows.length > limit && last !== undefined

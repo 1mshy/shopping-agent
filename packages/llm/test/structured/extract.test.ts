@@ -114,7 +114,9 @@ describe('rule C: numbers with more than 15 significant digits are invalid', () 
     expect(value('{"n": 999999999999999}')).toEqual({ n: 999999999999999 });
     expect(value('{"n": 19.990000000000000}')).toEqual({ n: 19.99 });
     expect(value('{"n": 0.000000000000000000123}')).toEqual({ n: 1.23e-19 });
-    expect(value('{"n": 1.5e300}')).toEqual({ n: 1.5e300 });
+    expect(value('{"n": 1.5e-300}')).toEqual({ n: 1.5e-300 });
+    // A-2: an integer beyond 2^53 - 1 is invalid however it is written (was read as 1.5e300).
+    expect(reason('{"n": 1.5e300}')).toBe('inexact_number');
     expect(Object.is((value('{"n": -0}') as { n: number }).n, -0)).toBe(true);
   });
 

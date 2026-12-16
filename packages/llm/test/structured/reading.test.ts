@@ -157,7 +157,7 @@ describe('the third reviewer probes, as a table', () => {
     ['1.50', '{"a":1.50}', { a: 1.5 }],
     ['1e5', '{"a":1e5}', { a: 100000 }],
     ['15 digits', '{"a":123456789012345}', { a: 123456789012345 }],
-    ['trailing zeros', '{"a":123456789012345000000000}', { a: 1.23456789012345e23 }],
+    ['trailing zeros', '{"a":123450000000000}', { a: 123450000000000 }],
     ['__proto__ key', '{"__proto__":{"x":1},"a":1}', JSON.parse('{"__proto__":{"x":1},"a":1}')],
     [
       'depth 64',
@@ -178,6 +178,8 @@ describe('the third reviewer probes, as a table', () => {
     ['fence lang with bracket', `${F}json {x}\n{"a":1}\n${F}`, 'ambiguous'],
     ['two fences one empty', `${F}\n${F}\n{"a":1}`, 'ambiguous'],
     ['fence-like line in prose', `Note:\n${F}\n{"a":1}`, 'ambiguous'],
+    // A-2: was read as 1.23456789012345e23; an integer beyond 2^53 - 1 is now invalid.
+    ['trailing zeros past 2^53', '{"a":123456789012345000000000}', 'inexact_number'],
     ['NaN', '{"a": NaN}', 'ambiguous'],
     ['comment', '{"a": 1 // c\n}', 'ambiguous'],
     ['True', '{"a": True}', 'ambiguous'],

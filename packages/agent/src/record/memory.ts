@@ -16,6 +16,7 @@ import {
   type RunQuery,
   type RunReader,
   type RunStore,
+  type StepsNotRecorded,
   type StoredRun,
 } from './store.ts';
 
@@ -23,7 +24,11 @@ interface Kept {
   record: RunRecord;
   readonly steps: RunStep[];
   endReason: string | null;
+  notRecorded: StepsNotRecorded | null;
 }
+
+const notRecordedOf = (k: Kept) =>
+  k.notRecorded === null ? {} : { stepsNotRecorded: { ...k.notRecorded } };
 
 export class MemoryRunStore implements RunStore, RunReader {
   readonly #runs = new Map<number, Kept>();
@@ -37,7 +42,7 @@ export class MemoryRunStore implements RunStore, RunReader {
     const id = this.#nextRun;
     const record = RunRecord.parse({ ...run, id });
     this.#nextRun += 1;
-    this.#runs.set(id, { record, steps: [], endReason: null });
+    this.#runs.set(id, { record, steps: [], endReason: null, notRecorded: null });
     return id;
   }
 
@@ -57,7 +62,9 @@ export class MemoryRunStore implements RunStore, RunReader {
 
   endRun(runId: number, end: RunEnd): void {
     const kept = this.#running(runId);
-    kept.record = RunRecord.parse({ ...kept.record, ...end });
+    const { stepsNotRecorded, ...rest } = end;
+    kept.record = RunRecord.parse({ ...kept.record, ...rest });
+    kept.notRecorded = stepsNotRecorded === undefined ? null : { ...stepsNotRecorded };
   }
 
   release(_runId: number): void {}
@@ -73,7 +80,12 @@ export class MemoryRunStore implements RunStore, RunReader {
     const kept = this.#runs.get(runId);
     if (kept === undefined) return null;
     const steps = [...kept.steps].sort((a, b) => a.index - b.index);
-    return structuredClone({ record: kept.record, steps, endReason: kept.endReason });
+    return structuredClone({
+      record: kept.record,
+      steps,
+      endReason: kept.endReason,
+      ...notRecordedOf(kept),
+    });
   }
 
   listRuns(query: RunQuery = {}): RunPage {
@@ -97,7 +109,9 @@ export class MemoryRunStore implements RunStore, RunReader {
       );
     const runs: ListedRun[] = all
       .slice(0, limit)
-      .map((k) => structuredClone({ record: k.record, endReason: k.endReason }));
+      .map((k) =>
+        structuredClone({ record: k.record, endReason: k.endReason, ...notRecordedOf(k) }),
+      );
     const last = runs.at(-1);
     const next =
       all.length > limit && last !== undefined

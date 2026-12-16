@@ -26,10 +26,21 @@ export type NewStep = DistributiveOmit<RunStep, 'id' | 'runId' | 'profileId'>;
 /** A run's totals so far: what the run row holds while the run goes on. */
 export type RunProgress = Pick<RunRecord, 'turns' | 'budgetHits' | 'cost' | UsageKey>;
 
+/**
+ * Steps of a run that were seen and not stored (S§4.4): how many, and the code of the first store
+ * error that stopped them (`SQLITE_BUSY`, `SQLITE_FULL`, or the error's name when it has no code).
+ */
+export interface StepsNotRecorded {
+  readonly count: number;
+  readonly error: string;
+}
+
 /** How a run ended, with its final totals. */
 export interface RunEnd extends RunProgress {
   readonly status: Exclude<RunStatus, 'running'>;
   readonly endedAt: string;
+  /** Set when some of the run's steps were not stored: the row says so (recorder.ts). */
+  readonly stepsNotRecorded?: StepsNotRecorded;
 }
 
 /**
@@ -50,9 +61,9 @@ export class RunStoreBusyError extends Error {
  * What a store holds for a run that is still going when its process dies: the run row as
  * `running`, with the totals of the steps that had ended and been written, and those steps. A step
  * still in flight is lost (a step is written when it ends). The SQLite store's run-records job
- * later closes such a run `failed` with a reason that says so, keeping its steps (each with its own
- * usage and cost) and setting the run's totals to unknown (cost `none`, usage null), since a call
- * in flight may have been billed.
+ * later closes such a run `failed` once its lease has run out, with a reason that says so, keeping
+ * its steps (each with its own usage and cost) and setting the run's totals to unknown (cost
+ * `none`, usage null), since a call in flight may have been billed.
  */
 export interface RunStore {
   /** Inserts the run row as it starts and returns its id. */
@@ -77,12 +88,16 @@ export interface StoredRun {
    * closed `failed`); null when the harness ended it, or while it runs.
    */
   readonly endReason: string | null;
+  /** Present when the run ended with steps that were not stored: its steps are incomplete. */
+  readonly stepsNotRecorded?: StepsNotRecorded;
 }
 
 /** A run in a list, without its steps. */
 export interface ListedRun {
   readonly record: RunRecord;
   readonly endReason: string | null;
+  /** Present when the run ended with steps that were not stored: its steps are incomplete. */
+  readonly stepsNotRecorded?: StepsNotRecorded;
 }
 
 /** Where a page of runs ends: the last run's start and id. */
