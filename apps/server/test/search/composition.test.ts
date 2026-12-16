@@ -92,10 +92,8 @@ describe('the composition root', () => {
   it('hands the endpoint service to the search alone: a search asks its planner, and links the run', async () => {
     // The fake adapter reads the real clock for its deadline: the search's clock runs ahead of it.
     clock.ms = Date.now() + 24 * 60 * MIN;
-    // Interpret and its repair, then the summary and its repair: none of them an answer.
-    const fake = new FakeAdapter(
-      ['not an answer', 'no', 'no', 'no'].map((t) => ({ reply: fakeReply(t) })),
-    );
+    // Interpret and its repair, none of them an answer; no summary call (it is off, fix round 1).
+    const fake = new FakeAdapter(['not an answer', 'no'].map((t) => ({ reply: fakeReply(t) })));
     const asked: string[] = [];
     const endpointFor: EndpointFor = (role) => {
       asked.push(role);
@@ -121,7 +119,9 @@ describe('the composition root', () => {
     for (let i = 0; i < 60; i++) await advanceBy(clock, [timers], 1_000);
     await rt.search.settled(started.searchRunId);
     expect(asked).toEqual(['planner', 'judge']);
-    expect(fake.calls).toHaveLength(4);
+    expect(fake.calls).toHaveLength(2);
+    const events = tmp.db.orm.select().from(schema.searchEvent).all();
+    expect(events.filter((e) => JSON.stringify(e.payload).includes('"summary"'))).toEqual([]);
     const saved = tmp.db.orm.select().from(schema.searchRun).all()[0];
     const runs = tmp.db.orm.select().from(schema.run).all();
     expect(runs).toMatchObject([{ type: 'fast_search', status: 'completed' }]);

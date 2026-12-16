@@ -95,6 +95,7 @@ import { CUT, type Deadline } from './deadline.ts';
 import type { EventLog } from './events.ts';
 import { plannedIntent, readIntent, typedIntent, webQueries } from './intent.ts';
 import { errorName } from './log.ts';
+import { personVerdict, specOf } from './model/judge.ts';
 import { readHints, type SavedRead, saveRead, storefrontOf, updateOpenRun } from './store.ts';
 import {
   CATALOG_SEARCH_LIMIT,
@@ -889,6 +890,18 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       });
       verdicts.set(e.saved.listingId, { relation: d.relation, decidedBy: d.decidedBy });
     }
+    // A person's verdict from the verdict cache replaces the code tier's, with or without a model
+    // (P2-6c fix round 1): a read in code, so `rulesOnly` stands; such a listing is not judged.
+    try {
+      const specFp = specOf(planned);
+      for (const e of read) {
+        const person = personVerdict(db, specFp, e.saved.listingId);
+        if (person !== null)
+          verdicts.set(e.saved.listingId, { relation: person, decidedBy: 'person' });
+      }
+    } catch (error) {
+      log({ level: 'warn', event: 'person_verdicts_unread', searchRunId, error: errorName(error) });
+    }
     let rulesOnly = true;
     const judge = models.judge;
     const undecided = read.filter((e) => verdicts.get(e.saved.listingId)?.relation === 'unknown');
@@ -911,7 +924,6 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         );
         // Null: the step is absent for this run (P2-6c), and the result stays rules only.
         if (answer !== CUT && answer !== null) {
-          rulesOnly = false;
           for (const v of answer) {
             if (
               verdicts.get(v.listingId)?.relation === 'unknown' &&
@@ -920,6 +932,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
               // A person's override from the verdict cache keeps its decider (P2-6c).
               const decidedBy = v.decidedBy === 'person' ? 'person' : 'model';
               verdicts.set(v.listingId, { relation: v.relation, decidedBy });
+              // Rules only unless a verdict the model decided (fresh or cached) was applied.
+              if (decidedBy === 'model') rulesOnly = false;
             }
           }
         }

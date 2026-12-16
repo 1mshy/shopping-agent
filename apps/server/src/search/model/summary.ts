@@ -22,7 +22,8 @@ export type Placeholder = keyof typeof PLACEHOLDERS;
 
 const NUMBER_WORDS =
   /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|dozen|half|single|double|twice|thrice|once)\b/iu;
-const FORBIDDEN_TEXT = /[\p{Nd}\p{Sc}%％٪﹪‰{}]/u;
+/** Any number character (`\p{N}`: digits, ½, ①, Roman numerals), a currency or percent sign, a brace. */
+const FORBIDDEN_TEXT = /[\p{N}\p{Sc}%％٪﹪‰{}]/u;
 
 /** The value of each placeholder this result can fill, by code. */
 export function fills(result: SearchResult): Partial<Record<Placeholder, SummarySegment>> {

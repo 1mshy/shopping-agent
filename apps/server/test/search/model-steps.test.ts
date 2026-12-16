@@ -1,6 +1,7 @@
 // P2-6c: the model steps (interpret, batched judge, summary) through the harness, the ladder and
 // the run recorder, on the scripted fake adapter and the search's fake clock. No network.
 import { type RunEvent, SEARCH_JUDGE_PROMPT } from '@agentic-dasher/agent';
+import { MATCHER_VERSION, type SearchResult, specFingerprint } from '@agentic-dasher/core';
 import { schema } from '@agentic-dasher/db';
 import {
   EndpointKey,
@@ -15,14 +16,26 @@ import {
   type EndpointPrices,
   foldStream,
   type LlmWire,
+  type MatchRelation,
+  PlannerOutput,
+  SearchIntent,
   UNKNOWN_CAPABILITIES,
 } from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createSqliteRunStore } from '../../src/runs/index.ts';
-import { createSearchModels, type ModelEndpoint } from '../../src/search/model/index.ts';
+import {
+  createSearchModels,
+  type ModelEndpoint,
+  toSegments,
+} from '../../src/search/model/index.ts';
+import { judgeValues } from '../../src/search/model/judge.ts';
 import type { SearchModelsDeps } from '../../src/search/model/steps.ts';
+import { typedFigures } from '../../src/search/model/steps.ts';
+import type { SearchLogRecord } from '../../src/search/types.ts';
+import { askedOf, verdictKeys } from '../../src/sweep/identity.ts';
 import { flush } from '../scheduler/harness.ts';
+import { TempDb } from '../sweep/harness.ts';
 import { hits, SEC, World } from './harness.ts';
 
 const ENGINE = 'searxng:duckduckgo';
@@ -180,6 +193,7 @@ function setUp(
     titleB?: string;
     roles?: { planner?: boolean; judge?: boolean };
     deps?: Partial<SearchModelsDeps>;
+    onLog?: (record: SearchLogRecord) => void;
   } = {},
 ): Setup {
   const w = new World();
@@ -207,8 +221,12 @@ function setUp(
     endpointFor: (role) => endpoints[role],
     now: w.clock.now,
     timers: w.timers,
-    log: (record) => w.logs.push(record),
+    log: (record) => {
+      w.logs.push(record);
+      options.onLog?.(record);
+    },
     onEvent: (_, event) => events.push(event),
+    summary: true,
     ...options.deps,
   });
   w.build({ modelsFor });
@@ -361,50 +379,52 @@ describe('a model outage: the search completes on rules only', () => {
   });
 });
 
+/** The steps of one search, called directly (no pipeline), on a deadline `ms` away. */
+function direct(planner: FakeStep[], ms = 30 * SEC, patch: Parameters<typeof endpoint>[3] = {}) {
+  const s = setUp(planner, []);
+  const fake = s.planner;
+  s.endpoints.planner = endpoint(fake, 'planner', FORMAT, patch);
+  const store = createSqliteRunStore({ db: s.w.db, now: s.w.clock.now, timers: s.w.timers });
+  const id = s.w.db.orm
+    .insert(schema.searchRun)
+    .values({
+      profileId: 1,
+      mode: 'fast',
+      budget: {},
+      status: 'running',
+      input: 'x',
+      country: 'CA',
+      currency: 'CAD',
+      language: 'en',
+      createdAt: new Date(s.w.clock.ms).toISOString(),
+    })
+    .returning({ id: schema.searchRun.id })
+    .get().id;
+  const cancel = new AbortController();
+  const steps = createSearchModels({
+    db: s.w.db,
+    store,
+    endpointFor: (role) => s.endpoints[role],
+    now: s.w.clock.now,
+    timers: s.w.timers,
+    log: (r) => s.w.logs.push(r),
+    onEvent: (_, e) => s.events.push(e),
+    summary: true,
+  })({ searchRunId: id, profileId: 1, cancelled: cancel.signal, deadline: s.w.clock.ms + ms });
+  const interpret = async () => {
+    const p = steps.interpret?.({
+      text: 'Acme ZX100',
+      market: { country: 'CA', currency: 'CAD', language: 'en' },
+      signal: cancel.signal,
+      deadline: s.w.clock.ms + ms,
+    });
+    await s.w.advance(0);
+    return p;
+  };
+  return { s, steps, interpret, cancel };
+}
+
 describe('budgets, enforced by the harness before each call', () => {
-  /** The steps of one search, called directly (no pipeline), on a deadline `ms` away. */
-  function direct(planner: FakeStep[], ms = 30 * SEC, patch: Parameters<typeof endpoint>[3] = {}) {
-    const s = setUp(planner, []);
-    const fake = s.planner;
-    s.endpoints.planner = endpoint(fake, 'planner', FORMAT, patch);
-    const store = createSqliteRunStore({ db: s.w.db, now: s.w.clock.now, timers: s.w.timers });
-    const id = s.w.db.orm
-      .insert(schema.searchRun)
-      .values({
-        profileId: 1,
-        mode: 'fast',
-        budget: {},
-        status: 'running',
-        input: 'x',
-        country: 'CA',
-        currency: 'CAD',
-        language: 'en',
-        createdAt: new Date(s.w.clock.ms).toISOString(),
-      })
-      .returning({ id: schema.searchRun.id })
-      .get().id;
-    const cancel = new AbortController();
-    const steps = createSearchModels({
-      db: s.w.db,
-      store,
-      endpointFor: (role) => s.endpoints[role],
-      now: s.w.clock.now,
-      timers: s.w.timers,
-      log: (r) => s.w.logs.push(r),
-      onEvent: (_, e) => s.events.push(e),
-    })({ searchRunId: id, profileId: 1, cancelled: cancel.signal, deadline: s.w.clock.ms + ms });
-    const interpret = async () => {
-      const p = steps.interpret?.({
-        text: 'Acme ZX100',
-        market: { country: 'CA', currency: 'CAD', language: 'en' },
-        signal: cancel.signal,
-        deadline: s.w.clock.ms + ms,
-      });
-      await s.w.advance(0);
-      return p;
-    };
-    return { s, steps, interpret, cancel };
-  }
   const bad = (): FakeStep => ({ reply: fakeReply('not json') });
   const hits = (events: RunEvent[]) =>
     events.flatMap((e) => (e.type === 'budget_hit' ? [e.budget] : []));
@@ -681,4 +701,418 @@ it('the run row is linked even when the search is read back later', async () => 
     .where(eq(schema.run.id, s.w.run(id)?.runId ?? -1))
     .get();
   expect(run?.type).toBe('fast_search');
+});
+
+// ---- Fix round 1 (review of PR 79) ----
+
+const EMPTY_RESULT: SearchResult = {
+  currency: 'CAD',
+  market: 'CA',
+  basis: 'item',
+  headline: null,
+  noHeadline: 'no_listings',
+  groups: { exact: [], substitute: [], used: [] },
+  apart: [],
+};
+
+/** The listing row read from `url`, with its store. */
+function listingAt(w: World, url: string) {
+  const row = w.db.orm
+    .select({ listing: schema.listing, store: schema.store })
+    .from(schema.listing)
+    .innerJoin(schema.store, eq(schema.store.id, schema.listing.storeId))
+    .all()
+    .find((r) => r.listing.urlCanonical === url);
+  if (row === undefined) throw new Error(`no listing at ${url}`);
+  return row;
+}
+
+/** Writes a person's verdict for the listing at `url` under the search's intent. */
+function personSays(w: World, searchRunId: number, url: string, relation: MatchRelation) {
+  const intent = w.intent(searchRunId);
+  const { listing, store } = listingAt(w, url);
+  w.db.orm
+    .insert(schema.matchVerdict)
+    .values({
+      specFp: specFingerprint(askedOf({ input: intent.name, spec: intent })),
+      listingFp: verdictKeys(listing, store).primary,
+      relation,
+      differingAttrs: [],
+      decidedBy: 'person',
+      matcherVersion: MATCHER_VERSION,
+      promptVersion: null,
+      modelId: null,
+      decidedAt: new Date(w.clock.ms).toISOString(),
+    })
+    .run();
+}
+
+function readAgain(w: World, titleB = 'Case for Acme ZX100') {
+  w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+  w.reads.set(B, [{ read: { title: titleB, identifiers: IDS, sticker: 900 } }]);
+}
+
+/** A new service on the same world whose judge is `judge` (and no planner). */
+function rebuild(s: Setup, judge: ReturnType<typeof endpoint>) {
+  const w = s.w;
+  const store = createSqliteRunStore({ db: w.db, now: w.clock.now, timers: w.timers });
+  w.build({
+    modelsFor: createSearchModels({
+      db: w.db,
+      store,
+      endpointFor: (role) => (role === 'judge' ? judge : null),
+      now: w.clock.now,
+      timers: w.timers,
+      log: (r) => w.logs.push(r),
+    }),
+  });
+}
+
+const blockFor = (blocks: { type: string }[], listingId: number) =>
+  blocks.find(
+    (b) => b.type === 'verdict' && (b as { listingId?: number }).listingId === listingId,
+  ) as { relation: string; decidedBy: string } | undefined;
+
+describe('fix round 1, item 1: the summary step is off unless asked for', () => {
+  it('is not provided by default: no summary call, no summary block', async () => {
+    const s = setUp([{ reply: reply('json_schema', 'search_intent', PLAN) }], [], {
+      roles: { judge: false },
+      deps: { summary: undefined },
+    });
+    const { blocks } = await search(s);
+    expect(s.planner.calls).toHaveLength(1);
+    expect(blocks.filter((b) => b.type === 'summary')).toEqual([]);
+  });
+
+  it('refuses a number character that is not a decimal digit (½, ①)', () => {
+    expect(toSegments('It is about ½ of what others ask.', EMPTY_RESULT)).toBeNull();
+    expect(toSegments('It is ranked ① of all stores.', EMPTY_RESULT)).toBeNull();
+    expect(toSegments('It was found.', EMPTY_RESULT)).not.toBeNull();
+  });
+});
+
+describe('fix round 1, item 2: a person override does not depend on the judge', () => {
+  it('replaces the code tier, with no endpoint at all, and keeps the result rules only', async () => {
+    const s = setUp([], [], { roles: { planner: false, judge: false } });
+    const first = await search(s);
+    const a = listingAt(s.w, A).listing.id;
+    const b = listingAt(s.w, B).listing.id;
+    expect(blockFor(first.blocks, a)).toMatchObject({ relation: 'exact', decidedBy: 'rules' });
+    expect(blockFor(first.blocks, b)).toMatchObject({ relation: 'unknown' });
+    personSays(s.w, first.id, A, 'other_model');
+    personSays(s.w, first.id, B, 'exact');
+    readAgain(s.w);
+    const again = await search(s);
+    expect(blockFor(again.blocks, a)).toMatchObject({
+      relation: 'other_model',
+      decidedBy: 'person',
+    });
+    expect(blockFor(again.blocks, b)).toMatchObject({ relation: 'exact', decidedBy: 'person' });
+    expect(s.w.run(again.id)?.result).toMatchObject({ rulesOnly: true });
+  });
+
+  it('a listing a person decided is not sent to the judge', async () => {
+    const s = setUp([], [], { roles: { planner: false, judge: false } });
+    const first = await search(s);
+    personSays(s.w, first.id, B, 'exact');
+    readAgain(s.w);
+    const judge = new FakeAdapter([], 'anthropic_messages');
+    rebuild(s, endpoint(judge, 'judge'));
+    await search(s);
+    expect(judge.calls).toHaveLength(0);
+  });
+});
+
+describe('fix round 1, item 3: rules only unless a model verdict was applied', () => {
+  it('a batch cut to nothing, with nothing cached, is absent: rules only, the cut logged', async () => {
+    const heavy = reply('json_schema', 'search_intent', PLAN, {
+      usage: {
+        'gen_ai.usage.input_tokens': 29_000,
+        'gen_ai.usage.cache_read.input_tokens': 0,
+        'gen_ai.usage.cache_write.input_tokens': 0,
+        'gen_ai.usage.output_tokens': 10,
+        'gen_ai.usage.reasoning.output_tokens': 0,
+      },
+    });
+    const s = setUp([{ reply: heavy }], [], { deps: { summary: false } });
+    const { id, blocks } = await search(s);
+    expect(s.judge.calls).toHaveLength(0);
+    expect(s.w.logs.find((l) => l.event === 'judge_batch_cut')).toMatchObject({
+      asked: 1,
+      sent: 0,
+    });
+    expect(blockFor(blocks, listingAt(s.w, B).listing.id)).toMatchObject({ relation: 'unknown' });
+    expect(s.w.run(id)?.result).toMatchObject({ rulesOnly: true });
+  });
+});
+
+describe('fix round 1, item 3 (the pipeline side)', () => {
+  it('a judge answer with no model verdict leaves the result rules only', async () => {
+    const s = setUp([], [], { roles: { planner: false, judge: false } });
+    s.w.build({ models: { judge: async () => [] } });
+    const { id } = await search(s);
+    expect(s.w.run(id)?.result).toMatchObject({ rulesOnly: true });
+  });
+
+  it('an applied model verdict, fresh or cached, clears rules only', async () => {
+    const s = setUp([], [{ reply: reply('json_schema', 'search_judge', VERDICTS()) }], {
+      roles: { planner: false },
+    });
+    const first = await search(s);
+    expect(s.w.run(first.id)?.result).toMatchObject({ rulesOnly: false });
+    readAgain(s.w);
+    rebuild(s, endpoint(new FakeAdapter([], 'anthropic_messages'), 'judge'));
+    const cached = await search(s);
+    expect(s.w.run(cached.id)?.result).toMatchObject({ rulesOnly: false });
+  });
+});
+
+describe('fix round 1, item 4: verdicts are written in one brief transaction', () => {
+  it('a locked database costs one short wait and one log record; the verdicts still count', async () => {
+    let other: ReturnType<typeof TempDb.open> | null = null;
+    const exec = (sql: string) =>
+      (other?.orm as unknown as { $client: { exec(s: string): void } }).$client.exec(sql);
+    const s = setUp([], [], {
+      roles: { planner: false },
+      onLog: (r) => {
+        if (r.event === 'verdict_not_cached' && other !== null) exec('COMMIT');
+      },
+    });
+    other = TempDb.open(s.w.tmp.file);
+    const inner = new FakeAdapter(
+      [{ reply: reply('json_schema', 'search_judge', VERDICTS()) }],
+      'anthropic_messages',
+    );
+    const locking = {
+      wire: inner.wire,
+      call: async (
+        e: Parameters<FakeAdapter['call']>[0],
+        r: Parameters<FakeAdapter['call']>[1],
+      ) => {
+        exec('BEGIN IMMEDIATE');
+        return inner.call(e, r);
+      },
+    } as unknown as FakeAdapter;
+    s.endpoints.judge = endpoint(locking, 'judge');
+    const t0 = Date.now();
+    try {
+      const { blocks } = await search(s);
+      expect(Date.now() - t0).toBeLessThan(2_500);
+      expect(verdictOf(blocks, 'model')).toHaveLength(1);
+      expect(s.w.logs.filter((l) => l.event === 'verdict_not_cached')).toHaveLength(1);
+    } finally {
+      try {
+        exec('ROLLBACK');
+      } catch {
+        // Already committed.
+      }
+      other.close();
+    }
+  }, 20_000);
+});
+
+describe('fix round 1, item 5: figures in the intent come from the typed text', () => {
+  const plan = (patch: Partial<PlannerOutput['intent']>): PlannerOutput =>
+    PlannerOutput.parse({ ...PLAN, intent: { ...PLAN.intent, ...patch } });
+  const cases: [string, Partial<PlannerOutput['intent']>, Partial<PlannerOutput['intent']>][] = [
+    ['Duracell AA batteries', { packQuantity: 4 }, { packQuantity: null }],
+    ['Duracell AA 8 pack', { packQuantity: 8 }, { packQuantity: 8 }],
+    [
+      'Samsung 990 Pro 2TB with heatsink',
+      {
+        mustHave: [
+          { attribute: 'capacity', value: '2TB' },
+          { attribute: 'heatsink', value: 'with heatsink' },
+        ],
+      },
+      {
+        mustHave: [
+          { attribute: 'capacity', value: '2TB' },
+          { attribute: 'heatsink', value: 'with heatsink' },
+        ],
+      },
+    ],
+    ['iPhone 15', { mustHave: [{ attribute: 'storage', value: '128GB' }] }, { mustHave: [] }],
+    ['four pack of AA batteries', { packQuantity: 4 }, { packQuantity: null }],
+    [
+      'Samsung 990 Pro 2TB',
+      { mustHave: [{ attribute: 'capacity', value: '20TB' }] },
+      { mustHave: [] },
+    ],
+  ];
+  for (const [typed, given, kept] of cases) {
+    it(`"${typed}" with ${JSON.stringify(given)}`, () => {
+      expect(typedFigures(plan(given), typed).intent).toMatchObject(kept);
+    });
+  }
+
+  it('applies to the interpret step: the planner packQuantity the text does not state is dropped', async () => {
+    const { interpret } = direct([
+      { reply: reply('json_schema', 'search_intent', plan({ packQuantity: 4 })) },
+    ]);
+    expect(await interpret()).toMatchObject({ intent: { packQuantity: null } });
+  });
+});
+
+describe('fix round 1, item 7: the cases the surviving mutants passed', () => {
+  async function judgedOnce() {
+    const s = setUp([], [{ reply: reply('json_schema', 'search_judge', VERDICTS()) }], {
+      roles: { planner: false },
+    });
+    await search(s);
+    expect(s.judge.calls).toHaveLength(1);
+    readAgain(s.w);
+    return s;
+  }
+
+  it('a cached model verdict is not reused under another prompt version', async () => {
+    const s = await judgedOnce();
+    s.w.db.orm.update(schema.matchVerdict).set({ promptVersion: 'search-judge-0' }).run();
+    const judge = new FakeAdapter(
+      [{ reply: reply('json_schema', 'search_judge', VERDICTS()) }],
+      'anthropic_messages',
+    );
+    rebuild(s, endpoint(judge, 'judge'));
+    await search(s);
+    expect(judge.calls).toHaveLength(1);
+  });
+
+  it('a cached model verdict is not reused under another model', async () => {
+    const s = await judgedOnce();
+    const judge = new FakeAdapter(
+      [{ reply: reply('json_schema', 'search_judge', VERDICTS()) }],
+      'anthropic_messages',
+    );
+    const e = endpoint(judge, 'judge');
+    rebuild(s, { ...e, endpoint: { ...e.endpoint, model: 'other-model' } });
+    await search(s);
+    expect(judge.calls).toHaveLength(1);
+  });
+
+  it('a cancel before the first model call creates no run', async () => {
+    const { s, interpret, cancel } = direct([{ reply: fakeReply(JSON.stringify(PLAN)) }]);
+    cancel.abort();
+    expect(await interpret()).toBeNull();
+    expect(s.planner.calls).toHaveLength(0);
+    expect(rows(s.w).runs).toEqual([]);
+  });
+
+  it('the judge never changes a verdict a code tier decided', async () => {
+    const s = setUp([], [], { roles: { planner: false, judge: false } });
+    s.w.build({
+      models: {
+        judge: async () =>
+          Array.from({ length: 10 }, (_, i) => ({
+            listingId: i + 1,
+            relation: 'other_line' as const,
+          })),
+      },
+    });
+    const { blocks } = await search(s);
+    expect(blockFor(blocks, listingAt(s.w, A).listing.id)).toMatchObject({
+      relation: 'exact',
+      decidedBy: 'rules',
+    });
+    expect(blockFor(blocks, listingAt(s.w, B).listing.id)).toMatchObject({
+      relation: 'other_line',
+      decidedBy: 'model',
+    });
+  });
+
+  it('more than 15 undecided listings: the first 15 are sent, the rest stay undecided', async () => {
+    const items = Array.from({ length: 15 }, (_, i) => ({
+      id: `L${i + 1}`,
+      relation: 'accessory_or_part',
+      differingAttrs: [],
+      reason: 'a case',
+    }));
+    const s = setUp([], [{ reply: reply('json_schema', 'search_judge', { items }) }], {
+      roles: { planner: false },
+    });
+    const urls = Array.from(
+      { length: 20 },
+      (_, i) => `https://s${i}.example.ca/products/acme-zx100-case`,
+    );
+    s.w.webAnswers.set('Acme ZX100', { outcome: { hits: hits(ENGINE, ...urls) } });
+    for (const u of urls) {
+      s.w.reads.set(u, [
+        { read: { title: 'Case for Acme ZX100', identifiers: IDS, sticker: 900 } },
+      ]);
+    }
+    const { blocks } = await search(s);
+    expect(s.judge.calls).toHaveLength(1);
+    const sent = JSON.stringify(s.judge.calls[0]?.request.messages);
+    expect(sent).toContain('L15');
+    expect(sent).not.toContain('L16');
+    expect(verdictOf(blocks, 'model')).toHaveLength(15);
+    expect(
+      blocks.filter(
+        (b) => b.type === 'verdict' && (b as { relation?: string }).relation === 'unknown',
+      ),
+    ).toHaveLength(5);
+  });
+
+  it('the per-call limit is 20 s: a call that hangs ends there', async () => {
+    const { s, steps, cancel } = direct(
+      [{ reply: fakeReply('{}'), delayMs: 10 * 60 * SEC }],
+      40 * SEC,
+    );
+    try {
+      const start = s.w.clock.ms;
+      const p = steps.interpret?.({
+        text: 'Acme ZX100',
+        market: { country: 'CA', currency: 'CAD', language: 'en' },
+        signal: cancel.signal,
+        deadline: start + 40 * SEC,
+      });
+      await s.w.advance(25 * SEC);
+      expect(await p).toBeNull();
+      expect(s.planner.calls[0]?.request.deadlineAt).toBe(start + 20 * SEC);
+      const call = s.events.find((e) => e.type === 'model_call');
+      expect(call?.type === 'model_call' ? call.failure?.kind : null).toBe('timeout');
+    } finally {
+      cancel.abort();
+    }
+  });
+
+  it('the summary is skipped once a budget was hit', async () => {
+    const dear: EndpointPrices = {
+      ...PRICES,
+      standard: { ...PRICES.standard, outputNanosPerMTok: 100_000_000_000 },
+    };
+    const { s, steps, interpret, cancel } = direct([], 30 * SEC, { prices: dear });
+    expect(await interpret()).toBeNull();
+    const out = await steps.summarise?.({
+      result: EMPTY_RESULT,
+      signal: cancel.signal,
+      deadline: s.w.clock.ms + 30 * SEC,
+    });
+    expect(out).toBeNull();
+    expect(s.w.logs.filter((l) => l.event === 'model_step_absent').map((l) => l.code)).toEqual([
+      'no_reply:budget_spend',
+      'budget_spent',
+    ]);
+  });
+});
+
+describe('fix round 1, item 8: identifiers are cut before the judge sees them', () => {
+  it('a long brand, MPN and GTIN reach the prompt cut', () => {
+    const long = 'X'.repeat(400);
+    const intent = SearchIntent.parse({
+      ...PLAN.intent,
+      gtin: null,
+      mpn: null,
+      currency: 'CAD',
+      location: { country: 'CA', postalCode: null },
+      budget: null,
+    });
+    const { listings } = judgeValues(intent, [
+      {
+        id: 'L1',
+        listing: { listingId: 1, title: 'Case', brand: long, mpn: long, gtin: long, variant: {} },
+      },
+    ]);
+    expect(listings).not.toContain('X'.repeat(101));
+    expect(listings.split('X'.repeat(100))).toHaveLength(4);
+  });
 });

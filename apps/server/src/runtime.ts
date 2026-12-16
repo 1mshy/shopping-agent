@@ -99,7 +99,7 @@ export interface RuntimeOptions {
     /** P2-6c, for tests and the smoke script: hears the model steps' run events and verdicts. */
     readonly modelHooks?: Pick<
       Parameters<typeof createSearchModels>[0],
-      'onEvent' | 'onVerdict' | 'clock'
+      'onEvent' | 'onVerdict' | 'clock' | 'summary'
     >;
   };
   readonly onError?: (error: unknown, context: string) => void;

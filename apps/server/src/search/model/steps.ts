@@ -90,6 +90,12 @@ export interface SearchModelsDeps {
   readonly clock?: Clock;
   readonly timers?: Timers;
   readonly log: (record: SearchLogRecord) => void;
+  /**
+   * The summary step (fix round 1, the orchestrator's ruling): off unless this is true. Free model
+   * wording cannot be checked by code for a false claim (a store named in text, "cheapest on the
+   * internet", a figure written in words), so the composition root does not turn it on.
+   */
+  readonly summary?: boolean;
   /** Hears every harness event of every search's run (the smoke script, tests). */
   readonly onEvent?: (searchRunId: number, event: RunEvent) => void;
   /** Hears each judged listing and where its verdict came from (the smoke script, tests). */
@@ -137,6 +143,29 @@ function reasonOf(result: Exclude<CallResult, { kind: 'reply' }>): Reason {
   if (result.kind === 'budget') return `budget_${result.budget}`;
   if (result.kind === 'failed') return `failed_${result.failure.kind}`;
   return result.kind;
+}
+
+/** Every run of ASCII digits in a text. */
+const digitRuns = (text: string): string[] => text.match(/[0-9]+/g) ?? [];
+
+/**
+ * The planner's answer with no figure the person did not type (fix round 1, the orchestrator's
+ * ruling): `packQuantity` is kept only when its number stands in the typed text as its own run of
+ * digits, else null; a must-have whose value holds digits is kept only when every run of digits in
+ * it is a run of digits in the typed text, else it is dropped. Number words are not read ("four
+ * pack" gives no pack quantity). The name and the queries are search wording and stay as written.
+ */
+export function typedFigures(plan: PlannerOutput, typed: string): PlannerOutput {
+  const runs = new Set(digitRuns(typed));
+  const q = plan.intent.packQuantity;
+  return {
+    ...plan,
+    intent: {
+      ...plan.intent,
+      packQuantity: q !== null && runs.has(String(q)) ? q : null,
+      mustHave: plan.intent.mustHave.filter((m) => digitRuns(m.value).every((d) => runs.has(d))),
+    },
+  };
 }
 
 export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
@@ -295,10 +324,14 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                   schema: PlannerOutput,
                   call: callFor(r, planner, SEARCH_INTERPRET_PROMPT, STEP_LIMITS.interpret),
                 });
-                if (answer.ok) return answer.value;
+                if (answer.ok) return typedFigures(answer.value, request.text);
                 log('model_step_absent', { step: 'interpret', code: missCode(answer.miss) });
                 return null;
               }),
+          }),
+      ...(planner === null || deps.summary !== true
+        ? {}
+        : {
             summarise: (request) =>
               step('summary', async (r) => {
                 if (r.budgetHits.length > 0) {
@@ -390,7 +423,8 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                 if (send.length < prepared.send.length) {
                   log('judge_batch_cut', { asked: prepared.send.length, sent: send.length });
                 }
-                if (send.length === 0) return verdicts;
+                // Cut to nothing with nothing cached: the step is absent (rules only).
+                if (send.length === 0) return verdicts.length === 0 ? null : verdicts;
                 const answer = await askStructuredBatch({
                   name: 'search_judge',
                   wire: judgeEndpoint.adapter.wire,

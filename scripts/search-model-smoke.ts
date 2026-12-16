@@ -4,7 +4,9 @@
 // the `judge` role, on the native Messages wire with the key from CLAUDE_API_KEY; saving runs the
 // capability probe (about 9 requests a role). The database is kept between runs (a fixed folder
 // under the system's temporary directory, or SMOKE_DIR), so a second run reuses the saved endpoints
-// (no probe) and shows the judge's cached verdicts; `--fresh` starts again from an empty one.
+// (no probe) and shows the judge's cached verdicts; `--fresh` starts again from an empty one. The
+// folder is owner-only and its box key is a random file in it. `--summary` turns the summary step
+// on for this run (the server leaves it off).
 //
 // Prints: the interpreted intent and its queries; per judged listing, its relation and whether it
 // came from the cache; the summary's segments; the result table as search-smoke.ts prints it; per
@@ -13,27 +15,29 @@
 // every line is scrubbed of it before it is written.
 // It contacts the model provider, stores, the Catalog and the search engine: run it by hand only.
 //
-// Usage: CLAUDE_API_KEY=… SEARXNG_URL=http://localhost:8888 node scripts/search-model-smoke.ts "<name>" [model] [country] [currency] [language] [--fresh]
+// Usage: CLAUDE_API_KEY=… SEARXNG_URL=http://localhost:8888 node scripts/search-model-smoke.ts "<name>" [model] [country] [currency] [language] [--fresh] [--summary]
 // Example: node scripts/search-model-smoke.ts "Bambu Lab A1 mini" claude-haiku-5-5 CA CAD en
-import { mkdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLlmService } from '../apps/server/src/llm/index.ts';
 import { createRuntime } from '../apps/server/src/runtime.ts';
 import type { StoredResult } from '../apps/server/src/search/index.ts';
-import { createSecretBox } from '../apps/server/src/secrets/index.ts';
+import { createSecretBox, loadOrCreateKey } from '../apps/server/src/secrets/index.ts';
 import type { RunEvent } from '../packages/agent/src/index.ts';
 import { ensureDefaultProfile, migrate, openDatabase, schema } from '../packages/db/src/index.ts';
 import { EndpointKey } from '../packages/llm/src/index.ts';
 import { MinorUnitCurrency } from '../packages/shared/src/index.ts';
 
-const args = process.argv.slice(2).filter((a) => a !== '--fresh');
+const args = process.argv.slice(2).filter((a) => a !== '--fresh' && a !== '--summary');
 const fresh = process.argv.includes('--fresh');
+// The summary step is off in the server (fix round 1); `--summary` turns it on for this run only.
+const summary = process.argv.includes('--summary');
 const [input, model = 'claude-haiku-5-5', country = 'CA', currencyArg = 'CAD', language = 'en'] =
   args;
 if (input === undefined || input.trim() === '') {
   console.error(
-    'usage: node scripts/search-model-smoke.ts "<name>" [model] [country] [currency] [language] [--fresh]',
+    'usage: node scripts/search-model-smoke.ts "<name>" [model] [country] [currency] [language] [--fresh] [--summary]',
   );
   process.exit(2);
 }
@@ -52,12 +56,15 @@ const market = { country, currency, language };
 
 const dir = process.env.SMOKE_DIR?.trim() || join(tmpdir(), 'dasher-search-model-smoke');
 if (fresh) rmSync(dir, { recursive: true, force: true });
-mkdirSync(dir, { recursive: true });
+// Owner-only: the database holds the key, encrypted with the box key beside it.
+mkdirSync(dir, { recursive: true, mode: 0o700 });
+chmodSync(dir, 0o700);
 const db = openDatabase(join(dir, 'smoke.db'));
 migrate(db);
 ensureDefaultProfile(db);
-// A fixed box key: this database is the smoke's own, in a temporary folder.
-const secrets = createSecretBox(new Uint8Array(32).fill(1));
+// The server's own box key: a random key file beside the database (`secret.key`, mode 0600), as a
+// real install has, so a reused database still decrypts its endpoints and nothing in the repo does.
+const secrets = createSecretBox(loadOrCreateKey({ dataDir: dir }).key);
 const now = Date.now;
 const llm = createLlmService({ db, secrets, now, log: (line) => say(`llm: ${line}`) });
 
@@ -97,6 +104,7 @@ const runtime = createRuntime({
     searxngUrl: process.env.SEARXNG_URL?.trim() || null,
     endpointFor: (role) => llm.forRole(role),
     modelHooks: {
+      summary,
       onEvent: (searchRunId, event) => events.push({ searchRunId, event }),
       onVerdict: (_, v) => verdicts.push({ ...v }),
     },
