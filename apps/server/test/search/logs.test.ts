@@ -4,6 +4,7 @@
 // record it logged is walked.
 import type { CatalogSource } from '@agentic-dasher/sources';
 import { afterEach, describe, expect, it } from 'vitest';
+import { errorName } from '../../src/search/log.ts';
 import type { SearchLogRecord } from '../../src/search/types.ts';
 import { hits, SEC, World } from './harness.ts';
 
@@ -49,9 +50,11 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
   }
 
   it('carry codes, ids and class names only, on every failure path', async () => {
+    // An error of a class with that name, whose message and own `name` carry page text.
     const boom = (name: string) => {
-      const e = new Error(`${LEAK} said: ${'x'.repeat(100)}`);
-      e.name = name;
+      const Named = { [name]: class extends Error {} }[name] as new (m: string) => Error;
+      const e = new Named(`${LEAK} said: ${'x'.repeat(100)}`);
+      e.name = LEAK;
       return e;
     };
     // The reader throws; a web hit's engine never reported; the directory search throws.
@@ -145,6 +148,8 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
     await w.advance(SEC);
     w.readOnly(true);
     await w.advance(40 * 60 * SEC);
+    // Held for as long as the process lives: stop's last attempt fails, and says which run.
+    await svc.stop();
     svc.recover();
     w.readOnly(false);
     all.push(...w.logs);
@@ -165,7 +170,7 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
     expect(result.detail).not.toContain('x'.repeat(10));
     all.push(...w.logs);
     w.dispose();
-    // A model's intent refused; a store reported under two ids (the coverage fold refuses it).
+    // A model's intent refused; a store the directory names that a read also reaches.
     await run((w) => {
       w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('s')) } });
       w.reads.set(page('s'), [{ read: { title: 'secret title', sticker: 1_000 } }]);
@@ -190,7 +195,6 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
     all.push(...w.logs);
     const events = new Set(all.map((r) => r.event));
     for (const event of [
-      'coverage_refused',
       'interpret_refused',
       'search_events_given_up',
       'search_end_retry',
@@ -214,4 +218,32 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
     }
     expectClean(all);
   }, 60_000);
+});
+
+describe('errorName (fix round 2)', () => {
+  it("is the error's constructor's own name, never an instance's `name`", () => {
+    class ShopError extends Error {}
+    const e = new ShopError('https://shop.example.ca/products/x');
+    e.name = 'https://shop.example.ca/products/secret';
+    expect(errorName(e)).toBe('ShopError');
+    const plain = new Error('m');
+    plain.name = 'LooksLikeAnIdentifier';
+    expect(errorName(plain)).toBe('Error');
+    expect(errorName(new TypeError('m'))).toBe('TypeError');
+  });
+
+  it('is Error for a constructor name that is not an identifier of at most 64 characters', () => {
+    const long = 'A'.repeat(65);
+    const Long = { [long]: class extends Error {} }[long] as new () => Error;
+    expect(errorName(new Long())).toBe('Error');
+    const odd = 'not an identifier';
+    const Odd = { [odd]: class extends Error {} }[odd] as new () => Error;
+    expect(errorName(new Odd())).toBe('Error');
+  });
+
+  it('is NonError for anything thrown that is not an Error', () => {
+    for (const thrown of ['https://leak.example.ca/', 42, null, undefined, { name: 'Fake' }]) {
+      expect(errorName(thrown)).toBe('NonError');
+    }
+  });
 });

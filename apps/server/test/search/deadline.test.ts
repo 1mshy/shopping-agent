@@ -364,3 +364,57 @@ describe('the final status and the cancel door (fix round 1, finding 5)', () => 
     expect(w.db.orm.select().from(schema.searchRun).all()).toHaveLength(2);
   });
 });
+
+describe('the moment a run is decided (fix round 2)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('a cancel after the pipeline returned and before the first end attempt ends the run cancelled', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+    w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    // The coverage block is the pipeline's last write; its status is read just after it. A cancel
+    // queued from inside that write runs after the pipeline decided `completed`, and before the
+    // service first tries the end.
+    const answers: unknown[] = [];
+    (
+      w.db.orm as unknown as { $client: { function(n: string, f: () => number): void } }
+    ).$client.function('gap_hook', () => {
+      queueMicrotask(() => answers.push(svc.cancel(started.searchRunId)));
+      return 0;
+    });
+    w.exec(`CREATE TEMP TRIGGER gap AFTER INSERT ON search_event
+      WHEN json_extract(NEW.payload_json, '$.block.type') = 'coverage' BEGIN SELECT gap_hook(); END`);
+    await w.finish(started.searchRunId);
+    expect(answers).toEqual([{ ok: true, status: 'running' }]);
+    const row = w.run(started.searchRunId);
+    expect(row?.status).toBe('cancelled');
+    expect(row?.cancelRequestedAt).not.toBeNull();
+    const folded = foldStream(w.events(started.searchRunId));
+    expect(folded.ok && folded.end?.status).toBe('cancelled');
+  });
+
+  it('a cancel once the end is being written answers the decided status and records nothing', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', {
+      delayMs: 2 * SEC,
+      outcome: { hits: hits(ENGINE, page('a')) },
+    });
+    w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.advance(SEC);
+    w.readOnly(true);
+    await w.advance(5 * SEC);
+    expect(svc.cancel(started.searchRunId)).toEqual({ ok: false, status: 'completed' });
+    w.readOnly(false);
+    await w.finish(started.searchRunId);
+    const row = w.run(started.searchRunId);
+    expect(row?.status).toBe('completed');
+    expect(row?.cancelRequestedAt).toBeNull();
+  });
+});

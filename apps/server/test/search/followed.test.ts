@@ -1,14 +1,16 @@
-// Fix round 1 of P2-6a2, ruling 3: a search never reads or writes a listing that a watch follows
-// (any role, a watch not archived: active or paused). The sweep stays its only writer, so the
-// alert rules, which read a listing's history, decide on the sweep's reads alone. For a followed
-// listing the search makes no request and no write: it shows the sweep's latest observation when
-// it is priced and at most FOLLOWED_MAX_AGE_MS old, else the listing as found and not verified.
+// Fix round 2 of P2-6a2, the orchestrator's rule for the alert path (it replaces round 1's): every
+// observation says who made it (`price_observation.origin`, migration 0012: null for the sweep,
+// `search` for a search run), and the watch path reads the sweep's alone (sweep/rows.ts
+// `sweepObservation`). A search reads every candidate fresh, a followed listing included, and
+// shows its own observation; on a listing a watch follows it writes that observation and nothing
+// else. So a search never alerts, never confirms a drop, never makes a restock transition, and
+// never moves a reference, a shown price or its freshness.
 import { schema } from '@agentic-dasher/db';
-import { foldStream } from '@agentic-dasher/shared';
+import type { ReadVariants } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FOLLOWED_MAX_AGE_MS } from '../../src/search/types.ts';
-import { checkListing, type SweepDeps } from '../../src/sweep/index.ts';
+import { checkListing, listingState, type SweepDeps, watchState } from '../../src/sweep/index.ts';
+import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
 import {
   CA,
   Clock,
@@ -20,194 +22,333 @@ import {
   insertWatch,
   noNetwork,
   observationsOf,
+  PROFILE,
   Script,
+  type Scripted,
 } from '../sweep/harness.ts';
-import { hits, SEC, World } from './harness.ts';
+import { hits, World } from './harness.ts';
 
 const ENGINE = 'searxng:duckduckgo';
 const URL_W = 'https://w.example.ca/products/widget-pro';
-const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const TARGET = { dropBasisPoints: null, targetPrice: { amountMinor: 9_000, currency: 'CAD' } };
 
-describe('a listing a watch follows (S§5.6 "Rules only", S§5.8)', () => {
+describe('a search and the watch path (S§5.6 "Rules only", S§5.8)', () => {
   let w: World;
   afterEach(() => w.dispose());
 
-  /** A store, a listing at URL_W, and a watch following it; the sweep's reads scripted. */
-  function setUp(watch: { paused?: boolean; archived?: boolean } = {}) {
-    w = new World();
-    const clock = new Clock();
-    clock.ms = w.clock.ms - 3 * 86_400_000;
-    const storeId = insertStore(w.db, { host: 'w.example.ca' });
-    const listingId = insertListing(w.db, clock, { storeId, url: URL_W, currency: 'CAD' });
-    const watchId = insertWatch(w.db, clock, {
-      rules: { dropBasisPoints: null, targetPrice: { amountMinor: 9_000, currency: 'CAD' } },
-      ...watch,
-    });
-    follow(w.db, watchId, listingId, 'user');
-    const script = new Script();
-    const deps: SweepDeps = {
-      db: w.db,
-      fetcher: noNetwork,
-      now: w.clock.now,
-      market: () => CA,
-      readListing: script.read,
-      endpointReaders: [],
-      logger: () => {},
-    };
-    return { storeId, listingId, watchId, script, deps };
+  const script = new Script();
+  const sweep = (): SweepDeps => ({
+    db: w.db,
+    fetcher: noNetwork,
+    now: w.clock.now,
+    market: () => CA,
+    readListing: script.read,
+    endpointReaders: [],
+    logger: () => {},
+  });
+  /** One forced sweep check of the listing, 30 minutes after the last step. */
+  async function check(listingId: number, step: Scripted) {
+    w.clock.ms += 30 * MINUTE;
+    script.steps.delete(URL_W);
+    script.push(URL_W, step);
+    return checkListing(sweep(), listingId, { force: true });
   }
 
-  async function search(sticker = 8_500) {
-    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, URL_W) } });
-    w.reads.set(URL_W, [{ read: { title: 'Widget Pro', sticker } }]);
+  /** A person's search whose web hit is `url`, read at the shop as `read`. */
+  async function search(url: string, read: Parameters<World['reads']['set']>[1][number]) {
+    w.clock.ms += 5 * MINUTE;
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, url) } });
+    w.reads.set(url, [read]);
     const svc = w.build();
     const started = svc.start({ input: 'Widget Pro' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
-    const folded = foldStream(w.events(started.searchRunId));
-    if (!folded.ok) throw new Error(folded.error);
-    return { id: started.searchRunId, blocks: folded.blocks };
+    return started.searchRunId;
+  }
+  const priced = (sticker: number) => ({ read: { title: 'Widget Pro', sticker } });
+
+  /** A store and a listing at URL_W, followed by a watch with a 9,000 target. */
+  function watched(
+    options: { rules?: Record<string, unknown>; restock?: boolean; unknown?: boolean } = {},
+  ) {
+    w = new World();
+    const clock = new Clock();
+    clock.ms = w.clock.ms - 3 * 86_400_000;
+    const storeId = insertStore(w.db, { host: 'w.example.ca' });
+    const listingId = insertListing(w.db, clock, {
+      storeId,
+      url: URL_W,
+      ...(options.unknown ? { currency: 'unknown', condition: 'unknown' } : { currency: 'CAD' }),
+    });
+    const watchId = insertWatch(w.db, clock, {
+      rules: options.rules ?? TARGET,
+      ...(options.restock ? { restock: true } : {}),
+    });
+    follow(w.db, watchId, listingId, 'user');
+    return { storeId, listingId, watchId, clock };
   }
 
   const listingRow = (id: number) =>
     w.db.orm.select().from(schema.listing).where(eq(schema.listing.id, id)).get();
+  const origins = () =>
+    w.db.orm
+      .select()
+      .from(schema.priceObservation)
+      .all()
+      .map((o) => [o.sticker, o.origin ?? null]);
 
-  it("fires no alert from a search: the sweep's history is the sweep's alone", async () => {
-    const { listingId, script, deps } = setUp();
-    script.push(URL_W, { price: 10_000 }, { fail: 'network_error' }, { price: 10_000 });
-    // The sweep reads 10,000, then a read fails (listing_check holds the failed-read marker).
-    w.clock.ms -= 2 * HOUR;
-    await checkListing(deps, listingId, { force: true });
-    w.clock.ms += HOUR;
-    await checkListing(deps, listingId, { force: true });
-    w.clock.ms += HOUR;
+  it("the first review's sequence: no alert, and nothing of the sweep's state is touched", async () => {
+    const { listingId } = watched();
+    await check(listingId, { price: 10_000 });
+    await check(listingId, { fail: 'network_error' });
     const checkBefore = checkRow(w.db, listingId);
     const listingBefore = listingRow(listingId);
-    const observationsBefore = observationsOf(w.db, listingId).length;
-    // A person's search names the page, whose read would say 8,500 (below the 9,000 target).
-    await search(8_500);
-    expect(w.readCalls).toEqual([]);
-    expect(w.requests.filter((r) => r.url.includes('w.example.ca'))).toEqual([]);
-    expect(observationsOf(w.db, listingId)).toHaveLength(observationsBefore);
+    expect(checkBefore?.lastError).not.toBeNull();
+    await search(URL_W, priced(8_500));
+    // The search read the page (a request to the store), and wrote its observation as its own.
+    expect(w.readCalls).toEqual([URL_W]);
+    expect(origins()).toEqual([
+      [10_000, null],
+      [8_500, 'search'],
+    ]);
     expect(checkRow(w.db, listingId)).toEqual(checkBefore);
     expect(listingRow(listingId)).toEqual(listingBefore);
-    expect(listingRow(listingId)?.consecutiveErrors).toBe(listingBefore?.consecutiveErrors);
-    // The watch's next check reads 10,000 again: nothing to alert on.
-    w.clock.ms += 60_000;
-    await checkListing(deps, listingId, { force: true });
+    // The failed-read marker is still there when the sweep reads; nothing is resumed, no alert.
+    const r = await check(listingId, { price: 10_000 });
+    expect(r.resumed).toEqual([]);
     expect(eventsOf(w.db)).toEqual([]);
   });
 
-  it('shows a fresh followed observation with its own id and time, asking the store nothing', async () => {
-    const { listingId, script, deps } = setUp();
-    script.push(URL_W, { price: 10_000 });
-    w.clock.ms -= 10 * 60_000;
-    await checkListing(deps, listingId, { force: true });
-    w.clock.ms += 10 * 60_000;
-    const sweepRead = observationsOf(w.db, listingId).at(-1);
-    if (sweepRead === undefined) throw new Error('the sweep read nothing');
-    const { id, blocks } = await search();
-    expect(w.readCalls).toEqual([]);
-    expect(observationsOf(w.db, listingId)).toHaveLength(1);
-    const read = blocks.find((b) => b.type === 'store_read');
-    expect(read).toMatchObject({
-      state: 'priced',
-      observationId: sweepRead.id,
-      price: { amountMinor: 10_000, currency: 'CAD' },
-    });
-    const candidate = blocks.find((b) => b.type === 'candidate');
-    expect(candidate).toMatchObject({
-      listingId,
-      observation: { id: sweepRead.id, observedAt: sweepRead.observedAt },
-    });
-    expect(blocks.some((b) => b.type === 'verdict' && b.listingId === listingId)).toBe(true);
-    expect(JSON.stringify(w.run(id)?.result)).toContain(`"observationId":${sweepRead.id}`);
-    const store = w.coverage(id).find((s) => s.host === 'w.example.ca');
-    expect(store).toMatchObject({ attempted: true, completed: true, verified: 1 });
-    expect(w.coverage(id).find((s) => s.engine === 'searxng-duckduckgo')).toMatchObject({
-      verified: 1,
-    });
+  it('a search, then a watch of that result: the first check resumes nothing and alerts on nothing', async () => {
+    w = new World();
+    await search(URL_W, priced(8_500));
+    const row = w.db.orm.select().from(schema.listing).get();
+    if (row === undefined) throw new Error('no listing');
+    expect(origins()).toEqual([[8_500, 'search']]);
+    w.clock.ms += 5 * MINUTE;
+    const clock = new Clock();
+    clock.ms = w.clock.ms;
+    const watchId = insertWatch(w.db, clock, { rules: TARGET });
+    follow(w.db, watchId, row.id, 'user');
+    const r = await check(row.id, { price: 10_000 });
+    expect(r.resumed).toEqual([]);
+    expect(eventsOf(w.db)).toEqual([]);
   });
 
-  it('shows a followed listing whose latest observation is older than the bound as not priced', async () => {
-    const { listingId, script, deps } = setUp();
-    script.push(URL_W, { price: 10_000 });
-    w.clock.ms -= FOLLOWED_MAX_AGE_MS + 60_000;
-    await checkListing(deps, listingId, { force: true });
-    w.clock.ms += FOLLOWED_MAX_AGE_MS + 60_000;
-    const { id, blocks } = await search();
-    expect(FOLLOWED_MAX_AGE_MS).toBe(60 * 60_000);
-    expect(w.readCalls).toEqual([]);
-    expect(blocks.find((b) => b.type === 'store_read')).toMatchObject({
-      state: 'no_price',
-      observationId: null,
-      price: null,
+  it('archive, search, restore, check: no alert', async () => {
+    const { listingId, watchId } = watched();
+    await check(listingId, { price: 10_000 });
+    const at = new Date(w.clock.ms).toISOString();
+    w.db.orm.update(schema.watch).set({ archivedAt: at }).where(eq(schema.watch.id, watchId)).run();
+    await search(URL_W, priced(8_500));
+    w.db.orm
+      .update(schema.watch)
+      .set({ archivedAt: null })
+      .where(eq(schema.watch.id, watchId))
+      .run();
+    const r = await check(listingId, { price: 10_000 });
+    expect(r.resumed).toEqual([]);
+    expect(eventsOf(w.db)).toEqual([]);
+  });
+
+  it('a drop that needs a confirming read is not confirmed by a search observation', async () => {
+    const { listingId } = watched({ rules: {} });
+    for (let i = 0; i < 4; i++) await check(listingId, { price: 10_000 });
+    const low = await check(listingId, { price: 9_500 });
+    expect(low.outcome.kind === 'read' && low.outcome.evaluations[0]?.price?.silence).toBe(
+      'awaiting_confirmation',
+    );
+    // The search reads the same low price, on the same read path and rung.
+    await search(URL_W, priced(9_500));
+    const r = await check(listingId, { price: 10_000 });
+    expect(r.resumed).toEqual([]);
+    expect(eventsOf(w.db)).toEqual([]);
+  });
+
+  it('a restock transition is not made by a search observation', async () => {
+    const { listingId } = watched({ rules: {}, restock: true });
+    await check(listingId, { price: 10_000 });
+    await check(listingId, { price: null, availability: 'out' });
+    await search(URL_W, priced(10_000));
+    await check(listingId, { price: null, availability: 'out' });
+    expect(eventsOf(w.db)).toEqual([]);
+    // When the sweep itself reads it in stock, the transition is the sweep's: out, then this read.
+    const back = await check(listingId, { price: 10_000 });
+    const events = eventsOf(w.db);
+    expect(events).toHaveLength(1);
+    const backId = back.outcome.kind === 'read' ? back.outcome.observationId : -1;
+    expect(events[0]).toMatchObject({ kind: 'restock', observationId: backId });
+    const searchIds = w.db.orm
+      .select()
+      .from(schema.priceObservation)
+      .all()
+      .filter((o) => o.origin === 'search')
+      .map((o) => o.id);
+    const covered = w.db.orm.select().from(schema.restockCoverage).all();
+    for (const c of covered) expect(searchIds).not.toContain(c.throughObservationId);
+  });
+
+  /** What the watch path shows of a listing: reference, state, the watch view, the history. */
+  async function shown(listingId: number, watchId: number) {
+    const service = createWatchService({
+      db: w.db,
+      now: w.clock.now,
+      market: () => CA,
+      discover: async () => [],
     });
-    expect(blocks.filter((b) => b.type === 'candidate')).toEqual([]);
+    const routes = createWatchRoutes({
+      db: w.db,
+      watches: service,
+      refresh: () => ({}) as never,
+      now: w.clock.now,
+    });
+    const view = service.get(PROFILE, watchId).listings.find((l) => l.listingId === listingId);
+    const json = async (path: string) => (await routes.request(path)).json();
+    return {
+      reference: w.db.orm.select().from(schema.watch).where(eq(schema.watch.id, watchId)).get()
+        ?.referencePrice,
+      state: listingState(w.db, listingId),
+      watch: watchState(w.db, watchId),
+      view: {
+        price: view?.price,
+        freshness: view?.freshness,
+        availability: view?.availability,
+        availabilityAt: view?.availabilityAt,
+        lastObservedAt: view?.lastObservedAt,
+        otherCurrencyRead: view?.otherCurrencyRead,
+      },
+      history: await json(`/listings/${listingId}/history`),
+      detail: await json(`/listings/${listingId}`),
+    };
+  }
+
+  it("a search observation after the sweep's reads changes nothing the watch shows", async () => {
+    const run = async (withSearch: boolean) => {
+      const { listingId, watchId } = watched({ rules: {} });
+      await check(listingId, { price: 10_000 });
+      await check(listingId, { price: 10_500 });
+      // Out of stock, lower, and in another currency: every shown field would move.
+      if (withSearch) {
+        await search(URL_W, {
+          read: { title: 'Widget Pro', sticker: 8_000, currency: 'USD', availability: 'out' },
+        });
+      } else w.clock.ms += 5 * MINUTE;
+      return shown(listingId, watchId);
+    };
+    const without = await run(false);
+    w.dispose();
+    const withSearch = await run(true);
+    expect(withSearch).toEqual(without);
+    expect(without.view.freshness).toBe('current');
+  });
+
+  it("a search observation between the sweep's reads moves no reference and no history", async () => {
+    const run = async (withSearch: boolean) => {
+      const { listingId, watchId } = watched({ rules: {} });
+      await check(listingId, { price: 10_000 });
+      if (withSearch) {
+        await search(URL_W, priced(6_000));
+        await search(URL_W, priced(6_000));
+      }
+      for (let i = 0; i < 3; i++) await check(listingId, { price: 10_000 });
+      const out = await shown(listingId, watchId);
+      const points = (out.history as { points: { effective: number; observedAt: string }[] })
+        .points;
+      return { reference: out.reference, prices: points.map((p) => p.effective) };
+    };
+    const withSearch = await run(true);
+    w.dispose();
+    const without = await run(false);
+    expect(withSearch).toEqual(without);
+    expect(without.reference).toBe(10_000);
+  });
+
+  for (const form of [
+    'https://www.w.example.ca/products/widget-pro',
+    'https://w.example.ca/products/widget-pro/',
+    'http://w.example.ca/products/widget-pro',
+    'https://w.example.ca/products/Widget-Pro',
+    'https://w.example.ca/products/widget-pro?variant=1',
+    'https://w.example.ca/collections/all/products/widget-pro',
+    'https://w.example.ca/products/widget-pro?_pos=1&_sid=a&_ss=r',
+  ]) {
+    it(`a web hit at ${form} writes the search's rows only, which no watch-path reader sees`, async () => {
+      const { listingId } = watched();
+      await search(form, priced(8_500));
+      const all = w.db.orm.select().from(schema.priceObservation).all();
+      expect(all.length).toBeGreaterThan(0);
+      for (const o of all) expect(o.origin).toBe('search');
+      for (const l of w.db.orm.select().from(schema.listing).all()) {
+        expect(listingState(w.db, l.id)?.shown, l.urlCanonical).toEqual({ freshness: 'none' });
+      }
+      const r = await check(listingId, { price: 10_000 });
+      expect(r.resumed).toEqual([]);
+      expect(eventsOf(w.db)).toEqual([]);
+    });
+  }
+
+  it('on a followed listing a search writes its observation and touches no listing or store column', async () => {
+    const { listingId, storeId } = watched({ unknown: true });
+    const listingBefore = listingRow(listingId);
+    const storeBefore = w.db.orm
+      .select()
+      .from(schema.store)
+      .where(eq(schema.store.id, storeId))
+      .get();
+    const seen: ReadVariants['seen'][number] = {
+      key: 'sku:A1',
+      label: 'A1',
+      named: true,
+      selector: { sku: 'A1' },
+    };
+    await search(URL_W, {
+      read: {
+        title: 'Widget Pro (a new title)',
+        sticker: 8_500,
+        currency: 'CAD',
+        condition: 'new',
+        variants: { byDefault: false, chosen: seen, seen: [seen] },
+      },
+    });
+    expect(origins()).toEqual([[8_500, 'search']]);
+    expect(listingRow(listingId)).toEqual(listingBefore);
+    expect(w.db.orm.select().from(schema.store).where(eq(schema.store.id, storeId)).get()).toEqual(
+      storeBefore,
+    );
+  });
+
+  it('on a followed listing with no pin, a read that took a variant by default writes nothing', async () => {
+    const { listingId } = watched();
+    const listingBefore = listingRow(listingId);
+    const a1: ReadVariants['seen'][number] = {
+      key: 'sku:A1',
+      label: 'A1 mini',
+      named: true,
+      selector: { sku: 'A1' },
+    };
+    const id = await search(URL_W, {
+      read: {
+        title: 'Widget Pro',
+        sticker: 8_500,
+        variants: { byDefault: true, chosen: a1, seen: [a1] },
+      },
+    });
+    expect(w.readCalls).toEqual([URL_W]);
+    expect(origins()).toEqual([]);
+    expect(listingRow(listingId)).toEqual(listingBefore);
     expect(w.coverage(id).find((s) => s.host === 'w.example.ca')).toMatchObject({
       verified: 0,
       foundUnverified: 1,
     });
   });
 
-  it('counts a paused watch as following', async () => {
-    const { listingId } = setUp({ paused: true });
-    await search();
-    expect(w.readCalls).toEqual([]);
-    expect(observationsOf(w.db, listingId)).toHaveLength(0);
-  });
-
-  it('reads and writes as before a listing only an archived watch linked', async () => {
-    const { listingId } = setUp({ archived: true });
-    const { blocks } = await search(8_500);
-    expect(w.readCalls).toEqual([URL_W]);
-    expect(observationsOf(w.db, listingId).map((o) => o.sticker)).toEqual([8_500]);
-    expect(blocks.find((b) => b.type === 'store_read')).toMatchObject({ state: 'priced' });
-  });
-
-  it('reads and writes as before a listing no watch follows', async () => {
+  it('a listing no watch follows is written as before: adopted fields and its own observation', async () => {
     w = new World();
-    const { blocks } = await search(8_500);
-    expect(w.readCalls).toEqual([URL_W]);
-    const obs = w.db.orm.select().from(schema.priceObservation).all();
-    expect(obs.map((o) => o.sticker)).toEqual([8_500]);
-    expect(blocks.find((b) => b.type === 'store_read')).toMatchObject({ state: 'priced' });
-  });
-
-  it('drops a read in flight when a watch starts following its listing, and writes nothing', async () => {
-    w = new World();
-    // An earlier search read the page: the listing exists, followed by no watch.
-    await search(9_900);
-    // A second search, whose read is under way when a watch starts following the listing.
-    const row = w.db.orm.select().from(schema.listing).get();
-    if (row === undefined) throw new Error('no listing');
-    const first = observationsOf(w.db, row.id);
-    w.clock.ms += 5 * 60_000;
-    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, URL_W) } });
-    w.reads.set(URL_W, [{ delayMs: 5 * SEC, read: { title: 'Widget Pro', sticker: 7_000 } }]);
-    const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
-    if (!started.ok) throw new Error('not started');
-    await w.advance(2 * SEC);
-    expect(w.readCalls.filter((u) => u === URL_W)).toHaveLength(2);
-    const clock = new Clock();
-    clock.ms = w.clock.ms;
-    const watchId = insertWatch(w.db, clock, {});
-    follow(w.db, watchId, row.id, 'user');
-    const listingBefore = listingRow(row.id);
-    const storeBefore = w.db.orm.select().from(schema.store).all();
-    await w.finish(started.searchRunId);
-    expect(observationsOf(w.db, row.id)).toEqual(first);
-    expect(listingRow(row.id)).toEqual(listingBefore);
-    expect(w.db.orm.select().from(schema.store).all()).toEqual(storeBefore);
-    // The entry falls back to the rule: the earlier observation, 5 minutes old and priced.
-    const folded = foldStream(w.events(started.searchRunId));
-    if (!folded.ok) throw new Error(folded.error);
-    expect(folded.blocks.find((b) => b.type === 'store_read')).toMatchObject({
-      state: 'priced',
-      observationId: first[0]?.id,
-      price: { amountMinor: 9_900, currency: 'CAD' },
-    });
-    expect(JSON.stringify(w.run(started.searchRunId)?.result)).not.toContain('7000');
+    const id = await search(URL_W, priced(8_500));
+    const l = w.db.orm.select().from(schema.listing).get();
+    expect(l).toMatchObject({ urlCanonical: URL_W, currency: 'CAD', title: 'Widget Pro' });
+    expect(origins()).toEqual([[8_500, 'search']]);
+    expect(w.coverage(id).find((s) => s.host === 'w.example.ca')).toMatchObject({ verified: 1 });
   });
 });

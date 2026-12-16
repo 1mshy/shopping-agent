@@ -155,8 +155,16 @@ export class World {
 
   readonly directory: DirectorySearch = {
     stores: () => this.directoryStores,
-    search: async (store, _query, _market, signal, deadline) => {
-      this.record(`directory:${store.host}`, signal, deadline);
+    search: async (store, _query, _market, signal, deadline, fetcher) => {
+      // Asked through the run's fetcher, as the real one asks, so the run sees the request (and a
+      // cut run's guard refuses it); recorded as `directory:<host>`.
+      await fetcher.get({
+        url: `directory:${store.host}`,
+        rung: 'http',
+        pageKind: 'search',
+        signal,
+        deadline,
+      });
       const answer = this.directoryAnswers.get(store.host) ?? {
         report: { state: 'skipped' } as const,
       };

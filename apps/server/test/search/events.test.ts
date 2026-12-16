@@ -96,22 +96,107 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     await svc.settled(started.searchRunId);
   });
 
-  it('leaves the end to boot recovery after 30 minutes of refusals', async () => {
+  it('holds a decided end for as long as the process lives, trying once a minute (fix round 2, M4)', async () => {
+    w = new World();
+    const svc = w.build({ limits: { maxSearches: 1 } });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    w.readOnly(true);
+    let settled = false;
+    void svc.settled(started.searchRunId).then(() => {
+      settled = true;
+    });
+    await w.advance(3 * 60 * MIN);
+    // Three hours on: still held, still answered as decided, never `running` again.
+    expect(settled).toBe(false);
+    expect(w.run(started.searchRunId)?.status).toBe('running');
+    expect(svc.get(started.searchRunId)?.status).toBe('completed');
+    expect(svc.cancel(started.searchRunId)).toEqual({ ok: false, status: 'completed' });
+    // The slot was given back: another search runs meanwhile (one at a time here).
+    w.readOnly(false);
+    const next = svc.start({ input: 'Widget Pro' });
+    expect(next).toMatchObject({ ok: true, status: 'running' });
+    await w.advance(MIN + SEC);
+    expect(settled).toBe(true);
+    expect(w.run(started.searchRunId)?.status).toBe('completed');
+    expect(w.run(started.searchRunId)?.cancelRequestedAt).toBeNull();
+    expectGapless(w, started.searchRunId);
+    if (next.ok) await w.finish(next.searchRunId);
+  });
+
+  it('holds at most 50 ends; beyond that the oldest is given up, and logged', async () => {
+    w = new World();
+    const svc = w.build({ limits: { maxSearches: 60 } });
+    const ids: number[] = [];
+    for (let i = 0; i < 51; i++) {
+      const s = svc.start({ input: `Widget ${String.fromCharCode(65 + (i % 26))}` });
+      if (!s.ok) throw new Error('not started');
+      ids.push(s.searchRunId);
+    }
+    w.readOnly(true);
+    await w.advance(10 * MIN);
+    const first = ids[0] as number;
+    // The oldest held end was given up: it says `running` again, and recovery will end it failed.
+    expect(svc.get(first)?.status).toBe('running');
+    for (const id of ids.slice(1)) expect(svc.get(id)?.status, `run ${id}`).toBe('completed');
+    expect(w.logs.filter((r) => r.event === 'search_end_given_up')).toEqual([
+      expect.objectContaining({ searchRunId: first }),
+    ]);
+    w.readOnly(false);
+    await w.advance(2 * MIN);
+    for (const id of ids.slice(1)) expect(w.run(id)?.status, `run ${id}`).toBe('completed');
+    expect(w.run(first)?.status).toBe('running');
+    expect(svc.recover()).toBe(1);
+    expect(w.run(first)?.status).toBe('failed');
+  });
+
+  it('stop makes one last attempt at every held end, and logs the ones it could not write', async () => {
+    for (const writable of [true, false]) {
+      w = new World();
+      const svc = w.build();
+      const started = svc.start({ input: 'Widget Pro' });
+      if (!started.ok) throw new Error('not started');
+      w.readOnly(true);
+      await w.advance(5 * MIN);
+      if (writable) w.readOnly(false);
+      let stopped = false;
+      void svc.stop().then(() => {
+        stopped = true;
+      });
+      // No minute passes: the last attempt is stop's own.
+      await w.advance(SEC);
+      expect(stopped, `writable ${writable}`).toBe(true);
+      w.readOnly(false);
+      expect(w.run(started.searchRunId)?.status).toBe(writable ? 'completed' : 'running');
+      const notEnded = w.logs.filter((r) => r.event === 'search_not_ended');
+      if (writable) expect(notEnded).toEqual([]);
+      else {
+        expect(notEnded).toEqual([
+          expect.objectContaining({ searchRunIds: [started.searchRunId] }),
+        ]);
+        expect(svc.recover()).toBe(1);
+        expect(w.run(started.searchRunId)?.status).toBe('failed');
+      }
+      w.dispose();
+    }
+    w = new World();
+  });
+
+  it('stop during the first schedule tries the end again at once, before giving it up', async () => {
     w = new World();
     const svc = w.build();
     const started = svc.start({ input: 'Widget Pro' });
     if (!started.ok) throw new Error('not started');
     w.readOnly(true);
-    await w.advance(29 * MIN);
-    expect(svc.get(started.searchRunId)?.status).toBe('completed');
-    await w.advance(3 * MIN);
-    await svc.settled(started.searchRunId);
+    await w.advance(SEC);
     w.readOnly(false);
-    // Given up: the row is still open, and the next start's recovery ends it failed, with no gap.
-    expect(w.run(started.searchRunId)?.status).toBe('running');
-    expect(svc.recover()).toBe(1);
-    expect(w.run(started.searchRunId)?.status).toBe('failed');
-    expectGapless(w, started.searchRunId);
+    let stopped = false;
+    void svc.stop().then(() => {
+      stopped = true;
+    });
+    await w.advance(1);
+    expect(stopped).toBe(true);
+    expect(w.run(started.searchRunId)?.status).toBe('completed');
   });
 
   it('refuses a start as storage_failed, never throwing, when the database refuses the write', () => {
@@ -234,6 +319,34 @@ describe('the backlog of unwritten events is bounded', () => {
     const folded = foldStream(events);
     if (!folded.ok) throw new Error(folded.error);
     expect(w.logs.some((r) => r.event === 'search_events_dropped')).toBe(true);
+  });
+
+  it('drops the patches of a block dropped from the backlog, pending or later', async () => {
+    w = new World();
+    const id = runRow();
+    const log = createEventLog({
+      db: w.db,
+      searchRunId: id,
+      profileId: DEFAULT_PROFILE_ID,
+      now: w.clock.now,
+      timers: w.timers,
+      log: (r) => w.logs.push(r),
+    });
+    w.readOnly(true);
+    const patch = [{ op: 'replace' as const, path: '/state', value: 'no_price' }];
+    for (let n = 1; n <= 1_000; n++) log.block(read(n));
+    // The 1,001st event is a patch of block 1: block 1 goes, and its pending patch with it.
+    log.patch(1, patch);
+    // A later patch of the dropped block is not kept either.
+    log.patch(1, patch);
+    w.readOnly(false);
+    await w.advance(5 * SEC);
+    const events = w.events(id);
+    expect(events).toHaveLength(999);
+    expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+    expect(events.some((e) => e.event === 'patch')).toBe(false);
+    const folded = foldStream(events);
+    if (!folded.ok) throw new Error(folded.error);
   });
 
   it('keeps at most 8 MiB of unwritten payload', async () => {
