@@ -56,9 +56,10 @@ describe('a client that takes nothing, on real sockets', () => {
         };
       },
     };
-    // About 10 MB of rows, more than the sockets' buffers hold.
+    // About 32 MB of rows, several times what the sockets' buffers hold (Linux grows a loopback
+    // socket's send and receive buffers to about 6 MB each), so the client's queue fills.
     const log = new Log(w);
-    const pad = 'x'.repeat(10_000);
+    const pad = 'x'.repeat(32_000);
     w.exec('BEGIN');
     for (let seq = 1; seq <= 1_000; seq++) {
       w.db.orm

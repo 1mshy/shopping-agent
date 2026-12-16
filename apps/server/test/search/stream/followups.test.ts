@@ -2,7 +2,13 @@
 // has written for `idleMs` answers 204 at open (item 2); a closed stream's undrained connection is
 // destroyed after `stallMs` (item 3, real sockets); the stream's waits read a monotonic clock, not
 // the wall clock (item 4); a slow client that does read is never dropped (item 5).
-import { type ClientRequest, get, type IncomingMessage, type Server } from 'node:http';
+import {
+  type ClientRequest,
+  get,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { DEFAULT_PROFILE_ID, schema } from '@agentic-dasher/db';
 import { serve } from '@hono/node-server';
@@ -290,12 +296,17 @@ describe('item 3: a closed stream whose client stops reading, on real sockets', 
     return open;
   }
 
-  /** About 1.5 MB of rows, then (when `ended`) the run's `end`, written by no service. */
-  function bigLog(ended: boolean): Log {
+  /**
+   * About `megabytes` MB of rows (1,024 rows), then (when `ended`) the run's `end`, written by no
+   * service. A paused client must not be able to take the whole response into the sockets' buffers:
+   * Linux grows a loopback socket's send and receive buffers to about 6 MB each, so the tests of a
+   * paused client use 32 MB, several times what both can hold.
+   */
+  function bigLog(ended: boolean, megabytes: number): Log {
     const log = new Log(w);
-    const pad = 'x'.repeat(1_500);
+    const pad = 'x'.repeat(megabytes * 1_024);
     w.exec('BEGIN');
-    for (let seq = 1; seq <= 1_000; seq++) {
+    for (let seq = 1; seq <= 1_024; seq++) {
       w.db.orm
         .insert(schema.searchEvent)
         .values({
@@ -317,9 +328,9 @@ describe('item 3: a closed stream whose client stops reading, on real sockets', 
     it(`destroys the connection stallMs after the stream ${how}`, async () => {
       const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
       w = new World();
-      const svc = w.build();
-      const log = bigLog(how === 'ends with its `end`');
-      const stallMs = 300;
+      const { svc, open } = counted(w.build());
+      const log = bigLog(how === 'ends with its `end`', 32);
+      const stallMs = 1_000;
       const app = createSearchRoutes({
         db: w.db,
         search: svc,
@@ -330,17 +341,31 @@ describe('item 3: a closed stream whose client stops reading, on real sockets', 
         limits: {
           stallMs,
           heartbeatMs: 10 * MIN,
-          ...(how === 'is stopped' ? {} : { paceBytes: 4 * 1024 * 1024 }),
+          ...(how === 'is stopped' ? {} : { paceBytes: 64 * 1024 * 1024 }),
         },
       });
       const port = await listen(app);
       const s = server as unknown as Server;
+      const responses: ServerResponse[] = [];
+      s.on('request', (_req, res: ServerResponse) => responses.push(res));
+      const setUp =
+        'set-up: the response finished while the client was paused (the sockets took it all); the test, not the code, failed';
       expect(await paused(port, `/search/${log.id}/events`)).toBe(200);
-      expect(await connections(s)).toBe(1);
+      expect(await connections(s), setUp).toBe(1);
       if (how === 'is stopped') {
         await sleep(100);
         await svc.stop();
       }
+      // The stream has closed (its subscription released)...
+      for (let i = 0; i < 200 && open() > 0; i++) await sleep(10);
+      expect(open(), 'set-up: the stream did not close; the test, not the code, failed').toBe(0);
+      // ...and half the bound later, the precondition of what is tested holds: the server still
+      // holds the connection and the response has not finished, as the paused client cannot take
+      // 32 MB. (A client that read would have taken it all by now.)
+      await sleep(stallMs / 2);
+      expect(responses.length, setUp).toBe(1);
+      expect(responses[0]?.writableFinished, setUp).toBe(false);
+      expect(await connections(s), setUp).toBe(1);
       expect(await settle(s)).toBe(0);
       // Closed normally, not dropped by the stall rule (which ends the body in an error).
       expect(errors.mock.calls.flat().map(String).join('\n')).not.toMatch(/StreamStalled/);
@@ -350,7 +375,7 @@ describe('item 3: a closed stream whose client stops reading, on real sockets', 
   it('leaves a client that reads to the end alone', async () => {
     w = new World();
     const svc = w.build();
-    const log = bigLog(true);
+    const log = bigLog(true, 2);
     const app = createSearchRoutes({
       db: w.db,
       search: svc,
@@ -372,6 +397,6 @@ describe('item 3: a closed stream whose client stops reading, on real sockets', 
       req.on('error', reject);
       clients.push(req);
     });
-    expect(bytes).toBeGreaterThan(1_500_000);
+    expect(bytes).toBeGreaterThan(2 * 1_024 * 1_024);
   }, 20_000);
 });
