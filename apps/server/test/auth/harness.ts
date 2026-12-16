@@ -16,6 +16,8 @@ import {
   type ThrottleOptions,
 } from '../../src/auth/index.ts';
 import { createChannelService, createNotifyRoutes } from '../../src/notify/index.ts';
+import { createSearchService } from '../../src/search/index.ts';
+import { createSearchRoutes, type SearchRoutes } from '../../src/search/routes.ts';
 import { createSecretBox } from '../../src/secrets/index.ts';
 import {
   createSettingsService,
@@ -92,6 +94,12 @@ export interface HarnessOptions {
   readonly definitions?: SettingDefinitions;
   /** Host names the app answers for besides addresses and local names (ALLOWED_HOSTS). */
   readonly allowedHosts?: readonly string[];
+  /** The search routes; by default on a service with no source (it asks no network). */
+  readonly search?: (deps: {
+    readonly db: Database;
+    readonly now: () => number;
+    readonly settings: ReturnType<typeof createSettingsService>;
+  }) => SearchRoutes;
 }
 
 export function harness(options: HarnessOptions = {}): Harness {
@@ -130,6 +138,19 @@ export function harness(options: HarnessOptions = {}): Harness {
         now: clock.now,
         profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
       }),
+      search:
+        options.search?.({ db, now: clock.now, settings }) ??
+        createSearchRoutes({
+          db,
+          search: createSearchService({
+            db,
+            now: clock.now,
+            market: () => userMarket(settings),
+            fetcher: { get: () => Promise.reject(new Error('no network in tests')) },
+          }),
+          now: clock.now,
+          profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
+        }),
     },
   });
   return { temp, db, clock, auth, settings, app, dispose: () => temp.dispose() };
