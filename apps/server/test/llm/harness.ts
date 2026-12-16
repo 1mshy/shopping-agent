@@ -109,6 +109,8 @@ export interface RigOptions {
   /** An existing database file to open again (a restart). */
   readonly temp?: TempDb;
   readonly env?: Record<string, string | undefined>;
+  /** The health check's database probe; the connection's ping by default. */
+  readonly dbOk?: () => boolean;
 }
 
 export interface Rig {
@@ -160,7 +162,7 @@ export function rig(options: RigOptions = {}): Rig {
     startedAt: clock.now() - 2_500,
     migrationLevel: 11,
     now: clock.now,
-    dbOk: () => db.ping(),
+    dbOk: options.dbOk ?? (() => db.ping()),
     rssBytes: () => 42,
     auth,
     settings,

@@ -151,7 +151,7 @@ describe('the key (requirement 2)', () => {
     expect(leaks(row?.authEnc?.toString('latin1') ?? '', KEY)).toBe(false);
     expect(endpoint.hasKey).toBe(true);
     expect(endpoint.keyState).toBe('set');
-    const { keyState: _k, ...shared } = endpoint;
+    const { keyState: _k, recordMeta: _m, ...shared } = endpoint;
     expect(LlmEndpoint.parse(shared)).toEqual(shared);
     expect(leaks(JSON.stringify(endpoint), KEY)).toBe(false);
   });

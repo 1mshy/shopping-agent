@@ -67,7 +67,7 @@ for (const view of settings.list()) {
 const auth = createAuthService({ db, now });
 auth.sweepExpired();
 const channels = createChannelService({ db, secrets, now });
-const llm = createLlmService({ db, secrets, now, env: process.env });
+const llm = createLlmService({ db, secrets, now, prefill: () => settings.get('llm.prefill') });
 
 const background = createRuntime({
   deniedNetworks: config.deniedNetworks,

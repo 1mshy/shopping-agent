@@ -13,7 +13,9 @@
 //   POST   /llm/models                  { key }: the Messages wire's model list (ids and names)
 //
 // Bodies are validated with zod at the boundary (store.ts); a refusal names the failing paths and
-// never echoes a value. No response carries a key.
+// never echoes a value. No response carries a key. An unexpected error (a database error after the
+// busy timeout) is a fixed JSON 500, logged as a code and a type only: never the framework's
+// default dump, whose parameters can hold a base URL and a ciphertext.
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { type AppEnv, apiError, jsonBody } from '../auth/http.ts';
@@ -52,6 +54,11 @@ function idOf(c: Context): number {
 export function createLlmRoutes(llm: LlmService) {
   const at = '/llm/endpoints/:id';
   return new Hono<AppEnv>()
+    .onError((error, c) => {
+      llm.routeError(error);
+      const message = 'the request could not be completed';
+      return c.json({ error: { code: 'internal', message, fields: [] } }, 500);
+    })
     .get('/llm/endpoints', (c) => c.json({ endpoints: llm.list() }, 200))
     .post('/llm/endpoints', (c) =>
       answer(c, 201, async () => llm.create(await jsonBody(c), c.req.raw.signal)),

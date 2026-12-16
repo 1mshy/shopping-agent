@@ -103,7 +103,13 @@ export function createApp(deps: AppDeps) {
           rungs: [...(deps.rungs ?? [])],
           jobs: [...(deps.jobs?.() ?? [])],
         };
-        const llm = deps.llmHealth === undefined ? {} : { llm: deps.llmHealth() };
+        // Read under a guard: a broken database leaves the answer as it always was, without `llm`.
+        let llm: object = {};
+        try {
+          if (deps.llmHealth !== undefined && db === 'ok') llm = { llm: deps.llmHealth() };
+        } catch {
+          llm = {};
+        }
         return c.json({ ...body, ...llm }, db === 'ok' ? 200 : 503);
       })
       .route(

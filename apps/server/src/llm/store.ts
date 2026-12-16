@@ -15,6 +15,7 @@ import {
   EndpointBaseUrl,
   EndpointCapabilities,
   EndpointPrices,
+  EndpointRecordMeta,
   type LlmEndpoint,
   LlmEndpointRole,
   UNKNOWN_CAPABILITIES,
@@ -87,13 +88,18 @@ export const UpdateInput = z.strictObject({
   baseUrl: z.string().max(2000).optional(),
   /** A new key; null removes it. Omitted: the stored key is kept (unless the host changes). */
   key: Key.nullable().optional(),
+  /** Switch it on (when its probe passes, or it holds a record) or off; absent: kept. */
+  enable: z.boolean().optional(),
   replace: z.boolean().default(false),
+  /** The `updatedAt` the form was loaded with: refused (409) when the row changed since. */
+  expectedUpdatedAt: z.string().max(64).optional(),
 });
 export const EnableInput = z.strictObject({ replace: z.boolean().default(false) });
 export const RecordInput = z
   .strictObject({
     capabilities: EndpointCapabilities.optional(),
     prices: EndpointPrices.nullable().optional(),
+    expectedUpdatedAt: z.string().max(64).optional(),
   })
   .refine((v) => v.capabilities !== undefined || v.prices !== undefined, 'nothing to edit');
 export const ModelsInput = z.strictObject({ key: Key });
@@ -129,7 +135,9 @@ export function checkTarget(wire: string, baseUrl: string, hasKey: boolean): Ser
     throw new LlmError('invalid', 'the Messages wire needs a key', ['key']);
   }
   const url = new URL(baseUrl);
-  if (hasKey && url.protocol === 'http:' && !hostAllowed(url.host, [])) {
+  // A host written with a trailing dot is an absolute DNS name, never a local one.
+  const local = !url.hostname.endsWith('.') && hostAllowed(url.host, []);
+  if (hasKey && url.protocol === 'http:' && !local) {
     const message = 'a key goes over plain http only to a local address or name: use https';
     throw new LlmError('invalid', message, ['key']);
   }
@@ -225,8 +233,20 @@ export const BREAKER_RESET = {
   breakerOpenUntil: null,
 };
 
-/** An endpoint as the API shows it: the shared record and the key's state, never the key. */
-export type EndpointView = LlmEndpoint & { readonly keyState: KeyState };
+/** What the record cannot say in its columns (migration 0013); null when nothing is known. */
+export function metaOf(row: Row): EndpointRecordMeta | null {
+  const parsed = EndpointRecordMeta.safeParse(row.recordMeta);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * An endpoint as the API shows it: the shared record, the key's state (never the key), and the
+ * record's meta (where its figures came from, incomplete prices, hand edits, the last probe).
+ */
+export type EndpointView = LlmEndpoint & {
+  readonly keyState: KeyState;
+  readonly recordMeta: EndpointRecordMeta | null;
+};
 
 export function viewOf(row: Row, secrets: SecretBox): EndpointView {
   const key = readKey(secrets, row);
@@ -248,7 +268,82 @@ export function viewOf(row: Row, secrets: SecretBox): EndpointView {
     lastFailureAt: row.lastFailureAt,
     breakerOpenUntil: row.breakerOpenUntil,
     keyState: key === null ? 'none' : key === 'unreadable' ? 'unreadable' : 'set',
+    recordMeta: metaOf(row),
   };
+}
+
+/** The columns that make a connection: a breaker's reports count only for the one it was built for. */
+export type Connection = Pick<Row, 'createdAt' | 'wire' | 'baseUrl' | 'authEnc'>;
+
+export function sameConnection(a: Connection, b: Connection): boolean {
+  const key =
+    a.authEnc === null ? b.authEnc === null : b.authEnc !== null && a.authEnc.equals(b.authEnc);
+  return key && a.createdAt === b.createdAt && a.wire === b.wire && a.baseUrl === b.baseUrl;
+}
+
+const REDACTED = '[REDACTED]';
+/** The shortest run of an encoded form of the key that is hidden. */
+const ENCODED_RUN = 12;
+
+/**
+ * The forms a key may be echoed in besides its own text: its base64 at each of the three byte
+ * alignments (the characters that depend on the key's bytes only, so padding and what stood
+ * before it do not matter), in the standard and the URL-safe alphabet, and its percent-encoding.
+ */
+function encodedForms(key: string): { exact: string[]; anyCase: string[] } {
+  const bytes = Buffer.from(key, 'utf8');
+  const exact: string[] = [];
+  for (let o = 0; o < 3; o++) {
+    const b64 = Buffer.concat([Buffer.alloc(o), bytes]).toString('base64');
+    const core = b64.slice(Math.ceil((8 * o) / 6), Math.floor((8 * (o + bytes.length)) / 6));
+    exact.push(core, core.replace(/\+/g, '-').replace(/\//g, '_'));
+  }
+  const pct = encodeURIComponent(key);
+  return { exact, anyCase: pct === key ? [] : [pct] };
+}
+
+/** ASCII letters lower-cased, so a position in the folded text is the same in the text. */
+const fold = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+
+/** The text with every run of ENCODED_RUN characters of an encoded form of the key hidden. */
+function hideEncoded(text: string, key: string): string {
+  const hidden = new Array<boolean>(text.length).fill(false);
+  const hide = (haystack: string, form: string) => {
+    const n = Math.min(ENCODED_RUN, form.length);
+    for (let i = 0; i + n <= form.length; i++) {
+      const piece = form.slice(i, i + n);
+      for (let at = haystack.indexOf(piece); at !== -1; at = haystack.indexOf(piece, at + 1)) {
+        hidden.fill(true, at, at + n);
+      }
+    }
+  };
+  const forms = encodedForms(key);
+  for (const form of forms.exact) hide(text, form);
+  for (const form of forms.anyCase) hide(fold(text), fold(form));
+  if (!hidden.includes(true)) return text;
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    if (!hidden[i]) out += text[i];
+    else if (i === 0 || !hidden[i - 1]) out += REDACTED;
+  }
+  return out.toWellFormed();
+}
+
+/** A text scrubbed of the key in its own form (any case, any run of 8) and its encoded forms. */
+export function scrubText(text: string, key: EndpointKey): string {
+  return hideEncoded(key.scrub(text), key.reveal());
+}
+
+/** Every string in a JSON-like value scrubbed of the key, keys of objects included. */
+export function scrubDeep<X>(value: X, key: EndpointKey): X {
+  if (typeof value === 'string') return scrubText(value, key) as X;
+  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, key)) as X;
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [scrubText(k, key), scrubDeep(v, key)]),
+    ) as X;
+  }
+  return value;
 }
 
 export function rowById(db: Database, id: number): Row | undefined {

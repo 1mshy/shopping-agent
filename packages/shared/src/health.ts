@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Timestamp } from './common.ts';
-import { JobRunStatus, Rung } from './vocab.ts';
+import { JobRunStatus, LlmEndpointRole, Rung } from './vocab.ts';
 
 /** One scheduled job in health: counts and times only (S§5.8). */
 export const HealthJob = z.object({
@@ -29,5 +29,13 @@ export const HealthResponse = z.object({
   rungs: z.array(Rung),
   /** Last and next runs and skipped runs per scheduled job; empty until the scheduler runs. */
   jobs: z.array(HealthJob),
+  /**
+   * Per LLM role (S§5.7): whether an enabled endpoint serves it and whether its breaker is open.
+   * States only, no names. Absent when the server has no endpoint service or cannot read it (a
+   * broken database: the rest of the answer is then as it always was).
+   */
+  llm: z
+    .record(LlmEndpointRole, z.object({ configured: z.boolean(), breakerOpen: z.boolean() }))
+    .optional(),
 });
 export type HealthResponse = z.infer<typeof HealthResponse>;

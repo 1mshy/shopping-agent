@@ -91,21 +91,43 @@ const systemEvents = (rr: Rig) =>
     .all();
 
 describe('M1: /api/health with a broken database', () => {
-  it('answers as it did before the endpoint service, with no llm part and no default error log', async () => {
-    r = rig();
+  // A broken database as /api/health sees one: its probe fails, and the endpoints cannot be read
+  // (the table is gone), while the connection still answers the session guard.
+  const OLD_KEYS = [
+    'db',
+    'jobs',
+    'migrationLevel',
+    'rssBytes',
+    'rungs',
+    'status',
+    'uptimeS',
+    'version',
+  ];
+
+  it('answers as it did before the endpoint service: 503, the same JSON, no llm, no default error log', async () => {
+    let ok = true;
+    r = rig({ dbOk: () => ok });
     await r.service.create(localEndpoint(), signal());
-    const ok = await call(r.app, '/api/health');
-    const body = HealthResponse.parse(await ok.json());
-    expect(body.llm?.planner).toEqual({ configured: true, breakerOpen: false });
+    const fine = HealthResponse.parse(await (await call(r.app, '/api/health')).json());
+    expect(fine.llm?.planner).toEqual({ configured: true, breakerOpen: false });
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    r.db.close();
+    r.db.exec('ALTER TABLE llm_endpoint RENAME TO llm_endpoint_gone');
+    ok = false;
     const res = await call(r.app, '/api/health');
     expect(res.status).toBe(503);
     const broken = HealthResponse.parse(await res.json());
     expect(broken).toMatchObject({ status: 'degraded', db: 'error' });
-    expect(Object.keys(broken).sort()).toEqual(
-      ['db', 'jobs', 'migrationLevel', 'rssBytes', 'rungs', 'status', 'uptimeS', 'version'].sort(),
-    );
+    expect(Object.keys(broken).sort()).toEqual(OLD_KEYS.sort());
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('leaves the llm part out, and answers 200, when only the endpoints cannot be read', async () => {
+    r = rig();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    r.db.exec('ALTER TABLE llm_endpoint RENAME TO llm_endpoint_gone');
+    const res = await call(r.app, '/api/health');
+    expect(res.status).toBe(200);
+    expect(Object.keys((await res.json()) as object).sort()).toEqual(OLD_KEYS.sort());
     expect(errors).not.toHaveBeenCalled();
   });
 });
@@ -637,7 +659,7 @@ describe('the mutants the first suite let through', () => {
       }
       return route(req);
     };
-    const e = await refusal(r.service.update(endpoint.id, { key: OTHER_KEY }, signal()));
+    const e = await refusal(r.service.update(endpoint.id, { key: KEY }, signal()));
     expect(e.code).toBe('conflict');
     expect(r.service.get(endpoint.id).disabledAt).not.toBeNull();
     expect(r.service.forRole('planner')).toBeNull();

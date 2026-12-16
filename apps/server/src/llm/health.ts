@@ -3,15 +3,17 @@
 // drill": the notification fires once). Deterministic, and never a model call: for each enabled
 // endpoint, down means its breaker is open, its stored key cannot be decrypted, or the cheapest
 // keyed request on its wire, one that costs no tokens (the model record on the Messages wire,
-// `/models` on Chat Completions), cannot connect, times out, or is answered 401. Any other answer
-// (a gateway's 403 on a side door, a 404, a 5xx) is not taken as down: the breaker hears real calls.
+// `/models` on Chat Completions), is answered 401, or cannot connect or times out on two runs in a
+// row (counted in memory, so a restart starts the count again; one such run is not evidence either
+// way). Any other answer (a gateway's 403 on a side door, a 404, a 5xx) is not taken as down: the
+// breaker hears real calls.
 //
 // One system notification when an endpoint goes from up to down, none while it stays down, and
 // one "back" notice when it recovers. The once-only state is the outbox's own audit trail: each
 // notice's stable key names the endpoint (id and creation instant, so a reused id is another
 // endpoint), a sequence number and the state, and the latest such key is the state notified last.
-// It survives a restart and needs no column. The text names the endpoint and its role, never its
-// URL or its key.
+// It survives a restart and needs no column. The text names the endpoint (at most 100 characters
+// of its name, on one line) and its role, never its URL or its key.
 import { type Database, DEFAULT_PROFILE_ID, schema } from '@agentic-dasher/db';
 import { ChatCompletionsAdapter, MessagesAdapter, type ProbeFetch } from '@agentic-dasher/llm';
 import { and, desc, eq, isNull, like } from 'drizzle-orm';
@@ -49,6 +51,8 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
   const { db, secrets, now } = options;
   const f = options.fetch === undefined ? {} : { fetch: options.fetch };
   const ms = options.requestMs ?? LLM_HEALTH_REQUEST_MS;
+  /** Per endpoint (id and creation instant): runs in a row whose free request could not reach it. */
+  const misses = new Map<string, number>();
 
   async function downReason(row: Row, signal: AbortSignal): Promise<Down | null> {
     if (row.breakerOpenUntil !== null && Date.parse(row.breakerOpenUntil) > now()) {
@@ -104,10 +108,18 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
         if (context.signal.aborted) break;
         const reason = await downReason(row, context.signal);
         if (context.signal.aborted) break;
+        const id = `${row.id}:${row.createdAt}`;
+        const missed = reason === 'unreachable' ? (misses.get(id) ?? 0) + 1 : 0;
+        misses.set(id, missed);
+        // One run that could not reach it is not evidence yet, of an outage or of a recovery.
+        if (missed === 1) continue;
         const last = notified(row);
         if (reason !== null) down.push(row.id);
         if ((reason !== null) === last.down) continue;
-        const said = `The ${row.role} model "${row.name}"`;
+        const name = [...(row.name ?? `endpoint ${row.id}`).replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')]
+          .slice(0, 100)
+          .join('');
+        const said = `The ${row.role} model "${name}"`;
         const text =
           reason === null
             ? `${said} is back.`

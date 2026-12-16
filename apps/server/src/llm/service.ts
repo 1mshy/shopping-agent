@@ -5,13 +5,17 @@
 //
 // Rules a reviewer should find here:
 // - The key is stored only as a SecretBox ciphertext bound to the row, its wire and base URL
-//   (store.ts keyContext); no view, error, log line or probe exchange carries it.
+//   (store.ts keyContext); no view, error, log line or probe exchange carries it, in any encoding.
 // - Changing the wire or the base URL clears the stored key unless the same request brings one.
-// - An endpoint is enabled only by a passing probe (or the person, once it holds a record); a
-//   probe that fails as a whole leaves the endpoint saved and switched off, with the reason.
+// - Create: a probe that fails as a whole saves the endpoint switched off, with the reason, so a
+//   typo can be fixed without entering everything again. Update: a change that needs a probe is
+//   applied only if the probe passes; otherwise nothing about the row changes.
 // - A probe never silently overwrites a record the endpoint already holds: it returns the
 //   difference for the person to apply (PUT …/record). A change of wire, base URL or model is a
 //   new endpoint as far as the record goes: its record and prices are replaced.
+// - Prices a public list could not state whole are kept marked incomplete and never served as
+//   prices until the person confirms or corrects them.
+// - One save at a time per role in this process: a second is refused before anything is sent.
 import type { EndpointBreaker } from '@agentic-dasher/agent';
 import type { Database } from '@agentic-dasher/db';
 import {
@@ -28,15 +32,14 @@ import {
 import {
   type EndpointCapabilities,
   type EndpointPrices,
+  type EndpointRecordMeta,
   LLM_ENDPOINT_ROLES,
   type LlmEndpointRole,
   UNKNOWN_CAPABILITIES,
 } from '@agentic-dasher/shared';
 import { and, asc, eq, isNull, ne } from 'drizzle-orm';
-import { z } from 'zod';
 import { immediate } from '../notify/store.ts';
 import type { SecretBox } from '../secrets/index.ts';
-import { createSettingsService, defineSetting } from '../settings/index.ts';
 import { persistedBreaker } from './breaker.ts';
 import {
   adapterFor,
@@ -51,6 +54,7 @@ import {
   LlmError,
   MESSAGES_BASE_URL,
   ModelsInput,
+  metaOf,
   parse,
   priceColumns,
   pricesOf,
@@ -59,23 +63,12 @@ import {
   readKey,
   rowById,
   SERVED_WIRES,
+  scrubDeep,
+  scrubText,
   T,
   UpdateInput,
   viewOf,
 } from './store.ts';
-
-/**
- * The prefill from public model lists (owner decision 6): on by default, `LLM_PREFILL=false` or a
- * database value turns it off. Read through the settings service over this one definition.
- */
-export const LLM_PREFILL_SETTING = defineSetting({
-  key: 'llm.prefill',
-  schema: z.boolean(),
-  default: true,
-  env: 'LLM_PREFILL',
-  description:
-    'Fill a context size, output cap or price the endpoint does not report from models.dev or OpenRouter (never with the key).',
-});
 
 /** The wizard's model list: its own short limit. */
 export const MODEL_LIST_MS = 10_000;
@@ -86,7 +79,10 @@ export interface ServedEndpoint {
   /** The adapter's view of the row; its key is an EndpointKey, which never prints. */
   readonly endpoint: WireEndpoint;
   readonly role: LlmEndpointRole;
+  /** Null when unknown, or when the stored prices are marked incomplete (`pricesIncomplete`). */
   readonly prices: EndpointPrices | null;
+  /** The stored prices are incomplete: the cost of a call is unknown until the person confirms them. */
+  readonly pricesIncomplete: boolean;
   readonly breaker: EndpointBreaker;
   readonly capabilities: EndpointCapabilities;
   readonly endpointId: number;
@@ -100,6 +96,8 @@ export interface Difference {
   readonly probed: unknown;
 }
 
+type Passed = Extract<ProbeResult, { ok: true }>;
+
 /** A probe's outcome as the routes return it, scrubbed of the key once more. */
 export type ProbeView =
   | {
@@ -107,14 +105,14 @@ export type ProbeView =
       /** Whether its record and prices were stored; if not, `difference` says what differs. */
       readonly applied: boolean;
       readonly difference: readonly Difference[] | null;
-      readonly sources: Extract<ProbeResult, { ok: true }>['sources'];
+      readonly sources: Passed['sources'];
       /** Prices with a note (a card the list states but the record cannot hold) are incomplete. */
       readonly prices: { readonly incomplete: boolean; readonly note: string | null };
-      readonly steps: Extract<ProbeResult, { ok: true }>['steps'];
+      readonly steps: Passed['steps'];
       readonly prefill: readonly ProbeExchange[];
-      readonly spend: Extract<ProbeResult, { ok: true }>['spend'];
+      readonly spend: Passed['spend'];
     }
-  | Omit<Extract<ProbeResult, { ok: false }>, never>;
+  | Extract<ProbeResult, { ok: false }>;
 
 export interface SaveResult<P = ProbeView> {
   readonly endpoint: EndpointView;
@@ -129,8 +127,8 @@ export interface LlmServiceDeps {
   readonly db: Database;
   readonly secrets: SecretBox;
   readonly now: () => number;
-  /** The environment the prefill setting falls back to. */
-  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** The `llm.prefill` setting (owner decision 6); on when absent. */
+  readonly prefill?: () => boolean;
   /** The endpoints' transport (tests script it); the global fetch by default. */
   readonly fetch?: ProbeFetch;
   /** The public model lists' transport, never given a key; the global fetch by default. */
@@ -140,17 +138,28 @@ export interface LlmServiceDeps {
   readonly log?: (line: string) => void;
 }
 
+const NO_META: EndpointRecordMeta = {
+  sources: { contextLength: null, maxOutputTokens: null, prices: null },
+  prices: { incomplete: false, note: null },
+  editedByHand: { capabilities: false, prices: false },
+  lastProbe: null,
+};
+
+/** The prefill's price note of a probe that passed, when it returned prices. */
+function priceNote(r: Passed): string | null {
+  if (r.prices === null) return null;
+  const exchanges = [...r.prefill, ...r.steps.flatMap((s) => s.exchanges)];
+  const note = exchanges.map((e) => e.seen.priceNote).find((n) => typeof n === 'string');
+  return typeof note === 'string' ? note.slice(0, 1000) : null;
+}
+
 export function createLlmService(deps: LlmServiceDeps) {
   const { db, secrets, now } = deps;
   const log = deps.log ?? ((line: string) => console.warn(line));
-  const settings = createSettingsService({
-    db,
-    secrets,
-    env: deps.env ?? {},
-    definitions: [LLM_PREFILL_SETTING] as const,
-  });
   const cache = new Map<number, { stamp: string; served: ServedEndpoint }>();
   const warned = new Set<string>();
+  /** Roles a create, an update or a probe is saving right now. */
+  const saving = new Set<LlmEndpointRole>();
 
   const must = (id: number): Row => {
     const row = rowById(db, id);
@@ -161,7 +170,10 @@ export function createLlmService(deps: LlmServiceDeps) {
   /** A later instant than the row's last change, so a cache keyed on it always sees a change. */
   const bump = (row: Row) => iso(Math.max(now(), Date.parse(row.updatedAt ?? '') + 1 || 0));
   const cancelled = () => new LlmError('invalid', 'the probe was cancelled; nothing was saved');
+  const changed = () => new LlmError('conflict', 'the endpoint changed meanwhile: read it again');
 
+  const roleTaken = () =>
+    new LlmError('conflict', 'another endpoint serves this role: send replace to swap', ['role']);
   const tx = <X>(fn: () => X): X => {
     try {
       return immediate(db, fn);
@@ -172,8 +184,6 @@ export function createLlmService(deps: LlmServiceDeps) {
       throw error;
     }
   };
-  const roleTaken = () =>
-    new LlmError('conflict', 'another endpoint serves this role: send replace to swap', ['role']);
   const servingOther = (role: LlmEndpointRole, id: number | null) =>
     db.orm
       .select({ id: T.id })
@@ -191,9 +201,21 @@ export function createLlmService(deps: LlmServiceDeps) {
   };
   /** The row has not changed since it was read (another request may have saved meanwhile). */
   const unchanged = (row: Row) => {
-    if (must(row.id).updatedAt !== row.updatedAt) {
-      throw new LlmError('conflict', 'the endpoint changed meanwhile: read it again');
+    if (must(row.id).updatedAt !== row.updatedAt) throw changed();
+  };
+  /** The form's `expectedUpdatedAt`, when given, is the row's. */
+  const expected = (row: Row, at: string | undefined) => {
+    if (at !== undefined && at !== row.updatedAt) throw changed();
+  };
+  /** Takes the roles for one save; refused at once while another save holds one of them. */
+  const hold = (roles: readonly LlmEndpointRole[]) => {
+    if (roles.some((r) => saving.has(r))) {
+      throw new LlmError('conflict', 'another save for this role is running: try again', ['role']);
     }
+    for (const r of roles) saving.add(r);
+    return () => {
+      for (const r of roles) saving.delete(r);
+    };
   };
 
   function probe(
@@ -207,20 +229,35 @@ export function createLlmService(deps: LlmServiceDeps) {
       key: t.key,
       signal,
       deadlineMs: deps.probeDeadlineMs ?? PROBE_DEADLINE_MS,
-      prefill: settings.get('llm.prefill'),
+      prefill: deps.prefill?.() ?? true,
       ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
       ...(deps.prefillFetch === undefined ? {} : { prefillFetch: deps.prefillFetch }),
     });
   }
 
-  const record = (r: Extract<ProbeResult, { ok: true }>, t: string) => ({
-    capabilities: r.capabilities,
-    capabilitiesProbedAt: t,
-    ...priceColumns(r.prices),
+  /** The columns a passing probe fills: the record, the prices, and what they cannot say. */
+  const record = (r: Passed, t: string) => {
+    const note = priceNote(r);
+    const meta: EndpointRecordMeta = {
+      sources: r.sources,
+      prices: { incomplete: note !== null, note },
+      editedByHand: { capabilities: false, prices: false },
+      lastProbe: { ok: true, at: t },
+    };
+    return {
+      capabilities: r.capabilities,
+      capabilitiesProbedAt: t,
+      ...priceColumns(r.prices),
+      recordMeta: meta,
+    };
+  };
+  const probed = (row: Row, r: ProbeResult, t: string): EndpointRecordMeta => ({
+    ...(metaOf(row) ?? NO_META),
+    lastProbe: r.ok ? { ok: true, at: t } : { ok: false, reason: r.reason, at: t },
   });
   const holdsRecord = (row: Row) => row.capabilities !== null || pricesOf(row) !== null;
 
-  function difference(row: Row, r: Extract<ProbeResult, { ok: true }>): Difference[] {
+  function difference(row: Row, r: Passed): Difference[] {
     const stored = capabilitiesOf(row);
     const out: Difference[] = [];
     for (const k of Object.keys(UNKNOWN_CAPABILITIES) as (keyof EndpointCapabilities)[]) {
@@ -243,9 +280,7 @@ export function createLlmService(deps: LlmServiceDeps) {
   ): ProbeView {
     const scrub = <X>(v: X): X => (key === null ? v : scrubDeep(v, key));
     if (!r.ok) return scrub(r);
-    const exchanges = [...r.prefill, ...r.steps.flatMap((s) => s.exchanges)];
-    const notes = exchanges.map((e) => e.seen.priceNote).filter((n) => typeof n === 'string');
-    const note = r.prices === null ? null : (notes[0] ?? null);
+    const note = priceNote(r);
     return scrub({
       ok: true,
       applied,
@@ -275,38 +310,52 @@ export function createLlmService(deps: LlmServiceDeps) {
       if (baseUrl === null) throw new LlmError('invalid', 'a base URL is required', ['baseUrl']);
       const wire = checkTarget(i.wire, baseUrl, i.key !== undefined);
       if (i.enable && !i.replace) roleFree(i.role, null);
-      const key = i.key === undefined ? null : new EndpointKey(i.key);
-      const r = await probe({ wire, baseUrl, model: i.model, key }, signal);
-      if (!r.ok && r.reason === 'aborted') throw cancelled();
-      const t = iso(now());
-      const on = r.ok && i.enable;
-      const id = tx(() => {
-        if (on && i.replace) switchOff(i.role, null, t);
-        const row = db.orm
-          .insert(T)
-          .values({
-            baseUrl,
-            modelId: i.model,
-            role: i.role,
-            wire,
-            name: i.name,
-            createdAt: t,
-            updatedAt: t,
-            disabledAt: on ? null : t,
-            ...BREAKER_RESET,
-            ...(r.ok ? record(r, t) : {}),
-          })
-          .returning()
-          .get();
-        if (key !== null) {
-          const authEnc = secrets.encrypt(key.reveal(), keyContext(row));
-          db.orm.update(T).set({ authEnc }).where(eq(T.id, row.id)).run();
-        }
-        return row.id;
-      });
-      return { endpoint: view(id), probe: probeView(r, key, r.ok, null) };
+      const release = hold([i.role]);
+      try {
+        const key = i.key === undefined ? null : new EndpointKey(i.key);
+        const r = await probe({ wire, baseUrl, model: i.model, key }, signal);
+        if (!r.ok && r.reason === 'aborted') throw cancelled();
+        const t = iso(now());
+        const on = r.ok && i.enable;
+        const id = tx(() => {
+          if (on && i.replace) switchOff(i.role, null, t);
+          const row = db.orm
+            .insert(T)
+            .values({
+              baseUrl,
+              modelId: i.model,
+              role: i.role,
+              wire,
+              name: i.name,
+              createdAt: t,
+              updatedAt: t,
+              disabledAt: on ? null : t,
+              ...BREAKER_RESET,
+              ...(r.ok
+                ? record(r, t)
+                : {
+                    recordMeta: { ...NO_META, lastProbe: { ok: false, reason: r.reason, at: t } },
+                  }),
+            })
+            .returning()
+            .get();
+          if (key !== null) {
+            const authEnc = secrets.encrypt(key.reveal(), keyContext(row));
+            db.orm.update(T).set({ authEnc }).where(eq(T.id, row.id)).run();
+          }
+          return row.id;
+        });
+        return { endpoint: view(id), probe: probeView(r, key, r.ok, null) };
+      } finally {
+        release();
+      }
     },
 
+    /**
+     * A change. One that needs a probe (wire, base URL, model or key) is applied only if the probe
+     * passes; otherwise nothing changes and the failure is returned. `enable` switches the
+     * endpoint on (a passing probe, or a record it holds) or off; absent, its state is kept.
+     */
     async update(
       id: number,
       input: unknown,
@@ -314,6 +363,7 @@ export function createLlmService(deps: LlmServiceDeps) {
     ): Promise<SaveResult<ProbeView | null>> {
       const row = must(id);
       const i = parse(UpdateInput, input);
+      expected(row, i.expectedUpdatedAt);
       const asked = i.wire ?? row.wire ?? '';
       const baseUrl = i.baseUrl ?? row.baseUrl;
       const model = i.model ?? row.modelId;
@@ -331,43 +381,66 @@ export function createLlmService(deps: LlmServiceDeps) {
         key !== null || (!newKey && stored === 'unreadable'),
       );
       const enabled = row.disabledAt === null;
-      if (enabled && role !== row.role && !i.replace) roleFree(role, id);
-      const r =
-        connection || i.key !== undefined
-          ? await probe({ wire, baseUrl, model, key }, signal)
-          : null;
-      if (r !== null && !r.ok && r.reason === 'aborted') throw cancelled();
-      const apply = r?.ok === true && (connection || !holdsRecord(row));
-      const diff = r?.ok === true && !apply ? difference(row, r) : null;
-      tx(() => {
-        unchanged(row);
-        const t = bump(row);
-        const on = enabled && (r === null || r.ok);
-        if (on && role !== row.role && i.replace) switchOff(role, id, t);
-        const placed = { id, createdAt: row.createdAt, wire, baseUrl };
-        db.orm
-          .update(T)
-          .set({
-            name: i.name ?? row.name,
-            wire,
-            baseUrl,
-            modelId: model,
-            role,
-            updatedAt: t,
-            disabledAt: on ? null : (row.disabledAt ?? t),
-            ...(connection
-              ? { capabilities: null, capabilitiesProbedAt: null, ...priceColumns(null) }
-              : {}),
-            ...(apply && r?.ok ? record(r, t) : {}),
-            ...(newKey
-              ? { authEnc: key === null ? null : secrets.encrypt(key.reveal(), keyContext(placed)) }
-              : {}),
-            ...(newKey || connection ? BREAKER_RESET : {}),
-          })
-          .where(eq(T.id, id))
-          .run();
-      });
-      return { endpoint: view(id), probe: r === null ? null : probeView(r, key, apply, diff) };
+      const on = i.enable ?? enabled;
+      const needsProbe = connection || i.key !== undefined;
+      if (on && !enabled && !needsProbe) {
+        if (row.capabilities === null) {
+          throw new LlmError('invalid', 'the endpoint has no capability record: probe it first');
+        }
+        if (stored === 'unreadable') {
+          throw new LlmError('invalid', 'the stored key cannot be decrypted: enter it again', [
+            'key',
+          ]);
+        }
+      }
+      if (on && (role !== row.role || !enabled) && !i.replace) roleFree(role, id);
+      const release = hold([...new Set([row.role, role])]);
+      try {
+        const r = needsProbe ? await probe({ wire, baseUrl, model, key }, signal) : null;
+        // A failed (or cancelled) probe changes nothing: the endpoint serves as it did.
+        if (r !== null && !r.ok)
+          return { endpoint: view(id), probe: probeView(r, key, false, null) };
+        const apply = r !== null && r.ok && (connection || !holdsRecord(row));
+        const diff = r !== null && r.ok && !apply ? difference(row, r) : null;
+        tx(() => {
+          unchanged(row);
+          const t = bump(row);
+          if (on && i.replace) switchOff(role, id, t);
+          db.orm
+            .update(T)
+            .set({
+              name: i.name ?? row.name,
+              wire,
+              baseUrl,
+              modelId: model,
+              role,
+              updatedAt: t,
+              disabledAt: on ? null : (row.disabledAt ?? t),
+              ...(r !== null && r.ok
+                ? apply
+                  ? record(r, t)
+                  : { recordMeta: probed(row, r, t) }
+                : {}),
+              ...(newKey
+                ? {
+                    authEnc:
+                      key === null
+                        ? null
+                        : secrets.encrypt(
+                            key.reveal(),
+                            keyContext({ id, createdAt: row.createdAt, wire, baseUrl }),
+                          ),
+                  }
+                : {}),
+              ...(newKey || connection ? BREAKER_RESET : {}),
+            })
+            .where(eq(T.id, id))
+            .run();
+        });
+        return { endpoint: view(id), probe: r === null ? null : probeView(r, key, apply, diff) };
+      } finally {
+        release();
+      }
     },
 
     remove(id: number): void {
@@ -407,7 +480,10 @@ export function createLlmService(deps: LlmServiceDeps) {
       return view(id);
     },
 
-    /** "Probe again": fills an empty record, else returns what differs from the stored one. */
+    /**
+     * "Probe again": fills an empty record, else returns what differs from the stored one. Its
+     * outcome (ok or the failure reason) is stored as the last probe either way.
+     */
     async probe(id: number, signal: AbortSignal): Promise<SaveResult> {
       const row = must(id);
       const key = readKey(secrets, row);
@@ -416,40 +492,66 @@ export function createLlmService(deps: LlmServiceDeps) {
           'key',
         ]);
       }
-      const r = await probe(
-        { wire: row.wire ?? '', baseUrl: row.baseUrl, model: row.modelId, key },
-        signal,
-      );
-      if (!r.ok && r.reason === 'aborted') throw cancelled();
-      const apply = r.ok && !holdsRecord(row);
-      if (apply) {
+      const release = hold([row.role]);
+      try {
+        const r = await probe(
+          { wire: row.wire ?? '', baseUrl: row.baseUrl, model: row.modelId, key },
+          signal,
+        );
+        if (!r.ok && r.reason === 'aborted') throw cancelled();
+        const apply = r.ok && !holdsRecord(row);
         tx(() => {
           unchanged(row);
           const t = bump(row);
+          const columns = r.ok && apply ? record(r, t) : { recordMeta: probed(row, r, t) };
           db.orm
             .update(T)
-            .set({ ...record(r, t), updatedAt: t })
+            .set({ ...columns, updatedAt: t })
             .where(eq(T.id, id))
             .run();
         });
+        const diff = r.ok && !apply ? difference(row, r) : null;
+        return { endpoint: view(id), probe: probeView(r, key, apply, diff) };
+      } finally {
+        release();
       }
-      return {
-        endpoint: view(id),
-        probe: probeView(r, key, apply, r.ok && !apply ? difference(row, r) : null),
-      };
     },
 
-    /** The person's edit of the capability record or the prices (validated, stored as given). */
+    /**
+     * The person's edit of the capability record or the prices (validated, stored as given, and
+     * marked as set by hand). Prices the person sets are no longer incomplete.
+     */
     editRecord(id: number, input: unknown): EndpointView {
       const i = parse(RecordInput, input);
       const row = must(id);
+      expected(row, i.expectedUpdatedAt);
+      const meta = metaOf(row) ?? NO_META;
+      const caps = capabilitiesOf(row);
+      const person = (k: 'contextLength' | 'maxOutputTokens') =>
+        i.capabilities !== undefined && i.capabilities[k] !== caps[k] ? 'person' : meta.sources[k];
+      const next: EndpointRecordMeta = {
+        ...meta,
+        sources: {
+          contextLength: person('contextLength'),
+          maxOutputTokens: person('maxOutputTokens'),
+          prices:
+            i.prices === undefined ? meta.sources.prices : i.prices === null ? null : 'person',
+        },
+        prices: i.prices === undefined ? meta.prices : { incomplete: false, note: null },
+        editedByHand: {
+          capabilities: i.capabilities !== undefined || meta.editedByHand.capabilities,
+          prices: i.prices !== undefined || meta.editedByHand.prices,
+        },
+      };
       tx(() => {
+        unchanged(row);
         db.orm
           .update(T)
           .set({
             ...(i.capabilities === undefined ? {} : { capabilities: i.capabilities }),
             ...(i.prices === undefined ? {} : priceColumns(i.prices)),
-            updatedAt: bump(must(id)),
+            recordMeta: next,
+            updatedAt: bump(row),
           })
           .where(eq(T.id, row.id))
           .run();
@@ -461,10 +563,11 @@ export function createLlmService(deps: LlmServiceDeps) {
     async listModels(input: unknown, signal: AbortSignal) {
       const i = parse(ModelsInput, input);
       const adapter = new MessagesAdapter(deps.fetch === undefined ? {} : { fetch: deps.fetch });
+      const key = new EndpointKey(i.key);
       const endpoint = {
         baseUrl: MESSAGES_BASE_URL,
         model: '',
-        key: new EndpointKey(i.key),
+        key,
         capabilities: UNKNOWN_CAPABILITIES,
       };
       const r = await adapter.listModels(endpoint, {
@@ -472,11 +575,15 @@ export function createLlmService(deps: LlmServiceDeps) {
         deadlineAt: Date.now() + MODEL_LIST_MS,
       });
       if (!r.ok) {
-        if (r.failure.kind === 'auth')
+        if (r.failure.kind === 'auth') {
           throw new LlmError('refused', 'the key was refused', ['key']);
+        }
         throw new LlmError('unavailable', `the model list could not be read (${r.failure.kind})`);
       }
-      return r.value.map((m) => ({ id: m.id, displayName: m.displayName ?? m.id }));
+      return r.value.map((m) => ({
+        id: scrubText(m.id, key),
+        displayName: scrubText(m.displayName ?? m.id, key),
+      }));
     },
 
     /** The endpoint serving a role, or null (the search then runs on rules only). */
@@ -499,12 +606,14 @@ export function createLlmService(deps: LlmServiceDeps) {
       }
       if (key === null && wire === 'anthropic_messages') return null;
       const capabilities = capabilitiesOf(row);
+      const incomplete = metaOf(row)?.prices.incomplete ?? false;
       const served: ServedEndpoint = {
         adapter: adapterFor(wire, deps.fetch),
         endpoint: { baseUrl: row.baseUrl, model: row.modelId, key, capabilities },
         role,
-        prices: pricesOf(row),
-        breaker: persistedBreaker({ db, endpointId: row.id, now, log }),
+        prices: incomplete ? null : pricesOf(row),
+        pricesIncomplete: incomplete,
+        breaker: persistedBreaker({ db, endpointId: row.id, connection: row, now, log }),
         capabilities,
         endpointId: row.id,
         model: row.modelId,
@@ -512,6 +621,20 @@ export function createLlmService(deps: LlmServiceDeps) {
       };
       cache.set(row.id, { stamp, served });
       return served;
+    },
+
+    /** Logs an unexpected error of a route as a code and a type, never its message. */
+    routeError(error: unknown): void {
+      let code = 'none';
+      for (let e: unknown = error; e instanceof Error; e = e.cause) {
+        const c = (e as { code?: unknown }).code;
+        if (typeof c === 'string' && /^[A-Z][A-Z0-9_]{0,40}$/.test(c)) {
+          code = c;
+          break;
+        }
+      }
+      const type = error instanceof Error ? error.constructor.name : typeof error;
+      log(`llm: route_error code=${code} type=${/^\w{1,40}$/.test(type) ? type : 'other'}`);
     },
 
     /** Per role, for /api/health (open): whether one is configured and its breaker open. No names. */
@@ -535,13 +658,3 @@ export function createLlmService(deps: LlmServiceDeps) {
 }
 
 export type LlmService = ReturnType<typeof createLlmService>;
-
-/** Every string in a JSON-like value with the key scrubbed out. */
-function scrubDeep<X>(value: X, key: EndpointKey): X {
-  if (typeof value === 'string') return key.scrub(value) as X;
-  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, key)) as X;
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubDeep(v, key)])) as X;
-  }
-  return value;
-}
