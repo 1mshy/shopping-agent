@@ -30,6 +30,7 @@ export {
   type OutlierDecision,
   type OutlierReason,
   type OutlierRule,
+  outlierThresholdBp,
 } from './outlier.ts';
 export {
   type CheapestOfN,

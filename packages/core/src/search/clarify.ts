@@ -6,12 +6,23 @@ import { analyseListing } from '../matching/analyse.ts';
 import { compactKey } from '../matching/codes.ts';
 import { attributeKey, checkMustHave } from '../matching/must-have.ts';
 import { basisPoints, isAmount, medianHalfUp, twiceMedian } from '../prices/common.ts';
-import type { RankIntent, RankListing, SearchResult } from './rank.ts';
+import {
+  intentProblem,
+  placement,
+  type RankIntent,
+  type RankListing,
+  type SearchResult,
+} from './rank.ts';
 
 /** The spread that asks: the dearer group's median at least 115% of the cheaper one's. */
 export const CLARIFY_SPREAD_BP = 1_500;
 /** Listings a value needs before its median counts towards a split. */
 export const CLARIFY_MIN_GROUP = 2;
+/**
+ * The largest price step a question may name: the dearest value's median at most 4 times the
+ * cheapest's. A wider step is more likely a misread or another product than a choice to offer.
+ */
+export const CLARIFY_MAX_STEP = 4;
 
 /**
  * An attribute whose name has one of these words is cosmetic: its split is grouped and never
@@ -110,7 +121,10 @@ export interface ClarifyChip {
   readonly attribute: string;
   /** Every value seen, by median ascending, then key. */
   readonly options: readonly ClarifyOption[];
-  /** (dearer - cheaper) / cheaper median, basis points rounded down; null when cheaper is 0. */
+  /**
+   * (dearer - cheaper) / cheaper median, basis points rounded down; null when cheaper is 0, which
+   * the 4-times bound no longer lets ask (PR 73, fifth round).
+   */
   readonly spreadBp: number | null;
   /** Non-blocking: until the person picks, every option is shown, grouped. */
   readonly default: 'show_all_grouped';
@@ -120,7 +134,21 @@ export type ClarifyDecision =
   | { readonly ask: true; readonly chip: ClarifyChip }
   | {
       readonly ask: false;
-      readonly reason: 'no_open_split' | 'spread_under_threshold' | 'attribute_names_differ';
+      readonly reason:
+        | 'no_open_split'
+        | 'spread_under_threshold'
+        | 'attribute_names_differ'
+        | 'step_too_large';
+    }
+  | {
+      /**
+       * A refusal: `invalid_intent` for whatever `rankResult` refuses in the intent fields given;
+       * `invalid_input` when the input is not an object, its listings not a list, or its result
+       * not a ranked result.
+       */
+      readonly ask: false;
+      readonly reason: 'invalid_intent' | 'invalid_input';
+      readonly detail: string;
     };
 
 interface ValueGroup {
@@ -128,6 +156,59 @@ interface ValueGroup {
   label: string;
   readonly prices: number[];
   readonly listingIds: number[];
+}
+
+/** One offer of one value of an attribute, before outliers are taken out. */
+interface Member {
+  readonly value: string;
+  readonly price: number;
+  readonly listingId: number;
+  /** The outlier rule set it apart. */
+  readonly outlier: boolean;
+}
+
+/** The group of these offers of one value; null when there are none. */
+function valueGroup(key: string, kept: readonly Member[]): ValueGroup | null {
+  const first = kept[0];
+  if (first === undefined) return null;
+  let label = first.value;
+  for (const m of kept) if (m.value < label) label = m.value;
+  return {
+    key,
+    label,
+    prices: kept.map((m) => m.price),
+    listingIds: kept.map((m) => m.listingId),
+  };
+}
+
+/** The values of one attribute: each value's offers that the outlier rule did not set apart. */
+function valueGroups(members: ReadonlyMap<string, readonly Member[]>): Map<string, ValueGroup> {
+  const groups = new Map<string, ValueGroup>();
+  for (const [key, of] of members) {
+    const kept = valueGroup(
+      key,
+      of.filter((m) => !m.outlier),
+    );
+    if (kept !== null) groups.set(key, kept);
+  }
+  return groups;
+}
+
+/** What makes the chip's input unusable (not its intent), or null; never throws on JSON. */
+function inputProblem(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null) return 'the input is not an object';
+  const { listings, result } = input as { listings?: unknown; result?: unknown };
+  if (!Array.isArray(listings)) return 'the listings are not a list';
+  if (typeof result !== 'object' || result === null) return 'the result is not a ranked result';
+  const { groups, apart } = result as { groups?: unknown; apart?: unknown };
+  if (typeof groups !== 'object' || groups === null || !Array.isArray(apart)) {
+    return 'the result is not a ranked result';
+  }
+  const g = groups as Record<string, unknown>;
+  if (!['exact', 'substitute', 'used'].every((k) => Array.isArray(g[k]))) {
+    return 'the result is not a ranked result';
+  }
+  return null;
 }
 
 /** The words of an attribute name, camel case split, in lower case. */
@@ -148,10 +229,13 @@ function cosmetic(name: string): boolean {
  * The chip, or why none. Definitions (the spec gives "about 15%" and nothing else):
  * - Candidates: offers judged `exact` or `variant` (the asked product and its variants), retail,
  *   new or of unknown condition, in a store that is not blocked, with a verified item price in the
- *   intent currency and not out of stock, that the ranked result neither sets apart as an outlier
- *   nor as an invalid listing. Their attribute values are the options their pages state; a value
- *   is compared as letters and digits in lower case ("256 GB" is "256gb"). A listing that breaks a
- *   must-have of the intent, as the matcher's `checkMustHave` reads its options, is not one.
+ *   intent currency and not known to be out of stock (unknown stock may headline, so it may be
+ *   asked about), that the ranked result placed and did not set apart as an invalid listing nor as
+ *   an outlier. Their attribute values are the options their pages state; a value is compared as
+ *   letters and digits in lower case ("256 GB" is "256gb"). A listing that breaks a must-have of
+ *   the intent, as the matcher's `checkMustHave` reads its options, is not one.
+ * - No exception for outliers (PR 73, fifth round, which removed round 3's): an offer the outlier
+ *   rule set apart is never a candidate.
  * - An open attribute: one the intent's must-haves do not name, none of whose values is a
  *   must-have's value (so `Capacity: 256 GB` is fixed by `storage: 256 GB`), and not cosmetic (a
  *   colour, shade, finish or pattern word in its name and no size or amount word), whose split is
@@ -166,21 +250,43 @@ function cosmetic(name: string): boolean {
  *   of the cheaper (cross-multiplied, so 14.99% does not ask and 15% does).
  * - Of several attributes that ask, the largest spread, then the first name; the chip offers every
  *   value seen for it, by median, then key.
+ * - The 4-times bound (PR 73, fifth round): no question when, among the values the question would
+ *   name, the dearest value's exact median is more than CLARIFY_MAX_STEP times the cheapest's
+ *   (`step_too_large`), whatever the offers' relation: 128 GB judged `variant` at 1.00 and 1.20
+ *   beside 256 GB at 100.00 asks nothing.
+ * - Refusals, never throws: an intent `rankResult` would refuse in any field given (the shared
+ *   `intentProblem`; the location, conditions and budget are checked when given, as the parameter
+ *   type holds only the currency and must-haves) is `invalid_intent`; an input that is not an
+ *   object, listings that are not a list, or a result that is not a ranked result is
+ *   `invalid_input`.
+ * - It reads only the valid listings `rankResult` placed, found by the same `placement`.
  */
 export function clarifyChip(input: ClarifyInput): ClarifyDecision {
+  const unusable = inputProblem(input);
+  if (unusable !== null) return { ask: false, reason: 'invalid_input', detail: unusable };
+  const problem = intentProblem(input.intent, false);
+  if (problem !== null) return { ask: false, reason: 'invalid_intent', detail: problem };
   const { currency, mustHave } = input.intent;
   const fixed = new Set(mustHave.map((m) => attributeKey(m.attribute)));
   const fixedValues = new Set(mustHave.map((m) => compactKey(m.value)).filter((v) => v !== ''));
-  const setApart = new Set(
-    input.result.apart
-      .filter((r) => r.exclusions.includes('outlier') || r.apart === 'invalid_listing')
-      .map((r) => r.listingId),
-  );
-  const byAttribute = new Map<string, Map<string, ValueGroup>>();
-  for (const l of input.listings) {
+  const { result } = input;
+  const rows = [...result.groups.exact, ...result.groups.substitute, ...result.groups.used];
+  // Only listings the ranked result placed and found valid: one it left out (no usable id) or set
+  // apart as invalid is never read further, so nothing a single listing holds can throw here.
+  const placed = new Set(rows.map((r) => r.listingId));
+  const outliers = new Set<number>();
+  for (const r of result.apart) {
+    if (r.apart === 'invalid_listing') continue;
+    placed.add(r.listingId);
+    if (r.exclusions.includes('outlier')) outliers.add(r.listingId);
+  }
+  const membersByAttribute = new Map<string, Map<string, Member[]>>();
+  // The valid listings `rankResult` placed, the same objects it read: a malformed listing it left
+  // out for sharing a valid one's id never passes for it here.
+  for (const l of placement(input.listings).valid) {
+    if (!placed.has(l.listingId)) continue;
     const o = l.observation;
     const relation = l.verdict?.relation;
-    if (setApart.has(l.listingId)) continue;
     if (relation !== 'exact' && relation !== 'variant') continue;
     if (l.channel !== 'retail' || (l.condition !== 'new' && l.condition !== 'unknown')) continue;
     if (l.trustTier === 'blocked' || o === null || o.availability === 'out') continue;
@@ -208,21 +314,33 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
       const held = values.get(attribute);
       if (held === undefined || value < held) values.set(attribute, value);
     }
+    const outlier = outliers.has(l.listingId);
     for (const [attribute, value] of values) {
-      const groups = byAttribute.get(attribute) ?? new Map<string, ValueGroup>();
-      byAttribute.set(attribute, groups);
+      const groups = membersByAttribute.get(attribute) ?? new Map<string, Member[]>();
+      membersByAttribute.set(attribute, groups);
       const key = compactKey(value);
-      const group = groups.get(key) ?? { key, label: value, prices: [], listingIds: [] };
-      groups.set(key, group);
-      if (value < group.label) group.label = value;
-      group.prices.push(o.effective);
-      group.listingIds.push(l.listingId);
+      const members = groups.get(key) ?? [];
+      groups.set(key, members);
+      members.push({
+        value,
+        price: o.effective,
+        listingId: l.listingId,
+        outlier,
+      });
     }
+  }
+  const byAttribute = new Map<string, Map<string, ValueGroup>>();
+  for (const [attribute, members] of membersByAttribute) {
+    const groups = valueGroups(members);
+    if (groups.size > 0) byAttribute.set(attribute, groups);
   }
   // A must-have's value in an attribute fixes it, whatever its name.
   for (const [attribute, groups] of byAttribute) {
     if ([...groups.keys()].some((k) => fixedValues.has(k))) byAttribute.delete(attribute);
   }
+  // Quadratic in the distinct attribute names (about 5 s at 4,000 names, PR 70's third review);
+  // it stays, as a run's candidates state tens of names, and it goes with the name grouping once
+  // the matcher exports its option identity.
   const ambiguous = new Set<string>();
   const attributes = [...byAttribute.keys()];
   for (const a of attributes) {
@@ -264,17 +382,21 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
         : 'no_open_split';
     return { ask: false, reason };
   }
-  const options = [...(byAttribute.get(best.attribute)?.values() ?? [])]
+  const named = [...(byAttribute.get(best.attribute)?.values() ?? [])]
     .map((g) => ({ g, twice: twiceMedian(g.prices) }))
     .sort((a, b) =>
       a.twice !== b.twice ? (a.twice < b.twice ? -1 : 1) : a.g.key < b.g.key ? -1 : 1,
-    )
-    .map(({ g, twice }) => ({
-      key: g.key,
-      label: g.label,
-      median: { amountMinor: medianHalfUp(twice), currency },
-      listingIds: [...g.listingIds].sort((a, b) => a - b),
-    }));
+    );
+  const cheapest = named[0]?.twice ?? 0n;
+  const dearest = named.at(-1)?.twice ?? 0n;
+  if (dearest > BigInt(CLARIFY_MAX_STEP) * cheapest)
+    return { ask: false, reason: 'step_too_large' };
+  const options = named.map(({ g, twice }) => ({
+    key: g.key,
+    label: g.label,
+    median: { amountMinor: medianHalfUp(twice), currency },
+    listingIds: [...g.listingIds].sort((a, b) => a - b),
+  }));
   return {
     ask: true,
     chip: {

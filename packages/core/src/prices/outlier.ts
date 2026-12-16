@@ -79,6 +79,15 @@ export interface OutlierDecision {
   readonly reason: OutlierReason | null;
 }
 
+/**
+ * The share of the others' median under which a price is an outlier, in basis points, for a set
+ * of `listingCount` exact listings, the candidate included: 6000 (60%) with ≥4, 5000 (50%) with
+ * fewer.
+ */
+export function outlierThresholdBp(listingCount: number): OutlierRule['thresholdBp'] {
+  return listingCount >= 4 ? 6000 : 5000;
+}
+
 /** Checks a set of listings: one currency, condition and market, distinct ids, valid amounts. */
 function checkSet(listings: readonly ExactListingPrice[]): PricesResult<Money['currency']> {
   const first = listings[0];
@@ -133,7 +142,7 @@ function decideOne(
     listingCount: listings.length,
   };
   if (others.length === 0) return { ...base, outlier: false, rule: null, reason: null };
-  const thresholdBp = listings.length >= 4 ? 6000 : 5000;
+  const thresholdBp = outlierThresholdBp(listings.length);
   const twice = twiceMedian(others.map((l) => l.effective));
   const price = BigInt(candidate.effective);
   // price < thresholdBp / 10,000 × twice / 2  ⇔  price × 20,000 < thresholdBp × twice.
