@@ -7,6 +7,7 @@
 // reconnect, so a replay goes on from its last id.
 import type { CancelSearchResponse, SearchRunResponse } from '@agentic-dasher/shared';
 import type { Worded } from '../strings.ts';
+import { ENDED } from './board.ts';
 import type { LiveState } from './live.ts';
 
 export const ERRORS_BEFORE_GIVING_UP = 5;
@@ -104,6 +105,23 @@ export function cancelSent(r: Reads): Reads {
 export function cancelAnswered(r: Reads, n: number, res: CancelSearchResponse): Reads {
   if (n <= r.applied) return r;
   return { ...r, applied: n, run: afterCancel(r.run, res) };
+}
+
+/**
+ * Whether to read the run again once the cancel has answered (P2-7a-f2), from what the board knows
+ * then: the cancel was sent unfollowed; the stream has stopped on `end` or a refused message by
+ * now (the live ref, not the render that sent it); or the answer says the run has ended (the
+ * stream may have stopped just before the click, and its own read lost to the cancel's number).
+ * A run the cancel left going is not read: its stream brings `end`, and the read at `end`.
+ */
+export function readAfterCancel(b: {
+  followedWhenSent: boolean;
+  live: LiveState;
+  res: CancelSearchResponse;
+}): boolean {
+  if (!b.followedWhenSent || b.live.end !== null || b.live.broken !== null) return true;
+  const status = b.res.status ?? null;
+  return status !== null && ENDED.has(status);
 }
 
 /** The run as the cancel's answer leaves it: its status, when the server gave one. */

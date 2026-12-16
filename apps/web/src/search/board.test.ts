@@ -716,3 +716,30 @@ describe('fix round 1', () => {
     );
   });
 });
+
+describe('the section line (P2-7a-f2)', () => {
+  const sectionOf = (section: string | null) =>
+    board({ run: run({ exact: [row(1, 39_999, { section })] }) }).groups[0]?.rows[0]?.section;
+
+  it('shows no section line for a row in the ranked section: it is the list itself', () => {
+    expect(sectionOf('ranked')).toBeNull();
+    expect(sectionOf(null)).toBeNull();
+  });
+
+  it('words out of stock and unpriced', () => {
+    expect(sectionOf('out_of_stock')).toEqual({ text: 'Out of stock', code: null });
+    expect(sectionOf('unpriced')).toEqual({ text: 'No verified price', code: null });
+  });
+
+  it('keeps the unknown sentence with its code for any other section', () => {
+    expect(sectionOf('sideways')).toEqual({
+      text: 'In a part of the list this screen cannot name',
+      code: 'sideways',
+    });
+  });
+
+  it('agrees with a live row, which has no section line', () => {
+    const found = board({ live: live([candidate(1, 's1.example.ca', 39_999)], null) });
+    expect(found.found[0]?.section).toBeNull();
+  });
+});

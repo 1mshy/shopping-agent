@@ -20,6 +20,7 @@ import {
   NO_ERRORS,
   NO_READS,
   type Reads,
+  readAfterCancel,
   readAnswered,
 } from '../../search/follow.ts';
 import { applyMessage, EMPTY_LIVE, type LiveState } from '../../search/live.ts';
@@ -72,15 +73,13 @@ function useSearchRun(id: number) {
   }, [commitReads]);
 
   /**
-   * The cancel's answer: its status is applied only if no later read has been. When the stream
-   * has stopped on `end` or a refused message by now (read from the ref, not the render that sent
-   * the cancel), the run is read again so a read newer than the cancel comes.
+   * The cancel's answer: its status is applied only if no later read has been; whether to read
+   * the run again is search/follow.ts's `readAfterCancel`, given the live ref at answer time.
    */
   const cancelled = useCallback(
     (n: number, res: CancelSearchResponse, followedWhenSent: boolean) => {
       commitReads(cancelAnswered(readsRef.current, n, res));
-      const live = liveRef.current;
-      if (!followedWhenSent || live.end !== null || live.broken !== null) void readRun();
+      if (readAfterCancel({ followedWhenSent, live: liveRef.current, res })) void readRun();
     },
     [commitReads, readRun],
   );

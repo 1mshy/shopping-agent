@@ -30,6 +30,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-16 · Results board follow-ups, second round (P2-7a-f2, open)
+
+- **Fixed (the orchestrator's rulings):** a row in the stored result's `ranked` section showed "In a part of the list this screen cannot name (code: ranked)" on every ordinary row (since PR 78); it now has no section line, as a live row has none, while out of stock and unpriced keep their words and any other code keeps the unknown sentence with its code. Whether to read the run again after a cancel answers is a tested function in `search/follow.ts` (`readAfterCancel`): when the cancel was sent unfollowed, when the stream has stopped on `end` or a refused message by then, and now also when the answer says the run has ended (the statuses the board already counts as ended), which closes the gap of a stream stopped just before the click.
+
 ### 2026-12-16 · Follow-ups of PRs 75 and 76 (P2-F5, open)
 
 - **Spec moved with P2-F5 (S§5.6 events paragraph, S§5.7 "Endpoint service"; the orchestrator's rulings, open to the owner):** a closed stream whose response has not finished a minute later has its connection destroyed; the stream's waits read a monotonic clock; a client that takes something between two heartbeats is not dropped; the probe part of a response keeps the code's own words for a figure's source, the failure reason and a difference's field (not the key itself) and scrubs every other string, step names included; the chip decides once, over the options a refine can take (`not_refinable` when none of the attribute's could be, `options_too_long` when fewer than two can, else the spread and step of those); a run nobody here holds, with no `end` and nothing written for 80 s, is a 204 at open.
