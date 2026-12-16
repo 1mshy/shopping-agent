@@ -299,6 +299,8 @@ describe('A-3: a conflicting answer beside the tool call', () => {
       [text('My verdict: {"match": false}')],
       [text('```json\n{"match": false}\n```')],
       [text('Verdict: '), text('{"match": false}')],
+      // Each part on its own: the joined text reads as no value, the first part does.
+      [text('{"match": false}'), text('Done.')],
       [text('{"match": true, "match": true}')],
     ]) {
       const reply = fakeReply([...parts, toolCall('1', 'x', '{"match":true}')]);

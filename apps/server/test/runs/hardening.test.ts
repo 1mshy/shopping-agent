@@ -107,6 +107,24 @@ describe('B-2: briefly inside a transaction it did not open', () => {
     expect(t.db.orm.get<{ timeout: number }>(sql`pragma busy_timeout`)?.timeout).toBe(5000);
   });
 
+  it('where the connection says it is in one: refused before anything is sent to it', () => {
+    const t = temp();
+    t.db.exec('BEGIN');
+    const sent: string[] = [];
+    const logged: Database = {
+      ...t.db,
+      orm: t.db.orm,
+      exec: (text) => {
+        sent.push(text);
+        t.db.exec(text);
+      },
+    };
+    expect(() => briefly(logged, () => 1)).toThrow(NestedTransactionError);
+    expect(sent).toEqual([]);
+    expect(inTransaction(t.db)).toBe(true);
+    t.db.exec('ROLLBACK');
+  });
+
   it('where the connection cannot say whether it is in a transaction: no ROLLBACK after the BEGIN fails', () => {
     const t = temp();
     t.db.exec('CREATE TABLE zz (x)');
