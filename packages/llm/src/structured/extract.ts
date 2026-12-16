@@ -16,14 +16,20 @@
 // prose without a bracket, so beside prose nothing bracketed can be trusted. An inert group
 // (rule R) is `[`, 1 to 40 characters on one line holding at least one letter and none of
 // `[ ] { } " ' : ,`, then `]`, its content not `true`, `false`, `null`, `none` or `nan` in any
-// case: a title (`Cable [2m]`), a markdown link, a checked box. Curly braces in prose are never
-// inert.
+// case: a title (`Cable [2m]`), a markdown link, a checked box. A group that parses as JSON (an
+// exponent-form number such as `[1e5]`) is never inert. Curly braces in prose are never inert.
 // The limit that remains: a reply that gives its verdict in prose and then ends with a JSON draft
 // or example cannot be told from an answer. The instruction asks for the JSON value alone, and a
 // prompt must not invite prose.
 // "One JSON value" is a span JSON.parse accepts, within the size and depth bounds, in which no
 // numeric literal has more than 15 significant digits (a double holds 15 exactly; ask for ids and
-// amounts as strings), overflows or underflows, and no object gives a key twice.
+// amounts as strings), is an integer beyond 2^53 - 1 however written (`1e20`, or 15 digits and
+// zeros: a double past 2^53 is no longer the integer written), overflows or underflows, and no
+// object gives a key twice.
+//
+// Nothing here recurses over model-written structure: the depth checks (`depthWithin`,
+// `textDepthWithin`), `literalProblem` and `canonical` are loops over an explicit stack or the
+// text, so no reply, however deep, wide or long, can exhaust the call stack.
 export const EXTRACT_LIMITS = {
   /** Longer text is refused unread. */
   maxChars: 262_144,
@@ -55,10 +61,22 @@ const GROUP = /\[([^[\]{}"':,\r\n]{1,40})\]/g;
 const LETTER = /\p{L}/u;
 const LITERAL_WORD = /^(?:true|false|null|none|nan)$/i;
 
+/** Whether a bracket group parses as JSON (`[1e5]`, `[0e0]`): then it is never inert. */
+function parses(group: string): boolean {
+  try {
+    JSON.parse(group);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The text with each inert group (rule R) blanked out, the same length. */
 function maskInert(text: string): string {
   return text.replace(GROUP, (group, inner: string) =>
-    LETTER.test(inner) && !LITERAL_WORD.test(inner.trim()) ? ' '.repeat(group.length) : group,
+    LETTER.test(inner) && !LITERAL_WORD.test(inner.trim()) && !parses(group)
+      ? ' '.repeat(group.length)
+      : group,
   );
 }
 
@@ -75,8 +93,10 @@ export function scanString(text: string, start: number): number {
 const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
 
 /**
- * At most 15 significant digits (zeros at either end of the digits not counted), finite, and, if
- * not zero, not below the normal range (an underflow would read as 0 or lose digits).
+ * At most 15 significant digits (zeros at either end of the digits not counted), finite, at most
+ * 2^53 - 1 in magnitude (every double beyond it is an integer, and from 2^53 on not every integer
+ * is a double: `12345678901234500000` reads as 12345678901234499584), and, if not zero, not below
+ * the normal range (an underflow would read as 0 or lose digits).
  */
 function exactNumber(token: string): boolean {
   const digits = (token.replace('-', '').split(/[eE]/)[0] ?? '')
@@ -85,7 +105,10 @@ function exactNumber(token: string): boolean {
     .replace(/0+$/, '');
   const n = Math.abs(Number(token));
   return (
-    digits.length <= MAX_SIGNIFICANT && Number.isFinite(n) && (digits === '' || n >= MIN_NORMAL)
+    digits.length <= MAX_SIGNIFICANT &&
+    Number.isFinite(n) &&
+    n <= Number.MAX_SAFE_INTEGER &&
+    (digits === '' || n >= MIN_NORMAL)
   );
 }
 
@@ -122,6 +145,29 @@ export function literalProblem(json: string): 'inexact_number' | 'duplicate_key'
   return null;
 }
 
+/**
+ * Whether JSON text nests no deeper than `max` (`[[1]]` is 2 deep), read as text, without parsing
+ * or recursion: for text no recursive walk may touch until it is known to be shallow enough.
+ * Strings are skipped, so a bracket inside one does not count.
+ */
+export function textDepthWithin(json: string, max: number): boolean {
+  let depth = 0;
+  for (let i = 0; i < json.length; i++) {
+    const ch = json[i];
+    if (ch === '"') {
+      const end = scanString(json, i);
+      if (end === -1) return true;
+      i = end - 1;
+    } else if (ch === '{' || ch === '[') {
+      depth += 1;
+      if (depth > max) return false;
+    } else if (ch === '}' || ch === ']') {
+      depth -= 1;
+    }
+  }
+  return true;
+}
+
 /** Whether a parsed value nests no deeper than `max`, checked without recursion. */
 export function depthWithin(value: unknown, max: number): boolean {
   const stack: [unknown, number][] = [[value, 0]];
@@ -137,14 +183,44 @@ export function depthWithin(value: unknown, max: number): boolean {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** JSON with object keys sorted, so two values compare alike whatever their key order. */
+type Emit = { readonly text: string } | { readonly value: unknown };
+
+/**
+ * JSON with object keys sorted, so two values compare alike whatever their key order. A loop over
+ * an explicit stack, not a recursion: no value, however deep, can exhaust the call stack.
+ */
 export function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
-  if (isRecord(v)) {
-    const keys = Object.keys(v).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
+  const out: string[] = [];
+  const stack: Emit[] = [{ value: v }];
+  for (let task = stack.pop(); task !== undefined; task = stack.pop()) {
+    if ('text' in task) {
+      out.push(task.text);
+      continue;
+    }
+    const x = task.value;
+    const next: Emit[] = [];
+    if (Array.isArray(x)) {
+      out.push('[');
+      x.forEach((element, i) => {
+        if (i > 0) next.push({ text: ',' });
+        next.push({ value: element });
+      });
+      next.push({ text: ']' });
+    } else if (isRecord(x)) {
+      out.push('{');
+      Object.keys(x)
+        .sort()
+        .forEach((k, i) => {
+          next.push({ text: `${i > 0 ? ',' : ''}${JSON.stringify(k)}:` });
+          next.push({ value: x[k] });
+        });
+      next.push({ text: '}' });
+    } else {
+      out.push(JSON.stringify(x) ?? 'null');
+    }
+    for (let i = next.length - 1; i >= 0; i--) stack.push(next[i] as Emit);
   }
-  return JSON.stringify(v) ?? 'null';
+  return out.join('');
 }
 
 /** The span as one JSON value; null when JSON.parse refuses it. */

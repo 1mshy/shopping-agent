@@ -10,6 +10,7 @@
 // - A-4: a bracket group that parses as JSON is never inert prose.
 // - A-6: a batch of no ids makes no call.
 // - The reviewer's reading paths and batch cases, and the mutants that survived its run.
+import type { LlmWire } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -18,7 +19,6 @@ import {
   EXTRACT_LIMITS,
   exportSchema,
   extractJson,
-  type LlmWire,
   type Message,
   type StructuredCallRequest,
   salvageArray,

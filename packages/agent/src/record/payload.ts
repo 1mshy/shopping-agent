@@ -73,7 +73,11 @@ function scrubText(text: string, keys: readonly EndpointKey[]): string {
   return out;
 }
 
-/** Every string of a JSON value, object keys included, scrubbed of the keys. */
+/**
+ * Every string of a JSON value, object keys included, scrubbed of the keys. Each key of the copy
+ * is defined as an own data property, so a key named `__proto__` stays data (as JSON.parse made
+ * it), never a prototype.
+ */
 export function scrubJson(value: JsonValue, keys: readonly EndpointKey[]): JsonValue {
   if (keys.length === 0) return value;
   if (typeof value === 'string') return scrubText(value, keys);
@@ -81,7 +85,12 @@ export function scrubJson(value: JsonValue, keys: readonly EndpointKey[]): JsonV
   if (Array.isArray(value)) return value.map((v) => scrubJson(v, keys));
   const out: Record<string, JsonValue> = {};
   for (const [k, v] of Object.entries(value as Record<string, JsonValue>)) {
-    out[scrubText(k, keys)] = scrubJson(v, keys);
+    Object.defineProperty(out, scrubText(k, keys), {
+      value: scrubJson(v, keys),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }

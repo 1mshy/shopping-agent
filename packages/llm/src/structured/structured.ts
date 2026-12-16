@@ -4,7 +4,11 @@
 // repair included, goes through the caller's function, so the run's budgets gate it (S§2.6), and it
 // does no money arithmetic. What it returns is what the model answered, or nothing: a value that
 // passed the zod schema and is the one answer the reply held by the extractor's rules (extract.ts),
-// never a part of a broken one, one of several, or a batch item two answers disagree on.
+// never a part of a broken one, one of several, or a batch item two answers disagree on. On a tool
+// rung the reply holds one answer only when it calls no other tool and its text reads as no other
+// JSON value. It never throws on what a model wrote: every bound on model-written structure (size,
+// depth) is checked before anything recursive (zod, a deep comparison) touches it, and what does
+// touch it is a loop or bounded by that check (extract.ts, batch.ts).
 import { isDeepStrictEqual } from 'node:util';
 import type { EndpointCapabilities, LlmWire } from '@agentic-dasher/shared';
 import { z } from 'zod';
@@ -37,6 +41,7 @@ import {
   type ExtractFailure,
   extractJson,
   literalProblem,
+  textDepthWithin,
 } from './extract.ts';
 import { chooseRung, type LadderRung } from './rung.ts';
 import { exportSchema, type RelaxedKeyword, type SentSchema, unwrap } from './schema.ts';
@@ -88,8 +93,9 @@ export interface StructuredBatchRequest<S extends z.ZodType, E> extends Ask<E> {
 
 /**
  * What made a reply unusable (`invalid`): no answer, no JSON value (or a number past 15
- * significant digits), not one JSON value alone (or a key given twice, or tool calls that differ),
- * a zod failure, or a batch short of ids.
+ * significant digits or 2^53), not one JSON value alone (or a key given twice, tool calls that
+ * differ, a call to another tool, or text giving another value beside the call), a zod failure, or
+ * a batch short of ids.
  */
 export type InvalidProblem = 'no_value' | 'not_json' | 'ambiguous' | 'schema' | 'batch';
 
@@ -179,7 +185,7 @@ const PROBLEM: { readonly [K in ExtractFailure]: readonly [InvalidProblem, strin
   ambiguous: ['ambiguous', 'the reply is not one JSON value alone'],
   inexact_number: [
     'not_json',
-    'it holds a number with more than 15 significant digits; write such numbers (ids, amounts) as strings',
+    'it holds a number with more than 15 significant digits, or an integer beyond 2^53; write such numbers (ids, amounts) as strings',
   ],
   duplicate_key: ['ambiguous', 'an object in it gives the same key twice'],
 };
@@ -189,15 +195,51 @@ const missOf = (reason: ExtractFailure): Read => {
   return { ok: false, problem, description };
 };
 
+/** What a text part beside a tool call can be: it reads as a JSON value, or as none. */
+const UNREADABLE_VALUE: ReadonlySet<ExtractFailure> = new Set([
+  'too_large',
+  'too_deep',
+  'inexact_number',
+  'duplicate_key',
+]);
+
+/**
+ * Whether the reply's text, beside a tool call whose arguments are `args` (canonical), gives another
+ * answer: a text part, or the parts joined, from which the extractor's three rules read a JSON value
+ * that is not alike to the arguments, or one that parses but that the number, key or depth rule
+ * refuses (or too long to read), so that likeness cannot be told. Plain prose reads as no value.
+ */
+function textConflicts(reply: WireReply, args: string): boolean {
+  const texts = reply.content.flatMap((p) => (p.type === 'text' ? [p.text] : []));
+  const candidates = texts.length > 1 ? [...texts, texts.join('')] : texts;
+  return candidates.some((t) => {
+    const found = extractJson(t, { preamble: true });
+    return found.ok ? canonical(found.value) !== args : UNREADABLE_VALUE.has(found.reason);
+  });
+}
+
 function readValue(reply: WireReply, rung: LadderRung, name: string, sent: SentSchema): Read {
   if (rung.rung !== 'tool') {
     const found = extractJson(textOf(reply.content), { preamble: sent.preamble });
     return found.ok ? { ok: true, value: found.value } : missOf(found.reason);
   }
-  const calls = toolCallsOf(reply.content).filter((c) => c.name === name);
+  const all = toolCallsOf(reply.content);
+  const calls = all.filter((c) => c.name === name);
   const [first] = calls;
   if (first === undefined) {
     return { ok: false, problem: 'no_value', description: `no call to the tool ${name} was made` };
+  }
+  // The bounds first, on the raw text and then iteratively on the parsed value, before anything
+  // recursive (zod, a deep comparison) touches what the model wrote.
+  if (
+    calls.some(
+      (c) =>
+        c.rawArguments.length > EXTRACT_LIMITS.maxChars ||
+        !textDepthWithin(c.rawArguments, EXTRACT_LIMITS.maxDepth) ||
+        (c.argumentsParsed && !depthWithin(c.arguments, EXTRACT_LIMITS.maxDepth)),
+    )
+  ) {
+    return { ok: false, problem: 'not_json', description: 'the arguments are too large or deep' };
   }
   const args = calls.map((c) => (c.argumentsParsed ? canonical(c.arguments) : null));
   if (!first.argumentsParsed || args.includes(null)) {
@@ -207,15 +249,17 @@ function readValue(reply: WireReply, rung: LadderRung, name: string, sent: SentS
     const description = `the tool ${name} was called ${calls.length} times with different arguments`;
     return { ok: false, problem: 'ambiguous', description };
   }
-  if (
-    calls.some((c) => c.rawArguments.length > EXTRACT_LIMITS.maxChars) ||
-    !depthWithin(first.arguments, EXTRACT_LIMITS.maxDepth)
-  ) {
-    return { ok: false, problem: 'not_json', description: 'the arguments are too large or deep' };
-  }
   for (const c of calls) {
     const problem = literalProblem(c.rawArguments);
     if (problem !== null) return missOf(problem);
+  }
+  if (all.length > calls.length) {
+    const description = `the reply also calls a tool other than ${name}`;
+    return { ok: false, problem: 'ambiguous', description };
+  }
+  if (textConflicts(reply, args[0] as string)) {
+    const description = `the reply's text gives a JSON value other than the arguments of ${name}`;
+    return { ok: false, problem: 'ambiguous', description };
   }
   return { ok: true, value: first.arguments };
 }
@@ -421,6 +465,30 @@ function merge<T>(
   return { items, missingIds, conflicts };
 }
 
+/** A batch of no ids: complete and empty, with no call made (the name is checked as for any ask). */
+function emptyBatch<S extends z.ZodType, E>(
+  request: StructuredBatchRequest<S, E>,
+): StructuredBatchResult<z.output<S>, E> {
+  if (!NAME.test(request.name)) {
+    throw new RangeError(
+      `a structured-output name is 1-64 of A-Za-z0-9_- (${clip(request.name, 80)})`,
+    );
+  }
+  const rung = chooseRung(request.wire, request.capabilities);
+  const exported = exportSchema(z.array(request.batch.item), { strict: rung.strict, wrap: true });
+  return {
+    rung,
+    repaired: false,
+    usage: [],
+    relaxed: exported.ok ? exported.sent.relaxed : [],
+    items: [],
+    complete: true,
+    missingIds: [],
+    issues: [],
+    miss: null,
+  };
+}
+
 /**
  * Asks for one item of `batch.item` per id in `batch.ids` (asked for as `{"items": […]}`, the bare
  * array taken too). The repair is spent on a wrong count, and asks only for the ids still needed
@@ -429,7 +497,7 @@ function merge<T>(
  * answer an item for an id asked for again is judged as in the first; an item for an id that
  * already stands is ignored when alike and withdraws both when it differs; an unknown id is dropped
  * and reported. A cut answer gives its complete items (`salvageArray`). The ladder does not loop:
- * missing ids are the caller's to ask again.
+ * missing ids are the caller's to ask again. A batch of no ids is complete at once, with no call.
  */
 export async function askStructuredBatch<S extends z.ZodType, E>(
   request: StructuredBatchRequest<S, E>,
@@ -437,6 +505,7 @@ export async function askStructuredBatch<S extends z.ZodType, E>(
   const { batch } = request;
   const n = batch.ids.length;
   assertBatchIds(batch.ids);
+  if (n === 0) return emptyBatch(request);
   const names = schemaNames(batch.item);
   let first: BatchCheck<z.output<S>> | undefined;
   const ran = await climb<BatchCheck<z.output<S>>, E>(

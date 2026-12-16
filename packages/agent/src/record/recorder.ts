@@ -10,18 +10,31 @@
 // - each `model_call` and `tool_call` (a step's end): the step, with the run's totals so far
 //   (what the ended steps add up to under the harness's own rule, `runSums`), in one write, in the
 //   order the steps end;
-// - `run_ended`: the final status, end time and totals.
+// - `run_ended`: the final status, end time and totals, from the harness's own end event.
 //
 // A store never throws into the run. A write that did not get the store's lock in time
-// (RunStoreBusyError) is kept, in order, and tried again with the next event; at the run's end what
-// still waits is tried again every RECORDER_END_RETRY_MS on an unref'd timer, up to
-// RECORDER_END_RETRIES times (30 s), while the store's heartbeat goes on. At most
+// (RunStoreBusyError) is kept, in order, and tried again with the next event. At most
 // RECORDER_QUEUE_MAX_STEPS steps and RECORDER_QUEUE_MAX_BYTES of their payloads wait (besides the
-// run row and the end). Any other error, more waiting than that, or writes still waiting once the
-// end's retries are spent: the recorder reports it once through `onStoreError` (as the harness reports a failing breaker once,
-// `breaker_unavailable`), tells the store to let the run go (`release`), and writes nothing more
-// for that run, so what is stored is always a consistent prefix of the run (its steps and their
-// totals). The run goes on.
+// run row and the end).
+//
+// Giving up on steps never gives up on the run's own row. A step write that fails with any other
+// error, or a step that would make the queue longer than its bounds, stops the steps: the steps
+// already stored are a consistent prefix of the run, the ones that waited are still written in
+// order (unless the failure was a write's own), and every later step is counted, not stored. The
+// recorder still sees every event, so at the run's end it writes the run row (inserting it then if
+// it was never written) with the run's real status and totals, and the count of steps not stored
+// with the first store error's code (`RunEnd.stepsNotRecorded`), so such a row is recognisable
+// alone. What still waits at the end is tried again every RECORDER_END_RETRY_MS on an unref'd
+// timer, up to RECORDER_END_RETRIES times (30 s), while the store's heartbeat goes on; an end
+// still busy after that goes to a small process-wide list (`PendingRunEnds`, at most
+// RECORDER_PENDING_ENDS_MAX; the steps that waited are given up then), which the hourly
+// run-records job writes before it trims and repairs. Only an end that fails with an error that is
+// not a busy lock, or that a full list drops, is given up: the store is told to let the run go
+// (`release`), and the repair closes it. A total is never a partial sum shown as the run's total:
+// the row ends with the harness's own totals, or the repair sets them to unknown.
+//
+// `onStoreError` hears each give-up once: when the steps stop, and when the end is given up (at
+// most two reports for a run). The run goes on.
 import type { EndpointKey, JsonValue } from '@agentic-dasher/llm';
 import type { BudgetKind } from '@agentic-dasher/shared';
 import { NULL_USAGE, runSums } from '../run/budget.ts';
@@ -35,25 +48,108 @@ import {
   type RunProgress,
   type RunStore,
   RunStoreBusyError,
+  type StepsNotRecorded,
 } from './store.ts';
 
 export type RecorderOperation = 'insert_run' | 'insert_step' | 'end_run';
 
-/** Steps that may wait for the store's lock before the recorder gives the run up. */
+/** Steps that may wait for the store's lock; beyond, the recorder stops queueing steps. */
 export const RECORDER_QUEUE_MAX_STEPS = 64;
 /** The UTF-8 size of the step payloads that may wait for the store's lock: 8 MiB. */
 export const RECORDER_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
 /** At the run's end, writes the store was too busy for are tried again this often... */
 export const RECORDER_END_RETRY_MS = 1000;
-/** ...this many times (30 s in all) before the recorder gives the run up. */
+/** ...this many times (30 s in all) before the end goes to the pending list. */
 export const RECORDER_END_RETRIES = 30;
+/** The most run ends a pending list holds; beyond, the oldest is dropped and reported. */
+export const RECORDER_PENDING_ENDS_MAX = 50;
+/**
+ * The shortest secret a recorder takes. A shorter key is scrubbed only whole and would blank every
+ * ordinary word it spells (`the`); the endpoint service refuses such keys on save.
+ */
+export const RECORDER_MIN_SECRET_LENGTH = 8;
 
-/** The one failure a recorder reports: what it was doing, the run's id when it had one, the error. */
+/** A failure a recorder reports: what it was doing, the run's id when it had one, the error. */
 export interface RecorderFailure {
   readonly operation: RecorderOperation;
   readonly runId: number | null;
   readonly error: unknown;
 }
+
+/** A run's end waiting on a pending list. */
+export interface PendingRunEnd {
+  /**
+   * Tries the end's write once: `written`; `waiting` while the store is still busy; `given_up`
+   * after an error that is not a busy lock (its recorder reports that and releases the run).
+   * Never throws.
+   */
+  attempt(): 'written' | 'waiting' | 'given_up';
+  /** Dropped from a full list: its recorder reports it and releases the run. Never throws. */
+  drop(): void;
+}
+
+/**
+ * Run ends that their recorders could not write within RECORDER_END_RETRIES (the store's lock was
+ * held throughout), kept for the run-records job, which writes them (`writeAll`) at the start of
+ * every pass, before it trims and repairs. At most `max` wait; adding one more drops the oldest.
+ * Process-wide by default (PENDING_RUN_ENDS), so a list outlives the recorders that fill it; it
+ * does not outlive the process, and a run whose end it held is then closed by the repair once its
+ * lease runs out.
+ */
+export class PendingRunEnds {
+  readonly #max: number;
+  #ends: PendingRunEnd[] = [];
+
+  constructor(max: number = RECORDER_PENDING_ENDS_MAX) {
+    if (!(Number.isSafeInteger(max) && max >= 1)) {
+      throw new RangeError(`a pending list holds at least one end, not ${max}`);
+    }
+    this.#max = max;
+  }
+
+  get size(): number {
+    return this.#ends.length;
+  }
+
+  add(end: PendingRunEnd): void {
+    this.#ends.push(end);
+    while (this.#ends.length > this.#max) {
+      const oldest = this.#ends.shift();
+      try {
+        oldest?.drop();
+      } catch {
+        // A drop never throws; nothing of it may reach the caller.
+      }
+    }
+  }
+
+  /**
+   * Tries every end once, oldest first. `written`: the ends written; `waiting`: those whose store
+   * was still busy, kept in order. An end given up on another error is reported by its recorder
+   * and counted in neither. Never throws.
+   */
+  writeAll(): { readonly written: number; readonly waiting: number } {
+    const ends = this.#ends;
+    this.#ends = [];
+    const waiting: PendingRunEnd[] = [];
+    let written = 0;
+    for (const end of ends) {
+      let state: 'written' | 'waiting' | 'given_up';
+      try {
+        state = end.attempt();
+      } catch {
+        state = 'given_up';
+      }
+      if (state === 'written') written += 1;
+      else if (state === 'waiting') waiting.push(end);
+    }
+    this.#ends = [...waiting, ...this.#ends];
+    return { written, waiting: waiting.length };
+  }
+}
+
+/** The process's pending list: the default of every recorder and of the run-records job. */
+export const PENDING_RUN_ENDS = new PendingRunEnds();
 
 export interface RecorderOptions {
   readonly store: RunStore;
@@ -62,13 +158,19 @@ export interface RecorderOptions {
    * The keys of the endpoints the run calls, required so that no caller stores a key by forgetting
    * it. Every string stored is scrubbed of them: the harness scrubs failures and tool results
    * already; this also catches a reply or a tool call's arguments that echo a key. Write `[]` only
-   * for a run whose endpoints have no key (a keyless local server); a null entry is skipped, so an
-   * endpoint's `key` can be passed as it is.
+   * for a run whose endpoints have no key (a keyless local server); a null entry, or an empty key,
+   * is skipped, so an endpoint's `key` can be passed as it is. A key shorter than
+   * RECORDER_MIN_SECRET_LENGTH is refused (RangeError): a caller's error.
    */
   readonly secrets: readonly (EndpointKey | null)[];
   /** Default PAYLOAD_LIMIT_BYTES. */
   readonly payloadLimitBytes?: number;
-  /** Told once, when the recorder gives the run up; must not throw (a throw is ignored). */
+  /** Where an end the store was too busy for waits; default PENDING_RUN_ENDS. */
+  readonly pendingEnds?: PendingRunEnds;
+  /**
+   * Told when the recorder stops writing steps, and when it gives the run's end up (at most twice
+   * a run); must not throw (a throw is ignored).
+   */
   readonly onStoreError?: (failure: RecorderFailure) => void;
 }
 
@@ -85,11 +187,21 @@ type Pending =
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** A store error's code (`SQLITE_BUSY`, `SQLITE_FULL`), through its causes; else its name. */
+function codeOf(error: unknown): string {
+  for (let e: unknown = error; e instanceof Error; e = e.cause) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === 'string' && code !== '') return code.slice(0, 64);
+  }
+  return error instanceof Error && error.name !== '' ? error.name.slice(0, 64) : 'unknown';
+}
+
 export class RunRecorder {
   readonly #store: RunStore;
   readonly #profileId: number;
   readonly #keys: readonly EndpointKey[];
   readonly #limit: number;
+  readonly #pending: PendingRunEnds;
   readonly #onStoreError: ((failure: RecorderFailure) => void) | undefined;
   #started: RunStartedEvent | null = null;
   readonly #calls: ModelCallEvent[] = [];
@@ -98,38 +210,58 @@ export class RunRecorder {
   #endRetries = 0;
   #runId: number | null = null;
   #failure: RecorderFailure | null = null;
+  /** `run_ended` was seen: nothing after it is taken. */
   #ended = false;
+  /** The end was written, or given up: nothing more is written. */
+  #done = false;
+  #stepsSeen = 0;
+  #stepsStored = 0;
+  /** Steps are no longer queued: why (the first store error's code). */
+  #stepsOff: string | null = null;
+  /** The last busy answer the store gave. */
+  #lastBusy: unknown = null;
 
   constructor(options: RecorderOptions) {
     this.#store = options.store;
     this.#profileId = options.profileId;
-    this.#keys = options.secrets.filter((k): k is EndpointKey => k !== null);
+    const keys = options.secrets.filter((k): k is EndpointKey => k !== null);
+    for (const key of keys) {
+      // Only the length is read.
+      const length = key.reveal().length;
+      if (length > 0 && length < RECORDER_MIN_SECRET_LENGTH) {
+        throw new RangeError(
+          `a secret to scrub is at least ${RECORDER_MIN_SECRET_LENGTH} characters, not ${length}: a shorter one would blank ordinary words`,
+        );
+      }
+    }
+    this.#keys = keys;
     this.#limit = options.payloadLimitBytes ?? PAYLOAD_LIMIT_BYTES;
     boundPayload(null, this.#limit);
+    this.#pending = options.pendingEnds ?? PENDING_RUN_ENDS;
     this.#onStoreError = options.onStoreError;
   }
 
-  /** The run's id once its row is written; null before, or when that write failed. */
+  /** The run's id once its row is written; null before, or while that write has not succeeded. */
   get runId(): number | null {
     return this.#runId;
   }
 
-  /** Why the recorder gave the run up, after which nothing more was written; null while all is well. */
+  /** The first failure the recorder reported; null while all is well. */
   get failure(): RecorderFailure | null {
     return this.#failure;
   }
 
   /** The harness's `onEvent`. Never throws. */
   readonly onEvent = (event: RunEvent): void => {
-    if (this.#failure !== null || this.#ended) return;
+    if (this.#ended) return;
     try {
       this.#take(event);
     } catch (error) {
-      const operation = event.type === 'run_started' ? 'insert_run' : 'insert_step';
-      this.#giveUp(operation, error);
-      return;
+      // An event the recorder could not turn into a write: no more steps; the end still.
+      this.#stopSteps(event.type === 'run_started' ? 'insert_run' : 'insert_step', error, true);
     }
-    this.#flush(event.type === 'run_ended');
+    if (this.#ended) this.#flushEnd();
+    else if (this.#stepsOff === null) this.#flush();
   };
 
   /** Turns an event into the write it calls for, queued. */
@@ -145,8 +277,10 @@ export class RunRecorder {
         return;
       case 'model_call':
       case 'tool_call': {
+        this.#stepsSeen += 1;
         const started = this.#startedEvent();
         if (event.type === 'model_call') this.#calls.push(event);
+        if (this.#stepsOff !== null) return;
         const step = this.#step(started, event);
         const bytes = Buffer.byteLength(JSON.stringify(step.payload), 'utf8');
         this.#queue.push({
@@ -167,24 +301,21 @@ export class RunRecorder {
   }
 
   /**
-   * Writes what waits, in order, until it is all written or a write does not get the lock. At the
-   * run's end (`final`) a busy write is tried again on a timer (`#retryEnd`).
+   * While the run goes on: writes what waits, in order, until it is all written or a write does not
+   * get the lock; then holds the queue to its bounds.
    */
-  #flush(final: boolean): void {
-    if (this.#failure !== null) return;
+  #flush(): void {
     while (this.#queue.length > 0) {
       const next = this.#queue[0] as Pending;
+      if (next.operation === 'end_run') return;
       try {
         this.#write(next);
       } catch (error) {
         if (error instanceof RunStoreBusyError) {
-          if (!final) break;
-          if (this.#endRetries < RECORDER_END_RETRIES) {
-            this.#retryEnd();
-            return;
-          }
+          this.#lastBusy = error;
+          break;
         }
-        this.#giveUp(next.operation, error);
+        this.#stopSteps(next.operation, error, true);
         return;
       }
       this.#queue.shift();
@@ -192,34 +323,111 @@ export class RunRecorder {
     const steps = this.#queue.filter((p) => p.operation === 'insert_step');
     const bytes = steps.reduce((sum, p) => sum + (p.operation === 'insert_step' ? p.bytes : 0), 0);
     if (steps.length > RECORDER_QUEUE_MAX_STEPS || bytes > RECORDER_QUEUE_MAX_BYTES) {
+      // The newest step broke the bound: it is not kept, and no later step is queued.
+      if (this.#queue.at(-1)?.operation === 'insert_step') this.#queue.pop();
       const what =
         steps.length > RECORDER_QUEUE_MAX_STEPS
           ? `more than ${RECORDER_QUEUE_MAX_STEPS} steps`
           : 'more than 8 MiB of step payloads';
-      const error = new RunStoreBusyError(`RunRecorder: ${what} waited for the store's lock`);
-      this.#giveUp('insert_step', error);
+      const error = new RunStoreBusyError(
+        `RunRecorder: ${what} waited for the store's lock`,
+        this.#lastBusy === null ? undefined : { cause: this.#lastBusy },
+      );
+      this.#stopSteps('insert_step', error, false);
+    }
+  }
+
+  /**
+   * At the run's end: writes what waits, in order, the end last. A busy write is tried again on a
+   * timer (`#retryEnd`), then handed to the pending list; a step or run row that fails otherwise
+   * stops the steps and the end goes on; an end that fails otherwise is given up.
+   */
+  #flushEnd(): void {
+    while (!this.#done && this.#queue.length > 0) {
+      const next = this.#queue[0] as Pending;
+      try {
+        if (next.operation === 'end_run') this.#writeEnd(next.event);
+        else this.#write(next);
+      } catch (error) {
+        if (error instanceof RunStoreBusyError) {
+          this.#lastBusy = error;
+          if (this.#endRetries < RECORDER_END_RETRIES) this.#retryEnd();
+          else this.#handOff();
+          return;
+        }
+        if (next.operation === 'end_run') {
+          this.#giveUpEnd(error);
+          return;
+        }
+        // Drops what waits but the end, this write included: the loop goes on to the end.
+        this.#stopSteps(next.operation, error, true);
+        continue;
+      }
+      this.#queue.shift();
+      if (next.operation === 'end_run') this.#done = true;
     }
   }
 
   /** Tries what waits at the run's end again in RECORDER_END_RETRY_MS, on a timer that never holds the process open. */
   #retryEnd(): void {
     this.#endRetries += 1;
-    const timer = setTimeout(() => this.#flush(true), RECORDER_END_RETRY_MS);
+    const timer = setTimeout(() => this.#flushEnd(), RECORDER_END_RETRY_MS);
     (timer as { unref?: () => void }).unref?.();
   }
 
-  #write(pending: Pending): void {
+  /** The end is still busy after its retries: the steps that waited are given up, the end waits on the list. */
+  #handOff(): void {
+    if (this.#queue.some((p) => p.operation === 'insert_step')) {
+      this.#stopSteps('insert_step', this.#lastBusy, true);
+    } else {
+      this.#queue = this.#queue.filter((p) => p.operation === 'end_run');
+    }
+    const end = this.#queue[0];
+    if (end?.operation !== 'end_run') return;
+    this.#pending.add({
+      attempt: () => {
+        if (this.#done) return 'given_up';
+        try {
+          this.#writeEnd(end.event);
+        } catch (error) {
+          if (error instanceof RunStoreBusyError) {
+            this.#lastBusy = error;
+            return 'waiting';
+          }
+          this.#giveUpEnd(error);
+          return 'given_up';
+        }
+        this.#queue = [];
+        this.#done = true;
+        return 'written';
+      },
+      drop: () => {
+        if (this.#done) return;
+        const error = new RunStoreBusyError(
+          `RunRecorder: the run's end waited for the store's lock past ${RECORDER_PENDING_ENDS_MAX} others, and was dropped`,
+          this.#lastBusy === null ? undefined : { cause: this.#lastBusy },
+        );
+        this.#giveUpEnd(error);
+      },
+    });
+  }
+
+  #write(pending: Exclude<Pending, { operation: 'end_run' }>): void {
     if (pending.operation === 'insert_run') {
       this.#runId = this.#store.insertRun(pending.run);
       return;
     }
     const runId = this.#runId;
-    if (runId === null) throw new Error('RunRecorder: a step or end came before the run started');
-    if (pending.operation === 'insert_step') {
-      this.#store.insertStep(runId, pending.step, pending.progress);
-      return;
-    }
-    this.#store.endRun(runId, this.#end(this.#startedEvent(), pending.event, runId));
+    if (runId === null) throw new Error('RunRecorder: a step came before the run started');
+    this.#store.insertStep(runId, pending.step, pending.progress);
+    this.#stepsStored += 1;
+  }
+
+  /** The run's end: its row first if it was never written, then the end with the real totals. */
+  #writeEnd(event: RunEndedEvent): void {
+    const started = this.#startedEvent();
+    if (this.#runId === null) this.#runId = this.#store.insertRun(this.#newRun(started));
+    this.#store.endRun(this.#runId, this.#end(started, event, this.#runId));
   }
 
   #startedEvent(): RunStartedEvent {
@@ -236,7 +444,7 @@ export class RunRecorder {
 
   #newRun(started: RunStartedEvent): NewRun {
     const { id: _, ...run } = foldRun([started], this.#ids(1)).record;
-    return { ...run, ...this.#progress(started) };
+    return { ...run, ...this.#progressBefore() };
   }
 
   #step(started: RunStartedEvent, event: RunEvent): NewStep {
@@ -248,14 +456,17 @@ export class RunRecorder {
     return { ...clean, payload: payload as NewStep['payload'] };
   }
 
+  /** The totals of a run no step of which has ended: unknown (cost `none`, usage null). */
+  #progressBefore(): RunProgress {
+    return { turns: 0, budgetHits: [...this.#hits], cost: { source: 'none' }, ...NULL_USAGE };
+  }
+
   /**
    * The run's totals over the model calls ended so far, summed as the run sums them; unknown (cost
    * `none`, usage null) before the first has ended.
    */
   #progress(started: RunStartedEvent): RunProgress {
-    if (this.#calls.length === 0) {
-      return { turns: 0, budgetHits: [...this.#hits], cost: { source: 'none' }, ...NULL_USAGE };
-    }
+    if (this.#calls.length === 0) return this.#progressBefore();
     const sums = runSums(this.#calls, started.budget.maxSpend, this.#hits);
     return {
       turns: sums.turns,
@@ -267,6 +478,9 @@ export class RunRecorder {
 
   #end(started: RunStartedEvent, event: RunEndedEvent, runId: number): RunEnd {
     const record = foldRun([started, event], this.#ids(runId)).record;
+    const missing = this.#stepsSeen - this.#stepsStored;
+    const notRecorded: StepsNotRecorded | null =
+      missing > 0 ? { count: missing, error: this.#stepsOff ?? codeOf(this.#lastBusy) } : null;
     return {
       status: event.status,
       endedAt: iso(event.at),
@@ -278,12 +492,25 @@ export class RunRecorder {
       'gen_ai.usage.cache_write.input_tokens': record['gen_ai.usage.cache_write.input_tokens'],
       'gen_ai.usage.output_tokens': record['gen_ai.usage.output_tokens'],
       'gen_ai.usage.reasoning.output_tokens': record['gen_ai.usage.reasoning.output_tokens'],
+      ...(notRecorded === null ? {} : { stepsNotRecorded: notRecorded }),
     };
   }
 
-  #giveUp(operation: RecorderOperation, error: unknown): void {
-    const failure: RecorderFailure = { operation, runId: this.#runId, error };
-    this.#failure = failure;
+  /**
+   * No more steps are queued: reported once, with the first error's code kept for the run row.
+   * `drop`: what waits is dropped too, but the end (the failure was a write's own, so nothing after
+   * it may be written; a run row not written is inserted with the end).
+   */
+  #stopSteps(operation: RecorderOperation, error: unknown, drop: boolean): void {
+    if (drop) this.#queue = this.#queue.filter((p) => p.operation === 'end_run');
+    if (this.#stepsOff !== null) return;
+    this.#stepsOff = codeOf(error);
+    this.#report({ operation, runId: this.#runId, error });
+  }
+
+  /** The end cannot be written: reported, and the store lets the run go (the repair closes it). */
+  #giveUpEnd(error: unknown): void {
+    this.#done = true;
     this.#queue = [];
     if (this.#runId !== null) {
       try {
@@ -292,6 +519,11 @@ export class RunRecorder {
         // The store is failing; the run is closed later all the same (store.ts).
       }
     }
+    this.#report({ operation: 'end_run', runId: this.#runId, error });
+  }
+
+  #report(failure: RecorderFailure): void {
+    if (this.#failure === null) this.#failure = failure;
     try {
       this.#onStoreError?.(failure);
     } catch {

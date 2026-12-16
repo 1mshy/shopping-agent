@@ -1,7 +1,10 @@
 // The recorder over the real SQLite store with a store that fails at random (busy or not), 300
 // seeds (from the second review of PR 71). Nothing escapes into the run; the store is reported at
-// most once; the stored steps are a contiguous prefix with no duplicate; a running run's stored
-// totals are the clean run's after as many steps, and an ended run is the clean run.
+// most twice (when the steps stop, and when the end is given up); the stored steps are a
+// contiguous prefix with no duplicate; a running run's stored totals are the clean run's after as
+// many steps; an ended run has the clean run's totals, and either every step and no report, or
+// the steps it stored, a report, and a row that names exactly how many steps it did not store
+// (B-1, the review of PR 71's last round: giving up on steps never gives up on the run row).
 import {
   type NewRun,
   type NewStep,
@@ -150,8 +153,8 @@ describe('random store failures', () => {
         escaped = e;
       }
       if (escaped !== null) problems.push(`seed ${seed}: escaped ${String(escaped)}`);
-      if (reports > 1) problems.push(`seed ${seed}: ${reports} reports`);
-      if ((recorder.failure !== null) !== (reports === 1)) {
+      if (reports > 2) problems.push(`seed ${seed}: ${reports} reports`);
+      if ((recorder.failure !== null) !== reports >= 1) {
         problems.push(`seed ${seed}: failure/report mismatch`);
       }
       const rows = runRows(t.db);
@@ -172,13 +175,19 @@ describe('random store failures', () => {
           }
           if (recorder.failure === null) problems.push(`seed ${seed}: running without a report`);
         } else {
-          if (steps.length !== cleanSteps) {
-            problems.push(`seed ${seed}: ended with ${steps.length}/${cleanSteps} steps`);
+          const lost = (row.detail as { steps_not_recorded?: number } | null)?.steps_not_recorded;
+          if (steps.length === cleanSteps) {
+            if (lost !== undefined) problems.push(`seed ${seed}: every step, but ${lost} lost`);
+            if (recorder.failure !== null) problems.push(`seed ${seed}: ended but failure`);
+          } else {
+            if (lost !== cleanSteps - steps.length) {
+              problems.push(`seed ${seed}: ended with ${steps.length}/${cleanSteps}, lost ${lost}`);
+            }
+            if (recorder.failure === null) problems.push(`seed ${seed}: lost steps, no report`);
           }
           if (JSON.stringify(got) !== JSON.stringify(cleanFinal)) {
             problems.push(`seed ${seed}: end totals ${JSON.stringify(got)}`);
           }
-          if (recorder.failure !== null) problems.push(`seed ${seed}: ended but failure`);
         }
       } else if (steps.length > 0) {
         problems.push(`seed ${seed}: steps without run`);

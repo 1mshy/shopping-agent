@@ -1,6 +1,6 @@
-// Closes harness runs a dead process left `running` (S§4.4 `run`), as the scheduler ends a dead
-// process's `job_run` (scheduler.ts `#recoverAtBoot`). Run by the run-records job (job.ts) at every
-// boot and on its cadence.
+// Closes harness runs left `running` whose lease has run out (S§4.4 `run`), as the scheduler ends a
+// dead process's `job_run` (scheduler.ts `#recoverAtBoot`). Run by the run-records job (job.ts) at
+// every boot and on its cadence, after it has written the run ends waiting on the pending list.
 //
 // The rule. A run that is `running` is abandoned, and closed, when either
 // - its own recorder released it after a store failure (`release`, recorder.ts) in this process:
@@ -18,14 +18,17 @@
 // steps (each with its own usage and cost) and its turns, and has its totals set to unknown: cost
 // `none`, null amount and currency, every usage count null, no spend hit. A model call may have been
 // in flight, and billed, when the run was cut, so its steps no longer add up to what it cost. Its
-// `detail_json` says so, with the reason and the instance it named; that instance may still take
-// the run back on its next write (store.ts).
+// `detail_json` says so, with the reason and the instance it named. The reason says what is known:
+// the lease ran out (INTERRUPTED), never that the process stopped, which the repair cannot know;
+// that instance may still take the run back on its next write (store.ts). A run its recorder
+// released carries RELEASED.
 import { type Database, schema } from '@agentic-dasher/db';
 import { eq, sql } from 'drizzle-orm';
 import { iso, ms } from '../scheduler/time.ts';
 import {
   databaseKey,
   INTERRUPTED,
+  RELEASED,
   RUN_LEASE_MS,
   type RunsProcess,
   runKey,
@@ -34,7 +37,7 @@ import {
 import type { RunDetail } from './store.ts';
 import { briefly } from './tx.ts';
 
-export { INTERRUPTED };
+export { INTERRUPTED, RELEASED };
 
 const { run, runStep } = schema;
 
@@ -111,7 +114,7 @@ export function closeAbandonedRuns(options: RepairOptions): RepairResult {
         .get();
       const endedMs = Math.max(nowMs, ms(row.startedAt), last?.endedAt ? ms(last.endedAt) : 0);
       const reason: RunDetail = {
-        error: INTERRUPTED,
+        error: process.released.has(key) ? RELEASED : INTERRUPTED,
         ...(typeof detail.instance === 'string' ? { instance: detail.instance } : {}),
         totals: TOTALS_UNKNOWN,
       };

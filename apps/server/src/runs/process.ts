@@ -14,8 +14,17 @@ export const RUN_HEARTBEAT_MS = 5_000;
  */
 export const RUN_LEASE_MS = 60_000;
 
-/** The reason a run closed by the repair carries in its detail (repair.ts). */
-export const INTERRUPTED = 'interrupted: the process recording it stopped before the run ended';
+/**
+ * The reason a run closed by the repair for its lease carries in its detail (repair.ts): what is
+ * known, that no heartbeat came for a lease. Whether the process stopped, stalled or slept is not
+ * known (a live one takes the run back on its next write, store.ts).
+ */
+export const INTERRUPTED =
+  "interrupted: the run's lease ran out before it ended (no heartbeat from the process recording it for a whole lease)";
+
+/** The reason a run its own recorder gave up after a store error carries (repair.ts). */
+export const RELEASED =
+  'interrupted: the process recording it gave its end up after a store error, before the run ended';
 
 const keys = new WeakMap<Database, string>();
 

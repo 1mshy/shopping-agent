@@ -399,14 +399,36 @@ describe("the reviewer's cases, carried into the suite", () => {
   }, 30_000);
 
   it('a lock held past 64 waiting steps: the run row ends with its real totals, never left running', async () => {
+    // The store's own busy answer (RunStoreBusyError, caused by SQLITE_BUSY), as under a lock
+    // another connection holds, without waiting 250 ms for each of the 64 tries.
     const t = temp();
     const p = new RunsProcess('qb');
     const s = keep(makeStore(t.db, p));
-    const locker = t.open();
+    let held = false;
+    const busy = () => {
+      if (!held) return;
+      const cause = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      throw new RunStoreBusyError('the database was locked', { cause });
+    };
+    const locked: RunStore = {
+      insertRun: (run) => {
+        busy();
+        return s.insertRun(run);
+      },
+      insertStep: (id, step, progress) => {
+        busy();
+        s.insertStep(id, step, progress);
+      },
+      endRun: (id, end) => {
+        busy();
+        s.endRun(id, end);
+      },
+      release: (id) => s.release(id),
+    };
     let n = 0;
     const failures: RecorderFailure[] = [];
     const recorder = recordRun({
-      store: s,
+      store: locked,
       profileId: 1,
       secrets: [],
       onStoreError: (f) => failures.push(f),
@@ -420,26 +442,34 @@ describe("the reviewer's cases, carried into the suite", () => {
         ...agentOptions(endpointFor(new FakeAdapter(script)), { budget: budget({ maxTurns: 60 }) }),
         onEvent: (e) => {
           n++;
-          if (n === 4) locker.exec('BEGIN IMMEDIATE');
-          if (e.type === 'run_ended') locker.exec('ROLLBACK');
+          if (n === 4) held = true;
           recorder.onEvent(e);
         },
       }),
     );
+    // The row stays running, with the totals of its stored steps, while the end is retried...
+    expect(runRows(t.db)[0]).toMatchObject({ status: 'running', turns: 1 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    held = false;
     await vi.advanceTimersByTimeAsync(1_000);
+    // ...and ends, once the lock is free, with the run's real status and totals.
     expect(failures).toEqual([expect.objectContaining({ operation: 'insert_step', runId: 1 })]);
     const total = 2 * 35 + 1;
-    const stored = stepRows(t.db).length;
-    expect(stored).toBeLessThan(total);
+    expect(stepRows(t.db).map((x) => x.index)).toEqual(Array.from({ length: 65 }, (_, i) => i));
     const [row] = runRows(t.db);
     expect(row).toMatchObject({
       status: 'completed',
       turns: result.turns,
       costNanos: result.cost.source === 'none' ? null : result.cost.amountNanos,
-      detail: { steps_not_recorded: total - stored, store_error: 'SQLITE_BUSY' },
+      inputTokens: result.usage['gen_ai.usage.input_tokens'],
+      detail: { steps_not_recorded: total - 65, store_error: 'SQLITE_BUSY' },
     });
     expect([...p.released]).toEqual([]);
-  }, 60_000);
+    expect(s.listRuns().runs[0]?.stepsNotRecorded).toEqual({
+      count: total - 65,
+      error: 'SQLITE_BUSY',
+    });
+  });
 
   it('a run the repair closed and its process took back ends with the totals a clean run has', async () => {
     const t = temp();
