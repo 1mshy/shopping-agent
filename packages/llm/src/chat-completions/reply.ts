@@ -14,7 +14,7 @@
 // outcome, not a failure; whether a structured reply's items are all there is the
 // structured-output ladder's to check.
 import { nanosFromDecimal } from '../cost/cost.ts';
-import { depthWithin, jsonText, MODEL_VALUE_MAX_DEPTH } from '../seam/depth.ts';
+import { depthWithin, jsonText, MODEL_VALUE_MAX_DEPTH, textDepthWithin } from '../seam/depth.ts';
 import {
   type AssistantPart,
   type JsonValue,
@@ -119,7 +119,12 @@ function mergeUsage(before: Usage | null, next: Usage): Usage | null {
  * JSON, keeping the source text of `usage.cost` (the body's own digits, never through a double):
  * the reviver sees each `cost` number with its holder, which is the `usage` object itself.
  */
-function parseKeepingCost(text: string): { value: unknown; cost: string | null } | null {
+function parseKeepingCost(
+  text: string,
+): { value: unknown; cost: string | null } | null | typeof TOO_DEEP {
+  // The reviver walk recurses: a body deeper than the bound is refused before it runs, so the
+  // cutoff does not depend on how deep the stack already is. The catch below stays as a second line.
+  if (!textDepthWithin(text, BODY_MAX_DEPTH)) return TOO_DEEP;
   const costs = new WeakMap<object, string>();
   let value: unknown;
   try {
@@ -140,6 +145,14 @@ function parseKeepingCost(text: string): { value: unknown; cost: string | null }
   const cost = costs.get(usage) ?? (typeof usage.cost === 'string' ? usage.cost : null);
   return { value, cost: decimalCost(cost) };
 }
+
+/**
+ * The deepest a whole body or one event may nest (`[[1]]` is 2 deep): far above an envelope plus
+ * MODEL_VALUE_MAX_DEPTH levels of arguments, far below where the cost reviver's recursion fails.
+ */
+export const BODY_MAX_DEPTH = 512;
+const TOO_DEEP = 'too_deep' as const;
+const TOO_DEEP_MESSAGE = `nests deeper than ${BODY_MAX_DEPTH} levels`;
 
 /** The error a 2xx body or event carries, OpenAI-shaped or not; null when there is none. */
 export function errorOf(v: Obj, namedError: boolean): ReplyProblem | null {
@@ -283,6 +296,7 @@ export class ReplyReader {
       return null;
     }
     const parsed = parseKeepingCost(e.data);
+    if (parsed === TOO_DEEP) return invalid(`an event ${TOO_DEEP_MESSAGE}`);
     if (parsed === null && e.event === 'error') {
       return { kind: 'provider_error', type: null, code: null, message: e.data };
     }
@@ -297,6 +311,7 @@ export class ReplyReader {
   /** A whole (not streamed) reply body. */
   whole(text: string, now: number): ReplyProblem | null {
     const parsed = parseKeepingCost(text);
+    if (parsed === TOO_DEEP) return invalid(`the body ${TOO_DEEP_MESSAGE}`);
     if (parsed === null) return invalid('the body is not JSON');
     if (Array.isArray(parsed.value)) return invalid('the body is a JSON array (a bare [])');
     if (!isObj(parsed.value)) return invalid('the body is not a JSON object');

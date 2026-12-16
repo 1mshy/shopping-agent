@@ -69,6 +69,10 @@ Merged: PR 76 as `64641ab`, PR 77 as `99b25ed`, PR 75 as `9efe86e`. On PR 75's h
 
 - **Spec moved with PR 76 (S§5.6, S§5.12; the orchestrator's rulings, open to the owner):** a stalled stream is dropped with its queue; a HEAD opens no stream; a cursor at or past the stored `end` is a 204; a stream on a run no process here holds closes after 80 s with no new row; shutdown closes connections still open 2 s after the server stops; at most 8 searches of a profile wait `queued` (one more is 503 `busy`, unsaved); the chip offers only values a refine can take as a must-have (else `options_too_long`) and cuts nothing; a change of language alone is not a `market_changed` for a refine; the stream's two limits (session checked at open only; refine not run live) are stated.
 
+### 2026-12-16 · Lows of PR 84's review (P2-H3, open)
+
+- **Spec moved with P2-H3 (S§5.7 "Wire adapters"; the orchestrator's ruling, open to the owner):** a Chat Completions body or event nested deeper than 512 levels (`BODY_MAX_DEPTH`) is `invalid_response` before the cost reviver (which recurses) runs, so the cutoff no longer depends on the stack. Also: `textDepthWithin` is tested on wide, shallow values; the Messages reader never stringifies a raw wire value of unknown type into a problem message, and a throw from it stops the event stream; the runtime's `stop()` runs every step whatever an earlier one does and rethrows the first error.
+
 ### 2026-12-15 · Fourth session ends: three units merged, three open for review
 
 Merged: the search result core's later rounds (PR 73), the capability probe (PR 72) and the search pipeline with migration 0012 (PR 74); their entries are below. Open, each with lint, typecheck, test and build exit 0 on its head and two green CI checks, none reviewed at its current head: the endpoint service with migration 0013 (PR 75, 7,299 tests), the search API and progress stream (PR 76, 7,260 tests), and the hardening of the structured-output ladder and the run recorder (PR 77, 7,327 tests). The handoff and the order to close them are in `docs/orchestration.md`.

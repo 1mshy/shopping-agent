@@ -109,6 +109,33 @@ describe('createRuntime', () => {
     expect(attempts).toBe(0);
   });
 
+  it('P2-H3: a search stop that rejects still stops the pending ends and the scheduler', async () => {
+    const waiting = new Map<number, () => void>();
+    let next = 1;
+    const pending = new PendingRunEnds(50, {
+      set: (fn) => {
+        waiting.set(next, fn);
+        return next++;
+      },
+      clear: (handle) => waiting.delete(handle as number),
+    });
+    pending.add({ attempt: () => 'waiting', drop: () => {} });
+    const rt = build(new Script(), () => CA, pending);
+    rt.start();
+    const failure = new Error('search stop failed');
+    (rt.search as { stop: () => Promise<void> }).stop = () => Promise.reject(failure);
+    let schedulerStopped = false;
+    const stopScheduler = rt.scheduler.stop.bind(rt.scheduler);
+    (rt.scheduler as { stop: () => Promise<void> }).stop = async () => {
+      schedulerStopped = true;
+      await stopScheduler();
+    };
+    await expect(rt.stop()).rejects.toBe(failure);
+    runtime = undefined;
+    expect(waiting.size).toBe(0);
+    expect(schedulerStopped).toBe(true);
+  });
+
   it('registers the sweep, the outbox and the backup, and reports them', async () => {
     const rt = build(new Script());
     rt.start();

@@ -271,12 +271,22 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       scheduler.start();
     },
     stop: async () => {
-      await search.stop();
+      // Every step runs whatever an earlier one does; the first error is thrown at the end.
+      const errors: unknown[] = [];
+      const step = async (fn: () => unknown) => {
+        try {
+          await fn();
+        } catch (error) {
+          errors.push(error);
+        }
+      };
+      await step(() => search.stop());
       // P2-H2: the pending ends stop retrying before the database closes (the server closes it
       // once this returns); their runs are closed by the repair at the next start.
-      (options.pendingEnds ?? PENDING_RUN_ENDS).stop();
-      runStore?.close();
-      await scheduler.stop();
+      await step(() => (options.pendingEnds ?? PENDING_RUN_ENDS).stop());
+      await step(() => runStore?.close());
+      await step(() => scheduler.stop());
+      if (errors.length > 0) throw errors[0];
     },
     refresh: () => scheduler.trigger(SWEEP_JOB_NAME),
     jobs: () => scheduler.health(),
