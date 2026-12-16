@@ -185,8 +185,11 @@ export interface SearchResult {
 }
 
 export type RankRefusal = {
-  /** `invalid_intent`: the intent is malformed or holds a wrong value (PR 73, fifth round). */
-  readonly code: 'invalid_intent' | 'duplicate_listing' | 'duplicate_observation';
+  /**
+   * `invalid_input`: the input is not an object or its listings are not a list (PR 73, sixth
+   * round); `invalid_intent`: the intent is malformed or holds a wrong value (fifth round).
+   */
+  readonly code: 'invalid_input' | 'invalid_intent' | 'duplicate_listing' | 'duplicate_observation';
   readonly detail: string;
 };
 export type RankResult =
@@ -231,40 +234,80 @@ function usable(l: unknown): l is RankListing {
 }
 
 /**
- * What is wrong with the part of an intent the chip reads (its currency and must-haves), or null.
- * The intent is what JSON can carry; a field missing or of the wrong type is a problem, not a
- * throw (PR 73, fifth round).
+ * What is wrong with an intent, or null: the one intent check of `rankResult` and `clarifyChip`
+ * (PR 73, sixth round). The intent is what JSON can carry; a field missing or of the wrong type is
+ * a problem, not a throw. The currency and the must-haves are always checked. `rankResult` needs
+ * the whole intent (`complete`); `clarifyChip`'s parameter type is the narrower `Pick` of the
+ * currency and must-haves, so for it the location, conditions and budget are checked only when
+ * given (not `undefined`), with the same checks: whatever `rankResult` refuses in a field the chip
+ * is given, the chip refuses too.
  */
-export function chipIntentProblem(intent: unknown): string | null {
+export function intentProblem(intent: unknown, complete: boolean): string | null {
   if (!isRecord(intent)) return 'the intent is not an object';
   if (minorUnitCurrency(intent.currency as ListingCurrency) === null) return 'the intent currency';
-  const { mustHave } = intent;
+  const { mustHave, location, conditions, budget } = intent;
   if (!Array.isArray(mustHave)) return 'the must-haves are not a list';
   for (const m of mustHave) {
     if (!isRecord(m) || typeof m.attribute !== 'string' || typeof m.value !== 'string') {
       return 'a must-have is not an attribute and a value, both text';
     }
   }
-  return null;
-}
-
-/** Checks the run's intent: a refusal (`invalid_intent`), or null when it can be ranked against. */
-function checkIntent(input: RankInput): RankResult | null {
-  const intent: unknown = input.intent;
-  const chip = chipIntentProblem(intent);
-  if (chip !== null || !isRecord(intent)) return invalid(chip ?? 'the intent is not an object');
-  const { location, conditions, budget } = intent;
-  if (!isRecord(location) || !isMarket(location.country)) return invalid('the intent country');
-  if (!Array.isArray(conditions) || !conditions.every((c) => CONDITIONS.includes(c))) {
-    return invalid('the intent conditions are not a list of conditions');
+  const check = (value: unknown) => complete || value !== undefined;
+  if (check(location) && (!isRecord(location) || !isMarket(location.country))) {
+    return 'the intent country';
   }
   if (
+    check(conditions) &&
+    (!Array.isArray(conditions) || !conditions.every((c) => CONDITIONS.includes(c)))
+  ) {
+    return 'the intent conditions are not a list of conditions';
+  }
+  if (
+    check(budget) &&
     budget !== null &&
     (!isRecord(budget) || budget.currency !== intent.currency || !isAmount(budget.amountMinor))
   ) {
-    return invalid('a budget is an amount in the intent currency');
+    return 'a budget is an amount in the intent currency';
   }
   return null;
+}
+
+/**
+ * The listings `rankResult` places, as it places them: those with a usable id; each one's own
+ * problem (null when valid); and which are placed, a malformed listing whose id another listing
+ * also has being left out. `clarifyChip` reads the valid ones from here, the same objects, so a
+ * left-out listing can never pass for a placed one by its id (PR 73, sixth round).
+ */
+export function placement(listingsIn: readonly unknown[]): {
+  readonly problems: ReadonlyMap<RankListing, string>;
+  readonly valid: readonly RankListing[];
+  readonly placed: readonly RankListing[];
+} {
+  const listings = listingsIn.filter(usable);
+  const problems = new Map<RankListing, string>();
+  for (const l of listings) {
+    const problem = problemOf(l);
+    if (problem !== null) problems.set(l, problem);
+  }
+  const idCount = new Map<number, number>();
+  for (const l of listings) idCount.set(l.listingId, (idCount.get(l.listingId) ?? 0) + 1);
+  return {
+    problems,
+    valid: listings.filter((l) => !problems.has(l)),
+    placed: listings.filter((l) => !problems.has(l) || idCount.get(l.listingId) === 1),
+  };
+}
+
+/**
+ * Checks the run's input and intent: a refusal (`invalid_input` when the input is not an object or
+ * its listings not a list, `invalid_intent` for the intent), or null when it can be ranked.
+ */
+function checkInput(input: unknown): RankResult | null {
+  if (!isRecord(input) || !Array.isArray(input.listings)) {
+    return { ok: false, refusal: { code: 'invalid_input', detail: 'the input or its listings' } };
+  }
+  const problem = intentProblem(input.intent, true);
+  return problem === null ? null : invalid(problem);
 }
 
 /**
@@ -548,22 +591,13 @@ function invalidRow(l: RankListing, problem: string): Work {
  * out and counted in `leftOut`.
  */
 export function rankResult(input: RankInput): RankResult {
-  const refused = checkIntent(input);
+  const refused = checkInput(input);
   if (refused !== null) return refused;
-  const listings = input.listings.filter(usable);
-  // Each listing's own problems first, before any check across listings.
-  const problems = new Map<RankListing, string>();
-  for (const l of listings) {
-    const problem = problemOf(l);
-    if (problem !== null) problems.set(l, problem);
-  }
-  const valid = listings.filter((l) => !problems.has(l));
+  // Each listing's own problems first, before any check across listings; a malformed listing
+  // whose id another listing also has cannot be referred to: left out.
+  const { problems, valid, placed } = placement(input.listings);
   const duplicate = checkIds(valid);
   if (duplicate !== null) return duplicate;
-  // A malformed listing whose id another listing also has cannot be referred to: left out.
-  const idCount = new Map<number, number>();
-  for (const l of listings) idCount.set(l.listingId, (idCount.get(l.listingId) ?? 0) + 1);
-  const placed = listings.filter((l) => !problems.has(l) || idCount.get(l.listingId) === 1);
   const leftOut = input.listings.length - placed.length;
   const currency = minorUnitCurrency(input.intent.currency) as MinorUnitCurrency;
   const basis = input.basis ?? 'item';

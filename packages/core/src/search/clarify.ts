@@ -6,7 +6,13 @@ import { analyseListing } from '../matching/analyse.ts';
 import { compactKey } from '../matching/codes.ts';
 import { attributeKey, checkMustHave } from '../matching/must-have.ts';
 import { basisPoints, isAmount, medianHalfUp, twiceMedian } from '../prices/common.ts';
-import { chipIntentProblem, type RankIntent, type RankListing, type SearchResult } from './rank.ts';
+import {
+  intentProblem,
+  placement,
+  type RankIntent,
+  type RankListing,
+  type SearchResult,
+} from './rank.ts';
 
 /** The spread that asks: the dearer group's median at least 115% of the cheaper one's. */
 export const CLARIFY_SPREAD_BP = 1_500;
@@ -135,9 +141,13 @@ export type ClarifyDecision =
         | 'step_too_large';
     }
   | {
-      /** The intent is malformed (a must-have whose attribute is not text, ...): a refusal. */
+      /**
+       * A refusal: `invalid_intent` for whatever `rankResult` refuses in the intent fields given;
+       * `invalid_input` when the input is not an object, its listings not a list, or its result
+       * not a ranked result.
+       */
       readonly ask: false;
-      readonly reason: 'invalid_intent';
+      readonly reason: 'invalid_intent' | 'invalid_input';
       readonly detail: string;
     };
 
@@ -184,6 +194,23 @@ function valueGroups(members: ReadonlyMap<string, readonly Member[]>): Map<strin
   return groups;
 }
 
+/** What makes the chip's input unusable (not its intent), or null; never throws on JSON. */
+function inputProblem(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null) return 'the input is not an object';
+  const { listings, result } = input as { listings?: unknown; result?: unknown };
+  if (!Array.isArray(listings)) return 'the listings are not a list';
+  if (typeof result !== 'object' || result === null) return 'the result is not a ranked result';
+  const { groups, apart } = result as { groups?: unknown; apart?: unknown };
+  if (typeof groups !== 'object' || groups === null || !Array.isArray(apart)) {
+    return 'the result is not a ranked result';
+  }
+  const g = groups as Record<string, unknown>;
+  if (!['exact', 'substitute', 'used'].every((k) => Array.isArray(g[k]))) {
+    return 'the result is not a ranked result';
+  }
+  return null;
+}
+
 /** The words of an attribute name, camel case split, in lower case. */
 function wordsOf(name: string): string[] {
   return name
@@ -227,11 +254,17 @@ function cosmetic(name: string): boolean {
  *   name, the dearest value's exact median is more than CLARIFY_MAX_STEP times the cheapest's
  *   (`step_too_large`), whatever the offers' relation: 128 GB judged `variant` at 1.00 and 1.20
  *   beside 256 GB at 100.00 asks nothing.
- * - A malformed intent (a must-have that is not an attribute and a value, both text; no
- *   must-haves; a currency that is not a minor-unit code) is refused as `invalid_intent`.
+ * - Refusals, never throws: an intent `rankResult` would refuse in any field given (the shared
+ *   `intentProblem`; the location, conditions and budget are checked when given, as the parameter
+ *   type holds only the currency and must-haves) is `invalid_intent`; an input that is not an
+ *   object, listings that are not a list, or a result that is not a ranked result is
+ *   `invalid_input`.
+ * - It reads only the valid listings `rankResult` placed, found by the same `placement`.
  */
 export function clarifyChip(input: ClarifyInput): ClarifyDecision {
-  const problem = chipIntentProblem(input.intent);
+  const unusable = inputProblem(input);
+  if (unusable !== null) return { ask: false, reason: 'invalid_input', detail: unusable };
+  const problem = intentProblem(input.intent, false);
   if (problem !== null) return { ask: false, reason: 'invalid_intent', detail: problem };
   const { currency, mustHave } = input.intent;
   const fixed = new Set(mustHave.map((m) => attributeKey(m.attribute)));
@@ -248,8 +281,10 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
     if (r.exclusions.includes('outlier')) outliers.add(r.listingId);
   }
   const membersByAttribute = new Map<string, Map<string, Member[]>>();
-  for (const l of input.listings) {
-    if (typeof l !== 'object' || l === null || !placed.has(l.listingId)) continue;
+  // The valid listings `rankResult` placed, the same objects it read: a malformed listing it left
+  // out for sharing a valid one's id never passes for it here.
+  for (const l of placement(input.listings).valid) {
+    if (!placed.has(l.listingId)) continue;
     const o = l.observation;
     const relation = l.verdict?.relation;
     if (relation !== 'exact' && relation !== 'variant') continue;
