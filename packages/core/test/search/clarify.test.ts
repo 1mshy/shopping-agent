@@ -583,6 +583,20 @@ describe('review rounds 4 and 5: the chip beside the store-based outlier rule', 
     expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
   });
 
+  it('counts every value the question would name in the 4-times bound, a thin one too', () => {
+    const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
+    const ls = (thin: number) => [
+      at(100, 1, '128 GB', variant),
+      at(100, 2, '128 GB', variant),
+      at(130, 3, '256 GB', variant),
+      at(130, 4, '256 GB', variant),
+      at(thin, 5, '512 GB', variant),
+    ];
+    // The chip offers every value seen, so a single 512 GB offer at 1000 is named: 10 times.
+    expect(both(ls(400)).chip.ask).toBe(true);
+    expect(both(ls(1_000)).chip).toEqual({ ask: false, reason: 'step_too_large' });
+  });
+
   it('16: the same cheap listings judged variant: no question (the 4-times bound, C1)', () => {
     const variant = { verdict: { relation: 'variant', decidedBy: 'rules' } } as const;
     const { chip, apart } = both([

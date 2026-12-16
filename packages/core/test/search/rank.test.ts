@@ -1604,6 +1604,16 @@ describe('review round 5: a malformed intent is a refusal, never a throw (C3)', 
     });
   }
 
+  it('refuses a budget that is missing or not an object', () => {
+    for (const budget of [undefined, 'CAD 10', 1_000]) {
+      const r = rankResult({
+        intent: { ...INTENT, budget } as unknown as RankIntent,
+        listings: [listing(100)],
+      });
+      expect([budget, r.ok ? null : r.refusal.code]).toEqual([budget, 'invalid_intent']);
+    }
+  });
+
   it('refuses the intent’s own values with invalid_intent too', () => {
     for (const intent of [
       { ...INTENT, currency: 'XXX' },

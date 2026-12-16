@@ -270,6 +270,8 @@ export function judgeOutliers(
     const agreeing = agree.get(i) ?? 0;
     let setApart: boolean;
     if (agreeing === 0) setApart = weak ? above >= 2 && far : above >= 1;
+    // With agree ≥ 1, above ≥ agree + 1 already gives above ≥ 2, so the weak clause never decides
+    // (an equivalent mutant); it is kept to read as the rule does.
     else setApart = far && above >= agreeing + 1 && (!weak || above >= 2);
     return { outlier: under && setApart, ...figures, above, agree: agreeing, weak, far };
   });
