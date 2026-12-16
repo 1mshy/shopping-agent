@@ -46,6 +46,8 @@ export interface LlmHealthJobOptions {
   /** croner syntax, UTC. Every 15 minutes by default. */
   readonly cron?: string;
   readonly requestMs?: number;
+  /** The miss counts per connection; a fresh map by default (tests pass one to look in). */
+  readonly misses?: Map<string, number>;
 }
 
 export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
@@ -53,7 +55,7 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
   const f = options.fetch === undefined ? {} : { fetch: options.fetch };
   const ms = options.requestMs ?? LLM_HEALTH_REQUEST_MS;
   /** Per connection (store.ts connectionKey): runs in a row whose free request could not reach it. */
-  const misses = new Map<string, number>();
+  const misses = options.misses ?? new Map<string, number>();
 
   async function downReason(row: Row, signal: AbortSignal): Promise<Down | null> {
     if (row.breakerOpenUntil !== null && Date.parse(row.breakerOpenUntil) > now()) {
@@ -103,6 +105,9 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
     networkGate: true,
     handler: async (context) => {
       const rows = db.orm.select().from(T).where(isNull(T.disabledAt)).all();
+      // A connection no longer read (moved, switched off, deleted) loses its count.
+      const read = new Set(rows.map(connectionKey));
+      for (const k of misses.keys()) if (!read.has(k)) misses.delete(k);
       const down: number[] = [];
       let notices = 0;
       for (const row of rows) {

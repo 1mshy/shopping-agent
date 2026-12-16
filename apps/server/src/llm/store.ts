@@ -313,14 +313,15 @@ export function viewOf(row: Row, secrets: SecretBox): EndpointView {
 }
 
 /**
- * A record meta with every string scrubbed of the key, the price note kept within its bound (a
- * scrub can lengthen a text: `[REDACTED]` is longer than the run of 8 it hides).
+ * A record meta with its free text scrubbed of the key: the price note, the one string that can
+ * carry server text. Every other string is the code's own (a source, a failure reason, an instant)
+ * and is left as it is, since a key may hold one of those words and the schema takes no other.
+ * The note is kept within its bound (`[REDACTED]` is longer than the run of 8 it hides).
  */
 export function scrubMeta(meta: EndpointRecordMeta, key: EndpointKey): EndpointRecordMeta {
-  const out = scrubDeep(meta, key);
-  const note = out.prices.note;
-  if (note === null || note.length <= 1000) return out;
-  return { ...out, prices: { ...out.prices, note: note.slice(0, 1000).toWellFormed() } };
+  if (meta.prices.note === null) return meta;
+  const note = scrubText(meta.prices.note, key);
+  return { ...meta, prices: { ...meta.prices, note: note.slice(0, 1000).toWellFormed() } };
 }
 
 /**

@@ -135,6 +135,8 @@ export interface LlmServiceDeps {
   readonly db: Database;
   readonly secrets: SecretBox;
   readonly now: () => number;
+  /** The breaker trials per connection; a fresh map by default (tests pass one to look in). */
+  readonly trials?: Map<string, Trial>;
   /** The `llm.prefill` setting (owner decision 6); on when absent. */
   readonly prefill?: () => boolean;
   /** The endpoints' transport (tests script it); the global fetch by default. */
@@ -166,7 +168,7 @@ export function createLlmService(deps: LlmServiceDeps) {
   const log = deps.log ?? ((line: string) => console.warn(line));
   const cache = new Map<number, { stamp: string; served: ServedEndpoint }>();
   /** The breaker's trial call per connection (store.ts connectionKey), shared by its objects. */
-  const trials = new Map<string, Trial>();
+  const trials = deps.trials ?? new Map<string, Trial>();
   const warned = new Set<string>();
   /** Roles a create, an update or a probe is saving right now. */
   const saving = new Set<LlmEndpointRole>();
@@ -488,6 +490,8 @@ export function createLlmService(deps: LlmServiceDeps) {
       must(id);
       db.orm.delete(T).where(eq(T.id, id)).run();
       cache.delete(id);
+      // Its connections' trials: the key's first element is the row's id (connectionKey).
+      for (const k of trials.keys()) if (JSON.parse(k)[0] === id) trials.delete(k);
     },
 
     enable(id: number, input: unknown): EndpointView {

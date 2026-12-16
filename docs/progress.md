@@ -18,6 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-16 · Spec edits of the endpoint service's fix rounds (PR 75, open)
+
+- **Spec moved with PR 75 (S§5.7 "Endpoint service"; the orchestrator's rulings, open to the owner):** a key is 8 to 1,000 characters of visible ASCII without `"` or `\`; a key goes over plain http only to a local name or a loopback, private, link-local or carrier-grade NAT address, judged after URL parsing; the record meta's price note is scrubbed of the key when stored and shown, and hex encodings are a stated limit; removing a key needs no probe and switches the endpoint off until a probe passes; a key cannot be rotated while the server is down; a switch-off sent with a change whose probe fails is kept (a conflict refuses all of it); every write moves `updatedAt` strictly forward; prices are served only from a meta that parses and says they are complete; a connection includes the model, its breaker trial is shared and its health miss count belongs to it; stated limits: the harness can hold the trial up to 120 s, a connection changed and changed back is the same connection, a single-label name takes a key over http.
+
 ### 2026-12-16 · Spec edits of the search API's fix rounds (PR 76, open)
 
 - **Spec moved with PR 76 (S§5.6, S§5.12; the orchestrator's rulings, open to the owner):** a stalled stream is dropped with its queue; a HEAD opens no stream; a cursor at or past the stored `end` is a 204; a stream on a run no process here holds closes after 80 s with no new row; shutdown closes connections still open 2 s after the server stops; at most 8 searches of a profile wait `queued` (one more is 503 `busy`, unsaved); the chip offers only values a refine can take as a must-have (else `options_too_long`) and cuts nothing; a change of language alone is not a `market_changed` for a refine; the stream's two limits (session checked at open only; refine not run live) are stated.
