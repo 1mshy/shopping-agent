@@ -19,6 +19,11 @@ import {
 type Obj = Record<string, unknown>;
 const isObject = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x);
 const str = (x: unknown): string | null => (typeof x === 'string' ? x : null);
+/**
+ * A wire value's type for a problem message: a string, cut to 40 characters, else a fixed word.
+ * A raw value of any other type is never stringified (an array 10,000 deep makes `join` throw).
+ */
+const typeName = (x: unknown): string => (typeof x === 'string' ? x.slice(0, 40) : 'untyped');
 const count = (x: unknown): number | null =>
   typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : null;
 
@@ -238,7 +243,7 @@ function applyDelta(block: Block, delta: unknown): string | null {
       return null;
     }
   }
-  return `a ${String(type)} delta on a ${block.kind === 'opaque' ? String(block.data.type) : block.kind} block`;
+  return `a ${typeName(type)} delta on a ${block.kind === 'opaque' ? typeName(block.data.type) : block.kind} block`;
 }
 
 function jsonObject(text: string): Obj | null {
@@ -346,9 +351,9 @@ export class StreamReader {
   /** Takes one event; returns a problem in words, or null. */
   handle(event: unknown, now: number): string | null {
     if (!isObject(event)) return 'an event that is not an object';
-    if (this.#sawStop) return `an event after message_stop (${String(event.type)})`;
+    if (this.#sawStop) return `an event after message_stop (${typeName(event.type)})`;
     if (event.type !== 'message_start' && !this.#sawStart) {
-      return `${String(event.type)} before message_start`;
+      return `${typeName(event.type)} before message_start`;
     }
     switch (event.type) {
       case 'message_start': {

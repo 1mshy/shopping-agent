@@ -311,7 +311,7 @@ describe('B: arguments thousands deep', () => {
     });
   }
 
-  it('chat completions: a body itself 100,000 deep is refused as not JSON (the cost reviver), nothing thrown', async () => {
+  it('chat completions: a body itself 100,000 deep is refused before the cost reviver (P2-H3: BODY_MAX_DEPTH), nothing thrown', async () => {
     const deep = JSON.parse(objects(100_000)) as unknown;
     const result = await chat(
       chatWhole(
@@ -327,7 +327,7 @@ describe('B: arguments thousands deep', () => {
     );
     expect(failureOf(result)).toMatchObject({
       kind: 'invalid_response',
-      message: 'the body is not JSON',
+      message: 'the body nests deeper than 512 levels',
     });
   });
 });

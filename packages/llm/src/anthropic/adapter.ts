@@ -366,7 +366,14 @@ export class MessagesAdapter implements WireAdapter {
         return failed(guard.cause ?? 'aborted', { usage: reader.usageSoFar() });
       }
       if (step.done) break;
-      const problem = reader.handle(step.value, performance.now());
+      let problem: string | null;
+      try {
+        problem = reader.handle(step.value, performance.now());
+      } catch (err) {
+        // The reader never throws; if it did, the stream is stopped as on every other failure.
+        stop();
+        throw err;
+      }
       if (problem !== null) {
         stop();
         return failed('invalid_response', { message: problem, usage: reader.usageSoFar() });
