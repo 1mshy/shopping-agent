@@ -62,7 +62,8 @@ interface StoredResult {
 }
 
 const GROUPS = ['exact', 'substitute', 'used'] as const;
-const ENDED: ReadonlySet<string> = new Set(['completed', 'cancelled', 'failed']);
+/** The statuses of a run that has ended (the board's phase, and search/follow.ts's re-read). */
+export const ENDED: ReadonlySet<string> = new Set(['completed', 'cancelled', 'failed']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -236,11 +237,11 @@ function identityText(
     return { text, code: null };
   }
   const words = worded(s.relation, relation, s.relationUnknown);
-  if (decidedBy === null || words.code !== null) return words;
+  if (decidedBy === null) return words;
   const by = worded(s.decidedBy, decidedBy, '');
-  return by.code === null
-    ? { text: `${words.text} (${by.text})`, code: null }
-    : { ...words, code: by.code };
+  // One code beside the words: the relation's when it has none, else who decided (P2-7a-f1).
+  if (by.code === null) return { text: `${words.text} (${by.text})`, code: words.code };
+  return words.code === null ? { ...words, code: by.code } : words;
 }
 
 function dealText(v: Block<'verdict'> | undefined): string | null {
@@ -305,7 +306,7 @@ function storedRow(r: StoredRow, j: Joined): RowView {
       r.availability === null
         ? null
         : worded(t.availabilityLabel, r.availability, t.availabilityUnknownCode),
-    section: r.section === null ? null : worded(s.section, r.section, s.sectionUnknown),
+    section: sectionText(r.section),
     freshness: r.observedAt === null ? null : freshText(r.observedAt, j.nowMs, j.time),
     apart: apartText(r, j.currency),
     outlier:
@@ -315,6 +316,15 @@ function storedRow(r: StoredRow, j: Joined): RowView {
     problem: typeof r.problem === 'string' ? s.problem(r.problem) : null,
     ...streamed(r.listingId, j),
   };
+}
+
+/**
+ * A stored row's section line: none in the ranked section (it is the list itself, as a live row
+ * has none), words for out of stock and unpriced, the unknown sentence with its code otherwise.
+ */
+function sectionText(section: string | null): Worded | null {
+  if (section === null || section === 'ranked') return null;
+  return worded(s.section, section, s.sectionUnknown);
 }
 
 function candidateRow(c: Block<'candidate'>, j: Joined): RowView {

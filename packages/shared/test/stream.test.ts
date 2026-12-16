@@ -304,4 +304,36 @@ describe('a patch cannot reach a prototype (P2-7a fix round 1)', () => {
       false,
     );
   });
+
+  it('refuses a path naming prototype alone, at any depth', () => {
+    for (const path of ['/x/prototype', '/prototype/y', '/prototype', '/intent/prototype']) {
+      expect(applyBlockPatch(plan, [{ op: 'add', path, value: 'x' }])).toEqual({
+        ok: false,
+        error: `refused member: ${path}`,
+      });
+    }
+  });
+
+  it('does not step into a key every object inherits from Object.prototype', () => {
+    const key = 'zzInheritedMarkerP2_7a_f1';
+    const proto = Object.prototype as Record<string, unknown>;
+    const marker: Record<string, unknown> = { untouched: true };
+    Object.defineProperty(proto, key, {
+      value: marker,
+      configurable: true,
+      enumerable: false,
+      writable: true,
+    });
+    try {
+      for (const op of ['add', 'replace'] as const) {
+        const r = applyBlockPatch(plan, [{ op, path: `/intent/${key}/x`, value: 'yes' }]);
+        expect(r.ok).toBe(false);
+      }
+      expect(marker).toEqual({ untouched: true });
+      expect(proto[key]).toBe(marker);
+    } finally {
+      delete proto[key];
+    }
+    expect(Object.hasOwn(Object.prototype, key)).toBe(false);
+  });
 });
