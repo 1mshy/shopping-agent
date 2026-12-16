@@ -6,7 +6,8 @@
 import { moneyToDecimal } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { Money, NotificationEvent, TrustTier } from '@agentic-dasher/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { sweepObservation } from '../sweep/rows.ts';
 import type { AlertFacts, MessageLabel, NotifyMessage } from './adapters/types.ts';
 
 /** Minor units and currency as text: `449.99 CAD`, `1500 JPY`. Display only; never converted. */
@@ -248,7 +249,7 @@ export function loadAlertRecords(
     .from(priceObservation)
     .innerJoin(listing, eq(listing.id, priceObservation.listingId))
     .innerJoin(store, eq(store.id, listing.storeId))
-    .where(eq(priceObservation.id, event.observationId))
+    .where(and(eq(priceObservation.id, event.observationId), sweepObservation()))
     .get();
   if (row === undefined) throw new Error(`event ${event.id}: its observation is missing`);
   return row;

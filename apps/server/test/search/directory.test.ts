@@ -56,8 +56,11 @@ describe("the directory search's report for each fingerprint outcome", () => {
   let tmp: TempDb;
   afterEach(() => tmp.dispose());
 
+  /** A store the directory does not yet know as a shop (no fingerprint, `is_shop` unknown). */
   function store(options: { trustTier?: 'known' | 'blocked' } = {}): number {
-    return insertStore(tmp.db, { host: HOST, platform: 'unknown', ...options });
+    const id = insertStore(tmp.db, { host: HOST, platform: 'unknown', ...options });
+    tmp.db.orm.update(schema.store).set({ isShop: 'unknown' }).where(eq(schema.store.id, id)).run();
+    return id;
   }
 
   /** A cached fingerprint record for the store, as the directory keeps one. */

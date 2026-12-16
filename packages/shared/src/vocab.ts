@@ -195,6 +195,15 @@ export const READ_METHODS = [
 export const ReadMethod = z.enum(READ_METHODS);
 export type ReadMethod = z.infer<typeof ReadMethod>;
 
+/**
+ * price_observation.origin (migration 0012): who made an observation when not the sweep. The
+ * column is null for the sweep's own observations (and every row before 0012); `search` is a
+ * person's search run (S§5.6). The watch path reads the sweep's observations only (S§5.8).
+ */
+export const OBSERVATION_ORIGINS = ['search'] as const;
+export const ObservationOrigin = z.enum(OBSERVATION_ORIGINS);
+export type ObservationOrigin = z.infer<typeof ObservationOrigin>;
+
 /** store.identifiers_offered: GTIN and MPN (identity tier 1, S§5.4), SKU (listing key, S§5.3). */
 export const IDENTIFIER_KINDS = ['gtin', 'mpn', 'sku'] as const;
 export const IdentifierKind = z.enum(IDENTIFIER_KINDS);

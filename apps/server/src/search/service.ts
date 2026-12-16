@@ -3,10 +3,15 @@
 // at boot ends the runs a dead process left open. The pipeline (pipeline.ts) does the work; this
 // module owns the run's lifecycle, its deadline and its progress log.
 //
-// The end of a run: its status is fixed when its end is first tried (a cancel asked for at any
-// moment before then makes it `cancelled`, unless it failed), and that end is written as tried
-// first, retried on any error through END_RETRIES_MS, then once a minute for END_RETRY_FOR_MS,
-// then left to boot recovery (`recover`). Meanwhile `cancel` and `get` say how the run ended.
+// The end of a run. The run is *decided* when the service first tries to write its end: a cancel
+// before that moment ends it `cancelled` (unless it failed) and records when it was asked; a
+// cancel at or after it is a cancel after the end, answered with the decided status and recorded
+// nowhere. The end is tried at once, then on any error through END_RETRIES_MS (the run keeps its
+// slot meanwhile), then the run is *held*: its slot is given back and its end is tried once a
+// minute for as long as the process lives. At most MAX_HELD_ENDS runs are held; beyond that the
+// oldest is given up (logged), and boot recovery ends it `failed`. `get` and `cancel` answer a held
+// run's decided status. `stop` makes one last attempt for each held run and logs those it could
+// not end, which boot recovery ends `failed`.
 //
 // For P2-6b: `start`, `cancel`, `get`, `events(id, afterSeq)` (the reconnect replay) and
 // `settled`. For P2-6c: the optional `models` of the deps (types.ts `ModelSteps`). The stream will
@@ -44,13 +49,10 @@ import {
 
 /** How an end that could not be written is retried first (any error), in milliseconds. */
 const END_RETRIES_MS = [100, 250, 500, 1_000, 2_000, 2_000, 4_000, 8_000, 8_000, 15_000, 15_000];
-/** Then once a minute, for this long, before it is left to `recover` at the next start. */
-const END_RETRY_EVERY_MS = 60_000;
-const END_RETRY_FOR_MS = 30 * 60_000;
-const END_SCHEDULE_MS = [
-  ...END_RETRIES_MS,
-  ...Array.from({ length: END_RETRY_FOR_MS / END_RETRY_EVERY_MS }, () => END_RETRY_EVERY_MS),
-];
+/** Then, held, once a minute for as long as the process lives. */
+const HELD_RETRY_MS = 60_000;
+/** Runs whose end is held at once; beyond this the oldest is given up to boot recovery. */
+export const MAX_HELD_ENDS = 50;
 
 interface Ending {
   readonly status: RunOutcome['status'];
@@ -72,8 +74,11 @@ interface Live {
   cancelAt: string | null;
   /** The end, once it is decided (written, or waiting to be). */
   ending: Ending | null;
-  /** Wakes an end that waits between tries (`stop`). */
+  /** Wakes an end that waits between tries (`stop`, or giving it up). */
   wake: (() => void) | null;
+  /** Resolves when the run's end is written, held, or given up: it no longer runs. */
+  readonly landed: Promise<void>;
+  readonly land: () => void;
   readonly done: Promise<void>;
   readonly resolve: () => void;
 }
@@ -100,6 +105,8 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
   };
   const live = new Map<number, Live>();
   const waiting: Live[] = [];
+  /** Runs whose decided end waits on the database, oldest first. */
+  const held = new Map<number, Live>();
   let running = 0;
   let stopping = false;
 
@@ -124,71 +131,107 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
     });
   }
 
-  /** Ends a run in the database, retrying on any error; then lets the next one start. */
-  async function end(run: Live, outcome: RunOutcome): Promise<void> {
-    // Decided now: a cancel asked for before this moment ends the run cancelled.
-    const ending: Ending = {
+  /** One attempt at writing the decided end; false when the database refused it. */
+  function tryEnd(run: Live, first: boolean): boolean {
+    const ending = run.ending as Ending;
+    try {
+      finishRun(db, run.events, { id: run.id, ...ending, cancelRequestedAt: run.cancelAt });
+      return true;
+    } catch (error) {
+      if (first) {
+        log({
+          level: 'warn',
+          event: 'search_end_retry',
+          searchRunId: run.id,
+          error: errorName(error),
+        });
+      }
+      return false;
+    }
+  }
+
+  /** The run no longer exists for this service: its end was written or given up. */
+  function forget(run: Live): void {
+    held.delete(run.id);
+    live.delete(run.id);
+    run.land();
+    run.resolve();
+  }
+
+  /** Gives a held end up to boot recovery. */
+  function giveUp(run: Live, event: string): void {
+    if (!held.has(run.id)) return;
+    log({ level: 'error', event, searchRunId: run.id });
+    run.events.close();
+    forget(run);
+    run.wake?.();
+  }
+
+  /** Holds a decided end that the first schedule could not write: once a minute from now on. */
+  function hold(run: Live): void {
+    held.set(run.id, run);
+    while (held.size > MAX_HELD_ENDS) {
+      const oldest = held.values().next().value as Live;
+      giveUp(oldest, 'search_end_given_up');
+    }
+    void (async () => {
+      while (held.has(run.id)) {
+        await pause(run, HELD_RETRY_MS);
+        if (!held.has(run.id)) return;
+        if (tryEnd(run, false)) forget(run);
+      }
+    })();
+  }
+
+  /**
+   * Decides the run's end (a cancel asked for before this moment makes it `cancelled`) and tries
+   * to write it through the first schedule. True when written; false when it is to be held.
+   */
+  async function end(run: Live, outcome: RunOutcome): Promise<boolean> {
+    run.ending = {
       ...outcome,
       status:
         outcome.status === 'completed' && run.cancelAt !== null ? 'cancelled' : outcome.status,
       at: iso(now()),
     };
-    run.ending = ending;
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        finishRun(db, run.events, {
-          id: run.id,
-          ...ending,
-          cancelRequestedAt: run.cancelAt,
-        });
-        return;
-      } catch (error) {
-        const delay = END_SCHEDULE_MS[attempt];
-        const late = attempt >= END_RETRIES_MS.length;
-        if (attempt === 0) {
-          log({
-            level: 'warn',
-            event: 'search_end_retry',
-            searchRunId: run.id,
-            error: errorName(error),
-          });
-        }
-        if (delay === undefined || (stopping && late)) {
-          // Left open in the database: `recover` ends it at the next start.
-          log({
-            level: 'error',
-            event: 'search_not_ended',
-            searchRunId: run.id,
-            error: errorName(error),
-          });
-          run.events.close();
-          return;
-        }
-        await pause(run, delay);
-      }
+    if (tryEnd(run, true)) return true;
+    for (const delay of END_RETRIES_MS) {
+      // Stopping: no further wait here; `stop` makes the last attempt.
+      if (stopping) return false;
+      await pause(run, delay);
+      if (tryEnd(run, false)) return true;
     }
+    return false;
   }
 
-  function release(run: Live, slot: boolean): void {
-    if (slot) running -= 1;
-    live.delete(run.id);
-    run.resolve();
-    if (slot) next();
+  /** After the end was tried: written, or held; the slot (if it had one) goes back either way. */
+  function landed(run: Live, written: boolean, slot: boolean): void {
+    if (written) forget(run);
+    else if (run.ending === null) {
+      // No outcome to write (the pipeline itself threw): left to boot recovery.
+      log({ level: 'error', event: 'search_not_ended', searchRunIds: [run.id] });
+      run.events.close();
+      forget(run);
+    } else {
+      hold(run);
+      run.land();
+    }
+    if (slot) {
+      running -= 1;
+      next();
+    }
   }
 
   /** Runs a search whose slot `running` already counts. */
   async function launch(run: Live): Promise<void> {
     if (run.cancelAt !== null) {
       // Cancelled in the tick it was started: it ends at once, having asked nothing.
-      try {
-        await end(run, notStarted());
-      } finally {
-        release(run, true);
-      }
+      landed(run, await end(run, notStarted()), true);
       return;
     }
     const deadline = createDeadline(now, timers, deadlineMs);
     run.deadline = deadline;
+    let written = false;
     try {
       const outcome = await runPipeline(pipeline, {
         id: run.id,
@@ -198,15 +241,15 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         fetcher: guardFetcher(deps.fetcher, deadline),
         events: run.events,
       });
-      await end(run, outcome);
+      written = await end(run, outcome);
     } finally {
       deadline.dispose();
-      release(run, true);
+      landed(run, written, true);
     }
   }
 
   function next(): void {
-    while (running < maxSearches && waiting.length > 0) {
+    while (!stopping && running < maxSearches && waiting.length > 0) {
       const run = waiting.shift() as Live;
       running += 1;
       updateOpenRun(db, run.id, { status: 'running' });
@@ -217,14 +260,14 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
   function cancel(searchRunId: number): ReturnType<SearchService['cancel']> {
     const run = live.get(searchRunId);
     if (run === undefined) return { ok: false, status: readRun(db, searchRunId)?.status ?? null };
-    // Its end is decided: say how it ended.
+    // Decided: a cancel after the end, answered with how it ended, recorded nowhere.
     if (run.ending !== null) return { ok: false, status: run.ending.status };
     run.cancelAt ??= iso(now());
     const queued = waiting.indexOf(run);
     if (queued >= 0) {
       // Never started: it ends at once, having asked nothing.
       waiting.splice(queued, 1);
-      void end(run, notStarted()).finally(() => release(run, false));
+      void end(run, notStarted()).then((written) => landed(run, written, false));
       return { ok: true, status: 'cancelled' };
     }
     // Not launched yet (the same tick as `start`): `launch` sees `cancelAt` and asks nothing.
@@ -307,6 +350,10 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
       const done = new Promise<void>((r) => {
         resolve = r;
       });
+      let land = () => {};
+      const landedPromise = new Promise<void>((r) => {
+        land = r;
+      });
       const events = createEventLog({ db, searchRunId: id, profileId, now, timers, log });
       const run: Live = {
         id,
@@ -320,6 +367,8 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         cancelAt: null,
         ending: null,
         wake: null,
+        landed: landedPromise,
+        land,
         done,
         resolve,
       };
@@ -349,13 +398,31 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
     async stop() {
       stopping = true;
       try {
-        while (live.size > 0) {
-          const all = [...live.values()];
-          for (const run of all) {
+        // Every run that still runs is cancelled; an end in its first schedule is tried at once.
+        for (;;) {
+          const active = [...live.values()].filter((run) => !held.has(run.id));
+          if (active.length === 0) break;
+          for (const run of active) {
             cancel(run.id);
             run.wake?.();
           }
-          await Promise.all(all.map((run) => run.done));
+          await Promise.all(active.map((run) => run.landed));
+        }
+        // One last attempt for each held end; the ones it could not write go to boot recovery.
+        const notEnded: number[] = [];
+        for (const run of [...held.values()]) {
+          if (tryEnd(run, false)) forget(run);
+          else notEnded.push(run.id);
+        }
+        if (notEnded.length > 0) {
+          log({ level: 'error', event: 'search_not_ended', searchRunIds: notEnded });
+          for (const id of notEnded) {
+            const run = held.get(id);
+            if (run === undefined) continue;
+            run.events.close();
+            forget(run);
+            run.wake?.();
+          }
         }
       } finally {
         stopping = false;

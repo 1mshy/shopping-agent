@@ -9,9 +9,11 @@
 // the shop answered with an observation (`saveRead`), from that read's own fields, and the result
 // stored is the ranked rows of those observations.
 //
-// A listing a watch follows (any role, a watch not archived: S§5.8) is the sweep's alone: a search
-// neither reads nor writes it (`followedListing`), and `saveRead` checks it again inside its own
-// transaction, since a watch may start following the listing while the read is in flight.
+// A search's observation is marked as its own (`origin` = `search`, migration 0012): the watch path
+// reads the sweep's observations only (sweep/rows.ts `sweepObservation`), so a search never alerts
+// and never moves a baseline. On a listing a watch follows (any role, a watch not archived:
+// `followedByWatch`, checked inside the write's own transaction) a search writes its observation
+// and nothing else: the listing and store rows are the sweep's to adopt, pin and date.
 import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { buildObservationRecord, type RankObservation } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
@@ -29,14 +31,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { briefly } from '../runs/tx.ts';
-import {
-  type ListingRow,
-  latestObservation,
-  type ObservationRow,
-  type StoreRow,
-  seenOf,
-  selectorOf,
-} from '../sweep/rows.ts';
+import { type ListingRow, type StoreRow, seenOf, selectorOf } from '../sweep/rows.ts';
 import { type EventLog, endAbandoned } from './events.ts';
 import type { SearchRunView, StoredResult } from './types.ts';
 
@@ -244,27 +239,6 @@ export function followedByWatch(db: Database, listingId: number): boolean {
   );
 }
 
-/** A listing a watch follows, as its rows hold it, with the sweep's latest observation of it. */
-export interface FollowedListing {
-  readonly listing: ListingRow;
-  readonly store: StoreRow;
-  /** The listing's latest observation (sweep/rows.ts `latestObservation`); null: never read. */
-  readonly latest: ObservationRow | null;
-}
-
-function followedOf(db: Database, store: StoreRow, listing: ListingRow): FollowedListing | null {
-  if (!followedByWatch(db, listing.id)) return null;
-  return { listing, store, latest: latestObservation(db, listing.id) ?? null };
-}
-
-/** The listing at this link when a watch follows it; null otherwise. Reads only. */
-export function followedListing(db: Database, link: string): FollowedListing | null {
-  const s = storeOf(db, link);
-  if (s === undefined) return null;
-  const l = listingOf(db, s.id, link);
-  return l === undefined ? null : followedOf(db, s, l);
-}
-
 /**
  * What the read of a link sends besides its URL, from the rows a past read or watch left: the
  * store's hints, the listing's pinned variant (a listing's history is one variant's, S§5.2) and its
@@ -308,18 +282,15 @@ export interface SavedRead {
   readonly observation: RankObservation & {
     readonly sticker: number | null;
     readonly taxIncluded: boolean | null;
-    readonly readPath: ObservationRow['readPath'];
-    /** A read's rung; a followed listing's observation may come from any rung the sweep used. */
-    readonly rung: ObservationRow['rung'];
+    readonly readPath: ListingRead['method'];
+    readonly rung: ListingRead['rung'];
   };
 }
 
 export type SaveOutcome =
   | { readonly kind: 'saved'; readonly saved: SavedRead }
   /** The read makes no observation (S§2.10: a failed read writes none); nothing was written. */
-  | { readonly kind: 'refused'; readonly reason: 'variant_not_found' | 'not_a_record' }
-  /** A watch follows the listing now: the read is dropped and nothing was written. */
-  | { readonly kind: 'followed'; readonly followed: FollowedListing };
+  | { readonly kind: 'refused'; readonly reason: 'variant_not_found' | 'not_a_record' };
 
 /**
  * One read at a shop, written as the sweep writes one (S§5.8): the store if new (added after a
@@ -328,7 +299,11 @@ export type SaveOutcome =
  * refused on a listing that already has prices (S§5.2 "Pinned at the first read").
  *
  * It decides before it writes: what exists, whether a watch follows the listing, the default-
- * variant rule and the observation record; a read that makes no observation writes nothing.
+ * variant rule and the observation record; a read that makes no observation writes nothing. The
+ * observation is written with origin `search`. On a listing a watch follows, it is the only row
+ * written: no store or listing column is touched (no adoption, no pin, no `last_seen_at`, no
+ * variants seen), and a read that took a variant by default while the listing has no pin is
+ * refused (the sweep's own first read pins it).
  */
 export function saveRead(db: Database, link: string, read: ListingRead, at: string): SaveOutcome {
   const { host, marketPrefix } = storefrontOf(link);
@@ -336,10 +311,7 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
     // 1. Decide, reading only.
     const s0 = storeOf(db, link);
     const l0 = s0 === undefined ? undefined : listingOf(db, s0.id, link);
-    if (s0 !== undefined && l0 !== undefined) {
-      const followed = followedOf(db, s0, l0);
-      if (followed !== null) return { kind: 'followed', followed };
-    }
+    const followed = l0 !== undefined && followedByWatch(db, l0.id);
     const history =
       l0 !== undefined &&
       db.orm
@@ -362,7 +334,7 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
               label: c.label,
               named: c.named,
             });
-      if (history || l0?.variantPin != null || !parsed?.success) {
+      if (followed || history || l0?.variantPin != null || !parsed?.success) {
         return { kind: 'refused', reason: 'variant_not_found' };
       }
       pin = parsed.data;
@@ -457,17 +429,23 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
         readPath: r.readPath,
         rung: r.rung,
         rawCandidates: r.rawCandidates,
+        origin: 'search',
       })
       .returning({ id: schema.priceObservation.id })
       .get().id;
-    const adopt: Partial<typeof schema.listing.$inferInsert> = { lastSeenAt: at };
-    if (l.currency === 'unknown' && r.currency !== 'unknown') adopt.currency = r.currency;
-    if (l.condition === 'unknown' && read.condition !== 'unknown') adopt.condition = read.condition;
-    if (l.title === link && read.title?.trim()) adopt.title = title;
-    if (pin !== null) adopt.variantPin = pin;
-    const seen = seenOf(read, at);
-    if (seen !== null) adopt.variantsSeen = seen;
-    db.orm.update(schema.listing).set(adopt).where(eq(schema.listing.id, l.id)).run();
+    // A followed listing's row is the sweep's: nothing is adopted, pinned or dated here.
+    const adopt: Partial<typeof schema.listing.$inferInsert> = {};
+    if (!followed) {
+      adopt.lastSeenAt = at;
+      if (l.currency === 'unknown' && r.currency !== 'unknown') adopt.currency = r.currency;
+      if (l.condition === 'unknown' && read.condition !== 'unknown')
+        adopt.condition = read.condition;
+      if (l.title === link && read.title?.trim()) adopt.title = title;
+      if (pin !== null) adopt.variantPin = pin;
+      const seen = seenOf(read, at);
+      if (seen !== null) adopt.variantsSeen = seen;
+      db.orm.update(schema.listing).set(adopt).where(eq(schema.listing.id, l.id)).run();
+    }
     return {
       kind: 'saved',
       saved: {

@@ -38,11 +38,6 @@ export const DIRECTORY_STORES = 15;
 export const STORE_SEARCH_LINKS = 2;
 /** S§5.6 step 2: the Catalog is asked for the user's country with limit 20. */
 export const CATALOG_SEARCH_LIMIT = 20;
-/**
- * A listing a watch follows is the sweep's alone (S§5.6 "Rules only", S§5.8): a search shows its
- * latest observation as verified when it is priced and at most this old, else as not verified.
- */
-export const FOLLOWED_MAX_AGE_MS = 60 * 60_000;
 
 /** The interpret step (model call 1): the planner's intent and its 3-5 query variants. */
 export interface InterpretRequest {
@@ -101,12 +96,15 @@ export interface DirectoryStore {
   readonly marketPrefix: string;
 }
 
-/** What one shop's own search came to. */
+/**
+ * What one shop's own search came to. `answered`: something it was asked answered (its results,
+ * none, or that it is not a shop); `skipped`: nothing was asked of it in this run; `failed`: what
+ * it was asked failed. `requests`: what the search asked of the run's fetcher (directory.ts sets it).
+ */
 export type StoreSearchReport =
-  | { readonly state: 'answered'; readonly urls: readonly string[] }
-  /** No route applies, or the host is not a shop: nothing to search. */
-  | { readonly state: 'skipped' }
-  | { readonly state: 'failed'; readonly walled: boolean };
+  | { readonly state: 'answered'; readonly urls: readonly string[]; readonly requests?: number }
+  | { readonly state: 'skipped'; readonly requests?: number }
+  | { readonly state: 'failed'; readonly walled: boolean; readonly requests?: number };
 
 /** The directory's search routes as the pipeline uses them (`directory.ts` builds the real one). */
 export interface DirectorySearch {
@@ -234,8 +232,10 @@ export interface SearchService {
   recover(): number;
   /**
    * Cancels every run and resolves once no run is live (shutdown); a start meanwhile is refused
-   * `busy`. An end still waiting on the database is not retried past its first schedule (about
-   * a minute): it is then left to `recover`.
+   * `busy`. A run whose decided end the database has not taken (held, service.ts) gets one last
+   * attempt; the runs it could not end are named in one log record (`search_not_ended`), and boot
+   * recovery (`recover`, at the next start) ends them `failed`. While the process lives, a held
+   * end is tried once a minute and `get` and `cancel` answer its decided status.
    */
   stop(): Promise<void>;
 }

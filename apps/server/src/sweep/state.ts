@@ -31,6 +31,7 @@ import {
   latestObservation,
   listingById,
   observationById,
+  sweepObservation,
   trackedMembers,
   watchById,
 } from './rows.ts';
@@ -59,14 +60,14 @@ export function listingState(db: Database, listingId: number): ListingState | nu
   const priced = db.orm
     .select()
     .from(o)
-    .where(and(eq(o.listingId, listingId), ne(o.currency, 'unknown')))
+    .where(and(eq(o.listingId, listingId), ne(o.currency, 'unknown'), sweepObservation()))
     .orderBy(desc(o.observedAt), desc(o.id))
     .all()
     .find((r) => r.effective !== null);
   const known = db.orm
     .select({ availability: o.availability })
     .from(o)
-    .where(and(eq(o.listingId, listingId), ne(o.availability, 'unknown')))
+    .where(and(eq(o.listingId, listingId), ne(o.availability, 'unknown'), sweepObservation()))
     .orderBy(desc(o.observedAt), desc(o.id))
     .limit(1)
     .get();

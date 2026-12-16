@@ -253,6 +253,7 @@ const PAGE_THERE = { goneSince: null, goneReason: null, goneReads: null, movedTo
  */
 function endpointAnsweredSince(db: Database, store: StoreRow, sinceIso: string): boolean {
   if (store.platform !== 'shopify' && store.platform !== 'unknown') return false;
+  // Any origin, on purpose (not `sweepObservation`): a search's read through the endpoint is a fact about the store, not a price the rules decide on.
   const o = schema.priceObservation;
   const l = schema.listing;
   return (

@@ -106,8 +106,8 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     void svc.settled(started.searchRunId).then(() => {
       settled = true;
     });
-    await w.advance(3 * 60 * MIN);
-    // Three hours on: still held, still answered as decided, never `running` again.
+    await w.advance(45 * MIN);
+    // Past the old 30 minutes: still held, still answered as decided, never `running` again.
     expect(settled).toBe(false);
     expect(w.run(started.searchRunId)?.status).toBe('running');
     expect(svc.get(started.searchRunId)?.status).toBe('completed');

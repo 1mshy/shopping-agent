@@ -6,31 +6,27 @@
 // so nothing holds the run past the cut. Each read's result is fed to the coverage record the
 // moment it arrives, so the cut never loses one; at the cut, the arms' last accounting runs, then
 // `run_cut`. Reads start as soon as an arm names a candidate, at most `readsPerSearch` at once.
-// Each arm catches its own failure: the run goes on without it, the source attempted and not
-// completed, and one log record with a code says so.
+// Each arm catches its own failure, the handling of its answer included (a malformed answer is
+// the arm's failure): the run goes on without it, the source attempted and not completed, and one
+// log record with a code says so.
 //
 // What the coverage record calls completed (S§2.8): a store is completed only when something it
 // was asked answered (a read that ended in an observation, or a page that answered with no usable
 // price, or its own search's results) and nothing it was asked failed; a read that failed on the
 // network is not, nor one that timed out (timed out), nor a walled one (walled). A directory shop
-// whose search was skipped was not asked: enabled, not attempted, unless a read was made there.
+// whose search asked nothing (directory.ts: no request made in this run) is enabled and not
+// attempted, unless a read was made there. One host is one store source: the first store id this
+// run used for the host stands for it, and the listings of every market prefix count under it.
 //
-// A listing a watch follows (store.ts `followedListing`: any role, a watch not archived) is the
-// sweep's alone (S§5.8), so its alert rules decide on the sweep's reads only: the search makes no
-// request and no write for it. Its entry is the listing's latest observation when that is priced
-// and at most FOLLOWED_MAX_AGE_MS old (verified, with that observation's id, values and time),
-// else found and not verified; what tiers 1-2 compare is what the listing's rows hold. Its store
-// was not asked by this run, but the coverage fold counts a listing only under a source attempted,
-// so the store is recorded attempted and completed: for a followed listing the answer is the
-// sweep's latest read.
+// Every candidate is read fresh, a listing a watch follows included, and its own observation is
+// shown; `saveRead` marks it as the search's, so the watch path never reads it (S§5.8).
 //
 // Catalog-derived, as this module reads the term (S§5.3): any value taken from a Catalog answer
 // (a lead's title, seller, identifiers, options, price hint, links, attribution, id). The line in
 // code: a lead gives the pipeline its `readUrl` (attribution already off) and that URL's host, in
 // memory, and nothing else is read from it; its progress block shows only the shop's origin; a
 // row, a candidate or a verdict exists for it only when the shop's own page answered that URL with
-// an observation (`saveRead`), or the sweep's own observation stands for it (a followed listing),
-// and every field shown or stored is that observation's. The coverage record counts the Catalog's
+// an observation (`saveRead`), and every field shown or stored is that read's. The coverage record counts the Catalog's
 // leads, as S§4.2 says it does: counts are the pipeline's facts, not payload. No log record carries
 // a URL, a title or an error's message (log.ts).
 import {
@@ -66,7 +62,6 @@ import {
 import {
   type CoverageRecord,
   type CoverageSource,
-  ListingReadIdentifiers,
   MATCH_RELATIONS,
   type MatchRelation,
   type SearchIntent,
@@ -92,22 +87,12 @@ import { CUT, type Deadline } from './deadline.ts';
 import type { EventLog } from './events.ts';
 import { plannedIntent, readIntent, typedIntent, webQueries } from './intent.ts';
 import { errorName } from './log.ts';
-import {
-  type FollowedListing,
-  followedListing,
-  readHints,
-  type SavedRead,
-  type SaveOutcome,
-  saveRead,
-  storefrontOf,
-  updateOpenRun,
-} from './store.ts';
+import { readHints, type SavedRead, saveRead, storefrontOf, updateOpenRun } from './store.ts';
 import {
   CATALOG_SEARCH_LIMIT,
   type CatalogDeps,
   type DirectorySearch,
   type DirectoryStore,
-  FOLLOWED_MAX_AGE_MS,
   type ModelSteps,
   type SearchLogRecord,
   STORE_SEARCH_LINKS,
@@ -163,7 +148,7 @@ export interface RunOutcome {
   readonly result: StoredResult;
 }
 
-/** What a listing's page stated that tiers 1-2 compare: a fresh read's, or a followed row's. */
+/** What a listing's page stated that tiers 1-2 compare: its read's. */
 interface PageFacts {
   readonly title: string | null;
   readonly identifiers: {
@@ -195,6 +180,8 @@ interface HostState {
   inFlight: number;
   /** Its own search (the directory's) not settled. */
   searching: boolean;
+  /** Requests its own search asked of the run's fetcher. */
+  asked: number;
   answered: boolean;
   failed: boolean;
 }
@@ -208,24 +195,6 @@ function pageOfRead(read: ListingRead): PageFacts {
       gtin: read.identifiers.gtin,
     },
     variant: read.variant,
-  };
-}
-
-/**
- * What a followed listing's rows hold of its page: its stored title (none when it is the URL, as
- * `saveRead` stores a page with no title), the brand, MPN and GTIN its reads stated (migration
- * 0009, null where none is stored), and its stored variant options.
- */
-function pageOfRows(f: FollowedListing): PageFacts {
-  const ids = ListingReadIdentifiers.safeParse(f.listing.identifiers);
-  return {
-    title: f.listing.title === f.listing.urlCanonical ? null : f.listing.title,
-    identifiers: {
-      brand: ids.success ? ids.data.brand : null,
-      mpn: ids.success ? ids.data.mpn : null,
-      gtin: ids.success ? ids.data.gtin : null,
-    },
-    variant: f.listing.variant,
   };
 }
 
@@ -315,15 +284,16 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
   const hostOf = (host: string, storeId: number | null): HostState => {
     let h = hosts.get(host);
     if (h === undefined) {
-      h = { storeId, inFlight: 0, searching: false, answered: false, failed: false };
+      h = { storeId, inFlight: 0, searching: false, asked: 0, answered: false, failed: false };
       hosts.set(host, h);
     } else if (h.storeId === null) h.storeId = storeId;
     return h;
   };
-  const storeRef = (host: string, storeId: number | null): CoverageSourceRef => ({
+  /** One host is one store source: the first store id this run used for it stands for it. */
+  const sourceOf = (host: string): CoverageSourceRef => ({
     kind: 'store',
     host,
-    storeId,
+    storeId: hosts.get(host)?.storeId ?? null,
   });
 
   const entries = new Map<string, Entry>();
@@ -361,89 +331,12 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     });
   }
 
-  /**
-   * A listing a watch follows: no request, no write. Its latest observation stands when priced and
-   * at most FOLLOWED_MAX_AGE_MS old; otherwise the entry is found, not verified. `blockId` is the
-   * progress block of a read already started (the watch came while it was in flight), else null.
-   */
-  function settleFollowed(e: Entry, f: FollowedListing, blockId: number | null): void {
-    const o = f.latest;
-    const fresh =
-      o !== null &&
-      o.sticker !== null &&
-      o.currency !== 'unknown' &&
-      now() - Date.parse(o.observedAt) <= FOLLOWED_MAX_AGE_MS;
-    e.page = pageOfRows(f);
-    e.saved =
-      fresh && o !== null
-        ? {
-            listingId: f.listing.id,
-            storeId: f.store.id,
-            host: f.store.host,
-            trustTier: f.store.trustTier,
-            condition: f.listing.condition,
-            title: f.listing.title,
-            observation: {
-              id: o.id,
-              observedAt: o.observedAt,
-              currency: o.currency,
-              effective: o.effective,
-              landed: o.landed,
-              availability: o.availability,
-              sticker: o.sticker,
-              taxIncluded: o.taxIncluded,
-              readPath: o.readPath,
-              rung: o.rung,
-            },
-          }
-        : null;
-    e.state = e.saved !== null ? 'verified' : 'unpriced';
-    const saved = e.saved;
-    const price = saved !== null ? money(saved.observation, saved.observation.sticker) : null;
-    const values = {
-      state: saved !== null ? ('priced' as const) : ('no_price' as const),
-      storeId: f.store.id,
-      observationId: saved?.observation.id ?? null,
-      price,
-      wallVendor: null,
-    };
-    if (blockId === null) {
-      events.block({
-        type: 'store_read',
-        host: e.host,
-        url: e.catalogOnly ? `https://${e.host}/` : e.link,
-        ...values,
-      });
-    } else {
-      events.patch(
-        blockId,
-        Object.entries(values).map(([key, value]) => ({
-          op: 'replace' as const,
-          path: `/${key}`,
-          value,
-        })),
-      );
-    }
-    const at = storeRef(e.host, f.store.id);
-    for (const source of [at, ...e.origins]) listingEvent(source, e.key, saved !== null);
-    if (saved !== null) candidateBlock(e, saved);
-  }
-
   async function readOne(e: Entry): Promise<void> {
     if (cutNow()) return;
     e.state = 'reading';
-    // Followed by a watch: the sweep's alone. Its store is not asked (see the header).
-    const followed = followedListing(db, e.link);
-    if (followed !== null) {
-      const h = hostOf(e.host, followed.store.id);
-      attempt(storeRef(e.host, followed.store.id));
-      h.answered = true;
-      settleFollowed(e, followed, null);
-      return;
-    }
     const hints = readHints(db, e.link);
     const h = hostOf(e.host, hints.storeId);
-    attempt(storeRef(e.host, h.storeId));
+    attempt(sourceOf(e.host));
     h.inFlight += 1;
     const shownUrl = e.catalogOnly ? `https://${e.host}/` : e.link;
     const blockId = events.block({
@@ -483,11 +376,10 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     }
     h.inFlight -= 1;
     let saved: SavedRead | null = null;
-    let out: SaveOutcome | null = null;
     if (result?.kind === 'read') {
       e.page = pageOfRead(result.read);
       try {
-        out = saveRead(db, e.link, result.read, new Date(Math.floor(now())).toISOString());
+        const out = saveRead(db, e.link, result.read, new Date(Math.floor(now())).toISOString());
         if (out.kind === 'saved') saved = out.saved;
       } catch (error) {
         // Locked past the bound, or a row that would not write: the read stays unpriced here.
@@ -500,16 +392,11 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     const answered = result !== null && (result.kind === 'read' || result.fetch === null);
     if (answered) h.answered = true;
     else h.failed = true;
-    const at = storeRef(e.host, saved?.storeId ?? h.storeId);
+    if (h.storeId === null && saved !== null) h.storeId = saved.storeId;
+    const at = sourceOf(e.host);
     if (wall !== null) feed({ type: 'source_walled', source: at });
     if (fetchFailure?.kind === 'network_error' && fetchFailure.code === TIMEOUT_CODE) {
       feed({ type: 'source_timed_out', source: at });
-    }
-    if (out?.kind === 'followed') {
-      // A watch started following the listing while the read was in flight: the read is dropped.
-      e.page = null;
-      settleFollowed(e, out.followed, blockId);
-      return;
     }
     const o = saved?.observation;
     const verified = o !== undefined && o.sticker !== null && o.currency !== 'unknown';
@@ -657,7 +544,18 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     // Stage 2 and 3: the fan-out, each arm raced against the cut, naming candidates as it goes.
     const known: readonly DirectoryStore[] = deps.directory?.stores(market) ?? [];
 
+    /** The Catalog arm: every failure in it, the handling of its answer included, is its own. */
     async function catalogArm(): Promise<void> {
+      try {
+        await catalogAsk();
+      } catch (error) {
+        // Attempted and not completed; the run goes on without the Catalog.
+        if (!cutNow()) attempt(CATALOG);
+        log({ level: 'warn', event: 'catalog_failed', searchRunId, error: errorName(error) });
+      }
+    }
+
+    async function catalogAsk(): Promise<void> {
       const catalog = deps.catalog;
       if (catalog === null) return;
       feed({ type: 'source_enabled', source: CATALOG });
@@ -680,25 +578,18 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         return;
       }
       attempt(CATALOG);
-      let outcome: Awaited<ReturnType<CatalogDeps['source']['search']>> | typeof CUT;
-      try {
-        outcome = await deadline.race(
-          catalog.source.search(
-            {
-              query,
-              market,
-              limit: CATALOG_SEARCH_LIMIT,
-              deadline: deadline.at - REPORT_MARGIN_MS,
-              signal: deadline.signal,
-            },
-            ticket,
-          ),
-        );
-      } catch (error) {
-        // Attempted and not completed; the run goes on without the Catalog.
-        log({ level: 'warn', event: 'catalog_failed', searchRunId, error: errorName(error) });
-        return;
-      }
+      const outcome = await deadline.race(
+        catalog.source.search(
+          {
+            query,
+            market,
+            limit: CATALOG_SEARCH_LIMIT,
+            deadline: deadline.at - REPORT_MARGIN_MS,
+            signal: deadline.signal,
+          },
+          ticket,
+        ),
+      );
       if (outcome === CUT) return;
       const c = outcome.coverage;
       if (c.walled) feed({ type: 'source_walled', source: CATALOG });
@@ -732,7 +623,21 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       if (report.status === 'timed_out') feed({ type: 'source_timed_out', source });
     }
 
+    /** The web arm: every failure in it, the handling of its answers included, is its own. */
+    function webFailed(error: unknown): void {
+      if (!cutNow()) attempt(UNREPORTED);
+      log({ level: 'warn', event: 'web_search_failed', searchRunId, error: errorName(error) });
+    }
+
     async function webArm(): Promise<void> {
+      try {
+        await webAsk();
+      } catch (error) {
+        webFailed(error);
+      }
+    }
+
+    async function webAsk(): Promise<void> {
       const web = deps.webSearch;
       if (web === null || queries.length === 0) return;
       const found: { hit: SearchHit; engine: CoverageSourceRef & { kind: 'web_search' } }[] = [];
@@ -772,60 +677,52 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         }
         if (final) for (const d of picked.dropped) if (!accounted.has(d.hit)) drop(d.hit, d.reason);
       };
-      beforeCut.push(() => pick(true));
-      await Promise.all(
-        queries.map(async (q) => {
-          if (cutNow()) return;
-          let reported = false;
-          beforeCut.push(() => {
-            if (!reported) attempt(UNREPORTED);
-          });
-          let outcome: Awaited<ReturnType<WebSearch['search']>> | typeof CUT;
-          try {
-            outcome = await deadline.race(
-              web.search(
-                q,
-                { country: market.country, language: market.language },
-                {
-                  purpose: { kind: 'user_search' },
-                  deadline: deadline.at - REPORT_MARGIN_MS,
-                  signal: deadline.signal,
-                },
-              ),
-            );
-          } catch (error) {
-            // Attempted and not completed; the run goes on without this search.
-            reported = true;
-            attempt(UNREPORTED);
-            log({
-              level: 'warn',
-              event: 'web_search_failed',
-              searchRunId,
-              error: errorName(error),
-            });
-            return;
+      beforeCut.push(() => {
+        try {
+          pick(true);
+        } catch (error) {
+          webFailed(error);
+        }
+      });
+      // One query of the two; a failure of either is the arm's, and the other goes on.
+      const askOne = async (q: string): Promise<void> => {
+        if (cutNow()) return;
+        let reported = false;
+        beforeCut.push(() => {
+          if (!reported) attempt(UNREPORTED);
+        });
+        const outcome = await deadline.race(
+          web.search(
+            q,
+            { country: market.country, language: market.language },
+            {
+              purpose: { kind: 'user_search' },
+              deadline: deadline.at - REPORT_MARGIN_MS,
+              signal: deadline.signal,
+            },
+          ),
+        );
+        if (outcome === CUT) return;
+        reported = true;
+        for (const report of outcome.engines) engineEvents(report);
+        // A hit is credited to an engine its answer reports on; any other is not credited.
+        const reportedEngines = new Set(outcome.engines.map((r) => coverageEngineId(r.engine)));
+        let unreported = 0;
+        for (const hit of outcome.hits) {
+          const engine = { kind: 'web_search' as const, engine: coverageEngineId(hit.engine) };
+          if (!reportedEngines.has(engine.engine)) {
+            unreported += 1;
+            continue;
           }
-          if (outcome === CUT) return;
-          reported = true;
-          for (const report of outcome.engines) engineEvents(report);
-          // A hit is credited to an engine its answer reports on; any other is not credited.
-          const reportedEngines = new Set(outcome.engines.map((r) => coverageEngineId(r.engine)));
-          let unreported = 0;
-          for (const hit of outcome.hits) {
-            const engine = { kind: 'web_search' as const, engine: coverageEngineId(hit.engine) };
-            if (!reportedEngines.has(engine.engine)) {
-              unreported += 1;
-              continue;
-            }
-            attempt(engine);
-            found.push({ hit, engine });
-          }
-          if (unreported > 0) {
-            log({ level: 'warn', event: 'hits_unreported_engine', searchRunId, hits: unreported });
-          }
-          pick(false);
-        }),
-      );
+          attempt(engine);
+          found.push({ hit, engine });
+        }
+        if (unreported > 0) {
+          log({ level: 'warn', event: 'hits_unreported_engine', searchRunId, hits: unreported });
+        }
+        pick(false);
+      };
+      await Promise.all(queries.map((q) => askOne(q).catch(webFailed)));
       if (!cutNow()) pick(true);
     }
 
@@ -835,16 +732,23 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       const q = query;
       await Promise.all(
         known.map(async (store) => {
-          const source = storeRef(store.host, store.storeId);
+          const h = hostOf(store.host, store.storeId);
+          const source = sourceOf(store.host);
           feed({ type: 'source_enabled', source });
           if (cutNow()) return;
-          // Attempted once it is known to have been asked (or when the cut finds it searching).
-          const h = hostOf(store.host, store.storeId);
+          // Attempted when something was asked of it in this run: by its report, or, when the cut
+          // finds it still searching, by the requests its search made (counted here).
           h.searching = true;
+          const counted: Fetcher = {
+            get: (request) => {
+              h.asked += 1;
+              return fetcher.get(request);
+            },
+          };
           let report: Awaited<ReturnType<DirectorySearch['search']>> | typeof CUT;
           try {
             report = await deadline.race(
-              directory.search(store, q, market, deadline.signal, deadline.at, fetcher),
+              directory.search(store, q, market, deadline.signal, deadline.at, counted),
             );
           } catch (error) {
             log({
@@ -879,8 +783,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     // The coverage record: the arms' last accounting and the stores whose work ended, then the cut.
     for (const hook of beforeCut) hook();
     for (const [host, h] of hosts) {
-      const source = storeRef(host, h.storeId);
-      if (h.searching) attempt(source);
+      const source = sourceOf(host);
+      if (h.searching && h.asked > 0) attempt(source);
       else if (h.inFlight === 0 && h.answered && !h.failed) {
         feed({ type: 'source_completed', source });
       }

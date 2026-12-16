@@ -4,7 +4,19 @@
 import { type Database, schema } from '@agentic-dasher/db';
 import { VariantPin, VariantsSeen } from '@agentic-dasher/shared';
 import type { ListingRead, VariantSelector } from '@agentic-dasher/sources';
-import { and, asc, desc, eq, gte, isNull, lte, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  isNull,
+  lte,
+  or,
+  type SQL,
+  type SQLWrapper,
+  sql,
+} from 'drizzle-orm';
 
 export type ListingRow = typeof schema.listing.$inferSelect;
 export type StoreRow = typeof schema.store.$inferSelect;
@@ -68,6 +80,18 @@ export function seenOf(read: ListingRead, observedAt: string): VariantsSeen | nu
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * The one predicate of the watch path over `price_observation` (S§5.6, S§5.8; migration 0012):
+ * the sweep's observations only. An observation a search run made (`origin` = `search`) is never a
+ * price that the sweep resumes, an alert rule decides or confirms on, a reference counts, or a
+ * watch shows as its read. Every query that reads the table for a watch, the sweep or an alert
+ * uses it; the one exception is the gone rule's proof that a store's product endpoint answers
+ * (check.ts `endpointAnsweredSince`). `origin` is the column, or an aliased one in raw SQL.
+ */
+export function sweepObservation(origin: SQLWrapper = schema.priceObservation.origin): SQL {
+  return sql`${origin} is null`;
+}
+
 /** A watch is active when neither archived nor paused (S§4.2: the status is derived). */
 const active = (w: typeof schema.watch) => and(isNull(w.archivedAt), isNull(w.pausedAt));
 
@@ -95,7 +119,7 @@ export function observationById(db: Database, id: number): ObservationRow | unde
   return db.orm
     .select()
     .from(schema.priceObservation)
-    .where(eq(schema.priceObservation.id, id))
+    .where(and(eq(schema.priceObservation.id, id), sweepObservation()))
     .get();
 }
 
@@ -174,7 +198,14 @@ export function historyOf(
   return db.orm
     .select()
     .from(o)
-    .where(and(eq(o.listingId, listingId), gte(o.observedAt, options.sinceIso), until))
+    .where(
+      and(
+        eq(o.listingId, listingId),
+        gte(o.observedAt, options.sinceIso),
+        until,
+        sweepObservation(),
+      ),
+    )
     .orderBy(desc(o.observedAt), desc(o.id))
     .limit(options.limit)
     .all()
@@ -199,7 +230,7 @@ export function stockTransitionBefore(
       eq(
         o.id,
         sql`(
-    select id from ${indexed} where listing_id = ${listingId} and availability = 'out' and ${before}
+    select id from ${indexed} where listing_id = ${listingId} and availability = 'out' and ${before} and ${sweepObservation()}
     order by observed_at desc, id desc limit 1
   )`,
       ),
@@ -214,7 +245,7 @@ export function stockTransitionBefore(
       eq(
         o.id,
         sql`(
-    select id from ${indexed} where listing_id = ${listingId} and availability = 'in' and ${after} and ${before}
+    select id from ${indexed} where listing_id = ${listingId} and availability = 'in' and ${after} and ${before} and ${sweepObservation()}
     order by observed_at, id limit 1
   )`,
       ),
@@ -229,7 +260,7 @@ export function latestObservation(db: Database, listingId: number): ObservationR
   return db.orm
     .select()
     .from(o)
-    .where(eq(o.listingId, listingId))
+    .where(and(eq(o.listingId, listingId), sweepObservation()))
     .orderBy(desc(o.observedAt), desc(o.id))
     .limit(1)
     .get();
@@ -250,6 +281,7 @@ export function latestPricedIn(
         eq(o.listingId, listingId),
         sql`${o.currency} = ${currency}`,
         sql`${o.effective} is not null`,
+        sweepObservation(),
       ),
     )
     .orderBy(desc(o.observedAt), desc(o.id))

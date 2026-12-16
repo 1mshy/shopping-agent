@@ -17,6 +17,7 @@
 import { type Database, schema } from '@agentic-dasher/db';
 import type { ChannelType, DeliveryState, Money } from '@agentic-dasher/shared';
 import { eq, sql } from 'drizzle-orm';
+import { sweepObservation } from '../sweep/rows.ts';
 import { PARKED_AT } from './store.ts';
 
 export type GatedKind = 'price_drop' | 'restock';
@@ -59,7 +60,7 @@ export function lastAcceptedAlert(
     from notification_event e
     join delivery d on d.event_id = e.id and d.state = 'accepted'
     join channel c on c.id = d.channel_id
-    join price_observation o on o.id = e.observation_id
+    join price_observation o on o.id = e.observation_id and ${sweepObservation(sql.raw('o.origin'))}
     where e.profile_id = ${query.profileId} and e.watch_id = ${query.watchId}
       and e.kind = ${query.kind}
       and (c.type <> 'in_app' or not exists (

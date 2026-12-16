@@ -511,7 +511,7 @@ describe('one host is one store source (fix round 2, M2 and a surviving mutant)'
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const stores = w.db.orm.select().from(schema.store).all();
-    expect(stores.map((s) => s.marketPrefix).sort()).toEqual(['', 'en-ca']);
+    expect(stores.map((s) => s.marketPrefix).sort()).toEqual(['', '/en-ca']);
     const first = stores.find((s) => s.marketPrefix === '')?.id;
     const sources = w.coverage(started.searchRunId).filter((s) => s.host === 's.example.ca');
     expect(sources).toEqual([
