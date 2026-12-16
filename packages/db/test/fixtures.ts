@@ -434,6 +434,8 @@ export const rows = {
     consecutiveFailures: 0,
     lastFailureAt: null,
     breakerOpenUntil: null,
+    // Migration 0013: nothing known of where the record came from.
+    recordMeta: null,
   } satisfies typeof schema.llmEndpoint.$inferInsert,
   /** A fast search saved first (S§2.9), then run to its end under the CA market. */
   searchRun: {

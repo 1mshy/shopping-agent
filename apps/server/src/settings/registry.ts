@@ -78,7 +78,7 @@ export function defineSetting<
   };
 }
 
-/** The Phase 1 settings, in the order the API lists them. */
+/** The settings, in the order the API lists them. */
 export const SETTING_DEFINITIONS = [
   defineSetting({
     key: 'market.country',
@@ -123,6 +123,14 @@ export const SETTING_DEFINITIONS = [
     env: 'AUTH_TRUST_PROXY',
     description:
       'Trust X-Forwarded-For, -Proto and -Host from a reverse proxy in front of the app. Off by default: the client address is the socket peer.',
+  }),
+  defineSetting({
+    key: 'llm.prefill',
+    schema: z.boolean(),
+    default: true,
+    env: 'LLM_PREFILL',
+    description:
+      'Fill a context size, output cap or price an LLM endpoint does not report from models.dev or OpenRouter, never with its key (S§5.7, owner decision 6). On by default.',
   }),
 ] as const;
 

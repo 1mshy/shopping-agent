@@ -830,6 +830,57 @@ describe('migration observation_origin', () => {
   });
 });
 
+describe('migration endpoint_record_meta', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_endpoint_record_meta'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const endpoint = `INSERT INTO llm_endpoint (id, base_url, auth_enc, model_id, role, capabilities_json,
+      wire, name, created_at, updated_at, disabled_at, price_currency, input_price_nanos_per_mtok,
+      capabilities_probed_at, consecutive_failures)
+    VALUES (1, 'https://api.anthropic.com/v1', X'0102', 'claude-haiku-5-5', 'judge',
+      '{"supportsTools":"yes"}', 'anthropic_messages', 'Haiku', '2026-12-07T10:00:00.000Z',
+      '2026-12-07T10:00:00.000Z', NULL, 'USD', 100000000, '2026-12-07T10:00:00.000Z', 0)`;
+
+  it('takes a fresh database from level 0 to level 13', () => {
+    expect(at).toBe(12);
+    const db = openDatabase(':memory:');
+    try {
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: 13,
+        applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('upgrades a level-12 database: an endpoint keeps every value and knows nothing of its record', () => {
+    const db = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, at));
+      db.exec(endpoint);
+      const before = db.orm.all<Record<string, unknown>>(sql`SELECT * FROM llm_endpoint`);
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+      const after = db.orm.all<Record<string, unknown>>(sql`SELECT * FROM llm_endpoint`);
+      expect(after.map(({ record_meta_json: _, ...row }) => row)).toEqual(before);
+      expect(after.map((r) => r.record_meta_json)).toEqual([null]);
+      // A JSON object only.
+      db.exec(`UPDATE llm_endpoint SET record_meta_json = '{"lastProbe":null}' WHERE id = 1`);
+      for (const bad of [`'[]'`, `'"x"'`, `'{"a":'`, `'null'`]) {
+        expect(
+          refusal(() => db.exec(`UPDATE llm_endpoint SET record_meta_json = ${bad} WHERE id = 1`)),
+          bad,
+        ).toMatch(/CHECK constraint failed/);
+      }
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('MIGRATIONS', () => {
   // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
   // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.

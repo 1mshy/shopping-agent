@@ -189,6 +189,50 @@ export const EndpointPrices = z
   });
 export type EndpointPrices = z.infer<typeof EndpointPrices>;
 
+/**
+ * Where a figure of an endpoint's record came from: the endpoint itself, a public model list
+ * (the probe's prefill, owner decision 6), or the person who set it by hand.
+ */
+export const ENDPOINT_FIGURE_SOURCES = ['endpoint', 'models.dev', 'openrouter', 'person'] as const;
+export const EndpointFigureSource = z.enum(ENDPOINT_FIGURE_SOURCES);
+export type EndpointFigureSource = z.infer<typeof EndpointFigureSource>;
+
+/** Why a capability probe failed as a whole (packages/llm `ProbeFailureReason`). */
+const PROBE_FAILURE_REASONS = [
+  'unreachable',
+  'unauthenticated',
+  'refused',
+  'invalid_base_url',
+  'not_found',
+  'unavailable',
+  'aborted',
+] as const;
+export const EndpointProbeFailure = z.enum(PROBE_FAILURE_REASONS);
+
+/**
+ * What an endpoint's record cannot say in its columns (migration 0013 `record_meta_json`, S§5.7
+ * "Endpoint service"). Null on a row written before 0013, or one that does not parse: nothing is
+ * known. Prices marked incomplete (a list stated a price the record cannot hold) are shown with
+ * their note and never used to price a call until the person confirms or corrects them.
+ */
+export const EndpointRecordMeta = z.strictObject({
+  sources: z.strictObject({
+    contextLength: EndpointFigureSource.nullable(),
+    maxOutputTokens: EndpointFigureSource.nullable(),
+    prices: EndpointFigureSource.nullable(),
+  }),
+  prices: z.strictObject({ incomplete: z.boolean(), note: z.string().max(1000).nullable() }),
+  /** Whether the capabilities or the prices were last set by the person. */
+  editedByHand: z.strictObject({ capabilities: z.boolean(), prices: z.boolean() }),
+  lastProbe: z
+    .discriminatedUnion('ok', [
+      z.strictObject({ ok: z.literal(true), at: Timestamp }),
+      z.strictObject({ ok: z.literal(false), at: Timestamp, reason: EndpointProbeFailure }),
+    ])
+    .nullable(),
+});
+export type EndpointRecordMeta = z.infer<typeof EndpointRecordMeta>;
+
 /** An http(s) base URL with no user-info, query or fragment (`https://host/v1`). */
 export const EndpointBaseUrl = z
   .url({ protocol: /^https?$/ })
