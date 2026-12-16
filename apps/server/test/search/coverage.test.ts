@@ -710,6 +710,8 @@ describe('the directory arm wholly inside its catch (fix round 3)', () => {
       },
     });
     expect(w.run(id)?.status).toBe('completed');
+    // The other arms do not meet it: the web search's result is there.
+    expect(JSON.stringify(w.run(id)?.result)).toContain('"amountMinor":4999');
     expect(w.logs).toContainEqual(expect.objectContaining({ event: 'directory_failed' }));
   });
 });

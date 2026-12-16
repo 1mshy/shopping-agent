@@ -542,7 +542,20 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     updateOpenRun(db, id, { intent: planned });
 
     // Stage 2 and 3: the fan-out, each arm raced against the cut, naming candidates as it goes.
-    const known: readonly DirectoryStore[] = deps.directory?.stores(market) ?? [];
+    // The directory's stores: a failure to list them is the directory arm's, not the run's.
+    let known: readonly DirectoryStore[] = [];
+    let directoryFailed = false;
+    const directoryFailure = (error: unknown) => {
+      log({ level: 'warn', event: 'directory_failed', searchRunId, error: errorName(error) });
+    };
+    try {
+      const listed = deps.directory?.stores(market) ?? [];
+      if (!Array.isArray(listed)) throw new TypeError('not a list of stores');
+      known = listed;
+    } catch (error) {
+      directoryFailed = true;
+      directoryFailure(error);
+    }
 
     /** The Catalog arm: every failure in it, the handling of its answer included, is its own. */
     async function catalogArm(): Promise<void> {
@@ -726,53 +739,70 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       if (!cutNow()) pick(true);
     }
 
+    /** The directory arm: every failure in it, each shop's answer handled included, is its own. */
     async function directoryArm(): Promise<void> {
+      try {
+        await directoryAsk();
+      } catch (error) {
+        directoryFailure(error);
+      }
+    }
+
+    async function directoryAsk(): Promise<void> {
       const directory = deps.directory;
-      if (directory === null || query === null) return;
+      if (directory === null || query === null || directoryFailed) return;
       const q = query;
-      await Promise.all(
-        known.map(async (store) => {
-          const h = hostOf(store.host, store.storeId);
-          const source = sourceOf(store.host);
-          feed({ type: 'source_enabled', source });
-          if (cutNow()) return;
-          // Attempted when something was asked of it in this run: by its report, or, when the cut
-          // finds it still searching, by the requests its search made (counted here).
-          h.searching = true;
-          const counted: Fetcher = {
-            get: (request) => {
-              h.asked += 1;
-              return fetcher.get(request);
-            },
-          };
-          let report: Awaited<ReturnType<DirectorySearch['search']>> | typeof CUT;
-          try {
-            report = await deadline.race(
-              directory.search(store, q, market, deadline.signal, deadline.at, counted),
-            );
-          } catch (error) {
-            log({
-              level: 'warn',
-              event: 'store_search_failed',
-              searchRunId,
-              storeId: store.storeId,
-              error: errorName(error),
-            });
-            report = { state: 'failed', walled: false };
-          }
-          if (report === CUT) return;
+      // One shop of the list; a failure anywhere in it is that shop's: asked and not completed.
+      const searchOne = async (store: DirectoryStore): Promise<void> => {
+        let h: HostState | null = null;
+        try {
+          h = hostOf(store.host, store.storeId);
+          await askShop(store, h);
+        } catch (error) {
+          const storeId = Number.isSafeInteger(store?.storeId) ? store.storeId : null;
+          log({
+            level: 'warn',
+            event: 'store_search_failed',
+            searchRunId,
+            storeId,
+            error: errorName(error),
+          });
+          if (h === null) return;
           h.searching = false;
-          if (report.state === 'skipped') return;
-          attempt(source);
-          if (report.state === 'failed') {
-            h.failed = true;
-            if (report.walled) feed({ type: 'source_walled', source });
-            return;
-          }
-          h.answered = true;
-          for (const url of report.urls.slice(0, STORE_SEARCH_LINKS)) add(url, source);
-        }),
-      );
+          if (cutNow()) return;
+          attempt(sourceOf(store.host));
+          h.failed = true;
+        }
+      };
+      const askShop = async (store: DirectoryStore, h: HostState): Promise<void> => {
+        const source = sourceOf(store.host);
+        feed({ type: 'source_enabled', source });
+        if (cutNow()) return;
+        // Attempted when something was asked of it in this run: by its report, or, when the cut
+        // finds it still searching, by the requests its search made (counted here).
+        h.searching = true;
+        const counted: Fetcher = {
+          get: (request) => {
+            h.asked += 1;
+            return fetcher.get(request);
+          },
+        };
+        const report = await deadline.race(
+          directory.search(store, q, market, deadline.signal, deadline.at, counted),
+        );
+        if (report === CUT) return;
+        h.searching = false;
+        if (report.state === 'skipped') return;
+        attempt(source);
+        if (report.state === 'failed') {
+          h.failed = true;
+          if (report.walled) feed({ type: 'source_walled', source });
+          return;
+        }
+        h.answered = true;
+        for (const url of report.urls.slice(0, STORE_SEARCH_LINKS)) add(url, source);
+      };
+      await Promise.all(known.map((store) => searchOne(store)));
     }
 
     if (!cutNow()) {

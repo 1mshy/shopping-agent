@@ -726,7 +726,7 @@ async function runCheck(
         reason: 'variant_not_found',
         detail: history
           ? 'the read took a variant by default, and the listing already has prices of the variant it tracks'
-          : 'the read took a variant by default and named none that can be pinned',
+          : 'the read took a variant by default that cannot be pinned: it named none, or the listing is pinned already',
         fetch: null,
         methods: result.methods,
         candidates: result.candidates,
