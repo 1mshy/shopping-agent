@@ -103,12 +103,17 @@ function randomRun(seed: number) {
 const invalid = (l: RankListing) => l.observation?.observedAt === BAD_TIME;
 
 /**
- * S§5.5 as corrected in review rounds 2 and 3: with the exact listings in one currency, condition
- * and market (listings whose condition is new or unstated are judged together; retail and
- * marketplace are not told apart), a price under 60% of the median of the others (50% with 2-3
- * listings) is an outlier, when at least half the set's listings, itself counted, are priced
- * above it ÷ that share (round 3, ruling A). Verified prices in the intent currency, at a store
- * not blocked, in stock or not (round 3, ruling B).
+ * S§5.5 as ruled for PR 73's fourth round: the comparison set is the exact listings with a verified
+ * price in the intent currency at a store not blocked, in stock or not, one set for new and
+ * unstated conditions and one per other condition (retail and marketplace not told apart). The
+ * store is the unit of evidence. For a listing L at store S with price p:
+ * - witnesses: L buyable (in stock or unknown): the buyable listings of other stores, else (no
+ *   other store has one) their out-of-stock listings, as weak witnesses; L out of stock: every
+ *   listing of another store; none: not judged;
+ * - t: 60% with (witness stores + 1) ≥ 4, else 50%;
+ * - (a) p under t × the median of the witnesses' prices;
+ * - above: stores with a witness q × t > p; agree: stores with q × t ≤ p and p × t ≤ q;
+ * - (c) agree 0: above ≥ 1 (2 when weak); else above > agree + 1, and above ≥ 2 when weak.
  */
 function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<number> {
   const conditionClass = (l: RankListing) =>
@@ -124,48 +129,47 @@ function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<
       o.effective !== null
     );
   });
+  const isOut = (l: RankListing) => l.observation?.availability === 'out';
+  const price = (l: RankListing) => BigInt(l.observation?.effective ?? 0);
   const out = new Set<number>();
   for (const x of eligible) {
-    const set = eligible.filter((y) => conditionClass(y) === conditionClass(x));
-    if (set.length < 2) continue;
-    const others = set
-      .filter((y) => y !== x)
-      .map((y) => BigInt(y.observation?.effective ?? 0))
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    const m = others.length;
+    const elsewhere = eligible.filter(
+      (y) => conditionClass(y) === conditionClass(x) && y.storeId !== x.storeId,
+    );
+    let witnesses = isOut(x) ? elsewhere : elsewhere.filter((y) => !isOut(y));
+    const weak = !isOut(x) && witnesses.length === 0;
+    if (weak) witnesses = elsewhere.filter(isOut);
+    if (witnesses.length === 0) continue;
+    const bp = new Set(witnesses.map((y) => y.storeId)).size + 1 >= 4 ? 6000n : 5000n;
+    const sorted = witnesses.map(price).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const m = sorted.length;
     const twice =
       m % 2 === 1
-        ? 2n * (others[(m - 1) / 2] as bigint)
-        : (others[m / 2 - 1] as bigint) + (others[m / 2] as bigint);
-    const share = set.length >= 4 ? 6n : 5n;
-    const p = BigInt(x.observation?.effective ?? 0);
-    const above = set.filter((y) => BigInt(y.observation?.effective ?? 0) * share > p * 10n);
-    if (20n * p < share * twice && 2 * above.length >= set.length) out.add(x.listingId);
+        ? 2n * (sorted[(m - 1) / 2] as bigint)
+        : (sorted[m / 2 - 1] as bigint) + (sorted[m / 2] as bigint);
+    const p = price(x);
+    const stores = (keep: (q: bigint) => boolean) =>
+      new Set(witnesses.filter((y) => keep(price(y))).map((y) => y.storeId)).size;
+    const above = stores((q) => q * bp > p * 10_000n);
+    const agree = stores((q) => q * bp <= p * 10_000n && p * bp <= q * 10_000n);
+    const contradicted =
+      agree === 0 ? above >= (weak ? 2 : 1) : above > agree + 1 && (!weak || above >= 2);
+    if (p * 20_000n < bp * twice && contradicted) out.add(x.listingId);
   }
   return out;
 }
 
 /**
- * Rulings D and E of review round 3: the rows that deny a qualifying row "cheapest of N" when
- * cheaper than it: the other qualifying rows of its condition and, for a new row, the offers of
- * unstated condition that meet every headline condition but the stated one.
+ * Rulings D and E of review round 3, as PR 73's fourth round keeps them under its rule 6: the rows
+ * that deny a qualifying row "cheapest of N" when cheaper than it: the other qualifying rows of its
+ * condition and, for a new row, the qualifying rows of unstated condition (which may headline).
  */
-function deniers(
-  l: RankListing,
-  q: readonly RankListing[],
-  all: readonly RankListing[],
-  intent: RankIntent,
-  basis: PriceBasis,
-  outliers: Set<number>,
-): RankListing[] {
-  const same = q.filter((y) => y !== l && y.condition === l.condition);
-  if (l.condition !== 'new') return same;
-  const unstated = all.filter(
+function deniers(l: RankListing, q: readonly RankListing[]): RankListing[] {
+  return q.filter(
     (y) =>
-      y.condition === 'unknown' &&
-      qualifies({ ...y, condition: 'new' }, { ...intent, conditions: ['new'] }, basis, outliers),
+      y !== l &&
+      (y.condition === l.condition || (l.condition === 'new' && y.condition === 'unknown')),
   );
-  return [...same, ...unstated];
 }
 
 /** The headline conditions, on the input alone. */
@@ -181,7 +185,9 @@ function qualifies(
   if (l.channel !== 'retail') return false;
   if (o.currency !== intent.currency || o.effective === null) return false;
   if (o.availability === 'out') return false;
-  if (l.condition === 'unknown' || !intent.conditions.includes(l.condition)) return false;
+  // Rule 6 of PR 73's fourth round: an unstated condition may headline when new was asked.
+  const asked = l.condition === 'unknown' ? 'new' : l.condition;
+  if (!intent.conditions.includes(asked)) return false;
   if (intent.budget !== null && o.effective > intent.budget.amountMinor) return false;
   if (basis === 'delivered' && o.landed === null) return false;
   return !outliers.has(l.listingId);
@@ -260,8 +266,10 @@ describe('rankResult against an independent reference', () => {
       // Since review round 3 (rulings D and E), a row with a cheaper denier is given only the
       // peers cheaper than it, so that judgeDeal cannot label it whatever their age.
       for (const l of q) {
-        const peers = q.filter((y) => y !== l && y.condition === l.condition);
-        const denied = deniers(l, q, run.listings, run.intent, run.basis, outliers).some(
+        // A row of unstated condition gets no peers (round 4, ruling on question 1).
+        const peers =
+          l.condition === 'unknown' ? [] : q.filter((y) => y !== l && y.condition === l.condition);
+        const denied = deniers(l, q).some(
           (y) => amount(y) < amount(l),
         );
         if (denied) reach.denied++;
@@ -323,6 +331,11 @@ describe('rankResult against an independent reference', () => {
       if (!q.includes(h)) failures.push(`seed ${seed}: headline ${h.listingId} does not qualify`);
       const min = Math.min(...q.map(amount));
       if (amount(h) !== min) failures.push(`seed ${seed}: headline ${amount(h)}, lowest ${min}`);
+      // At equal price an offer that states its condition wins over an unstated one (rule 6).
+      if (h.condition === 'unknown' && q.some((y) => amount(y) === min && y.condition !== 'unknown')) {
+        failures.push(`seed ${seed}: an unstated condition won a tie`);
+      }
+      if (res.headline.condition !== h.condition) failures.push(`seed ${seed}: headline condition`);
       if (res.headline.qualifiedStores !== new Set(q.map((l) => l.storeId)).size) {
         failures.push(`seed ${seed}: qualifiedStores`);
       }
@@ -382,7 +395,7 @@ describe('rankResult against an independent reference', () => {
       const amount = (l: RankListing) =>
         (run.basis === 'delivered' ? l.observation?.landed : l.observation?.effective) as number;
       for (const l of q) {
-        const cheaper = deniers(l, q, listings, run.intent, run.basis, outliers).filter(
+        const cheaper = deniers(l, q).filter(
           (y) => amount(y) < amount(l),
         );
         if (cheaper.length > 0 && cheaper.every((y) => y.observation?.observedAt !== AGES[0])) {

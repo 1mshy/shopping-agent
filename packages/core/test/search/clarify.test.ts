@@ -466,3 +466,131 @@ describe('clarifyChip', () => {
     }
   });
 });
+
+describe('review round 4: the chip beside the store-based outlier rule (rules 3 and 4)', () => {
+  const at = (price: number, storeId: number, storage: string, overrides: ListingOverrides = {}) =>
+    withOptions(price, { Storage: storage }, { storeId, ...overrides });
+  function both(listings: readonly RankListing[]) {
+    const ranked = rankResult({ intent: INTENT, listings });
+    if (!ranked.ok) throw new Error(ranked.refusal.code);
+    const chip = clarifyChip({ intent: INTENT, listings, result: ranked.value });
+    const apart = ranked.value.apart
+      .filter((r) => r.apart === 'outlier')
+      .map((r) => r.listingId)
+      .sort((a, b) => a - b);
+    return { result: ranked.value, chip, apart };
+  }
+  const keys = (d: ClarifyDecision) => (d.ask ? d.chip.options.map((o) => o.key) : d.reason);
+
+  it('256 GB at 10000@A, 10000@B; 512 GB at 20000@C, 20000@D: nothing apart, headline 10000, asks (M1)', () => {
+    const { result, chip, apart } = both([
+      at(10_000, 1, '256 GB'),
+      at(10_000, 2, '256 GB'),
+      at(20_000, 3, '512 GB'),
+      at(20_000, 4, '512 GB'),
+    ]);
+    expect(apart).toEqual([]);
+    expect(result.headline?.price.amountMinor).toBe(10_000);
+    expect(keys(chip)).toEqual(['256gb', '512gb']);
+  });
+
+  it('256 GB at 9000@A, 10000@B, 12500@C; 512 GB at 20000 at three more stores: headline 9000, asks (M2)', () => {
+    const { result, chip, apart } = both([
+      at(9_000, 1, '256 GB'),
+      at(10_000, 2, '256 GB'),
+      at(12_500, 3, '256 GB'),
+      at(20_000, 4, '512 GB'),
+      at(20_000, 5, '512 GB'),
+      at(20_000, 6, '512 GB'),
+    ]);
+    expect(apart).toEqual([]);
+    expect(result.headline?.price.amountMinor).toBe(9_000);
+    expect(keys(chip)).toEqual(['256gb', '512gb']);
+  });
+
+  it('256 GB at 10000@A, 10000@B; 512 GB at 20000 at three more stores: both apart, headline 20000, asks through the step', () => {
+    const cheap = [at(10_000, 1, '256 GB'), at(10_000, 2, '256 GB')];
+    const { result, chip, apart } = both([
+      ...cheap,
+      at(20_000, 3, '512 GB'),
+      at(20_000, 4, '512 GB'),
+      at(20_000, 5, '512 GB'),
+    ]);
+    // Two stores agree with 10000 and three are above its bound: 3 > 1 + 1.
+    expect(apart).toEqual(cheap.map((l) => l.listingId));
+    expect(result.apart.find((r) => r.listingId === cheap[0]?.listingId)?.outlier).toMatchObject({
+      agree: 1,
+      above: 3,
+    });
+    expect(result.headline?.price.amountMinor).toBe(20_000);
+    expect(keys(chip)).toEqual(['256gb', '512gb']);
+  });
+
+  it('128/256/512 GB at 100 ×2 / 200 ×3 / 800 ×3 stores: the 128s apart, compared with the nearest tier, asks (Q3)', () => {
+    const cheap = [at(100, 1, '128 GB'), at(100, 2, '128 GB')];
+    const { chip, apart } = both([
+      ...cheap,
+      at(200, 3, '256 GB'),
+      at(200, 4, '256 GB'),
+      at(200, 5, '256 GB'),
+      at(800, 6, '512 GB'),
+      at(800, 7, '512 GB'),
+      at(800, 8, '512 GB'),
+    ]);
+    expect(apart).toEqual(cheap.map((l) => l.listingId));
+    // 200 is at most 4 × 100; the dearest tier, 800, is not, and is not the one compared.
+    expect(keys(chip)).toEqual(['128gb', '256gb', '512gb']);
+  });
+
+  it('asks at a step of exactly 4 times and not above it', () => {
+    for (const [dear, want] of [
+      [400, ['128gb', '512gb']],
+      [401, 'no_open_split'],
+    ] as const) {
+      const { chip, apart } = both([
+        at(100, 1, '128 GB'),
+        at(100, 2, '128 GB'),
+        at(dear, 3, '512 GB'),
+        at(dear, 4, '512 GB'),
+        at(dear, 5, '512 GB'),
+      ]);
+      expect([dear, apart.length, keys(chip)]).toEqual([dear, 2, want]);
+    }
+  });
+
+  it('asks nothing about two cheap 128 GB offers beside 256 GB at about 10000 (M3)', () => {
+    const { chip, apart } = both([
+      at(100, 1, '128 GB'),
+      at(120, 2, '128 GB'),
+      at(10_000, 3, '256 GB'),
+      at(10_100, 4, '256 GB'),
+      at(10_200, 5, '256 GB'),
+    ]);
+    expect(apart).toHaveLength(2);
+    expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('asks nothing when the set-apart offers of a value are one store’s', () => {
+    const { chip, apart } = both([
+      at(100, 1, '128 GB'),
+      at(100, 1, '128 GB'),
+      at(200, 2, '256 GB'),
+      at(200, 3, '256 GB'),
+      at(200, 4, '256 GB'),
+    ]);
+    expect(apart).toHaveLength(2);
+    expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+
+  it('never lets an out-of-stock offer be a candidate', () => {
+    const out = { observation: { availability: 'out' as const } };
+    const { chip, apart } = both([
+      at(100, 1, '128 GB'),
+      at(100, 2, '128 GB'),
+      at(200, 3, '256 GB', out),
+      at(200, 4, '256 GB', out),
+    ]);
+    expect(apart).toEqual([]);
+    expect(chip).toEqual({ ask: false, reason: 'no_open_split' });
+  });
+});
