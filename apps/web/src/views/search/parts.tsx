@@ -31,7 +31,11 @@ export function RowCard({
         <span className="badge">
           <WordedText value={row.condition} />
         </span>
-        {row.section !== null && <span className="badge warn">{row.section}</span>}
+        {row.section !== null && (
+          <span className="badge warn">
+            <WordedText value={row.section} />
+          </span>
+        )}
       </div>
       <p>
         <span className="price">{row.price ?? <span className="muted">{s.noPrice}</span>}</span>
@@ -61,7 +65,9 @@ export function RowCard({
         {row.identity !== null && (
           <>
             <dt>{s.match}</dt>
-            <dd>{row.identity}</dd>
+            <dd>
+              <WordedText value={row.identity} />
+            </dd>
           </>
         )}
         {(row.deal !== null || row.share90 !== null) && (
@@ -146,9 +152,13 @@ export function Chip({
       <ul className="plain">
         {chip.options.map((o) => (
           <li key={o.value}>
-            <button type="button" disabled={busy} onClick={() => onPick(o.value)}>
-              {o.value}
-            </button>{' '}
+            {chip.canPick ? (
+              <button type="button" disabled={busy} onClick={() => onPick(o.value)}>
+                {o.value}
+              </button>
+            ) : (
+              <strong>{o.value}</strong>
+            )}{' '}
             <span className="muted">{o.text}</span>
           </li>
         ))}

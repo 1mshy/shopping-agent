@@ -1,6 +1,6 @@
 // The results board's view model (S§5.12 "Search results board"): what each row and label says,
 // from the server's stored result and stream blocks only. Nothing here ranks, sums or converts.
-import type { SearchListItem, SearchRunResponse } from '@agentic-dasher/shared';
+import type { CoverageRecord, SearchListItem, SearchRunResponse } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
   type BoardInput,
@@ -19,6 +19,7 @@ import {
   message,
   plan,
   reading,
+  storeSource,
   usd,
   verdict,
 } from './fixtures.ts';
@@ -133,7 +134,9 @@ describe('the groups', () => {
       ['used', 'Used and marketplace', [4]],
     ]);
     // A cheaper substitute stays a substitute, and below no exact row: no ranking of the UI's own.
-    expect(b.groups[1]?.rows[0]?.identity).toBe('A variant of what you asked for (title rules)');
+    expect(b.groups[1]?.rows[0]?.identity?.text).toBe(
+      'A variant of what you asked for (title rules)',
+    );
     expect(b.groups[2]?.rows[0]?.condition.text).toBe('Used, good');
   });
 
@@ -313,9 +316,9 @@ describe('unknowns are values', () => {
     const [a, o, u] = b.groups[0]?.rows ?? [];
     expect(a?.stock?.text).toBe('Not known');
     expect(a?.condition.text).toBe('Not stated by the store');
-    expect(o?.section).toBe('Out of stock');
+    expect(o?.section?.text).toBe('Out of stock');
     expect(u?.price).toBeNull();
-    expect(u?.section).toBe('No verified price');
+    expect(u?.section?.text).toBe('No verified price');
     expect(u?.stock).toBeNull();
     expect(u?.condition).toEqual({ text: 'Not known', code: 'mint' });
   });
@@ -323,11 +326,11 @@ describe('unknowns are values', () => {
   it('labels an unconfirmed identity, saying when no model judged it', () => {
     const unsure = row(1, 39_999, { relation: 'unknown', group: 'substitute' });
     const rulesOnly = board({ run: run({ substitute: [unsure] }, { rulesOnly: true }) });
-    expect(rulesOnly.groups[0]?.rows[0]?.identity).toBe(
+    expect(rulesOnly.groups[0]?.rows[0]?.identity?.text).toBe(
       'Unconfirmed: the rules could not tell whether this is the product, and no model judged it',
     );
     const judged = board({ run: run({ substitute: [unsure] }, { rulesOnly: false }) });
-    expect(judged.groups[0]?.rows[0]?.identity).toBe(
+    expect(judged.groups[0]?.rows[0]?.identity?.text).toBe(
       'Unconfirmed: neither the rules nor the model could tell whether this is the product',
     );
   });
@@ -367,7 +370,9 @@ describe('freshness', () => {
     expect(freshText(at(5 * 60_000), NOW, time)).toBe('read 5 minutes ago');
     expect(freshText(at(3 * 3_600_000), NOW, time)).toBe('read 3 hours ago');
     expect(freshText(at(2 * 86_400_000), NOW, time)).toBe('read on [2026-12-14]');
-    expect(freshText(at(-120_000), NOW, time)).toBe('read just now');
+    expect(freshText(at(-30_000), NOW, time)).toBe('read just now');
+    expect(freshText(at(-120_000), NOW, time)).toBe('read time not known');
+    expect(freshText('not a time', NOW, time)).toBe('read time not known');
   });
 
   it('is on every priced row', () => {
@@ -552,5 +557,148 @@ describe('a recent search', () => {
       headline: 'CA$399.99 at www.bestbuy.ca',
     });
     expect(recentItem({ ...item, headline: null, input: null }, time).headline).toBeNull();
+  });
+});
+
+describe('fix round 1', () => {
+  it('says "not confirmed yet" while it is not known whether a model judged', () => {
+    const b = board({
+      live: live([candidate(1, 's1.example.ca', 39_999), verdict(1, null)], null),
+      run: { ...run({}), status: 'running', result: null },
+    });
+    expect(b.found[0]?.identity?.text).toBe('Not confirmed yet');
+  });
+
+  it("shows a found row's delivered total, never its item price, as the delivered total", () => {
+    const c = candidate(1, 's1.example.ca', 39_999);
+    const landed = { ...c, observation: { ...c.observation, landed: cad(41_499) } };
+    const b = board({ live: live([landed], null) });
+    expect(b.found[0]?.price).toBe('CA$399.99');
+    expect(b.found[0]?.delivered).toBe('CA$414.99');
+    expect(board({ live: live([c], null) }).found[0]?.delivered).toBeNull();
+  });
+
+  it('puts the outlier note only on a row the server judged an outlier', () => {
+    const judged = {
+      outlier: false,
+      thresholdBp: 6000,
+      median: cad(39_999),
+      threshold: cad(24_000),
+      poolStores: 4,
+      above: 0,
+      agree: 3,
+      weak: false,
+      far: false,
+    };
+    const b = board({ run: run({ exact: [row(1, 39_999, { outlier: judged })] }) });
+    expect(b.groups[0]?.rows[0]?.outlier).toBeNull();
+  });
+
+  it('counts listings without a verified price over stores only', () => {
+    const record = {
+      sources: [
+        storeSource('a.example.ca', { foundUnverified: 2, verified: 0 }),
+        storeSource('b.example.ca', { foundUnverified: 1 }),
+        {
+          kind: 'web_search',
+          engine: 'web-search',
+          enabled: true,
+          attempted: true,
+          completed: true,
+          walled: false,
+          timedOut: false,
+          foundUnverified: 7,
+          verified: 0,
+        },
+      ],
+    } as CoverageRecord;
+    expect(coverageItems(record)).toContain('Found without a verified price: 3');
+  });
+
+  it('never shows a no-headline reason beside a headline', () => {
+    const headline = {
+      listingId: 1,
+      observationId: 9001,
+      basis: 'item',
+      price: cad(39_999),
+      delivered: null,
+      group: 'exact',
+      availability: 'in',
+      qualifiedStores: 1,
+      condition: 'new',
+    };
+    const b = board({
+      run: run({ headline, noHeadline: 'none_qualifies', exact: [row(1, 39_999)] }),
+    });
+    expect(b.headline).not.toBeNull();
+    expect(b.noHeadline).toBeNull();
+  });
+
+  it('joins each stored row to the stream blocks of its own listing', () => {
+    const b = board({
+      live: live([
+        candidate(1, 's1.example.ca', 39_999),
+        candidate(2, 's2.example.ca', 41_000),
+        verdict(2, 'exact', { label: 'good_price' }),
+      ]),
+      run: run({ exact: [row(2, 41_000), row(1, 39_999), row(3, 42_000)] }),
+    });
+    const rows = b.groups[0]?.rows ?? [];
+    expect(rows.map((r) => [r.listingId, r.url, r.deal])).toEqual([
+      [2, 'https://s2.example.ca/p/2', 'Good price'],
+      [1, 'https://s1.example.ca/p/1', null],
+      [3, null, null],
+    ]);
+  });
+
+  it('words a code that names an inherited member as an unknown code', () => {
+    const odd = row(1, 39_999, { decidedBy: 'constructor', section: 'toString' });
+    const r = board({ run: run({ exact: [odd] }) }).groups[0]?.rows[0];
+    expect(r?.identity).toEqual({ text: 'Exact match', code: 'constructor' });
+    expect(r?.section).toEqual({
+      text: 'In a part of the list this screen cannot name',
+      code: 'toString',
+    });
+    const deal = verdict(1, 'exact', { label: 'good_price' });
+    expect(
+      board({ live: live([deal]), run: run({ exact: [row(1, 1)] }) }).groups[0]?.rows[0]?.deal,
+    ).toBe('Good price');
+  });
+
+  it('offers the chip as buttons only once the run has ended', () => {
+    const chip = {
+      type: 'clarify',
+      attribute: 'Storage',
+      attributeKey: 'storage',
+      options: [
+        { value: '128 GB', offers: 2, stores: 2, median: cad(79_999) },
+        { value: '256 GB', offers: 2, stores: 2, median: cad(99_999) },
+      ],
+      spreadBp: 2500,
+      default: 'show_all_grouped',
+    };
+    expect(board({ live: live([chip], null) }).chip?.canPick).toBe(false);
+    expect(board({ live: live([chip]) }).chip?.canPick).toBe(true);
+  });
+
+  it("takes the end's coverage, else the stored run's, and the live block only without either", () => {
+    const stored = { sources: [storeSource('stored.example.ca')] } as CoverageRecord;
+    const block = {
+      type: 'coverage',
+      coverage: { sources: [storeSource('a.example.ca'), storeSource('b.example.ca')] },
+    };
+    const running = {
+      ...run({}),
+      status: 'running',
+      coverage: stored,
+      result: null,
+    } as SearchRunResponse;
+    expect(board({ live: live([block], null), run: running }).coverage?.[0]).toBe(
+      'Stores checked: 1 of 1',
+    );
+    expect(board({ live: live([block], null) }).coverage?.[0]).toBe('Stores checked: 2 of 2');
+    expect(board({ live: live([block]), run: running }).coverage?.[0]).toBe(
+      'Stores checked: 4 of 5',
+    );
   });
 });

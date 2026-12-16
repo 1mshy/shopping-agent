@@ -380,6 +380,8 @@ export const t = {
     digDeeper: 'Dig deeper',
     digDeeperLater: 'A deeper search arrives in a later version.',
     followAgain: 'Follow the search again',
+    detailsMissing: 'Some details could not be loaded.',
+    rereadRun: 'Read the search again',
     resultsTitle: 'Results',
     status: {
       queued: 'waiting to start',
@@ -440,6 +442,7 @@ export const t = {
       model: 'judged by the model',
       person: 'confirmed by you',
     } as Record<string, string>,
+    unconfirmedYet: 'Not confirmed yet',
     unconfirmedRulesOnly:
       'Unconfirmed: the rules could not tell whether this is the product, and no model judged it',
     unconfirmedJudged:
@@ -452,6 +455,7 @@ export const t = {
     stock: 'Stock',
     match: 'Match',
     readFrom: 'Read from',
+    sectionUnknown: 'In a part of the list this screen cannot name',
     section: { out_of_stock: 'Out of stock', unpriced: 'No verified price' } as Record<
       string,
       string
@@ -482,6 +486,7 @@ export const t = {
     dealUnknown: 'Deal verdict not known',
     share90: (percent: string) => `${percent}% of the last 90 days were at or below this price`,
     freshNow: 'read just now',
+    freshUnknown: 'read time not known',
     freshMinutes: (n: number) => `read ${n} minute${n === 1 ? '' : 's'} ago`,
     freshHours: (n: number) => `read ${n} hour${n === 1 ? '' : 's'} ago`,
     freshOn: (when: string) => `read on ${when}`,

@@ -1,7 +1,6 @@
 // One search on the results board (S§5.12): its progress, followed live from the SSE stream, then
-// its result. The source is closed on `end`; an error or a close without `end` reads the run's
-// state (GET /api/search/:id): a run that has ended is shown from its stored result, one still
-// running or queued lets the browser reconnect (S§5.6 "Progress stream").
+// its result. The run is read when the board opens and again when its stream ends or is given up;
+// when the source is closed is search/follow.ts's decision (S§5.6 "Progress stream").
 import type {
   CancelSearchResponse,
   CreateWatchResponse,
@@ -9,15 +8,15 @@ import type {
   StartSearchResponse,
 } from '@agentic-dasher/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiFailure, openEventStream, request, streamStatus } from '../../http.ts';
+import { ApiFailure, describeFailure, openEventStream, request, streamStatus } from '../../http.ts';
 import { buildBoard, errorText } from '../../search/board.ts';
+import { afterCancel, afterStreamError, canFollowAgain, latestOnly } from '../../search/follow.ts';
 import { applyMessage, EMPTY_LIVE, type LiveState } from '../../search/live.ts';
 import { t, type Worded } from '../../strings.ts';
 import { formatTime, Message, WordedText } from '../../ui.tsx';
 import { Chip, CoverageStrip, HeadlineCard, RowCard } from './parts.tsx';
 
 const s = t.search;
-const ENDED: ReadonlySet<string> = new Set(['completed', 'cancelled', 'failed']);
 const KINDS = ['block', 'patch', 'end'] as const;
 
 /** A refusal or a network failure in words (S§5.12: a code is shown in words). */
@@ -29,44 +28,61 @@ function useSearchRun(id: number) {
   const [live, setLive] = useState<LiveState>(EMPTY_LIVE);
   const [run, setRun] = useState<SearchRunResponse | null>(null);
   const [error, setError] = useState<Worded | null>(null);
+  const [notFound, setNotFound] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
   const [following, setFollowing] = useState(true);
+  const [gaveUp, setGaveUp] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const liveRef = useRef<LiveState>(EMPTY_LIVE);
+  const readsRef = useRef(latestOnly());
 
+  /** Reads the run; an answer older than one already applied is dropped. */
   const readRun = useCallback(async () => {
+    const n = readsRef.current.issue();
     try {
       const r = await request<SearchRunResponse>('GET', `/search/${id}`);
-      setRun(r);
-      return r;
+      if (readsRef.current.apply(n)) {
+        setRun(r);
+        setReadFailed(false);
+      }
     } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'not_found') setNotFound(true);
       setError(failureWords(err));
-      return null;
+      setReadFailed(true);
     }
   }, [id]);
+
+  // Read once when the board opens: its status, its input and whether it exists.
+  useEffect(() => {
+    void readRun();
+  }, [readRun]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` re-opens the stream.
   useEffect(() => {
     let stopped = false;
+    let errorsInRow = 0;
     // A view that stopped on a message it could not apply starts over from the log's beginning.
     if (liveRef.current.broken !== null) {
       liveRef.current = EMPTY_LIVE;
       setLive(EMPTY_LIVE);
     }
-    // A re-follow resumes after what is held; the browser's own reconnects send Last-Event-ID.
-    const path = `/search/${id}/events?after=${liveRef.current.lastSeq}`;
+    const eventsPath = () => `/search/${id}/events?after=${liveRef.current.lastSeq}`;
     setFollowing(true);
-    setError(null);
+    setGaveUp(false);
     const stop = () => {
       if (stopped) return;
       stopped = true;
       stream.close();
       setFollowing(false);
     };
+    // Closed only on `end`, a refused message, unmount, a refused reconnect or too many errors
+    // in a row (search/follow.ts); otherwise the browser reconnects with Last-Event-ID.
     const stream = openEventStream(
-      path,
+      eventsPath(),
       KINDS,
       (message) => {
         if (stopped) return;
+        errorsInRow = 0;
         const next = applyMessage(liveRef.current, message);
         liveRef.current = next;
         setLive(next);
@@ -77,16 +93,17 @@ function useSearchRun(id: number) {
       },
       (closed) => {
         if (stopped) return;
-        void (async () => {
-          const r = await readRun();
-          if (stopped) return;
-          // Ended (or unreadable): its stored state is what is shown. A 204 closes the source too.
-          if (r === null || ENDED.has(r.status)) return stop();
-          if (!closed) return; // still running: the browser reconnects with Last-Event-ID
-          stop();
-          const status = await streamStatus(path);
-          if (status === 429) setError(errorText('too_many_streams'));
-        })();
+        const step = afterStreamError(errorsInRow, closed);
+        errorsInRow = step.errorsInRow;
+        if (step.close === null) return;
+        stop();
+        if (step.close === 'gave_up') setGaveUp(true);
+        void readRun();
+        if (step.close === 'refused') {
+          void streamStatus(eventsPath()).then((status) => {
+            if (status === 429) setError(errorText('too_many_streams'));
+          });
+        }
       },
     );
     return () => {
@@ -95,7 +112,19 @@ function useSearchRun(id: number) {
     };
   }, [id, attempt, readRun]);
 
-  return { live, run, error, setError, following, refollow: () => setAttempt((n) => n + 1) };
+  return {
+    live,
+    run,
+    setRun,
+    readRun,
+    error,
+    setError,
+    notFound,
+    readFailed,
+    following,
+    gaveUp,
+    refollow: () => setAttempt((n) => n + 1),
+  };
 }
 
 export function RunView({
@@ -109,7 +138,19 @@ export function RunView({
   onBack: () => void;
   onMarketNotSet: () => void;
 }) {
-  const { live, run, error, setError, following, refollow } = useSearchRun(id);
+  const {
+    live,
+    run,
+    setRun,
+    readRun,
+    error,
+    setError,
+    notFound,
+    readFailed,
+    following,
+    gaveUp,
+    refollow,
+  } = useSearchRun(id);
   const [nowMs, setNowMs] = useState(Date.now);
   const [busyWith, setBusyWith] = useState<'cancel' | 'other' | null>(null);
   const busy = busyWith !== null;
@@ -129,14 +170,18 @@ export function RunView({
     }
   }, [board.phase]);
 
-  async function act(action: () => Promise<void>, what: 'cancel' | 'other' = 'other') {
+  async function act(
+    action: () => Promise<void>,
+    what: 'cancel' | 'other' = 'other',
+    words: (err: unknown) => Worded = failureWords,
+  ) {
     setBusyWith(what);
     setError(null);
     setNotice(null);
     try {
       await action();
     } catch (err) {
-      setError(failureWords(err));
+      setError(words(err));
       if (err instanceof ApiFailure && err.code === 'market_not_set') onMarketNotSet();
     } finally {
       setBusyWith(null);
@@ -145,7 +190,9 @@ export function RunView({
 
   const cancel = () =>
     act(async () => {
-      await request<CancelSearchResponse>('POST', `/search/${id}/cancel`, {});
+      const res = await request<CancelSearchResponse>('POST', `/search/${id}/cancel`, {});
+      setRun((r) => afterCancel(r, res));
+      if (!following) void readRun();
     }, 'cancel');
   const refine = (attribute: string, value: string) =>
     act(async () => {
@@ -156,18 +203,42 @@ export function RunView({
       onOpen(res.searchRunId);
     });
   const watch = (url: string) =>
-    act(async () => {
-      const res = await request<CreateWatchResponse>('POST', '/watches', { input: url });
-      setNotice(res.created ? s.watchAdded : s.watchExists);
-    });
+    act(
+      async () => {
+        const res = await request<CreateWatchResponse>('POST', '/watches', { input: url });
+        setNotice(res.created ? s.watchAdded : s.watchExists);
+      },
+      'other',
+      // The watch intake's own words, as the watches view shows them.
+      (err) =>
+        err instanceof ApiFailure && err.code === 'market_not_set'
+          ? { text: t.marketNotSet, code: null }
+          : { text: describeFailure(err), code: null },
+    );
 
   const running = board.phase !== 'ended';
   const hasResult = board.groups.length > 0 || board.apart.length > 0;
+  const back = (
+    <button type="button" onClick={onBack}>
+      {s.backToRecent}
+    </button>
+  );
+  // A run that does not exist (or is another profile's) is that sentence alone.
+  if (notFound) {
+    return (
+      <section>
+        {back}
+        <p role="alert" className="msg error">
+          {errorText('not_found').text}
+        </p>
+      </section>
+    );
+  }
+  const followAgain = canFollowAgain({ following, live, run });
+  const detailsMissing = gaveUp || (followAgain && run?.result?.kind === 'ranked');
   return (
     <section>
-      <button type="button" onClick={onBack}>
-        {s.backToRecent}
-      </button>
+      {back}
       <h1>{run?.input ?? s.title}</h1>
       {board.status !== null && (
         <p className="muted">
@@ -191,15 +262,21 @@ export function RunView({
           {n}
         </p>
       ))}
+      {detailsMissing && <p className="msg warn">{s.detailsMissing}</p>}
       <div className="actions">
         {running && (
           <button type="button" disabled={busy} onClick={cancel}>
             {busyWith === 'cancel' ? s.cancelling : s.cancel}
           </button>
         )}
-        {running && !following && (
+        {followAgain && (
           <button type="button" onClick={refollow}>
             {s.followAgain}
+          </button>
+        )}
+        {readFailed && (
+          <button type="button" onClick={() => void readRun()}>
+            {s.rereadRun}
           </button>
         )}
         <button type="button" disabled aria-describedby="dig-deeper-note">

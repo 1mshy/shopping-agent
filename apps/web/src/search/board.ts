@@ -93,12 +93,12 @@ export interface RowView {
   /** The trust tier's code; the badge words it. */
   readonly trustTier: string | null;
   readonly condition: Worded;
-  readonly identity: string | null;
+  readonly identity: Worded | null;
   readonly price: string | null;
   readonly tax: string | null;
   readonly delivered: string | null;
   readonly stock: Worded | null;
-  readonly section: string | null;
+  readonly section: Worded | null;
   readonly deal: string | null;
   readonly share90: string | null;
   readonly freshness: string | null;
@@ -129,6 +129,8 @@ export interface HeadlineView {
 export interface ChipView {
   readonly attribute: string;
   readonly spread: string | null;
+  /** Options are buttons only once the run has ended (refine reads the chip stored at `end`). */
+  readonly canPick: boolean;
   readonly options: readonly { readonly value: string; readonly text: string }[];
 }
 
@@ -166,7 +168,9 @@ const money = (m: Money | null | undefined) =>
 /** How old a read is, against the clock given. */
 export function freshText(observedAt: string, nowMs: number, time: TimeText): string {
   const age = nowMs - Date.parse(observedAt);
-  if (!Number.isFinite(age) || age < 60_000) return s.freshNow;
+  // An unparseable time, or one more than a minute ahead of this clock, is not known.
+  if (!Number.isFinite(age) || age < -60_000) return s.freshUnknown;
+  if (age < 60_000) return s.freshNow;
   if (age < 3_600_000) return s.freshMinutes(Math.floor(age / 60_000));
   if (age < 86_400_000) return s.freshHours(Math.floor(age / 3_600_000));
   return s.freshOn(time(observedAt));
@@ -216,15 +220,27 @@ export function coverageItems(record: CoverageRecord): string[] {
   return items;
 }
 
+/** `rulesOnly` null: not known yet whether a model judged (the run has no stored result). */
 function identityText(
   relation: string,
   decidedBy: string | null,
-  rulesOnly: boolean,
-): string | null {
-  if (relation === 'unknown') return rulesOnly ? s.unconfirmedRulesOnly : s.unconfirmedJudged;
-  const words = worded(s.relation, relation, s.relationUnknown).text;
-  const by = decidedBy === null ? undefined : s.decidedBy[decidedBy];
-  return by === undefined ? words : `${words} (${by})`;
+  rulesOnly: boolean | null,
+): Worded {
+  if (relation === 'unknown') {
+    const text =
+      rulesOnly === null
+        ? s.unconfirmedYet
+        : rulesOnly
+          ? s.unconfirmedRulesOnly
+          : s.unconfirmedJudged;
+    return { text, code: null };
+  }
+  const words = worded(s.relation, relation, s.relationUnknown);
+  if (decidedBy === null || words.code !== null) return words;
+  const by = worded(s.decidedBy, decidedBy, '');
+  return by.code === null
+    ? { text: `${words.text} (${by.text})`, code: null }
+    : { ...words, code: by.code };
 }
 
 function dealText(v: Block<'verdict'> | undefined): string | null {
@@ -233,7 +249,7 @@ function dealText(v: Block<'verdict'> | undefined): string | null {
   if (deal.label === 'cheapest_of_n') {
     return s.dealCheapest(deal.storeCount, basisPointsToPercent(deal.underMedianBp));
   }
-  return s.deal[deal.label] ?? s.dealUnknown;
+  return worded(s.deal, deal.label, s.dealUnknown).text;
 }
 
 function taxText(included: boolean | null): string {
@@ -243,7 +259,7 @@ function taxText(included: boolean | null): string {
 interface Joined {
   readonly candidates: ReadonlyMap<number, Block<'candidate'>>;
   readonly verdicts: ReadonlyMap<number, Block<'verdict'>>;
-  readonly rulesOnly: boolean;
+  readonly rulesOnly: boolean | null;
   readonly currency: string;
   readonly nowMs: number;
   readonly time: TimeText;
@@ -289,7 +305,7 @@ function storedRow(r: StoredRow, j: Joined): RowView {
       r.availability === null
         ? null
         : worded(t.availabilityLabel, r.availability, t.availabilityUnknownCode),
-    section: r.section === null ? null : (s.section[r.section] ?? null),
+    section: r.section === null ? null : worded(s.section, r.section, s.sectionUnknown),
     freshness: r.observedAt === null ? null : freshText(r.observedAt, j.nowMs, j.time),
     apart: apartText(r, j.currency),
     outlier:
@@ -322,13 +338,14 @@ function candidateRow(c: Block<'candidate'>, j: Joined): RowView {
   };
 }
 
-function chipOf(live: LiveState, run: SearchRunResponse | null): ChipView | null {
+function chipOf(live: LiveState, run: SearchRunResponse | null, ended: boolean): ChipView | null {
   const stored = run?.result?.kind === 'ranked' ? run.result.clarify : null;
   const chip = blocksOf(live, 'clarify').at(-1) ?? (stored?.ask === true ? stored : null);
   if (chip === null) return null;
   return {
     attribute: chip.attribute,
     spread: chip.spreadBp === null ? null : s.chipSpread(basisPointsToPercent(chip.spreadBp)),
+    canPick: ended,
     options: chip.options.map((o) => ({
       value: o.value,
       text: s.chipOption(o.offers, o.stores, money(o.median) ?? ''),
@@ -358,7 +375,7 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
   const j: Joined = {
     candidates: new Map(blocksOf(live, 'candidate').map((c) => [c.listingId, c])),
     verdicts: new Map(blocksOf(live, 'verdict').map((v) => [v.listingId, v])),
-    rulesOnly: run?.result?.kind === 'ranked' ? run.result.rulesOnly : false,
+    rulesOnly: run?.result?.kind === 'ranked' ? run.result.rulesOnly : null,
     currency: result?.currency ?? t.unknown,
     nowMs,
     time,
@@ -366,7 +383,7 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
   const reads = blocksOf(live, 'store_read');
   const groups = GROUPS.map((key) => ({
     key,
-    title: s.groupTitle[key] ?? key,
+    title: worded(s.groupTitle, key, key).text,
     rows: (result?.groups[key] ?? []).map((r) => storedRow(r, j)),
   })).filter((g) => g.rows.length > 0);
   const all = GROUPS.flatMap((g) => result?.groups[g] ?? []);
@@ -374,7 +391,7 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
   const hRow = h === null ? undefined : all.find((r) => r.listingId === h.listingId);
   const hStreamed = h === null ? null : streamed(h.listingId, j);
   const coverage =
-    live.end?.coverage ?? blocksOf(live, 'coverage').at(-1)?.coverage ?? run?.coverage;
+    live.end?.coverage ?? run?.coverage ?? blocksOf(live, 'coverage').at(-1)?.coverage;
   const summary = blocksOf(live, 'summary').at(-1);
   const notes: string[] = [];
   if (live.broken !== null) notes.push(s.interrupted);
@@ -423,7 +440,7 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
     groups,
     apart: (result?.apart ?? []).map((r) => storedRow(r, j)),
     coverage: coverage === null || coverage === undefined ? null : coverageItems(coverage),
-    chip: chipOf(live, run),
+    chip: chipOf(live, run, phase === 'ended'),
     summary: summary === undefined ? null : summaryText(summary.segments),
     failure:
       run?.result?.kind === 'failed' ? worded(s.failed, run.result.code, s.failedUnknown) : null,

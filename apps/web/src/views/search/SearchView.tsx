@@ -1,6 +1,6 @@
 // The Search tab (S§5.12): the input box and the recent searches, newest first, by pages.
 import type { SearchListPage, StartSearchResponse } from '@agentic-dasher/shared';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { ApiFailure, request } from '../../http.ts';
 import { recentItem } from '../../search/board.ts';
 import { t, type Worded } from '../../strings.ts';
@@ -21,7 +21,12 @@ export function SearchView({
   const [error, setError] = useState<Worded | null>(null);
   const [recent, setRecent] = useState<SearchListPage | null>(null);
 
+  const loading = useRef(false);
+
   const load = useCallback(async (before: number | null) => {
+    // "Load more" ignores a second click while a page is on its way.
+    if (loading.current) return;
+    loading.current = true;
     try {
       const page = await request<SearchListPage>(
         'GET',
@@ -34,6 +39,8 @@ export function SearchView({
       );
     } catch (err) {
       setError(failureWords(err));
+    } finally {
+      loading.current = false;
     }
   }, []);
 
