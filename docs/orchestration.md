@@ -268,6 +268,11 @@ Each PR was built from `b9828fd`; 73 and 74 both edit `docs/spec.md` (different 
 
 `main` is ahead of `origin/main` by the ledger commits of this session until this handoff is pushed. Worktrees of this session are under `.claude/worktrees/` (the reviewer's holds five uncommitted `zz-review-*` scratch tests whose cases PR 73 carried into the suites); none is needed to continue. `OutlierOptions` wants a re-export from `packages/core/src/prices/index.ts` when someone next owns that file.
 
+### Resumed 2026-12-15, fourth session (owner: "Continue implementing phase 2. Use a maximum of 3 agents at once.")
+
+- Start: `main` at `33720ff`, equal to `origin/main`, clean. PRs 72, 73 and 74 open at the heads of the last handoff, two green CI checks each. The owner's message answered none of the open items, so they stand as listed.
+- Wave 1: an independent reviewer on PR 73 (round 3 of the search core: the default outlier rule against main's, the bulk guard against a reference written from the ruling, the labels and the chip), an independent reviewer on PR 74 (the Catalog line, requests after a cut, what a search read writes into the watch path, coverage honesty, the service's queue and recovery), and a fixer on PR 72 for the two defects of the live probe (the `cost.tiers[]` rate card from the real models.dev shape; tokens per second null unless the stream gives a usable interval). The old `p2/probe` worktree was removed (clean, head pushed). Meanwhile the orchestrator reads PR 74. Queue: a reviewer on PR 72 after its fix; reviewers on the last rounds of PRs 69 and 71; then P2-1e, P2-6c, P2-6b.
+
 ### Phase 2 exit gates
 
 | Gate (plan P2 exit criteria) | Value | Status | What closes it |
