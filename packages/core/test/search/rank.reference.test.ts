@@ -103,17 +103,19 @@ function randomRun(seed: number) {
 const invalid = (l: RankListing) => l.observation?.observedAt === BAD_TIME;
 
 /**
- * S§5.5 as ruled for PR 73's fourth round: the comparison set is the exact listings with a verified
+ * S§5.5 as ruled for PR 73's fifth round: the comparison set is the exact listings with a verified
  * price in the intent currency at a store not blocked, in stock or not, one set for new and
- * unstated conditions and one per other condition (retail and marketplace not told apart). The
- * store is the unit of evidence. For a listing L at store S with price p:
- * - witnesses: L buyable (in stock or unknown): the buyable listings of other stores, else (no
- *   other store has one) their out-of-stock listings, as weak witnesses; L out of stock: every
+ * unstated conditions and one per other condition (retail and marketplace not told apart). Stores
+ * are the voices, one price each. For a listing L at store S with price p:
+ * - pool: L buyable (in stock or unknown): the buyable listings of other stores, else (no other
+ *   store has one) their out-of-stock listings, and the pool is weak; L out of stock: every
  *   listing of another store; none: not judged;
- * - t: 60% with (witness stores + 1) ≥ 4, else 50%;
- * - (a) p under t × the median of the witnesses' prices;
- * - above: stores with a witness q × t > p; agree: stores with q × t ≤ p and p × t ≤ q;
- * - (c) agree 0: above ≥ 1 (2 when weak); else above > agree + 1, and above ≥ 2 when weak.
+ * - a store's price is its lowest in the pool; t: 60% with (pool stores + 1) ≥ 4, else 50%;
+ * - m: the median of the pool's store prices;
+ * - above: pool stores with q × t > p; agree: other stores with a listing of any stock in the set
+ *   with q × t ≤ p and p × t ≤ q; far: m > 4p;
+ * - set apart when p < t × m and: agree 0, not weak: above ≥ 1; agree 0, weak: above ≥ 2 and far;
+ *   agree ≥ 1: far and above ≥ agree + 1, and above ≥ 2 when weak.
  */
 function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<number> {
   const conditionClass = (l: RankListing) =>
@@ -136,25 +138,38 @@ function refOutliers(intent: RankIntent, listings: readonly RankListing[]): Set<
     const elsewhere = eligible.filter(
       (y) => conditionClass(y) === conditionClass(x) && y.storeId !== x.storeId,
     );
-    let witnesses = isOut(x) ? elsewhere : elsewhere.filter((y) => !isOut(y));
-    const weak = !isOut(x) && witnesses.length === 0;
-    if (weak) witnesses = elsewhere.filter(isOut);
-    if (witnesses.length === 0) continue;
-    const bp = new Set(witnesses.map((y) => y.storeId)).size + 1 >= 4 ? 6000n : 5000n;
-    const sorted = witnesses.map(price).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    const m = sorted.length;
+    let pool = isOut(x) ? elsewhere : elsewhere.filter((y) => !isOut(y));
+    const weak = !isOut(x) && pool.length === 0;
+    if (weak) pool = elsewhere.filter(isOut);
+    if (pool.length === 0) continue;
+    const lowest = new Map<number, bigint>();
+    for (const y of pool) {
+      const q = price(y);
+      const held = lowest.get(y.storeId);
+      if (held === undefined || q < held) lowest.set(y.storeId, q);
+    }
+    const prices = [...lowest.values()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const k = prices.length;
+    const bp = k + 1 >= 4 ? 6000n : 5000n;
     const twice =
-      m % 2 === 1
-        ? 2n * (sorted[(m - 1) / 2] as bigint)
-        : (sorted[m / 2 - 1] as bigint) + (sorted[m / 2] as bigint);
+      k % 2 === 1
+        ? 2n * (prices[(k - 1) / 2] as bigint)
+        : (prices[k / 2 - 1] as bigint) + (prices[k / 2] as bigint);
     const p = price(x);
-    const stores = (keep: (q: bigint) => boolean) =>
-      new Set(witnesses.filter((y) => keep(price(y))).map((y) => y.storeId)).size;
-    const above = stores((q) => q * bp > p * 10_000n);
-    const agree = stores((q) => q * bp <= p * 10_000n && p * bp <= q * 10_000n);
-    const contradicted =
-      agree === 0 ? above >= (weak ? 2 : 1) : above > agree + 1 && (!weak || above >= 2);
-    if (p * 20_000n < bp * twice && contradicted) out.add(x.listingId);
+    const above = prices.filter((q) => q * bp > p * 10_000n).length;
+    const agree = new Set(
+      elsewhere
+        .filter((y) => price(y) * bp <= p * 10_000n && p * bp <= price(y) * 10_000n)
+        .map((y) => y.storeId),
+    ).size;
+    const far = twice > 8n * p;
+    const setApart =
+      agree === 0
+        ? weak
+          ? above >= 2 && far
+          : above >= 1
+        : far && above >= agree + 1 && (!weak || above >= 2);
+    if (p * 20_000n < bp * twice && setApart) out.add(x.listingId);
   }
   return out;
 }

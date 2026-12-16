@@ -1,17 +1,21 @@
-// A brute-force reference for the search result's outlier rule (S§5.5; PR 73, round 4, rules 1 to
-// 3), written from the orchestrator's text, never from src/search/outlier.ts, and compared with it
-// over random sets. The text, for a listing L with price p at store S:
-// - Witnesses. L buyable (in stock or unknown): the buyable listings of other stores; only when no
-//   other store has one, the out-of-stock listings of other stores, as weak witnesses. L out of
-//   stock: every listing of another store. No witness: L is not judged.
-// - t is the plain rule's share for (witness stores + 1): 60% with 4 or more, else 50%.
-// - (a) p is under t × the median of the witness listings' prices (the mean of the middle two for
-//   an even count), exactly.
-// - (b) above = stores with a witness q × t > p; agree = stores with a witness q × t ≤ p and
-//   p × t ≤ q.
-// - (c) agree 0: above ≥ 1 (≥ 2 with weak witnesses). agree ≥ 1: above > agree + 1, and with weak
-//   witnesses also above ≥ 2.
-// L is set apart exactly when (a) and (c) hold. Everything is BigInt, cross-multiplied.
+// A brute-force reference for the search result's outlier rule (S§5.5; PR 73, round 5: "stores
+// are the voices, one price each"), written from the orchestrator's text, never from
+// src/search/outlier.ts, and compared with it over random sets. The text, for a listing L with
+// price p at store S in its comparison set:
+// - The contradiction pool: L buyable (in stock or unknown): the buyable listings of other stores;
+//   if no other store has one, the out-of-stock listings of other stores, and the pool is weak. L
+//   out of stock: all listings of other stores (not weak). No store in the pool: L is not judged.
+// - A store's price in the pool is its lowest listing price in that pool.
+// - t = the plain rule's share for (stores in the pool + 1): 60% with 4 or more, else 50%.
+// - m = the median of the pool's store prices, one per store (the mean of the middle two for an
+//   even count).
+// - above = pool stores whose price q has q × t > p.
+// - agree = other stores with at least one listing of any stock in the comparison set whose price
+//   q has q × t ≤ p and p × t ≤ q.
+// - far = m is more than 4 times p.
+// - L is set apart exactly when p is under t × m and: agree 0, not weak: above ≥ 1; agree 0, weak:
+//   above ≥ 2 and far; agree ≥ 1: far and above ≥ agree + 1 (and above ≥ 2 when weak).
+// Everything is BigInt, cross-multiplied.
 import { describe, expect, it } from 'vitest';
 import { judgeOutliers, type OutlierOffer, type SearchOutlier } from '../../src/search/outlier.ts';
 import { generator } from './fixtures.ts';
@@ -24,53 +28,71 @@ interface Expected {
   readonly thresholdBp: number;
   readonly median: number;
   readonly threshold: number;
-  readonly witnesses: number;
-  readonly witnessStores: number;
+  readonly poolStores: number;
   readonly above: number;
   readonly agree: number;
   readonly weak: boolean;
+  readonly far: boolean;
 }
 
-function reference(set: readonly OutlierOffer[], l: OutlierOffer): Expected | null {
+function reference(
+  set: readonly OutlierOffer[],
+  l: OutlierOffer,
+): { want: Expected; under: boolean } | null {
   const elsewhere = set.filter((x) => x.storeId !== l.storeId);
-  let witnesses: OutlierOffer[];
+  let pool: OutlierOffer[];
   let weak = false;
-  if (l.out) witnesses = elsewhere;
+  if (l.out) pool = elsewhere;
   else {
-    witnesses = elsewhere.filter((x) => !x.out);
-    if (witnesses.length === 0) {
-      witnesses = elsewhere.filter((x) => x.out);
+    pool = elsewhere.filter((x) => !x.out);
+    if (pool.length === 0) {
+      pool = elsewhere.filter((x) => x.out);
       weak = true;
     }
   }
-  if (witnesses.length === 0) return null;
-  const witnessStores = new Set(witnesses.map((x) => x.storeId)).size;
-  const bp = witnessStores + 1 >= 4 ? 6000n : 5000n;
-  const sorted = witnesses.map((x) => BigInt(x.price)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const m = sorted.length;
+  if (pool.length === 0) return null;
+  const storePrice = new Map<number, bigint>();
+  for (const x of pool) {
+    const q = BigInt(x.price);
+    const held = storePrice.get(x.storeId);
+    if (held === undefined || q < held) storePrice.set(x.storeId, q);
+  }
+  const prices = [...storePrice.values()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const k = prices.length;
+  const bp = k + 1 >= 4 ? 6000n : 5000n;
   const twice =
-    m % 2 === 1
-      ? 2n * (sorted[(m - 1) / 2] as bigint)
-      : (sorted[m / 2 - 1] as bigint) + (sorted[m / 2] as bigint);
+    k % 2 === 1
+      ? 2n * (prices[(k - 1) / 2] as bigint)
+      : (prices[k / 2 - 1] as bigint) + (prices[k / 2] as bigint);
   const p = BigInt(l.price);
-  // (a) p < bp/10,000 × twice/2.
   const under = p * 20_000n < bp * twice;
-  const stores = (keep: (q: bigint) => boolean) =>
-    new Set(witnesses.filter((x) => keep(BigInt(x.price))).map((x) => x.storeId)).size;
-  const above = stores((q) => q * bp > p * 10_000n);
-  const agree = stores((q) => q * bp <= p * 10_000n && p * bp <= q * 10_000n);
-  const contradicted =
-    agree === 0 ? above >= (weak ? 2 : 1) : above > agree + 1 && (!weak || above >= 2);
+  const above = prices.filter((q) => q * bp > p * 10_000n).length;
+  const agree = new Set(
+    elsewhere
+      .filter((x) => {
+        const q = BigInt(x.price);
+        return q * bp <= p * 10_000n && p * bp <= q * 10_000n;
+      })
+      .map((x) => x.storeId),
+  ).size;
+  // m > 4p ⇔ twice / 2 > 4p.
+  const far = twice > 8n * p;
+  let setApart: boolean;
+  if (agree === 0) setApart = weak ? above >= 2 && far : above >= 1;
+  else setApart = far && above >= agree + 1 && (!weak || above >= 2);
   return {
-    outlier: under && contradicted,
-    thresholdBp: Number(bp),
-    median: Number((twice + 1n) / 2n),
-    threshold: Number((bp * twice + 19_999n) / 20_000n),
-    witnesses: m,
-    witnessStores,
-    above,
-    agree,
-    weak,
+    under,
+    want: {
+      outlier: under && setApart,
+      thresholdBp: Number(bp),
+      median: Number((twice + 1n) / 2n),
+      threshold: Number((bp * twice + 19_999n) / 20_000n),
+      poolStores: k,
+      above,
+      agree,
+      weak,
+      far,
+    },
   };
 }
 
@@ -99,6 +121,10 @@ function randomSet(seed: number): OutlierOffer[] {
       big / 2n,
       (big + 1n) / 2n,
       big * 10n,
+      big * 4n,
+      big * 4n + 1n,
+      big * 8n,
+      big * 8n + 1n,
       0n,
       1n,
     ];
@@ -130,14 +156,14 @@ const figures = (d: SearchOutlier | null | undefined) =>
         thresholdBp: d.thresholdBp,
         median: d.median.amountMinor,
         threshold: d.threshold.amountMinor,
-        witnesses: d.witnesses,
-        witnessStores: d.witnessStores,
+        poolStores: d.poolStores,
         above: d.above,
         agree: d.agree,
         weak: d.weak,
+        far: d.far,
       };
 
-describe('the search result’s outlier rule against a brute-force reference (PR 73, round 4)', () => {
+describe('the search result’s outlier rule against a brute-force reference (PR 73, round 5)', () => {
   it(`agrees on every decision and figure over ${SETS} random sets of 1 to 40 offers`, () => {
     const failures: string[] = [];
     const reach = {
@@ -147,7 +173,10 @@ describe('the search result’s outlier rule against a brute-force reference (PR
       shielded: 0,
       weak: 0,
       weakOutliers: 0,
+      weakNearKept: 0,
       agreeAndApart: 0,
+      agreeFarKept: 0,
+      agreeByOutOfStock: 0,
       sixty: 0,
       huge: 0,
       sharedStore: 0,
@@ -159,7 +188,8 @@ describe('the search result’s outlier rule against a brute-force reference (PR
       if (new Set(set.map((x) => x.storeId)).size < set.length) reach.sharedStore++;
       if (set.some((x) => x.price > MAX / 4)) reach.huge++;
       for (const [i, l] of set.entries()) {
-        const want = reference(set, l);
+        const ref = reference(set, l);
+        const want = ref?.want ?? null;
         const d = got[i];
         if (JSON.stringify(figures(d)) !== JSON.stringify(want)) {
           failures.push(
@@ -169,7 +199,7 @@ describe('the search result’s outlier rule against a brute-force reference (PR
         if (d !== null && d !== undefined && d.median.currency !== 'EUR') {
           failures.push(`seed ${seed} #${i}: currency`);
         }
-        if (want === null) {
+        if (ref === null || want === null) {
           reach.unjudged++;
           continue;
         }
@@ -178,13 +208,27 @@ describe('the search result’s outlier rule against a brute-force reference (PR
         if (want.weak) reach.weak++;
         if (want.outlier) reach.outliers++;
         if (want.outlier && want.weak) reach.weakOutliers++;
-        if (want.outlier && want.agree > 0) reach.agreeAndApart++;
-        if (
-          !want.outlier &&
-          BigInt(l.price) * 20_000n < BigInt(want.thresholdBp) * BigInt(2 * want.median)
-        ) {
-          reach.shielded++;
+        if (ref.under && want.weak && want.agree === 0 && want.above >= 2 && !want.far) {
+          reach.weakNearKept++;
         }
+        if (want.outlier && want.agree > 0) reach.agreeAndApart++;
+        if (ref.under && want.agree > 0 && want.far && want.above < want.agree + 1) {
+          reach.agreeFarKept++;
+        }
+        if (!l.out && want.agree > 0 && !want.weak) {
+          // A store agrees only through an out-of-stock listing while L is judged by buyable ones.
+          const p = BigInt(l.price);
+          const bp = BigInt(want.thresholdBp);
+          const inBand = (x: OutlierOffer) =>
+            x.storeId !== l.storeId &&
+            BigInt(x.price) * bp <= p * 10_000n &&
+            p * bp <= BigInt(x.price) * 10_000n;
+          const byStock = new Set(set.filter((x) => inBand(x) && !x.out).map((x) => x.storeId));
+          if (set.some((x) => inBand(x) && x.out && !byStock.has(x.storeId))) {
+            reach.agreeByOutOfStock++;
+          }
+        }
+        if (!want.outlier && ref.under) reach.shielded++;
       }
     }
     expect(failures.slice(0, 5)).toEqual([]);
@@ -197,7 +241,10 @@ describe('the search result’s outlier rule against a brute-force reference (PR
     floor('shielded', SETS * 0.2);
     floor('weak', SETS * 0.05);
     floor('weakOutliers', SETS * 0.005);
-    floor('agreeAndApart', SETS * 0.05);
+    floor('weakNearKept', SETS * 0.002);
+    floor('agreeAndApart', SETS * 0.02);
+    floor('agreeFarKept', SETS * 0.01);
+    floor('agreeByOutOfStock', SETS * 0.01);
     floor('sixty', SETS * 2);
     floor('huge', SETS * 0.05);
     floor('sharedStore', SETS * 0.6);
