@@ -18,6 +18,11 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-16 · Search results board (P2-7a)
+
+- **Spec moved with P2-7a (S§5.12 "Search results board"; the unit's decisions, open to the orchestrator and the owner):** the Search tab, the board and recent searches are built on the P2-6b API; groups, order, headline and figures are the stored result's, and while a run goes on the listings streamed so far are listed unranked; a row's title, link, read path, tax label and deal verdict come from the stream's blocks, joined by listing id (a reopened search replays its stream); the coverage strip counts the record's entries and adds "timed out"; the client's stream handling (close on `end` or on a message that does not apply, read the run on an error or a close, follow again after a 204 or a 429) is stated; "Dig deeper" is shown disabled, with no cost or time cap, until deep mode exists. The pipeline sends no deal verdict yet (`deal: null`), so no row shows one.
+- **Fix round 1 (the orchestrator's rulings after an independent review and a browser walk):** a stream patch can no longer reach a prototype (`applyOp` in packages/shared steps only into own members and refuses `__proto__`, `constructor` and `prototype`); the board reads the run when it opens; the source closes only on `end`, a refused message, unmount, a refused reconnect or 5 errors in a row, so a replay cut short goes on; follow-again and a note when a stored result lacks the whole log; neutral "not confirmed yet" wording before the end; chip buttons only after the end; coverage from the end, the stored run, then the live block.
+
 ### 2026-12-16 · The endpoint service, the search API and stream, and the ladder and recorder hardening are merged (PRs 75, 76, 77)
 
 Merged: PR 76 as `64641ab`, PR 77 as `99b25ed`, PR 75 as `9efe86e`. On PR 75's head merged with the other two: lint, typecheck, test and build exit 0 (7,593 tests in 347 files); two green CI checks on each head; the database is at migration 0013. The server now serves a search over HTTP with a progress stream, stores and serves LLM endpoints per role, and records runs through a hardened recorder. No model step is wired yet (P2-6c is being built), so no model call has gone through the harness.

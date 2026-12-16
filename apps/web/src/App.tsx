@@ -1,6 +1,6 @@
 // The minimal Phase 1 UI (S§5.12): the gate (setup or sign-in), the locale step, then the app:
-// watches, a watch's detail with history, alerts, settings and diagnostics. No router library: the
-// view lives in `location.hash` so back and forward work.
+// search and a search's results board, watches, a watch's detail with history, alerts, settings
+// and diagnostics. No router library: the view lives in `location.hash` so back and forward work.
 import type { AuthStatusResponse, SetupStatusResponse } from '@agentic-dasher/shared';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { describeFailure, request, setSessionEndedHandler } from './http.ts';
@@ -10,6 +10,8 @@ import { AlertsView } from './views/Alerts.tsx';
 import { Login, Setup } from './views/Gate.tsx';
 import { LocaleStep } from './views/Locale.tsx';
 import { DiagnosticsView, SettingsView } from './views/Settings.tsx';
+import { RunView } from './views/search/RunView.tsx';
+import { SearchView } from './views/search/SearchView.tsx';
 import { WatchDetailView } from './views/WatchDetail.tsx';
 import { WatchesView } from './views/Watches.tsx';
 
@@ -23,6 +25,8 @@ type Phase =
 
 type View =
   | { name: 'watches' }
+  | { name: 'search' }
+  | { name: 'search_run'; id: number }
   | { name: 'watch'; id: number }
   | { name: 'alerts' }
   | { name: 'settings' }
@@ -36,6 +40,12 @@ function viewFromHash(hash: string): View {
       const id = Number(parts[1]);
       return Number.isSafeInteger(id) && id > 0 ? { name: 'watch', id } : { name: 'watches' };
     }
+    case 'search': {
+      const id = Number(parts[1]);
+      return parts[1] !== undefined && Number.isSafeInteger(id) && id > 0
+        ? { name: 'search_run', id }
+        : { name: 'search' };
+    }
     case 'alerts':
     case 'settings':
     case 'diagnostics':
@@ -47,7 +57,9 @@ function viewFromHash(hash: string): View {
 }
 
 function hashOf(view: View): string {
-  return view.name === 'watch' ? `#/watch/${view.id}` : `#/${view.name}`;
+  if (view.name === 'watch') return `#/watch/${view.id}`;
+  if (view.name === 'search_run') return `#/search/${view.id}`;
+  return `#/${view.name}`;
 }
 
 export function App() {
@@ -127,6 +139,23 @@ export function App() {
         return (
           <WatchDetailView key={view.id} id={view.id} onBack={() => go({ name: 'watches' })} />
         );
+      case 'search':
+        return (
+          <SearchView
+            onOpen={(id) => go({ name: 'search_run', id })}
+            onMarketNotSet={() => go({ name: 'market' })}
+          />
+        );
+      case 'search_run':
+        return (
+          <RunView
+            key={view.id}
+            id={view.id}
+            onOpen={(id) => go({ name: 'search_run', id })}
+            onBack={() => go({ name: 'search' })}
+            onMarketNotSet={() => go({ name: 'market' })}
+          />
+        );
       case 'alerts':
         return <AlertsView />;
       case 'settings':
@@ -147,12 +176,14 @@ export function App() {
 
   const signedIn = phase.kind === 'app' || phase.kind === 'locale';
   const tabs: { view: View; label: string }[] = [
+    { view: { name: 'search' }, label: t.navSearch },
     { view: { name: 'watches' }, label: t.navWatches },
     { view: { name: 'alerts' }, label: t.navAlerts },
     { view: { name: 'settings' }, label: t.navSettings },
     { view: { name: 'diagnostics' }, label: t.navDiagnostics },
   ];
-  const current = view.name === 'watch' ? 'watches' : view.name;
+  const current =
+    view.name === 'watch' ? 'watches' : view.name === 'search_run' ? 'search' : view.name;
 
   return (
     <main>

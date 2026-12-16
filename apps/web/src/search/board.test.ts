@@ -1,0 +1,704 @@
+// The results board's view model (S§5.12 "Search results board"): what each row and label says,
+// from the server's stored result and stream blocks only. Nothing here ranks, sums or converts.
+import type { CoverageRecord, SearchListItem, SearchRunResponse } from '@agentic-dasher/shared';
+import { describe, expect, it } from 'vitest';
+import {
+  type BoardInput,
+  buildBoard,
+  coverageItems,
+  errorText,
+  freshText,
+  recentItem,
+  summaryText,
+} from './board.ts';
+import {
+  cad,
+  candidate,
+  coverageRecord,
+  intent,
+  message,
+  plan,
+  reading,
+  storeSource,
+  usd,
+  verdict,
+} from './fixtures.ts';
+import { applyMessage, EMPTY_LIVE, type LiveState, type SseMessage } from './live.ts';
+
+const NOW = Date.parse('2026-12-16T10:05:00.000Z');
+const time = (iso: string) => `[${iso.slice(0, 10)}]`;
+
+const live = (blocks: readonly unknown[], end: 'completed' | 'cancelled' | null = 'completed') => {
+  const messages: SseMessage[] = blocks.map((block, i) =>
+    message(i + 1, 'block', { blockId: i + 1, block }),
+  );
+  if (end !== null) {
+    messages.push(message(blocks.length + 1, 'end', { status: end, coverage: coverageRecord }));
+  }
+  return messages.reduce(applyMessage, EMPTY_LIVE);
+};
+
+const row = (
+  listingId: number,
+  amountMinor: number | null,
+  over: Record<string, unknown> = {},
+) => ({
+  listingId,
+  observationId: amountMinor === null ? null : listingId + 9000,
+  storeId: listingId + 100,
+  host: `s${listingId}.example.ca`,
+  channel: 'retail',
+  condition: 'new',
+  trustTier: 'known',
+  relation: 'exact',
+  decidedBy: 'rules',
+  group: 'exact',
+  section: amountMinor === null ? 'unpriced' : 'ranked',
+  apart: null,
+  price: amountMinor === null ? null : cad(amountMinor),
+  delivered: null,
+  availability: amountMinor === null ? null : 'in',
+  observedAt: amountMinor === null ? null : '2026-12-16T10:00:00.000Z',
+  exclusions: [],
+  outlier: null,
+  problem: null,
+  ...over,
+});
+
+interface ResultShape {
+  headline?: unknown;
+  noHeadline?: string | null;
+  exact?: unknown[];
+  substitute?: unknown[];
+  used?: unknown[];
+  apart?: unknown[];
+  leftOut?: unknown;
+}
+
+const run = (
+  r: ResultShape,
+  over: Partial<SearchRunResponse> & { rulesOnly?: boolean; clarify?: unknown } = {},
+): SearchRunResponse => {
+  const { rulesOnly = false, clarify = null, ...rest } = over;
+  return {
+    id: 7,
+    status: 'completed',
+    input: 'Sony WH-1000XM5',
+    market: { country: 'CA', currency: 'CAD', language: 'en' },
+    intent: {
+      ...intent,
+      mustHave: [],
+      substitutes: [],
+      conditions: ['new'],
+      fulfilment: ['delivery'],
+    },
+    coverage: coverageRecord,
+    result: {
+      kind: 'ranked',
+      rulesOnly,
+      clarify: clarify as never,
+      result: {
+        currency: 'CAD',
+        market: 'CA',
+        basis: 'item',
+        headline: r.headline ?? null,
+        noHeadline: r.noHeadline ?? (r.headline ? null : 'none_qualifies'),
+        groups: { exact: r.exact ?? [], substitute: r.substitute ?? [], used: r.used ?? [] },
+        apart: r.apart ?? [],
+        ...(r.leftOut ? { leftOut: r.leftOut } : {}),
+      },
+    },
+    createdAt: '2026-12-16T10:00:00.000Z',
+    endedAt: '2026-12-16T10:00:30.000Z',
+    cancelRequestedAt: null,
+    refines: null,
+    ...rest,
+  } as SearchRunResponse;
+};
+
+const board = (input: Partial<BoardInput>) =>
+  buildBoard({ live: EMPTY_LIVE, run: null, nowMs: NOW, time, ...input });
+
+describe('the groups', () => {
+  it('shows exact, substitute and used in the order the server ranked them', () => {
+    const b = board({
+      run: run({
+        exact: [row(1, 39_999), row(2, 41_000)],
+        substitute: [row(3, 29_999, { relation: 'variant', group: 'substitute' })],
+        used: [row(4, 19_999, { condition: 'used_good', group: 'used' })],
+      }),
+    });
+    expect(b.groups.map((g) => [g.key, g.title, g.rows.map((r) => r.listingId)])).toEqual([
+      ['exact', 'Exact matches', [1, 2]],
+      ['substitute', 'Substitutes', [3]],
+      ['used', 'Used and marketplace', [4]],
+    ]);
+    // A cheaper substitute stays a substitute, and below no exact row: no ranking of the UI's own.
+    expect(b.groups[1]?.rows[0]?.identity?.text).toBe(
+      'A variant of what you asked for (title rules)',
+    );
+    expect(b.groups[2]?.rows[0]?.condition.text).toBe('Used, good');
+  });
+
+  it('leaves an empty group out and says when nothing was found', () => {
+    const b = board({ run: run({ exact: [row(1, 39_999)] }) });
+    expect(b.groups.map((g) => g.key)).toEqual(['exact']);
+    expect(board({ run: run({ noHeadline: 'no_listings' }) }).groups).toEqual([]);
+  });
+
+  it('shows a row the stream described with its title as text, its link and its read path', () => {
+    const b = board({
+      live: live([candidate(1, 's1.example.ca', 39_999)]),
+      run: run({ exact: [row(1, 39_999)] }),
+    });
+    const r = b.groups[0]?.rows[0];
+    expect(r?.title).toBe('Sony WH-1000XM5 <b>Black</b> #1');
+    expect(r?.url).toBe('https://s1.example.ca/p/1');
+    expect(r?.readPath?.text).toBe("the page's structured data (JSON-LD)");
+    expect(r?.tax).toBe('before tax');
+    expect(r?.price).toBe('CA$399.99');
+    expect(r?.trustTier).toBe('known');
+    expect(r?.host).toBe('s1.example.ca');
+  });
+
+  it('shows a row the stream did not describe by its store, with no link and no read path', () => {
+    const r = board({ run: run({ exact: [row(1, 39_999)] }) }).groups[0]?.rows[0];
+    expect(r?.title).toBeNull();
+    expect(r?.url).toBeNull();
+    expect(r?.readPath).toBeNull();
+    expect(r?.tax).toBeNull();
+  });
+
+  it('shows the delivered total only where the server gave one', () => {
+    const b = board({
+      run: run({ exact: [row(1, 39_999, { delivered: cad(41_499) }), row(2, 40_000)] }),
+    });
+    expect(b.groups[0]?.rows.map((r) => r.delivered)).toEqual(['CA$414.99', null]);
+  });
+});
+
+describe('the headline', () => {
+  it('names the price, the store and the stores that qualified', () => {
+    const b = board({
+      live: live([candidate(1, 's1.example.ca', 39_999)]),
+      run: run({
+        headline: {
+          listingId: 1,
+          observationId: 9001,
+          basis: 'item',
+          price: cad(39_999),
+          delivered: null,
+          group: 'exact',
+          availability: 'in',
+          qualifiedStores: 3,
+          condition: 'new',
+        },
+        exact: [row(1, 39_999)],
+      }),
+    });
+    expect(b.headline?.price).toBe('CA$399.99');
+    expect(b.headline?.host).toBe('s1.example.ca');
+    expect(b.headline?.title).toBe('Sony WH-1000XM5 <b>Black</b> #1');
+    expect(b.headline?.lead).toBe(
+      'Lowest verified price among the offers checked (3 stores qualified)',
+    );
+    expect(b.headline?.notes).toEqual([]);
+    expect(b.noHeadline).toBeNull();
+  });
+
+  it('says when its condition is not stated and its stock not known', () => {
+    const b = board({
+      run: run({
+        headline: {
+          listingId: 1,
+          observationId: 9001,
+          basis: 'item',
+          price: cad(39_999),
+          delivered: null,
+          group: 'exact',
+          availability: 'unknown',
+          qualifiedStores: 1,
+          condition: 'unknown',
+        },
+        exact: [row(1, 39_999, { condition: 'unknown', availability: 'unknown' })],
+      }),
+    });
+    expect(b.headline?.lead).toBe(
+      'Lowest verified price among the offers checked (1 store qualified)',
+    );
+    expect(b.headline?.notes).toEqual(['condition not stated', 'stock not known']);
+  });
+
+  it('says why there is none, an unknown reason as the generic sentence with its code', () => {
+    expect(board({ run: run({ noHeadline: 'none_qualifies' }) }).noHeadline?.text).toMatch(
+      /^None of the offers found qualifies/,
+    );
+    expect(board({ run: run({ noHeadline: 'no_listings' }) }).noHeadline?.text).toBe(
+      'No offer was found to compare.',
+    );
+    const odd = board({ run: run({ noHeadline: 'gremlins' }) }).noHeadline;
+    expect(odd).toEqual({ text: 'There is no lowest price to show.', code: 'gremlins' });
+  });
+});
+
+describe('rows shown apart', () => {
+  it('sets an outlier apart with its reason and the median the server computed', () => {
+    const outlier = row(5, 9_999, {
+      group: null,
+      section: null,
+      apart: 'outlier',
+      outlier: {
+        outlier: true,
+        thresholdBp: 6000,
+        median: cad(39_999),
+        threshold: cad(24_000),
+        poolStores: 4,
+        above: 4,
+        agree: 0,
+        weak: false,
+        far: false,
+      },
+    });
+    const b = board({ run: run({ exact: [row(1, 39_999)], apart: [outlier] }) });
+    expect(b.groups[0]?.rows.map((r) => r.listingId)).toEqual([1]);
+    expect(b.apart.map((r) => r.listingId)).toEqual([5]);
+    expect(b.apart[0]?.apart?.text).toBe(
+      'Shown apart: the price is far under what other stores ask; check it before you trust it.',
+    );
+    expect(b.apart[0]?.outlier).toBe(
+      "Under 60% of the median of 4 other stores' prices (median CA$399.99).",
+    );
+  });
+
+  it('shows a listing in another currency apart, in its own currency, never compared', () => {
+    const other = row(6, 29_999, {
+      group: null,
+      section: null,
+      apart: 'other_currency',
+      price: usd(29_999),
+    });
+    const b = board({ run: run({ exact: [row(1, 39_999)], apart: [other] }) });
+    expect(b.groups.flatMap((g) => g.rows.map((r) => r.listingId))).toEqual([1]);
+    expect(b.apart[0]?.price).toBe('US$299.99');
+    expect(b.apart[0]?.apart?.text).toBe(
+      'Shown apart: priced in USD, which is never compared with prices in CAD.',
+    );
+  });
+
+  it('words every apart reason, an unknown one with its code', () => {
+    const apart = [
+      'invalid_listing',
+      'blocked_store',
+      'not_the_product',
+      'over_budget',
+      'condition_not_asked',
+      'mystery',
+    ].map((reason, i) => row(10 + i, 100, { group: null, section: null, apart: reason }));
+    const words = board({ run: run({ apart }) }).apart.map((r) => r.apart);
+    expect(
+      words.slice(0, 5).every((w) => w?.code === null && w.text.startsWith('Shown apart')),
+    ).toBe(true);
+    expect(words[5]).toEqual({ text: 'Shown apart from the results.', code: 'mystery' });
+  });
+});
+
+describe('unknowns are values', () => {
+  it('says unknown stock, an unpriced row, unknown and unnamed conditions', () => {
+    const b = board({
+      run: run({
+        exact: [
+          row(1, 39_999, { availability: 'unknown', condition: 'unknown' }),
+          row(2, 39_999, { availability: 'out', section: 'out_of_stock' }),
+          row(3, null, { condition: 'mint' }),
+        ],
+      }),
+    });
+    const [a, o, u] = b.groups[0]?.rows ?? [];
+    expect(a?.stock?.text).toBe('Not known');
+    expect(a?.condition.text).toBe('Not stated by the store');
+    expect(o?.section?.text).toBe('Out of stock');
+    expect(u?.price).toBeNull();
+    expect(u?.section?.text).toBe('No verified price');
+    expect(u?.stock).toBeNull();
+    expect(u?.condition).toEqual({ text: 'Not known', code: 'mint' });
+  });
+
+  it('labels an unconfirmed identity, saying when no model judged it', () => {
+    const unsure = row(1, 39_999, { relation: 'unknown', group: 'substitute' });
+    const rulesOnly = board({ run: run({ substitute: [unsure] }, { rulesOnly: true }) });
+    expect(rulesOnly.groups[0]?.rows[0]?.identity?.text).toBe(
+      'Unconfirmed: the rules could not tell whether this is the product, and no model judged it',
+    );
+    const judged = board({ run: run({ substitute: [unsure] }, { rulesOnly: false }) });
+    expect(judged.groups[0]?.rows[0]?.identity?.text).toBe(
+      'Unconfirmed: neither the rules nor the model could tell whether this is the product',
+    );
+  });
+});
+
+describe('the deal verdict', () => {
+  it('says "cheapest of N" only where the server gave it, with its N and X', () => {
+    const b = board({
+      live: live([
+        verdict(1, 'exact', { label: 'cheapest_of_n', storeCount: 6, underMedianBp: 1250 }),
+        verdict(2, 'exact'),
+        verdict(3, 'exact', { label: 'good_price' }),
+      ]),
+      run: run({ exact: [row(1, 39_999), row(2, 40_000), row(3, 41_000)] }),
+    });
+    expect(b.groups[0]?.rows.map((r) => r.deal)).toEqual([
+      'Cheapest of 6 stores, 12.5% under the median',
+      null,
+      'Good price',
+    ]);
+  });
+
+  it('shows the 90-day share as the server computed it', () => {
+    const v = { ...verdict(1, 'exact'), shareAtOrBelow90dBp: 2500 };
+    const b = board({ live: live([v]), run: run({ exact: [row(1, 39_999)] }) });
+    expect(b.groups[0]?.rows[0]?.share90).toBe(
+      '25% of the last 90 days were at or below this price',
+    );
+  });
+});
+
+describe('freshness', () => {
+  it('says how old the read is against the clock it is given', () => {
+    const at = (ms: number) => new Date(NOW - ms).toISOString();
+    expect(freshText(at(30_000), NOW, time)).toBe('read just now');
+    expect(freshText(at(60_000), NOW, time)).toBe('read 1 minute ago');
+    expect(freshText(at(5 * 60_000), NOW, time)).toBe('read 5 minutes ago');
+    expect(freshText(at(3 * 3_600_000), NOW, time)).toBe('read 3 hours ago');
+    expect(freshText(at(2 * 86_400_000), NOW, time)).toBe('read on [2026-12-14]');
+    expect(freshText(at(-30_000), NOW, time)).toBe('read just now');
+    expect(freshText(at(-120_000), NOW, time)).toBe('read time not known');
+    expect(freshText('not a time', NOW, time)).toBe('read time not known');
+  });
+
+  it('is on every priced row', () => {
+    const r = board({ run: run({ exact: [row(1, 39_999)] }) }).groups[0]?.rows[0];
+    expect(r?.freshness).toBe('read 5 minutes ago');
+  });
+});
+
+describe('while the search runs', () => {
+  it('lists what it found in the order it arrived, not ranked, with the reads', () => {
+    const b = board({
+      live: live(
+        [
+          plan,
+          reading('a.example.ca'),
+          candidate(2, 'b.example.ca', 50_000),
+          candidate(1, 'a.example.ca', 40_000),
+        ],
+        null,
+      ),
+      run: { ...run({}), status: 'running', result: null },
+    });
+    expect(b.phase).toBe('running');
+    expect(b.groups).toEqual([]);
+    expect(b.found.map((r) => r.listingId)).toEqual([2, 1]);
+    expect(b.found[0]?.price).toBe('CA$500.00');
+    expect(b.progress).toBe('Searching: 1 page being read, 0 read so far.');
+    expect(b.queries).toEqual(['Sony WH-1000XM5', 'Sony WH-1000XM5 Canada']);
+    expect(b.reads[0]).toEqual({
+      key: '2',
+      host: 'a.example.ca',
+      state: { text: 'reading…', code: null },
+      price: null,
+    });
+  });
+
+  it('says how it ended', () => {
+    expect(board({ live: live([], 'cancelled') }).progress).toBe(
+      'Search cancelled: what it found before it stopped is below.',
+    );
+    expect(board({ live: live([]) }).phase).toBe('ended');
+    expect(board({}).phase).toBe('starting');
+  });
+
+  it('says when the live view was interrupted', () => {
+    const broken: LiveState = { ...EMPTY_LIVE, broken: 'malformed' };
+    expect(board({ live: broken }).notes).toContain(
+      'The live view was interrupted; this shows the search as the server stored it.',
+    );
+  });
+});
+
+describe('the coverage strip', () => {
+  it('counts checked, walled, no price, unverified and timed out from the record', () => {
+    expect(coverageItems(coverageRecord)).toEqual([
+      'Stores checked: 4 of 5',
+      'Walled: 1',
+      'No verified price: 3 stores',
+      'Found without a verified price: 2',
+      'Timed out: 2',
+      'Search engine "web-search" did not answer in time',
+    ]);
+  });
+
+  it('comes from the end event, else the stored run', () => {
+    expect(board({ live: live([]) }).coverage).toHaveLength(6);
+    expect(board({ run: run({}) }).coverage).toHaveLength(6);
+    expect(board({}).coverage).toBeNull();
+  });
+});
+
+describe('the summary', () => {
+  it('joins the segments, values filled by code', () => {
+    const segments = [
+      { kind: 'text', text: 'The lowest verified price is ' },
+      { kind: 'money', observationId: 9081, amount: cad(39_999) },
+      { kind: 'text', text: ' at ' },
+      { kind: 'store', host: 'www.bestbuy.ca' },
+      { kind: 'text', text: ', the cheapest of ' },
+      { kind: 'count', n: 6 },
+      { kind: 'text', text: ' stores <i>checked</i>.' },
+    ] as const;
+    expect(summaryText(segments)).toBe(
+      'The lowest verified price is CA$399.99 at www.bestbuy.ca, the cheapest of 6 stores <i>checked</i>.',
+    );
+    const b = board({ live: live([{ type: 'summary', segments }]) });
+    expect(b.summary).toBe(summaryText(segments));
+  });
+});
+
+describe('the clarifying chip', () => {
+  const chip = {
+    attribute: 'Storage',
+    attributeKey: 'storage',
+    options: [
+      { value: '128 GB', offers: 3, stores: 2, median: cad(79_999) },
+      { value: '256 GB', offers: 2, stores: 2, median: cad(99_999) },
+    ],
+    spreadBp: 2500,
+    default: 'show_all_grouped',
+  };
+
+  it('offers each option with its offers, stores and median, from the stream', () => {
+    const b = board({ live: live([{ type: 'clarify', ...chip }]) });
+    expect(b.chip?.attribute).toBe('Storage');
+    expect(b.chip?.spread).toBe('Their medians differ by 25%.');
+    expect(b.chip?.options).toEqual([
+      { value: '128 GB', text: '3 offers at 2 stores, median CA$799.99' },
+      { value: '256 GB', text: '2 offers at 2 stores, median CA$999.99' },
+    ]);
+  });
+
+  it('comes from the stored decision when the stream has none, and not when it asked nothing', () => {
+    expect(board({ run: run({}, { clarify: { ask: true, ...chip } }) }).chip?.attribute).toBe(
+      'Storage',
+    );
+    expect(
+      board({ run: run({}, { clarify: { ask: false, reason: 'no_open_split' } }) }).chip,
+    ).toBeNull();
+  });
+});
+
+describe('codes in words', () => {
+  it('words each refusal, an unknown one as the generic sentence with its code', () => {
+    for (const code of [
+      'invalid',
+      'invalid_input',
+      'not_found',
+      'not_offered',
+      'market_not_set',
+      'market_changed',
+      'too_many_streams',
+      'busy',
+      'storage_failed',
+      'network',
+    ]) {
+      expect(errorText(code).code).toBeNull();
+    }
+    expect(errorText('teapot')).toEqual({
+      text: 'The server refused the request.',
+      code: 'teapot',
+    });
+  });
+
+  it('words a failed run and an unknown status', () => {
+    const failed = board({
+      run: {
+        ...run({}),
+        status: 'failed',
+        result: { kind: 'failed', code: 'crashed', message: 'x' },
+      },
+    });
+    expect(failed.failure?.text).toBe('The search stopped on an internal error.');
+    expect(board({ run: { ...run({}), status: 'paused' as never } }).status).toEqual({
+      text: 'state not known',
+      code: 'paused',
+    });
+  });
+
+  it('notes listings the result could not place', () => {
+    const b = board({ run: run({ leftOut: { count: 2, reason: 'no_usable_listing_id' } }) });
+    expect(b.notes).toContain('2 listings could not be placed in the result.');
+  });
+});
+
+describe('a recent search', () => {
+  const item: SearchListItem = {
+    id: 3,
+    input: 'Sony WH-1000XM5',
+    status: 'completed',
+    createdAt: '2026-12-15T09:00:00.000Z',
+    endedAt: '2026-12-15T09:00:31.000Z',
+    headline: { price: cad(39_999), host: 'www.bestbuy.ca' },
+  };
+
+  it('names its input, its state, when, and the headline the server gave', () => {
+    expect(recentItem(item, time)).toEqual({
+      id: 3,
+      input: 'Sony WH-1000XM5',
+      status: { text: 'finished', code: null },
+      when: '[2026-12-15]',
+      headline: 'CA$399.99 at www.bestbuy.ca',
+    });
+    expect(recentItem({ ...item, headline: null, input: null }, time).headline).toBeNull();
+  });
+});
+
+describe('fix round 1', () => {
+  it('says "not confirmed yet" while it is not known whether a model judged', () => {
+    const b = board({
+      live: live([candidate(1, 's1.example.ca', 39_999), verdict(1, null)], null),
+      run: { ...run({}), status: 'running', result: null },
+    });
+    expect(b.found[0]?.identity?.text).toBe('Not confirmed yet');
+  });
+
+  it("shows a found row's delivered total, never its item price, as the delivered total", () => {
+    const c = candidate(1, 's1.example.ca', 39_999);
+    const landed = { ...c, observation: { ...c.observation, landed: cad(41_499) } };
+    const b = board({ live: live([landed], null) });
+    expect(b.found[0]?.price).toBe('CA$399.99');
+    expect(b.found[0]?.delivered).toBe('CA$414.99');
+    expect(board({ live: live([c], null) }).found[0]?.delivered).toBeNull();
+  });
+
+  it('puts the outlier note only on a row the server judged an outlier', () => {
+    const judged = {
+      outlier: false,
+      thresholdBp: 6000,
+      median: cad(39_999),
+      threshold: cad(24_000),
+      poolStores: 4,
+      above: 0,
+      agree: 3,
+      weak: false,
+      far: false,
+    };
+    const b = board({ run: run({ exact: [row(1, 39_999, { outlier: judged })] }) });
+    expect(b.groups[0]?.rows[0]?.outlier).toBeNull();
+  });
+
+  it('counts listings without a verified price over stores only', () => {
+    const record = {
+      sources: [
+        storeSource('a.example.ca', { foundUnverified: 2, verified: 0 }),
+        storeSource('b.example.ca', { foundUnverified: 1 }),
+        {
+          kind: 'web_search',
+          engine: 'web-search',
+          enabled: true,
+          attempted: true,
+          completed: true,
+          walled: false,
+          timedOut: false,
+          foundUnverified: 7,
+          verified: 0,
+        },
+      ],
+    } as CoverageRecord;
+    expect(coverageItems(record)).toContain('Found without a verified price: 3');
+  });
+
+  it('never shows a no-headline reason beside a headline', () => {
+    const headline = {
+      listingId: 1,
+      observationId: 9001,
+      basis: 'item',
+      price: cad(39_999),
+      delivered: null,
+      group: 'exact',
+      availability: 'in',
+      qualifiedStores: 1,
+      condition: 'new',
+    };
+    const b = board({
+      run: run({ headline, noHeadline: 'none_qualifies', exact: [row(1, 39_999)] }),
+    });
+    expect(b.headline).not.toBeNull();
+    expect(b.noHeadline).toBeNull();
+  });
+
+  it('joins each stored row to the stream blocks of its own listing', () => {
+    const b = board({
+      live: live([
+        candidate(1, 's1.example.ca', 39_999),
+        candidate(2, 's2.example.ca', 41_000),
+        verdict(2, 'exact', { label: 'good_price' }),
+      ]),
+      run: run({ exact: [row(2, 41_000), row(1, 39_999), row(3, 42_000)] }),
+    });
+    const rows = b.groups[0]?.rows ?? [];
+    expect(rows.map((r) => [r.listingId, r.url, r.deal])).toEqual([
+      [2, 'https://s2.example.ca/p/2', 'Good price'],
+      [1, 'https://s1.example.ca/p/1', null],
+      [3, null, null],
+    ]);
+  });
+
+  it('words a code that names an inherited member as an unknown code', () => {
+    const odd = row(1, 39_999, { decidedBy: 'constructor', section: 'toString' });
+    const r = board({ run: run({ exact: [odd] }) }).groups[0]?.rows[0];
+    expect(r?.identity).toEqual({ text: 'Exact match', code: 'constructor' });
+    expect(r?.section).toEqual({
+      text: 'In a part of the list this screen cannot name',
+      code: 'toString',
+    });
+    const deal = verdict(1, 'exact', { label: 'good_price' });
+    expect(
+      board({ live: live([deal]), run: run({ exact: [row(1, 1)] }) }).groups[0]?.rows[0]?.deal,
+    ).toBe('Good price');
+  });
+
+  it('offers the chip as buttons only once the run has ended', () => {
+    const chip = {
+      type: 'clarify',
+      attribute: 'Storage',
+      attributeKey: 'storage',
+      options: [
+        { value: '128 GB', offers: 2, stores: 2, median: cad(79_999) },
+        { value: '256 GB', offers: 2, stores: 2, median: cad(99_999) },
+      ],
+      spreadBp: 2500,
+      default: 'show_all_grouped',
+    };
+    expect(board({ live: live([chip], null) }).chip?.canPick).toBe(false);
+    expect(board({ live: live([chip]) }).chip?.canPick).toBe(true);
+  });
+
+  it("takes the end's coverage, else the stored run's, and the live block only without either", () => {
+    const stored = { sources: [storeSource('stored.example.ca')] } as CoverageRecord;
+    const block = {
+      type: 'coverage',
+      coverage: { sources: [storeSource('a.example.ca'), storeSource('b.example.ca')] },
+    };
+    const running = {
+      ...run({}),
+      status: 'running',
+      coverage: stored,
+      result: null,
+    } as SearchRunResponse;
+    expect(board({ live: live([block], null), run: running }).coverage?.[0]).toBe(
+      'Stores checked: 1 of 1',
+    );
+    expect(board({ live: live([block], null) }).coverage?.[0]).toBe('Stores checked: 2 of 2');
+    expect(board({ live: live([block]), run: running }).coverage?.[0]).toBe(
+      'Stores checked: 4 of 5',
+    );
+  });
+});

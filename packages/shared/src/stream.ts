@@ -242,18 +242,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Applies one op to a JSON value in place; returns an error message or null. */
+/** Names that lead to a prototype: never a member a patch may step into or write. */
+const PROTOTYPE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Applies one op to a JSON value in place; returns an error message or null. It steps only into
+ * own members and array indexes, and refuses a path naming `__proto__`, `constructor` or
+ * `prototype` anywhere, so a patch cannot reach or write a prototype (P2-7a fix round 1).
+ */
 function applyOp(root: unknown, { op, path, value }: PatchOp): string | null {
   const tokens = path
     .slice(1)
     .split('/')
     .map((t) => t.replaceAll('~1', '/').replaceAll('~0', '~'));
+  if (tokens.some((t) => PROTOTYPE_KEYS.has(t))) return `refused member: ${path}`;
   const last = tokens.pop() as string;
   let parent = root;
   for (const token of tokens) {
     parent = Array.isArray(parent)
-      ? parent[Number(token)]
-      : isRecord(parent)
+      ? /^(0|[1-9][0-9]*)$/.test(token)
+        ? parent[Number(token)]
+        : undefined
+      : isRecord(parent) && Object.hasOwn(parent, token)
         ? parent[token]
         : undefined;
   }
