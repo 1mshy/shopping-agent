@@ -76,6 +76,45 @@ export async function request<T>(method: Method, path: string, body?: unknown): 
   throw failure;
 }
 
+/** One SSE message as the browser hands it over. */
+export interface StreamMessage {
+  readonly event: string;
+  readonly id: string;
+  readonly data: string;
+}
+
+/**
+ * A same-origin EventSource on `/api${path}` (the session cookie travels with it), listening for
+ * the named event kinds. On an error the browser reconnects by itself with `Last-Event-ID` unless
+ * the source is closed (a refusal, a 204): `onError` says which.
+ */
+export function openEventStream(
+  path: string,
+  kinds: readonly string[],
+  onMessage: (message: StreamMessage) => void,
+  onError: (closed: boolean) => void,
+): { close(): void } {
+  const source = new EventSource(`/api${path}`);
+  for (const event of kinds) {
+    source.addEventListener(event, (e) => {
+      const m = e as MessageEvent<string>;
+      onMessage({ event, id: m.lastEventId, data: m.data });
+    });
+  }
+  source.onerror = () => onError(source.readyState === EventSource.CLOSED);
+  return { close: () => source.close() };
+}
+
+/** The status a GET of a stream would answer, without opening one (a HEAD); 0 when unreachable. */
+export async function streamStatus(path: string): Promise<number> {
+  try {
+    const res = await fetch(`/api${path}`, { method: 'HEAD', credentials: 'same-origin' });
+    return res.status;
+  } catch {
+    return 0;
+  }
+}
+
 /** A refusal's message with its field messages, for showing to the user as text. */
 export function describeFailure(error: unknown): string {
   if (!(error instanceof ApiFailure)) return error instanceof Error ? error.message : String(error);

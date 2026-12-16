@@ -259,3 +259,49 @@ describe('StreamEvent and the patch subset', () => {
     expect(resumed.ok && resumed.blocks).toEqual([plan, priced]);
   });
 });
+
+describe('a patch cannot reach a prototype (P2-7a fix round 1)', () => {
+  const polluting = [
+    { op: 'add', path: '/__proto__/zzPolluted', value: 'yes' },
+    { op: 'replace', path: '/__proto__/toString', value: 'x' },
+    { op: 'add', path: '/intent/__proto__/x', value: 'yes' },
+    { op: 'add', path: '/constructor/prototype/zzPolluted', value: 'yes' },
+    { op: 'replace', path: '/intent/constructor', value: 'x' },
+  ];
+
+  it('refuses a path through __proto__, constructor or prototype and leaves Object.prototype alone', () => {
+    const ownToString = Object.prototype.toString;
+    try {
+      for (const op of polluting) {
+        for (const block of [plan, reading]) {
+          expect(applyBlockPatch(block, [op])).toEqual({
+            ok: false,
+            error: `refused member: ${op.path}`,
+          });
+        }
+      }
+      expect(Object.hasOwn(Object.prototype, 'zzPolluted')).toBe(false);
+      expect(Object.hasOwn(Object.prototype, 'x')).toBe(false);
+      expect(Object.prototype.toString).toBe(ownToString);
+      expect({} as Record<string, unknown>).not.toHaveProperty('zzPolluted');
+    } finally {
+      Object.prototype.toString = ownToString;
+      delete (Object.prototype as Record<string, unknown>).zzPolluted;
+      delete (Object.prototype as Record<string, unknown>).x;
+    }
+  });
+
+  it('cannot create an own key named constructor', () => {
+    const r = applyBlockPatch(plan, [{ op: 'add', path: '/intent/constructor', value: 'x' }]);
+    expect(r.ok).toBe(false);
+  });
+
+  it('steps only into own members: an inherited name is no parent', () => {
+    // `hasOwnProperty` is inherited by every object: no patch steps through it.
+    const r = applyBlockPatch(plan, [{ op: 'add', path: '/intent/hasOwnProperty/x', value: 1 }]);
+    expect(r.ok).toBe(false);
+    expect(applyBlockPatch(plan, [{ op: 'replace', path: '/queries/length', value: 0 }]).ok).toBe(
+      false,
+    );
+  });
+});
