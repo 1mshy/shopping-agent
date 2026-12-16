@@ -122,6 +122,7 @@ import {
   type ListingRow,
   latestObservation,
   listingById,
+  listingSinceOf,
   type StoreRow,
   seenOf,
   selectorOf,
@@ -580,6 +581,7 @@ async function runCheck(
   const { listing, store } = claim;
   const baseCurrency = ListingCurrency.safeParse(store.baseCurrency);
   const listingCurrency = ListingCurrency.safeParse(listing.currency);
+  const listingSince = listingSinceOf(db, listing);
   const request: ReadRequest = {
     url: listing.urlCanonical,
     market,
@@ -595,8 +597,9 @@ async function runCheck(
     listingCurrency: listingCurrency.success ? listingCurrency.data : 'unknown',
     // A listing with no currency yet gives up currency steering after repeated failed checks.
     failedChecks: listing.consecutiveErrors,
-    // …and only 24 h after it was first seen (listing.first_seen_at, written when it was created).
-    listingSince: Date.parse(listing.firstSeenAt),
+    // …and only 24 h after a watch began tracking it (watch_listing.tracked_since, migration 0014;
+    // a search may have written the listing days before), else after it was first seen.
+    ...(listingSince === undefined ? {} : { listingSince }),
   };
   const readers =
     deps.endpointReaders ??

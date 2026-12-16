@@ -95,6 +95,36 @@ export function sweepObservation(origin: SQLWrapper = schema.priceObservation.or
 /** A watch is active when neither archived nor paused (S§4.2: the status is derived). */
 const active = (w: typeof schema.watch) => and(isNull(w.archivedAt), isNull(w.pausedAt));
 
+/**
+ * The instant currency steering's give-up window runs from (S§5.2 "Currency steering"), as epoch
+ * ms: when the sweep began following the listing, the earliest `watch_listing.tracked_since`
+ * (migration 0014) among its tracked links whose watch is active. A search may have written the
+ * listing days before a watch followed it, so `first_seen_at` is only the fallback, for a listing
+ * none of whose such links has a time that parses. Undefined when that does not parse either: the
+ * reader is never handed NaN.
+ */
+export function listingSinceOf(
+  db: Database,
+  listing: Pick<ListingRow, 'id' | 'firstSeenAt'>,
+): number | undefined {
+  const link = schema.watchListing;
+  const w = schema.watch;
+  const links = db.orm
+    .select({ at: link.trackedSince })
+    .from(link)
+    .innerJoin(w, eq(w.id, link.watchId))
+    .where(and(eq(link.listingId, listing.id), eq(link.role, 'tracked'), active(w)))
+    .all();
+  let earliest: number | undefined;
+  for (const { at } of links) {
+    const ms = at === null ? Number.NaN : Date.parse(at);
+    if (Number.isFinite(ms) && (earliest === undefined || ms < earliest)) earliest = ms;
+  }
+  if (earliest !== undefined) return earliest;
+  const first = Date.parse(listing.firstSeenAt);
+  return Number.isFinite(first) ? first : undefined;
+}
+
 export function listingById(db: Database, id: number): ListingRow | undefined {
   return db.orm.select().from(schema.listing).where(eq(schema.listing.id, id)).get();
 }

@@ -834,11 +834,19 @@ export function createWatchService(deps: WatchServiceDeps) {
     listingId: number,
     role: WatchListingRole,
     addedBy: WatchListingAddedBy,
+    nowIso: string,
   ): void {
+    // tracked_since (migration 0014): the instant the row took the role tracked. A row inserted
+    // tracked gets now; an existing one gets now only when its role changes to tracked from
+    // another, and keeps what it had otherwise (S§5.2 "Currency steering").
     o.run(sql`
-      insert into watch_listing (profile_id, watch_id, listing_id, role, added_by)
-      values (${profileId}, ${watchId}, ${listingId}, ${role}, ${addedBy})
-      on conflict (watch_id, listing_id) do update set role = excluded.role
+      insert into watch_listing (profile_id, watch_id, listing_id, role, added_by, tracked_since)
+      values (${profileId}, ${watchId}, ${listingId}, ${role}, ${addedBy},
+        ${role === 'tracked' ? nowIso : null})
+      on conflict (watch_id, listing_id) do update set role = excluded.role,
+        tracked_since = case
+          when excluded.role = 'tracked' and watch_listing.role <> 'tracked' then ${nowIso}
+          else watch_listing.tracked_since end
       where watch_listing.added_by = 'discovery'`);
   }
 
@@ -937,7 +945,7 @@ export function createWatchService(deps: WatchServiceDeps) {
         variantOf(url),
         nowIso,
       );
-      link(w.profileId, w.id, saved.listing.id, 'tracked', 'user');
+      link(w.profileId, w.id, saved.listing.id, 'tracked', 'user', nowIso);
       if (saved.listing.goneAt !== null) {
         // The page is confirmed gone: this watch follows it as gone (read on its weekly re-read),
         // and it is blocked for it.
@@ -1218,7 +1226,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       relation = decision.relation;
     }
     const role: WatchListingRole = relation === 'exact' || undecided ? 'tracked' : 'candidate';
-    link(w.profileId, w.id, listingId, role, 'discovery');
+    link(w.profileId, w.id, listingId, role, 'discovery', nowIso);
     const actual = o
       .select({ role: watchListing.role })
       .from(watchListing)
@@ -1413,7 +1421,12 @@ export function createWatchService(deps: WatchServiceDeps) {
         tx.update(watchListing)
           .set(
             action === 'track'
-              ? { role: 'tracked', addedBy: 'user' }
+              ? {
+                  role: 'tracked',
+                  addedBy: 'user',
+                  // Now only when the role changes to tracked (migration 0014).
+                  trackedSince: sql`case when ${watchListing.role} = 'tracked' then ${watchListing.trackedSince} else ${nowIso} end`,
+                }
               : { role: 'excluded', addedBy: 'user' },
           )
           .where(eq(watchListing.id, linkRow.id))
@@ -1562,9 +1575,11 @@ export function createWatchService(deps: WatchServiceDeps) {
           }
         }
         o.run(sql`
-          insert into watch_listing (profile_id, watch_id, listing_id, role, added_by)
-          values (${profileId}, ${watchId}, ${next}, 'tracked', 'user')
-          on conflict (watch_id, listing_id) do update set role = 'tracked', added_by = 'user'`);
+          insert into watch_listing (profile_id, watch_id, listing_id, role, added_by, tracked_since)
+          values (${profileId}, ${watchId}, ${next}, 'tracked', 'user', ${nowIso})
+          on conflict (watch_id, listing_id) do update set role = 'tracked', added_by = 'user',
+            tracked_since = case when watch_listing.role = 'tracked'
+              then watch_listing.tracked_since else excluded.tracked_since end`);
         o.update(watchListing)
           .set({ role: 'excluded', addedBy: 'user' })
           .where(eq(watchListing.id, linkRow.id))
