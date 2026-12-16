@@ -75,9 +75,7 @@ describe('a store read patched to each state', () => {
   });
 
   it('no_price, walled and cut', () => {
-    expect(patched([{ op: 'replace', path: '/state', value: 'no_price' }])?.state).toBe(
-      'no_price',
-    );
+    expect(patched([{ op: 'replace', path: '/state', value: 'no_price' }])?.state).toBe('no_price');
     const walled = patched([
       { op: 'replace', path: '/state', value: 'walled' },
       { op: 'replace', path: '/wallVendor', value: 'datadome' },

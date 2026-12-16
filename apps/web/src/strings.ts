@@ -510,8 +510,7 @@ export const t = {
       `${offers} offer${offers === 1 ? '' : 's'} at ${stores} store${stores === 1 ? '' : 's'}, median ${median}`,
     chipDefault: 'Showing all, grouped (the default). Pick one to search again for it alone.',
     interrupted: 'The live view was interrupted; this shows the search as the server stored it.',
-    leftOut: (n: number) =>
-      `${n} listing${n === 1 ? '' : 's'} could not be placed in the result.`,
+    leftOut: (n: number) => `${n} listing${n === 1 ? '' : 's'} could not be placed in the result.`,
     notStarted: 'The search ended before it read anything.',
     failed: {
       crashed: 'The search stopped on an internal error.',

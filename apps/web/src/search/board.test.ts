@@ -37,7 +37,11 @@ const live = (blocks: readonly unknown[], end: 'completed' | 'cancelled' | null 
   return messages.reduce(applyMessage, EMPTY_LIVE);
 };
 
-const row = (listingId: number, amountMinor: number | null, over: Record<string, unknown> = {}) => ({
+const row = (
+  listingId: number,
+  amountMinor: number | null,
+  over: Record<string, unknown> = {},
+) => ({
   listingId,
   observationId: amountMinor === null ? null : listingId + 9000,
   storeId: listingId + 100,
@@ -80,7 +84,13 @@ const run = (
     status: 'completed',
     input: 'Sony WH-1000XM5',
     market: { country: 'CA', currency: 'CAD', language: 'en' },
-    intent: { ...intent, mustHave: [], substitutes: [], conditions: ['new'], fulfilment: ['delivery'] },
+    intent: {
+      ...intent,
+      mustHave: [],
+      substitutes: [],
+      conditions: ['new'],
+      fulfilment: ['delivery'],
+    },
     coverage: coverageRecord,
     result: {
       kind: 'ranked',
@@ -186,7 +196,9 @@ describe('the headline', () => {
     expect(b.headline?.price).toBe('CA$399.99');
     expect(b.headline?.host).toBe('s1.example.ca');
     expect(b.headline?.title).toBe('Sony WH-1000XM5 <b>Black</b> #1');
-    expect(b.headline?.lead).toBe('Lowest verified price among the offers checked (3 stores qualified)');
+    expect(b.headline?.lead).toBe(
+      'Lowest verified price among the offers checked (3 stores qualified)',
+    );
     expect(b.headline?.notes).toEqual([]);
     expect(b.noHeadline).toBeNull();
   });
@@ -208,7 +220,9 @@ describe('the headline', () => {
         exact: [row(1, 39_999, { condition: 'unknown', availability: 'unknown' })],
       }),
     });
-    expect(b.headline?.lead).toBe('Lowest verified price among the offers checked (1 store qualified)');
+    expect(b.headline?.lead).toBe(
+      'Lowest verified price among the offers checked (1 store qualified)',
+    );
     expect(b.headline?.notes).toEqual(['condition not stated', 'stock not known']);
   });
 
@@ -269,13 +283,18 @@ describe('rows shown apart', () => {
   });
 
   it('words every apart reason, an unknown one with its code', () => {
-    const apart = ['invalid_listing', 'blocked_store', 'not_the_product', 'over_budget', 'condition_not_asked', 'mystery'].map(
-      (reason, i) => row(10 + i, 100, { group: null, section: null, apart: reason }),
-    );
+    const apart = [
+      'invalid_listing',
+      'blocked_store',
+      'not_the_product',
+      'over_budget',
+      'condition_not_asked',
+      'mystery',
+    ].map((reason, i) => row(10 + i, 100, { group: null, section: null, apart: reason }));
     const words = board({ run: run({ apart }) }).apart.map((r) => r.apart);
-    expect(words.slice(0, 5).every((w) => w?.code === null && w.text.startsWith('Shown apart'))).toBe(
-      true,
-    );
+    expect(
+      words.slice(0, 5).every((w) => w?.code === null && w.text.startsWith('Shown apart')),
+    ).toBe(true);
     expect(words[5]).toEqual({ text: 'Shown apart from the results.', code: 'mystery' });
   });
 });
@@ -377,7 +396,12 @@ describe('while the search runs', () => {
     expect(b.found[0]?.price).toBe('CA$500.00');
     expect(b.progress).toBe('Searching: 1 page being read, 0 read so far.');
     expect(b.queries).toEqual(['Sony WH-1000XM5', 'Sony WH-1000XM5 Canada']);
-    expect(b.reads[0]).toEqual({ key: '2', host: 'a.example.ca', state: { text: 'reading…', code: null }, price: null });
+    expect(b.reads[0]).toEqual({
+      key: '2',
+      host: 'a.example.ca',
+      state: { text: 'reading…', code: null },
+      price: null,
+    });
   });
 
   it('says how it ended', () => {
@@ -460,7 +484,9 @@ describe('the clarifying chip', () => {
     expect(board({ run: run({}, { clarify: { ask: true, ...chip } }) }).chip?.attribute).toBe(
       'Storage',
     );
-    expect(board({ run: run({}, { clarify: { ask: false, reason: 'no_open_split' } }) }).chip).toBeNull();
+    expect(
+      board({ run: run({}, { clarify: { ask: false, reason: 'no_open_split' } }) }).chip,
+    ).toBeNull();
   });
 });
 
@@ -480,7 +506,10 @@ describe('codes in words', () => {
     ]) {
       expect(errorText(code).code).toBeNull();
     }
-    expect(errorText('teapot')).toEqual({ text: 'The server refused the request.', code: 'teapot' });
+    expect(errorText('teapot')).toEqual({
+      text: 'The server refused the request.',
+      code: 'teapot',
+    });
   });
 
   it('words a failed run and an unknown status', () => {

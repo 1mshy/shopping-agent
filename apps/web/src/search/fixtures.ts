@@ -1,6 +1,7 @@
 // Recorded-style progress-stream messages for the board's tests: what GET /api/search/:id/events
 // sends (`id:` the seq, `event:` the kind, `data:` the payload without them), shaped as the
 // pipeline writes them (apps/server/src/search/pipeline.ts).
+import type { CoverageRecord } from '@agentic-dasher/shared';
 import type { SseMessage } from './live.ts';
 
 export const intent = {
@@ -118,7 +119,7 @@ export const coverageRecord = {
       verified: 0,
     },
   ],
-};
+} as CoverageRecord;
 
 /** One SSE message as the browser hands it over. */
 export function message(seq: number, event: string, payload: unknown): SseMessage {

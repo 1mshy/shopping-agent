@@ -18,6 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-16 · Search results board (P2-7a)
+
+- **Spec moved with P2-7a (S§5.12 "Search results board"; the unit's decisions, open to the orchestrator and the owner):** the Search tab, the board and recent searches are built on the P2-6b API; groups, order, headline and figures are the stored result's, and while a run goes on the listings streamed so far are listed unranked; a row's title, link, read path, tax label and deal verdict come from the stream's blocks, joined by listing id (a reopened search replays its stream); the coverage strip counts the record's entries and adds "timed out"; the client's stream handling (close on `end` or on a message that does not apply, read the run on an error or a close, follow again after a 204 or a 429) is stated; "Dig deeper" is shown disabled, with no cost or time cap, until deep mode exists. The pipeline sends no deal verdict yet (`deal: null`), so no row shows one.
+
 ### 2026-12-16 · Spec edits of the endpoint service's fix rounds (PR 75, open)
 
 - **Spec moved with PR 75 (S§5.7 "Endpoint service"; the orchestrator's rulings, open to the owner):** a key is 8 to 1,000 characters of visible ASCII without `"` or `\`; a key goes over plain http only to a local name or a loopback, private, link-local or carrier-grade NAT address, judged after URL parsing; the record meta's price note is scrubbed of the key when stored and shown, and hex encodings are a stated limit; removing a key needs no probe and switches the endpoint off until a probe passes; a key cannot be rotated while the server is down; a switch-off sent with a change whose probe fails is kept (a conflict refuses all of it); every write moves `updatedAt` strictly forward; prices are served only from a meta that parses and says they are complete; a connection includes the model, its breaker trial is shared and its health miss count belongs to it; stated limits: the harness can hold the trial up to 120 s, a connection changed and changed back is the same connection, a single-label name takes a key over http.

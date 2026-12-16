@@ -76,8 +76,10 @@ const rowsOf = (value: unknown): StoredRow[] =>
 /** The stored result's shape, checked where the board relies on it; null when it is not one. */
 function storedResult(run: SearchRunResponse | null): StoredResult | null {
   const r = run?.result?.kind === 'ranked' ? run.result.result : null;
-  if (!isRecord(r) || !isRecord(r.groups) || !Array.isArray(r.apart)) return null;
-  const groups = Object.fromEntries(GROUPS.map((g) => [g, rowsOf(r.groups[g as never])]));
+  if (!isRecord(r) || !Array.isArray(r.apart)) return null;
+  const held = r.groups;
+  if (!isRecord(held)) return null;
+  const groups = Object.fromEntries(GROUPS.map((g) => [g, rowsOf(held[g])]));
   return { ...(r as unknown as StoredResult), groups, apart: rowsOf(r.apart) };
 }
 
@@ -371,7 +373,8 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
   const h = result?.headline ?? null;
   const hRow = h === null ? undefined : all.find((r) => r.listingId === h.listingId);
   const hStreamed = h === null ? null : streamed(h.listingId, j);
-  const coverage = live.end?.coverage ?? blocksOf(live, 'coverage').at(-1)?.coverage ?? run?.coverage;
+  const coverage =
+    live.end?.coverage ?? blocksOf(live, 'coverage').at(-1)?.coverage ?? run?.coverage;
   const summary = blocksOf(live, 'summary').at(-1);
   const notes: string[] = [];
   if (live.broken !== null) notes.push(s.interrupted);
@@ -387,7 +390,12 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
       const state = worded(s.readState, b.state, t.statusUnknown);
       const vendor = b.wallVendor === null ? '' : ` (${b.wallVendor})`;
       return [
-        { key: String(blockId), host: b.host, state: { ...state, text: state.text + vendor }, price: money(b.price) },
+        {
+          key: String(blockId),
+          host: b.host,
+          state: { ...state, text: state.text + vendor },
+          price: money(b.price),
+        },
       ];
     }),
     found: result === null ? blocksOf(live, 'candidate').map((c) => candidateRow(c, j)) : [],

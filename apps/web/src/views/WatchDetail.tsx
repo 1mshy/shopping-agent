@@ -153,7 +153,7 @@ const TIER_ICON: Readonly<Record<string, string>> = {
   blocked: '×',
 };
 
-function TrustBadge({ tier }: { tier: string }) {
+export function TrustBadge({ tier }: { tier: string }) {
   const label = worded(t.trustTier, tier, t.trustTierUnknown);
   return (
     <span className={`badge tier tier-${Object.hasOwn(TIER_ICON, tier) ? tier : 'unknown'}`}>
