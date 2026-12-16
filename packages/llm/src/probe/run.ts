@@ -72,7 +72,10 @@ export class ProbeRun {
   #stepEnd = 0;
   #exchanges: ProbeExchange[] = [];
   #status: number | null = null;
-  #answered = false;
+  /** The request fields a reply has shown the endpoint takes (S§5.7, the differential). */
+  readonly #accepted = new Set<string>();
+  /** Whether step 2's baseline, the smallest request the adapter can send, was accepted. */
+  #baseline = false;
   requests = 0;
   readonly usage = {
     'gen_ai.usage.input_tokens': 0,
@@ -96,9 +99,34 @@ export class ProbeRun {
       this.#status = null;
       const response = await base(input, init);
       this.#status = response.status;
-      this.#answered = true;
       return response;
     };
+  }
+
+  /** Step 2's baseline was accepted: a 400 or 422 can now be read against it. */
+  acceptBaseline(): void {
+    this.#baseline = true;
+  }
+
+  get hasBaseline(): boolean {
+    return this.#baseline;
+  }
+
+  /** Fields a request carried that a reply came back to: the endpoint takes them. */
+  accept(fields: readonly string[]): void {
+    for (const f of fields) this.#accepted.add(f);
+  }
+
+  /**
+   * Whether `r` refuses the one thing its request probes, on a differential: a 400 or 422 to a
+   * request that is the accepted baseline plus that thing, every other field it carries (`also`)
+   * already accepted. A 400 with a baseline never accepted, or on a request carrying a field never
+   * accepted, says nothing about the probed thing (false); so does any other status or failure.
+   */
+  refusedAlone(r: Outcome, also: readonly string[]): boolean {
+    if (r.ok || r.failure.kind !== 'bad_request') return false;
+    if (r.failure.status !== 400 && r.failure.status !== 422) return false;
+    return this.#baseline && also.every((f) => this.#accepted.has(f));
   }
 
   /** Starts a step: its own limit, never past the probe's deadline. */
@@ -124,9 +152,10 @@ export class ProbeRun {
   }
 
   /**
-   * Records one exchange. `primary` marks the request whose failure ends the probe: an `auth`
-   * failure (the key is refused, or missing where the wire needs one), or a refused connection
-   * when no request of the probe has had any answer.
+   * Records one exchange. `primary` marks the request whose failure ends the probe, step 2's first
+   * chat request and no other (a side door never decides): answered 401 or 403, or an `auth`
+   * failure with no status (the key missing where the wire needs one, or one a header cannot
+   * carry), or a connection that could not be made (a network failure with no status).
    */
   note(
     asked: string,
@@ -156,8 +185,10 @@ export class ProbeRun {
     this.#status = null;
     if (!primary || failure === null || this.stop !== null) return;
     const said = this.keep(failure.message) ?? failure.kind;
-    if (failure.kind === 'auth') this.stop = { reason: 'unauthenticated', message: said };
-    else if (failure.kind === 'network' && !this.#answered) {
+    const status = failure.status;
+    if (failure.kind === 'auth' && (status === null || status === 401 || status === 403)) {
+      this.stop = { reason: 'unauthenticated', message: said };
+    } else if (failure.kind === 'network' && status === null) {
       this.stop = { reason: 'unreachable', message: said };
     }
   }

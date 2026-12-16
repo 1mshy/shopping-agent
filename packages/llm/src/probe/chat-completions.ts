@@ -1,7 +1,10 @@
 // The seven steps on the Chat Completions wire (S§5.7). Every request goes through the adapter:
-// completions through `call`, side doors through `fetchJson`. The capabilities each request is
-// built with are the ones measured so far plus the one flag the request tests, so the body is
-// exactly what the adapter sends once the flag is set; nothing is guessed from the model or host.
+// completions through `call`, side doors through `fetchJson`. Step 2 finds the accepted baseline:
+// the smallest request the adapter can send (`max_tokens`, not streamed), then `max_completion_tokens`
+// if that is refused or not honoured, then `stream_options` added and kept only if accepted. Every
+// later request is the baseline plus the one thing it probes, and a 400 or 422 is `no` only on
+// such a request (a differential, `ProbeRun.refusedAlone`). Nothing is guessed from the model or
+// the host, except which host's model record states prices (openrouter.ai).
 import {
   type EndpointCapabilities,
   type EndpointPrices,
@@ -11,33 +14,49 @@ import {
 } from '@agentic-dasher/shared';
 import type { ChatCompletionsAdapter } from '../chat-completions/adapter.ts';
 import type { EndpointKey } from '../seam/key.ts';
-import { opaqueData, type WireEndpoint, type WireRequest } from '../seam/seam.ts';
+import {
+  type JsonValue,
+  opaqueData,
+  toolCallsOf,
+  type WireEndpoint,
+  type WireRequest,
+} from '../seam/seam.ts';
 import {
   ask,
   COUNT,
   cacheVerdict,
   callsOf,
+  FORCED_GREETING,
+  forcedVerdict,
   GET_PRICE,
+  hostOf,
   JSON_QUESTION,
   LONG_PREFIX,
   modeVerdict,
+  NO_BASELINE,
+  NONE_QUESTION,
+  noneVerdict,
   PARALLEL_QUESTION,
-  PRICE_QUESTION,
   PRIME_QUESTION,
   PROBE_CAPS,
+  PROBE_SCHEMA,
   PRODUCT,
   type ProbeStep,
   READY,
-  RECORD_QUESTION,
   rate,
   refused,
   replyOf,
+  SCHEMA_QUESTION,
+  STRICT_QUESTION,
+  STRICT_TOOL,
   SYSTEM,
+  schemaVerdict,
   seenOf,
+  strictVerdict,
   toolVerdict,
   user,
 } from './common.ts';
-import { perTokenPrices } from './prefill.ts';
+import { readPerTokenPrices } from './prefill.ts';
 import type { Outcome, ProbeRun } from './run.ts';
 
 type Obj = Record<string, unknown>;
@@ -47,13 +66,17 @@ const positive = (v: unknown): number | null =>
   typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null;
 const MAX_SIDE_DOOR_BYTES = 16 * 1024 * 1024;
 
-/** `num_ctx` from Ollama's `parameters` text, else the architecture's `context_length`. */
-function ollamaContext(show: Obj): number | null {
+/**
+ * Ollama's served context: `num_ctx` from `/api/show`'s `parameters` text, or unknown. Without it
+ * the server runs its own default context, not the model's trained length, so that is not taken.
+ */
+function ollamaContext(show: Obj): { context: number | null; note: string | null } {
   const set = /(?:^|\n)\s*num_ctx\s+([0-9]{1,9})\s*(?:\n|$)/.exec(String(show.parameters ?? ''));
-  if (set?.[1] !== undefined) return positive(Number(set[1]));
-  const info = obj(show.model_info);
-  const arch = info['general.architecture'];
-  return typeof arch === 'string' ? positive(info[`${arch}.context_length`]) : null;
+  if (set?.[1] !== undefined) return { context: positive(Number(set[1])), note: null };
+  return {
+    context: null,
+    note: "no num_ctx in /api/show's parameters: the server's own default context applies, not the model's trained length, so the context is unknown",
+  };
 }
 
 /** What the replies showed of reasoning: the field names, and whether any reply was complete. */
@@ -79,6 +102,24 @@ class Reasoning {
   }
 }
 
+/** The accepted baseline: its cap field, and whether it streams (with `stream_options`). */
+interface Baseline {
+  readonly field: 'max_tokens' | 'max_completion_tokens';
+  readonly stream: boolean;
+}
+
+/** What one request probes (`probed`) and the fields it carries besides the baseline (`also`). */
+interface Fields {
+  readonly probed?: string;
+  readonly also?: readonly string[];
+}
+
+/** An answer, and whether it refuses the probed thing on a differential. */
+interface Asked {
+  readonly r: Outcome;
+  readonly alone: boolean;
+}
+
 export function chatCompletionsSteps(
   run: ProbeRun,
   adapter: ChatCompletionsAdapter,
@@ -86,36 +127,38 @@ export function chatCompletionsSteps(
   found: { prices: EndpointPrices | null },
 ): { readonly steps: ProbeStep[]; readonly finish: () => Partial<EndpointCapabilities> } {
   const reasoning = new Reasoning();
-  // Requests are built with: the flags measured so far; no reasoning_effort (empty levels) unless
-  // step 6 asks; think tags read in both shapes, so the probe sees either.
-  const endpoint = (
-    caps: EndpointCapabilities,
-    test: Partial<EndpointCapabilities>,
-  ): WireEndpoint => ({
+  let baseline: Baseline = { field: 'max_tokens', stream: false };
+  // Requests are built with: the baseline; no reasoning_effort (empty levels) unless step 6 asks;
+  // think tags read in both shapes, so the probe sees either; and the one flag the request tests.
+  const endpoint = (test: Partial<EndpointCapabilities>, base: Baseline): WireEndpoint => ({
     ...target,
     capabilities: {
       ...UNKNOWN_CAPABILITIES,
-      maxTokensField: caps.maxTokensField,
-      supportsUsageInStreaming: caps.supportsUsageInStreaming,
+      maxTokensField: base.field,
+      supportsUsageInStreaming: base.stream ? 'yes' : 'no',
       thinkingFormat: 'think_tags',
       effortLevels: [],
       ...test,
     },
   });
   const call = async (
-    caps: EndpointCapabilities,
-    test: Partial<EndpointCapabilities>,
     asked: string,
+    test: Partial<EndpointCapabilities>,
     over: Partial<WireRequest>,
-    primary = false,
-  ): Promise<Outcome> => {
-    const r = await adapter.call(endpoint(caps, test), ask(run, over));
+    fields: Fields = {},
+    options: { readonly primary?: boolean; readonly base?: Baseline } = {},
+  ): Promise<Asked> => {
+    const r = await adapter.call(endpoint(test, options.base ?? baseline), ask(run, over));
     reasoning.add(r);
-    run.note(`POST /chat/completions: ${asked}`, r, seenOf(r), primary);
-    return r;
+    run.note(`POST /chat/completions: ${asked}`, r, seenOf(r), options.primary ?? false);
+    const also = fields.also ?? [];
+    const alone = run.refusedAlone(r, also);
+    if (replyOf(r) !== null)
+      run.accept([...(fields.probed === undefined ? [] : [fields.probed]), ...also]);
+    return { r, alone };
   };
-  const side = async (path: string, from: 'base' | 'origin', body?: Obj) => {
-    const r = await adapter.fetchJson(
+  const side = async (path: string, from: 'base' | 'origin', body?: Obj) =>
+    adapter.fetchJson(
       { ...target, capabilities: UNKNOWN_CAPABILITIES },
       {
         path,
@@ -125,11 +168,11 @@ export function chatCompletionsSteps(
         ...(body ? { body: body as never } : {}),
       },
     );
-    return r;
-  };
 
   const steps: ProbeStep[] = [
     {
+      // A side door's failure of any kind, 401 included, leaves its figures unknown: only the
+      // chat request of step 2 decides whether the endpoint can be reached and authenticated.
       name: 'model list and side doors',
       run: async () => {
         const list = await side('/models', 'base');
@@ -140,14 +183,18 @@ export function chatCompletionsSteps(
         // OpenRouter's record has `context_length` and `top_provider`; vLLM's `max_model_len`.
         let context = positive(item?.context_length) ?? positive(item?.max_model_len);
         const output = positive(obj(item?.top_provider).max_completion_tokens);
-        if (item?.pricing !== undefined) found.prices = perTokenPrices(item.pricing);
-        run.note(
-          'GET /models',
-          list,
-          { modelListed: item !== undefined, contextLength: context },
-          true,
-        );
-        if (run.stop !== null) return { flags: {} };
+        const seen: Record<string, JsonValue> = {
+          modelListed: item !== undefined,
+          contextLength: context,
+        };
+        // Per-token price strings are OpenRouter's form; another server's `pricing` may be per
+        // million tokens or anything else, so it is not read.
+        if (hostOf(target.baseUrl) === 'openrouter.ai' && item?.pricing !== undefined) {
+          const read = readPerTokenPrices(item.pricing);
+          found.prices = read.prices;
+          if (read.note !== null) seen.priceNote = read.note;
+        }
+        run.note('GET /models', list, seen);
         if (context === null) {
           const props = await side('/props', 'origin');
           const settings = props.ok ? obj(obj(props.value).default_generation_settings) : {};
@@ -156,24 +203,26 @@ export function chatCompletionsSteps(
         }
         if (context === null) {
           const show = await side('/api/show', 'origin', { model: target.model });
-          context = show.ok ? ollamaContext(obj(show.value)) : null;
-          run.note('POST /api/show (Ollama)', show, { contextLength: context });
+          const read = show.ok ? ollamaContext(obj(show.value)) : { context: null, note: null };
+          context = read.context;
+          run.note('POST /api/show (Ollama)', show, {
+            contextLength: context,
+            ...(read.note === null ? {} : { note: read.note }),
+          });
         }
         return { flags: { contextLength: context, maxOutputTokens: output } };
       },
     },
     {
       name: 'streamed completion',
-      run: async (caps) => {
-        const count = (field: MaxTokensField) =>
+      run: async () => {
+        const count = (base: Baseline, primary: boolean) =>
           call(
-            caps,
-            { maxTokensField: field },
-            `${field} ${PROBE_CAPS.count}, stream with usage`,
-            {
-              messages: [user(COUNT)],
-            },
-            field === 'max_tokens',
+            `${base.field} ${PROBE_CAPS.count}, ${base.stream ? 'streamed with stream_options' : 'not streamed'}`,
+            {},
+            { messages: [user(COUNT)] },
+            base.stream ? { probed: 'stream_options' } : {},
+            { primary, base },
           );
         // The cap is honoured when the output stays within it (or, with no usage, it stopped there).
         const honoured = (r: Outcome) => {
@@ -182,35 +231,55 @@ export function chatCompletionsSteps(
           const out = reply.usage['gen_ai.usage.output_tokens'];
           return out !== null ? out <= PROBE_CAPS.count : reply.stop.kind === 'truncated';
         };
-        let field: MaxTokensField = 'max_tokens';
-        let r = await count(field);
+        const a = await count({ field: 'max_tokens', stream: false }, true);
         if (run.stop !== null) return { flags: {} };
-        if (refused(r) || (replyOf(r) !== null && !honoured(r))) {
-          field = 'max_completion_tokens';
-          r = await count(field);
+        let chosen: { field: Baseline['field']; r: Outcome } | null =
+          replyOf(a.r) !== null ? { field: 'max_tokens', r: a.r } : null;
+        if (refused(a.r) || (chosen !== null && !honoured(a.r))) {
+          const b = await count({ field: 'max_completion_tokens', stream: false }, false);
+          if (replyOf(b.r) !== null && (chosen === null || honoured(b.r))) {
+            chosen = { field: 'max_completion_tokens', r: b.r };
+          }
         }
-        const reply = replyOf(r);
+        const field: MaxTokensField =
+          chosen !== null && honoured(chosen.r) ? chosen.field : 'unknown';
+        const note = 'thinkingFormat is decided from the replies of every step';
+        if (chosen === null) {
+          const flags = {
+            maxTokensField: field,
+            supportsUsageInStreaming: 'unknown',
+            outputTokensPerSecond: null,
+            supportsDeveloperRole: 'unknown',
+          } as const;
+          return { flags, note: `${NO_BASELINE}; ${note}`, halt: NO_BASELINE };
+        }
+        run.acceptBaseline();
+        baseline = { field: chosen.field, stream: false };
+        const streamed = await count({ field: chosen.field, stream: true }, false);
+        const reply = replyOf(streamed.r);
         const streamedUsage =
           reply !== null &&
           reply.timing.firstTokenMs !== null &&
           reply.usage['gen_ai.usage.output_tokens'] !== null;
+        if (streamedUsage) baseline = { field: chosen.field, stream: true };
         const dev = await call(
-          caps,
-          { maxTokensField: honoured(r) ? field : 'unknown', supportsDeveloperRole: 'yes' },
           'developer role',
+          { supportsDeveloperRole: 'yes' },
           {
             system: [{ text: `${SYSTEM} ${READY}` }],
             messages: [user('Go.')],
             maxOutputTokens: PROBE_CAPS.developer,
           },
+          { probed: 'developer' },
         );
-        const devReply = replyOf(dev);
+        const devReply = replyOf(dev.r);
         return {
           flags: {
-            maxTokensField: honoured(r) ? field : 'unknown',
-            supportsUsageInStreaming: reply === null ? 'unknown' : streamedUsage ? 'yes' : 'no',
-            outputTokensPerSecond: rate(r),
-            supportsDeveloperRole: refused(dev)
+            maxTokensField: field,
+            supportsUsageInStreaming:
+              reply !== null ? (streamedUsage ? 'yes' : 'no') : streamed.alone ? 'no' : 'unknown',
+            outputTokensPerSecond: rate(streamed.r),
+            supportsDeveloperRole: dev.alone
               ? 'no'
               : devReply !== null &&
                   /\bready\b/i.test(
@@ -219,142 +288,182 @@ export function chatCompletionsSteps(
                 ? 'yes'
                 : 'unknown',
           },
-          note: 'thinkingFormat is decided from the replies of every step',
+          note,
         };
       },
     },
     {
+      // The two-price question, so a model that makes parallel calls shows it; one call leaves
+      // that unknown (a model may simply choose one).
       name: 'tool call (auto)',
-      run: async (caps) => {
-        const question = user(PRICE_QUESTION);
-        const r = await call(caps, {}, 'one tool, tool_choice auto', {
-          messages: [question],
-          tools: [GET_PRICE],
-          maxOutputTokens: PROBE_CAPS.tool,
-        });
-        const reply = replyOf(r);
-        const first = reply?.content.find((p) => p.type === 'tool_call');
+      run: async () => {
+        const question = user(PARALLEL_QUESTION);
+        const tools = await call(
+          'two-price question, one tool, tool_choice auto',
+          {},
+          { messages: [question], tools: [GET_PRICE], maxOutputTokens: PROBE_CAPS.parallel },
+          { probed: 'tools' },
+        );
+        const reply = replyOf(tools.r);
+        const calls = reply === null ? [] : toolCallsOf(reply.content);
         let named: 'yes' | 'no' | 'unknown' = 'unknown';
-        if (reply !== null && first?.type === 'tool_call') {
+        if (reply !== null && calls.length > 0) {
+          // A tool result goes back for every call the reply made.
           const back = (flag: 'yes' | 'no') =>
             call(
-              caps,
+              `tool results ${flag === 'yes' ? 'with' : 'without'} their names`,
               { requiresToolResultName: flag },
-              `tool result ${flag === 'yes' ? 'with' : 'without'} its name`,
               {
                 messages: [
                   question,
                   { role: 'assistant', content: reply.content },
-                  {
-                    role: 'tool_result',
-                    callId: first.id,
-                    name: first.name,
+                  ...calls.map((c) => ({
+                    role: 'tool_result' as const,
+                    callId: c.id,
+                    name: c.name,
                     content: '{"status":"not_found"}',
                     isError: false,
-                  },
+                  })),
                 ],
                 tools: [GET_PRICE],
                 maxOutputTokens: PROBE_CAPS.toolResult,
               },
+              { probed: flag === 'yes' ? 'tool_result_name' : 'tool_result', also: ['tools'] },
             );
           const plain = await back('no');
-          if (replyOf(plain) !== null) named = 'no';
-          else if (refused(plain) && replyOf(await back('yes')) !== null) named = 'yes';
+          if (replyOf(plain.r) !== null) named = 'no';
+          else if (plain.alone && replyOf((await back('yes')).r) !== null) named = 'yes';
         }
-        return { flags: { supportsTools: toolVerdict(r), requiresToolResultName: named } };
-      },
-    },
-    {
-      name: 'tool_choice required and parallel; tool_choice none',
-      run: async (caps) => {
-        const forced = (parallel: boolean) =>
-          call(
-            caps,
-            parallel ? { supportsParallelToolCalls: 'yes' } : {},
-            `tool_choice required${parallel ? ', parallel_tool_calls true' : ''}`,
-            {
-              messages: [user(PARALLEL_QUESTION)],
-              tools: [GET_PRICE],
-              toolChoice: { type: 'required' },
-              maxOutputTokens: PROBE_CAPS.forced,
-            },
-          );
-        let r = await forced(true);
-        let parallelRefused = false;
-        if (refused(r)) {
-          r = await forced(false);
-          parallelRefused = replyOf(r) !== null;
-        }
-        const calls = callsOf(r);
-        const none = await call(caps, {}, 'tool_choice none', {
-          messages: [user(PRICE_QUESTION)],
-          tools: [GET_PRICE],
-          toolChoice: { type: 'none' },
-          maxOutputTokens: PROBE_CAPS.none,
-        });
-        const noneCalls = callsOf(none);
         return {
           flags: {
-            supportsForcedToolChoice:
-              calls === null ? (refused(r) ? 'no' : 'unknown') : calls > 0 ? 'yes' : 'no',
-            supportsParallelToolCalls:
-              (calls ?? 0) >= 2 ? 'yes' : parallelRefused ? 'no' : 'unknown',
-            supportsToolChoiceNone:
-              noneCalls === null
-                ? refused(none)
-                  ? 'no'
-                  : 'unknown'
-                : noneCalls === 0
-                  ? 'yes'
-                  : 'no',
+            supportsTools: toolVerdict(tools.r, tools.alone),
+            requiresToolResultName: named,
+            supportsParallelToolCalls: (callsOf(tools.r) ?? 0) >= 2 ? 'yes' : 'unknown',
           },
         };
       },
     },
     {
-      name: 'json_schema strict, a strict tool, json_object',
+      name: 'tool_choice required and parallel_tool_calls; tool_choice none',
       run: async (caps) => {
-        const schema = await call(caps, {}, 'response_format json_schema, strict', {
-          messages: [user(RECORD_QUESTION)],
-          output: { rung: 'json_schema', name: 'product_record', schema: PRODUCT },
-          maxOutputTokens: PROBE_CAPS.schema,
-        });
-        const strict = await call(caps, {}, 'one tool sent strict', {
-          messages: [user(PRICE_QUESTION)],
-          tools: [{ ...GET_PRICE, strict: true }],
-          toolChoice:
-            caps.supportsForcedToolChoice === 'yes' ? { type: 'required' } : { type: 'auto' },
-          maxOutputTokens: PROBE_CAPS.tool,
-        });
-        const object = await call(caps, {}, 'response_format json_object', {
-          messages: [user(JSON_QUESTION)],
-          output: { rung: 'json_object', name: 'product_record', schema: PRODUCT },
-          maxOutputTokens: PROBE_CAPS.schema,
-        });
+        const forced = (parallel: boolean) =>
+          call(
+            `tool_choice required${parallel ? ', parallel_tool_calls true' : ''}`,
+            parallel ? { supportsParallelToolCalls: 'yes' } : {},
+            {
+              messages: [user(FORCED_GREETING)],
+              tools: [GET_PRICE],
+              toolChoice: { type: 'required' },
+              maxOutputTokens: PROBE_CAPS.forced,
+            },
+            {
+              probed: 'tool_choice_required',
+              also: parallel ? ['tools', 'parallel_tool_calls'] : ['tools'],
+            },
+          );
+        const first = await forced(true);
+        const parallelTaken = replyOf(first.r) !== null;
+        // parallel_tool_calls is no only on a differential: refused with it, taken without it.
+        let r = first;
+        let parallelRefused = false;
+        if (refused(first.r)) {
+          r = await forced(false);
+          parallelRefused = replyOf(r.r) !== null;
+        }
+        const none = await call(
+          'tool_choice none',
+          {},
+          {
+            messages: [user(NONE_QUESTION)],
+            tools: [GET_PRICE],
+            toolChoice: { type: 'none' },
+            maxOutputTokens: PROBE_CAPS.none,
+          },
+          { probed: 'tool_choice_none', also: ['tools'] },
+        );
         return {
           flags: {
-            supportsJsonSchema: modeVerdict(schema),
-            supportsStrictMode: toolVerdict(strict),
-            supportsJsonObject: modeVerdict(object),
+            supportsForcedToolChoice: forcedVerdict(r.r, r.alone),
+            // Two calls in step 3, and the field taken here: the adapter may send it.
+            supportsParallelToolCalls: parallelRefused
+              ? 'no'
+              : parallelTaken && caps.supportsParallelToolCalls === 'yes'
+                ? 'yes'
+                : 'unknown',
+            supportsToolChoiceNone: noneVerdict(none.r, none.alone),
+          },
+        };
+      },
+    },
+    {
+      name: 'json_schema strict, a strict tool with an enum, json_object',
+      run: async (caps) => {
+        const schema = await call(
+          'response_format json_schema, strict, a key the prompt does not name',
+          {},
+          {
+            messages: [user(SCHEMA_QUESTION)],
+            output: { rung: 'json_schema', name: 'probe_record', schema: PROBE_SCHEMA },
+            maxOutputTokens: PROBE_CAPS.schema,
+          },
+          { probed: 'json_schema' },
+        );
+        const forcedOk = caps.supportsForcedToolChoice === 'yes';
+        const strict = await call(
+          'one tool sent strict, its store an enum, a store outside it asked for',
+          {},
+          {
+            messages: [user(STRICT_QUESTION)],
+            tools: [STRICT_TOOL],
+            toolChoice: forcedOk ? { type: 'required' } : { type: 'auto' },
+            maxOutputTokens: PROBE_CAPS.tool,
+          },
+          { probed: 'strict', also: forcedOk ? ['tools', 'tool_choice_required'] : ['tools'] },
+        );
+        const object = await call(
+          'response_format json_object',
+          {},
+          {
+            messages: [user(JSON_QUESTION)],
+            output: { rung: 'json_object', name: 'product_record', schema: PRODUCT },
+            maxOutputTokens: PROBE_CAPS.schema,
+          },
+          { probed: 'json_object' },
+        );
+        return {
+          flags: {
+            supportsJsonSchema: schemaVerdict(schema.r, schema.alone),
+            supportsStrictMode: strictVerdict(strict.r, strict.alone),
+            supportsJsonObject: modeVerdict(object.r, object.alone),
           },
         };
       },
     },
     {
       name: 'reasoning-off switch',
-      run: async (caps) => {
+      run: async () => {
         const levels = { effortLevels: null, supportsReasoningOff: 'unknown' } as const;
         const prime = { messages: [user(PRIME_QUESTION)], maxOutputTokens: PROBE_CAPS.reasoning };
-        const off = await call(caps, levels, 'reasoning_effort none', { ...prime, effort: 'off' });
-        const low = await call(caps, levels, 'reasoning_effort low', { ...prime, effort: 'low' });
-        const offReply = replyOf(off);
+        const off = await call(
+          'reasoning_effort none',
+          levels,
+          { ...prime, effort: 'off' },
+          { probed: 'reasoning_effort_none' },
+        );
+        const low = await call(
+          'reasoning_effort low',
+          levels,
+          { ...prime, effort: 'low' },
+          { probed: 'reasoning_effort_low' },
+        );
+        const offReply = replyOf(off.r);
         const thought =
           offReply !== null &&
           ((offReply.usage['gen_ai.usage.reasoning.output_tokens'] ?? 0) > 0 ||
             offReply.content.some((p) => p.type === 'opaque'));
         const sw =
           offReply === null
-            ? refused(off)
+            ? off.alone
               ? 'none'
               : 'unknown'
             : thought
@@ -367,24 +476,28 @@ export function chatCompletionsSteps(
             reasoningOffSwitch: sw,
             supportsReasoningOff: sw === 'unknown' ? 'unknown' : sw === 'none' ? 'no' : 'yes',
             // Both refused: the field is not taken at all, so it is never sent.
-            effortLevels: refused(off) && refused(low) ? [] : null,
+            effortLevels: off.alone && low.alone ? [] : null,
           },
         };
       },
     },
     {
       name: 'cached tokens on a repeated prefix',
-      run: async (caps) => {
+      run: async () => {
         const cached = (word: string) =>
-          call(caps, {}, `a ${LONG_PREFIX.length}-character system prefix, then "${word}"`, {
-            system: [{ text: LONG_PREFIX }],
-            messages: [user(`Reply with the single word: ${word}.`)],
-            maxOutputTokens: PROBE_CAPS.cache,
-            cachePrefix: true,
-          });
+          call(
+            `a ${LONG_PREFIX.length}-character system prefix, then "${word}"`,
+            {},
+            {
+              system: [{ text: LONG_PREFIX }],
+              messages: [user(`Reply with the single word: ${word}.`)],
+              maxOutputTokens: PROBE_CAPS.cache,
+              cachePrefix: true,
+            },
+          );
         const first = await cached('ready');
         const second = await cached('done');
-        return { flags: { cachedTokensSeen: cacheVerdict(first, second) } };
+        return { flags: { cachedTokensSeen: cacheVerdict(first.r, second.r) } };
       },
     },
   ];

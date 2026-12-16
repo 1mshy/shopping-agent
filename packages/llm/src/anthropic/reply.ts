@@ -8,6 +8,7 @@ import {
   type JsonObject,
   type JsonValue,
   opaquePart,
+  type ReplyTiming,
   type StopOutcome,
   toolCall,
   type Usage,
@@ -279,6 +280,7 @@ export class StreamReader {
   #sawDelta = false;
   #sawStop = false;
   #firstTokenAt: number | null = null;
+  #lastTokenAt: number | null = null;
   readonly #blocks = new Map<number, Block>();
 
   constructor(ctx: ReplyContext) {
@@ -301,6 +303,7 @@ export class StreamReader {
 
   #token(now: number): void {
     if (this.#firstTokenAt === null) this.#firstTokenAt = now;
+    this.#lastTokenAt = now;
   }
 
   /** Takes one event; returns a problem in words, or null. */
@@ -383,6 +386,7 @@ export class StreamReader {
         model: this.#model,
         firstTokenAt: this.#firstTokenAt,
         firstTokenMs,
+        lastTokenMs: this.#lastTokenAt === null ? null : this.#lastTokenAt - this.#ctx.sentAt,
       },
       this.#ctx,
       now,
@@ -399,6 +403,16 @@ interface Read {
   readonly model: string | null;
   readonly firstTokenAt: number | null;
   readonly firstTokenMs: number | null;
+  readonly lastTokenMs: number | null;
+}
+
+/**
+ * ReplyTiming plus `lastTokenMs`: from sending the request to the last content or reasoning delta
+ * (null if not streamed). The seam's ReplyTiming does not name it yet; it rides on the reply's
+ * timing object, for the probe's rate (S§5.7).
+ */
+export interface MessagesReplyTiming extends ReplyTiming {
+  readonly lastTokenMs: number | null;
 }
 
 /** The stop reason first: content is only taken once it maps to a neutral outcome. */
@@ -420,6 +434,13 @@ function finishReply(read: Read, ctx: ReplyContext, now: number): Finished {
   const output = read.usage['gen_ai.usage.output_tokens'];
   const generating = read.firstTokenAt === null ? 0 : (now - read.firstTokenAt) / 1000;
   const scrub = (s: string | null) => (s === null || ctx.key === null ? s : ctx.key.scrub(s));
+  const timing: MessagesReplyTiming = {
+    durationMs: now - ctx.sentAt,
+    firstTokenMs: read.firstTokenMs,
+    lastTokenMs: read.lastTokenMs,
+    outputTokensPerSecond:
+      output !== null && output > 0 && generating > 0 ? output / generating : null,
+  };
   return {
     ok: true,
     reply: {
@@ -431,12 +452,7 @@ function finishReply(read: Read, ctx: ReplyContext, now: number): Finished {
       responseModel: scrub(read.model),
       finishReasons: [read.stopReason],
       requestId: scrub(ctx.requestId),
-      timing: {
-        durationMs: now - ctx.sentAt,
-        firstTokenMs: read.firstTokenMs,
-        outputTokensPerSecond:
-          output !== null && output > 0 && generating > 0 ? output / generating : null,
-      },
+      timing,
     },
   };
 }
@@ -471,6 +487,7 @@ export function readWholeMessage(text: string, ctx: ReplyContext, now: number): 
       model: str(message.model),
       firstTokenAt: null,
       firstTokenMs: null,
+      lastTokenMs: null,
     },
     ctx,
     now,

@@ -88,10 +88,19 @@ const ccError = (message: string, status = 400) =>
 const messagesError = (message: string, status = 400, type = 'invalid_request_error') =>
   json({ type: 'error', error: { type, message } }, status);
 
-/** The flags that are `no`, other than the ones a wire fixes. */
+/**
+ * The flags that are `no`, other than the ones a wire fixes and the two read from a reply rather
+ * than a refusal (a tool result taken without its name; no cached count on the repeated prefix).
+ */
 const noes = (caps: EndpointCapabilities, fixed: readonly string[] = []) =>
   Object.entries(caps)
-    .filter(([k, v]) => v === 'no' && !fixed.includes(k))
+    .filter(
+      ([k, v]) =>
+        v === 'no' &&
+        !fixed.includes(k) &&
+        k !== 'requiresToolResultName' &&
+        k !== 'cachedTokensSeen',
+    )
     .map(([k]) => k);
 const MESSAGES_FIXED = ['supportsDeveloperRole', 'requiresToolResultName', 'supportsJsonObject'];
 
@@ -611,6 +620,17 @@ describe('M7. what the suite missed', () => {
   it('a json_schema reply cut at the cap is unknown', async () => {
     const { result } = cc(over((req) => (schemaCC(req) ? ccText('{"ans', 'length', 64) : null)));
     expect(ok(await result).capabilities.supportsJsonSchema).toBe('unknown');
+  });
+
+  it('a json_object reply cut at the cap is unknown', async () => {
+    const { result } = cc(
+      over((req) =>
+        isCompletion(req) && req.body.response_format?.type === 'json_object'
+          ? ccText('{"brand":"Ama', 'length', 64)
+          : null,
+      ),
+    );
+    expect(ok(await result).capabilities.supportsJsonObject).toBe('unknown');
   });
 
   it('a cache pair that failed is unknown', async () => {

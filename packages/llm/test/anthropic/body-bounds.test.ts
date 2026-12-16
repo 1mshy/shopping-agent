@@ -87,11 +87,10 @@ function counting(): MessagesFetch & { read: number } {
     );
     return new Response(body, { status: response.status, headers: response.headers });
   };
-  return Object.assign(fn, {
-    get read() {
-      return state.read;
-    },
-  });
+  // A getter, read when asked (Object.assign would copy its value once).
+  return Object.defineProperty(fn, 'read', { get: () => state.read }) as MessagesFetch & {
+    read: number;
+  };
 }
 
 const endpoint = (port: number): WireEndpoint => ({

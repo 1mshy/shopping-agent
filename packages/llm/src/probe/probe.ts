@@ -8,6 +8,7 @@
 // AbortSignal honoured between and inside steps, a small output cap on every request
 // (PROBE_CAPS), and at most PROBE_WORST_CASE requests and tokens per probe.
 import {
+  EndpointBaseUrl,
   EndpointCapabilities,
   type EndpointPrices,
   type LlmWire,
@@ -38,10 +39,17 @@ export const PROBE_STEP_MS = 20_000;
  * 5.5 as recorded in evals/wire (other tokenizers differ). Step 7's two requests carry 3,628
  * prefix tokens each; on Haiku 5.5 prices the recorded pair cost $0.000497 (17 input + 3,628
  * cache-write + 4 output, then 16 input + 3,628 cache-read + 3 output).
+ *
+ * PR 72's second review raised them (19 → 20 and 11 → 12 requests; 1,216 → 1,360 and 720 → 1,120
+ * output tokens): step 2's baseline search asks one more request on each wire (Chat Completions: not
+ * streamed first, then `stream_options`; Messages: no effort first, then the effort), step 3 asks
+ * the two-price question under a cap of 256 (two calls cost 148 on Haiku 5.5), and the Messages
+ * forced choice is sent with adaptive thinking under a cap of 512. The input figures are estimates
+ * from those additions (a count request, a second tool result, the enum), not recorded.
  */
 export const PROBE_WORST_CASE = {
-  chat_completions: { requests: 19, outputTokens: 1216, inputTokens: 11_500 },
-  anthropic_messages: { requests: 11, outputTokens: 720, inputTokens: 9_700 },
+  chat_completions: { requests: 20, outputTokens: 1360, inputTokens: 12_000 },
+  anthropic_messages: { requests: 12, outputTokens: 1120, inputTokens: 9_800 },
 } as const;
 
 export interface ProbeOptions {
@@ -84,8 +92,17 @@ export type ProbeResult =
     }
   | {
       readonly ok: false;
-      /** `refused`: the base URL or wire cannot be probed; nothing was sent. */
-      readonly reason: 'unreachable' | 'unauthenticated' | 'refused' | 'aborted';
+      /**
+       * `refused`: the wire cannot be probed; `invalid_base_url`: the base URL is not one the
+       * endpoint record takes (user-info, a query or a fragment) or the wire refuses it. Nothing was
+       * sent for either.
+       */
+      readonly reason:
+        | 'unreachable'
+        | 'unauthenticated'
+        | 'refused'
+        | 'invalid_base_url'
+        | 'aborted';
       readonly message: string;
       readonly steps: readonly ProbeStepOutcome[];
       readonly spend: ProbeSpend;
@@ -109,17 +126,22 @@ export async function probeEndpoint(options: ProbeOptions): Promise<ProbeResult>
   });
   const steps: ProbeStepOutcome[] = [];
   const fail = (
-    reason: 'unreachable' | 'unauthenticated' | 'refused' | 'aborted',
+    reason: 'unreachable' | 'unauthenticated' | 'refused' | 'invalid_base_url' | 'aborted',
     message: string,
   ) => ({ ok: false, reason, message, steps, spend: spend() }) as const;
 
+  if (options.wire === 'responses') return fail('refused', 'the probe has no Responses wire yet');
+  // The base URL is checked here too, whatever the caller checked: the record's form on both
+  // wires, and the Chat Completions wire's own refusals.
+  if (!EndpointBaseUrl.safeParse(options.baseUrl).success) {
+    return fail(
+      'invalid_base_url',
+      'the base URL must be http(s) with no user-info, query or fragment',
+    );
+  }
   const problem =
-    options.wire === 'responses'
-      ? 'the probe has no Responses wire yet'
-      : options.wire === 'chat_completions'
-        ? chatCompletionsBaseUrlProblem(options.baseUrl)
-        : null;
-  if (problem !== null) return fail('refused', problem);
+    options.wire === 'chat_completions' ? chatCompletionsBaseUrlProblem(options.baseUrl) : null;
+  if (problem !== null) return fail('invalid_base_url', problem);
 
   const target = { baseUrl: options.baseUrl, model: options.model, key: options.key };
   const found: { prices: EndpointPrices | null } = { prices: null };
@@ -146,22 +168,24 @@ export async function probeEndpoint(options: ProbeOptions): Promise<ProbeResult>
         );
   try {
     let caps: EndpointCapabilities = { ...UNKNOWN_CAPABILITIES };
+    let halted: string | null = null;
     for (const [i, step] of wire.steps.entries()) {
       if (caller.aborted || run.stop !== null) break;
-      if (Date.now() >= end) {
+      if (halted !== null || Date.now() >= end) {
         steps.push({
           step: i + 1,
           name: step.name,
           status: 'skipped',
           exchanges: [],
           flags: {},
-          note: 'the probe deadline had passed',
+          note: halted ?? 'the probe deadline had passed',
         });
         continue;
       }
       run.startStep(options.stepMs ?? PROBE_STEP_MS);
       const result = await step.run(caps);
       caps = { ...caps, ...result.flags };
+      halted = result.halt ?? null;
       steps.push({
         step: i + 1,
         name: step.name,

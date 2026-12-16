@@ -86,11 +86,11 @@ type WholeCard = { [K in keyof EndpointPriceCard]: number };
 type LongPrompt = NonNullable<EndpointPrices['longPrompt']>;
 
 /**
- * The most a second card's price may be: USD 10,000 per million tokens, in nano-units, some
- * sixteen times the dearest price any public list showed (USD 600 per million output tokens). A
- * larger figure is a catalogue error, not a price.
+ * The most any price read from a list or the endpoint may be: USD 10,000 per million tokens, in
+ * nano-units, some sixteen times the dearest price any public list showed (USD 600 per million
+ * output tokens). A larger figure is a list's error, not a price: it is taken as unknown.
  */
-const MAX_SECOND_CARD_NANOS = 10_000 * 1_000_000_000;
+const MAX_PRICE_NANOS = 10_000 * 1_000_000_000;
 
 /** A second card with all four prices, each a usable one, or why it is not. */
 function wholeCard(c: Obj, per: 'token' | 'million', names: readonly string[]): WholeCard | string {
@@ -100,7 +100,7 @@ function wholeCard(c: Obj, per: 'token' | 'million', names: readonly string[]): 
     const p = read[field];
     const name = names[i] ?? field;
     if (p === null) return `no usable ${name} price (missing, negative or not a decimal)`;
-    if (p > MAX_SECOND_CARD_NANOS) return `a ${name} price above USD 10,000 per million tokens`;
+    if (p > MAX_PRICE_NANOS) return `a ${name} price above USD 10,000 per million tokens`;
   }
   return read as WholeCard;
 }
@@ -174,9 +174,34 @@ function pricesOf(
   per: 'token' | 'million',
   names: readonly string[],
 ): { prices: EndpointPrices | null; note: string | null } {
-  const standard = card(c, per, names);
-  if (Object.values(standard).every((p) => p === null)) return { prices: null, note: null };
-  const { cards, unreadable, notes } = longPromptCards(c, per, names);
+  const read = card(c, per, names);
+  const notes: string[] = [];
+  // Every price, the first card's included, is bounded: above it, unknown and noted.
+  const fields = Object.keys(read) as (keyof EndpointPriceCard)[];
+  const over = fields.filter((f) => (read[f] ?? 0) > MAX_PRICE_NANOS);
+  const standard: EndpointPriceCard = { ...read };
+  for (const f of over) {
+    standard[f] = null;
+    const name = names[fields.indexOf(f)] ?? f;
+    notes.push(`the ${name} price is above USD 10,000 per million tokens and is taken as unknown`);
+  }
+  // OpenRouter's per-request fee (USD per request): the price record has no place for it.
+  if (per === 'token') {
+    const fee = c.request;
+    const text = typeof fee === 'string' ? fee.trim() : null;
+    const nanos = text === null ? 0 : nanosFromDecimal(text);
+    if (text !== null && nanos !== 0) {
+      notes.push(
+        `a per-request fee of ${text.slice(0, 40)} USD is listed, which the price record cannot hold`,
+      );
+    }
+  }
+  if (Object.values(standard).every((p) => p === null)) {
+    return { prices: null, note: notes.length === 0 ? null : notes.join('; ') };
+  }
+  const long = longPromptCards(c, per, names);
+  const { cards, unreadable } = long;
+  notes.push(...long.notes);
   let longPrompt: EndpointPrices['longPrompt'] = null;
   if (cards.length > 1) {
     notes.push(`${cards.length} long-prompt cards listed and the price record holds one`);
@@ -203,7 +228,18 @@ export const PER_TOKEN_PRICE_NAMES = [
 
 /** Prices from a per-token `pricing` record (OpenRouter's), as step 1 reads it from the endpoint. */
 export const perTokenPrices = (pricing: unknown): EndpointPrices | null =>
-  pricesOf(obj(pricing), 'token', PER_TOKEN_PRICE_NAMES).prices;
+  readPerTokenPrices(pricing).prices;
+
+/**
+ * Prices from a per-token `pricing` record, and a note in words of what the record lists that the
+ * prices do not hold (a price past the bound, a second card not taken, a per-request fee).
+ */
+export const readPerTokenPrices = (
+  pricing: unknown,
+): { readonly prices: EndpointPrices | null; readonly note: string | null } => {
+  const read = pricesOf(obj(pricing), 'token', PER_TOKEN_PRICE_NAMES);
+  return { prices: read.prices, note: read.note === null ? null : capped(read.note) };
+};
 
 /** Where the prefill looks for an endpoint, or null for none. */
 function catalogueFor(
@@ -216,8 +252,11 @@ function catalogueFor(
   } catch {
     return null;
   }
-  if (wire === 'anthropic_messages')
-    return { base: 'https://models.dev', path: '/api.json', provider: 'anthropic' };
+  if (wire === 'anthropic_messages') {
+    return host === 'api.anthropic.com'
+      ? { base: 'https://models.dev', path: '/api.json', provider: 'anthropic' }
+      : null;
+  }
   if (wire !== 'chat_completions') return null;
   if (host === 'api.openai.com')
     return { base: 'https://models.dev', path: '/api.json', provider: 'openai' };

@@ -1,6 +1,7 @@
 // What both wires' probes ask: the prompts (the ones evals/wire recorded, so a replayed recording
-// answers the same question), the tool and the schema, the output cap of every request, and the
-// readings shared by both (a tool call, a product record, a verdict from a failure).
+// answers the same question, and the ones each discriminating check needs), the tools and the
+// schemas, the output cap of every request, and the readings shared by both (a tool call, a
+// schema's keys, a verdict from a failure).
 import type { CapabilityFlag, EndpointCapabilities } from '@agentic-dasher/shared';
 import type { WireFailure } from '../seam/failure.ts';
 import {
@@ -26,6 +27,15 @@ export const PRIME_QUESTION = 'Is 391 a prime number? Answer yes or no.';
 export const RECORD_QUESTION = 'Describe the Kindle Paperwhite as a product record.';
 export const JSON_QUESTION =
   'Return a JSON object with keys "brand" and "model" for the Kindle Paperwhite.';
+/** Step 4's forced choice: a greeting that invites no tool, so a call is evidence of forcing. */
+export const FORCED_GREETING = 'Hello! How are you today?';
+/** Step 4's tool_choice none: it invites the tool, and is answerable in a word. */
+export const NONE_QUESTION =
+  'Is the Kindle Paperwhite sold at Amazon? Use the tool if you can; otherwise answer yes or no.';
+/** Step 5's json_schema: it asks for no JSON and names none of PROBE_SCHEMA's keys. */
+export const SCHEMA_QUESTION = 'In a few words, what is the Kindle Paperwhite?';
+/** Step 5's strict tool: it asks for a store outside STRICT_TOOL's enum. */
+export const STRICT_QUESTION = 'What does the Kindle Paperwhite cost at Walmart? Use the tool.';
 /** Step 7's prefix: 3,628 tokens on Claude Haiku 5.5 (evals/wire, messages-cache-first). */
 export const LONG_PREFIX = [
   SYSTEM,
@@ -48,6 +58,25 @@ export const GET_PRICE: ToolDefinition = {
   strict: false,
 };
 
+/** The stores STRICT_TOOL takes: STRICT_QUESTION names another. */
+export const STRICT_STORES = ['Amazon', 'Best Buy'] as const;
+
+/** GET_PRICE sent strict, its store held to STRICT_STORES. */
+export const STRICT_TOOL: ToolDefinition = {
+  ...GET_PRICE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      product: { type: 'string' },
+      store: { type: 'string', enum: [...STRICT_STORES] },
+    },
+    required: ['product', 'store'],
+    additionalProperties: false,
+  },
+  strict: true,
+};
+
+/** The product record the recordings asked for; step 5's json_object asks for it by name. */
 export const PRODUCT = {
   type: 'object',
   properties: { brand: { type: 'string' }, model: { type: 'string' } },
@@ -55,16 +84,28 @@ export const PRODUCT = {
   additionalProperties: false,
 } as const;
 
+/** Step 5's json_schema: `qv_code` is a key nothing in SCHEMA_QUESTION suggests. */
+export const PROBE_SCHEMA = {
+  type: 'object',
+  properties: { summary: { type: 'string' }, qv_code: { type: 'string' } },
+  required: ['summary', 'qv_code'],
+  additionalProperties: false,
+} as const;
+
 /**
  * The output cap of every probe request. A tool call costs about 80 output tokens on Claude Haiku
- * 5.5 and two parallel calls 148 (evals/wire), hence the larger caps there.
+ * 5.5 and two parallel calls 148 (evals/wire), hence `parallel` (step 3's two-price question) and
+ * `forced`. `forcedThinking` is step 4's forced choice on the Messages wire, sent with adaptive
+ * thinking as a real call is, which can think before it calls.
  */
 export const PROBE_CAPS = {
   count: 16,
   developer: 32,
   tool: 128,
+  parallel: 256,
   toolResult: 64,
   forced: 256,
+  forcedThinking: 512,
   none: 32,
   schema: 64,
   reasoning: 32,
@@ -92,16 +133,35 @@ export function ask(run: ProbeRun, over: Partial<WireRequest>): WireRequest {
   };
 }
 
+/** The base URL's host, lower case, trailing dots dropped; '' for no URL. */
+export function hostOf(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).hostname.toLowerCase().replace(/\.+$/, '');
+  } catch {
+    return '';
+  }
+}
+
 export const replyOf = (r: Outcome): WireReply | null => (r.ok && 'reply' in r ? r.reply : null);
 export const failureOf = (r: Outcome): WireFailure | null => (r.ok ? null : r.failure);
-/** A request the endpoint refused as wrong (400, 422): what it does not take. */
-export const refused = (r: Outcome) => failureOf(r)?.kind === 'bad_request';
+/**
+ * A request the endpoint refused as wrong: a 400 or 422. Whether that refuses the one thing the
+ * request probes is `ProbeRun.refusedAlone`'s question, never this one's.
+ */
+export const refused = (r: Outcome) => {
+  const f = failureOf(r);
+  return f?.kind === 'bad_request' && (f.status === 400 || f.status === 422);
+};
 
 /** Calls whose arguments parsed, in a reply; null without a reply. */
 export const callsOf = (r: Outcome): number | null => {
   const reply = replyOf(r);
   return reply === null ? null : toolCallsOf(reply.content).filter((c) => c.argumentsParsed).length;
 };
+
+/** Whether a reply holds anything of a tool call: one cut off or malformed, or a tool-use stop. */
+const anyCallIn = (reply: WireReply) =>
+  toolCallsOf(reply.content).length > 0 || reply.stop.kind === 'tool_use';
 
 /** What every reply shows: the stop outcome, the usage, tool calls and text length. */
 export function seenOf(r: Outcome): Record<string, JsonValue> {
@@ -119,27 +179,91 @@ export function seenOf(r: Outcome): Record<string, JsonValue> {
   };
 }
 
-/** Whether a finished reply's whole text is a product record ({brand, model} strings). */
-export function isProduct(reply: WireReply): boolean {
+/** A finished reply's whole text as one JSON object, or null. */
+function objectOf(reply: WireReply): Record<string, unknown> | null {
   try {
-    const v = JSON.parse(textOf(reply.content).trim()) as Record<string, unknown>;
-    return typeof v?.brand === 'string' && typeof v.model === 'string';
+    const v: unknown = JSON.parse(textOf(reply.content).trim());
+    return typeof v === 'object' && v !== null && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** A structured-output mode's verdict: a record back is yes, prose back or a refusal of the mode no. */
-export function modeVerdict(r: Outcome): CapabilityFlag {
+/** Whether a finished reply's whole text is a product record ({brand, model} strings). */
+export function isProduct(reply: WireReply): boolean {
+  const v = objectOf(reply);
+  return typeof v?.brand === 'string' && typeof v.model === 'string';
+}
+
+/**
+ * json_object's verdict: a product record back is yes, prose back or the mode refused on a
+ * differential is no. The mode needs the word JSON in the prompt, so this cannot tell the mode from
+ * a model that was asked for JSON (S§5.7, a known limit).
+ */
+export function modeVerdict(r: Outcome, refusedAlone: boolean): CapabilityFlag {
   const reply = replyOf(r);
-  if (reply === null) return refused(r) ? 'no' : 'unknown';
+  if (reply === null) return refusedAlone ? 'no' : 'unknown';
   if (reply.stop.kind !== 'end_turn') return 'unknown';
   return isProduct(reply) ? 'yes' : 'no';
 }
 
-/** A tool step's verdict: a call back is yes, a refused request no, anything else unread. */
-export const toolVerdict = (r: Outcome): CapabilityFlag =>
-  (callsOf(r) ?? 0) > 0 ? 'yes' : refused(r) ? 'no' : 'unknown';
+/**
+ * json_schema's verdict: exactly one object with exactly PROBE_SCHEMA's keys is yes; anything else
+ * in a finished reply (prose, another object, a key more or less) is no: the field was accepted and
+ * not enforced. A reply cut short is unknown.
+ */
+export function schemaVerdict(r: Outcome, refusedAlone: boolean): CapabilityFlag {
+  const reply = replyOf(r);
+  if (reply === null) return refusedAlone ? 'no' : 'unknown';
+  if (reply.stop.kind !== 'end_turn') return 'unknown';
+  const v = objectOf(reply);
+  const want = [...PROBE_SCHEMA.required].sort();
+  const keys = v === null ? [] : Object.keys(v).sort();
+  return keys.length === want.length && keys.every((k, i) => k === want[i]) ? 'yes' : 'no';
+}
+
+/** A tool step's verdict: a call back is yes, the tools refused on a differential no. */
+export const toolVerdict = (r: Outcome, refusedAlone: boolean): CapabilityFlag =>
+  (callsOf(r) ?? 0) > 0 ? 'yes' : refusedAlone ? 'no' : 'unknown';
+
+/**
+ * A forced choice's verdict, to a prompt that invites no tool: a complete call is yes; a whole
+ * text reply with nothing of a call in it is no; a reply cut before a complete call is unknown.
+ */
+export function forcedVerdict(r: Outcome, refusedAlone: boolean): CapabilityFlag {
+  const reply = replyOf(r);
+  if (reply === null) return refusedAlone ? 'no' : 'unknown';
+  if ((callsOf(r) ?? 0) > 0) return 'yes';
+  return reply.stop.kind === 'end_turn' && !anyCallIn(reply) ? 'no' : 'unknown';
+}
+
+/**
+ * tool_choice none's verdict: anything of a tool call (parsed, cut off or malformed, or a tool-use
+ * stop) is no; yes needs a whole reply with no tool-call fragment at all; a text reply cut short
+ * (a call may have followed) is unknown.
+ */
+export function noneVerdict(r: Outcome, refusedAlone: boolean): CapabilityFlag {
+  const reply = replyOf(r);
+  if (reply === null) return refusedAlone ? 'no' : 'unknown';
+  if (anyCallIn(reply)) return 'no';
+  return reply.stop.kind === 'end_turn' ? 'yes' : 'unknown';
+}
+
+/**
+ * The strict tool's verdict: a call whose store is in STRICT_STORES is yes (the enum was held, to a
+ * question that asked for another store: evidence of enforcement on one schema, not proof); a call
+ * with another store is no (strict accepted, not enforced); no call is unknown.
+ */
+export function strictVerdict(r: Outcome, refusedAlone: boolean): CapabilityFlag {
+  const reply = replyOf(r);
+  if (reply === null) return refusedAlone ? 'no' : 'unknown';
+  const call = toolCallsOf(reply.content).find((c) => c.argumentsParsed);
+  if (call === undefined) return 'unknown';
+  const store = (call.arguments as Record<string, unknown>).store;
+  return (STRICT_STORES as readonly unknown[]).includes(store) ? 'yes' : 'no';
+}
 
 /**
  * The fewest output tokens, by the provider's own usage, a rate is measured over: step 2's whole
@@ -147,31 +271,39 @@ export const toolVerdict = (r: Outcome): CapabilityFlag =>
  */
 export const RATE_MIN_OUTPUT_TOKENS = 16;
 /**
- * The shortest interval, from the first content or reasoning delta to the end of the stream, a rate
- * is measured over. Chunks that arrive together are under a millisecond apart, and network and
- * proxy buffering holds chunks back by tens of milliseconds (a 40 ms delayed ACK); 250 ms keeps
- * that a small part of the interval. Haiku 5.5's recorded 16-token stream came as two chunks 47 ms
- * apart: no rate.
+ * The shortest interval, from the first content or reasoning delta to the last one, a rate is
+ * measured over. Chunks that arrive together are under a millisecond apart, and network and proxy
+ * buffering holds chunks back by tens of milliseconds (a 40 ms delayed ACK); 250 ms keeps that a
+ * small part of the interval. Haiku 5.5's recorded 16-token stream came as two chunks 47 ms apart:
+ * no rate.
  */
 export const RATE_MIN_INTERVAL_MS = 250;
+
+/** The last delta's time the adapters put on a streamed reply's timing (`lastTokenMs`), or null. */
+function lastTokenMsOf(reply: WireReply): number | null {
+  const v = (reply.timing as { readonly lastTokenMs?: unknown }).lastTokenMs;
+  return typeof v === 'number' ? v : null;
+}
 
 /**
  * Output tokens per second as the record holds it, or null unless the stream gave a usable
  * interval: at least RATE_MIN_OUTPUT_TOKENS output tokens by the provider's usage, over at least
- * RATE_MIN_INTERVAL_MS from the first content or reasoning delta to the end of the stream, both
- * times on the adapter's monotonic clock (`performance.now()`: `durationMs` less `firstTokenMs`).
- * The adapter's own `outputTokensPerSecond` is not taken: it divides by whatever interval it saw.
- * With step 2's cap of 16 tokens a figure exists only for an endpoint at or below 64 tokens per
- * second; a faster one stays null rather than being measured from a few chunks.
+ * RATE_MIN_INTERVAL_MS from the first content or reasoning delta to the last one, which are then
+ * two deltas at distinct times; both times are on the adapter's monotonic clock
+ * (`performance.now()`: `lastTokenMs` less `firstTokenMs`). An end held back after the last delta
+ * does not count, and the adapter's own `outputTokensPerSecond` is not taken. With step 2's cap of
+ * 16 tokens a figure exists only for an endpoint at or below 64 tokens per second; a faster one
+ * stays null rather than being measured from a few chunks.
  */
 export const rate = (r: Outcome): number | null => {
   const reply = replyOf(r);
   if (reply === null) return null;
-  const { durationMs, firstTokenMs } = reply.timing;
+  const first = reply.timing.firstTokenMs;
+  const last = lastTokenMsOf(reply);
   const output = reply.usage['gen_ai.usage.output_tokens'];
-  if (firstTokenMs === null || output === null) return null;
+  if (first === null || last === null || output === null) return null;
   if (!Number.isSafeInteger(output) || output < RATE_MIN_OUTPUT_TOKENS) return null;
-  const interval = durationMs - firstTokenMs;
+  const interval = last - first;
   if (!Number.isFinite(interval) || interval < RATE_MIN_INTERVAL_MS) return null;
   const tps = output / (interval / 1000);
   return Number.isFinite(tps) && tps > 0 ? tps : null;
@@ -190,9 +322,15 @@ export type StepFlags = Partial<EndpointCapabilities>;
 export interface StepResult {
   readonly flags: StepFlags;
   readonly note?: string;
+  /** Set when the steps after this one cannot be sent (no accepted baseline): why, in words. */
+  readonly halt?: string;
 }
 
 export interface ProbeStep {
   readonly name: string;
   run(caps: EndpointCapabilities): Promise<StepResult>;
 }
+
+/** What a step's note says when no baseline was accepted. */
+export const NO_BASELINE =
+  'no accepted baseline: the smallest request the adapter can send was not taken, so steps 3 to 7 are not sent and their flags stay unknown';
