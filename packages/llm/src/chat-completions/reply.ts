@@ -14,6 +14,7 @@
 // outcome, not a failure; whether a structured reply's items are all there is the
 // structured-output ladder's to check.
 import { nanosFromDecimal } from '../cost/cost.ts';
+import { depthWithin, jsonText, MODEL_VALUE_MAX_DEPTH } from '../seam/depth.ts';
 import {
   type AssistantPart,
   type JsonValue,
@@ -421,7 +422,8 @@ export class ReplyReader {
     call.id ??= id;
     if (name !== null && name !== call.name) call.name += name;
     if (typeof fn.arguments === 'string') call.args += fn.arguments;
-    else if (isObj(fn.arguments)) call.args += JSON.stringify(fn.arguments);
+    // Written out without recursion: arguments too deep are then kept unparsed by toolCall's scan.
+    else if (isObj(fn.arguments)) call.args += jsonText(fn.arguments);
     return null;
   }
 
@@ -481,6 +483,12 @@ export class ReplyReader {
     const stop = this.#stop(reason, pending.length);
     if ('message' in stop) return fail(stop);
 
+    // An opaque part nested deeper than MODEL_VALUE_MAX_DEPTH fails the reply: it cannot be held
+    // above the seam, and dropping it would send the next turn without it.
+    // The part's data (`{ field, blocks }`) is one level above the list of blocks.
+    if (!depthWithin(this.#thinkingBlocks, MODEL_VALUE_MAX_DEPTH - 1)) {
+      return fail(invalid(`a thinking block nests deeper than ${MODEL_VALUE_MAX_DEPTH} levels`));
+    }
     const content: AssistantPart[] = [];
     const reasoning = (data: JsonValue) =>
       content.push(opaquePart('chat_completions', ctx.model, data));

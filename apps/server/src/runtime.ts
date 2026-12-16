@@ -9,6 +9,7 @@
 // knows), the source is made on that door, and the source with its ticket issuer goes to the
 // search-run service alone. The sweep gets no web search and the jobs get the fetcher alone.
 import { join } from 'node:path';
+import { PENDING_RUN_ENDS, type PendingRunEnds } from '@agentic-dasher/agent';
 import type { Database } from '@agentic-dasher/db';
 import {
   CookieJars,
@@ -103,6 +104,8 @@ export interface RuntimeOptions {
     >;
   };
   readonly onError?: (error: unknown, context: string) => void;
+  /** The list of run ends waiting for the store's lock; the process's (PENDING_RUN_ENDS) by default. */
+  readonly pendingEnds?: PendingRunEnds;
 }
 
 export interface Runtime {
@@ -269,6 +272,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     },
     stop: async () => {
       await search.stop();
+      // P2-H2: the pending ends stop retrying before the database closes (the server closes it
+      // once this returns); their runs are closed by the repair at the next start.
+      (options.pendingEnds ?? PENDING_RUN_ENDS).stop();
       runStore?.close();
       await scheduler.stop();
     },

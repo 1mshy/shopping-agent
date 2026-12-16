@@ -2,6 +2,7 @@
 // S§5.7 says: the stop reason before any content, content by block type, the usage of the last
 // `message_delta`. Event and field names are the SDK 1.12.0 types' (RawMessageStreamEvent,
 // ContentBlock, MessageDeltaUsage, RefusalStopDetails, StopReason) and the recordings'.
+import { depthWithin, jsonText, MODEL_VALUE_MAX_DEPTH, textDepthWithin } from '../seam/depth.ts';
 import type { EndpointKey } from '../seam/key.ts';
 import {
   type AssistantPart,
@@ -249,22 +250,44 @@ function jsonObject(text: string): Obj | null {
   }
 }
 
-function partOf(block: Block, model: string): AssistantPart {
+/**
+ * A block as a part, or a problem in words. An opaque block nested deeper than
+ * MODEL_VALUE_MAX_DEPTH fails the reply: it cannot be held above the seam, and dropping it would
+ * send the next turn without it. Depth is checked before anything recursive sees the block.
+ */
+function partOf(block: Block, model: string): AssistantPart | string {
   if (block.kind === 'text') return { type: 'text', text: block.text };
   if (block.kind === 'opaque') {
     // An unknown block's input fragments become its `input` when they parse to an object; when
     // they do not (a block cut by max_tokens), the block keeps the `input` it started with.
     if (block.json !== '') {
+      if (!textDepthWithin(block.json, MODEL_VALUE_MAX_DEPTH)) return DEEP_BLOCK;
       const input = jsonObject(block.json);
       if (input !== null) block.data.input = input;
     }
+    if (!depthWithin(block.data, MODEL_VALUE_MAX_DEPTH)) return DEEP_BLOCK;
     return opaquePart('anthropic_messages', model, block.data as JsonValue);
   }
   // Arguments arrive as `input_json_delta` fragments, the first one empty; a block that came
-  // whole (a non-streamed reply) has its `input` already.
+  // whole (a non-streamed reply) has its `input` already, written out without recursion (an
+  // `input` too deep is then kept unparsed by toolCall's scan).
+  if (block.json !== '') return toolCall(block.id, block.name, block.json);
   const start = block.start;
-  const whole = isObject(start) && Object.keys(start).length > 0 ? JSON.stringify(start) : '';
-  return toolCall(block.id, block.name, block.json !== '' ? block.json : whole);
+  const whole = isObject(start) && Object.keys(start).length > 0 ? jsonText(start) : '';
+  return toolCall(block.id, block.name, whole);
+}
+
+const DEEP_BLOCK = `a content block nested deeper than ${MODEL_VALUE_MAX_DEPTH} levels`;
+
+/** The blocks as parts, in order, or the first problem. */
+function partsOf(blocks: readonly Block[], model: string): AssistantPart[] | string {
+  const parts: AssistantPart[] = [];
+  for (const block of blocks) {
+    const part = partOf(block, model);
+    if (typeof part === 'string') return part;
+    parts.push(part);
+  }
+  return parts;
 }
 
 /** What ended the reading of a reply: a reply, or a problem with the usage seen so far. */
@@ -388,9 +411,11 @@ export class StreamReader {
     if (!this.#sawDelta || this.#deltaUsage === null) {
       return { ok: false, message: 'the stream had no message_delta with usage', usage };
     }
-    const content = [...this.#blocks.entries()]
-      .sort(([a], [b]) => a - b)
-      .map(([, block]) => partOf(block, this.#ctx.model));
+    const content = partsOf(
+      [...this.#blocks.entries()].sort(([a], [b]) => a - b).map(([, block]) => block),
+      this.#ctx.model,
+    );
+    if (typeof content === 'string') return { ok: false, message: content, usage };
     const firstTokenMs = this.#firstTokenAt === null ? null : this.#firstTokenAt - this.#ctx.sentAt;
     return finishReply(
       {
@@ -491,7 +516,9 @@ export function readWholeMessage(text: string, ctx: ReplyContext, now: number): 
   for (const b of message.content as unknown[]) {
     const block = startBlock(b);
     if (typeof block === 'string') return { ok: false, message: block, usage };
-    content.push(partOf(block, ctx.model));
+    const part = partOf(block, ctx.model);
+    if (typeof part === 'string') return { ok: false, message: part, usage };
+    content.push(part);
   }
   return finishReply(
     {

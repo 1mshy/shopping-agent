@@ -6,6 +6,7 @@ export * from './anthropic/index.ts';
 export * from './chat-completions/index.ts';
 export * from './cost/cost.ts';
 export * from './probe/index.ts';
+export { MODEL_VALUE_MAX_DEPTH } from './seam/depth.ts';
 export * from './seam/failure.ts';
 export * from './seam/key.ts';
 export * from './seam/seam.ts';

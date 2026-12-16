@@ -9,6 +9,7 @@ import {
   type ReasoningEffort,
   type RunStep,
 } from '@agentic-dasher/shared';
+import { MODEL_VALUE_MAX_DEPTH, textDepthWithin } from './depth.ts';
 import type { WireFailure } from './failure.ts';
 import type { EndpointKey } from './key.ts';
 
@@ -264,11 +265,15 @@ export function textOf(content: readonly AssistantPart[]): string {
 
 /**
  * A tool call from its raw argument text. Empty text is `{}` (some servers send nothing for a tool
- * without arguments); anything that is not a JSON object did not parse.
+ * without arguments); anything that is not a JSON object did not parse, and neither does text that
+ * nests deeper than MODEL_VALUE_MAX_DEPTH (decided by a scan of the text, before it is parsed).
  */
 export function toolCall(id: string, name: string, rawArguments: string): ToolCallPart {
   const base = { type: 'tool_call', id, name, rawArguments } as const;
   if (rawArguments.trim() === '') return { ...base, argumentsParsed: true, arguments: {} };
+  if (!textDepthWithin(rawArguments, MODEL_VALUE_MAX_DEPTH)) {
+    return { ...base, argumentsParsed: false, arguments: null };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawArguments);

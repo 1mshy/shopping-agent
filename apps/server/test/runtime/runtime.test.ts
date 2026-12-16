@@ -3,6 +3,7 @@
 // accepts its in-app delivery. No network, no model.
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { PendingRunEnds } from '@agentic-dasher/agent';
 import { schema } from '@agentic-dasher/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRuntime, JOB_NAMES, type Runtime } from '../../src/runtime.ts';
@@ -43,8 +44,13 @@ describe('createRuntime', () => {
     tmp.dispose();
   });
 
-  function build(script: Script, market: () => typeof CA | null = () => CA): Runtime {
+  function build(
+    script: Script,
+    market: () => typeof CA | null = () => CA,
+    pendingEnds?: PendingRunEnds,
+  ): Runtime {
     runtime = createRuntime({
+      ...(pendingEnds === undefined ? {} : { pendingEnds }),
       db: tmp.db,
       dataDir: tmp.dir,
       secrets: createSecretBox(new Uint8Array(32).fill(7)),
@@ -73,6 +79,35 @@ describe('createRuntime', () => {
     follow(tmp.db, watchId, listingId);
     return { listingId, watchId, url: listingRow(tmp.db, listingId)?.urlCanonical as string };
   }
+
+  it('P2-H2: stop stops the pending run ends before the database closes', async () => {
+    const waiting = new Map<number, () => void>();
+    let next = 1;
+    const pending = new PendingRunEnds(50, {
+      set: (fn) => {
+        waiting.set(next, fn);
+        return next++;
+      },
+      clear: (handle) => waiting.delete(handle as number),
+    });
+    let attempts = 0;
+    pending.add({
+      attempt: () => {
+        attempts += 1;
+        return 'waiting';
+      },
+      drop: () => {},
+    });
+    expect(waiting.size).toBe(1);
+    const rt = build(new Script(), () => CA, pending);
+    rt.start();
+    await rt.stop();
+    runtime = undefined;
+    // The retry timer is cleared, and the list tries nothing after the stop.
+    expect(waiting.size).toBe(0);
+    expect(pending.writeAll()).toEqual({ written: 0, waiting: 1 });
+    expect(attempts).toBe(0);
+  });
 
   it('registers the sweep, the outbox and the backup, and reports them', async () => {
     const rt = build(new Script());

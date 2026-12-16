@@ -11,7 +11,7 @@
 // - 7: the refusal of a short secret does not state the key's length.
 // - 8: at the run's end, a step write failing with an error that is not a busy lock still goes on
 //   to the end.
-import { EndpointKey, toolCall } from '@agentic-dasher/llm';
+import { EndpointKey, type JsonObject, toolCall } from '@agentic-dasher/llm';
 import { FakeAdapter, fakeReply } from '@agentic-dasher/llm/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -21,6 +21,7 @@ import {
   type NewStep,
   PAYLOAD_LIMIT_BYTES,
   PAYLOAD_MAX_DEPTH,
+  PENDING_ENDS_MAX_AGE_MS,
   PENDING_ENDS_RETRY_MS,
   type PendingRunEnd,
   PendingRunEnds,
@@ -180,8 +181,20 @@ describe('3: a payload nested too deep', () => {
       const store = new SwitchStore();
       const SECRET = 'sk-test-DEEPKEY0123456789';
       const { recorder, failures } = recorderFor(store, [new EndpointKey(SECRET)]);
+      // A parsed call this deep is what no adapter gives since P2-H2 (`toolCall` keeps arguments
+      // deeper than MODEL_VALUE_MAX_DEPTH unparsed); it is built by hand here, so the recorder's
+      // own bound, the second line, is still tested.
+      const raw = `{"text":"${SECRET}","d":${nest(depth)}}`;
+      const deepCall = {
+        type: 'tool_call',
+        id: 'c1',
+        name: 'echo',
+        rawArguments: raw,
+        argumentsParsed: true,
+        arguments: JSON.parse(raw) as JsonObject,
+      } as const;
       const fake = new FakeAdapter([
-        { reply: fakeReply([toolCall('c1', 'echo', `{"text":"${SECRET}","d":${nest(depth)}}`)]) },
+        { reply: fakeReply([deepCall]) },
         { reply: fakeReply('done') },
       ]);
       await drive(runAgent(agentOptions(endpointFor(fake), { onEvent: recorder.onEvent })));
@@ -442,5 +455,201 @@ describe('8: at the run end, a step write that fails with an error that is not a
     expect(stored?.steps.map((s) => s.index)).toEqual([0]);
     expect(stored?.stepsNotRecorded).toEqual({ count: 4, error: 'SQLITE_FULL' });
     expect(failures).toEqual([expect.objectContaining({ operation: 'insert_step', runId: 1 })]);
+  });
+});
+
+// ---- P2-H2: the lows of PR 77's review ----
+
+describe('P2-H2 (2): after a queue overflow, a later error that is not a busy lock', () => {
+  it('is reported as it would be without the overflow, and the run row names it', async () => {
+    const store = new SwitchStore();
+    store.busy = true;
+    const { recorder, failures } = recorderFor(store);
+    const calls = Array.from({ length: 70 }, (_, i) =>
+      toolCall(`c${i}`, 'echo', JSON.stringify({ text: `t${i}` })),
+    );
+    const fake = new FakeAdapter([{ reply: fakeReply(calls) }, { reply: fakeReply('done') }]);
+    await drive(
+      runAgent(
+        agentOptions(endpointFor(fake), {
+          onEvent: (event) => {
+            recorder.onEvent(event);
+            // The 65th step overflowed the queue; then the lock frees, and step 3's write fails.
+            if (event.type === 'tool_call' && event.index === RECORDER_QUEUE_MAX_STEPS) {
+              store.busy = false;
+              store.failOnce.set('insert_step:3', coded('disk full', 'SQLITE_FULL'));
+            }
+          },
+        }),
+      ),
+    );
+    const stored = store.inner.getRun(1);
+    expect(stored?.steps.map((s) => s.index)).toEqual([0, 1, 2]);
+    expect(stored?.record.status).toBe('completed');
+    expect(stored?.stepsNotRecorded).toEqual({ count: 72 - 3, error: 'SQLITE_FULL' });
+    expect(failures).toEqual([
+      expect.objectContaining({ operation: 'insert_step', runId: null }),
+      expect.objectContaining({ operation: 'insert_step', runId: 1 }),
+    ]);
+    expect((failures[1]?.error as { code?: string } | undefined)?.code).toBe('SQLITE_FULL');
+  });
+
+  it('a later busy lock after the overflow is not reported again', async () => {
+    const store = new SwitchStore();
+    store.busy = true;
+    const { recorder, failures } = recorderFor(store);
+    const calls = Array.from({ length: 70 }, (_, i) =>
+      toolCall(`c${i}`, 'echo', JSON.stringify({ text: `t${i}` })),
+    );
+    const fake = new FakeAdapter([{ reply: fakeReply(calls) }, { reply: fakeReply('done') }]);
+    await drive(runAgent(agentOptions(endpointFor(fake), { onEvent: recorder.onEvent })));
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(failures).toEqual([expect.objectContaining({ operation: 'insert_step', runId: null })]);
+  });
+});
+
+describe('P2-H2 (3): the pending list gives up an old end, and stops', () => {
+  it(`an end that has waited ${PENDING_ENDS_MAX_AGE_MS} ms is given up once, unattempted; the timer is cleared`, () => {
+    const timer = new ManualTimer();
+    let now = 0;
+    const pending = new PendingRunEnds(50, timer, () => now);
+    const { log, ends } = lockedEnds(2);
+    pending.add(ends[0] as PendingRunEnd);
+    now = 1000;
+    pending.add(ends[1] as PendingRunEnd);
+    now = PENDING_ENDS_MAX_AGE_MS - 1;
+    expect(pending.writeAll()).toEqual({ written: 0, waiting: 2 });
+    expect(log).toEqual(['attempt:0']);
+    now = PENDING_ENDS_MAX_AGE_MS;
+    expect(pending.writeAll()).toEqual({ written: 0, waiting: 1 });
+    expect(log.slice(1)).toEqual(['drop:0', 'attempt:1']);
+    now = PENDING_ENDS_MAX_AGE_MS + 1000;
+    expect(() => pending.writeAll()).not.toThrow();
+    expect(log.slice(3)).toEqual(['drop:1']);
+    expect(pending.size).toBe(0);
+    expect(timer.waiting.size).toBe(0);
+  });
+
+  it('a drop that throws on an old end reaches no caller', () => {
+    const timer = new ManualTimer();
+    let now = 0;
+    const pending = new PendingRunEnds(50, timer, () => now);
+    pending.add({
+      attempt: () => 'waiting',
+      drop: () => {
+        throw new Error('boom');
+      },
+    });
+    now = PENDING_ENDS_MAX_AGE_MS;
+    expect(pending.writeAll()).toEqual({ written: 0, waiting: 0 });
+    expect(timer.waiting.size).toBe(0);
+  });
+
+  it('through a recorder: the end given up after an hour is reported once, the run released', async () => {
+    const store = new SwitchStore();
+    store.busy = true;
+    const { recorder, failures, pending } = recorderFor(store);
+    await drive(
+      runAgent(agentOptions(endpointFor(new FakeAdapter(SCRIPT())), { onEvent: recorder.onEvent })),
+    );
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(pending.size).toBe(1);
+    // The steps that waited were given up at the hand-off (one report).
+    expect(failures.map((f) => f.operation)).toEqual(['insert_step']);
+    await vi.advanceTimersByTimeAsync(PENDING_ENDS_MAX_AGE_MS);
+    expect(pending.size).toBe(0);
+    // One more report, the end's, once.
+    expect(failures.map((f) => f.operation)).toEqual(['insert_step', 'end_run']);
+    expect(String((failures[1]?.error as Error | undefined)?.message)).toContain('60 minutes');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stop clears the timer, sets none again, and tries nothing', () => {
+    const timer = new ManualTimer();
+    const pending = new PendingRunEnds(50, timer);
+    const { log, ends } = lockedEnds(2);
+    pending.add(ends[0] as PendingRunEnd);
+    expect(timer.waiting.size).toBe(1);
+    pending.stop();
+    expect(timer.waiting.size).toBe(0);
+    pending.add(ends[1] as PendingRunEnd);
+    expect(timer.sets).toBe(1);
+    expect(timer.waiting.size).toBe(0);
+    expect(pending.writeAll()).toEqual({ written: 0, waiting: 2 });
+    expect(log).toEqual([]);
+  });
+});
+
+describe('P2-H2 (4): bounds at their edges', () => {
+  /** The depth of a value, by a loop (`[[1]]` is 2). */
+  function depthOf(value: unknown): number {
+    let max = 0;
+    const stack: [unknown, number][] = [[value, 0]];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      const [v, d] = next;
+      if (typeof v !== 'object' || v === null) continue;
+      max = Math.max(max, d + 1);
+      for (const child of Object.values(v)) stack.push([child, d + 1]);
+    }
+    return max;
+  }
+
+  /** A run whose first reply holds a parsed call (built by hand) with `d` nested `depth` deep. */
+  async function firstStep(depth: number) {
+    const raw = `{"text":"a","d":${'['.repeat(depth)}${']'.repeat(depth)}}`;
+    const call = {
+      type: 'tool_call',
+      id: 'c1',
+      name: 'echo',
+      rawArguments: raw,
+      argumentsParsed: true,
+      arguments: JSON.parse(raw) as JsonObject,
+    } as const;
+    const store = new SwitchStore();
+    const { recorder } = recorderFor(store);
+    const events: RunEvent[] = [];
+    const fake = new FakeAdapter([{ reply: fakeReply([call]) }, { reply: fakeReply('done') }]);
+    await drive(
+      runAgent(
+        agentOptions(endpointFor(fake), {
+          onEvent: (e) => {
+            events.push(e);
+            recorder.onEvent(e);
+          },
+        }),
+      ),
+    );
+    const first = events.find((e) => e.type === 'model_call');
+    if (first?.type !== 'model_call') throw new Error('no model call');
+    const source = { request: first.request, attempts: first.attempts };
+    return { sourceDepth: depthOf(source), step: store.inner.getRun(1)?.steps[0] };
+  }
+
+  it('a model call payload exactly 128 deep is kept, 129 deep is the marker', async () => {
+    expect(PAYLOAD_MAX_DEPTH).toBe(128);
+    const probe = await firstStep(10);
+    const offset = probe.sourceDepth - 10;
+    const at = await firstStep(128 - offset);
+    expect(at.sourceDepth).toBe(128);
+    expect(isTruncatedPayload(at.step?.payload)).toBe(false);
+    const over = await firstStep(129 - offset);
+    expect(over.sourceDepth).toBe(129);
+    expect(isTruncatedPayload(over.step?.payload)).toBe(true);
+  });
+
+  it("the pending list's default timer is unref'd: a process with a waiting end can exit", () => {
+    vi.useRealTimers();
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = new PendingRunEnds();
+      let held = true;
+      pending.add({ attempt: () => (held ? 'waiting' : 'written'), drop: () => {} });
+      const handle = set.mock.results.at(-1)?.value as { hasRef(): boolean };
+      expect(handle.hasRef()).toBe(false);
+      held = false;
+      expect(pending.writeAll()).toEqual({ written: 1, waiting: 0 });
+    } finally {
+      set.mockRestore();
+    }
   });
 });

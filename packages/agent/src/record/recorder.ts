@@ -37,7 +37,8 @@
 // the run's total: the row ends with the harness's own totals, or the repair sets them to unknown.
 //
 // `onStoreError` hears each give-up once: when the steps stop, and when the end is given up (at
-// most two reports for a run). The run goes on.
+// most two reports for a run; three when the steps stopped for a full queue and a step that waited
+// then fails with an error that is not a busy lock, which the run row then names). The run goes on.
 import type { EndpointKey, JsonValue } from '@agentic-dasher/llm';
 import type { BudgetKind } from '@agentic-dasher/shared';
 import { NULL_USAGE, runSums } from '../run/budget.ts';
@@ -82,6 +83,12 @@ export const RECORDER_PENDING_ENDS_MAX = 50;
 /** While a pending list holds any end, it tries them again this often on its own. */
 export const PENDING_ENDS_RETRY_MS = 30_000;
 /**
+ * An end that has waited on a pending list this long is given up (its recorder reports it once and
+ * releases the run, which the repair then closes). One hour: no duration in this package closes a
+ * stale `running` run (the server's repair goes by the run's lease), so it is named here.
+ */
+export const PENDING_ENDS_MAX_AGE_MS = 60 * 60 * 1000;
+/**
  * The shortest secret a recorder takes. A shorter key is scrubbed only whole and would blank every
  * ordinary word it spells (`the`); the endpoint service refuses such keys on save.
  */
@@ -102,8 +109,11 @@ export interface PendingRunEnd {
    * Never throws.
    */
   attempt(): 'written' | 'waiting' | 'given_up';
-  /** Dropped from a full list: its recorder reports it and releases the run. Never throws. */
-  drop(): void;
+  /**
+   * Dropped from the list, full (`full`) or after waiting PENDING_ENDS_MAX_AGE_MS (`too_old`): its
+   * recorder reports it once and releases the run. Never throws.
+   */
+  drop(reason?: 'full' | 'too_old'): void;
 }
 
 /** A one-shot timer for a pending list's retries. Node's, unref'd, by default. */
@@ -134,16 +144,24 @@ const UNREF_TIMER: PendingTimer = {
 export class PendingRunEnds {
   readonly #max: number;
   readonly #timer: PendingTimer;
-  #ends: PendingRunEnd[] = [];
+  readonly #now: () => number;
+  #ends: { readonly end: PendingRunEnd; readonly since: number }[] = [];
   /** The retry set, while the list holds any end; null otherwise. */
   #retry: { readonly handle: unknown } | null = null;
+  /** `stop` was called: the database is closing, nothing is tried again. */
+  #stopped = false;
 
-  constructor(max: number = RECORDER_PENDING_ENDS_MAX, timer: PendingTimer = UNREF_TIMER) {
+  constructor(
+    max: number = RECORDER_PENDING_ENDS_MAX,
+    timer: PendingTimer = UNREF_TIMER,
+    now: () => number = () => Date.now(),
+  ) {
     if (!(Number.isSafeInteger(max) && max >= 1)) {
       throw new RangeError(`a pending list holds at least one end, not ${max}`);
     }
     this.#max = max;
     this.#timer = timer;
+    this.#now = now;
   }
 
   get size(): number {
@@ -151,15 +169,21 @@ export class PendingRunEnds {
   }
 
   add(end: PendingRunEnd): void {
-    this.#ends.push(end);
+    this.#ends.push({ end, since: this.#now() });
     while (this.#ends.length > this.#max) {
       const oldest = this.#ends.shift();
-      try {
-        oldest?.drop();
-      } catch {
-        // A drop never throws; nothing of it may reach the caller.
-      }
+      if (oldest !== undefined) dropEnd(oldest.end, 'full');
     }
+    this.#sync();
+  }
+
+  /**
+   * For the server's shutdown, before it closes the database: the retry timer is cleared and none
+   * is set again; `writeAll` then tries nothing. The ends left are not written: their runs are
+   * closed by the repair at the next start, once their leases have run out. Never throws.
+   */
+  stop(): void {
+    this.#stopped = true;
     this.#sync();
   }
 
@@ -171,14 +195,21 @@ export class PendingRunEnds {
    * Never throws.
    */
   writeAll(): { readonly written: number; readonly waiting: number } {
-    const ends = this.#ends;
+    if (this.#stopped) return { written: 0, waiting: this.#ends.length };
+    // An end that has waited PENDING_ENDS_MAX_AGE_MS is given up first, unattempted.
+    const now = this.#now();
+    const ends = this.#ends.filter((e) => {
+      const old = now - e.since >= PENDING_ENDS_MAX_AGE_MS;
+      if (old) dropEnd(e.end, 'too_old');
+      return !old;
+    });
     this.#ends = [];
     let written = 0;
     let at = 0;
     for (; at < ends.length; at++) {
       let state: 'written' | 'waiting' | 'given_up';
       try {
-        state = (ends[at] as PendingRunEnd).attempt();
+        state = (ends[at] as { readonly end: PendingRunEnd }).end.attempt();
       } catch {
         state = 'given_up';
       }
@@ -190,9 +221,9 @@ export class PendingRunEnds {
     return { written, waiting: this.#ends.length };
   }
 
-  /** One retry set while the list holds any end, none while it is empty. */
+  /** One retry set while the list holds any end (and is not stopped), none otherwise. */
   #sync(): void {
-    if (this.#ends.length > 0 && this.#retry === null) {
+    if (this.#ends.length > 0 && !this.#stopped && this.#retry === null) {
       try {
         const handle = this.#timer.set(() => {
           this.#retry = null;
@@ -202,7 +233,7 @@ export class PendingRunEnds {
       } catch {
         // No timer: the run-records job still writes the list.
       }
-    } else if (this.#ends.length === 0 && this.#retry !== null) {
+    } else if ((this.#ends.length === 0 || this.#stopped) && this.#retry !== null) {
       const { handle } = this.#retry;
       this.#retry = null;
       try {
@@ -211,6 +242,15 @@ export class PendingRunEnds {
         // A timer that cannot be cleared finds the list empty, and does nothing.
       }
     }
+  }
+}
+
+/** Gives an end up from a list. A drop never throws; nothing of it may reach the caller. */
+function dropEnd(end: PendingRunEnd, reason: 'full' | 'too_old'): void {
+  try {
+    end.drop(reason);
+  } catch {
+    // See above.
   }
 }
 
@@ -284,6 +324,8 @@ export class RunRecorder {
   #stepsStored = 0;
   /** Steps are no longer queued: why (the first store error's code). */
   #stepsOff: string | null = null;
+  /** The steps stopped for a full queue, and no write has failed since. */
+  #overflowed = false;
   /** The last busy answer the store gave. */
   #lastBusy: unknown = null;
 
@@ -403,7 +445,7 @@ export class RunRecorder {
         `RunRecorder: ${what} waited for the store's lock`,
         this.#lastBusy === null ? undefined : { cause: this.#lastBusy },
       );
-      this.#stopSteps('insert_step', error, false);
+      this.#stopSteps('insert_step', error, false, true);
     }
   }
 
@@ -471,10 +513,14 @@ export class RunRecorder {
         this.#done = true;
         return 'written';
       },
-      drop: () => {
+      drop: (reason = 'full') => {
         if (this.#done) return;
+        const why =
+          reason === 'too_old'
+            ? `for ${PENDING_ENDS_MAX_AGE_MS / 60_000} minutes`
+            : `past ${RECORDER_PENDING_ENDS_MAX} others`;
         const error = new RunStoreBusyError(
-          `RunRecorder: the run's end waited for the store's lock past ${RECORDER_PENDING_ENDS_MAX} others, and was dropped`,
+          `RunRecorder: the run's end waited for the store's lock ${why}, and was dropped`,
           this.#lastBusy === null ? undefined : { cause: this.#lastBusy },
         );
         this.#giveUpEnd(error);
@@ -584,9 +630,14 @@ export class RunRecorder {
    * `drop`: what waits is dropped too, but the end (the failure was a write's own, so nothing after
    * it may be written; a run row not written is inserted with the end).
    */
-  #stopSteps(operation: RecorderOperation, error: unknown, drop: boolean): void {
+  #stopSteps(operation: RecorderOperation, error: unknown, drop: boolean, overflow = false): void {
     if (drop) this.#queue = this.#queue.filter((p) => p.operation === 'end_run');
-    if (this.#stepsOff !== null) return;
+    // After the steps stopped for a full queue, the steps that waited are still written: one of
+    // them failing with an error that is not a busy lock is reported as it would be without the
+    // overflow, and the run row names it.
+    const afterOverflow = this.#overflowed && drop && !(error instanceof RunStoreBusyError);
+    if (this.#stepsOff !== null && !afterOverflow) return;
+    this.#overflowed = overflow;
     this.#stepsOff = codeOf(error);
     this.#report({ operation, runId: this.#runId, error });
   }

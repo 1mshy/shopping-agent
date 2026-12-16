@@ -33,11 +33,15 @@
 // super-linear in the text either: each regular expression matches one character, is anchored, or
 // is bounded (a group of at most 40), and the significant digits are counted by an index scan
 // (test/structured/timing.test.ts reads inputs at the size bound in milliseconds).
+import { depthWithin, MODEL_VALUE_MAX_DEPTH, scanString } from '../seam/depth.ts';
+
+export { depthWithin, scanString, textDepthWithin } from '../seam/depth.ts';
+
 export const EXTRACT_LIMITS = {
   /** Longer text is refused unread. */
   maxChars: 262_144,
-  /** Deeper nesting is refused (`[[1]]` is 2 deep). */
-  maxDepth: 64,
+  /** Deeper nesting is refused (`[[1]]` is 2 deep): the adapters' bound, one number. */
+  maxDepth: MODEL_VALUE_MAX_DEPTH,
 } as const;
 
 export type ExtractFailure =
@@ -65,42 +69,24 @@ const LETTER = /\p{L}/u;
 const LITERAL_WORD = /^(?:true|false|null|none|nan)$/i;
 
 /**
- * Whether a group's content may start a JSON number (after JSON whitespace). A group with a letter
- * and none of `[ ] { } " ' : ,` parses as JSON only as a number in exponent form (`[1e5]`) or as
- * `true`, `false` or `null` (which LITERAL_WORD already keeps), so only such a group is parsed: the
- * parse of every other one throws, and on 87,000 groups those throws took 300 ms.
+ * A group's content that is one JSON number, with JSON whitespace (space or tab: a group holds no
+ * line break) around it. A group with a letter and none of `[ ] { } " ' : ,` parses as JSON only as
+ * a number in exponent form (`[1e5]`) or as `true`, `false` or `null` (which LITERAL_WORD already
+ * keeps), so this test decides what parsing the group would, with no parse and no throw (on 87,000
+ * groups the throws took 300 ms).
  */
-const NUMBER_START = /^[ \t]*-?[0-9]/;
+const JSON_NUMBER_GROUP = /^[ \t]*-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?[ \t]*$/;
 
-/** Whether a bracket group parses as JSON (`[1e5]`, `[0e0]`): then it is never inert. */
-function parses(group: string): boolean {
-  try {
-    JSON.parse(group);
-    return true;
-  } catch {
-    return false;
-  }
+/** Rule R for a square-bracket group's content (GROUP's group 1): whether the group is inert. */
+export function inertGroup(inner: string): boolean {
+  return LETTER.test(inner) && !LITERAL_WORD.test(inner.trim()) && !JSON_NUMBER_GROUP.test(inner);
 }
 
 /** The text with each inert group (rule R) blanked out, the same length. */
 function maskInert(text: string): string {
   return text.replace(GROUP, (group, inner: string) =>
-    LETTER.test(inner) &&
-    !LITERAL_WORD.test(inner.trim()) &&
-    !(NUMBER_START.test(inner) && parses(group))
-      ? ' '.repeat(group.length)
-      : group,
+    inertGroup(inner) ? ' '.repeat(group.length) : group,
   );
-}
-
-/** Just past the string opening at `start`, or -1 when it is not closed. */
-export function scanString(text: string, start: number): number {
-  for (let i = start + 1; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '\\') i++;
-    else if (ch === '"') return i + 1;
-  }
-  return -1;
 }
 
 const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
@@ -176,41 +162,6 @@ export function literalProblem(json: string): 'inexact_number' | 'duplicate_key'
     }
   }
   return null;
-}
-
-/**
- * Whether JSON text nests no deeper than `max` (`[[1]]` is 2 deep), read as text, without parsing
- * or recursion: for text no recursive walk may touch until it is known to be shallow enough.
- * Strings are skipped, so a bracket inside one does not count.
- */
-export function textDepthWithin(json: string, max: number): boolean {
-  let depth = 0;
-  for (let i = 0; i < json.length; i++) {
-    const ch = json[i];
-    if (ch === '"') {
-      const end = scanString(json, i);
-      if (end === -1) return true;
-      i = end - 1;
-    } else if (ch === '{' || ch === '[') {
-      depth += 1;
-      if (depth > max) return false;
-    } else if (ch === '}' || ch === ']') {
-      depth -= 1;
-    }
-  }
-  return true;
-}
-
-/** Whether a parsed value nests no deeper than `max`, checked without recursion. */
-export function depthWithin(value: unknown, max: number): boolean {
-  const stack: [unknown, number][] = [[value, 0]];
-  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
-    const [v, d] = next;
-    if (typeof v !== 'object' || v === null) continue;
-    if (d + 1 > max) return false;
-    for (const child of Object.values(v)) stack.push([child, d + 1]);
-  }
-  return true;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
