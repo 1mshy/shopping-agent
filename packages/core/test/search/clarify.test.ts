@@ -321,7 +321,7 @@ describe('clarifyChip', () => {
     expect(r).toEqual({ ask: false, reason: 'no_open_split' });
   });
 
-  it('asks about a price step the outlier rule set apart whole: two tiers judged exact (review round 3, C)', () => {
+  it('asks about a price step of two tiers judged exact, four stores (review round 3, C)', () => {
     const cheap = [
       withOptions(100_00, { Storage: '128 GB' }),
       withOptions(100_00, { Storage: '128 GB' }),
@@ -333,13 +333,10 @@ describe('clarifyChip', () => {
     const listings = [...cheap, ...dear];
     const ranked = rankResult({ intent: INTENT, listings });
     if (!ranked.ok) throw new Error(ranked.refusal.code);
-    // The headline and the reason are unchanged: the cheaper tier stays apart until answered.
-    expect(ranked.value.apart.map((r) => [r.listingId, r.apart])).toEqual(
-      cheap
-        .map((l) => [l.listingId, 'outlier'])
-        .sort((a, b) => (a[0] as number) - (b[0] as number)),
-    );
-    expect(ranked.value.headline?.price.amountMinor).toBe(200_00);
+    // PR 73, round 4: nothing is set apart (two stores above 100's bound, one agreeing), so the
+    // chip asks by its ordinary rule; was: both 100s apart, headline 200.
+    expect(ranked.value.apart).toEqual([]);
+    expect(ranked.value.headline?.price.amountMinor).toBe(100_00);
     const d = decide(listings);
     expect(d.ask).toBe(true);
     if (!d.ask) return;

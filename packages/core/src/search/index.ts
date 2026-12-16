@@ -20,16 +20,19 @@
 //   wrong, said in `problem`; the rest is still ranked, S§2.8); blocked store; not the product (accessory or
 //   part); a price in another currency than the intent's (never converted, never interleaved);
 //   over the budget; a condition the intent did not ask, for a row that would be exact (moved out
-//   of the exact group with its reason, S§5.6 step 6); an outlier (S§5.5, shown separately; new and unstated conditions form one
-//   comparison set, each other condition its own, retail and marketplace together, out-of-stock
-//   listings in it; the bulk of a set is never the outlier).
+//   of the exact group with its reason, S§5.6 step 6); an outlier (S§5.5, shown separately; new
+//   and unstated conditions form one comparison set, each other condition its own, retail and
+//   marketplace together, out-of-stock listings in it; the store is the unit of evidence: a
+//   listing is judged only against other stores' listings, and set apart only when more stores
+//   contradict its price than hold it; see outlier.ts).
 // - left out (counted in `leftOut`, nowhere else): a listing without a usable id, which nothing
-//   could refer to; it does not refuse the run.
+//   could refer to (none, or a malformed listing's id that another listing also has); it does not
+//   refuse the run.
 //
 // Ordering, within a group: verified price in the intent currency and not out of stock first
 // ("ranked"), then out of stock, then found without a verified price. Ranked rows by item price
 // (or, on the delivered basis, rows with a known delivered total first, by that total), then on a
-// tie: in stock before unknown stock; trust known, unverified, caution; a known delivered total
+// tie: a stated condition before an unstated one; in stock before unknown stock; trust known, unverified, caution; a known delivered total
 // before an unknown one, lower first; the newer observation; host; listing id. The last key is
 // unique, so the order is total and does not depend on the input order. Apart rows: by reason in
 // the order above, then by currency code, then as in a group.
@@ -38,9 +41,11 @@
 // verified price in the intent currency, not an outlier, a store neither caution nor blocked, not a
 // marketplace listing (its seller is not the store whose trust tier is known, S§5.9), not
 // out of stock (unknown stock is labelled, not excluded: the store asked that price, as the deal
-// verdict counts it), a condition the intent asked (an unknown condition never is), within the
-// budget, and on the delivered basis a known delivered total. None qualifies: no headline, and the
-// result says why; it never falls back to an unverified offer.
+// verdict counts it), a condition the intent asked (an unstated condition at a retail store counts
+// as asked when new was asked, and the headline says `condition: 'unknown'`), within the budget,
+// and on the delivered basis a known delivered total. None qualifies: no headline, and the result
+// says why (`no_listings` when nothing was left to place); it never falls back to an unverified
+// offer.
 //
 // `buildCoverage` folds the pipeline's events into the S§2.8 coverage record; `clarifyChip` is the
 // S§5.4 "Clarify in code" rule; `searchInputPath` decides when the interpret call is skipped.
@@ -71,6 +76,7 @@ export {
   type SearchInputDecision,
   searchInputPath,
 } from './input.ts';
+export type { SearchOutlier } from './outlier.ts';
 export {
   APART_REASONS,
   type ApartReason,

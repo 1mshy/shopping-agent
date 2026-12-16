@@ -269,9 +269,7 @@ describe('rankResult against an independent reference', () => {
         // A row of unstated condition gets no peers (round 4, ruling on question 1).
         const peers =
           l.condition === 'unknown' ? [] : q.filter((y) => y !== l && y.condition === l.condition);
-        const denied = deniers(l, q).some(
-          (y) => amount(y) < amount(l),
-        );
+        const denied = deniers(l, q).some((y) => amount(y) < amount(l));
         if (denied) reach.denied++;
         const got = dealPeers(res, l.listingId);
         const want = peers
@@ -332,7 +330,10 @@ describe('rankResult against an independent reference', () => {
       const min = Math.min(...q.map(amount));
       if (amount(h) !== min) failures.push(`seed ${seed}: headline ${amount(h)}, lowest ${min}`);
       // At equal price an offer that states its condition wins over an unstated one (rule 6).
-      if (h.condition === 'unknown' && q.some((y) => amount(y) === min && y.condition !== 'unknown')) {
+      if (
+        h.condition === 'unknown' &&
+        q.some((y) => amount(y) === min && y.condition !== 'unknown')
+      ) {
         failures.push(`seed ${seed}: an unstated condition won a tie`);
       }
       if (res.headline.condition !== h.condition) failures.push(`seed ${seed}: headline condition`);
@@ -346,15 +347,16 @@ describe('rankResult against an independent reference', () => {
     }
     expect(failures.slice(0, 20)).toEqual([]);
     // Floors that fail if the generator stops reaching a case, at about 60% of what it reaches
-    // now (of 12,000 runs, after review round 3: headlines 6521, none 5479, on the delivered
-    // basis 3219, outliers 4724, marketplace outliers 551, retail outliers beside marketplace
-    // listings 3175, unknown-condition outliers 354, new outliers beside unknown-condition
-    // listings 2057, invalid listings 1075, rows labelled cheapest of N 3628, rows denied the
-    // label by a cheaper row 5001, out-of-stock outliers 231).
+    // now (of 12,000 runs, after PR 73's fourth round: headlines 6659, none 5341, on the
+    // delivered basis 3282, outliers 3698, marketplace outliers 423, retail outliers beside
+    // marketplace listings 2513, unknown-condition outliers 267, new outliers beside
+    // unknown-condition listings 1632, invalid listings 1075, rows labelled cheapest of N 3319,
+    // rows denied the label by a cheaper row 5602, out-of-stock outliers 189). The outlier floor
+    // went from 25% to 18% of the runs with the store-based rule, which sets fewer apart.
     expect(reach.headlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.4);
     expect(reach.none, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.3);
     expect(reach.deliveredHeadlines, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.2);
-    expect(reach.outliers, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.25);
+    expect(reach.outliers, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.18);
     expect(reach.marketplaceOutliers, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.025);
     expect(reach.retailJudgedByMarketplace, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.15);
     expect(reach.unknownConditionOutliers, JSON.stringify(reach)).toBeGreaterThan(RUNS * 0.015);
@@ -395,9 +397,7 @@ describe('rankResult against an independent reference', () => {
       const amount = (l: RankListing) =>
         (run.basis === 'delivered' ? l.observation?.landed : l.observation?.effective) as number;
       for (const l of q) {
-        const cheaper = deniers(l, q).filter(
-          (y) => amount(y) < amount(l),
-        );
+        const cheaper = deniers(l, q).filter((y) => amount(y) < amount(l));
         if (cheaper.length > 0 && cheaper.every((y) => y.observation?.observedAt !== AGES[0])) {
           staleDenied++;
         }

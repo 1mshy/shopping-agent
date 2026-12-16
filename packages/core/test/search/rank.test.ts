@@ -68,6 +68,8 @@ describe('rankResult: empty and single inputs', () => {
       group: 'exact',
       availability: 'in',
       qualifiedStores: 1,
+      // PR 73, round 4, rule 6: the headline says its row's condition.
+      condition: 'new',
     });
     expect(rowOf(r, a.listingId)).toMatchObject({
       group: 'exact',
@@ -246,9 +248,17 @@ describe('rankResult: the headline is chosen by exclusion, each with its reason'
       apart: null,
     },
     {
-      name: 'an unknown condition',
+      // PR 73, round 4, rule 6: a retail offer of unstated condition may headline when new was
+      // asked (was: excluded as condition_unknown).
+      name: 'nothing for an unknown condition at a retail store when new was asked',
       defect: { condition: 'unknown' },
-      exclusions: ['condition_unknown'],
+      exclusions: [],
+      apart: null,
+    },
+    {
+      name: 'an unknown condition at a marketplace',
+      defect: { condition: 'unknown', channel: 'marketplace' },
+      exclusions: ['condition_unknown', 'marketplace_listing'],
       apart: null,
     },
     {
@@ -266,7 +276,7 @@ describe('rankResult: the headline is chosen by exclusion, each with its reason'
       const clean = listing(45_000);
       const r = rank([cheap, clean], c.intent);
       if (c.exclusions.length === 0) {
-        // The budget case: the cheap one is within it and headlines.
+        // The budget case and the unstated condition: the cheap one qualifies and headlines.
         expect(r.headline?.listingId).toBe(cheap.listingId);
         return;
       }
@@ -315,8 +325,11 @@ describe('rankResult: the headline is chosen by exclusion, each with its reason'
   });
 
   it('never treats an unknown condition as the asked one, even when unknown is listed', () => {
+    // PR 73, round 4, rule 6: with new asked it may headline (was: no headline); without new it
+    // still may not, even when unknown is listed.
     const a = listing(100, { condition: 'unknown' });
-    const r = rank([a], { conditions: ['new', 'unknown'] });
+    expect(rank([a], { conditions: ['new', 'unknown'] }).headline?.listingId).toBe(a.listingId);
+    const r = rank([a], { conditions: ['unknown', 'refurbished'] });
     expect(r.headline).toBeNull();
     expect(rowOf(r, a.listingId).exclusions).toEqual(['condition_unknown']);
   });
@@ -340,9 +353,12 @@ describe('rankResult: the headline is chosen by exclusion, each with its reason'
   });
 
   it('lists exclusions in the documented order', () => {
+    // A marketplace listing since PR 73's fourth round: a retail one of unknown condition is no
+    // longer excluded for it when new was asked.
     const a = listing(10, {
       trustTier: 'caution',
       condition: 'unknown',
+      channel: 'marketplace',
       verdict: { relation: 'variant', decidedBy: 'rules' },
       observation: { currency: 'USD', availability: 'out' },
     });
@@ -353,6 +369,7 @@ describe('rankResult: the headline is chosen by exclusion, each with its reason'
       'condition_unknown',
       'out_of_stock',
       'caution_store',
+      'marketplace_listing',
     ]);
     const order = (e: HeadlineExclusion) => HEADLINE_EXCLUSIONS.indexOf(e);
     expect([...row.exclusions].sort((x, y) => order(x) - order(y))).toEqual(row.exclusions);
@@ -370,10 +387,11 @@ describe('rankResult: outliers (S§5.5, through assessOutliers)', () => {
     const under = withCandidate(5_999, [10_000, 10_000, 10_000]);
     const row = rowOf(under.r, under.candidate.listingId);
     expect(row).toMatchObject({ apart: 'outlier', group: null, exclusions: ['outlier'] });
+    // The slim record of PR 73's fourth round (was: reason and rule.thresholdBp, rule.median).
     expect(row.outlier).toMatchObject({
       outlier: true,
-      reason: 'under_60_percent_of_median',
-      rule: { thresholdBp: 6000, median: { amountMinor: 10_000, currency: 'CAD' } },
+      thresholdBp: 6000,
+      median: { amountMinor: 10_000, currency: 'CAD' },
     });
     expect(under.r.headline?.price.amountMinor).toBe(10_000);
     expect(under.r.groups.exact[0]?.listingId).not.toBe(under.candidate.listingId);
@@ -387,7 +405,7 @@ describe('rankResult: outliers (S§5.5, through assessOutliers)', () => {
     const three = withCandidate(4_999, [10_000, 10_000]);
     expect(rowOf(three.r, three.candidate.listingId).outlier).toMatchObject({
       outlier: true,
-      reason: 'under_50_percent_of_median',
+      thresholdBp: 5000,
     });
     const threeAt = withCandidate(5_000, [10_000, 10_000]);
     expect(rowOf(threeAt.r, threeAt.candidate.listingId).apart).toBeNull();
@@ -398,8 +416,9 @@ describe('rankResult: outliers (S§5.5, through assessOutliers)', () => {
   });
 
   it('judges nothing with a single listing', () => {
+    // Null since PR 73's fourth round (was: a decision with rule null): no witness, not judged.
     const a = listing(1);
-    expect(rowOf(rank([a]), a.listingId).outlier).toMatchObject({ outlier: false, rule: null });
+    expect(rowOf(rank([a]), a.listingId).outlier).toBeNull();
   });
 
   it('compares within one condition, and an unknown condition against the new listings', () => {
@@ -423,10 +442,13 @@ describe('rankResult: outliers (S§5.5, through assessOutliers)', () => {
       listing(10_000, { observation: { currency: 'USD' } }),
       listing(10_000, { observation: { availability: 'out' } }),
     ]);
+    // Since PR 73's fourth round the out-of-stock one is a weak witness: no other store has a
+    // buyable offer (was: listingCount 2).
     expect(rowOf(r, cheap.listingId).outlier).toMatchObject({
       outlier: false,
-      listingCount: 2,
-      rule: { median: { amountMinor: 10_000 } },
+      witnesses: 1,
+      weak: true,
+      median: { amountMinor: 10_000 },
     });
     expect(r.headline?.listingId).toBe(cheap.listingId);
   });
@@ -707,7 +729,8 @@ describe('review round 2: outlier comparison sets', () => {
     const unknowns = [1_000, 1_000, 1_000].map((p) => listing(p, { condition: 'unknown' }));
     const r = rank([newCheap, ...unknowns]);
     expect(rowOf(r, newCheap.listingId).apart).toBe('outlier');
-    expect(r.headline).toBeNull();
+    // PR 73, round 4, rule 6: an unstated condition may headline (was: no headline).
+    expect(r.headline?.price.amountMinor).toBe(1_000);
     // The same price set apart whichever of the two conditions the cheap listing states.
     for (const condition of ['new', 'unknown'] as const) {
       const cheap = listing(55, { condition });
@@ -717,10 +740,10 @@ describe('review round 2: outlier comparison sets', () => {
         listing(100, { condition: 'unknown' }),
       ];
       const decided = rowOf(rank([cheap, ...others]), cheap.listingId);
-      expect([condition, decided.apart, decided.outlier?.listingCount]).toEqual([
+      expect([condition, decided.apart, decided.outlier?.witnesses]).toEqual([
         condition,
         'outlier',
-        4,
+        3,
       ]);
     }
   });
@@ -731,7 +754,7 @@ describe('review round 2: outlier comparison sets', () => {
     const r = rank([refurb, ...others, listing(1_000), listing(1_000)], {
       conditions: ['refurbished', 'used_good', 'new'],
     });
-    expect(rowOf(r, refurb.listingId).outlier).toMatchObject({ outlier: false, rule: null });
+    expect(rowOf(r, refurb.listingId).outlier).toBeNull();
     expect(r.headline?.listingId).toBe(refurb.listingId);
   });
 
@@ -742,7 +765,7 @@ describe('review round 2: outlier comparison sets', () => {
     const over = listing(5_000);
     const r = rank([a, b, over], { budget: { amountMinor: 1_000, currency: 'CAD' } });
     expect([rowOf(r, a.listingId).apart, rowOf(r, b.listingId).apart]).toEqual([null, null]);
-    expect(rowOf(r, a.listingId).outlier).toMatchObject({ outlier: false, listingCount: 3 });
+    expect(rowOf(r, a.listingId).outlier).toMatchObject({ outlier: false, witnesses: 2 });
     expect(rowOf(r, over.listingId).apart).toBe('over_budget');
     expect(r.headline).toMatchObject({ listingId: a.listingId, price: { amountMinor: 900 } });
   });
@@ -880,12 +903,14 @@ describe('review round 3: the bulk of a set is never the outlier (ruling A)', ()
     expect(r.headline?.price.amountMinor).toBe(100);
   });
 
-  it('sets both 100s apart beside two at 200 (exactly half are above 166.67)', () => {
+  it('sets neither 100 apart beside two at 200, four stores (PR 73, round 4: M1)', () => {
+    // Was: both 100s apart, headline 200. Two stores are above 100's bound and one other store
+    // agrees with it: 2 is not more than 1 + 1.
     const a = listing(100);
     const b = listing(100);
     const r = rank([a, b, listing(200), listing(200)]);
-    expect(ids(outliers(r)).sort((x, y) => x - y)).toEqual([a.listingId, b.listingId]);
-    expect(r.headline?.price.amountMinor).toBe(200);
+    expect(outliers(r)).toEqual([]);
+    expect(r.headline?.price.amountMinor).toBe(100);
   });
 
   it('keeps the two-listing rule: 100 beside 250 is set apart', () => {
@@ -904,7 +929,7 @@ describe('review round 3: out-of-stock listings are in the comparison set (rulin
     const r = rank([misread, ...real]);
     expect(rowOf(r, misread.listingId)).toMatchObject({
       apart: 'outlier',
-      outlier: { outlier: true, listingCount: 4 },
+      outlier: { outlier: true, weak: true, witnesses: 3, above: 3 },
     });
     expect(r.headline).toBeNull();
   });
@@ -923,7 +948,7 @@ describe('review round 3: out-of-stock listings are in the comparison set (rulin
     const cheap = listing(1);
     const blocked = [1, 2, 3].map(() => listing(1_000, { trustTier: 'blocked' }));
     const r = rank([cheap, ...blocked]);
-    expect(rowOf(r, cheap.listingId).outlier).toMatchObject({ outlier: false, rule: null });
+    expect(rowOf(r, cheap.listingId).outlier).toBeNull();
     expect(r.headline?.listingId).toBe(cheap.listingId);
   });
 });
@@ -1199,7 +1224,10 @@ describe('review round 4: the store is the unit of evidence (rules 1 to 3)', () 
       const ten = at(10, A);
       const r = rank([ten, ...Array.from({ length: copies }, () => at(20, B))]);
       expect([copies, setApart(r)]).toEqual([copies, []]);
-      expect(rowOf(r, ten.listingId).outlier).toMatchObject({ thresholdBp: 5000, witnessStores: 1 });
+      expect(rowOf(r, ten.listingId).outlier).toMatchObject({
+        thresholdBp: 5000,
+        witnessStores: 1,
+      });
       expect(r.headline?.listingId).toBe(ten.listingId);
     }
   });
@@ -1358,7 +1386,10 @@ describe('review round 4: one malformed listing never refuses the run (rule 7)',
 
   it('leaves out a malformed listing that shares a listing id with a valid one, and counts it', () => {
     const good = listing(1_100);
-    const bogus = { ...listing(1_000, { channel: 'bogus' as ListingChannel }), listingId: good.listingId };
+    const bogus = {
+      ...listing(1_000, { channel: 'bogus' as ListingChannel }),
+      listingId: good.listingId,
+    };
     for (const listings of [
       [good, bogus],
       [bogus, good],
@@ -1380,7 +1411,10 @@ describe('review round 4: one malformed listing never refuses the run (rule 7)',
   });
 
   it('counts a single listing left out', () => {
-    const r = rankResult({ intent: INTENT, listings: [listing(100), null] as unknown as RankListing[] });
+    const r = rankResult({
+      intent: INTENT,
+      listings: [listing(100), null] as unknown as RankListing[],
+    });
     expect(r.ok && r.value.leftOut).toEqual({ count: 1, reason: 'no_usable_listing_id' });
   });
 

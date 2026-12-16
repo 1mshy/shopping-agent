@@ -46,9 +46,7 @@ function reference(set: readonly OutlierOffer[], l: OutlierOffer): Expected | nu
   if (witnesses.length === 0) return null;
   const witnessStores = new Set(witnesses.map((x) => x.storeId)).size;
   const bp = witnessStores + 1 >= 4 ? 6000n : 5000n;
-  const sorted = witnesses
-    .map((x) => BigInt(x.price))
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const sorted = witnesses.map((x) => BigInt(x.price)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const m = sorted.length;
   const twice =
     m % 2 === 1
@@ -107,16 +105,21 @@ function randomSet(seed: number): OutlierOffer[] {
     return values.filter((v) => v >= 0n && v <= BigInt(MAX)).map(Number);
   };
   const pool = near(base);
-  return Array.from({ length: n }, () => ({
-    storeId: 1 + rand(stores),
-    price:
-      mode === 0
-        ? MAX - rand(3) * Math.floor(MAX / 2) - rand(3)
-        : rand(4) === 0
-          ? rand(6)
-          : (pool[rand(pool.length)] as number),
-    out: rand(4) === 0,
-  }));
+  // One set in four has buyable offers at store 1 only, so its offers have weak witnesses.
+  const onlyOneBuyable = rand(4) === 0;
+  return Array.from({ length: n }, () => {
+    const storeId = 1 + rand(stores);
+    return {
+      storeId,
+      price:
+        mode === 0
+          ? Math.max(0, MAX - rand(3) * Math.floor(MAX / 2) - rand(3))
+          : rand(4) === 0
+            ? rand(6)
+            : (pool[rand(pool.length)] as number),
+      out: onlyOneBuyable ? storeId !== 1 || rand(3) === 0 : rand(4) === 0,
+    };
+  });
 }
 
 const figures = (d: SearchOutlier | null | undefined) =>
@@ -176,7 +179,10 @@ describe('the search result’s outlier rule against a brute-force reference (PR
         if (want.outlier) reach.outliers++;
         if (want.outlier && want.weak) reach.weakOutliers++;
         if (want.outlier && want.agree > 0) reach.agreeAndApart++;
-        if (!want.outlier && BigInt(l.price) * 20_000n < BigInt(want.thresholdBp) * BigInt(2 * want.median)) {
+        if (
+          !want.outlier &&
+          BigInt(l.price) * 20_000n < BigInt(want.thresholdBp) * BigInt(2 * want.median)
+        ) {
           reach.shielded++;
         }
       }

@@ -12,6 +12,8 @@ import type { RankIntent, RankListing, SearchResult } from './rank.ts';
 export const CLARIFY_SPREAD_BP = 1_500;
 /** Listings a value needs before its median counts towards a split. */
 export const CLARIFY_MIN_GROUP = 2;
+/** The largest price step the exception for outliers asks about: the dearer median ≤ 4 × cheaper. */
+const STEP_MAX_RATIO = 4n;
 
 /**
  * An attribute whose name has one of these words is cosmetic: its split is grouped and never
@@ -135,19 +137,13 @@ interface Member {
   readonly value: string;
   readonly price: number;
   readonly listingId: number;
+  readonly storeId: number;
   /** The outlier rule set it apart. */
   readonly outlier: boolean;
 }
 
-/**
- * The offers of one value, without those the outlier rule set apart, unless every offer of the
- * value was set apart and there are at least CLARIFY_MIN_GROUP of them: a price step an open
- * attribute explains is a question, not only a suspicion (PR 70's third review, ruling C). Null
- * when none is left.
- */
-function valueGroup(key: string, members: readonly Member[]): ValueGroup | null {
-  const whole = members.length >= CLARIFY_MIN_GROUP && members.every((m) => m.outlier);
-  const kept = whole ? members : members.filter((m) => !m.outlier);
+/** The group of these offers of one value; null when there are none. */
+function valueGroup(key: string, kept: readonly Member[]): ValueGroup | null {
   const first = kept[0];
   if (first === undefined) return null;
   let label = first.value;
@@ -158,6 +154,43 @@ function valueGroup(key: string, members: readonly Member[]): ValueGroup | null 
     prices: kept.map((m) => m.price),
     listingIds: kept.map((m) => m.listingId),
   };
+}
+
+/**
+ * The values of one attribute: each value's offers that the outlier rule did not set apart, and,
+ * by the exception for outliers (PR 70's third review, ruling C, bounded by PR 73's fourth round),
+ * a value whose every offer was set apart when there are at least CLARIFY_MIN_GROUP of them, from
+ * at least two stores, and its median and the nearest tier's are at most STEP_MAX_RATIO apart. The
+ * nearest tier is the value with the lowest median among those with at least CLARIFY_MIN_GROUP
+ * offers not set apart; without one, no exception.
+ */
+function valueGroups(members: ReadonlyMap<string, readonly Member[]>): Map<string, ValueGroup> {
+  const groups = new Map<string, ValueGroup>();
+  const whole: [string, readonly Member[]][] = [];
+  for (const [key, of] of members) {
+    const kept = valueGroup(
+      key,
+      of.filter((m) => !m.outlier),
+    );
+    if (kept !== null) groups.set(key, kept);
+    else if (of.length >= CLARIFY_MIN_GROUP && new Set(of.map((m) => m.storeId)).size >= 2) {
+      whole.push([key, of]);
+    }
+  }
+  let nearest: bigint | null = null;
+  for (const g of groups.values()) {
+    if (g.prices.length < CLARIFY_MIN_GROUP) continue;
+    const twice = twiceMedian(g.prices);
+    if (nearest === null || twice < nearest) nearest = twice;
+  }
+  for (const [key, of] of whole) {
+    if (nearest === null) break;
+    const twice = twiceMedian(of.map((m) => m.price));
+    const [lo, hi] = twice < nearest ? [twice, nearest] : [nearest, twice];
+    const group = valueGroup(key, of);
+    if (hi <= STEP_MAX_RATIO * lo && group !== null) groups.set(key, group);
+  }
+  return groups;
 }
 
 /** The words of an attribute name, camel case split, in lower case. */
@@ -183,12 +216,16 @@ function cosmetic(name: string): boolean {
  *   an outlier. Their attribute values are the options their pages state; a value is compared as
  *   letters and digits in lower case ("256 GB" is "256gb"). A listing that breaks a must-have of
  *   the intent, as the matcher's `checkMustHave` reads its options, is not one.
- * - The exception for outliers (PR 70's third review, ruling C): when every offer of one value of
- *   an attribute was set apart as an outlier and there are at least CLARIFY_MIN_GROUP of them,
- *   that value's offers are candidates for that attribute. A price step an open attribute
- *   explains (two 128 GB offers at 100 beside two 512 GB at 200, all judged exact) is a question,
- *   not only a suspicion; the headline and the "set apart" reason are unchanged. A value with
- *   offers that were not set apart keeps only those, so one misread cannot make a question.
+ * - The exception for outliers (PR 70's third review, ruling C, bounded by PR 73's fourth round):
+ *   when every offer of one value of an attribute was set apart as an outlier, there are at least
+ *   CLARIFY_MIN_GROUP of them, they come from at least two stores, and the dearer of their median
+ *   and the nearest tier's (the lowest median among the attribute's values with at least
+ *   CLARIFY_MIN_GROUP offers not set apart) is at most 4 times the cheaper, that value's offers are
+ *   candidates for that attribute. A price step an open attribute explains (two 128 GB offers at
+ *   100 beside three 512 GB at 200, all judged exact) is a question, not only a suspicion; the
+ *   headline and the "set apart" reason are unchanged. A value with offers that were not set apart
+ *   keeps only those, so one misread cannot make a question, nor one store's, nor a step too large
+ *   to be one product's (128 GB at 1.10 beside 256 GB at 101.00).
  * - An open attribute: one the intent's must-haves do not name, none of whose values is a
  *   must-have's value (so `Capacity: 256 GB` is fixed by `storage: 256 GB`), and not cosmetic (a
  *   colour, shade, finish or pattern word in its name and no size or amount word), whose split is
@@ -258,16 +295,18 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
       const key = compactKey(value);
       const members = groups.get(key) ?? [];
       groups.set(key, members);
-      members.push({ value, price: o.effective, listingId: l.listingId, outlier });
+      members.push({
+        value,
+        price: o.effective,
+        listingId: l.listingId,
+        storeId: l.storeId,
+        outlier,
+      });
     }
   }
   const byAttribute = new Map<string, Map<string, ValueGroup>>();
   for (const [attribute, members] of membersByAttribute) {
-    const groups = new Map<string, ValueGroup>();
-    for (const [key, of] of members) {
-      const group = valueGroup(key, of);
-      if (group !== null) groups.set(key, group);
-    }
+    const groups = valueGroups(members);
     if (groups.size > 0) byAttribute.set(attribute, groups);
   }
   // A must-have's value in an attribute fixes it, whatever its name.
