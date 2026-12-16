@@ -486,7 +486,9 @@ describe('the sweep and a failed steer (re-review of PR 55, M-A and M-B)', () =>
   });
 
   // The fourth review of PR 55: a listing with no currency gives up steering only after 3 failed
-  // checks AND 24 h since it was first seen (listing.first_seen_at); the back-off is 6 h.
+  // checks AND 24 h since its give-up window began (here first seen: the helper leaves the link's
+  // watch_listing.tracked_since null, so the sweep falls back to listing.first_seen_at); the
+  // back-off is 6 h.
   const H = 3_600_000;
   /** One check an hour after the last (sweep() itself advances 30 min). */
   const hourly = async (deps: SweepDeps, listingId: number) => {
@@ -502,7 +504,7 @@ describe('the sweep and a failed steer (re-review of PR 55, M-A and M-B)', () =>
     for (let k = 0; k < 26 && !kinds.includes('read'); k++) {
       kinds.push((await hourly(shopDeps(store.fetcher), listingId)).outcome.kind);
     }
-    // Checks at 1 h … 24 h after the listing was first seen: the 24th is the first at 24 h.
+    // Checks at 1 h … 24 h after the window began (first seen here): the 24th is the first at 24 h.
     expect(kinds.indexOf('read')).toBe(23);
     expect(kinds.slice(0, 23).every((k) => k === 'failed')).toBe(true);
     expect(currencies(listingId)).toEqual([['USD', 17_500]]);

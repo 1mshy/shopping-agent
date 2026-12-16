@@ -413,6 +413,34 @@ describe('switching to another variant', () => {
     ]);
   });
 
+  it('a switch from an excluded row to a listing the watch already tracks keeps its instant', async () => {
+    const w = await watchOf(PAGE);
+    pinnedByDefault(PAGE);
+    const old = listingOf(PAGE);
+    nowMs = T0 + 3_600_000;
+    const first = await call('POST', `/watches/${w.id}/listings/${old?.id}/variant`, {
+      key: 'sku:COMBO',
+    });
+    const combo = first.json.listing as WatchListingView;
+    // At 12:00, the same switch asked of the old (now excluded) row: its target is tracked already.
+    nowMs = T0 + 3 * 3_600_000;
+    const again = await call('POST', `/watches/${w.id}/listings/${old?.id}/variant`, {
+      key: 'sku:COMBO',
+    });
+    expect(again.status).toBe(200);
+    expect((again.json.listing as WatchListingView).listingId).toBe(combo.listingId);
+    expect(
+      db.orm
+        .select()
+        .from(schema.watchListing)
+        .all()
+        .map((l) => [l.listingId, l.role, l.trackedSince]),
+    ).toEqual([
+      [old?.id, 'excluded', '2026-11-29T09:00:00.000Z'],
+      [combo.listingId, 'tracked', '2026-11-29T10:00:00.000Z'],
+    ]);
+  });
+
   it('switching back to the variant a link named follows the original listing again', async () => {
     const url = `${PAGE}?variant=42`;
     const w = await watchOf(url);
