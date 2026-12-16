@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { type AppEnv, sessionOf } from '../../src/auth/index.ts';
 import { createSearchService } from '../../src/search/index.ts';
 import { createSearchRoutes } from '../../src/search/routes.ts';
+import { MAX_QUEUED_PER_PROFILE } from '../../src/search/service.ts';
 import type { SearchService } from '../../src/search/types.ts';
 import { call, type Harness, harness, setUp } from '../auth/harness.ts';
 import { CA, hits, SEC, World } from './harness.ts';
@@ -499,6 +500,45 @@ describe('the search routes (S§5.6, S§5.12)', () => {
       // Nothing refused started a run.
       expect(runs()).toBe(before + 2);
     });
+  });
+
+  it('queues at most 8 searches per profile: one more is refused busy and saves nothing', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+    w.reads.set(
+      page('a'),
+      Array.from({ length: 20 }, () => ({ hang: true as const, fail: 'no_price' as const })),
+    );
+    const { post } = setup(w.build({ limits: { maxSearches: 2 } }));
+    expect(MAX_QUEUED_PER_PROFILE).toBe(8);
+    const runs = () => w.db.orm.select().from(schema.searchRun).all().length;
+    const ids: number[] = [];
+    const statuses: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const res = await post('/search', { input: 'Widget Pro' });
+      expect(res.status).toBe(201);
+      const body = StartSearchResponse.parse(await res.json());
+      ids.push(body.searchRunId);
+      statuses.push(body.status);
+    }
+    expect(statuses).toEqual(['running', 'running', ...Array(8).fill('queued')]);
+    const saved = runs();
+    const over = await post('/search', { input: 'Widget Pro' });
+    expect(over.status).toBe(503);
+    expect(await over.json()).toMatchObject({ error: { code: 'busy' } });
+    expect(runs()).toBe(saved);
+    // Another profile's queue is its own.
+    expect(await (await post('/search', { input: 'Widget Pro' }, 2)).json()).toMatchObject({
+      status: 'queued',
+    });
+    // One ends: the first queued starts, and there is room in the queue for one more.
+    await post(`/search/${ids[0]}/cancel`, {});
+    await w.finish(ids[0] as number);
+    expect(w.run(ids[2] as number)?.status).toBe('running');
+    const again = await post('/search', { input: 'Widget Pro' });
+    expect(again.status).toBe(201);
+    expect(await again.json()).toMatchObject({ status: 'queued' });
+    expect((await post('/search', { input: 'Widget Pro' })).status).toBe(503);
   });
 
   it('limits streams per profile (429), and another profile keeps its own allowance', async () => {

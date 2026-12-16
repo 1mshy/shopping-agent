@@ -182,6 +182,11 @@ function shutdown(signal: string) {
         db.close();
         process.exit(0);
       });
+      // A connection still open 2 s on (a client that stopped reading, a request that never
+      // finished) is closed, so the database closes before the forced exit.
+      setTimeout(() => {
+        if ('closeAllConnections' in server) server.closeAllConnections();
+      }, 2_000).unref();
     });
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));

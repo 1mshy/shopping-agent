@@ -68,12 +68,17 @@ export const EventCursor = decimal(15)
   .transform(Number)
   .refine((n) => Number.isSafeInteger(n), 'a safe integer');
 
-/** Why the chip asked nothing; the last two are `clarifyChip`'s refusals (logged). */
+/**
+ * Why the chip asked nothing; the last two are `clarifyChip`'s refusals (logged).
+ * `options_too_long`: fewer than two options have a value of at most 200 characters, and a value
+ * is never cut (the server's `clarifyRecord`).
+ */
 export const CLARIFY_SILENT_REASONS = [
   'no_open_split',
   'spread_under_threshold',
   'attribute_names_differ',
   'step_too_large',
+  'options_too_long',
   'invalid_intent',
   'invalid_input',
 ] as const;

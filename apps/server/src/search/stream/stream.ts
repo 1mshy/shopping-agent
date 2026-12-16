@@ -6,16 +6,25 @@
 // Hand-over from replay to live: the stream subscribes before its first read, and every read is by
 // cursor, so a row written at any moment is read once: a notice that arrives while the stream reads
 // marks it dirty and it reads again before it waits. A run that no live process writes (`live()`
-// false) is polled every `pollMs`; the heartbeat also re-reads, as a safety net.
+// false) is polled every `pollMs`; the heartbeat also re-reads, as a safety net. `live()` is true
+// while this process holds the run: running, queued, or with its end held for a retry.
+//
+// A run this process does not hold, and that has no `end` in the table (its process died, or the
+// recovery that ends such runs could not write), is followed for `idleMs` (twice the search
+// deadline) after the stream opened or last sent a row; then the stream closes with a comment
+// that the search is not running and that `GET /api/search/:id` has its state. A run this process
+// holds is never closed for waiting, however long it waits.
 //
 // Pace: a ReadableStream whose queue is counted in bytes; the table is read (a page at a time) only
 // when the queue is under `paceBytes`, so a slow client costs a cursor, not a buffer: at most the
 // pace plus one page is ever queued. A client that takes nothing for `stallMs` while the queue is
-// full is closed with a comment saying to reconnect (it resumes by id). The heartbeat comment is
-// sent only into an empty queue. Closing, a client going away, or `stop` release the subscription
-// and the timers, and nothing else: a run never depends on a connection.
+// full is dropped: the stream ends in an error, so the HTTP layer destroys the connection and what
+// was queued with it (a closing comment would wait behind that queue for as long as the socket
+// lives); the client resumes by id. The heartbeat comment is sent only into an empty queue.
+// Closing, a client going away, a stall, or `stop` release the subscription and the timers, and
+// nothing else: a run never depends on a connection.
 import type { Timers } from '../../scheduler/time.ts';
-import type { StreamSignal, StreamSubscription } from '../types.ts';
+import { SEARCH_DEADLINE_MS, type StreamSignal, type StreamSubscription } from '../types.ts';
 
 export interface EventRow {
   readonly seq: number;
@@ -38,6 +47,8 @@ export interface StreamLimits {
   readonly paceBytes: number;
   readonly pageRows: number;
   readonly retryMs: number;
+  /** A run this process does not hold: how long the stream waits for a new row before it closes. */
+  readonly idleMs: number;
 }
 
 export const STREAM_LIMITS: StreamLimits = {
@@ -47,9 +58,21 @@ export const STREAM_LIMITS: StreamLimits = {
   paceBytes: 64 * 1024,
   pageRows: 100,
   retryMs: 3_000,
+  idleMs: 2 * SEARCH_DEADLINE_MS,
 };
 
 const RESUME = 'reconnect with Last-Event-ID to resume';
+const NOT_RUNNING = 'the search is not running; GET /api/search/:id has its state';
+
+/** How a stream ends when its client takes nothing: the connection is dropped with its queue. */
+export class StreamStalledError extends Error {
+  override name = 'StreamStalledError';
+  constructor() {
+    super(`the client is not reading; ${RESUME}`);
+    // One line in the HTTP layer's log, which reports an errored body: no stack to print.
+    this.stack = `${this.name}: ${this.message}`;
+  }
+}
 
 /**
  * One message. JSON.stringify writes no raw line break (U+000A and U+000D inside a string are
@@ -82,6 +105,8 @@ export function openStream(
   let poll: unknown = null;
   /** Since when the queue has been full with the client taking nothing (seen at a heartbeat). */
   let fullSince: number | null = null;
+  /** When the stream opened or last sent a row: the start of the wait on a run nobody holds. */
+  let lastRowAt = now();
 
   const send = (text: string) => controller?.enqueue(encoder.encode(text));
   const room = () => controller?.desiredSize ?? 0;
@@ -109,6 +134,12 @@ export function openStream(
     controller?.close();
     release();
   };
+  /** Ends the stream in an error: the HTTP layer drops the connection and what it had queued. */
+  const drop = () => {
+    if (closed) return;
+    controller?.error(new StreamStalledError());
+    release();
+  };
 
   /** One page from the cursor: `sent`, `idle` (nothing more yet) or `ended`. */
   const readPage = (): 'sent' | 'idle' | 'ended' => {
@@ -117,6 +148,7 @@ export function openStream(
     for (const row of rows) {
       send(frame(row));
       cursor = row.seq;
+      lastRowAt = now();
       if (row.event === 'end') return 'ended';
     }
     if (rows.length > 0) return 'sent';
@@ -129,7 +161,7 @@ export function openStream(
       if (room() > 0) fullSince = null;
       else if (fullSince === null) fullSince = now();
       else if (now() - fullSince >= limits.stallMs) {
-        close(`the client is not reading; ${RESUME}`);
+        drop();
         return;
       }
       // Only into an empty queue: a heartbeat never adds to what a slow client has not taken.
@@ -173,8 +205,10 @@ export function openStream(
           } catch {
             return close(`the stream stopped; ${RESUME}`);
           }
-          if (!subscription.live() && poll === null) {
-            poll = timers.setTimeout(() => {
+          if (!subscription.live()) {
+            // Nobody holds the run and nothing new came for `idleMs`: the client reads its state.
+            if (now() - lastRowAt >= limits.idleMs) return close(NOT_RUNNING);
+            poll ??= timers.setTimeout(() => {
               poll = null;
               notice();
             }, limits.pollMs);

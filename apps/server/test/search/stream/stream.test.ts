@@ -178,26 +178,24 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
     expect(reader.messages()).toHaveLength(501);
   });
 
-  it('paces a slow client, closes it with a comment to reconnect, and the client resumes by id', async () => {
+  it('paces a slow client, drops it with its queue when it takes nothing, and the client resumes by id', async () => {
     w = new World();
     const log = new Log(w);
     log.blocks(300);
     const limits = { paceBytes: 4_096, pageRows: 20 };
     const reader = log.open(0, limits);
-    // The client reads nothing: the stream takes from the table only up to its pace.
+    // The client takes `retry` and five messages, then nothing: the stream takes from the table
+    // only up to its pace.
+    for (let i = 0; i < 6; i++) await reader.next();
     await w.advance(20 * SEC);
     expect(log.rowsRead).toBeGreaterThan(0);
-    expect(log.rowsRead).toBeLessThanOrEqual(40);
-    // Still nothing read past the stall bound: the stream is closed with a comment.
+    expect(log.rowsRead).toBeLessThanOrEqual(60);
+    // Still nothing taken past the stall bound: the stream ends in an error, so the connection is
+    // dropped with what it had queued (a comment would wait behind that queue for ever).
     await w.advance(STREAM_LIMITS.stallMs + STREAM_LIMITS.heartbeatMs);
-    await readAll(reader, (ms) => w.advance(ms));
-    const last = reader.frames.at(-1);
-    expect(last?.kind).toBe('comment');
-    expect(last?.kind === 'comment' && last.text).toMatch(/reconnect/i);
+    await expect(readAll(reader, (ms) => w.advance(ms))).rejects.toThrow(/not reading/);
     const got = reader.messages().map((m) => m.id);
-    expect(got.length).toBeGreaterThan(0);
-    expect(got.length).toBeLessThan(300);
-    expect(got).toEqual(got.map((_, i) => i + 1));
+    expect(got).toEqual([1, 2, 3, 4, 5]);
     log.end();
     const again = log.open(got.at(-1), limits);
     await readAll(again, (ms) => w.advance(ms));

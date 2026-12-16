@@ -997,6 +997,12 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
  * The chip's decision as the stream shows it and the result keeps it (S§5.4): the attribute as the
  * listings state it (the first such name in code-unit order), and per option its value, its offers,
  * its distinct stores and its median (Money, computed by code). A refusal is logged with its code.
+ *
+ * Nothing is cut (fix round 1 of P2-6b): a value is what a refine sends back as a must-have, so a
+ * cut one would search for something no store wrote. An option whose label is longer than 200
+ * (UTF-16 code units, as the schemas count) is not offered; a chip left with
+ * fewer than two options does not ask (`options_too_long`); a stated attribute name that long gives
+ * way to the next one, else to the key.
  */
 export function clarifyRecord(
   decision: ClarifyDecision,
@@ -1011,17 +1017,24 @@ export function clarifyRecord(
     return { ask: false, reason: decision.reason };
   }
   const { chip } = decision;
+  // The chip's text fields hold at most 200 (StatedText in packages/shared, and RefineSearchBody).
+  const whole = (text: string) => text.length <= 200;
+  const offered = chip.options.filter((o) => whole(o.label));
+  if (offered.length < 2) return { ask: false, reason: 'options_too_long' };
   const ids = chip.options.flatMap((o) => o.listingIds);
   const stated = ids
     .flatMap((id) => Object.keys(listings.get(id)?.options ?? {}))
-    .filter((name) => attributeKey(name) === chip.attribute && name.trim() !== '')
+    .filter((name) => {
+      const shown = name.trim();
+      return attributeKey(name) === chip.attribute && shown !== '' && whole(shown);
+    })
     .sort()[0];
   return {
     ask: true,
-    attribute: (stated ?? chip.attribute).trim().slice(0, 200),
+    attribute: stated?.trim() ?? chip.attribute,
     attributeKey: chip.attribute,
-    options: chip.options.map((o) => ({
-      value: o.label.slice(0, 200),
+    options: offered.map((o) => ({
+      value: o.label,
       offers: o.listingIds.length,
       stores: new Set(o.listingIds.map((id) => listings.get(id)?.storeId ?? -id)).size,
       median: o.median,

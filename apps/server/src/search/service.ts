@@ -1,5 +1,6 @@
 // The search-run service (S§5.6, P2-6a2): saves a person's search first (S§2.9), runs at most
-// `maxSearches` at once (a further one waits `queued`), cancels, ends every run exactly once, and
+// `maxSearches` at once (a further one waits `queued`, at most MAX_QUEUED_PER_PROFILE of a profile;
+// one more is refused `busy` and not saved), cancels, ends every run exactly once, and
 // at boot ends the runs a dead process left open. The pipeline (pipeline.ts) does the work; this
 // module owns the run's lifecycle, its deadline and its progress log.
 //
@@ -53,6 +54,8 @@ const END_RETRIES_MS = [100, 250, 500, 1_000, 2_000, 2_000, 4_000, 8_000, 8_000,
 const HELD_RETRY_MS = 60_000;
 /** Runs whose end is held at once; beyond this the oldest is given up to boot recovery. */
 export const MAX_HELD_ENDS = 50;
+/** Searches of one profile waiting `queued` at once; a further start is refused `busy`, unsaved. */
+export const MAX_QUEUED_PER_PROFILE = 8;
 
 interface Ending {
   readonly status: RunOutcome['status'];
@@ -359,6 +362,16 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
       }
       const profileId = request.profileId ?? DEFAULT_PROFILE_ID;
       const status = running + waiting.length < maxSearches ? 'running' : 'queued';
+      if (
+        status === 'queued' &&
+        waiting.filter((r) => r.profileId === profileId).length >= MAX_QUEUED_PER_PROFILE
+      ) {
+        return {
+          ok: false,
+          code: 'busy',
+          message: 'Too many searches are waiting; try again when one ends.',
+        };
+      }
       const createdAt = iso(now());
       let id: number;
       try {

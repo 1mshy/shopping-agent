@@ -2,8 +2,9 @@
 // to `cut` before the end (S§5.6); the clarifying chip (S§5.4) is a `clarify` block before the
 // coverage block and is kept in the stored result; a refined search runs a ready intent with no
 // interpret step.
+import { schema } from '@agentic-dasher/db';
 import type { SearchIntent, StreamBlock } from '@agentic-dasher/shared';
-import { foldStream } from '@agentic-dasher/shared';
+import { ClarifyRecord, foldStream } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clarifyRecord } from '../../../src/search/pipeline.ts';
 import type { SearchLogRecord, StoredResult } from '../../../src/search/types.ts';
@@ -49,6 +50,46 @@ describe('a store read the cut left unfinished (S§5.6)', () => {
     expect(cutAt).toBeGreaterThan(0);
     expect(cutAt).toBeLessThan(events.length - 1);
     expect(events.at(-1)?.event).toBe('end');
+  });
+
+  it('is patched to cut when the run crashes while the read is in flight', async () => {
+    w = new World();
+    w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
+    w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
+    w.directoryStores = [{ storeId: 900, host: 'shop.example.ca', marketPrefix: '' }];
+    // The directory arm's failure handling itself throws (its log sink fails), 2 s in: the run
+    // crashes, outside every arm, while the read of page a is still `reading`.
+    const svc = w.build({
+      directory: {
+        stores: () => w.directoryStores,
+        search: async () => {
+          await w.wait({ delayMs: 2 * SEC });
+          throw new Error('scripted shop failure');
+        },
+      },
+      log: (record) => {
+        w.logs.push(record);
+        if (record.event === 'store_search_failed' || record.event === 'directory_failed') {
+          throw new Error('log sink failed');
+        }
+      },
+    });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    const id = started.searchRunId;
+    await w.advance(SEC);
+    expect(stateOf(w, id, 'a')).toBe('reading');
+    await w.finish(id);
+    expect(w.run(id)?.status).toBe('failed');
+    expect(w.logs.map((r) => r.event)).toContain('search_crashed');
+    expect(stateOf(w, id, 'a')).toBe('cut');
+    const events = w.events(id);
+    const cutAt = events.findIndex(
+      (e) => e.event === 'patch' && e.ops.some((op) => op.path === '/state' && op.value === 'cut'),
+    );
+    expect(cutAt).toBeGreaterThan(0);
+    expect(cutAt).toBeLessThan(events.length - 1);
+    expect(events.at(-1)).toMatchObject({ event: 'end', status: 'failed' });
   });
 
   it('is patched to cut at a cancel too', async () => {
@@ -139,6 +180,96 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
       { level: 'warn', event: 'clarify_refused', searchRunId: 7, code: 'invalid_intent' },
     ]);
   });
+
+  type Listings = Parameters<typeof clarifyRecord>[1];
+  type Listing = Listings extends ReadonlyMap<number, infer L> ? L : never;
+  const cad = (amountMinor: number) => ({ amountMinor, currency: 'CAD' as const });
+  /** Listing `id` at store `storeId`, stating `Storage`. */
+  const listing = (storeId: number, name = 'Storage') =>
+    ({ storeId, options: { [name]: 'x' } }) as unknown as Listing;
+  const option = (label: string, amountMinor: number, listingIds: number[]) => ({
+    key: label.toLowerCase().replace(/[^a-z0-9]/g, ''),
+    label,
+    median: cad(amountMinor),
+    listingIds,
+  });
+  const asked = (options: ReturnType<typeof option>[], attribute = 'storage') =>
+    ({
+      ask: true,
+      chip: { attribute, options, spreadBp: 2_500, default: 'show_all_grouped' },
+    }) as const;
+
+  it('offers a value only whole: a label over 200 characters is not offered', () => {
+    const ten = 'a'.repeat(10);
+    const exact = 'b'.repeat(200);
+    const over = 'c'.repeat(201);
+    const listings: Listings = new Map([
+      [1, listing(1)],
+      [2, listing(2)],
+      [3, listing(3)],
+    ]);
+    const record = clarifyRecord(
+      asked([option(ten, 1_000, [1]), option(exact, 1_300, [2]), option(over, 1_600, [3])]),
+      listings,
+      () => {},
+      7,
+    );
+    expect(record.ask).toBe(true);
+    if (!record.ask) return;
+    expect(record.options.map((o) => o.value)).toEqual([ten, exact]);
+    expect(ClarifyRecord.safeParse(record).success).toBe(true);
+  });
+
+  it('does not ask when fewer than two options are left whole', () => {
+    const listings: Listings = new Map([
+      [1, listing(1)],
+      [2, listing(2)],
+    ]);
+    const record = clarifyRecord(
+      asked([option('128 GB', 1_000, [1]), option('d'.repeat(201), 1_600, [2])]),
+      listings,
+      () => {},
+      7,
+    );
+    expect(record).toEqual({ ask: false, reason: 'options_too_long' });
+    expect(ClarifyRecord.safeParse(record).success).toBe(true);
+  });
+
+  it('names the attribute whole: a stated name over 200 characters gives way to the key', () => {
+    const long = `Storage${' '.repeat(200)}`.padEnd(260, '_');
+    const listings: Listings = new Map([
+      [1, listing(1, long)],
+      [2, listing(2, long)],
+    ]);
+    const record = clarifyRecord(
+      asked([option('128 GB', 1_000, [1]), option('256 GB', 1_600, [2])]),
+      listings,
+      () => {},
+      7,
+    );
+    expect(record).toMatchObject({ ask: true, attribute: 'storage', attributeKey: 'storage' });
+  });
+
+  it("counts an option's stores as distinct stores, and a listing it cannot place as its own", () => {
+    const listings: Listings = new Map([
+      [1, listing(7)],
+      [2, listing(7)],
+      [3, listing(8)],
+      [4, listing(9)],
+    ]);
+    const record = clarifyRecord(
+      asked([option('128 GB', 1_000, [1, 2, 3]), option('256 GB', 1_600, [4, 5])]),
+      listings,
+      () => {},
+      7,
+    );
+    expect(record.ask).toBe(true);
+    if (!record.ask) return;
+    expect(record.options.map((o) => [o.offers, o.stores])).toEqual([
+      [3, 2],
+      [2, 2],
+    ]);
+  });
 });
 
 describe('a refined search: a ready intent (S§5.4)', () => {
@@ -182,6 +313,22 @@ describe('a refined search: a ready intent (S§5.4)', () => {
     expect(w.intent(started.searchRunId)).toEqual(intent);
     expect(w.run(started.searchRunId)?.budget).toMatchObject({ refines: 41 });
     expect(w.webCalls.map((c) => c.query)).toContain('Widget Pro');
+  });
+
+  it('refuses a ready intent whose country alone, or whose currency alone, differs from the market', () => {
+    w = new World();
+    const svc = w.build();
+    const runs = () => w.db.orm.select().from(schema.searchRun).all().length;
+    const country = { ...intent, location: { country: 'US', postalCode: null } };
+    const currency = { ...intent, currency: 'USD' as const };
+    for (const changed of [country, currency]) {
+      expect(svc.start({ input: 'Widget Pro', intent: changed })).toMatchObject({
+        ok: false,
+        code: 'market_changed',
+      });
+    }
+    expect(runs()).toBe(0);
+    expect(svc.start({ input: 'Widget Pro', intent })).toMatchObject({ ok: true });
   });
 
   it('refuses a ready intent made under another market, and an intent that does not validate', () => {

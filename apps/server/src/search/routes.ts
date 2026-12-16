@@ -9,7 +9,9 @@
 //   POST /search/:id/cancel    what the service's cancel answers; idempotent             200 | 404
 //   POST /search/:id/refine    a new run: the stored intent plus an option the chip offered
 //                                                            201 | 400 | 404 | 409 | 503
-//   GET  /search/:id/events    the progress stream (stream/stream.ts)        200 | 400 | 404 | 429
+//   GET  /search/:id/events    the progress stream (stream/stream.ts)  200 | 204 | 400 | 404 | 429
+//                              (204: the cursor is at or past the run's stored `end`; a HEAD
+//                              answers the same status and headers and opens no stream)
 //
 // A refusal is `{ error: { code, message } }`: a code and a fixed sentence, never an error's text.
 // The stored result is returned as stored (rows of this run's own reads; the pipeline keeps every
@@ -71,6 +73,13 @@ const MESSAGE: Partial<Record<SearchApiErrorCode, string>> = {
   not_offered: 'Pick one of the options this search offered.',
   too_many_streams: 'Too many open streams; close one and try again.',
 };
+
+const SSE_HEADERS = {
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Cache-Control': 'no-cache, no-store, no-transform',
+  'X-Accel-Buffering': 'no',
+  'X-Content-Type-Options': 'nosniff',
+} as const;
 
 const FAILED = {
   crashed: 'The search stopped on an internal error.',
@@ -230,27 +239,41 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
       if (!after.success) {
         return refuse(c, 'invalid', 'The last event id is not a non-negative integer.');
       }
+      // The client holds the whole log, `end` included: nothing to stream (an EventSource stops on
+      // a 204 rather than reconnect). `end` is the last row, so "no row after the cursor" is it.
+      const source = tableSource(db, search, own.id);
+      if (source.ended() && source.read(after.data, 1).length === 0) return c.body(null, 204);
       const profileId = profileOf(c);
       const open = streams.get(profileId) ?? 0;
       if (open >= streamsPerProfile) return refuse(c, 'too_many_streams');
+      // HEAD: what the GET would answer, with no stream behind it (Hono runs this handler for a
+      // HEAD and drops the body without cancelling it, so a stream here would never close).
+      if (c.req.method === 'HEAD') return c.body(null, 200, SSE_HEADERS);
+      let counted = false;
+      const release = () => {
+        if (!counted) return;
+        counted = false;
+        const left = (streams.get(profileId) ?? 1) - 1;
+        if (left > 0) streams.set(profileId, left);
+        else streams.delete(profileId);
+      };
+      // The slot is the stream's: taken as it opens, given back if opening throws.
       streams.set(profileId, open + 1);
-      const body = openStream(tableSource(db, search, own.id), {
-        timers,
-        now,
-        afterSeq: after.data,
-        ...(deps.limits ? { limits: deps.limits } : {}),
-        onClose: () => {
-          const left = (streams.get(profileId) ?? 1) - 1;
-          if (left > 0) streams.set(profileId, left);
-          else streams.delete(profileId);
-        },
-      });
-      return c.body(body, 200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, no-transform',
-        'X-Accel-Buffering': 'no',
-        'X-Content-Type-Options': 'nosniff',
-      });
+      counted = true;
+      let body: ReadableStream<Uint8Array>;
+      try {
+        body = openStream(source, {
+          timers,
+          now,
+          afterSeq: after.data,
+          ...(deps.limits ? { limits: deps.limits } : {}),
+          onClose: release,
+        });
+      } catch (error) {
+        release();
+        throw error;
+      }
+      return c.body(body, 200, SSE_HEADERS);
     });
 }
 
