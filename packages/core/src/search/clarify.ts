@@ -103,6 +103,13 @@ export interface ClarifyInput {
   readonly listings: readonly RankListing[];
   /** The ranked result of these listings: the outlier rule's decisions are taken from it. */
   readonly result: SearchResult;
+  /**
+   * Optional (P2-F5): whether a value of the chosen attribute can be offered, as the caller's
+   * refine would take it. `ok`: it can; `value`: this value cannot (too long, a currency or percent
+   * sign, empty); `intent`: no value of this attribute could (its name is refused, or the intent
+   * has no room). Any other answer counts as `intent`. Absent, every value can be offered.
+   */
+  readonly offerable?: (attribute: string, label: string) => 'ok' | 'value' | 'intent';
 }
 
 export interface ClarifyOption {
@@ -138,7 +145,9 @@ export type ClarifyDecision =
         | 'no_open_split'
         | 'spread_under_threshold'
         | 'attribute_names_differ'
-        | 'step_too_large';
+        | 'step_too_large'
+        | 'options_too_long'
+        | 'not_refinable';
     }
   | {
       /**
@@ -260,6 +269,14 @@ function cosmetic(name: string): boolean {
  *   object, listings that are not a list, or a result that is not a ranked result is
  *   `invalid_input`.
  * - It reads only the valid listings `rankResult` placed, found by the same `placement`.
+ * - With `offerable` (P2-F5: one decision over the options that can be offered): the attribute is
+ *   chosen, and its structural checks run, over every value as above (`no_open_split`,
+ *   `attribute_names_differ`, the threshold that makes an attribute a candidate). Then its options
+ *   are asked: any `intent` answer is `not_refinable` (it holds for every value of the attribute);
+ *   else only the `ok` options stay, and fewer than two is `options_too_long`; else the split,
+ *   the spread, its threshold and the step are decided again over those options alone (no split
+ *   left among them is `no_open_split`, a spread under 15% `spread_under_threshold`, a step over 4
+ *   times `step_too_large`). The chip offers exactly those options, and its spread is theirs.
  */
 export function clarifyChip(input: ClarifyInput): ClarifyDecision {
   const unusable = inputProblem(input);
@@ -382,7 +399,33 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
         : 'no_open_split';
     return { ask: false, reason };
   }
-  const named = [...(byAttribute.get(best.attribute)?.values() ?? [])]
+  let chosen = [...(byAttribute.get(best.attribute)?.values() ?? [])];
+  let { lo, hi } = best;
+  const { offerable } = input;
+  if (offerable !== undefined) {
+    const attribute = best.attribute;
+    const answers = chosen.map((g) => offerable(attribute, g.label));
+    if (answers.some((a) => a !== 'ok' && a !== 'value')) {
+      return { ask: false, reason: 'not_refinable' };
+    }
+    chosen = chosen.filter((_, i) => answers[i] === 'ok');
+    if (chosen.length < 2) return { ask: false, reason: 'options_too_long' };
+    const medians = chosen
+      .filter((g) => g.prices.length >= CLARIFY_MIN_GROUP)
+      .map((g) => twiceMedian(g.prices))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const first = medians[0];
+    const last = medians.at(-1);
+    if (medians.length < 2 || first === undefined || last === undefined) {
+      return { ask: false, reason: 'no_open_split' };
+    }
+    if (last <= first || 10_000n * last < BigInt(10_000 + CLARIFY_SPREAD_BP) * first) {
+      return { ask: false, reason: 'spread_under_threshold' };
+    }
+    lo = first;
+    hi = last;
+  }
+  const named = chosen
     .map((g) => ({ g, twice: twiceMedian(g.prices) }))
     .sort((a, b) =>
       a.twice !== b.twice ? (a.twice < b.twice ? -1 : 1) : a.g.key < b.g.key ? -1 : 1,
@@ -402,7 +445,7 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
     chip: {
       attribute: best.attribute,
       options,
-      spreadBp: best.lo === 0n ? null : basisPoints(best.hi - best.lo, best.lo, 'down'),
+      spreadBp: lo === 0n ? null : basisPoints(hi - lo, lo, 'down'),
       default: 'show_all_grouped',
     },
   };

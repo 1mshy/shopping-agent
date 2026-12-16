@@ -1010,7 +1010,12 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       }
     }
     const clarify = clarifyRecord(
-      clarifyChip({ intent: planned, listings: [...listings.values()], result }),
+      clarifyChip({
+        intent: planned,
+        listings: [...listings.values()],
+        result,
+        offerable: offerableIn(planned),
+      }),
       listings,
       log,
       searchRunId,
@@ -1033,15 +1038,36 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
 }
 
 /**
+ * Whether the chip may offer a value (P2-F5): the check the refine route makes, the stored intent
+ * with `{ attribute, value: label }` added as a must-have, parsed as SearchIntent. `value` when
+ * every issue is on the new entry's `value` (too long, a currency or percent sign, empty);
+ * `intent` for any other issue (the entry's attribute name, the list's length, an attribute named
+ * twice), so a label that fails both ways is `intent`.
+ */
+export function offerableIn(intent: SearchIntent) {
+  const at = intent.mustHave.length;
+  return (attribute: string, label: string): 'ok' | 'value' | 'intent' => {
+    const parsed = SearchIntent.safeParse({
+      ...intent,
+      mustHave: [...intent.mustHave, { attribute, value: label }],
+    });
+    if (parsed.success) return 'ok';
+    const onValue = ({ path }: { readonly path: readonly PropertyKey[] }) =>
+      path.length === 3 && path[0] === 'mustHave' && path[1] === at && path[2] === 'value';
+    return parsed.error.issues.every(onValue) ? 'value' : 'intent';
+  };
+}
+
+/**
  * The chip's decision as the stream shows it and the result keeps it (S§5.4): the attribute as the
  * listings state it (the first such name in code-unit order), and per option its value, its offers,
  * its distinct stores and its median (Money, computed by code). A refusal is logged with its code.
  *
  * Nothing is cut (P2-6b fix rounds 1-2): a value is what a refine sends back as a must-have, so a
- * cut one would search for something no store wrote. An option is offered only when
- * `{ attribute: key, value: label }` parses as an entry of SearchIntent's `mustHave` (at most 64
- * characters, no currency or percent sign); a chip left with fewer than two options does not ask
- * (`options_too_long`); a stated attribute name longer than 200 gives way to the next, else the key.
+ * cut one would search for something no store wrote. Which values can be offered is the core's
+ * decision, through `offerableIn` (P2-F5): this filters nothing and offers what the chip holds; the
+ * refine route checks again. A stated attribute name longer than 200 gives way to the next, else
+ * the key.
  */
 export function clarifyRecord(
   decision: ClarifyDecision,
@@ -1056,13 +1082,6 @@ export function clarifyRecord(
     return { ask: false, reason: decision.reason };
   }
   const { chip } = decision;
-  // An option is offered only when a refine can take it: its value as a must-have of the intent,
-  // by the intent's own schema (the one test; the refine route checks again).
-  const mustHave = SearchIntent.shape.mustHave.element;
-  const offered = chip.options.filter(
-    (o) => mustHave.safeParse({ attribute: chip.attribute, value: o.label }).success,
-  );
-  if (offered.length < 2) return { ask: false, reason: 'options_too_long' };
   // The displayed attribute name holds at most 200 (StatedText in packages/shared).
   const whole = (text: string) => text.length <= 200;
   const ids = chip.options.flatMap((o) => o.listingIds);
@@ -1077,7 +1096,7 @@ export function clarifyRecord(
     ask: true,
     attribute: stated?.trim() ?? chip.attribute,
     attributeKey: chip.attribute,
-    options: offered.map((o) => ({
+    options: chip.options.map((o) => ({
       value: o.label,
       offers: o.listingIds.length,
       stores: new Set(o.listingIds.map((id) => listings.get(id)?.storeId ?? -id)).size,

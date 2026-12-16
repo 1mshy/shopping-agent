@@ -15,6 +15,10 @@
 // that the search is not running and that `GET /api/search/:id` has its state. A run this process
 // holds is never closed for waiting, however long it waits.
 //
+// Clocks: every wait here (the idle bound, the stall bound) reads `monotonic`, a clock that never
+// steps, so a wall clock set back or forward neither keeps a dead run's stream open nor drops a
+// client that reads.
+//
 // Pace: a ReadableStream whose queue is counted in bytes; the table is read (a page at a time) only
 // when the queue is under `paceBytes`, so a slow client costs a cursor, not a buffer: at most the
 // pace plus one page is ever queued. A client that takes nothing for `stallMs` while the queue is
@@ -87,13 +91,14 @@ export function openStream(
   source: StreamSource,
   options: {
     readonly timers: Timers;
-    readonly now: () => number;
+    /** A monotonic clock in milliseconds (`performance.now`): the stream's waits read it. */
+    readonly monotonic: () => number;
     readonly afterSeq: number;
     readonly limits?: Partial<StreamLimits>;
     readonly onClose?: () => void;
   },
 ): ReadableStream<Uint8Array> {
-  const { timers, now } = options;
+  const { timers, monotonic: now } = options;
   const limits = { ...STREAM_LIMITS, ...options.limits };
   const encoder = new TextEncoder();
   let cursor = options.afterSeq;

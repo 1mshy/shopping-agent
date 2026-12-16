@@ -101,7 +101,12 @@ export class Log {
 
   open(afterSeq = 0, limits: Partial<StreamLimits> = {}): SseReader {
     return new SseReader(
-      openStream(this.source(), { timers: this.w.timers, now: this.w.clock.now, afterSeq, limits }),
+      openStream(this.source(), {
+        timers: this.w.timers,
+        monotonic: this.w.clock.now,
+        afterSeq,
+        limits,
+      }),
     );
   }
 }

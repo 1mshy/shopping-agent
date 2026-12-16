@@ -56,9 +56,10 @@ describe('a client that takes nothing, on real sockets', () => {
         };
       },
     };
-    // About 10 MB of rows, more than the sockets' buffers hold.
+    // About 32 MB of rows, several times what the sockets' buffers hold (Linux grows a loopback
+    // socket's send and receive buffers to about 6 MB each), so the client's queue fills.
     const log = new Log(w);
-    const pad = 'x'.repeat(10_000);
+    const pad = 'x'.repeat(32_000);
     w.exec('BEGIN');
     for (let seq = 1; seq <= 1_000; seq++) {
       w.db.orm
@@ -77,6 +78,9 @@ describe('a client that takes nothing, on real sockets', () => {
     const app = createSearchRoutes({
       db: w.db,
       search: svc,
+      // The rows are stamped T0, and nobody holds the run: a wall clock at T0, so the open does not
+      // answer 204 for a run nobody has written for 80 s (P2-F5 item 2).
+      now: () => Date.parse(T0),
       limits: { stallMs: 300, heartbeatMs: 100 },
     });
     const s = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }) as Server;

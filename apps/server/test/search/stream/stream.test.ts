@@ -17,7 +17,14 @@ const page = (host: string) => `https://${host}.example.ca/products/widget-pro`;
 const MIN = 60 * SEC;
 
 function routes(w: World, svc: SearchService, limits: Partial<StreamLimits> = {}) {
-  return createSearchRoutes({ db: w.db, search: svc, timers: w.timers, now: w.clock.now, limits });
+  return createSearchRoutes({
+    db: w.db,
+    search: svc,
+    timers: w.timers,
+    now: w.clock.now,
+    monotonic: w.clock.now,
+    limits,
+  });
 }
 
 async function connect(
