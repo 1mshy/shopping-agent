@@ -15,7 +15,19 @@ import type { NewStep } from './store.ts';
  */
 export const PAYLOAD_LIMIT_BYTES = 1024 * 1024;
 
-/** A payload that was over the limit: its size, the limit, and the start of its JSON text. */
+/**
+ * The deepest a step payload may nest (`[[1]]` is 2 deep). A deeper payload is stored as a
+ * `TruncatedPayload` too, decided by a loop before anything recursive reads it (the step's schema,
+ * the scrub, JSON.stringify): a reply whose tool arguments nest some thousands deep would
+ * otherwise exhaust the call stack (the step schema's zod parse did, between 1,000 and 3,000
+ * levels) and cost the run every later step. 128,
+ * not the extractor's 64: a model call's payload holds a reply's tool arguments 6 levels down
+ * (`attempts[i].reply.content[j].arguments`, `request.messages[i].content[j].arguments`), and the
+ * ladder accepts arguments 64 deep, so 64 would cut answers the ladder took whole.
+ */
+export const PAYLOAD_MAX_DEPTH = 128;
+
+/** A payload that was over the size limit, or deeper than PAYLOAD_MAX_DEPTH: its size, the limit, and the start of its JSON text. */
 export interface TruncatedPayload {
   readonly truncated: true;
   /** The UTF-8 size of the payload's JSON text. */
@@ -50,8 +62,13 @@ export function boundPayload(
   }
   if (payload === null) return null;
   const json = JSON.stringify(payload);
+  if (utf8(json) <= limit) return payload;
+  return { ...truncatedPayload(json, limit) };
+}
+
+/** The marker for a payload whose JSON text is `json`: within `limit` bytes as JSON itself. */
+export function truncatedPayload(json: string, limit: number): TruncatedPayload {
   const bytes = utf8(json);
-  if (bytes <= limit) return payload;
   // The head is escaped again inside the marker (quotes, backslashes, control characters), so it
   // is cut until the marker fits.
   let keep = limit - 256;
@@ -62,15 +79,117 @@ export function boundPayload(
       limit,
       head: cutText(json, Math.max(0, keep)),
     };
-    if (utf8(JSON.stringify(marker)) <= limit || keep <= 0) return { ...marker };
+    if (utf8(JSON.stringify(marker)) <= limit || keep <= 0) return marker;
     keep = Math.floor(keep * 0.8);
   }
+}
+
+const isObject = (v: unknown): v is object => typeof v === 'object' && v !== null;
+
+/**
+ * Whether a value nests no deeper than `max` (`[[1]]` is 2 deep; a scalar is 0), checked with a
+ * loop over an explicit stack, never a recursion. The walk ends as soon as a value past `max` is
+ * seen, so a cycle ends it too.
+ */
+export function payloadDepthWithin(value: unknown, max: number = PAYLOAD_MAX_DEPTH): boolean {
+  const stack: [unknown, number][] = [[value, 0]];
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    const [v, depth] = next;
+    if (!isObject(v)) continue;
+    if (depth + 1 > max) return false;
+    for (const child of Object.values(v)) stack.push([child, depth + 1]);
+  }
+  return true;
+}
+
+/** A value as JSON.stringify sees it: after its `toJSON`, called with its key, if it has one. */
+function resolved(value: unknown, key: string): unknown {
+  const toJSON = isObject(value) ? (value as { toJSON?: unknown }).toJSON : undefined;
+  return typeof toJSON === 'function' ? (toJSON as (k: string) => unknown).call(value, key) : value;
+}
+
+/** What JSON.stringify leaves out of an object, and writes as null in an array. */
+const unwritable = (v: unknown) =>
+  v === undefined || typeof v === 'function' || typeof v === 'symbol';
+
+type Emit = { readonly text: string } | { readonly value: unknown } | { readonly leave: object };
+
+/**
+ * JSON.stringify's text of a value, written with a loop over an explicit stack, never a recursion,
+ * so a value of any depth gives its text: what a payload too deep for the recursive readers is
+ * stored as, cut, in its marker. Each string, object keys included, is first passed through
+ * `mapString` (the scrub), so the text is that of the value with its strings mapped. As
+ * JSON.stringify: `toJSON` is called, a property whose value is undefined, a function or a symbol
+ * is left out (null in an array, and at the root), a number that is not finite is null, and a
+ * cycle or a BigInt throws a TypeError.
+ */
+export function jsonText(value: unknown, mapString: (text: string) => string = (t) => t): string {
+  const out: string[] = [];
+  const open = new Set<object>();
+  const stack: Emit[] = [{ value: resolved(value, '') }];
+  for (let task = stack.pop(); task !== undefined; task = stack.pop()) {
+    if ('text' in task) {
+      out.push(task.text);
+      continue;
+    }
+    if ('leave' in task) {
+      open.delete(task.leave);
+      continue;
+    }
+    const v = task.value;
+    if (typeof v === 'string') out.push(JSON.stringify(mapString(v)));
+    else if (typeof v === 'number') out.push(Number.isFinite(v) ? JSON.stringify(v) : 'null');
+    else if (typeof v === 'boolean') out.push(v ? 'true' : 'false');
+    else if (typeof v === 'bigint') throw new TypeError('a payload holds a BigInt');
+    else if (!isObject(v) || typeof v === 'function') out.push('null');
+    else {
+      if (open.has(v)) throw new TypeError('a payload holds a cycle');
+      open.add(v);
+      const next: Emit[] = [];
+      if (Array.isArray(v)) {
+        next.push({ text: '[' });
+        v.forEach((element: unknown, i) => {
+          const child = resolved(element, String(i));
+          if (i > 0) next.push({ text: ',' });
+          next.push(unwritable(child) ? { text: 'null' } : { value: child });
+        });
+        next.push({ text: ']' });
+      } else {
+        next.push({ text: '{' });
+        for (const [k, element] of Object.entries(v)) {
+          const child = resolved(element, k);
+          if (unwritable(child)) continue;
+          const comma = next.length > 1 ? ',' : '';
+          next.push({ text: `${comma}${JSON.stringify(mapString(k))}:` }, { value: child });
+        }
+        next.push({ text: '}' });
+      }
+      next.push({ leave: v });
+      for (let i = next.length - 1; i >= 0; i--) stack.push(next[i] as Emit);
+    }
+  }
+  return out.join('');
 }
 
 function scrubText(text: string, keys: readonly EndpointKey[]): string {
   let out = text;
   for (const key of keys) out = key.scrub(out);
   return out;
+}
+
+/**
+ * A payload nested deeper than PAYLOAD_MAX_DEPTH, as a step stores it: the marker of its JSON text
+ * (written without recursion), every string in it scrubbed of the keys first.
+ */
+export function deepPayload(
+  value: unknown,
+  keys: readonly EndpointKey[],
+  limit: number = PAYLOAD_LIMIT_BYTES,
+): TruncatedPayload {
+  return truncatedPayload(
+    jsonText(value, (t) => scrubText(t, keys)),
+    limit,
+  );
 }
 
 /**

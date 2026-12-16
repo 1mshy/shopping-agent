@@ -209,9 +209,11 @@ describe('a store that cannot get its lock in time', () => {
     await vi.advanceTimersByTimeAsync(1);
     // One try at the run's end, then 30 retries a second apart.
     expect(store.log.filter((l) => l === 'busy:end_run')).toHaveLength(31);
+    // From there the list tries it again on its own every 30 s (fix round on PR 77), one attempt
+    // a pass.
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(store.log.filter((l) => l === 'busy:end_run')).toHaveLength(31);
-    // Not given up (B-1): it waits for the run-records job, and the run is not released.
+    expect(store.log.filter((l) => l === 'busy:end_run')).toHaveLength(33);
+    // Not given up (B-1): it waits on the list, and the run is not released.
     expect(failures).toEqual([]);
     expect(pendingEnds.size).toBe(1);
     expect(store.log.some((l) => l.startsWith('release'))).toBe(false);
@@ -222,7 +224,7 @@ describe('a store that cannot get its lock in time', () => {
     expect(store.inner.getRun(1)?.record.status).toBe('completed');
   });
 
-  it('reports once, releases and stops when more than 8 MiB of payload waits', async () => {
+  it('reports once and queues no further step when more than 8 MiB of payload waits; the run is not released', async () => {
     const big = defineTool({
       definition: {
         name: 'big',
@@ -265,7 +267,7 @@ describe('a store that cannot get its lock in time', () => {
     expect(store.inner.getRun(1)?.steps.map((s) => s.index)).toEqual([0]);
   });
 
-  it('reports once, releases and stops when more than 64 steps wait', async () => {
+  it('reports once and queues no further step when more than 64 steps wait; the run is not released', async () => {
     const store = new BusyStore();
     const failures: RecorderFailure[] = [];
     const recorder = recordRun({
@@ -299,7 +301,7 @@ describe('a store that cannot get its lock in time', () => {
     expect(store.inner.getRun(1)?.record).toMatchObject({ status: 'running', turns: 1 });
   });
 
-  it('fails at once on an error that is not a busy lock', async () => {
+  it('stops the steps at once on a step write error that is not a busy lock', async () => {
     const store = new BusyStore();
     const inner = store.insertStep.bind(store);
     let n = 0;

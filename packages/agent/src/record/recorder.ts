@@ -15,32 +15,48 @@
 // A store never throws into the run. A write that did not get the store's lock in time
 // (RunStoreBusyError) is kept, in order, and tried again with the next event. At most
 // RECORDER_QUEUE_MAX_STEPS steps and RECORDER_QUEUE_MAX_BYTES of their payloads wait (besides the
-// run row and the end).
+// run row and the end). A payload is bounded before it is queued: over PAYLOAD_LIMIT_BYTES, or
+// nested deeper than PAYLOAD_MAX_DEPTH (checked by a loop before anything recursive reads it), it
+// is stored as a truncation marker (payload.ts).
 //
 // Giving up on steps never gives up on the run's own row. A step write that fails with any other
-// error, or a step that would make the queue longer than its bounds, stops the steps: the steps
-// already stored are a consistent prefix of the run, the ones that waited are still written in
-// order (unless the failure was a write's own), and every later step is counted, not stored. The
-// recorder still sees every event, so at the run's end it writes the run row (inserting it then if
-// it was never written) with the run's real status and totals, and the count of steps not stored
-// with the first store error's code (`RunEnd.stepsNotRecorded`), so such a row is recognisable
-// alone. What still waits at the end is tried again every RECORDER_END_RETRY_MS on an unref'd
-// timer, up to RECORDER_END_RETRIES times (30 s), while the store's heartbeat goes on; an end
-// still busy after that goes to a small process-wide list (`PendingRunEnds`, at most
-// RECORDER_PENDING_ENDS_MAX; the steps that waited are given up then), which the hourly
-// run-records job writes before it trims and repairs. Only an end that fails with an error that is
-// not a busy lock, or that a full list drops, is given up: the store is told to let the run go
-// (`release`), and the repair closes it. A total is never a partial sum shown as the run's total:
-// the row ends with the harness's own totals, or the repair sets them to unknown.
+// error, a step that would make the queue longer than its bounds, or an event the recorder cannot
+// turn into a write, stops the steps: the steps already stored are a consistent prefix of the run,
+// the ones that waited are still written in order with every later event (unless the failure was a
+// write's own, which drops them), and every later step is counted, not stored. The recorder still
+// sees every event, so at the run's end it writes the run row (inserting it then if it was never
+// written) with the run's real status and totals, and the count of steps not stored with the first
+// store error's code (`RunEnd.stepsNotRecorded`), so such a row is recognisable alone. What still
+// waits at the end is tried again every RECORDER_END_RETRY_MS on an unref'd timer, up to
+// RECORDER_END_RETRIES times (30 s), while the store's heartbeat goes on; an end still busy after
+// that goes to a small process-wide list (`PendingRunEnds`, at most RECORDER_PENDING_ENDS_MAX; the
+// steps that waited are given up then), which tries its ends itself every PENDING_ENDS_RETRY_MS
+// and which the hourly run-records job writes before it trims and repairs. Only an end that fails
+// with an error that is not a busy lock, or that a full list drops, is given up: the store is told
+// to let the run go (`release`), and the repair closes it. A total is never a partial sum shown as
+// the run's total: the row ends with the harness's own totals, or the repair sets them to unknown.
 //
 // `onStoreError` hears each give-up once: when the steps stop, and when the end is given up (at
 // most two reports for a run). The run goes on.
 import type { EndpointKey, JsonValue } from '@agentic-dasher/llm';
 import type { BudgetKind } from '@agentic-dasher/shared';
 import { NULL_USAGE, runSums } from '../run/budget.ts';
-import type { ModelCallEvent, RunEndedEvent, RunEvent, RunStartedEvent } from '../run/events.ts';
+import type {
+  ModelCallEvent,
+  RunEndedEvent,
+  RunEvent,
+  RunStartedEvent,
+  ToolCallEvent,
+} from '../run/events.ts';
 import { foldRun, type RunIds } from '../run/record.ts';
-import { boundPayload, PAYLOAD_LIMIT_BYTES, scrubStep } from './payload.ts';
+import {
+  boundPayload,
+  deepPayload,
+  PAYLOAD_LIMIT_BYTES,
+  PAYLOAD_MAX_DEPTH,
+  payloadDepthWithin,
+  scrubStep,
+} from './payload.ts';
 import {
   type NewRun,
   type NewStep,
@@ -63,6 +79,8 @@ export const RECORDER_END_RETRY_MS = 1000;
 export const RECORDER_END_RETRIES = 30;
 /** The most run ends a pending list holds; beyond, the oldest is dropped and reported. */
 export const RECORDER_PENDING_ENDS_MAX = 50;
+/** While a pending list holds any end, it tries them again this often on its own. */
+export const PENDING_ENDS_RETRY_MS = 30_000;
 /**
  * The shortest secret a recorder takes. A shorter key is scrubbed only whole and would blank every
  * ordinary word it spells (`the`); the endpoint service refuses such keys on save.
@@ -88,23 +106,44 @@ export interface PendingRunEnd {
   drop(): void;
 }
 
+/** A one-shot timer for a pending list's retries. Node's, unref'd, by default. */
+export interface PendingTimer {
+  /** Calls `fn` once after `ms`; returns the handle `clear` takes. Must not hold the process open. */
+  set(fn: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const UNREF_TIMER: PendingTimer = {
+  set: (fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    (timer as { unref?: () => void }).unref?.();
+    return timer;
+  },
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
 /**
  * Run ends that their recorders could not write within RECORDER_END_RETRIES (the store's lock was
- * held throughout), kept for the run-records job, which writes them (`writeAll`) at the start of
- * every pass, before it trims and repairs. At most `max` wait; adding one more drops the oldest.
- * Process-wide by default (PENDING_RUN_ENDS), so a list outlives the recorders that fill it; it
- * does not outlive the process, and a run whose end it held is then closed by the repair once its
- * lease runs out.
+ * held throughout). While it holds any, the list tries them itself every PENDING_ENDS_RETRY_MS, on
+ * a timer that never holds the process open (none is set while it is empty); the run-records job
+ * also writes them (`writeAll`) at the start of every pass, before it trims and repairs. At most
+ * `max` wait; adding one more drops the oldest. Process-wide by default (PENDING_RUN_ENDS), so a
+ * list outlives the recorders that fill it; it does not outlive the process, and a run whose end
+ * it held is then closed by the repair once its lease runs out.
  */
 export class PendingRunEnds {
   readonly #max: number;
+  readonly #timer: PendingTimer;
   #ends: PendingRunEnd[] = [];
+  /** The retry set, while the list holds any end; null otherwise. */
+  #retry: { readonly handle: unknown } | null = null;
 
-  constructor(max: number = RECORDER_PENDING_ENDS_MAX) {
+  constructor(max: number = RECORDER_PENDING_ENDS_MAX, timer: PendingTimer = UNREF_TIMER) {
     if (!(Number.isSafeInteger(max) && max >= 1)) {
       throw new RangeError(`a pending list holds at least one end, not ${max}`);
     }
     this.#max = max;
+    this.#timer = timer;
   }
 
   get size(): number {
@@ -121,30 +160,57 @@ export class PendingRunEnds {
         // A drop never throws; nothing of it may reach the caller.
       }
     }
+    this.#sync();
   }
 
   /**
-   * Tries every end once, oldest first. `written`: the ends written; `waiting`: those whose store
-   * was still busy, kept in order. An end given up on another error is reported by its recorder
-   * and counted in neither. Never throws.
+   * Tries the ends in order, oldest first, and stops at the first one still waiting: the lock is
+   * the database's, so the ones after it would wait as well, each for its lock wait. `written`: the
+   * ends written; `waiting`: the ends left on the list, in order (the one that waited first). An
+   * end given up on another error is reported by its recorder, taken off, and counted in neither.
+   * Never throws.
    */
   writeAll(): { readonly written: number; readonly waiting: number } {
     const ends = this.#ends;
     this.#ends = [];
-    const waiting: PendingRunEnd[] = [];
     let written = 0;
-    for (const end of ends) {
+    let at = 0;
+    for (; at < ends.length; at++) {
       let state: 'written' | 'waiting' | 'given_up';
       try {
-        state = end.attempt();
+        state = (ends[at] as PendingRunEnd).attempt();
       } catch {
         state = 'given_up';
       }
+      if (state === 'waiting') break;
       if (state === 'written') written += 1;
-      else if (state === 'waiting') waiting.push(end);
     }
-    this.#ends = [...waiting, ...this.#ends];
-    return { written, waiting: waiting.length };
+    this.#ends = [...ends.slice(at), ...this.#ends];
+    this.#sync();
+    return { written, waiting: this.#ends.length };
+  }
+
+  /** One retry set while the list holds any end, none while it is empty. */
+  #sync(): void {
+    if (this.#ends.length > 0 && this.#retry === null) {
+      try {
+        const handle = this.#timer.set(() => {
+          this.#retry = null;
+          this.writeAll();
+        }, PENDING_ENDS_RETRY_MS);
+        this.#retry = { handle };
+      } catch {
+        // No timer: the run-records job still writes the list.
+      }
+    } else if (this.#ends.length === 0 && this.#retry !== null) {
+      const { handle } = this.#retry;
+      this.#retry = null;
+      try {
+        this.#timer.clear(handle);
+      } catch {
+        // A timer that cannot be cleared finds the list empty, and does nothing.
+      }
+    }
   }
 }
 
@@ -229,8 +295,9 @@ export class RunRecorder {
       // Only the length is read.
       const length = key.reveal().length;
       if (length > 0 && length < RECORDER_MIN_SECRET_LENGTH) {
+        // The key's length is not said: it is a fact about the secret.
         throw new RangeError(
-          `a secret to scrub is at least ${RECORDER_MIN_SECRET_LENGTH} characters, not ${length}: a shorter one would blank ordinary words`,
+          `a secret to scrub is at least ${RECORDER_MIN_SECRET_LENGTH} characters: a shorter one would blank ordinary words`,
         );
       }
     }
@@ -257,11 +324,14 @@ export class RunRecorder {
     try {
       this.#take(event);
     } catch (error) {
-      // An event the recorder could not turn into a write: no more steps; the end still.
-      this.#stopSteps(event.type === 'run_started' ? 'insert_run' : 'insert_step', error, true);
+      // An event the recorder could not turn into a write: no further step is queued, and what
+      // waits (the steps before it) is still written; the end still.
+      this.#stopSteps(event.type === 'run_started' ? 'insert_run' : 'insert_step', error, false);
     }
+    // Once the steps have stopped, what waits is still written with every later event: the lock
+    // may free long before the run ends.
     if (this.#ended) this.#flushEnd();
-    else if (this.#stepsOff === null) this.#flush();
+    else this.#flush();
   };
 
   /** Turns an event into the write it calls for, queued. */
@@ -447,12 +517,25 @@ export class RunRecorder {
     return { ...run, ...this.#progressBefore() };
   }
 
-  #step(started: RunStartedEvent, event: RunEvent): NewStep {
-    const [folded] = foldRun([started, event], this.#ids(1)).steps;
+  /**
+   * The step an event ends, scrubbed and bounded. A model call's payload (its request and attempts,
+   * as `foldRun` makes it; a tool step's holds strings only) is checked for depth first, by a loop:
+   * one nested deeper than PAYLOAD_MAX_DEPTH is folded without it and stored as its marker, so
+   * nothing recursive (the step schema, the scrub, JSON.stringify) ever reads it.
+   */
+  #step(started: RunStartedEvent, event: ModelCallEvent | ToolCallEvent): NewStep {
+    const source =
+      event.type === 'model_call' ? { request: event.request, attempts: event.attempts } : null;
+    const deep = source !== null && !payloadDepthWithin(source, PAYLOAD_MAX_DEPTH);
+    const folding: RunEvent =
+      deep && event.type === 'model_call' ? { ...event, request: null, attempts: [] } : event;
+    const [folded] = foldRun([started, folding], this.#ids(1)).steps;
     if (folded === undefined) throw new Error('RunRecorder: the event folded into no step');
     const { id: _id, runId: _run, profileId: _profile, ...step } = folded;
     const clean = scrubStep(step, this.#keys);
-    const payload = boundPayload(clean.payload as JsonValue | null, this.#limit);
+    const payload = deep
+      ? deepPayload(source, this.#keys, this.#limit)
+      : boundPayload(clean.payload as JsonValue | null, this.#limit);
     return { ...clean, payload: payload as NewStep['payload'] };
   }
 

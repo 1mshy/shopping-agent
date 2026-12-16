@@ -29,7 +29,10 @@
 //
 // Nothing here recurses over model-written structure: the depth checks (`depthWithin`,
 // `textDepthWithin`), `literalProblem` and `canonical` are loops over an explicit stack or the
-// text, so no reply, however deep, wide or long, can exhaust the call stack.
+// text, so no reply, however deep, wide or long, can exhaust the call stack. Nothing here is
+// super-linear in the text either: each regular expression matches one character, is anchored, or
+// is bounded (a group of at most 40), and the significant digits are counted by an index scan
+// (test/structured/timing.test.ts reads inputs at the size bound in milliseconds).
 export const EXTRACT_LIMITS = {
   /** Longer text is refused unread. */
   maxChars: 262_144,
@@ -61,6 +64,14 @@ const GROUP = /\[([^[\]{}"':,\r\n]{1,40})\]/g;
 const LETTER = /\p{L}/u;
 const LITERAL_WORD = /^(?:true|false|null|none|nan)$/i;
 
+/**
+ * Whether a group's content may start a JSON number (after JSON whitespace). A group with a letter
+ * and none of `[ ] { } " ' : ,` parses as JSON only as a number in exponent form (`[1e5]`) or as
+ * `true`, `false` or `null` (which LITERAL_WORD already keeps), so only such a group is parsed: the
+ * parse of every other one throws, and on 87,000 groups those throws took 300 ms.
+ */
+const NUMBER_START = /^[ \t]*-?[0-9]/;
+
 /** Whether a bracket group parses as JSON (`[1e5]`, `[0e0]`): then it is never inert. */
 function parses(group: string): boolean {
   try {
@@ -74,7 +85,9 @@ function parses(group: string): boolean {
 /** The text with each inert group (rule R) blanked out, the same length. */
 function maskInert(text: string): string {
   return text.replace(GROUP, (group, inner: string) =>
-    LETTER.test(inner) && !LITERAL_WORD.test(inner.trim()) && !parses(group)
+    LETTER.test(inner) &&
+    !LITERAL_WORD.test(inner.trim()) &&
+    !(NUMBER_START.test(inner) && parses(group))
       ? ' '.repeat(group.length)
       : group,
   );
@@ -93,22 +106,42 @@ export function scanString(text: string, start: number): number {
 const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
 
 /**
+ * The significant digits of a number token (NUMBER): the digits of its mantissa, zeros at either
+ * end not counted. An index scan, linear in the token: a regular expression such as `/0+$/` is
+ * retried from every zero of a run that does not end the text, quadratic (`1` + 250,000 zeros +
+ * `1` took 31 s).
+ */
+function significantDigits(token: string): number {
+  let end = token.length;
+  for (let i = 0; i < token.length; i++) {
+    if (token[i] === 'e' || token[i] === 'E') {
+      end = i;
+      break;
+    }
+  }
+  let start = token[0] === '-' ? 1 : 0;
+  const zero = (i: number) => token[i] === '0' || token[i] === '.';
+  while (start < end && zero(start)) start++;
+  while (end > start && zero(end - 1)) end--;
+  let digits = 0;
+  for (let i = start; i < end; i++) if (token[i] !== '.') digits++;
+  return digits;
+}
+
+/**
  * At most 15 significant digits (zeros at either end of the digits not counted), finite, at most
  * 2^53 - 1 in magnitude (every double beyond it is an integer, and from 2^53 on not every integer
  * is a double: `12345678901234500000` reads as 12345678901234499584), and, if not zero, not below
  * the normal range (an underflow would read as 0 or lose digits).
  */
 function exactNumber(token: string): boolean {
-  const digits = (token.replace('-', '').split(/[eE]/)[0] ?? '')
-    .replace('.', '')
-    .replace(/^0+/, '')
-    .replace(/0+$/, '');
+  const digits = significantDigits(token);
   const n = Math.abs(Number(token));
   return (
-    digits.length <= MAX_SIGNIFICANT &&
+    digits <= MAX_SIGNIFICANT &&
     Number.isFinite(n) &&
     n <= Number.MAX_SAFE_INTEGER &&
-    (digits === '' || n >= MIN_NORMAL)
+    (digits === 0 || n >= MIN_NORMAL)
   );
 }
 

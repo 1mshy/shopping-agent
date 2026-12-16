@@ -15,6 +15,7 @@ import {
   cutText,
   type NewRun,
   type NewStep,
+  PENDING_ENDS_RETRY_MS,
   PendingRunEnds,
   RECORDER_END_RETRIES,
   RECORDER_PENDING_ENDS_MAX,
@@ -223,10 +224,16 @@ describe('B-1: giving up on steps never gives up on the run row', () => {
       runAgent(agentOptions(endpointFor(new FakeAdapter(SCRIPT())), { onEvent: recorder.onEvent })),
     );
     const before = store.log.length;
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync((RECORDER_END_RETRIES + 1) * 1000);
     // Exactly RECORDER_END_RETRIES retries after the try at the run's end, a second apart.
     expect(store.log.slice(before).filter((l) => l.startsWith('busy'))).toHaveLength(
       RECORDER_END_RETRIES,
+    );
+    expect(pending.size).toBe(1);
+    // Then the list's own tries, one every 30 s (fix round on PR 77).
+    await vi.advanceTimersByTimeAsync(PENDING_ENDS_RETRY_MS);
+    expect(store.log.slice(before).filter((l) => l.startsWith('busy'))).toHaveLength(
+      RECORDER_END_RETRIES + 1,
     );
     expect(pending.size).toBe(1);
     expect(store.inner.listRuns().runs).toHaveLength(0);

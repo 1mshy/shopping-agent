@@ -5,9 +5,12 @@
 // many steps; an ended run has the clean run's totals, and either every step and no report, or
 // the steps it stored, a report, and a row that names exactly how many steps it did not store
 // (B-1, the review of PR 71's last round: giving up on steps never gives up on the run row).
+// Each seed has its own pending list, drained by the list's own retries before the checks (the
+// fix round on PR 77): no end is left for the process-wide list.
 import {
   type NewRun,
   type NewStep,
+  PendingRunEnds,
   type RunEnd,
   type RunProgress,
   type RunStore,
@@ -131,10 +134,13 @@ describe('random store failures', () => {
         },
       };
       let reports = 0;
+      // Its own pending list, never the process's: drained below, so no end is left for another test.
+      const pending = new PendingRunEnds();
       const recorder = recordRun({
         store: flaky,
         profileId: 1,
         secrets: [],
+        pendingEnds: pending,
         onStoreError: () => {
           reports += 1;
           if (r() < 0.5) throw new Error('reporter throws');
@@ -147,12 +153,16 @@ describe('random store failures', () => {
             agentOptions(endpointFor(new FakeAdapter(script())), { onEvent: recorder.onEvent }),
           ),
         );
-        // A busy end is retried for up to 30 s.
+        // A busy end is retried for up to 30 s, then waits on the list, which tries it every 30 s.
         await vi.advanceTimersByTimeAsync(31_000);
+        for (let pass = 0; pass < 100 && pending.size > 0; pass++) {
+          await vi.advanceTimersByTimeAsync(30_000);
+        }
       } catch (e) {
         escaped = e;
       }
       if (escaped !== null) problems.push(`seed ${seed}: escaped ${String(escaped)}`);
+      if (pending.size > 0) problems.push(`seed ${seed}: ${pending.size} ends left on the list`);
       if (reports > 2) problems.push(`seed ${seed}: ${reports} reports`);
       if ((recorder.failure !== null) !== reports >= 1) {
         problems.push(`seed ${seed}: failure/report mismatch`);
