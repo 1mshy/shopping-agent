@@ -870,8 +870,10 @@ describe('fix round 1, item 3 (the pipeline side)', () => {
 describe('fix round 1, item 4: verdicts are written in one brief transaction', () => {
   it('a locked database costs one short wait and one log record; the verdicts still count', async () => {
     let other: ReturnType<typeof TempDb.open> | null = null;
-    const exec = (sql: string) =>
-      (other?.orm as unknown as { $client: { exec(s: string): void } }).$client.exec(sql);
+    const exec = (sql: string) => {
+      if (other === null) return;
+      (other.orm as unknown as { $client: { exec(s: string): void } }).$client.exec(sql);
+    };
     const s = setUp([], [], {
       roles: { planner: false },
       onLog: (r) => {
