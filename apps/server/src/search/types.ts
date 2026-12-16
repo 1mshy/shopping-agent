@@ -234,7 +234,8 @@ export interface SearchService {
   recover(): number;
   /**
    * Cancels every run and resolves once no run is live (shutdown); a start meanwhile is refused
-   * `busy`. An end still waiting on the database is tried once more, then left to `recover`.
+   * `busy`. An end still waiting on the database is not retried past its first schedule (about
+   * a minute): it is then left to `recover`.
    */
   stop(): Promise<void>;
 }

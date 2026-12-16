@@ -167,6 +167,40 @@ describe('the backlog of unwritten events is bounded', () => {
     wallVendor: null,
   });
 
+  it('numbers each write after what the database holds, not from a count of its own', () => {
+    w = new World();
+    const id = runRow();
+    const first = createEventLog({
+      db: w.db,
+      searchRunId: id,
+      profileId: DEFAULT_PROFILE_ID,
+      now: w.clock.now,
+      timers: w.timers,
+      log: (r) => w.logs.push(r),
+    });
+    for (let n = 1; n <= 3; n++) first.block(read(n));
+    // A second writer of the same run's log (as after a restart): it follows the three held.
+    const second = createEventLog({
+      db: w.db,
+      searchRunId: id,
+      profileId: DEFAULT_PROFILE_ID,
+      now: w.clock.now,
+      timers: w.timers,
+      log: (r) => w.logs.push(r),
+    });
+    second.block(read(4));
+    first.block(read(5));
+    expect(
+      w.events(id).map((e) => [e.seq, JSON.stringify(e).includes(`h${e.seq}.example`)]),
+    ).toEqual([
+      [1, true],
+      [2, true],
+      [3, true],
+      [4, true],
+      [5, true],
+    ]);
+  });
+
   it('keeps the newest 1,000 events and numbers them after what the database holds', async () => {
     w = new World();
     const id = runRow();
