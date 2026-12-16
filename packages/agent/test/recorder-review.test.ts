@@ -8,6 +8,7 @@ import {
   defineTool,
   type NewRun,
   type NewStep,
+  PendingRunEnds,
   type RecorderFailure,
   type RunEnd,
   type RunProgress,
@@ -187,14 +188,16 @@ describe('a store that cannot get its lock in time', () => {
     expect(store.log.some((l) => l.startsWith('release'))).toBe(false);
   });
 
-  it('reports once and releases the run when the end still cannot be written after 30 s', async () => {
+  it('hands the end to the pending list when it still cannot be written after 30 s', async () => {
     const store = new BusyStore();
     store.busy.set('end_run', 99);
     const failures: RecorderFailure[] = [];
+    const pendingEnds = new PendingRunEnds();
     const recorder = recordRun({
       store,
       profileId: 1,
       secrets: [],
+      pendingEnds,
       onStoreError: (f) => failures.push(f),
     });
     await drive(
@@ -202,15 +205,21 @@ describe('a store that cannot get its lock in time', () => {
     );
     await vi.advanceTimersByTimeAsync(29_999);
     expect(failures).toEqual([]);
+    expect(pendingEnds.size).toBe(0);
     await vi.advanceTimersByTimeAsync(1);
     // One try at the run's end, then 30 retries a second apart.
     expect(store.log.filter((l) => l === 'busy:end_run')).toHaveLength(31);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(failures).toEqual([expect.objectContaining({ operation: 'end_run', runId: 1 })]);
-    expect(failures[0]?.error).toBeInstanceOf(RunStoreBusyError);
-    expect(store.log.at(-1)).toBe('release:1');
+    expect(store.log.filter((l) => l === 'busy:end_run')).toHaveLength(31);
+    // Not given up (B-1): it waits for the run-records job, and the run is not released.
+    expect(failures).toEqual([]);
+    expect(pendingEnds.size).toBe(1);
+    expect(store.log.some((l) => l.startsWith('release'))).toBe(false);
     expect(store.inner.getRun(1)?.record.status).toBe('running');
     expect(store.inner.getRun(1)?.steps).toHaveLength(5);
+    store.busy.set('end_run', 0);
+    expect(pendingEnds.writeAll()).toEqual({ written: 1, waiting: 0 });
+    expect(store.inner.getRun(1)?.record.status).toBe('completed');
   });
 
   it('reports once, releases and stops when more than 8 MiB of payload waits', async () => {
@@ -283,7 +292,8 @@ describe('a store that cannot get its lock in time', () => {
       ),
     );
     expect(failures).toEqual([expect.objectContaining({ operation: 'insert_step', runId: 1 })]);
-    expect(store.log.filter((l) => l.startsWith('release'))).toEqual(['release:1']);
+    // Not released (B-1): the run's own end is still to be written.
+    expect(store.log.filter((l) => l.startsWith('release'))).toEqual([]);
     // A consistent prefix: the run row and step 0 with its totals.
     expect(store.inner.getRun(1)?.steps.map((s) => s.index)).toEqual([0]);
     expect(store.inner.getRun(1)?.record).toMatchObject({ status: 'running', turns: 1 });

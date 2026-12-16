@@ -169,16 +169,24 @@ describe('the recorder', () => {
     expect(result.status).toBe(plain.status);
     expect(result.outcome).toEqual(plain.outcome);
     expect(result.cost).toEqual(plain.cost);
-    // Reported once; the store let the run go; nothing more was written.
+    // Reported once; no step was written after the failure, and the run's own row was still
+    // ended (B-1: giving up on steps never gives up on the run row).
     expect(failures).toHaveLength(1);
     expect(failures[0]).toMatchObject({ operation: 'insert_step', runId: recorder.runId });
     expect(String(failures[0]?.error)).toMatch(/disk full/);
     expect(recorder.failure).toEqual(failures[0]);
-    expect(store.log).toEqual(['insert_run', 'insert_step:0', 'insert_step:1', 'release:1']);
-    // What is stored is a consistent prefix: the steps written, with their totals.
+    expect(store.log).toEqual([
+      'insert_run',
+      'insert_step:0',
+      'insert_step:1',
+      'end_run:completed',
+    ]);
+    // The steps stored are a consistent prefix; the row has the run's real end and totals, and
+    // says how many steps were not stored and why.
     const stored = store.inner.getRun(1);
-    expect(stored?.record).toMatchObject({ status: 'running', turns: 1 });
+    expect(stored?.record).toMatchObject({ status: 'completed', turns: 3, cost: result.cost });
     expect(stored?.steps.map((s) => s.index)).toEqual([0, 1]);
+    expect(stored?.stepsNotRecorded).toEqual({ count: 3, error: 'Error' });
   });
 
   it('reports a store that cannot even start the run, and writes nothing', async () => {
@@ -199,7 +207,11 @@ describe('the recorder', () => {
       ),
     );
     expect(result.outcome.kind).toBe('answer');
-    expect(failures).toEqual([expect.objectContaining({ operation: 'insert_run', runId: null })]);
+    // The run row is tried again at the run's end (B-1); it fails again, and that is reported.
+    expect(failures).toEqual([
+      expect.objectContaining({ operation: 'insert_run', runId: null }),
+      expect.objectContaining({ operation: 'end_run', runId: null }),
+    ]);
     expect(store.log).toEqual([]);
     expect(recorder.runId).toBeNull();
   });
