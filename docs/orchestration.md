@@ -537,6 +537,71 @@ Running log of this session; the units table above stays the source for status. 
 - **Browser walk of that merged tree** (04:04 to 04:07; main with PRs 80 and 82, plus PR 81; a temporary instance on a loopback port, a throwaway password, the add-on on its loopback port; Haiku 5.5 saved for the planner and judge by script, the key printed nowhere). **Held:** the AI model step shows after sign-in; its key field is `type=password`, `autocomplete="new-password"`, with both password-manager attributes and no name, and nothing in local or session storage; "No model yet" passes the step. Settings lists both endpoints with model, test time, context and prices; "Enter the key again" with a made-up key padded with spaces answers "Nothing was changed: the key was refused", the endpoint stays on with its last passing test, the field is emptied and the key is on no part of the page. A search ("Logitech MX Master 3S mouse graphite", CA) completed with the planner's two rewordings shown, 7 rows in two groups, every match by title rules, so the judge was not called and the result says rules only; its run row: 1 turn, 1,854 input and 185 output tokens, $0.000278. **A second search cancelled 2.55 s after its Cancel button appeared: the board ended 53 ms later as "cancelled" and kept the ranked result** (PR 82's fix, in a browser); the server's rows show the cancel request 9 ms before the end and no model step after it (1 turn, $0.000288). The key is not in the server's log nor in clear in the database files; no console error. **Found: every ordinary row says "In a part of the list this screen cannot name (code: ranked)"**: the board has words for the `out_of_stock` and `unpriced` sections and none for `ranked`, the ordinary one. On main since PR 78; I missed it in that PR's two walks and in the end-to-end check of 03:40. Also seen, not acted on: the same store twice in one group with the same title and price (`www.staples.ca`, two listings). The instance was stopped and its data deleted. Model spend of the walk: two searches and two saves with their probes, about $0.0025.
 - **P2-7a-f2 started** (04:05; the board's builder resumed on a new branch `p2/board-followups-2` from main): a row in the `ranked` section shows no section line; the re-read after a cancel's answer becomes a tested pure rule that also reads again whenever the answer carries an ended status (the gap PR 82's reviewer rated low), with five named cases.
 
+### Handoff, 2026-12-16, end of the fifth Phase 2 session (owner: "keep going until 6am")
+
+**To the next orchestrator.** This section is what to do next; the log above it has every finding, ruling and measurement of the session. Read `docs/orchestrator-prompt.md` first if you have not (its environment facts still hold: Node 26 by path, `npx -y pnpm@12.21.0`, the rtk hook, checks judged by exit code, Grep and Glob and any bash `grep` denied to you and to subagents, worktree agents starting from `origin/main`, at most three agents at a time). Two rules were added this session and are in the session's memory: **no PR merges until an independent reviewer has looked at the head that merges**, and a ruling of yours goes to a fixer with named cases to check first and a stop on any that cannot hold.
+
+**State: written at 04:10 EST with two builders still running; the last lines of the log above say how each ended.**
+
+**Merged this session**
+
+| PR | Unit | Merged as | What it is |
+|---|---|---|---|
+| [76](https://github.com/1mshy/shopping-agent/pull/76) | P2-6b | `64641ab` | The search API and its progress stream (replay, resume, cancel, refine) |
+| [77](https://github.com/1mshy/shopping-agent/pull/77) | P2-H1 | `99b25ed` | Hardening of the structured-output ladder and the run recorder |
+| [75](https://github.com/1mshy/shopping-agent/pull/75) | P2-1e | `9efe86e` | The endpoint service: keys encrypted at rest, probe on save, breaker, health job; migration 0013 |
+| [78](https://github.com/1mshy/shopping-agent/pull/78) | P2-7a | `1442530` | The results board |
+| [79](https://github.com/1mshy/shopping-agent/pull/79) | P2-6c | `ddc5fec` | The model steps of the fast search (interpret, batched judge with the verdict cache; the summary off by default). The first model calls through the harness |
+| [80](https://github.com/1mshy/shopping-agent/pull/80) | P2-F5 | `1803324` | Follow-ups of PRs 75 and 76 (the chip decides over what a refine can take; a dead run's stream answers 204; an undrained closed stream is destroyed) |
+| [82](https://github.com/1mshy/shopping-agent/pull/82) | P2-7a-f1 | `8117e88` | Board follow-ups (reads latest-wins, a cancel numbered when sent, giving up on a dead stream) |
+
+**Open**
+
+| PR / branch | Unit | Head | What it still needs |
+|---|---|---|---|
+| [81](https://github.com/1mshy/shopping-agent/pull/81) | P2-7b, the AI model step in the wizard and Settings | `549c05e` | **Only the merge.** Reviewed twice (the second time on this head: "safe to merge as is"), the four checks exit 0 on it merged with main `8117e88` (7,825 tests), two green CI checks, walked in a browser on the merged tree. The session's automated check refused my merge command at 04:00; I did not work around it. `gh pr merge 81 --squash` by the owner, or by you if your session's check allows it. If main has moved under it, merge main in, expect at most `docs/progress.md`, and have a reviewer look at the new head |
+| `p2/depth-bound` | P2-H2, a depth bound at the wire adapters and PR 77's lows | running at 04:10 | Its builder's report; **an independent review** (high risk: what the adapters hand upward; the brief's eight named cases A to H and the recorder's give-up paths); the four checks and CI; then merge. It must be in before P2-8 |
+| `p2/board-followups-2` | P2-7a-f2 | running at 04:10 | Its builder's report; a short independent review; the four checks and CI; a look in a browser that an ordinary row no longer says "cannot name (code: ranked)"; then merge |
+
+**Then, in this order (at most three agents at a time)**
+
+1. **P2-8, chat** (the chat run type with seven tools and a minimal chat view), once P2-H2 is merged. High risk. It is the first unit with tool calls on the default route.
+2. **P2-9a, the live search eval runner** over the gold search set (3 countries, 3 trials, code graders, budget assertions, a spend cap per run). It closes most of the exit gates and measures what this session could only read off single searches. It can run beside P2-8.
+3. **P2-6a3 with P2-F4** (migration **0014**, the next free number: the re-discovery ledger's table, and a link time on `watch_listing` for the sweep's steering window).
+4. Small follow-ups, each a short unit: **P2-7b-f1** (PR 81's lows; start with the model list sending an untrimmed or empty key, and "Enter the key again" no longer sending `enable`), **P2-F6** (the chip's attribute choice; it changes which refusal reason wins, so give it named cases), then P2-9b, P2-F3, P2-G as in the units table.
+5. **Not yet units, seen live this session:** a reader should strip markup from a store's title before it is stored or judged (`Anker <b>737</b> Power Bank`); a shop reached under two hosts is two stores to the search (carried from the fourth session); the same store twice in one group with the same title and price (`www.staples.ca`, 04:05).
+6. **`docs/progress.md` needs one tidy commit** once PR 81 is in (before that it would give PR 81 a conflict): PR 79's three entries sit above the file's title, PR 80's merge left one empty duplicate heading ("Spec edits of the endpoint service's fix rounds (PR 75, open)"), and the P2-F5 entry's title still says "open".
+
+**Decisions I took in the owner's place this session (each is in the log with its reason; the owner may overrule any)**
+
+- **The summary step is off by default** (PR 79). A filter on the model's text cannot hold invariants 1 and 8 (no number from the model; unknown stays unknown), so a search sends one model call for the interpretation, a second only when the rules leave a listing undecided, and no summary unless a caller asks.
+- **The pack quantity is never taken from the model**, and a must-have's digits are compared after Unicode folding; **a person's verdict is applied in code** after the judge, never by it.
+- **The judge is sent only what tiers 1 and 2 leave `unknown`.** In about ten live searches that was one listing in ten searches, then three in one. So the judge's lift cannot be measured as wired: see "Open for the owner".
+- **The chip** decides once, over the options a refine can take, with a three-valued answer per option (`ok`, the value cannot be offered, nothing of this attribute can); `not_refinable` is a new reason.
+- **The stream:** at most 16 per profile; a client that reads nothing for a minute has its connection destroyed; a run nobody holds, with no `end` and nothing written for 80 s, answers 204 at open; waits read a monotonic clock.
+- **The endpoint service:** only a price note is scrubbed in the stored probe record (scrubbing every string redacted the code's own words); the probe's view keeps the code's vocabulary and scrubs the rest.
+- **The wizard's AI model step, once passed, stays passed** (`setup.llmStepDone`), and `llm` in `/api/setup` is true when it is set or a planner or judge endpoint is on. **Questioned by PR 81's second reviewer, and I agree:** "Enter the key again" should not also switch the endpoint on (P2-7b-f1).
+- **The board:** a cancel takes its number when it is sent; giving up on the stream needs five errors and 60 s.
+- **The recorder:** a payload nested deeper than 128 is stored as a marker; the ladder's tool-rung text rule is left as built. **P2-H2's rulings** (one bound at the adapters; a tool call's arguments beyond it kept unparsed; an opaque block beyond it a malformed reply) are mine and unreviewed until its PR is.
+- **Process:** no merge without an independent reviewer on the merging head (after the automated check objected to PR 76's merge on my own read); CI on Linux is part of the merge check (PR 80's socket test passed on macOS and failed there).
+
+**Open for the owner**
+
+- **PR 81's merge** (above).
+- **The ambiguous band.** The judge sees almost nothing, because the title rules decide nearly every listing. Either the rules should leave more undecided (a band of scores sent to the judge), or the "judge lift" gate should be restated. P2-9a can measure both ways; the choice of what the product should do is the owner's.
+- **How far the planner's reading of the query may steer tiers 1 and 2** (it rewrites the product name; the verdict cache's key holds that wording, so two phrasings of one product do not share verdicts), and **a budget in the query** ("under $900") is read by the planner and then not used by anything.
+- Unchanged: SQLite's secure delete; the `optionKey` export; a Tavily or Exa key; a person's check of the 37 held-out `exact` labels; the merged branches still on the remote; the Phase 1 follow-ups.
+
+**Measured this session, by live request**
+
+- **Model calls through the harness, Anthropic `claude-haiku-5-5`:** 7 searches with 16 calls (median $0.000385 a search, the largest $0.0007; 2,507 to 3,900 input tokens; median 18.6 s; the recorded cost equal to a hand calculation on 16 of 16), then 3 on the fixed head (one call a search by default, about $0.00028), one end-to-end search in a browser (11.0 s, the judge deciding 3 listings, $0.000772, verdicts cached), and two in the last walk ($0.000278 and $0.000288, the second cancelled at 2.55 s with no model step after the cancel). Endpoint saves with their probes: about $0.0009 each, six of them. **About $0.02 this session; the phase's total is under $0.04 of the $25 set for it.** Every n here is small; none of it closes a gate.
+- **Rules-only searches through the routes:** 3 (a stream cut and resumed equal to the whole stream; a cancel at 663 ms ending the stream 9 ms later). Board walks in a browser: 4.
+- The key was in no output, log, page or database file in clear, each time it was checked.
+
+**Gates.** The table below has first readings for speed and spend and none is closed but the probe's. Every other gate needs P2-9a.
+
+**Housekeeping.** The add-on's compose project and every temporary instance are removed (the last lines of the log say so once done). Agent worktrees are under `.claude/worktrees/`; reviewers' hold uncommitted `zz-review-*` scratch tests. None is needed to continue. **The usage limit stopped all three agents once this session** (about 01:10 to 02:50): resume each by message with "check your last edit first"; in a timed run, do merges before starting anything new. One flaky test seen once: `packages/sources/test/search/search.test.ts`, "sends at most 4 requests for one run whose searches all time out".
+
 ### Phase 2 exit gates
 
 | Gate (plan P2 exit criteria) | Value | Status | What closes it |
