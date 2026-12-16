@@ -11,7 +11,7 @@
 // - 7: the refusal of a short secret does not state the key's length.
 // - 8: at the run's end, a step write failing with an error that is not a busy lock still goes on
 //   to the end.
-import { EndpointKey, toolCall } from '@agentic-dasher/llm';
+import { EndpointKey, type JsonObject, toolCall } from '@agentic-dasher/llm';
 import { FakeAdapter, fakeReply } from '@agentic-dasher/llm/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -180,8 +180,20 @@ describe('3: a payload nested too deep', () => {
       const store = new SwitchStore();
       const SECRET = 'sk-test-DEEPKEY0123456789';
       const { recorder, failures } = recorderFor(store, [new EndpointKey(SECRET)]);
+      // A parsed call this deep is what no adapter gives since P2-H2 (`toolCall` keeps arguments
+      // deeper than MODEL_VALUE_MAX_DEPTH unparsed); it is built by hand here, so the recorder's
+      // own bound, the second line, is still tested.
+      const raw = `{"text":"${SECRET}","d":${nest(depth)}}`;
+      const deepCall = {
+        type: 'tool_call',
+        id: 'c1',
+        name: 'echo',
+        rawArguments: raw,
+        argumentsParsed: true,
+        arguments: JSON.parse(raw) as JsonObject,
+      } as const;
       const fake = new FakeAdapter([
-        { reply: fakeReply([toolCall('c1', 'echo', `{"text":"${SECRET}","d":${nest(depth)}}`)]) },
+        { reply: fakeReply([deepCall]) },
         { reply: fakeReply('done') },
       ]);
       await drive(runAgent(agentOptions(endpointFor(fake), { onEvent: recorder.onEvent })));
