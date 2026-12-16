@@ -424,8 +424,8 @@ const TRIGGERS = [
 // one on watch.lookup_generation and three on watch_blocked_url. 0010 adds 48 (7 named): 24 on
 // llm_endpoint (5 named), 9 on search_run (2 named), 4 on search_event, 7 on search_query_cache
 // and 4 on search_engine_bucket. 0011 adds one, on run.detail_json; 0012 one, on
-// price_observation.origin.
-const CHECK_COUNT = 247;
+// price_observation.origin; 0013 one, on llm_endpoint.record_meta_json.
+const CHECK_COUNT = 248;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -546,6 +546,8 @@ describe('what only the SQL holds', () => {
         'consecutive_failures',
         'last_failure_at',
         'breaker_open_until',
+        // 0013: what the record cannot say in its columns (S§5.7 "Endpoint service").
+        'record_meta_json',
       ],
       // 0010: what the user typed, the market, and the search's times (S§4.2, S§6).
       search_run: [
