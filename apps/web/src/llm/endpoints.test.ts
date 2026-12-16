@@ -1,0 +1,434 @@
+// The LLM endpoint step and Settings list (S§5.12, S§5.7 "Endpoint service"; P2-7b): the list's
+// rows in words, the form's request bodies, a save's outcome in words, and which wizard step shows.
+import { EndpointProbeFailure, UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
+import { describe, expect, it } from 'vitest';
+import { t } from '../strings.ts';
+import {
+  createBody,
+  type EndpointView,
+  endpointRow,
+  type FormInput,
+  nanosText,
+  probeFailureText,
+  probeSaid,
+  refusalSaid,
+  retryPlan,
+  type SaveResult,
+  saveSaid,
+  stepFor,
+  updateSaid,
+  WIZARD_ROLES,
+  wizardBodies,
+  wizardSummary,
+} from './endpoints.ts';
+
+const KEY = 'sk-made-up-0123456789';
+const NOW = Date.parse('2026-12-16T09:00:00Z');
+const fmt = (iso: string) => `<${iso}>`;
+const word = (m: Readonly<Record<string, string>>, k: string): string => m[k] ?? `missing ${k}`;
+
+function view(over: Partial<EndpointView> = {}): EndpointView {
+  return {
+    id: 3,
+    name: 'Claude for judging',
+    wire: 'anthropic_messages',
+    baseUrl: 'https://api.anthropic.com/v1',
+    model: 'claude-x',
+    role: 'judge',
+    hasKey: true,
+    createdAt: '2026-12-16T08:00:00.000Z',
+    updatedAt: '2026-12-16T08:00:00.000Z',
+    disabledAt: null,
+    capabilities: UNKNOWN_CAPABILITIES,
+    capabilitiesProbedAt: null,
+    prices: null,
+    consecutiveFailures: 0,
+    lastFailureAt: null,
+    breakerOpenUntil: null,
+    keyState: 'set',
+    recordMeta: null,
+    ...over,
+  };
+}
+
+const META = {
+  sources: { contextLength: null, maxOutputTokens: null, prices: null },
+  prices: { incomplete: false, note: null },
+  editedByHand: { capabilities: false, prices: false },
+  lastProbe: null,
+} as const;
+
+const okProbe = {
+  ok: true as const,
+  applied: true,
+  difference: null,
+  prices: { incomplete: false, note: null },
+};
+const failedProbe = (reason: string) => ({ ok: false as const, reason, message: 'm' });
+
+describe('the list row', () => {
+  it('words a switched-on endpoint with a key that was never probed', () => {
+    const row = endpointRow(view(), NOW, fmt);
+    expect(row.name).toBe('Claude for judging');
+    expect(row.role.text).toBe(word(t.llm.role, 'judge'));
+    expect(row.wire.text).toBe(word(t.llm.wire, 'anthropic_messages'));
+    expect(row.model).toBe('claude-x');
+    expect(row.on).toBe(true);
+    expect(row.state).toBe(t.llm.on);
+    expect(row.key).toBe(t.llm.keySet);
+    expect(row.lastProbe.text).toBe(t.llm.neverProbed);
+    expect(row.warnings).toEqual([]);
+    expect(row.prices).toBe(t.llm.pricesUnknown);
+  });
+
+  it('says off, no key, an unreadable key, and an unknown role or wire with its code', () => {
+    expect(endpointRow(view({ disabledAt: view().createdAt }), NOW, fmt).state).toBe(t.llm.off);
+    expect(endpointRow(view({ hasKey: false, keyState: 'none' }), NOW, fmt).key).toBe(
+      t.llm.keyNone,
+    );
+    expect(endpointRow(view({ keyState: 'unreadable' }), NOW, fmt).key).toBe(t.llm.keyUnreadable);
+    const odd = endpointRow(view({ role: 'oracle' as never, wire: 'smoke' as never }), NOW, fmt);
+    expect(odd.role).toEqual({ text: t.llm.roleUnknown, code: 'oracle' });
+    expect(odd.wire).toEqual({ text: t.llm.wireUnknown, code: 'smoke' });
+  });
+
+  it('says an open breaker pauses it and when it is tried again; a closed one says nothing', () => {
+    const open = view({
+      consecutiveFailures: 3,
+      lastFailureAt: '2026-12-16T08:59:00.000Z',
+      breakerOpenUntil: '2026-12-16T09:05:00.000Z',
+    });
+    expect(endpointRow(open, NOW, fmt).warnings).toEqual([
+      t.llm.breakerOpen(3, '<2026-12-16T09:05:00.000Z>'),
+    ]);
+    const past = { ...open, breakerOpenUntil: '2026-12-16T08:59:30.000Z' };
+    expect(endpointRow(past, NOW, fmt).warnings).toEqual([]);
+  });
+
+  it('says incomplete prices leave the spend cap unenforced, with the note as text', () => {
+    const row = endpointRow(
+      view({
+        recordMeta: { ...META, prices: { incomplete: true, note: '<b>tiered</b>' } },
+      }),
+      NOW,
+      fmt,
+    );
+    expect(row.warnings).toEqual([t.llm.pricesIncomplete, t.llm.priceNote('<b>tiered</b>')]);
+  });
+
+  it('words the last probe: passed, or failed with each reason, an unknown one with its code', () => {
+    const at = '2026-12-16T08:30:00.000Z';
+    expect(
+      endpointRow(view({ recordMeta: { ...META, lastProbe: { ok: true, at } } }), NOW, fmt)
+        .lastProbe,
+    ).toEqual({ text: t.llm.lastProbeOk(`<${at}>`), code: null });
+    const failed = endpointRow(
+      view({
+        recordMeta: { ...META, lastProbe: { ok: false, at, reason: 'unauthenticated' } },
+      }),
+      NOW,
+      fmt,
+    );
+    expect(failed.lastProbe).toEqual({
+      text: t.llm.lastProbeFailed(`<${at}>`, word(t.llm.probeFailure, 'unauthenticated')),
+      code: null,
+    });
+  });
+
+  it('shows the stored prices and context size as stored, nano-units shifted, never computed', () => {
+    const row = endpointRow(
+      view({
+        capabilities: { ...UNKNOWN_CAPABILITIES, contextLength: 200000 },
+        prices: {
+          currency: 'USD',
+          standard: {
+            inputNanosPerMTok: 3_000_000_000,
+            outputNanosPerMTok: 15_000_000_000,
+            cacheReadNanosPerMTok: 300_000_000,
+            cacheWriteNanosPerMTok: null,
+          },
+          longPrompt: null,
+        },
+      }),
+      NOW,
+      fmt,
+    );
+    expect(row.prices).toBe(t.llm.prices('USD', t.llm.priceParts('3', '15', '0.3', t.unknown)));
+    expect(row.context).toBe(t.llm.contextSize((200000).toLocaleString()));
+  });
+
+  it('shifts nano-units by text: whole, fractional, tiny and zero', () => {
+    expect(nanosText(3_000_000_000)).toBe('3');
+    expect(nanosText(3_750_000_000)).toBe('3.75');
+    expect(nanosText(1)).toBe('0.000000001');
+    expect(nanosText(0)).toBe('0');
+    expect(nanosText(123_456_789_012_345)).toBe('123456.789012345');
+  });
+});
+
+describe('every probe failure reason has words', () => {
+  it('walks the shared list; an unknown reason falls back with its code', () => {
+    for (const reason of EndpointProbeFailure.options) {
+      const w = probeFailureText(reason);
+      expect(w.code).toBeNull();
+      expect(w.text).toBe(word(t.llm.probeFailure, reason));
+    }
+    expect(probeFailureText('melted')).toEqual({ text: t.llm.probeFailureUnknown, code: 'melted' });
+  });
+});
+
+const openai: FormInput = {
+  wire: 'chat_completions',
+  baseUrl: ' https://openrouter.ai/api/v1 ',
+  model: ' some/model ',
+  role: 'planner',
+};
+const claude: FormInput = {
+  wire: 'anthropic_messages',
+  baseUrl: '',
+  model: 'claude-x',
+  role: 'judge',
+};
+
+describe('the request bodies', () => {
+  it('builds an OpenAI-compatible create with the key only when one was typed', () => {
+    expect(createBody(openai, KEY)).toEqual({
+      name: t.llm.defaultName(word(t.llm.wire, 'chat_completions'), word(t.llm.role, 'planner')),
+      wire: 'chat_completions',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'some/model',
+      role: 'planner',
+      key: KEY,
+    });
+    expect(createBody(openai, '')).not.toHaveProperty('key');
+  });
+
+  it('builds an Anthropic create with no base URL (the server uses the official one)', () => {
+    const body = createBody(claude, KEY);
+    expect(body).not.toHaveProperty('baseUrl');
+    expect(body).toMatchObject({ wire: 'anthropic_messages', model: 'claude-x', key: KEY });
+  });
+
+  it('the wizard saves the chosen model once per role the search uses, planner then judge', () => {
+    expect(WIZARD_ROLES).toEqual(['planner', 'judge']);
+    const bodies = wizardBodies(claude, KEY);
+    expect(bodies.map((b) => b.role)).toEqual(['planner', 'judge']);
+    expect(bodies.every((b) => b.key === KEY && b.model === 'claude-x')).toBe(true);
+  });
+
+  it('a try-again sends only what changed, never a key field when the key input is empty', () => {
+    const row = view({ wire: 'chat_completions', baseUrl: 'https://a.example/v1', model: 'm1' });
+    const form: FormInput = {
+      wire: 'chat_completions',
+      baseUrl: 'https://a.example/v1',
+      model: 'm2',
+      role: 'judge',
+    };
+    expect(retryPlan(row, form, '')).toEqual({
+      kind: 'patch',
+      body: { model: 'm2', enable: true, expectedUpdatedAt: row.updatedAt },
+    });
+    const withKey = retryPlan(row, form, KEY);
+    expect(withKey.kind === 'patch' && withKey.body.key).toBe(KEY);
+  });
+
+  it('a try-again with nothing changed and no key probes again', () => {
+    const row = view();
+    expect(retryPlan(row, claude, '')).toEqual({ kind: 'probe' });
+    expect(retryPlan(row, claude, KEY)).toEqual({
+      kind: 'patch',
+      body: { key: KEY, enable: true, expectedUpdatedAt: row.updatedAt },
+    });
+  });
+});
+
+describe('what a save says', () => {
+  const role = word(t.llm.role, 'judge');
+  it('a create that passed and is on', () => {
+    const said = saveSaid({ endpoint: view(), probe: okProbe });
+    expect(said).toEqual([{ kind: 'ok', text: t.llm.passed(role), code: null }]);
+  });
+
+  it('a create that passed with incomplete prices says the spend cap cannot be enforced', () => {
+    const said = saveSaid({
+      endpoint: view(),
+      probe: { ...okProbe, prices: { incomplete: true, note: 'n' } },
+    });
+    expect(said.map((s) => s.text)).toEqual([t.llm.passed(role), t.llm.pricesIncompleteNow]);
+  });
+
+  it('a create whose probe failed is saved switched off, with its reason', () => {
+    const said = saveSaid({
+      endpoint: view({ disabledAt: view().createdAt }),
+      probe: failedProbe('not_found'),
+    });
+    expect(said).toEqual([
+      {
+        kind: 'error',
+        text: t.llm.failed(role, word(t.llm.probeFailure, 'not_found')),
+        code: null,
+      },
+    ]);
+    const odd = saveSaid({ endpoint: view({ disabledAt: 'x' }), probe: failedProbe('melted') });
+    expect(odd[0]).toEqual({
+      kind: 'error',
+      text: t.llm.failed(role, t.llm.probeFailureUnknown),
+      code: 'melted',
+    });
+  });
+
+  it('an update that answers applied: false says nothing was changed', () => {
+    const said = updateSaid({
+      endpoint: view(),
+      probe: failedProbe('unauthenticated'),
+      applied: false,
+    });
+    expect(said).toEqual([
+      {
+        kind: 'error',
+        text: t.llm.notApplied(word(t.llm.probeFailure, 'unauthenticated')),
+        code: null,
+      },
+    ]);
+  });
+
+  it('an applied update says saved, and switched on when it is', () => {
+    expect(updateSaid({ endpoint: view(), probe: okProbe, applied: true })[0]?.text).toBe(
+      t.llm.updatedOn,
+    );
+    expect(
+      updateSaid({ endpoint: view({ disabledAt: 'x' }), probe: null, applied: true })[0]?.text,
+    ).toBe(t.llm.updated);
+  });
+
+  it('a probe again: filled, kept, or differing in n places', () => {
+    expect(probeSaid({ endpoint: view(), probe: okProbe })[0]?.text).toBe(t.llm.probeFilled);
+    expect(
+      probeSaid({ endpoint: view(), probe: { ...okProbe, applied: false, difference: [] } })[0]
+        ?.text,
+    ).toBe(t.llm.probeKept);
+    const diff = [{ field: 'prices', stored: null, probed: null }];
+    expect(
+      probeSaid({ endpoint: view(), probe: { ...okProbe, applied: false, difference: diff } })[0]
+        ?.text,
+    ).toBe(t.llm.probeDiffers(1));
+    expect(probeSaid({ endpoint: view(), probe: failedProbe('unreachable') })[0]).toEqual({
+      kind: 'error',
+      text: t.llm.probeFailedNow(word(t.llm.probeFailure, 'unreachable')),
+      code: null,
+    });
+  });
+});
+
+describe('a refusal in words', () => {
+  it('a key that is too short (or has a space, quote or backslash), with the server sentence', () => {
+    const said = refusalSaid({
+      status: 400,
+      code: 'invalid',
+      message: 'a key is 8 to…',
+      fields: ['key'],
+    });
+    expect(said.text).toBe(
+      `${word(t.llm.refusal, 'invalid')} ${word(t.llm.field, 'key')} ${t.llm.serverSays('a key is 8 to…')}`,
+    );
+    expect(said.code).toBeNull();
+  });
+
+  it('a key over plain http to a public address names the key field too', () => {
+    const said = refusalSaid({
+      status: 400,
+      code: 'invalid',
+      message: 'use https',
+      fields: ['key'],
+    });
+    expect(said.text).toContain(word(t.llm.field, 'key'));
+    expect(said.text).toContain('use https');
+  });
+
+  it("Anthropic's base URL on the OpenAI-compatible wire names the base URL", () => {
+    const said = refusalSaid({ status: 400, code: 'invalid', message: 'm', fields: ['baseUrl'] });
+    expect(said.text).toContain(word(t.llm.field, 'baseUrl'));
+  });
+
+  it('a refused key on the model list, a role taken, a missing row, the network', () => {
+    expect(
+      refusalSaid({ status: 400, code: 'invalid_credentials', message: 'm', fields: ['key'] }).text,
+    ).toContain(word(t.llm.refusal, 'invalid_credentials'));
+    expect(
+      refusalSaid({ status: 409, code: 'already_set', message: 'm', fields: ['role'] }).text,
+    ).toContain(word(t.llm.refusal, 'already_set'));
+    expect(
+      refusalSaid({ status: 404, code: 'not_found', message: 'm', fields: [] }).text,
+    ).toContain(word(t.llm.refusal, 'not_found'));
+    expect(refusalSaid({ status: 0, code: 'network', message: 'm', fields: undefined }).text).toBe(
+      word(t.llm.refusal, 'network'),
+    );
+  });
+
+  it('the model list that could not be read (502) says try again', () => {
+    expect(refusalSaid({ status: 502, code: 'invalid', message: 'm', fields: [] }).text).toBe(
+      `${t.llm.listUnavailable} ${t.llm.serverSays('m')}`,
+    );
+  });
+
+  it('an unknown code falls back with its code', () => {
+    const said = refusalSaid({ status: 418, code: 'teapot', message: 'm', fields: [] });
+    expect(said).toEqual({ kind: 'error', text: t.llm.refusalUnknown, code: 'teapot' });
+  });
+});
+
+describe('the two-role sequence', () => {
+  const passed = (role: 'planner' | 'judge'): SaveResult => ({
+    endpoint: view({ role }),
+    probe: okProbe,
+  });
+  const failed = (role: 'planner' | 'judge'): SaveResult => ({
+    endpoint: view({ role, disabledAt: 'x' }),
+    probe: failedProbe('unavailable'),
+  });
+
+  it('both pass: the step is passed, nothing missing', () => {
+    const s = wizardSummary([
+      { role: 'planner', result: passed('planner') },
+      { role: 'judge', result: passed('judge') },
+    ]);
+    expect(s.passed).toBe(true);
+    expect(s.missing).toEqual([]);
+    expect(s.said.map((x) => x.text)).toEqual([
+      t.llm.passed(word(t.llm.role, 'planner')),
+      t.llm.passed(word(t.llm.role, 'judge')),
+    ]);
+  });
+
+  it('the first passes and the second fails: passed, and the screen names the role with no model', () => {
+    const s = wizardSummary([
+      { role: 'planner', result: passed('planner') },
+      { role: 'judge', result: failed('judge') },
+    ]);
+    expect(s.passed).toBe(true);
+    expect(s.missing).toEqual(['judge']);
+    expect(s.said.at(-1)?.text).toBe(t.llm.missingRoles(word(t.llm.role, 'judge')));
+    expect(s.toFix.map((e) => e.role)).toEqual(['judge']);
+  });
+
+  it('a refusal on both: not passed, nothing to fix', () => {
+    const refusal = { status: 400, code: 'invalid', message: 'm', fields: ['key'] };
+    const s = wizardSummary([
+      { role: 'planner', refusal },
+      { role: 'judge', refusal },
+    ]);
+    expect(s.passed).toBe(false);
+    expect(s.toFix).toEqual([]);
+    expect(s.said[0]?.text).toBe(
+      t.llm.refusedRole(word(t.llm.role, 'planner'), refusalSaid(refusal).text),
+    );
+  });
+});
+
+describe('which step shows', () => {
+  it('locale first, then the model step until it is passed, then the app', () => {
+    expect(stepFor({ password: true, locale: false, llm: false })).toBe('locale');
+    expect(stepFor({ password: true, locale: true, llm: false })).toBe('llm');
+    expect(stepFor({ password: true, locale: true, llm: true })).toBe('app');
+  });
+});

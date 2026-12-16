@@ -11,7 +11,7 @@
 // And the first-run status, mounted at /api/setup (readable before a password exists, then only
 // with a session: guard.ts OPEN_ROUTES):
 //
-//   GET    /          { password, locale }: which wizard steps are done (S§5.12)
+//   GET    /          { password, locale, llm }: which wizard steps are done (S§5.12)
 import { PutSettingRequest } from '@agentic-dasher/shared';
 import { type Context, Hono } from 'hono';
 import { type AppEnv, apiError, jsonBody } from '../auth/http.ts';
@@ -62,6 +62,10 @@ export const LOCALE_SETTINGS = [
 export interface SetupRoutesDeps {
   readonly passwordSet: () => boolean;
   readonly isSet: (key: SettingKey) => boolean;
+  /** Whether the owner chose "No model yet" (the `setup.llmSkipped` setting). */
+  readonly llmSkipped: () => boolean;
+  /** Whether at least one LLM endpoint is switched on (passed from the composition root). */
+  readonly llmEnabled: () => boolean;
 }
 
 export function createSetupRoutes(deps: SetupRoutesDeps) {
@@ -70,6 +74,7 @@ export function createSetupRoutes(deps: SetupRoutesDeps) {
       {
         password: deps.passwordSet(),
         locale: LOCALE_SETTINGS.every((key) => deps.isSet(key)),
+        llm: deps.llmSkipped() || deps.llmEnabled(),
       },
       200,
     ),

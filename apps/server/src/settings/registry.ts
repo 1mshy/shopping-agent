@@ -132,6 +132,14 @@ export const SETTING_DEFINITIONS = [
     description:
       'Fill a context size, output cap or price an LLM endpoint does not report from models.dev or OpenRouter, never with its key (S§5.7, owner decision 6). On by default.',
   }),
+  defineSetting({
+    key: 'setup.llmSkipped',
+    schema: z.boolean(),
+    default: false,
+    env: 'SETUP_LLM_SKIPPED',
+    description:
+      'The owner chose "No model yet" in the first-run wizard (S§5.12 step 3): searches run on rules only until an LLM endpoint is added in Settings. Off by default.',
+  }),
 ] as const;
 
 export type SettingDefinitions = readonly AnySettingDefinition[];

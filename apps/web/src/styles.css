@@ -430,3 +430,19 @@ h2[tabindex="-1"]:focus {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* LLM endpoints: the wizard's AI model step and Settings → AI models (P2-7b). */
+.llm-form fieldset {
+  border: none;
+  padding: 0;
+  margin: 0 0 0.5rem;
+}
+
+.llm-form label.choice {
+  display: block;
+  margin: 0.3rem 0;
+}
+
+.llm-row > p {
+  overflow-wrap: anywhere;
+}

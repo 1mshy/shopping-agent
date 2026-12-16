@@ -129,6 +129,8 @@ export function createApp(deps: AppDeps) {
         createSetupRoutes({
           passwordSet: () => auth.passwordSet(),
           isSet: (key) => settings.isSet(key),
+          llmSkipped: () => settings.get('setup.llmSkipped'),
+          llmEnabled: () => Object.values(deps.llmHealth?.() ?? {}).some((r) => r.configured),
         }),
       )
       // Protected from here on (and above, except what OPEN_ROUTES lists).

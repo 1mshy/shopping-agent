@@ -18,6 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-16 · The AI model step and Settings → AI models (P2-7b)
+
+- **Spec moved with P2-7b (S§5.12 "First-run wizard"; the unit's decisions, open to the orchestrator and the owner):** `GET /api/setup` gains `llm` (an endpoint switched on, or "No model yet" through the new setting `setup.llmSkipped`); the step saves the chosen model for `planner` then `judge` and is passed when either passes; a failed save is fixed in place (an update of that row) or removed; the key lives only in its password input and is cleared when the request settles; Settings lists, adds, switches, probes again and deletes endpoints. Editing the record and prices by hand has no UI yet.
+
 ### 2026-12-16 · Search results board (P2-7a)
 
 - **Spec moved with P2-7a (S§5.12 "Search results board"; the unit's decisions, open to the orchestrator and the owner):** the Search tab, the board and recent searches are built on the P2-6b API; groups, order, headline and figures are the stored result's, and while a run goes on the listings streamed so far are listed unranked; a row's title, link, read path, tax label and deal verdict come from the stream's blocks, joined by listing id (a reopened search replays its stream); the coverage strip counts the record's entries and adds "timed out"; the client's stream handling (close on `end` or on a message that does not apply, read the run on an error or a close, follow again after a 204 or a 429) is stated; "Dig deeper" is shown disabled, with no cost or time cap, until deep mode exists. The pipeline sends no deal verdict yet (`deal: null`), so no row shows one.

@@ -11,6 +11,7 @@ import {
   SETTING_DEFINITIONS,
   SettingError,
 } from '../../src/settings/index.ts';
+import { createSetupRoutes } from '../../src/settings/routes.ts';
 import {
   call,
   type Harness,
@@ -45,6 +46,7 @@ describe('the registry', () => {
       ['auth.cookieSecure', 'auto', 'AUTH_COOKIE_SECURE', false],
       ['auth.trustProxy', false, 'AUTH_TRUST_PROXY', false],
       ['llm.prefill', true, 'LLM_PREFILL', false],
+      ['setup.llmSkipped', false, 'SETUP_LLM_SKIPPED', false],
     ]);
   });
 
@@ -309,6 +311,7 @@ describe('the settings API', () => {
       ['auth.cookieSecure', 'default', 'auto'],
       ['auth.trustProxy', 'default', false],
       ['llm.prefill', 'default', true],
+      ['setup.llmSkipped', 'default', false],
     ]);
   });
 
@@ -377,13 +380,13 @@ describe('GET /api/setup', () => {
     h = harness({ env: { MARKET_LANGUAGE: 'en-CA' } });
     let res = await call(h.app, '/api/setup');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ password: false, locale: false });
+    expect(await res.json()).toEqual({ password: false, locale: false, llm: false });
 
     const token = await setUp(h);
     // Once the owner exists, only a session reads it.
     expect((await call(h.app, '/api/setup')).status).toBe(401);
     res = await call(h.app, '/api/setup', { cookie: token });
-    expect(await res.json()).toEqual({ password: true, locale: false });
+    expect(await res.json()).toEqual({ password: true, locale: false, llm: false });
 
     for (const [key, value] of [
       ['market.country', 'CA'],
@@ -397,6 +400,34 @@ describe('GET /api/setup', () => {
       expect(put.status).toBe(200);
     }
     res = await call(h.app, '/api/setup', { cookie: token });
-    expect(await res.json()).toEqual({ password: true, locale: true });
+    expect(await res.json()).toEqual({ password: true, locale: true, llm: false });
+
+    // "No model yet" passes the model step; taking it back shows the step again.
+    const skip = await call(h.app, '/api/settings/setup.llmSkipped', {
+      method: 'PUT',
+      cookie: token,
+      body: { value: true },
+    });
+    expect(skip.status).toBe(200);
+    res = await call(h.app, '/api/setup', { cookie: token });
+    expect(await res.json()).toEqual({ password: true, locale: true, llm: true });
+    await call(h.app, '/api/settings/setup.llmSkipped', { method: 'DELETE', cookie: token });
+    res = await call(h.app, '/api/setup', { cookie: token });
+    expect(await res.json()).toEqual({ password: true, locale: true, llm: false });
+  });
+
+  it('passes the model step when an endpoint is switched on, skipped or not', async () => {
+    const status = async (skipped: boolean, enabled: boolean) => {
+      const app = createSetupRoutes({
+        passwordSet: () => true,
+        isSet: () => true,
+        llmSkipped: () => skipped,
+        llmEnabled: () => enabled,
+      });
+      return (await (await app.request('/')).json()) as { llm: boolean };
+    };
+    expect((await status(false, false)).llm).toBe(false);
+    expect((await status(false, true)).llm).toBe(true);
+    expect((await status(true, false)).llm).toBe(true);
   });
 });
