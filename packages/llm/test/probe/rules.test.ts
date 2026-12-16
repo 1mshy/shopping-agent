@@ -126,24 +126,24 @@ describe('flags are measured, never guessed', () => {
     const fetch = routed(() => ({ reject: new TypeError('fetch failed: connect ECONNREFUSED') }));
     const r = await run(fetch);
     expect(r).toMatchObject({ ok: false, reason: 'unreachable' });
-    // Nothing past the first refused request is tried.
-    expect(fetch.seen).toHaveLength(1);
+    // Side doors do not decide (the three of step 1 are asked); nothing past the chat request is.
+    expect(fetch.seen).toHaveLength(4);
+    expect(fetch.seen.at(-1)?.path).toBe('/v1/chat/completions');
   });
 
   it('fails as a whole when the key is refused, and says so', async () => {
-    const fetch = server((req) =>
-      req.method === 'GET'
-        ? json(
-            {
-              error: {
-                message: 'Incorrect API key provided',
-                type: 'invalid_request_error',
-                code: 'invalid_api_key',
-              },
-            },
-            401,
-          )
-        : null,
+    // Every request, side doors included, is answered 401.
+    const fetch = server(() =>
+      json(
+        {
+          error: {
+            message: 'Incorrect API key provided',
+            type: 'invalid_request_error',
+            code: 'invalid_api_key',
+          },
+        },
+        401,
+      ),
     );
     const r = await run(fetch);
     expect(r).toMatchObject({
@@ -151,7 +151,9 @@ describe('flags are measured, never guessed', () => {
       reason: 'unauthenticated',
       message: 'Incorrect API key provided',
     });
-    expect(fetch.seen).toHaveLength(1);
+    // The side doors' 401s do not decide; the chat request's does.
+    expect(fetch.seen).toHaveLength(4);
+    expect(fetch.seen.at(-1)?.path).toBe('/v1/chat/completions');
   });
 
   it('on the Messages wire: no key, and a refused key, end the probe as unauthenticated', async () => {
@@ -404,6 +406,7 @@ describe('bounded', () => {
     expect(fetch.seen).toHaveLength(PROBE_WORST_CASE.chat_completions.requests);
     expect(r.spend.requests).toBe(PROBE_WORST_CASE.chat_completions.requests);
     expect(caps.reduce((a, b) => a + b, 0)).toBe(PROBE_WORST_CASE.chat_completions.outputTokens);
+    expect(r.capabilities.supportsParallelToolCalls).toBe('no');
   });
 
   it('on the Messages wire too, and no request carries a sampling parameter, prefill or budget', async () => {
@@ -455,7 +458,7 @@ describe('bounded', () => {
     const r = await run(fetch, { baseUrl: 'https://api.anthropic.com/v1' });
     expect(r).toMatchObject({
       ok: false,
-      reason: 'refused',
+      reason: 'invalid_base_url',
       message: chatCompletionsBaseUrlProblem('https://api.anthropic.com/v1'),
     });
     expect(fetch.seen).toEqual([]);

@@ -50,7 +50,8 @@ describe('the Messages recordings of Claude Haiku 5.5', () => {
       supportsTools: 'yes',
       requiresToolResultName: 'no',
       supportsForcedToolChoice: 'yes',
-      supportsParallelToolCalls: 'yes',
+      // Asked in step 3 with tool_choice auto, which Haiku answered with one call.
+      supportsParallelToolCalls: 'unknown',
       supportsToolChoiceNone: 'yes',
       supportsJsonSchema: 'yes',
       // No recording holds a strict tool: the step's connection fails and the flag stays unknown.
@@ -105,7 +106,8 @@ describe('the Messages recordings of Claude Haiku 5.5', () => {
       }),
     );
     expect(r.capabilities).toMatchObject({
-      supportsJsonSchema: 'yes',
+      // The recording answered the product-record schema, not the probe's: no recording holds it.
+      supportsJsonSchema: 'unknown',
       reasoningOffSwitch: 'disabled',
       supportsReasoningOff: 'yes',
       effortLevels: null,
@@ -146,9 +148,9 @@ describe("the recordings of Anthropic's OpenAI-compatibility endpoint", () => {
       supportsTools: 'yes',
       requiresToolResultName: 'no',
       supportsForcedToolChoice: 'yes',
-      supportsParallelToolCalls: 'yes',
+      supportsParallelToolCalls: 'unknown',
       supportsToolChoiceNone: 'yes',
-      supportsJsonSchema: 'yes',
+      supportsJsonSchema: 'unknown',
       supportsStrictMode: 'unknown',
       // Refused with a 400: "response_format.type: Input should be 'json_schema'".
       supportsJsonObject: 'no',
@@ -178,7 +180,7 @@ describe("the recordings of Anthropic's OpenAI-compatibility endpoint", () => {
       fetch,
       prefill: false,
     });
-    expect(r).toMatchObject({ ok: false, reason: 'refused' });
+    expect(r).toMatchObject({ ok: false, reason: 'invalid_base_url' });
     expect(fetch.seen).toEqual([]);
     expect(UNKNOWN_CAPABILITIES.supportsStrictMode).toBe('unknown');
   });

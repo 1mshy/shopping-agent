@@ -161,6 +161,10 @@ export function lastUserText(body: { messages?: unknown }): string {
 
 export const MODEL = 'claude-haiku-5-5';
 
+/** Whether a schema is the one the recordings were made with: a product record (brand, model). */
+const recordedSchema = (schema: { required?: unknown } | undefined) =>
+  JSON.stringify(schema?.required) === '["brand","model"]';
+
 const messages = (name: string) => recorded('anthropic', name);
 
 /** Which Messages recording answers a probe request. */
@@ -177,7 +181,13 @@ export function messagesRoute(req: Seen): Reply {
   if (b.tool_choice?.type === 'any') return messages('messages-tool-choice-any-parallel');
   if (b.tool_choice?.type === 'none') return messages('messages-tool-choice-none');
   if (b.tools !== undefined) return messages('messages-tool-auto');
-  if (b.output_config?.format !== undefined) return messages('messages-json-schema');
+  // The recording answered the product-record schema; a request for another schema is a question
+  // it does not answer.
+  if (b.output_config?.format !== undefined) {
+    return recordedSchema(b.output_config.format.schema)
+      ? messages('messages-json-schema')
+      : noRecording('this schema');
+  }
   if (question.startsWith('Count')) return messages('messages-stream-max-tokens');
   if (b.thinking?.type === 'disabled' && question.includes('391'))
     return messages('messages-thinking-disabled');
@@ -194,7 +204,11 @@ export function compatRoute(req: Seen): Reply {
   const question = lastUserText(b);
   const roles = b.messages.map((m: { role: string }) => m.role);
   if (b.response_format?.type === 'json_object') return compat('json-object');
-  if (b.response_format?.type === 'json_schema') return compat('json-schema-strict');
+  if (b.response_format?.type === 'json_schema') {
+    return recordedSchema(b.response_format.json_schema?.schema)
+      ? compat('json-schema-strict')
+      : noRecording('this schema');
+  }
   if (b.tools?.some((t: { function: { strict?: boolean } }) => t.function.strict === true))
     return noRecording('a strict tool');
   if (roles.includes('tool')) return compat('tool-result-followup');
@@ -241,8 +255,13 @@ export interface ChatServer {
   /** Whether `reasoning_effort: "none"` (when taken) switches reasoning off. */
   readonly offSwitch?: 'honoured' | 'ignored';
   readonly refuse?: readonly Refusal[];
-  /** Answers with tool calls whatever `tool_choice` says (a server that ignores it). */
+  /**
+   * Ignores `tool_choice` (`required` and `none` alike): the model calls a tool when the question
+   * asks for a lookup and answers in text when it does not.
+   */
   readonly ignoresToolChoice?: boolean;
+  /** Holds a strict tool's arguments to its schema (an enum value stays in the enum). */
+  readonly enforcesStrict?: boolean;
   readonly usageInStream?: boolean;
   /** Reports `prompt_tokens_details.cached_tokens` on a repeated system prefix. */
   readonly cachedTokens?: boolean;
@@ -307,15 +326,30 @@ export function chatServer(s: ChatServer): (req: Seen) => Reply {
     let calls: { store: string }[] = [];
     let finish = 'stop';
     let out = 3;
-    if (b.response_format !== undefined) {
+    // A forced choice the server honours makes the model call whatever was asked; otherwise (auto,
+    // or a choice the server ignores) it calls only when the question asks for a lookup.
+    const choice = s.ignoresToolChoice ? undefined : b.tool_choice;
+    const invited = /\b(price|cost|sold|tool)\b/i.test(question);
+    const strictTool = tools.some((t) => t.function.strict === true);
+    if (b.response_format?.type === 'json_schema') {
+      // Honoured: exactly the schema's required keys.
+      const keys: string[] = b.response_format.json_schema?.schema?.required ?? [];
+      text = JSON.stringify(Object.fromEntries(keys.map((k) => [k, 'x'])));
+      out = 14;
+    } else if (b.response_format !== undefined) {
+      // json_object: the prompt asks for the product record and names its keys.
       text = '{"brand":"Amazon","model":"Kindle Paperwhite"}';
       out = 14;
     } else if (last?.role === 'tool') {
       text = 'The lookup returned not_found.';
       out = 8;
-    } else if (tools.length > 0 && (b.tool_choice !== 'none' || s.ignoresToolChoice)) {
+    } else if (tools.length > 0 && choice !== 'none' && (choice === 'required' || invited)) {
       const two = question.includes('in parallel') && b.parallel_tool_calls !== false;
-      calls = two ? [{ store: 'Amazon' }, { store: 'Best Buy' }] : [{ store: 'Amazon' }];
+      // A store the question names outside the strict tool's enum is kept unless strict is
+      // enforced, which holds the value to the enum.
+      const asked = /\bWalmart\b/.test(question) ? 'Walmart' : 'Amazon';
+      const one = strictTool && s.enforcesStrict === true ? 'Amazon' : asked;
+      calls = two ? [{ store: 'Amazon' }, { store: 'Best Buy' }] : [{ store: one }];
       finish = 'tool_calls';
       out = 20 * calls.length;
     } else if (question.startsWith('Count from 1 to 200')) {

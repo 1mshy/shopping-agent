@@ -96,6 +96,7 @@ const OPENROUTER: ChatServer = {
   reasoning: 'reasoning',
   offSwitch: 'honoured',
   cachedTokens: true,
+  enforcesStrict: true,
 };
 
 const OPENAI: ChatServer = {
@@ -106,6 +107,7 @@ const OPENAI: ChatServer = {
   reasoning: 'hidden',
   refuse: ['max_tokens', 'reasoning_none'],
   cachedTokens: true,
+  enforcesStrict: true,
 };
 
 describe('synthetic servers (documented reply shapes, not recordings)', () => {
@@ -120,12 +122,13 @@ describe('synthetic servers (documented reply shapes, not recordings)', () => {
       thinkingFormat: 'reasoning',
       supportsTools: 'yes',
       requiresToolResultName: 'no',
-      supportsForcedToolChoice: 'yes',
+      // It ignores tool_choice: the greeting got a text answer, tool_choice none a tool call.
+      supportsForcedToolChoice: 'no',
       supportsParallelToolCalls: 'yes',
-      // It answered tool_choice none with a tool call.
       supportsToolChoiceNone: 'no',
       supportsJsonSchema: 'yes',
-      supportsStrictMode: 'yes',
+      // It ignores strict: the store outside the enum came back.
+      supportsStrictMode: 'no',
       supportsJsonObject: 'yes',
       supportsReasoningOff: 'yes',
       reasoningOffSwitch: 'disabled',

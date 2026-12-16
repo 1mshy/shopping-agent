@@ -1,7 +1,8 @@
 // Step 2's `outputTokensPerSecond` is a measurement or null. A figure stands only over a usable
 // interval: at least 16 output tokens by the provider's own usage, streamed over at least 250 ms
-// from the first content (or reasoning) delta to the end of the stream, on the adapters'
-// monotonic clock (`performance.now()`). The live run that showed the defect reported 96,773.8
+// from the first content (or reasoning) delta to the last one (two deltas at distinct times, so
+// an end held back after the last delta does not count), on the adapters' monotonic clock
+// (`performance.now()`). The live run that showed the defect reported 96,773.8
 // tokens per second for a 16-token reply whose chunks arrived together.
 import { describe, expect, it } from 'vitest';
 import {
@@ -92,7 +93,10 @@ function messagesStream(): { head: string; second: string; tail: string } {
   return { head: first, second: rest.slice(0, cut), tail: rest.slice(cut) };
 }
 
-/** 16 tokens over the scripted 300 ms: 53.3 per second, slower only by the machine's delays. */
+/**
+ * 16 tokens with the last delta 300 ms after the first: 53.3 per second, slower only by the
+ * machine's delays.
+ */
 const PACED_MS = 300;
 const expectPaced = (tps: number | null) => {
   expect(tps).not.toBeNull();
@@ -121,7 +125,7 @@ describe('the rate on the Messages wire', () => {
     const tps = await messagesRate({
       headers: { 'content-type': 'text/event-stream' },
       chunks: [head, second, tail],
-      delaysMs: [0, PACED_MS / 2, PACED_MS / 2],
+      delaysMs: [0, PACED_MS, 0],
     });
     expectPaced(tps);
   });
@@ -142,7 +146,7 @@ describe('the rate on the Chat Completions wire', () => {
     // Chunks: the role and "1 2 3 4 ", then "5 6 7 8 ", then the finish with usage and [DONE].
     const tps = await chatRate({
       ...recorded('anthropic-compat', 'stream-max-tokens'),
-      delaysMs: [0, PACED_MS / 2, PACED_MS / 2],
+      delaysMs: [0, PACED_MS, 0],
     });
     expectPaced(tps);
   });
@@ -156,20 +160,25 @@ describe('the rate on the Chat Completions wire', () => {
 });
 
 describe('the rule, on a reply', () => {
-  /** A reply whose adapter-computed figure is the live run's, to show it is not taken as is. */
+  /**
+   * A reply whose adapter-computed figure is the live run's, to show it is not taken as is, and
+   * whose end comes a second after its last delta, to show the end is not used.
+   */
   const reply = (
     output: number | null,
-    durationMs: number,
+    lastTokenMs: number | undefined,
     firstTokenMs: number | null,
   ): { ok: true; reply: WireReply } => {
     const base = fakeReply('1 2 3 4 5 6 7 8 ');
+    const timing = {
+      durationMs: (lastTokenMs ?? 0) + 1000,
+      firstTokenMs,
+      outputTokensPerSecond: 96_773.8,
+      ...(lastTokenMs === undefined ? {} : { lastTokenMs }),
+    };
     return {
       ok: true,
-      reply: {
-        ...base,
-        usage: { ...base.usage, 'gen_ai.usage.output_tokens': output },
-        timing: { durationMs, firstTokenMs, outputTokensPerSecond: 96_773.8 },
-      },
+      reply: { ...base, usage: { ...base.usage, 'gen_ai.usage.output_tokens': output }, timing },
     };
   };
 
@@ -196,8 +205,9 @@ describe('the rule, on a reply', () => {
     expect(rate(reply(16.5, 5000, 250))).toBeNull();
   });
 
-  it('is null for a reply that was not streamed, and for a failure', () => {
+  it('is null for a reply that was not streamed, with no last delta, and for a failure', () => {
     expect(rate(reply(16, 5000, null))).toBeNull();
+    expect(rate(reply(16, undefined, 250))).toBeNull();
     expect(rate({ ok: false, failure: wireFailure('server_error', { status: 500 }) })).toBeNull();
   });
 });
