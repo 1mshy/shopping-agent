@@ -1,15 +1,3 @@
-### 2026-12-16 · Model steps, fix round 2 (P2-6c, PR 79)
-
-S§5.6 "Model steps": the pack quantity is never taken from the model (prompt `search-interpret-2` asks for null; code nulls it); a must-have's digits are compared after NFKC and by value in any script; what is enforced and what is not is stated, with the planner's steering of matching an open decision. Why: the review of fix round 1 reproduced "iPhone 15" with pack quantity 15 and a fullwidth `４TB` steering tiers 1-2 (the orchestrator's re-ruling).
-
-### 2026-12-16 · Model steps, fix round 1 (P2-6c, PR 79)
-
-S§5.6 "Model steps" rewritten after the live check and the review: the summary step is off by default and not wired (model wording cannot be checked for a false claim); a person's cached verdict is read in code for every listing, with or without a judge; a result is rules only unless a model verdict was applied; judge verdicts are written in one brief transaction; a figure in the planner's intent (pack quantity, a must-have's digits) must stand in the typed text; the judge's identifiers are cut and its cache key takes the variant the judge saw; four limits stated. Why: the review's one high and four mediums, the orchestrator's rulings.
-
-### 2026-12-16 · Model steps of the fast search (P2-6c)
-
-S§5.6 gains a "Model steps" paragraph: one `fast_search` run per search with its budgets (6 turns, 30,000 input tokens, USD 0.03 where prices are in US dollars, 20 s a call, the search's deadline), the roles and effort levels, one judge batch of at most 15 listings a search (§5.4 allows three; the orchestrator's ruling), the verdict cache read first, the summary's placeholders, and every step failing to "absent". Why: the spec left these open, and this unit is the first to send a model call through the harness.
-
 # Progress log
 
 Per phase: what shipped, measured numbers with sample sizes, and deviations from the spec with reasons (plan, cross-cutting tracks). The newest entry goes at the top of its phase.
@@ -30,15 +18,33 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-16 · Results board follow-ups, second round (P2-7a-f2, open)
+### 2026-12-16 · Fifth session ends: the model is in the search, eleven units merged, one waits for its merge
+
+- **Shipped to main** (each PR reviewed independently on the head that merged, the four checks exit 0 on it, CI green on Linux): the search API and progress stream (PR 76), the ladder and recorder hardening (PR 77), the endpoint service with migration 0013 (PR 75), the results board (PR 78) and its two follow-ups (PRs 82, 83), **the model steps of the fast search (PR 79): the first model calls through the harness**, the follow-ups of PRs 75 and 76 (PR 80), one depth bound on model-written values at the wire adapters (PRs 84, 85), and the steering window's start with **migration 0014** (PR 86). Tests: 7,260 at the session's start, 7,934 on main with PR 81 at its end.
+- **Open:** PR 81 (the AI model step in the wizard and Settings), reviewed four times over three fix rounds and ready at `8901dc0`; `docs/orchestration.md` says why it had not merged.
+- **Measured live, Anthropic `claude-haiku-5-5`, small n, no gate closed by it:** a search sends one model call by default and a second only when the rules leave a listing undecided; 7 searches with 16 calls on the first head (median $0.000385 a search, the largest $0.0007; median 18.6 s), then about $0.00028 a search with one call and $0.0008 with two; one search in a browser end to end in 11.0 s with three listings judged and cached; a cancel 2.55 s into a search ended the board 53 ms later with its partial ranked result and no model step after it. The recorded cost equalled a hand calculation on 16 of 16 calls. **About $0.03 of model spend in the session; under $0.05 of the phase's $25 so far.**
+- **Deviations and limits stated in the spec this session:** the summary step is off by default (a filter on the model's text cannot hold invariants 1 and 8); the pack quantity is never taken from the model; the judge sees only what tiers 1 and 2 leave undecided, which was almost nothing in the searches run, so its lift is not measurable as wired; a Chat Completions body nested deeper than 512 is refused.
+- **Found by looking in a browser, not by tests:** every ordinary result row said "In a part of the list this screen cannot name (code: ranked)" from PR 78 until PR 83; a store's title can carry markup (`Anker <b>737</b> Power Bank`), not yet stripped.
+
+### 2026-12-16 · Model steps, fix round 2 (P2-6c, PR 79)
+
+S§5.6 "Model steps": the pack quantity is never taken from the model (prompt `search-interpret-2` asks for null; code nulls it); a must-have's digits are compared after NFKC and by value in any script; what is enforced and what is not is stated, with the planner's steering of matching an open decision. Why: the review of fix round 1 reproduced "iPhone 15" with pack quantity 15 and a fullwidth `４TB` steering tiers 1-2 (the orchestrator's re-ruling).
+
+### 2026-12-16 · Model steps, fix round 1 (P2-6c, PR 79)
+
+S§5.6 "Model steps" rewritten after the live check and the review: the summary step is off by default and not wired (model wording cannot be checked for a false claim); a person's cached verdict is read in code for every listing, with or without a judge; a result is rules only unless a model verdict was applied; judge verdicts are written in one brief transaction; a figure in the planner's intent (pack quantity, a must-have's digits) must stand in the typed text; the judge's identifiers are cut and its cache key takes the variant the judge saw; four limits stated. Why: the review's one high and four mediums, the orchestrator's rulings.
+
+### 2026-12-16 · Model steps of the fast search (P2-6c)
+
+S§5.6 gains a "Model steps" paragraph: one `fast_search` run per search with its budgets (6 turns, 30,000 input tokens, USD 0.03 where prices are in US dollars, 20 s a call, the search's deadline), the roles and effort levels, one judge batch of at most 15 listings a search (§5.4 allows three; the orchestrator's ruling), the verdict cache read first, the summary's placeholders, and every step failing to "absent". Why: the spec left these open, and this unit is the first to send a model call through the harness.
+
+### 2026-12-16 · Results board follow-ups, second round (P2-7a-f2, PR 83, merged `1df662e`)
 
 - **Fixed (the orchestrator's rulings):** a row in the stored result's `ranked` section showed "In a part of the list this screen cannot name (code: ranked)" on every ordinary row (since PR 78); it now has no section line, as a live row has none, while out of stock and unpriced keep their words and any other code keeps the unknown sentence with its code. Whether to read the run again after a cancel answers is a tested function in `search/follow.ts` (`readAfterCancel`): when the cancel was sent unfollowed, when the stream has stopped on `end` or a refused message by then, and now also when the answer says the run has ended (the statuses the board already counts as ended), which closes the gap of a stream stopped just before the click.
 
-### 2026-12-16 · Follow-ups of PRs 75 and 76 (P2-F5, open)
+### 2026-12-16 · Follow-ups of PRs 75 and 76 (P2-F5, PR 80, merged `1803324`)
 
 - **Spec moved with P2-F5 (S§5.6 events paragraph, S§5.7 "Endpoint service"; the orchestrator's rulings, open to the owner):** a closed stream whose response has not finished a minute later has its connection destroyed; the stream's waits read a monotonic clock; a client that takes something between two heartbeats is not dropped; the probe part of a response keeps the code's own words for a figure's source, the failure reason and a difference's field (not the key itself) and scrubs every other string, step names included; the chip decides once, over the options a refine can take (`not_refinable` when none of the attribute's could be, `options_too_long` when fewer than two can, else the spread and step of those); a run nobody here holds, with no `end` and nothing written for 80 s, is a 204 at open.
-
-### 2026-12-16 · Spec edits of the endpoint service's fix rounds (PR 75, open)
 
 ### 2026-12-16 · Search results board (P2-7a)
 
@@ -66,7 +72,7 @@ Merged: PR 76 as `64641ab`, PR 77 as `99b25ed`, PR 75 as `9efe86e`. On PR 75's h
 
 - **Spec moved with PR 75 (S§5.7 "Endpoint service"; the orchestrator's rulings, open to the owner):** a key is 8 to 1,000 characters of visible ASCII without `"` or `\`; a key goes over plain http only to a local name or a loopback, private, link-local or carrier-grade NAT address, judged after URL parsing; the record meta's price note is scrubbed of the key when stored and shown, and hex encodings are a stated limit; removing a key needs no probe and switches the endpoint off until a probe passes; a key cannot be rotated while the server is down; a switch-off sent with a change whose probe fails is kept (a conflict refuses all of it); every write moves `updatedAt` strictly forward; prices are served only from a meta that parses and says they are complete; a connection includes the model, its breaker trial is shared and its health miss count belongs to it; stated limits: the harness can hold the trial up to 120 s, a connection changed and changed back is the same connection, a single-label name takes a key over http.
 
-### 2026-12-16 · A depth bound at the wire adapters; PR 77's lows (P2-H2, open)
+### 2026-12-16 · A depth bound at the wire adapters; PR 77's lows (P2-H2, PR 84, merged `44882b6`)
 
 - **Spec moved with P2-H2 (S§5.7 "Wire adapters", S§4.4 `run`; the orchestrator's rulings, open to the owner):** nothing above the seam holds a model-written value nested deeper than 64 levels (`MODEL_VALUE_MAX_DEPTH` in `packages/llm/src/seam/depth.ts`, the extractor's own `maxDepth`, now that one number): tool arguments deeper keep their text and are not parsed (an invalid call), on both wires, streamed and not; an opaque block deeper fails the reply as `invalid_response`; depth is decided by a string-aware text scan before `JSON.parse`, or by a loop over a value the body already holds parsed. The ladder's miss and the recorder's marker stay as a second line. PR 77's lows: rule R's number groups are decided by a JSON-number expression, no thrown parse; after a queue overflow a later non-lock step error is reported and named in the row; the pending ends list gives up an end after an hour (`PENDING_ENDS_MAX_AGE_MS`) and has a `stop` the runtime's shutdown calls before the database closes.
 
@@ -74,7 +80,7 @@ Merged: PR 76 as `64641ab`, PR 77 as `99b25ed`, PR 75 as `9efe86e`. On PR 75's h
 
 - **Spec moved with PR 76 (S§5.6, S§5.12; the orchestrator's rulings, open to the owner):** a stalled stream is dropped with its queue; a HEAD opens no stream; a cursor at or past the stored `end` is a 204; a stream on a run no process here holds closes after 80 s with no new row; shutdown closes connections still open 2 s after the server stops; at most 8 searches of a profile wait `queued` (one more is 503 `busy`, unsaved); the chip offers only values a refine can take as a must-have (else `options_too_long`) and cuts nothing; a change of language alone is not a `market_changed` for a refine; the stream's two limits (session checked at open only; refine not run live) are stated.
 
-### 2026-12-16 · Lows of PR 84's review (P2-H3, open)
+### 2026-12-16 · Lows of PR 84's review (P2-H3, PR 85, merged `e518e53`)
 
 - **Spec moved with P2-H3 (S§5.7 "Wire adapters"; the orchestrator's ruling, open to the owner):** a Chat Completions body or event nested deeper than 512 levels (`BODY_MAX_DEPTH`) is `invalid_response` before the cost reviver (which recurses) runs, so the cutoff no longer depends on the stack. Also: `textDepthWithin` is tested on wide, shallow values; the Messages reader never stringifies a raw wire value of unknown type into a problem message, and a throw from it stops the event stream; the runtime's `stop()` runs every step whatever an earlier one does and rethrows the first error.
 
