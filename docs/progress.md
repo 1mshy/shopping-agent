@@ -18,6 +18,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-15 · Fourth session ends: three units merged, three open for review
+
+Merged: the search result core's later rounds (PR 73), the capability probe (PR 72) and the search pipeline with migration 0012 (PR 74); their entries are below. Open, each with lint, typecheck, test and build exit 0 on its head and two green CI checks, none reviewed at its current head: the endpoint service with migration 0013 (PR 75, 7,299 tests), the search API and progress stream (PR 76, 7,260 tests), and the hardening of the structured-output ladder and the run recorder (PR 77, 7,327 tests). The handoff and the order to close them are in `docs/orchestration.md`.
+
+- **Measured:** the image with the Anthropic SDK in the server bundle is 95.8 MB pulled and 301.4 MB unpacked (budgets 110 and 320; 95.0 and 297.5 before), idle memory 66.9 MB, start to healthy about 0.3 s (the builder's measurement on PR 75's head; CI's budget check passes). The endpoint service, run live twice against the native API: a model list, a save that probes and enables Claude Haiku 5.5 for the judge role with the same record as the probe's own runs, a model id that does not exist saved switched off as `not_found`; the key in no output and not in clear in the database file. Live model spend this session about $0.006; phase total under $0.02.
+- **Reviewed at last:** the unreviewed last rounds of PRs 69 and 71 (nothing critical or high; a stack overflow on deeply nested tool arguments, and a run that left no row when its store was locked from the start, are fixed in PR 77).
+- **Not measured:** no exit gate but the probe's has a value. No model call has gone through the harness to a real endpoint. No search has run through the HTTP routes.
+- **Spec edits waiting in the open PRs:** S§4.4 (run rows whose steps are incomplete; the scrub's limits), S§5.6 and S§5.12 (the stream's blocks and route, the search API), S§5.7 (the endpoint service; the ladder's tool-rung and number rules).
+
 ### 2026-12-15 · The search pipeline runs, rules only (P2-6a2, PR 74); observations carry an origin (migration 0012)
 
 Merged as `6e3da29`. On the head `42eafbb`: lint, typecheck, test and build exit 0 (7,210 tests in 325 files); two green CI checks; the database is at migration 0012. Three independent reviews and three fix rounds. `apps/server` now runs a search end to end without a model: nothing serves it over HTTP yet (P2-6b) and no model step is injected (P2-6c).
