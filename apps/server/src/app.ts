@@ -18,6 +18,8 @@ import { createGuard } from './auth/guard.ts';
 import { type AppEnv, apiError } from './auth/http.ts';
 import { createAuthRoutes } from './auth/routes.ts';
 import type { AuthService } from './auth/types.ts';
+import type { LlmRoutes } from './llm/routes.ts';
+import type { LlmHealth } from './llm/service.ts';
 import type { NotifyRoutes } from './notify/routes.ts';
 import { createSettingsRoutes, createSetupRoutes } from './settings/routes.ts';
 import type { SettingsService } from './settings/service.ts';
@@ -42,6 +44,8 @@ export interface ProtectedRoutes {
    * /api/refresh, /api/notifications, /api/diagnostics/… (watches/routes.ts, createWatchRoutes).
    */
   readonly watches: WatchRoutes;
+  /** LLM endpoints: /api/llm/… (llm/routes.ts, createLlmRoutes). Absent: those paths are 404. */
+  readonly llm?: LlmRoutes;
 }
 
 export interface AppDeps {
@@ -63,6 +67,8 @@ export interface AppDeps {
   /** Settings (settings/service.ts). */
   settings: SettingsService;
   routes: ProtectedRoutes;
+  /** Per role, whether an endpoint is configured and its breaker open, for health (no names). */
+  llmHealth?: () => LlmHealth;
 }
 
 export function createApp(deps: AppDeps) {
@@ -97,7 +103,8 @@ export function createApp(deps: AppDeps) {
           rungs: [...(deps.rungs ?? [])],
           jobs: [...(deps.jobs?.() ?? [])],
         };
-        return c.json(body, db === 'ok' ? 200 : 503);
+        const llm = deps.llmHealth === undefined ? {} : { llm: deps.llmHealth() };
+        return c.json({ ...body, ...llm }, db === 'ok' ? 200 : 503);
       })
       .route(
         '/auth',
@@ -119,6 +126,7 @@ export function createApp(deps: AppDeps) {
       .route('/settings', createSettingsRoutes(settings))
       .route('/', deps.routes.notify)
       .route('/', deps.routes.watches)
+      .route('/', deps.routes.llm ?? (new Hono<AppEnv>() as unknown as LlmRoutes))
   );
 }
 

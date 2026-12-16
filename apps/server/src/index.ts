@@ -8,6 +8,7 @@ import { createApp } from './app.ts';
 import { type AppEnv, createAuthService, sessionOf } from './auth/index.ts';
 import { loadConfig } from './config.ts';
 import { createDirectoryDiscovery } from './directory/discover.ts';
+import { createLlmRoutes, createLlmService } from './llm/index.ts';
 import { createChannelService, createNotifyRoutes } from './notify/index.ts';
 import { ownerOnlyDir, prepareDatabaseFile } from './ops/files.ts';
 import { AVAILABLE_RUNGS, createRuntime } from './runtime.ts';
@@ -66,6 +67,7 @@ for (const view of settings.list()) {
 const auth = createAuthService({ db, now });
 auth.sweepExpired();
 const channels = createChannelService({ db, secrets, now });
+const llm = createLlmService({ db, secrets, now, env: process.env });
 
 const background = createRuntime({
   deniedNetworks: config.deniedNetworks,
@@ -119,6 +121,7 @@ const api = createApp({
     })),
   auth,
   settings,
+  llmHealth: () => llm.health(),
   routes: {
     notify: createNotifyRoutes({
       channels,
@@ -133,6 +136,7 @@ const api = createApp({
       marketCountry: () => settings.get('market.country') ?? null,
       profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
     }),
+    llm: createLlmRoutes(llm),
   },
 });
 

@@ -18,6 +18,7 @@ import {
   sqlitePlaybookStore,
 } from '@agentic-dasher/fetch';
 import type { Market } from '@agentic-dasher/sources';
+import { LLM_HEALTH_JOB_NAME, llmHealthJob } from './llm/health.ts';
 import { OUTBOX_JOB_NAME, outboxJob } from './notify/index.ts';
 import { BACKUP_JOB_NAME, backupJob } from './ops/backup.ts';
 import { RUN_RECORDS_JOB_NAME, runRecordsJob } from './runs/index.ts';
@@ -76,6 +77,7 @@ export const JOB_NAMES = [
   OUTBOX_JOB_NAME,
   BACKUP_JOB_NAME,
   RUN_RECORDS_JOB_NAME,
+  LLM_HEALTH_JOB_NAME,
 ] as const;
 
 /**
@@ -146,6 +148,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   scheduler.register(outboxJob({ db: options.db, secrets: options.secrets, now, onError }));
   scheduler.register(backupJob({ db: options.db, dir: join(options.dataDir, 'backups'), now }));
   scheduler.register(runRecordsJob({ db: options.db, now }));
+  scheduler.register(llmHealthJob({ db: options.db, secrets: options.secrets, now }));
   for (const job of options.jobs?.({ fetcher }) ?? []) scheduler.register(job);
 
   return {
