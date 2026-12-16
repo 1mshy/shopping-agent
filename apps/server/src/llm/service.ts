@@ -400,8 +400,8 @@ export function createLlmService(deps: LlmServiceDeps) {
         // A failed (or cancelled) probe changes nothing: the endpoint serves as it did.
         if (r !== null && !r.ok)
           return { endpoint: view(id), probe: probeView(r, key, false, null) };
-        const apply = r !== null && r.ok && (connection || !holdsRecord(row));
-        const diff = r !== null && r.ok && !apply ? difference(row, r) : null;
+        const apply = r !== null && (connection || !holdsRecord(row));
+        const diff = r !== null && !apply ? difference(row, r) : null;
         tx(() => {
           unchanged(row);
           const t = bump(row);
@@ -416,11 +416,7 @@ export function createLlmService(deps: LlmServiceDeps) {
               role,
               updatedAt: t,
               disabledAt: on ? null : (row.disabledAt ?? t),
-              ...(r !== null && r.ok
-                ? apply
-                  ? record(r, t)
-                  : { recordMeta: probed(row, r, t) }
-                : {}),
+              ...(r === null ? {} : apply ? record(r, t) : { recordMeta: probed(row, r, t) }),
               ...(newKey
                 ? {
                     authEnc:
