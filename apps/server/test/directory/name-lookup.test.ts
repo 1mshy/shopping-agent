@@ -18,6 +18,7 @@ import {
 import { createDirectoryDiscovery } from '../../src/directory/discover.ts';
 import { createChannelService, createNotifyRoutes } from '../../src/notify/index.ts';
 import { createRuntime, type Runtime } from '../../src/runtime.ts';
+import { createSearchRoutes } from '../../src/search/routes.ts';
 import { createSecretBox } from '../../src/secrets/index.ts';
 import { createSettingsService, userMarket } from '../../src/settings/index.ts';
 import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
@@ -236,6 +237,7 @@ it('looks a pasted name up UCP first, then platform search, then the declared te
         now,
         profileId,
       }),
+      search: createSearchRoutes({ db, search: runtime.search, now, profileId }),
     },
   });
   for (const host of [UCP_HOST, PLATFORM_HOST, DECLARED_HOST]) insertStore(db, { host });

@@ -374,7 +374,7 @@ export const COVERAGE_SOURCE_KINDS = ['catalog', 'web_search', 'store', 'marketp
 export const CoverageSourceKind = z.enum(COVERAGE_SOURCE_KINDS);
 export type CoverageSourceKind = z.infer<typeof CoverageSourceKind>;
 
-/** Progress-stream block types (S§5.6). */
+/** Progress-stream block types (S§5.6); `clarify` is the S§5.4 chip (P2-6b). */
 export const STREAM_BLOCK_TYPES = [
   'plan',
   'store_read',
@@ -382,12 +382,13 @@ export const STREAM_BLOCK_TYPES = [
   'verdict',
   'summary',
   'coverage',
+  'clarify',
 ] as const;
 export const StreamBlockType = z.enum(STREAM_BLOCK_TYPES);
 export type StreamBlockType = z.infer<typeof StreamBlockType>;
 
-/** `store_read` block states (S§5.6). */
-export const STORE_READ_STATES = ['reading', 'priced', 'no_price', 'walled'] as const;
+/** `store_read` block states (S§5.6); `cut`: the deadline or a cancel ended the run first. */
+export const STORE_READ_STATES = ['reading', 'priced', 'no_price', 'walled', 'cut'] as const;
 export const StoreReadState = z.enum(STORE_READ_STATES);
 export type StoreReadState = z.infer<typeof StoreReadState>;
 

@@ -11,6 +11,7 @@ import { createDirectoryDiscovery } from './directory/discover.ts';
 import { createChannelService, createNotifyRoutes } from './notify/index.ts';
 import { ownerOnlyDir, prepareDatabaseFile } from './ops/files.ts';
 import { AVAILABLE_RUNGS, createRuntime } from './runtime.ts';
+import { createSearchRoutes } from './search/routes.ts';
 import { createSecretBox, KEY_FILE_NAME, loadOrCreateKey } from './secrets/index.ts';
 import { createSettingsService, userMarket } from './settings/index.ts';
 import { createWatchRoutes, createWatchService, watchLookupJob } from './watches/index.ts';
@@ -135,6 +136,11 @@ const api = createApp({
       marketCountry: () => settings.get('market.country') ?? null,
       profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
     }),
+    search: createSearchRoutes({
+      db,
+      search: background.search,
+      profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
+    }),
   },
 });
 
@@ -176,6 +182,11 @@ function shutdown(signal: string) {
         db.close();
         process.exit(0);
       });
+      // A connection still open 2 s on (a client that stopped reading, a request that never
+      // finished) is closed, so the database closes before the forced exit.
+      setTimeout(() => {
+        if ('closeAllConnections' in server) server.closeAllConnections();
+      }, 2_000).unref();
     });
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));

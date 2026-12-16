@@ -19,6 +19,7 @@ import { type AppEnv, apiError } from './auth/http.ts';
 import { createAuthRoutes } from './auth/routes.ts';
 import type { AuthService } from './auth/types.ts';
 import type { NotifyRoutes } from './notify/routes.ts';
+import type { SearchRoutes } from './search/routes.ts';
 import { createSettingsRoutes, createSetupRoutes } from './settings/routes.ts';
 import type { SettingsService } from './settings/service.ts';
 import type { WatchRoutes } from './watches/routes.ts';
@@ -42,6 +43,8 @@ export interface ProtectedRoutes {
    * /api/refresh, /api/notifications, /api/diagnostics/… (watches/routes.ts, createWatchRoutes).
    */
   readonly watches: WatchRoutes;
+  /** Searches and their progress stream: /api/search… (search/routes.ts, createSearchRoutes). */
+  readonly search: SearchRoutes;
 }
 
 export interface AppDeps {
@@ -119,6 +122,7 @@ export function createApp(deps: AppDeps) {
       .route('/settings', createSettingsRoutes(settings))
       .route('/', deps.routes.notify)
       .route('/', deps.routes.watches)
+      .route('/', deps.routes.search)
   );
 }
 

@@ -234,9 +234,14 @@ const SPEC: [list: string, schema: string, where: string, values: string[]][] = 
     'STREAM_BLOCK_TYPES',
     'StreamBlockType',
     'S§5.6 progress stream',
-    ['plan', 'store_read', 'candidate', 'verdict', 'summary', 'coverage'],
+    ['plan', 'store_read', 'candidate', 'verdict', 'summary', 'coverage', 'clarify'],
   ],
-  ['STORE_READ_STATES', 'StoreReadState', 'S§5.6', ['reading', 'priced', 'no_price', 'walled']],
+  [
+    'STORE_READ_STATES',
+    'StoreReadState',
+    'S§5.6',
+    ['reading', 'priced', 'no_price', 'walled', 'cut'],
+  ],
   [
     'DEAL_VERDICTS',
     'DealVerdictLabel',

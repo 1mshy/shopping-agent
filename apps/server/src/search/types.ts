@@ -5,6 +5,7 @@ import type { SearchResult } from '@agentic-dasher/core';
 import type { Database } from '@agentic-dasher/db';
 import type { Fetcher } from '@agentic-dasher/fetch';
 import type {
+  ClarifyRecord,
   CoverageRecord,
   MatchRelation,
   PlannerOutput,
@@ -171,13 +172,26 @@ export interface StartRequest {
   /** What the person typed: a product name, a listing URL or a barcode. */
   readonly input: string;
   readonly profileId?: number;
+  /**
+   * A ready intent (P2-6b: the answer to a chip, built by code): the run takes it as is, with no
+   * interpret step, so no model is called for it. It must validate and be in the user's market.
+   */
+  readonly intent?: SearchIntent;
+  /** The run this one refines, kept in `budget_json` as `refines`. */
+  readonly refines?: number;
 }
 
 /**
  * `busy`: the database was locked, or the service is stopping; `storage_failed`: the database
- * refused to save the search for another reason (nothing was saved; nothing was asked).
+ * refused to save the search for another reason (nothing was saved; nothing was asked);
+ * `market_changed`: a ready intent's currency or country is not the user's market now.
  */
-export type StartRefusal = 'invalid_input' | 'market_not_set' | 'busy' | 'storage_failed';
+export type StartRefusal =
+  | 'invalid_input'
+  | 'market_not_set'
+  | 'market_changed'
+  | 'busy'
+  | 'storage_failed';
 
 export type StartResult =
   | { readonly ok: true; readonly searchRunId: number; readonly status: 'queued' | 'running' }
@@ -190,6 +204,8 @@ export type StoredResult =
       readonly result: SearchResult;
       /** True when no judge ran: what tiers 1-2 could not decide is shown unconfirmed. */
       readonly rulesOnly: boolean;
+      /** The S§5.4 chip's decision (P2-6b); absent on a result stored before it. */
+      readonly clarify?: ClarifyRecord;
     }
   /** Cancelled before it started (queued, or in the tick it was started): nothing was asked. */
   | { readonly kind: 'not_started' }
@@ -214,6 +230,14 @@ export interface SearchRunView {
   readonly cancelRequestedAt: string | null;
 }
 
+/** What a stream's listener hears: rows were written to the run's log, or the service stops. */
+export type StreamSignal = 'written' | 'stop';
+export interface StreamSubscription {
+  /** Whether this process writes the run's log (else the stream polls the table). */
+  live(): boolean;
+  unsubscribe(): void;
+}
+
 export interface SearchService {
   /** Saves the run (S§2.9) and starts it, or queues it while `maxSearches` run. Never throws. */
   start(request: StartRequest): StartResult;
@@ -228,6 +252,11 @@ export interface SearchService {
   events(searchRunId: number, afterSeq?: number): StreamEvent[];
   /** Resolves when a run this process started has ended (at once for any other id). */
   settled(searchRunId: number): Promise<void>;
+  /**
+   * P2-6b: calls `listener('written')` after each write of the run's progress log commits (and
+   * when the run leaves this process), and `listener('stop')` once `stop` has ended every run.
+   */
+  subscribe(searchRunId: number, listener: (signal: StreamSignal) => void): StreamSubscription;
   /** At boot: ends `failed` every run a process that died left open. Returns how many. */
   recover(): number;
   /**

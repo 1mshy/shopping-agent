@@ -11,6 +11,7 @@ export * from './matching.ts';
 export * from './money.ts';
 export * from './notification.ts';
 export * from './run.ts';
+export * from './search-api.ts';
 export * from './settings.ts';
 export * from './stream.ts';
 export * from './vocab.ts';
