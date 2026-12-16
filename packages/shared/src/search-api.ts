@@ -69,9 +69,12 @@ export const EventCursor = decimal(15)
   .refine((n) => Number.isSafeInteger(n), 'a safe integer');
 
 /**
- * Why the chip asked nothing; the last two are `clarifyChip`'s refusals (logged).
- * `options_too_long`: fewer than two options have a value of at most 200 characters, and a value
- * is never cut (the server's `clarifyRecord`).
+ * Why the chip asked nothing; the last two are `clarifyChip`'s refusals (logged). The chip decides
+ * over the options a refine can take (P2-F5): `options_too_long`, fewer than two of the chosen
+ * attribute's values can be a must-have of the stored intent (by SearchIntent's must-have schema:
+ * at most 64 characters, no currency or percent sign, not empty), and a value is never cut;
+ * `not_refinable`, no value of it could be one, as the attribute's name is refused as a must-have
+ * or the intent holds no room for another.
  */
 export const CLARIFY_SILENT_REASONS = [
   'no_open_split',
@@ -79,6 +82,7 @@ export const CLARIFY_SILENT_REASONS = [
   'attribute_names_differ',
   'step_too_large',
   'options_too_long',
+  'not_refinable',
   'invalid_intent',
   'invalid_input',
 ] as const;

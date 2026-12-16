@@ -5,8 +5,9 @@
 import { schema } from '@agentic-dasher/db';
 import type { StreamBlock } from '@agentic-dasher/shared';
 import { ClarifyRecord, foldStream, SearchIntent } from '@agentic-dasher/shared';
+import { clarifyChip, type RankListing, rankResult } from '@agentic-dasher/core';
 import { afterEach, describe, expect, it } from 'vitest';
-import { clarifyRecord } from '../../../src/search/pipeline.ts';
+import { clarifyRecord, offerableIn } from '../../../src/search/pipeline.ts';
 import type { SearchLogRecord, StoredResult } from '../../../src/search/types.ts';
 import { hits, SEC, World } from '../harness.ts';
 
@@ -199,61 +200,169 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
       chip: { attribute, options, spreadBp: 2_500, default: 'show_all_grouped' },
     }) as const;
 
-  it('offers only a value a refine can take as a must-have: 64 characters, not 65', () => {
-    const ten = 'a'.repeat(10);
-    const exact = 'b'.repeat(64);
-    const over = 'c'.repeat(65);
+  // P2-F5 item 1: which values the chip may offer is the core's decision, through the server's
+  // `offerableIn` (the refine route's own check); clarifyRecord filters nothing. These three
+  // replace the round-2 tests of clarifyRecord's own filter (64 characters, not 65; fewer than two
+  // left; a white-space label), now stated on the predicate.
+  const intent: SearchIntent = {
+    kind: 'exact',
+    name: 'Widget Pro',
+    brand: null,
+    model: null,
+    mustHave: [],
+    substitutes: [],
+    conditions: ['new'],
+    packQuantity: null,
+    fulfilment: ['delivery', 'pickup'],
+    gtin: null,
+    mpn: null,
+    currency: 'CAD',
+    location: { country: 'CA', postalCode: null },
+    budget: null,
+  };
+
+  it('offerableIn: a value the must-have schema refuses is `value`; 64 characters and a space are ok', () => {
+    const ok = offerableIn(intent);
+    expect(ok('storage', 'b'.repeat(64))).toBe('ok');
+    expect(ok('storage', ' ')).toBe('ok');
+    for (const refused of ['c'.repeat(65), '', '$128', '10%', '1 TB (€ edition)']) {
+      expect(ok('storage', refused), JSON.stringify(refused)).toBe('value');
+    }
+  });
+
+  it('offerableIn: a refused name, a full intent or a name already held is `intent`, whatever the value', () => {
+    const ok = offerableIn(intent);
+    expect(ok('costume_size', 'S')).toBe('intent');
+    // Fails both ways: the name and the value.
+    expect(ok('costume_size', '$5')).toBe('intent');
+    const full = offerableIn({
+      ...intent,
+      mustHave: Array.from({ length: 10 }, (_, i) => ({ attribute: `a${i}`, value: 'x' })),
+    });
+    expect(full('storage', '128 GB')).toBe('intent');
+    const held = offerableIn({ ...intent, mustHave: [{ attribute: 'storage', value: '1' }] });
+    expect(held('storage', '128 GB')).toBe('intent');
+    // Each `ok` is one the refine route's own parse accepts.
+    expect(
+      SearchIntent.safeParse({ ...intent, mustHave: [{ attribute: 'storage', value: ' ' }] })
+        .success,
+    ).toBe(true);
+  });
+
+  it('clarifyRecord offers every option the chip holds: it filters nothing', () => {
     const listings: Listings = new Map([
       [1, listing(1)],
       [2, listing(2)],
-      [3, listing(3)],
     ]);
+    const over = 'c'.repeat(65);
     const record = clarifyRecord(
-      asked([option(ten, 1_000, [1]), option(exact, 1_300, [2]), option(over, 1_600, [3])]),
+      asked([option('128 GB', 1_000, [1]), option(over, 1_600, [2])]),
       listings,
       () => {},
       7,
     );
-    expect(record.ask).toBe(true);
-    if (!record.ask) return;
-    expect(record.options.map((o) => o.value)).toEqual([ten, exact]);
-    expect(ClarifyRecord.safeParse(record).success).toBe(true);
-    // Each value offered is one the refine's intent accepts as a must-have.
-    for (const o of record.options) {
-      const entry = { attribute: record.attributeKey, value: o.value };
-      expect(SearchIntent.shape.mustHave.element.safeParse(entry).success).toBe(true);
-    }
+    expect(record.ask && record.options.map((o) => o.value)).toEqual(['128 GB', over]);
   });
 
-  it('does not ask when fewer than two options are left a refine can take', () => {
-    const listings: Listings = new Map([
-      [1, listing(1)],
-      [2, listing(2)],
-    ]);
-    for (const refused of ['d'.repeat(65), '', '$128']) {
+  describe('the named cases, through the core and the server’s predicate', () => {
+    let next = 1;
+    const rank = (price: number, options: Record<string, string>): RankListing => {
+      const id = next++;
+      return {
+        listingId: id,
+        storeId: 1_000 + id,
+        host: `shop${id}.example.ca`,
+        channel: 'retail',
+        condition: 'new',
+        trustTier: 'known',
+        verdict: { relation: 'exact', decidedBy: 'rules' },
+        options,
+        observation: {
+          id: 5_000 + id,
+          observedAt: '2026-12-08T10:00:00.000Z',
+          currency: 'CAD',
+          effective: price,
+          landed: null,
+          availability: 'in',
+        },
+      };
+    };
+    const two = (price: number, options: Record<string, string>) => [
+      rank(price, options),
+      rank(price, options),
+    ];
+    function stored(rows: readonly RankListing[], at: SearchIntent = intent): ClarifyRecord {
+      const ranked = rankResult({ intent: at, listings: rows });
+      if (!ranked.ok) throw new Error(ranked.refusal.code);
       const record = clarifyRecord(
-        asked([option('128 GB', 1_000, [1]), option(refused, 1_600, [2])]),
-        listings,
+        clarifyChip({
+          intent: at,
+          listings: rows,
+          result: ranked.value,
+          offerable: offerableIn(at),
+        }),
+        new Map(rows.map((l) => [l.listingId, l])),
         () => {},
         7,
       );
-      expect(record, JSON.stringify(refused)).toEqual({ ask: false, reason: 'options_too_long' });
       expect(ClarifyRecord.safeParse(record).success).toBe(true);
+      return record;
     }
-  });
 
-  it('offers a white-space label, which the must-have schema accepts', () => {
-    const listings: Listings = new Map([
-      [1, listing(1)],
-      [2, listing(2)],
-    ]);
-    const record = clarifyRecord(
-      asked([option('128 GB', 1_000, [1]), option(' ', 1_600, [2])]),
-      listings,
-      () => {},
-      7,
-    );
-    expect(record.ask && record.options.map((o) => o.value)).toEqual(['128 GB', ' ']);
+    it('128 GB, 128 GiB and a € edition: no question, spread_under_threshold', () => {
+      const rows = [
+        ...two(1_000, { Storage: '128 GB' }),
+        ...two(1_020, { Storage: '128 GiB' }),
+        ...two(3_000, { Storage: '1 TB (€ edition)' }),
+      ];
+      expect(stored(rows)).toEqual({ ask: false, reason: 'spread_under_threshold' });
+    });
+
+    it('128GB and 256GB beside a € edition: asks over the two, with their spread', () => {
+      const rows = [
+        ...two(1_000, { Storage: '128GB' }),
+        ...two(2_000, { Storage: '256GB' }),
+        ...two(3_000, { Storage: '1 TB (€ edition)' }),
+      ];
+      expect(stored(rows)).toMatchObject({
+        ask: true,
+        attributeKey: 'storage',
+        options: [{ value: '128GB' }, { value: '256GB' }],
+        spreadBp: 10_000,
+      });
+    });
+
+    it('one offerable option of three: options_too_long', () => {
+      const rows = [
+        ...two(1_000, { Storage: '128GB' }),
+        ...two(2_000, { Storage: '1 TB (€)' }),
+        ...two(3_000, { Storage: '2 TB (€)' }),
+      ];
+      expect(stored(rows)).toEqual({ ask: false, reason: 'options_too_long' });
+    });
+
+    it('storage with 1 TB (€) and 2 TB (€) only: options_too_long', () => {
+      const rows = [...two(1_000, { Storage: '1 TB (€)' }), ...two(2_000, { Storage: '2 TB (€)' })];
+      expect(stored(rows)).toEqual({ ask: false, reason: 'options_too_long' });
+    });
+
+    it('costume_size with S and M far apart: not_refinable', () => {
+      const rows = [...two(1_000, { costume_size: 'S' }), ...two(2_000, { costume_size: 'M' })];
+      expect(stored(rows)).toEqual({ ask: false, reason: 'not_refinable' });
+    });
+
+    it('an intent already holding 10 must-haves: not_refinable', () => {
+      const mustHave = Array.from({ length: 10 }, (_, i) => ({ attribute: `a${i}`, value: 'x' }));
+      const full: SearchIntent = { ...intent, mustHave };
+      const stated = Object.fromEntries(mustHave.map((m) => [m.attribute, m.value]));
+      const rows = [
+        ...two(1_000, { ...stated, Storage: '128GB' }),
+        ...two(2_000, { ...stated, Storage: '256GB' }),
+      ];
+      // The same rows with room for one more must-have ask.
+      expect(stored(rows).ask).toBe(true);
+      expect(stored(rows, full)).toEqual({ ask: false, reason: 'not_refinable' });
+    });
   });
 
   it('names the attribute whole: a stated name over 200 characters gives way to the key', () => {
