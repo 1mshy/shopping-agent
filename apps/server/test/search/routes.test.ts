@@ -469,6 +469,18 @@ describe('the search routes (S§5.6, S§5.12)', () => {
       expect(view.refines).toBe(origin);
     });
 
+    it('accepts a refine after a change of language alone: the new run searches under the language set now', async () => {
+      w = new World();
+      const { post } = setup(w.build({ market: () => ({ ...CA, language: 'fr' }) }));
+      const origin = stored(chip);
+      expect(w.run(origin)).toMatchObject({ country: 'CA', currency: 'CAD', language: 'en' });
+      const res = await post(`/search/${origin}/refine`, { attribute: 'Storage', value: '256 GB' });
+      const id = await started(res);
+      expect(w.run(id)).toMatchObject({ country: 'CA', currency: 'CAD', language: 'fr' });
+      await w.finish(id);
+      expect(w.intent(id).mustHave).toEqual([{ attribute: 'storage', value: '256 GB' }]);
+    });
+
     it('accepts only an attribute and a value the chip offered', async () => {
       w = new World();
       const { post } = setup();

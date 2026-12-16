@@ -72,7 +72,7 @@ import {
   type CoverageSource,
   MATCH_RELATIONS,
   type MatchRelation,
-  type SearchIntent,
+  SearchIntent,
   StreamBlock,
   type SummarySegment,
 } from '@agentic-dasher/shared';
@@ -998,11 +998,11 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
  * listings state it (the first such name in code-unit order), and per option its value, its offers,
  * its distinct stores and its median (Money, computed by code). A refusal is logged with its code.
  *
- * Nothing is cut (fix round 1 of P2-6b): a value is what a refine sends back as a must-have, so a
- * cut one would search for something no store wrote. An option whose label is longer than 200
- * (UTF-16 code units, as the schemas count) is not offered; a chip left with
- * fewer than two options does not ask (`options_too_long`); a stated attribute name that long gives
- * way to the next one, else to the key.
+ * Nothing is cut (P2-6b fix rounds 1-2): a value is what a refine sends back as a must-have, so a
+ * cut one would search for something no store wrote. An option is offered only when
+ * `{ attribute: key, value: label }` parses as an entry of SearchIntent's `mustHave` (at most 64
+ * characters, no currency or percent sign); a chip left with fewer than two options does not ask
+ * (`options_too_long`); a stated attribute name longer than 200 gives way to the next, else the key.
  */
 export function clarifyRecord(
   decision: ClarifyDecision,
@@ -1017,10 +1017,15 @@ export function clarifyRecord(
     return { ask: false, reason: decision.reason };
   }
   const { chip } = decision;
-  // The chip's text fields hold at most 200 (StatedText in packages/shared, and RefineSearchBody).
-  const whole = (text: string) => text.length <= 200;
-  const offered = chip.options.filter((o) => whole(o.label));
+  // An option is offered only when a refine can take it: its value as a must-have of the intent,
+  // by the intent's own schema (the one test; the refine route checks again).
+  const mustHave = SearchIntent.shape.mustHave.element;
+  const offered = chip.options.filter(
+    (o) => mustHave.safeParse({ attribute: chip.attribute, value: o.label }).success,
+  );
   if (offered.length < 2) return { ask: false, reason: 'options_too_long' };
+  // The displayed attribute name holds at most 200 (StatedText in packages/shared).
+  const whole = (text: string) => text.length <= 200;
   const ids = chip.options.flatMap((o) => o.listingIds);
   const stated = ids
     .flatMap((id) => Object.keys(listings.get(id)?.options ?? {}))

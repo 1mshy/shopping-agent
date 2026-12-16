@@ -3,8 +3,8 @@
 // coverage block and is kept in the stored result; a refined search runs a ready intent with no
 // interpret step.
 import { schema } from '@agentic-dasher/db';
-import type { SearchIntent, StreamBlock } from '@agentic-dasher/shared';
-import { ClarifyRecord, foldStream } from '@agentic-dasher/shared';
+import type { StreamBlock } from '@agentic-dasher/shared';
+import { ClarifyRecord, foldStream, SearchIntent } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clarifyRecord } from '../../../src/search/pipeline.ts';
 import type { SearchLogRecord, StoredResult } from '../../../src/search/types.ts';
@@ -199,10 +199,10 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
       chip: { attribute, options, spreadBp: 2_500, default: 'show_all_grouped' },
     }) as const;
 
-  it('offers a value only whole: a label over 200 characters is not offered', () => {
+  it('offers only a value a refine can take as a must-have: 64 characters, not 65', () => {
     const ten = 'a'.repeat(10);
-    const exact = 'b'.repeat(200);
-    const over = 'c'.repeat(201);
+    const exact = 'b'.repeat(64);
+    const over = 'c'.repeat(65);
     const listings: Listings = new Map([
       [1, listing(1)],
       [2, listing(2)],
@@ -218,21 +218,42 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
     if (!record.ask) return;
     expect(record.options.map((o) => o.value)).toEqual([ten, exact]);
     expect(ClarifyRecord.safeParse(record).success).toBe(true);
+    // Each value offered is one the refine's intent accepts as a must-have.
+    for (const o of record.options) {
+      const entry = { attribute: record.attributeKey, value: o.value };
+      expect(SearchIntent.shape.mustHave.element.safeParse(entry).success).toBe(true);
+    }
   });
 
-  it('does not ask when fewer than two options are left whole', () => {
+  it('does not ask when fewer than two options are left a refine can take', () => {
+    const listings: Listings = new Map([
+      [1, listing(1)],
+      [2, listing(2)],
+    ]);
+    for (const refused of ['d'.repeat(65), '', '$128']) {
+      const record = clarifyRecord(
+        asked([option('128 GB', 1_000, [1]), option(refused, 1_600, [2])]),
+        listings,
+        () => {},
+        7,
+      );
+      expect(record, JSON.stringify(refused)).toEqual({ ask: false, reason: 'options_too_long' });
+      expect(ClarifyRecord.safeParse(record).success).toBe(true);
+    }
+  });
+
+  it('offers a white-space label, which the must-have schema accepts', () => {
     const listings: Listings = new Map([
       [1, listing(1)],
       [2, listing(2)],
     ]);
     const record = clarifyRecord(
-      asked([option('128 GB', 1_000, [1]), option('d'.repeat(201), 1_600, [2])]),
+      asked([option('128 GB', 1_000, [1]), option(' ', 1_600, [2])]),
       listings,
       () => {},
       7,
     );
-    expect(record).toEqual({ ask: false, reason: 'options_too_long' });
-    expect(ClarifyRecord.safeParse(record).success).toBe(true);
+    expect(record.ask && record.options.map((o) => o.value)).toEqual(['128 GB', ' ']);
   });
 
   it('names the attribute whole: a stated name over 200 characters gives way to the key', () => {
