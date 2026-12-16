@@ -44,6 +44,7 @@ describe('the registry', () => {
       ['fetch.robots', 'ignore', 'FETCH_ROBOTS', false],
       ['auth.cookieSecure', 'auto', 'AUTH_COOKIE_SECURE', false],
       ['auth.trustProxy', false, 'AUTH_TRUST_PROXY', false],
+      ['llm.prefill', true, 'LLM_PREFILL', false],
     ]);
   });
 
@@ -307,6 +308,7 @@ describe('the settings API', () => {
       ['fetch.robots', 'env', 'report'],
       ['auth.cookieSecure', 'default', 'auto'],
       ['auth.trustProxy', 'default', false],
+      ['llm.prefill', 'default', true],
     ]);
   });
 

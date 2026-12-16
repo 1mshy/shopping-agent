@@ -112,6 +112,7 @@ export interface RigOptions {
 }
 
 export interface Rig {
+  readonly settings: ReturnType<typeof createSettingsService>;
   readonly temp: TempDb;
   readonly db: Database;
   readonly clock: Clock;
@@ -146,7 +147,7 @@ export function rig(options: RigOptions = {}): Rig {
     db,
     secrets,
     now: clock.now,
-    env: options.env ?? {},
+    prefill: () => settings.get('llm.prefill'),
     fetch,
     prefillFetch,
     log: (line) => logs.push(line),
@@ -177,6 +178,7 @@ export function rig(options: RigOptions = {}): Rig {
     },
   });
   return Object.assign(r, {
+    settings,
     temp,
     db,
     clock,

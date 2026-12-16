@@ -34,15 +34,23 @@ function context(): JobContext {
   };
 }
 
-/** One run of the job, as a fresh job each time (a restart between runs changes nothing). */
+/**
+ * One run of the job. The job of a process is kept per rig (and per secrets box), since it counts
+ * failed free requests in memory; a new rig over the same database is a restart.
+ */
+const jobs = new WeakMap<object, ReturnType<typeof llmHealthJob>>();
 async function check(rr: Rig, secrets = rr.secrets) {
-  const job = llmHealthJob({
-    db: rr.db,
-    secrets,
-    now: rr.clock.now,
-    fetch: rr.fetch,
-    log: (l) => rr.logs.push(l),
-  });
+  let job = jobs.get(secrets);
+  if (job === undefined) {
+    job = llmHealthJob({
+      db: rr.db,
+      secrets,
+      now: rr.clock.now,
+      fetch: rr.fetch,
+      log: (l) => rr.logs.push(l),
+    });
+    jobs.set(secrets, job);
+  }
   return job.handler(context());
 }
 
@@ -96,6 +104,8 @@ describe('the model health job (requirement 9)', () => {
     expect(saved.endpoint.disabledAt).toBeNull();
     r.route = unreachable;
     await check(r);
+    expect(events(r)).toHaveLength(0);
+    await check(r);
     await check(r);
     const down = events(r);
     expect(down).toHaveLength(1);
@@ -103,8 +113,11 @@ describe('the model health job (requirement 9)', () => {
     expect(down[0]?.text).toMatch(/Basement GPU/);
     expect(down[0]?.text).not.toMatch(/secret-path|127\.0\.0\.1|8080/);
     // A restart (a new job over the same database) does not notify again.
+    // Nor a back notice: one failed request after a restart is not yet evidence either way.
     const restarted = rig({ temp: r.temp });
     restarted.route = unreachable;
+    await check(restarted);
+    expect(events(r)).toHaveLength(1);
     await check(restarted);
     expect(events(r)).toHaveLength(1);
     r.route = endpoints({ basePath: '/secret-path/v1' });
@@ -113,7 +126,10 @@ describe('the model health job (requirement 9)', () => {
     const all = events(r);
     expect(all).toHaveLength(2);
     expect(all[1]?.text).toMatch(/back/);
+    // An unreachable endpoint is down only on the second run that cannot reach it (L7).
     r.route = unreachable;
+    await check(r);
+    expect(events(r)).toHaveLength(2);
     await check(r);
     expect(events(r)).toHaveLength(3);
   });
