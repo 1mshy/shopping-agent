@@ -33,6 +33,7 @@ export const t = {
   logout: 'Log out',
 
   // Navigation
+  navSearch: 'Search',
   navWatches: 'Watches',
   navAlerts: 'Alerts',
   navSettings: 'Settings',
@@ -361,6 +362,180 @@ export const t = {
   startedColumn: 'Started',
   runsTitle: 'Recent runs',
   noRuns: 'No runs yet.',
+
+  // Search (S§5.12 results board)
+  search: {
+    title: 'Search',
+    inputLabel: 'Type a product name, paste a link or a barcode',
+    submit: 'Search',
+    starting: 'Starting…',
+    recentTitle: 'Recent searches',
+    noRecent: 'No searches yet.',
+    backToRecent: '← Recent searches',
+    cancel: 'Cancel search',
+    cancelling: 'Cancelling…',
+    watch: 'Watch this',
+    watchAdded: 'Watch added.',
+    watchExists: 'You already watch this.',
+    digDeeper: 'Dig deeper',
+    digDeeperLater: 'A deeper search arrives in a later version.',
+    followAgain: 'Follow the search again',
+    resultsTitle: 'Results',
+    status: {
+      queued: 'waiting to start',
+      running: 'running',
+      completed: 'finished',
+      cancelled: 'cancelled',
+      failed: 'stopped on an error',
+    } as Record<string, string>,
+    progressStarting: 'Starting the search…',
+    progressQueued: 'Waiting: another search runs first.',
+    progressRunning: (reading: number, done: number) =>
+      `Searching: ${reading} page${reading === 1 ? '' : 's'} being read, ${done} read so far.`,
+    progressEnded: {
+      completed: 'Search finished.',
+      cancelled: 'Search cancelled: what it found before it stopped is below.',
+      failed: 'The search stopped on an error.',
+    } as Record<string, string>,
+    queries: 'Searched for',
+    readsTitle: (n: number) => `Store pages read (${n})`,
+    readState: {
+      reading: 'reading…',
+      priced: 'price read',
+      no_price: 'no price on the page',
+      walled: 'stopped by a bot check',
+      cut: 'cut off by the time limit or a cancel',
+    } as Record<string, string>,
+    foundTitle: 'Found so far (not ranked yet)',
+    groupTitle: {
+      exact: 'Exact matches',
+      substitute: 'Substitutes',
+      used: 'Used and marketplace',
+    } as Record<string, string>,
+    apartTitle: 'Shown apart',
+    headlineLead: (n: number) =>
+      `Lowest verified price among the offers checked (${n} store${n === 1 ? '' : 's'} qualified)`,
+    headlineAt: (host: string) => `at ${host}`,
+    headlineConditionUnknown: 'condition not stated',
+    headlineStockUnknown: 'stock not known',
+    headlineDeliveredBasis: 'chosen by its delivered total',
+    noHeadline: {
+      no_listings: 'No offer was found to compare.',
+      none_qualifies:
+        'None of the offers found qualifies as the lowest verified price: that needs an exact match with a verified price in your currency, not out of stock, at a store not marked caution, within your budget.',
+    } as Record<string, string>,
+    noHeadlineUnknown: 'There is no lowest price to show.',
+    relation: {
+      exact: 'Exact match',
+      variant: 'A variant of what you asked for',
+      bundle: 'A bundle with more than the product',
+      accessory_or_part: 'An accessory or a part, not the product',
+      other_model: 'Another model',
+      other_line: 'Another product line',
+    } as Record<string, string>,
+    relationUnknown: 'Match not known',
+    decidedBy: {
+      identifier: 'barcode or part number',
+      rules: 'title rules',
+      model: 'judged by the model',
+      person: 'confirmed by you',
+    } as Record<string, string>,
+    unconfirmedRulesOnly:
+      'Unconfirmed: the rules could not tell whether this is the product, and no model judged it',
+    unconfirmedJudged:
+      'Unconfirmed: neither the rules nor the model could tell whether this is the product',
+    noPrice: 'no verified price',
+    taxIncluded: 'tax included',
+    taxBefore: 'before tax',
+    taxUnknown: 'tax not stated',
+    delivered: 'Delivered total',
+    stock: 'Stock',
+    match: 'Match',
+    readFrom: 'Read from',
+    section: { out_of_stock: 'Out of stock', unpriced: 'No verified price' } as Record<
+      string,
+      string
+    >,
+    apart: {
+      invalid_listing: 'Shown apart: something this listing states is not valid.',
+      blocked_store: 'Shown apart: the store is blocked.',
+      not_the_product: 'Shown apart: an accessory or a part, not the product.',
+      over_budget: 'Shown apart: over your budget.',
+      condition_not_asked: 'Shown apart: a condition you did not ask for.',
+      outlier:
+        'Shown apart: the price is far under what other stores ask; check it before you trust it.',
+    } as Record<string, string>,
+    apartOtherCurrency: (currency: string, own: string) =>
+      `Shown apart: priced in ${currency}, which is never compared with prices in ${own}.`,
+    apartUnknown: 'Shown apart from the results.',
+    outlierNote: (percent: string, stores: number, median: string) =>
+      `Under ${percent}% of the median of ${stores} other stores' prices (median ${median}).`,
+    problem: (text: string) => `What is wrong: ${text}`,
+    deal: {
+      lowest_seen: 'Lowest price seen',
+      good_price: 'Good price',
+      typical: 'Typical price',
+      high: 'Above the usual price',
+    } as Record<string, string>,
+    dealCheapest: (stores: number, percent: string) =>
+      `Cheapest of ${stores} stores, ${percent}% under the median`,
+    dealUnknown: 'Deal verdict not known',
+    share90: (percent: string) => `${percent}% of the last 90 days were at or below this price`,
+    freshNow: 'read just now',
+    freshMinutes: (n: number) => `read ${n} minute${n === 1 ? '' : 's'} ago`,
+    freshHours: (n: number) => `read ${n} hour${n === 1 ? '' : 's'} ago`,
+    freshOn: (when: string) => `read on ${when}`,
+    readPath: {
+      platform_json: "the store's own product data",
+      json_ld: "the page's structured data (JSON-LD)",
+      microdata: "the page's microdata",
+      opengraph: "the page's preview tags (Open Graph)",
+      adapter: 'a marketplace adapter',
+    } as Record<string, string>,
+    readPathUnknown: 'a source this screen cannot name',
+    coverageTitle: 'What was checked',
+    coverageChecked: (attempted: number, enabled: number) =>
+      `Stores checked: ${attempted} of ${enabled}`,
+    coverageWalled: (n: number) => `Walled: ${n}`,
+    coverageNoPrice: (n: number) => `No verified price: ${n} store${n === 1 ? '' : 's'}`,
+    coverageUnverified: (n: number) => `Found without a verified price: ${n}`,
+    coverageTimedOut: (n: number) => `Timed out: ${n}`,
+    coverageEngineLate: (engine: string) => `Search engine "${engine}" did not answer in time`,
+    coverageMarketplaceLate: (id: string) => `Marketplace "${id}" did not answer in time`,
+    coverageCatalogLate: 'The Shopify catalog did not answer in time',
+    summaryTitle: 'Summary',
+    chipQuestion: (attribute: string) => `Narrow it down by ${attribute}?`,
+    chipSpread: (percent: string) => `Their medians differ by ${percent}%.`,
+    chipOption: (offers: number, stores: number, median: string) =>
+      `${offers} offer${offers === 1 ? '' : 's'} at ${stores} store${stores === 1 ? '' : 's'}, median ${median}`,
+    chipDefault: 'Showing all, grouped (the default). Pick one to search again for it alone.',
+    interrupted: 'The live view was interrupted; this shows the search as the server stored it.',
+    leftOut: (n: number) =>
+      `${n} listing${n === 1 ? '' : 's'} could not be placed in the result.`,
+    notStarted: 'The search ended before it read anything.',
+    failed: {
+      crashed: 'The search stopped on an internal error.',
+      interrupted: 'The server stopped before this search ended.',
+    } as Record<string, string>,
+    failedUnknown: 'The search stopped.',
+    refines: (id: number) => `Narrowed from search #${id}`,
+    recentHeadline: (price: string, host: string) => `${price} at ${host}`,
+    error: {
+      invalid: 'The request was not valid.',
+      invalid_input: 'That cannot be searched: type a product name, paste a link or a barcode.',
+      not_found: 'No such search.',
+      not_offered: 'Pick one of the options this search offered.',
+      market_not_set: 'Set your market first.',
+      market_changed:
+        'Your market changed since this search, so it cannot be narrowed: start a new search.',
+      too_many_streams:
+        'Too many searches are open (in other tabs or windows): close one, then follow this one again.',
+      busy: 'Too many searches are waiting: try again when one has finished.',
+      storage_failed: 'The search could not be saved: try again.',
+      network: 'The server cannot be reached.',
+    } as Record<string, string>,
+    errorUnknown: 'The server refused the request.',
+  },
 } as const;
 
 /**
