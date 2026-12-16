@@ -49,6 +49,13 @@ describe('the AI model step of GET /api/setup', () => {
     expect(await llmStep(cookie)).toBe(true);
   });
 
+  it('an enabled planner endpoint alone, the setting not set: passed', async () => {
+    r = rig();
+    const cookie = await signIn(r);
+    await create(cookie, 'planner');
+    expect(await llmStep(cookie)).toBe(true);
+  });
+
   it('an enabled chat endpoint only: not passed', async () => {
     r = rig();
     const cookie = await signIn(r);

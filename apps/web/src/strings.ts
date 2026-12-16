@@ -682,6 +682,7 @@ export const t = {
     nothingChanged: 'Nothing was changed.',
     changedMeanwhile:
       'It changed meanwhile, so nothing was saved: the values shown are the current ones.',
+    editDropped: 'The record changed, so what you typed was not kept.',
     rekey: 'Enter the key again',
     rekeySave: 'Save the key and test',
     rekeyEmpty: 'Type the key first.',

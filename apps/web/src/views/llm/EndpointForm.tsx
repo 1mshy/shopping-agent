@@ -13,6 +13,7 @@ import {
   type EndpointView,
   type FormInput,
   type FormWire,
+  modelsBody,
   probeSaid,
   type RoleOutcome,
   refusalSaid,
@@ -131,9 +132,12 @@ export function EndpointForm({
     setError(null);
     setBusy(l.listingModels);
     try {
-      const res = await request<{ models: ModelChoice[] }>('POST', '/llm/models', {
-        key: takeKey(keyRef),
-      });
+      const body = modelsBody(takeKey(keyRef));
+      if (body === null) {
+        setError({ kind: 'error', text: l.rekeyEmpty, code: null });
+        return;
+      }
+      const res = await request<{ models: ModelChoice[] }>('POST', '/llm/models', body);
       setModels(res.models);
       setModel(res.models[0]?.id ?? '');
     } catch (err) {

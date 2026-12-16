@@ -5,12 +5,15 @@ import { describe, expect, it } from 'vitest';
 import { t } from '../strings.ts';
 import {
   afterFix,
+  afterRowAction,
   createBody,
   decimalToNanos,
   type EndpointView,
+  editLost,
   endpointRow,
   type FormInput,
   missingSaid,
+  modelsBody,
   nanosText,
   priceForm,
   pricesFromForm,
@@ -576,7 +579,7 @@ describe('fix round 1', () => {
 
   it('4: entering the key again sends it trimmed with the stamp, never an empty key', () => {
     const row = view({ updatedAt: 'S' });
-    expect(rekeyBody(row, ` ${KEY}\n`)).toEqual({ key: KEY, enable: true, expectedUpdatedAt: 'S' });
+    expect(rekeyBody(row, ` ${KEY}\n`)).toEqual({ key: KEY, expectedUpdatedAt: 'S' });
     expect(rekeyBody(row, '')).toBeNull();
     expect(rekeyBody(row, '  \n')).toBeNull();
   });
@@ -632,5 +635,69 @@ describe('fix round 1', () => {
     ]);
     expect(s.missing).toEqual(['judge']);
     expect(s.said.at(-1)?.text).toBe(t.llm.missingRoles(word(t.llm.role, 'judge')));
+  });
+});
+
+describe('fix round 2', () => {
+  it('L1: the model list body is the trimmed key, null when empty', () => {
+    expect(modelsBody(`${KEY} `)).toEqual({ key: KEY });
+    expect(modelsBody(` ${KEY}`)).toEqual({ key: KEY });
+    expect(modelsBody('')).toBeNull();
+    expect(modelsBody(' \n\t')).toBeNull();
+  });
+
+  it('L2: entering the key again does not switch the endpoint on or off', () => {
+    const body = rekeyBody(view({ updatedAt: 'S' }), KEY);
+    expect(body).toEqual({ key: KEY, expectedUpdatedAt: 'S' });
+    expect(body).not.toHaveProperty('enable');
+  });
+
+  it('L4: a row action replaces the row and its try-again entry alike', () => {
+    const a = view({ id: 1, disabledAt: 'x', updatedAt: 'A' });
+    const b = view({ id: 2 });
+    const fresh = { ...a, updatedAt: 'B' };
+    expect(afterRowAction({ endpoints: [a, b], toFix: [a] }, 1, fresh)).toEqual({
+      endpoints: [fresh, b],
+      toFix: [fresh],
+    });
+    const on = { ...a, disabledAt: null, updatedAt: 'C' };
+    expect(afterRowAction({ endpoints: [a, b], toFix: [a] }, 1, on)).toEqual({
+      endpoints: [on, b],
+      toFix: [],
+    });
+    expect(afterRowAction({ endpoints: [a, b], toFix: [a] }, 1, null)).toEqual({
+      endpoints: [b],
+      toFix: [],
+    });
+  });
+
+  it('L5a: the snapshot takes updatedAt, not createdAt', () => {
+    const e = view({
+      createdAt: '2026-12-16T07:00:00.000Z',
+      updatedAt: '2026-12-16T08:30:00.000Z',
+    });
+    expect(recordSnapshot(e).updatedAt).toBe('2026-12-16T08:30:00.000Z');
+    const r = recordEditBody(
+      recordSnapshot(e),
+      { ...e.capabilities, contextLength: 5 },
+      priceForm(e.prices),
+    );
+    expect(r.ok && r.body?.expectedUpdatedAt).toBe('2026-12-16T08:30:00.000Z');
+  });
+
+  it('L5b: a price-only edit sends no capabilities', () => {
+    const e = view({ updatedAt: 'S' });
+    const snap = recordSnapshot(e);
+    const form = { currency: 'USD', input: '1', output: '', cacheRead: '', cacheWrite: '' };
+    const r = recordEditBody(snap, { ...snap.capabilities }, form);
+    expect(r.ok && r.body !== null).toBe(true);
+    expect(r.ok && r.body).not.toHaveProperty('capabilities');
+    expect(r.ok && r.body?.prices?.standard.inputNanosPerMTok).toBe(1_000_000_000);
+  });
+
+  it('L3: an edit is dropped only when the record moved under it', () => {
+    expect(editLost('A', 'B', true)).toBe(true);
+    expect(editLost('A', 'B', false)).toBe(false);
+    expect(editLost('A', 'A', true)).toBe(false);
   });
 });

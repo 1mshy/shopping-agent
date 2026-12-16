@@ -50,11 +50,14 @@ export function RecordEditor({
   endpoint,
   onSaved,
   onConflict,
+  onEdit,
 }: {
   endpoint: EndpointView;
   onSaved: (next: EndpointView, said: readonly Said[]) => void;
   /** The endpoint changed meanwhile: the caller shows the fresh one (this editor remounts). */
   onConflict: (fresh: EndpointView | null) => void;
+  /** Something was typed into the editor opened on the record of this `updatedAt`. */
+  onEdit: (openedAt: string) => void;
 }) {
   // One snapshot: the form and the stamp it is sent with are read together, at mount. The
   // caller keys this editor by the endpoint's `updatedAt`, so a change under it remounts it.
@@ -127,7 +130,10 @@ export function RecordEditor({
             value={prices[k]}
             inputMode={k === 'currency' ? 'text' : 'decimal'}
             maxLength={k === 'currency' ? 3 : 20}
-            onChange={(e) => setPrices((f) => ({ ...f, [k]: e.target.value }))}
+            onChange={(e) => {
+              onEdit(snap.updatedAt);
+              setPrices((f) => ({ ...f, [k]: e.target.value }));
+            }}
           />
         </div>
       ))}
@@ -141,7 +147,10 @@ export function RecordEditor({
             value={numbers[k] ?? ''}
             inputMode="numeric"
             maxLength={16}
-            onChange={(e) => setNumbers((n) => ({ ...n, [k]: e.target.value }))}
+            onChange={(e) => {
+              onEdit(snap.updatedAt);
+              setNumbers((n) => ({ ...n, [k]: e.target.value }));
+            }}
           />
         </div>
       ))}
@@ -156,7 +165,10 @@ export function RecordEditor({
               <select
                 id={`${prefix}-${k}`}
                 value={String(v)}
-                onChange={(e) => setCaps((c) => ({ ...c, [k]: e.target.value }))}
+                onChange={(e) => {
+                  onEdit(snap.updatedAt);
+                  setCaps((c) => ({ ...c, [k]: e.target.value }));
+                }}
               >
                 {options.map((o) => (
                   <option key={o} value={o}>

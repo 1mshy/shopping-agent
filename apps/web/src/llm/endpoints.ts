@@ -481,13 +481,46 @@ export function afterFix(
     : rows.map((r) => (r.id === id ? next : r));
 }
 
-/** "Enter the key again": the trimmed key with the stamp, switching on; null for an empty key. */
+/**
+ * "Enter the key again": the trimmed key with the stamp; null for an empty key. No `enable`: the
+ * endpoint stays on or off as it is (a spare one switched off while another serves its role can
+ * take a key; one switched off on purpose is not switched on by it).
+ */
 export function rekeyBody(
   e: EndpointView,
   key: string,
-): { key: string; enable: true; expectedUpdatedAt: string } | null {
+): { key: string; expectedUpdatedAt: string } | null {
   const k = key.trim();
-  return k === '' ? null : { key: k, enable: true, expectedUpdatedAt: e.updatedAt };
+  return k === '' ? null : { key: k, expectedUpdatedAt: e.updatedAt };
+}
+
+/** POST /llm/models: the trimmed key; null for an empty key (then nothing is sent). */
+export function modelsBody(key: string): { key: string } | null {
+  const k = key.trim();
+  return k === '' ? null : { key: k };
+}
+
+/** A row's action answered: the row and its try-again entry are replaced alike (or dropped). */
+export function afterRowAction(
+  state: { readonly endpoints: readonly EndpointView[]; readonly toFix: readonly EndpointView[] },
+  id: number,
+  next: EndpointView | null,
+): { endpoints: EndpointView[]; toFix: EndpointView[] } {
+  return {
+    endpoints:
+      next === null
+        ? state.endpoints.filter((r) => r.id !== id)
+        : state.endpoints.map((r) => (r.id === id ? next : r)),
+    toFix: afterFix(state.toFix, id, next),
+  };
+}
+
+/**
+ * Whether the record editor's typed edits were dropped: the endpoint's `updatedAt` moved under
+ * an editor that held edits (it remounts on the fresh record).
+ */
+export function editLost(openedAt: string, now: string, edited: boolean): boolean {
+  return edited && openedAt !== now;
 }
 
 /** The roles still without a model once one has been fixed. */

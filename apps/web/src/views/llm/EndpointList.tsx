@@ -7,7 +7,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { request } from '../../http.ts';
 import {
   afterFix,
+  afterRowAction,
   type EndpointView,
+  editLost,
   endpointRow,
   probeSaid,
   type RoleOutcome,
@@ -35,6 +37,8 @@ function Row({
   const [said, setSaid] = useState<readonly Said[]>([]);
   const [editing, setEditing] = useState(false);
   const [rekeying, setRekeying] = useState(false);
+  /** The `updatedAt` of the record the editor held typed edits on, if any. */
+  const [editedAt, setEditedAt] = useState<string | null>(null);
   const row = endpointRow(endpoint, Date.now(), (iso) => formatTime(iso));
   const path = `/llm/endpoints/${endpoint.id}`;
 
@@ -151,6 +155,9 @@ function Row({
           }}
         />
       )}
+      {editing && editLost(editedAt ?? '', endpoint.updatedAt, editedAt !== null) && (
+        <p className="msg warn">{l.editDropped}</p>
+      )}
       {editing && (
         <RecordEditor
           key={endpoint.updatedAt}
@@ -158,9 +165,12 @@ function Row({
           onSaved={(next, lines) => {
             setSaid(lines);
             setEditing(false);
+            setEditedAt(null);
             changed(next);
           }}
+          onEdit={setEditedAt}
           onConflict={(fresh) => {
+            setEditedAt(null);
             setSaid([{ kind: 'warn', text: l.changedMeanwhile, code: null }]);
             if (fresh !== null) changed(fresh);
           }}
@@ -190,11 +200,10 @@ export function EndpointList() {
   }, [load]);
 
   function changed(id: number, next: EndpointView | null) {
-    setEndpoints((rows) =>
-      next === null
-        ? (rows ?? []).filter((r) => r.id !== id)
-        : (rows ?? []).map((r) => (r.id === id ? next : r)),
-    );
+    // The row and its try-again entry alike, so a later PATCH carries the fresh stamp.
+    const after = afterRowAction({ endpoints: endpoints ?? [], toFix }, id, next);
+    setEndpoints(after.endpoints);
+    setToFix(after.toFix);
   }
 
   function saved(outcomes: RoleOutcome[]) {
