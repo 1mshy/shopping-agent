@@ -18,12 +18,22 @@ import {
   type AssistantPart,
   type JsonValue,
   opaquePart,
+  type ReplyTiming,
   type StopOutcome,
   toolCall,
   type Usage,
   type WireReply,
 } from '../seam/seam.ts';
 import type { SseEvent } from './sse.ts';
+
+/**
+ * ReplyTiming plus `lastTokenMs`: from sending the request to the last content, reasoning or
+ * tool-call delta (null if not streamed). The seam's ReplyTiming does not name it yet; it rides on
+ * the reply's timing object, for the probe's rate (S§5.7).
+ */
+export interface ChatReplyTiming extends ReplyTiming {
+  readonly lastTokenMs: number | null;
+}
 
 /** What ends a call: the reply is not one, or the provider sent an error inside a 2xx. */
 export type ReplyProblem =
@@ -252,6 +262,7 @@ export class ReplyReader {
   #id: string | null = null;
   #model: string | null = null;
   #firstAt: number | null = null;
+  #lastAt: number | null = null;
   /** `data: [DONE]` was read: nothing after it counts. */
   done = false;
 
@@ -327,6 +338,7 @@ export class ReplyReader {
     const add = (v: unknown, to: string): string => {
       if (typeof v !== 'string' || v === '') return to;
       this.#firstAt ??= now;
+      this.#lastAt = now;
       return to + v;
     };
     const parts = contentParts(d.content);
@@ -337,7 +349,14 @@ export class ReplyReader {
     this.#reasoningContent = add(d.reasoning_content, this.#reasoningContent);
     if (Array.isArray(d.thinking_blocks) && d.thinking_blocks.length > 0) {
       this.#thinkingBlocks.push(...(d.thinking_blocks as JsonValue[]));
-      this.#firstAt ??= now;
+      // A block marks a token time only when it carries thinking text (not a signature alone).
+      const thought = d.thinking_blocks.some(
+        (b) => isObj(b) && typeof b.thinking === 'string' && b.thinking !== '',
+      );
+      if (thought) {
+        this.#firstAt ??= now;
+        this.#lastAt = now;
+      }
     }
     if (d.tool_calls === undefined || d.tool_calls === null) return null;
     if (!Array.isArray(d.tool_calls)) return invalid('tool_calls is not a list');
@@ -345,7 +364,15 @@ export class ReplyReader {
       const problem = this.#toolDelta(tc);
       if (problem !== null) return problem;
     }
-    if (d.tool_calls.length > 0) this.#firstAt ??= now;
+    // Only tool-argument text marks a token time: an entry with no arguments carries none.
+    const argued = d.tool_calls.some((tc) => {
+      const fn = isObj(tc) ? tc.function : undefined;
+      return isObj(fn) && typeof fn.arguments === 'string' && fn.arguments !== '';
+    });
+    if (argued) {
+      this.#firstAt ??= now;
+      this.#lastAt = now;
+    }
     return null;
   }
 
@@ -476,6 +503,16 @@ export class ReplyReader {
     const output = usage['gen_ai.usage.output_tokens'];
     const first = ctx.streamed ? this.#firstAt : null;
     const afterFirst = first === null ? 0 : (ctx.now - first) / 1000;
+    const timing: ChatReplyTiming = {
+      durationMs: Math.max(0, Math.round(ctx.now - ctx.sentAt)),
+      lastTokenMs:
+        first === null || this.#lastAt === null
+          ? null
+          : Math.max(0, Math.round(this.#lastAt - ctx.sentAt)),
+      firstTokenMs: first === null ? null : Math.max(0, Math.round(first - ctx.sentAt)),
+      outputTokensPerSecond:
+        output !== null && output > 0 && afterFirst > 0 ? output / afterFirst : null,
+    };
     return {
       ok: true,
       reply: {
@@ -487,12 +524,7 @@ export class ReplyReader {
         responseModel: this.#model === null ? null : ctx.clean(this.#model),
         finishReasons: this.#finish.map(ctx.clean),
         requestId: ctx.requestId,
-        timing: {
-          durationMs: Math.max(0, Math.round(ctx.now - ctx.sentAt)),
-          firstTokenMs: first === null ? null : Math.max(0, Math.round(first - ctx.sentAt)),
-          outputTokensPerSecond:
-            output !== null && output > 0 && afterFirst > 0 ? output / afterFirst : null,
-        },
+        timing,
       },
     };
   }

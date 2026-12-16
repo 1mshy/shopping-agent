@@ -26,7 +26,13 @@ import {
   wireFailure,
 } from '../seam/failure.ts';
 import type { EndpointKey } from '../seam/key.ts';
-import type { WireAdapter, WireEndpoint, WireRequest, WireResult } from '../seam/seam.ts';
+import type {
+  JsonObject,
+  WireAdapter,
+  WireEndpoint,
+  WireRequest,
+  WireResult,
+} from '../seam/seam.ts';
 import { errorOf, headerCost, type ReplyProblem, ReplyReader, str } from './reply.ts';
 import { buildRequest, chatCompletionsBaseUrlProblem } from './request.ts';
 import { SseDecoder, SseLimitError } from './sse.ts';
@@ -59,6 +65,29 @@ export type ChatCompletionsFetch = (
   input: string | URL | Request,
   init?: RequestInit,
 ) => Promise<Response>;
+
+/**
+ * A probe's side-door request (`fetchJson`): a fixed path joined onto the base URL's path (`base`)
+ * or onto its origin (`origin`, for `/props` and `/api/show`), a GET, or a POST of `body`.
+ */
+export interface JsonRequest {
+  readonly path: string;
+  readonly from: 'base' | 'origin';
+  readonly body?: JsonObject;
+  readonly signal: AbortSignal;
+  readonly deadlineAt: number;
+  /** The most bytes of the 2xx body read; past it the reply is `invalid_response`. */
+  readonly maxBytes: number;
+  /** Parses the body's text; `JSON.parse` by default. A throw is `invalid_response`. */
+  readonly parse?: (text: string) => unknown;
+}
+
+export type JsonResult =
+  | { readonly ok: true; readonly status: number; readonly value: unknown }
+  | { readonly ok: false; readonly failure: WireFailure };
+
+/** A fixed path: segments of URL-safe characters, none of them `.` or `..`. */
+const FIXED_PATH = /^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]+)+$/;
 
 export interface ChatCompletionsAdapterOptions {
   /** The fetch to send with; the global one by default. Tests replay recordings through it. */
@@ -238,6 +267,89 @@ export class ChatCompletionsAdapter implements WireAdapter {
         { message: `the adapter failed: ${describe(err)}` },
         endpoint.key,
       );
+    }
+  }
+
+  /**
+   * One JSON side-door request for the capability probe (`/models`, `/props`, `/api/show`, a public
+   * model list), under the rules of `call`: the endpoint's base URL check, the key in the
+   * Authorization header only (none when `endpoint.key` is null) and only to the base URL's own
+   * origin, since the path is fixed and joined onto that origin; no redirect followed; the body read
+   * within `maxBytes` and the error body within the error bound; the deadline and the signal end it.
+   * Never rejects.
+   */
+  async fetchJson(endpoint: WireEndpoint, req: JsonRequest): Promise<JsonResult> {
+    const key = endpoint.key;
+    try {
+      const problem = chatCompletionsBaseUrlProblem(endpoint.baseUrl);
+      if (problem !== null) return failed('not_found', { message: problem });
+      if (!FIXED_PATH.test(req.path)) return failed('unsupported', { message: 'not a fixed path' });
+      if (key !== null && !HEADER_SAFE_KEY.test(key.reveal())) {
+        return failed('auth', {
+          message: 'the endpoint key holds characters a header cannot carry',
+        });
+      }
+      if (req.signal.aborted) return failed('aborted');
+      if (!(req.deadlineAt > Date.now())) return failed('timeout');
+      const base = new URL(endpoint.baseUrl);
+      const prefix = req.from === 'origin' ? '' : base.pathname.replace(/\/+$/, '');
+      const url = new URL(`${base.origin}${prefix}${req.path}`);
+      if (url.origin !== base.origin) return failed('unsupported', { message: 'another origin' });
+      const headers: Record<string, string> = { accept: 'application/json' };
+      if (req.body !== undefined) headers['content-type'] = 'application/json';
+      if (key !== null) headers.authorization = `Bearer ${key.reveal()}`;
+      const guard = new CallGuard(req.signal, req.deadlineAt);
+      try {
+        let response: Response | typeof ENDED;
+        try {
+          response = await guard.race(
+            this.#fetch(url.href, {
+              method: req.body === undefined ? 'GET' : 'POST',
+              headers,
+              ...(req.body === undefined ? {} : { body: JSON.stringify(req.body) }),
+              redirect: 'manual',
+              signal: guard.signal,
+            }),
+          );
+        } catch (err) {
+          if (guard.cause !== null) return failed(guard.cause);
+          return failed('network', { message: message(describe(err), key) }, key);
+        }
+        if (response === ENDED) return failed(guard.cause ?? 'aborted');
+        const status = response.status;
+        if (response.type === 'opaqueredirect' || (status >= 300 && status < 400) || status === 0) {
+          response.body?.cancel().catch(() => {});
+          const text = `the endpoint answered with a redirect (${status}), which is not followed`;
+          return failed('not_found', { status, message: text }, key);
+        }
+        const ok = status >= 200 && status < 300;
+        const parts: Uint8Array[] = [];
+        const read = await this.#read(
+          response,
+          guard,
+          ok ? req.maxBytes : this.#limits.maxErrorBodyBytes,
+          ok ? 'fail' : 'cut',
+          (bytes) => {
+            parts.push(bytes);
+            return null;
+          },
+        );
+        if (read.kind === 'ended') return failed(read.cause, { status });
+        if (read.kind === 'problem') {
+          return failed('invalid_response', { status, message: read.problem.message }, key);
+        }
+        if (read.kind === 'cut') return failed('network', { status, message: read.message }, key);
+        if (!ok) return errorFailure(status, utf8(parts), response.headers, null, key);
+        try {
+          return { ok: true, status, value: (req.parse ?? JSON.parse)(utf8(parts)) as unknown };
+        } catch {
+          return failed('invalid_response', { status, message: 'the body is not JSON' });
+        }
+      } finally {
+        guard.dispose();
+      }
+    } catch (err) {
+      return failed('invalid_response', { message: `the adapter failed: ${describe(err)}` }, key);
     }
   }
 
