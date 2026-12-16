@@ -10,7 +10,18 @@ import type {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiFailure, describeFailure, openEventStream, request, streamStatus } from '../../http.ts';
 import { buildBoard, errorText } from '../../search/board.ts';
-import { afterCancel, afterStreamError, canFollowAgain, latestOnly } from '../../search/follow.ts';
+import {
+  afterStreamError,
+  cancelAnswered,
+  cancelSent,
+  canFollowAgain,
+  issueRead,
+  monotonicMs,
+  NO_ERRORS,
+  NO_READS,
+  type Reads,
+  readAnswered,
+} from '../../search/follow.ts';
 import { applyMessage, EMPTY_LIVE, type LiveState } from '../../search/live.ts';
 import { t, type Worded } from '../../strings.ts';
 import { formatTime, Message, WordedText } from '../../ui.tsx';
@@ -26,31 +37,53 @@ export function failureWords(err: unknown): Worded {
 
 function useSearchRun(id: number) {
   const [live, setLive] = useState<LiveState>(EMPTY_LIVE);
-  const [run, setRun] = useState<SearchRunResponse | null>(null);
-  const [error, setError] = useState<Worded | null>(null);
-  const [notFound, setNotFound] = useState(false);
-  const [readFailed, setReadFailed] = useState(false);
+  const [reads, setReads] = useState<Reads>(NO_READS);
+  // The stream's own error (a refused reconnect: too many streams), kept apart from the reads'.
+  const [streamError, setStreamError] = useState<Worded | null>(null);
   const [following, setFollowing] = useState(true);
   const [gaveUp, setGaveUp] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const liveRef = useRef<LiveState>(EMPTY_LIVE);
-  const readsRef = useRef(latestOnly());
+  const readsRef = useRef<Reads>(NO_READS);
+  const commitReads = useCallback((next: Reads) => {
+    readsRef.current = next;
+    setReads(next);
+  }, []);
 
-  /** Reads the run; an answer older than one already applied is dropped. */
+  /** Reads the run; an answer, success or failure, older than one already applied is dropped. */
   const readRun = useCallback(async () => {
-    const n = readsRef.current.issue();
+    commitReads(issueRead(readsRef.current));
+    const n = readsRef.current.issued;
     try {
       const r = await request<SearchRunResponse>('GET', `/search/${id}`);
-      if (readsRef.current.apply(n)) {
-        setRun(r);
-        setReadFailed(false);
-      }
+      commitReads(readAnswered(readsRef.current, n, { ok: true, run: r }));
     } catch (err) {
-      if (err instanceof ApiFailure && err.code === 'not_found') setNotFound(true);
-      setError(failureWords(err));
-      setReadFailed(true);
+      const notFound = err instanceof ApiFailure && err.code === 'not_found';
+      commitReads(
+        readAnswered(readsRef.current, n, { ok: false, error: failureWords(err), notFound }),
+      );
     }
-  }, [id]);
+  }, [id, commitReads]);
+
+  /** A cancel is sent: it is numbered now, like a read, before its request goes. */
+  const cancelSending = useCallback(() => {
+    commitReads(cancelSent(readsRef.current));
+    return readsRef.current.issued;
+  }, [commitReads]);
+
+  /**
+   * The cancel's answer: its status is applied only if no later read has been. When the stream
+   * has stopped on `end` or a refused message by now (read from the ref, not the render that sent
+   * the cancel), the run is read again so a read newer than the cancel comes.
+   */
+  const cancelled = useCallback(
+    (n: number, res: CancelSearchResponse, followedWhenSent: boolean) => {
+      commitReads(cancelAnswered(readsRef.current, n, res));
+      const live = liveRef.current;
+      if (!followedWhenSent || live.end !== null || live.broken !== null) void readRun();
+    },
+    [commitReads, readRun],
+  );
 
   // Read once when the board opens: its status, its input and whether it exists.
   useEffect(() => {
@@ -60,7 +93,8 @@ function useSearchRun(id: number) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` re-opens the stream.
   useEffect(() => {
     let stopped = false;
-    let errorsInRow = 0;
+    let disposed = false;
+    let errors = NO_ERRORS;
     // A view that stopped on a message it could not apply starts over from the log's beginning.
     if (liveRef.current.broken !== null) {
       liveRef.current = EMPTY_LIVE;
@@ -69,20 +103,22 @@ function useSearchRun(id: number) {
     const eventsPath = () => `/search/${id}/events?after=${liveRef.current.lastSeq}`;
     setFollowing(true);
     setGaveUp(false);
+    // Opening a source clears the stream's own error (an old 429); a read's failure stays.
+    setStreamError(null);
     const stop = () => {
       if (stopped) return;
       stopped = true;
       stream.close();
       setFollowing(false);
     };
-    // Closed only on `end`, a refused message, unmount, a refused reconnect or too many errors
-    // in a row (search/follow.ts); otherwise the browser reconnects with Last-Event-ID.
+    // Closed only on `end`, a refused message, unmount, a refused reconnect or errors in a row
+    // past search/follow.ts's limits; otherwise the browser reconnects with Last-Event-ID.
     const stream = openEventStream(
       eventsPath(),
       KINDS,
       (message) => {
         if (stopped) return;
-        errorsInRow = 0;
+        errors = NO_ERRORS;
         const next = applyMessage(liveRef.current, message);
         liveRef.current = next;
         setLive(next);
@@ -93,34 +129,36 @@ function useSearchRun(id: number) {
       },
       (closed) => {
         if (stopped) return;
-        const step = afterStreamError(errorsInRow, closed);
-        errorsInRow = step.errorsInRow;
+        const step = afterStreamError(errors, closed, monotonicMs());
+        errors = step.row;
         if (step.close === null) return;
         stop();
         if (step.close === 'gave_up') setGaveUp(true);
         void readRun();
         if (step.close === 'refused') {
           void streamStatus(eventsPath()).then((status) => {
-            if (status === 429) setError(errorText('too_many_streams'));
+            if (status === 429 && !disposed) setStreamError(errorText('too_many_streams'));
           });
         }
       },
     );
     return () => {
       stopped = true;
+      disposed = true;
       stream.close();
     };
   }, [id, attempt, readRun]);
 
   return {
     live,
-    run,
-    setRun,
+    run: reads.run,
     readRun,
-    error,
-    setError,
-    notFound,
-    readFailed,
+    cancelSending,
+    cancelled,
+    readError: reads.error,
+    streamError,
+    notFound: reads.notFound,
+    readFailed: reads.error !== null,
     following,
     gaveUp,
     refollow: () => setAttempt((n) => n + 1),
@@ -141,16 +179,19 @@ export function RunView({
   const {
     live,
     run,
-    setRun,
     readRun,
-    error,
-    setError,
+    cancelSending,
+    cancelled,
+    readError,
+    streamError,
     notFound,
     readFailed,
     following,
     gaveUp,
     refollow,
   } = useSearchRun(id);
+  // An action's refusal (cancel, refine, watch); the read's and the stream's errors are apart.
+  const [error, setError] = useState<Worded | null>(null);
   const [nowMs, setNowMs] = useState(Date.now);
   const [busyWith, setBusyWith] = useState<'cancel' | 'other' | null>(null);
   const busy = busyWith !== null;
@@ -190,9 +231,9 @@ export function RunView({
 
   const cancel = () =>
     act(async () => {
+      const n = cancelSending();
       const res = await request<CancelSearchResponse>('POST', `/search/${id}/cancel`, {});
-      setRun((r) => afterCancel(r, res));
-      if (!following) void readRun();
+      cancelled(n, res, following);
     }, 'cancel');
   const refine = (attribute: string, value: string) =>
     act(async () => {
@@ -250,10 +291,19 @@ export function RunView({
         <p>{board.progress}</p>
       </div>
       <div role="alert">
-        {error !== null && (
-          <p className="msg error">
-            <WordedText value={error} />
-          </p>
+        {(
+          [
+            ['read', readError],
+            ['stream', streamError],
+            ['action', error],
+          ] as const
+        ).map(
+          ([key, e]) =>
+            e !== null && (
+              <p key={key} className="msg error">
+                <WordedText value={e} />
+              </p>
+            ),
         )}
       </div>
       <Message kind="ok" text={notice} />

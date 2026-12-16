@@ -665,6 +665,20 @@ describe('fix round 1', () => {
     ).toBe('Good price');
   });
 
+  it('words a relation code with no words in the generic sentence, then who decided', () => {
+    const odd = row(1, 39_999, { relation: 'sibling_model', decidedBy: 'identifier' });
+    const r = board({ run: run({ exact: [odd] }) }).groups[0]?.rows[0];
+    expect(r?.identity).toEqual({
+      text: 'Match not known (barcode or part number)',
+      code: 'sibling_model',
+    });
+    const both = row(1, 39_999, { relation: 'sibling_model', decidedBy: 'oracle' });
+    expect(board({ run: run({ exact: [both] }) }).groups[0]?.rows[0]?.identity).toEqual({
+      text: 'Match not known',
+      code: 'sibling_model',
+    });
+  });
+
   it('offers the chip as buttons only once the run has ended', () => {
     const chip = {
       type: 'clarify',

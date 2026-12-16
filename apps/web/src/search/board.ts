@@ -236,11 +236,11 @@ function identityText(
     return { text, code: null };
   }
   const words = worded(s.relation, relation, s.relationUnknown);
-  if (decidedBy === null || words.code !== null) return words;
+  if (decidedBy === null) return words;
   const by = worded(s.decidedBy, decidedBy, '');
-  return by.code === null
-    ? { text: `${words.text} (${by.text})`, code: null }
-    : { ...words, code: by.code };
+  // One code beside the words: the relation's when it has none, else who decided (P2-7a-f1).
+  if (by.code === null) return { text: `${words.text} (${by.text})`, code: words.code };
+  return words.code === null ? { ...words, code: by.code } : words;
 }
 
 function dealText(v: Block<'verdict'> | undefined): string | null {
