@@ -82,7 +82,11 @@ export class World {
   catalogBody: string | null = null;
   catalogTiming: Timing = {};
   directoryStores: DirectoryStore[] = [];
-  readonly directoryAnswers = new Map<string, Timing & { report: StoreSearchReport }>();
+  /** `silent`: the shop's search asks nothing of the fetcher (a cached shop no route fits). */
+  readonly directoryAnswers = new Map<
+    string,
+    Timing & { report: StoreSearchReport; silent?: true }
+  >();
   service: SearchService | null = null;
   /** Every log record the service wrote, in order. */
   readonly logs: SearchLogRecord[] = [];
@@ -156,18 +160,20 @@ export class World {
   readonly directory: DirectorySearch = {
     stores: () => this.directoryStores,
     search: async (store, _query, _market, signal, deadline, fetcher) => {
-      // Asked through the run's fetcher, as the real one asks, so the run sees the request (and a
-      // cut run's guard refuses it); recorded as `directory:<host>`.
-      await fetcher.get({
-        url: `directory:${store.host}`,
-        rung: 'http',
-        pageKind: 'search',
-        signal,
-        deadline,
-      });
       const answer = this.directoryAnswers.get(store.host) ?? {
         report: { state: 'skipped' } as const,
       };
+      // Asked through the run's fetcher, as the real one asks, so the run sees the request (and a
+      // cut run's guard refuses it); recorded as `directory:<host>`.
+      if (!answer.silent) {
+        await fetcher.get({
+          url: `directory:${store.host}`,
+          rung: 'http',
+          pageKind: 'search',
+          signal,
+          deadline,
+        });
+      }
       await this.wait(answer);
       return answer.report;
     },

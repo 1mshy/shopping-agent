@@ -590,3 +590,65 @@ describe('a malformed answer is the arm’s failure, not the run’s (fix round 
     expect(w.logs.some((r) => r.event === 'catalog_failed')).toBe(true);
   });
 });
+
+describe('attempted is about requests made in this run (fix round 2, M3)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('a shop whose search the cut finds still running: attempted only when it asked something', async () => {
+    w = new World();
+    w.directoryStores = [
+      { storeId: 7, host: 'asked.example.ca', marketPrefix: '' },
+      { storeId: 8, host: 'silent.example.ca', marketPrefix: '' },
+    ];
+    w.directoryAnswers.set('asked.example.ca', { hang: true, report: { state: 'skipped' } });
+    w.directoryAnswers.set('silent.example.ca', {
+      hang: true,
+      silent: true,
+      report: { state: 'skipped' },
+    });
+    const svc = w.build({ webSearch: null });
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    const sources = w.coverage(started.searchRunId);
+    expect(sources.find((s) => s.host === 'asked.example.ca')).toMatchObject({
+      attempted: true,
+      timedOut: true,
+    });
+    expect(sources.find((s) => s.host === 'silent.example.ca')).toMatchObject({
+      enabled: true,
+      attempted: false,
+      timedOut: false,
+    });
+  });
+});
+
+describe('the web arm’s last pass is inside its catch (fix round 2)', () => {
+  let w: World;
+  afterEach(() => w.dispose());
+
+  it('a hit the candidate filter cannot take fails the web arm, not the run', async () => {
+    w = new World();
+    w.directoryStores = [{ storeId: 5, host: 'd.example.ca', marketPrefix: '' }];
+    w.directoryAnswers.set('d.example.ca', { report: { state: 'answered', urls: [page('d')] } });
+    w.reads.set(page('d'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
+    // A hit whose URL cannot even be read: every pass of the candidate filter throws on it.
+    const [hit] = hits(ENGINE, page('x'));
+    if (hit === undefined) throw new Error('no hit');
+    const bad = { ...hit };
+    Object.defineProperty(bad, 'url', {
+      enumerable: true,
+      get() {
+        throw new TypeError('no URL');
+      },
+    });
+    w.webAnswers.set('Widget Pro', { outcome: { hits: [bad] } });
+    const svc = w.build();
+    const started = svc.start({ input: 'Widget Pro' });
+    if (!started.ok) throw new Error('not started');
+    await w.finish(started.searchRunId);
+    expect(w.run(started.searchRunId)?.status).toBe('completed');
+    expect(JSON.stringify(w.run(started.searchRunId)?.result)).toContain('"amountMinor":4999');
+  });
+});
