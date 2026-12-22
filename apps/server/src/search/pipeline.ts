@@ -196,6 +196,24 @@ interface PageFacts {
   readonly variant: Readonly<Record<string, string>>;
 }
 
+/** A row's verdict; the matcher's `rule` while the verdict is the matcher's. */
+interface RowVerdict {
+  readonly relation: MatchRelation;
+  readonly decidedBy: 'identifier' | 'rules' | 'model' | 'person';
+  readonly rule?: string;
+}
+
+/**
+ * The undecided rows that come later in the judge's list, of which it takes the first 15 (S§5.4
+ * "Two readings"): an `exact` the matcher took back, then a rejection it opened. Every other one
+ * comes before them, so neither takes the place of a row the strict rules leave undecided.
+ */
+const JUDGED_LATER: ReadonlyMap<string | undefined, number> = new Map([
+  ['code_shorter', 1],
+  ['loosely_named', 1],
+  ['lenient_only', 2],
+]);
+
 /** A listing to read, under every source that named it (S§5.3 listing key). */
 interface Entry {
   readonly link: string;
@@ -1009,10 +1027,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       (e): e is Entry & { saved: SavedRead; page: PageFacts } =>
         e.saved !== null && e.page !== null,
     );
-    const verdicts = new Map<
-      number,
-      { relation: MatchRelation; decidedBy: 'identifier' | 'rules' | 'model' | 'person' }
-    >();
+    const verdicts = new Map<number, RowVerdict>();
     for (const e of read) {
       const input = {
         asked,
@@ -1027,7 +1042,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       };
       // Only here: what a lenient reading takes for the product goes to the judge (S§5.4).
       const d = decideMatch(input, { openRejections: true });
-      verdicts.set(e.saved.listingId, { relation: d.relation, decidedBy: d.decidedBy });
+      const { relation, decidedBy, rule } = d;
+      verdicts.set(e.saved.listingId, { relation, decidedBy, rule });
     }
     // A person's verdict from the verdict cache replaces the code tier's, with or without a model
     // (P2-6c fix round 1): a read in code, so `rulesOnly` stands; such a listing is not judged.
@@ -1057,7 +1073,12 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     }
     let rulesOnly = true;
     const judge = models.judge;
-    const undecided = read.filter((e) => verdicts.get(e.saved.listingId)?.relation === 'unknown');
+    // In read order within each turn (the sort is stable).
+    const turn = (e: { saved: SavedRead }) =>
+      JUDGED_LATER.get(verdicts.get(e.saved.listingId)?.rule) ?? 0;
+    const undecided = read
+      .filter((e) => verdicts.get(e.saved.listingId)?.relation === 'unknown')
+      .sort((a, b) => turn(a) - turn(b));
     let judged = false;
     if (judge !== undefined && reason === null && undecided.length > 0) {
       try {
