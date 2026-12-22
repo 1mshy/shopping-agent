@@ -22,6 +22,7 @@ import type {
   ReaderOutcome,
   ReadRequest,
 } from '../read/contract.ts';
+import { titleText } from '../read/title.ts';
 import {
   amountOf,
   Candidates,
@@ -366,7 +367,7 @@ function priced(
 
 function titleOf(product: JsonObject): string | null {
   const name = asString(getField(product, 'name'));
-  return name === null ? null : cleanText(decodeEntities(name), 500);
+  return name === null ? null : cleanText(decodeEntities(titleText(name)), 500);
 }
 
 /** The parent's figures, kept for the record of a refusal: never a variant's price. */

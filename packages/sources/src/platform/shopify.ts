@@ -91,6 +91,7 @@ import {
   steeringKey,
   targetCurrency,
 } from '../read/steer.ts';
+import { titleText } from '../read/title.ts';
 import { urlNamesVariant } from '../structured/urls.ts';
 import {
   type Amount,
@@ -782,7 +783,7 @@ async function readFrom(
     seen.add(`compare_at_price ${compare} ${unit}`, CONFIDENCE.reference);
   }
   const fields = {
-    title: cleanText(asString(getField(product, 'title')), 500),
+    title: cleanText(titleText(asString(getField(product, 'title'))), 500),
     identifiers: {
       brand: null,
       gtin: gtinText(asString(getField(variant, 'barcode'))),

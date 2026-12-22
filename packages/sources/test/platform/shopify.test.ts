@@ -914,3 +914,25 @@ describe('shopifyReader.read: failures and hostile input', () => {
     expect(read.sticker).toBe(12900);
   });
 });
+
+describe('shopifyReader.read: inline markup in the title', () => {
+  const titled = async (title: string) => {
+    const product = JSON.parse(SINGLE);
+    product.title = title;
+    const { context } = fakeContext({
+      [`${SHOP}/products/red-rain-coat.js`]: js(JSON.stringify(product), 'USD'),
+    });
+    return expectRead(await shopifyReader.read(request(`${SHOP}/products/red-rain-coat`), context))
+      .title;
+  };
+
+  it('removes the listed tags, and white space collapses as in any title', async () => {
+    expect(await titled('Anker <b>737</b> Power Bank')).toBe('Anker 737 Power Bank');
+    expect(await titled('Line one <br/> Line two')).toBe('Line one Line two');
+  });
+
+  it('decodes no entity, and keeps other markup as text', async () => {
+    expect(await titled('Anker &lt;b&gt;737')).toBe('Anker &lt;b&gt;737');
+    expect(await titled('Widget <script>x</script>')).toBe('Widget <script>x</script>');
+  });
+});

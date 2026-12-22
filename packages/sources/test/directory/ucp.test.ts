@@ -154,3 +154,11 @@ it('bounds returned candidates and reads only the first catalog page', async () 
   expect(result.kind === 'results' && result.candidates.length).toBe(10);
   expect(f.sent).toHaveLength(1);
 });
+
+it.each([
+  ['Anker <b>737</b> Power Bank', 'Anker 737 Power Bank'],
+  ['Anker &lt;b&gt;737&lt;/b&gt;', 'Anker &lt;b&gt;737&lt;/b&gt;'],
+])('gives the title %s as the reader does', async (title, text) => {
+  const answer = JSON.stringify(rpc([{ ...product, title }]));
+  expect(await searchUcp(input, reply(answer))).toMatchObject({ candidates: [{ title: text }] });
+});

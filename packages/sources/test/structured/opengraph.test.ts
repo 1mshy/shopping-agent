@@ -178,3 +178,23 @@ describe('OpenGraph: rules', () => {
     }
   });
 });
+
+describe('OpenGraph: a title is read as the parser gives it', () => {
+  // The HTML parser has decoded it: an escaped tag and a raw one are the same string by then.
+  const titled = (title: string) =>
+    expectRead(
+      read(
+        `<!DOCTYPE html><html lang="en"><head>${title}<meta property="product:price:amount" content="24.50"><meta property="product:price:currency" content="EUR"></head><body></body></html>`,
+        'https://shop.example.com/a',
+      ),
+    ).title;
+
+  it.each([
+    '<meta property="og:title" content="Anker <b>737</b>">',
+    '<meta property="og:title" content="Anker &lt;b&gt;737&lt;/b&gt;">',
+    '<title>Anker <b>737</b></title>',
+    '<title>Anker &lt;b&gt;737&lt;/b&gt;</title>',
+  ])('keeps the tag as text: %s', (title) => {
+    expect(titled(title)).toBe('Anker <b>737</b>');
+  });
+});
