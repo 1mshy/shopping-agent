@@ -378,7 +378,7 @@ describe('magentoReader.read: failures and hostile input', () => {
   });
 });
 
-describe('magentoReader.read: inline markup in the title (P2-R1)', () => {
+describe('magentoReader.read: inline markup in the title', () => {
   const titled = async (name: string) => {
     const body = jacket((item) => {
       item.name = name;
@@ -387,14 +387,13 @@ describe('magentoReader.read: inline markup in the title (P2-R1)', () => {
     return expectRead(await magentoReader.read(magento(`${SHOP}/test-jacket.html`), context)).title;
   };
 
-  it('removes listed tags from the raw name', async () => {
-    expect(await titled('<strong class="x">Sony</strong> WH-1000XM5 <em>Black</em>')).toBe(
-      'Sony WH-1000XM5 Black',
-    );
+  it('removes the listed tags, and white space collapses as in any title', async () => {
+    expect(await titled('Anker <b>737</b> Power Bank')).toBe('Anker 737 Power Bank');
+    expect(await titled('Line one <br/> Line two')).toBe('Line one Line two');
   });
 
-  it('adds no entity decoding and keeps other markup as text', async () => {
+  it('decodes no entity, and keeps other markup as text', async () => {
     expect(await titled('Anker &lt;b&gt;737')).toBe('Anker &lt;b&gt;737');
-    expect(await titled('Shelf <div>oak</div>')).toBe('Shelf <div>oak</div>');
+    expect(await titled('Widget <script>x</script>')).toBe('Widget <script>x</script>');
   });
 });

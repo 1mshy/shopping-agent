@@ -1067,10 +1067,9 @@ function availabilityAcross(chosen: readonly Unit[]): Availability {
 }
 
 /**
- * JSON-LD names are the store's raw text (script content is not entity-decoded by the HTML
- * parser), so listed inline tags are removed before `cleanText` decodes entities (P2-R1).
- * Microdata names and the og:title / `<title>` fallback arrive already decoded by parse5,
- * where an escaped `&lt;b&gt;` cannot be told from a tag: they are read as before.
+ * Only a JSON-LD name is still the store's own text here: the HTML parser decodes no entity in a
+ * script. It has decoded microdata names, og:title and `<title>`, where an escaped `&lt;b&gt;` can
+ * no longer be told from a tag, so those are left as they are (S§5.2 "Titles").
  */
 function titleOf(u: Unit, ctx: PageContext, method: StructuredMethod): string | null {
   for (const n of [u.variant, u.itemOffered, u.main]) {

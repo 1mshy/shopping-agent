@@ -77,7 +77,6 @@ import type {
   ReadVariants,
   VariantSelector,
 } from '../read/contract.ts';
-import { titleText } from '../read/title.ts';
 import {
   adoptedCurrency,
   clip,
@@ -92,6 +91,7 @@ import {
   steeringKey,
   targetCurrency,
 } from '../read/steer.ts';
+import { titleText } from '../read/title.ts';
 import { urlNamesVariant } from '../structured/urls.ts';
 import {
   type Amount,

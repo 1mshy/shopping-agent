@@ -179,18 +179,22 @@ describe('OpenGraph: rules', () => {
   });
 });
 
-describe('OpenGraph: titles are read as before (P2-R1 leaves them out)', () => {
-  it('og:title keeps decoded markup as text', () => {
-    const html = tags([
-      prop('og:title', 'Anker &lt;b&gt;737&lt;/b&gt;'),
-      prop('product:price:amount', '24.50'),
-      prop('product:price:currency', 'EUR'),
-    ]);
-    expect(expectRead(read(html, 'https://shop.example.com/a')).title).toBe('Anker <b>737</b>');
-  });
+describe('OpenGraph: a title is read as the parser gives it', () => {
+  // The HTML parser has decoded it: an escaped tag and a raw one are the same string by then.
+  const titled = (title: string) =>
+    expectRead(
+      read(
+        `<!DOCTYPE html><html lang="en"><head>${title}<meta property="product:price:amount" content="24.50"><meta property="product:price:currency" content="EUR"></head><body></body></html>`,
+        'https://shop.example.com/a',
+      ),
+    ).title;
 
-  it('the <title> fallback keeps decoded markup as text', () => {
-    const html = `<!DOCTYPE html><html lang="en"><head><title>Anker <b>737</b></title><meta property="product:price:amount" content="24.50"><meta property="product:price:currency" content="EUR"></head><body></body></html>`;
-    expect(expectRead(read(html, 'https://shop.example.com/a')).title).toBe('Anker <b>737</b>');
+  it.each([
+    '<meta property="og:title" content="Anker <b>737</b>">',
+    '<meta property="og:title" content="Anker &lt;b&gt;737&lt;/b&gt;">',
+    '<title>Anker <b>737</b></title>',
+    '<title>Anker &lt;b&gt;737&lt;/b&gt;</title>',
+  ])('keeps the tag as text: %s', (title) => {
+    expect(titled(title)).toBe('Anker <b>737</b>');
   });
 });

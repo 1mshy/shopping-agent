@@ -1,93 +1,123 @@
-// A listing's title as text (P2-R1): listed inline formatting tags removed, everything else
-// that looks like markup kept as text, byte for byte.
+// A listing's title as text (S§5.2 "Titles"): the listed inline formatting tags removed, everything
+// else that looks like markup kept as it is.
 import { describe, expect, it } from 'vitest';
 import { titleText } from '../../src/read/title.ts';
 
-describe('titleText', () => {
-  it('A: removes a bold tag around a model number', () => {
-    expect(titleText('Anker <b>737</b> Power Bank')).toBe('Anker 737 Power Bank');
+describe('titleText: the named cases', () => {
+  it.each([
+    ['Anker <b>737</b> Power Bank', 'Anker 737 Power Bank'],
+    ['Anker <B CLASS="x">737</B> Power Bank', 'Anker 737 Power Bank'],
+    ['Line one<br/>Line two', 'Line one Line two'],
+    // An accepted loss: a well-formed listed tag is a tag wherever it stands.
+    ['A<B>C', 'AC'],
+  ])('%s becomes %s', (title, text) => {
+    expect(titleText(title)).toBe(text);
   });
 
-  it('B: removes listed tags with attributes, in any ASCII case', () => {
-    expect(titleText('<strong class="x">Sony</strong> WH-1000XM5 <em>Black</em>')).toBe(
-      'Sony WH-1000XM5 Black',
-    );
-    expect(titleText("<SPAN style='color:red'>Sale</SPAN> Mouse")).toBe('Sale Mouse');
-    expect(titleText('<span title="a>b">Lamp</span>')).toBe('Lamp');
-    for (const tag of ['b', 'i', 'em', 'strong', 'u', 's', 'mark', 'small', 'sub', 'sup', 'span', 'font']) {
-      expect(titleText(`x<${tag}>y</${tag}>z`)).toBe('xyz');
+  it.each([
+    'USB-C <-> USB-A cable, 5 < 6',
+    'Widget <script>x</script>',
+    'Open <b tag',
+    'Anker &lt;b&gt;737&lt;/b&gt;',
+  ])('%s is unchanged', (title) => {
+    expect(titleText(title)).toBe(title);
+  });
+});
+
+describe('titleText: tags', () => {
+  it.each(['b', 'i', 'em', 'strong', 'u', 's', 'small', 'sub', 'sup', 'span', 'mark', 'font'])(
+    'removes <%s>: opening, closing, self-closing, in any case',
+    (name) => {
+      expect(titleText(`x<${name}>y</${name}>z`)).toBe('xyz');
+      expect(titleText(`x<${name.toUpperCase()} >y</${name.toUpperCase()} >z`)).toBe('xyz');
+      expect(titleText(`x<${name}/>y<${name} />z`)).toBe('xyz');
+    },
+  );
+
+  it.each(['br', 'wbr'])('<%s> becomes one space, in every form', (name) => {
+    for (const tag of [`<${name}>`, `<${name}/>`, `<${name.toUpperCase()} />`, `</${name}>`]) {
+      expect(titleText(`x${tag}y`)).toBe('x y');
     }
+    expect(titleText(`x<${name} class="wide">y`)).toBe('x y');
   });
 
-  it('C: keeps everything else that looks like markup as text, byte for byte', () => {
-    for (const kept of [
-      'Cable <3 m',
-      '5 > 4 and 3 < 4',
-      'USB <-> HDMI',
-      'Vacuum <script>alert(1)</script>',
-      'Shelf <div>oak</div>',
-      'Lamp <a href="x">link</a>',
-      'Bag <!-- note -->',
-      'Pen <b',
-      'Pen <b class="',
-      '<>',
-      // `<` followed by a space is text in HTML, so this is not a tag.
-      '< b>bold</ b>',
-      'Bolt <b2> M4',
-      'Pen <bdi>x</bdi>',
-      'Mug <br class="x"> blue',
-      'Cup </br> red',
-      'Bowl <b/> grey',
-    ]) {
-      expect(titleText(kept)).toBe(kept);
-    }
+  it.each([
+    '<span style=\'color:red\' data-a="1">Lamp</span>',
+    '<span hidden>Lamp</span>',
+    '<span class=big id = "x">Lamp</span>',
+    '<font color=red size=2>Lamp</font>',
+    '<span title="a>b">Lamp</span>',
+    '<span title="a<b">Lamp</span>',
+    "<span title='<b>'>Lamp</span>",
+    '<span\n\tclass="x"\n>Lamp</span>',
+  ])('reads attributes as HTML writes them: %s', (title) => {
+    expect(titleText(title)).toBe('Lamp');
   });
 
-  it('C: a well-formed listed tag between letters is removed (A<B>C)', () => {
-    expect(titleText('A<B>C')).toBe('AC');
-  });
-
-  it('D: br and wbr become one space', () => {
-    expect(titleText('Anker<br>737')).toBe('Anker 737');
-    expect(titleText('Anker<br/>737')).toBe('Anker 737');
-    expect(titleText('Anker<BR />737')).toBe('Anker 737');
-    expect(titleText('Long<wbr>word')).toBe('Long word');
-  });
-
-  it('D: removing a listed tag joins what it alone separated', () => {
-    expect(titleText('An<b>ker</b>')).toBe('Anker');
-  });
-
-  it('E: escaped markup is not a tag', () => {
-    expect(titleText('Anker &lt;b&gt;737&lt;/b&gt;')).toBe('Anker &lt;b&gt;737&lt;/b&gt;');
-  });
-
-  it('F: nested and unbalanced tags', () => {
+  it('removes nested tags and a tag without its partner', () => {
     expect(titleText('<b><i>Deep</i></b> Fryer')).toBe('Deep Fryer');
-    expect(titleText('<b>Unclosed bold Kettle')).toBe('Unclosed bold Kettle');
+    expect(titleText('<b>Kettle')).toBe('Kettle');
     expect(titleText('Kettle</b>')).toBe('Kettle');
   });
 
-  it('G: a title with no listed tag is returned as it is', () => {
-    expect(titleText('Test Pennant – Felt')).toBe('Test Pennant – Felt');
-    expect(titleText('  spaced   out  ')).toBe('  spaced   out  ');
-    expect(titleText(null)).toBeNull();
+  it('removes a tag that follows an unclosed one, and keeps the unclosed one', () => {
+    expect(titleText('Pen <b <i>blue</i>')).toBe('Pen <b blue');
   });
 
-  it('runs in linear time on hostile input', () => {
-    const inputs = [
-      '<'.repeat(100_000),
-      '<b'.repeat(50_000),
-      '<b '.repeat(50_000),
-      '<b class="'.repeat(50_000),
-      `<span ${'"'.repeat(100_000)}`,
-      `<b ${' '.repeat(100_000)}`,
-      '<b>'.repeat(50_000),
-    ];
+  it('reads what a removal leaves behind once only', () => {
+    expect(titleText('<<b>b>Pen')).toBe('<b>Pen');
+  });
+});
+
+describe('titleText: everything else is text', () => {
+  it.each([
+    '5 < 6 > 4',
+    'Cable <3 m',
+    'Shelf <div>oak</div>',
+    'Lamp <a href="x">link</a>',
+    'Bag <!-- note -->',
+    'Bolt <b2> M4',
+    'Pen <bdi>x</bdi>',
+    'Pen <b',
+    'Pen <b class="x',
+    'Pen <b class="x"id="y">',
+    'Pen <b class=>',
+    'Pen <b / >',
+    'Pen </b class="x">',
+    'Pen < b>bold</ b>',
+    '<>',
+    '</>',
+    '<',
+    '',
+    '  Test   Pennant – Felt  ',
+  ])('%j is unchanged', (title) => {
+    expect(titleText(title)).toBe(title);
+  });
+
+  it('no title is no title', () => {
+    expect(titleText(null)).toBeNull();
+  });
+});
+
+describe('titleText: time', () => {
+  const MB = 1_000_000;
+  const filled = (unit: string) => unit.repeat(Math.ceil(MB / unit.length));
+
+  it.each([
+    ['<', filled('<')],
+    ['<b', filled('<b')],
+    ['an unclosed quote', filled('<b a="')],
+    ['quotes of both kinds', filled(`<b a="<b a='`)],
+    ['values that hold tags', filled(`<b a="<b a=" b="`)],
+    ['three attempts at once', filled(`<b a="<b a='<b a=" b="' c='`)],
+    ['one long tag, unclosed', `<b ${filled('a ')}`],
+    ['one long run of spaces', `<b${filled(' ')}`],
+    ['one long name', `<${filled('b')}`],
+    ['<b>', filled('<b>')],
+  ])('a title of 1 MB is read in linear time: %s', (_, title) => {
     const started = performance.now();
-    for (const input of inputs) titleText(input);
-    expect(performance.now() - started).toBeLessThan(2000);
-    expect(titleText('<b>'.repeat(50_000))).toBe('');
-    expect(titleText('<'.repeat(100_000))).toBe('<'.repeat(100_000));
+    titleText(title);
+    // Tens of milliseconds; quadratic time would be minutes.
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });

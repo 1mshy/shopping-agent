@@ -167,21 +167,22 @@ describe('microdata: rules', () => {
   });
 });
 
-describe('microdata: names are read as before (P2-R1 leaves them out)', () => {
-  const offer =
-    '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="price" content="19.99"><meta itemprop="priceCurrency" content="CAD"></div>';
-  const product = (name: string) =>
-    wrap(`<div itemscope itemtype="https://schema.org/Product">${name}${offer}</div>`);
+describe('microdata: a name is read as the parser gives it', () => {
+  // The HTML parser has decoded it: an escaped tag and a raw one are the same string by then.
+  const titled = (name: string) =>
+    expectRead(
+      read(
+        wrap(
+          `<div itemscope itemtype="https://schema.org/Product">${name}<div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="price" content="19.99"><meta itemprop="priceCurrency" content="CAD"></div></div>`,
+        ),
+      ),
+    ).title;
 
-  it('a name in a content attribute keeps decoded markup as text', () => {
-    const html = product(
-      '<meta itemprop="name" content="Anker &lt;b&gt;737&lt;/b&gt;">',
-    );
-    expect(expectRead(read(html)).title).toBe('Anker <b>737</b>');
-  });
-
-  it('a name from element text keeps escaped markup as text', () => {
-    const html = product('<span itemprop="name">Anker &lt;b&gt;737&lt;/b&gt;</span>');
-    expect(expectRead(read(html)).title).toBe('Anker <b>737</b>');
+  it.each([
+    '<meta itemprop="name" content="Anker <b>737</b>">',
+    '<meta itemprop="name" content="Anker &lt;b&gt;737&lt;/b&gt;">',
+    '<span itemprop="name">Anker &lt;b&gt;737&lt;/b&gt;</span>',
+  ])('keeps the tag as text: %s', (name) => {
+    expect(titled(name)).toBe('Anker <b>737</b>');
   });
 });

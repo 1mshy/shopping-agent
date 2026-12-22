@@ -915,7 +915,7 @@ describe('shopifyReader.read: failures and hostile input', () => {
   });
 });
 
-describe('shopifyReader.read: inline markup in the title (P2-R1)', () => {
+describe('shopifyReader.read: inline markup in the title', () => {
   const titled = async (title: string) => {
     const product = JSON.parse(SINGLE);
     product.title = title;
@@ -926,13 +926,13 @@ describe('shopifyReader.read: inline markup in the title (P2-R1)', () => {
       .title;
   };
 
-  it('removes listed tags from the raw title', async () => {
+  it('removes the listed tags, and white space collapses as in any title', async () => {
     expect(await titled('Anker <b>737</b> Power Bank')).toBe('Anker 737 Power Bank');
-    expect(await titled('Anker<BR />737')).toBe('Anker 737');
+    expect(await titled('Line one <br/> Line two')).toBe('Line one Line two');
   });
 
-  it('adds no entity decoding and keeps other markup as text', async () => {
+  it('decodes no entity, and keeps other markup as text', async () => {
     expect(await titled('Anker &lt;b&gt;737')).toBe('Anker &lt;b&gt;737');
-    expect(await titled('Cable <3 m')).toBe('Cable <3 m');
+    expect(await titled('Widget <script>x</script>')).toBe('Widget <script>x</script>');
   });
 });
