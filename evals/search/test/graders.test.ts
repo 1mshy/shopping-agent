@@ -318,6 +318,39 @@ describe('repeat agreement', () => {
       expect(figure(g, 'repeat_headline_agreement')).toEqual({ n: 1, value: 0 });
     }
   });
+  it('compares the folded page and the price, and gives the links as stored beside it', () => {
+    const page = 'https://shop.example/products/x';
+    const both = (links: readonly string[], prices = [49_999, 49_999, 49_999]) => {
+      const g = repeatAgreement(
+        links.map((link, i) =>
+          record({
+            trial: i + 1,
+            rows: [row(1, 'shop.example', prices[i] ?? 0)],
+            urls: { 1: link },
+          }),
+        ),
+        3,
+      );
+      return [
+        figure(g, 'repeat_headline_agreement'),
+        figure(g, 'repeat_headline_agreement[links as stored]'),
+      ];
+    };
+    const yes = { n: 1, value: 1 };
+    const no = { n: 1, value: 0 };
+    const tracked = ['a', 'b', 'c'].map((id) => `${page}?srsltid=${id}`);
+    expect(both(tracked)).toEqual([yes, no]);
+    expect(both([page, page, page])).toEqual([yes, yes]);
+    const variants = [1, 1, 2].map((v) => `${page}?variant=${v}`);
+    expect(both(variants)).toEqual([no, no]);
+    expect(both([page, page, page], [49_999, 49_999, 48_999])).toEqual([no, no]);
+  });
+  it('has its gate on the folded page alone', () => {
+    const g = repeatAgreement([record()], 3);
+    expect(g.filter((f) => f.target !== undefined).map((f) => f.name)).toEqual([
+      'repeat_headline_agreement',
+    ]);
+  });
   it('says apart that the stores agreed when only the price moved', () => {
     const g = repeatAgreement(
       trials([
@@ -645,6 +678,7 @@ describe('a run set up so that a figure would mislead', () => {
     expect(why({}, 'repeat_headline_agreement')).toEqual([1, 1, undefined]);
     for (const name of [
       'repeat_headline_agreement',
+      'repeat_headline_agreement[links as stored]',
       'repeat_exact_stores_agreement',
       'wall_p50',
       'wall_p95',
