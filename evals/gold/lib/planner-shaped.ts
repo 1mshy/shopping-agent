@@ -5,7 +5,7 @@
 // it", often with the kind of thing at the end ("... NVMe SSD"), which a gold name never has.
 //
 // Dev split only: the words below name no held-out product, and the scorer refuses this mode there.
-import type { MatchAsked } from '@agentic-dasher/core';
+import type { MatchAsked, MatchOptions } from '@agentic-dasher/core';
 import type { SplitSide } from './formats.ts';
 
 /**
@@ -72,6 +72,43 @@ export function withCategoryWords(
   if (phrase === undefined) throw new Error(`no category words for product ${productId}`);
   if (asked.name.toLowerCase().includes(phrase.toLowerCase())) return asked;
   return { ...asked, name: `${asked.name} ${phrase}` };
+}
+
+export interface MatcherReport {
+  /** Added to the report's heading. */
+  readonly note: string;
+  readonly ask: (asked: MatchAsked, productId: string) => MatchAsked;
+  readonly options: MatchOptions;
+}
+
+/**
+ * The reports the scorer prints: the gold identity as a watch asks for it, then, when asked for,
+ * the planner-shaped ones as the search does, with its option.
+ */
+export function reportsFor(flags: {
+  readonly plannerShaped: boolean;
+  readonly categoryWords: boolean;
+}): readonly MatcherReport[] {
+  const search = { openRejections: true };
+  const planner = flags.plannerShaped || flags.categoryWords;
+  const reports: MatcherReport[] = [
+    { note: planner ? ', asked with the gold MPN and GTIN' : '', ask: (a) => a, options: {} },
+  ];
+  if (planner) {
+    reports.push({
+      note: ', planner-shaped: no MPN, no GTIN',
+      ask: plannerShaped,
+      options: search,
+    });
+  }
+  if (flags.categoryWords) {
+    reports.push({
+      note: ', planner-shaped with category words behind the name',
+      ask: (a, id) => withCategoryWords(plannerShaped(a), id),
+      options: search,
+    });
+  }
+  return reports;
 }
 
 /** Why this mode may not run on a side, or null when it may. */

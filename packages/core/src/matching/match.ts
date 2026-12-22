@@ -6,7 +6,7 @@ import { analyseAsked, analyseListing } from './analyse.ts';
 import { mpnConflict, tier1 } from './identifiers.ts';
 import { attributeKey, checkMustHave } from './must-have.ts';
 import { applyRules } from './rules.ts';
-import type { MatchDecision, MatchInput, MatchOutput } from './types.ts';
+import type { MatchDecision, MatchInput, MatchOptions, MatchOutput, Reading } from './types.ts';
 
 /** Title relations that deny identity outright (a variant still names the product). */
 const REJECTIONS: ReadonlySet<MatchRelation> = new Set([
@@ -35,7 +35,7 @@ const decision = (
 });
 
 /**
- * The decision with the tier that made it and the rule that fired:
+ * One pass: the decision with the tier that made it and the rule that fired:
  * 1. identifiers and title rules agree, or one is silent: the title's label, or `exact` when an
  *    identifier confirms a title that names nothing against it;
  * 2. an identifier match against a title the rules reject: `unknown` (neither decides);
@@ -43,10 +43,10 @@ const decision = (
  *    `variant`), and, when no identifier confirmed it, against the page's own identifiers: two
  *    valid GTINs that differ, or another part number, leave it `unknown`.
  */
-export function decideMatch(input: MatchInput): MatchDecision {
+function decideAs(input: MatchInput, reading: Reading): MatchDecision {
   const { asked, listing } = input;
-  const a = analyseAsked(asked);
-  const l = analyseListing(listing);
+  const a = analyseAsked(asked, reading);
+  const l = analyseListing(listing, reading);
   const title = applyRules(a, l, asked, listing);
   // The asked MPN when the intent has one; otherwise the model codes its name states (a name such
   // as "dewalt dcd793d1" carries its model number, and the brand still has to be confirmed).
@@ -83,8 +83,35 @@ export function decideMatch(input: MatchInput): MatchDecision {
   return decision('exact', [], decidedBy, byIdentifier ? ids.kind : title.rule);
 }
 
+/** The lenient pass's two rules that only restrict: they may take an `exact` back. */
+const RESTRICTING: ReadonlySet<string> = new Set(['code_shorter', 'loosely_named']);
+
+/**
+ * The matcher's decision (S§5.4 tiers 1-2): the strict pass's, with two exceptions.
+ * - An `exact` whose code is shorter than the asked one, or is not the asked one letter for letter
+ *   where only a lenient reading names the product, is `unknown`. For every caller.
+ * - With `openRejections`, another model or line that the lenient pass takes for the product is
+ *   `unknown` (`lenient_only`).
+ * So no lenient reading ever makes a listing `exact`: the lenient pass can only move a verdict to
+ * `unknown`. The two passes meet here and not in the title rules, because an equal MPN or GTIN
+ * turns a title's `unknown` into `exact` (`decideAs`), and would do so with an opened rejection.
+ */
+export function decideMatch(input: MatchInput, options: MatchOptions = {}): MatchDecision {
+  const strict = decideAs(input, 'strict');
+  if (strict.relation === 'exact') {
+    const { relation, rule } = decideAs(input, 'lenient');
+    const takenBack = relation === 'unknown' && RESTRICTING.has(rule);
+    return takenBack ? decision('unknown', [], 'rules', rule) : strict;
+  }
+  const rejected = strict.relation === 'other_model' || strict.relation === 'other_line';
+  if (options.openRejections !== true || !rejected) return strict;
+  return decideAs(input, 'lenient').relation === 'exact'
+    ? decision('unknown', [], 'rules', 'lenient_only')
+    : strict;
+}
+
 /** The matcher of S§5.4 tiers 1-2: a relation label and the attributes that differ. */
-export function matchListing(input: MatchInput): MatchOutput {
-  const d = decideMatch(input);
+export function matchListing(input: MatchInput, options: MatchOptions = {}): MatchOutput {
+  const d = decideMatch(input, options);
   return { relation: d.relation, differingAttrs: d.differingAttrs };
 }

@@ -4,14 +4,18 @@
 // third, and the third search refused the right drive at four shops: a category word before a part
 // number, a part number after the model, and "M.2" each read as another model; two more shops were
 // refused because their brand field was not written "Western Digital".
+//
+// The answer (S§5.4): the rules do not call these titles exact, since the same readings also take
+// other products for the asked one; the search leaves them `unknown` for its judge. `expected` is
+// what the search gets (`openRejections`), `elsewhere` what every other caller gets.
 
+import type { MatchRelation } from '@agentic-dasher/shared';
 import { S54_JUDGE, S54_RULES } from '../../match-title-rules/evidence.ts';
 import {
   type Evidence,
   listing,
   type MatchAsked,
   type MatchCase,
-  type MatchExpected,
   type MatchListing,
 } from '../contract.ts';
 
@@ -85,71 +89,97 @@ export const DRIVE_TITLES = {
   withHeatsink: 'Western Digital WD_BLACK SN850X 2TB M.2 NVMe SSD with Heatsink',
 } as const;
 
+export interface SearchNameCase extends MatchCase {
+  /** The verdict without the search's option: a watch's lookup, a sweep. */
+  readonly elsewhere: MatchRelation;
+}
+
+/** What the search gets and what every other caller does. */
+type Verdicts = readonly [search: MatchRelation, elsewhere: MatchRelation];
+
 function found(
   id: string,
   what: string,
   asked: MatchAsked,
   l: MatchListing,
-  relation: MatchExpected & { relation: string },
+  [relation, elsewhere]: Verdicts,
   label: string,
   from: readonly Evidence[] = [LIVE],
-): MatchCase {
-  return { id, what, input: { asked, listing: l }, expected: relation, from, label };
+): SearchNameCase {
+  return { id, what, input: { asked, listing: l }, expected: { relation }, elsewhere, from, label };
 }
 
-const EXACT = { relation: 'exact' } as const;
+const EXACT: Verdicts = ['exact', 'exact'];
+/** Another model or line to the strict reading, the product to the lenient one. */
+const OPENED_MODEL: Verdicts = ['unknown', 'other_model'];
+const OPENED_LINE: Verdicts = ['unknown', 'other_line'];
 const RIGHT_DRIVE =
   'the title names the asked brand, model and capacity and no other product; S§5.4: exact on ' +
   'positive evidence';
+const OPEN =
+  'the right product, which only a lenient reading sees; S§5.4: such a reading never confirms, so ' +
+  'the search leaves it to the judge';
 const T = DRIVE_TITLES;
 const US_NAME = 'WD_BLACK SN850X 2 TB NVMe SSD';
 const plain = (name: string) => drive(name, { mustHave: [] });
 
-/** The smallest forms: what one word more in the name, or in the title, used to change. */
-const smallest: readonly MatchCase[] = [
-  ['category-word-before-a-part-number', 'WD_BLACK SN850X SSD', 'WD_BLACK SN850X SSD WDS200T2X0E'],
-  ['part-number-without-the-category-word', 'WD_BLACK SN850X', 'WD_BLACK SN850X SSD WDS200T2X0E'],
-  ['part-number-after-the-model', 'WD_BLACK SN850X', 'WD_BLACK SN850X WDS200T2X0E'],
-  ['part-number-in-brackets', 'WD_BLACK SN850X', 'WD_BLACK SN850X (WDS200T2X0E)'],
-  ['form-factor-after-the-model', 'WD_BLACK SN850X', 'WD Black SN850X M.2 SSD'],
-  ['form-factor-after-the-capacity', 'WD_BLACK SN850X', 'WD Black SN850X 2TB M.2 SSD'],
-].map(([id = '', name = '', title = '']) =>
+/** The smallest forms: what one word more in the name, or in the title, changes. */
+const smallest: readonly SearchNameCase[] = (
+  [
+    [
+      'category-word-before-a-part-number',
+      'WD_BLACK SN850X SSD',
+      'WD_BLACK SN850X SSD WDS200T2X0E',
+      OPENED_MODEL,
+    ],
+    [
+      'part-number-without-the-category-word',
+      'WD_BLACK SN850X',
+      'WD_BLACK SN850X SSD WDS200T2X0E',
+      EXACT,
+    ],
+    ['part-number-after-the-model', 'WD_BLACK SN850X', 'WD_BLACK SN850X WDS200T2X0E', OPENED_MODEL],
+    ['part-number-in-brackets', 'WD_BLACK SN850X', 'WD_BLACK SN850X (WDS200T2X0E)', EXACT],
+    ['form-factor-after-the-model', 'WD_BLACK SN850X', 'WD Black SN850X M.2 SSD', OPENED_MODEL],
+    ['form-factor-after-the-capacity', 'WD_BLACK SN850X', 'WD Black SN850X 2TB M.2 SSD', EXACT],
+  ] as const
+).map(([id, name, title, verdicts]) =>
   found(
     id,
     `"${title}" for "${name}"`,
     plain(name),
     listing(title),
-    EXACT,
-    RIGHT_DRIVE,
+    verdicts,
+    verdicts === EXACT ? RIGHT_DRIVE : OPEN,
     // The shortened title is this unit's; the live titles it was cut from are the cases below.
     [LIVE, DIAGNOSIS, S54_RULES],
   ),
 );
 
-const live: readonly MatchCase[] = [
+const live: readonly SearchNameCase[] = [
   found(
     'us-name-part-number-after-the-brand',
     'the part number after "Western Digital", the asked name ending in "NVMe SSD"',
     drive(US_NAME),
     listing(T.partNumberAfterBrand),
-    EXACT,
-    RIGHT_DRIVE,
+    OPENED_MODEL,
+    OPEN,
   ),
   found(
     'us-name-part-number-after-the-model',
     'the part number right after the model',
     drive(US_NAME),
     listing(T.partNumberAfterModel),
-    EXACT,
-    RIGHT_DRIVE,
+    OPENED_MODEL,
+    OPEN,
   ),
   found(
     'us-name-retail-part-number-after-ssd',
     'the retail part number after "SSD", a word the asked name ends in',
     drive(US_NAME),
     listing(T.retailPartNumber),
-    EXACT,
-    RIGHT_DRIVE,
+    OPENED_MODEL,
+    OPEN,
     [LIVE, gold('sn850x-2tb-s07 (MPN WDBB9G0020BNC-WRSN)', 'exact')],
   ),
   found(
@@ -157,30 +187,32 @@ const live: readonly MatchCase[] = [
     'the part number with its suffix after the model and again at the end',
     drive(US_NAME),
     listing(T.partNumberTwice),
-    EXACT,
-    RIGHT_DRIVE,
+    OPENED_MODEL,
+    OPEN,
   ),
   found(
     'form-factor-then-another-capacity',
     '"M.2" after the model, then 1000 GB for the asked 2 TB',
     drive(PLANNED),
     listing(T.thousandGigabytes),
-    { relation: 'variant' },
-    'the asked model in another capacity (1000 GB), which S§5.4 calls a variant, not another model',
+    ['other_model', 'other_model'],
+    'the asked model in another capacity (1000 GB), so a variant (S§5.4); the strict reading takes ' +
+      '"M.2" for another model. Not the product either way, so nothing is opened',
   ),
   found(
     'form-factor-is-no-model',
     'a title that names the line and "M.2" and no model',
     drive(PLANNED),
     listing(T.noModel),
-    { relation: 'unknown' },
-    'nothing in the title conflicts with the asked drive and nothing names its model: the judge’s',
+    ['other_model', 'other_model'],
+    'nothing names the asked model, so no reading says it is the product and the rejection ("M.2" ' +
+      'read as another model) stands',
     [LIVE, S54_JUDGE],
   ),
 ];
 
 /** The guard: the SN850 is the drive before the SN850X. */
-const shorter: readonly MatchCase[] = [
+const shorter: readonly SearchNameCase[] = [
   ['shorter-code-after-the-brand', 'Western Digital SN850 2TB'],
   ['shorter-code-after-the-capacity', 'WD_BLACK 2TB SN850'],
 ].map(([id = '', title = '']) =>
@@ -189,7 +221,7 @@ const shorter: readonly MatchCase[] = [
     `"${title}" for an SN850X`,
     drive(PLANNED),
     listing(title),
-    { relation: 'unknown' },
+    ['unknown', 'unknown'],
     'the title’s code is the asked one without its last letter: a family name some stores shorten ' +
       'or, as here, an older model; S§5.4: a match needs positive evidence, so the code tiers do ' +
       'not decide',
@@ -197,7 +229,7 @@ const shorter: readonly MatchCase[] = [
   ),
 );
 
-const brandField: readonly MatchCase[] = [
+const brandField: readonly SearchNameCase[] = [
   ...(['WD', 'WD_BLACK', 'WD Black'] as const).flatMap((brand, i) =>
     (
       [
@@ -210,8 +242,8 @@ const brandField: readonly MatchCase[] = [
         `a brand field "${brand}" for Western Digital`,
         drive(PLANNED),
         listing(title, { brand }),
-        EXACT,
-        `${RIGHT_DRIVE}; "${brand}" is the brand's own short name`,
+        OPENED_LINE,
+        `${OPEN}; "${brand}" is the brand's own short name`,
         [
           LIVE,
           gold('sn850x-2tb-s01, -s03 and -s07 (fields "WD_BLACK", "WD", "WD BLACK")', 'exact'),
@@ -224,8 +256,8 @@ const brandField: readonly MatchCase[] = [
     'a brand field that gives both names, each in the asked brand or name',
     drive(PLANNED),
     listing(T.brandFieldFirst, { brand: 'Western Digital (WD)' }),
-    EXACT,
-    `${RIGHT_DRIVE}; every word of the field is asked`,
+    OPENED_LINE,
+    `${OPEN}; every word of the field is asked`,
     [LIVE, DIAGNOSIS],
   ),
   ...(['SanDisk', 'Western Digital Technologies'] as const).map((brand, i) =>
@@ -234,7 +266,7 @@ const brandField: readonly MatchCase[] = [
       `a brand field "${brand}"`,
       drive(PLANNED),
       listing(T.brandFieldFirst, { brand }),
-      { relation: 'other_line' },
+      ['other_line', 'other_line'],
       'the field has a word that is in neither the asked brand nor the asked name, so the rules ' +
         'keep reading it as another brand (unchanged)',
       [DIAGNOSIS, S54_RULES],
@@ -249,8 +281,8 @@ const brandField: readonly MatchCase[] = [
       mustHave: [{ attribute: 'colour', value: 'Black' }],
     }),
     listing('Philips Sonicare 4100 Electric Toothbrush (HX3681/24) - Black', { brand: 'PHILIPS' }),
-    EXACT,
-    'the field is a word of the asked brand; the title names brand, model and colour',
+    OPENED_LINE,
+    `${OPEN}; the field is a word of the asked brand`,
     [gold('sonicare-4100-s05', 'exact')],
   ),
   found(
@@ -262,8 +294,8 @@ const brandField: readonly MatchCase[] = [
       mustHave: [],
     }),
     listing('Philips OneBlade 360 Face/Body Trimmer (QP2834/23)', { brand: 'ONEBLADE' }),
-    EXACT,
-    'the field is a word of the asked name; the title names brand and model',
+    OPENED_LINE,
+    `${OPEN}; the field is a word of the asked name`,
     [gold('oneblade-ca-s04', 'exact')],
   ),
   found(
@@ -271,10 +303,15 @@ const brandField: readonly MatchCase[] = [
     'a title that opens with "WD" for a name that says "Western Digital"',
     drive('Western Digital SN850X 2TB'),
     listing(T.bare),
-    EXACT,
-    `${RIGHT_DRIVE} (the brand by its short name)`,
+    OPENED_LINE,
+    `${OPEN} (the brand by its short name)`,
     [LIVE, DIAGNOSIS],
   ),
 ];
 
-export const searchNames: readonly MatchCase[] = [...smallest, ...live, ...shorter, ...brandField];
+export const searchNames: readonly SearchNameCase[] = [
+  ...smallest,
+  ...live,
+  ...shorter,
+  ...brandField,
+];

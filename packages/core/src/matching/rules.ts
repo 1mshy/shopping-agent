@@ -157,7 +157,7 @@ function namesTheProduct(a: AskedView, tokens: readonly Token[]): boolean {
   const forms = new Set(tokens.flatMap(tokenForms));
   for (let i = 0; i + 1 < tokens.length; i++)
     forms.add((tokens[i]?.key ?? '') + (tokens[i + 1]?.key ?? ''));
-  if (brandInTokens(a.brand, forms)) return true;
+  if (brandInTokens(a.brand, forms, a.reading)) return true;
   if (a.designators.some((d) => designatorIn(d, tokens))) return true;
   // A sibling model's code names the family ("K1 Max PEI plate" for a K1C).
   const codes = tokens.filter((t) => t.kind === 'code').map((t) => t.key);
@@ -179,7 +179,7 @@ function partByName(a: AskedView, l: ListingView): boolean {
     if (PART_ANYWHERE_RE.test(c.nameText)) return true;
     // A clause that opens with a count lists what is in the box ("1 Brush Head", "10-Inch LCD").
     if (/^\d+(?:\.\d+)?[\s-]*(?:x\s*)?(?!and\b|or\b|und\b)[a-zäöü]/.test(c.text)) continue;
-    if (!namesTheProduct(a, tokenise(c.text))) continue;
+    if (!namesTheProduct(a, tokenise(c.text, l.reading))) continue;
     const pieces = [c.nameText, ...c.nameText.split(/\s-+\s/)];
     for (const piece of pieces) {
       const part = endingPart(piece, fits);
@@ -266,7 +266,7 @@ function codeShorter(a: AskedView, stated: readonly string[]): boolean {
  */
 function looselyNamed(a: AskedView, l: ListingView, stated: readonly string[]): boolean {
   const looseBrand =
-    !brandConfirmed(a, l, true) && (brandConfirmed(a, l) || statedBrand(l) !== null);
+    !brandConfirmed(a, l, 'strict') && (brandConfirmed(a, l) || statedBrand(l) !== null);
   const lenient = looseBrand || [...a.tokens, ...l.own].some(isFormFactor);
   return lenient && a.codes.filter(isModelCode).some((c) => !stated.includes(c));
 }
@@ -276,14 +276,14 @@ function looselyNamed(a: AskedView, l: ListingView, stated: readonly string[]): 
  * "Kobra 3", "Swift 4" for "Swift", "PowerCore 10K" style numbers. A designator found after
  * another word than its anchor ("MX Anywhere 3S" for "MX Master 3S") is the same clash.
  *
- * Once the listing states the asked model code in full, the model is named: only what stands right
- * after that code or after an asked qualifier can still make it another one, and a part number
- * after the code does not. Without this, a category word of the asked name decides ("... NVMe SSD"
- * against "SSD WDS200T2X0E", "SSD Gen 4", "NVMe 4.0").
+ * To the lenient reading, once the listing states the asked model code in full, the model is named:
+ * only what stands right after that code or after an asked qualifier can still make it another one,
+ * and a part number after the code does not. So a category word of the asked name does not decide
+ * there ("... NVMe SSD" against "SSD WDS200T2X0E", "SSD Gen 4", "NVMe 4.0").
  */
 function slotClash(a: AskedView, l: ListingView): Finding | null {
   const pairs = adjacent(l);
-  const inFull = codesInFull(a, l);
+  const inFull = a.reading === 'lenient' && codesInFull(a, l);
   for (let i = 0; i < a.tokens.length; i++) {
     const t = a.tokens[i];
     if (t === undefined || t.kind === 'measure' || t.kind === 'feature') continue;
@@ -454,7 +454,7 @@ function bundleFinding(a: AskedView, l: ListingView): Finding | null {
   }
   const plus = l.prepared.split(new RegExp(JOINING_PLUS_RE.source, 'g')).slice(1);
   for (const part of plus) {
-    const phrase = tokenise(part.split(/[,;|()]/)[0] ?? part);
+    const phrase = tokenise(part.split(/[,;|()]/)[0] ?? part, l.reading);
     // "+ ACE 2 Pro Combo": the phrase names the Combo's own unit, not a second product.
     if (phrase.some((t) => t.key === 'combo')) continue;
     const named = phrase.filter(
@@ -636,7 +636,7 @@ function fieldIsAsked(a: AskedView, field: string): boolean {
 function otherBrand(a: AskedView, l: ListingView, brandOk: boolean): boolean {
   if (brandOk || a.brand.length === 0) return false;
   const field = statedBrand(l);
-  if (field !== null && !fieldIsAsked(a, field)) return true;
+  if (field !== null && !(a.reading === 'lenient' && fieldIsAsked(a, field))) return true;
   const lead = leadingWord(l);
   return lead !== null && !a.words.has(lead.key) && !l.ownForms.has(a.brand.join(''));
 }
@@ -745,12 +745,14 @@ function decideRules(
   }
   const variant = first([support, ...variantFindings(a, l), packFinding(a, l, asked)]);
   if (variant) return done(variant);
-  const stated = [...l.own, ...mpnTokens].flatMap(tokenForms);
-  if (codeShorter(a, stated)) {
-    return done({ relation: 'unknown', attrs: [], rule: 'code_shorter' });
-  }
-  if (looselyNamed(a, l, stated)) {
-    return done({ relation: 'unknown', attrs: [], rule: 'loosely_named' });
+  if (a.reading === 'lenient') {
+    const stated = [...l.own, ...mpnTokens].flatMap(tokenForms);
+    if (codeShorter(a, stated)) {
+      return done({ relation: 'unknown', attrs: [], rule: 'code_shorter' });
+    }
+    if (looselyNamed(a, l, stated)) {
+      return done({ relation: 'unknown', attrs: [], rule: 'loosely_named' });
+    }
   }
   if (listingCombo(l) === null) return done({ relation: 'unknown', attrs: [], rule: 'combo_open' });
   if (measures.verdict.kind === 'incomparable') {

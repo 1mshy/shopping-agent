@@ -3,9 +3,15 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { GoldProduct, ListingSnapshot, RelationLabel } from '../lib/formats.ts';
-import { plannerShaped, plannerShapedRefusal, withCategoryWords } from '../lib/planner-shaped.ts';
+import {
+  plannerShaped,
+  plannerShapedRefusal,
+  reportsFor,
+  withCategoryWords,
+} from '../lib/planner-shaped.ts';
 import {
   askedFor,
+  formatOpened,
   formatScore,
   goldRelations,
   listingFor,
@@ -174,6 +180,40 @@ describe('the asked side as the planner writes it', () => {
 
   it('says so when a product has no category words, rather than scoring it without', () => {
     expect(() => withCategoryWords(asked, 'example-p002', words)).toThrow('example-p002');
+  });
+
+  it('scores the gold identity as a watch asks, then the others without identifiers', () => {
+    const [gold, planner, category, ...more] = reportsFor({
+      plannerShaped: false,
+      categoryWords: true,
+    });
+    expect(more).toEqual([]);
+    expect(gold?.ask(asked, 'mx-master-3s')).toEqual(asked);
+    expect(gold?.options).toEqual({});
+    for (const r of [planner, category]) {
+      expect(r?.ask(asked, 'mx-master-3s')).toMatchObject({ mpn: null, gtin: null });
+      expect(r?.options).toEqual({ openRejections: true });
+    }
+    expect(planner?.ask(asked, 'mx-master-3s').name).toBe(asked.name);
+    expect(category?.ask(asked, 'mx-master-3s').name).toBe(`${asked.name} Wireless Mouse`);
+  });
+
+  it('prints one report without a flag and two with the first', () => {
+    expect(reportsFor({ plannerShaped: false, categoryWords: false })).toHaveLength(1);
+    expect(reportsFor({ plannerShaped: true, categoryWords: false })).toHaveLength(2);
+  });
+
+  it('counts the rejections opened for the judge by gold label', () => {
+    const opened = { ...row('exact', 'unknown', 1), rule: 'lenient_only' };
+    const rows = [
+      opened,
+      { ...opened, gold: 'variant' as const },
+      { ...opened, rule: 'unconfirmed' },
+    ];
+    expect(formatOpened(rows)).toBe(
+      'rejections opened for the judge: 2 of 3, by gold label: exact 1, variant 1',
+    );
+    expect(formatOpened([])).toContain('0 of 0, by gold label: none');
   });
 
   it('runs on the dev side only', () => {

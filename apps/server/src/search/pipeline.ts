@@ -892,7 +892,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       { relation: MatchRelation; decidedBy: 'identifier' | 'rules' | 'model' | 'person' }
     >();
     for (const e of read) {
-      const d = decideMatch({
+      const input = {
         asked,
         listing: {
           title: e.page.title ?? '',
@@ -902,7 +902,9 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
           variant: e.page.variant,
           url: e.link,
         },
-      });
+      };
+      // Only here: what a lenient reading takes for the product goes to the judge (S§5.4).
+      const d = decideMatch(input, { openRejections: true });
       verdicts.set(e.saved.listingId, { relation: d.relation, decidedBy: d.decidedBy });
     }
     // A person's verdict from the verdict cache replaces the code tier's, with or without a model

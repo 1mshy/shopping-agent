@@ -11,6 +11,7 @@ import {
   sameMpn,
 } from './codes.ts';
 import { normaliseGtin } from './gtin.ts';
+import type { Reading } from './types.ts';
 
 /** Strip trademark signs before NFKC would turn them into letters ("™" becomes "TM"). */
 const brandText = (raw: string): string => raw.replace(/[®™©℠]/gu, '').normalize('NFKC');
@@ -49,16 +50,16 @@ export function brandForms(raw: string): readonly string[] {
 }
 
 /**
- * Compare complete names, allowing store tags such as "Laifen - US" and "beta-anker-de".
- * `asWritten`: a short name does not stand for the full one.
+ * Compare complete names, allowing store tags such as "Laifen - US" and "beta-anker-de". Only the
+ * lenient reading takes a short name for the full one.
  */
 export function brandFieldMatches(
   askedBrand: string,
   listingBrand: string | null,
-  asWritten = false,
+  reading: Reading = 'strict',
 ): boolean {
   if (listingBrand === null) return false;
-  const nameOf = asWritten ? fullName : brandKey;
+  const nameOf = reading === 'lenient' ? brandKey : fullName;
   const asked = nameOf(askedBrand);
   if (asked === '') return false;
   if (asked === nameOf(listingBrand)) return true;

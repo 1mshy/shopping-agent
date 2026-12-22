@@ -27,6 +27,22 @@ export interface MatchListing {
   readonly url: string | null;
 }
 
+/**
+ * How a pass reads a title (S§5.4). `strict` is what may confirm a listing. `lenient` also takes a
+ * brand's short name for the brand, "M.2" for a form factor and a code beside the model for a part
+ * number: right more often than not, and wrong often enough that it never confirms anything.
+ */
+export type Reading = 'strict' | 'lenient';
+
+export interface MatchOptions {
+  /**
+   * Answer `unknown` (rule `lenient_only`) where the strict reading says another model or line and
+   * the lenient one says it is the product. Only the search asks for it: its judge, or a person
+   * reading "unconfirmed", can settle such a row. A watch, a sweep and a lookup never do.
+   */
+  readonly openRejections?: boolean;
+}
+
 export interface MatchInput {
   readonly asked: MatchAsked;
   readonly listing: MatchListing;
