@@ -55,6 +55,7 @@ import {
   type SeenVariant,
   type VariantSelector,
 } from '../read/contract.ts';
+import { titleText } from '../read/title.ts';
 import { cheapestVariant, distinctNames, type Readiness, seenVariant } from '../read/variants.ts';
 import type { JsonValue } from './json.ts';
 import { figureText, readAmountIn, readPrice, textKey } from './money.ts';
@@ -1029,7 +1030,7 @@ function priced(
   const read: ListingRead = {
     method,
     rung: 'http',
-    title: titleOf(first, ctx),
+    title: titleOf(first, ctx, method),
     identifiers: identifiersOf(first, matchedId),
     variant: first.options,
     condition: conditionOf(
@@ -1065,10 +1066,17 @@ function availabilityAcross(chosen: readonly Unit[]): Availability {
   return seen.size === 1 ? ([...seen][0] as Availability) : 'unknown';
 }
 
-function titleOf(u: Unit, ctx: PageContext): string | null {
+/**
+ * JSON-LD names are the store's raw text (script content is not entity-decoded by the HTML
+ * parser), so listed inline tags are removed before `cleanText` decodes entities (P2-R1).
+ * Microdata names and the og:title / `<title>` fallback arrive already decoded by parse5,
+ * where an escaped `&lt;b&gt;` cannot be told from a tag: they are read as before.
+ */
+function titleOf(u: Unit, ctx: PageContext, method: StructuredMethod): string | null {
   for (const n of [u.variant, u.itemOffered, u.main]) {
     if (n === null) continue;
-    const t = cleanText(single(prop(n, 'name')), 500);
+    const name = single(prop(n, 'name'));
+    const t = cleanText(method === 'json_ld' ? titleText(name) : name, 500);
     if (t !== null) return t;
   }
   return ctx.fallbackTitle;

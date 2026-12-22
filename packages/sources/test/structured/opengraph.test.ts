@@ -178,3 +178,19 @@ describe('OpenGraph: rules', () => {
     }
   });
 });
+
+describe('OpenGraph: titles are read as before (P2-R1 leaves them out)', () => {
+  it('og:title keeps decoded markup as text', () => {
+    const html = tags([
+      prop('og:title', 'Anker &lt;b&gt;737&lt;/b&gt;'),
+      prop('product:price:amount', '24.50'),
+      prop('product:price:currency', 'EUR'),
+    ]);
+    expect(expectRead(read(html, 'https://shop.example.com/a')).title).toBe('Anker <b>737</b>');
+  });
+
+  it('the <title> fallback keeps decoded markup as text', () => {
+    const html = `<!DOCTYPE html><html lang="en"><head><title>Anker <b>737</b></title><meta property="product:price:amount" content="24.50"><meta property="product:price:currency" content="EUR"></head><body></body></html>`;
+    expect(expectRead(read(html, 'https://shop.example.com/a')).title).toBe('Anker <b>737</b>');
+  });
+});

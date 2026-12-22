@@ -672,3 +672,26 @@ describe('JSON-LD: graphs, links and several products', () => {
     }
   });
 });
+
+describe('JSON-LD: inline markup in the name (P2-R1)', () => {
+  const titled = (name: string) =>
+    expectRead(
+      readHtml(
+        ldPage({
+          '@type': 'Product',
+          name,
+          offers: { '@type': 'Offer', price: '10.00', priceCurrency: 'USD' },
+        }),
+        'https://shop.example.com/p/x',
+      ),
+    ).title;
+
+  it('removes listed tags before entities are decoded', () => {
+    expect(titled('Anker <b>737</b> Power Bank')).toBe('Anker 737 Power Bank');
+    expect(titled('<b><i>Deep</i></b> Fryer')).toBe('Deep Fryer');
+  });
+
+  it('escaped markup stays visible text, as before', () => {
+    expect(titled('Anker &lt;b&gt;737&lt;/b&gt;')).toBe('Anker <b>737</b>');
+  });
+});

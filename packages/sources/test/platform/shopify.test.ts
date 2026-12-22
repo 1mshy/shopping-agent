@@ -914,3 +914,25 @@ describe('shopifyReader.read: failures and hostile input', () => {
     expect(read.sticker).toBe(12900);
   });
 });
+
+describe('shopifyReader.read: inline markup in the title (P2-R1)', () => {
+  const titled = async (title: string) => {
+    const product = JSON.parse(SINGLE);
+    product.title = title;
+    const { context } = fakeContext({
+      [`${SHOP}/products/red-rain-coat.js`]: js(JSON.stringify(product), 'USD'),
+    });
+    return expectRead(await shopifyReader.read(request(`${SHOP}/products/red-rain-coat`), context))
+      .title;
+  };
+
+  it('removes listed tags from the raw title', async () => {
+    expect(await titled('Anker <b>737</b> Power Bank')).toBe('Anker 737 Power Bank');
+    expect(await titled('Anker<BR />737')).toBe('Anker 737');
+  });
+
+  it('adds no entity decoding and keeps other markup as text', async () => {
+    expect(await titled('Anker &lt;b&gt;737')).toBe('Anker &lt;b&gt;737');
+    expect(await titled('Cable <3 m')).toBe('Cable <3 m');
+  });
+});

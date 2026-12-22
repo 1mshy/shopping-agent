@@ -377,3 +377,24 @@ describe('magentoReader.read: failures and hostile input', () => {
     expect(read.sticker).toBe(5625);
   });
 });
+
+describe('magentoReader.read: inline markup in the title (P2-R1)', () => {
+  const titled = async (name: string) => {
+    const body = jacket((item) => {
+      item.name = name;
+    });
+    const { context } = fakeContext({ [JACKET_URL]: ok(body) });
+    return expectRead(await magentoReader.read(magento(`${SHOP}/test-jacket.html`), context)).title;
+  };
+
+  it('removes listed tags from the raw name', async () => {
+    expect(await titled('<strong class="x">Sony</strong> WH-1000XM5 <em>Black</em>')).toBe(
+      'Sony WH-1000XM5 Black',
+    );
+  });
+
+  it('adds no entity decoding and keeps other markup as text', async () => {
+    expect(await titled('Anker &lt;b&gt;737')).toBe('Anker &lt;b&gt;737');
+    expect(await titled('Shelf <div>oak</div>')).toBe('Shelf <div>oak</div>');
+  });
+});

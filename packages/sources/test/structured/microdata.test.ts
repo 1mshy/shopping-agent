@@ -166,3 +166,22 @@ describe('microdata: rules', () => {
     expect(read(wrap('<p itemprop="price">$5</p>')).kind).toBe('not_applicable');
   });
 });
+
+describe('microdata: names are read as before (P2-R1 leaves them out)', () => {
+  const offer =
+    '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="price" content="19.99"><meta itemprop="priceCurrency" content="CAD"></div>';
+  const product = (name: string) =>
+    wrap(`<div itemscope itemtype="https://schema.org/Product">${name}${offer}</div>`);
+
+  it('a name in a content attribute keeps decoded markup as text', () => {
+    const html = product(
+      '<meta itemprop="name" content="Anker &lt;b&gt;737&lt;/b&gt;">',
+    );
+    expect(expectRead(read(html)).title).toBe('Anker <b>737</b>');
+  });
+
+  it('a name from element text keeps escaped markup as text', () => {
+    const html = product('<span itemprop="name">Anker &lt;b&gt;737&lt;/b&gt;</span>');
+    expect(expectRead(read(html)).title).toBe('Anker <b>737</b>');
+  });
+});

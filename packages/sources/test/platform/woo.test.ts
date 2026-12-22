@@ -455,3 +455,22 @@ describe('wooReader.read: failures and hostile input', () => {
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
+
+describe('wooReader.read: inline markup in the title (P2-R1)', () => {
+  const titled = async (name: string) => {
+    const body = pennant((p) => {
+      p.name = name;
+    });
+    const { context } = fakeContext({ [`${API}?slug=test-pennant`]: ok(body) });
+    return expectRead(await wooReader.read(woo(`${SHOP}/product/test-pennant/`), context)).title;
+  };
+
+  it('removes listed tags before decoding entities', async () => {
+    expect(await titled('Anker <b>737</b> Power Bank')).toBe('Anker 737 Power Bank');
+    expect(await titled('Anker<br>737')).toBe('Anker 737');
+  });
+
+  it('escaped markup stays visible text, as before', async () => {
+    expect(await titled('Anker &lt;b&gt;737&lt;/b&gt;')).toBe('Anker <b>737</b>');
+  });
+});
