@@ -409,6 +409,21 @@ export const t = {
       cut: 'cut off by the time limit or a cancel',
       failed: 'the page could not be fetched',
     } as Record<string, string>,
+    /** Why a read failed, by its reason (packages/shared `STORE_READ_FAILURES`). */
+    readFailed: {
+      timed_out: 'failed: the store’s answer did not arrive in time',
+      network_error: 'failed: the connection broke before the store’s whole answer arrived',
+      not_found: 'failed: the store says there is no such page',
+      server_error: 'failed: the store answered with an error of its own',
+      http_error: 'failed: the store answered, but not with the page',
+      rate_limited: 'failed: the store said it was getting too many requests',
+      login_required: 'failed: the store asks for a login first',
+      payment_required: 'failed: the store asks for a payment first',
+      empty: 'failed: there was nothing to read in the store’s answer',
+      refused_by_policy:
+        'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
+      reader_error: 'failed: this app met an error of its own while reading',
+    } as Record<string, string>,
     onlyPasted:
       'Only the page you pasted was read. No other store was asked, because the page’s title could not be used as a search.',
     foundTitle: 'Found so far (not ranked yet)',
@@ -511,6 +526,19 @@ export const t = {
     coverageEngineLate: (engine: string) => `Search engine "${engine}" did not answer in time`,
     coverageMarketplaceLate: (id: string) => `Marketplace "${id}" did not answer in time`,
     coverageCatalogLate: 'The Shopify catalog did not answer in time',
+    /** A model step that was due and gave no answer (the coverage record's `modelSteps`). */
+    modelStepLost: (step: string, ended: string) => `AI model, ${step}: ${ended}`,
+    modelStep: {
+      interpret: 'reading your request',
+      judge: 'judging which offers match',
+      summary: 'writing the summary',
+    } as Record<string, string>,
+    modelStepUnknown: 'a step this screen cannot name',
+    modelStepEnded: {
+      cut: 'cut off by the time limit or a cancel',
+      failed: 'gave no usable answer',
+    } as Record<string, string>,
+    modelStepEndedUnknown: 'gave no answer',
     summaryTitle: 'Summary',
     chipQuestion: (attribute: string) => `Narrow it down by ${attribute}?`,
     chipSpread: (percent: string) => `Their medians differ by ${percent}%.`,

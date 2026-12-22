@@ -3,8 +3,11 @@ import {
   CONDITIONS,
   DEAL_VERDICTS,
   GONE_REASONS,
+  LOST_STEP_ENDS,
+  MODEL_STEPS,
   READ_FAILURE_CAUSES,
   REFERENCE_KINDS,
+  STORE_READ_FAILURES,
   STORE_READ_STATES,
   TRUST_TIERS,
   WATCH_LISTING_ROLES,
@@ -53,6 +56,9 @@ describe('every code the watch page shows has words (M1)', () => {
     ['gone reasons', GONE_REASONS, t.goneReason],
     ['deal verdicts', DEAL_VERDICTS, t.verdictLabel],
     ['store read states', STORE_READ_STATES, t.search.readState],
+    ['store read failures', STORE_READ_FAILURES, t.search.readFailed],
+    ['model steps', MODEL_STEPS, t.search.modelStep],
+    ['ends of a model step', LOST_STEP_ENDS, t.search.modelStepEnded],
     // packages/core prices/verdict.ts UnjudgedReason (core is not a dependency of the web app).
     [
       'unjudged reasons',

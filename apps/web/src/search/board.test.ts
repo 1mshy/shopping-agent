@@ -1,6 +1,11 @@
 // The results board's view model (S§5.12 "Search results board"): what each row and label says,
 // from the server's stored result and stream blocks only. Nothing here ranks, sums or converts.
-import type { CoverageRecord, SearchListItem, SearchRunResponse } from '@agentic-dasher/shared';
+import {
+  type CoverageRecord,
+  type SearchListItem,
+  type SearchRunResponse,
+  STORE_READ_FAILURES,
+} from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
   type BoardInput,
@@ -535,6 +540,72 @@ describe('codes in words', () => {
   it('notes listings the result could not place', () => {
     const b = board({ run: run({ leftOut: { count: 2, reason: 'no_usable_listing_id' } }) });
     expect(b.notes).toContain('2 listings could not be placed in the result.');
+  });
+});
+
+describe('P2-F7-f1: why a read failed', () => {
+  const failed = (failure: string) => ({ ...reading('a.example.ca'), state: 'failed', failure });
+  const stateOf = (block: object) => board({ live: live([block], null) }).reads[0]?.state;
+
+  it.each([
+    ['timed_out', 'failed: the store’s answer did not arrive in time'],
+    ['network_error', 'failed: the connection broke before the store’s whole answer arrived'],
+    ['not_found', 'failed: the store says there is no such page'],
+    ['server_error', 'failed: the store answered with an error of its own'],
+    ['http_error', 'failed: the store answered, but not with the page'],
+    ['rate_limited', 'failed: the store said it was getting too many requests'],
+    ['login_required', 'failed: the store asks for a login first'],
+    ['payment_required', 'failed: the store asks for a payment first'],
+    ['empty', 'failed: there was nothing to read in the store’s answer'],
+    [
+      'refused_by_policy',
+      'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
+    ],
+    ['reader_error', 'failed: this app met an error of its own while reading'],
+  ])('%s has a sentence of its own', (failure, text) => {
+    expect(stateOf(failed(failure))).toEqual({ text, code: null });
+  });
+
+  it('gives every reason a different one', () => {
+    const texts = STORE_READ_FAILURES.map((failure) => stateOf(failed(failure))?.text);
+    expect(new Set(texts).size).toBe(STORE_READ_FAILURES.length);
+  });
+
+  it('leaves the other states as they were', () => {
+    const walled = { ...reading('a.example.ca'), state: 'walled', wallVendor: 'akamai' };
+    expect(stateOf(walled)).toEqual({ text: 'stopped by a bot check (akamai)', code: null });
+    expect(stateOf({ ...reading('a.example.ca'), state: 'no_price' })?.text).toBe(
+      'no price on the page',
+    );
+  });
+});
+
+describe('P2-F7-f1: a model step that gave no answer', () => {
+  const items = (...modelSteps: unknown[]) =>
+    coverageItems({ ...coverageRecord, modelSteps } as CoverageRecord).slice(6);
+
+  it('has a line in what was checked, by step and by how it ended', () => {
+    expect(
+      items(
+        { step: 'interpret', ended: 'failed' },
+        { step: 'judge', ended: 'cut' },
+        { step: 'summary', ended: 'failed' },
+      ),
+    ).toEqual([
+      'AI model, reading your request: gave no usable answer',
+      'AI model, judging which offers match: cut off by the time limit or a cancel',
+      'AI model, writing the summary: gave no usable answer',
+    ]);
+  });
+
+  it('has none when every step that was due answered', () => {
+    expect(coverageItems(coverageRecord)).toHaveLength(6);
+  });
+
+  it('never shows a code this screen does not know', () => {
+    expect(items({ step: 'toString', ended: 'sideways' })).toEqual([
+      'AI model, a step this screen cannot name: gave no answer',
+    ]);
   });
 });
 
