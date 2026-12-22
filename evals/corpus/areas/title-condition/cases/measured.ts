@@ -1,6 +1,6 @@
 // The words the reviews of PR 92 and PR 95 found missing (P2-C1-f1): a title each should catch, a
 // look-alike it should not, and where the rule and a shopper disagree. Answers were written before
-// the code. The four `over-usage-`, `miss-preloved` and `miss-reconditionnee` cases keep their ids
+// the code. The `over-usage-`, `miss-preloved` and `miss-reconditionnee` cases keep their ids
 // from when the list read them the other way.
 import type { TitleConditionCase } from '../contract.ts';
 

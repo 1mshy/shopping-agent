@@ -25,8 +25,10 @@ const CLASS_OF: ReadonlyMap<string, TitleCondition> = new Map(
 
 /** A character of a word: a combining mark belongs to the letter before it. */
 const WORD = '[\\p{L}\\p{N}\\p{M}]';
-/** Between the words of a phrase. `folded` leaves one kind of space and one kind of hyphen. */
-const GAP = '[ -]';
+/** Between the words of a phrase. `folded` leaves one kind of space, of hyphen and of dash. */
+const GAP = '[ \u2013-]';
+/** Between a phrase and what unmakes it: a dash there is punctuation ("New? No\u2014Refurbished"). */
+const JOIN = '[ -]';
 /**
  * A phrase as whole words, with what directly before it unmakes it when there is any (group 1): a
  * negation, "un-", and before "used" alone "re-" or a form of "be". A hyphen after the phrase
@@ -35,25 +37,30 @@ const GAP = '[ -]';
  */
 const PHRASE_RE = new RegExp(
   `(?<!${WORD})` +
-    `((?:${TITLE_NEGATIONS.join('|')})${GAP}|un-` +
-    `|(?:re-|(?:${TITLE_USED_AS_VERB.join('|')})${GAP})(?=used))?` +
+    `((?:${TITLE_NEGATIONS.join('|')})${JOIN}|un-` +
+    `|(?:re-|(?:${TITLE_USED_AS_VERB.join('|')})${JOIN})(?=used))?` +
     `(${[...CLASS_OF.keys()].map((p) => p.replaceAll(' ', GAP)).join('|')})` +
     `(?!${WORD})`,
   'gu',
 );
 
 /**
- * A title as the phrases are written: characters that show nothing removed (a soft hyphen, a
- * zero-width space, an emoji's variation selector), compatibility forms and case folded (the dot
- * that lower-casing leaves of a "\u0130" too), every dash a hyphen, white space one space.
+ * A title as the phrases are written: `unseen` for each character that shows nothing (a soft hyphen,
+ * a zero-width space, an emoji's variation selector); a stop, which joins nothing, for a trade or
+ * service mark and for a number that is no plain digit (a footnote's), before NFKC writes it as
+ * letters or digits of the word beside it; compatibility forms and case folded (the dot that
+ * lower-casing leaves of a "\u0130" too); hyphens and the minus one hyphen, the longer dashes one
+ * dash; white space one space.
  */
-function folded(title: string): string {
+function folded(title: string, unseen: '' | ' '): string {
   return title
-    .replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, unseen)
+    .replace(/[\p{No}\u2120\u2122]/gu, '.')
     .normalize('NFKC')
     .toLowerCase()
     .replace(/i\u0307/g, 'i')
-    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/[\u2010\u2011\u2212]/g, '-')
+    .replace(/[\u2012-\u2015]/g, '\u2013')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\s+/g, ' ');
 }
@@ -62,13 +69,18 @@ function folded(title: string): string {
  * The class of condition word in `title`, or null. `new` is never read, nor a word a negation
  * denies. Where the word stands does not matter, so one that describes another thing counts as
  * well ("Battery for refurbished MacBook"): the error keeps a row out of the headline, the safe
- * side. It takes the title alone: what was searched for can be a model's or a page's text, and no
+ * side. For the same reason a character that shows nothing is read both as nothing
+ * ("Refur\u00adbished") and as a space ("XM5\u200bRefurbished"), and a word in either reading
+ * counts. It takes the title alone: what was searched for can be a model's or a page's text, and no
  * such text may switch the signal off. Who wants a refurbished one asks by the intent's conditions.
  */
 export function titleConditionOf(title: string): TitleCondition | null {
   const classes = new Set<TitleCondition | undefined>();
-  for (const [, unmade, written = ''] of folded(title).matchAll(PHRASE_RE)) {
-    if (unmade === undefined) classes.add(CLASS_OF.get(written.replaceAll('-', ' ')));
+  // One text, read once, when the title holds no such character.
+  for (const text of new Set([folded(title, ''), folded(title, ' ')])) {
+    for (const [, unmade, written = ''] of text.matchAll(PHRASE_RE)) {
+      if (unmade === undefined) classes.add(CLASS_OF.get(written.replace(/[\u2013-]/g, ' ')));
+    }
   }
   return TITLE_CONDITIONS.find((c) => classes.has(c)) ?? null;
 }
