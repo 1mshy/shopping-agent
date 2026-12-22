@@ -34,7 +34,8 @@ services:
   # root, and its entrypoint does not drop it), with no new privileges, no capability at all, a
   # read-only root with tmpfs where the image writes, and bounded memory and processes. Started
   # this way against the pinned image on 2026-12-08: healthy in 4 s, and 2 of 2 searches answered
-  # by both engines.
+  # by both engines it had then, DuckDuckGo and Brave. Its engines now are DuckDuckGo, Yahoo and
+  # Bing: on 2026-12-22 Brave's web results carried no usable link (S§5.3).
   searxng:
     profiles: [searxng]
     image: searxng/searxng:2026.12.6-410179429@sha256:649ac027b32c7175cd21f7dfb52d2aac208a4366d8fdb5df9861320b8c377581
