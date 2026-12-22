@@ -5,7 +5,7 @@
 import { Id } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { WatchError } from '../../watches/service.ts';
-import { type WatchProposal, watchCurrency } from '../proposals.ts';
+import { heldBy, type WatchProposal, watchCurrency } from '../proposals.ts';
 import { chatTool, statedTarget, type ToolDeps } from './common.ts';
 import { propose, rulesShown } from './propose.ts';
 
@@ -56,7 +56,7 @@ export function updateWatch(deps: ToolDeps) {
             : watch.rules.targetPrice;
       return propose(
         deps,
-        { kind: 'update_watch', profileId, watchId, paused, targetPrice },
+        { kind: 'update_watch', profileId, watchId, paused, targetPrice, before: heldBy(watch) },
         {
           watch_id: watchId,
           status: paused === null ? watch.status : paused ? 'paused' : 'active',

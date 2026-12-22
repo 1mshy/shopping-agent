@@ -132,9 +132,11 @@ function searchDeadlineMs(db: Database, searchId: number): number | null {
 }
 
 export interface StoredReads {
+  // Within the profile given.
   readonly listing: (profileId: number, listingId: number) => OwnListing | null;
-  readonly listings: (ids: readonly number[]) => ReadonlyMap<number, StoredListing>;
   readonly ownsSearch: (profileId: number, searchId: number) => boolean;
+  // Of any id: a caller passes only ids from the profile's own rows (its search's result, its run).
+  readonly listings: (ids: readonly number[]) => ReadonlyMap<number, StoredListing>;
   readonly searchDeadlineMs: (searchId: number) => number | null;
 }
 
