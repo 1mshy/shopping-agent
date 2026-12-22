@@ -19,7 +19,7 @@ describe('the chat prompt', () => {
   it('has its text pinned to its version', () => {
     expect([CHAT_PROMPT.version, promptDigest(CHAT_PROMPT)]).toEqual([
       'chat-1',
-      '885ae00c2b5c7a85b49e22ffda09d3c69edeae4c651bc0ec8905482e783b84e5',
+      'f57b9cdc9a955fe04dfe6298c8ae5fbe7ce122c368c79cfa229d49ab384e6048',
     ]);
   });
 
@@ -27,6 +27,13 @@ describe('the chat prompt', () => {
     const taught = [...CHAT_PROMPT.system.matchAll(/\{([a-z]+):[0-9]+\}/g)].map((m) => m[1]);
     expect(taught).toEqual([...CHAT_REFERENCE_KINDS]);
     expect(CHAT_PROMPT.system.replace(/\{[a-z]+:[0-9]+\}/g, '')).not.toMatch(/[{}]/);
+  });
+
+  it('calls no price the lowest but a headline’s', () => {
+    const told = CHAT_PROMPT.system.split('\n').filter((line) => line.includes('lowest'));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatch(/^- Only a headline is .* No other price is the lowest/);
+    expect(CHAT_PROMPT.system).toContain('each price with its own listing');
   });
 
   it('puts the market in the user message, as data', () => {
