@@ -310,6 +310,21 @@ describe('the lower bound of an estimate', () => {
       expect(describeFigure(f)).toContain('estimate not measured for 400 of 424 rows, lower bound');
     }
   });
+  it('keeps rows with a price and rows without one apart, so each has a label', () => {
+    const none = Array.from({ length: 5 }, (_, i) =>
+      row(80 + i, `n${i}.example`, null, { section: 'unpriced' }),
+    );
+    const both = record({ rows: [...good(5), ...none] });
+    for (let i = 0; i < 20; i++) {
+      const { listings, gate } = open([{ ...both, runId: `run-${i}` }], [], 2);
+      labelAll(listings);
+      expect(gate('price_correctness')).toMatchObject({ n: 1, estimate: { rows: 5, value: 1 } });
+      expect(gate(OFFERS).estimate?.parts.map((p) => p.name)).toEqual([
+        'rules/exact',
+        'rules/exact (no price)',
+      ]);
+    }
+  });
   it('is below the gate for every draw of a run that is below it', { timeout: 60_000 }, () => {
     // 60 of the 400 rows by rules are wrong, the 24 by identifier are right: 364 / 424 = 0.858.
     const rules = Array.from({ length: 400 }, (_, i) =>

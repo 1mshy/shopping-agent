@@ -49,7 +49,7 @@ A *search* is one (product, market, trial). A *pair* is one (product, market). E
 
 **Plain share or estimate.** When every offer a gate concerns is labelled, the figure is the plain share. When the run showed more, there is no such figure. The report prints instead, for each combination, the offers labelled and right and the rows it stands for; an *estimate*, each combination's share weighted by its rows in the run; and a **lower bound**, the same weights on each combination's Wilson lower limit at z = 1.96. A combination with rows and no label adds nothing to the bound and leaves the estimate not measured. The limit's n is the labelled offers, never their occurrences, which share one label. **When the figure is an estimate, the gate is read on the lower bound.**
 
-**How far 50 labels reach.** The lower limit of n labels that are all right is n / (n + 3.84). So with one combination and nothing wrong, the bound reaches 0.90 from 35 labels and 0.98 only from 189; every further combination needs as many again, by its weight. A sample of 50 therefore cannot pass price correctness as an estimate, and can hardly pass identity precision, however good the engine is. Either a run is small enough to label whole, or the sample must grow (`REVIEW_LISTINGS` in `evals/search/lib/review.ts`).
+**How far 50 labels reach.** The lower limit of n labels that are all right is n / (n + 3.84). So with one combination and nothing wrong, the bound reaches 0.90 from 35 labels and 0.98 only from 189; with several combinations of like size, each needs that many. A sample of 50 therefore cannot pass price correctness as an estimate, and can hardly pass identity precision, however good the engine is. Either a run is small enough to label whole, or the sample must grow (`REVIEW_LISTINGS` in `evals/search/lib/review.ts`).
 
 **All labels or none.** A gate with one needed label blank is "not measured (12 of 50 labelled)", with no share. For best-offer recall that means every pair of the run: 117 on dev, 57 held-out. Labels made before the run went on are refused.
 
@@ -74,7 +74,7 @@ They are spent once, by the orchestrator, after the judge is frozen. The runner 
 
 ## Choices made where the documents are silent
 
-For the owner to overrule: merging the three pairs of twins; leaving the colour open and holding the other must-haves; the exact group, out of stock included, as "verified stores", with hosts folded to their registrable domain; the median of a pair's trials; headline page and price as repeat agreement; the headline, not any shown row, as what must match the best offer; a fresh database for every search. 
+For the owner to overrule: merging the three pairs of twins; leaving the colour open and holding the other must-haves; the exact group, out of stock included, as "verified stores", with hosts folded to their registrable domain; the median of a pair's trials; headline page and price as repeat agreement; the headline, not any shown row, as what must match the best offer; a fresh database for every search.
 
 Ruled by the orchestrator in review, and as open:
 

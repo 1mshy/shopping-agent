@@ -107,7 +107,12 @@ describe('speed', () => {
   });
   it('gives completed searches with a model step and without one apart', () => {
     const none = { run: null, wire: [] };
-    const g = speed([wall(1, 9_000), wall(2, 1_000, none), wall(3, 5, { ...none, ...failed })]);
+    const g = speed([
+      wall(1, 9_000),
+      wall(2, 1_000, none),
+      wall(3, 5, { ...none, ...failed }),
+      wall(4, 5, failed),
+    ]);
     expect(figure(g, 'wall_p95[completed only, with a model step]')).toEqual({
       n: 1,
       value: 9_000,
