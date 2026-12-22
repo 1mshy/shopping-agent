@@ -1,5 +1,5 @@
-// A frozen copy of rank.ts as it was on main before P2-C1 (858d92a): the title signal's
-// differential test compares rankResult with it. Do not edit.
+// A frozen copy of rank.ts as it was on main before P2-C1-f1 (a7828cd): the title signal's
+// differential tests compare rankResult with it. Do not edit.
 // S§5.6 step 6: rank, group and pick the headline, in code (S§2 invariant 5). See index.ts.
 import {
   AVAILABILITIES,
@@ -30,6 +30,7 @@ import {
 } from '../../src/prices/common.ts';
 import type { PeerPrice } from '../../src/prices/verdict.ts';
 import { judgeOutliers, type OutlierOffer, type SearchOutlier } from '../../src/search/outlier.ts';
+import { TITLE_CONDITIONS, type TitleCondition } from '../../src/search/title-condition.ts';
 
 /** The latest observation of a listing, as `price_observation` stores it. */
 export interface RankObservation {
@@ -49,6 +50,11 @@ export interface RankListing {
   readonly host: string;
   readonly channel: ListingChannel;
   readonly condition: Condition;
+  /**
+   * The class of condition word the title carries (`titleConditionOf`); absent or null: none. It
+   * never replaces `condition` and only restricts, see `activeSignal`.
+   */
+  readonly titleCondition?: TitleCondition | null;
   readonly trustTier: TrustTier;
   /** The matcher's verdict on what the listing's own page states; null when not judged. */
   readonly verdict: { readonly relation: MatchRelation; readonly decidedBy: DecidedBy } | null;
@@ -118,6 +124,8 @@ export interface ResultRow {
   readonly channel: ListingChannel | null;
   /** `unknown` also for an invalid listing whose condition is outside the vocabulary. */
   readonly condition: Condition;
+  /** The listing's own, as given: what its title says, beside what its page states. */
+  readonly titleCondition?: TitleCondition | null;
   /** Null only for an invalid listing whose trust tier is outside the vocabulary. */
   readonly trustTier: TrustTier | null;
   /** `unknown` when no verdict was given. */
@@ -205,6 +213,13 @@ export type RankResult =
   | { readonly ok: false; readonly refusal: RankRefusal };
 
 const NOT_USED: ReadonlySet<Condition> = new Set(['new', 'unknown']);
+/** The conditions an intent asks a title's class by. */
+const ASKED_BY: Readonly<Record<TitleCondition, readonly Condition[]>> = {
+  for_parts: ['for_parts'],
+  used: ['used_like_new', 'used_good', 'used_fair'],
+  refurbished: ['refurbished'],
+  open_box: ['open_box'],
+};
 const NOT_EXACT: ReadonlySet<MatchRelation> = new Set([
   'variant',
   'bundle',
@@ -229,6 +244,24 @@ interface Work {
 
 function invalid(detail: string): RankResult {
   return { ok: false, refusal: { code: 'invalid_intent', detail } };
+}
+
+/**
+ * The title's condition class where it counts (S§5.5 "Title signal"): the page states new or
+ * nothing. Any other stated condition governs. It moves the row to the used group and excludes it
+ * where its class was not asked; it never lifts an exclusion.
+ */
+function activeSignal(l: RankListing): TitleCondition | null {
+  return NOT_USED.has(l.condition) ? (l.titleCondition ?? null) : null;
+}
+
+/** The title's class as a row carries it: absent where the listing gives none. */
+function carried(l: RankListing): Pick<ResultRow, 'titleCondition'> {
+  return l.titleCondition === undefined ? {} : { titleCondition: l.titleCondition };
+}
+
+function validTitleCondition(l: RankListing): boolean {
+  return l.titleCondition == null || TITLE_CONDITIONS.includes(l.titleCondition);
 }
 
 /** An object (not null, not an array). */
@@ -355,6 +388,7 @@ function problemOf(l: RankListing): string | null {
   if (typeof l.host !== 'string') problems.push('host is not text');
   if (!TRUST_TIERS.includes(l.trustTier)) problems.push('trustTier is outside its vocabulary');
   if (!CONDITIONS.includes(l.condition)) problems.push('condition is outside its vocabulary');
+  if (!validTitleCondition(l)) problems.push('titleCondition is outside its vocabulary');
   if (!LISTING_CHANNELS.includes(l.channel)) problems.push('channel is outside its vocabulary');
   if (l.options !== undefined && !isRecord(l.options)) problems.push('options is not an object');
   if (l.verdict !== null && !isRecord(l.verdict)) {
@@ -441,6 +475,7 @@ function exclusionsOf(
   const priced = o !== null && o.currency !== UNKNOWN_CURRENCY && o.effective !== null;
   const home = priced && o?.currency === intent.currency;
   const budget = intent.budget;
+  const signal = activeSignal(l);
   const holds: Record<HeadlineExclusion, boolean> = {
     invalid_listing: false,
     blocked_store: l.trustTier === 'blocked',
@@ -450,7 +485,11 @@ function exclusionsOf(
     no_verified_price: !priced,
     other_currency: priced && !home,
     over_budget: home && budget !== null && (o?.effective ?? 0) > budget.amountMinor,
-    condition_not_asked: l.condition !== 'unknown' && !intent.conditions.includes(l.condition),
+    // The title's signal can only add to this: a page that states new stays unasked in a search
+    // for refurbished, whatever its title says.
+    condition_not_asked:
+      (l.condition !== 'unknown' && !intent.conditions.includes(l.condition)) ||
+      (signal !== null && !ASKED_BY[signal].some((c) => intent.conditions.includes(c))),
     // An unstated condition may headline from a retail store when new was asked (S§5.5): stores
     // often leave the condition unstated, and a run had nine exact priced rows and no headline.
     condition_unknown:
@@ -473,7 +512,8 @@ function toRow(
   const o = l.observation;
   const exclusions = exclusionsOf(l, intent, basis, outlier);
   const relation = l.verdict?.relation ?? 'unknown';
-  const used = l.channel === 'marketplace' || !NOT_USED.has(l.condition);
+  const used =
+    l.channel === 'marketplace' || !NOT_USED.has(l.condition) || activeSignal(l) !== null;
   const home: ResultGroup = used ? 'used' : relation === 'exact' ? 'exact' : 'substitute';
   const has = (e: HeadlineExclusion) => exclusions.includes(e);
   const apart =
@@ -501,6 +541,7 @@ function toRow(
       host: l.host,
       channel: l.channel,
       condition: l.condition,
+      ...carried(l),
       trustTier: l.trustTier,
       relation,
       decidedBy: l.verdict?.decidedBy ?? null,
@@ -571,6 +612,7 @@ function invalidRow(l: RankListing, problem: string): Work {
       host: typeof l.host === 'string' ? l.host : '',
       channel: LISTING_CHANNELS.includes(l.channel) ? l.channel : null,
       condition: CONDITIONS.includes(l.condition) ? l.condition : 'unknown',
+      ...(validTitleCondition(l) ? carried(l) : {}),
       trustTier: TRUST_TIERS.includes(l.trustTier) ? l.trustTier : null,
       relation,
       decidedBy:
