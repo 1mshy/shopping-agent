@@ -351,8 +351,9 @@ export function createChatStore(deps: {
       limit: number,
       before?: number,
     ): { readonly id: number; readonly createdAt: string; readonly firstText: string | null }[] {
+      // The outer id by its table's name: drizzle writes a column of a one-table select bare.
       const firstText = sql<string | null>`(select substr(m.text, 1, 400) from chat_message m
-        where m.conversation_id = ${conversation.id} and m.author = 'user' order by m.seq limit 1)`;
+        where m.conversation_id = chat_conversation.id and m.author = 'user' order by m.seq limit 1)`;
       const older = before === undefined ? undefined : lt(conversation.id, before);
       return db.orm
         .select({ id: conversation.id, createdAt: conversation.createdAt, firstText })
