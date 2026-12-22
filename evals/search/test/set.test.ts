@@ -26,7 +26,7 @@ const split = (sides: Record<string, 'dev' | 'held_out'>): SplitManifest => ({
 
 describe('the query rule', () => {
   it('types brand, model and measures, and nothing else', () => {
-    const mustHave = { colour: 'Black', capacity: '2 TB', heatsink: 'without heatsink' };
+    const mustHave = { colour: '18K gold', capacity: '2 TB', heatsink: 'without heatsink' };
     expect(queryText(identity({ mustHave, mpn: 'X-1' }))).toBe('Example EX-100 2 TB');
   });
   it('does not repeat the brand or a measure the model states', () => {

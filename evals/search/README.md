@@ -1,0 +1,49 @@
+# evals/search
+
+The live search eval (S§5.16, plan P2 workstream 9): it runs searches of the gold search set through the server's own search service, records each one, and grades the records. **What each figure means is in [`../gold/sets/search-v1/README.md`](../gold/sets/search-v1/README.md).**
+
+| Path | What |
+|---|---|
+| `run.ts` | The runner. A person starts it; it contacts stores, the Shopify Catalog, the search engines and the model provider. No test and no CI job runs it, and it refuses when `CI` is set |
+| `report.ts` | Grades a recorded run again, offline, with a labelled review file if there is one |
+| `build-set.ts` | Regenerates the set from matcher-v1 |
+| `compose.loopback.yaml` | Publishes the SearXNG add-on on 127.0.0.1:18888 for the runner |
+| `lib/live.ts` | One search through `createRuntime`; the only module that contacts anything |
+| `lib/graders.ts`, `lib/review.ts` | Pure functions over the records; the hand-review file and its rescoring |
+| `test/` | Synthetic records only: no network, no model |
+
+## Running it
+
+Node 26, from the repository root. The key is read from the environment and is never printed or written.
+
+```sh
+docker compose -p dasher-eval -f docker/compose.yaml -f evals/search/compose.loopback.yaml \
+  --profile searxng up -d --wait searxng
+export SEARXNG_URL=http://127.0.0.1:18888
+
+# See what would run, contacting nothing:
+node evals/search/run.ts --run dev-1 --model claude-haiku-5-5 --dry-run
+# The dev split:
+node --env-file=.env evals/search/run.ts --run dev-1 --model claude-haiku-5-5 --max-searches 351
+# The held-out split, once, after the judge is frozen:
+node --env-file=.env evals/search/run.ts --run heldout-1 --model claude-haiku-5-5 \
+  --split heldout --spend-heldout --max-searches 171
+
+docker compose -p dasher-eval down -v
+```
+
+Run it again with the same `--run` id to go on where it stopped: recorded searches are skipped, and a changed setup is refused. Ctrl-C stops after the search that is running. Run `node evals/search/run.ts` with no arguments for every option.
+
+- **Spend.** `--cap-usd` (default 1.00) bounds one invocation's model spend: no search starts unless its worst case, USD 0.03, still fits. An unknown cost is booked at the worst case. Each invocation also probes two endpoints first, and books what they cost.
+- **Time.** Searches never overlap. The server allows each search engine 20 queries an hour and a search takes 2, so after the first ten searches the runner waits for the buckets: about 10 searches an hour, which makes a full dev pass take about a day and a half. An engine that refuses is left alone for 10 minutes or more, and the runner waits for that too. `--no-engine-wait` does not wait; the searches then go without that engine and `searchesWithAnEngineNotAsked` counts them.
+- **State.** Every search has its own fresh database and runtime, so a trial never reads what an earlier one stored. `--keep-query-cache` carries the 24 h web-search cache from one search to the next within an invocation, as one install would. Host pacing, back-offs and engine buckets always carry over, between runs too (`politeness.json`).
+
+## Output
+
+`evals/out/search/<run id>/` (gitignored): `manifest.json`, `searches.jsonl` (one record a line), `report.txt`, `report.json` and `review.json`.
+
+## Labelling
+
+`review.json` holds the sampled listings and every pair, with empty `label` fields and the rule in `review.rule`. Fill in the labels, then `review.reviewerId` (an opaque handle, never a name) and `review.reviewedAt`, and run `node evals/search/report.ts <run id>`. Review soon after the run, since prices move. The runner never overwrites a file with a label in it.
+
+The file is `evals/review`'s format with the changes its README asks for here (a label per listing, stores by host, unlabelled means unreviewed), so it is format version 2 and `evals/review/rescore.ts` does not read it.

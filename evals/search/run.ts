@@ -27,7 +27,7 @@ import {
   UsageError,
   WORST_SEARCH_NANOS,
 } from './lib/options.ts';
-import { loadSearchSet, SEARCH_SET_FILE } from './lib/set.ts';
+import { loadSearchSet } from './lib/set.ts';
 
 const usd = (nanos: number) => `USD ${(nanos / 1e9).toFixed(6)}`;
 
@@ -50,7 +50,7 @@ function openManifest(dir: string, options: Options): void {
     runId: options.run,
     createdAt: new Date().toISOString(),
     commit: commit(),
-    setSha256: createHash('sha256').update(readFileSync(SEARCH_SET_FILE)).digest('hex'),
+    setSha256: createHash('sha256').update(JSON.stringify(loadSearchSet())).digest('hex'),
     split: options.split,
     model: options.model,
     matcherVersion: MATCHER_VERSION,

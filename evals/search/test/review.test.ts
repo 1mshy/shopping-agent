@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildReview, hasLabels, rescoreReview, SearchReviewFile } from '../lib/review.ts';
 import type { SearchQuery } from '../lib/set.ts';
-import { record, row } from './synthetic.ts';
+import { at, record, row } from './synthetic.ts';
 
 const query = (productId: string): SearchQuery => ({
   id: `${productId}.ca`,
@@ -52,6 +52,25 @@ describe('the hand-review file', () => {
     expect([of('identifier/exact'), of('model/other'), of('rules/exact')]).toEqual([3, 2, 45]);
     expect(built()).toEqual(file);
   });
+  it('takes an offer from the earliest trial that showed it, and a new price as a new offer', () => {
+    const later = { observedAt: at(6_000) };
+    const file = buildReview(
+      [
+        record({
+          trial: 2,
+          rows: [row(1, 'a.example', 100, later), row(2, 'b.example', 201, later)],
+        }),
+        record({ trial: 1, rows: [row(1, 'a.example', 100), row(2, 'b.example', 200)] }),
+      ],
+      queries,
+    );
+    const seen = file?.products[0]?.listings.map((l) => [l.price.amountMinor, l.observedAt]);
+    expect(seen?.sort()).toEqual([
+      [100, at(5_000)],
+      [200, at(5_000)],
+      [201, at(6_000)],
+    ]);
+  });
   it('is not made from no search', () => {
     expect(buildReview([], queries)).toBeNull();
   });
@@ -93,6 +112,16 @@ describe('the labelled gates', () => {
     expect(gate(file, 'price_correctness')).toEqual({ n: 50, value: 63 / 65 });
     expect(gate(file, 'identity_precision')).toEqual({ n: 48, value: 60 / 63 });
   });
+  it('give the plain share, and say so, while a stratum has no label', () => {
+    const file = built();
+    const rules = file.products
+      .flatMap((p) => p.listings)
+      .filter((l) => l.stratum === 'rules/exact');
+    for (const [i, l] of rules.slice(0, 4).entries())
+      l.label.relation = i === 0 ? 'bundle' : 'exact';
+    expect(gate(file, 'identity_precision')).toEqual({ n: 4, value: 0.75 });
+    expect(rescoreReview(file)[1]?.note).toContain('not an estimate for the run');
+  });
   it('leave out what the reviewer could not tell', () => {
     const file = built();
     for (const l of file.products.flatMap((p) => p.listings)) {
@@ -103,7 +132,7 @@ describe('the labelled gates', () => {
     expect(gate(file, 'identity_precision')).toEqual({ n: 0, value: null });
   });
   it('count a best offer found only when the headline is right and no dearer', () => {
-    const at = (amountMinor: number) => {
+    const offer = (amountMinor: number) => {
       const decimal = `${Math.floor(amountMinor / 100)}.${String(amountMinor % 100).padStart(2, '0')}`;
       return { decimal, currency: 'CAD' as const, amountMinor, refusal: null };
     };
@@ -122,7 +151,7 @@ describe('the labelled gates', () => {
       label.bestOffer =
         best === null
           ? { found: false }
-          : { found: true, url: 'https://z.example/', price: at(best) };
+          : { found: true, url: 'https://z.example/', price: offer(best) };
       return gate(file, 'best_offer_recall');
     };
     expect(recall(10_000, 'yes')).toEqual({ n: 1, value: 1 });

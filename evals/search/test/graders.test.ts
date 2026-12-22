@@ -101,6 +101,7 @@ describe('verified stores', () => {
         row(5, 'd.example', 90, { group: 'substitute', relation: 'unknown' }),
         row(6, 'e.example', 80, { group: null, section: null, apart: 'outlier' }),
         row(7, 'f.example', 70, { group: 'used', condition: 'used_good' }),
+        row(8, 'g.example', 60, { price: { amountMinor: 60, currency: 'USD' } }),
       ],
     });
     expect([...verifiedStores(r)]).toEqual(['a.example', 'b.example']);
@@ -242,7 +243,7 @@ describe('currency', () => {
     const g = currency([
       record({
         rows: [
-          row(1, 'a.example', 100, usd),
+          row(1, 'a.example', 100, { ...usd, exclusions: ['other_currency'] }),
           row(2, 'b.example', 1, { ...usd, group: null, section: null, apart: 'outlier' }),
         ],
       }),
