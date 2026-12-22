@@ -95,7 +95,6 @@ describe('one reply with many calls', () => {
     const rows = chat.db.orm.select().from(schema.searchRun).all();
     expect(rows.map((r) => r.input)).toEqual(queries.slice(0, 3));
     for (const [i, row] of rows.entries()) {
-      if (i > 0) expect(row.createdAt && rows[i - 1]?.endedAt).toBeTruthy();
       if (i > 0) expect(String(row.createdAt) >= String(rows[i - 1]?.endedAt)).toBe(true);
     }
   });

@@ -3,8 +3,13 @@
 // may have changed since the proposal: whose rows they are, that the watch would follow this
 // listing, and the currency of the amount. The amount itself is not checked against the
 // conversation again: the person confirmed the amount shown.
-import type { MinorUnitCurrency, Money, WatchView } from '@agentic-dasher/shared';
-import { CreateWatchBody, UpdateWatchBody } from '@agentic-dasher/shared';
+import {
+  CreateWatchBody,
+  type MinorUnitCurrency,
+  type Money,
+  UpdateWatchBody,
+  type WatchView,
+} from '@agentic-dasher/shared';
 import { listingCurrency, WatchProposal, watchable, watchCurrency, watchOf } from './proposals.ts';
 import type { ApplyServices } from './scope.ts';
 import {
