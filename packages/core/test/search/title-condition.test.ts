@@ -20,7 +20,7 @@ describe('titleConditionOf: the words (T1, T2)', () => {
         }
       }
     }
-    expect(n).toBe(3 * 19);
+    expect(n).toBe(3 * 20);
   });
 
   it('never reads new', () => {
@@ -64,16 +64,40 @@ describe('titleConditionOf: the words (T1, T2)', () => {
     }
   });
 
-  it('does not read a word a hyphen joins to a following word', () => {
-    for (const title of ['Openbox-style', 'Used-look', 'Open-Box-style', 'B-Ware-Artikel']) {
-      expect(read(`Acme ${title}`), title).toBeNull();
-    }
-    // A hyphen before it, or one that joins nothing, leaves the word whole.
-    for (const title of ['Factory-refurbished', 'Refurbished - Acme', 'Refurbished-']) {
+  it('reads a word whatever a hyphen joins to it, before or after', () => {
+    expect(read('Acme Openbox-style')).toBe('open_box');
+    expect(read('Acme Open-Box-style')).toBe('open_box');
+    expect(read('Acme B-Ware-Artikel')).toBe('open_box');
+    expect(read('Acme Used-Like New')).toBe('used');
+    for (const title of ['Factory-refurbished', 'Refurbished-Grade A', 'Refurbished-']) {
       expect(read(title), title).toBe('refurbished');
     }
-    // The word it is joined to can be a condition word of its own.
-    expect(read('Acme used-refurbished')).toBe('refurbished');
+  });
+
+  it('reads the German words with an adjective ending, and no compound of them', () => {
+    const words = { generalüberholt: 'refurbished', gebraucht: 'used', defekt: 'for_parts' };
+    for (const [word, c] of Object.entries(words)) {
+      for (const ending of ['', 'e', 'er', 'es', 'en', 'em']) {
+        expect(read(`${word}${ending} Acme`), word + ending).toBe(c);
+      }
+      for (const more of ['wagen', 'anzeige', 'ens', 'ere', 'et']) {
+        expect(read(`${word}${more} Acme`), word + more).toBeNull();
+      }
+    }
+    // The endings are German: no other word takes them.
+    for (const title of ['refurbisheder', 'useden', 'renewede']) {
+      expect(read(`${title} Acme`), title).toBeNull();
+    }
+  });
+
+  it('does not read used with un or re joined to it, nor after be, been or being', () => {
+    for (const before of ['un', 'un-', 're', 're-', 'be ', 'been ', 'being ', 'Can Be ']) {
+      expect(read(`Acme ${before}used`), before).toBeNull();
+    }
+    // Only used: another word there is a condition still.
+    expect(read('Acme to be refurbished')).toBe('refurbished');
+    expect(read('Acme re-renewed')).toBe('refurbished');
+    expect(read('Acme maybe used')).toBe('used');
   });
 });
 
@@ -87,7 +111,7 @@ describe('titleConditionOf: a relation phrase cuts nothing', () => {
 
 describe('titleConditionOf: negation (T4)', () => {
   it('does not read a word directly after a negation', () => {
-    for (const no of ['not', 'never', 'non', 'no', 'nicht', 'kein']) {
+    for (const no of ['not', 'never', 'non', 'no', 'nicht', 'kein', 'keine', 'keinen', 'keiner']) {
       expect(read(`Acme ${no} used`), no).toBeNull();
       expect(read(`Acme ${no}-refurbished`), no).toBeNull();
       expect(read(`Acme ${no.toUpperCase()} OPEN BOX`), no).toBeNull();
@@ -103,6 +127,9 @@ describe('titleConditionOf: negation (T4)', () => {
   });
 
   it('reads the not of "not working" as the phrase, and its own negation as one', () => {
+    expect(read('Acme non-working')).toBe('for_parts');
+    expect(read('Acme NON WORKING')).toBe('for_parts');
+    expect(read('Acme never non-working')).toBeNull();
     expect(read('Acme not working')).toBe('for_parts');
     expect(read('Acme not for parts')).toBeNull();
     expect(read('Acme not not working')).toBeNull();
@@ -126,9 +153,25 @@ describe('titleConditionOf: what was asked (T5)', () => {
     expect(read('Used, refurbished Acme X100', 'used acme')).toBe('refurbished');
   });
 
-  it('wants the whole word in the asked text too', () => {
+  it('takes any spelling or ending of the phrase in the asked text as that phrase', () => {
+    for (const forms of [
+      ['open box', 'open-box', 'openbox'],
+      ['pre owned', 'pre-owned', 'preowned'],
+      ['second hand', 'second-hand', 'secondhand'],
+      ['gebraucht', 'gebrauchte', 'gebrauchtes'],
+    ]) {
+      for (const asked of forms) {
+        for (const title of forms) expect(read(`Acme ${title}`, `${asked} acme`)).toBeNull();
+      }
+    }
+  });
+
+  it('takes only a word the asked text affirms', () => {
+    expect(read('Refurbished Acme', 'not refurbished acme')).toBe('refurbished');
+    expect(read('Acme B-Ware', 'acme keine b-ware')).toBe('open_box');
     expect(read('Used Acme', 'unused acme')).toBe('used');
-    expect(read('Openbox Acme', 'openbox-style acme')).toBe('open_box');
+    expect(read('Used Acme', 'acme that can be used indoors')).toBe('used');
+    expect(read('Refurbished Acme', 'acme refurbished, not refurbished by a shop')).toBeNull();
   });
 });
 
@@ -160,6 +203,9 @@ describe('titleConditionOf: cost', () => {
       'open-',
       'used-a ',
       'un-',
+      'be ',
+      'gebrauchte',
+      'non-',
       'é',
       '<',
       '𝐮',
