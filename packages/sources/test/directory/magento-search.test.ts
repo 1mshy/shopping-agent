@@ -69,3 +69,17 @@ it('skips Magento 1 and preserves a typed HTTP failure', async () => {
     outcome: { kind: 'rate_limited', rung: 'api', retryAfterMs: 30000 },
   });
 });
+
+it.each([
+  ['Anker <b>737</b> Power Bank', 'Anker 737 Power Bank'],
+  ['Anker &lt;b&gt;737&lt;/b&gt;', 'Anker &lt;b&gt;737&lt;/b&gt;'],
+])('gives the title %s as the reader does', async (name, text) => {
+  const items = [{ name, url_rewrites: [{ url: 'anker-737.html' }] }];
+  const body = JSON.stringify({ data: { products: { items } } });
+  expect(
+    await searchMagento(input, {
+      now: Date.now,
+      get: (request) => fakeContext({ [request.url]: { body } }).context.get(request),
+    }),
+  ).toMatchObject({ candidates: [{ title: text }] });
+});

@@ -46,3 +46,14 @@ it('keeps rate limiting as a fetch outcome', async () => {
     await searchShopify(input, fakeContext({ [endpoint]: { status: 429 } }).context),
   ).toMatchObject({ kind: 'fetch_failed', outcome: { kind: 'rate_limited' } });
 });
+
+it.each([
+  ['Anker <b>737</b> Power Bank', 'Anker 737 Power Bank'],
+  ['Anker &lt;b&gt;737&lt;/b&gt;', 'Anker &lt;b&gt;737&lt;/b&gt;'],
+])('gives the title %s as the reader does', async (title, text) => {
+  const products = [{ title, url: '/products/anker-737' }];
+  const body = JSON.stringify({ resources: { results: { products } } });
+  expect(await searchShopify(input, fakeContext({ [endpoint]: { body } }).context)).toMatchObject({
+    candidates: [{ title: text }],
+  });
+});
