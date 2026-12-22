@@ -5,16 +5,21 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   appendEntry,
   changedSetup,
+  checkSetup,
   MANIFEST_VERSION,
   type Manifest,
+  markHeldOut,
   readEntries,
+  readHeldOut,
   readManifest,
   readReview,
   resumeEntries,
+  writeManifest,
   writeReport,
 } from '../lib/files.ts';
+import { heldOutProblem, UsageError } from '../lib/options.ts';
 import { runFromRows, storeReads, toEntry } from '../lib/record.ts';
-import { KeyLeak, writeChecked } from '../lib/secret.ts';
+import { appendChecked, holdsKey, KeyLeak, keyFrom, writeChecked } from '../lib/secret.ts';
 import { loadSearchSet } from '../lib/set.ts';
 import { modelRun, record, row } from './synthetic.ts';
 
@@ -40,6 +45,7 @@ const manifest = (over: Partial<Manifest> = {}): Manifest => ({
   matcherVersion: 'm',
   webSearch: true,
   engineWait: true,
+  paceMs: 5_000,
   keepQueryCache: false,
   cancelAfterMs: null,
   allowDirty: false,
@@ -57,6 +63,16 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('the report', () => {
+  /** Labels everything in a review file, as a reviewer would, and gives what was written. */
+  const label = (name: string, over: Record<string, unknown> = {}) => {
+    const file = readReview(path(name));
+    file.review = { ...file.review, reviewerId: 'l1', reviewedAt: '2026-12-02T10:00:00.000Z' };
+    for (const l of file.products.flatMap((p) => p.listings)) {
+      l.label = { relation: 'exact', priceCorrect: 'yes', note: null };
+    }
+    write(name, { ...file, ...over });
+    return file;
+  };
   const report = (over: Partial<Manifest>, trials = 3) => {
     write('manifest.json', manifest(over));
     for (let i = 1; i <= trials; i++) appendEntry(dir, trial(i), null);
@@ -69,6 +85,7 @@ describe('the report', () => {
       cancelAfterMs: 700,
       allowDirty: true,
       allowUnknownCost: true,
+      paceMs: 1_234,
     }).split('Counts')[0];
     for (const words of [
       '--split dev',
@@ -79,6 +96,7 @@ describe('the report', () => {
       '--no-web-search',
       '--keep-query-cache',
       '--cancel-after-ms 700',
+      '--pace-ms 1234',
       '--allow-dirty',
       '--allow-unknown-cost',
     ]) {
@@ -98,21 +116,76 @@ describe('the report', () => {
   });
   it('refuses labels made before the run went on, and keeps them', () => {
     report({}, 1);
-    const file = readReview(path('review.json'));
-    file.review = { ...file.review, reviewerId: 'l1', reviewedAt: '2026-12-02T10:00:00.000Z' };
-    for (const l of file.products.flatMap((p) => p.listings)) {
-      l.label = { relation: 'exact', priceCorrect: 'yes', note: null };
-    }
-    write('review.json', file);
-    expect(writeReport(dir).text).toContain('identity_precision: 1 share');
+    const file = label('review.json');
+    expect(writeReport(dir).text).toContain('identity_precision[offers]: 1 plain share');
     appendEntry(dir, trial(2), null);
     appendEntry(dir, trial(3), null);
     const after = writeReport(dir);
     expect(after.outdated).toBe(true);
-    expect(after.text).toContain('identity_precision: not measured (');
+    expect(after.text).toContain('identity_precision[offers]: not measured (');
     expect(after.text).toContain('an earlier state of the run');
     expect(readReview(path('review.json'))).toEqual(file);
     expect(readReview(path('review-current.json')).fingerprint).not.toBe(file.fingerprint);
+  });
+  it('leaves a file to label however often the run went on, and names it', () => {
+    report({}, 1);
+    const kept = [label('review.json')];
+    for (const [i, name] of ['review-current.json', 'review-current-2.json'].entries()) {
+      appendEntry(dir, trial(i + 2), null);
+      const after = writeReport(dir);
+      expect(after.outdated).toBe(true);
+      expect(after.text).toContain(`the current sample is in ${path(name)}: label it`);
+      expect(after.text).toContain(`--labels ${path(name)}`);
+      kept.push(label(name));
+      const labelled = writeReport(dir, { labels: path(name) });
+      expect(labelled.outdated).toBe(false);
+      expect(labelled.text).toContain('identity_precision[offers]: 1 plain share');
+    }
+    const names = ['review.json', 'review-current.json', 'review-current-2.json'];
+    expect(names.map((n) => readReview(path(n)))).toEqual(kept);
+    expect(existsSync(path('review-current-3.json'))).toBe(false);
+  });
+  it('refuses the labels of another run', () => {
+    report({}, 1);
+    label('review.json');
+    write('other.json', { ...readReview(path('review.json')), id: 'r2' });
+    expect(() => writeReport(dir, { labels: path('other.json') })).toThrow('of run r2, not r1');
+  });
+  it('asks plainly for the reviewer of a labelled file', () => {
+    report({}, 1);
+    const file = label('review.json');
+    write('review.json', { ...file, review: { ...file.review, reviewerId: null } });
+    let error: unknown;
+    try {
+      writeReport(dir);
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(UsageError);
+    expect(String(error)).toContain('a labelled file says who reviewed it');
+    expect(String(error)).not.toContain('"code"');
+  });
+  it('says when it could not look for the key', () => {
+    const words = 'not checked for the model key';
+    expect(report({}, 1)).toContain(words);
+    expect(writeReport(dir, { key: KEY }).text).not.toContain(words);
+  });
+});
+
+describe('the note of the held-out runs', () => {
+  const when = '2026-12-01T10:00:00.000Z';
+  it('is read back, and stops a second run id', () => {
+    expect(readHeldOut(dir)).toBeNull();
+    markHeldOut('h1', when, null, dir);
+    markHeldOut('h1', 'later', null, dir);
+    expect(readHeldOut(dir)).toEqual({ runs: [{ id: 'h1', at: when }] });
+    expect(heldOutProblem(readHeldOut(dir), 'h2', false)).toContain('h1');
+    markHeldOut('h2', when, null, dir);
+    expect(readHeldOut(dir)?.runs.map((r) => r.id)).toEqual(['h1', 'h2']);
+  });
+  it('is not written when it would hold the key', () => {
+    expect(() => markHeldOut(KEY, when, KEY, dir)).toThrow(KeyLeak);
+    expect(readHeldOut(dir)).toBeNull();
   });
 });
 
@@ -121,6 +194,18 @@ describe('the manifest', () => {
     write('manifest.json', { ...manifest(), formatVersion: 1 });
     expect(() => readManifest(dir)).toThrow('manifest version 1');
     expect(() => writeReport(dir)).toThrow('manifest version 1');
+  });
+  it('binds a run id only once it is written, so a refused start can be tried again', () => {
+    const refused = manifest({ allowUnknownCost: false });
+    const again = manifest({ allowUnknownCost: true });
+    expect(checkSetup(dir, refused)).toBe('new');
+    expect(readManifest(dir)).toBeNull();
+    expect(checkSetup(dir, again)).toBe('new');
+    writeManifest(dir, again, null);
+    expect(readManifest(dir)).toEqual(again);
+    expect(checkSetup(dir, again)).toBe('same');
+    expect(() => checkSetup(dir, refused)).toThrow('another allowUnknownCost');
+    expect(() => writeManifest(dir, manifest({ runId: KEY }), KEY)).toThrow(KeyLeak);
   });
   it('names what a resume changed, products and markets included', () => {
     const was = manifest();
@@ -252,6 +337,28 @@ describe('the key', () => {
     }
     writeChecked(path('f'), 'clean', KEY);
     expect(text('f')).toBe('clean');
+  });
+  it('is never appended either', () => {
+    expect(() => appendChecked(path('f'), `a ${KEY}`, KEY)).toThrow(KeyLeak);
+    expect(existsSync(path('f'))).toBe(false);
+    writeFileSync(path('searches.jsonl'), `{"half": "${KEY}`);
+    expect(() => resumeEntries(dir, KEY)).toThrow(KeyLeak);
+    expect(existsSync(path('searches.jsonl.partial'))).toBe(false);
+  });
+  it('is read from the environment without the space around it', () => {
+    expect(keyFrom({ CLAUDE_API_KEY: ` ${KEY}\n` })).toBe(KEY);
+    for (const env of [{}, { CLAUDE_API_KEY: '' }, { CLAUDE_API_KEY: ' \n' }]) {
+      expect(keyFrom(env)).toBeNull();
+    }
+  });
+  it('is not found in the forms the README names as not looked for', () => {
+    for (const form of [
+      Buffer.from(`Bearer ${KEY}`).toString('base64'),
+      KEY.toUpperCase(),
+      KEY.replace('-', '\\u002d'),
+    ]) {
+      expect(holdsKey(form, KEY)).toBe(false);
+    }
   });
   it('is not named by the refusal', () => {
     try {

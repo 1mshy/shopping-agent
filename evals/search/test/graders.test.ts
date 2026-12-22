@@ -13,6 +13,7 @@ import {
   sourceState,
   speed,
   spend,
+  storeKey,
   stores,
   verifiedStores,
 } from '../lib/graders.ts';
@@ -66,20 +67,37 @@ describe('speed', () => {
   const wall = (trial: number, wallMs: number, over: Record<string, unknown> = {}) =>
     record({ trial, over: { wallMs, ...over } });
   const failed = { status: 'failed', result: { kind: 'failed', code: 'crashed' } };
-  it('counts every search that ended on its own, failures at their wall time', () => {
-    const g = speed([
-      ...[1, 2, 3].map((t) => wall(t, 9_000)),
-      ...[4, 5, 6, 7, 8, 9].map((t) => wall(t, 90_000, failed)),
-    ]);
-    expect(figure(g, 'wall_p95')).toEqual({ n: 9, value: 90_000 });
-    expect(figure(g, 'wall_p50')).toEqual({ n: 9, value: 90_000 });
+  const lost = 'did not complete';
+  const many = (n: number, wallMs: number, from = 0, over = {}) =>
+    Array.from({ length: n }, (_, i) => wall(from + i + 1, wallMs, over));
+  it('ranks a search that did not complete after every completed one, however fast it failed', () => {
+    const quick = speed([...many(3, 38_000), ...many(4, 100, 3, failed)]);
+    expect(figure(quick, 'wall_p50')).toEqual({ n: 7, value: lost });
+    expect(quick[0]?.note).toContain('4 not completed');
+    expect(figure(quick, 'wall_p50[completed only]')).toEqual({ n: 3, value: 38_000 });
+    const slow = speed([...many(3, 9_000), ...many(6, 90_000, 3, failed)]);
+    expect(figure(slow, 'wall_p50')).toEqual({ n: 9, value: lost });
+    expect(figure(slow, 'wall_p95')).toEqual({ n: 9, value: lost });
+    expect(figure(slow, 'wall_max[completed only]')).toEqual({ n: 3, value: 9_000 });
+  });
+  it('still gives a time when the rank falls on a completed search', () => {
+    const g = speed([...many(19, 10_000), ...many(1, 100, 19, failed)]);
+    expect(figure(g, 'wall_p50')).toEqual({ n: 20, value: 10_000 });
+    expect(figure(g, 'wall_p95')).toEqual({ n: 20, value: 10_000 });
+    expect(g[0]?.note).toContain('1 not completed');
+  });
+  it('has no time at all when nothing completed', () => {
+    const g = speed(many(2, 100, 0, failed));
+    expect(figure(g, 'wall_p50')).toEqual({ n: 2, value: lost });
+    expect(figure(g, 'wall_p50[completed only]')).toEqual({ n: 0, value: null });
   });
   it('leaves out only what was cancelled on purpose, and says how many', () => {
     const g = speed([
       wall(1, 9_000),
       wall(2, 99, { status: 'cancelled', cancelRequestedAt: at(50) }),
     ]);
-    expect(figure(g, 'wall_max')).toEqual({ n: 1, value: 9_000 });
+    expect(figure(g, 'wall_p95')).toEqual({ n: 1, value: 9_000 });
+    expect(figure(g, 'wall_max[completed only]')).toEqual({ n: 1, value: 9_000 });
     expect(g[0]?.note).toContain('1 cancelled on purpose');
   });
   it('gives p95 and not p90', () => {
@@ -87,15 +105,22 @@ describe('speed', () => {
     expect(figure(g, 'wall_p95')).toEqual({ n: 20, value: 1_900 });
     expect(figure(g, 'wall_p50')).toEqual({ n: 20, value: 1_000 });
   });
-  it('gives searches with a model step and without one apart', () => {
-    const g = speed([wall(1, 9_000), wall(2, 1_000, { run: null, wire: [] })]);
-    expect(figure(g, 'wall_p95')).toEqual({ n: 2, value: 9_000 });
-    expect(figure(g, 'wall_p95[with a model step]')).toEqual({ n: 1, value: 9_000 });
-    expect(figure(g, 'wall_p95[no model step]')).toEqual({ n: 1, value: 1_000 });
+  it('gives completed searches with a model step and without one apart', () => {
+    const none = { run: null, wire: [] };
+    const g = speed([wall(1, 9_000), wall(2, 1_000, none), wall(3, 5, { ...none, ...failed })]);
+    expect(figure(g, 'wall_p95[completed only, with a model step]')).toEqual({
+      n: 1,
+      value: 9_000,
+    });
+    expect(figure(g, 'wall_p95[completed only, no model step]')).toEqual({ n: 1, value: 1_000 });
   });
-  it('counts the wall time of a search that could not be recorded', () => {
-    const g = speed([wall(1, 9_000)], [unrecordable({ trial: 2, wallMs: 50_000 })]);
-    expect(figure(g, 'wall_max')).toEqual({ n: 2, value: 50_000 });
+  it('counts a search that could not be recorded as not completed, whether or not it ended', () => {
+    for (const wallMs of [5, null]) {
+      const g = speed([wall(1, 9_000)], [unrecordable({ trial: 2, wallMs })]);
+      expect(figure(g, 'wall_p50')).toEqual({ n: 2, value: 9_000 });
+      expect(figure(g, 'wall_p95')).toEqual({ n: 2, value: lost });
+      expect(figure(g, 'wall_max[completed only]')).toEqual({ n: 1, value: 9_000 });
+    }
   });
 });
 
@@ -124,6 +149,17 @@ describe('spend', () => {
     expect(costOf(record({ over: { run: { ...run, record: euro } } }))).toBe('unknown');
     const open = { ...run.record, status: 'running', endedAt: null };
     expect(costOf(record({ over: { run: { ...run, record: open } } }))).toBe('unknown');
+  });
+  it('takes a cost with a source and no amount as unknown, not as zero', () => {
+    const run = modelRun(5);
+    const cost = { ...run.record.cost, amountNanos: null };
+    const priced = record({ over: { run: { ...run, record: { ...run.record, cost } } } });
+    expect(costOf(priced)).toBe('unknown');
+    expect(figure(spend([priced]), 'spend_median')).toEqual({ n: 0, value: null });
+  });
+  it('counts a search that could not be recorded beside the known costs', () => {
+    const g = spend([record()], [unrecordable({ trial: 2 })]);
+    expect(g[0]?.note).toContain('1 that could not be recorded');
   });
   it('knows no_run from a call the run records lost', () => {
     expect(costOf(record({ over: { run: null, wire: [] } }))).toBe('no_run');
@@ -166,7 +202,47 @@ describe('verified stores', () => {
   });
   it('says beside the figure what counts as a store', () => {
     const note = stores([record()])[0]?.note ?? '';
-    for (const words of ['out-of-stock', 'registrable domain']) expect(note).toContain(words);
+    for (const words of [
+      'out-of-stock',
+      'registrable domain',
+      'brand.ca, brand.com and brand.myshopify.com count as three',
+      'bigcartel',
+    ]) {
+      expect(note).toContain(words);
+    }
+  });
+  it('folds as that note says', () => {
+    expect(['brand.ca', 'brand.com', 'brand.myshopify.com'].map(storeKey)).toEqual([
+      'brand.ca',
+      'brand.com',
+      'brand.myshopify.com',
+    ]);
+    for (const host of ['bigcartel.com', 'mybigcommerce.com', 'ecwid.com', 'jimdosite.com']) {
+      expect([storeKey(`one.${host}`), storeKey(`two.${host}`)]).toEqual([host, host]);
+    }
+  });
+  it('counts a pair whose searches could not be recorded as a pair with no store', () => {
+    const six = Array.from({ length: 6 }, (_, i) => row(i + 1, `s${i}.example`, 100));
+    const searches = [1, 2, 3].map((trial) => record({ trial, rows: six }));
+    const queryId = 'example-p002.us';
+    const broken = [1, 2, 3].map((trial) =>
+      unrecordable({ queryId, key: `${queryId}#${trial}`, trial }),
+    );
+    const market = { country: 'US', currency: 'USD', language: 'en' } as const;
+    const queries = [{ id: queryId, home: true, market }];
+    const g = grade({ searches, unrecordable: broken }, undefined, queries).figures;
+    expect(figure(g, 'verified_stores_median')).toEqual({ n: 2, value: 3 });
+    expect(figure(g, 'verified_stores_median[home market]')).toEqual({ n: 2, value: 3 });
+    expect(figure(g, 'verified_stores_median[US]')).toEqual({ n: 1, value: 0 });
+    const note = g.find((f) => f.name === 'repeat_headline_agreement')?.note;
+    expect(note).toContain('1 pairs without 3 completed trials');
+    expect(() => stores(searches, broken)).toThrow('no query example-p002.us in the set');
+  });
+  it("counts one trial that could not be recorded as 0 in its pair's median", () => {
+    const searches = [record({ trial: 1 })];
+    expect(figure(stores(searches, [unrecordable({ trial: 2 })]), 'verified_stores_median')).toEqual(
+      { n: 1, value: 1 },
+    );
   });
   it('is a median over pairs of the median of their trials, never a union', () => {
     const one = (id: number) => [row(id, `s${id}.example`, 100)];
@@ -381,6 +457,31 @@ describe('budget assertions', () => {
     const none = record({ over: { run: null, wire: [] } });
     expect(check(budgets([none]), 'run_record_is_whole').n).toBe(0);
   });
+  it('cannot call the number of calls held when the run record is gone', () => {
+    const lost = check(budgets([record({ over: { run: null } })]), 'model_calls_within_limit');
+    expect([lost.n, lost.violations]).toEqual([
+      1,
+      ['example-p001.ca#1: the run record is missing, 1 requests on the wire'],
+    ]);
+    const none = record({ over: { run: null, wire: [] } });
+    expect(check(budgets([none]), 'model_calls_within_limit').n).toBe(0);
+  });
+  it('counts steps that were not recorded, as calls and as a gap in the record', () => {
+    const gap = (stepsNotRecorded: number) =>
+      budgets([record({ over: { run: { ...modelRun(1), stepsNotRecorded } } })]);
+    expect(check(gap(5), 'model_calls_within_limit').violations).toEqual([]);
+    expect(check(gap(6), 'model_calls_within_limit').violations).toEqual([
+      'example-p001.ca#1: 7 calls',
+    ]);
+    expect(check(gap(1), 'run_record_is_whole').violations).toEqual([
+      'example-p001.ca#1: 1 steps were not recorded',
+    ]);
+  });
+  it('holds the deadline of a search that ended but could not be recorded', () => {
+    const late = unrecordable({ wallMs: 41_001 });
+    expect(check(budgets([], [late]), 'search_deadline_held').violations).toHaveLength(1);
+    expect(check(budgets([], [unrecordable()]), 'search_deadline_held').n).toBe(0);
+  });
   it('finds a sampling parameter, a prefill and a thinking budget on the wire', () => {
     const wire = [
       { ...BODY, temperature: 0 },
@@ -459,6 +560,10 @@ describe('coverage honesty', () => {
     expect(graded('no_price')).toEqual([]);
     expect(graded('walled', { completed: false, walled: true })).toEqual([]);
   });
+  it('says which failed reads the log cannot tell apart', () => {
+    const { note } = coverage([record()]);
+    for (const words of ['no_price', 'timed out', 'network error']) expect(note).toContain(words);
+  });
   it('tells a source that was not asked from one that failed', () => {
     const state = (over: Record<string, unknown>) =>
       sourceState(storeSource('a.example', over) as Parameters<typeof sourceState>[0]);
@@ -510,13 +615,20 @@ describe('a run set up so that a figure would mislead', () => {
     );
     return [f?.n, f?.value, f?.why];
   };
-  it('has no repeat agreement when the query cache was kept', () => {
+  it('has no speed and no repeat agreement when the query cache was kept', () => {
     const cache = 'the query cache was kept between trials';
     expect(why({}, 'repeat_headline_agreement')).toEqual([1, 1, undefined]);
-    for (const name of ['repeat_headline_agreement', 'repeat_exact_stores_agreement']) {
+    for (const name of [
+      'repeat_headline_agreement',
+      'repeat_exact_stores_agreement',
+      'wall_p50',
+      'wall_p95',
+      'wall_p95[completed only]',
+    ]) {
       expect(why({ keepQueryCache: true }, name)).toEqual([0, null, cache]);
     }
-    expect(why({ keepQueryCache: true }, 'wall_p95')).toEqual([3, 10_000, undefined]);
+    expect(why({}, 'wall_p95')).toEqual([3, 10_000, undefined]);
+    expect(why({ keepQueryCache: true }, 'verified_stores_median')).toEqual([1, 2, undefined]);
   });
   it('has no speed, stores or agreement when searches were cancelled on purpose', () => {
     for (const name of [
