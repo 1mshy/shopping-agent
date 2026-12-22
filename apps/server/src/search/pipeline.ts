@@ -58,6 +58,7 @@ import {
   type SearchResult,
   type Storefront,
   startCoverage,
+  type TitleCondition,
   titleConditionOf,
 } from '@agentic-dasher/core';
 import type { Database } from '@agentic-dasher/db';
@@ -200,6 +201,15 @@ interface HostState {
   asked: number;
   answered: boolean;
   failed: boolean;
+}
+
+/**
+ * What the title says of the condition, beside what the page states: the title this run read, or
+ * the stored one when it read none. An address standing in for a title is none.
+ */
+function titleSignal(read: string | null, stored: string, url: string): TitleCondition | null {
+  const title = [read, stored].find((t) => t !== null && t.trim() !== '' && t.trim() !== url);
+  return title == null ? null : titleConditionOf(title);
 }
 
 function pageOfRead(read: ListingRead): PageFacts {
@@ -967,9 +977,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         host: s.host,
         channel: 'retail',
         condition: s.condition,
-        // What the title says, beside what the page states; an address standing in for a title a
-        // read never gave is no title.
-        titleCondition: s.title === e.link ? null : titleConditionOf(s.title, planned.name),
+        titleCondition: titleSignal(e.page.title, s.title, e.link),
         trustTier: s.trustTier,
         verdict: verdicts.get(s.listingId) ?? null,
         observation: s.observation,
