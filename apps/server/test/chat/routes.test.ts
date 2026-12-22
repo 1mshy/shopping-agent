@@ -1,0 +1,1034 @@
+// P2-8b2b: the chat's confirmation door. Each case the unit's rules R1 to R10 name: the routes on
+// the real store, the real watch service and a real SQLite file, first through the assembled app
+// (session, CSRF), then as a sub-app with the profile in a test header, as the search routes' tests
+// have it. R6's cases on the store alone are store.test.ts; what an apply writes is apply.test.ts.
+import { Worker } from 'node:worker_threads';
+import { RunStoreBusyError } from '@agentic-dasher/agent';
+import { openDatabase, schema } from '@agentic-dasher/db';
+import { ChatProposalAnswer, ChatProposalCard } from '@agentic-dasher/shared';
+import { eq } from 'drizzle-orm';
+import type { Context } from 'hono';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../../src/app.ts';
+import { type AppEnv, createAuthService, sessionOf } from '../../src/auth/index.ts';
+import type { WatchProposal } from '../../src/chat/proposals.ts';
+import {
+  APPLY_MS,
+  createChatRoutes,
+  FINISH_GIVE_UP_MS,
+  FINISH_PAUSE_MS,
+} from '../../src/chat/routes.ts';
+import {
+  APPLYING_MS,
+  type ChatStore,
+  createChatStore,
+  PROPOSAL_TTL_MS,
+} from '../../src/chat/store.ts';
+import { MAYBE_MADE, REFUSED_WORDS, refusedWords } from '../../src/chat/words.ts';
+import { createChannelService, createNotifyRoutes } from '../../src/notify/index.ts';
+import { createSearchRoutes } from '../../src/search/routes.ts';
+import { createSecretBox } from '../../src/secrets/index.ts';
+import { createSettingsService } from '../../src/settings/index.ts';
+import { createWatchRoutes, type WatchServiceDeps } from '../../src/watches/index.ts';
+import { CHEAP, call, PASSWORD, TEST_KEY, tokenOf } from '../auth/harness.ts';
+import type { ConfirmRace, ConfirmRaced } from './confirm-racer.ts';
+import { A, B, Chat, urlOf } from './harness.ts';
+
+const NEVER = 987_654;
+const HOUR = 3_600_000;
+const CAD = (amountMinor: number) => ({ amountMinor, currency: 'CAD' as const });
+
+let chat: Chat;
+let store: ChatStore;
+let talk: number;
+let app: ReturnType<typeof createChatRoutes>;
+let errors: string[];
+
+function start(deps: Partial<WatchServiceDeps> = {}): void {
+  chat?.dispose();
+  chat = new Chat(deps);
+  store = createChatStore({ db: chat.db, now: chat.world.clock.now });
+  talk = store.createConversation(A);
+  errors = [];
+  app = createChatRoutes({
+    db: chat.db,
+    chat: store,
+    watches: chat.watches,
+    timers: chat.world.timers,
+    monotonic: chat.world.clock.now,
+    profileId: (c) => Number(c.req.header('x-profile') ?? A),
+    onError: (error) => errors.push(String(error)),
+  });
+}
+beforeEach(() => start());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  chat.dispose();
+});
+
+const later = (ms: number) => {
+  chat.world.clock.ms += ms;
+};
+const proposals = (profileId = A, conversationId = talk) =>
+  store.proposalsFor({ profileId, conversationId, runId: null });
+const creating = (listingId: number, targetPrice: ReturnType<typeof CAD> | null = null) =>
+  proposals().add({ kind: 'create_watch', profileId: A, listingId, targetPrice });
+
+const said = async (res: Response) => {
+  const text = await res.text();
+  return { status: res.status, text, json: JSON.parse(text) };
+};
+const post = async (path: string, body: unknown = {}, profile = A) =>
+  said(
+    await app.request(`/chat/proposals/${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-profile': String(profile) },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    }),
+  );
+const get = async (id: number | string, profile = A) =>
+  said(await app.request(`/chat/proposals/${id}`, { headers: { 'x-profile': String(profile) } }));
+/** An answer of confirm or dismiss, checked against the shared schema. */
+async function decided(verb: 'confirm' | 'dismiss', id: number) {
+  const { status, json } = await post(`${id}/${verb}`);
+  expect(status, JSON.stringify(json)).toBe(200);
+  return ChatProposalAnswer.parse(json);
+}
+const confirm = (id: number) => decided('confirm', id);
+async function card(id: number) {
+  const { status, json } = await get(id);
+  expect(status, JSON.stringify(json)).toBe(200);
+  return ChatProposalCard.parse(json);
+}
+const UNKNOWN = { result: 'outcome_unknown', message: MAYBE_MADE, applied: null, refusalCode: null };
+
+/** A listing a search found, and a watch on it made as the UI makes one. */
+async function watched(url = urlOf('shop')): Promise<{ id: number; listing: number }> {
+  const listing = await chat.found({}, { url });
+  const { id } = chat.watches.create(A, { input: url }).watch;
+  await chat.watches.runLookup(id);
+  return { id, listing };
+}
+/** What `update_watch` itself proposes, kept by the real store. */
+async function updating(
+  watch_id: number,
+  patch: Record<string, unknown> = { status: 'pause' },
+  userMessages: string[] = [],
+): Promise<number> {
+  const none = { status: 'keep', target_price: 'keep', target_price_minor: null };
+  const { json } = await chat.call(
+    'update_watch',
+    { watch_id, ...none, ...patch },
+    { services: { proposals: proposals() }, userMessages },
+  );
+  expect(json.status).toBe('awaiting_confirmation');
+  return json.proposal_id;
+}
+const targeting = (id: number, minor = 80_000) =>
+  updating(id, { target_price: 'set', target_price_minor: minor }, [String(minor / 100)]);
+const watchTables = () =>
+  JSON.stringify([
+    chat.watchRows(),
+    chat.db.orm.select().from(schema.watchListing).all(),
+    chat.db.orm.select().from(schema.listingCheck).all(),
+  ]);
+/** Counts what is asked of the watch service's writers from here on. */
+function writes() {
+  const spies = (['create', 'update', 'runLookup'] as const).map((f) => vi.spyOn(chat.watches, f));
+  return () => spies.reduce((n, s) => n + s.mock.calls.length, 0);
+}
+const setListing = (id: number, set: Partial<typeof schema.listing.$inferInsert>) =>
+  chat.db.orm.update(schema.listing).set(set).where(eq(schema.listing.id, id)).run();
+const twoVariants = (listing: number) =>
+  setListing(listing, {
+    variantsSeen: {
+      observedAt: '2026-12-08T10:00:00.000Z',
+      chosen: 'sku:A',
+      seen: [
+        { key: 'sku:A', label: 'Blue', selector: { sku: 'A' } },
+        { key: 'sku:B', label: 'Red', selector: { sku: 'B' } },
+      ],
+    },
+  });
+const busy = () => {
+  throw new RunStoreBusyError('locked');
+};
+/** Runs `fn` while another connection holds the write lock. */
+async function locked<T>(fn: () => Promise<T>): Promise<T> {
+  const other = openDatabase(chat.world.tmp.file);
+  other.exec('BEGIN IMMEDIATE');
+  try {
+    return await fn();
+  } finally {
+    other.close();
+  }
+}
+
+describe('in the assembled app', () => {
+  function assembled() {
+    const { db, watches, search } = chat;
+    const now = chat.world.clock.now;
+    const secrets = createSecretBox(TEST_KEY);
+    const profileId = (c: Context) => sessionOf(c as Context<AppEnv>).profileId;
+    const channels = createChannelService({ db, secrets, now });
+    return createApp({
+      version: '1',
+      startedAt: now(),
+      migrationLevel: 15,
+      now,
+      dbOk: () => true,
+      rssBytes: () => 1,
+      auth: createAuthService({ db, now, argon2: CHEAP }),
+      settings: createSettingsService({ db, secrets, env: {} }),
+      routes: {
+        notify: createNotifyRoutes({ channels, profileId }),
+        watches: createWatchRoutes({
+          db,
+          watches,
+          refresh: () => ({ runId: 1, joined: false }),
+          profileId,
+        }),
+        search: createSearchRoutes({ db, search, profileId }),
+        chat: createChatRoutes({ db, chat: store, watches, profileId }),
+      },
+    });
+  }
+
+  it('needs a session and the CSRF headers; then a person confirms, dismisses and reads', async () => {
+    const whole = assembled();
+    const cookie = tokenOf(
+      await call(whole, '/api/auth/setup', { body: { password: PASSWORD } }),
+    ) as string;
+    const [one, two] = [creating(await chat.found()), creating(1)];
+    const at = (path: string) => `/api/chat/proposals/${path}`;
+    const count = writes();
+    expect((await call(whole, at(`${one}`))).status).toBe(401);
+    for (const verb of ['confirm', 'dismiss']) {
+      const path = at(`${one}/${verb}`);
+      expect((await call(whole, path, { body: {} })).status).toBe(401);
+      for (const headers of [
+        { Origin: 'https://evil.example' },
+        { Origin: '' },
+        { 'Content-Type': 'text/plain' },
+      ]) {
+        const res = await call(whole, path, { body: {}, cookie, headers });
+        expect(res.status, JSON.stringify(headers)).toBe(403);
+      }
+      // Neither is reached by a link.
+      expect((await call(whole, path, { cookie })).status).toBe(404);
+    }
+    expect(count()).toBe(0);
+    expect(store.proposal(A, one)?.state).toBe('pending');
+
+    const res = await call(whole, at(`${one}/confirm`), { body: {}, cookie });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ result: 'applied', applied: { created: true } });
+    expect(chat.watchRows()).toHaveLength(1);
+    const no = await call(whole, at(`${two}/dismiss`), { body: {}, cookie });
+    expect(await no.json()).toMatchObject({ result: 'dismissed' });
+    const read = await call(whole, at(`${one}`), { cookie });
+    expect(await read.json()).toMatchObject({ id: one, state: 'applied' });
+  });
+});
+
+describe('who and what (R1)', () => {
+  it('answers another profile’s proposal with the bytes of an id that never existed', async () => {
+    const id = creating(await chat.found());
+    const count = writes();
+    for (const ask of [
+      (i: number | string, p: number) => get(i, p),
+      (i: number | string, p: number) => post(`${i}/confirm`, {}, p),
+      (i: number | string, p: number) => post(`${i}/dismiss`, {}, p),
+    ]) {
+      const theirs = await ask(id, B);
+      expect(theirs).toEqual(await ask(NEVER, A));
+      expect(theirs).toMatchObject({ status: 404, json: { error: { code: 'not_found' } } });
+      for (const bad of ['0', '-1', '1.5', 'x', '1e3', '99999999999999999999']) {
+        expect(await ask(bad, A), bad).toEqual(theirs);
+      }
+    }
+    expect(count()).toBe(0);
+    expect(store.proposal(A, id)?.state).toBe('pending');
+  });
+
+  it('takes no body but {}', async () => {
+    const id = creating(await chat.found());
+    const count = writes();
+    for (const verb of ['confirm', 'dismiss']) {
+      for (const body of [{ profileId: B }, { targetPrice: CAD(1) }, { id }, [], null, '', '{']) {
+        const { status, json } = await post(`${id}/${verb}`, body);
+        expect(status, JSON.stringify(body)).toBe(400);
+        expect(json.error.code).toBe('invalid');
+      }
+    }
+    expect(count()).toBe(0);
+    expect(store.proposal(A, id)?.state).toBe('pending');
+  });
+});
+
+describe('only a claimed proposal is applied (R2)', () => {
+  it('2a: two confirmations at once: one applies, the other is told it is being applied', async () => {
+    const id = creating(await chat.found(), CAD(90_000));
+    const create = vi.spyOn(chat.watches, 'create');
+    const both = await Promise.all([confirm(id), confirm(id)]);
+    expect(both.map((r) => r.result).sort()).toEqual(['applied', 'applying']);
+    expect(create).toHaveBeenCalledOnce();
+    expect(chat.watchRows()).toHaveLength(1);
+    expect(store.proposal(A, id)).toMatchObject({
+      state: 'applied',
+      outcome: { watchId: 1, created: true, targetPriceStored: true },
+    });
+  });
+
+  it('2a, by two connections: each proposal is applied by one of them', async () => {
+    const ids: number[] = [];
+    for (let i = 0; i < 12; i++) ids.push(creating(await chat.found({}, { url: urlOf(`s${i}`) })));
+    const gate = new SharedArrayBuffer(8);
+    const flags = new Int32Array(gate);
+    const { file } = chat.world.tmp;
+    const now = chat.world.clock.ms;
+    const sides = [0, 1].map(
+      () =>
+        new Promise<ConfirmRaced>((resolve, reject) => {
+          const worker = new Worker(new URL('./confirm-racer.ts', import.meta.url), {
+            execArgv: [],
+            workerData: { file, now, gate, ids } satisfies ConfirmRace,
+          });
+          worker.once('message', resolve);
+          worker.once('error', reject);
+        }),
+    );
+    const failed = Promise.race(sides.map((s) => s.then(() => new Promise(() => {}))));
+    while (Atomics.load(flags, 0) < 2) {
+      await Promise.race([new Promise((resolve) => setTimeout(resolve, 2)), failed]);
+    }
+    Atomics.store(flags, 1, 1);
+    Atomics.notify(flags, 1);
+    const [one, two] = (await Promise.all(sides)) as [ConfirmRaced, ConfirmRaced];
+    expect(one.creates + two.creates).toBe(ids.length);
+    for (const i of ids.keys()) {
+      const pair = [one.results[i], two.results[i]];
+      expect(pair).toContain('applied');
+      expect(['applied', 'applying']).toEqual(expect.arrayContaining(pair));
+    }
+    expect(chat.watchRows()).toHaveLength(ids.length);
+    for (const id of ids) expect(store.proposal(A, id)?.outcome).toMatchObject({ created: true });
+  });
+
+  it('claims and writes in one tick: nothing runs between the two', async () => {
+    const id = creating(await chat.found());
+    const order: string[] = [];
+    const { claim } = store;
+    vi.spyOn(store, 'claim').mockImplementation((...args) => {
+      queueMicrotask(() => order.push('microtask'));
+      order.push('claim');
+      return claim(...args);
+    });
+    const { create } = chat.watches;
+    vi.spyOn(chat.watches, 'create').mockImplementation((...args) => {
+      order.push('write');
+      return create(...args);
+    });
+    await confirm(id);
+    expect(order).toEqual(['claim', 'write', 'microtask']);
+  });
+
+  it('2b: of one no longer pending, answers what it is; no write and no request', async () => {
+    const { id: watch, listing } = await watched();
+    const ids = {
+      applied: await updating(watch, { status: 'pause' }),
+      refused: await updating(watch, { status: 'pause' }),
+      applying: creating(listing),
+      dismissed: creating(listing),
+      interrupted: 0,
+      expired: 0,
+    };
+    await confirm(ids.applied);
+    await confirm(ids.refused);
+    await decided('dismiss', ids.dismissed);
+    ids.interrupted = creating(listing);
+    store.claim(A, ids.interrupted);
+    later(APPLYING_MS + 1);
+    store.claim(A, ids.applying);
+    ids.expired = chat.db.orm
+      .insert(schema.chatProposal)
+      .values({
+        profileId: A,
+        conversationId: talk,
+        proposal: {},
+        state: 'pending',
+        createdAt: chat.world.clock.iso,
+        expiresAt: new Date(chat.world.clock.ms + 1).toISOString(),
+      })
+      .returning({ id: schema.chatProposal.id })
+      .get().id;
+
+    const fetched = vi.fn(() => Promise.reject(new Error('no network')));
+    vi.stubGlobal('fetch', fetched);
+    const count = writes();
+    const before = watchTables();
+    const requests = chat.world.requests.length;
+    const answers: Record<string, unknown> = {};
+    for (const [state, id] of Object.entries(ids)) {
+      const first = await confirm(id);
+      expect(first.result, state).toBe(state);
+      expect(await confirm(id)).toEqual(first);
+      expect(await decided('dismiss', id), state).toEqual(first);
+      expect((await card(id)).state).toBe(state);
+      answers[state] = first;
+    }
+    expect(answers).toMatchObject({
+      applied: {
+        applied: { watchId: watch, created: false, targetPriceStored: null },
+        refusalCode: null,
+        message: 'The watch was changed.',
+      },
+      refused: { applied: null, refusalCode: 'watch_changed' },
+      interrupted: { applied: null, refusalCode: null, message: MAYBE_MADE },
+    });
+    expect(count()).toBe(0);
+    expect(watchTables()).toBe(before);
+    expect(chat.world.requests).toHaveLength(requests);
+    expect(chat.discovered).toEqual([]);
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  it('2c: a millisecond past its expiry, answers expired and applies nothing', async () => {
+    const listing = await chat.found();
+    const [last, late] = [creating(listing), creating(listing)];
+    later(PROPOSAL_TTL_MS);
+    expect((await confirm(last)).result).toBe('applied');
+    const count = writes();
+    later(1);
+    expect(await confirm(late)).toMatchObject({ result: 'expired', applied: null });
+    expect(count()).toBe(0);
+  });
+});
+
+describe('the apply is bounded (R3)', () => {
+  const goneListing = async () => {
+    const listing = await chat.found();
+    setListing(listing, { goneAt: chat.world.clock.iso });
+    return creating(listing, CAD(90_000));
+  };
+
+  it('stops the new watch’s lookup 60 s after the claim: the watch is kept, its lookup due', async () => {
+    let signal: AbortSignal | undefined;
+    start({
+      discover: (request) => {
+        signal = request.signal;
+        return new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => reject(new Error('stopped')));
+        });
+      },
+    });
+    const id = await goneListing();
+    const answer = confirm(id);
+    await chat.world.advance(APPLY_MS - 1);
+    expect(signal?.aborted).toBe(false);
+    expect(store.proposal(A, id)?.state).toBe('applying');
+    await chat.world.advance(1);
+    expect(signal?.aborted).toBe(true);
+    expect(await answer).toMatchObject({
+      result: 'applied',
+      applied: { watchId: 1, created: true, targetPriceStored: true },
+      message: 'The watch was added.',
+    });
+    expect(chat.watches.get(A, 1).watch).toMatchObject({
+      status: 'active',
+      rules: { targetPrice: CAD(90_000) },
+      lookup: { state: 'queued', attempts: 1, error: 'discovery_failed' },
+    });
+    expect([APPLY_MS, FINISH_GIVE_UP_MS]).toEqual([60_000, 100_000]);
+  });
+
+  it('leaves no timer behind, whether it applied or threw', async () => {
+    const listing = await chat.found();
+    const timers = chat.world.timers.size;
+    await confirm(creating(listing));
+    vi.spyOn(chat.watches, 'create').mockImplementation(() => {
+      throw new Error('disk');
+    });
+    await confirm(creating(await chat.found({}, { url: urlOf('b') })));
+    expect(chat.world.timers.size).toBe(timers);
+  });
+});
+
+describe('finish is tried again, the apply never is (R4)', () => {
+  it('4a: busy twice, then free: recorded, and the answer is the applied one', async () => {
+    const { id: watch } = await watched();
+    const id = await updating(watch);
+    const other = openDatabase(chat.world.tmp.file);
+    const { update } = chat.watches;
+    const applies = vi.spyOn(chat.watches, 'update').mockImplementation((...args) => {
+      const done = update(...args);
+      other.exec('BEGIN IMMEDIATE');
+      return done;
+    });
+    const claims = vi.spyOn(store, 'claim');
+    const finishes = vi.spyOn(store, 'finish');
+    try {
+      const answer = confirm(id);
+      await chat.world.advance(0);
+      expect(finishes).toHaveBeenCalledTimes(1);
+      await chat.world.advance(FINISH_PAUSE_MS);
+      expect(finishes).toHaveBeenCalledTimes(2);
+      other.exec('ROLLBACK');
+      await chat.world.advance(FINISH_PAUSE_MS);
+      expect(await answer).toMatchObject({
+        result: 'applied',
+        applied: { watchId: watch, created: false },
+      });
+    } finally {
+      other.close();
+    }
+    expect([claims, applies, finishes].map((s) => s.mock.calls.length)).toEqual([1, 1, 3]);
+    expect(store.proposal(A, id)).toMatchObject({ state: 'applied', outcome: { watchId: watch } });
+  });
+
+  it('4b: busy until the route gives up: the outcome is unknown, and is interrupted later', async () => {
+    const { id: watch } = await watched();
+    const id = await updating(watch);
+    const applies = vi.spyOn(chat.watches, 'update');
+    const claims = vi.spyOn(store, 'claim');
+    const finishes = vi.spyOn(store, 'finish').mockImplementation(busy);
+    let over = false;
+    const answer = confirm(id).finally(() => {
+      over = true;
+    });
+    await chat.world.advance(FINISH_GIVE_UP_MS - 1);
+    expect(over).toBe(false);
+    await chat.world.advance(1);
+    expect(over).toBe(true);
+    expect(await answer).toEqual({ id, ...UNKNOWN });
+    expect([claims, applies].map((s) => s.mock.calls.length)).toEqual([1, 1]);
+    expect(finishes.mock.calls.length).toBe(FINISH_GIVE_UP_MS / FINISH_PAUSE_MS + 1);
+    expect(errors).toHaveLength(1);
+    expect(store.proposal(A, id)?.state).toBe('applying');
+    later(APPLYING_MS - FINISH_GIVE_UP_MS + 1);
+    expect((await card(id)).state).toBe('interrupted');
+    expect((await confirm(id)).message).toBe(MAYBE_MADE);
+    expect(applies).toHaveBeenCalledOnce();
+  });
+
+  it('gives up at once on an error that is not a busy database', async () => {
+    const { id: watch } = await watched();
+    const id = await updating(watch);
+    const finishes = vi.spyOn(store, 'finish').mockImplementation(() => {
+      throw new Error('disk I/O error');
+    });
+    expect(await confirm(id)).toEqual({ id, ...UNKNOWN });
+    expect(finishes).toHaveBeenCalledOnce();
+    expect(errors).toEqual(['Error: disk I/O error']);
+  });
+});
+
+describe('when the route cannot say what happened, it says so (R5)', () => {
+  it('5a: an apply that throws after the write: unknown, then interrupted, never made again', async () => {
+    const { id: watch } = await watched();
+    const id = await updating(watch);
+    const { update } = chat.watches;
+    const applies = vi.spyOn(chat.watches, 'update').mockImplementation((...args) => {
+      update(...args);
+      throw new Error('after the write');
+    });
+    expect(await confirm(id)).toEqual({ id, ...UNKNOWN });
+    expect(MAYBE_MADE).toBe('This may have been made. Check your watches.');
+    expect(chat.watches.get(A, watch).watch.status).toBe('paused');
+    expect(errors).toEqual(['Error: after the write']);
+    expect((await confirm(id)).result).toBe('applying');
+    later(APPLYING_MS + 1);
+    expect(await confirm(id)).toMatchObject({ result: 'interrupted', message: MAYBE_MADE });
+    expect(applies).toHaveBeenCalledOnce();
+  });
+
+  it('5b: a refusal is recorded with its code, and nothing is written', async () => {
+    const { id: watch, listing } = await watched();
+    const paused = await updating(watch);
+    const priced = await targeting(watch);
+    const elsewhere = await chat.found({}, { url: urlOf('b') });
+    const variant = creating(elsewhere);
+    chat.watches.update(A, watch, { dropBasisPoints: 900 });
+    setListing(elsewhere, { urlCanonical: `${urlOf('b')}#variant=v2` });
+    const refused = async (id: number, code: string) => {
+      const before = watchTables();
+      const answer = await confirm(id);
+      expect(answer).toEqual({
+        id,
+        result: 'refused',
+        message: refusedWords(code),
+        applied: null,
+        refusalCode: code,
+      });
+      expect(watchTables()).toBe(before);
+      expect(store.proposal(A, id)).toMatchObject({
+        state: 'refused',
+        outcome: { refusalCode: code },
+      });
+    };
+    await refused(paused, 'watch_changed');
+    await refused(variant, 'listing_not_watchable');
+    chat.watches.update(A, watch, { dropBasisPoints: 500 });
+    setListing(listing, { currency: 'USD' });
+    await refused(priced, 'currency_mismatch');
+    await refused(creating(NEVER), 'not_found');
+    chat.watches.archive(A, watch);
+    await refused(await updatingRaw(watch), 'archived');
+    expect(errors).toEqual([]);
+  });
+  const updatingRaw = async (watchId: number) =>
+    proposals().add({
+      kind: 'update_watch',
+      profileId: A,
+      watchId,
+      paused: true,
+      targetPrice: { change: 'keep' },
+      before: { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false },
+    });
+
+  it('an apply that outlasts the 2 minutes: finish says interrupted or not_found, the answer unknown', async () => {
+    for (const gone of [false, true]) {
+      const { id: watch } = await watched();
+      chat.watches.update(A, watch, { paused: false });
+      const id = await updating(watch);
+      const { update } = chat.watches;
+      const spy = vi.spyOn(chat.watches, 'update').mockImplementation((...args) => {
+        const done = update(...args);
+        later(APPLYING_MS + 1);
+        if (gone) expect(store.deleteConversation(A, talk)).toBe('deleted');
+        else expect(store.proposal(A, id)?.state).toBe('interrupted');
+        return done;
+      });
+      expect(await confirm(id), String(gone)).toEqual({ id, ...UNKNOWN });
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('a claim this process holds (R6)', () => {
+  it('is not lost to a screen that reads while it is applied, the clock set back', async () => {
+    const { id: watch } = await watched();
+    const id = await updating(watch);
+    later(-HOUR);
+    const { update } = chat.watches;
+    vi.spyOn(chat.watches, 'update').mockImplementation((...args) => {
+      expect(store.proposal(A, id)?.state).toBe('applying');
+      expect(store.deleteConversation(A, talk)).toBe('applying');
+      return update(...args);
+    });
+    expect((await confirm(id)).result).toBe('applied');
+    expect(store.deleteConversation(A, talk)).toBe('deleted');
+  });
+
+  it('is let go when the route gives up, so its row is not stuck', async () => {
+    const { id: watch } = await watched();
+    const [thrown, unfinished] = [await updating(watch), await updating(watch)];
+    later(-HOUR);
+    const spy = vi.spyOn(chat.watches, 'update').mockImplementation(() => {
+      throw new Error('disk');
+    });
+    expect((await confirm(thrown)).result).toBe('outcome_unknown');
+    expect(store.proposal(A, thrown)?.state).toBe('interrupted');
+    spy.mockRestore();
+    const finish = vi.spyOn(store, 'finish').mockImplementation(busy);
+    const answer = confirm(unfinished);
+    await chat.world.advance(FINISH_GIVE_UP_MS);
+    expect((await answer).result).toBe('outcome_unknown');
+    finish.mockRestore();
+    expect(store.proposal(A, unfinished)?.state).toBe('interrupted');
+  });
+
+  it('stays held when another confirmation of it is answered', async () => {
+    const { id: watch } = await watched();
+    const id = await updating(watch);
+    later(-HOUR);
+    vi.spyOn(store, 'finish').mockImplementationOnce(busy);
+    const first = confirm(id);
+    await chat.world.advance(0);
+    expect((await confirm(id)).result).toBe('applying');
+    expect((await card(id)).state).toBe('applying');
+    await chat.world.advance(FINISH_PAUSE_MS);
+    expect((await first).result).toBe('applied');
+  });
+});
+
+describe('the card (R7)', () => {
+  it('of a new watch: the listing as stored now, what would be stored, and who follows it', async () => {
+    const title = 'Widget <b>Pro</b> & "co"';
+    const listing = await chat.found();
+    setListing(listing, { title });
+    twoVariants(listing);
+    const [priced, plain] = [creating(listing, CAD(90_000)), creating(listing)];
+    const shown = { listingId: listing, host: 'shop.example.ca', title, currency: 'CAD' };
+    expect(await card(priced)).toEqual({
+      id: priced,
+      state: 'pending',
+      message: 'Nothing has changed yet: confirm this or dismiss it.',
+      applied: null,
+      refusalCode: null,
+      createdAt: chat.world.clock.iso,
+      expiresAt: new Date(chat.world.clock.ms + PROPOSAL_TTL_MS).toISOString(),
+      decidedAt: null,
+      stale: false,
+      change: {
+        kind: 'create_watch',
+        wouldStore: {
+          paused: false,
+          targetPrice: CAD(90_000),
+          dropBasisPoints: null,
+          restock: false,
+        },
+        listing: { ...shown, variant: 'Blue' },
+        followedBy: [],
+      },
+    });
+    // With no target, the default rule the service would store.
+    expect((await card(plain)).change).toMatchObject({
+      wouldStore: { targetPrice: null, dropBasisPoints: 500 },
+    });
+    const { applied } = await confirm(priced);
+    expect((await card(plain)).change).toMatchObject({ followedBy: [applied?.watchId] });
+    // A watch that no longer follows it is not named.
+    chat.watches.setListingRole(A, applied?.watchId as number, listing, 'exclude');
+    expect((await card(plain)).change).toMatchObject({ followedBy: [] });
+  });
+
+  it('names a variant by its pin, and no variant or title where none was read', async () => {
+    const listing = await chat.found();
+    const id = creating(listing);
+    expect((await card(id)).change).toMatchObject({ listing: { variant: null } });
+    const pin = { by: 'default', key: 'sku:B', selector: { sku: 'B' }, label: 'Red as pinned' };
+    setListing(listing, { variantPin: pin as never });
+    expect((await card(id)).change).toMatchObject({ listing: { variant: 'Red as pinned' } });
+    twoVariants(listing);
+    expect((await card(id)).change).toMatchObject({ listing: { variant: 'Red' } });
+    setListing(listing, { title: urlOf('shop') });
+    expect((await card(id)).change).toMatchObject({ listing: { title: null } });
+    // One that is no listing of this person's any more is said as none.
+    expect((await card(creating(NEVER))).change).toMatchObject({ listing: null, followedBy: [] });
+  });
+
+  it('of an update: the watch as it is now beside what the proposal held', async () => {
+    const { id: watch, listing } = await watched();
+    twoVariants(listing);
+    const id = await targeting(watch);
+    const held = { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false };
+    const change = {
+      kind: 'update_watch',
+      watchId: watch,
+      wouldStore: { ...held, targetPrice: CAD(80_000) },
+      before: held,
+      now: {
+        ...held,
+        status: 'active',
+        name: null,
+        listings: [
+          {
+            listingId: listing,
+            host: 'shop.example.ca',
+            title: 'Widget Pro',
+            variant: 'Blue',
+            currency: 'CAD',
+          },
+        ],
+      },
+    };
+    const first = await card(id);
+    expect(first).toMatchObject({ stale: false, applied: null });
+    expect(first.change).toEqual(change);
+    chat.watches.update(A, watch, { paused: true, targetPrice: CAD(65_000) });
+    const second = await card(id);
+    expect(second.stale).toBe(true);
+    expect(second.change).toEqual({
+      ...change,
+      now: { ...change.now, status: 'paused', paused: true, targetPrice: CAD(65_000) },
+    });
+    // A clear and a resume, and a cleared last rule becomes the default one.
+    chat.watches.update(A, watch, { dropBasisPoints: null });
+    const cleared = await updating(watch, { status: 'resume', target_price: 'clear' });
+    expect((await card(cleared)).change).toMatchObject({
+      wouldStore: { paused: false, targetPrice: null, dropBasisPoints: 500 },
+      before: { paused: true, targetPrice: CAD(65_000), dropBasisPoints: null },
+    });
+  });
+
+  it('names a watch on a name by it, a title no read gave as none, and only what is followed', async () => {
+    const watch = chat.watches.create(A, { input: 'Widget Pro' }).watch.id;
+    const [one, two] = [
+      await chat.found(),
+      await chat.found({}, { url: urlOf('b') }),
+    ];
+    setListing(one, { title: urlOf('shop') });
+    for (const [listingId, role] of [
+      [one, 'tracked'],
+      [two, 'candidate'],
+    ] as const) {
+      chat.db.orm
+        .insert(schema.watchListing)
+        .values({ profileId: A, watchId: watch, listingId, role, addedBy: 'user' })
+        .run();
+    }
+    const { change } = await card(await updating(watch));
+    expect(change).toMatchObject({
+      now: { name: 'Widget Pro', listings: [{ listingId: one, title: null, variant: null }] },
+    });
+    expect(change?.kind === 'update_watch' && change.now?.listings).toHaveLength(1);
+  });
+
+  it('is not stale once decided, nor for a deleted watch, which it shows as deleted', async () => {
+    const { id: watch } = await watched();
+    const [done, left] = [await updating(watch), await targeting(watch)];
+    await confirm(done);
+    expect(await card(done)).toMatchObject({ state: 'applied', stale: false });
+    chat.watches.archive(A, watch);
+    expect(await card(left)).toMatchObject({ stale: false, change: { now: { status: 'archived' } } });
+    expect((await confirm(left)).refusalCode).toBe('archived');
+    const never = proposals().add({
+      kind: 'update_watch',
+      profileId: A,
+      watchId: NEVER,
+      paused: true,
+      targetPrice: { change: 'keep' },
+      before: { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false },
+    });
+    expect(await card(never)).toMatchObject({ stale: false, change: { now: null } });
+  });
+
+  it('shows an amount the service would refuse as it is, and does not throw', async () => {
+    const id = creating(await chat.found(), CAD(0));
+    expect((await card(id)).change).toMatchObject({ wouldStore: { targetPrice: CAD(0) } });
+    expect((await confirm(id)).refusalCode).toBe('target_not_positive');
+  });
+
+  it('7a: the second of two for one watch is stale once the first is confirmed', async () => {
+    const { id: watch } = await watched();
+    const [first, second] = [await updating(watch), await targeting(watch)];
+    expect((await card(second)).stale).toBe(false);
+    expect((await confirm(first)).result).toBe('applied');
+    expect(await card(second)).toMatchObject({ state: 'pending', stale: true });
+    const before = watchTables();
+    expect(await confirm(second)).toMatchObject({
+      result: 'refused',
+      refusalCode: 'watch_changed',
+    });
+    expect(watchTables()).toBe(before);
+  });
+
+  it('7b: one whose stored JSON is no proposal reads expired, with no change to show', async () => {
+    const id = chat.db.orm
+      .insert(schema.chatProposal)
+      .values({
+        profileId: A,
+        conversationId: talk,
+        proposal: { kind: 'create_watch' },
+        state: 'pending',
+        createdAt: chat.world.clock.iso,
+        expiresAt: new Date(chat.world.clock.ms + PROPOSAL_TTL_MS).toISOString(),
+      })
+      .returning({ id: schema.chatProposal.id })
+      .get().id;
+    expect(await card(id)).toMatchObject({ state: 'expired', change: null, stale: false });
+    expect((await confirm(id)).result).toBe('expired');
+  });
+
+  it('7c: a busy database is a 503, never a guessed state, and safe to ask again', async () => {
+    const listing = await chat.found();
+    const [old, fresh] = [creating(listing), creating(listing)];
+    later(PROPOSAL_TTL_MS + 1);
+    const BUSY = { error: { code: 'busy', message: 'The database is busy; try again.' } };
+    await locked(async () => {
+      for (const answer of [
+        await get(old),
+        await post(`${old}/confirm`),
+        await post(`${fresh}/dismiss`),
+      ]) {
+        expect(answer).toMatchObject({ status: 503, json: BUSY });
+      }
+    });
+    expect(chat.db.orm.select().from(schema.chatProposal).all()).toMatchObject([
+      { state: 'pending' },
+      { state: 'pending' },
+    ]);
+    expect((await card(old)).state).toBe('expired');
+    // Another failure is not said to be a busy database.
+    vi.spyOn(store, 'proposal').mockImplementation(() => {
+      throw new Error('disk');
+    });
+    expect((await app.request(`/chat/proposals/${old}`)).status).toBe(500);
+  });
+});
+
+describe('which listings the watch followed (R8)', () => {
+  it('8a: a watch switched to another variant since is changed: refused, nothing written', async () => {
+    const { id: watch, listing } = await watched();
+    twoVariants(listing);
+    const id = await targeting(watch);
+    expect(store.proposal(A, id)?.proposal).toMatchObject({ before: { listingIds: [listing] } });
+    const next = chat.watches.switchVariant(A, watch, listing, 'sku:B').listingId;
+    expect(await card(id)).toMatchObject({
+      stale: true,
+      change: { now: { listings: [{ listingId: next, variant: 'Red' }] } },
+    });
+    const before = watchTables();
+    expect(await confirm(id)).toMatchObject({ result: 'refused', refusalCode: 'watch_changed' });
+    expect(watchTables()).toBe(before);
+    // One proposed since then holds.
+    expect((await confirm(await targeting(watch))).result).toBe('applied');
+  });
+
+  it('8b: one stored before this was recorded confirms as it did', async () => {
+    const { id: watch, listing } = await watched();
+    twoVariants(listing);
+    const id = await targeting(watch);
+    const { listingIds, ...before } = (
+      store.proposal(A, id)?.proposal as Extract<WatchProposal, { kind: 'update_watch' }>
+    ).before;
+    expect(listingIds).toEqual([listing]);
+    const old = proposals().add({
+      kind: 'update_watch',
+      profileId: A,
+      watchId: watch,
+      paused: null,
+      targetPrice: { change: 'set', price: CAD(80_000) },
+      before,
+    });
+    chat.watches.switchVariant(A, watch, listing, 'sku:B');
+    expect((await card(old)).stale).toBe(false);
+    expect((await confirm(old)).result).toBe('applied');
+  });
+
+  it('a listing a lookup or a person added is a change too, in whatever order they came', async () => {
+    const { id: watch, listing } = await watched();
+    const other = await chat.found({}, { url: urlOf('b') });
+    const follow = (listingId: number) =>
+      chat.db.orm
+        .insert(schema.watchListing)
+        .values({ profileId: A, watchId: watch, listingId, role: 'tracked', addedBy: 'discovery' })
+        .run();
+    const id = await updating(watch);
+    follow(other);
+    expect((await confirm(id)).refusalCode).toBe('watch_changed');
+    // The same two followed, linked the other way round, are the same set.
+    const same = await updating(watch);
+    chat.db.orm.delete(schema.watchListing).run();
+    follow(other);
+    follow(listing);
+    expect((await confirm(same)).result).toBe('applied');
+  });
+
+  it('the model is told no listing id by it', async () => {
+    const { id: watch } = await watched();
+    const { json } = await chat.call('update_watch', {
+      watch_id: watch,
+      status: 'pause',
+      target_price: 'keep',
+      target_price_minor: null,
+    });
+    expect(Object.keys(json.would_store).sort()).toEqual([
+      'drop_basis_points',
+      'restock_alert',
+      'status',
+      'target_price',
+      'watch_id',
+    ]);
+    expect(JSON.stringify(json)).not.toMatch(/listing/i);
+  });
+});
+
+describe('the words are the route’s own (R9)', () => {
+  it('says whether a watch was made, was there already, and kept its own target', async () => {
+    const listing = await chat.found();
+    const ids = [
+      creating(listing, CAD(90_000)),
+      creating(listing, CAD(80_000)),
+      creating(listing),
+    ];
+    const answers = [];
+    for (const id of ids) answers.push(await confirm(id));
+    expect(answers.map((a) => [a.applied, a.message])).toEqual([
+      [{ watchId: 1, created: true, targetPriceStored: true }, 'The watch was added.'],
+      [
+        { watchId: 1, created: false, targetPriceStored: false },
+        'You already watch this. Its settings were kept, and the target price was not stored.',
+      ],
+      [
+        { watchId: 1, created: false, targetPriceStored: null },
+        'You already watch this. It was left as it was.',
+      ],
+    ]);
+    expect(chat.watches.get(A, 1).watch.rules.targetPrice).toEqual(CAD(90_000));
+    // The same words when the card is opened again.
+    for (const [i, id] of ids.entries()) expect((await card(id)).message).toBe(answers[i]?.message);
+  });
+
+  it('says a decided one whose record is no longer read in words that are still true', async () => {
+    const at = chat.world.clock.iso;
+    const { id } = chat.db.orm
+      .insert(schema.chatProposal)
+      .values({
+        profileId: A,
+        conversationId: talk,
+        proposal: {},
+        state: 'pending',
+        createdAt: at,
+        expiresAt: new Date(chat.world.clock.ms + 1).toISOString(),
+      })
+      .returning({ id: schema.chatProposal.id })
+      .get();
+    const set = (values: object) =>
+      chat.db.orm
+        .update(schema.chatProposal)
+        .set(values)
+        .where(eq(schema.chatProposal.id, id))
+        .run();
+    set({ state: 'applying', claimedAt: at });
+    set({ state: 'applied', decidedAt: at, outcome: { watch: 'seven' } });
+    expect(await confirm(id)).toMatchObject({ applied: null, message: 'This was done.' });
+  });
+
+  it('has one plain sentence per refusal, none of them a hint for a model', async () => {
+    const { id: watch } = await watched();
+    const id = await updating(watch);
+    chat.watches.update(A, watch, { paused: true });
+    const { text } = await post(`${id}/confirm`);
+    expect(text).not.toMatch(/the person|hint|whatTheEngineSaw/i);
+    for (const [code, words] of Object.entries(REFUSED_WORDS)) {
+      expect(words, code).toMatch(/^[A-Z][^<>_]{10,140}\.$/);
+      expect(words, code).not.toMatch(/the person/i);
+      expect(refusedWords(code)).toBe(words);
+    }
+    // A code this version does not know, or a name every object has.
+    for (const code of ['a_later_code', 'constructor', null]) {
+      expect(refusedWords(code)).toBe('This could not be done. Nothing was changed.');
+    }
+  });
+});
+
+describe('dismiss (R10)', () => {
+  it('dismisses a pending one, once, and nothing can confirm it after', async () => {
+    const id = creating(await chat.found());
+    const count = writes();
+    const answer = await decided('dismiss', id);
+    expect(answer).toEqual({
+      id,
+      result: 'dismissed',
+      message: 'You dismissed this. Nothing was changed.',
+      applied: null,
+      refusalCode: null,
+    });
+    expect(await decided('dismiss', id)).toEqual(answer);
+    expect(await confirm(id)).toEqual(answer);
+    expect(count()).toBe(0);
+  });
+
+  it('does not stop one that is being applied', async () => {
+    const { id: watch } = await watched();
+    const id = await updating(watch);
+    vi.spyOn(store, 'finish').mockImplementationOnce(busy);
+    const answer = confirm(id);
+    await chat.world.advance(0);
+    expect(await decided('dismiss', id)).toMatchObject({ result: 'applying' });
+    await chat.world.advance(FINISH_PAUSE_MS);
+    expect((await answer).result).toBe('applied');
+  });
+});
