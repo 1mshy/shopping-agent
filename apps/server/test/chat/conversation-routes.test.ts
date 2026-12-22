@@ -7,6 +7,7 @@ import {
   type ConversationPage,
   type ConversationResponse,
 } from '@agentic-dasher/shared';
+import { desc, eq } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.ts';
@@ -18,6 +19,7 @@ import {
 import { createChatRuns } from '../../src/chat/run.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
 import { createChatStore } from '../../src/chat/store.ts';
+import { SEARCHES_PER_PAGE } from '../../src/chat/stored.ts';
 import { createNotifyRoutes } from '../../src/notify/index.ts';
 import { createSqliteRunStore } from '../../src/runs/index.ts';
 import { createSearchRoutes } from '../../src/search/routes.ts';
@@ -150,7 +152,7 @@ describe('the routes', () => {
       ['GET', '', undefined],
       ['DELETE', '', undefined],
       ['POST', '/messages', { text: 'hi' }],
-      ['POST', '/cancel', {}],
+      ['POST', '/cancel', { answers: 1 }],
       ['GET', '/events', undefined],
     ] as const) {
       const theirs = await t.request(method, `/${id}${path}`, body, B);
@@ -168,6 +170,8 @@ describe('the routes', () => {
     const long = 'é'.repeat(8_001);
     for (const body of [
       ...[undefined, {}, { text: '' }, { text: 1 }, { text: long }, { text: 'a\0b' }],
+      // Only white space: nothing was asked.
+      ...[{ text: '   ' }, { text: '\n\t\r\n' }, { text: '\u00A0\u3000\uFEFF' }],
       { text: 'hi', profileId: B },
     ]) {
       const res = await t.request('POST', `/${id}/messages`, body);
@@ -175,7 +179,9 @@ describe('the routes', () => {
       expect(await res.json()).toMatchObject({ error: { code: 'invalid' } });
     }
     expect((await t.request('POST', '', { title: 'x' })).status).toBe(400);
-    expect((await t.request('POST', `/${id}/cancel`, { all: true })).status).toBe(400);
+    for (const body of [undefined, {}, { all: true }, { answers: 0 }, { answers: '1' }]) {
+      expect((await t.request('POST', `/${id}/cancel`, body)).status).toBe(400);
+    }
     expect(t.texts(id)).toEqual([]);
     t.steps.push(says('Hi.'));
     await t.post(id, '😀'.repeat(8_000));
@@ -224,13 +230,13 @@ describe('the routes', () => {
     // In progress here, and not in the other conversation.
     expect((await t.read(id)).run).toEqual({ answers: message.id });
     expect((await t.read(other)).run).toBeNull();
-    expect(await (await t.request('POST', `/${other}/cancel`, {})).json()).toEqual({ ok: false });
+    expect(await (await t.cancel(other, message.id)).json()).toEqual({ ok: false });
     // Another profile's run is its own.
     const theirs = await t.open(B);
     t.steps.push(says('Hi.'));
     expect((await t.request('POST', `/${theirs}/messages`, { text: 'hi' }, B)).status).toBe(201);
     await t.settle(B);
-    await t.request('POST', `/${id}/cancel`, {});
+    await t.cancel(id);
     await t.settle();
     await t.ask(id, 'third', says('Hi.'));
     expect(t.texts(id)).toEqual(['first', SENTENCES.cancelled, 'third', 'Hi.']);
@@ -350,7 +356,7 @@ describe('the routes', () => {
       await drain(reader);
       await reader.cancel();
       expect((await t.read(id)).run).not.toBeNull();
-      await t.request('POST', `/${id}/cancel`, {});
+      await t.cancel(id);
       await t.settle();
     });
 
@@ -383,7 +389,7 @@ describe('the routes', () => {
       await open[0]?.cancel();
       expect((await events()).status).toBe(200);
       expect((await events()).status).toBe(429);
-      await t.request('POST', `/${id}/cancel`, {});
+      await t.cancel(id);
       await t.settle();
     });
 
@@ -429,10 +435,153 @@ describe('the routes', () => {
       expect(t.texts(id).at(-1)).toContain('{price:');
     });
 
+    /** A search over several pages, by host; each listing's id. */
+    async function searched(pages: Record<string, object>, query = 'Widget Pro') {
+      const reads = Object.entries(pages).map(([host, read]) => [
+        urlOf(host),
+        { read: { title: 'Widget Pro', ...read } },
+      ]);
+      t.script(query, Object.fromEntries(reads));
+      const started = t.search.start({ input: query, profileId: A, origin: 'user' });
+      if (!started.ok) throw new Error(started.code);
+      await t.world.finish(started.searchRunId);
+      const ids = Object.keys(pages).map((host) => [host, t.listing(urlOf(host)).id]);
+      return {
+        searchId: started.searchRunId,
+        id: Object.fromEntries(ids) as Record<string, number>,
+      };
+    }
+
+    it('a price is never bare: it says what it is a price of', async () => {
+      const { id: ids } = await searched({
+        a: { sticker: 90_000 },
+        b: { sticker: 91_000 },
+        c: { sticker: 92_000 },
+        d: { sticker: 93_000 },
+        low: { sticker: 1_000 },
+        used: { sticker: 40_000, condition: 'used_fair' },
+        parts: { sticker: 3_000, title: 'Widget Pro for parts, not working' },
+        other: { sticker: 2_000, title: 'Case for Widget Pro' },
+      });
+      const priceOf = async (text: string) => {
+        store(text);
+        return (await segments()).filter((s) => s.kind === 'price');
+      };
+      const plain = { titleCondition: null, condition: 'new', apart: null, gone: false };
+      const CAD = (amountMinor: number) => ({ price: { amountMinor, currency: 'CAD' } });
+      // (a) another product than the words name.
+      expect(await priceOf(`The Widget Pro costs {price:${ids.other}}.`)).toEqual([
+        {
+          ...{ kind: 'price', listingId: ids.other, title: 'Case for Widget Pro' },
+          ...{ ...plain, host: 'other.example.ca', apart: 'not_the_product' },
+          ...{ ...CAD(2_000), readAt: expect.stringMatching(/Z$/) },
+        },
+      ]);
+      // (b) one shop's name beside another shop's price: the price names its own.
+      expect(
+        await priceOf(`{listing:${ids.b}} at {store:${ids.b}} costs {price:${ids.a}}`),
+      ).toEqual([
+        {
+          ...{ kind: 'price', listingId: ids.a, title: 'Widget Pro', host: 'a.example.ca' },
+          ...{ ...plain, ...CAD(90_000), readAt: expect.stringMatching(/Z$/) },
+        },
+      ]);
+      // (c) used, for parts, an outlier.
+      const labelled = await priceOf(`{price:${ids.used}} {price:${ids.parts}} {price:${ids.low}}`);
+      expect(labelled).toMatchObject([
+        { ...CAD(40_000), condition: 'used_fair', titleCondition: null, apart: null },
+        { ...CAD(3_000), titleCondition: 'for_parts', apart: 'outlier' },
+        { ...CAD(1_000), condition: 'new', titleCondition: null, apart: 'outlier' },
+      ]);
+    });
+
+    it('a price says that its page is gone, and a watched one what its title says', async () => {
+      const { id: ids } = await searched({ a: { sticker: 9_000 } });
+      const url = urlOf('w');
+      const watch = t.watches.create(A, { input: url }).watch.id;
+      await t.watches.runLookup(watch);
+      const watched = t.listing(url).id;
+      const { listing } = schema;
+      const goneAt = new Date(t.world.clock.ms).toISOString();
+      t.db.orm
+        .update(listing)
+        .set({ goneAt })
+        .where(eq(listing.id, ids.a as number))
+        .run();
+      const title = 'Widget Pro (Refurbished)';
+      t.db.orm.update(listing).set({ title }).where(eq(listing.id, watched)).run();
+      store(`{price:${ids.a}}{price:${watched}}`);
+      expect(await segments()).toMatchObject([
+        { listingId: ids.a, gone: true },
+        { listingId: watched, title, titleCondition: 'refurbished', apart: null, gone: false },
+      ]);
+    });
+
+    it('a headline’s price says the same of its listing', async () => {
+      const { searchId, id: ids } = await searched({ a: { sticker: 9_000, condition: 'unknown' } });
+      store(`{headline:${searchId}}`);
+      expect(await segments()).toMatchObject([
+        {
+          offer: {
+            ...{ listingId: ids.a, title: 'Widget Pro', host: 'a.example.ca' },
+            ...{ condition: 'unknown', titleCondition: null, apart: null, gone: false },
+          },
+        },
+      ]);
+    });
+
+    it('takes a listing’s row from the newest search that found it, however far back', async () => {
+      const { id: ids } = await searched({ a: { sticker: 9_000 }, b: { sticker: 9_100 } });
+      await searched({ b: { sticker: 8_000 } });
+      // Many later searches that found neither: more than one page of them is read.
+      const [last] = t.db.orm
+        .select()
+        .from(schema.searchRun)
+        .orderBy(desc(schema.searchRun.id))
+        .all();
+      if (last === undefined) throw new Error('no search');
+      const { id: _, ...copy } = last;
+      const none = { ...copy, result: { kind: 'not_started' } };
+      t.db.orm.transaction((tx) => {
+        for (let i = 0; i < 2 * SEARCHES_PER_PAGE; i++)
+          tx.insert(schema.searchRun).values(none).run();
+      });
+      store(`{price:${ids.a}} {price:${ids.b}} {price:999}`);
+      expect((await segments()).filter((s) => s.kind !== 'text')).toMatchObject([
+        { price: { amountMinor: 9_000 } },
+        { price: { amountMinor: 8_000 } },
+        { kind: 'missing', of: 'price', id: 999 },
+      ]);
+    });
+
+    it('looks the stored searches through once, whatever the replies name', async () => {
+      const hosts = Array.from({ length: 12 }, (_, i) => `h${i}`);
+      const { id: ids } = await searched(
+        Object.fromEntries(hosts.map((h, i) => [h, { sticker: 9_000 + i }])),
+      );
+      const all = hosts.map((h) => ids[h] as number);
+      const lookups = vi.spyOn(t.db.orm, 'select');
+      const counted = async (texts: readonly string[]) => {
+        const where = await t.open();
+        for (const text of texts) {
+          t.store.appendUser(A, where, 'hi');
+          t.store.appendAssistant(A, where, { text, runId: null, refs: NO_REFS });
+        }
+        lookups.mockClear();
+        const view = await t.read(where);
+        expect(JSON.stringify(view)).not.toContain('missing');
+        return lookups.mock.calls.length;
+      };
+      const naming = (l: number) => `{listing:${l}} at {store:${l}} for {price:${l}}`;
+      const one = await counted([`{listing:${all[0]}}`]);
+      expect(await counted(all.map(naming))).toBe(one);
+      expect(await counted([all.map(naming).join(', ')])).toBe(one);
+    });
+
     it('a price in no known currency is no price', async () => {
       const listing = await t.found(NO_CURRENCY);
       store(`{price:${listing}}`);
-      expect(await segments()).toEqual([
+      expect(await segments()).toMatchObject([
         { kind: 'price', listingId: listing, price: null, readAt: null },
       ]);
     });
@@ -456,7 +605,7 @@ describe('the routes', () => {
       store(`{price:${listing}}`);
       expect(await segments()).toMatchObject([{ price: { amountMinor: 9_500 } }]);
       price = read(60 * SEC, 8_000);
-      expect(await segments()).toEqual([
+      expect(await segments()).toMatchObject([
         {
           ...{ kind: 'price', listingId: listing, readAt: readAt(60 * SEC) },
           price: { amountMinor: 8_000, currency: 'CAD' },

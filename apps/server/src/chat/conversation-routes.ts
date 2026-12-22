@@ -9,6 +9,7 @@ import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { type Database, DEFAULT_PROFILE_ID } from '@agentic-dasher/db';
 import {
   type AnswerInProgress,
+  CancelAnswerBody,
   type CancelAnswerResponse,
   type ConversationError,
   type ConversationMessage,
@@ -26,7 +27,7 @@ import { jsonBody } from '../auth/http.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { openStream, type StreamLimits } from '../search/stream/stream.ts';
 import type { ChatRuns } from './run.ts';
-import { type SegmentReads, segmentReader, shownProposal } from './segments.ts';
+import { type SegmentReads, segmentsOf, shownProposal } from './segments.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 
@@ -92,12 +93,19 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
     const proposals = chat.proposalsOf(profileId, id);
     if (messages === null || proposals === null) return null;
     const run = running(profileId, id);
-    const segmentsOf = segmentReader(reads, profileId, proposals);
+    const replies = messages.filter((m) => m.author === 'assistant');
+    const filled = segmentsOf(
+      reads,
+      profileId,
+      proposals,
+      replies.map((m) => m.text),
+    );
+    const segments = new Map(replies.map((m, i) => [m.id, filled[i] ?? []]));
     const shown = (m: StoredMessage, i: number): ConversationMessage => {
       const { seq, createdAt } = m;
       const said = { id: m.id, seq, createdAt };
       if (m.author === 'assistant') {
-        return { ...said, author: 'assistant', segments: segmentsOf(m.text), refs: m.refs };
+        return { ...said, author: 'assistant', segments: segments.get(m.id) ?? [], refs: m.refs };
       }
       const answered = messages[i + 1]?.author === 'assistant';
       const reply = answered ? 'stored' : run?.answers === m.id ? 'running' : 'none';
@@ -138,7 +146,8 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
       const became = chat.deleteConversation(profileId, id);
       if (became !== 'deleted') return refuse(c, became);
       // Only now: a delete that was refused stops nothing.
-      runs.cancel(profileId, id);
+      const run = runs.inProgress(profileId, id);
+      if (run !== null) runs.cancel(profileId, id, run.answers);
       return c.body(null, 204);
     })
     .post('/chat/conversations/:id/messages', async (c) => {
@@ -154,10 +163,12 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
       return c.json({ message, run: { answers: id } } satisfies PostMessageResponse, 201);
     })
     .post('/chat/conversations/:id/cancel', async (c) => {
-      if (!NoFieldsBody.safeParse(await jsonBody(c)).success) return refuse(c, 'invalid');
+      const body = CancelAnswerBody.safeParse(await jsonBody(c));
+      if (!body.success) return refuse(c, 'invalid');
       const [profileId, id] = [profileOf(c), idOf(c)];
       if (chat.messages(profileId, id) === null) return refuse(c, 'not_found');
-      return c.json({ ok: runs.cancel(profileId, id) } satisfies CancelAnswerResponse);
+      const ok = runs.cancel(profileId, id, body.data.answers);
+      return c.json({ ok } satisfies CancelAnswerResponse);
     })
     .get('/chat/conversations/:id/events', (c) => {
       const [profileId, id] = [profileOf(c), idOf(c)];

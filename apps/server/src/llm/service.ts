@@ -204,6 +204,12 @@ export function createLlmService(deps: LlmServiceDeps) {
       .from(T)
       .where(and(eq(T.role, role), isNull(T.disabledAt), ...(id === null ? [] : [ne(T.id, id)])))
       .get();
+  const serving = (role: LlmEndpointRole) =>
+    db.orm
+      .select()
+      .from(T)
+      .where(and(eq(T.role, role), isNull(T.disabledAt)))
+      .get();
   const roleFree = (role: LlmEndpointRole, id: number | null) => {
     if (servingOther(role, id) !== undefined) throw roleTaken();
   };
@@ -673,11 +679,7 @@ export function createLlmService(deps: LlmServiceDeps) {
 
     /** The endpoint serving a role, or null (the search then runs on rules only). */
     forRole(role: LlmEndpointRole): ServedEndpoint | null {
-      const row = db.orm
-        .select()
-        .from(T)
-        .where(and(eq(T.role, role), isNull(T.disabledAt)))
-        .get();
+      const row = serving(role);
       const wire = SERVED_WIRES.find((w) => w === row?.wire);
       if (row === undefined || wire === undefined) return null;
       const stamp = `${row.createdAt}|${row.updatedAt}`;
@@ -711,6 +713,12 @@ export function createLlmService(deps: LlmServiceDeps) {
       };
       cache.set(row.id, { stamp, served });
       return served;
+    },
+
+    /** Why `forRole` may be null though an endpoint is on for the role: its key does not decrypt. */
+    keyUnreadable(role: LlmEndpointRole): boolean {
+      const row = serving(role);
+      return row !== undefined && readKey(secrets, row) === 'unreadable';
     },
 
     /** Logs an unexpected error of a route as a code and a type, never its message. */

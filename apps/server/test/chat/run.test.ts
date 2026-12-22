@@ -15,7 +15,17 @@ import { SENTENCES } from '../../src/chat/sentences.ts';
 import { TRANSCRIPT_MAX_BYTES, TRANSCRIPT_MESSAGES } from '../../src/chat/transcript.ts';
 import { SEC } from '../search/harness.ts';
 import { A, B, urlOf } from './harness.ts';
-import { asks, type Call, fails, lastReply, says, Talk, throws, wordsOf } from './run-harness.ts';
+import {
+  asks,
+  type Call,
+  fails,
+  lastReply,
+  PRICES,
+  says,
+  Talk,
+  throws,
+  wordsOf,
+} from './run-harness.ts';
 
 const LEFT = 'What was searched or proposed before that is kept with this message.';
 const NO_REFS = { searchRunIds: [], proposalIds: [] };
@@ -117,6 +127,7 @@ describe('an answered message', () => {
           ...name,
           price: { amountMinor: 9_000, currency: 'CAD' },
           readAt: expect.stringMatching(/Z$/),
+          ...{ condition: 'new', titleCondition: null, apart: null, gone: false },
         },
         noneBecause: null,
       },
@@ -224,6 +235,50 @@ describe('a run always ends in a stored message (G3)', () => {
     expect(wordsOf(await t.ask(id, 'hi'))).toBe(SENTENCES.no_endpoint);
     expect(t.requests).toEqual([]);
     expect(t.runRows()).toEqual([]);
+  });
+
+  it('a stored key that cannot be read: a sentence of its own, no model call and no run', async () => {
+    t.endpoint = 'key_unreadable';
+    expect(wordsOf(await t.ask(id, 'hi'))).toBe(SENTENCES.key_unreadable);
+    expect(t.requests).toEqual([]);
+    expect(t.runRows()).toEqual([]);
+  });
+
+  describe('an endpoint whose prices leave no room for a tool call (USD 0.05 a run)', () => {
+    /** Output at five times the input, as the models' lists have it. */
+    const priced = (usdPerMTok: number) => {
+      const nanos = usdPerMTok * 1_000_000_000;
+      const standard = { ...PRICES.standard, inputNanosPerMTok: nanos };
+      t.prices = { ...PRICES, standard: { ...standard, outputNanosPerMTok: 5 * nanos } };
+    };
+
+    it.each([2, 3, 5])('USD %i per million: not asked, and the sentence says why', async (usd) => {
+      priced(usd);
+      expect(wordsOf(await t.ask(id, 'a widget', says('No tools here.')))).toBe(SENTENCES.too_dear);
+      expect(t.requests).toEqual([]);
+      expect(t.runRows()).toMatchObject([{ turns: 0, budgetHits: ['spend'], costNanos: 0 }]);
+    });
+
+    it('USD 1 per million is asked, with its tools', async () => {
+      priced(1);
+      expect(wordsOf(await t.ask(id, 'a widget', says('Hi.')))).toBe('Hi.');
+      expect(t.requests[0]?.tools).toHaveLength(7);
+    });
+
+    it('one that ran a tool first and then had no money left still answers', async () => {
+      priced(1);
+      const usage = {
+        'gen_ai.usage.input_tokens': 25_000,
+        'gen_ai.usage.cache_read.input_tokens': 0,
+        'gen_ai.usage.cache_write.input_tokens': 0,
+        'gen_ai.usage.output_tokens': 1,
+        'gen_ai.usage.reasoning.output_tokens': 0,
+      };
+      const view = await t.ask(id, 'look', asks([['list_watches', {}]], { usage }), says('Done.'));
+      expect(t.runRows()).toMatchObject([{ budgetHits: ['spend'] }]);
+      expect(t.requests[1]?.tools).toEqual([]);
+      expect(wordsOf(view)).toBe('Done.');
+    });
   });
 
   it('an endpoint that takes no tools is not asked', async () => {
@@ -353,7 +408,7 @@ describe('a run always ends in a stored message (G3)', () => {
       messages: [{ text: 'are you there?', reply: 'none' }],
     });
     expect((await restarted.request(`/chat/conversations/${id}/events`)).status).toBe(204);
-    await t.request('POST', `/${id}/cancel`, {});
+    await t.cancel(id);
     await t.settle();
   });
 
@@ -361,7 +416,7 @@ describe('a run always ends in a stored message (G3)', () => {
     t.steps.push(t.hangs);
     await t.post(id, 'hi');
     let free = lock();
-    await t.request('POST', `/${id}/cancel`, {});
+    await t.cancel(id);
     await t.world.advance(3 * SEC);
     expect(t.texts(id)).toEqual(['hi']);
     expect((await t.request('POST', `/${id}/messages`, { text: 'again' })).status).toBe(409);
@@ -372,7 +427,7 @@ describe('a run always ends in a stored message (G3)', () => {
     t.steps.push(t.hangs);
     await t.post(id, 'again');
     free = lock();
-    await t.request('POST', `/${id}/cancel`, {});
+    await t.cancel(id);
     await t.world.advance((SAVE_RETRIES - 1) * SEC);
     expect((await t.read(id)).run).not.toBeNull();
     await t.world.advance(2 * SEC);
@@ -394,7 +449,7 @@ describe('cancelling (3e), deleting and stopping', () => {
 
   it('3e: a cancel during a search cancels it, and stores one reply that names it', async () => {
     await searching();
-    expect(await (await t.request('POST', `/${id}/cancel`, {})).json()).toEqual({ ok: true });
+    expect(await (await t.cancel(id)).json()).toEqual({ ok: true });
     await t.settle();
     await t.world.finish(1);
     const view = await t.read(id);
@@ -403,7 +458,57 @@ describe('cancelling (3e), deleting and stopping', () => {
     expect(lastReply(view).refs.searchRunIds).toEqual([1]);
     expect(t.searchRows()).toMatchObject([{ status: 'cancelled' }]);
     expect(t.runRows()).toMatchObject([{ status: 'cancelled' }]);
-    expect(await (await t.request('POST', `/${id}/cancel`, {})).json()).toEqual({ ok: false });
+    expect(await (await t.cancel(id)).json()).toEqual({ ok: false });
+  });
+
+  it('a cancel names an answer: one that is over stops nothing, and a second changes nothing', async () => {
+    const cancelled = async (answers?: number) => {
+      const res = await t.cancel(id, answers);
+      return [res.status, await res.json()];
+    };
+    t.steps.push(t.hangs);
+    const first = await t.post(id, 'first');
+    // The same twice, while it is still ending (its reply waits for the database), then once over.
+    const free = lock();
+    expect(await cancelled(first.run.answers)).toEqual([200, { ok: true }]);
+    expect(await cancelled(first.run.answers)).toEqual([200, { ok: true }]);
+    free();
+    await t.settle();
+    expect(await cancelled(first.run.answers)).toEqual([200, { ok: false }]);
+    expect(t.texts(id)).toEqual(['first', SENTENCES.cancelled]);
+
+    t.steps.push(async (request) => {
+      await t.clock.sleep(5 * SEC, request.signal);
+      return says('Second answer.')(request);
+    });
+    const second = await t.post(id, 'second');
+    // The late stop for the first answer, and ids that are no answer of this conversation's.
+    for (const answers of [first.run.answers, second.run.answers + 1, 999]) {
+      expect(await cancelled(answers)).toEqual([200, { ok: false }]);
+    }
+    const elsewhere = await t.open();
+    const res = await t.cancel(elsewhere, second.run.answers);
+    expect([res.status, await res.json()]).toEqual([200, { ok: false }]);
+    expect(t.requests.at(-1)?.signal.aborted).toBe(false);
+    await t.settle();
+    expect(t.texts(id).slice(2)).toEqual(['second', 'Second answer.']);
+  });
+
+  it('another profile’s answer and one that never existed are told apart by nothing', async () => {
+    const theirs = await t.open(B);
+    t.steps.push(t.hangs);
+    const posted = await t.request('POST', `/${theirs}/messages`, { text: 'hi' }, B);
+    const { run } = (await posted.json()) as { run: { answers: number } };
+    const ask = async (where: number, answers: number) => {
+      const res = await t.cancel(where, answers);
+      return [res.status, await res.text()];
+    };
+    expect(await ask(id, run.answers)).toEqual(await ask(id, 999));
+    expect(await ask(theirs, run.answers)).toEqual(await ask(999, 999));
+    expect(t.runs.inProgress(B, theirs)?.answers).toBe(run.answers);
+    expect(t.requests[0]?.signal.aborted).toBe(false);
+    await t.request('POST', `/${theirs}/cancel`, { answers: run.answers }, B);
+    await t.settle(B);
   });
 
   it('a delete during a model call ends the run quietly, with no row left', async () => {
@@ -457,7 +562,7 @@ describe('cancelling (3e), deleting and stopping', () => {
     t.steps.push(t.hangs);
     await t.post(id, 'hi');
     const free = lock();
-    await t.request('POST', `/${id}/cancel`, {});
+    await t.cancel(id);
     let stopped = false;
     void t.runs.stop().then(() => {
       stopped = true;
@@ -473,6 +578,33 @@ describe('cancelling (3e), deleting and stopping', () => {
 });
 
 describe('a reply with a figure of its own (D1)', () => {
+  it('is checked as it is stored: nothing that storing removes can hide a number', async () => {
+    for (const text of ['It costs n\0ine h\0undred.', 'It costs ni\0nety dollars.', 't\0wenty']) {
+      expect(wordsOf(await t.ask(id, 'price?', says(text))), text).toBe(SENTENCES.figures);
+      expect(t.runRows().at(-1)).toMatchObject({ detail: { reply_left_out: 'number_word' } });
+    }
+    // And what is stored is what was checked: a placeholder that is one only once it is stored.
+    const listing = await t.found();
+    const look = asks([['get_listing', { listing_id: listing }]]);
+    const view = await t.ask(id, 'what?', look, says(`{list\0ing:${listing}}.`));
+    expect(wordsOf(view)).toBe('<listing>.');
+  });
+
+  it('is said to hold figures only when it may have', async () => {
+    const watch = newWatch();
+    const list = asks([['list_watches', {}]]);
+    for (const [text, sentence, rule] of [
+      ['Which size } do you want?', SENTENCES.malformed, 'brace'],
+      [`{watch:${watch}}`.repeat(65), SENTENCES.too_many, 'too_many_references'],
+      ['It is nine.', SENTENCES.figures, 'number_word'],
+      ['{listing:999}', SENTENCES.figures, 'unknown_id'],
+    ] as const) {
+      expect(wordsOf(await t.ask(id, 'hm', list, says(text)))).toBe(sentence);
+      expect(t.runRows().at(-1)).toMatchObject({ detail: { reply_left_out: rule } });
+    }
+    expect(SENTENCES.malformed + SENTENCES.too_many).not.toMatch(/figure/);
+  });
+
   it('is left out whole, and the run and the log say by which rule only', async () => {
     const listing = await t.found();
     t.world.reads.set(urlOf('shop'), [{ read: { title: 'Widget Pro' } }]);

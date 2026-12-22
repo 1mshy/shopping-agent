@@ -13,6 +13,7 @@ import {
   CHAT_PROMPT,
   type Clock,
   type RunEndpoint,
+  type RunEvent,
   type RunRecorder,
   type RunStore,
   RunStoreBusyError,
@@ -32,7 +33,7 @@ import { errorName } from '../search/log.ts';
 import { RunProgress } from './progress.ts';
 import { knownIds, type ReplyFault, replyFault, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
-import { type Ending, endingOf, sentenceFor } from './sentences.ts';
+import { type Ending, endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
 import type { ChatStore, MessageRefs, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
@@ -73,8 +74,8 @@ export interface ChatRunsDeps {
   readonly search: ChatServices['search'];
   readonly watches: ChatServices['watches'];
   readonly market: () => ChatScope['market'];
-  /** What serves the `chat` role (the endpoint service's `forRole`), asked for each run. */
-  readonly endpointFor: () => RunEndpoint | null;
+  /** What serves the `chat` role (the endpoint service's), or why nothing does; asked each run. */
+  readonly endpointFor: () => RunEndpoint | 'key_unreadable' | null;
   readonly timers?: Timers;
   /** The harness's clock; the system's by default. */
   readonly clock?: Clock;
@@ -88,8 +89,8 @@ interface Active {
   readonly answers: number;
   readonly progress: RunProgress;
   readonly cancel: AbortController;
-  /** Who cancelled it, for the sentence. */
-  cancelled: 'cancelled' | 'server_stopped';
+  /** Who cancelled it, or what: `too_dear`, this service itself (see `answered`). */
+  cancelled: 'cancelled' | 'server_stopped' | 'too_dear';
   readonly refs: { readonly searchRunIds: number[]; readonly proposalIds: number[] };
   /** Its record; null when the model was never to be asked. */
   recorder: RunRecorder | null;
@@ -189,6 +190,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
       sentenceFor(ending === 'cancelled' ? run.cancelled : ending, run.refs);
     const endpoint = deps.endpointFor();
     if (endpoint === null) return ended('no_endpoint');
+    if (endpoint === 'key_unreadable') return ended(endpoint);
     const { capabilities, key } = endpoint.endpoint;
     if (capabilities.supportsTools === 'no') return ended('no_tools');
     const messages = chat.messages(profileId, conversationId);
@@ -242,13 +244,25 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const [head] = prompt.messages;
     if (head === undefined) throw new Error('the chat prompt has no user message');
     let calls = 0;
+    let asked = false;
+    const onEvent = (event: RunEvent) => {
+      recorder.onEvent(event);
+      if (event.type === 'step_started') asked = true;
+      // The run's money does not cover its first call with the tools. What the harness would do is
+      // answer without them, from nothing: stopped instead, before that call, with a sentence.
+      const { type } = event;
+      if (type !== 'forced_finish' || asked || cancel.signal.aborted) return;
+      if (event.reason.kind !== 'budget' || event.reason.budget !== 'spend') return;
+      run.cancelled = 'too_dear';
+      cancel.abort();
+    };
     const { outcome, toolCalls } = await runAgent<null>({
       type: 'chat',
       budget: CHAT_BUDGET,
       perCallMs: CHAT_PER_CALL_MS,
       signal: cancel.signal,
       ...(deps.clock ? { clock: deps.clock } : {}),
-      onEvent: recorder.onEvent,
+      onEvent,
       endpoint,
       promptVersion: prompt.promptVersion,
       system: prompt.system,
@@ -266,12 +280,13 @@ export function createChatRuns(deps: ChatRunsDeps) {
     });
     if (outcome.kind === 'refusal') return ended('refused');
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
-    const reply = textOf(outcome.reply.content);
+    // Checked as it is stored: storing takes characters out, which may be what hid a number.
+    const reply = storable(textOf(outcome.reply.content));
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     const fault = replyFault(reply, knownIds(toolCalls, earlier));
-    if (fault === null) return storable(reply);
+    if (fault === null) return reply;
     noteLeftOut(run, fault);
-    return ended('figures');
+    return ended(leftOutEnding(fault));
   }
 
   /** Stores the reply: its message's id, or null when there is nowhere to keep it. */
@@ -355,10 +370,13 @@ export function createChatRuns(deps: ChatRunsDeps) {
       return run?.conversationId === conversationId ? run : null;
     },
 
-    /** Asks the run in progress there to stop; false when there is none. */
-    cancel(profileId: number, conversationId: number): boolean {
+    /**
+     * Asks the run that answers this message to stop; false when it is not in progress there, so a
+     * cancel that comes late stops no later answer. Asking twice is asking once.
+     */
+    cancel(profileId: number, conversationId: number, answers: number): boolean {
       const run = active.get(profileId);
-      if (run?.conversationId !== conversationId) return false;
+      if (run?.conversationId !== conversationId || run.answers !== answers) return false;
       run.cancel.abort();
       return true;
     },

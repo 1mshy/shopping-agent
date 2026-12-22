@@ -2,11 +2,13 @@
 // placeholders, `{price:57}`; code fills those from stored rows each time the reply is read
 // (segments.ts). Between them no figure stands: a number character, a currency or percent sign, a
 // brace that is no placeholder, or an English number word refuses the whole reply, and so does an
-// id this conversation's tools never showed. So every digit a person sees in a reply comes from a
-// stored row or from code.
+// id this conversation's tools never showed, or a letter or sign against a price. So every digit a
+// person sees in a reply comes from a stored row or from code. What is checked is what is stored:
+// the caller passes a reply through `storable` first.
 //
-// What this cannot see: a number in the words of another language, and a claim made in words ("the
-// cheapest anywhere"). The prompt forbids both; code does not know them.
+// What this cannot see: a number in the words of another language, an English one the list does not
+// know ("triple", "ninetynine", look-alike letters), and a claim made in words ("the cheapest
+// anywhere"). The prompt forbids them; code does not know them.
 //
 // Pure, and linear in the length of the text.
 import { CHAT_REFERENCE_KINDS, type ChatReferenceKind } from '@agentic-dasher/shared';
@@ -22,6 +24,7 @@ export const REPLY_FAULTS = [
   'number',
   'currency_or_percent',
   'number_word',
+  'price_touched',
   'unknown_id',
   'too_many_references',
 ] as const;
@@ -58,6 +61,23 @@ const CURRENCY_OR_PERCENT = /[\p{Sc}%٪؉؊‰‱]/u;
 const NUMBER_WORD =
   /(?<!\p{L})(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|(?:hundred|thousand|million|billion|dozen)s?|half|double|twice|thrice)(?!\p{L})/iu;
 
+/** What shows nothing by itself or only marks the letter before it; line breaks and tabs stay. */
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}]|(?![\n\t])\p{Cc}/gu;
+/**
+ * As a person reads it: unseen characters and loose marks gone, compatibility forms undone (㏠,
+ * ｎｉｎｅ). An accented letter stays one: "tên", a name in Vietnamese, is not "ten".
+ */
+const bare = (words: string) => words.replace(UNSEEN, '').normalize('NFKC');
+/**
+ * What would scale or sign a price it stands against: a letter, a mathematical sign, a hyphen or a
+ * dash that reads as a minus. An em dash is punctuation.
+ */
+const SCALES = '(?!\u2014)[\\p{L}\\p{Sm}\\p{Pd}]';
+const BEFORE_PRICE = new RegExp(`${SCALES}$`, 'u');
+const AFTER_PRICE = new RegExp(`^${SCALES}`, 'u');
+/** A mark at the start of the words would be drawn on the price's last digit. */
+const MARK_FIRST = /^\p{M}/u;
+
 /** The reply as words and placeholders, in order. A brace that is no placeholder stays in the words. */
 export function partsOf(text: string): ReplyPart[] {
   const parts: ReplyPart[] = [];
@@ -73,17 +93,24 @@ export function partsOf(text: string): ReplyPart[] {
 
 function wordsFault(words: string): ReplyFault | null {
   if (/[{}]/.test(words)) return 'brace';
-  // Also as it reads once compatibility forms are undone (㏠, ｎｉｎｅ) and invisible characters gone.
-  const both = `${words}\n${words.normalize('NFKC').replace(/\p{Cf}/gu, '')}`;
+  const both = `${words}\n${bare(words)}`;
   if (NUMBER.test(both)) return 'number';
   if (CURRENCY_OR_PERCENT.test(both)) return 'currency_or_percent';
   return NUMBER_WORD.test(both) ? 'number_word' : null;
 }
 
+/** Whether the words directly before or after a price placeholder touch it. */
+function touched(before: ReplyPart | undefined, after: ReplyPart | undefined): boolean {
+  if (before && 'text' in before && BEFORE_PRICE.test(bare(before.text).slice(-2))) return true;
+  if (!after || !('text' in after)) return false;
+  return MARK_FIRST.test(after.text) || AFTER_PRICE.test(bare(after.text).slice(0, 2));
+}
+
 /** Why the reply cannot be shown, or null when it can. */
 export function replyFault(text: string, known: KnownIds): ReplyFault | null {
   let references = 0;
-  for (const part of partsOf(text)) {
+  const parts = partsOf(text);
+  for (const [i, part] of parts.entries()) {
     if ('text' in part) {
       const fault = wordsFault(part.text);
       if (fault !== null) return fault;
@@ -92,6 +119,7 @@ export function replyFault(text: string, known: KnownIds): ReplyFault | null {
     references += 1;
     if (references > MAX_REFERENCES) return 'too_many_references';
     if (!known[ID_OF[part.ref]].has(part.id)) return 'unknown_id';
+    if (part.ref === 'price' && touched(parts[i - 1], parts[i + 1])) return 'price_touched';
   }
   return null;
 }

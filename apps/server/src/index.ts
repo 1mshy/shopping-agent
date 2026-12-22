@@ -111,7 +111,7 @@ const chatRuns = createChatRuns({
   search: background.search,
   watches,
   market: () => userMarket(settings),
-  endpointFor: () => llm.forRole('chat'),
+  endpointFor: () => llm.forRole('chat') ?? (llm.keyUnreadable('chat') ? 'key_unreadable' : null),
 });
 
 /** `POST /api/refresh`: idempotent, because a running sweep is joined (S§5.8). */

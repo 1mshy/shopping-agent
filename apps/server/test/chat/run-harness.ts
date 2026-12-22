@@ -31,7 +31,7 @@ import { clockOf } from '../../src/search/model/steps.ts';
 import { A, Chat } from './harness.ts';
 
 /** Claude Haiku 5.5's list prices (evals/wire/README.md), in nano-units per million tokens. */
-const PRICES: EndpointPrices = {
+export const PRICES: EndpointPrices = {
   currency: 'USD',
   standard: {
     inputNanosPerMTok: 100_000_000,
@@ -67,7 +67,8 @@ export class Talk extends Chat {
   readonly breaker = { open: false, told: [] as string[] };
   readonly logs: ChatLogRecord[] = [];
   capabilities: Partial<EndpointCapabilities> = {};
-  endpoint = true;
+  endpoint: boolean | 'key_unreadable' = true;
+  prices: EndpointPrices | null = PRICES;
   readonly clock = clockOf(this.world.clock.now, this.world.timers);
   readonly store = createChatStore({ db: this.db, now: this.world.clock.now });
   readonly runStore = createSqliteRunStore({
@@ -90,7 +91,8 @@ export class Talk extends Chat {
       search: this.search,
       watches: this.watches,
       market: () => this.market,
-      endpointFor: () => (this.endpoint ? this.#served() : null),
+      endpointFor: () =>
+        this.endpoint === true ? this.#served() : this.endpoint === false ? null : this.endpoint,
       log: (record) => this.logs.push(record),
     });
   }
@@ -133,7 +135,7 @@ export class Talk extends Chat {
       adapter,
       endpoint: { baseUrl: 'http://127.0.0.1:8080/v1', model: 'scripted', key: null, capabilities },
       role: 'chat',
-      prices: PRICES,
+      prices: this.prices,
       breaker,
     };
   }
@@ -162,6 +164,11 @@ export class Talk extends Chat {
     const res = await this.request('POST', `/${id}/messages`, { text });
     if (res.status !== 201) throw new Error(`post answered ${res.status}`);
     return (await res.json()) as PostMessageResponse;
+  }
+
+  /** Asks the answer to a message to stop: the one in progress there by default. */
+  cancel(id: number, answers = this.runs.inProgress(A, id)?.answers ?? 999): Promise<Response> {
+    return this.request('POST', `/${id}/cancel`, { answers });
   }
 
   /** Lets fake time pass until the profile has no run in progress. */

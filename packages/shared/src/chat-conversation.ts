@@ -8,7 +8,7 @@
 //   DELETE /chat/conversations/:id                           204 | 404 | 409 | 503
 //   POST   /chat/conversations/:id/messages    { text }      201 PostMessageResponse
 //                                                            | 400 | 404 | 409 | 503
-//   POST   /chat/conversations/:id/cancel      {}            200 CancelAnswerResponse | 404
+//   POST   /chat/conversations/:id/cancel      { answers }   200 CancelAnswerResponse | 400 | 404
 //   GET    /chat/conversations/:id/events      SSE           200 | 204 | 404 | 429
 //
 // An assistant's text reaches a client only as segments: the model's words, which code checked for
@@ -17,23 +17,28 @@
 import { z } from 'zod';
 import { Id, type Timestamp } from './common.ts';
 import type { Money } from './money.ts';
+import type { Condition } from './vocab.ts';
 import type { WatchStatus } from './watch-api.ts';
 
 /** The longest message a person can post, in characters (code points). */
 export const CHAT_MESSAGE_MAX_CHARACTERS = 8_000;
 
-/** POST /chat/conversations and POST …/cancel. */
+/** POST /chat/conversations. */
 export const NoFieldsBody = z.strictObject({});
 
-/** POST …/messages: what the person typed, 1 to 8,000 characters and no NUL. */
+/** POST …/messages: what the person typed, 1 to 8,000 characters, not all white space, no NUL. */
 export const PostMessageBody = z.strictObject({
   text: z
     .string()
-    .min(1)
+    .refine((t) => t.trim() !== '', 'only white space')
     .refine((t) => [...t].length <= CHAT_MESSAGE_MAX_CHARACTERS, 'at most 8,000 characters')
     .refine((t) => !t.includes('\0'), 'no NUL'),
 });
 export type PostMessageBody = z.infer<typeof PostMessageBody>;
+
+/** POST …/cancel: which answer to stop, by the id `AnswerInProgress` gives. */
+export const CancelAnswerBody = z.strictObject({ answers: Id });
+export type CancelAnswerBody = z.infer<typeof CancelAnswerBody>;
 
 export interface CreateConversationResponse {
   readonly conversationId: number;
@@ -76,17 +81,44 @@ export interface ChatPriceRead {
   readonly readAt: Timestamp | null;
 }
 
+/**
+ * What a price is a price of, from the listing's own stored row, so that a view never shows a price
+ * without it: the words around a price are the model's and may name another product.
+ */
+export interface ChatPriced extends ChatListingName, ChatPriceRead {
+  /** What its page states; `unknown` when it states none. */
+  readonly condition: Condition;
+  /** The class of condition word its title carries, whatever its page states. */
+  readonly titleCondition: 'for_parts' | 'used' | 'refurbished' | 'open_box' | null;
+  /**
+   * Why code set it apart in the newest search that found it; null when it did not, or when only a
+   * watch knows the listing. It is of that search, also where a watch has read the price since.
+   */
+  readonly apart:
+    | 'invalid_listing'
+    | 'blocked_store'
+    | 'not_the_product'
+    | 'other_currency'
+    | 'over_budget'
+    | 'condition_not_asked'
+    | 'outlier'
+    | null;
+  /** Its page is gone: the price is the last one read, not one that can be had. */
+  readonly gone: boolean;
+}
+
 export type ChatSegment =
   /** The model's words. They hold no figure; a claim made in words is not checked. */
   | { readonly kind: 'text'; readonly text: string }
   | ({ readonly kind: 'listing' } & ChatListingName)
   | { readonly kind: 'store'; readonly listingId: number; readonly host: string }
-  | ({ readonly kind: 'price'; readonly listingId: number } & ChatPriceRead)
+  /** The price last read for that listing: not the lowest, nor of the product the words name. */
+  | ({ readonly kind: 'price' } & ChatPriced)
   | {
       /** The offer the search core put first. */
       readonly kind: 'headline';
       readonly searchId: number;
-      readonly offer: (ChatListingName & ChatPriceRead) | null;
+      readonly offer: ChatPriced | null;
       /** Set exactly when there is no offer; `no_result`: the search stored no ranked result. */
       readonly noneBecause: 'no_listings' | 'none_qualifies' | 'no_result' | null;
     }
@@ -165,7 +197,10 @@ export interface PostMessageResponse {
   readonly run: AnswerInProgress;
 }
 
-/** `ok`: an answer was in progress and was asked to stop. */
+/**
+ * `ok`: the answer named is in progress and was asked to stop, now or before. False when it is not:
+ * it is over, or no answer of this conversation has that id; nothing was stopped.
+ */
 export interface CancelAnswerResponse {
   readonly ok: boolean;
 }

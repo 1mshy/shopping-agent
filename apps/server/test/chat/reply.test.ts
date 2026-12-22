@@ -6,10 +6,11 @@ import {
   knownIds,
   MAX_REFERENCES,
   partsOf,
+  REPLY_FAULTS,
   replyFault,
   storable,
 } from '../../src/chat/reply.ts';
-import { endingOf, SENTENCES, sentenceFor } from '../../src/chat/sentences.ts';
+import { endingOf, leftOutEnding, SENTENCES, sentenceFor } from '../../src/chat/sentences.ts';
 import { ASSISTANT_TEXT_MAX } from '../../src/chat/store.ts';
 
 const ids = (patch: Partial<Record<keyof KnownIds, number[]>> = {}): KnownIds => ({
@@ -40,6 +41,16 @@ const REFUSED = {
     ...['nine dollars', 'NINE', 'ｎｉｎｅ', 'ni\u200Bne', 'twenty-one', 'hundreds of shops'],
     ...['a dozen', 'dozens', 'half the price', 'twice as much', 'thousands', 'a million'],
     ...['_nine_ dollars', '__TWENTY__', 'double', 'thrice', 'zero', 'billions'],
+    // A character that shows nothing, or only marks a letter, inside the word (review A's twelve).
+    ...['ni\u034Fnety', 'ni\uFE0Fnety', 'ni\uFE00nety', 'ni\u3164nety', 'ni\u115Fnety'],
+    ...['ni\u180Bnety', 'ni\u17B4nety', 'ni\u0001nety', 'ni\u007Fnety', 'ni\u{E0100}nety'],
+    ...['ni\u0332nety', 'ni\u0338nety', 'n\u0301inety', 'ni\rnety', 'n\0ine h\0undred'],
+  ],
+  price_touched: [
+    ...['{price:57}K', '{price:57}M', 'C{price:57}', '-{price:57}', '\u2212{price:57}'],
+    ...['+{price:57}', '~{price:57}', '\u00D7{price:57}', '{price:57}-', '\u2013{price:57}'],
+    ...['{price:57}\u200BK', '-\u2060{price:57}', '{price:57}\u5143', '{price:57}\u338F'],
+    ...['{store:57}: {price:57}k', 'x{price:57}{price:57}', '{price:57}\u0338 now'],
   ],
   brace: [
     ...['{price}', '{', 'a } b', '{price:x}', '{price:0}', '{price: 57}', '{PRICE:57}'],
@@ -57,6 +68,11 @@ describe('replyFault', () => {
       'Hello! Which one do you mean?',
       '{listing:57} at {store:57}: {price:57}. {headline:12} led; {watch:3}, {proposal:8}.',
       'Only one shop had it, and this single offer appeared once.',
+      '({price:57}), "{price:57}", *{price:57}*: {price:57}. {price:57}\n{price:57}\u2014yes',
+      'K {price:57} K, - {price:57} -, -{listing:57}K',
+      // An accented letter is another letter: "name" in Vietnamese is no "ten".
+      'Tên sản phẩm là gì?',
+      'Déjà vu, naïve, Ελλάδα, ภาษาไทย, हिन्दी, ✅\uFE0F {price:57}\r\n',
       'Une seule boutique l’avait — désolé.\nWeight, tent, often, someone, attend, fortnight.',
     ]) {
       expect(replyFault(text, ALL), text).toBeNull();
@@ -150,6 +166,18 @@ describe('the fixed sentences', () => {
         expect(replyFault(said, ids())).toBeNull();
       }
     }
+  });
+
+  it('say of a reply left out only what its rule found', () => {
+    expect(REPLY_FAULTS.map((f) => [f, leftOutEnding(f)])).toEqual([
+      ['brace', 'malformed'],
+      ['number', 'figures'],
+      ['currency_or_percent', 'figures'],
+      ['number_word', 'figures'],
+      ['price_touched', 'figures'],
+      ['unknown_id', 'figures'],
+      ['too_many_references', 'too_many'],
+    ]);
   });
 
   it('name each way the loop can end', () => {
