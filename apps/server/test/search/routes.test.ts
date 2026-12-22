@@ -102,6 +102,7 @@ describe('the search routes in the assembled app (S§5.13)', () => {
       id: started.searchRunId,
       status: 'completed',
       input: 'Widget Pro',
+      origin: 'user',
     });
     const stream = await call(h.app, `/api/search/${started.searchRunId}/events`, {
       cookie: token,
@@ -114,6 +115,25 @@ describe('the search routes in the assembled app (S§5.13)', () => {
       await call(h.app, '/api/search', { cookie: token })
     ).json()) as SearchListPage;
     expect(list.items.map((i) => i.id)).toEqual([started.searchRunId]);
+    // Who started each (P2-8b1): this route the person, a chat's assistant through the service.
+    const chat = svc.start({ input: 'Widget Pro', profileId: 1, origin: 'chat' });
+    if (!chat.ok) throw new Error(chat.code);
+    const id = chat.searchRunId;
+    const both = (await (
+      await call(h.app, '/api/search', { cookie: token })
+    ).json()) as SearchListPage;
+    expect(both.items.map((i) => [i.id, i.origin])).toEqual([
+      [id, 'chat'],
+      [started.searchRunId, 'user'],
+    ]);
+    // While it runs and once it has ended.
+    const one = async () =>
+      (await (
+        await call(h.app, `/api/search/${id}`, { cookie: token })
+      ).json()) as SearchRunResponse;
+    expect((await one()).origin).toBe('chat');
+    await svc.settled(id);
+    expect(await one()).toMatchObject({ status: 'completed', origin: 'chat' });
   });
 });
 
