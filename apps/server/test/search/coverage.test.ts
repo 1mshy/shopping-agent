@@ -72,7 +72,7 @@ describe('the coverage record (S§2.8)', () => {
     w.directoryAnswers.set('down.example.ca', { report: { state: 'failed', walled: false } });
     const catalog = w.catalog(); // its door answers a server error
     const svc = w.build({ catalog });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const sources = w.coverage(started.searchRunId);
@@ -123,7 +123,7 @@ describe('the coverage record (S§2.8)', () => {
     w.webAnswers.set('Widget Pro', { hang: true, outcome: {} });
     w.webAnswers.set('Widget Pro Canada', { hang: true, outcome: {} });
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const sources = w.coverage(started.searchRunId);
@@ -143,7 +143,7 @@ describe('the coverage record (S§2.8)', () => {
     w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: null, availability: 'in' } }]);
     w.reads.set(page('b'), [{ fail: 'no_price' }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const sources = w.coverage(started.searchRunId);
@@ -163,7 +163,7 @@ describe('the invariants on the search path (S§2)', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, ...Object.keys(reads)) } });
     for (const [url, steps] of Object.entries(reads)) w.reads.set(url, steps);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     return started.searchRunId;
@@ -265,7 +265,7 @@ describe('how much runs at once', () => {
     for (const q of ['one', 'two']) w.webAnswers.set(q, { delayMs: 10 * SEC, outcome: {} });
     const svc = w.build({ limits: { maxSearches: 2 } });
     const ids = ['one', 'two', 'three'].map((input) => {
-      const s = svc.start({ input });
+      const s = svc.start({ input, origin: 'user' });
       if (!s.ok) throw new Error('not started');
       return s;
     });
@@ -284,7 +284,7 @@ describe('how much runs at once', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, ...urls) } });
     for (const u of urls) w.reads.set(u, [{ delayMs: 2 * SEC, read: { title: 'Widget Pro' } }]);
     const svc = w.build({ limits: { readsPerSearch: 3 } });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(w.readCalls).toHaveLength(9);
@@ -305,7 +305,7 @@ describe('what the record calls completed (fix round 1, finding 4)', () => {
     w.reads.set(page('s'), [step]);
     setUp(w);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     return w.coverage(started.searchRunId);
@@ -378,7 +378,7 @@ describe('what the record calls completed (fix round 1, finding 4)', () => {
     });
     w.reads.set(page('dir'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
     const svc = w.build({ webSearch: null });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(store(w.coverage(started.searchRunId), 'dir.example.ca')).toMatchObject({
@@ -400,7 +400,7 @@ describe('what the record calls completed (fix round 1, finding 4)', () => {
         },
       },
     });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(store(w.coverage(started.searchRunId), 'dir.example.ca')).toMatchObject({
@@ -419,7 +419,7 @@ describe('what the record calls completed (fix round 1, finding 4)', () => {
     });
     w.reads.set(page('d'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(w.readCalls).toEqual([page('d')]);
@@ -450,7 +450,7 @@ describe('an arm that throws (fix round 1, finding 7)', () => {
         },
       },
     });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const row = w.run(started.searchRunId);
@@ -480,7 +480,7 @@ describe('an arm that throws (fix round 1, finding 7)', () => {
       },
     } as unknown as typeof real.source;
     const svc = w.build({ catalog: { source, issuer: real.issuer } });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(w.run(started.searchRunId)?.status).toBe('completed');
@@ -507,7 +507,7 @@ describe('one host is one store source (fix round 2, M2 and a surviving mutant)'
     w.reads.set(a, [{ read: { title: 'Widget Pro', sticker: 5_000 } }]);
     w.reads.set(b, [{ delayMs: SEC, read: { title: 'Widget Pro', sticker: 6_000 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const stores = w.db.orm.select().from(schema.store).all();
@@ -533,7 +533,7 @@ describe('one host is one store source (fix round 2, M2 and a surviving mutant)'
     w.reads.set(a, [{ read: { title: 'Widget Pro', sticker: 5_000 } }]);
     w.reads.set(b, [{ delayMs: SEC, fail: 'network' }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(w.coverage(started.searchRunId).find((s) => s.host === 's.example.ca')).toMatchObject({
@@ -559,7 +559,7 @@ describe('a malformed answer is the arm’s failure, not the run’s (fix round 
         search: async () => ({ hits: [{ url: 7 }], engines: null }) as never,
       },
     });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(w.run(started.searchRunId)?.status).toBe('completed');
@@ -579,7 +579,7 @@ describe('a malformed answer is the arm’s failure, not the run’s (fix round 
       search: async () => ({ kind: 'leads', leads: null }),
     } as unknown as typeof real.source;
     const svc = w.build({ catalog: { source, issuer: real.issuer } });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(w.run(started.searchRunId)?.status).toBe('completed');
@@ -608,7 +608,7 @@ describe('attempted is about requests made in this run (fix round 2, M3)', () =>
       report: { state: 'skipped' },
     });
     const svc = w.build({ webSearch: null });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const sources = w.coverage(started.searchRunId);
@@ -645,7 +645,7 @@ describe('the web arm’s last pass is inside its catch (fix round 2)', () => {
     });
     w.webAnswers.set('Widget Pro', { outcome: { hits: [bad] } });
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(w.run(started.searchRunId)?.status).toBe('completed');
@@ -662,7 +662,7 @@ describe('the directory arm wholly inside its catch (fix round 3)', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
     w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
     const svc = w.build(directory);
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     return started.searchRunId;

@@ -195,7 +195,7 @@ export class Chat {
     { profileId = A, url = urlOf('shop') }: { profileId?: number; url?: string } = {},
   ): Promise<number> {
     this.script('Widget Pro', { [url]: { read: { title: 'Widget Pro', ...read } } });
-    const started = this.search.start({ input: 'Widget Pro', profileId });
+    const started = this.search.start({ input: 'Widget Pro', profileId, origin: 'user' });
     if (!started.ok) throw new Error(started.code);
     await this.world.finish(started.searchRunId);
     return this.listing(url).id;

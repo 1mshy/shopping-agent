@@ -71,7 +71,7 @@ function runningRun(w: World, extra: Parameters<World['build']>[0] = {}) {
   w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
   w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
   const svc = w.build(extra);
-  const started = svc.start({ input: 'Widget Pro' });
+  const started = svc.start({ input: 'Widget Pro', origin: 'user' });
   if (!started.ok) throw new Error('not started');
   return { svc, id: started.searchRunId };
 }
@@ -241,7 +241,7 @@ describe('a stream on a run this process does not hold', () => {
     w = new World();
     // The run ahead runs for 10 minutes, so the second waits `queued` the whole time.
     const { svc: base } = runningRun(w, { limits: { maxSearches: 1, deadlineMs: 10 * MIN } });
-    const second = base.start({ input: 'Widget Pro' });
+    const second = base.start({ input: 'Widget Pro', origin: 'user' });
     if (!second.ok) throw new Error('not started');
     expect(second.status).toBe('queued');
     const { svc, open } = counted(base);

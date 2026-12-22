@@ -75,7 +75,7 @@ describe('the composition root', () => {
     // The fetcher the runtime hands out is the session-drop wrapper: not a fetcher whose door can
     // be claimed, so no code holding it can reach the Catalog.
     expect(() => claimGlobalCatalogDoor(rt.fetcher)).toThrow(/not a fetcher createFetcher made/);
-    const started = rt.search.start({ input: 'crew sock' });
+    const started = rt.search.start({ input: 'crew sock', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     for (let i = 0; i < 60; i++) await advanceBy(clock, [timers], 1_000);
     await rt.search.settled(started.searchRunId);
@@ -114,7 +114,7 @@ describe('the composition root', () => {
           };
     };
     const rt = build({ endpointFor });
-    const started = rt.search.start({ input: 'crew sock' });
+    const started = rt.search.start({ input: 'crew sock', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     for (let i = 0; i < 60; i++) await advanceBy(clock, [timers], 1_000);
     await rt.search.settled(started.searchRunId);

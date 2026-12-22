@@ -29,7 +29,7 @@ describe('the person-verdict lookup', () => {
     w.reads.set(B, [{ read: { title: 'Acme ZX100', sticker: 5_100 } }]);
     w.reads.set(C, [{ read: { title: 'Acme ZX100', sticker: 5_200 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Acme ZX100' });
+    const started = svc.start({ input: 'Acme ZX100', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const verdicts = w

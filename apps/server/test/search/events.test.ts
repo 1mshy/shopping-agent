@@ -33,7 +33,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     w.reads.set(page('a'), [{ delayMs: 2 * SEC, read: { title: 'Widget Pro', sticker: 4_999 } }]);
     w.reads.set(page('b'), [{ delayMs: 4 * SEC, read: { title: 'Widget Pro', sticker: 5_999 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(1_500);
     w.readOnly(true);
@@ -57,7 +57,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     w.exec(`CREATE TEMP TRIGGER refuse_blocks BEFORE INSERT ON search_event
       WHEN NEW.event <> 'end' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const row = w.run(started.searchRunId);
@@ -78,7 +78,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     });
     w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 4_999 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(SEC);
     w.readOnly(true);
@@ -99,7 +99,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
   it('holds a decided end for as long as the process lives, trying once a minute (fix round 2, M4)', async () => {
     w = new World();
     const svc = w.build({ limits: { maxSearches: 1 } });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     w.readOnly(true);
     let settled = false;
@@ -114,7 +114,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     expect(svc.cancel(started.searchRunId)).toEqual({ ok: false, status: 'completed' });
     // The slot was given back: another search runs meanwhile (one at a time here).
     w.readOnly(false);
-    const next = svc.start({ input: 'Widget Pro' });
+    const next = svc.start({ input: 'Widget Pro', origin: 'user' });
     expect(next).toMatchObject({ ok: true, status: 'running' });
     await w.advance(MIN + SEC);
     expect(settled).toBe(true);
@@ -129,7 +129,10 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     const svc = w.build({ limits: { maxSearches: 60 } });
     const ids: number[] = [];
     for (let i = 0; i < 51; i++) {
-      const s = svc.start({ input: `Widget ${String.fromCharCode(65 + (i % 26))}` });
+      const s = svc.start({
+        input: `Widget ${String.fromCharCode(65 + (i % 26))}`,
+        origin: 'user',
+      });
       if (!s.ok) throw new Error('not started');
       ids.push(s.searchRunId);
     }
@@ -154,7 +157,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     for (const writable of [true, false]) {
       w = new World();
       const svc = w.build();
-      const started = svc.start({ input: 'Widget Pro' });
+      const started = svc.start({ input: 'Widget Pro', origin: 'user' });
       if (!started.ok) throw new Error('not started');
       w.readOnly(true);
       await w.advance(5 * MIN);
@@ -185,7 +188,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
   it('stop during the first schedule tries the end again at once, before giving it up', async () => {
     w = new World();
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     w.readOnly(true);
     await w.advance(SEC);
@@ -205,7 +208,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     w.readOnly(true);
     let answer: unknown;
     expect(() => {
-      answer = svc.start({ input: 'Widget Pro' });
+      answer = svc.start({ input: 'Widget Pro', origin: 'user' });
     }).not.toThrow();
     expect(answer).toMatchObject({ ok: false, code: 'storage_failed' });
     w.readOnly(false);

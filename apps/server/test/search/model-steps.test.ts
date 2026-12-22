@@ -236,7 +236,7 @@ function setUp(
 async function search(s: Setup, input = 'Acme ZX100') {
   const svc = s.w.service;
   if (svc === null) throw new Error('no service');
-  const started = svc.start({ input });
+  const started = svc.start({ input, origin: 'user' });
   if (!started.ok) throw new Error('not started');
   await s.w.finish(started.searchRunId);
   const folded = foldStream(s.w.events(started.searchRunId));
@@ -501,7 +501,7 @@ describe('a cancel during each step', () => {
       const s = setUp(planner, judge);
       const svc = s.w.service;
       if (svc === null) throw new Error('no service');
-      const started = svc.start({ input: 'Acme ZX100' });
+      const started = svc.start({ input: 'Acme ZX100', origin: 'user' });
       if (!started.ok) throw new Error('not started');
       const fake = at === 'judge' ? s.judge : s.planner;
       const want = at === 'summary' ? 2 : 1;

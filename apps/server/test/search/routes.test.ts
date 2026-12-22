@@ -324,12 +324,12 @@ describe('the search routes (S§5.6, S§5.12)', () => {
     const { svc, get } = setup();
     const ids: number[] = [];
     for (const input of ['Widget Pro', 'first thing', 'second thing']) {
-      const s = svc.start({ input, profileId: 1 });
+      const s = svc.start({ input, profileId: 1, origin: 'user' });
       if (!s.ok) throw new Error('not started');
       await w.finish(s.searchRunId);
       ids.push(s.searchRunId);
     }
-    const theirs = svc.start({ input: 'theirs', profileId: 2 });
+    const theirs = svc.start({ input: 'theirs', profileId: 2, origin: 'user' });
     if (!theirs.ok) throw new Error('not started');
     await w.finish(theirs.searchRunId);
     const one = (await (await get('/search?limit=2')).json()) as SearchListPage;

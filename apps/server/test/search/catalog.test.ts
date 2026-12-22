@@ -29,7 +29,7 @@ describe('the Catalog in the pipeline (S§5.3)', () => {
     w.reads.set(READ_FAILS, [{ fail: 'network' }]);
     const catalog = w.catalog();
     const svc = w.build({ catalog });
-    const started = svc.start({ input: 'crew sock' });
+    const started = svc.start({ input: 'crew sock', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     return started.searchRunId;
@@ -102,7 +102,7 @@ describe('the Catalog in the pipeline (S§5.3)', () => {
   it('states the Catalog switched off when no source is configured', async () => {
     w = new World();
     const svc = w.build({ catalog: null });
-    const started = svc.start({ input: 'crew sock' });
+    const started = svc.start({ input: 'crew sock', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const coverage = w.run(started.searchRunId)?.coverage as { sources: Record<string, unknown>[] };

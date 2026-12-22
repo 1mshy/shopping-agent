@@ -16,7 +16,7 @@ describe('a condition word in a title, through a search', () => {
 
   async function search(input: string) {
     w.webAnswers.set(input, { outcome: { hits: hits('searxng:duckduckgo', RENEWED, NEW) } });
-    const started = w.build().start({ input });
+    const started = w.build().start({ input, origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const stored = w.run(started.searchRunId)?.result as StoredResult;
@@ -57,7 +57,7 @@ describe('a condition word in a title, through a search', () => {
     const bare = 'https://shop-a.example.ca/refurbished/42';
     w.webAnswers.set('Sony WH-1000XM5', { outcome: { hits: hits('searxng:duckduckgo', bare) } });
     w.reads.set(bare, [{ read: { title: null, condition: 'unknown' } }]);
-    const started = w.build().start({ input: bare });
+    const started = w.build().start({ input: bare, origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const stored = w.run(started.searchRunId)?.result as StoredResult;
