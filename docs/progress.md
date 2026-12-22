@@ -26,6 +26,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **Checked:** two independent reviews, the second on the head that merged; with "hi" as the only message its own sequences through the real loop changed no watch row and started 3 searches and 5 proposals at most. 8,130 tests on the head. **Not checked: a real model's use of the tools; any live search through them.**
 - **Open, as units:** a proposal made before the person edits the watch overwrites that edit when confirmed; the query filter and the search disagree on invisible characters (P2-8a-f1); the search's own planner is not held to the plain-text rule (P2-F7).
 
+### 2026-12-22 · A condition word in a title keeps a row from headlining a search for new (P2-C1, PR 92, merged `a7828cd`)
+
+- **Why:** a refurbished unit from a store whose page states no condition headlined a search for new twice (2026-12-16 in a browser; 2026-12-22 in the eval's smoke run, CA$199.99 against CA$499.99).
+- **Decided by the orchestrator under the owner's word of 2026-12-07; the fifth handoff had left the choice to the owner, so it is flagged for overruling.** S§5.5 "Title signal": a pure function reads one of four classes from a listing's title (`refurbished`, `open_box`, `used`, `for_parts`; English and German; `new` is never read). **The title never changes the row's condition**, which stays the page's; the class is a separate field on the row. When the page states `new` or nothing and the title has a word, the row's home group is `used` and it cannot headline unless that class is asked. A signal only restricts. An unstated condition with no such word may still headline, as before.
+- **Measured:** with no signal on any listing a result equals the previous code's (the reviewer's 40,000 random inputs: 0 differences). No live search was run on it.
+- **Known holes, in P2-C1-f1:** the asked text can switch the signal off; the stored title is read where the run's fresh title is at hand; a signalled row still vouches for others in the outlier rule; the word lists miss common wording (32 of the reviewer's 40 hard titles). Over-readings, the safe side: a clock's "Second Hand", "Storage Bin for Parts", "Battery for refurbished MacBook Pro". Not touched, for the owner: a page that states schema.org `UsedCondition` is stored as `unknown` and can headline a search for new.
+- The corpus gains the area `title-condition` (93 cases).
+
 ### 2026-12-22 · The gold search set and the live search eval runner (P2-9a, PR 90, merged `c7e9cb5`)
 
 - **The set, `evals/gold/sets/search-v1`:** matcher-v1's products in CA, US and DE: 58 products (three items listed twice in matcher-v1 are one product each here), 39 dev and 19 held-out with matcher-v1's sides unchanged; 351 and 171 searches at three trials. The query is brand, model and the must-haves that are a measure, by one written rule. **The owner has not ruled on its definitions; they are listed at the end of its README.**
