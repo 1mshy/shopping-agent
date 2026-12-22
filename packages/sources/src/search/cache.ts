@@ -1,12 +1,14 @@
 // The 24-hour web-search cache (S§5.3; migration 0010 `search_query_cache`): one entry per
-// provider, normalised query (normalise.ts) and market. Only an answer with hits is written (an
-// empty answer from free engines is too often a quiet failure to keep for a day). An entry is used
-// while it is younger than 24 hours, never from its 24th hour on, and `purgeExpired` deletes it.
+// provider, normalised query (normalise.ts) with the engines the provider is configured with
+// (cacheQueryKey), and market. Only an answer with hits is written (an empty answer from free
+// engines is too often a quiet failure to keep for a day). An entry is used while it is younger
+// than 24 hours, never from its 24th hour on, and `purgeExpired` deletes it.
 // Nothing schedules the purge yet: the unit that wires the server's jobs (P2-6a) is to call
 // `purgeSearchCache` (sqlite.ts) on a schedule, hourly or at least daily; an expired entry is never
 // used meanwhile, so a late purge only costs disk. A hit is cleaned again when it is read
 // (search.ts), and an entry with no valid hit left is a miss. In memory here; SQLite in sqlite.ts.
 
+import { createHash } from 'node:crypto';
 import { PROVIDER_ID } from './types.ts';
 
 /** An entry is used while younger than this. */
@@ -14,10 +16,24 @@ export const SEARCH_CACHE_TTL_MS = 86_400_000;
 
 export interface CacheKey {
   readonly provider: string;
-  /** The normalised query. */
+  /** The normalised query, with the provider's engine list (cacheQueryKey). */
   readonly queryKey: string;
   readonly country: string;
   readonly language: string;
+}
+
+/**
+ * The `queryKey` of a provider's entry: the normalised query and, on a second line, a digest of the
+ * engines the provider is configured with, so an answer is not used after that list changes. The
+ * order of the list does not count, and the engines one call asked (those with a token) never do. A
+ * provider that is its own one engine (Tavily, Exa) has no list: its key is the query. A normalised
+ * query holds no line break, so the two parts cannot be confused; the digest keeps the key inside
+ * the table's 512 characters whatever the list.
+ */
+export function cacheQueryKey(query: string, provider: string, engines: readonly string[]): string {
+  if (engines.length === 1 && engines[0] === provider) return query;
+  const list = JSON.stringify([...engines].sort());
+  return `${query}\n${createHash('sha256').update(list).digest('hex').slice(0, 16)}`;
 }
 
 /** One stored hit; `engine` is the provider's own engine name. */
