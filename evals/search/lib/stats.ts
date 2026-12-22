@@ -17,13 +17,40 @@ export function median(values: readonly number[]): number | null {
   return ((sorted[sorted.length / 2 - 1] as number) + high) / 2;
 }
 
-const Z = 1.96;
-/** The lower limit of Wilson's 95% interval for a share seen in `n` labels; 0 for none. */
-export function wilsonLower(share: number, n: number): number {
-  if (n === 0) return 0;
-  const z2 = Z ** 2;
-  const spread = Z * Math.sqrt((share * (1 - share)) / n + z2 / (4 * n ** 2));
-  return (share + z2 / (2 * n) - spread) / (1 + z2 / n);
+/**
+ * The exact one-sided 97.5% lower limit for a simple random sample without replacement: the least
+ * number of right units among `units` for which a sample of `n` holds at least `right` of them with
+ * a probability above 0.025. Integers throughout, so nothing is rounded.
+ */
+export function lowerLimit(units: number, n: number, right: number): number {
+  const choose = (a: number, b: number): bigint => {
+    let out = 1n;
+    for (let i = 1; i <= b; i++) out = (out * BigInt(a - b + i)) / BigInt(i);
+    return out;
+  };
+  const samples = choose(units, n);
+  /** With `k` right units in the run: whether the samples with at least `right` are over 1 in 40. */
+  const likely = (k: number): boolean => {
+    const wrong = units - k;
+    let i = Math.max(right, n - wrong);
+    if (i > Math.min(n, k)) return false;
+    let term = choose(k, i) * choose(wrong, n - i);
+    let sum = 0n;
+    for (; i <= Math.min(n, k); i++) {
+      sum += term;
+      term = (term * BigInt((k - i) * (n - i))) / BigInt((i + 1) * (wrong - n + i + 1));
+    }
+    return sum * 40n > samples;
+  };
+  // More right units make a sample with many right ones likelier, so the least is found by halves.
+  let low = right;
+  let high = units - (n - right);
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (likely(middle)) high = middle;
+    else low = middle + 1;
+  }
+  return low;
 }
 
 export const tally = (items: readonly string[]): Record<string, number> => {

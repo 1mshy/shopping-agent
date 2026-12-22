@@ -11,9 +11,11 @@ import { type Entries, type Entry, parseEntries, RECORD_VERSION, Unrecordable } 
 import { formatReport } from './report.ts';
 import {
   buildReview,
+  DEFAULT_SAMPLES,
   hasLabels,
   rescoreReview,
   type Sample,
+  type SampleSizes,
   SearchReviewFile,
   sampleOf,
 } from './review.ts';
@@ -22,7 +24,7 @@ import { loadSearchSet } from './set.ts';
 
 export const OUT_DIR = join(import.meta.dirname, '../../out/search');
 /** Bumped when the shape changes; the graders refuse any other. */
-export const MANIFEST_VERSION = 3;
+export const MANIFEST_VERSION = 4;
 
 /** What must not change inside one run id: records of two setups are not one sample. */
 export const Manifest = z.strictObject({
@@ -41,7 +43,8 @@ export const Manifest = z.strictObject({
   matcherVersion: z.string(),
   webSearch: z.boolean(),
   engineWait: z.boolean(),
-  paceMs: z.int().nonnegative(),
+  /** One for each invocation that ran: it may change from one to the next. */
+  paceMs: z.array(z.int().nonnegative()).min(1),
   keepQueryCache: z.boolean(),
   cancelAfterMs: z.number().nullable(),
   allowDirty: z.boolean(),
@@ -69,20 +72,23 @@ export function readManifest(dir: string): Manifest | null {
 /** The settings two invocations of one run id differ in. */
 export const changedSetup = (was: Manifest, now: Manifest): string[] =>
   (Object.keys(now) as (keyof Manifest)[]).filter(
-    (k) => k !== 'createdAt' && !isDeepStrictEqual(was[k], now[k]),
+    (k) => k !== 'createdAt' && k !== 'paceMs' && !isDeepStrictEqual(was[k], now[k]),
   );
 
-/** Whether the run id is new here. Throws when it was started with another setup. */
-export function checkSetup(dir: string, now: Manifest): 'new' | 'same' {
+/**
+ * The manifest to write when an invocation starts: `now`, or the one that is there with the new pace
+ * added. Throws when the run id was started with another setup.
+ */
+export function checkSetup(dir: string, now: Manifest): Manifest {
   const was = readManifest(dir);
-  if (was === null) return 'new';
+  if (was === null) return now;
   const changed = changedSetup(was, now);
-  if (changed.length === 0) return 'same';
+  if (changed.length === 0) return { ...was, paceMs: [...was.paceMs, ...now.paceMs] };
   throw new UsageError(
     `run ${now.runId} was started with another ${changed.join(', ')}: use a new --run id`,
   );
 }
-/** Binds the run id to its setup: written once, when nothing can refuse the start any more. */
+/** Binds the run id to its setup: written only when nothing can refuse the start any more. */
 export const writeManifest = (dir: string, manifest: Manifest, key: string | null): void =>
   writeChecked(join(dir, 'manifest.json'), pretty(manifest), key);
 
@@ -185,55 +191,90 @@ function* reviewFiles(dir: string): Generator<string, never> {
   for (let n = 2; ; n++) yield join(dir, `review-current-${n}.json`);
 }
 
+/** A review file of the run, or why it cannot be used. */
+function tryReview(
+  file: string,
+  runId: string,
+): { readonly review: SearchReviewFile | null; readonly problem: string | null } {
+  try {
+    const review = readReview(file);
+    if (review.id === runId) return { review, problem: null };
+    return { review: null, problem: `${file} is of run ${review.id}, not ${runId}` };
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    return { review: null, problem: error.message };
+  }
+}
+
 /**
  * The review file of the sample as it stands: the one labelled for it, else the first that is
- * missing or holds no label, written anew. No file with a label in it is overwritten.
+ * missing or holds no label, written anew. No file with a label in it, and none that cannot be
+ * read, is overwritten.
  */
-function currentReview(dir: string, sample: Sample, key: string | null): string {
+function currentReview(
+  dir: string,
+  sample: Sample,
+  key: string | null,
+): { readonly file: string; readonly labelled: boolean } {
   let free: string | null = null;
   for (const file of reviewFiles(dir)) {
     const there = existsSync(file);
-    const review = there ? readReview(file) : null;
+    const review = there ? tryReview(file, sample.runId).review : null;
     if (review !== null && hasLabels(review)) {
-      if (review.fingerprint === sample.fingerprint) return file;
-    } else {
+      if (review.fingerprint === sample.fingerprint) return { file, labelled: true };
+    } else if (!there || review !== null) {
       free ??= file;
     }
     if (!there) break;
   }
   if (free === null) throw new Error('no free review file');
   writeChecked(free, pretty(buildReview(sample)), key);
-  return free;
+  return { file: free, labelled: false };
 }
 
 /**
  * Grades a run's folder and writes report.json, report.txt and the review file of the run as it
- * stands (`currentReview`). `labels`: a labelled file of this run other than review.json.
+ * stands (`currentReview`). `labels`: a labelled file of this run other than review.json. `samples`:
+ * the sizes of a new sample; a labelled file is always graded by the sizes it was drawn with. A
+ * review file that cannot be used withholds the figures that need labels and nothing else.
  */
 export function writeReport(
   dir: string,
-  options: { readonly labels?: string | null; readonly key?: string | null } = {},
-): { readonly text: string; readonly outdated: boolean } {
+  options: {
+    readonly labels?: string | null;
+    readonly key?: string | null;
+    readonly samples?: Partial<SampleSizes>;
+  } = {},
+): { readonly text: string; readonly refused: boolean } {
   const key = options.key ?? null;
   const manifest = readManifest(dir);
   if (manifest === null) throw new UsageError(`no run in ${dir}`);
+  const { runId } = manifest;
   const set = loadSearchSet();
   const entries = readEntries(dir);
   const grades = grade(entries, manifest, set.queries);
-  const sample = sampleOf(entries, set.queries);
   const own = join(dir, 'review.json');
+  const load = () => {
+    const file = options.labels ?? (existsSync(own) ? own : null);
+    return file === null
+      ? { file, review: null, problem: null }
+      : { file, ...tryReview(file, runId) };
+  };
+  const sizes = { ...DEFAULT_SAMPLES, ...load().review?.samples, ...options.samples };
+  const sample = sampleOf(entries, set.queries, sizes);
   const current = sample === null ? null : currentReview(dir, sample, key);
-  const file = options.labels ?? (existsSync(own) ? own : null);
-  const review = file === null ? null : readReview(file);
-  if (review !== null && review.id !== manifest.runId) {
-    throw new UsageError(`the review file is of run ${review.id}, not ${manifest.runId}`);
-  }
-  const labelled = rescoreReview(review, sample);
-  const outdated = review !== null && review.fingerprint !== sample?.fingerprint;
+  // Read only now: an unlabelled review.json was just made again.
+  const { file, review, problem } = load();
+  const graded = review === null ? sample : sampleOf(entries, set.queries, review.samples);
+  const labelled = rescoreReview(review, graded, problem);
+  const outdated = review !== null && review.fingerprint !== graded?.fingerprint;
+  const elsewhere =
+    current !== null && current.file !== file && (review !== null || current.labelled);
   const remarks = [
-    ...(outdated && current !== null
+    ...(outdated ? [`The labels in ${file} belong to an earlier state of the run.`] : []),
+    ...(elsewhere
       ? [
-          `The labels in ${file} belong to an earlier state of the run; the current sample is in ${current}: label it, then run node evals/search/report.ts ${manifest.runId} --labels ${current}`,
+          `The current sample is in ${current.file}${current.labelled ? ', which already holds labels' : ': label it'}. Grade it with node evals/search/report.ts ${runId} --labels ${current.file}`,
         ]
       : []),
     ...(key === null
@@ -243,5 +284,5 @@ export function writeReport(
   const text = formatReport(manifest, plan(set, manifest).length, grades, labelled, remarks);
   writeChecked(join(dir, 'report.json'), pretty({ manifest, ...grades, labelled }), key);
   writeChecked(join(dir, 'report.txt'), `${text}\n`, key);
-  return { text, outdated };
+  return { text, refused: outdated || problem !== null };
 }

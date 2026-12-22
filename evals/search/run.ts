@@ -66,7 +66,7 @@ const manifestOf = (options: Options, head: string | null): Manifest =>
     matcherVersion: MATCHER_VERSION,
     webSearch: options.webSearch,
     engineWait: options.engineWait,
-    paceMs: options.paceMs,
+    paceMs: [options.paceMs],
     keepQueryCache: options.keepQueryCache,
     cancelAfterMs: options.cancelAfterMs,
     allowDirty: options.allowDirty,
@@ -131,8 +131,7 @@ async function main(): Promise<void> {
     const heldOut = options.split === 'held_out';
     if (heldOut) refuse(heldOutProblem(readHeldOut(), options.run, options.heldOutAgain));
     mkdirSync(dir, { recursive: true });
-    const manifest = manifestOf(options, head);
-    const fresh = checkSetup(dir, manifest) === 'new';
+    const manifest = checkSetup(dir, manifestOf(options, head));
     const { entries, partial } = resumeEntries(dir, key);
     if (partial) {
       console.info('the last line was half-written: moved to searches.jsonl.partial, and going on');
@@ -153,7 +152,7 @@ async function main(): Promise<void> {
       });
       try {
         // Only now: a start refused for an unread price must not bind the run id to its setup.
-        if (fresh) writeManifest(dir, manifest, key);
+        writeManifest(dir, manifest, key);
         for (const cost of live.probeCosts) guard.book(cost, PROBE_RESERVE_NANOS);
         let started = 0;
         for (const p of todo) {
@@ -197,7 +196,7 @@ async function main(): Promise<void> {
         live.close();
       }
     }
-    console.info(writeReport(dir, { key }).text);
+    console.info(writeReport(dir, { key, samples: options.samples }).text);
   } finally {
     rmSync(lock, { force: true });
   }

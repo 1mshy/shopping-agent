@@ -7,16 +7,12 @@ const number = (value: number) => String(Number(value.toPrecision(6)));
 export function describeFigure(f: Figure): string {
   const target = f.target === undefined ? '' : `; gate ${f.target}`;
   const note = f.note ? ` [${f.note}]` : '';
+  const tiers = (f.tiers ?? []).map((t) => `\n      ${t.tier}: ${t.right} right, ${t.wrong} wrong`);
+  const table =
+    tiers.length === 0 ? '' : `\n    labelled, by who decided the row (no gate)${tiers.join('')}`;
   if (f.estimate !== undefined) {
-    const { value, lowerBound, rows, unlabelled, parts } = f.estimate;
-    const share =
-      value === null ? `not measured for ${unlabelled} of ${rows} rows` : `${number(value)}`;
-    const on = f.target === undefined ? '' : `${target}, read on the lower bound`;
-    const lines = parts.map(
-      (p) =>
-        `\n    ${p.name}: ${p.right} right of ${p.labelled} labelled offers, standing for ${p.rows} of the ${rows} rows`,
-    );
-    return `${f.name}: estimate ${share}, lower bound ${number(lowerBound)} (n = ${f.n} ${f.of}${on})${note}${lines.join('')}`;
+    const { share, limit, units } = f.estimate;
+    return `${f.name}: estimate ${number(share)}, lower limit ${number(limit / units)} (${limit} of ${units}) (n = ${f.n} labelled of ${units} ${f.of}${target}, read on the lower limit)${note}${table}`;
   }
   if (f.value === null && f.why !== undefined) {
     return `${f.name}: not measured (${f.why}${target})${note}`;
@@ -27,7 +23,7 @@ export function describeFigure(f: Figure): string {
       : typeof f.value === 'string'
         ? f.value
         : `${number(f.value)} ${f.unit}`;
-  return `${f.name}: ${value} (n = ${f.n} ${f.of}${target})${note}`;
+  return `${f.name}: ${value} (n = ${f.n} ${f.of}${target})${note}${table}`;
 }
 
 export function describeAssertion(a: Assertion): string {
@@ -48,7 +44,7 @@ function setupLines(m: Manifest): string[] {
   return [
     `  --split ${m.split === 'dev' ? 'dev' : 'heldout'} --products ${m.products?.join(',') ?? '(all)'} --markets ${m.markets.join(',')} --trials ${m.trials}`,
     `  ${m.model === null ? '--rules-only (no model step)' : `--model ${m.model}`}`,
-    `  ${flag('--no-web-search', !m.webSearch, 'web search on')}; ${flag('--no-engine-wait', !m.engineWait, 'waits for the engine buckets')}; --pace-ms ${m.paceMs}; ${flag('--keep-query-cache', m.keepQueryCache, 'fresh query cache for every search')}; ${m.cancelAfterMs === null ? 'no search cancelled' : `--cancel-after-ms ${m.cancelAfterMs}`}`,
+    `  ${flag('--no-web-search', !m.webSearch, 'web search on')}; ${flag('--no-engine-wait', !m.engineWait, 'waits for the engine buckets')}; --pace-ms ${m.paceMs.join(', ')} (one an invocation); ${flag('--keep-query-cache', m.keepQueryCache, 'fresh query cache for every search')}; ${m.cancelAfterMs === null ? 'no search cancelled' : `--cancel-after-ms ${m.cancelAfterMs}`}`,
     ...(m.allowDirty ? ['  --allow-dirty: the commit does not say what ran'] : []),
     ...(m.allowUnknownCost
       ? ['  --allow-unknown-cost: the money cap may not have been enforced']

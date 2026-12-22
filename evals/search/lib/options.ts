@@ -5,6 +5,7 @@ import { worstCaseCost } from '@agentic-dasher/llm';
 import type { EndpointPrices } from '@agentic-dasher/shared';
 import { GoldId } from '../../gold/lib/formats.ts';
 import { LIMITS } from './graders.ts';
+import type { SampleSize, SampleSizes } from './review.ts';
 import { MARKETS, type SearchQuery, type SearchSet } from './set.ts';
 
 export const USAGE = `usage: node [--env-file=<.env>] evals/search/run.ts --run <id> (--model <id> | --rules-only) [options]
@@ -15,6 +16,9 @@ export const USAGE = `usage: node [--env-file=<.env>] evals/search/run.ts --run 
   --cap-usd <n>            model spend cap of this invocation, default 1.00
   --max-searches <n>       searches this invocation may start, default 30
   --pace-ms <n>            pause between two searches, default 5000 (searches never overlap)
+  --identity-sample <n|all>  listings to label for identity precision
+  --price-sample <n|all>   offers to label for price correctness
+                           (default for both: the review file's own, else 50)
   --keep-query-cache       carry the 24 h web-search cache from one search to the next
   --no-engine-wait         do not wait for the search engines' token buckets to refill
   --no-web-search          run without SEARXNG_URL
@@ -36,6 +40,8 @@ export interface Options {
   readonly capNanos: number;
   readonly maxSearches: number;
   readonly paceMs: number;
+  /** Only the sizes that were given. */
+  readonly samples: Partial<SampleSizes>;
   readonly keepQueryCache: boolean;
   readonly engineWait: boolean;
   readonly webSearch: boolean;
@@ -64,6 +70,19 @@ function whole(name: string, text: string, min: number): number {
   return value;
 }
 
+/** The sizes given of the two label samples; one not given is left out. */
+export function parseSamples(
+  identity: string | undefined,
+  price: string | undefined,
+): Partial<SampleSizes> {
+  const size = (name: string, text: string): SampleSize =>
+    text === 'all' ? 'all' : whole(name, text, 1);
+  return {
+    ...(identity === undefined ? {} : { identity: size('identity-sample', identity) }),
+    ...(price === undefined ? {} : { price: size('price-sample', price) }),
+  };
+}
+
 export function parseOptions(argv: readonly string[]): Options {
   let values: Record<string, string | boolean | undefined>;
   try {
@@ -81,6 +100,8 @@ export function parseOptions(argv: readonly string[]): Options {
         'cap-usd': { type: 'string', default: '1.00' },
         'max-searches': { type: 'string', default: '30' },
         'pace-ms': { type: 'string', default: '5000' },
+        'identity-sample': { type: 'string' },
+        'price-sample': { type: 'string' },
         'keep-query-cache': { type: 'boolean' },
         'no-engine-wait': { type: 'boolean' },
         'no-web-search': { type: 'boolean' },
@@ -133,6 +154,7 @@ export function parseOptions(argv: readonly string[]): Options {
     capNanos: Math.floor(cap * 1e9),
     maxSearches: whole('max-searches', text('max-searches') as string, 1),
     paceMs: whole('pace-ms', text('pace-ms') as string, 0),
+    samples: parseSamples(text('identity-sample'), text('price-sample')),
     keepQueryCache: on('keep-query-cache'),
     engineWait: !on('no-engine-wait'),
     webSearch: !on('no-web-search'),

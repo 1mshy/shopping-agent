@@ -31,23 +31,12 @@ const GRACE_MS = ADAPTER_GRACE_MS;
 /** In place of a time: the percentile's rank falls on a search that did not complete. */
 export const DID_NOT_COMPLETE = 'did not complete';
 
-/**
- * A share estimated from a sample. It is never a figure's `value`: what it says is its lower bound.
- * A row is what the gate counts (an offer, or an occurrence of one).
- */
+/** A share estimated from a sample. It is never a figure's `value`: a gate is read on the limit. */
 export interface Estimate {
-  /** Null when some rows of the run have no label to stand for them. */
-  readonly value: number | null;
-  readonly lowerBound: number;
-  readonly rows: number;
-  readonly unlabelled: number;
-  /** By combination of strata: the offers labelled and right, and the rows they stand for. */
-  readonly parts: readonly {
-    readonly name: string;
-    readonly right: number;
-    readonly labelled: number;
-    readonly rows: number;
-  }[];
+  readonly share: number;
+  /** The exact lower limit (`lowerLimit`): right units among the run's `units`. */
+  readonly limit: number;
+  readonly units: number;
 }
 export interface Figure {
   readonly name: string;
@@ -58,6 +47,12 @@ export interface Figure {
   /** Null when it is not measured (n is 0), or when all there is is an `estimate`. */
   readonly value: number | typeof DID_NOT_COMPLETE | null;
   readonly estimate?: Estimate;
+  /** Labelled units by who decided the row: descriptive. One decided by two is under both. */
+  readonly tiers?: readonly {
+    readonly tier: string;
+    readonly right: number;
+    readonly wrong: number;
+  }[];
   /** The S§6 gate, where the figure is one. */
   readonly target?: string;
   readonly note?: string;
@@ -327,38 +322,32 @@ export function repeatAgreement(
   trials: number,
   broken: readonly Unrecordable[] = [],
 ): Figure[] {
-  const groups = [...byQuery(records.filter(completed)).values()]
-    .filter((g) => g.length >= trials)
-    .map((g) => g.slice(0, trials));
-  const same = (keys: readonly (string | null)[]) => (new Set(keys).size === 1 ? 1 : 0);
-  const heads = groups.map((g) => g.map(headlineKey)).filter((k) => k.some((x) => x !== null));
-  const sets = groups
-    .map((g) => g.map((r) => [...verifiedStores(r)].sort().join(' ')))
-    .filter((k) => k.some((x) => x !== ''));
-  const pairs = new Set([...records, ...broken].map((r) => r.queryId)).size;
-  const short = pairs - groups.length;
-  const partial = `${short} pairs without ${trials} completed trials`;
+  const recorded = byQuery(records);
+  const pairs = [...new Set([...recorded.keys(), ...broken.map((b) => b.queryId)])].map((id) => {
+    const group = recorded.get(id) ?? [];
+    const failed = broken.some((b) => b.queryId === id) || !group.every(completed);
+    return { group, failed };
+  });
+  const failed = pairs.filter((p) => p.failed);
+  const whole = pairs.filter((p) => !p.failed && p.group.length >= trials);
+  const open = pairs.length - failed.length - whole.length;
+  /** 1 or 0 for each pair; one whose trials all show nothing is left out. */
+  const agreement = (name: string, thing: string, says: (r: SearchRecord) => string | null) => {
+    const kept = whole.map((p) => p.group.map(says)).filter((keys) => keys.some((k) => k !== null));
+    const values = [...failed.map(() => 0), ...kept.map((k) => (new Set(k).size === 1 ? 1 : 0))];
+    const note = `${failed.length} pairs with a trial that did not complete count as disagreements; ${whole.length - kept.length} pairs with no ${thing} in any trial and ${open} whose ${trials} trials are not all recorded are not in n`;
+    const of = '(product, market) pairs';
+    return figure(name, 'share', of, trials < 2 ? [] : values, share, { note });
+  };
   return [
-    figure(
-      'repeat_headline_agreement',
-      'share',
-      '(product, market) pairs with a headline in some trial',
-      trials < 2 ? [] : heads.map(same),
-      share,
-      {
-        target: '>= 0.95',
-        note: `${groups.length - heads.length} pairs with no headline in any trial and ${partial} are not in n`,
-      },
-    ),
-    figure(
+    {
+      ...agreement('repeat_headline_agreement', 'headline', headlineKey),
+      target: '>= 0.95',
+    },
+    agreement(
       'repeat_exact_stores_agreement',
-      'share',
-      '(product, market) pairs with an exact store in some trial',
-      trials < 2 ? [] : sets.map(same),
-      share,
-      {
-        note: `${groups.length - sets.length} pairs with no exact store in any trial and ${partial} are not in n`,
-      },
+      'exact store',
+      (r) => [...verifiedStores(r)].sort().join(' ') || null,
     ),
   ];
 }
