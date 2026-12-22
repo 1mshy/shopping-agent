@@ -5,6 +5,7 @@ import {
   GONE_REASONS,
   READ_FAILURE_CAUSES,
   REFERENCE_KINDS,
+  STORE_READ_STATES,
   TRUST_TIERS,
   WATCH_LISTING_ROLES,
   WATCH_LOOKUP_ERRORS,
@@ -51,6 +52,7 @@ describe('every code the watch page shows has words (M1)', () => {
     ['trust tiers', TRUST_TIERS, t.trustTier],
     ['gone reasons', GONE_REASONS, t.goneReason],
     ['deal verdicts', DEAL_VERDICTS, t.verdictLabel],
+    ['store read states', STORE_READ_STATES, t.search.readState],
     // packages/core prices/verdict.ts UnjudgedReason (core is not a dependency of the web app).
     [
       'unjudged reasons',

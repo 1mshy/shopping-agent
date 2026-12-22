@@ -407,6 +407,7 @@ export const t = {
       no_price: 'no price on the page',
       walled: 'stopped by a bot check',
       cut: 'cut off by the time limit or a cancel',
+      failed: 'the page could not be fetched',
     } as Record<string, string>,
     foundTitle: 'Found so far (not ranked yet)',
     groupTitle: {

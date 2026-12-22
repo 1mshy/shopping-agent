@@ -25,6 +25,11 @@
 // after ranking, the S§5.4 chip (`clarifyChip`) is a `clarify` block before the coverage block,
 // and its decision is kept in the stored result; a ready intent (a refined search) skips stage 1.
 //
+// P2-F7: the record says what gave nothing. A read whose request gave no page ends `failed` with a
+// reason (`failureOf`), never `no_price`, which is a page that was read; the reasons of a store's
+// reads are in its entry too. A model step that was due and gave no answer is in `modelSteps`: `cut`
+// when the run was cut by then (a step the cut left no time to start included), else `failed`.
+//
 // Catalog-derived, as this module reads the term (S§5.3): any value taken from a Catalog answer
 // (a lead's title, seller, identifiers, options, price hint, links, attribution, id). The line in
 // code: a lead gives the pipeline its `readUrl` (attribution already off) and that URL's host, in
@@ -73,9 +78,13 @@ import {
   type ClarifyRecord,
   type CoverageRecord,
   type CoverageSource,
+  type FetchOutcome,
+  type LostStep,
   MATCH_RELATIONS,
   type MatchRelation,
   SearchIntent,
+  STORE_READ_FAILURES,
+  type StoreReadFailure,
   StreamBlock,
   type SummarySegment,
 } from '@agentic-dasher/shared';
@@ -202,6 +211,8 @@ interface HostState {
   asked: number;
   answered: boolean;
   failed: boolean;
+  /** Why reads here gave no page, each reason once. */
+  readonly failures: Set<StoreReadFailure>;
 }
 
 /**
@@ -214,6 +225,14 @@ function titleSignal(read: string | null, stored: string, url: string): TitleCon
     t === null || t.trim() === url ? null : titleConditionOf(t),
   );
   return TITLE_CONDITIONS.find((c) => classes.includes(c)) ?? null;
+}
+
+/** Why a read gave no page, from the fetch behind it; null: the reader itself threw. */
+function failureOf(fetch: Exclude<FetchOutcome, { kind: 'wall' }> | null): StoreReadFailure {
+  if (fetch === null) return 'reader_error';
+  if (fetch.kind === 'network_error' && fetch.code === TIMEOUT_CODE) return 'timed_out';
+  // Answered, with nothing in it to read.
+  return fetch.kind === 'ok' ? 'empty' : fetch.kind;
 }
 
 function pageOfRead(read: ListingRead): PageFacts {
@@ -315,7 +334,15 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
   const hostOf = (host: string, storeId: number | null): HostState => {
     let h = hosts.get(host);
     if (h === undefined) {
-      h = { storeId, inFlight: 0, searching: false, asked: 0, answered: false, failed: false };
+      h = {
+        storeId,
+        inFlight: 0,
+        searching: false,
+        asked: 0,
+        answered: false,
+        failed: false,
+        failures: new Set(),
+      };
       hosts.set(host, h);
     } else if (h.storeId === null) h.storeId = storeId;
     return h;
@@ -419,17 +446,17 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       }
     }
     const fetchFailure = result?.kind === 'failed' ? result.fetch : null;
-    const wall = fetchFailure?.kind === 'wall' ? fetchFailure : null;
     // The page answered (an observation, or no usable price), or the read failed.
     const answered = result !== null && (result.kind === 'read' || result.fetch === null);
     if (answered) h.answered = true;
     else h.failed = true;
+    const wall = fetchFailure?.kind === 'wall' ? fetchFailure : null;
+    const failure = answered || fetchFailure?.kind === 'wall' ? null : failureOf(fetchFailure);
+    if (failure !== null) h.failures.add(failure);
     if (h.storeId === null && saved !== null) h.storeId = saved.storeId;
     const at = sourceOf(e.host);
     if (wall !== null) feed({ type: 'source_walled', source: at });
-    if (fetchFailure?.kind === 'network_error' && fetchFailure.code === TIMEOUT_CODE) {
-      feed({ type: 'source_timed_out', source: at });
-    }
+    if (failure === 'timed_out') feed({ type: 'source_timed_out', source: at });
     const o = saved?.observation;
     const verified = o !== undefined && o.sticker !== null && o.currency !== 'unknown';
     e.saved = saved;
@@ -440,8 +467,9 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         {
           op: 'replace',
           path: '/state',
-          value: verified ? 'priced' : wall ? 'walled' : 'no_price',
+          value: verified ? 'priced' : wall ? 'walled' : failure ? 'failed' : 'no_price',
         },
+        ...(failure === null ? [] : [{ op: 'add' as const, path: '/failure', value: failure }]),
         { op: 'replace', path: '/storeId', value: saved?.storeId ?? hints.storeId },
         { op: 'replace', path: '/observationId', value: verified ? (o?.id ?? null) : null },
         {
@@ -510,6 +538,24 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     }
   }
 
+  const lostSteps: LostStep[] = [];
+  /** A model step that was due and gave no answer: cut when the run is by now, else failed. */
+  const lost = (step: LostStep['step']) =>
+    lostSteps.push({ step, ended: cutNow() ? 'cut' : 'failed' });
+
+  /** The record as it stands: its sources, why reads at a store failed, and the steps lost. */
+  function recordNow(): CoverageRecord {
+    const { sources } = finalCoverage(coverageRecord(state), deps.catalog !== null);
+    return {
+      sources: sources.map((s) => {
+        const failures = s.kind === 'store' ? hosts.get(s.host)?.failures : undefined;
+        if (s.kind !== 'store' || !failures?.size) return s;
+        return { ...s, readFailures: STORE_READ_FAILURES.filter((f) => failures.has(f)) };
+      }),
+      ...(lostSteps.length > 0 ? { modelSteps: lostSteps } : {}),
+    };
+  }
+
   let intent: SearchIntent | null = null;
   try {
     return await stages();
@@ -523,7 +569,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     return {
       status: 'failed',
       intent,
-      coverage: finalCoverage(coverageRecord(state), deps.catalog !== null),
+      coverage: recordNow(),
       result: {
         kind: 'failed',
         code: 'crashed',
@@ -585,6 +631,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
           log({ level: 'warn', event: 'interpret_failed', searchRunId, error: errorName(error) });
         }
       }
+      if (interpret !== undefined && intent === null) lost('interpret');
       if (intent === null) {
         intent = typedIntent(text, market, gtin);
         query = text;
@@ -941,6 +988,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     let rulesOnly = true;
     const judge = models.judge;
     const undecided = read.filter((e) => verdicts.get(e.saved.listingId)?.relation === 'unknown');
+    let judged = false;
     if (judge !== undefined && reason === null && undecided.length > 0) {
       try {
         const answer = await deadline.race(
@@ -972,11 +1020,13 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
               if (decidedBy === 'model') rulesOnly = false;
             }
           }
+          judged = true;
         }
       } catch (error) {
         log({ level: 'warn', event: 'judge_failed', searchRunId, error: errorName(error) });
       }
     }
+    if (judge !== undefined && undecided.length > 0 && !judged) lost('judge');
 
     // Stage 6: rank and group in code (packages/core rankResult).
     const listings = new Map<number, RankListing>();
@@ -1016,6 +1066,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       });
     }
     const summarise = models.summarise;
+    let summarised = false;
     if (summarise !== undefined && deadline.cut() === null) {
       try {
         const segments = await deadline.race(
@@ -1028,11 +1079,13 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         };
         if (StreamBlock.safeParse(block).success && valuesOfResult(block.segments, result)) {
           events.block(block);
+          summarised = true;
         }
       } catch (error) {
         log({ level: 'warn', event: 'summarise_failed', searchRunId, error: errorName(error) });
       }
     }
+    if (summarise !== undefined && !summarised) lost('summary');
     const clarify = clarifyRecord(
       clarifyChip({
         intent: planned,
@@ -1048,7 +1101,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       const { ask: _, ...chip } = clarify;
       events.block({ type: 'clarify', ...chip });
     }
-    const coverage = finalCoverage(coverageRecord(state), deps.catalog !== null);
+    const coverage = recordNow();
     events.block({ type: 'coverage', coverage });
     // The final status, from the deadline's state now, after the judge and the summary: a cancel
     // at any moment before this ends the run cancelled (and the service's end, up to its write).

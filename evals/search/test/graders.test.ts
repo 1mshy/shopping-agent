@@ -619,7 +619,7 @@ describe('coverage honesty', () => {
           },
         }),
       ]).violations;
-    for (const state of ['walled', 'cut', 'reading']) {
+    for (const state of ['walled', 'cut', 'reading', 'failed']) {
       expect(graded(state)).toEqual([
         `example-p001.ca#1: store:a.example is completed, but a read of it ended ${state}`,
       ]);

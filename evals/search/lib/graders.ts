@@ -565,8 +565,8 @@ export function sourceState(s: Source): string {
 /** A web search that never reported stands in the record as this one engine (S§5.6). */
 const UNREPORTED_WEB = 'web_search:web-search';
 
-/** A store read's last states that are no answer; `reading` never ended. Other failures have none. */
-const NO_ANSWER: ReadonlySet<string> = new Set(['walled', 'cut', 'reading']);
+/** A store read's last states that are no answer; `reading` never ended. */
+const NO_ANSWER: ReadonlySet<string> = new Set(['walled', 'cut', 'reading', 'failed']);
 
 export function coverage(records: readonly SearchRecord[]): Assertion {
   let n = 0;
@@ -598,7 +598,7 @@ export function coverage(records: readonly SearchRecord[]): Assertion {
     n,
     of: 'sources enabled or read, over searches',
     violations,
-    note: "listed, and no store completed whose read ended walled or cut; any other failed read (timed out, a network error) ends `no_price` in the search's log, as a page with no price does, so none of those can be checked against the record",
+    note: 'listed, and no store completed whose read ended walled, cut or failed (timed out, a network error, an HTTP error, a refusal); a search recorded before P2-F7 has `no_price` for a failed read, as for a page with no price, so none of those can be checked there',
   };
 }
 
