@@ -20,7 +20,7 @@ describe('titleConditionOf: the words (T1, T2)', () => {
         }
       }
     }
-    expect(n).toBe(3 * 54);
+    expect(n).toBe(3 * 69);
   });
 
   it('never reads new', () => {
@@ -41,6 +41,8 @@ describe('titleConditionOf: the words (T1, T2)', () => {
     ]) {
       expect(read(`${title} ${NAME}`), title).toBeNull();
     }
+    // The English word, not "usagé" without its accent.
+    expect(read('Low Water Usage Acme')).toBeNull();
     expect(read('Openboxes Acme')).toBeNull();
     expect(read('Reopen Box Acme')).toBeNull();
   });
@@ -50,12 +52,27 @@ describe('titleConditionOf: the words (T1, T2)', () => {
     expect(read('Acme ｕｓｅｄ')).toBe('used');
     expect(read('Acme Open\u2011Box')).toBe('open_box');
     expect(read('Acme Open\u00a0 Box')).toBe('open_box');
-    // En dash, em dash, minus sign.
-    for (const dash of ['\u2013', '\u2014', '\u2212']) {
-      expect(read(`Acme Open${dash}Box`), dash).toBe('open_box');
-      expect(read(`Acme un${dash}used`), dash).toBeNull();
-      expect(read(`Acme not${dash}refurbished`), dash).toBeNull();
+  });
+
+  it('takes every dash inside a phrase, and only a hyphen or a minus after a negation or prefix', () => {
+    for (const hyphen of ['-', '\u2010', '\u2011', '\u2212']) {
+      expect(read(`Acme Open${hyphen}Box`), hyphen).toBe('open_box');
+      for (const before of ['un', 're', 'not', 'be']) {
+        expect(read(`Acme ${before}${hyphen}used`), before + hyphen).toBeNull();
+      }
     }
+    // Figure dash, en dash, em dash, horizontal bar: punctuation there, not a join.
+    for (const dash of ['\u2012', '\u2013', '\u2014', '\u2015']) {
+      expect(read(`Acme Open${dash}Box`), dash).toBe('open_box');
+      for (const before of ['un', 're', 'not', 'be']) {
+        expect(read(`Acme ${before}${dash}used`), before + dash).toBe('used');
+      }
+    }
+    expect(read('New? No\u2014Refurbished')).toBe('refurbished');
+    expect(read('Warranty: Non\u2014used')).toBe('used');
+    expect(read('Bosch RE\u2013Used Drill')).toBe('used');
+    expect(read('Pre\u2014Owned Acme')).toBe('used');
+    expect(read('Acme Non\u2014Working')).toBe('for_parts');
   });
 
   it('reads through characters that show nothing, and an apostrophe of either kind', () => {
@@ -64,8 +81,34 @@ describe('titleConditionOf: the words (T1, T2)', () => {
     }
     // An emoji's variation selector stands between it and the word.
     expect(read('\u267b\ufe0fRefurbished Acme')).toBe('refurbished');
-    expect(read("Acme d'occasion")).toBe('used');
-    expect(read('Acme d\u2019occasion')).toBe('used');
+    for (const quote of ["'", '\u2018', '\u2019']) {
+      expect(read(`Acme d${quote}occasion`), quote).toBe('used');
+    }
+  });
+
+  it('and takes one that shows nothing for a space too, whichever reading has a word', () => {
+    expect(read('Sony WH-1000XM5\u200bRefurbished')).toBe('refurbished');
+    expect(read('Used\u200cGood')).toBe('used');
+    expect(read('Refurbished\u00adGrade A')).toBe('refurbished');
+    expect(read('Pre-Owned\u200b128GB')).toBe('used');
+    expect(read('Refur\u00adbished iPhone')).toBe('refurbished');
+    expect(read('Open\u200bBox Acme')).toBe('open_box');
+    expect(read('Acme not\u200brefurbished')).toBeNull();
+    // Both readings have one: the usual order decides.
+    expect(read('Refur\u00adbished Acme\u200bused')).toBe('used');
+  });
+
+  it('takes a mark or a footnote number for no part of the word it follows', () => {
+    for (const mark of ['\u2122', '\u2120', '\u00ae', '\u00b9', '\u00b2', '\u2074', '\u2460']) {
+      expect(read(`Acme (Certified Refurbished${mark})`), mark).toBe('refurbished');
+      expect(read(`Acme Refurbished${mark}`), mark).toBe('refurbished');
+      expect(read(`Renewed${mark} Acme`), mark).toBe('refurbished');
+      // It joins nothing, so it cannot make a phrase or a denial.
+      expect(read(`Acme Open${mark}Box`), mark).toBeNull();
+      expect(read(`Acme No${mark} Used`), mark).toBe('used');
+    }
+    expect(read('ＵＳＥＤ Acme')).toBe('used');
+    expect(read('Acme ２nd hand')).toBe('used');
   });
 
   it('folds the dotted capital I, composed or not', () => {
@@ -212,6 +255,12 @@ describe('titleConditionOf: cost', () => {
       '<',
       '𝐮',
       '\u200b',
+      'not\u200b',
+      'open\u00ad',
+      '\u2122',
+      '\u00b9',
+      '\u2014',
+      'not\u2014',
       'scratch ',
       'spares or ',
       'İ',

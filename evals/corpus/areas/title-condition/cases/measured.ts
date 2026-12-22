@@ -1,5 +1,7 @@
-// The words the review of PR 92 found missing (P2-C1-f1): a title each should catch, a look-alike it
-// should not, and where the rule and a shopper disagree. Answers were written before the code.
+// The words the reviews of PR 92 and PR 95 found missing (P2-C1-f1): a title each should catch, a
+// look-alike it should not, and where the rule and a shopper disagree. Answers were written before
+// the code. The four `over-usage-`, `miss-preloved` and `miss-reconditionnee` cases keep their ids
+// from when the list read them the other way.
 import type { TitleConditionCase } from '../contract.ts';
 
 const hits: readonly TitleConditionCase[] = [
@@ -87,6 +89,48 @@ const hits: readonly TitleConditionCase[] = [
   { id: 'word-for-spares', title: 'PS4 Slim for spares', expected: 'for_parts' },
   { id: 'word-en-dash', title: 'Dell U2720Q Open–Box', expected: 'open_box' },
   { id: 'word-soft-hyphen', title: 'Dell U2720Q Refur\u00adbished', expected: 'refurbished' },
+  // The words and spellings the review of PR 95 found missing.
+  { id: 'word-opened-box', title: 'Ninja Foodi AF101 (Opened Box)', expected: 'open_box' },
+  { id: 'word-ex-demo', title: 'Ex-Demo Trek Domane AL 2', expected: 'open_box' },
+  { id: 'word-scratch-n-dent', title: 'GE Dishwasher Scratch N Dent', expected: 'open_box' },
+  { id: 'word-retour-client', title: 'Aspirateur Dyson V11 - Retour client', expected: 'open_box' },
+  { id: 'word-ausstellungsgeraet', title: 'Siemens EQ.6 Ausstellungsgerät', expected: 'open_box' },
+  { id: 'word-vorfuehrmodell', title: 'Vorführmodell: LG OLED55C3', expected: 'open_box' },
+  { id: 'word-ruecklaeufer', title: 'Bosch PSB 750 Rückläufer', expected: 'open_box' },
+  { id: 'word-zweite-hand', title: 'Kinderwagen Bugaboo Fox, zweite Hand', expected: 'used' },
+  { id: 'word-usagee', title: 'Guitare Fender usagée', expected: 'used' },
+  { id: 'word-usagee-no-accent', title: 'GUITARE FENDER USAGEE', expected: 'used' },
+  {
+    id: 'word-reconditionnee-no-accent',
+    title: 'CONSOLE PS5 RECONDITIONNEE',
+    expected: 'refurbished',
+  },
+  {
+    id: 'word-spares-and-repairs',
+    title: 'Henry Hoover Spares and Repairs',
+    expected: 'for_parts',
+  },
+  { id: 'word-spares-ampersand-repairs', title: 'PS4 Pro Spares & Repairs', expected: 'for_parts' },
+  { id: 'word-parts-only', title: 'Toshiba Satellite C55 Parts Only', expected: 'for_parts' },
+  { id: 'word-em-dash', title: 'Pre—Owned Omega Seamaster', expected: 'used' },
+  { id: 'dash-after-no', title: 'New? No—Refurbished iPad 9', expected: 'refurbished' },
+  { id: 'dash-after-non', title: 'Canon EF 85mm Warranty: Non—used', expected: 'used' },
+  { id: 'dash-after-re', title: 'Bosch RE–Used Drill', expected: 'used' },
+  {
+    id: 'zero-width-space-before',
+    title: 'Sony WH-1000XM5\u200bRefurbished',
+    expected: 'refurbished',
+  },
+  { id: 'zero-width-joiner-after', title: 'Nikon D750 Used\u200cGood', expected: 'used' },
+  { id: 'soft-hyphen-after', title: 'iPhone 12 Refurbished\u00adGrade A', expected: 'refurbished' },
+  { id: 'zero-width-space-after', title: 'iPhone 11 Pre-Owned\u200b128GB', expected: 'used' },
+  {
+    id: 'trade-mark-in-brackets',
+    title: 'Sony WH-1000XM5 (Certified Refurbished™)',
+    expected: 'refurbished',
+  },
+  { id: 'trade-mark-after', title: 'Renewed™ Apple Watch SE', expected: 'refurbished' },
+  { id: 'footnote-after', title: 'Dell XPS 13 Refurbished¹', expected: 'refurbished' },
 ];
 
 const lookAlikes: readonly TitleConditionCase[] = [
@@ -116,6 +160,17 @@ const lookAlikes: readonly TitleConditionCase[] = [
   { id: 'like-usages', title: 'Dictionnaire des usages du monde', expected: null },
   { id: 'like-occasion', title: 'Occasion Cards Assorted 24-Pack', expected: null },
   { id: 'like-faultless', title: 'Faultless Starch Spray 567 g', expected: null },
+  { id: 'like-usage-english', title: 'Smart Plug with Energy Usage Monitor', expected: null },
+  { id: 'like-opened', title: 'Easy Opened Boxes Label Roll', expected: null },
+  { id: 'like-ex-demon', title: 'Ex-Demon Hunter Novel', expected: null },
+  { id: 'like-ruecklauf', title: 'Rücklaufventil 1/2 Zoll', expected: null },
+  { id: 'like-ausstellungsgestell', title: 'Ausstellungsgestell Metall', expected: null },
+  { id: 'like-vorfuehrmodelle', title: 'Katalog Vorführmodellbau', expected: null },
+  { id: 'like-zweite-handtasche', title: 'Zweite Handtasche gratis', expected: null },
+  { id: 'like-retour-clientele', title: 'Livre Le retour clientèle', expected: null },
+  { id: 'like-parts-onlyfit', title: 'OnlyParts Brake Pads', expected: null },
+  { id: 'like-scratch-n-sniff', title: 'Scratch N Sniff Stickers', expected: null },
+  { id: 'like-not-refurbished-hidden', title: 'Dell XPS 13 not\u200brefurbished', expected: null },
   { id: 'like-spares-box', title: 'Spares Box for Watch Screws', expected: null },
 ];
 
@@ -132,17 +187,25 @@ const disagreements: readonly TitleConditionCase[] = [
     expected: 'used',
     shopper: { answer: null, why: 'the brand New Balance follows "like"' },
   },
+  { id: 'over-usage-english', title: 'Low Water Usage Shower Head', expected: null },
+  { id: 'over-usage-heavy', title: 'Heavy Usage Moving Boxes 10-Pack', expected: null },
   {
-    id: 'over-usage-english',
-    title: 'Low Water Usage Shower Head',
-    expected: 'used',
-    shopper: { answer: null, why: '"usage" is also usagé without its accent' },
+    id: 'miss-usage-no-accent',
+    title: 'VELO ELECTRIQUE USAGE',
+    expected: null,
+    shopper: { answer: 'used', why: 'without its accent it is the English word' },
   },
   {
-    id: 'over-usage-heavy',
-    title: 'Heavy Usage Moving Boxes 10-Pack',
-    expected: 'used',
-    shopper: { answer: null, why: '"usage" is also usagé without its accent' },
+    id: 'over-parts-only-sign',
+    title: 'Genuine Parts Only Metal Garage Sign',
+    expected: 'for_parts',
+    shopper: { answer: null, why: 'what the sign says' },
+  },
+  {
+    id: 'over-retour-client-label',
+    title: 'Étiquettes Retour Client x100',
+    expected: 'open_box',
+    shopper: { answer: null, why: 'labels for returns' },
   },
   {
     id: 'over-aussteller-badge',
@@ -234,17 +297,25 @@ const disagreements: readonly TitleConditionCase[] = [
     expected: null,
     shopper: { answer: 'for_parts', why: 'left out on purpose' },
   },
+  { id: 'miss-preloved', title: 'Preloved Gucci Marmont Bag', expected: 'used' },
+  { id: 'miss-reconditionnee', title: 'Console PS5 reconditionnée', expected: 'refurbished' },
   {
-    id: 'miss-preloved',
-    title: 'Preloved Gucci Marmont Bag',
+    id: 'miss-occasion',
+    title: 'Vélo Decathlon Btwin occasion',
     expected: null,
-    shopper: { answer: 'used', why: 'only "pre-loved" and "pre loved" are listed' },
+    shopper: { answer: 'used', why: 'left out on purpose: "occasion" is an ordinary word' },
   },
   {
-    id: 'miss-reconditionnee',
-    title: 'Console PS5 reconditionnée',
+    id: 'miss-aufbereitet',
+    title: 'Thermomix TM31 aufbereitet',
     expected: null,
-    shopper: { answer: 'refurbished', why: 'a French ending' },
+    shopper: { answer: 'refurbished', why: 'left out on purpose' },
+  },
+  {
+    id: 'miss-parts-slash-repair',
+    title: 'iPhone 11 64GB Parts/Repair',
+    expected: null,
+    shopper: { answer: 'for_parts', why: 'left out on purpose' },
   },
   {
     id: 'miss-vorfuehrgeraet-ue',
