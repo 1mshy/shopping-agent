@@ -1,12 +1,14 @@
 import type { FetchOutcome } from '@agentic-dasher/shared';
 import { asArray, asString, getPath, type JsonValue, parseJson } from '../platform/json.ts';
 import type { Market, ReaderContext } from '../read/contract.ts';
+import { titleText } from '../read/title.ts';
 
 /** Unverified search results carry identity evidence. Prices are obtained by the reader ladder. */
 export interface DirectoryCandidate {
   url: string;
   storeHost: string;
   marketPrefix: string;
+  /** From a platform's search, cleaned as its reader does: verdicts are kept by title (S§5.4). */
   title: string;
   gtin: string | null;
   mpn: string | null;
@@ -66,7 +68,7 @@ export async function searchShopify(
   if (products === null) return { kind: 'invalid_response' };
   const candidates: DirectoryCandidate[] = [];
   for (const product of products.slice(0, 10)) {
-    const title = asString(getPath(product, 'title'))?.trim();
+    const title = titleText(asString(getPath(product, 'title')))?.trim();
     const raw = asString(getPath(product, 'url'));
     const url = raw && URL.parse(raw, origin);
     if (!title || !url || url.origin !== origin || url.username || url.password) continue;
@@ -102,7 +104,7 @@ export async function searchWoo(
   if (rows === null) return { kind: 'invalid_response' };
   const candidates: DirectoryCandidate[] = [];
   for (const row of rows.slice(0, 10)) {
-    const title = asString(getPath(row, 'name'))?.trim();
+    const title = titleText(asString(getPath(row, 'name')))?.trim();
     const raw = asString(getPath(row, 'permalink'));
     const url = raw && URL.parse(raw, origin);
     if (
@@ -152,7 +154,7 @@ export async function searchMagento(
   if (rows === null) return { kind: 'invalid_response' };
   const candidates: DirectoryCandidate[] = [];
   for (const row of rows.slice(0, 10)) {
-    const title = asString(getPath(row, 'name'))?.trim();
+    const title = titleText(asString(getPath(row, 'name')))?.trim();
     const rewrites = asArray(getPath(row, 'url_rewrites')) ?? [];
     if (!title) continue;
     for (const rewrite of rewrites) {

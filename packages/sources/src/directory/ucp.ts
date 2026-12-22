@@ -16,6 +16,7 @@ import {
   parseJson,
 } from '../platform/json.ts';
 import type { ReaderContext } from '../read/contract.ts';
+import { titleText } from '../read/title.ts';
 import type { DirectoryCandidate, StoreSearch, StoreSearchResult } from './search.ts';
 
 function parsed(text: string): JsonValue | null {
@@ -71,7 +72,7 @@ function candidates(products: readonly JsonValue[], input: StoreSearch): Directo
   const found = new Map<string, DirectoryCandidate>();
   const storeHost = new URL(input.origin).hostname;
   for (const product of products.slice(0, STORE_CATALOG_LIMIT)) {
-    const title = asString(getPath(product, 'title'))?.trim();
+    const title = titleText(asString(getPath(product, 'title')))?.trim();
     if (!title) continue;
     const variants = asArray(getPath(product, 'variants'));
     const productUrl = asString(getPath(product, 'url'));
