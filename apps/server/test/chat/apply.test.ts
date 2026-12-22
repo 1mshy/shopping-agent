@@ -4,7 +4,9 @@ import { schema } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WatchProposal } from '../../src/chat/proposals.ts';
-import { A, B, Chat, urlOf } from './harness.ts';
+import { checkListing } from '../../src/sweep/index.ts';
+import { noNetwork, readOf } from '../sweep/harness.ts';
+import { A, B, CA, Chat, urlOf } from './harness.ts';
 
 let chat: Chat;
 beforeEach(() => {
@@ -28,8 +30,11 @@ const updating = (
   watchId,
   paused: null,
   targetPrice: { change: 'keep' },
+  // A new watch with the default rule.
+  before: { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false },
   ...patch,
 });
+const held = { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false };
 const everything = () =>
   JSON.stringify([
     chat.watchRows(),
@@ -69,6 +74,7 @@ describe('a confirmed create_watch', () => {
     expect(applied).toMatchObject({
       ok: true,
       created: true,
+      targetPriceStored: true,
       watch: { id: row?.id, status: 'active', lookup: { state: 'done' } },
     });
     expect(chat.watches.get(A, row?.id as number).listings).toMatchObject([
@@ -80,6 +86,8 @@ describe('a confirmed create_watch', () => {
 
   it('with no target stores the default drop rule', async () => {
     const applied = await chat.apply(creating(await chat.found()));
+    // There was no target to store.
+    expect(applied).toMatchObject({ ok: true, targetPriceStored: null });
     expect(applied.ok && applied.watch.rules).toMatchObject({
       targetPrice: null,
       dropBasisPoints: 500,
@@ -92,7 +100,7 @@ describe('a confirmed create_watch', () => {
     const lookup = vi.spyOn(chat.watches, 'runLookup');
     const again = await chat.apply(proposal);
     expect(lookup).not.toHaveBeenCalled();
-    expect(again).toMatchObject({ ok: true, created: false });
+    expect(again).toMatchObject({ ok: true, created: false, targetPriceStored: false });
     expect(again.ok && first.ok && again.watch.id === first.watch.id).toBe(true);
     expect(chat.watchRows()).toHaveLength(1);
   });
@@ -103,6 +111,12 @@ describe('a confirmed create_watch', () => {
     if (!applied.ok) throw new Error('not applied');
     chat.watches.setListingRole(A, applied.watch.id, id, 'exclude');
     await refused(creating(id), 'listing_not_watchable');
+  });
+
+  it('refuses while a watch at that address has not looked its listing up', async () => {
+    const id = await chat.found();
+    chat.watches.create(A, { input: urlOf('shop') });
+    await refused(creating(id), 'watch_lookup_pending');
   });
 
   it('makes a new watch once the earlier one was deleted', async () => {
@@ -163,17 +177,25 @@ describe('a confirmed update_watch', () => {
   it('pauses, resumes, sets and clears the target through the service’s update', async () => {
     const { id } = await watched();
     const calls = vi.spyOn(chat.watches, 'update');
-    await chat.apply(updating(id, { paused: true }));
-    await chat.apply(updating(id, { paused: false }));
+    const paused = await chat.apply(updating(id, { paused: true }));
+    expect(paused).toMatchObject({ ok: true, targetPriceStored: null });
+    await chat.apply(updating(id, { paused: false, before: { ...held, paused: true } }));
     const set = await chat.apply(
       updating(id, { targetPrice: { change: 'set', price: CAD(80_000) } }),
     );
     expect(set).toMatchObject({
       ok: true,
       created: false,
+      targetPriceStored: true,
       watch: { status: 'active', rules: { targetPrice: CAD(80_000) } },
     });
-    const cleared = await chat.apply(updating(id, { targetPrice: { change: 'clear' } }));
+    const cleared = await chat.apply(
+      updating(id, {
+        targetPrice: { change: 'clear' },
+        before: { ...held, targetPrice: CAD(80_000) },
+      }),
+    );
+    expect(cleared).toMatchObject({ targetPriceStored: null });
     expect(cleared.ok && cleared.watch.rules.targetPrice).toBeNull();
     expect(calls.mock.calls).toEqual([
       [A, id, { paused: true }],
@@ -202,6 +224,85 @@ describe('a confirmed update_watch', () => {
     await refused(target, 'currency_mismatch');
     setCurrency(listing, 'unknown');
     await refused(target, 'no_currency_yet');
+  });
+});
+
+describe('a watch changed since the proposal', () => {
+  /** A watch, and the proposal the tool itself makes for it. */
+  async function proposed(args: Record<string, unknown>, userMessages: string[] = []) {
+    const listing = await chat.found();
+    const watch = await chat.apply(creating(listing));
+    if (!watch.ok) throw new Error('not applied');
+    const { id } = watch.watch;
+    const propose = async (more: Record<string, unknown> = {}) => {
+      const none = { status: 'keep', target_price: 'keep', target_price_minor: null };
+      const all = { watch_id: id, ...none, ...args, ...more };
+      const { json } = await chat.call('update_watch', all, { userMessages });
+      expect(json.status).toBe('awaiting_confirmation');
+      return chat.proposals.all.at(-1) as WatchProposal;
+    };
+    return { id, listing, propose };
+  }
+
+  it('a clear does not wipe a target the person set meanwhile', async () => {
+    const { id, propose } = await proposed({ target_price: 'clear' });
+    const proposal = await propose();
+    chat.watches.update(A, id, { targetPrice: CAD(65_000) });
+    await refused(proposal, 'watch_changed');
+    expect(chat.watches.get(A, id).watch.rules.targetPrice).toEqual(CAD(65_000));
+  });
+
+  it('a check by the sweep in between is no change', async () => {
+    const { id, listing, propose } = await proposed({ status: 'pause' });
+    const proposal = await propose();
+    chat.world.clock.ms += 60_000;
+    const read = readOf({ title: 'Widget Pro', sticker: 9_100 });
+    await checkListing(
+      {
+        db: chat.db,
+        fetcher: noNetwork,
+        now: chat.world.clock.now,
+        market: () => CA,
+        readListing: async () => ({ kind: 'read', read, methods: [], candidates: read.candidates }),
+        endpointReaders: [],
+        logger: () => {},
+      },
+      listing,
+      { force: true },
+    );
+    // The sweep did write: the watch took its currency from the read.
+    expect(chat.watches.get(A, id).watch.currency).toBe('CAD');
+    expect(await chat.apply(proposal)).toMatchObject({ ok: true, watch: { status: 'paused' } });
+  });
+
+  it('a pause the person made themselves is a change', async () => {
+    const { id, propose } = await proposed({ status: 'pause' });
+    const proposal = await propose();
+    chat.watches.update(A, id, { paused: true });
+    await refused(proposal, 'watch_changed');
+  });
+
+  it('so is another drop rule, restock rule or target currency', async () => {
+    const set = { target_price: 'set', target_price_minor: 90_000 };
+    const { id, propose } = await proposed(set, ['make it 900']);
+    let proposal = await propose();
+    chat.watches.update(A, id, { dropBasisPoints: 1_000 });
+    await refused(proposal, 'watch_changed');
+    proposal = await propose();
+    chat.watches.update(A, id, { restock: true });
+    await refused(proposal, 'watch_changed');
+    chat.watches.update(A, id, { targetPrice: CAD(65_000) });
+    proposal = await propose();
+    chat.watches.update(A, id, { targetPrice: { amountMinor: 65_000, currency: 'USD' } });
+    await refused(proposal, 'watch_changed');
+  });
+
+  it('nothing changed: it applies', async () => {
+    const { propose } = await proposed({ status: 'pause', target_price: 'clear' });
+    expect(await chat.apply(await propose())).toMatchObject({
+      ok: true,
+      watch: { status: 'paused' },
+    });
   });
 });
 

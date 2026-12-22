@@ -96,6 +96,22 @@ describe('create_watch', () => {
     expect((await create(id, null, { profileId: B })).json.proposal_id).toBe(1);
   });
 
+  it('answers a watch there that has not looked its listing up yet with a code of its own', async () => {
+    const id = await chat.found();
+    const watch = chat.watches.create(A, { input: urlOf('shop') }).watch.id;
+    const { json } = await create(id);
+    expect(json.code).toBe('watch_lookup_pending');
+    expect(json.hint).toContain('try again');
+    expect(json.hint).not.toContain('variant');
+    expect(chat.proposals.all).toEqual([]);
+    await chat.watches.runLookup(watch);
+    expect((await create(id)).json.already_watched).toBe(true);
+    // A listing the person excluded is not waiting for a lookup, though one is queued again.
+    chat.watches.setListingRole(A, watch, id, 'exclude');
+    chat.db.orm.update(schema.watch).set({ lookupState: 'queued' }).run();
+    expect((await create(id)).json.code).toBe('listing_not_watchable');
+  });
+
   it('refuses a listing whose watch was switched to another variant: never already_watched', async () => {
     const id = await chat.found();
     const watch = await watched();
@@ -252,7 +268,8 @@ describe('update_watch', () => {
         { status: 'active', target_price: null, drop_basis_points: 500 },
       ].map((w) => ({ watch_id: id, restock_alert: false, ...w })),
     );
-    const base = { kind: 'update_watch', profileId: A, watchId: id };
+    const held = { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false };
+    const base = { kind: 'update_watch', profileId: A, watchId: id, before: held };
     const price = { amountMinor: 80_000, currency: 'CAD' };
     expect(chat.proposals.all).toEqual([
       { ...base, paused: true, targetPrice: { change: 'keep' } },
@@ -262,6 +279,26 @@ describe('update_watch', () => {
     ]);
     expect(write).not.toHaveBeenCalled();
     expect(JSON.stringify(chat.watchRows())).toBe(before);
+  });
+
+  it('shows a clear as it would be stored, and carries what the watch held', async () => {
+    const id = await watched();
+    const price = { amountMinor: 65_000, currency: 'CAD' } as const;
+    chat.watches.update(A, id, { targetPrice: price, dropBasisPoints: null, restock: true });
+    const cleared = await update(id, { status: 'pause', target_price: 'clear' });
+    expect(cleared.json.would_store).toEqual({
+      watch_id: id,
+      status: 'paused',
+      target_price: null,
+      drop_basis_points: null,
+      restock_alert: true,
+    });
+    expect(chat.proposals.all[0]).toMatchObject({
+      before: { paused: false, targetPrice: price, dropBasisPoints: null, restock: true },
+    });
+    // Kept when the proposal does not touch it.
+    const kept = await update(id, { status: 'pause' });
+    expect(kept.json.would_store.target_price).toEqual({ amount_minor: 65_000, currency: 'CAD' });
   });
 
   it('refuses another profile’s watch with the bytes of one that never existed', async () => {

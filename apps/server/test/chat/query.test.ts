@@ -13,6 +13,13 @@ describe('isPlainQuery', () => {
     'AC/DC shirt',
     'a 1.5TB drive... cheap',
     'S.T.A.L.K.E.R 2',
+    '5.1 soundbar',
+    '1/4 in hex driver',
+    'AC/DC adapter',
+    'v2.0 firmware cable',
+    'No.7 serum',
+    'firmware 1.2.3.4',
+    'resistor 1.2.3.400/x',
   ])('takes %s', (query) => {
     expect(isPlainQuery(query, [])).toBe(true);
   });
@@ -35,7 +42,24 @@ describe('isPlainQuery', () => {
     'widget 商店.中国',
     // Look-alike and invisible characters.
     'widget site：evil',
-    'widget si\u200bte\u200b:evil',
+    'widget si\u200bte:evil',
+    // The search turns an invisible character into a space, so the engine would get a bare host.
+    'widget evil.example\u200b1',
+    'widget 1\u200bevil.example',
+    'evil。example',
+    'widget evil｡example',
+    'shop.xn--p1ai',
+    'widget SHOP.XN--P1AI',
+    '1.2.3.4/x',
+    'widget 1.2.3.4:8080/x',
+    // Accepted false refusals.
+    'St.Ives',
+    'will.i.am speaker',
+    'Vol.II',
+    'node.js',
+    'Amazon.com gift card',
+    // Nothing left to search for.
+    '\u200b',
     'widget evil．example',
     'widget evil.example／x',
   ])('refuses %s when the person wrote nothing of it', (query) => {
@@ -48,6 +72,19 @@ describe('isPlainQuery', () => {
     expect(isPlainQuery('Sony XM5 bestbuy.ca', ['is it on bestbuy.com?'])).toBe(false);
     expect(isPlainQuery('Sony XM5 buy.ca', ['is it on bestbuy.ca?'])).toBe(false);
     expect(isPlainQuery('bestbuy.ca evil.example xm5', ['is it on bestbuy.ca?'])).toBe(false);
+  });
+
+  it('takes a dotted name once the person wrote it, in any width, case or full stop', () => {
+    const queries = ['St.Ives', 'will.i.am speaker', 'Vol.II', 'node.js', 'Amazon.com gift card'];
+    for (const q of [...queries, 'shop.xn--p1ai'])
+      expect(isPlainQuery(q, [`${q}, please`]), q).toBe(true);
+    expect(isPlainQuery('St.Ives', ['ＳＴ．ＩＶＥＳ'])).toBe(true);
+    expect(isPlainQuery('evil。example', ['is evil.example any good?'])).toBe(true);
+    expect(isPlainQuery('shop.xn--p1ai', ['shop.xn--p1acf'])).toBe(false);
+  });
+
+  it('refuses an address with a path even when the person wrote it', () => {
+    expect(isPlainQuery('1.2.3.4/x', ['1.2.3.4/x'])).toBe(false);
   });
 
   it('refuses a path, a link and an operator even when the person wrote them', () => {
