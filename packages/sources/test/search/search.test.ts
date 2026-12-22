@@ -1092,7 +1092,7 @@ describe('end to end on SearXNG and SQLite', () => {
     server = await scriptedServer(() => ({
       body: searxngBody(
         [{ url: 'https://pishop.ca/p/pi5', engine: 'duckduckgo' }],
-        [['brave', 'too many requests']],
+        [['yahoo', 'too many requests']],
       ),
     }));
     temp = tempDatabase();
@@ -1102,7 +1102,7 @@ describe('end to end on SearXNG and SQLite', () => {
     temp.dispose();
   });
 
-  it('answers, backs Brave off in the table and caches the answer across a restart', async () => {
+  it('answers, backs Yahoo off in the table and caches the answer across a restart', async () => {
     const db = temp.open();
     const web = createWebSearch({
       providers: [createSearxngProvider({ id: 'searxng', baseUrl: server.origin })],
@@ -1115,9 +1115,10 @@ describe('end to end on SearXNG and SQLite', () => {
     expect(outcome.status).toBe('answered');
     expect(outcome.engines.map((e) => [e.engine, e.status])).toEqual([
       ['searxng:duckduckgo', 'answered'],
-      ['searxng:brave', 'throttled'],
+      ['searxng:yahoo', 'throttled'],
+      ['searxng:bing', 'empty'],
     ]);
-    expect(server.seen[0]?.url.searchParams.get('engines')).toBe('duckduckgo,brave');
+    expect(server.seen[0]?.url.searchParams.get('engines')).toBe('duckduckgo,yahoo,bing');
 
     const reopened = temp.open();
     const again = createWebSearch({
@@ -1131,27 +1132,27 @@ describe('end to end on SearXNG and SQLite', () => {
     expect(cached.fromCache).toEqual({ fetchedAt: '2026-12-07T09:00:00.000Z' });
     expect(server.seen).toHaveLength(1);
     const other = await again.search('raspberry pi 4', MARKET, options());
-    expect(other.engines.find((e) => e.engine === 'searxng:brave')?.status).toBe('skipped_backoff');
-    expect(server.seen[1]?.url.searchParams.get('engines')).toBe('duckduckgo');
+    expect(other.engines.find((e) => e.engine === 'searxng:yahoo')?.status).toBe('skipped_backoff');
+    expect(server.seen[1]?.url.searchParams.get('engines')).toBe('duckduckgo,bing');
   });
 
   it('keeps a hit an asked engine also found when the instance answered from an engine with no token', async () => {
-    // An instance that ignores `engines=`: Brave is backing off and was not asked.
+    // An instance that ignores `engines=`: Yahoo is backing off and was not asked.
     server.script(() => ({
       body: searxngBody([
-        { url: 'https://s1.example/p/1', engine: 'brave', engines: ['brave', 'duckduckgo'] },
-        { url: 'https://s2.example/p/2', engine: 'brave', engines: ['brave', 'duckduckgo'] },
-        { url: 'https://s3.example/p/3', engine: 'duckduckgo', engines: ['duckduckgo', 'brave'] },
-        { url: 'https://s4.example/p/4', engine: 'brave' },
+        { url: 'https://s1.example/p/1', engine: 'yahoo', engines: ['yahoo', 'duckduckgo'] },
+        { url: 'https://s2.example/p/2', engine: 'yahoo', engines: ['yahoo', 'duckduckgo'] },
+        { url: 'https://s3.example/p/3', engine: 'duckduckgo', engines: ['duckduckgo', 'yahoo'] },
+        { url: 'https://s4.example/p/4', engine: 'yahoo' },
       ]),
     }));
     const buckets = memoryBucketStore();
-    backOffEngine(buckets, 'searxng:brave', T0 + 600_000, T0);
+    backOffEngine(buckets, 'searxng:yahoo', T0 + 600_000, T0);
     const web = createWebSearch(
       deps([createSearxngProvider({ id: 'searxng', baseUrl: server.origin })], { buckets }),
     );
     const outcome = await web.search('pi 5', MARKET, options());
-    expect(server.seen[0]?.url.searchParams.get('engines')).toBe('duckduckgo');
+    expect(server.seen[0]?.url.searchParams.get('engines')).toBe('duckduckgo,bing');
     expect(outcome.hits.map((h) => [h.url, h.engine])).toEqual([
       ['https://s1.example/p/1', 'searxng:duckduckgo'],
       ['https://s2.example/p/2', 'searxng:duckduckgo'],
@@ -1159,7 +1160,8 @@ describe('end to end on SearXNG and SQLite', () => {
     ]);
     expect(outcome.engines.map((e) => [e.engine, e.status, e.hits])).toEqual([
       ['searxng:duckduckgo', 'answered', 3],
-      ['searxng:brave', 'skipped_backoff', 0],
+      ['searxng:yahoo', 'skipped_backoff', 0],
+      ['searxng:bing', 'empty', 0],
     ]);
   });
 

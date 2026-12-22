@@ -254,12 +254,12 @@ describe('createSearxngProvider', () => {
 
   it('reports an engine the response names but that was not asked', async () => {
     server.script(() => ({
-      body: searxngBody([{ url: 'https://x.example/p', engine: 'bing' }]),
+      body: searxngBody([{ url: 'https://x.example/p', engine: 'mojeek' }]),
     }));
-    const answer = await provider().query(request({ engines: ['brave'] }));
+    const answer = await provider().query(request({ engines: ['yahoo'] }));
     expect(answer.engines).toEqual([
-      { engine: 'brave', status: 'empty', hits: 0 },
-      { engine: 'bing', status: 'answered', hits: 1 },
+      { engine: 'yahoo', status: 'empty', hits: 0 },
+      { engine: 'mojeek', status: 'answered', hits: 1 },
     ]);
   });
 
