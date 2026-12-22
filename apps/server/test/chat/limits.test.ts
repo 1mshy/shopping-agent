@@ -64,6 +64,12 @@ describe('one reply with many calls', () => {
         watchId,
         paused: true,
         targetPrice: { change: 'clear' },
+        before: {
+          paused: false,
+          targetPrice: { amountMinor: 5_000, currency: 'CAD' },
+          dropBasisPoints: null,
+          restock: false,
+        },
       })),
     );
     expect(JSON.stringify(chat.watchRows())).toBe(before);

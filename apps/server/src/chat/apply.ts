@@ -1,7 +1,7 @@
 // Applies a watch proposal a person confirmed (S§5.7 "Chat tools"): for the confirm route, never for a
 // tool. It writes through the functions the UI's routes call, and checks again at this moment what
 // may have changed since the proposal: whose rows they are, that the watch would follow this
-// listing, and the currency of the amount. The amount itself is not checked against the
+// listing or still holds what it held, and the currency of the amount. The amount itself is not checked against the
 // conversation again: the person confirmed the amount shown.
 import {
   CreateWatchBody,
@@ -10,7 +10,14 @@ import {
   UpdateWatchBody,
   type WatchView,
 } from '@agentic-dasher/shared';
-import { listingCurrency, WatchProposal, watchable, watchCurrency, watchOf } from './proposals.ts';
+import {
+  changedSince,
+  listingCurrency,
+  WatchProposal,
+  watchable,
+  watchCurrency,
+  watchOf,
+} from './proposals.ts';
 import type { ApplyServices } from './scope.ts';
 import {
   noCurrencyYet,
@@ -25,6 +32,11 @@ export type Applied =
       readonly ok: true;
       /** False when the listing was already watched (that watch is unchanged), and for an update. */
       readonly created: boolean;
+      /**
+       * Whether the proposal's target price is what was stored; false when the listing was already
+       * watched. Null when the proposal set none.
+       */
+      readonly targetPriceStored: boolean | null;
       readonly watch: WatchView;
     }
   | { readonly ok: false; readonly refusal: ToolRefused['refusal'] };
@@ -45,7 +57,7 @@ async function create(
   services: ApplyServices,
   proposal: Extract<WatchProposal, { kind: 'create_watch' }>,
   signal: AbortSignal,
-): Promise<{ created: boolean; watch: WatchView }> {
+): Promise<Extract<Applied, { ok: true }>> {
   const { stored, watches } = services;
   const { profileId, listingId, targetPrice } = proposal;
   const own = watchable(stored.listing(profileId, listingId));
@@ -61,25 +73,42 @@ async function create(
       services.onError?.(error, 'confirmed watch: lookup');
     }
   }
-  return { created, watch: watches.get(profileId, watch.id).watch };
+  return {
+    ok: true,
+    created,
+    targetPriceStored: targetPrice === null ? null : created,
+    watch: watches.get(profileId, watch.id).watch,
+  };
 }
 
 function update(
   { watches }: ApplyServices,
   proposal: Extract<WatchProposal, { kind: 'update_watch' }>,
-): WatchView {
+): Extract<Applied, { ok: true }> {
   const { profileId, watchId, paused, targetPrice: target } = proposal;
-  const before = watches.get(profileId, watchId);
-  // An archived watch is the service's to refuse, whatever the amount.
-  if (target.change === 'set' && before.watch.status !== 'archived') {
-    sameCurrency(target.price, watchCurrency(before));
+  const now = watches.get(profileId, watchId);
+  // An archived watch is the service's to refuse, whatever else changed.
+  if (now.watch.status !== 'archived') {
+    if (changedSince(proposal.before, now.watch)) {
+      throw new ToolRefused(
+        'watch_changed',
+        'a watch that was changed after this was proposed; nothing was stored',
+        'Show the person the watch as it is now, and ask whether they still want the change.',
+      );
+    }
+    if (target.change === 'set') sameCurrency(target.price, watchCurrency(now));
   }
   const input = UpdateWatchBody.parse({
     ...(paused === null ? {} : { paused }),
     ...(target.change === 'clear' ? { targetPrice: null } : {}),
     ...(target.change === 'set' ? { targetPrice: target.price } : {}),
   });
-  return watches.update(profileId, watchId, input);
+  return {
+    ok: true,
+    created: false,
+    targetPriceStored: target.change === 'set' ? true : null,
+    watch: watches.update(profileId, watchId, input),
+  };
 }
 
 /**
@@ -98,8 +127,7 @@ export async function applyProposal(
     if (p.profileId !== profileId) {
       throw p.kind === 'create_watch' ? noSuchListing() : noSuchWatch();
     }
-    if (p.kind === 'create_watch') return { ok: true, ...(await create(services, p, signal)) };
-    return { ok: true, created: false, watch: update(services, p) };
+    return p.kind === 'create_watch' ? await create(services, p, signal) : update(services, p);
   } catch (error) {
     const refusal = refusalOf(error);
     if (refusal === null) throw error;

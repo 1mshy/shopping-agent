@@ -1,7 +1,7 @@
 // What a chat run's tools work on (S§5.7 "Chat tools"). Code builds the scope from the session and
 // the stored conversation before the run; no tool takes any of it as an argument, so nothing a
 // model writes can change whose rows it reads or which market it searches. The tools hold no
-// database and no function that writes a watch: only reads, the search service and the proposals.
+// database and no function that writes a watch: only the functions of `ChatServices`.
 import type { Timers } from '../scheduler/time.ts';
 import type { SearchService } from '../search/types.ts';
 import type { UserMarketSetting, WatchService } from '../watches/service.ts';
@@ -38,7 +38,7 @@ export const newRunCounts = (): RunCounts => ({ searches: 0, proposals: 0 });
 export type ChatWatches = Pick<WatchService, 'list' | 'get'>;
 
 interface Shared {
-  /** The scoped lookups (`storedReads`). */
+  /** The lookups (`storedReads`): two within a profile, two by ids its own rows gave. */
   readonly stored: StoredReads;
   /** Hears an error the caller is told of only as a fixed sentence, or not at all. */
   readonly onError?: (error: unknown, context: string) => void;

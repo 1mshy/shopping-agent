@@ -3,7 +3,14 @@
 // carry titles stores wrote. So the tools check a request and propose it, a person confirms it on
 // screen, and only then does apply.ts write it. The checks both sides make are here.
 import { normaliseWatchInput } from '@agentic-dasher/core';
-import { Id, type MinorUnitCurrency, Money, type WatchDetail } from '@agentic-dasher/shared';
+import {
+  DropBasisPoints,
+  Id,
+  type MinorUnitCurrency,
+  Money,
+  type WatchDetail,
+  type WatchView,
+} from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { storefrontOf } from '../search/store.ts';
 import type { ChatWatches } from './scope.ts';
@@ -30,9 +37,38 @@ export const WatchProposal = z.discriminatedUnion('kind', [
       z.strictObject({ change: z.literal('clear') }),
       z.strictObject({ change: z.literal('set'), price: Money }),
     ]),
+    /** What the watch held when this was proposed: applied only while it still does. */
+    before: z.strictObject({
+      paused: z.boolean(),
+      targetPrice: Money.nullable(),
+      dropBasisPoints: DropBasisPoints.nullable(),
+      restock: z.boolean(),
+    }),
   }),
 ]);
 export type WatchProposal = z.infer<typeof WatchProposal>;
+export type WatchBefore = Extract<WatchProposal, { kind: 'update_watch' }>['before'];
+
+/**
+ * What a proposed update can change or its card shows. Nothing a sweep writes is in it, so a check
+ * in between never makes a proposal stale; only an edit does.
+ */
+export function heldBy({ status, rules }: WatchView): WatchBefore {
+  const { targetPrice, dropBasisPoints, restock } = rules;
+  return { paused: status === 'paused', targetPrice, dropBasisPoints, restock };
+}
+
+/** Whether the watch holds other values than when the change was proposed. */
+export function changedSince(before: WatchBefore, watch: WatchView): boolean {
+  const now = heldBy(watch);
+  return (
+    now.paused !== before.paused ||
+    now.targetPrice?.amountMinor !== before.targetPrice?.amountMinor ||
+    now.targetPrice?.currency !== before.targetPrice?.currency ||
+    now.dropBasisPoints !== before.dropBasisPoints ||
+    now.restock !== before.restock
+  );
+}
 
 /** Where a run's proposals wait for the person. */
 export interface ProposalStore {
@@ -77,6 +113,7 @@ export function watchable(own: OwnListing | null): OwnListing {
  * The profile's watch at the listing's address, when it tracks the listing; null when there is no
  * watch there. Refused when the watch there does not track it (the person switched its variant, or
  * excluded the listing): the watch service would answer with that watch as if it were this one's.
+ * A watch just saved, whose queued lookup has not linked the listing yet, says so instead.
  */
 export function watchOf(
   watches: ChatWatches,
@@ -88,6 +125,13 @@ export function watchOf(
   const detail = watches.get(profileId, there.id);
   const tracked = detail.listings.filter((l) => l.role === 'tracked');
   if (tracked.some((l) => l.listingId === id)) return detail;
+  if (there.lookup?.state === 'queued' && !detail.listings.some((l) => l.listingId === id)) {
+    throw new ToolRefused(
+      'watch_lookup_pending',
+      'a watch already saved at this address, whose listing has not been looked up yet',
+      'Say the watch is there and still being set up (a paused one waits until it is resumed), and to try again shortly.',
+    );
+  }
   throw notWatchable(
     tracked.length > 0
       ? 'a watch already at this address, which follows another listing'
