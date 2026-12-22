@@ -14,7 +14,7 @@ The live search eval (S§5.16, plan P2 workstream 9): it runs searches of the go
 
 ## Running it
 
-Node 26, from the repository root. The key is read from the environment and is never printed or written.
+Node 26, from the repository root. The key is read from the environment. It is never printed, and nothing under `evals/out/` is written when it holds the key, plain or in base64. While a run with a model goes on, a temporary folder readable by you alone, `dasher-search-eval-*` in the system's temporary directory (`$TMPDIR` on macOS, else `/tmp`), holds the key encrypted, with the key that opens it beside it, as an install does. The run deletes it at the end; after a hard kill, delete it yourself.
 
 ```sh
 docker compose -p dasher-eval -f docker/compose.yaml -f evals/search/compose.loopback.yaml \
@@ -33,18 +33,19 @@ node --env-file=.env evals/search/run.ts --run heldout-1 --model claude-haiku-5-
 docker compose -p dasher-eval down -v
 ```
 
-Run it again with the same `--run` id to go on where it stopped: recorded searches are skipped, and a changed setup is refused, another commit or local changes included: run a long pass from a checkout nobody edits. Ctrl-C stops after the search that is running. Run `node evals/search/run.ts` with no arguments for every option.
+Run it again with the same `--run` id to go on where it stopped. Recorded searches are skipped, and a changed setup is refused, products, markets and commit included. Local changes are refused too (`--allow-dirty` runs anyway, and the report says so), so run a long pass from a checkout nobody edits. A last line cut short by a kill is moved to `searches.jsonl.partial`; a bad line anywhere else stops the run. Ctrl-C stops after the search that is running. Run `node evals/search/run.ts` with no arguments for every option.
 
-- **Spend.** `--cap-usd` (default 1.00) bounds one invocation's model spend: no search starts unless its worst case, USD 0.03, still fits. An unknown cost is booked at the worst case. Each invocation also probes two endpoints first, and books what they cost.
+- **Spend.** `--cap-usd` (default 1.00) bounds one invocation's model spend: no search starts unless its worst case, USD 0.03, still fits. An unknown cost is booked at the worst case. Each invocation also probes two endpoints first, and books what they cost. The default assumes searches cost what the smoke runs measured (USD 0.00027 to 0.00028, n = 6): 351 of them would then cost about USD 0.10. If they cost the gate's USD 0.01 it stops after about 97, and if every cost is unknown after 32. If the model's price cannot be read the runner refuses to start, since the server would then enforce no cap either; `--allow-unknown-cost` runs anyway.
 - **Time.** Searches never overlap. The server allows each search engine 20 queries an hour and a search takes 2, so after the first ten searches the runner waits for the buckets: about 10 searches an hour, which makes a full dev pass take about a day and a half. An engine that refuses (a CAPTCHA, too many requests) is left alone for 10 minutes or more by the server's own rule, and is not waited for: searches go without it meanwhile, as an install's would, and `searchesWithAnEngineNotAsked` and `searchesWithNoEngineAnswering` count them. Read those two before any other figure: in the smoke runs of 2026-12-22 (6 searches) DuckDuckGo refused the first search and Brave the fifth, which came 5 s after the one before it. `--pace-ms 360000` spreads the searches at the buckets' own rate instead of sending the first ten at once. `--no-engine-wait` does not wait for the buckets either.
+- **The held-out split.** Starting it writes `evals/out/search/heldout-spent.json`, and a second held-out run id is refused without `--spend-heldout-again`. That file is local to one checkout: the ledger (`docs/orchestration.md`) is the real record.
 - **State.** Every search has its own fresh database and runtime, so a trial never reads what an earlier one stored. `--keep-query-cache` carries the 24 h web-search cache from one search to the next within an invocation, as one install would. Host pacing, back-offs and engine buckets always carry over, between runs too (`politeness.json`).
 
 ## Output
 
-`evals/out/search/<run id>/` (gitignored): `manifest.json`, `searches.jsonl` (one record a line), `report.txt`, `report.json` and `review.json`.
+`evals/out/search/<run id>/` (gitignored): `manifest.json`, `searches.jsonl` (one line a search; one that could not be recorded leaves a line of kind `unrecordable`, counts as a violation and is not run again), `report.txt`, `report.json` and `review.json`.
 
 ## Labelling
 
-`review.json` holds the sampled listings and every pair, with empty `label` fields and the rule in `review.rule`. Fill in the labels, then `review.reviewerId` (an opaque handle, never a name) and `review.reviewedAt`, and run `node evals/search/report.ts <run id>`. Review soon after the run, since prices move. The runner never overwrites a file with a label in it.
+`review.json` holds the sampled listings and every pair, with empty `label` fields and the rule in `review.rule`. Fill in every label a gate needs, since one blank leaves that gate not measured, then `review.reviewerId` (an opaque handle, never a name) and `review.reviewedAt`, and run `node evals/search/report.ts <run id>`. Review soon after the run, since prices move. Let the run finish first: the file carries a fingerprint of the searches it was made from, and labels of an earlier state are refused. No file with a label in it is overwritten, so the current sample is then written to `review-current.json` (pass it with `--labels`).
 
 The file is `evals/review`'s format with the changes its README asks for here (a label per listing, stores by host, unlabelled means unreviewed), so it is format version 2 and `evals/review/rescore.ts` does not read it.
