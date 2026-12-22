@@ -939,6 +939,26 @@ describe('which listings the watch followed (R8)', () => {
     expect((await confirm(same)).result).toBe('applied');
   });
 
+  it('only listings it tracks count: a candidate added is no change, an exclusion is one', async () => {
+    const { id: watch, listing } = await watched();
+    const [first, second] = [await updating(watch), await targeting(watch)];
+    const other = await chat.found({}, { url: urlOf('b') });
+    chat.db.orm
+      .insert(schema.watchListing)
+      .values({
+        profileId: A,
+        watchId: watch,
+        listingId: other,
+        role: 'candidate',
+        addedBy: 'user',
+      })
+      .run();
+    expect((await card(first)).stale).toBe(false);
+    chat.watches.setListingRole(A, watch, listing, 'exclude');
+    expect((await card(first)).stale).toBe(true);
+    expect((await confirm(second)).refusalCode).toBe('watch_changed');
+  });
+
   it('the model is told no listing id by it', async () => {
     const { id: watch } = await watched();
     const { json } = await chat.call('update_watch', {
