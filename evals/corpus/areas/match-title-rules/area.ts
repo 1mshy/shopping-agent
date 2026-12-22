@@ -4,7 +4,6 @@
 import { defineArea } from '../../harness.ts';
 import { accessories } from './cases/accessories.ts';
 import { otherProducts } from './cases/other-products.ts';
-import { searchNames } from './cases/search-names.ts';
 import { theProduct } from './cases/the-product.ts';
 import type { MatchCase } from './contract.ts';
 import { PREDECESSOR } from './evidence.ts';
@@ -22,8 +21,6 @@ export const area = defineArea<MatchCase>({
     'pricewatch/tests/test_amazon.py (the two accessory-ranking tests)',
     'scripts/eval/2026-10-23-phase5-review.json, scripts/eval/2026-10-23-matching-review.json',
     'reports/2026-10-23-matching.md, reports/2026-10-23-phase5-evaluation.md',
-    'cases/search-names.ts is not ported: titles read by two live runs of the search eval on ' +
-      '2026-12-22 and gold labels of the dev split (P2-M1)',
   ],
-  cases: [...accessories, ...theProduct, ...otherProducts, ...searchNames],
+  cases: [...accessories, ...theProduct, ...otherProducts],
 });

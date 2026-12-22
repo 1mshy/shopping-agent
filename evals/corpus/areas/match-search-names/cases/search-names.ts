@@ -4,6 +4,8 @@
 // third, and the third search refused the right drive at four shops: a category word before a part
 // number, a part number after the model, and "M.2" each read as another model; two more shops were
 // refused because their brand field was not written "Western Digital".
+
+import { S54_JUDGE, S54_RULES } from '../../match-title-rules/evidence.ts';
 import {
   type Evidence,
   listing,
@@ -12,7 +14,6 @@ import {
   type MatchExpected,
   type MatchListing,
 } from '../contract.ts';
-import { S54_JUDGE, S54_RULES } from '../evidence.ts';
 
 const LIVE: Evidence = {
   kind: 'report',
