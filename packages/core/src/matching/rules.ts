@@ -67,6 +67,9 @@ const digitBearing = (t: Token | undefined): boolean =>
     (t.kind === 'number' && /^\d+(?:\.\d+)?$/.test(t.key)) ||
     NUMBER_WORDS.has(t.key));
 
+/** An alphanumeric code long enough to name a model by itself ("sn850x"; not "3s", "k1c", "v2"). */
+const isModelCode = (key: string): boolean => key.length >= 4;
+
 const numberKey = (t: Token): string => NUMBER_WORDS.get(t.key) ?? t.key;
 
 /** Pairs of neighbouring own tokens, within one region of the title (never across clauses). */
@@ -229,21 +232,61 @@ function codeClash(a: AskedView, l: ListingView): Finding | null {
   return sibling ? { relation: 'variant', attrs: ['configuration'], rule: 'code_sibling' } : null;
 }
 
+/** The listing states every asked model code in full, letter for letter. */
+function codesInFull(a: AskedView, l: ListingView): boolean {
+  const codes = a.codes.filter(isModelCode);
+  const stated = new Set(l.own.flatMap(tokenForms));
+  return codes.length > 0 && codes.every((c) => stated.has(c));
+}
+
+/**
+ * A maker's part number beside the model code ("SN850X WDS200T2X0E"): six characters or more, and
+ * another first letter than every asked code, so not a sibling model of the asked one.
+ */
+function isPartNumber(a: AskedView, t: Token): boolean {
+  return (
+    t.kind === 'code' &&
+    t.key.length >= 6 &&
+    /^[a-z]/.test(t.key) &&
+    a.codes.every((c) => c[0] !== t.key[0])
+  );
+}
+
+/**
+ * The listing names an asked model code only without its last letters ("SN850" for "SN850X"): some
+ * stores shorten a code so, but it is as often another model, so it does not confirm the asked one.
+ */
+function codeShorter(a: AskedView, l: ListingView, mpn: readonly Token[]): boolean {
+  const stated = [...l.own, ...mpn].flatMap(tokenForms);
+  return a.codes
+    .filter(isModelCode)
+    .some((c) => !stated.some((f) => ['same', 'narrower'].includes(compareCodes(c, f))));
+}
+
 /**
  * The word or number right after an asked word differs: "Pro 3" for "Pro 2", "Kobra S1" for
  * "Kobra 3", "Swift 4" for "Swift", "PowerCore 10K" style numbers. A designator found after
  * another word than its anchor ("MX Anywhere 3S" for "MX Master 3S") is the same clash.
+ *
+ * Once the listing states the asked model code in full, the model is named: only what stands right
+ * after that code or after an asked qualifier can still make it another one, and a part number
+ * after the code does not. Without this, a category word of the asked name decides ("... NVMe SSD"
+ * against "SSD WDS200T2X0E", "SSD Gen 4", "NVMe 4.0").
  */
 function slotClash(a: AskedView, l: ListingView): Finding | null {
   const pairs = adjacent(l);
+  const inFull = codesInFull(a, l);
   for (let i = 0; i < a.tokens.length; i++) {
     const t = a.tokens[i];
     if (t === undefined || t.kind === 'measure' || t.kind === 'feature') continue;
+    const modelCode = t.kind === 'code' && isModelCode(t.key);
+    if (inFull && !modelCode && !QUALIFIERS.has(t.key)) continue;
     if (t.kind === 'word' && (GENERIC.has(t.key) || FILLER.has(t.key) || t.key.length < 2))
       continue;
     const next = a.tokens[i + 1];
     for (const [cur, ln] of pairs) {
       if (cur.key !== t.key || !digitBearing(ln)) continue;
+      if (inFull && modelCode && isPartNumber(a, ln)) continue;
       if (a.words.has(ln.key) || a.words.has(numberKey(ln))) continue;
       if (next !== undefined && (next.key === ln.key || next.key === numberKey(ln))) continue;
       if (MATERIALS.has(t.key)) {
@@ -565,10 +608,26 @@ function leadingWord(l: ListingView): Token | null {
   return null;
 }
 
+/**
+ * A brand field that only repeats asked words is not another brand: "PHILIPS" for Philips Sonicare,
+ * "ONEBLADE" for a Philips OneBlade. One of the words has to be a name (not a colour, a qualifier
+ * or a number), and what the asked thing is for does not count. It does not confirm the brand.
+ */
+function fieldIsAsked(a: AskedView, field: string): boolean {
+  const fits = RELATION_RE.exec(a.prepared)?.index ?? a.prepared.length;
+  const asked = new Set([...a.brand, ...tokenise(a.prepared.slice(0, fits)).map((t) => t.key)]);
+  const words = tokenise(prepare(field));
+  return (
+    words.every((t) => asked.has(t.key)) &&
+    words.some((t) => t.kind === 'word' && !COLOURS.has(t.key) && !QUALIFIERS.has(t.key))
+  );
+}
+
 /** Another brand: the listing opens with a name the asked side does not have, and never names the asked brand. */
 function otherBrand(a: AskedView, l: ListingView, brandOk: boolean): boolean {
   if (brandOk || a.brand.length === 0) return false;
-  if (l.brandField !== null && compactKey(l.brandField).length >= 2) return true;
+  const field = l.brandField;
+  if (field !== null && compactKey(field).length >= 2 && !fieldIsAsked(a, field)) return true;
   const lead = leadingWord(l);
   return lead !== null && !a.words.has(lead.key) && !l.ownForms.has(a.brand.join(''));
 }
@@ -677,6 +736,9 @@ function decideRules(
   }
   const variant = first([support, ...variantFindings(a, l), packFinding(a, l, asked)]);
   if (variant) return done(variant);
+  if (codeShorter(a, l, mpnTokens)) {
+    return done({ relation: 'unknown', attrs: [], rule: 'code_shorter' });
+  }
   if (listingCombo(l) === null) return done({ relation: 'unknown', attrs: [], rule: 'combo_open' });
   if (measures.verdict.kind === 'incomparable') {
     return done({ relation: 'unknown', attrs: [], rule: 'measure_incomparable' });

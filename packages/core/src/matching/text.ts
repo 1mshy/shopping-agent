@@ -155,6 +155,9 @@ const MEASURE_RE = /^(\d+(?:\.\d+)?)([a-zäöü]+)$/;
 /** Words written with a digit that are not model codes ("3D printer", "5G"). */
 const CODE_LIKE_WORDS = new Set(['2d', '3d', '4d', '3g', '4g', '5g', '3ddrucker']);
 
+/** Form factors written like a model code: "SN850X M.2 SSD" names one model, not two. */
+const FORM_FACTORS = new Set(['m.2']);
+
 function measureOf(value: string, unit: string): Measure | undefined {
   const u = UNITS.get(unit);
   if (u === undefined) return undefined;
@@ -191,6 +194,7 @@ function classify(raw: string): Token {
   const parts = bare.split('-').filter((p) => p !== '');
   const key = parts.join('');
   if (CODE_LIKE_WORDS.has(key)) return { key, kind: 'word', parts, plus };
+  if (FORM_FACTORS.has(key)) return { key, kind: 'feature', parts, plus };
   const m = MEASURE_RE.exec(key);
   if (m?.[1] !== undefined && m[2] !== undefined) {
     const measure = measureOf(m[1], m[2]);

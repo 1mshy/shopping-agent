@@ -136,6 +136,169 @@ describe('model-token conflicts', () => {
   ]);
 });
 
+describe('what stands behind a model code stated in full', () => {
+  const named = (name: string) => ask(name, { brand: 'Acme', model: 'ZX4400' });
+  table([
+    [
+      'a category word before a part number',
+      named('Acme ZX4400 Blender'),
+      item('Acme ZX4400 Blender KJB220'),
+      'exact',
+    ],
+    [
+      'a category word before a generation',
+      named('Acme ZX4400 Blender'),
+      item('Blender 4.0 Acme ZX4400'),
+      'exact',
+    ],
+    [
+      'the brand before a part number',
+      named('Acme ZX4400'),
+      item('Acme KJB220 Blender ZX4400'),
+      'exact',
+    ],
+    [
+      'a short code after the model is another version',
+      named('Acme ZX4400'),
+      item('Acme ZX4400 V2 Blender'),
+      'other_model',
+    ],
+    [
+      'five characters are not a part number',
+      named('Acme ZX4400'),
+      item('Acme ZX4400 KJB22 Blender'),
+      'other_model',
+    ],
+    [
+      'a code of the same first letter is another model',
+      named('Acme ZX4400'),
+      item('Acme ZX4400 ZY9900 Blender'),
+      'other_model',
+    ],
+    [
+      'a code that starts with a digit is not taken for a part number',
+      named('Acme ZX4400'),
+      item('Acme ZX4400 90KJB2 Blender'),
+      'other_model',
+    ],
+    [
+      'a number after the model',
+      named('Acme ZX4400'),
+      item('Acme ZX4400 2 Blender'),
+      'other_model',
+    ],
+    [
+      'a number after an asked qualifier',
+      ask('Acme ZX4400 Max'),
+      item('Acme ZX4400 Max 2 Blender'),
+      'other_model',
+    ],
+    [
+      'the category word still clashes when the code is not stated in full',
+      named('Acme ZX4400 Blender'),
+      item('Acme Blender 9000'),
+      'other_model',
+    ],
+    [
+      'a code of three characters is too short to count as stated in full',
+      ask('Acme Q55 Blender'),
+      item('Acme Q55 Blender 3'),
+      'other_model',
+    ],
+    [
+      'with two asked codes, both have to be stated',
+      ask('Acme ZX4400 QP2200 Blender'),
+      item('Acme ZX4400 Blender 3'),
+      'other_model',
+    ],
+    [
+      'with two asked codes, a part number excuses nothing while one is missing',
+      ask('Acme ZX4400 QP2200 Blender'),
+      item('Acme ZX4400 KJB220 Blender'),
+      'other_model',
+    ],
+    ['"M.2" is a form factor', ask('Acme NV90 SSD'), item('Acme NV90 M.2 SSD'), 'exact'],
+    [
+      '"M.2" in the asked name is not asked of the listing',
+      ask('Acme NV9000 M.2 SSD'),
+      item('Acme NV9000 SSD'),
+      'exact',
+    ],
+    [
+      '"M2" without the point can be a model',
+      ask('Acme Book M4'),
+      item('Acme Book M2'),
+      'other_model',
+    ],
+  ]);
+
+  // Known risks of the rule, accepted because no dev row, corpus case or live title has the shape
+  // (docs/spec.md S§5.4). A real one that names another product is the reason to change the rule.
+  table([
+    [
+      'known risk: a number after a category word',
+      named('Acme ZX4400 Blender'),
+      item('Acme ZX4400 Blender 3'),
+      'exact',
+    ],
+    [
+      "known risk: another product's code read as a part number",
+      named('Acme ZX4400'),
+      item('Acme ZX4400 KJB2200'),
+      'exact',
+    ],
+  ]);
+});
+
+describe('a code shorter than the asked one', () => {
+  const asked = ask('Acme ZX440T', { brand: 'Acme', mpn: 'QQ-7710-A' });
+  table([
+    ['does not confirm the model', ask('Acme ZX440T'), item('Blender Acme, ZX440'), 'unknown'],
+    [
+      'does not confirm beside a sibling code either',
+      ask('Acme ZX440T'),
+      item('Blender Acme, ZX440, ZX440P'),
+      'unknown',
+    ],
+    [
+      'is passed over when the title states the full code too',
+      ask('Acme ZX440T'),
+      item('Blender Acme, ZX440, ZX440T'),
+      'exact',
+    ],
+    [
+      'is passed over when the page gives the full code as its part number',
+      ask('Acme ZX440T'),
+      item('Blender Acme, ZX440', { mpn: 'RM-ZX440T' }),
+      'exact',
+    ],
+    [
+      'leaves a stated difference a variant',
+      ask('Acme ZX440T 2TB'),
+      item('Drive Acme, ZX440 1TB'),
+      'variant',
+    ],
+    [
+      'the longer code still names the asked model',
+      ask('Acme ZX440'),
+      item('Blender Acme, ZX440T'),
+      'exact',
+    ],
+  ]);
+
+  it('is confirmed by an equal part number, as any undecided title is', () => {
+    const d = decideMatch({
+      asked,
+      listing: item('Blender Acme, ZX440', { brand: 'Acme', mpn: 'QQ-7710-A' }),
+    });
+    expect(d).toMatchObject({ relation: 'exact', decidedBy: 'identifier' });
+  });
+
+  it('names its rule', () => {
+    expect(decideMatch({ asked, listing: item('Blender Acme, ZX440') }).rule).toBe('code_shorter');
+  });
+});
+
 describe('variants', () => {
   table([
     [
@@ -261,6 +424,40 @@ describe('brands and lines', () => {
     ],
     ['nothing names the model', ask('Acme ZX4400'), item('Acme Cordless Blender'), 'unknown'],
   ]);
+});
+
+describe('a brand field made of asked words', () => {
+  const asked = ask('Nexo Strato Pro Black 700', { brand: 'Nexo Audio', model: 'Strato Pro 700' });
+  const title = 'Nexo Strato Pro 700 Headphones';
+  table([
+    ['a word of the asked brand', asked, item(title, { brand: 'AUDIO' }), 'exact'],
+    ['a word of the asked name', asked, item(title, { brand: 'Strato' }), 'exact'],
+    ['a word that is not asked', asked, item(title, { brand: 'Strato Labs' }), 'other_line'],
+    ['a colour is no brand', asked, item(title, { brand: 'Black' }), 'other_line'],
+    ['a qualifier is no brand', asked, item(title, { brand: 'Pro' }), 'other_line'],
+    ['a model number is no brand', asked, item(title, { brand: '700' }), 'other_line'],
+    [
+      'what the asked thing is for is not its brand',
+      ask('Zentro Sleeve for Nexo Strato 700', { brand: 'Zentro' }),
+      item('Sleeve for Nexo Strato 700', { brand: 'Nexo' }),
+      'other_line',
+    ],
+    [
+      'a title that opens with another brand is still another brand',
+      asked,
+      item('Zentro Strato Pro 700', { brand: 'Strato' }),
+      'other_line',
+    ],
+  ]);
+
+  it('does not confirm the brand for an equal part number', () => {
+    const d = decideMatch({
+      asked: { ...asked, mpn: 'ZX4400' },
+      listing: item('Headphones', { brand: 'Strato', mpn: 'ZX4400' }),
+    });
+    expect(d.decidedBy).toBe('rules');
+    expect(d.relation).not.toBe('exact');
+  });
 });
 
 describe('the URL is supporting evidence only', () => {

@@ -28,6 +28,11 @@ describe('brand normalisation', () => {
     ['Bambu Lab', 'BambuLabs'],
     ['Zentro Labs', 'Zentro-Labs™'],
     ['Zentro Labs', 'Zentro-Labs™ - US'],
+    ['Western Digital', 'WD'],
+    ['Western Digital', 'WD_BLACK'],
+    ['Western Digital', 'WD BLACK - US'],
+    ['WD', 'Western Digital'],
+    ['WD_BLACK', 'WD'],
   ])('recognises %s in the store field %s', (brand, field) => {
     expect(brandFieldMatches(brand, field)).toBe(true);
   });
@@ -35,6 +40,8 @@ describe('brand normalisation', () => {
   it('retains other words that distinguish two brands', () => {
     expect(brandFieldMatches('Ace', 'Golden Ace')).toBe(false);
     expect(brandFieldMatches('Golden Ace', 'Ace')).toBe(false);
+    expect(brandFieldMatches('Western Digital', 'SanDisk')).toBe(false);
+    expect(brandFieldMatches('Western Digital', 'Western Digital Technologies')).toBe(false);
   });
 });
 

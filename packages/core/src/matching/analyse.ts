@@ -1,6 +1,6 @@
 // Reading the asked side and a listing into the parts the rules compare. No rule decides here.
 import { compactKey } from './codes.ts';
-import { brandFieldMatches } from './identifiers.ts';
+import { brandFieldMatches, brandForms } from './identifiers.ts';
 import { prepare, type Token, tokenForms, tokenise } from './text.ts';
 import type { MatchAsked, MatchListing } from './types.ts';
 import {
@@ -301,11 +301,14 @@ export function endingPart(segment: string, allowed: ReadonlySet<string>): strin
   return ok ? compactKey(last[0]).replace(/s$/, '') : null;
 }
 
-/** True when the brand's words appear in the tokens (joined forms count: "bambulab"). */
+/**
+ * True when the brand's words appear in the tokens (joined forms count: "bambulab"), or another
+ * name of the brand does ("WD" for Western Digital).
+ */
 export function brandInTokens(brand: readonly string[], forms: ReadonlySet<string>): boolean {
   if (brand.length === 0) return false;
   if (brand.every((b) => forms.has(b))) return true;
-  return forms.has(brand.join(''));
+  return brandForms(brand.join('')).some((name) => forms.has(name));
 }
 
 /** Use a stated brand before inferring it from the title. */
