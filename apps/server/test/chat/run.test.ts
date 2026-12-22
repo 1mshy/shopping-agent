@@ -1,6 +1,7 @@
 // P2-8b2a: the chat run. Each case the unit's brief names (G2, G3 with 3a to 3e, G4) and the three
 // of the ruling on deleting, through the routes with a scripted model on fake time.
 import { openDatabase, schema } from '@agentic-dasher/db';
+import { fakeReply } from '@agentic-dasher/llm/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_PROPOSALS } from '../../src/chat/proposals.ts';
 import {
@@ -325,6 +326,22 @@ describe('a run always ends in a stored message (G3)', () => {
     expect(never).toHaveBeenCalledTimes(2);
   });
 
+  it('an error after a proposal keeps the proposal and the run in the message', async () => {
+    // Any throw of the server's own once the proposal is stored: here the harness's JSON copy.
+    t.steps.push(asks([pause(newWatch())]), () => {
+      vi.spyOn(JSON, 'parse').mockImplementationOnce(() => {
+        throw new Error('no');
+      });
+      return { ok: true, reply: fakeReply('Hi.') };
+    });
+    await t.post(id, 'pause it');
+    await t.settle();
+    const view = await t.read(id);
+    expect(wordsOf(view)).toBe(`${SENTENCES.crashed} ${LEFT}`);
+    expect(lastReply(view).refs.proposalIds).toEqual([1]);
+    expect(t.store.messages(A, id)?.at(-1)).toMatchObject({ runId: t.runRows()[0]?.id });
+  });
+
   it('3d: after a restart the message is there, unanswered, and nothing is in progress', async () => {
     t.steps.push(t.hangs);
     await t.post(id, 'are you there?');
@@ -472,14 +489,32 @@ describe('a reply with a figure of its own (D1)', () => {
 
   it('is left out also when the run’s record cannot say so', async () => {
     vi.spyOn(t.runStore, 'endRun').mockImplementation(() => {
-      t.world.exec(
-        'CREATE TEMP TRIGGER no_note BEFORE UPDATE ON run BEGIN SELECT raise(abort, "no"); END',
-      );
       throw new Error('no end today');
     });
     expect(wordsOf(await t.ask(id, 'price?', says('It is 9.')))).toBe(SENTENCES.figures);
-    expect(t.logs.map((l) => l.event)).toContain('reply_left_out');
+    expect(t.logs.map((l) => l.event)).toEqual([
+      'run_store_error',
+      'reply_left_out',
+      'run_not_noted',
+    ]);
     expect(t.runRows()).toMatchObject([{ status: 'running' }]);
+  });
+
+  it('is left out also when the database is locked just then', async () => {
+    const end = t.runStore.endRun.bind(t.runStore);
+    let free = () => {};
+    vi.spyOn(t.runStore, 'endRun').mockImplementation((runId, how) => {
+      end(runId, how);
+      free = lock();
+    });
+    t.steps.push(says('It is 9.'));
+    await t.post(id, 'price?');
+    await t.world.advance(0);
+    free();
+    await t.settle();
+    expect(wordsOf(await t.read(id))).toBe(SENTENCES.figures);
+    expect(t.logs.map((l) => l.event)).toEqual(['reply_left_out', 'run_not_noted']);
+    expect(t.runRows()).toMatchObject([{ status: 'completed', detail: null }]);
   });
 });
 

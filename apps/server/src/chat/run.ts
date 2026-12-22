@@ -91,14 +91,11 @@ interface Active {
   /** Who cancelled it, for the sentence. */
   cancelled: 'cancelled' | 'server_stopped';
   readonly refs: { readonly searchRunIds: number[]; readonly proposalIds: number[] };
+  /** Its record; null when the model was never to be asked. */
+  recorder: RunRecorder | null;
   done: Promise<void>;
 }
 export type ActiveRun = Pick<Active, 'conversationId' | 'answers' | 'progress'>;
-
-interface Answer {
-  readonly text: string;
-  readonly runId: number | null;
-}
 
 export type PostResult =
   | { readonly ok: true; readonly message: Extract<StoredMessage, { author: 'user' }> }
@@ -118,8 +115,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
 
   const pause = (ms: number) => new Promise<void>((resolve) => timers.setTimeout(resolve, ms));
 
+  /** The run's id once its row is written (S§4.4). */
+  const runIdOf = (run: Active) => run.recorder?.runId ?? null;
+
   /** The tools' services, noting what they start and propose, and on which tool of the progress. */
-  function servicesOf(run: Active, recorder: RunRecorder, at: () => number): ChatServices {
+  function servicesOf(run: Active, at: () => number): ChatServices {
     const { profileId, conversationId, refs, progress } = run;
     return {
       stored,
@@ -140,8 +140,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
       },
       proposals: {
         add(proposal) {
-          // Its run's id once the run has a row (S§4.4), which it may get late.
-          const { runId } = recorder;
+          const runId = runIdOf(run);
           const id = chat.proposalsFor({ profileId, conversationId, runId }).add(proposal);
           refs.proposalIds.push(id);
           progress.tool({ proposalId: id }, at());
@@ -160,13 +159,15 @@ export function createChatRuns(deps: ChatRunsDeps) {
   }
 
   /** The run's record says that its reply was left out, and why, beside what the harness wrote. */
-  function noteLeftOut(run: Active, runId: number | null, rule: ReplyFault): void {
+  function noteLeftOut(run: Active, rule: ReplyFault): void {
     const { conversationId } = run;
+    const runId = runIdOf(run);
     log({ level: 'warn', event: 'reply_left_out', conversationId, runId, rule });
     if (runId === null) return;
     const row = schema.run;
+    let noted = 0;
     try {
-      briefly(db, () =>
+      noted = briefly(db, () =>
         db.orm
           .update(row)
           .set({
@@ -174,25 +175,18 @@ export function createChatRuns(deps: ChatRunsDeps) {
           })
           .where(and(eq(row.id, runId), ne(row.status, 'running')))
           .run(),
-      );
-    } catch (error) {
-      log({
-        level: 'warn',
-        event: 'run_not_noted',
-        conversationId,
-        runId,
-        error: errorName(error),
-      });
+      ).changes;
+    } catch {
+      // Best effort: the log record above says it.
     }
+    if (noted === 0) log({ level: 'warn', event: 'run_not_noted', conversationId, runId });
   }
 
-  /** Runs the loop: the text to store and the run it came from. */
-  async function answered(run: Active): Promise<Answer> {
+  /** Runs the loop; the text to store. */
+  async function answered(run: Active): Promise<string> {
     const { profileId, conversationId, progress, cancel } = run;
-    const ended = (ending: Ending, runId: number | null = null): Answer => {
-      const named = ending === 'cancelled' ? run.cancelled : ending;
-      return { text: sentenceFor(named, run.refs), runId };
-    };
+    const ended = (ending: Ending) =>
+      sentenceFor(ending === 'cancelled' ? run.cancelled : ending, run.refs);
     const endpoint = deps.endpointFor();
     if (endpoint === null) return ended('no_endpoint');
     const { capabilities, key } = endpoint.endpoint;
@@ -214,11 +208,12 @@ export function createChatRuns(deps: ChatRunsDeps) {
           error: errorName(error),
         }),
     });
+    run.recorder = recorder;
     const market = deps.market();
     // Searches and proposals are made only by tools that run alone, so the last tool started is it.
     let current = 0;
     const tools = createChatTools({
-      services: servicesOf(run, recorder, () => current),
+      services: servicesOf(run, () => current),
       scope: {
         profileId,
         market,
@@ -269,21 +264,24 @@ export function createChatRuns(deps: ChatRunsDeps) {
       },
       finisher: () => null,
     });
-    const { runId } = recorder;
-    if (outcome.kind === 'refusal') return ended('refused', runId);
-    if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason), runId);
+    if (outcome.kind === 'refusal') return ended('refused');
+    if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
     const reply = textOf(outcome.reply.content);
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     const fault = replyFault(reply, knownIds(toolCalls, earlier));
-    if (fault === null) return { text: storable(reply), runId };
-    noteLeftOut(run, runId, fault);
-    return ended('figures', runId);
+    if (fault === null) return storable(reply);
+    noteLeftOut(run, fault);
+    return ended('figures');
   }
 
   /** Stores the reply: its message's id, or null when there is nowhere to keep it. */
-  async function keep(run: Active, answer: Answer): Promise<number | null> {
+  async function keep(run: Active, answer: string): Promise<number | null> {
     const { profileId, conversationId } = run;
-    let reply: Answer & { readonly refs: MessageRefs } = { ...answer, refs: run.refs };
+    let reply: Parameters<ChatStore['appendAssistant']>[2] = {
+      text: answer,
+      runId: runIdOf(run),
+      refs: run.refs,
+    };
     let plain = false;
     for (let tries = 0; ; tries++) {
       try {
@@ -309,13 +307,13 @@ export function createChatRuns(deps: ChatRunsDeps) {
   }
 
   async function go(run: Active): Promise<void> {
-    let answer: Answer;
+    let answer: string;
     try {
       answer = await answered(run);
     } catch (error) {
       const { conversationId } = run;
       log({ level: 'error', event: 'run_crashed', conversationId, error: errorName(error) });
-      answer = { text: sentenceFor('crashed', run.refs), runId: null };
+      answer = sentenceFor('crashed', run.refs);
     }
     const messageId = await keep(run, answer);
     active.delete(run.profileId);
@@ -343,6 +341,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
         cancel: new AbortController(),
         cancelled: 'cancelled',
         refs: { searchRunIds: [], proposalIds: [] },
+        recorder: null,
         done: Promise.resolve(),
       };
       active.set(profileId, run);
