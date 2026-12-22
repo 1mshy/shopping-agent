@@ -50,6 +50,8 @@ describe('amountStated', () => {
     ['1  200', USD, 120000, false],
     ['1\n200', USD, 120000, false],
     ['1200 300', USD, 120030000, false],
+    ['1 20', USD, 12000, false],
+    ['1 2000', USD, 1200000, false],
     // A part of a number is not the number.
     ['1,200', USD, 20000, false],
     ['1900', USD, 90000, false],
