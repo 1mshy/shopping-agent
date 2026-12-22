@@ -4,11 +4,11 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-12-22 (end of the seventh Phase 2 session; **its handoff is the last section before the gate table**, after the session's log; four pull requests open, none reviewed on its current head).
+Last updated 2026-12-22 (the eighth Phase 2 session is under way; **its log is the last section before the gate table**, after the seventh session's handoff; four pull requests open, each with an independent reviewer on its current head).
 
 ## Phase 2: Fast search and the harness
 
-Started 2026-12-07 on the owner's word ("Start implementing phase 2. Use a maximum of 3 agents at once."). That word is taken as the Phase 1 checkpoint ruling: Phase 1 is left with every exit criterion measured and the directory baseline near zero (below), and its open owner questions carry over. **At most three agents at a time, reviewers included (four since the seventh session, 2026-12-22, on the owner's word).** Units get a branch `p2/<unit>`, a PR, the four checks by exit code, an independent review where the area is high risk, green CI, then a squash merge.
+Started 2026-12-07 on the owner's word ("Start implementing phase 2. Use a maximum of 3 agents at once."). That word is taken as the Phase 1 checkpoint ruling: Phase 1 is left with every exit criterion measured and the directory baseline near zero (below), and its open owner questions carry over. **At most three agents at a time, reviewers included (four since the seventh session and six since the eighth, both 2026-12-22, on the owner's word).** Units get a branch `p2/<unit>`, a PR, the four checks by exit code, an independent review where the area is high risk, green CI, then a squash merge.
 
 Decisions taken by the orchestrator at the start, which the owner may overrule:
 
@@ -1054,6 +1054,19 @@ Every clock time in this section was read from the clock (`date`) when the entry
 - A builder used `grep` once on its own scratch logs against the session's rule, and said so.
 
 **Housekeeping.** The compose project `dasher-eval` and the throwaway `dasher-spike-searxng` are removed and ports 18888 and 18889 are free (checked 16:46); the other compose projects and listeners on the machine are the owner's and were left alone. `.claude/worktrees/eval-run` is a detached checkout of `64f48da` holding `evals/out/search/live-1`, `live-cancel-1` and `live-2` (gitignored). The open branches' worktrees: `agent-a95cd72ae4926620c` (`p2/pipeline-followups`), `agent-ae0fc12935ee9290c` (`p2/chat-confirm`), `agent-ab027f2674a3c13e6` (`p2/matcher-slot-and-brand`), `agent-a9e25b8162c4a39a3` (`p2/chat-run`); the first three were clean at their pushed heads when I ran my checks. The reviewers' reports lived in the session's scratch folder, which does not outlast it: what they found is in the log above.
+
+### Resumed 2026-12-22, eighth session (owner: "Continue implementing. use up to 6 agents at once.")
+
+Every clock time in this section was read from the clock (`date`) when the entry was written.
+
+- **Start** (17:16 EST; load average 6 to 8). Main `df8cc9c`, equal to `origin/main`, clean. The four open pull requests are at the heads the handoff names (98 `5ab848e`, 99 `fa1dacc`, 97 `fe603ba`, 100 `d73581b`), each `MERGEABLE`, their four worktrees clean. No agent running. **The owner raised the limit to six agents at a time, reviewers included.** The owner pasted the handoff's summary back with "Continue implementing" and answered none of its open questions, so they stay open for the owner (verified stores, the chat's stated gap and budgets, refurbished over unstated, the worktrees); the work below does not depend on them.
+- **Decided (orchestrator, under the owner's standing word of 2026-12-07; for the owner to overrule): PR 97 merges after its review if the reviewer finds the properties hold**, with the judge measured straight after and before any run that is labelled or any gate figure is read (the first of the handoff's two orders). To shorten the time between the two, P2-J1's design starts now, beside the review.
+- **Six agents started** (17:20), five of them reviewers who read and run narrow scripts (never the whole suite, no server, no live request, no tracked file changed; each works in the builder's worktree at the pushed head and writes its report to the session's scratch folder):
+  - **An independent reviewer on PR 98's fix round** (`950b6e0..5ab848e`): whether each new record is true, the pasted page's name by every path, the tie order against main, the four files outside the first list.
+  - **An independent reviewer on PR 99's fix round** (`f96c1a1..fa1dacc`): the narrowed R8, the card against what confirm does, `holds` and `outcome_unknown`, where `apply.ts` draws "before the write".
+  - **An independent reviewer on PR 97's rebuilt head** (`fe603ba`, full, high risk): the frozen copy byte for byte, P1 to P4 on pairs of its own design, where the option reaches, stored decisions, what the judge is handed. Never the held-out rows. It also saves up to 400 opened pairs with its generator's truth for the judge measurement.
+  - **Two independent reviewers on PR 100** (`d73581b`): one as an adversary of invariant 1 on the reply check, the segments and the prompt; one on the run, the routes, the stream and the fit with PR 99.
+  - **P2-J1, a design note only** (no code, no model call): the rows and where their truth comes from, the estimator and its exact interval, sample sizes fixed before any call, the judge exactly as the pipeline runs it, the spend cap, and decision thresholds written before the result. I rule on its open points before anything is built.
 
 ### Phase 2 exit gates
 
