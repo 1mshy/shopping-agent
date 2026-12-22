@@ -185,8 +185,11 @@ node evals/gold/split.ts assign <dir> --seed <s>  # first run; later runs reuse 
 node evals/gold/split.ts rotate <dir> --count 10 --reason "<why>"
 node evals/gold/double-label.ts pick <dir> --seed <s>
 node evals/gold/double-label.ts agreement <dir>
+node evals/gold/score-matcher.ts <dir> dev [--planner-shaped [--category-words]] [--rows]
 node evals/gold/agent-label.ts <dir> --env <path/.env> --out evals/out/<run> [--cap-usd 15] [--concurrency 3]
 ```
+
+`score-matcher.ts` prints the code tiers' identity precision and recall of `exact`, each with its n. **Planner-shaped** (`--planner-shaped`) scores the same rows again as a search asks for them: the gold identity without its MPN and GTIN, because the search's planner has no field for either (S§5.4). A gold identity lets tier 1 confirm or refuse a listing that a search leaves to the title rules, so the two figures differ, and the planner-shaped one is the closer to a live search. `--category-words` adds a third report with a phrase for the kind of thing behind the name ("NVMe SSD"), as the planner may write it. The phrases are in `lib/planner-shaped.ts`, one per dev product, written by hand by the unit's builder (a Claude agent), not by a planner: they show whether a verdict depends on such words, not how often a planner writes them. Both flags are refused on the held-out side.
 
 `agent-label.ts` reads `CLAUDE_API_KEY` and `CLAUDE_API_URL` from the given `.env` (never printed), keeps each raw response under `--out` (gitignored, and a re-run resumes from it), and stops before a call whose projected spend (at $4 / $20 per million input / output tokens, from the usage the API reports) would pass the cap.
 

@@ -1,6 +1,9 @@
 // The matcher scorer on synthetic rows and records (never the real gold set).
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { GoldProduct, ListingSnapshot, RelationLabel } from '../lib/formats.ts';
+import { plannerShaped, plannerShapedRefusal, withCategoryWords } from '../lib/planner-shaped.ts';
 import {
   askedFor,
   formatScore,
@@ -145,4 +148,50 @@ describe('the gold records in the matcher shape', () => {
       url: 'https://shop.example/p/ex-100',
     });
   });
+});
+
+describe('the asked side as the planner writes it', () => {
+  const asked = {
+    name: 'Example Brand EX-100',
+    brand: 'Example Brand',
+    model: 'EX-100',
+    mpn: 'EX100-BLK',
+    gtin: '04006381333931',
+    mustHave: [{ attribute: 'colour', value: 'black' }],
+    packQuantity: 1,
+  };
+  const words = { 'example-p001': 'Desk Lamp' };
+
+  it('drops the MPN and the GTIN and nothing else', () => {
+    expect(plannerShaped(asked)).toEqual({ ...asked, mpn: null, gtin: null });
+  });
+
+  it('puts the category words behind the name, once', () => {
+    const once = withCategoryWords(asked, 'example-p001', words);
+    expect(once).toEqual({ ...asked, name: 'Example Brand EX-100 Desk Lamp' });
+    expect(withCategoryWords(once, 'example-p001', words)).toEqual(once);
+  });
+
+  it('says so when a product has no category words, rather than scoring it without', () => {
+    expect(() => withCategoryWords(asked, 'example-p002', words)).toThrow('example-p002');
+  });
+
+  it('runs on the dev side only', () => {
+    expect(plannerShapedRefusal('dev')).toBeNull();
+    expect(plannerShapedRefusal('held_out')).toContain('dev split only');
+  });
+
+  it.each(['--planner-shaped', '--category-words'])(
+    'the command refuses %s on held-out',
+    (flag) => {
+      const cli = fileURLToPath(new URL('../score-matcher.ts', import.meta.url));
+      // A set that does not exist: the refusal comes before any file is opened.
+      const run = spawnSync(process.execPath, [cli, 'no-such-set', 'held_out', flag], {
+        encoding: 'utf8',
+      });
+      expect(run.status).toBe(2);
+      expect(run.stderr).toContain('dev split only');
+      expect(run.stdout).toBe('');
+    },
+  );
 });
