@@ -268,9 +268,10 @@ export function createChatStore(deps: {
      */
     deleteConversation(profileId: number, conversationId: number): boolean {
       const own = and(eq(conversation.id, conversationId), eq(conversation.profileId, profileId));
-      return briefly(db, () =>
-        db.orm.delete(conversation).where(own).returning({ id: conversation.id }).all(),
-      ).some(() => true);
+      return briefly(db, () => {
+        const gone = db.orm.delete(conversation).where(own).returning({ id: conversation.id });
+        return gone.get() !== undefined;
+      });
     },
 
     /** Keeps what the person typed: 1 to 8,000 characters. The only writer of a `user` row. */
@@ -340,7 +341,8 @@ export function createChatStore(deps: {
           return briefly(db, () => {
             if (!owns(profileId, conversationId)) throw new Error('no such conversation');
             const now = deps.now();
-            const mine = and(eq(proposal.profileId, profileId), eq(proposal.state, 'pending'));
+            // The state as a literal, as the partial index has it.
+            const mine = and(eq(proposal.profileId, profileId), sql`${proposal.state} = 'pending'`);
             const waiting = touched(mine, now).filter((p) => p.state === 'pending');
             if (waiting.length >= MAX_PENDING_PROPOSALS) throw new ProposalsFull();
             return db.orm
