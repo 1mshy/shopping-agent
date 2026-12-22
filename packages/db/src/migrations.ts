@@ -1453,8 +1453,8 @@ WHERE role = 'tracked';
     version: 15,
     name: '0015_chat',
     sql: `-- 0015_chat: what a chat stores (unit P2-8b1): its conversations, what was said in them, the watch
--- changes the assistant proposed and what became of each, and who started a search. Hand-written
--- in the conventions of 0001_initial.sql (its header); once released, this file never changes.
+-- changes the assistant proposed and what became of each, and whose words a search's input is.
+-- Hand-written in the conventions of 0001_initial.sql (its header); once released, this file never changes.
 --
 -- As in 0002_phase1_state.sql and 0010 to 0014, a table that exists changes without a rebuild: one
 -- column, added with ALTER TABLE … ADD COLUMN. Unlike the columns added before it, it is NOT NULL
