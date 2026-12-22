@@ -6,6 +6,7 @@ import { type ResultRow, searchInputPath } from '@agentic-dasher/core';
 import type { CoverageRecord } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { nodeTimers, type Timers } from '../../scheduler/time.ts';
+import { isPlainQuery } from '../../search/plain-query.ts';
 import {
   SEARCH_DEADLINE_MS,
   type SearchRunView,
@@ -13,7 +14,6 @@ import {
   type StoredResult,
 } from '../../search/types.ts';
 import { barcodeStated } from '../amount.ts';
-import { isPlainQuery } from '../query.ts';
 import { rowsOf, type StoredListing } from '../stored.ts';
 import {
   asOf,
