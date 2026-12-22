@@ -1,7 +1,6 @@
 // `dig_deeper`: a structured refusal until deep mode exists (Phase 6). It starts and writes nothing.
 import { Id } from '@agentic-dasher/shared';
 import { z } from 'zod';
-import { ownSearch } from '../stored.ts';
 import { chatTool, noSuchSearch, type ToolDeps, ToolRefused } from './common.ts';
 
 const schema = z.strictObject({
@@ -16,7 +15,7 @@ export function digDeeper(deps: ToolDeps) {
       'Asks for a longer, wider search built on an earlier one. Not available in this version: it answers a refusal to pass on to the person.',
     schema,
     execute({ search_id: id }) {
-      if (!ownSearch(services.db, scope.profileId, id)) throw noSuchSearch();
+      if (!services.stored.ownsSearch(scope.profileId, id)) throw noSuchSearch();
       throw new ToolRefused(
         'not_available',
         'a request for a deeper search, which this version does not have; nothing was started',

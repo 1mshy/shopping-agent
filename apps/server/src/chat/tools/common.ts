@@ -68,6 +68,13 @@ export const marketNotSet = () =>
     'Ask the person to set their country in Settings first.',
   );
 
+export const noCurrencyYet = () =>
+  new ToolRefused(
+    'no_currency_yet',
+    'a target price where no price has been read yet, so its currency is unknown',
+    'Offer to go on without a target price; one can be set once a price has been read.',
+  );
+
 /** The watch service's own refusals, in its words (they hold no page text), with a fixed hint. */
 function ofWatchError(error: WatchError): ToolRefused {
   if (error.code === 'not_found') return noSuchWatch();
@@ -85,6 +92,12 @@ export interface ChatToolSpec<S extends z.ZodObject> {
   readonly schema: S;
   readonly sequential?: boolean;
   execute(args: z.infer<S>, context: ToolContext): object | Promise<object>;
+}
+
+/** The refusal an error stands for, or null when it is no refusal. */
+export function refusalOf(error: unknown): Refusal | null {
+  if (error instanceof ToolRefused) return error.refusal;
+  return error instanceof WatchError ? ofWatchError(error).refusal : null;
 }
 
 const refused = (r: Refusal): ToolOutput => ({ content: refusalContent(r), isError: true });
@@ -115,8 +128,8 @@ export function chatTool<S extends z.ZodObject>(deps: ToolDeps, spec: ChatToolSp
         }
         return JSON.stringify(await spec.execute(args, { ...context, signal }));
       } catch (error) {
-        if (error instanceof ToolRefused) return refused(error.refusal);
-        if (error instanceof WatchError) return refused(ofWatchError(error).refusal);
+        const known = refusalOf(error);
+        if (known !== null) return refused(known);
         // Its message may hold a stored URL or a database's words: for the log, not the model.
         services.onError?.(error, `chat tool ${spec.name}`);
         const hint = 'Tell the person this did not work and that they can try again.';
@@ -172,13 +185,7 @@ export function statedTarget(
   amountMinor: number,
   currency: MinorUnitCurrency | null,
 ): Money {
-  if (currency === null) {
-    throw new ToolRefused(
-      'no_currency_yet',
-      'a target price where no price has been read yet, so its currency is unknown',
-      'Offer to go on without a target price; one can be set once a price has been read.',
-    );
-  }
+  if (currency === null) throw noCurrencyYet();
   const exponent = minorUnitExponent(currency);
   if (!exponent.ok || !amountStated(amountMinor, exponent.value, scope.userMessages)) {
     throw new ToolRefused(

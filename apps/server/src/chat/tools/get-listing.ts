@@ -2,12 +2,11 @@
 // those of the newest search that found it and of the watches that follow it, each with its time.
 import { Id } from '@agentic-dasher/shared';
 import { z } from 'zod';
-import { ownListing } from '../stored.ts';
 import { asOf, chatTool, noSuchListing, quotedText, shownPrice, type ToolDeps } from './common.ts';
 import { shownRow } from './search-products.ts';
 
 /** Watches shown for one listing. */
-const WATCHES_SHOWN = 5;
+export const WATCHES_SHOWN = 5;
 
 const schema = z.strictObject({
   listing_id: Id.describe('A listing id from a search or watch result.'),
@@ -21,7 +20,7 @@ export function getListing(deps: ToolDeps) {
       'Shows what is stored about one listing found by a search or followed by a watch: store, title, condition, trust, and the last prices read with their times. It does not read the page again.',
     schema,
     execute({ listing_id: id }) {
-      const own = ownListing(services.db, scope.profileId, id);
+      const own = services.stored.listing(scope.profileId, id);
       if (own === null) throw noSuchListing();
       const { listing, found, watchIds } = own;
       const watches = watchIds.slice(0, WATCHES_SHOWN).flatMap((watchId) => {
@@ -43,7 +42,7 @@ export function getListing(deps: ToolDeps) {
       return {
         listing_id: id,
         as_of: asOf(scope),
-        store: listing.host,
+        store: quotedText('store', listing.host),
         title: quotedText('title', listing.title),
         condition: listing.condition,
         trust: listing.trustTier,

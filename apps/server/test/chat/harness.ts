@@ -4,11 +4,14 @@
 // here reaches a network: every request any part starts is recorded in `world.requests`, every
 // discovery in `discovered`.
 import { type BeforeToolCall, checkCall, type Tool } from '@agentic-dasher/agent';
-import { schema } from '@agentic-dasher/db';
+import { type Database, openDatabase, schema } from '@agentic-dasher/db';
 import type { ToolCallPart } from '@agentic-dasher/llm';
 import type { ListingRead } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
-import type { ChatScope, ChatServices } from '../../src/chat/scope.ts';
+import { type Applied, applyProposal } from '../../src/chat/apply.ts';
+import type { ProposalStore, WatchProposal } from '../../src/chat/proposals.ts';
+import { type ChatScope, type ChatServices, newRunCounts } from '../../src/chat/scope.ts';
+import { storedReads } from '../../src/chat/stored.ts';
 import { createChatTools } from '../../src/chat/tools/index.ts';
 import { createWatchService, type WatchServiceDeps } from '../../src/watches/index.ts';
 import { CA, hits, type ReadStep, World } from '../search/harness.ts';
@@ -32,10 +35,44 @@ export interface Answer {
   readonly json: any;
 }
 
+/** Proposals in memory; ids start at 1. */
+export class MemoryProposals implements ProposalStore {
+  readonly all: WatchProposal[] = [];
+  add(proposal: WatchProposal): number {
+    return this.all.push(proposal);
+  }
+}
+
+/**
+ * Another connection to the same file that throws on any statement but a read, and notes it: a tool
+ * turns a throw into a refusal, so a test must look at `writes`.
+ */
+export function readOnlyHandle(file: string): { db: Database; writes: string[] } {
+  const db = openDatabase(file);
+  const writes: string[] = [];
+  const client = (
+    db.orm as unknown as {
+      $client: { prepare(s: string): { readonly: boolean }; exec(s: string): unknown };
+    }
+  ).$client;
+  const refuse = (statement: string): never => {
+    writes.push(statement);
+    throw new Error('a write on the read-only handle');
+  };
+  const prepare = client.prepare.bind(client);
+  client.prepare = (statement) => {
+    const prepared = prepare(statement);
+    return prepared.readonly ? prepared : refuse(statement);
+  };
+  client.exec = refuse;
+  return { db, writes };
+}
+
 export class Chat {
   readonly world = new World();
   readonly discovered: string[] = [];
   readonly errors: string[] = [];
+  readonly proposals = new MemoryProposals();
   sweeps = 0;
   market: ChatScope['market'] = { country: 'CA', currency: 'CAD', language: 'en' };
   readonly watches;
@@ -72,7 +109,8 @@ export class Chat {
     const list = createChatTools({
       strict,
       services: {
-        db: this.db,
+        stored: storedReads(this.db),
+        proposals: this.proposals,
         search: this.search,
         watches: this.watches,
         timers: this.world.timers,
@@ -85,6 +123,7 @@ export class Chat {
         userMessages: [],
         now: this.world.clock.now,
         signal: new AbortController().signal,
+        counts: newRunCounts(),
         ...scope,
       },
     });
@@ -118,6 +157,21 @@ export class Chat {
     });
     const text = typeof out === 'string' ? out : out.content;
     return { isError: typeof out !== 'string' && out.isError, text, json: JSON.parse(text) };
+  }
+
+  /** What the confirm route will do: applies a proposal for `profileId`. */
+  apply(
+    proposal: WatchProposal | undefined = this.proposals.all.at(-1),
+    profileId = A,
+    signal = new AbortController().signal,
+  ): Promise<Applied> {
+    if (proposal === undefined) throw new Error('nothing was proposed');
+    const services = {
+      stored: storedReads(this.db),
+      watches: this.watches,
+      onError: (error: unknown) => this.errors.push(String(error)),
+    };
+    return applyProposal(services, profileId, proposal, { signal });
   }
 
   /** Scripts the web hits and page reads a search of `query` meets. */

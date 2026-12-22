@@ -3,6 +3,7 @@ import { schema } from '@agentic-dasher/db';
 import { exportSchema } from '@agentic-dasher/llm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
+import { WATCHES_SHOWN } from '../../src/chat/tools/get-listing.ts';
 import { A, B, Chat, urlOf } from './harness.ts';
 
 let chat: Chat;
@@ -66,9 +67,13 @@ describe('the tool list', () => {
     );
   });
 
-  it('runs the two writes alone', () => {
+  it('runs a search and the two watch tools alone', () => {
     const alone = [...chat.tools().values()].filter((t) => t.sequential === true);
-    expect(alone.map((t) => t.definition.name)).toEqual(['create_watch', 'update_watch']);
+    expect(alone.map((t) => t.definition.name)).toEqual([
+      'search_products',
+      'create_watch',
+      'update_watch',
+    ]);
   });
 
   it('answers an unexpected error with a fixed sentence and tells the log', async () => {
@@ -97,7 +102,7 @@ describe('get_listing', () => {
     expect(chat.world.requests).toHaveLength(before);
     expect(json).toMatchObject({
       listing_id: id,
-      store: 'shop.example.ca',
+      store: '<data name="store">"shop.example.ca"</data>',
       title: '<data name="title">"Widget Pro"</data>',
       currency: 'CAD',
       page_gone: false,
@@ -107,6 +112,20 @@ describe('get_listing', () => {
       ],
       watches_left_out: 0,
     });
+  });
+
+  it('shows at most five of the watches that follow it, and counts the rest', async () => {
+    const id = await chat.found();
+    for (let i = 0; i < 7; i++) {
+      const watch = chat.watches.create(A, { input: `Widget ${i}` }).watch.id;
+      chat.db.orm
+        .insert(schema.watchListing)
+        .values({ profileId: A, watchId: watch, listingId: id, role: 'tracked', addedBy: 'user' })
+        .run();
+    }
+    const { json } = await get(id);
+    expect(json.watches).toHaveLength(WATCHES_SHOWN);
+    expect(json.watches_left_out).toBe(2);
   });
 
   it('refuses another profile’s listing, found or watched, as one that never existed', async () => {

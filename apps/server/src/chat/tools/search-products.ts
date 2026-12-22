@@ -6,9 +6,15 @@ import { type ResultRow, searchInputPath } from '@agentic-dasher/core';
 import type { CoverageRecord } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { nodeTimers, type Timers } from '../../scheduler/time.ts';
-import type { SearchRunView, StartRefusal, StoredResult } from '../../search/types.ts';
+import {
+  SEARCH_DEADLINE_MS,
+  type SearchRunView,
+  type StartRefusal,
+  type StoredResult,
+} from '../../search/types.ts';
 import { barcodeStated } from '../amount.ts';
-import { listingsById, rowsOf, type StoredListing } from '../stored.ts';
+import { isPlainQuery } from '../query.ts';
+import { rowsOf, type StoredListing } from '../stored.ts';
 import {
   asOf,
   chatTool,
@@ -21,6 +27,8 @@ import {
 } from './common.ts';
 
 export const ROWS_PER_GROUP = 8;
+/** Searches one run may start, one after another; each has a model budget of its own. */
+export const MAX_SEARCHES = 3;
 /**
  * The search is cut this long before the tool's own deadline, so its partial result is stored and
  * returned: the loop drops what a tool returns after it.
@@ -60,6 +68,21 @@ function ended(done: Promise<void>, timers: Timers, ms: number, signal?: AbortSi
   });
 }
 
+/**
+ * False only when the search ended `completed`, nothing in its coverage record timed out or was
+ * cut, and it ended within its deadline of being saved. The last because a step the deadline cuts
+ * (the interpret call, the judge) leaves no mark in the record. The row has no start-of-work time,
+ * so a search that waited in the queue can be called partial when it is whole: the safe side.
+ */
+function isPartial(view: SearchRunView, deadlineMs: number): boolean {
+  const { status, coverage, createdAt, endedAt } = view;
+  if (status !== 'completed' || coverage === null || createdAt === null || endedAt === null) {
+    return true;
+  }
+  if (coverage.sources.some((s) => s.timedOut)) return true;
+  return Date.parse(endedAt) - Date.parse(createdAt) >= deadlineMs;
+}
+
 /** The record's counts per kind of source; listings are counted at the stores, each once. */
 function shownCoverage(record: CoverageRecord | null) {
   if (record === null) return null;
@@ -87,7 +110,7 @@ function shownCoverage(record: CoverageRecord | null) {
 export function shownRow(row: ResultRow, listing: StoredListing | undefined) {
   return {
     listing_id: row.listingId,
-    store: row.host,
+    store: quotedText('store', row.host),
     title: quotedText('title', listing?.title ?? null),
     price: shownPrice(row.price),
     condition: row.condition,
@@ -125,7 +148,7 @@ function shownRanked(
           ? { listing_id: null, none_because: noHeadline }
           : {
               listing_id: headline.listingId,
-              store: top?.host ?? null,
+              store: quotedText('store', top?.host ?? null),
               title: quotedText('title', top?.title ?? null),
               price: shownPrice(headline.price),
               condition: headline.condition ?? 'unknown',
@@ -143,14 +166,14 @@ function shownRanked(
 
 export function searchProducts(deps: ToolDeps) {
   const { services, scope } = deps;
-  const { db, search } = services;
+  const { stored: reads, search } = services;
   const timers = services.timers ?? nodeTimers;
 
   function shown(view: SearchRunView): object {
     const head = {
       search_id: view.id,
       status: view.status,
-      partial: view.status !== 'completed',
+      partial: isPartial(view, reads.searchDeadlineMs(view.id) ?? SEARCH_DEADLINE_MS),
       as_of: asOf(scope),
       coverage: shownCoverage(view.coverage),
     };
@@ -165,25 +188,25 @@ export function searchProducts(deps: ToolDeps) {
     // Cut before it started, or its end not stored in time: the record is all there is.
     if (stored?.kind !== 'ranked') return { ...head, partial: true, no_result: true };
     const ids = rowsOf(stored.result).map((r) => r.listingId);
-    return shownRanked(stored, listingsById(db, ids), head);
+    return shownRanked(stored, reads.listings(ids), head);
   }
 
   return chatTool(deps, {
     name: 'search_products',
     description:
-      'Searches shops in the person’s market for one product and returns verified offers, grouped and ordered by code, with what was checked. Prices are integers in minor units of the currency beside them. A partial result was cut short: say so. Does not take a link.',
+      'Searches shops in the person’s market for one product and returns verified offers, grouped and ordered by code, with what was checked. Prices are integers in minor units of the currency beside them. A partial result was cut short: say so. Takes plain words, no link; only a few searches per answer.',
     schema,
+    sequential: true,
     async execute({ query }, context) {
       if (scope.market === null) throw marketNotSet();
       const input = searchInputPath(query);
-      const link = input.ok
-        ? input.path === 'deterministic' && input.input.kind === 'url'
-        : input.refusal === 'not_an_http_link';
-      if (link) {
+      // What the search itself would take for a link ("node.js" alone) is one, whoever wrote it.
+      const link = input.ok && input.path === 'deterministic' && input.input.kind === 'url';
+      if (link || !isPlainQuery(query, scope.userMessages)) {
         throw new ToolRefused(
-          'link_not_accepted',
-          'a link in place of a product name',
-          'Search by the product name, or ask the person to paste the link in the search box.',
+          'query_not_plain',
+          'a query with a link, a search operator, or a site name the person did not write',
+          'Search by the product name alone. The person can paste a link in the search box.',
         );
       }
       // A barcode confirms identity by itself, so it is the person's or none (S§5.4).
@@ -199,6 +222,13 @@ export function searchProducts(deps: ToolDeps) {
           'Search by the product name, or ask the person for the barcode.',
         );
       }
+      if (scope.counts.searches >= MAX_SEARCHES) {
+        throw new ToolRefused(
+          'search_limit',
+          'a further search in a run that has started all the searches it may',
+          'Answer from the results you have, and say what you did not search for.',
+        );
+      }
       const waitMs = context.timeLeftMs - CUT_MARGIN_MS;
       if (waitMs <= 0) {
         throw new ToolRefused(
@@ -212,6 +242,7 @@ export function searchProducts(deps: ToolDeps) {
         if (started.code === 'market_not_set') throw marketNotSet();
         throw new ToolRefused(started.code, started.message, REFUSED[started.code]);
       }
+      scope.counts.searches += 1;
       const id = started.searchRunId;
       if (!(await ended(search.settled(id), timers, waitMs, context.signal))) {
         search.cancel(id);

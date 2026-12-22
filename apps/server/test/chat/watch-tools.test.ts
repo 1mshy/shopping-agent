@@ -1,8 +1,10 @@
-// The watch tools on the real watch service: scope (R1), a stored listing and no link (R2), the
-// amount guard (R3), what an update may change (R4), bounds (R6). Every write is the service's.
+// The watch tools propose (R9): their scope (R1), a stored listing and no link (R2), the amount guard
+// (R3), what an update may ask for (R4), bounds (R6), and that they write no watch. What a confirmed
+// proposal writes is apply.test.ts.
 import { schema } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { newRunCounts } from '../../src/chat/scope.ts';
 import { RESULT_MAX_BYTES } from '../../src/chat/tools/common.ts';
 import { WATCHES_SHOWN } from '../../src/chat/tools/list-watches.ts';
 import { A, B, Chat, NO_CURRENCY, urlOf } from './harness.ts';
@@ -23,59 +25,96 @@ const update = (watch_id: number, patch: Record<string, unknown>, options = {}) 
     options,
   );
 const said = (...userMessages: string[]) => ({ userMessages });
+/** A watch on a listing's address, made as the UI makes one. */
+async function watched(url = urlOf('shop'), profileId = A): Promise<number> {
+  const { id } = chat.watches.create(profileId, { input: url }).watch;
+  await chat.watches.runLookup(id);
+  return id;
+}
+const setListing = (id: number, set: Partial<typeof schema.listing.$inferInsert>) =>
+  chat.db.orm.update(schema.listing).set(set).where(eq(schema.listing.id, id)).run();
 
 describe('create_watch', () => {
-  it('watches a listing a search found, through the service, and says what is stored', async () => {
+  it('proposes: no watch row, no lookup, no sweep, no request, and says it is not done', async () => {
     const id = await chat.found({ sticker: 95_000 });
-    const calls = vi.spyOn(chat.watches, 'create');
-    const before = chat.world.requests.length;
+    const lookup = vi.spyOn(chat.watches, 'runLookup');
+    const write = vi.spyOn(chat.watches, 'create');
+    const requests = chat.world.requests.length;
     const { json, isError } = await create(id, 90_000, said('watch it under $900'));
     expect(isError).toBe(false);
-    expect(calls).toHaveBeenCalledExactlyOnceWith(A, {
-      input: urlOf('shop'),
-      targetPrice: { amountMinor: 90_000, currency: 'CAD' },
-    });
-    const [row] = chat.watchRows();
     expect(json).toMatchObject({
-      created: true,
-      target_price_stored: true,
-      listing: { listing_id: id, store: 'shop.example.ca', role: 'tracked' },
-      watch: {
-        watch_id: row?.id,
-        status: 'active',
+      proposal_id: 1,
+      status: 'awaiting_confirmation',
+      done: false,
+      would_store: {
+        listing_id: id,
+        store: '<data name="store">"shop.example.ca"</data>',
+        title: '<data name="title">"Widget Pro"</data>',
         target_price: { amount_minor: 90_000, currency: 'CAD' },
-        lookup: { state: 'done' },
+        drop_basis_points: null,
+        restock_alert: false,
       },
     });
-    expect(row).toMatchObject({ profileId: A, input: urlOf('shop'), lookupState: 'done' });
-    // The tool asked nothing of any host; the sweep was told, as after the UI's own create.
-    expect(chat.world.requests).toHaveLength(before);
+    expect(chat.proposals.all).toEqual([
+      {
+        kind: 'create_watch',
+        profileId: A,
+        listingId: id,
+        targetPrice: { amountMinor: 90_000, currency: 'CAD' },
+      },
+    ]);
+    expect(chat.watchRows()).toEqual([]);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(chat.sweeps).toBe(0);
+    expect(chat.world.requests).toHaveLength(requests);
     expect(chat.discovered).toEqual([]);
-    expect(chat.sweeps).toBe(1);
   });
 
-  it('with no target stores the service’s default drop rule', async () => {
-    const { json } = await create(await chat.found());
-    expect(json).toMatchObject({
-      target_price_stored: false,
-      watch: { target_price: null, drop_basis_points: 500 },
-    });
-  });
-
-  it('returns the watch already there, unchanged, and says the target was not stored', async () => {
+  it('with no target shows the service’s default drop rule, for a gone listing too', async () => {
     const id = await chat.found();
-    const first = await create(id, 90_000, said('900'));
-    const again = await create(id, 80_000, said('900', 'make it 800'));
-    expect(again.json).toMatchObject({
-      created: false,
+    setListing(id, { goneAt: chat.world.clock.iso });
+    const { json } = await create(id);
+    expect(json.would_store).toMatchObject({ target_price: null, drop_basis_points: 500 });
+    expect(chat.discovered).toEqual([]);
+  });
+
+  it('answers a listing already watched with that watch, and proposes nothing', async () => {
+    const id = await chat.found();
+    const watch = await watched();
+    chat.watches.update(A, watch, { targetPrice: { amountMinor: 90_000, currency: 'CAD' } });
+    const { json, isError } = await create(id, 80_000, said('make it 800'));
+    expect(isError).toBe(false);
+    expect(json).toMatchObject({
       already_watched: true,
       target_price_stored: false,
-      watch: {
-        watch_id: first.json.watch.watch_id,
-        target_price: { amount_minor: 90_000, currency: 'CAD' },
+      watch: { watch_id: watch, target_price: { amount_minor: 90_000, currency: 'CAD' } },
+    });
+    expect(chat.proposals.all).toEqual([]);
+    // Another profile's watch there is not this person's.
+    await chat.found({}, { profileId: B });
+    expect((await create(id, null, { profileId: B })).json.proposal_id).toBe(1);
+  });
+
+  it('refuses a listing whose watch was switched to another variant: never already_watched', async () => {
+    const id = await chat.found();
+    const watch = await watched();
+    setListing(id, {
+      variantsSeen: {
+        observedAt: '2026-12-08T10:00:00.000Z',
+        chosen: 'sku:A',
+        seen: [
+          { key: 'sku:A', label: 'A', selector: { sku: 'A' } },
+          { key: 'sku:B', label: 'B', selector: { sku: 'B' } },
+        ],
       },
     });
-    expect(chat.watchRows()).toHaveLength(1);
+    const next = chat.watches.switchVariant(A, watch, id, 'sku:B');
+    expect(next.listingId).not.toBe(id);
+    const { json } = await create(id);
+    expect(json.code).toBe('listing_not_watchable');
+    expect(json.what_the_engine_saw).toContain('at this address, which follows another listing');
+    expect(chat.proposals.all).toEqual([]);
   });
 
   it('refuses a listing of another profile with the bytes of one that never existed', async () => {
@@ -84,10 +123,10 @@ describe('create_watch', () => {
     const never = await create(NEVER);
     expect(other.json.code).toBe('not_found');
     expect(other.text).toBe(never.text);
-    expect(chat.watchRows()).toEqual([]);
+    expect(chat.proposals.all).toEqual([]);
     // The same listing, once a search of this profile finds it too.
     expect(await chat.found()).toBe(theirs);
-    expect((await create(theirs)).json.created).toBe(true);
+    expect((await create(theirs)).json.proposal_id).toBe(1);
   });
 
   it.each(['https://evil.example/x', '1', 1.5, 0, -1, null])(
@@ -97,7 +136,7 @@ describe('create_watch', () => {
       expect(json).toMatchObject({ code: 'invalid_arguments', unrun: true });
       expect(chat.world.requests).toEqual([]);
       expect(chat.discovered).toEqual([]);
-      expect(chat.watchRows()).toEqual([]);
+      expect(chat.proposals.all).toEqual([]);
     },
   );
 
@@ -112,7 +151,7 @@ describe('create_watch', () => {
       const args = { listing_id: id, target_price_minor: null, ...extra };
       expect((await chat.call('create_watch', args)).json.code).toBe('invalid_arguments');
     }
-    expect(chat.watchRows()).toEqual([]);
+    expect(chat.proposals.all).toEqual([]);
   });
 
   it.each<[string, number, string[]]>([
@@ -120,12 +159,27 @@ describe('create_watch', () => {
     ['nowhere', 85_000, ['watch this one']],
     ['a digit short', 9_000, ['under $900']],
     ['one cent off', 90_001, ['under $900']],
-  ])('refuses an amount the person wrote %s', async (_, amount, messages) => {
-    const { json, isError } = await create(await chat.found(), amount, said(...messages));
+  ])('refuses an amount the person wrote %s; it does not count', async (_, amount, messages) => {
+    const counts = newRunCounts();
+    const id = await chat.found();
+    const { json, isError } = await create(id, amount, { ...said(...messages), counts });
     expect(isError).toBe(true);
     expect(json.code).toBe('amount_not_stated');
     expect(json.hint).not.toMatch(/\d/);
-    expect(chat.watchRows()).toEqual([]);
+    expect(chat.proposals.all).toEqual([]);
+    expect(counts.proposals).toBe(0);
+  });
+
+  it('does not count a proposal the store did not keep', async () => {
+    const counts = newRunCounts();
+    const proposals = {
+      add: () => {
+        throw new Error('locked');
+      },
+    };
+    const { json } = await create(await chat.found(), null, { counts, services: { proposals } });
+    expect(json.code).toBe('tool_failed');
+    expect(counts.proposals).toBe(0);
   });
 
   it('does not count a number only the store’s page holds', async () => {
@@ -138,130 +192,133 @@ describe('create_watch', () => {
     const id = await chat.found({ currency: 'JPY', sticker: 32_000 });
     expect((await create(id, 3_000_000, said('under 30000'))).json.code).toBe('amount_not_stated');
     const { json } = await create(id, 30_000, said('under 30000'));
-    expect(json.watch.target_price).toEqual({ amount_minor: 30_000, currency: 'JPY' });
+    expect(json.would_store.target_price).toEqual({ amount_minor: 30_000, currency: 'JPY' });
   });
 
   it('refuses a target with no currency read, or another currency than the last search saw', async () => {
     const id = await chat.found(NO_CURRENCY);
     expect((await create(id, 90_000, said('900'))).json.code).toBe('no_currency_yet');
     const moved = await chat.found({}, { url: urlOf('moved') });
-    chat.db.orm
-      .update(schema.listing)
-      .set({ currency: 'USD' })
-      .where(eq(schema.listing.id, moved))
-      .run();
+    setListing(moved, { currency: 'USD' });
     expect((await create(moved, 90_000, said('900'))).json.code).toBe('currency_mismatch');
-    expect(chat.watchRows()).toEqual([]);
-    expect((await create(moved)).json.created).toBe(true);
+    expect(chat.proposals.all).toEqual([]);
+    expect((await create(moved)).json.proposal_id).toBe(1);
   });
 
   it('refuses a listing its address does not name: a watch would follow another one', async () => {
     const id = await chat.found();
-    const set = (urlCanonical: string) =>
-      chat.db.orm
-        .update(schema.listing)
-        .set({ urlCanonical })
-        .where(eq(schema.listing.id, id))
-        .run();
-    set(`${urlOf('shop')}#variant=v2`);
+    setListing(id, { urlCanonical: `${urlOf('shop')}#variant=v2` });
     expect((await create(id)).json.code).toBe('listing_not_watchable');
     // Kept under the bare storefront, while the address names the /en-ca one.
-    set('https://shop.example.ca/en-ca/products/widget-pro');
+    setListing(id, { urlCanonical: 'https://shop.example.ca/en-ca/products/widget-pro' });
     expect((await create(id)).json.code).toBe('listing_not_watchable');
-    expect(chat.watchRows()).toEqual([]);
+    // Kept under another store than its address names.
+    setListing(id, { urlCanonical: urlOf('elsewhere') });
+    expect((await create(id)).json.code).toBe('listing_not_watchable');
+    expect(chat.proposals.all).toEqual([]);
   });
 
-  it('leaves a gone listing’s lookup, which searches shops, to the job', async () => {
-    const id = await chat.found();
-    chat.db.orm.update(schema.listing).set({ goneAt: chat.world.clock.iso }).run();
-    const before = chat.world.requests.length;
-    const { json } = await create(id);
-    expect(json).toMatchObject({ created: true, watch: { lookup: { state: 'queued' } } });
-    expect(chat.discovered).toEqual([]);
-    expect(chat.world.requests).toHaveLength(before);
-    await chat.watches.runDueLookups(new AbortController().signal);
-    expect(chat.discovered).toEqual(['Widget Pro']);
-  });
-
-  it('keeps the saved watch when its lookup throws, and tells the log', async () => {
-    const id = await chat.found();
-    vi.spyOn(chat.watches, 'runLookup').mockRejectedValue(new Error('locked'));
-    const { json } = await create(id);
-    expect(json).toMatchObject({ created: true, watch: { lookup: { state: 'queued' } } });
-    expect(chat.errors).toEqual(['Error: locked']);
-  });
-
-  it('writes nothing with no market or once the run is stopped', async () => {
+  it('proposes nothing with no market or once the run is stopped', async () => {
     const id = await chat.found();
     expect((await create(id, null, { market: null })).json.code).toBe('market_not_set');
     expect((await create(id, null, { signal: AbortSignal.abort() })).json.code).toBe('stopped');
-    expect(chat.watchRows()).toEqual([]);
+    expect(chat.proposals.all).toEqual([]);
   });
 });
 
 describe('update_watch', () => {
-  async function watched(profileId = A): Promise<number> {
-    const id = await chat.found({}, { profileId });
-    return (await create(id, null, { profileId })).json.watch.watch_id;
-  }
+  const set = (target_price_minor: number) => ({ target_price: 'set', target_price_minor });
 
-  it('pauses, resumes, sets and clears the target through the service’s update', async () => {
+  it('proposes a pause, a resume, a target and its clearing, and changes nothing', async () => {
     const id = await watched();
-    const calls = vi.spyOn(chat.watches, 'update');
-    expect((await update(id, { status: 'pause' })).json.watch.status).toBe('paused');
-    expect((await update(id, { status: 'resume' })).json.watch.status).toBe('active');
-    const set = { target_price: 'set', target_price_minor: 80_000 };
-    expect((await update(id, set, said('make it 800'))).json.watch.target_price).toEqual({
-      amount_minor: 80_000,
-      currency: 'CAD',
-    });
-    expect((await update(id, { target_price: 'clear' })).json.watch.target_price).toBeNull();
-    expect(calls.mock.calls).toEqual([
-      [A, id, { paused: true }],
-      [A, id, { paused: false }],
-      [A, id, { targetPrice: { amountMinor: 80_000, currency: 'CAD' } }],
-      [A, id, { targetPrice: null }],
+    setListing(chat.listing(urlOf('shop')).id, { currency: 'CAD' });
+    const before = JSON.stringify(chat.watchRows());
+    const write = vi.spyOn(chat.watches, 'update');
+    const answers = [
+      await update(id, { status: 'pause' }),
+      await update(id, { status: 'resume' }),
+      await update(id, set(80_000), said('make it 800')),
+      await update(id, { target_price: 'clear' }),
+    ];
+    expect(answers.map((a) => a.json.would_store)).toEqual(
+      [
+        { status: 'paused', target_price: null, drop_basis_points: 500 },
+        { status: 'active', target_price: null, drop_basis_points: 500 },
+        {
+          status: 'active',
+          target_price: { amount_minor: 80_000, currency: 'CAD' },
+          drop_basis_points: 500,
+        },
+        { status: 'active', target_price: null, drop_basis_points: 500 },
+      ].map((w) => ({ watch_id: id, restock_alert: false, ...w })),
+    );
+    const base = { kind: 'update_watch', profileId: A, watchId: id };
+    const price = { amountMinor: 80_000, currency: 'CAD' };
+    expect(chat.proposals.all).toEqual([
+      { ...base, paused: true, targetPrice: { change: 'keep' } },
+      { ...base, paused: false, targetPrice: { change: 'keep' } },
+      { ...base, paused: null, targetPrice: { change: 'set', price } },
+      { ...base, paused: null, targetPrice: { change: 'clear' } },
     ]);
+    expect(write).not.toHaveBeenCalled();
+    expect(JSON.stringify(chat.watchRows())).toBe(before);
   });
 
   it('refuses another profile’s watch with the bytes of one that never existed', async () => {
-    const theirs = await watched(B);
+    const theirs = await watched(urlOf('shop'), B);
     const other = await update(theirs, { status: 'pause' });
     const never = await update(NEVER, { status: 'pause' });
     expect(other.json.code).toBe('not_found');
     expect(other.text).toBe(never.text);
-    expect(chat.watches.get(B, theirs).watch.status).toBe('active');
+    expect(chat.proposals.all).toEqual([]);
   });
 
   it('refuses an amount the person did not write', async () => {
+    await chat.found();
     const id = await watched();
-    const set = { target_price: 'set', target_price_minor: 80_000 };
-    const { json } = await update(id, set, said('lower it a bit'));
+    const { json } = await update(id, set(80_000), said('lower it a bit'));
     expect(json.code).toBe('amount_not_stated');
-    expect(chat.watches.get(A, id).watch.rules.targetPrice).toBeNull();
+    expect(chat.proposals.all).toEqual([]);
   });
 
   it('takes the watch’s own currency over its listing’s, once it has one', async () => {
+    await chat.found();
     const id = await watched();
     chat.db.orm.update(schema.watch).set({ currency: 'JPY' }).run();
-    const set = (target_price_minor: number) => ({ target_price: 'set', target_price_minor });
     expect((await update(id, set(80_000), said('800'))).json.code).toBe('amount_not_stated');
-    expect((await update(id, set(800), said('800'))).json.watch.target_price).toEqual({
+    expect((await update(id, set(800), said('800'))).json.would_store.target_price).toEqual({
       amount_minor: 800,
       currency: 'JPY',
     });
   });
 
-  it('refuses a target while no currency is known', async () => {
+  it('before its first read takes the currency its tracked listings share, or none', async () => {
+    const cad = await chat.found();
+    const usd = await chat.found({}, { url: urlOf('us') });
+    setListing(usd, { currency: 'USD' });
     const id = await watched();
-    chat.db.orm.update(schema.listing).set({ currency: 'unknown' }).run();
-    const set = { target_price: 'set', target_price_minor: 80_000 };
-    expect((await update(id, set, said('800'))).json.code).toBe('no_currency_yet');
+    const follow = (role: 'tracked' | 'excluded') =>
+      chat.db.orm
+        .insert(schema.watchListing)
+        .values({ profileId: A, watchId: id, listingId: usd, role, addedBy: 'user' })
+        .onConflictDoUpdate({
+          target: [schema.watchListing.watchId, schema.watchListing.listingId],
+          set: { role },
+        })
+        .run();
+    // Listings in two currencies: no one currency the amount could be in.
+    follow('tracked');
+    expect((await update(id, set(80_000), said('800'))).json.code).toBe('no_currency_yet');
+    // One the watch does not track says nothing.
+    follow('excluded');
+    const { json } = await update(id, set(80_000), said('800'));
+    expect(json.would_store.target_price).toEqual({ amount_minor: 80_000, currency: 'CAD' });
+    setListing(cad, { currency: 'unknown' });
+    expect((await update(id, set(80_000), said('800'))).json.code).toBe('no_currency_yet');
   });
 
   it('cannot delete a watch, nor touch its other rules, its reference or anything else', async () => {
     const id = await watched();
-    const row = chat.watchRows();
     for (const patch of [
       { status: 'archive' },
       { status: 'delete' },
@@ -279,20 +336,22 @@ describe('update_watch', () => {
         'invalid_arguments',
       );
     }
-    expect(chat.watchRows()).toEqual(row);
+    expect(chat.proposals.all).toEqual([]);
   });
 
-  it('answers a deleted watch with the service’s refusal', async () => {
+  it('answers a deleted watch as archived', async () => {
     const id = await watched();
     chat.watches.archive(A, id);
     expect((await update(id, { status: 'pause' })).json.code).toBe('archived');
+    expect(chat.proposals.all).toEqual([]);
   });
 });
 
 describe('list_watches', () => {
   it('lists this profile’s watches only, newest first, each with its first tracked listing', async () => {
-    const mine = await create(await chat.found());
-    await create(await chat.found({}, { profileId: B, url: urlOf('b') }), null, { profileId: B });
+    await chat.found();
+    const mine = await watched();
+    await watched(urlOf('b'), B);
     chat.world.clock.ms += 1_000;
     const named = chat.watches.create(A, { input: 'Anker <b> hub' }).watch.id;
     const { json } = await chat.call('list_watches', {});
@@ -304,17 +363,32 @@ describe('list_watches', () => {
         first_tracked_listing: null,
       },
       {
-        watch_id: mine.json.watch.watch_id,
+        watch_id: mine,
         name: null,
         // A search's price is not the watch's: no sweep has read one yet.
         first_tracked_listing: {
-          store: 'shop.example.ca',
+          store: '<data name="store">"shop.example.ca"</data>',
           title: '<data name="title">"Widget Pro"</data>',
           price: { amount_minor: null, currency: 'unknown' },
           price_freshness: 'none',
         },
       },
     ]);
+  });
+
+  it('shows no listing the watch does not track', async () => {
+    const first = await chat.found();
+    const id = await watched();
+    chat.watches.setListingRole(A, id, first, 'exclude');
+    const shown = async () =>
+      (await chat.call('list_watches', {})).json.watches[0].first_tracked_listing;
+    expect(await shown()).toBeNull();
+    const second = await chat.found({}, { url: urlOf('other') });
+    chat.db.orm
+      .insert(schema.watchListing)
+      .values({ profileId: A, watchId: id, listingId: second, role: 'tracked', addedBy: 'user' })
+      .run();
+    expect((await shown()).listing_id).toBe(second);
   });
 
   it('shows at most 25 watches within 16 KiB, and counts the rest', async () => {

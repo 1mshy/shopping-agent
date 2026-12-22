@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { amountStated, barcodeStated } from '../../src/chat/amount.ts';
 
 const USD = 2;
+const CAD = 2;
+const EUR = 2;
 const JPY = 0;
 const KWD = 3;
 
@@ -14,7 +16,14 @@ describe('amountStated', () => {
     ['under 1,200', USD, 120000, true],
     ['unter 1.200,50', USD, 120050, true],
     ['under 1.200', USD, 120000, true],
-    ['under 1.200', USD, 120, true],
+    ['under 1.200', USD, 120, false],
+    ['under $1,200', USD, 120000, true],
+    ['under $1,200', USD, 120, false],
+    ['1.200,50', EUR, 120050, true],
+    ['1.5', JPY, 1, false],
+    ['1.5', JPY, 2, false],
+    ['1.5', JPY, 15, false],
+    ['0.5', USD, 50, true],
     ['nine hundred', USD, 90000, false],
     ['tell me when it drops', USD, 85000, false],
     ['under $900', USD, 9000, false],
@@ -34,7 +43,7 @@ describe('amountStated', () => {
     ['899,5', USD, 89950, true],
     ['900.', USD, 90000, true],
     ['900,-', USD, 90000, true],
-    ['900.00', JPY, 900, true],
+    ['900.00', JPY, 900, false],
     ['900.50', JPY, 900, false],
     ['900.50', JPY, 90050, false],
     ['1.250', KWD, 1250, true],
@@ -73,6 +82,7 @@ describe('amountStated', () => {
     ['2½', USD, 2100, false],
     // Known limits: any number counts, and numbers a space apart are read together too.
     ['the 900 W model', USD, 90000, true],
+    ['under 900 USD', CAD, 90000, true],
     ['iphone 15 900 max', USD, 1590000, true],
     ['iphone 15 900 max', USD, 90000, true],
   ])('%j with %i decimals and %i: %s', (message, exponent, amount, expected) => {

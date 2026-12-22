@@ -28,7 +28,7 @@ export function listWatches(deps: ToolDeps) {
           ? null
           : {
               listing_id: first.listingId,
-              store: first.storeHost,
+              store: quotedText('store', first.storeHost),
               title: quotedText('title', first.title === '' ? null : first.title),
               price: shownPrice(first.price?.effective ?? null),
               price_read_at: first.price?.observedAt ?? null,

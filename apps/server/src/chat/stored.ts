@@ -1,6 +1,7 @@
 // The chat tools' lookups (S§5.7 "Chat tools"): read only, each within one profile. The listing table
 // is shared by every profile, so a listing is a profile's own when a search of the profile found it
-// or a watch of the profile follows it; any other id reads as one that does not exist.
+// or a watch of the profile follows it; any other id reads as one that does not exist. The tools get
+// these functions (`storedReads`), not the database.
 import type { ResultRow } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { ListingCurrency, TrustTier } from '@agentic-dasher/shared';
@@ -29,10 +30,7 @@ export interface OwnListing {
 }
 
 /** Stored listings by id. Not scoped: for ids that came from the profile's own rows. */
-export function listingsById(
-  db: Database,
-  ids: readonly number[],
-): ReadonlyMap<number, StoredListing> {
+function listingsById(db: Database, ids: readonly number[]): ReadonlyMap<number, StoredListing> {
   const { listing, store } = schema;
   const rows = db.orm
     .select({
@@ -91,7 +89,7 @@ function foundBySearch(db: Database, profileId: number, listingId: number): OwnL
 }
 
 /** A listing of this profile, or null: the same for another profile's and for none at all. */
-export function ownListing(db: Database, profileId: number, listingId: number): OwnListing | null {
+function ownListing(db: Database, profileId: number, listingId: number): OwnListing | null {
   const { watch, watchListing } = schema;
   const watchIds = db.orm
     .select({ id: watch.id })
@@ -114,7 +112,7 @@ export function ownListing(db: Database, profileId: number, listingId: number): 
 }
 
 /** Whether the search is one of this profile's. */
-export function ownSearch(db: Database, profileId: number, searchId: number): boolean {
+function ownSearch(db: Database, profileId: number, searchId: number): boolean {
   const run = schema.searchRun;
   return (
     db.orm
@@ -123,4 +121,29 @@ export function ownSearch(db: Database, profileId: number, searchId: number): bo
       .where(and(eq(run.id, searchId), eq(run.profileId, profileId)))
       .get() !== undefined
   );
+}
+
+/** The deadline a search was saved with, or null when its row does not say. */
+function searchDeadlineMs(db: Database, searchId: number): number | null {
+  const run = schema.searchRun;
+  const row = db.orm.select({ budget: run.budget }).from(run).where(eq(run.id, searchId)).get();
+  const ms = (row?.budget as { deadlineMs?: unknown } | null | undefined)?.deadlineMs;
+  return typeof ms === 'number' ? ms : null;
+}
+
+export interface StoredReads {
+  readonly listing: (profileId: number, listingId: number) => OwnListing | null;
+  readonly listings: (ids: readonly number[]) => ReadonlyMap<number, StoredListing>;
+  readonly ownsSearch: (profileId: number, searchId: number) => boolean;
+  readonly searchDeadlineMs: (searchId: number) => number | null;
+}
+
+/** The lookups over a database, as the tools are given them. */
+export function storedReads(db: Database): StoredReads {
+  return {
+    listing: (profileId, listingId) => ownListing(db, profileId, listingId),
+    listings: (ids) => listingsById(db, ids),
+    ownsSearch: (profileId, searchId) => ownSearch(db, profileId, searchId),
+    searchDeadlineMs: (searchId) => searchDeadlineMs(db, searchId),
+  };
 }

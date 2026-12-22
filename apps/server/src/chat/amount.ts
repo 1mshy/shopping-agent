@@ -5,9 +5,13 @@
 // equal one of them exactly, scaled by the currency's exponent. Digit strings only, never a float.
 //
 // Known limits, kept on purpose:
-// - every reading of a separator stands: "1.200" is 1200 and 1.2, whatever the person's locale;
+// - every reading of a separator the currency's decimals allow stands, whatever the person's locale:
+//   "1.200" is 1200 in USD, and both 1200 and 1.2 in KWD;
 // - the number may be about something else ("the 900 W model", a number three messages ago), and
 //   numbers a space apart are read both apart and as one ("15 900" is 15, 900 and 15900);
+// - a currency the person names is not read ("under 900 USD" on a CAD listing is 900 CAD), nor what
+//   a number is about (a year, a model number): the proposal the person confirms shows the amount
+//   with its currency;
 // - a number in words, or shortened ("2k"), is not read: the person is asked for digits.
 import { asciiDigits } from '../search/model/steps.ts';
 
@@ -100,10 +104,10 @@ function spaced(text: string, atoms: readonly Atom[], at: number): Reading[] {
   return out;
 }
 
-/** The reading in minor units as digits, or null when it has more decimals than the currency. */
+/** The reading in minor units as digits; null with more decimals than the currency: no reading. */
 function minorDigits({ whole, fraction }: Reading, exponent: number): string | null {
-  if (/[1-9]/.test(fraction.slice(exponent))) return null;
-  const digits = whole + fraction.slice(0, exponent).padEnd(exponent, '0');
+  if (fraction.length > exponent) return null;
+  const digits = whole + fraction.padEnd(exponent, '0');
   return digits.replace(/^0+(?=[0-9])/, '');
 }
 
