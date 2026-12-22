@@ -1,6 +1,8 @@
 // Titles written for this unit, real-looking, English and German. Every `expected` was worked out
-// from the rule's text before the function existed. The first list has a condition word that
-// counts, the second a look-alike, the third titles where the rule and a shopper disagree.
+// from the rule's text before the function existed, and again for the ruling's last adjustment
+// (PR 92), before the code followed it. The first list has a condition word that counts, the second
+// a look-alike; the third was written where the rule and a shopper disagreed, and the adjustment
+// settled those named `once-wrong-`.
 import type { TitleConditionCase } from '../contract.ts';
 
 const withWord: readonly TitleConditionCase[] = [
@@ -191,7 +193,8 @@ const lookAlikes: readonly TitleConditionCase[] = [
     id: 'used-look-jacket',
     title: 'Used-Look Leather Jacket Men',
     asked: 'leather jacket',
-    expected: null,
+    expected: 'used',
+    shopper: { answer: null, why: 'a look, not a condition' },
   },
   {
     id: 'second-handle',
@@ -239,7 +242,8 @@ const lookAlikes: readonly TitleConditionCase[] = [
     id: 'second-hand-look-clock',
     title: 'Wanduhr Holz im Second-Hand-Look 30 cm',
     asked: 'Wanduhr Holz',
-    expected: null,
+    expected: 'used',
+    shopper: { answer: null, why: 'a look, not a condition' },
   },
   {
     id: 'neuware-usb-ware',
@@ -251,32 +255,28 @@ const lookAlikes: readonly TitleConditionCase[] = [
 
 const disagreements: readonly TitleConditionCase[] = [
   {
-    id: 'limit-keine-b-ware',
+    id: 'once-wrong-keine-b-ware',
     title: 'Neuware Philips OneBlade, keine B-Ware',
     asked: 'Philips OneBlade',
-    expected: 'open_box',
-    shopper: { answer: null, why: '"keine" is "kein" inflected, not on the negation list' },
+    expected: null,
   },
   {
-    id: 'limit-generalueberholtes',
+    id: 'once-wrong-generalueberholtes',
     title: 'Generalüberholtes iPhone 11 64GB',
     asked: 'iPhone 11 64GB',
-    expected: null,
-    shopper: { answer: 'refurbished', why: 'an inflected German adjective is another word' },
+    expected: 'refurbished',
   },
   {
-    id: 'limit-gebrauchte',
+    id: 'once-wrong-gebrauchte',
     title: 'Gebrauchte Canon EOS 80D',
     asked: 'Canon EOS 80D',
-    expected: null,
-    shopper: { answer: 'used', why: 'an inflected German adjective is another word' },
+    expected: 'used',
   },
   {
-    id: 'limit-defekter',
+    id: 'once-wrong-defekter',
     title: 'Defekter Thermomix TM5 für Bastler',
     asked: 'Thermomix TM5',
-    expected: null,
-    shopper: { answer: 'for_parts', why: 'an inflected German adjective is another word' },
+    expected: 'for_parts',
   },
   {
     id: 'limit-sweep-second-hand',
@@ -286,18 +286,16 @@ const disagreements: readonly TitleConditionCase[] = [
     shopper: { answer: null, why: 'the hand of a clock' },
   },
   {
-    id: 'limit-can-be-used',
+    id: 'once-wrong-can-be-used',
     title: 'Weber Lumin Electric Grill, Can Be Used Indoors',
     asked: 'Weber Lumin',
-    expected: 'used',
-    shopper: { answer: null, why: '"used" is the verb' },
+    expected: null,
   },
   {
-    id: 'limit-re-used-plastic',
+    id: 'once-wrong-re-used-plastic',
     title: 'Planter Made of Re-used Plastic 20 cm',
     asked: 'planter 20 cm',
-    expected: 'used',
-    shopper: { answer: null, why: 'the material was used before, not the planter' },
+    expected: null,
   },
   {
     id: 'limit-rack-for-parts-washer',
@@ -307,42 +305,34 @@ const disagreements: readonly TitleConditionCase[] = [
     shopper: { answer: null, why: '"parts washer" is a machine' },
   },
   {
-    id: 'limit-used-like-new',
+    id: 'once-wrong-used-like-new',
     title: 'Kindle Paperwhite 11th Gen Used-Like New',
     asked: 'Kindle Paperwhite',
-    expected: null,
-    shopper: { answer: 'used', why: 'a hyphen joins the word to the next, so it is not whole' },
+    expected: 'used',
   },
   {
-    id: 'limit-refurbished-grade-a',
+    id: 'once-wrong-refurbished-grade-a',
     title: 'Refurbished-Grade A iPhone SE 2020 64GB',
     asked: 'iPhone SE 2020',
-    expected: null,
-    shopper: { answer: 'refurbished', why: 'a hyphen joins the word to the next' },
+    expected: 'refurbished',
   },
   {
-    id: 'limit-non-working',
+    id: 'once-wrong-non-working',
     title: 'Non-Working Xbox One S Console',
     asked: 'Xbox One S',
-    expected: null,
-    shopper: { answer: 'for_parts', why: '"non-working" is not on the list' },
+    expected: 'for_parts',
   },
   {
-    id: 'limit-asked-not-refurbished',
+    id: 'once-wrong-asked-not-refurbished',
     title: 'Apple iPhone 13 128GB (Refurbished)',
     asked: 'iPhone 13 not refurbished',
-    expected: null,
-    shopper: {
-      answer: 'refurbished',
-      why: 'the asked text holds the word, negated, and that still silences the title',
-    },
+    expected: 'refurbished',
   },
   {
-    id: 'limit-asked-in-another-spelling',
+    id: 'once-wrong-asked-in-another-spelling',
     title: 'Openbox Dyson V8 Absolute',
     asked: 'open box Dyson V8',
-    expected: 'open_box',
-    shopper: { answer: null, why: 'asked for, in the two-word spelling' },
+    expected: null,
   },
 ];
 

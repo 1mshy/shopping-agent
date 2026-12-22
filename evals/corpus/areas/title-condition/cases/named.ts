@@ -33,7 +33,8 @@ export const namedCases: readonly TitleConditionCase[] = [
     id: 'openbox-joined-to-another-word',
     title: 'Openbox-style Shelf',
     asked: 'shelf',
-    expected: null,
+    expected: 'open_box',
+    shopper: { answer: null, why: 'a style of shelf; a hyphen after the word does not unmake it' },
   },
   {
     id: 'certified-pre-owned',
