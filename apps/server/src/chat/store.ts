@@ -17,7 +17,7 @@
 // `proposalsOf` write, and so may throw it, only when time has ended a proposal they read.
 import { type Database, schema } from '@agentic-dasher/db';
 import { Id } from '@agentic-dasher/shared';
-import { and, asc, eq, gte, inArray, isNull, or, type SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, or, type SQL, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { briefly } from '../runs/tx.ts';
 import { iso } from '../scheduler/time.ts';
@@ -340,6 +340,27 @@ export function createChatStore(deps: {
         checkRefs(profileId, conversationId, runId, refs);
         return append(profileId, conversationId, { author: 'assistant', text, runId, refs });
       });
+    },
+
+    /**
+     * The profile's conversations, newest first, at most `limit` and older than the id `before`,
+     * each with the start of the first message the person wrote; null when there is none.
+     */
+    conversations(
+      profileId: number,
+      limit: number,
+      before?: number,
+    ): { readonly id: number; readonly createdAt: string; readonly firstText: string | null }[] {
+      const firstText = sql<string | null>`(select substr(m.text, 1, 400) from chat_message m
+        where m.conversation_id = ${conversation.id} and m.author = 'user' order by m.seq limit 1)`;
+      const older = before === undefined ? undefined : lt(conversation.id, before);
+      return db.orm
+        .select({ id: conversation.id, createdAt: conversation.createdAt, firstText })
+        .from(conversation)
+        .where(and(eq(conversation.profileId, profileId), older))
+        .orderBy(desc(conversation.id))
+        .limit(limit)
+        .all();
     },
 
     /** The conversation's messages in order; null when the profile has no such conversation. */

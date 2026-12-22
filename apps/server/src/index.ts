@@ -6,11 +6,15 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
 import { createApp } from './app.ts';
 import { type AppEnv, createAuthService, sessionOf } from './auth/index.ts';
+import { createConversationRoutes } from './chat/conversation-routes.ts';
+import { createChatRuns } from './chat/run.ts';
+import { createChatStore } from './chat/store.ts';
 import { loadConfig } from './config.ts';
 import { createDirectoryDiscovery } from './directory/discover.ts';
 import { createLlmRoutes, createLlmService } from './llm/index.ts';
 import { createChannelService, createNotifyRoutes } from './notify/index.ts';
 import { ownerOnlyDir, prepareDatabaseFile } from './ops/files.ts';
+import { createSqliteRunStore } from './runs/index.ts';
 import { AVAILABLE_RUNGS, createRuntime } from './runtime.ts';
 import { createSearchRoutes } from './search/routes.ts';
 import { createSecretBox, KEY_FILE_NAME, loadOrCreateKey } from './secrets/index.ts';
@@ -95,6 +99,18 @@ const watches = createWatchService({
   },
 });
 background.scheduler.register(watchLookupJob({ watches }));
+const chat = createChatStore({ db, now });
+const chatRunStore = createSqliteRunStore({ db, now });
+const chatRuns = createChatRuns({
+  db,
+  now,
+  chat,
+  runStore: chatRunStore,
+  search: background.search,
+  watches,
+  market: () => userMarket(settings),
+  endpointFor: () => llm.forRole('chat'),
+});
 
 /** `POST /api/refresh`: idempotent, because a running sweep is joined (S§5.8). */
 function refresh(): { runId: number; joined: boolean } {
@@ -149,6 +165,14 @@ const api = createApp({
       search: background.search,
       profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
     }),
+    conversations: createConversationRoutes({
+      db,
+      chat,
+      runs: chatRuns,
+      search: background.search,
+      watches,
+      profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
+    }),
   },
 });
 
@@ -177,9 +201,14 @@ function shutdown(signal: string) {
   console.info(`${signal} received, shutting down`);
   const force = setTimeout(() => process.exit(1), 10_000);
   force.unref();
-  // The scheduler first: it aborts running jobs and ends their rows, then the database closes.
-  void background
+  // The chat's run first, so its reply is stored while its searches can still be cancelled; then the
+  // scheduler, which aborts running jobs and ends their rows; then the database closes.
+  void chatRuns
     .stop()
+    .then(() => {
+      chatRunStore.close();
+      return background.stop();
+    })
     .catch((error: unknown) => {
       console.error(
         `stopping the scheduler: ${error instanceof Error ? error.message : String(error)}`,
