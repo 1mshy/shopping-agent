@@ -89,7 +89,9 @@ describe('a confirmed create_watch', () => {
   it('confirmed twice, answers the watch already there', async () => {
     const proposal = creating(await chat.found(), CAD(90_000));
     const first = await chat.apply(proposal);
+    const lookup = vi.spyOn(chat.watches, 'runLookup');
     const again = await chat.apply(proposal);
+    expect(lookup).not.toHaveBeenCalled();
     expect(again).toMatchObject({ ok: true, created: false });
     expect(again.ok && first.ok && again.watch.id === first.watch.id).toBe(true);
     expect(chat.watchRows()).toHaveLength(1);

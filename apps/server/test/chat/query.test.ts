@@ -22,6 +22,8 @@ describe('isPlainQuery', () => {
     'widget evil.example/x',
     'https:/evil.example/x',
     'https://evil.example/x',
+    'widget 1:/x',
+    'widget ://x',
     'intitle:sony headphones',
     're:Zero figure',
     'node.js book',

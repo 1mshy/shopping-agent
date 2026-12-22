@@ -249,6 +249,40 @@ describe('partial (R11)', () => {
     }
   });
 
+  it('is true when one read timed out by itself, long before the deadline', async () => {
+    chat.script('Widget Pro', { [urlOf('quick')]: page, [urlOf('late')]: { fail: 'timeout' } });
+    const { json, tookMs } = await search({ query: 'Widget Pro' });
+    expect(tookMs).toBeLessThan(5 * SEC);
+    expect(json).toMatchObject({ status: 'completed', partial: true });
+  });
+
+  it('is true for a search cancelled early with nothing in flight', async () => {
+    const at = '2026-12-08T10:00:00.000Z';
+    const view = { id: 3, status: 'cancelled', coverage: { sources: [] }, createdAt: at };
+    const fake = {
+      start: () => ({ ok: true, searchRunId: 3, status: 'running' }) as const,
+      settled: async () => {},
+      cancel: () => ({ ok: false, status: null }),
+      get: () =>
+        ({
+          ...view,
+          endedAt: at,
+          result: {
+            kind: 'ranked',
+            rulesOnly: true,
+            result: {
+              headline: null,
+              noHeadline: 'no_listings',
+              groups: { exact: [], substitute: [], used: [] },
+              apart: [],
+            },
+          },
+        }) as unknown as SearchRunView,
+    };
+    const { json } = await search({ query: 'x' }, { services: { search: fake } });
+    expect(json).toMatchObject({ status: 'cancelled', partial: true });
+  });
+
   it('is true when there is no coverage record', async () => {
     const view = { id: 3, status: 'completed', coverage: null, result: null };
     const fake = {
