@@ -8,7 +8,7 @@ export interface DirectoryCandidate {
   url: string;
   storeHost: string;
   marketPrefix: string;
-  /** From a platform's search, cleaned as its reader does: verdicts are kept by title (S§5.4). */
+  /** A platform search removes inline markup as its reader does: verdicts are kept by title (S§5.4). */
   title: string;
   gtin: string | null;
   mpn: string | null;
