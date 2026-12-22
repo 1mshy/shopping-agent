@@ -1,6 +1,6 @@
 // R10: a query is a product's words, or a host name the person wrote.
 import { describe, expect, it } from 'vitest';
-import { isPlainQuery } from '../../src/chat/query.ts';
+import { isPlainQuery } from '../../src/search/plain-query.ts';
 
 describe('isPlainQuery', () => {
   it.each([

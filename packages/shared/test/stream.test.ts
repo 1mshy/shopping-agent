@@ -104,6 +104,7 @@ describe('StreamBlock (S§5.6)', () => {
     }
     expectValid(StreamBlock, { ...reading, state: 'walled', wallVendor: 'akamai' });
     expectValid(StreamBlock, { ...reading, state: 'no_price' });
+    expectValid(StreamBlock, { ...reading, state: 'failed', failure: 'timed_out' });
     expectValid(StreamBlock, {
       ...verdict,
       deal: { label: 'good_price' },
@@ -147,6 +148,25 @@ describe('StreamBlock (S§5.6)', () => {
       { type: 'summary', segments: [{ kind: 'count', n: 2.5 }] },
       'segments.0.n',
     );
+  });
+
+  it('gives a failed read, and no other, a reason of the vocabulary (P2-F7)', () => {
+    expectRefused(StreamBlock, { ...reading, state: 'failed' }, 'failure');
+    expectRefused(StreamBlock, { ...reading, failure: 'timed_out' }, 'failure');
+    expectRefused(StreamBlock, { ...priced, failure: 'timed_out' }, 'failure');
+    const said = { ...reading, state: 'failed', failure: 'HTTP 503 at https://x.example' };
+    expectRefused(StreamBlock, said, 'failure');
+    const ops = [
+      { op: 'replace', path: '/state', value: 'failed' },
+      { op: 'add', path: '/failure', value: 'not_found' },
+    ];
+    expect(applyBlockPatch(reading, ops)).toMatchObject({ ok: true });
+    expect(applyBlockPatch(reading, ops.slice(0, 1))).toMatchObject({ ok: false });
+  });
+
+  it('says of a pasted link that nothing else was asked, or nothing (P2-F7)', () => {
+    expectValid(StreamBlock, { ...plan, queries: [], onlyPasted: true });
+    expectRefused(StreamBlock, { ...plan, onlyPasted: false }, 'onlyPasted');
   });
 
   it('takes labels from the vocabularies and never shows a substitute as exact', () => {

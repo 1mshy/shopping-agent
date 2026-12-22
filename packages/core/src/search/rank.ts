@@ -40,6 +40,8 @@ export interface RankListing {
   readonly listingId: number;
   readonly storeId: number;
   readonly host: string;
+  /** The listing's own link: orders rows of one host that tie on everything else (P2-F7). */
+  readonly link?: string;
   readonly channel: ListingChannel;
   readonly condition: Condition;
   /**
@@ -232,7 +234,11 @@ interface Work {
   /** Item price, when verified (any currency). */
   readonly effective: number | null;
   readonly landed: number | null;
+  /** The listing's link; empty when it gives none. */
+  readonly link: string;
 }
+
+const linkOf = (l: RankListing): string => (typeof l.link === 'string' ? l.link : '');
 
 function invalid(detail: string): RankResult {
   return { ok: false, refusal: { code: 'invalid_intent', detail } };
@@ -243,7 +249,7 @@ function invalid(detail: string): RankResult {
  * nothing. Any other stated condition governs. It moves the row to the used group and excludes it
  * where its class was not asked; it never lifts an exclusion.
  */
-function activeSignal(l: RankListing): TitleCondition | null {
+function activeSignal(l: Pick<RankListing, 'condition' | 'titleCondition'>): TitleCondition | null {
   return NOT_USED.has(l.condition) ? (l.titleCondition ?? null) : null;
 }
 
@@ -556,6 +562,7 @@ function toRow(
   return {
     effective,
     landed,
+    link: linkOf(l),
     row: {
       listingId: l.listingId,
       observationId: o?.id ?? null,
@@ -586,7 +593,8 @@ const cmp = <T extends string | number>(a: T, b: T): number => (a < b ? -1 : a >
 /**
  * The order of rows that share a group (or an apart reason): see index.ts. Amounts are compared
  * only between rows of one currency: a group holds only the intent currency, and apart rows are
- * ordered by currency code before any amount.
+ * ordered by currency code before any amount. A tie is never broken by the time of a read, nor by
+ * an id while the links differ: both follow the order of the reads (P2-F7).
  */
 function compareWork(a: Work, b: Work, basis: PriceBasis): number {
   const x = a.row;
@@ -612,8 +620,10 @@ function compareWork(a: Work, b: Work, basis: PriceBasis): number {
     cmp(trust(x), trust(y)) ||
     cmp(a.landed === null ? 1 : 0, b.landed === null ? 1 : 0) ||
     cmp(a.landed ?? 0, b.landed ?? 0) ||
-    cmp(timestampMs(y.observedAt) ?? -1, timestampMs(x.observedAt) ?? -1) ||
-    cmp(x.host, y.host) ||
+    cmp(x.condition === 'new' ? 0 : 1, y.condition === 'new' ? 0 : 1) ||
+    cmp(activeSignal(x) === null ? 0 : 1, activeSignal(y) === null ? 0 : 1) ||
+    cmp(x.host.toLowerCase(), y.host.toLowerCase()) ||
+    cmp(a.link, b.link) ||
     cmp(x.listingId, y.listingId)
   );
 }
@@ -627,6 +637,7 @@ function invalidRow(l: RankListing, problem: string): Work {
   return {
     effective: null,
     landed: null,
+    link: linkOf(l),
     row: {
       listingId: l.listingId,
       observationId: o !== null && isId(o.id) ? o.id : null,

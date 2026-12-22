@@ -1,7 +1,7 @@
 // The coverage record (S§2.8, S§8): per-source accounting of one search, stored as
 // `search_run.coverage_json` and streamed as the `coverage` block. Every field is set by code.
 import { z } from 'zod';
-import { Id } from './common.ts';
+import { distinct, Id } from './common.ts';
 import { Host, SourceId } from './vocab.ts';
 
 /**
@@ -71,9 +71,43 @@ function droppedNeedsAttempt(
 }
 
 /**
+ * Why a store read gave no page (P2-F7), on its `store_read` block and in its store's entry. The
+ * outcomes of a fetch (S§5.1) but `ok` and `wall`, told apart further: `timed_out` gave up while the
+ * search still had time; `http_error` is an HTTP answer whose status has no reason of its own here
+ * (`server_error` is a 5xx); `network_error` got no HTTP answer. `reader_error`: the reader itself
+ * stopped on an error.
+ */
+export const STORE_READ_FAILURES = [
+  'timed_out',
+  'network_error',
+  'not_found',
+  'server_error',
+  'http_error',
+  'rate_limited',
+  'login_required',
+  'payment_required',
+  'empty',
+  'refused_by_policy',
+  'reader_error',
+] as const;
+export const StoreReadFailure = z.enum(STORE_READ_FAILURES);
+export type StoreReadFailure = z.infer<typeof StoreReadFailure>;
+
+function failuresNeedAnOpenAttempt(
+  s: { attempted: boolean; completed: boolean; readFailures?: readonly unknown[] | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (s.readFailures !== undefined && (!s.attempted || s.completed)) {
+    const message = 'a store with a failed read was attempted and did not complete';
+    ctx.addIssue({ code: 'custom', path: ['readFailures'], message });
+  }
+}
+
+/**
  * One source of a search (S§5.6 step 2). A web-search source is one engine, so an unresponsive
  * engine shows as its own entry (attempted, not completed, timed out). A store is keyed by host;
- * `storeId` is null for a host not yet in the directory (a store is added only after a read).
+ * `storeId` is null for a host not yet in the directory (a store is added only after a read), and
+ * `readFailures` holds each reason a read there failed for, absent when none did.
  */
 export const CoverageSource = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('catalog'), ...accounting }).superRefine(consistent),
@@ -87,8 +121,15 @@ export const CoverageSource = z.discriminatedUnion('kind', [
     .superRefine(consistent)
     .superRefine(droppedNeedsAttempt),
   z
-    .strictObject({ kind: z.literal('store'), host: Host, storeId: Id.nullable(), ...accounting })
-    .superRefine(consistent),
+    .strictObject({
+      kind: z.literal('store'),
+      host: Host,
+      storeId: Id.nullable(),
+      ...accounting,
+      readFailures: distinct(StoreReadFailure, STORE_READ_FAILURES.length).min(1).optional(),
+    })
+    .superRefine(consistent)
+    .superRefine(failuresNeedAnOpenAttempt),
   z
     .strictObject({ kind: z.literal('marketplace'), adapterId: SourceId, ...accounting })
     .superRefine(consistent),
@@ -108,11 +149,27 @@ function sourceKey(s: CoverageSource): string {
   }
 }
 
-/** Every source of one search, each once. Totals are derived from the entries, never stored. */
+/** The model steps of a fast search (S§5.6 steps 1, 5 and 7). */
+export const MODEL_STEPS = ['interpret', 'judge', 'summary'] as const;
+/** How a model step ended without an answer; `cut`: the deadline or a cancel, as for a read. */
+export const LOST_STEP_ENDS = ['cut', 'failed'] as const;
+const LostStep = z.strictObject({ step: z.enum(MODEL_STEPS), ended: z.enum(LOST_STEP_ENDS) });
+export type LostStep = z.infer<typeof LostStep>;
+
+/**
+ * Every source of one search, each once. Totals are derived from the entries, never stored.
+ * `modelSteps` names each model step that was due and gave no answer (P2-F7); absent when every one
+ * that was due answered.
+ */
 export const CoverageRecord = z.strictObject({
   sources: z
     .array(CoverageSource)
     .max(500)
     .refine((all) => new Set(all.map(sourceKey)).size === all.length, 'each source once'),
+  modelSteps: z
+    .array(LostStep)
+    .min(1)
+    .refine((all) => new Set(all.map((s) => s.step)).size === all.length, 'each step once')
+    .optional(),
 });
 export type CoverageRecord = z.infer<typeof CoverageRecord>;

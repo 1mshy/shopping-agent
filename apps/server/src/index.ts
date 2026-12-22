@@ -7,6 +7,7 @@ import { type Context, Hono } from 'hono';
 import { createApp } from './app.ts';
 import { type AppEnv, createAuthService, sessionOf } from './auth/index.ts';
 import { createConversationRoutes } from './chat/conversation-routes.ts';
+import { createChatRoutes } from './chat/routes.ts';
 import { createChatRuns } from './chat/run.ts';
 import { createChatStore } from './chat/store.ts';
 import { loadConfig } from './config.ts';
@@ -99,6 +100,7 @@ const watches = createWatchService({
   },
 });
 background.scheduler.register(watchLookupJob({ watches }));
+// One for the process: it knows which confirmed proposals are being applied (chat/store.ts).
 const chat = createChatStore({ db, now });
 const chatRunStore = createSqliteRunStore({ db, now });
 const chatRuns = createChatRuns({
@@ -172,6 +174,15 @@ const api = createApp({
       search: background.search,
       watches,
       profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
+    }),
+    chat: createChatRoutes({
+      db,
+      chat,
+      watches,
+      profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
+      onError: (error, context) => {
+        console.error(`${context}: ${error instanceof Error ? error.message : String(error)}`);
+      },
     }),
   },
 });

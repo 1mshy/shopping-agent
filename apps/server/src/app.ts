@@ -19,6 +19,7 @@ import { type AppEnv, apiError } from './auth/http.ts';
 import { createAuthRoutes } from './auth/routes.ts';
 import type { AuthService } from './auth/types.ts';
 import type { ConversationRoutes } from './chat/conversation-routes.ts';
+import type { ChatRoutes } from './chat/routes.ts';
 import type { LlmRoutes } from './llm/routes.ts';
 import type { LlmHealth } from './llm/service.ts';
 import type { NotifyRoutes } from './notify/routes.ts';
@@ -52,6 +53,8 @@ export interface ProtectedRoutes {
   readonly search: SearchRoutes;
   /** The chat: /api/chat/conversations… (chat/conversation-routes.ts). Absent: those are 404. */
   readonly conversations?: ConversationRoutes;
+  /** The chat's proposals: /api/chat/… (chat/routes.ts, createChatRoutes). Absent: those are 404. */
+  readonly chat?: ChatRoutes;
 }
 
 export interface AppDeps {
@@ -152,6 +155,7 @@ export function createApp(deps: AppDeps) {
         '/',
         deps.routes.conversations ?? (new Hono<AppEnv>() as unknown as ConversationRoutes),
       )
+      .route('/', deps.routes.chat ?? (new Hono<AppEnv>() as unknown as ChatRoutes))
   );
 }
 
