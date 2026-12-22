@@ -13,7 +13,7 @@ import {
   oneMedianCurrency,
   StreamEvent,
 } from './stream.ts';
-import { SearchRunStatus } from './vocab.ts';
+import { type SearchOrigin, SearchRunStatus } from './vocab.ts';
 
 /** The longest input in code points: what the search's input decision takes (core intake). */
 export const SEARCH_INPUT_MAX_CHARACTERS = 1_000;
@@ -128,6 +128,8 @@ export interface SearchRunResponse {
   readonly endedAt: Timestamp | null;
   readonly cancelRequestedAt: Timestamp | null;
   readonly refines: number | null;
+  /** Who started it: the person, or a chat's assistant, whose query `input` then is. */
+  readonly origin: SearchOrigin;
 }
 
 /** One run of GET /search, newest first; `headline` when its result has one. */
@@ -138,6 +140,8 @@ export interface SearchListItem {
   readonly createdAt: Timestamp | null;
   readonly endedAt: Timestamp | null;
   readonly headline: { readonly price: Money; readonly host: string } | null;
+  /** Always sent since migration 0015; optional so that a reader's older fixtures still fit. */
+  readonly origin?: SearchOrigin;
 }
 
 export interface SearchListPage {

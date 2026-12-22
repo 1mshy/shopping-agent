@@ -7,6 +7,7 @@ import type {
   ReferenceKind,
   SearchIntent,
   SearchMode,
+  SearchOrigin,
   SearchRunStatus,
   StreamEvent,
   WatchKind,
@@ -158,6 +159,8 @@ export const searchRun = sqliteTable(
     endedAt: timestamp('ended_at'),
     /** When the cancel door asked the search to stop (S§6). */
     cancelRequestedAt: timestamp('cancel_requested_at'),
+    /** Migration 0015: the person, or a chat's assistant; the one column with a default. */
+    origin: text('origin').$type<SearchOrigin>().notNull().default('user'),
   },
   (t) => [
     foreignKey({

@@ -956,8 +956,9 @@ INSERT INTO watch_listing (id, profile_id, watch_id, listing_id, role, added_by)
       expect(schemaRows(db)).toEqual(schemaBefore);
       expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
       // Run again, nothing happens; a fresh database ends in the same schema.
-      expect(migrate(db)).toEqual({ level: MIGRATIONS.length, applied: [] });
-      migrate(fresh);
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
       expect(schemaText(fresh)).toBe(schemaText(db));
       // Only a timestamp in 0001's form.
       db.exec(`UPDATE watch_listing SET tracked_since = '2026-12-16T09:00:00.000Z' WHERE id = 3`);
@@ -1066,8 +1067,9 @@ describe('migration chat', () => {
       expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
 
       // A second run is a no-op; a fresh database ends the same; the older build refuses it.
-      expect(migrate(db)).toEqual({ level: MIGRATIONS.length, applied: [] });
-      migrate(fresh);
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
       expect(schemaText(fresh)).toBe(schemaText(db));
       expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
 

@@ -10,6 +10,7 @@ import type {
   MatchRelation,
   PlannerOutput,
   SearchIntent,
+  SearchOrigin,
   SearchRunStatus,
   StreamEvent,
   SummarySegment,
@@ -220,6 +221,8 @@ export interface StartRequest {
   readonly intent?: SearchIntent;
   /** The run this one refines, kept in `budget_json` as `refines`. */
   readonly refines?: number;
+  /** Who starts it (P2-8b1): the person when absent, or a chat's assistant. */
+  readonly origin?: SearchOrigin;
 }
 
 /**
@@ -269,6 +272,7 @@ export interface SearchRunView {
   readonly createdAt: string | null;
   readonly endedAt: string | null;
   readonly cancelRequestedAt: string | null;
+  readonly origin: SearchOrigin;
 }
 
 /** What a stream's listener hears: rows were written to the run's log, or the service stops. */

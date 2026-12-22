@@ -22,6 +22,7 @@ import {
   type CoverageRecord,
   ListingCurrency,
   type SearchIntent,
+  type SearchOrigin,
   type SearchRunStatus,
   type TrustTier,
   VariantPin,
@@ -50,6 +51,7 @@ export function saveRun(
     readonly at: string;
     /** The run this one refines (P2-6b): `search_run` has no column for it, so the budget says. */
     readonly refines?: number;
+    readonly origin: SearchOrigin;
   },
 ): number {
   return briefly(
@@ -76,6 +78,7 @@ export function saveRun(
           createdAt: values.at,
           endedAt: null,
           cancelRequestedAt: null,
+          origin: values.origin,
         })
         .returning({ id: run.id })
         .get().id,
@@ -200,6 +203,7 @@ export function readRun(db: Database, id: number): SearchRunView | null {
     createdAt: r.createdAt,
     endedAt: r.endedAt,
     cancelRequestedAt: r.cancelRequestedAt,
+    origin: r.origin,
   };
 }
 

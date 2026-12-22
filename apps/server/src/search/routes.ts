@@ -161,6 +161,7 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
         status: run.status,
         createdAt: run.createdAt,
         endedAt: run.endedAt,
+        origin: run.origin,
         amount: sql<number | null>`json_extract(${run.result}, ${at('price.amountMinor')})`,
         currency: sql<string | null>`json_extract(${run.result}, ${at('price.currency')})`,
         host: schema.store.host,

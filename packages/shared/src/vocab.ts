@@ -251,6 +251,11 @@ export const SEARCH_RUN_STATUSES = [
 export const SearchRunStatus = z.enum(SEARCH_RUN_STATUSES);
 export type SearchRunStatus = z.infer<typeof SearchRunStatus>;
 
+/** search_run.origin (migration 0015): the person started it, or a chat's assistant did (S§5.7). */
+export const SEARCH_ORIGINS = ['user', 'chat'] as const;
+export const SearchOrigin = z.enum(SEARCH_ORIGINS);
+export type SearchOrigin = z.infer<typeof SearchOrigin>;
+
 /** run.status (harness runs). A run that hits a budget completes with its hits recorded (S§5.6). */
 export const RUN_STATUSES = ['running', 'completed', 'cancelled', 'failed'] as const;
 export const RunStatus = z.enum(RUN_STATUSES);

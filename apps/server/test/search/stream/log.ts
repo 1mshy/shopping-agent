@@ -55,6 +55,7 @@ export class Log {
       status: 'running',
       deadlineMs: 40_000,
       at: T0,
+      origin: 'user',
     });
     this.log = createEventLog({
       db: w.db,

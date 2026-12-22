@@ -16,6 +16,7 @@ import {
   trancoList,
   trancoRank,
 } from './catalogue.ts';
+import { chatConversation, chatMessage, chatProposal } from './chat.ts';
 import { searchEvent, searchRun, watch, watchBlockedUrl, watchListing } from './intent.ts';
 import {
   channel,
@@ -38,6 +39,7 @@ import { profile } from './profile.ts';
 
 export * from './auth.ts';
 export * from './catalogue.ts';
+export * from './chat.ts';
 export * from './intent.ts';
 export * from './operations.ts';
 export * from './personalisation.ts';
@@ -86,4 +88,8 @@ export const TABLES = [
   searchEvent,
   searchQueryCache,
   searchEngineBucket,
+  // 0015_chat
+  chatConversation,
+  chatMessage,
+  chatProposal,
 ] as const;
