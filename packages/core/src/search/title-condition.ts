@@ -59,7 +59,7 @@ function folded(title: string, unseen: '' | ' '): string {
     .normalize('NFKC')
     .toLowerCase()
     .replace(/i\u0307/g, 'i')
-    .replace(/[\u2010\u2011\u2212]/g, '-')
+    .replace(/[\u2010\u2212]/g, '-') // NFKC made a U+2011 a U+2010.
     .replace(/[\u2012-\u2015]/g, '\u2013')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\s+/g, ' ');
