@@ -5,6 +5,7 @@ import { ADAPTER_GRACE_MS } from '@agentic-dasher/agent';
 import { requestRuleViolations } from '@agentic-dasher/llm';
 import { CoverageRecord } from '@agentic-dasher/shared';
 import { trancoDomain } from '../../../apps/server/src/directory/trust.ts';
+import { pageKey } from './page.ts';
 import {
   type Entries,
   headlineOf,
@@ -309,13 +310,16 @@ export function priceAge(records: readonly SearchRecord[]): { figure: Figure; ch
 
 // Repeat agreement ------------------------------------------------------------------------------
 
-/** What a trial's headline says: the listing's page and its price, or null for none. */
-function headlineKey(r: SearchRecord): string | null {
-  const h = headlineOf(r);
-  if (h === null) return null;
-  const url = urlOf(r, h.listingId) ?? `unknown listing of ${r.key}`;
-  return `${url} ${h.price.amountMinor} ${h.price.currency}`;
-}
+/** What a trial's headline says: its link, as `page` reads it, and its price; null for none. */
+const headlineKey =
+  (page: (link: string) => string) =>
+  (r: SearchRecord): string | null => {
+    const h = headlineOf(r);
+    if (h === null) return null;
+    const link = urlOf(r, h.listingId);
+    const url = link === null ? `unknown listing of ${r.key}` : page(link);
+    return `${url} ${h.price.amountMinor} ${h.price.currency}`;
+  };
 
 export function repeatAgreement(
   records: readonly SearchRecord[],
@@ -341,9 +345,15 @@ export function repeatAgreement(
   };
   return [
     {
-      ...agreement('repeat_headline_agreement', 'headline', headlineKey),
+      ...agreement('repeat_headline_agreement', 'headline', headlineKey(pageKey)),
       target: '>= 0.95',
     },
+    // Beside the gate, so what folding the links adds to it can be seen.
+    agreement(
+      'repeat_headline_agreement[links as stored]',
+      'headline',
+      headlineKey((link) => link),
+    ),
     agreement(
       'repeat_exact_stores_agreement',
       'exact store',
