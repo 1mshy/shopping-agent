@@ -90,6 +90,15 @@ export interface CandidatePick {
   readonly dropped: readonly CandidateDrop[];
 }
 
+/**
+ * True when the link's host is one label ("localhost", "go"), which names no site on the web. An
+ * engine that passes on a redirect path with no host gives such a link: `http:///go/v1/x` is parsed
+ * as host `go`. The filter's own rule: a link a person pastes (normaliseWatchInput) may have one.
+ */
+function oneLabelHost(url: URL): boolean {
+  return url.hostname.split('.').filter((label) => label !== '').length < 2;
+}
+
 function limit(value: number | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || value < 0) {
@@ -147,8 +156,9 @@ export function pickCandidates(input: CandidateInput): CandidatePick {
     const h: SearchHit | undefined = input.hits[i];
     const normalised = typeof h?.url === 'string' ? normaliseWatchInput(h.url) : null;
     const url = normalised?.ok && normalised.kind === 'product' ? normalised.value : null;
-    const host = url === null ? null : normaliseHost(URL.parse(url)?.hostname);
-    if (url === null || host === null) {
+    const parsed = url === null ? null : URL.parse(url);
+    const host = normaliseHost(parsed?.hostname);
+    if (url === null || parsed === null || host === null || oneLabelHost(parsed)) {
       drops.set(i, 'not_a_link');
       continue;
     }
