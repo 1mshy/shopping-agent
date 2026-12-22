@@ -2,7 +2,7 @@
 // correctness, identity precision of the rows shown as exact, best-offer recall). The file follows
 // evals/review's shape with the changes its README asks of the runner ("Aligning with ... the Phase
 // 2 eval runner"): a label per listing, stores by host, and an unlabelled row is unreviewed, where
-// version 1 counts it as accepted. Hence format version 2; version 1's parser refuses it.
+// version 1 counts it as accepted. Hence a format version of its own; version 1's parser refuses it.
 //
 // Two gates ask about pages. Identity precision is counted over listings: a page shown as exact in
 // any trial, whatever its prices. Price correctness is counted over offers: a page at one price.

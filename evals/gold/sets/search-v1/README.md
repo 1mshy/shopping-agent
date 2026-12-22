@@ -35,21 +35,32 @@ A *search* is one (product, market, trial). A *pair* is one (product, market). E
 | Median spend ≤$0.01, cap $0.03, tokens | The run record's cost and tokens: searches of known cost. An unknown cost is counted apart, never as zero | Code. The endpoint probes at the start of an invocation are outside it |
 | Verified stores per product, median ≥6 | A search's distinct stores among rows in the **exact** group with a price in the market's currency, out of stock included. A pair's value is the median of its trials; the figure is the median over pairs. A search that failed or could not be recorded counts 0, a cancelled one is left out | Code. A store is a host's registrable domain (the server's `trancoDomain`), so `www`, `shop` and `m` of one shop are one; on a shared domain such as myshopify.com each shop is its own. One brand under `brand.ca`, `brand.com` and `brand.myshopify.com` still counts as three, and shops on a shared host that list does not know (bigcartel, mybigcommerce, ecwid, jimdosite) fold into one. Also per market, for home markets, and without out-of-stock rows. "Exact" is the engine's own claim: read it beside identity precision |
 | Shown price age ≤10 min | Every row shown with a price, apart rows included: the search's end minus the observation's time | Code |
-| Repeat-query agreement ≥95% | Pairs with all their trials completed: the share whose headlines name the same page at the same price in every trial. A pair with no headline in any trial is left out and counted; a headline in some trials only is a disagreement | Code. Beside it, the share whose sets of exact-group stores are equal. A real price change between trials counts as a disagreement |
+| Repeat-query agreement ≥95% | The share of pairs whose headlines name the same page at the same price in every trial. A pair with a trial that did not complete is a disagreement, and so is a headline in some trials only. Left out and counted: a pair with no headline in any trial, and one whose trials are not all recorded yet | Code. Beside it, the share whose sets of exact-group stores are equal. A real price change between trials counts as a disagreement |
 | Zero currency regressions | Every row shown with a price: in the market's currency, or apart with `other_currency` among its exclusions | Code, for this one kind of critical regression |
 | Unchecked or walled sources always listed | Each enabled source (the Catalog, each engine) and each store the search read: it is in the coverage record, the record is consistent, and no store is completed there whose read ended walled or cut in the search's own log | Code |
 | No call after a cancel; deadlines; call limit; request rules | See `budgets` in `evals/search/lib/graders.ts`: at most 6 model calls, 20 s a call and 40 s a search (each plus the harness's 1 s grace), USD 0.03, and no sampling parameter, prefill or thinking budget in the request bodies as sent | Code. The cancel needs a run with `--cancel-after-ms` |
-| **Price correctness ≥98%** | Occurrences of the sampled offers: is the price the page's item price for the variant shown? An unclear one counts as not correct | **A label** |
-| **Identity precision ≥90%** | Sampled offers shown as exact in any search, with a price or without: is the listing the product? An unclear one counts as not correct. **The gate is read on offers**; the share over occurrences is printed beside it | **A label** |
+| **Price correctness ≥98%** | *Offers*: a page at one price, shown in any trial, in any group. Is it the page's item price for the variant shown? An unclear one counts as not correct | **A label** |
+| **Identity precision ≥90%** | *Listings*: a page, whatever its prices, that any trial showed as exact, with a price or without. Is it the product? An unclear one counts as not correct | **A label** |
 | **Best-offer recall ≥70%** | Pairs whose best offer a reviewer found by any means: trial 1's headline is the product at its page price, and no dearer than that offer. A pair whose trial 1 did not complete, or had no headline or an unclear one, is a miss, whatever the later trials showed | **A label** |
 
-**Offers and occurrences.** A label is asked once for an *offer*, one page at one price, or an exact row with no price. An *occurrence* is an offer as one search showed it. Price correctness counts occurrences. Identity precision is given both ways, because they can differ: six right offers exact in all three trials and four wrong ones exact in one of three are 18 of 22 occurrences (0.818) but 6 of 10 offers (0.6). The report says how many offers changed group or decider between trials.
+**Listings and offers.** Each is counted once in a run for its pair, however many trials showed it. So a page whose price moved between three trials is one listing and three offers, and a page wrongly shown as exact in one trial of three is one wrong listing. The report says how many listings changed group or decider between trials.
 
-**The sample** is at most 50 offers: first one of every combination of strata seen, then one from each stratum in turn, in an order fixed by a hash. A stratum is who decided the row (identifier, rules, model, person) and whether it was shown as exact; an offer is in every stratum it was ever shown in. Small tiers are over-sampled on purpose.
+**The samples.** Each of the two gates has its own simple random sample of its units, without replacement, in an order fixed by a hash of the run id and the unit. The sizes are `--identity-sample` and `--price-sample`, a number or `all`, 50 by default. A table of right and wrong by who decided the row (identifier, rules, model, person) is printed beside each figure. It describes the sample and is no gate.
 
-**Plain share or estimate.** When every offer a gate concerns is labelled, the figure is the plain share. When the run showed more, there is no such figure. The report prints instead, for each combination, the offers labelled and right and the rows it stands for; an *estimate*, each combination's share weighted by its rows in the run; and a **lower bound**, the same weights on each combination's Wilson lower limit at z = 1.96. A combination with rows and no label adds nothing to the bound and leaves the estimate not measured. The limit's n is the labelled offers, never their occurrences, which share one label. **When the figure is an estimate, the gate is read on the lower bound.**
+**Plain share or estimate.** When every unit of a gate is labelled, the figure is the plain share. Otherwise it is an estimate, the sample's share, with an exact lower limit, and **the gate is read on the lower limit**. The limit is the exact one-sided 97.5% hypergeometric one: the smallest number of right units the run could hold and still give a sample at least this good with a probability above 0.025. A run below a gate passes it by luck at most once in 40.
 
-**How far 50 labels reach.** The lower limit of n labels that are all right is n / (n + 3.84). So with one combination and nothing wrong, the bound reaches 0.90 from 35 labels and 0.98 only from 189; with several combinations of like size, each needs that many. A sample of 50 therefore cannot pass price correctness as an estimate, and can hardly pass identity precision, however good the engine is. Either a run is small enough to label whole, or the sample must grow (`REVIEW_LISTINGS` in `evals/search/lib/review.ts`).
+**How many labels a gate needs.** The fewest labels whose limit reaches the gate when every one is right; one wrong label raises the number.
+
+| Units in the run | Identity precision ≥0.90 | Price correctness ≥0.98 |
+|--:|--:|--:|
+| 100 | 28 | 71 |
+| 200 | 31 | 104 |
+| 350 | 33 | 128 |
+| 400 | 33 | 134 |
+| 800 | 34 | 155 |
+| 1,500 | 35 | 167 |
+
+**Fifty labels cannot establish 0.98** in a run of 60 offers or more, even with all of them right. They can establish 0.90: of 400 listings, 50 right labels give 0.935, and 49 of 50 give 0.90 exactly.
 
 **All labels or none.** A gate with one needed label blank is "not measured (12 of 50 labelled)", with no share. For best-offer recall that means every pair of the run: 117 on dev, 57 held-out. Labels made before the run went on are refused.
 
@@ -79,9 +90,9 @@ For the owner to overrule: merging the three pairs of twins; leaving the colour 
 Ruled by the orchestrator in review, and as open:
 
 - a search that did not complete ranks after every completed one in speed, and one that could not be recorded counts as not completed everywhere;
-- identity precision read on offers, with occurrences beside it, and price correctness over occurrences;
-- exact rows with no price counted in identity precision;
+- identity precision over listings (pages), exact rows with no price included, and price correctness over offers (a page at a price), each counted once however often it was shown;
+- a pair with a trial that did not complete as a disagreement in repeat agreement;
 - unclear as not correct in all three label gates;
 - trial 1's headline for best-offer recall, and a miss when trial 1 did not complete;
 - all labels or no figure;
-- the weighting by strata when the run shows more than the sample holds, and the gate then read on the lower bound, which 50 labels can hardly pass (above).
+- two simple random samples, 50 by default, with the gate read on an exact lower limit when not everything is labelled, which 50 labels cannot meet for price correctness (above).
