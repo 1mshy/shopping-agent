@@ -14,6 +14,7 @@ describe('isPlainQuery', () => {
     'a 1.5TB drive... cheap',
     'S.T.A.L.K.E.R 2',
     '5.1 soundbar',
+    'big drive...cheap',
     '1/4 in hex driver',
     'AC/DC adapter',
     'v2.0 firmware cable',

@@ -104,14 +104,24 @@ describe('create_watch', () => {
     expect(json.hint).toContain('try again');
     expect(json.hint).not.toContain('variant');
     expect(chat.proposals.all).toEqual([]);
+    // One whose lookup ended without it is not on its way.
+    const lookup = (state: 'queued' | 'failed') =>
+      chat.db.orm
+        .update(schema.watch)
+        .set({
+          lookupState: state,
+          lookupDueAt: state === 'queued' ? chat.world.clock.iso : null,
+          lookupError: state === 'queued' ? null : 'link_not_url',
+        })
+        .run();
+    lookup('failed');
+    expect((await create(id)).json.code).toBe('listing_not_watchable');
+    lookup('queued');
     await chat.watches.runLookup(watch);
     expect((await create(id)).json.already_watched).toBe(true);
     // A listing the person excluded is not waiting for a lookup, though one is queued again.
     chat.watches.setListingRole(A, watch, id, 'exclude');
-    chat.db.orm
-      .update(schema.watch)
-      .set({ lookupState: 'queued', lookupDueAt: chat.world.clock.iso })
-      .run();
+    lookup('queued');
     expect((await create(id)).json.code).toBe('listing_not_watchable');
   });
 

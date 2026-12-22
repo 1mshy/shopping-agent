@@ -293,6 +293,9 @@ describe('a watch changed since the proposal', () => {
     await refused(proposal, 'watch_changed');
     chat.watches.update(A, id, { targetPrice: CAD(65_000) });
     proposal = await propose();
+    chat.watches.update(A, id, { targetPrice: CAD(70_000) });
+    await refused(proposal, 'watch_changed');
+    chat.watches.update(A, id, { targetPrice: CAD(65_000) });
     chat.watches.update(A, id, { targetPrice: { amountMinor: 65_000, currency: 'USD' } });
     await refused(proposal, 'watch_changed');
   });
