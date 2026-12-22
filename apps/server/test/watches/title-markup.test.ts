@@ -1,5 +1,5 @@
 // A store that writes inline markup into a product's title gives it to the store search and to the
-// reader alike. Both must store one title: a person's "wrong match" is kept under the listing's
+// reader alike. Both must store it without: a person's "wrong match" is kept under the listing's
 // title (S§5.4), so a rediscovery that wrote another one would lose it and the listing would alert
 // again. The store's answers go through the real search and the real reader, on a real database.
 
@@ -18,7 +18,6 @@ import { type Candidate, createWatchService } from '../../src/watches/index.ts';
 import { CA, Clock, depsOf, eventsOf, listingRow, PROFILE, TempDb } from '../sweep/harness.ts';
 
 const NAME = 'Acme ZX100';
-const RAW_TITLE = 'Acme <b>ZX100</b>';
 const ORIGIN = 'https://shop.example.ca';
 const URL_ = `${ORIGIN}/products/acme-zx100`;
 
@@ -31,9 +30,9 @@ beforeEach(() => {
 afterEach(() => tmp.dispose());
 
 /** What the store's own search answers for the name, as the directory hands it on. */
-async function storeSearch(): Promise<Candidate[]> {
+async function storeSearch(rawTitle: string): Promise<Candidate[]> {
   const input = { origin: ORIGIN, marketPrefix: '', query: NAME, market: MARKET_CA };
-  const products = [{ title: RAW_TITLE, url: '/products/acme-zx100', vendor: 'Acme' }];
+  const products = [{ title: rawTitle, url: '/products/acme-zx100', vendor: 'Acme' }];
   const endpoint = `${ORIGIN}/search/suggest.json?${new URLSearchParams({
     q: NAME,
     'resources[type]': 'product',
@@ -47,18 +46,22 @@ async function storeSearch(): Promise<Candidate[]> {
 }
 
 /** The listing's page, read by the Shopify reader at a price in cents. */
-async function read(price: number) {
+async function read(rawTitle: string, price: number) {
   const variants = [{ id: 1, title: 'Default Title', price, available: true }];
   const { context } = fakeContext({
     [`${URL_}.js`]: {
-      body: JSON.stringify({ title: RAW_TITLE, variants }),
+      body: JSON.stringify({ title: rawTitle, variants }),
       setCookies: ['cart_currency=CAD; path=/'],
     },
   });
   return expectRead(await shopifyReader.read(request(URL_), context));
 }
 
-it('a listing marked wrong stays wrong when the store search writes markup into its title', async () => {
+it.each([
+  ['Acme <b>ZX100</b>', 'Acme ZX100'],
+  // The reader collapses white space and the search does not; the verdict's key ignores it.
+  ['Acme <br> ZX100', 'Acme  ZX100'],
+])('a listing marked wrong stays wrong when the store writes its title %s', async (raw, found) => {
   // First found with no title (a page another listing was redirected to), by its identifiers.
   let discover = async (): Promise<Candidate[]> => [
     {
@@ -89,7 +92,7 @@ it('a listing marked wrong stays wrong when the store search writes markup into 
   };
   const listingOf = (watchId: number) => service.get(PROFILE, watchId).listings[0];
   const sweep = async (listingId: number, price: number) => {
-    const answer = await read(price);
+    const answer = await read(raw, price);
     clock.advance(3_600_000);
     await checkListing(
       depsOf(tmp, clock, async () => ({
@@ -111,14 +114,14 @@ it('a listing marked wrong stays wrong when the store search writes markup into 
   service.setListingRole(PROFILE, first, listingId, 'wrong_match');
 
   // The store's own search finds it again, under the title the store writes.
-  discover = storeSearch;
+  discover = () => storeSearch(raw);
   tmp.db.orm
     .update(schema.watch)
     .set({ lookupState: 'queued', lookupDueAt: clock.iso() })
     .where(eq(schema.watch.id, first))
     .run();
   await service.runLookup(first);
-  expect(listingRow(tmp.db, listingId)?.title).toBe('Acme ZX100');
+  expect(listingRow(tmp.db, listingId)?.title).toBe(found);
 
   service.archive(PROFILE, first);
   const second = await watchName();
