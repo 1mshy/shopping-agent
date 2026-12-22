@@ -194,9 +194,7 @@ describe('the report', () => {
     write('broken.json', { kind: 'search_review' });
     const listed = (labels?: string) => {
       const all = writeReport(dir, labels === undefined ? {} : { labels }).text;
-      return (all.split('Review files of the run')[1] ?? '')
-        .split('\n')
-        .filter((l) => /^ {2}\S/.test(l));
+      return (all.split('Review files of the run')[1] ?? '').split(/\n {2}(?=\S)/).slice(1);
     };
     const own = listed();
     expect(own).toHaveLength(4);

@@ -1,5 +1,5 @@
 // The report's text: every figure with its n, "not measured" where n is 0, no pass or fail.
-import type { Manifest } from './files.ts';
+import type { Manifest, ReviewFileLine } from './files.ts';
 import type { Assertion, Figure, Grades } from './graders.ts';
 
 const number = (value: number) => String(Number(value.toPrecision(6)));
@@ -38,6 +38,29 @@ export function describeAssertion(a: Assertion): string {
   return `${a.name}: ${held} (n = ${a.n} ${a.of})${a.note ? ` [${a.note}]` : ''}${lines.join('')}${more}`;
 }
 
+/** A label gate's figure in a few words, for the list of review files. */
+function briefFigure(f: Figure): string {
+  if (f.estimate !== undefined) {
+    const { share, limit, units } = f.estimate;
+    return `${f.name} estimate ${number(share)}, lower limit ${number(limit / units)} (${limit} of ${units}) (n = ${f.n})`;
+  }
+  if (typeof f.value === 'number') return `${f.name} ${number(f.value)} ${f.unit} (n = ${f.n})`;
+  return `${f.name} not measured${f.why === undefined ? '' : ` (${f.why})`}`;
+}
+
+function describeReviewFile(r: ReviewFileLine): string {
+  const name = `${r.file}${r.graded ? ' (the one graded above)' : ''}`;
+  const holds =
+    r.samples === null
+      ? []
+      : [`identity ${r.samples.identity}, price ${r.samples.price}; ${r.labels} labels`];
+  const gives =
+    r.problem === null
+      ? r.figures.map((f) => `\n      ${briefFigure(f)}`).join('')
+      : `\n      cannot be used: ${r.problem}`;
+  return `${[name, ...holds].join(': ')}${gives}`;
+}
+
 /** Every option that selects or alters the searches, as it would be typed. */
 function setupLines(m: Manifest): string[] {
   const flag = (name: string, on: boolean, off: string) => (on ? name : off);
@@ -57,6 +80,7 @@ export function formatReport(
   selected: number,
   grades: Grades,
   labelled: readonly Figure[],
+  reviewFiles: readonly ReviewFileLine[],
   remarks: readonly string[] = [],
 ): string {
   const recorded = Number(grades.counts.searches) + Number(grades.counts.unrecordable);
@@ -74,6 +98,8 @@ export function formatReport(
     ...grades.assertions.map((a) => `  ${describeAssertion(a)}`),
     'Gates that need labels',
     ...labelled.map((f) => `  ${describeFigure(f)}`),
+    'Review files of the run, whichever is graded (a deleted one cannot be listed)',
+    ...reviewFiles.map((f) => `  ${describeReviewFile(f)}`),
     ...remarks,
   ].join('\n');
 }

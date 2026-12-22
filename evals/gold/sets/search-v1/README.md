@@ -43,9 +43,11 @@ A *search* is one (product, market, trial). A *pair* is one (product, market). E
 | **Identity precision ≥90%** | *Listings*: a page, whatever its prices, that any trial showed as exact, with a price or without. Is it the product? An unclear one counts as not correct | **A label** |
 | **Best-offer recall ≥70%** | Pairs whose best offer a reviewer found by any means: trial 1's headline is the product at its page price, and no dearer than that offer. A pair whose trial 1 did not complete, or had no headline or an unclear one, is a miss, whatever the later trials showed | **A label** |
 
+**A page** is a link after two folds. The engine's own listing key drops `utm_*`, `fbclid`, `gclid`, `ref`, `ref_`, `tag` and the fragment, and sorts the parameters. On top of it, the eval drops `srsltid`, `_pos`, `_sid`, `_psq`, `_ss` and `_v`, a trailing slash and a leading `www.`, and reads a Shopify `/collections/<x>/products/<y>` as `/products/<y>`. Every other parameter stays, because it can be another item (`variant` is). A page reached under two forms this does not know (`http` and `https`, say, or an unlisted tracking parameter) still counts twice, which can move a figure either way. Repeat agreement does not fold: there, a headline's page is its link as the search stored it.
+
 **Listings and offers.** Each is counted once in a run for its pair, however many trials showed it. So a page whose price moved between three trials is one listing and three offers, and a page wrongly shown as exact in one trial of three is one wrong listing. The report says how many listings changed group or decider between trials.
 
-**The samples.** Each of the two gates has its own simple random sample of its units, without replacement, in an order fixed by a hash of the run id and the unit. The sizes are `--identity-sample` and `--price-sample`, a number or `all`, 50 by default. A table of right and wrong by who decided the row (identifier, rules, model, person) is printed beside each figure. It describes the sample and is no gate.
+**The samples.** Each of the two gates has its own simple random sample of its units, without replacement, in an order fixed by a hash of the run id and the unit. The sizes are `--identity-sample` and `--price-sample`, a number or `all`, 50 by default. They are to be written down before the run: a size chosen after seeing labels, larger or smaller, voids the limit below (`evals/search/README.md`, "Labelling"). A table of right and wrong by who decided the row (identifier, rules, model, person) is printed beside each figure. It describes the sample and is no gate.
 
 **Plain share or estimate.** When every unit of a gate is labelled, the figure is the plain share. Otherwise it is an estimate, the sample's share, with an exact lower limit, and **the gate is read on the lower limit**. The limit is the exact one-sided 97.5% hypergeometric one: the smallest number of right units the run could hold and still give a sample at least this good with a probability above 0.025. A run below a gate passes it by luck at most once in 40.
 
@@ -90,6 +92,7 @@ For the owner to overrule: merging the three pairs of twins; leaving the colour 
 Ruled by the orchestrator in review, and as open:
 
 - a search that did not complete ranks after every completed one in speed, and one that could not be recorded counts as not completed everywhere;
+- what counts as one page (above);
 - identity precision over listings (pages), exact rows with no price included, and price correctness over offers (a page at a price), each counted once however often it was shown;
 - a pair with a trial that did not complete as a disagreement in repeat agreement;
 - unclear as not correct in all three label gates;

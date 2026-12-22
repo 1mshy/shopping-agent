@@ -1,11 +1,11 @@
 // A run's folder, evals/out/search/<run id>/ (gitignored): manifest.json, searches.jsonl, and what
 // is derived from them, report.json, report.txt and the review files. Every write is checked for
 // the model key first (secret.ts).
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { grade } from './graders.ts';
+import { type Figure, grade } from './graders.ts';
 import { type HeldOutMarker, plan, UsageError } from './options.ts';
 import { type Entries, type Entry, parseEntries, RECORD_VERSION, Unrecordable } from './record.ts';
 import { formatReport } from './report.ts';
@@ -13,6 +13,9 @@ import {
   buildReview,
   DEFAULT_SAMPLES,
   hasLabels,
+  labelCount,
+  REVIEW_VERSION,
+  refusal,
   rescoreReview,
   type Sample,
   type SampleSizes,
@@ -176,12 +179,18 @@ export function readReview(file: string): SearchReviewFile {
   try {
     raw = json(file);
   } catch {
-    throw new UsageError(`${file} cannot be read as JSON`);
+    throw new UsageError('it cannot be read as JSON');
+  }
+  const version = (raw as { formatVersion?: unknown } | null)?.formatVersion;
+  if (version !== undefined && version !== REVIEW_VERSION) {
+    throw new UsageError(
+      `it is of format version ${version}, not ${REVIEW_VERSION}: its labels are of other units`,
+    );
   }
   const parsed = SearchReviewFile.safeParse(raw);
   if (parsed.success) return parsed.data;
   const issue = parsed.error.issues[0];
-  throw new UsageError(`${file}: ${issue?.path.join('.')}: ${issue?.message}`);
+  throw new UsageError(`it is not valid: ${issue?.path.join('.')}: ${issue?.message}`);
 }
 
 /** Where a run's sample may be written: review.json, then as many more as hold older labels. */
@@ -199,7 +208,7 @@ function tryReview(
   try {
     const review = readReview(file);
     if (review.id === runId) return { review, problem: null };
-    return { review: null, problem: `${file} is of run ${review.id}, not ${runId}` };
+    return { review: null, problem: `it is of run ${review.id}, not ${runId}` };
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
     return { review: null, problem: error.message };
@@ -232,20 +241,39 @@ function currentReview(
   return { file: free, labelled: false };
 }
 
+/** What the report says of one review file of the run. */
+export interface ReviewFileLine {
+  readonly file: string;
+  readonly graded: boolean;
+  /** Null, with `samples`, when the file cannot be used. */
+  readonly labels: number | null;
+  readonly samples: SampleSizes | null;
+  readonly figures: readonly Figure[];
+  readonly problem: string | null;
+}
+
+/** Every JSON file of the run's folder but its manifest and report: any may hold labels. */
+const jsonFiles = (dir: string): string[] =>
+  readdirSync(dir)
+    .filter((name) => name.endsWith('.json') && name !== 'manifest.json' && name !== 'report.json')
+    .map((name) => join(dir, name));
+
 /**
  * Grades a run's folder and writes report.json, report.txt and the review file of the run as it
  * stands (`currentReview`). `labels`: a labelled file of this run other than review.json. `samples`:
  * the sizes of a new sample; a labelled file is always graded by the sizes it was drawn with. A
- * review file that cannot be used withholds the figures that need labels and nothing else.
+ * review file that cannot be used withholds the figures that need labels and nothing else. Every
+ * review file is listed with what it gives, so a second sample cannot hide the first.
  */
 export function writeReport(
-  dir: string,
+  folder: string,
   options: {
     readonly labels?: string | null;
     readonly key?: string | null;
     readonly samples?: Partial<SampleSizes>;
   } = {},
 ): { readonly text: string; readonly refused: boolean } {
+  const dir = resolve(folder);
   const key = options.key ?? null;
   const manifest = readManifest(dir);
   if (manifest === null) throw new UsageError(`no run in ${dir}`);
@@ -254,25 +282,34 @@ export function writeReport(
   const entries = readEntries(dir);
   const grades = grade(entries, manifest, set.queries);
   const own = join(dir, 'review.json');
-  const load = () => {
-    const file = options.labels ?? (existsSync(own) ? own : null);
-    return file === null
-      ? { file, review: null, problem: null }
-      : { file, ...tryReview(file, runId) };
-  };
-  const sizes = { ...DEFAULT_SAMPLES, ...load().review?.samples, ...options.samples };
+  const file = options.labels ? resolve(options.labels) : own;
+  const before = existsSync(file) ? tryReview(file, runId).review : null;
+  const sizes = { ...DEFAULT_SAMPLES, ...before?.samples, ...options.samples };
   const sample = sampleOf(entries, set.queries, sizes);
   const current = sample === null ? null : currentReview(dir, sample, key);
-  // Read only now: an unlabelled review.json was just made again.
-  const { file, review, problem } = load();
-  const graded = review === null ? sample : sampleOf(entries, set.queries, review.samples);
-  const labelled = rescoreReview(review, graded, problem);
-  const outdated = review !== null && review.fingerprint !== graded?.fingerprint;
-  const elsewhere =
-    current !== null && current.file !== file && (review !== null || current.labelled);
+  /** One file as it stands now: an unlabelled one may just have been made again. */
+  const graded = (path: string): ReviewFileLine => {
+    const { review, problem } = tryReview(path, runId);
+    const its = review === null ? null : sampleOf(entries, set.queries, review.samples);
+    return {
+      file: path,
+      graded: path === file,
+      labels: review === null ? null : labelCount(review),
+      samples: review?.samples ?? null,
+      figures: rescoreReview(review, its, problem),
+      problem: problem ?? (review === null || its === null ? null : refusal(review, its)),
+    };
+  };
+  const others = jsonFiles(dir).filter((path) => path !== file);
+  const missing = options.labels == null && !existsSync(own);
+  const mine = missing ? null : graded(file);
+  const files = [...others.map(graded), ...(mine === null ? [] : [mine])].sort((a, b) =>
+    a.file < b.file ? -1 : 1,
+  );
+  const labelled = mine?.figures ?? rescoreReview(null, null);
   const remarks = [
-    ...(outdated ? [`The labels in ${file} belong to an earlier state of the run.`] : []),
-    ...(elsewhere
+    ...(mine?.problem != null ? [`${file} could not be graded: ${mine.problem}.`] : []),
+    ...(current !== null && current.file !== file
       ? [
           `The current sample is in ${current.file}${current.labelled ? ', which already holds labels' : ': label it'}. Grade it with node evals/search/report.ts ${runId} --labels ${current.file}`,
         ]
@@ -281,8 +318,20 @@ export function writeReport(
       ? ['This report was not checked for the model key: CLAUDE_API_KEY is not in the environment']
       : []),
   ];
-  const text = formatReport(manifest, plan(set, manifest).length, grades, labelled, remarks);
-  writeChecked(join(dir, 'report.json'), pretty({ manifest, ...grades, labelled }), key);
+  const listed = files.map((f) => ({
+    ...f,
+    file: dirname(f.file) === dir ? basename(f.file) : f.file,
+  }));
+  const text = formatReport(
+    manifest,
+    plan(set, manifest).length,
+    grades,
+    labelled,
+    listed,
+    remarks,
+  );
+  const all = { manifest, ...grades, labelled, reviewFiles: listed };
+  writeChecked(join(dir, 'report.json'), pretty(all), key);
   writeChecked(join(dir, 'report.txt'), `${text}\n`, key);
-  return { text, refused: outdated || problem !== null };
+  return { text, refused: mine?.problem != null };
 }

@@ -25,6 +25,7 @@ import { z } from 'zod';
 import { GoldId, LabellerId, ProductIdentity, SPLIT_SIDES } from '../../gold/lib/formats.ts';
 import { ReviewPrice, StoreKey } from '../../review/lib/format.ts';
 import { assertDistinct, byQuery, completed, type Figure } from './graders.ts';
+import { pageKey } from './page.ts';
 import {
   type Entries,
   headlineOf,
@@ -35,6 +36,9 @@ import {
 } from './record.ts';
 import { SearchMarket, type SearchQuery } from './set.ts';
 import { lowerLimit } from './stats.ts';
+
+/** Bumped when the shape or the units change: labels of another version are refused. */
+export const REVIEW_VERSION = 4;
 
 /** How many units a gate's sample takes, or every one the run showed. */
 export const SampleSize = z.union([z.int().min(1), z.literal('all')]);
@@ -122,11 +126,13 @@ export const SearchReviewProduct = z.strictObject({
 
 export const SearchReviewFile = z
   .strictObject({
-    formatVersion: z.literal(3),
+    formatVersion: z.literal(REVIEW_VERSION),
     kind: z.literal('search_review'),
     id: GoldId,
     samples: SampleSizes,
-    /** Of what the file was made from: the run id, its searches, both samples and the pairs. */
+    /** Of the run the file was made from: its id, its searches, all their units and the pairs. */
+    state: z.string().regex(/^[0-9a-f]{64}$/),
+    /** Of that state and the sizes of the samples drawn from it. */
     fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
     run: z.strictObject({
       startedAt: Timestamp,
@@ -161,6 +167,20 @@ export const SearchReviewFile = z
   });
 export type SearchReviewFile = z.infer<typeof SearchReviewFile>;
 
+/** How many of the labels asked for are filled in. */
+export function labelCount(file: Pick<SearchReviewFile, 'products'>): number {
+  return file.products
+    .flatMap((p) => [
+      p.label.headlineRight,
+      p.label.bestOffer,
+      ...p.listings.flatMap((l) => [
+        l.inIdentitySample ? l.label.relation : null,
+        ...l.offers.map((o) => o.label.priceCorrect),
+      ]),
+    ])
+    .filter((label) => label !== null).length;
+}
+
 /** Whether a reviewer has written anything into the file: it is then never overwritten. */
 export function hasLabels(file: Pick<SearchReviewFile, 'products'>): boolean {
   const written = (label: Readonly<Record<string, unknown>>) =>
@@ -182,11 +202,12 @@ const reviewPrice = (price: { amountMinor: number; currency: MinorUnitCurrency }
 const pageOf = (record: SearchRecord, row: Pick<ShownRow, 'listingId' | 'host'>) =>
   urlOf(record, row.listingId) ?? `no page recorded at ${row.host}`;
 
-/** A page a run showed for one pair, whatever its prices. */
+/** A page (`pageKey`) a run showed for one pair, whatever its prices. */
 interface Listing {
   readonly id: string;
   readonly key: string;
   readonly queryId: string;
+  /** As the earliest trial that showed it found it. */
   readonly url: string;
   /** The earliest trial that showed it, and its row there. */
   readonly record: SearchRecord;
@@ -215,6 +236,7 @@ interface Pair {
 /** What a run gives a reviewer to label, and what the labels are counted over. */
 export interface Sample {
   readonly runId: string;
+  readonly state: string;
   readonly fingerprint: string;
   readonly startedAt: string;
   readonly finishedAt: string;
@@ -237,7 +259,7 @@ function unitsOf(records: readonly SearchRecord[]) {
     const { queryId } = record;
     for (const row of shownRows(record)) {
       const url = pageOf(record, row);
-      const key = `${queryId} ${url}`;
+      const key = `${queryId} ${pageKey(url)}`;
       const listing = listings.get(key) ?? {
         id: id(key),
         key,
@@ -314,13 +336,15 @@ export function sampleOf(
       return { query, firstTrialCompleted, headline };
     });
   const keys = [...searches, ...unrecordable].map((r) => r.key).sort();
-  const drawn = [identity, price].map((d) => d.chosen.map((unit) => unit.key));
+  const units = [listings, offers].map((all) => all.map((unit) => unit.key).sort());
   const heads = pairs.map((p) => [p.query.id, p.firstTrialCompleted, p.headline]);
   const starts = [...searches.map((r) => r.startedAt), ...unrecordable.map((u) => u.at)].sort();
   const ends = [...searches.map((r) => r.endedAt), ...unrecordable.map((u) => u.at)].sort();
+  const state = sha(JSON.stringify([runId, keys, units, heads]));
   return {
     runId,
-    fingerprint: sha(JSON.stringify([runId, sizes, keys, drawn, heads])),
+    state,
+    fingerprint: sha(JSON.stringify([state, sizes.identity, sizes.price])),
     startedAt: starts[0] as string,
     finishedAt: ends.at(-1) as string,
     sizes,
@@ -340,10 +364,11 @@ export function buildReview(sample: Sample): SearchReviewFile {
     ...sample.price.chosen.map((o) => o.listing),
   ]);
   return SearchReviewFile.parse({
-    formatVersion: 3,
+    formatVersion: REVIEW_VERSION,
     kind: 'search_review',
     id: sample.runId,
     samples: sample.sizes,
+    state: sample.state,
     fingerprint: sample.fingerprint,
     run: {
       startedAt: sample.startedAt,
@@ -445,19 +470,25 @@ const RECALL = {
   target: '>= 0.70',
 };
 
+/** Why a file's labels are not of this sample, drawn with the file's own sizes; null when they are. */
+export function refusal(file: SearchReviewFile, sample: Sample): string | null {
+  if (file.state !== sample.state) return 'the labels belong to an earlier state of the run';
+  if (file.fingerprint === sample.fingerprint) return null;
+  return `the file's sample sizes were changed after it was drawn (they now say identity ${file.samples.identity}, price ${file.samples.price})`;
+}
+
 /**
  * The three labelled gates of a run as it stands. Each is not measured, with the reason, while a
- * label it needs is blank, when the file was made from another state of the run, or when there is
- * no valid file (`problem`).
+ * label it needs is blank, when its labels are not of this sample (`refusal`), or when there is no
+ * valid file (`problem`).
  */
 export function rescoreReview(
   file: SearchReviewFile | null,
   sample: Sample | null,
   problem: string | null = null,
 ): Figure[] {
-  if (sample === null || file === null || file.fingerprint !== sample.fingerprint) {
-    const stale = sample !== null && file !== null;
-    const why = stale ? 'the labels belong to an earlier state of the run' : problem;
+  const why = sample === null || file === null ? problem : refusal(file, sample);
+  if (sample === null || file === null || why !== null) {
     return [PRICE, IDENTITY, RECALL].map((g) => ({
       ...g,
       unit: 'share',
