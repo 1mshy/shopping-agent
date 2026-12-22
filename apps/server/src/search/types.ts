@@ -10,6 +10,7 @@ import type {
   MatchRelation,
   PlannerOutput,
   SearchIntent,
+  SearchOrigin,
   SearchRunStatus,
   StreamEvent,
   SummarySegment,
@@ -220,6 +221,11 @@ export interface StartRequest {
   readonly intent?: SearchIntent;
   /** The run this one refines, kept in `budget_json` as `refines`. */
   readonly refines?: number;
+  /**
+   * Whose words `input` is (P2-8b1): the person's, or a chat's assistant's. A refine passes the
+   * origin of the search it refines. Always stated, so that no caller leaves it to a default.
+   */
+  readonly origin: SearchOrigin;
 }
 
 /**
@@ -269,6 +275,8 @@ export interface SearchRunView {
   readonly createdAt: string | null;
   readonly endedAt: string | null;
   readonly cancelRequestedAt: string | null;
+  /** Null when what is stored is no origin this version knows. */
+  readonly origin: SearchOrigin | null;
 }
 
 /** What a stream's listener hears: rows were written to the run's log, or the service stops. */

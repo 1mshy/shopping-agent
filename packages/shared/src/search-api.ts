@@ -13,7 +13,7 @@ import {
   oneMedianCurrency,
   StreamEvent,
 } from './stream.ts';
-import { SearchRunStatus } from './vocab.ts';
+import { type SearchOrigin, SearchRunStatus } from './vocab.ts';
 
 /** The longest input in code points: what the search's input decision takes (core intake). */
 export const SEARCH_INPUT_MAX_CHARACTERS = 1_000;
@@ -128,6 +128,12 @@ export interface SearchRunResponse {
   readonly endedAt: Timestamp | null;
   readonly cancelRequestedAt: Timestamp | null;
   readonly refines: number | null;
+  /**
+   * Whose words `input` is: the person's, or a chat's assistant's. A refined run keeps the input
+   * and so the origin of the run it refines, whoever asked for it. Null when what is stored is no
+   * origin this version knows.
+   */
+  readonly origin: SearchOrigin | null;
 }
 
 /** One run of GET /search, newest first; `headline` when its result has one. */
@@ -138,6 +144,8 @@ export interface SearchListItem {
   readonly createdAt: Timestamp | null;
   readonly endedAt: Timestamp | null;
   readonly headline: { readonly price: Money; readonly host: string } | null;
+  /** Whose words `input` is, as `SearchRunResponse` has it. */
+  readonly origin: SearchOrigin | null;
 }
 
 export interface SearchListPage {

@@ -41,7 +41,7 @@ describe('a refused read writes nothing (S§2.10, S§5.3)', () => {
       w.reads.set(WEB, [{ read }]);
       const before = counts();
       const svc = w.build();
-      const started = svc.start({ input: 'crew sock' });
+      const started = svc.start({ input: 'crew sock', origin: 'user' });
       if (!started.ok) throw new Error('not started');
       await w.finish(started.searchRunId);
       expect(w.readCalls).toEqual([WEB]);
@@ -55,7 +55,7 @@ describe('a refused read writes nothing (S§2.10, S§5.3)', () => {
       w.reads.set(LEAD_READ, [{ read }]);
       const before = counts();
       const svc = w.build({ catalog: w.catalog(), webSearch: null });
-      const started = svc.start({ input: 'crew sock' });
+      const started = svc.start({ input: 'crew sock', origin: 'user' });
       if (!started.ok) throw new Error('not started');
       await w.finish(started.searchRunId);
       expect(w.readCalls).toEqual([LEAD_READ]);

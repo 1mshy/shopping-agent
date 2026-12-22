@@ -25,7 +25,7 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     });
     w.catalogLeads([{ url: `${page('lead')}?_gsid=1` }]);
     const svc = w.build({ catalog: w.catalog() });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const deadline = Date.parse('2026-12-08T10:00:00.000Z') + 40 * SEC;
@@ -45,7 +45,7 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     w.catalogLeads([{ url: `${page('lead')}?_gsid=1` }]);
     w.catalogTiming = { hang: true };
     const svc = w.build({ catalog: w.catalog() });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(SEC);
     const sent = w.catalogSent[0];
@@ -68,7 +68,7 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     w.directoryStores = [{ storeId: 7, host: 'slow.example.ca', marketPrefix: '' }];
     w.directoryAnswers.set('slow.example.ca', { hang: true, report: { state: 'skipped' } });
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(39 * SEC);
     expect(w.run(started.searchRunId)?.status).toBe('running');
@@ -96,7 +96,7 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     w.reads.set(page('a'), [{ delayMs: 39_900, read: { title: 'Widget Pro' } }]);
     w.reads.set(page('b'), [{ hang: true, read: { title: 'Widget Pro' } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const coverage = w.run(started.searchRunId)?.coverage as Sources;
@@ -117,7 +117,7 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
     for (const h of ['b', 'c', 'd', 'e']) w.reads.set(page(h), [{ delayMs: 5 * SEC, read: {} }]);
     const svc = w.build({ limits: { readsPerSearch: 2 } });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(2 * SEC);
     const before = w.requests.length;
@@ -139,7 +139,7 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     // The read's second request comes 5 s in, ignoring the signal; the cancel comes at 2 s.
     w.reads.set(page('a'), [{ delayMs: 5 * SEC, again: true, read: { title: 'Widget Pro' } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(2 * SEC);
     svc.cancel(started.searchRunId);
@@ -153,8 +153,8 @@ describe('the shared deadline and cancel (S§5.6)', () => {
     w = new World();
     w.webAnswers.set('first', { hang: true, outcome: {} });
     const svc = w.build({ limits: { maxSearches: 1 } });
-    const first = svc.start({ input: 'first' });
-    const second = svc.start({ input: 'second' });
+    const first = svc.start({ input: 'first', origin: 'user' });
+    const second = svc.start({ input: 'second', origin: 'user' });
     if (!first.ok || !second.ok) throw new Error('not started');
     expect(second.status).toBe('queued');
     svc.cancel(second.searchRunId);
@@ -228,7 +228,7 @@ describe('random interleavings of arms, reads, failures, a cancel and the deadli
           catalog: r() < 0.7 ? w.catalog() : null,
           limits: { readsPerSearch: 1 + Math.floor(r() * 4) },
         });
-        const started = svc.start({ input: 'Widget Pro' });
+        const started = svc.start({ input: 'Widget Pro', origin: 'user' });
         if (!started.ok) throw new Error('not started');
         const cancelAt = r() < 0.5 ? Math.floor(r() * 45 * SEC) : null;
         let cancelledAt: number | null = null;
@@ -298,7 +298,7 @@ describe('the final status and the cancel door (fix round 1, finding 5)', () => 
         },
       },
     });
-    const started = svc.start({ input: 'Acme ZX100' });
+    const started = svc.start({ input: 'Acme ZX100', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     for (let i = 0; i < 20 && judged === 0; i++) await w.advance(100);
     expect(judged).toBe(1);
@@ -316,7 +316,7 @@ describe('the final status and the cancel door (fix round 1, finding 5)', () => 
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
     w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     expect(svc.cancel(started.searchRunId)).toMatchObject({ ok: true });
     await w.finish(started.searchRunId);
@@ -331,8 +331,8 @@ describe('the final status and the cancel door (fix round 1, finding 5)', () => 
     w = new World();
     w.webAnswers.set('Widget Pro', { hang: true, outcome: {} });
     const svc = w.build({ limits: { maxSearches: 1 } });
-    const first = svc.start({ input: 'Widget Pro' });
-    const second = svc.start({ input: 'Widget Pro' });
+    const first = svc.start({ input: 'Widget Pro', origin: 'user' });
+    const second = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!first.ok || !second.ok) throw new Error('not started');
     expect(second.status).toBe('queued');
     expect(svc.cancel(second.searchRunId).status).toBe('cancelled');
@@ -347,15 +347,18 @@ describe('the final status and the cancel door (fix round 1, finding 5)', () => 
     w = new World();
     w.webAnswers.set('Widget Pro', { delayMs: 5 * SEC, outcome: {} });
     const svc = w.build({ limits: { maxSearches: 1 } });
-    const a = svc.start({ input: 'Widget Pro' });
-    const b = svc.start({ input: 'Widget Pro' });
+    const a = svc.start({ input: 'Widget Pro', origin: 'user' });
+    const b = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!a.ok || !b.ok) throw new Error('not started');
     await w.advance(SEC);
     let stopped = false;
     const stopping = svc.stop().then(() => {
       stopped = true;
     });
-    expect(svc.start({ input: 'Widget Pro' })).toMatchObject({ ok: false, code: 'busy' });
+    expect(svc.start({ input: 'Widget Pro', origin: 'user' })).toMatchObject({
+      ok: false,
+      code: 'busy',
+    });
     for (let i = 0; i < 20 && !stopped; i++) await w.advance(SEC);
     await stopping;
     for (const id of [a.searchRunId, b.searchRunId]) {
@@ -374,7 +377,7 @@ describe('the moment a run is decided (fix round 2)', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
     w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     // The coverage block is the pipeline's last write; its status is read just after it. A cancel
     // queued from inside that write runs after the pipeline decided `completed`, and before the
@@ -405,7 +408,7 @@ describe('the moment a run is decided (fix round 2)', () => {
     });
     w.reads.set(page('a'), [{ read: { title: 'Widget Pro', sticker: 1_000 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(SEC);
     w.readOnly(true);

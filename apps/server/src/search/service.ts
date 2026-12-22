@@ -21,7 +21,7 @@
 import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { searchInputPath } from '@agentic-dasher/core';
 import { DEFAULT_PROFILE_ID } from '@agentic-dasher/db';
-import { SearchIntent } from '@agentic-dasher/shared';
+import { SearchIntent, type SearchOrigin } from '@agentic-dasher/shared';
 import {
   createSteeringMemory,
   type Market,
@@ -75,6 +75,7 @@ interface Live {
   readonly market: Market;
   /** A ready intent (a refined search), or null. */
   readonly intent: SearchIntent | null;
+  readonly origin: SearchOrigin;
   readonly events: EventLog;
   deadline: Deadline | null;
   /** P2-6c: fires on a cancel only (not at the deadline), for the run's model steps. */
@@ -366,6 +367,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
       createdAt: run.createdAt,
       endedAt: null,
       cancelRequestedAt: null,
+      origin: run.origin,
     };
     return {
       ...base,
@@ -424,6 +426,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         };
       }
       const createdAt = iso(now());
+      const { origin } = request;
       let id: number;
       try {
         id = saveRun(db, {
@@ -433,6 +436,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
           status,
           deadlineMs,
           at: createdAt,
+          origin,
           ...(request.refines === undefined ? {} : { refines: request.refines }),
         });
       } catch (error) {
@@ -467,6 +471,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         input,
         market,
         intent,
+        origin,
         events,
         deadline: null,
         modelCancel: new AbortController(),

@@ -42,7 +42,7 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
   async function run(setUp: (w: World) => Parameters<World['build']>[0], input = 'Widget Pro') {
     w = new World();
     const svc = w.build(setUp(w));
-    const started = svc.start({ input });
+    const started = svc.start({ input, origin: 'user' });
     if (!started.ok) throw new Error(`not started: ${started.code}`);
     await w.finish(started.searchRunId, 40 * 60 * SEC);
     all.push(...w.logs);
@@ -143,7 +143,7 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
     w.webAnswers.set('Widget Pro', { delayMs: 2 * SEC, outcome: { hits: hits(ENGINE, LEAK) } });
     w.reads.set(LEAK, [{ read: { title: 'secret title', sticker: 1_000 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(SEC);
     w.readOnly(true);
@@ -193,12 +193,14 @@ describe('the log records of the search path (fix round 1, finding 8)', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, LEAK) } });
     w.exec(`CREATE TEMP TRIGGER refuse_blocks BEFORE INSERT ON search_event
       WHEN NEW.event <> 'end' BEGIN SELECT RAISE(ABORT, 'refused at ${LEAK}'); END`);
-    const refused = w.build().start({ input: 'Widget Pro' });
+    const refused = w.build().start({ input: 'Widget Pro', origin: 'user' });
     if (!refused.ok) throw new Error('not started');
     await w.finish(refused.searchRunId);
     // A start the database refuses to save.
     w.readOnly(true);
-    expect(w.build().start({ input: 'Widget Pro' })).toMatchObject({ code: 'storage_failed' });
+    expect(w.build().start({ input: 'Widget Pro', origin: 'user' })).toMatchObject({
+      code: 'storage_failed',
+    });
     w.readOnly(false);
 
     all.push(...w.logs);

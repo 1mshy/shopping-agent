@@ -16,7 +16,7 @@ describe('the intent without a model', () => {
 
   async function search(input: string, extra: Parameters<World['build']>[0] = {}) {
     const svc = w.build(extra);
-    const started = svc.start({ input });
+    const started = svc.start({ input, origin: 'user' });
     if (!started.ok) throw new Error(`not started: ${started.code}`);
     await w.finish(started.searchRunId);
     return w.run(started.searchRunId);
@@ -147,7 +147,7 @@ describe('the interpret step, when one is injected', () => {
       };
     };
     const svc = w.build({ models: { interpret } });
-    const started = svc.start({ input: 'dewalt dcd793d1' });
+    const started = svc.start({ input: 'dewalt dcd793d1', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(seen.map((s) => s.text)).toEqual(['dewalt dcd793d1']);
@@ -173,7 +173,7 @@ describe('the interpret step, when one is injected', () => {
     const interpret = async () =>
       ({ intent: { name: '$5' }, queries: [] }) as unknown as PlannerOutput;
     const svc = w.build({ models: { interpret } });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(w.intent(started.searchRunId).name).toBe('Widget Pro');
@@ -187,7 +187,7 @@ describe("the review's inputs, with no model (fix round 1)", () => {
     try {
       const svc = w.build({ catalog: w.catalog() });
       w.catalogLeads([]);
-      const started = svc.start({ input });
+      const started = svc.start({ input, origin: 'user' });
       if (!started.ok) return { refused: started.code } as const;
       await w.finish(started.searchRunId);
       const row = w.run(started.searchRunId);

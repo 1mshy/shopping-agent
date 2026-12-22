@@ -243,7 +243,7 @@ export async function openLive(options: LiveOptions): Promise<Live> {
       const service = runtime.search;
       const startedAt = iso(Date.now());
       const t0 = performance.now();
-      const started = service.start({ input: query.query });
+      const started = service.start({ input: query.query, origin: 'user' });
       if (!started.ok) throw new Error(`${recordKey} was not started: ${started.code}`);
       const id = started.searchRunId;
       const timer =

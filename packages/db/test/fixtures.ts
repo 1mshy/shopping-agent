@@ -455,6 +455,8 @@ export const rows = {
     createdAt: '2026-11-17T09:59:59.500Z',
     endedAt: '2026-11-17T10:00:31.204Z',
     cancelRequestedAt: null,
+    // Migration 0015: the person started it.
+    origin: 'user',
   } satisfies typeof schema.searchRun.$inferInsert,
   searchQueryCache: {
     id: 1,

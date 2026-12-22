@@ -7,6 +7,7 @@ import { openDatabase, schema } from '@agentic-dasher/db';
 import {
   type SearchIntent,
   type SearchListPage,
+  type SearchOrigin,
   type SearchRunResponse,
   StartSearchResponse,
 } from '@agentic-dasher/shared';
@@ -102,6 +103,7 @@ describe('the search routes in the assembled app (S§5.13)', () => {
       id: started.searchRunId,
       status: 'completed',
       input: 'Widget Pro',
+      origin: 'user',
     });
     const stream = await call(h.app, `/api/search/${started.searchRunId}/events`, {
       cookie: token,
@@ -114,6 +116,25 @@ describe('the search routes in the assembled app (S§5.13)', () => {
       await call(h.app, '/api/search', { cookie: token })
     ).json()) as SearchListPage;
     expect(list.items.map((i) => i.id)).toEqual([started.searchRunId]);
+    // Who started each (P2-8b1): this route the person, a chat's assistant through the service.
+    const chat = svc.start({ input: 'Widget Pro', profileId: 1, origin: 'chat' });
+    if (!chat.ok) throw new Error(chat.code);
+    const id = chat.searchRunId;
+    const both = (await (
+      await call(h.app, '/api/search', { cookie: token })
+    ).json()) as SearchListPage;
+    expect(both.items.map((i) => [i.id, i.origin])).toEqual([
+      [id, 'chat'],
+      [started.searchRunId, 'user'],
+    ]);
+    // While it runs and once it has ended.
+    const one = async () =>
+      (await (
+        await call(h.app, `/api/search/${id}`, { cookie: token })
+      ).json()) as SearchRunResponse;
+    expect((await one()).origin).toBe('chat');
+    await svc.settled(id);
+    expect(await one()).toMatchObject({ status: 'completed', origin: 'chat' });
   });
 });
 
@@ -170,7 +191,15 @@ describe('the search routes (S§5.6, S§5.12)', () => {
         error: { code: 'invalid_input', message: 'Enter one product name, link or barcode.' },
       });
     }
-    for (const body of ['{', { input: 'x', profileId: 2 }, { input: 7 }, {}]) {
+    for (const body of [
+      '{',
+      { input: 'x', profileId: 2 },
+      // Who started it is the route's to say.
+      { input: 'x', origin: 'chat' },
+      { input: 'x', origin: 'user' },
+      { input: 7 },
+      {},
+    ]) {
       const res = await post('/search', body);
       expect(res.status, JSON.stringify(body)).toBe(400);
       expect(await res.json()).toMatchObject({ error: { code: 'invalid' } });
@@ -304,12 +333,12 @@ describe('the search routes (S§5.6, S§5.12)', () => {
     const { svc, get } = setup();
     const ids: number[] = [];
     for (const input of ['Widget Pro', 'first thing', 'second thing']) {
-      const s = svc.start({ input, profileId: 1 });
+      const s = svc.start({ input, profileId: 1, origin: 'user' });
       if (!s.ok) throw new Error('not started');
       await w.finish(s.searchRunId);
       ids.push(s.searchRunId);
     }
-    const theirs = svc.start({ input: 'theirs', profileId: 2 });
+    const theirs = svc.start({ input: 'theirs', profileId: 2, origin: 'user' });
     if (!theirs.ok) throw new Error('not started');
     await w.finish(theirs.searchRunId);
     const one = (await (await get('/search?limit=2')).json()) as SearchListPage;
@@ -321,6 +350,7 @@ describe('the search routes (S§5.6, S§5.12)', () => {
     expect(two.items[0]).toEqual({
       id: ids[0],
       input: 'Widget Pro',
+      origin: 'user',
       status: 'completed',
       createdAt: expect.any(String),
       endedAt: expect.any(String),
@@ -404,7 +434,7 @@ describe('the search routes (S§5.6, S§5.12)', () => {
       default: 'show_all_grouped',
     };
 
-    function stored(clarify: unknown, profileId = 1): number {
+    function stored(clarify: unknown, profileId = 1, startedBy: SearchOrigin = 'user'): number {
       return w.db.orm
         .insert(schema.searchRun)
         .values({
@@ -436,10 +466,44 @@ describe('the search routes (S§5.6, S§5.12)', () => {
           createdAt: w.clock.iso,
           endedAt: w.clock.iso,
           cancelRequestedAt: null,
+          origin: startedBy,
         })
         .returning({ id: schema.searchRun.id })
         .get().id;
     }
+
+    it('is whose the search it refines is: a chat’s stays a chat’s', async () => {
+      w = new World();
+      const { post } = setup();
+      const pick = { attribute: 'Storage', value: '256 GB' };
+      for (const startedBy of ['chat', 'user'] as const) {
+        const refined = stored(chip, 1, startedBy);
+        const id = await started(await post(`/search/${refined}/refine`, pick));
+        expect(w.run(id)?.origin).toBe(startedBy);
+        await w.finish(id);
+        expect(w.run(id)?.origin).toBe(startedBy);
+      }
+      const asked = await post(`/search/${stored(chip)}/refine`, { ...pick, origin: 'chat' });
+      expect(asked.status).toBe(400);
+    });
+
+    it('is refused for a search whose origin this version does not know, which reads as null', async () => {
+      w = new World();
+      const { svc, post, get } = setup();
+      // Raw SQL can store one, as a later version might; no code here writes it.
+      const id = stored(chip, 1, 'feed' as SearchOrigin);
+      expect(svc.get(id)?.origin).toBeNull();
+      const one = (await (await get(`/search/${id}`)).json()) as SearchRunResponse;
+      expect(one).toMatchObject({ id, input: 'Widget Pro', origin: null });
+      const { items } = (await (await get('/search')).json()) as SearchListPage;
+      expect(items.map((i) => [i.id, i.origin])).toEqual([[id, null]]);
+      const refine = await post(`/search/${id}/refine`, { attribute: 'Storage', value: '256 GB' });
+      expect(refine.status).toBe(400);
+      expect(await refine.json()).toMatchObject({ error: { code: 'not_offered' } });
+      const start = svc.start({ input: 'Widget Pro', origin: 'feed' as SearchOrigin });
+      expect(start).toMatchObject({ ok: false, code: 'storage_failed' });
+      expect(w.db.orm.select().from(schema.searchRun).all()).toHaveLength(1);
+    });
 
     it('starts a new run on the stored intent plus the picked must-have, with no model call, linked', async () => {
       w = new World();

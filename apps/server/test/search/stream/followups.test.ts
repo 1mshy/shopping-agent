@@ -127,8 +127,8 @@ describe('item 2: a run nobody holds and nobody has written for idleMs', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
     w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     const svc = w.build({ limits: { maxSearches: 1, deadlineMs: 10 * MIN } });
-    if (!svc.start({ input: 'Widget Pro' }).ok) throw new Error('not started');
-    const second = svc.start({ input: 'Widget Pro' });
+    if (!svc.start({ input: 'Widget Pro', origin: 'user' }).ok) throw new Error('not started');
+    const second = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!second.ok) throw new Error('not started');
     expect(second.status).toBe('queued');
     await w.advance(5 * MIN);
