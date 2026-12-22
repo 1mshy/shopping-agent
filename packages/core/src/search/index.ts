@@ -12,7 +12,8 @@
 //
 // Output: three ordered groups (exact, substitute, used), a list of rows shown apart, and the
 // headline. Every input listing is in exactly one place, with every reason it cannot headline.
-// - used: a marketplace listing, or a known condition other than new; else
+// - used: a marketplace listing, a known condition other than new, or a title that carries a
+//   condition word while the page states new or nothing (S§5.5 "Title signal"); else
 // - exact: relation `exact` (a substitute is never shown as an exact match, S§5.4); else
 // - substitute: variant, bundle, other_model, other_line, and `unknown` or no verdict
 //   (identity unconfirmed, labelled so).
@@ -43,7 +44,8 @@
 // marketplace listing (its seller is not the store whose trust tier is known, S§5.9), not
 // out of stock (unknown stock is labelled, not excluded: the store asked that price, as the deal
 // verdict counts it), a condition the intent asked (an unstated condition at a retail store counts
-// as asked when new was asked, and the headline says `condition: 'unknown'`), within the budget,
+// as asked when new was asked, and the headline says `condition: 'unknown'`), a title whose
+// condition word, where the page states new or nothing, was asked too, within the budget,
 // and on the delivered basis a known delivered total. None qualifies: no headline, and the result
 // says why (`no_listings` when nothing was left to place); it never falls back to an unverified
 // offer.
@@ -98,3 +100,8 @@ export {
   rankResult,
   type SearchResult,
 } from './rank.ts';
+export {
+  TITLE_CONDITIONS,
+  type TitleCondition,
+  titleConditionOf,
+} from './title-condition.ts';
