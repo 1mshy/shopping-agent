@@ -134,6 +134,12 @@ export interface FetcherResult extends PageResult {
    * ms; null when not known (the pool was full until the deadline) or for any other outcome.
    */
   readonly closedUntil: number | null;
+  /**
+   * Which of the two refused, for a `host_limit` refusal; absent for any other outcome. `back_off`:
+   * the playbook's, after an earlier wall or empty answer; `pacing`: the host's turn, its next start
+   * (a pause a 429 asked for included) or the pool, none of which came before the deadline.
+   */
+  readonly closedBy?: 'back_off' | 'pacing';
 }
 
 export interface Fetcher {
@@ -203,6 +209,7 @@ interface Paced {
   /** True when the transport was asked to reach the host. */
   readonly reached: boolean;
   readonly closedUntil: number | null;
+  readonly closedBy?: 'pacing';
 }
 
 const warn = (error: unknown) => {
@@ -317,6 +324,7 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
         result: { outcome: refusal(rung, 'host_limit'), response: null },
         reached: false,
         closedUntil: admission.until,
+        closedBy: 'pacing',
       };
     }
     const { slot } = admission;
@@ -384,7 +392,7 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
     const pageRequest = pageRequestOf(request, door);
     const done = (
       outcome: FetchOutcome,
-      extra: Partial<Pick<FetcherResult, 'robots' | 'closedUntil'>> = {},
+      extra: Partial<Pick<FetcherResult, 'robots' | 'closedUntil' | 'closedBy'>> = {},
     ): FetcherResult => ({ outcome, response: null, robots: null, closedUntil: null, ...extra });
 
     if (signal.aborted) return done({ kind: 'network_error', rung, code: ABORT_CODE });
@@ -446,7 +454,8 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
     // 2. The playbook's gate.
     const until = closedUntil(deps.playbook.read(host, pageKind), rung, now());
     if (until !== null) {
-      return done(refusal(rung, 'host_limit'), { robots, closedUntil: until });
+      const closed = { closedUntil: until, closedBy: 'back_off' } as const;
+      return done(refusal(rung, 'host_limit'), { robots, ...closed });
     }
 
     // 3-5. Pacing, budget, fetchPage. A request's own session starts as a read-only copy of the
@@ -470,7 +479,8 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
         onStoreError(error);
       }
     }
-    return { ...result.result, robots, closedUntil: result.closedUntil };
+    const { closedUntil: opens, closedBy } = result;
+    return { ...result.result, robots, closedUntil: opens, ...(closedBy ? { closedBy } : {}) };
   }
 
   const fetcher: Fetcher = {

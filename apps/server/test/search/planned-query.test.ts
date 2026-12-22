@@ -189,6 +189,23 @@ describe('what a search sends out as its query', () => {
     expect(planOf(out.id)).toMatchObject({ onlyPasted: true, queries: [] });
   });
 
+  // P2-F7-f1 L2: whoever made the link chose its path and its query, and usually the title too.
+  it.each([
+    ['its query', 'https://shop.example/p/1?from=evil.example', 'Acme Widget evil.example'],
+    ['its path', 'https://shop.example/evil.example/p/1', 'Acme Widget evil.example'],
+    ['its path, a dotted name', 'https://shop.example/node.js/p/1', 'node.js in Action'],
+  ])('L2: a host that only %s holds is not the person’s text', async (_, url, title) => {
+    const out = await pasted(title, url);
+    expect(out).toMatchObject(nowhere);
+    expect(w.logs.filter((r) => r.event === TITLE_EVENT)).toHaveLength(1);
+    expect(planOf(out.id)).toMatchObject({ onlyPasted: true });
+  });
+
+  it('L2: the link’s own host is, whatever else the link holds', async () => {
+    const out = await pasted('Acme Widget at shop.example', `${LINK}?from=evil.example`);
+    expect(out).toMatchObject(everywhere('Acme Widget at shop.example'));
+  });
+
   it('a page with no title says so too, and logs nothing of a name', async () => {
     const out = await pasted(null);
     expect(out).toMatchObject(nowhere);

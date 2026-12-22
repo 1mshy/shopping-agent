@@ -72,6 +72,8 @@ import {
   bindReaderGet,
   createRequestBudget,
   type Fetcher,
+  type FetcherResult,
+  RATE_LIMITED_DEFAULT_PAUSE_MS,
   type ReaderGetRequest,
   TIMEOUT_CODE,
   TOO_MANY_REDIRECTS,
@@ -130,7 +132,7 @@ import {
   type StoredResult,
 } from './types.ts';
 
-/** A read that times out this close to the search's deadline ran out of the search's time. */
+/** A read whose time or turn runs out this close to the search's deadline ran out of its time. */
 const TIMER_SLACK_MS = 5;
 /** The web search and the Catalog end this much before the run, so their own report arrives. */
 const REPORT_MARGIN_MS = 1_000;
@@ -239,14 +241,26 @@ function titleSignal(read: string | null, stored: string, url: string): TitleCon
   return TITLE_CONDITIONS.find((c) => classes.includes(c)) ?? null;
 }
 
+/** What one request of a read was answered, when, and what closed the host if that refused it. */
+interface Answer {
+  readonly outcome: FetchOutcome;
+  readonly at: number;
+  readonly closedBy?: FetcherResult['closedBy'];
+}
+
 /**
  * Why a read gave no page, from the fetch behind it (null: the reader itself threw) and what the
  * read's requests had been answered. The fetcher has no kind for some answers and gives them as a
  * network error with a code of their own; here they are what they are, an HTTP answer.
+ *
+ * `rate_limited` is a 429 this read was answered (P2-F7-f1): the reader can also give one an earlier
+ * read met, for a request it then did not make (packages/sources read/steer.ts), and that is our
+ * refusal.
  */
 function failureOf(
   fetch: Exclude<FetchOutcome, { kind: 'wall' }> | null,
-  answers: readonly FetchOutcome[],
+  answers: readonly Answer[],
+  deadline: number,
 ): StoreReadFailure {
   if (fetch === null) return 'reader_error';
   if (fetch.kind === 'network_error') {
@@ -254,16 +268,28 @@ function failureOf(
     const answered = fetch.code.startsWith('HTTP_') || fetch.code === TOO_MANY_REDIRECTS;
     return answered ? 'http_error' : 'network_error';
   }
-  // The shop said 429 to an earlier request of this read, and our pause for it refused this one.
-  if (
-    fetch.kind === 'refused_by_policy' &&
-    fetch.reason === 'host_limit' &&
-    answers.some((a) => a.kind === 'rate_limited')
-  ) {
+  // When our pause for each 429 this read was answered ends.
+  const pauses = answers.flatMap(({ outcome, at }) =>
+    outcome.kind === 'rate_limited'
+      ? [at + (outcome.retryAfterMs ?? RATE_LIMITED_DEFAULT_PAUSE_MS)]
+      : [],
+  );
+  if (fetch.kind === 'rate_limited')
+    return pauses.length > 0 ? 'rate_limited' : 'refused_by_policy';
+  // Pacing refused this request, and such a pause is enough for that: it lasts past the deadline.
+  // Not a back-off after a wall, nor another read's pause after a short one of this read's.
+  const refused = answers.find((a) => a.outcome === fetch);
+  if (refused?.closedBy === 'pacing' && pauses.some((end) => end >= deadline)) {
     return 'rate_limited';
   }
   // Answered, with nothing in it to read.
   return fetch.kind === 'ok' ? 'empty' : fetch.kind;
+}
+
+/** An end that running out of time gives: a timeout, or no turn at the host before the deadline. */
+function ranOut(fetch: FetchOutcome): boolean {
+  if (fetch.kind === 'network_error') return fetch.code === TIMEOUT_CODE;
+  return fetch.kind === 'refused_by_policy' && fetch.reason === 'host_limit';
 }
 
 function pageOfRead(read: ListingRead): PageFacts {
@@ -446,12 +472,14 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       budget: createRequestBudget(CHECK_REQUEST_BUDGET),
     });
     /** What this read's requests were answered, its own request for robots.txt included. */
-    const answers: FetchOutcome[] = [];
+    const answers: Answer[] = [];
     const context = {
       get: async (request: ReaderGetRequest) => {
         const answer = await ask(request);
-        answers.push(answer.outcome);
-        if (answer.robots?.cached === false) answers.push(answer.robots.outcome);
+        const { outcome, robots, closedBy } = answer;
+        const at = now();
+        answers.push({ outcome, at, closedBy });
+        if (robots?.cached === false) answers.push({ outcome: robots.outcome, at });
         return answer;
       },
       now,
@@ -467,13 +495,14 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       log({ level: 'warn', event: 'reader_error', searchRunId, error: errorName(error) });
       result = null;
     }
-    // Its requests had until the search's deadline: one that ran out of that time was cut, whichever
-    // of the two timers fired first. The run's own is due within the slack, so this waits for it.
+    // Its requests had until the search's deadline: one that ran out of that time, in flight or still
+    // waiting for its host's turn, was cut, whichever timer fired first (the request's, the pacer's
+    // queue's or the run's). The run's own is due within the slack, so this waits for it.
     if (
       result !== CUT &&
       result?.kind === 'failed' &&
-      result.fetch?.kind === 'network_error' &&
-      result.fetch.code === TIMEOUT_CODE &&
+      result.fetch !== null &&
+      ranOut(result.fetch) &&
       deadline.at - now() <= TIMER_SLACK_MS
     ) {
       result = await deadline.race(new Promise<never>(() => {}));
@@ -502,7 +531,9 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     else h.failed = true;
     const wall = fetchFailure?.kind === 'wall' ? fetchFailure : null;
     const failure =
-      answered || fetchFailure?.kind === 'wall' ? null : failureOf(fetchFailure, answers);
+      answered || fetchFailure?.kind === 'wall'
+        ? null
+        : failureOf(fetchFailure, answers, deadline.at);
     if (failure !== null) h.failures.add(failure);
     if (h.storeId === null && saved !== null) h.storeId = saved.storeId;
     const at = sourceOf(e.host);
@@ -642,12 +673,13 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       return name ?? sentText(typed);
     };
     /**
-     * What goes out for a pasted page's title, which the shop wrote; null: nothing does. The link is
-     * the person's text, and so its host, with or without `www.`.
+     * What goes out for a pasted page's title, which the shop wrote; null: nothing does. Of the link
+     * only its host is the person's text, with or without `www.` (P2-F7-f1): its path and its query
+     * were chosen by whoever made it, who usually wrote the title too.
      */
     const sentForPage = (title: string, link: string): string | null => {
       const { host } = storefrontOf(link);
-      const name = plainName(title, [link, host.replace(/^www\./, '')]);
+      const name = plainName(title, [host, host.replace(/^www\./, '')]);
       if (name === null) log({ level: 'warn', event: 'page_title_not_plain', searchRunId });
       return name;
     };
