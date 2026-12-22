@@ -488,12 +488,11 @@ function coverageStates(records: readonly SearchRecord[]): Record<string, number
 
 export function grade(records: readonly SearchRecord[], trials = 3): Grades {
   const age = priceAge(records);
-  const webNotAsked = records.filter((r) => {
+  const engines = records.flatMap((r) => {
     const parsed = CoverageRecord.safeParse(r.coverage);
-    return (
-      parsed.success && parsed.data.sources.some((s) => s.kind === 'web_search' && !s.attempted)
-    );
-  }).length;
+    const web = parsed.success ? parsed.data.sources.filter((s) => s.kind === 'web_search') : [];
+    return web.length === 0 ? [] : [web];
+  });
   return {
     counts: {
       searches: records.length,
@@ -505,7 +504,8 @@ export function grade(records: readonly SearchRecord[], trials = 3): Grades {
           return typeof cost === 'number' ? 'known' : cost;
         }),
       ),
-      searchesWithAnEngineNotAsked: webNotAsked,
+      searchesWithAnEngineNotAsked: engines.filter((e) => e.some((s) => !s.attempted)).length,
+      searchesWithNoEngineAnswering: engines.filter((e) => e.every((s) => !s.completed)).length,
       storeRequests: records.reduce((t, r) => t + r.requests.store, 0),
       shownRowsByDecider: tally(
         records.flatMap((r) =>

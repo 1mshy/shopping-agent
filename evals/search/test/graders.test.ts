@@ -371,6 +371,27 @@ describe('coverage honesty', () => {
   });
 });
 
+describe('search engines', () => {
+  it('counts the searches that went without one, and those that had none', () => {
+    const engine = (name: string, over: Record<string, unknown> = {}) => {
+      const { host: _, storeId: __, ...rest } = storeSource('x', over);
+      return { ...rest, kind: 'web_search', engine: name };
+    };
+    const off = { attempted: false, completed: false };
+    const walled = { completed: false, walled: true };
+    const search = (trial: number, sources: unknown[]) =>
+      record({ trial, rows: [], over: { coverage: { sources } } });
+    const { counts } = grade([
+      search(1, [engine('a'), engine('b')]),
+      search(2, [engine('a'), engine('b', off)]),
+      search(3, [engine('a', walled), engine('b', off)]),
+      search(4, [catalog]),
+    ]);
+    expect(counts.searchesWithAnEngineNotAsked).toBe(2);
+    expect(counts.searchesWithNoEngineAnswering).toBe(1);
+  });
+});
+
 describe('records', () => {
   it('names the line that is not a record', () => {
     const good = JSON.stringify(record());
