@@ -1,9 +1,10 @@
+import { titleConditionOf as coreTitleConditionOf } from '@agentic-dasher/core';
 import { expect, test } from 'vitest';
-import { corpusTests, notImplemented } from '../../harness.ts';
+import { corpusTests } from '../../harness.ts';
 import { area } from './area.ts';
 import type { TitleConditionOf } from './contract.ts';
 
-const titleConditionOf: TitleConditionOf = () => notImplemented('titleConditionOf');
+const titleConditionOf: TitleConditionOf = coreTitleConditionOf;
 
 corpusTests(
   area,

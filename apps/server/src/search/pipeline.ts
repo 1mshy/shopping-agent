@@ -58,6 +58,7 @@ import {
   type SearchResult,
   type Storefront,
   startCoverage,
+  titleConditionOf,
 } from '@agentic-dasher/core';
 import type { Database } from '@agentic-dasher/db';
 import {
@@ -966,6 +967,9 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         host: s.host,
         channel: 'retail',
         condition: s.condition,
+        // What the title says, beside what the page states; an address standing in for a title a
+        // read never gave is no title.
+        titleCondition: s.title === e.link ? null : titleConditionOf(s.title, planned.name),
         trustTier: s.trustTier,
         verdict: verdicts.get(s.listingId) ?? null,
         observation: s.observation,

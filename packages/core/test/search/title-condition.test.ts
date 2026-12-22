@@ -137,7 +137,7 @@ describe('titleConditionOf: cost', () => {
     const fill = (s: string) => s.repeat(Math.ceil(MB / s.length));
     const took: Record<string, number> = {};
     for (const s of ['a', ' ', '-', 'not ', 'not-', 'open ', 'open-', 'used-a ', 'un-', 'é', '<', '𝐮']) {
-      const title = `${fill(s)} refurbished`;
+      const title = `${fill(s)}; refurbished`;
       const t0 = performance.now();
       expect(titleConditionOf(title, NAME), s).toBe('refurbished');
       took[s] = Math.round(performance.now() - t0);

@@ -5,7 +5,7 @@ import type { TitleConditionCase } from './contract.ts';
 
 export const area = defineArea<TitleConditionCase>({
   id: 'title-condition',
-  status: 'pending',
+  status: 'implemented',
   sources: [
     'Not ported from the predecessor: the ruling of 2026-12-22 for P2-C1 (docs/spec.md S§5.5 "Title signal"), after two searches for new were headlined by a refurbished offer, on 2026-12-16 and 2026-12-22',
     'cases/named.ts: the titles the ruling names, with the answers it gives',
