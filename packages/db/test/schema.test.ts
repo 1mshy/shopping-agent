@@ -411,6 +411,8 @@ const NAMED_CHECKS = [
 ];
 
 const TRIGGERS = [
+  'chat_conversation_fixed',
+  'chat_conversation_kept',
   'chat_conversation_no_replace',
   'chat_message_append_only',
   'chat_message_in_sequence',

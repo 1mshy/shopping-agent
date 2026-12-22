@@ -52,6 +52,16 @@ const proposed = (over: Record<string, unknown> = {}) => ({
   outcome_json: null,
   ...over,
 });
+/** A row's insert with each value bound: SQL text would end at a NUL character. */
+const bound = (table: string, row: Record<string, unknown>) =>
+  db.orm.run(
+    sql`insert into ${sql.raw(table)} (${sql.raw(Object.keys(row).join(', '))}) values (${sql.join(
+      Object.values(row).map((v) => sql`${v}`),
+      sql`, `,
+    )})`,
+  );
+/** Valid JSON to SQLite, which stops reading at the NUL; JSON.parse throws on it. */
+const PAST_NUL = '{"a":1}\0{';
 const count = (table: string) =>
   db.orm.get<{ n: number }>(sql.raw(`select count(*) as n from ${table}`))?.n;
 
@@ -99,6 +109,15 @@ describe('chat_message', () => {
       db.orm.run(sql`insert into chat_message (profile_id, conversation_id, seq, author, text,
         created_at) values (1, 1, 1, 'user', ${text}, ${T0})`);
     expect(refusal(add)).toMatch(/CHECK/);
+  });
+
+  it('refuses refs with a NUL character, which json_valid passes and JSON.parse throws on', () => {
+    expect(db.orm.get(sql`select json_valid(${PAST_NUL}) as ok`)).toEqual({ ok: 1 });
+    expect(() => JSON.parse(PAST_NUL)).toThrow();
+    expect(refusal(() => bound('chat_message', answered({ refs_json: PAST_NUL })))).toMatch(
+      /CHECK/,
+    );
+    bound('chat_message', answered({ refs_json: '{"a":"\\u0000"}' }));
   });
 
   it('is append-only: no update, no replace, no delete while its conversation exists', () => {
@@ -149,6 +168,19 @@ describe('chat_proposal', () => {
     }
     insert('chat_proposal', proposed());
     insert('chat_proposal', proposed({ run_id: null }));
+  });
+
+  it('refuses a proposal or an outcome with a NUL character, as refs', () => {
+    expect(refusal(() => bound('chat_proposal', proposed({ proposal_json: PAST_NUL })))).toMatch(
+      /CHECK/,
+    );
+    insert('chat_proposal', { id: 1, ...proposed() });
+    move(1, `state = 'applying', claimed_at = '${T1}'`);
+    const end = (outcome: string) => () =>
+      db.orm.run(sql`update chat_proposal set state = 'applied', decided_at = ${T1},
+        outcome_json = ${outcome} where id = 1`);
+    expect(refusal(end(PAST_NUL))).toMatch(/CHECK/);
+    end('{"a":1}')();
   });
 
   it('moves only along its states, and a decided one never again', () => {
@@ -203,6 +235,8 @@ describe('chat_proposal', () => {
       `created_at = '${T1}'`,
       `expires_at = '2027-11-18T09:00:00.000Z'`,
       'id = 8',
+      // SQLite does not count this as an update of the column `id`.
+      'rowid = 8',
     ]) {
       const claim = `state = 'applying', claimed_at = '${T1}', ${set}`;
       expect(
@@ -227,6 +261,63 @@ describe('chat_conversation', () => {
       1, 1, 0,
     ]);
     expect(count('run')).toBe(1);
+  });
+
+  it('never changes: an update that would take another’s id deletes nothing', () => {
+    // Conversation 3 holds nothing, so no foreign key would stop its id from changing.
+    insert('chat_conversation', { id: 3, profile_id: 2, created_at: T0 });
+    insert('chat_message', said());
+    const all = () =>
+      JSON.stringify([
+        db.orm.all(sql`select * from chat_conversation`),
+        db.orm.all(sql`select * from chat_message`),
+      ]);
+    const before = all();
+    for (const verb of ['UPDATE', 'UPDATE OR REPLACE', 'UPDATE OR IGNORE']) {
+      for (const set of [
+        'id = 1',
+        'id = 9',
+        // SQLite does not count this as an update of the column `id`.
+        'rowid = 1',
+        'rowid = 9',
+        'profile_id = 1',
+        `created_at = '${T1}'`,
+      ]) {
+        const change = `${verb} chat_conversation SET ${set} WHERE id = 3`;
+        expect(
+          refusal(() => db.exec(change)),
+          change,
+        ).toMatch(/conversation never changes/);
+      }
+    }
+    expect(all()).toBe(before);
+  });
+
+  it('stays while one of its proposals is being applied, by raw SQL too', () => {
+    insert('chat_message', said());
+    insert('chat_proposal', { id: 1, ...proposed() });
+    insert('chat_proposal', { id: 2, ...proposed() });
+    // Another conversation's changes nothing here.
+    insert('chat_proposal', {
+      id: 3,
+      ...proposed({ conversation_id: 2, profile_id: 2, run_id: null }),
+    });
+    const set = (id: number, to: string) =>
+      db.exec(`UPDATE chat_proposal SET ${to} WHERE id = ${id}`);
+    const claim = `state = 'applying', claimed_at = '${T1}'`;
+    set(3, claim);
+    set(1, claim);
+    const remove = () => db.exec('DELETE FROM chat_conversation WHERE id = 1');
+    expect(refusal(remove)).toMatch(/being applied/);
+    expect([count('chat_conversation'), count('chat_message'), count('chat_proposal')]).toEqual([
+      2, 1, 3,
+    ]);
+    // Once it is decided it goes with its conversation, and so does one that waits.
+    set(1, `state = 'interrupted', decided_at = '${T1}'`);
+    remove();
+    expect([count('chat_conversation'), count('chat_message'), count('chat_proposal')]).toEqual([
+      1, 0, 1,
+    ]);
   });
 
   it('is never replaced, and an id is never used again', () => {

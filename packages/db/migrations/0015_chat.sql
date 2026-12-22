@@ -7,6 +7,9 @@
 -- and so has a default, the only one in this schema: the default is true of every row it is added
 -- to (no search before 0015 was a chat's).
 -- ON DELETE CASCADE only for a part of its parent (what a conversation holds); RESTRICT otherwise.
+-- SQLite's json_valid() and length() stop at a NUL character, where JSON.parse throws, so no JSON or
+-- message text here may hold one. (An escaped one, \u0000, is plain JSON and is allowed.)
+-- A trigger that guards an id is on every UPDATE: UPDATE OF id does not fire for SET rowid = ….
 
 -- S§4.2 chat_conversation. It belongs to one profile, and the person may delete it, which takes its
 -- messages and proposals with it. AUTOINCREMENT, here and on chat_proposal: an id is never used
@@ -26,13 +29,29 @@ BEGIN
   SELECT RAISE(ABORT, 'a conversation is never replaced (S§5.7)');
 END;
 
+-- An UPDATE OR REPLACE of the id would do the same to the conversation that has it.
+CREATE TRIGGER chat_conversation_fixed BEFORE UPDATE ON chat_conversation
+WHEN NEW.id IS NOT OLD.id OR NEW.profile_id IS NOT OLD.profile_id
+  OR NEW.created_at IS NOT OLD.created_at
+BEGIN
+  SELECT RAISE(ABORT, 'a conversation never changes (S§5.7)');
+END;
+
+-- A watch change that is being made is not left without the row that says how it ended.
+CREATE TRIGGER chat_conversation_kept BEFORE DELETE ON chat_conversation
+WHEN EXISTS (
+  SELECT 1 FROM chat_proposal WHERE conversation_id = OLD.id AND state = 'applying'
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a conversation is kept while a proposal of it is being applied (S§5.7)');
+END;
+
 -- S§4.2 chat_message: what was said, never what a tool returned (tool calls and results are the
 -- run's steps). seq starts at 1 and rises by 1 per conversation. A user text is what the person
 -- typed; an assistant text is what a run answered, with refs_json: the ids of the searches and
 -- proposals that run produced ({"searchRunIds": […], "proposalIds": […]}, written by code), by which
 -- a screen reads fresh rows. run_id is null for a user text, and for an assistant text whose run
--- could not be stored (S§4.4). Lengths are in characters (code points); SQLite's length() stops at
--- a NUL character, so a text holding one is refused.
+-- could not be stored (S§4.4). Lengths are in characters (code points).
 CREATE TABLE chat_message (
   id INTEGER PRIMARY KEY,
   profile_id INTEGER NOT NULL REFERENCES profile (id) ON DELETE RESTRICT,
@@ -43,7 +62,9 @@ CREATE TABLE chat_message (
   created_at TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', created_at) IS created_at),
   run_id INTEGER,
   refs_json TEXT CHECK (
-    refs_json IS NULL OR (json_valid(refs_json) AND json_type(refs_json) = 'object')
+    refs_json IS NULL OR (
+      json_valid(refs_json) AND json_type(refs_json) = 'object' AND instr(refs_json, char(0)) = 0
+    )
   ),
   -- A conversation's messages, in order.
   UNIQUE (conversation_id, seq),
@@ -100,6 +121,7 @@ CREATE TABLE chat_proposal (
   run_id INTEGER,
   proposal_json TEXT NOT NULL CHECK (
     json_valid(proposal_json) AND json_type(proposal_json) = 'object'
+    AND instr(proposal_json, char(0)) = 0
   ),
   state TEXT NOT NULL CHECK (
     state IN ('pending', 'applying', 'applied', 'refused', 'dismissed', 'expired', 'interrupted')
@@ -108,9 +130,14 @@ CREATE TABLE chat_proposal (
   expires_at TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', expires_at) IS expires_at),
   claimed_at TEXT CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', claimed_at) IS claimed_at),
   decided_at TEXT CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', decided_at) IS decided_at),
-  -- {"watchId": …, "targetPriceStored": …} when applied, {"refusalCode": …} when refused.
+  -- When applied, {"watchId": …, "created": …, "targetPriceStored": …}: created is false for an
+  -- update, and for a listing that was already watched (that watch was left as it was). When
+  -- refused, {"refusalCode": …}.
   outcome_json TEXT CHECK (
-    outcome_json IS NULL OR (json_valid(outcome_json) AND json_type(outcome_json) = 'object')
+    outcome_json IS NULL OR (
+      json_valid(outcome_json) AND json_type(outcome_json) = 'object'
+      AND instr(outcome_json, char(0)) = 0
+    )
   ),
   FOREIGN KEY (conversation_id, profile_id) REFERENCES chat_conversation (id, profile_id) ON DELETE CASCADE,
   FOREIGN KEY (run_id, profile_id) REFERENCES run (id, profile_id) ON DELETE RESTRICT,
@@ -151,9 +178,7 @@ BEGIN
 END;
 
 -- What the person confirms is what was proposed.
-CREATE TRIGGER chat_proposal_fixed
-BEFORE UPDATE OF id, profile_id, conversation_id, run_id, proposal_json, created_at, expires_at
-ON chat_proposal
+CREATE TRIGGER chat_proposal_fixed BEFORE UPDATE ON chat_proposal
 WHEN NEW.id IS NOT OLD.id OR NEW.profile_id IS NOT OLD.profile_id
   OR NEW.conversation_id IS NOT OLD.conversation_id OR NEW.run_id IS NOT OLD.run_id
   OR NEW.proposal_json IS NOT OLD.proposal_json OR NEW.created_at IS NOT OLD.created_at
