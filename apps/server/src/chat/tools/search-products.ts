@@ -6,6 +6,7 @@ import { type ResultRow, searchInputPath } from '@agentic-dasher/core';
 import type { CoverageRecord } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { nodeTimers, type Timers } from '../../scheduler/time.ts';
+import { isPlainQuery } from '../../search/plain-query.ts';
 import {
   SEARCH_DEADLINE_MS,
   type SearchRunView,
@@ -13,7 +14,6 @@ import {
   type StoredResult,
 } from '../../search/types.ts';
 import { barcodeStated } from '../amount.ts';
-import { isPlainQuery } from '../query.ts';
 import { rowsOf, type StoredListing } from '../stored.ts';
 import {
   asOf,
@@ -70,9 +70,10 @@ function ended(done: Promise<void>, timers: Timers, ms: number, signal?: AbortSi
 
 /**
  * False only when the search ended `completed`, nothing in its coverage record timed out or was
- * cut, and it ended within its deadline of being saved. The last because a step the deadline cuts
- * (the interpret call, the judge) leaves no mark in the record. The row has no start-of-work time,
- * so a search that waited in the queue can be called partial when it is whole: the safe side.
+ * cut, and it ended within its deadline of being saved. The last stands for a step the deadline cut
+ * (the interpret call, the judge), which the record names in `modelSteps` since P2-F7 and this does
+ * not read yet. The row has no start-of-work time, so a search that waited in the queue can be
+ * called partial when it is whole: the safe side.
  */
 function isPartial(view: SearchRunView, deadlineMs: number): boolean {
   const { status, coverage, createdAt, endedAt } = view;

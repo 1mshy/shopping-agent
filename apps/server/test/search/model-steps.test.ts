@@ -651,6 +651,135 @@ describe('no figure from a model reply is stored, and page text stays data', () 
   });
 });
 
+describe('what the record says of a model step (P2-F7)', () => {
+  const C = 'https://c.example.ca/products/acme-zx100-bag';
+  const lostOf = (s: Setup, id: number) =>
+    (s.w.run(id)?.coverage as { modelSteps?: unknown } | undefined)?.modelSteps ?? null;
+  const judged = (...ids: string[]): FakeStep => {
+    const items = ids.map((id) => ({
+      id,
+      relation: 'accessory_or_part',
+      differingAttrs: [],
+      reason: 'a case',
+    }));
+    return { reply: reply('json_schema', 'search_judge', { items }) };
+  };
+  const outage = (): FakeStep => ({ failure: wireFailure('server_error') as WireFailure });
+  /** The pages of one more search on the same database, B and C undecided by the rules. */
+  function pages(s: Setup, ...urls: string[]) {
+    s.w.webAnswers.set('Acme ZX100', { outcome: { hits: hits(ENGINE, A, ...urls) } });
+    s.w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+    for (const [i, url] of urls.entries()) {
+      const title = `${url === B ? 'Case' : 'Bag'} for Acme ZX100`;
+      s.w.reads.set(url, [{ read: { title, identifiers: IDS, sticker: 900 + i } }]);
+    }
+  }
+  const judgeOnly = (steps: FakeStep[]) => setUp([], steps, { roles: { planner: false } });
+
+  it('M3: a judge call that failed is failed, whatever the cache held', async () => {
+    const s = judgeOnly([judged('L1')]);
+    expect(lostOf(s, (await search(s)).id)).toBeNull();
+    for (let i = 0; i < 9; i++) s.judge.push(outage());
+    pages(s, B, C);
+    const { id, blocks } = await search(s);
+    expect(s.judge.calls.length).toBeGreaterThan(1);
+    expect(lostOf(s, id)).toEqual([{ step: 'judge', ended: 'failed' }]);
+    // What the cache held still counts.
+    expect(verdictOf(blocks, 'model')).toHaveLength(1);
+    expect(s.w.run(id)?.result).toMatchObject({ rulesOnly: false });
+  });
+
+  it('M3: with every listing answered from the cache no call is due: no entry', async () => {
+    const s = judgeOnly([judged('L1')]);
+    await search(s);
+    pages(s, B);
+    const { id, blocks } = await search(s);
+    expect(s.judge.calls).toHaveLength(1);
+    expect(verdictOf(blocks, 'model')).toHaveLength(1);
+    expect(lostOf(s, id)).toBeNull();
+  });
+
+  it('M3: a model that answered for part of its batch has answered: no entry', async () => {
+    const s = judgeOnly([judged('L1'), judged('L1')]);
+    pages(s, B, C);
+    const { id, blocks } = await search(s);
+    expect(verdictOf(blocks, 'model')).toHaveLength(1);
+    expect(lostOf(s, id)).toBeNull();
+  });
+
+  it('M3: a batch cut to nothing was not answered, and what the cache held still counts', async () => {
+    const plan = reply('json_schema', 'search_intent', PLAN);
+    // The interpret call took all but a little of the search's input tokens.
+    const usage = { ...plan.usage, 'gen_ai.usage.input_tokens': 29_000 };
+    const s = setUp([{ reply: plan }, { reply: { ...plan, usage } }], [judged('L1')], {
+      deps: { summary: false },
+    });
+    expect(lostOf(s, (await search(s)).id)).toBeNull();
+    pages(s, B, C);
+    const { id, blocks } = await search(s);
+    expect(s.w.logs.find((l) => l.event === 'judge_batch_cut')).toMatchObject({ sent: 0 });
+    expect(s.judge.calls).toHaveLength(1);
+    expect(lostOf(s, id)).toEqual([{ step: 'judge', ended: 'failed' }]);
+    expect(verdictOf(blocks, 'model')).toHaveLength(1);
+  });
+
+  const thrown = () => {
+    throw new Error('scripted');
+  };
+  it.each([
+    ['planner', ['interpret', 'summary']],
+    ['judge', ['judge']],
+  ] as const)('L6: a %s endpoint that cannot be had loses its steps', async (lost, steps) => {
+    const s: Setup = setUp(
+      [
+        { reply: reply('json_schema', 'search_intent', PLAN) },
+        { reply: reply('json_schema', 'search_summary', SUMMARY) },
+      ],
+      [judged('L1')],
+      { deps: { endpointFor: (role) => (role === lost ? thrown() : s.endpoints[role]) } },
+    );
+    const { id } = await search(s);
+    expect(s.w.run(id)?.status).toBe('completed');
+    expect(lostOf(s, id)).toEqual(steps.map((step) => ({ step, ended: 'failed' })));
+  });
+
+  it('L6: so does an endpoint for neither role, and a summary that is off is not due', async () => {
+    const s = setUp([], [], { deps: { endpointFor: thrown, summary: false } });
+    const { id } = await search(s);
+    expect(lostOf(s, id)).toEqual([
+      { step: 'interpret', ended: 'failed' },
+      { step: 'judge', ended: 'failed' },
+    ]);
+  });
+
+  it.each([
+    ['judge', { planner: false }, ['judge']],
+    ['planner', { judge: false }, ['interpret', 'summary']],
+  ] as const)(
+    'L6: and a run that cannot be recorded, with a %s alone',
+    async (role, roles, steps) => {
+      const s = setUp([], [], { roles });
+      // The recorder refuses a key too short to scrub.
+      Object.assign(s.endpoints[role]?.endpoint ?? {}, { key: { length: 1 } });
+      const { id } = await search(s);
+      expect(s.w.logs.map((l) => l.event)).toContain('model_run_refused');
+      expect(lostOf(s, id)).toEqual(steps.map((step) => ({ step, ended: 'failed' })));
+    },
+  );
+
+  it('L6: and steps whose builder throws, but for those the service has of its own', async () => {
+    const s = setUp([], []);
+    s.w.build({ modelsFor: thrown });
+    expect(lostOf(s, (await search(s)).id)).toEqual([
+      { step: 'interpret', ended: 'failed' },
+      { step: 'judge', ended: 'failed' },
+    ]);
+    pages(s, B);
+    s.w.build({ modelsFor: thrown, models: { interpret: async () => PlannerOutput.parse(PLAN) } });
+    expect(lostOf(s, (await search(s)).id)).toEqual([{ step: 'judge', ended: 'failed' }]);
+  });
+});
+
 describe('the summary is absent when code cannot fill it', () => {
   for (const [label, text] of [
     ['a digit', 'Found {offers} offers, best is 3.'],

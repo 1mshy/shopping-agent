@@ -240,7 +240,7 @@ const SPEC: [list: string, schema: string, where: string, values: string[]][] = 
     'STORE_READ_STATES',
     'StoreReadState',
     'S§5.6',
-    ['reading', 'priced', 'no_price', 'walled', 'cut'],
+    ['reading', 'priced', 'no_price', 'walled', 'cut', 'failed'],
   ],
   [
     'DEAL_VERDICTS',

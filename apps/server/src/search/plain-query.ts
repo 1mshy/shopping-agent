@@ -1,11 +1,16 @@
-// What `search_products` takes as plain text (S§5.7 "Chat tools"). A search's words go to a web
-// search and to shops' own search routes, and store-written titles are in the model's context, so a
-// query must not be able to point the search at a host the person never named: no link, no search
-// operator, no address with a path, and no host name unless the person wrote that same name.
+// Which text a model wrote may go out as a search: what `search_products` takes (S§5.7 "Chat
+// tools"), and in the search itself the planner's name and a pasted page's title (S§5.6, intent.ts
+// `plainName`). A search's words go to a web search and to shops' own search routes, and
+// store-written titles are in the chat model's context, so a query must not be able to point the
+// search at a host the person never named: no link, no letters joined by a colon to what follows
+// (`site:x`), no address with a path, and no host name unless the person wrote that same name.
 //
 // What is judged is the text the search sends: the query after the web search's own cleaning
 // (`normaliseQuery`, which makes an invisible character a space), so nothing can look joined here
 // and reach an engine apart.
+//
+// Let through: the operators that are no word and colon, `-word` and quotes, which can narrow a
+// search but name no host.
 //
 // Accepted false refusals: a name with a colon inside it ("re:Zero figure") reads as an operator, and
 // a dotted name ("St.Ives", "will.i.am", "Vol.II", "node.js", "Amazon.com gift card") as a host until
