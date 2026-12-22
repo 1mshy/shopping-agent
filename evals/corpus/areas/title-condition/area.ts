@@ -1,0 +1,15 @@
+import { defineArea } from '../../harness.ts';
+import { namedCases } from './cases/named.ts';
+import { titleCases } from './cases/titles.ts';
+import type { TitleConditionCase } from './contract.ts';
+
+export const area = defineArea<TitleConditionCase>({
+  id: 'title-condition',
+  status: 'pending',
+  sources: [
+    'Not ported from the predecessor: the ruling of 2026-12-22 for P2-C1 (docs/spec.md S§5.5 "Title signal"), after two searches for new were headlined by a refurbished offer, on 2026-12-16 and 2026-12-22',
+    'cases/named.ts: the titles the ruling names, with the answers it gives',
+    'cases/titles.ts: titles written for the unit, answered from the rule before the function existed; none was read from a store',
+  ],
+  cases: [...namedCases, ...titleCases],
+});
