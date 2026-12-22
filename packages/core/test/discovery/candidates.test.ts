@@ -38,6 +38,7 @@ describe('pickCandidates', () => {
     ['a vbscript: link', 'vbscript:msgbox(1)'],
     ['a line break inside', 'https://shop.example/products/x\nhttps://evil.example/products/y'],
     ['an IPv6 literal host', 'https://[::1]/products/x'],
+    ['a host with an underscore, which is no host name', 'https://my_shop.example/products/x'],
     ['an unparseable host', 'https://shop exa mple/products/x'],
     ['whitespace only', '   '],
   ])('%s is not a link', (_name, url) => {

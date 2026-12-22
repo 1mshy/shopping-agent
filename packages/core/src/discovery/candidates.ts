@@ -95,8 +95,8 @@ export interface CandidatePick {
  * engine that passes on a redirect path with no host gives such a link: `http:///go/v1/x` is parsed
  * as host `go`. The filter's own rule: a link a person pastes (normaliseWatchInput) may have one.
  */
-function oneLabelHost(url: URL): boolean {
-  return url.hostname.split('.').filter((label) => label !== '').length < 2;
+function oneLabelHost(hostname: string): boolean {
+  return hostname.split('.').filter((label) => label !== '').length < 2;
 }
 
 function limit(value: number | undefined, fallback: number, name: string): number {
@@ -156,9 +156,9 @@ export function pickCandidates(input: CandidateInput): CandidatePick {
     const h: SearchHit | undefined = input.hits[i];
     const normalised = typeof h?.url === 'string' ? normaliseWatchInput(h.url) : null;
     const url = normalised?.ok && normalised.kind === 'product' ? normalised.value : null;
-    const parsed = url === null ? null : URL.parse(url);
-    const host = normaliseHost(parsed?.hostname);
-    if (url === null || parsed === null || host === null || oneLabelHost(parsed)) {
+    const hostname = (url === null ? null : URL.parse(url)?.hostname) ?? '';
+    const host = normaliseHost(hostname);
+    if (url === null || host === null || oneLabelHost(hostname)) {
       drops.set(i, 'not_a_link');
       continue;
     }
