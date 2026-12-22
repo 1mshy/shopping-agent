@@ -6,6 +6,7 @@ import {
   CANDIDATE_LINKS_PER_HOST,
   type CandidateInput,
   type CandidatePick,
+  normaliseWatchInput,
   pickCandidates,
   type SearchHit,
   type UserMarket,
@@ -41,6 +42,28 @@ describe('pickCandidates', () => {
     ['whitespace only', '   '],
   ])('%s is not a link', (_name, url) => {
     expect(pick([url])).toEqual({ stores: [], dropped: [{ hit: 0, reason: 'not_a_link' }] });
+  });
+
+  test.each([
+    ['one label', 'https://localhost/products/x'],
+    ['one label and a port', 'http://shop:8080/products/x'],
+    ['one label and a trailing dot', 'https://localhost./products/x'],
+    ['one label and two trailing dots', 'https://localhost../products/x'],
+    ['no host, as an engine passes it on', 'http:///go/products/AbZa8LIgK1Rq'],
+  ])('a host of %s is not a link', (_name, url) => {
+    expect(pick([url])).toEqual({ stores: [], dropped: [{ hit: 0, reason: 'not_a_link' }] });
+  });
+
+  test('the labels counted are the link’s own, before "www." is taken off the store’s name', () => {
+    expect(pick(['https://www.com/products/x']).stores.map((s) => s.host)).toEqual(['com']);
+  });
+
+  test('watch intake still takes a host of one label: the rule is the filter’s alone', () => {
+    expect(normaliseWatchInput('https://localhost/products/x')).toMatchObject({
+      ok: true,
+      kind: 'product',
+      value: 'https://localhost/products/x',
+    });
   });
 
   test('a hit whose url is not a string is not a link, and the rest still count', () => {

@@ -34,6 +34,13 @@ const ranDenied = (note: string) =>
     note,
   }) as const;
 
+const denySpec = {
+  file: 'docs/spec.md',
+  at: 'S§5.3 URL candidate filter (deny list)',
+  how: 'spec',
+  note: 'The hosts are not in the predecessor’s DENY_HOSTS',
+} as const;
+
 type Signal = Extract<CandidateFilterCase, { subject: 'productSignal' }>;
 type Denied = Extract<CandidateFilterCase, { subject: 'deniedHost' }>;
 
@@ -351,6 +358,20 @@ export const signalCases: readonly CandidateFilterCase[] = [
   denied('affiliate-list', 'An affiliate "best of" list', 'www.bestproductscanada.com', true),
   denied('deal-forum', 'A deal forum quotes other stores’ prices', 'redflagdeals.com', true),
   denied('deal-forum-subdomain', 'A deal forum’s forums host', 'forums.redflagdeals.com', true),
+  denied(
+    'price-comparison',
+    'A price comparison quotes other stores’ prices (kept as a candidate in the German answers of 2026-12-22)',
+    'www.idealo.de',
+    true,
+    [denySpec],
+  ),
+  denied(
+    'test-magazine',
+    'A test magazine has no buy box (kept as a candidate in the German answers of 2026-12-22)',
+    'www.chip.de',
+    true,
+    [denySpec],
+  ),
   denied('regional-storefront', 'A regional storefront sells', 'ca.store.bambulab.com', false),
   denied('store-subdomain', 'A store sub-domain sells', 'store.sunlu.com', false),
   denied('amazon', 'A retailer', 'amazon.ca', false),

@@ -1,8 +1,15 @@
 // The SearXNG provider against a scripted server shaped like SearXNG's JSON API (searx/webapp.py
 // `search`, searx/webutils.py `get_json_response`).
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  BUCKET_CAPACITY,
+  coverageEngineId,
   createSearxngProvider,
+  createWebSearch,
+  memoryBucketStore,
+  memoryQueryCache,
+  memoryRediscoveryLedger,
   type ProviderRequest,
   SEARXNG_ADDON_URL,
   SEARXNG_DEFAULT_ENGINES,
@@ -24,7 +31,7 @@ function request(over: Partial<ProviderRequest> = {}): ProviderRequest {
   return {
     query: 'raspberry pi 5 8gb',
     market: { country: 'CA', language: 'en' },
-    engines: ['duckduckgo', 'brave'],
+    engines: ['duckduckgo', 'yahoo', 'bing'],
     deadline: clock.now() + 8_000,
     signal: new AbortController().signal,
     now: clock.now,
@@ -32,12 +39,57 @@ function request(over: Partial<ProviderRequest> = {}): ProviderRequest {
   };
 }
 
+/**
+ * The engines addons/searxng/settings.yml loads and switches on. Not a YAML parser: it reads the
+ * two block lists as that file writes them, and throws on any line of theirs it does not know, so a
+ * rewrite of the file fails here instead of passing unread.
+ */
+function addonEngines(yaml: string): {
+  keepOnly: string[];
+  entries: { name: string; disabled: string | null }[];
+} {
+  const lines = yaml
+    .split('\n')
+    .map((line) => line.replace(/(^|\s)#.*$/, '').trimEnd())
+    .filter((line) => line !== '');
+  const under = (key: string): string[] => {
+    const at = lines.indexOf(key);
+    if (at === -1 || lines.lastIndexOf(key) !== at) throw new Error(`not one "${key}"`);
+    const indent = key.search(/\S/);
+    const rest = lines.slice(at + 1);
+    const end = rest.findIndex((line) => line.search(/\S/) <= indent);
+    return end === -1 ? rest : rest.slice(0, end);
+  };
+  const keepOnly = under('    keep_only:').map((line) => {
+    const name = /^ {6}- (\S.*)$/.exec(line)?.[1];
+    if (name === undefined) throw new Error(`keep_only: ${line}`);
+    return name;
+  });
+  const entries: { name: string; disabled: string | null }[] = [];
+  for (const line of under('engines:')) {
+    const name = /^ {2}- name: (\S.*)$/.exec(line)?.[1];
+    const disabled = /^ {4}disabled: (\S+)$/.exec(line)?.[1];
+    const last = entries.at(-1);
+    if (name !== undefined) entries.push({ name, disabled: null });
+    else if (disabled !== undefined && last !== undefined) last.disabled = disabled;
+    else throw new Error(`engines: ${line}`);
+  }
+  return { keepOnly, entries };
+}
+
 describe('the add-on defaults', () => {
-  it('reaches the add-on by its compose service name and asks DuckDuckGo and Brave', () => {
+  it('reaches the add-on by its compose service name and asks DuckDuckGo, Yahoo and Bing', () => {
     expect(SEARXNG_ADDON_URL).toBe('http://searxng:8080');
-    expect(SEARXNG_DEFAULT_ENGINES).toEqual(['duckduckgo', 'brave']);
+    expect(SEARXNG_DEFAULT_ENGINES).toEqual(['duckduckgo', 'yahoo', 'bing']);
     const addon = createSearxngProvider({ id: 'searxng', baseUrl: SEARXNG_ADDON_URL });
-    expect(addon.engines).toEqual(['duckduckgo', 'brave']);
+    expect(addon.engines).toEqual(['duckduckgo', 'yahoo', 'bing']);
+  });
+
+  it('asks the engines addons/searxng/settings.yml loads and switches on, and no other', () => {
+    const file = new URL('../../../../addons/searxng/settings.yml', import.meta.url);
+    const { keepOnly, entries } = addonEngines(readFileSync(file, 'utf8'));
+    expect(keepOnly).toEqual(SEARXNG_DEFAULT_ENGINES);
+    expect(entries).toEqual(SEARXNG_DEFAULT_ENGINES.map((name) => ({ name, disabled: 'false' })));
   });
 
   it('refuses a base URL it cannot use, without repeating it', () => {
@@ -104,7 +156,7 @@ describe('createSearxngProvider', () => {
 
   it('asks for JSON with the market’s language, the engines with a token and an English locale', async () => {
     clock.set(Date.UTC(2026, 11, 7, 9));
-    await provider().query(request({ engines: ['brave'] }));
+    await provider().query(request({ engines: ['yahoo'] }));
     expect(server.seen).toHaveLength(1);
     const seen = server.seen[0];
     expect(seen?.method).toBe('GET');
@@ -113,7 +165,7 @@ describe('createSearxngProvider', () => {
       q: 'raspberry pi 5 8gb',
       format: 'json',
       language: 'en-CA',
-      engines: 'brave',
+      engines: 'yahoo',
       locale: 'en',
       pageno: '1',
       timeout_limit: '7.0',
@@ -211,27 +263,47 @@ describe('createSearxngProvider', () => {
     ]);
   });
 
+  it('gives a hit Bing and Yahoo both found to the engine SearXNG names as its own, once', async () => {
+    server.script(() => ({
+      body: searxngBody([
+        { url: 'https://s1.example/p', engine: 'bing', engines: ['bing', 'yahoo'] },
+        // `engines` is in no order that means anything: `engine` decides, not the order asked.
+        { url: 'https://s2.example/p', engine: 'bing', engines: ['yahoo', 'bing'] },
+      ]),
+    }));
+    const answer = await provider().query(request());
+    expect(answer.hits.map((h) => [h.url, h.engine])).toEqual([
+      ['https://s1.example/p', 'bing'],
+      ['https://s2.example/p', 'bing'],
+    ]);
+    expect(answer.engines).toEqual([
+      { engine: 'duckduckgo', status: 'empty', hits: 0 },
+      { engine: 'yahoo', status: 'answered', hits: 2 },
+      { engine: 'bing', status: 'answered', hits: 2 },
+    ]);
+  });
+
   it('gives a merged hit to the first asked engine that found it, and drops one only engines not asked found', async () => {
     server.script(() => ({
       body: searxngBody([
-        { url: 'https://s1.example/p', engine: 'brave', engines: ['brave', 'duckduckgo'] },
-        { url: 'https://s2.example/p', engine: 'duckduckgo', engines: ['duckduckgo', 'brave'] },
-        { url: 'https://s3.example/p', engine: 'brave' },
+        { url: 'https://s1.example/p', engine: 'yahoo', engines: ['yahoo', 'duckduckgo'] },
+        { url: 'https://s2.example/p', engine: 'duckduckgo', engines: ['duckduckgo', 'yahoo'] },
+        { url: 'https://s3.example/p', engine: 'yahoo' },
         // Not asked and not this provider's (an external instance's own engine): kept.
-        { url: 'https://s4.example/p', engine: 'bing' },
+        { url: 'https://s4.example/p', engine: 'mojeek' },
         // Found by no asked engine, but by one of this provider's engines that was not asked.
-        { url: 'https://s5.example/p', engine: 'bing', engines: ['bing', 'brave'] },
+        { url: 'https://s5.example/p', engine: 'mojeek', engines: ['mojeek', 'yahoo'] },
       ]),
     }));
     const answer = await provider().query(request({ engines: ['duckduckgo'] }));
     expect(answer.hits.map((h) => [h.url, h.engine])).toEqual([
       ['https://s1.example/p', 'duckduckgo'],
       ['https://s2.example/p', 'duckduckgo'],
-      ['https://s4.example/p', 'bing'],
+      ['https://s4.example/p', 'mojeek'],
     ]);
     expect(answer.engines).toEqual([
       { engine: 'duckduckgo', status: 'answered', hits: 2 },
-      { engine: 'bing', status: 'answered', hits: 1 },
+      { engine: 'mojeek', status: 'answered', hits: 1 },
     ]);
   });
 
@@ -242,7 +314,8 @@ describe('createSearxngProvider', () => {
     expect(answer.reason).toBe('internal');
     expect(answer.engines.map((e) => [e.engine, e.status, e.reason])).toEqual([
       ['duckduckgo', 'errored', 'internal'],
-      ['brave', 'errored', 'internal'],
+      ['yahoo', 'errored', 'internal'],
+      ['bing', 'errored', 'internal'],
     ]);
   });
 
@@ -267,7 +340,8 @@ describe('createSearxngProvider', () => {
       expect(answer.hits).toEqual([]);
       expect(answer.engines.map((e) => [e.engine, e.status, e.reason])).toEqual([
         ['duckduckgo', 'errored', reason],
-        ['brave', 'errored', reason],
+        ['yahoo', 'errored', reason],
+        ['bing', 'errored', reason],
       ]);
     }
   });
@@ -281,22 +355,15 @@ describe('createSearxngProvider', () => {
     const answer = await provider().query(request());
     expect(answer.ok).toBe(false);
     expect(answer.reason).toBe('throttled');
-    expect(answer.engines).toEqual([
-      {
-        engine: 'duckduckgo',
+    expect(answer.engines).toEqual(
+      ['duckduckgo', 'yahoo', 'bing'].map((engine) => ({
+        engine,
         status: 'throttled',
         reason: 'too_many_requests',
         hits: 0,
         retryAfterMs: 900_000,
-      },
-      {
-        engine: 'brave',
-        status: 'throttled',
-        reason: 'too_many_requests',
-        hits: 0,
-        retryAfterMs: 900_000,
-      },
-    ]);
+      })),
+    );
   });
 
   it('times out at the deadline and stops on abort, with every asked engine marked', async () => {
@@ -304,6 +371,7 @@ describe('createSearxngProvider', () => {
     const timedOut = await provider().query(request({ deadline: clock.now() + 150 }));
     expect(timedOut.reason).toBe('timed_out');
     expect(timedOut.engines.map((e) => [e.status, e.reason])).toEqual([
+      ['timed_out', 'deadline'],
       ['timed_out', 'deadline'],
       ['timed_out', 'deadline'],
     ]);
@@ -317,6 +385,59 @@ describe('createSearxngProvider', () => {
     expect(cancelled.engines.map((e) => [e.status, e.reason])).toEqual([
       ['timed_out', 'cancelled'],
       ['timed_out', 'cancelled'],
+      ['timed_out', 'cancelled'],
     ]);
+  });
+});
+
+describe('the default engines in a web search', () => {
+  it.each([
+    ['searxng', ['searxng-duckduckgo', 'searxng-yahoo', 'searxng-bing']],
+    [
+      'searxng-external',
+      ['searxng-external-duckduckgo', 'searxng-external-yahoo', 'searxng-external-bing'],
+    ],
+  ])('%s: a bucket and a coverage entry for each engine', async (id, coverageIds) => {
+    server.script(() => ({
+      body: searxngBody(
+        [{ url: 'https://shop.example/products/x', engine: 'yahoo' }],
+        [['duckduckgo', 'CAPTCHA']],
+      ),
+    }));
+    const buckets = memoryBucketStore();
+    const web = createWebSearch({
+      providers: [createSearxngProvider({ id, baseUrl: server.origin })],
+      buckets,
+      cache: memoryQueryCache(),
+      rediscovery: memoryRediscoveryLedger(),
+      now: clock.now,
+    });
+    const outcome = await web.search(
+      'raspberry pi 5 8gb',
+      { country: 'CA', language: 'en-CA' },
+      {
+        purpose: { kind: 'user_search' },
+        deadline: clock.now() + 8_000,
+        signal: new AbortController().signal,
+      },
+    );
+    const keys = [`${id}:duckduckgo`, `${id}:yahoo`, `${id}:bing`];
+    expect(server.seen.map((s) => s.url.searchParams.get('engines'))).toEqual([
+      'duckduckgo,yahoo,bing',
+    ]);
+    expect([...buckets.rows.keys()]).toEqual(keys);
+    for (const key of keys) expect(buckets.rows.get(key)?.tokens, key).toBe(BUCKET_CAPACITY - 1);
+    // Only the engine that refused backs off.
+    expect(keys.map((key) => buckets.rows.get(key)?.backoffUntil !== null)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(outcome.engines.map((e) => [e.engine, e.status])).toEqual([
+      [keys[0], 'throttled'],
+      [keys[1], 'answered'],
+      [keys[2], 'empty'],
+    ]);
+    expect(outcome.engines.map((e) => coverageEngineId(e.engine))).toEqual(coverageIds);
   });
 });
