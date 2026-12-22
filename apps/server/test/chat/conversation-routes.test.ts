@@ -199,6 +199,7 @@ describe('the routes', () => {
       [id, `what is ${'é'.repeat(72)}…`],
     ]);
     expect(all.next).toBeNull();
+    expect((await page('?limit=3')).next).toBeNull();
     const first = await page('?limit=2');
     expect([first.items.map((i) => i.id), first.next]).toEqual([[third, second], second]);
     const rest = await page(`?limit=2&before=${first.next}`);

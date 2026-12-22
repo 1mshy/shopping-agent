@@ -39,7 +39,7 @@ const REFUSED = {
   number_word: [
     ...['nine dollars', 'NINE', 'ｎｉｎｅ', 'ni\u200Bne', 'twenty-one', 'hundreds of shops'],
     ...['a dozen', 'dozens', 'half the price', 'twice as much', 'thousands', 'a million'],
-    ...['double', 'thrice', 'zero', 'billions'],
+    ...['_nine_ dollars', '__TWENTY__', 'double', 'thrice', 'zero', 'billions'],
   ],
   brace: [
     ...['{price}', '{', 'a } b', '{price:x}', '{price:0}', '{price: 57}', '{PRICE:57}'],

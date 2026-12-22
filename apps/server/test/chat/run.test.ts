@@ -439,6 +439,7 @@ describe('cancelling (3e), deleting and stopping', () => {
     const res = await t.request('DELETE', `/${id}`);
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: { code: 'applying' } });
+    expect(t.requests.at(-1)?.signal.aborted).toBe(false);
     await t.settle();
     expect(wordsOf(await t.read(id))).toBe('Hi.');
   });

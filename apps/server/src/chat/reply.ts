@@ -51,9 +51,12 @@ const PLACEHOLDER = new RegExp(`\\{(${CHAT_REFERENCE_KINDS.join('|')}):([1-9][0-
 /** Numbers of any script, and the emoji that picture one and are no `\p{N}`. */
 const NUMBER = /[\p{N}\u{1F51E}\u{1F51F}\u{1F4AF}]/u;
 const CURRENCY_OR_PERCENT = /[\p{Sc}%٪؉؊‰‱]/u;
-/** The summary step's list less "one", "once" and "single", with the plurals that are amounts. */
+/**
+ * The summary step's list less "one", "once" and "single", with the plurals that are amounts; as a
+ * word of letters, so that an underscore beside it (`_nine_`) hides nothing.
+ */
 const NUMBER_WORD =
-  /\b(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|(?:hundred|thousand|million|billion|dozen)s?|half|double|twice|thrice)\b/i;
+  /(?<!\p{L})(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|(?:hundred|thousand|million|billion|dozen)s?|half|double|twice|thrice)(?!\p{L})/iu;
 
 /** The reply as words and placeholders, in order. A brace that is no placeholder stays in the words. */
 export function partsOf(text: string): ReplyPart[] {
