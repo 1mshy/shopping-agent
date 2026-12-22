@@ -322,3 +322,6 @@ export const headlineOf = (record: SearchRecord) =>
   record.result?.kind === 'ranked' ? record.result.result.headline : null;
 export const urlOf = (record: SearchRecord, listingId: number): string | null =>
   record.listings.find((l) => l.listingId === listingId)?.url ?? null;
+/** The link of a shown row; words in its place when the record has none. */
+export const pageOf = (record: SearchRecord, row: Pick<ShownRow, 'listingId' | 'host'>): string =>
+  urlOf(record, row.listingId) ?? `no page recorded at ${row.host}`;

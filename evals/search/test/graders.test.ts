@@ -644,16 +644,89 @@ describe('coverage honesty', () => {
   });
 });
 
+describe('pages told apart by their query alone', () => {
+  const page = (host: string, query = '') => `https://${host}/products/x${query}`;
+  const six = Array.from({ length: 6 }, (_, i) => row(i + 1, `s${i}.example`, 100));
+  const shown = (trial: number, query: string, rows = six) =>
+    record({
+      trial,
+      rows,
+      urls: Object.fromEntries(rows.map((r) => [r.listingId, page(r.host, query)])),
+    });
+  const count = (searches: readonly ReturnType<typeof record>[]) =>
+    grade({ searches, unrecordable: [] }).counts.listingsDifferingOnlyInTheirQuery;
+  it('are counted by the link they share, with their listings and all of the run', () => {
+    const variant = '?variant=11';
+    const three = [shown(1, ''), shown(2, variant), shown(3, variant)];
+    expect(count(three)).toEqual({ links: 6, listings: 12, ofListings: 12 });
+    // A third variant of one page is one more listing of the same link.
+    const more = [shown(1, ''), shown(2, variant), shown(3, '?variant=12', six.slice(0, 1))];
+    expect(count(more)).toEqual({ links: 6, listings: 13, ofListings: 13 });
+  });
+  it('are not what the key folds, nor pages of two pairs, paths or shops', () => {
+    expect(count([shown(1, ''), shown(2, '?msclkid=1'), shown(3, '')])).toEqual({
+      links: 0,
+      listings: 0,
+      ofListings: 6,
+    });
+    const urls = { 1: page('s0.example', '?variant=1') };
+    const us = record({ rows: six.slice(0, 1), urls, country: 'US' });
+    expect(count([shown(1, ''), us])).toEqual({ links: 0, listings: 0, ofListings: 7 });
+  });
+});
+
 describe('search engines', () => {
-  it('counts the searches that went without one, and those that had none', () => {
-    const engine = (name: string, over: Record<string, unknown> = {}) => {
-      const { host: _, storeId: __, ...rest } = storeSource('x', over);
-      return { ...rest, kind: 'web_search', engine: name };
+  const engine = (name: string, over: Record<string, unknown> = {}) => {
+    const { host: _, storeId: __, ...rest } = storeSource('x', over);
+    return { ...rest, kind: 'web_search', engine: name };
+  };
+  const off = { attempted: false, completed: false };
+  const walled = { completed: false, walled: true };
+  const search = (trial: number, sources: unknown[]) =>
+    record({ trial, rows: [], over: { coverage: { sources } } });
+  it('counts the hits the candidate filter dropped, by reason, over engines and searches', () => {
+    const none = {
+      not_a_link: 0,
+      duplicate: 0,
+      denied_host: 0,
+      not_a_product_page: 0,
+      per_host_cap: 0,
+      host_cap: 0,
     };
-    const off = { attempted: false, completed: false };
-    const walled = { completed: false, walled: true };
-    const search = (trial: number, sources: unknown[]) =>
-      record({ trial, rows: [], over: { coverage: { sources } } });
+    const dropped = (over: Partial<typeof none>) => ({ droppedHits: { ...none, ...over } });
+    const searches = [
+      search(1, [
+        engine('a', dropped({ not_a_product_page: 39, denied_host: 9 })),
+        engine('b', dropped({ not_a_product_page: 1, duplicate: 2 })),
+      ]),
+      search(2, [engine('a', dropped({ not_a_product_page: 40, host_cap: 3 })), engine('b', off)]),
+      search(3, [catalog]),
+    ];
+    expect(grade({ searches, unrecordable: [] }).counts.webSearchHitsDropped).toEqual({
+      ...none,
+      duplicate: 2,
+      denied_host: 9,
+      not_a_product_page: 80,
+      host_cap: 3,
+    });
+    const quiet = grade({ searches: [search(1, [engine('a')])], unrecordable: [] });
+    expect(quiet.counts.webSearchHitsDropped).toEqual(none);
+  });
+  it('counts the searches no engine of which found a listing, of those with web search on', () => {
+    const searches = [
+      search(1, [engine('a'), engine('b', off)]),
+      search(2, [engine('a', walled), engine('b')]),
+      search(3, [engine('a'), engine('b', { verified: 1 })]),
+      search(4, [engine('a', { foundUnverified: 1 }), engine('b')]),
+      // What the Catalog found is not the web search's.
+      search(5, [{ ...catalog, verified: 5 }, engine('a')]),
+      search(6, [{ ...catalog, verified: 5 }]),
+    ];
+    const { counts } = grade({ searches, unrecordable: [] });
+    expect(counts.searchesWithWebSearchOn).toBe(5);
+    expect(counts.searchesWithNoListingFromWebSearch).toBe(3);
+  });
+  it('counts the searches that went without one, and those that had none', () => {
     const searches = [
       search(1, [engine('a'), engine('b')]),
       search(2, [engine('a'), engine('b', off)]),
