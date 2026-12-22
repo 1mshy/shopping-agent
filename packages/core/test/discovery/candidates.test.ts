@@ -55,6 +55,16 @@ describe('pickCandidates', () => {
     expect(pick([url])).toEqual({ stores: [], dropped: [{ hit: 0, reason: 'not_a_link' }] });
   });
 
+  test('a third slash before a whole host is read past, so the store is kept', () => {
+    expect(pick(['http:///shop.example/products/x']).stores).toEqual([
+      {
+        host: 'shop.example',
+        country: null,
+        links: [{ hit: 0, url: 'http://shop.example/products/x', signal: 'path' }],
+      },
+    ]);
+  });
+
   test('the labels counted are the link’s own, before "www." is taken off the store’s name', () => {
     expect(pick(['https://www.com/products/x']).stores.map((s) => s.host)).toEqual(['com']);
   });

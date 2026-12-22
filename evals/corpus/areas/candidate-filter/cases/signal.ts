@@ -366,6 +366,27 @@ export const signalCases: readonly CandidateFilterCase[] = [
     [denySpec],
   ),
   denied(
+    'price-comparison-read-as-a-store',
+    'A price comparison (read as a store in both German searches of the live check of 2026-12-22)',
+    'geizhals.de',
+    true,
+    [denySpec],
+  ),
+  denied(
+    'search-engine-shopping-pages',
+    'A search engine’s shopping pages quote other stores’ prices',
+    'shopping.yahoo.com',
+    true,
+    [denySpec],
+  ),
+  denied(
+    'search-engine-redirect',
+    'The host of a search engine’s redirect links is not the store they lead to',
+    'r.search.yahoo.com',
+    true,
+    [denySpec],
+  ),
+  denied(
     'test-magazine',
     'A test magazine has no buy box (kept as a candidate in the German answers of 2026-12-22)',
     'www.chip.de',

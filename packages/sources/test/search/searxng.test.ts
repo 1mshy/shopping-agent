@@ -40,42 +40,39 @@ function request(over: Partial<ProviderRequest> = {}): ProviderRequest {
 }
 
 /**
- * The engines addons/searxng/settings.yml loads and switches on. Not a YAML parser: it reads the
- * two block lists as that file writes them, and throws on any line of theirs it does not know, so a
- * rewrite of the file fails here instead of passing unread.
+ * Every value of a settings file with the keys above it, in file order: `search > formats > - json`.
+ * Not a YAML parser: it reads block keys, block lists and one-line values, as the add-on's file
+ * writes them, and leaves any other line as text under its parent, where the test does not expect it.
  */
-function addonEngines(yaml: string): {
-  keepOnly: string[];
-  entries: { name: string; disabled: string | null }[];
-} {
-  const lines = yaml
-    .split('\n')
-    .map((line) => line.replace(/(^|\s)#.*$/, '').trimEnd())
-    .filter((line) => line !== '');
-  const under = (key: string): string[] => {
-    const at = lines.indexOf(key);
-    if (at === -1 || lines.lastIndexOf(key) !== at) throw new Error(`not one "${key}"`);
-    const indent = key.search(/\S/);
-    const rest = lines.slice(at + 1);
-    const end = rest.findIndex((line) => line.search(/\S/) <= indent);
-    return end === -1 ? rest : rest.slice(0, end);
-  };
-  const keepOnly = under('    keep_only:').map((line) => {
-    const name = /^ {6}- (\S.*)$/.exec(line)?.[1];
-    if (name === undefined) throw new Error(`keep_only: ${line}`);
-    return name;
-  });
-  const entries: { name: string; disabled: string | null }[] = [];
-  for (const line of under('engines:')) {
-    const name = /^ {2}- name: (\S.*)$/.exec(line)?.[1];
-    const disabled = /^ {4}disabled: (\S+)$/.exec(line)?.[1];
-    const last = entries.at(-1);
-    if (name !== undefined) entries.push({ name, disabled: null });
-    else if (disabled !== undefined && last !== undefined) last.disabled = disabled;
-    else throw new Error(`engines: ${line}`);
+function settingsValues(yaml: string): string[] {
+  const values: string[] = [];
+  const topLevel = new Set<string>();
+  const parents: { indent: number; key: string }[] = [];
+  for (const raw of yaml.split('\n')) {
+    const line = raw.replace(/(^|\s)#.*$/, '').trimEnd();
+    if (line === '') continue;
+    let indent = line.search(/\S/);
+    let text = line.slice(indent);
+    while ((parents.at(-1)?.indent ?? -1) >= indent) parents.pop();
+    if (/^- [\w.]+:( |$)/.test(text)) {
+      parents.push({ indent, key: '-' });
+      text = text.slice(2);
+      indent += 2;
+    }
+    const key = /^([\w.]+):$/.exec(text)?.[1];
+    if (indent === 0) {
+      // YAML keeps the last of two equal keys, so the first one's values would not count.
+      const name = text.split(':')[0] ?? '';
+      if (topLevel.has(name)) throw new Error(`two top-level "${name}"`);
+      topLevel.add(name);
+    }
+    if (key !== undefined) parents.push({ indent, key });
+    else values.push([...parents.map((p) => p.key), text].join(' > '));
   }
-  return { keepOnly, entries };
+  return values;
 }
+
+const SETTINGS = new URL('../../../../addons/searxng/settings.yml', import.meta.url);
 
 describe('the add-on defaults', () => {
   it('reaches the add-on by its compose service name and asks DuckDuckGo, Yahoo and Bing', () => {
@@ -86,10 +83,26 @@ describe('the add-on defaults', () => {
   });
 
   it('asks the engines addons/searxng/settings.yml loads and switches on, and no other', () => {
-    const file = new URL('../../../../addons/searxng/settings.yml', import.meta.url);
-    const { keepOnly, entries } = addonEngines(readFileSync(file, 'utf8'));
-    expect(keepOnly).toEqual(SEARXNG_DEFAULT_ENGINES);
-    expect(entries).toEqual(SEARXNG_DEFAULT_ENGINES.map((name) => ({ name, disabled: 'false' })));
+    const values = settingsValues(readFileSync(SETTINGS, 'utf8'));
+    // Everything under the key: a `remove:` list, or `true` in place of the block, is one more value.
+    expect(values.filter((v) => /^use_default_settings\b/.test(v))).toEqual(
+      SEARXNG_DEFAULT_ENGINES.map(
+        (name) => `use_default_settings > engines > keep_only > - ${name}`,
+      ),
+    );
+    expect(values.filter((v) => /^engines\b/.test(v))).toEqual(
+      SEARXNG_DEFAULT_ENGINES.flatMap((name) => [
+        `engines > - > name: ${name}`,
+        'engines > - > disabled: false',
+      ]),
+    );
+  });
+
+  it('is answered in JSON, the one format the add-on allows and the provider reads', () => {
+    const values = settingsValues(readFileSync(SETTINGS, 'utf8'));
+    expect(values.filter((v) => /^search > formats\b/.test(v))).toEqual([
+      'search > formats > - json',
+    ]);
   });
 
   it('refuses a base URL it cannot use, without repeating it', () => {
