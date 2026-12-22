@@ -58,6 +58,7 @@ import {
   type SearchResult,
   type Storefront,
   startCoverage,
+  TITLE_CONDITIONS,
   type TitleCondition,
   titleConditionOf,
 } from '@agentic-dasher/core';
@@ -204,12 +205,15 @@ interface HostState {
 }
 
 /**
- * What the title says of the condition, beside what the page states: the title this run read, or
- * the stored one when it read none. An address standing in for a title is none.
+ * What the titles say of the condition, beside what the page states: the one this run read and the
+ * stored one (what a screen shows, and no read refreshes it) each can give a class, and of two the
+ * first in `TITLE_CONDITIONS` counts. An address standing in for a title is none.
  */
 function titleSignal(read: string | null, stored: string, url: string): TitleCondition | null {
-  const title = [read, stored].find((t) => t !== null && t.trim() !== '' && t.trim() !== url);
-  return title == null ? null : titleConditionOf(title);
+  const classes = [read, stored].map((t) =>
+    t === null || t.trim() === url ? null : titleConditionOf(t),
+  );
+  return TITLE_CONDITIONS.find((c) => classes.includes(c)) ?? null;
 }
 
 function pageOfRead(read: ListingRead): PageFacts {

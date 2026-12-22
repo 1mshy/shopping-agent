@@ -128,7 +128,7 @@ describe('the title the signal is read from', () => {
   it('is the stored one too: a later read whose title lost the word cannot headline', async () => {
     w = new World();
     w.reads.set(RENEWED, [page(TITLE, 44_999, 'unknown'), page(NAME, 44_999, 'unknown')]);
-    w.reads.set(NEW, [page(NAME, 49_999, 'new')]);
+    w.reads.set(NEW, [page(NAME, 49_999, 'new'), page(NAME, 49_999, 'new')]);
     for (const run of [1, 2]) {
       const { result, row } = await search(NAME, [RENEWED, NEW]);
       expect(row('shop-a.example.ca'), `run ${run}`).toMatchObject({
