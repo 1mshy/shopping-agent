@@ -10,15 +10,15 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { MATCHER_VERSION } from '@agentic-dasher/core';
 import {
   appendEntry,
-  changedSetup,
+  checkSetup,
   MANIFEST_VERSION,
   Manifest,
   markHeldOut,
   OUT_DIR,
   readEntries,
   readHeldOut,
-  readManifest,
   resumeEntries,
+  writeManifest,
   writeReport,
 } from './lib/files.ts';
 import { costOf } from './lib/graders.ts';
@@ -35,7 +35,7 @@ import {
   WORST_SEARCH_NANOS,
 } from './lib/options.ts';
 import type { Entries } from './lib/record.ts';
-import { writeChecked } from './lib/secret.ts';
+import { keyFrom } from './lib/secret.ts';
 import { loadSearchSet } from './lib/set.ts';
 
 const usd = (nanos: number) => `USD ${(nanos / 1e9).toFixed(6)}`;
@@ -51,9 +51,8 @@ function commit(): string | null {
   }
 }
 
-/** The run's manifest, written once; a later invocation must have the same setup. */
-function openManifest(dir: string, options: Options, head: string | null, key: string | null) {
-  const now = Manifest.parse({
+const manifestOf = (options: Options, head: string | null): Manifest =>
+  Manifest.parse({
     formatVersion: MANIFEST_VERSION,
     runId: options.run,
     createdAt: new Date().toISOString(),
@@ -67,23 +66,12 @@ function openManifest(dir: string, options: Options, head: string | null, key: s
     matcherVersion: MATCHER_VERSION,
     webSearch: options.webSearch,
     engineWait: options.engineWait,
+    paceMs: options.paceMs,
     keepQueryCache: options.keepQueryCache,
     cancelAfterMs: options.cancelAfterMs,
     allowDirty: options.allowDirty,
     allowUnknownCost: options.allowUnknownCost,
   });
-  const was = readManifest(dir);
-  if (was === null) {
-    writeChecked(join(dir, 'manifest.json'), `${JSON.stringify(now, null, 2)}\n`, key);
-    return;
-  }
-  const changed = changedSetup(was, now);
-  if (changed.length > 0) {
-    throw new UsageError(
-      `run ${options.run} was started with another ${changed.join(', ')}: use a new --run id`,
-    );
-  }
-}
 
 const refuse = (problem: string | null) => {
   if (problem !== null) throw new UsageError(problem);
@@ -109,7 +97,7 @@ async function main(): Promise<void> {
   const head = commit();
   refuse(treeProblem(head, options.allowDirty));
   // The guard at write time looks for the key whenever the environment has one, model or not.
-  const key = process.env.CLAUDE_API_KEY || null;
+  const key = keyFrom(process.env);
   if (options.model !== null && key === null) {
     throw new UsageError('CLAUDE_API_KEY is empty or unset');
   }
@@ -143,7 +131,8 @@ async function main(): Promise<void> {
     const heldOut = options.split === 'held_out';
     if (heldOut) refuse(heldOutProblem(readHeldOut(), options.run, options.heldOutAgain));
     mkdirSync(dir, { recursive: true });
-    openManifest(dir, options, head, key);
+    const manifest = manifestOf(options, head);
+    const fresh = checkSetup(dir, manifest) === 'new';
     const { entries, partial } = resumeEntries(dir, key);
     if (partial) {
       console.info('the last line was half-written: moved to searches.jsonl.partial, and going on');
@@ -154,6 +143,7 @@ async function main(): Promise<void> {
         runId: options.run,
         model: options.model,
         keyText: options.model === null ? null : key,
+        guardKey: key,
         searxngUrl,
         keepQueryCache: options.keepQueryCache,
         cancelAfterMs: options.cancelAfterMs,
@@ -162,6 +152,8 @@ async function main(): Promise<void> {
         say: (line) => console.info(line),
       });
       try {
+        // Only now: a start refused for an unread price must not bind the run id to its setup.
+        if (fresh) writeManifest(dir, manifest, key);
         for (const cost of live.probeCosts) guard.book(cost, PROBE_RESERVE_NANOS);
         let started = 0;
         for (const p of todo) {
@@ -183,7 +175,7 @@ async function main(): Promise<void> {
             for (const until = Date.now() + wait; !stop && Date.now() < until; ) await sleep(1_000);
             if (stop) break;
           }
-          if (heldOut) markHeldOut(options.run, new Date().toISOString());
+          if (heldOut) markHeldOut(options.run, new Date().toISOString(), key);
           started += 1;
           const entry = await live.search(p);
           appendEntry(dir, entry, key);

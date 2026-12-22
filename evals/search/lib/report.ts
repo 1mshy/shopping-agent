@@ -7,10 +7,26 @@ const number = (value: number) => String(Number(value.toPrecision(6)));
 export function describeFigure(f: Figure): string {
   const target = f.target === undefined ? '' : `; gate ${f.target}`;
   const note = f.note ? ` [${f.note}]` : '';
+  if (f.estimate !== undefined) {
+    const { value, lowerBound, rows, unlabelled, parts } = f.estimate;
+    const share =
+      value === null ? `not measured for ${unlabelled} of ${rows} rows` : `${number(value)}`;
+    const on = f.target === undefined ? '' : `${target}, read on the lower bound`;
+    const lines = parts.map(
+      (p) =>
+        `\n    ${p.name}: ${p.right} right of ${p.labelled} labelled offers, standing for ${p.rows} of the ${rows} rows`,
+    );
+    return `${f.name}: estimate ${share}, lower bound ${number(lowerBound)} (n = ${f.n} ${f.of}${on})${note}${lines.join('')}`;
+  }
   if (f.value === null && f.why !== undefined) {
     return `${f.name}: not measured (${f.why}${target})${note}`;
   }
-  const value = f.value === null ? 'not measured' : `${number(f.value)} ${f.unit}`;
+  const value =
+    f.value === null
+      ? 'not measured'
+      : typeof f.value === 'string'
+        ? f.value
+        : `${number(f.value)} ${f.unit}`;
   return `${f.name}: ${value} (n = ${f.n} ${f.of}${target})${note}`;
 }
 
@@ -32,7 +48,7 @@ function setupLines(m: Manifest): string[] {
   return [
     `  --split ${m.split === 'dev' ? 'dev' : 'heldout'} --products ${m.products?.join(',') ?? '(all)'} --markets ${m.markets.join(',')} --trials ${m.trials}`,
     `  ${m.model === null ? '--rules-only (no model step)' : `--model ${m.model}`}`,
-    `  ${flag('--no-web-search', !m.webSearch, 'web search on')}; ${flag('--no-engine-wait', !m.engineWait, 'waits for the engine buckets')}; ${flag('--keep-query-cache', m.keepQueryCache, 'fresh query cache for every search')}; ${m.cancelAfterMs === null ? 'no search cancelled' : `--cancel-after-ms ${m.cancelAfterMs}`}`,
+    `  ${flag('--no-web-search', !m.webSearch, 'web search on')}; ${flag('--no-engine-wait', !m.engineWait, 'waits for the engine buckets')}; --pace-ms ${m.paceMs}; ${flag('--keep-query-cache', m.keepQueryCache, 'fresh query cache for every search')}; ${m.cancelAfterMs === null ? 'no search cancelled' : `--cancel-after-ms ${m.cancelAfterMs}`}`,
     ...(m.allowDirty ? ['  --allow-dirty: the commit does not say what ran'] : []),
     ...(m.allowUnknownCost
       ? ['  --allow-unknown-cost: the money cap may not have been enforced']
@@ -45,6 +61,7 @@ export function formatReport(
   selected: number,
   grades: Grades,
   labelled: readonly Figure[],
+  remarks: readonly string[] = [],
 ): string {
   const recorded = Number(grades.counts.searches) + Number(grades.counts.unrecordable);
   return [
@@ -61,5 +78,6 @@ export function formatReport(
     ...grades.assertions.map((a) => `  ${describeAssertion(a)}`),
     'Gates that need labels',
     ...labelled.map((f) => `  ${describeFigure(f)}`),
+    ...remarks,
   ].join('\n');
 }

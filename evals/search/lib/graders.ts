@@ -14,6 +14,7 @@ import {
   type Unrecordable,
   urlOf,
 } from './record.ts';
+import type { SearchQuery } from './set.ts';
 import { median, percentile, tally } from './stats.ts';
 
 /** The fast path's limits (S§5.6); test/options.test.ts holds them equal to the server's own. */
@@ -27,14 +28,36 @@ export const LIMITS = {
 /** How long the harness waits for a call past its deadline before it gives the call up. */
 const GRACE_MS = ADAPTER_GRACE_MS;
 
+/** In place of a time: the percentile's rank falls on a search that did not complete. */
+export const DID_NOT_COMPLETE = 'did not complete';
+
+/**
+ * A share estimated from a sample. It is never a figure's `value`: what it says is its lower bound.
+ * A row is what the gate counts (an offer, or an occurrence of one).
+ */
+export interface Estimate {
+  /** Null when some rows of the run have no label to stand for them. */
+  readonly value: number | null;
+  readonly lowerBound: number;
+  readonly rows: number;
+  readonly unlabelled: number;
+  /** By combination of strata: the offers labelled and right, and the rows they stand for. */
+  readonly parts: readonly {
+    readonly name: string;
+    readonly right: number;
+    readonly labelled: number;
+    readonly rows: number;
+  }[];
+}
 export interface Figure {
   readonly name: string;
   readonly unit: string;
   readonly n: number;
   /** What n counts. */
   readonly of: string;
-  /** Null exactly when n is 0: not measured. */
-  readonly value: number | null;
+  /** Null when it is not measured (n is 0), or when all there is is an `estimate`. */
+  readonly value: number | typeof DID_NOT_COMPLETE | null;
+  readonly estimate?: Estimate;
   /** The S§6 gate, where the figure is one. */
   readonly target?: string;
   readonly note?: string;
@@ -70,7 +93,7 @@ const figure = (
   unit: string,
   of: string,
   values: readonly number[],
-  stat: (values: readonly number[]) => number | null,
+  stat: (values: readonly number[]) => Figure['value'],
   extra: Extra = {},
 ): Figure => ({
   name,
@@ -83,6 +106,8 @@ const figure = (
 const max = (values: readonly number[]) => values.reduce((a, b) => Math.max(a, b));
 const share = (values: readonly number[]) => values.reduce((a, b) => a + b, 0) / values.length;
 const at = (p: number) => (values: readonly number[]) => percentile(values, p);
+/** A market's part of the set: what is known of a pair none of whose searches was recorded. */
+export type KnownQuery = Pick<SearchQuery, 'id' | 'home' | 'market'>;
 const ms = (iso: string) => Date.parse(iso);
 
 export const completed = (r: SearchRecord) => r.status === 'completed';
@@ -102,28 +127,38 @@ export function byQuery(records: readonly SearchRecord[]): Map<string, SearchRec
 
 const usedModel = (r: SearchRecord) => (r.run?.steps.length ?? 0) > 0 || r.wire.length > 0;
 
+/**
+ * A search that did not complete delivered no result, however fast it failed, so it ranks after
+ * every completed one: a percentile that falls on it has no time.
+ */
 export function speed(
   records: readonly SearchRecord[],
   broken: readonly Unrecordable[] = [],
 ): Figure[] {
   const ended = records.filter((r) => !cancelled(r));
+  const done = ended.filter(completed);
+  const lost = ended.length - done.length + broken.length;
   const wall = (rs: readonly SearchRecord[]) => rs.map((r) => r.wallMs);
-  const lost = broken.flatMap((b) => b.wallMs ?? []);
-  const all = [...wall(ended), ...lost];
-  const of = 'searches that ended on their own, completed or failed';
-  const note = `nearest rank; ${records.length - ended.length} cancelled on purpose and ${broken.length - lost.length} that never ended are not in n`;
+  const all = [...wall(done), ...Array.from({ length: lost }, () => Number.POSITIVE_INFINITY)];
+  const ranked = (p: number) => (values: readonly number[]) => {
+    const value = percentile(values, p);
+    return value === Number.POSITIVE_INFINITY ? DID_NOT_COMPLETE : value;
+  };
+  const of = 'searches that ended on their own';
+  const note = `nearest rank; ${lost} not completed, ranked after every completed one; ${records.length - ended.length} cancelled on purpose are not in n`;
+  const only = 'completed searches';
   const parts: [string, SearchRecord[]][] = [
-    ['with a model step', ended.filter(usedModel)],
-    ['no model step', ended.filter((r) => !usedModel(r))],
+    ['completed only, with a model step', done.filter(usedModel)],
+    ['completed only, no model step', done.filter((r) => !usedModel(r))],
   ];
   return [
-    figure('wall_p50', 'ms', of, all, at(50), { target: '<= 30000', note }),
-    figure('wall_p95', 'ms', of, all, at(95), { target: '<= 60000', note }),
-    figure('wall_max', 'ms', of, all, max),
-    ...parts.flatMap(([name, rs]) => [
-      figure(`wall_p50[${name}]`, 'ms', of, wall(rs), at(50)),
-      figure(`wall_p95[${name}]`, 'ms', of, wall(rs), at(95)),
+    figure('wall_p50', 'ms', of, all, ranked(50), { target: '<= 30000', note }),
+    figure('wall_p95', 'ms', of, all, ranked(95), { target: '<= 60000', note }),
+    ...[['completed only', done] as const, ...parts].flatMap(([name, rs]) => [
+      figure(`wall_p50[${name}]`, 'ms', only, wall(rs), at(50)),
+      figure(`wall_p95[${name}]`, 'ms', only, wall(rs), at(95)),
     ]),
+    figure('wall_max[completed only]', 'ms', only, wall(done), max),
   ];
 }
 
@@ -141,10 +176,13 @@ export function costOf(r: SearchRecord): number | 'unknown' | 'no_run' {
   return cost.amountNanos ?? 'unknown';
 }
 
-export function spend(records: readonly SearchRecord[]): Figure[] {
+export function spend(
+  records: readonly SearchRecord[],
+  broken: readonly Unrecordable[] = [],
+): Figure[] {
   const costs = records.map(costOf);
   const known = costs.filter((c) => typeof c === 'number').map((c) => c / 1e9);
-  const apart = `${costs.filter((c) => c === 'unknown').length} of unknown cost and ${costs.filter((c) => c === 'no_run').length} with no model run are not in n`;
+  const apart = `${costs.filter((c) => c === 'unknown').length} of unknown cost, ${broken.length} that could not be recorded and ${costs.filter((c) => c === 'no_run').length} with no model run are not in n`;
   const of = 'searches of known cost';
   const tokens = (key: 'gen_ai.usage.input_tokens' | 'gen_ai.usage.output_tokens') =>
     records.flatMap((r) => r.run?.record[key] ?? []);
@@ -183,11 +221,24 @@ export function verifiedStores(r: SearchRecord): Set<string> {
   );
 }
 
-export function stores(records: readonly SearchRecord[]): Figure[] {
-  // A failed search showed no store, so it counts 0; a cancelled one was stopped, so it is left out.
-  const pairs = [...byQuery(records.filter((r) => !cancelled(r))).values()];
-  const count = (of: (r: SearchRecord) => number) => (trials: SearchRecord[]) =>
-    median(trials.map(of)) ?? 0;
+export function stores(
+  records: readonly SearchRecord[],
+  broken: readonly Unrecordable[] = [],
+  queries: readonly KnownQuery[] = [],
+): Figure[] {
+  // A failed search, or one that could not be recorded, showed no store, so it counts 0; a cancelled
+  // one was stopped, so it is left out.
+  const kept = byQuery(records.filter((r) => !cancelled(r)));
+  const pairs = [...new Set([...kept.keys(), ...broken.map((b) => b.queryId)])].map((id) => {
+    const trials = kept.get(id) ?? [];
+    const about = trials[0] ?? queries.find((q) => q.id === id);
+    if (about === undefined) throw new Error(`no query ${id} in the set`);
+    const lost = broken.filter((b) => b.queryId === id).map(() => 0);
+    return { trials, lost, home: about.home, country: about.market.country };
+  });
+  type Pair = (typeof pairs)[number];
+  const count = (of: (r: SearchRecord) => number) => (pair: Pair) =>
+    median([...pair.trials.map(of), ...pair.lost]) ?? 0;
   const verified = count((r) => verifiedStores(r).size);
   const buyable = count(
     (r) =>
@@ -199,9 +250,10 @@ export function stores(records: readonly SearchRecord[]): Figure[] {
   );
   const of = '(product, market) pairs';
   const note =
-    "a pair's value is the median of its trials; identity is the engine's claim; out-of-stock rows count; hosts are folded to their registrable domain, so www, shop and m of one shop are one store, and each shop on a shared domain such as myshopify.com is its own";
-  const markets = [...new Set(records.map((r) => r.market.country))].sort();
-  const first = (trials: SearchRecord[]) => trials[0] as SearchRecord;
+    "a pair's value is the median of its trials; identity is the engine's claim; out-of-stock rows count; hosts are folded to their registrable domain, so www, shop and m of one shop are one store, and each shop on a shared domain such as myshopify.com is its own; so one brand under brand.ca, brand.com and brand.myshopify.com counts as three, and shops on a shared host the public suffix list does not know (bigcartel, mybigcommerce, ecwid, jimdosite) fold into one";
+  const markets = [
+    ...new Set([...records.map((r) => r.market.country), ...pairs.map((p) => p.country)]),
+  ].sort();
   return [
     figure('verified_stores_median', 'stores', of, pairs.map(verified), median, {
       target: '>= 6',
@@ -212,7 +264,7 @@ export function stores(records: readonly SearchRecord[]): Figure[] {
       'verified_stores_median[home market]',
       'stores',
       of,
-      pairs.filter((p) => first(p).home).map(verified),
+      pairs.filter((p) => p.home).map(verified),
       median,
     ),
     ...markets.map((m) =>
@@ -220,7 +272,7 @@ export function stores(records: readonly SearchRecord[]): Figure[] {
         `verified_stores_median[${m}]`,
         'stores',
         of,
-        pairs.filter((p) => first(p).market.country === m).map(verified),
+        pairs.filter((p) => p.country === m).map(verified),
         median,
       ),
     ),
@@ -270,7 +322,11 @@ function headlineKey(r: SearchRecord): string | null {
   return `${url} ${h.price.amountMinor} ${h.price.currency}`;
 }
 
-export function repeatAgreement(records: readonly SearchRecord[], trials: number): Figure[] {
+export function repeatAgreement(
+  records: readonly SearchRecord[],
+  trials: number,
+  broken: readonly Unrecordable[] = [],
+): Figure[] {
   const groups = [...byQuery(records.filter(completed)).values()]
     .filter((g) => g.length >= trials)
     .map((g) => g.slice(0, trials));
@@ -279,7 +335,8 @@ export function repeatAgreement(records: readonly SearchRecord[], trials: number
   const sets = groups
     .map((g) => g.map((r) => [...verifiedStores(r)].sort().join(' ')))
     .filter((k) => k.some((x) => x !== ''));
-  const short = byQuery(records).size - groups.length;
+  const pairs = new Set([...records, ...broken].map((r) => r.queryId)).size;
+  const short = pairs - groups.length;
   const partial = `${short} pairs without ${trials} completed trials`;
   return [
     figure(
@@ -347,7 +404,10 @@ function neutralViolations(payload: unknown): string[] | null {
   return requestRuleViolations(request);
 }
 
-export function budgets(records: readonly SearchRecord[]): Assertion[] {
+export function budgets(
+  records: readonly SearchRecord[],
+  broken: readonly Unrecordable[] = [],
+): Assertion[] {
   const check = (
     name: string,
     of: string,
@@ -361,6 +421,7 @@ export function budgets(records: readonly SearchRecord[]): Assertion[] {
     ...(note === undefined ? {} : { note }),
   });
   const runs = records.flatMap((r) => (r.run === null ? [] : [{ r, run: r.run }]));
+  const called = records.filter((r) => r.run !== null || r.wire.length > 0);
   const attemptsOf = (steps: readonly { readonly payload: unknown }[]) =>
     steps.reduce((t, { payload }) => {
       const list = (payload as { attempts?: unknown } | null)?.attempts;
@@ -377,8 +438,13 @@ export function budgets(records: readonly SearchRecord[]): Assertion[] {
   return [
     check(
       'model_calls_within_limit',
-      'searches with a model run',
-      runs.map(({ r, run }) => {
+      'searches that called a model',
+      called.map((r) => {
+        const { run, wire } = r;
+        if (run === null) {
+          const broke = `the run record is missing, ${wire.length} requests on the wire`;
+          return { where: r.key, broke };
+        }
         const calls = Math.max(run.record.turns, run.steps.length + run.stepsNotRecorded);
         return { where: r.key, broke: calls > LIMITS.modelCalls ? `${calls} calls` : null };
       }),
@@ -417,10 +483,16 @@ export function budgets(records: readonly SearchRecord[]): Assertion[] {
     check(
       'search_deadline_held',
       'searches',
-      records.map((r) => ({
-        where: r.key,
-        broke: r.wallMs > LIMITS.searchMs + GRACE_MS ? `${Math.round(r.wallMs)} ms` : null,
-      })),
+      [...records, ...broken].flatMap(({ key, wallMs }) =>
+        wallMs === null
+          ? []
+          : [
+              {
+                where: key,
+                broke: wallMs > LIMITS.searchMs + GRACE_MS ? `${Math.round(wallMs)} ms` : null,
+              },
+            ],
+      ),
       `${LIMITS.searchMs} ms a search plus the harness's ${GRACE_MS} ms grace`,
     ),
     check(
@@ -431,7 +503,7 @@ export function budgets(records: readonly SearchRecord[]): Assertion[] {
           ? [{ where, broke: cost > LIMITS.spendNanos ? `USD ${cost / 1e9}` : null }]
           : [],
       ),
-      `USD ${LIMITS.spendNanos / 1e9}; ${costs.filter((c) => c.cost === 'unknown').length} searches of unknown cost cannot be checked`,
+      `USD ${LIMITS.spendNanos / 1e9}; ${costs.filter((c) => c.cost === 'unknown').length + broken.length} searches of unknown cost cannot be checked`,
     ),
     check(
       'request_rules_on_the_wire',
@@ -454,23 +526,21 @@ export function budgets(records: readonly SearchRecord[]): Assertion[] {
     check(
       'run_record_is_whole',
       'searches that called a model',
-      records
-        .filter((r) => r.run !== null || r.wire.length > 0)
-        .map((r) => {
-          const recorded = attemptsOf(r.run?.steps ?? []);
-          const missing = r.run?.stepsNotRecorded ?? 0;
-          return {
-            where: r.key,
-            broke:
-              r.run === null
-                ? 'the run record is missing'
-                : missing > 0
-                  ? `${missing} steps were not recorded`
-                  : recorded === r.wire.length
-                    ? null
-                    : `${recorded} attempts recorded, ${r.wire.length} requests on the wire`,
-          };
-        }),
+      called.map((r) => {
+        const recorded = attemptsOf(r.run?.steps ?? []);
+        const missing = r.run?.stepsNotRecorded ?? 0;
+        return {
+          where: r.key,
+          broke:
+            r.run === null
+              ? 'the run record is missing'
+              : missing > 0
+                ? `${missing} steps were not recorded`
+                : recorded === r.wire.length
+                  ? null
+                  : `${recorded} attempts recorded, ${r.wire.length} requests on the wire`,
+        };
+      }),
     ),
   ];
 }
@@ -495,7 +565,7 @@ export function sourceState(s: Source): string {
 /** A web search that never reported stands in the record as this one engine (S§5.6). */
 const UNREPORTED_WEB = 'web_search:web-search';
 
-/** A store read's last states that are no answer; `reading` never ended. A timeout has no state. */
+/** A store read's last states that are no answer; `reading` never ended. Other failures have none. */
 const NO_ANSWER: ReadonlySet<string> = new Set(['walled', 'cut', 'reading']);
 
 export function coverage(records: readonly SearchRecord[]): Assertion {
@@ -528,7 +598,7 @@ export function coverage(records: readonly SearchRecord[]): Assertion {
     n,
     of: 'sources enabled or read, over searches',
     violations,
-    note: "listed, and no store completed whose read ended walled or cut; a read that timed out ends `no_price` in the search's log and cannot be told apart",
+    note: "listed, and no store completed whose read ended walled or cut; any other failed read (timed out, a network error) ends `no_price` in the search's log, as a page with no price does, so none of those can be checked against the record",
   };
 }
 
@@ -556,7 +626,12 @@ export function assertDistinct(entries: Entries): void {
 
 const DEFAULT_SETUP: GradeSetup = { trials: 3, keepQueryCache: false, cancelAfterMs: null };
 
-export function grade(entries: Entries, setup: GradeSetup = DEFAULT_SETUP): Grades {
+/** `queries`: the set, for a pair none of whose searches could be recorded. */
+export function grade(
+  entries: Entries,
+  setup: GradeSetup = DEFAULT_SETUP,
+  queries: readonly KnownQuery[] = [],
+): Grades {
   assertDistinct(entries);
   const { searches: records, unrecordable } = entries;
   const age = priceAge(records);
@@ -603,11 +678,11 @@ export function grade(entries: Entries, setup: GradeSetup = DEFAULT_SETUP): Grad
       sourceStates: coverageStates(records),
     },
     figures: [
-      ...unless(speed(records, unrecordable), cancelledRun),
-      ...spend(records),
-      ...unless(stores(records), cancelledRun),
+      ...unless(speed(records, unrecordable), cancelledRun, cacheKept),
+      ...spend(records, unrecordable),
+      ...unless(stores(records, unrecordable, queries), cancelledRun),
       age.figure,
-      ...unless(repeatAgreement(records, setup.trials), cancelledRun, cacheKept),
+      ...unless(repeatAgreement(records, setup.trials, unrecordable), cancelledRun, cacheKept),
     ],
     assertions: [
       {
@@ -615,11 +690,11 @@ export function grade(entries: Entries, setup: GradeSetup = DEFAULT_SETUP): Grad
         n: records.length + unrecordable.length,
         of: 'searches started',
         violations: unrecordable.map((u) => `${u.key}: ${u.error}`),
-        note: 'one that could not be recorded is in no other figure but its wall time, and in best-offer recall as not completed',
+        note: 'one that could not be recorded counts as a search that did not complete in speed, verified stores, repeat agreement and best-offer recall',
       },
       age.check,
       currency(records),
-      ...budgets(records),
+      ...budgets(records, unrecordable),
       coverage(records),
     ],
   };

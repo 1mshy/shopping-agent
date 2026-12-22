@@ -205,7 +205,7 @@ describe('verified stores', () => {
     for (const words of [
       'out-of-stock',
       'registrable domain',
-      'brand.ca, brand.com and brand.myshopify.com count as three',
+      'brand.ca, brand.com and brand.myshopify.com counts as three',
       'bigcartel',
     ]) {
       expect(note).toContain(words);
@@ -240,9 +240,9 @@ describe('verified stores', () => {
   });
   it("counts one trial that could not be recorded as 0 in its pair's median", () => {
     const searches = [record({ trial: 1 })];
-    expect(figure(stores(searches, [unrecordable({ trial: 2 })]), 'verified_stores_median')).toEqual(
-      { n: 1, value: 1 },
-    );
+    expect(
+      figure(stores(searches, [unrecordable({ trial: 2 })]), 'verified_stores_median'),
+    ).toEqual({ n: 1, value: 1 });
   });
   it('is a median over pairs of the median of their trials, never a union', () => {
     const one = (id: number) => [row(id, `s${id}.example`, 100)];

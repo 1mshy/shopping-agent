@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SearchRecord, Unrecordable } from '../lib/record.ts';
+import { describeFigure } from '../lib/report.ts';
 import {
   buildReview,
   hasLabels,
@@ -7,7 +8,6 @@ import {
   SearchReviewFile,
   sampleOf,
 } from '../lib/review.ts';
-import { describeFigure } from '../lib/report.ts';
 import type { SearchQuery } from '../lib/set.ts';
 import { wilsonLower } from '../lib/stats.ts';
 import { at, record, row, unrecordable } from './synthetic.ts';
@@ -121,7 +121,10 @@ describe('the hand-review file', () => {
     const none = { section: 'unpriced' } as const;
     const { listings } = open([
       record({
-        rows: [row(1, 'a.example', null, none), row(2, 'b.example', null, { ...none, ...undecided })],
+        rows: [
+          row(1, 'a.example', null, none),
+          row(2, 'b.example', null, { ...none, ...undecided }),
+        ],
       }),
     ]);
     expect(listings.map((l) => [l.store, l.price])).toEqual([['a.example', null]]);

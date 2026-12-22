@@ -1,6 +1,6 @@
 // A run's folder, evals/out/search/<run id>/ (gitignored): manifest.json, searches.jsonl, and what
-// is derived from them, report.json, report.txt and review.json. Every write is checked for the
-// model key first (secret.ts).
+// is derived from them, report.json, report.txt and the review files. Every write is checked for
+// the model key first (secret.ts).
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -9,13 +9,20 @@ import { grade } from './graders.ts';
 import { type HeldOutMarker, plan, UsageError } from './options.ts';
 import { type Entries, type Entry, parseEntries, RECORD_VERSION, Unrecordable } from './record.ts';
 import { formatReport } from './report.ts';
-import { buildReview, hasLabels, rescoreReview, SearchReviewFile, sampleOf } from './review.ts';
+import {
+  buildReview,
+  hasLabels,
+  rescoreReview,
+  type Sample,
+  SearchReviewFile,
+  sampleOf,
+} from './review.ts';
 import { appendChecked, holdsKey, writeChecked } from './secret.ts';
 import { loadSearchSet } from './set.ts';
 
 export const OUT_DIR = join(import.meta.dirname, '../../out/search');
 /** Bumped when the shape changes; the graders refuse any other. */
-export const MANIFEST_VERSION = 2;
+export const MANIFEST_VERSION = 3;
 
 /** What must not change inside one run id: records of two setups are not one sample. */
 export const Manifest = z.strictObject({
@@ -34,6 +41,7 @@ export const Manifest = z.strictObject({
   matcherVersion: z.string(),
   webSearch: z.boolean(),
   engineWait: z.boolean(),
+  paceMs: z.int().nonnegative(),
   keepQueryCache: z.boolean(),
   cancelAfterMs: z.number().nullable(),
   allowDirty: z.boolean(),
@@ -63,6 +71,20 @@ export const changedSetup = (was: Manifest, now: Manifest): string[] =>
   (Object.keys(now) as (keyof Manifest)[]).filter(
     (k) => k !== 'createdAt' && !isDeepStrictEqual(was[k], now[k]),
   );
+
+/** Whether the run id is new here. Throws when it was started with another setup. */
+export function checkSetup(dir: string, now: Manifest): 'new' | 'same' {
+  const was = readManifest(dir);
+  if (was === null) return 'new';
+  const changed = changedSetup(was, now);
+  if (changed.length === 0) return 'same';
+  throw new UsageError(
+    `run ${now.runId} was started with another ${changed.join(', ')}: use a new --run id`,
+  );
+}
+/** Binds the run id to its setup: written once, when nothing can refuse the start any more. */
+export const writeManifest = (dir: string, manifest: Manifest, key: string | null): void =>
+  writeChecked(join(dir, 'manifest.json'), pretty(manifest), key);
 
 const searchesOf = (dir: string) => {
   const file = join(dir, 'searches.jsonl');
@@ -131,18 +153,62 @@ export function readHeldOut(dir = OUT_DIR): HeldOutMarker | null {
   return existsSync(file) ? (json(file) as HeldOutMarker) : null;
 }
 /** Notes that a held-out run started; a run id already noted keeps its first time. */
-export function markHeldOut(runId: string, at: string, dir = OUT_DIR): void {
+export function markHeldOut(
+  runId: string,
+  at: string,
+  key: string | null,
+  dir: string = OUT_DIR,
+): void {
   const runs = readHeldOut(dir)?.runs ?? [];
   if (runs.some((r) => r.id === runId)) return;
-  writeChecked(join(dir, HELD_OUT_FILE), pretty({ runs: [...runs, { id: runId, at }] }), null);
+  writeChecked(join(dir, HELD_OUT_FILE), pretty({ runs: [...runs, { id: runId, at }] }), key);
 }
 
-export const readReview = (file: string): SearchReviewFile => SearchReviewFile.parse(json(file));
+/** A review file. One that is not valid, as with labels and no reviewer, is refused in words. */
+export function readReview(file: string): SearchReviewFile {
+  let raw: unknown;
+  try {
+    raw = json(file);
+  } catch {
+    throw new UsageError(`${file} cannot be read as JSON`);
+  }
+  const parsed = SearchReviewFile.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  throw new UsageError(`${file}: ${issue?.path.join('.')}: ${issue?.message}`);
+}
+
+/** Where a run's sample may be written: review.json, then as many more as hold older labels. */
+function* reviewFiles(dir: string): Generator<string, never> {
+  yield join(dir, 'review.json');
+  yield join(dir, 'review-current.json');
+  for (let n = 2; ; n++) yield join(dir, `review-current-${n}.json`);
+}
+
+/**
+ * The review file of the sample as it stands: the one labelled for it, else the first that is
+ * missing or holds no label, written anew. No file with a label in it is overwritten.
+ */
+function currentReview(dir: string, sample: Sample, key: string | null): string {
+  let free: string | null = null;
+  for (const file of reviewFiles(dir)) {
+    const there = existsSync(file);
+    const review = there ? readReview(file) : null;
+    if (review !== null && hasLabels(review)) {
+      if (review.fingerprint === sample.fingerprint) return file;
+    } else {
+      free ??= file;
+    }
+    if (!there) break;
+  }
+  if (free === null) throw new Error('no free review file');
+  writeChecked(free, pretty(buildReview(sample)), key);
+  return free;
+}
 
 /**
  * Grades a run's folder and writes report.json, report.txt and the review file of the run as it
- * stands: review.json, or review-current.json when review.json holds labels of an earlier state.
- * No file with a label in it is overwritten. `labels`: another labelled file of this run.
+ * stands (`currentReview`). `labels`: a labelled file of this run other than review.json.
  */
 export function writeReport(
   dir: string,
@@ -153,26 +219,29 @@ export function writeReport(
   if (manifest === null) throw new UsageError(`no run in ${dir}`);
   const set = loadSearchSet();
   const entries = readEntries(dir);
-  const grades = grade(entries, manifest);
+  const grades = grade(entries, manifest, set.queries);
   const sample = sampleOf(entries, set.queries);
   const own = join(dir, 'review.json');
-  if (sample !== null) {
-    const free = (file: string) => !existsSync(file) || !hasLabels(readReview(file));
-    const target = [own, join(dir, 'review-current.json')].find(
-      (file) => free(file) || readReview(file).fingerprint === sample.fingerprint,
-    );
-    if (target !== undefined && free(target)) {
-      writeChecked(target, pretty(buildReview(sample)), key);
-    }
-  }
+  const current = sample === null ? null : currentReview(dir, sample, key);
   const file = options.labels ?? (existsSync(own) ? own : null);
   const review = file === null ? null : readReview(file);
   if (review !== null && review.id !== manifest.runId) {
     throw new UsageError(`the review file is of run ${review.id}, not ${manifest.runId}`);
   }
   const labelled = rescoreReview(review, sample);
-  const text = formatReport(manifest, plan(set, manifest).length, grades, labelled);
+  const outdated = review !== null && review.fingerprint !== sample?.fingerprint;
+  const remarks = [
+    ...(outdated && current !== null
+      ? [
+          `The labels in ${file} belong to an earlier state of the run; the current sample is in ${current}: label it, then run node evals/search/report.ts ${manifest.runId} --labels ${current}`,
+        ]
+      : []),
+    ...(key === null
+      ? ['This report was not checked for the model key: CLAUDE_API_KEY is not in the environment']
+      : []),
+  ];
+  const text = formatReport(manifest, plan(set, manifest).length, grades, labelled, remarks);
   writeChecked(join(dir, 'report.json'), pretty({ manifest, ...grades, labelled }), key);
   writeChecked(join(dir, 'report.txt'), `${text}\n`, key);
-  return { text, outdated: review !== null && review.fingerprint !== sample?.fingerprint };
+  return { text, outdated };
 }

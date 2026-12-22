@@ -60,6 +60,8 @@ export interface LiveOptions {
   readonly runId: string;
   readonly model: string | null;
   readonly keyText: string | null;
+  /** The key no file may hold; the environment may have one although no model is asked. */
+  readonly guardKey: string | null;
   readonly searxngUrl: string | null;
   readonly keepQueryCache: boolean;
   readonly cancelAfterMs: number | null;
@@ -180,7 +182,7 @@ export async function openLive(options: LiveOptions): Promise<Live> {
         .filter((r) => r.backoffUntil !== null),
     };
     if (options.keepQueryCache) cache = db.orm.select().from(schema.searchQueryCache).all();
-    writeChecked(options.politenessFile, `${JSON.stringify(polite)}\n`, options.keyText);
+    writeChecked(options.politenessFile, `${JSON.stringify(polite)}\n`, options.guardKey);
   }
 
   let n = 0;

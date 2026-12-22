@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { OUT_DIR, writeReport } from './lib/files.ts';
 import { UsageError } from './lib/options.ts';
+import { keyFrom } from './lib/secret.ts';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -19,7 +20,7 @@ if (runId === undefined || positionals.length !== 1) {
 try {
   const { text, outdated } = writeReport(join(OUT_DIR, runId), {
     labels: values.labels ?? null,
-    key: process.env.CLAUDE_API_KEY ?? null,
+    key: keyFrom(process.env),
   });
   console.info(text);
   if (outdated) process.exitCode = 1;

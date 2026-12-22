@@ -4,11 +4,11 @@
 // 2 eval runner"): a label per listing, stores by host, and an unlabelled row is unreviewed, where
 // version 1 counts it as accepted. Hence format version 2; version 1's parser refuses it.
 //
-// A label belongs to an offer (one page at one price) and is asked once. A figure is counted over
-// occurrences: an offer as one search showed it. So an offer the engine called exact in one trial
-// only counts in that trial, whatever the others said. Nothing is taken from the file but its
-// labels: the rest is made again from the run's records, and a file made from an earlier state of
-// the run (`fingerprint`) is refused.
+// A label belongs to an offer (one page at one price, or with none) and is asked once. An occurrence
+// is an offer as one search showed it: price correctness counts those; identity precision is given
+// over occurrences and over offers, and the gate is on offers. Nothing is taken from the file but
+// its labels: the rest is made again from the run's records, and a file made from an earlier state
+// of the run (`fingerprint`) is refused.
 import { createHash } from 'node:crypto';
 import { moneyToDecimal } from '@agentic-dasher/core';
 import {
@@ -23,7 +23,7 @@ import {
 import { z } from 'zod';
 import { GoldId, LabellerId, ProductIdentity, SPLIT_SIDES } from '../../gold/lib/formats.ts';
 import { ReviewPrice, StoreKey } from '../../review/lib/format.ts';
-import { assertDistinct, byQuery, completed, type Figure } from './graders.ts';
+import { assertDistinct, byQuery, completed, type Estimate, type Figure } from './graders.ts';
 import {
   type Entries,
   headlineOf,
@@ -33,6 +33,7 @@ import {
   urlOf,
 } from './record.ts';
 import { SearchMarket, type SearchQuery } from './set.ts';
+import { wilsonLower } from './stats.ts';
 
 /** S§5.16: "50 listings per run, stratified by decision tier". */
 export const REVIEW_LISTINGS = 50;
@@ -43,12 +44,13 @@ export const REVIEW_RULE = [
   'every other must-have must agree whether or not the query says it (S§5.4: a combo, an edition or a',
   'heatsink the asked name does not mention is a variant). Condition is not part of the relation.',
   'priceCorrect: yes when the price shown is the page item price for the variant shown, in the currency',
-  'the store bills in; unclear when the page has changed, is gone or cannot be read.',
+  'the store bills in; unclear when the page has changed, is gone or cannot be read. Leave it null',
+  'for a listing shown with no price.',
   'An unclear price and a relation of unknown count as not correct, so review soon after the run.',
   'bestOffer: the lowest item price of the product, new and in stock, in the market currency, that you',
   'can find by any means, this run included; found: false when nobody sells it there.',
   'headlineRight: yes when the headline is the product (as relation: exact) at its page price;',
-  'an unclear headline is left out of the figure and counted beside it.',
+  'an unclear headline counts as not found.',
   'A gate is computed only when every label it needs is filled in.',
 ].join(' ');
 
@@ -61,7 +63,8 @@ export const SearchReviewListing = z.strictObject({
   store: StoreKey,
   url: z.string().min(1),
   title: z.string(),
-  price: ReviewPrice,
+  /** Null: shown as exact with no price, which only identity precision counts. */
+  price: ReviewPrice.nullable(),
   observedAt: Timestamp.nullable(),
   readMethod: z.string().min(1),
   /** As the earliest trial that has it showed it. */
@@ -89,9 +92,9 @@ export const SearchReviewProduct = z.strictObject({
   market: SearchMarket,
   identity: ProductIdentity,
   leftOpen: z.array(z.string()),
-  /** 0: the pair is a miss in best-offer recall, whatever its headline label. */
-  completedSearches: z.int().nonnegative(),
-  /** The headline of the pair's first completed trial; null when it had none. */
+  /** False: the pair is a miss in best-offer recall, whatever the later trials showed. */
+  firstTrialCompleted: z.boolean(),
+  /** The headline of the pair's trial 1; null when it had none. */
   headline: z
     .strictObject({ store: StoreKey, url: z.string().min(1), price: ReviewPrice })
     .nullable(),
@@ -182,12 +185,12 @@ interface Offer {
   readonly url: string;
   /** The earliest trial that showed it, and its row there. */
   readonly record: SearchRecord;
-  readonly row: ShownRow & { readonly price: NonNullable<ShownRow['price']> };
+  readonly row: ShownRow;
   readonly occurrences: Occurrence[];
 }
 interface Pair {
   readonly query: SearchQuery;
-  readonly completedSearches: number;
+  readonly firstTrialCompleted: boolean;
   readonly headline: z.infer<typeof SearchReviewProduct>['headline'];
 }
 /** What a run gives a reviewer to label, and what the labels are counted over. */
@@ -203,28 +206,34 @@ export interface Sample {
 
 const stratumOf = (o: Occurrence) => `${o.decidedBy ?? 'none'}/${o.exact ? 'exact' : 'other'}`;
 const strataOf = (offer: Offer) => [...new Set(offer.occurrences.map(stratumOf))].sort();
-/** Offers with the same strata are alike to the sampler, so they stand for one another. */
-const classOf = (offer: Offer) => strataOf(offer).join('+');
+/**
+ * Offers with the same strata are alike to the sampler, so they stand for one another. One with no
+ * price stands apart: it can have no price label.
+ */
+const classOf = (offer: Offer) =>
+  `${strataOf(offer).join('+')}${offer.row.price === null ? ' (no price)' : ''}`;
 const changed = (offer: Offer) =>
   new Set(offer.occurrences.map((o) => `${o.group} ${o.decidedBy}`)).size > 1;
 
-/** Every row a completed search showed with a price, by offer: the page and the price. */
+/**
+ * Every row a completed search showed, by offer: the page and the price. One with no price is an
+ * offer only when some search showed it as exact, since no gate concerns the others.
+ */
 function offersOf(records: readonly SearchRecord[]): Offer[] {
   const out = new Map<string, Offer>();
   for (const trials of byQuery(records.filter(completed)).values()) {
     for (const record of trials) {
       for (const row of shownRows(record)) {
         const { price, group, decidedBy } = row;
-        if (price === null) continue;
         const url = pageOf(record, row);
-        const key = `${record.queryId} ${url} ${price.amountMinor} ${price.currency}`;
+        const key = `${record.queryId} ${url} ${price === null ? 'no price' : `${price.amountMinor} ${price.currency}`}`;
         const offer = out.get(key) ?? {
           id: `l${sha(key).slice(0, 12)}`,
           queryId: record.queryId,
           key,
           url,
           record,
-          row: { ...row, price },
+          row,
           occurrences: [],
         };
         out.set(key, offer);
@@ -232,7 +241,9 @@ function offersOf(records: readonly SearchRecord[]): Offer[] {
       }
     }
   }
-  return [...out.values()];
+  return [...out.values()].filter(
+    (o) => o.row.price !== null || o.occurrences.some((x) => x.exact),
+  );
 }
 
 /**
@@ -285,23 +296,23 @@ export function sampleOf(
     .map((id): Pair => {
       const query = queries.find((q) => q.id === id);
       if (query === undefined) throw new Error(`no query ${id} in the set`);
-      const trials = done.get(id) ?? [];
-      const first = trials[0];
+      const first = done.get(id)?.find((r) => r.trial === 1);
+      const firstTrialCompleted = first !== undefined;
       const h = first === undefined ? null : headlineOf(first);
       const row = first && shownRows(first).find((r) => r.listingId === h?.listingId);
       if (first === undefined || h === null || row === undefined) {
-        return { query, completedSearches: trials.length, headline: null };
+        return { query, firstTrialCompleted, headline: null };
       }
       const headline = {
         store: store(row.host),
         url: pageOf(first, row),
         price: reviewPrice(h.price),
       };
-      return { query, completedSearches: trials.length, headline };
+      return { query, firstTrialCompleted, headline };
     });
   const keys = [...searches, ...unrecordable].map((r) => r.key).sort();
   const drawn = chosen.map((o) => [o.key, o.occurrences]);
-  const heads = pairs.map((p) => [p.query.id, p.completedSearches, p.headline]);
+  const heads = pairs.map((p) => [p.query.id, p.firstTrialCompleted, p.headline]);
   const starts = [...searches.map((r) => r.startedAt), ...unrecordable.map((u) => u.at)].sort();
   const ends = [...searches.map((r) => r.endedAt), ...unrecordable.map((u) => u.at)].sort();
   return {
@@ -334,14 +345,14 @@ export function buildReview(sample: Sample): SearchReviewFile {
       rule: REVIEW_RULE,
       unlistedStores: 'unreviewed',
     },
-    products: sample.pairs.map(({ query, completedSearches, headline }) => ({
+    products: sample.pairs.map(({ query, firstTrialCompleted, headline }) => ({
       id: query.id,
       category: query.category,
       query: query.query,
       market: query.market,
       identity: query.identity,
       leftOpen: query.leftOpen,
-      completedSearches,
+      firstTrialCompleted,
       headline,
       listings: sample.chosen
         .filter((o) => o.queryId === query.id)
@@ -354,7 +365,7 @@ export function buildReview(sample: Sample): SearchReviewFile {
             store: store(o.row.host),
             url: o.url,
             title: listing?.title ?? '',
-            price: reviewPrice(o.row.price),
+            price: o.row.price === null ? null : reviewPrice(o.row.price),
             observedAt: o.row.observedAt,
             readMethod: listing?.readMethod ?? 'unknown',
             shown: { group, apart, relation, decidedBy, condition, availability },
@@ -370,9 +381,11 @@ type Judged = 'right' | 'wrong' | 'unclear' | null;
 const total = (values: readonly number[]) => values.reduce((a, b) => a + b, 0);
 
 /**
- * A share over the occurrences `count` takes of each offer. Every sampled offer it needs must be
- * labelled. When the run showed more than was sampled, each class's own share is weighted by its
- * occurrences in the run, so a tier sampled whole does not outweigh one sampled in part.
+ * A share over the rows `count` takes of each offer. Every sampled offer it needs must be labelled.
+ * When those are all the run showed it is the plain share. Otherwise it is an estimate: each
+ * class's own share weighted by its rows in the run, and a lower bound, the same weights on Wilson's
+ * lower limit. That limit takes the labelled offers as its n, since an offer's occurrences share
+ * one label. A class with no label adds nothing to the bound and leaves the estimate unmeasured.
  */
 function shareOf(
   gate: Pick<Figure, 'name' | 'of' | 'target'>,
@@ -381,7 +394,7 @@ function shareOf(
   judge: (offer: Offer) => Judged,
   beside: string,
 ): Figure {
-  const none = { ...gate, unit: 'share', n: 0, value: null };
+  const none = { ...gate, unit: 'plain share', n: 0, value: null };
   const inRun = sample.offers.filter((o) => count(o) > 0);
   const needed = sample.chosen.filter((o) => count(o) > 0);
   if (inRun.length === 0) return { ...none, note: beside };
@@ -389,30 +402,36 @@ function shareOf(
   if (labelled < needed.length) {
     return { ...none, why: `${labelled} of ${needed.length} labelled`, note: beside };
   }
-  const right = (offers: readonly Offer[]) =>
-    total(offers.map((o) => (judge(o) === 'right' ? count(o) : 0)));
+  const isRight = (o: Offer) => judge(o) === 'right';
   const seen = (offers: readonly Offer[]) => total(offers.map(count));
-  let hits = 0;
-  for (const name of new Set(inRun.map(classOf))) {
-    const drawn = needed.filter((o) => classOf(o) === name);
-    if (drawn.length === 0) return { ...none, why: `no ${name} offer was sampled`, note: beside };
-    hits += (seen(inRun.filter((o) => classOf(o) === name)) * right(drawn)) / seen(drawn);
-  }
   const unclear = needed.filter((o) => judge(o) === 'unclear').length;
-  const whole = needed.length === inRun.length;
-  return {
-    ...none,
-    n: seen(needed),
-    value: whole ? right(needed) / seen(needed) : hits / seen(inRun),
-    note: [
-      `${needed.length} offers`,
-      `${unclear} unclear counted as not correct`,
-      beside,
-      whole
-        ? 'every such offer of the run is labelled'
-        : `${right(needed)} of ${seen(needed)} in the sample, weighted to the run's ${seen(inRun)} occurrences of ${inRun.length} offers`,
-    ].join('; '),
+  const n = seen(needed);
+  const note = `${needed.length} offers; ${unclear} unclear counted as not correct; ${beside}`;
+  if (needed.length === inRun.length) {
+    const value = seen(needed.filter(isRight)) / n;
+    return { ...none, n, value, note: `${note}; every such offer of the run is labelled` };
+  }
+  const rows = seen(inRun);
+  const parts = [...new Set(inRun.map(classOf))].sort().map((name) => {
+    const drawn = needed.filter((o) => classOf(o) === name);
+    const share = drawn.length === 0 ? 0 : seen(drawn.filter(isRight)) / seen(drawn);
+    return {
+      name,
+      share,
+      right: drawn.filter(isRight).length,
+      labelled: drawn.length,
+      rows: seen(inRun.filter((o) => classOf(o) === name)),
+    };
+  });
+  const unlabelled = total(parts.filter((p) => p.labelled === 0).map((p) => p.rows));
+  const estimate: Estimate = {
+    value: unlabelled > 0 ? null : total(parts.map((p) => p.rows * p.share)) / rows,
+    lowerBound: total(parts.map((p) => p.rows * wilsonLower(p.share, p.labelled))) / rows,
+    rows,
+    unlabelled,
+    parts: parts.map(({ share: _, ...part }) => part),
   };
+  return { ...none, n, estimate, note };
 }
 
 const PRICE = {
@@ -421,9 +440,13 @@ const PRICE = {
   target: '>= 0.98',
 };
 const IDENTITY = {
-  name: 'identity_precision',
-  of: 'occurrences of sampled offers shown as exact',
+  name: 'identity_precision[offers]',
+  of: 'sampled offers shown as exact in some search',
   target: '>= 0.90',
+};
+const IDENTITY_SEEN = {
+  name: 'identity_precision[occurrences]',
+  of: 'occurrences of sampled offers shown as exact',
 };
 const RECALL = {
   name: 'best_offer_recall',
@@ -441,7 +464,7 @@ export function rescoreReview(file: SearchReviewFile | null, sample: Sample | nu
       sample === null || file === null
         ? {}
         : { why: 'the labels belong to an earlier state of the run; label the current file' };
-    return [PRICE, IDENTITY, RECALL].map((g) => ({
+    return [PRICE, IDENTITY, IDENTITY_SEEN, RECALL].map((g) => ({
       ...g,
       unit: 'share',
       n: 0,
@@ -460,35 +483,33 @@ export function rescoreReview(file: SearchReviewFile | null, sample: Sample | nu
     if (label === null) return null;
     return label === 'exact' ? 'right' : label === 'unknown' ? 'unclear' : 'wrong';
   };
+  const exact = (o: Offer) => o.occurrences.filter((x) => x.exact).length;
+  const priced = (o: Offer) => (o.row.price === null ? 0 : o.occurrences.length);
+  const beside = `${changes} offers changed between trials`;
   return [
-    shareOf(PRICE, sample, (o) => o.occurrences.length, price, 'prices as shown'),
-    shareOf(
-      IDENTITY,
-      sample,
-      (o) => o.occurrences.filter((x) => x.exact).length,
-      identity,
-      `${changes} offers changed between trials`,
-    ),
+    shareOf(PRICE, sample, priced, price, 'prices as shown'),
+    shareOf(IDENTITY, sample, (o) => (exact(o) > 0 ? 1 : 0), identity, beside),
+    shareOf(IDENTITY_SEEN, sample, exact, identity, beside),
     recall(file, sample),
   ];
 }
 
 /**
- * The share of pairs whose first completed search headlined the product at its page price, no
- * dearer than the best offer the reviewer found. A pair with no completed search, or with no
- * headline, did not find it. Left out, and counted: a pair nobody sells, an unclear headline.
+ * The share of pairs whose trial 1 headlined the product at its page price, no dearer than the best
+ * offer the reviewer found. A pair whose trial 1 did not complete, had no headline or an unclear
+ * one, did not find it. Only a pair nobody sells is left out, and counted.
  */
 function recall(file: SearchReviewFile, sample: Sample): Figure {
   const none = { ...RECALL, unit: 'share', n: 0, value: null };
-  const judged = sample.pairs.map((pair): boolean | 'blank' | 'unclear' | 'nobody' => {
-    const label = file.products.find((p) => p.id === pair.query.id)?.label;
-    const best = label?.bestOffer ?? null;
+  const labelOf = (pair: Pair) => file.products.find((p) => p.id === pair.query.id)?.label;
+  const headlineLabel = (pair: Pair) => labelOf(pair)?.headlineRight ?? null;
+  const judged = sample.pairs.map((pair): boolean | 'blank' | 'nobody' => {
+    const best = labelOf(pair)?.bestOffer ?? null;
     if (best === null) return 'blank';
     if (!best.found) return 'nobody';
     if (pair.headline === null) return false;
-    const right = label?.headlineRight ?? null;
+    const right = headlineLabel(pair);
     if (right === null) return 'blank';
-    if (right === 'unclear') return 'unclear';
     const { price } = pair.headline;
     const amount = price.amountMinor ?? Number.POSITIVE_INFINITY;
     return (
@@ -501,11 +522,14 @@ function recall(file: SearchReviewFile, sample: Sample): Figure {
   const blank = count('blank');
   if (blank > 0) return { ...none, why: `${judged.length - blank} of ${judged.length} labelled` };
   const n = count(true) + count(false);
-  const lost = sample.pairs.filter((p) => p.completedSearches === 0).length;
+  const lost = sample.pairs.filter((p) => !p.firstTrialCompleted).length;
+  const unclear = sample.pairs.filter(
+    (p, i) => judged[i] === false && p.headline !== null && headlineLabel(p) === 'unclear',
+  ).length;
   return {
     ...none,
     n,
     value: n === 0 ? null : count(true) / n,
-    note: `${count('unclear')} unclear left out; ${count('nobody')} nobody sells; ${lost} with no completed search, a miss where somebody sells it`,
+    note: `trial 1's headline; ${unclear} unclear counted as not found; ${count('nobody')} nobody sells, left out; ${lost} whose trial 1 did not complete, a miss where somebody sells it`,
   };
 }
