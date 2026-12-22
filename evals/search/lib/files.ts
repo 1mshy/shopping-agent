@@ -16,13 +16,14 @@ export const Manifest = z.strictObject({
   formatVersion: z.literal(1),
   runId: z.string(),
   createdAt: z.string(),
-  /** The commit the first invocation ran on, `-dirty` with local changes; null when unknown. */
+  /** The commit it runs on, `-dirty` with local changes; null when unknown. */
   commit: z.string().nullable(),
   setSha256: z.string(),
   split: z.enum(['dev', 'held_out']),
   model: z.string().nullable(),
   matcherVersion: z.string(),
   webSearch: z.boolean(),
+  engineWait: z.boolean(),
   keepQueryCache: z.boolean(),
   cancelAfterMs: z.number().nullable(),
   trials: z.int().min(1),

@@ -70,7 +70,10 @@ export interface LiveOptions {
 export interface Live {
   /** What each endpoint probe cost, in nano-dollars; null where that is not known. */
   readonly probeCosts: readonly (number | null)[];
-  /** Milliseconds until every engine has the tokens one search takes; 0 now. */
+  /**
+   * Milliseconds until every engine has the tokens one search takes; 0 now. An engine that refused
+   * is not waited for: the search goes without it, as an install's would, and the record says so.
+   */
   engineWaitMs(): number;
   search(planned: Planned): Promise<SearchRecord>;
   /** Deletes the temporary folder, the endpoints' encrypted key and its box key with it. */
@@ -344,8 +347,7 @@ export async function openLive(options: LiveOptions): Promise<Live> {
             DEFAULT_BUCKET_POLICY,
           );
           const missing = TOKENS_PER_SEARCH - bucket.tokens;
-          const refill = missing <= 0 ? 0 : bucket.refilledAt + missing * BUCKET_REFILL_MS - now;
-          return Math.max(refill, (bucket.backoffUntil ?? 0) - now);
+          return missing <= 0 ? 0 : bucket.refilledAt + missing * BUCKET_REFILL_MS - now;
         }),
       );
     },

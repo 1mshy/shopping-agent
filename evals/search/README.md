@@ -32,10 +32,10 @@ node --env-file=.env evals/search/run.ts --run heldout-1 --model claude-haiku-5-
 docker compose -p dasher-eval down -v
 ```
 
-Run it again with the same `--run` id to go on where it stopped: recorded searches are skipped, and a changed setup is refused. Ctrl-C stops after the search that is running. Run `node evals/search/run.ts` with no arguments for every option.
+Run it again with the same `--run` id to go on where it stopped: recorded searches are skipped, and a changed setup is refused, another commit or local changes included: run a long pass from a checkout nobody edits. Ctrl-C stops after the search that is running. Run `node evals/search/run.ts` with no arguments for every option.
 
 - **Spend.** `--cap-usd` (default 1.00) bounds one invocation's model spend: no search starts unless its worst case, USD 0.03, still fits. An unknown cost is booked at the worst case. Each invocation also probes two endpoints first, and books what they cost.
-- **Time.** Searches never overlap. The server allows each search engine 20 queries an hour and a search takes 2, so after the first ten searches the runner waits for the buckets: about 10 searches an hour, which makes a full dev pass take about a day and a half. An engine that refuses is left alone for 10 minutes or more, and the runner waits for that too. `--no-engine-wait` does not wait; the searches then go without that engine and `searchesWithAnEngineNotAsked` counts them.
+- **Time.** Searches never overlap. The server allows each search engine 20 queries an hour and a search takes 2, so after the first ten searches the runner waits for the buckets: about 10 searches an hour, which makes a full dev pass take about a day and a half. An engine that refuses (a CAPTCHA, too many requests) is left alone for 10 minutes or more by the server's own rule, and is not waited for: searches go without it meanwhile, as an install's would, and `searchesWithAnEngineNotAsked` counts them. `--no-engine-wait` does not wait for the buckets either.
 - **State.** Every search has its own fresh database and runtime, so a trial never reads what an earlier one stored. `--keep-query-cache` carries the 24 h web-search cache from one search to the next within an invocation, as one install would. Host pacing, back-offs and engine buckets always carry over, between runs too (`politeness.json`).
 
 ## Output

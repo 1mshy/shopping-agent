@@ -55,6 +55,7 @@ function openManifest(dir: string, options: Options): void {
     model: options.model,
     matcherVersion: MATCHER_VERSION,
     webSearch: options.webSearch,
+    engineWait: options.engineWait,
     keepQueryCache: options.keepQueryCache,
     cancelAfterMs: options.cancelAfterMs,
     trials: options.trials,
