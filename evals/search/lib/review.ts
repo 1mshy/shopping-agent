@@ -1,0 +1,530 @@
+// The hand-review file of a search run and its rescoring: the three gates code cannot grade (price
+// correctness, identity precision of the rows shown as exact, best-offer recall). The file follows
+// evals/review's shape with the changes its README asks of the runner ("Aligning with ... the Phase
+// 2 eval runner"): a label per listing, stores by host, and an unlabelled row is unreviewed, where
+// version 1 counts it as accepted. Hence a format version of its own; version 1's parser refuses it.
+//
+// Two gates ask about pages. Identity precision is counted over listings: a page shown as exact in
+// any trial, whatever its prices. Price correctness is counted over offers: a page at one price.
+// Each has its own simple random sample, and a unit is labelled once however often it was shown.
+// Nothing is taken from the file but its labels and the sizes of its samples: the rest is made again
+// from the run's records, and a file made from an earlier state of the run (`fingerprint`) is
+// refused.
+import { createHash } from 'node:crypto';
+import { moneyToDecimal } from '@agentic-dasher/core';
+import {
+  Availability,
+  Condition,
+  DecidedBy,
+  MatchRelation,
+  type MinorUnitCurrency,
+  ResultGroup,
+  Timestamp,
+} from '@agentic-dasher/shared';
+import { z } from 'zod';
+import { GoldId, LabellerId, ProductIdentity, SPLIT_SIDES } from '../../gold/lib/formats.ts';
+import { ReviewPrice, StoreKey } from '../../review/lib/format.ts';
+import { assertDistinct, byQuery, completed, type Figure } from './graders.ts';
+import {
+  type Entries,
+  headlineOf,
+  type SearchRecord,
+  type ShownRow,
+  shownRows,
+  urlOf,
+} from './record.ts';
+import { SearchMarket, type SearchQuery } from './set.ts';
+import { lowerLimit } from './stats.ts';
+
+/** How many units a gate's sample takes, or every one the run showed. */
+export const SampleSize = z.union([z.int().min(1), z.literal('all')]);
+export type SampleSize = z.infer<typeof SampleSize>;
+export const SampleSizes = z.strictObject({ identity: SampleSize, price: SampleSize });
+export type SampleSizes = z.infer<typeof SampleSizes>;
+/** S§5.16: "50 listings per run". */
+export const DEFAULT_SAMPLES: SampleSizes = { identity: 50, price: 50 };
+
+export const REVIEW_RULE = [
+  'Open the page and judge the listing against the query and the identity beside it.',
+  'relation, where inIdentitySample is true: exact when it is that product; a must-have named in',
+  'leftOpen (the colour) may have any value, every other must-have must agree whether or not the query',
+  'says it (S§5.4: a combo, an edition or a heatsink the asked name does not mention is a variant).',
+  'Condition is not part of the relation.',
+  'priceCorrect, for each of its offers: yes when the price is the page item price for the variant',
+  'shown, in the currency the store bills in; unclear when the page has changed, is gone or cannot be',
+  'read. An unclear price and a relation of unknown count as not correct, so review soon after the run.',
+  'bestOffer: the lowest item price of the product, new and in stock, in the market currency, that you',
+  'can find by any means, this run included; found: false when nobody sells it there.',
+  'headlineRight: yes when the headline is the product (as relation: exact) at its page price;',
+  'an unclear headline counts as not found.',
+  'A gate is computed only when every label it needs is filled in.',
+].join(' ');
+
+export const PRICE_VERDICTS = ['yes', 'no', 'unclear'] as const;
+
+export const SearchReviewListing = z.strictObject({
+  id: GoldId,
+  store: StoreKey,
+  url: z.string().min(1),
+  title: z.string(),
+  readMethod: z.string().min(1),
+  /** As the earliest trial that has it showed it. */
+  shown: z.strictObject({
+    group: ResultGroup.nullable(),
+    apart: z.string().nullable(),
+    relation: MatchRelation,
+    decidedBy: DecidedBy.nullable(),
+    condition: Condition,
+    availability: Availability.nullable(),
+  }),
+  /** Whether its relation is asked. */
+  inIdentitySample: z.boolean(),
+  /** Written by the reviewer; null is unreviewed. */
+  label: z.strictObject({ relation: MatchRelation.nullable(), note: z.string().nullable() }),
+  /** Its prices in the price sample: none when it is here for its identity only. */
+  offers: z.array(
+    z.strictObject({
+      id: GoldId,
+      price: ReviewPrice,
+      observedAt: Timestamp.nullable(),
+      label: z.strictObject({ priceCorrect: z.enum(PRICE_VERDICTS).nullable() }),
+    }),
+  ),
+});
+
+export const SearchReviewProduct = z.strictObject({
+  /** The query id: one product in one market. */
+  id: GoldId,
+  category: GoldId,
+  query: z.string().min(1),
+  market: SearchMarket,
+  identity: ProductIdentity,
+  leftOpen: z.array(z.string()),
+  /** False: the pair is a miss in best-offer recall, whatever the later trials showed. */
+  firstTrialCompleted: z.boolean(),
+  /** The headline of the pair's trial 1; null when it had none. */
+  headline: z
+    .strictObject({ store: StoreKey, url: z.string().min(1), price: ReviewPrice })
+    .nullable(),
+  listings: z.array(SearchReviewListing),
+  /** Written by the reviewer; null is unreviewed. */
+  label: z.strictObject({
+    headlineRight: z.enum(PRICE_VERDICTS).nullable(),
+    bestOffer: z
+      .discriminatedUnion('found', [
+        z.strictObject({ found: z.literal(true), url: z.string().min(1), price: ReviewPrice }),
+        z.strictObject({ found: z.literal(false) }),
+      ])
+      .nullable(),
+    note: z.string().nullable(),
+  }),
+});
+
+export const SearchReviewFile = z
+  .strictObject({
+    formatVersion: z.literal(3),
+    kind: z.literal('search_review'),
+    id: GoldId,
+    samples: SampleSizes,
+    /** Of what the file was made from: the run id, its searches, both samples and the pairs. */
+    fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+    run: z.strictObject({
+      startedAt: Timestamp,
+      finishedAt: Timestamp,
+      split: z.enum(SPLIT_SIDES),
+      productList: z.string().min(1),
+    }),
+    review: z.strictObject({
+      reviewerId: LabellerId.nullable(),
+      reviewedAt: Timestamp.nullable(),
+      rule: z.string().min(1),
+      unlistedStores: z.literal('unreviewed'),
+    }),
+    products: z.array(SearchReviewProduct),
+  })
+  .superRefine((f, ctx) => {
+    if (hasLabels(f) && (f.review.reviewerId === null || f.review.reviewedAt === null)) {
+      const message = 'a labelled file says who reviewed it (an opaque handle) and when';
+      ctx.addIssue({ code: 'custom', path: ['review'], message });
+    }
+    f.products.forEach((p, i) => {
+      const best = p.label.bestOffer;
+      if (best?.found === true && best.price.currency !== p.market.currency) {
+        const path = ['products', i, 'label', 'bestOffer', 'price'];
+        ctx.addIssue({ code: 'custom', path, message: 'a best offer is in the market currency' });
+      }
+      if (best?.found === true && best.price.amountMinor === null) {
+        const path = ['products', i, 'label', 'bestOffer', 'price'];
+        ctx.addIssue({ code: 'custom', path, message: 'a best offer needs an amount' });
+      }
+    });
+  });
+export type SearchReviewFile = z.infer<typeof SearchReviewFile>;
+
+/** Whether a reviewer has written anything into the file: it is then never overwritten. */
+export function hasLabels(file: Pick<SearchReviewFile, 'products'>): boolean {
+  const written = (label: Readonly<Record<string, unknown>>) =>
+    Object.values(label).some((v) => v !== null);
+  return file.products.some(
+    (p) =>
+      written(p.label) ||
+      p.listings.some((l) => written(l.label) || l.offers.some((o) => written(o.label))),
+  );
+}
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+const store = (host: string) => host.toLowerCase().replace(/^www\./, '');
+const reviewPrice = (price: { amountMinor: number; currency: MinorUnitCurrency }) => {
+  const decimal = moneyToDecimal(price);
+  if (!decimal.ok) throw new Error(`a shown price with no decimal: ${decimal.refusal.code}`);
+  return { decimal: decimal.value, ...price, refusal: null };
+};
+const pageOf = (record: SearchRecord, row: Pick<ShownRow, 'listingId' | 'host'>) =>
+  urlOf(record, row.listingId) ?? `no page recorded at ${row.host}`;
+
+/** A page a run showed for one pair, whatever its prices. */
+interface Listing {
+  readonly id: string;
+  readonly key: string;
+  readonly queryId: string;
+  readonly url: string;
+  /** The earliest trial that showed it, and its row there. */
+  readonly record: SearchRecord;
+  readonly row: ShownRow;
+  readonly seen: Pick<ShownRow, 'group' | 'decidedBy'>[];
+}
+/** A listing at one price. */
+interface Offer {
+  readonly id: string;
+  readonly key: string;
+  readonly listing: Listing;
+  readonly price: NonNullable<ShownRow['price']>;
+  readonly observedAt: string | null;
+  readonly seen: Pick<ShownRow, 'decidedBy'>[];
+}
+/** The units of a gate: how many the run showed, and those drawn for a label. */
+interface Drawn<T> {
+  readonly units: number;
+  readonly chosen: readonly T[];
+}
+interface Pair {
+  readonly query: SearchQuery;
+  readonly firstTrialCompleted: boolean;
+  readonly headline: z.infer<typeof SearchReviewProduct>['headline'];
+}
+/** What a run gives a reviewer to label, and what the labels are counted over. */
+export interface Sample {
+  readonly runId: string;
+  readonly fingerprint: string;
+  readonly startedAt: string;
+  readonly finishedAt: string;
+  readonly sizes: SampleSizes;
+  readonly identity: Drawn<Listing>;
+  readonly price: Drawn<Offer>;
+  /** Listings whose group or decider was not the same in every trial. */
+  readonly changed: number;
+  readonly pairs: readonly Pair[];
+}
+
+const isExact = (row: Pick<ShownRow, 'group'>) => row.group === 'exact';
+
+/** Every page the searches showed, and every page at a price. */
+function unitsOf(records: readonly SearchRecord[]) {
+  const listings = new Map<string, Listing>();
+  const offers = new Map<string, Offer>();
+  const id = (key: string) => `l${sha(key).slice(0, 12)}`;
+  for (const record of [...byQuery(records).values()].flat()) {
+    const { queryId } = record;
+    for (const row of shownRows(record)) {
+      const url = pageOf(record, row);
+      const key = `${queryId} ${url}`;
+      const listing = listings.get(key) ?? {
+        id: id(key),
+        key,
+        queryId,
+        url,
+        record,
+        row,
+        seen: [],
+      };
+      listings.set(key, listing);
+      listing.seen.push(row);
+      const { price, observedAt } = row;
+      if (price === null) continue;
+      const at = `${key} ${price.amountMinor} ${price.currency}`;
+      const offer = offers.get(at) ?? { id: id(at), key: at, listing, price, observedAt, seen: [] };
+      offers.set(at, offer);
+      offer.seen.push(row);
+    }
+  }
+  return { listings: [...listings.values()], offers: [...offers.values()] };
+}
+
+/** A simple random sample: the first units in the order of a hash of the run id and the key. */
+function draw<T extends { readonly key: string }>(
+  units: readonly T[],
+  runId: string,
+  size: SampleSize,
+): Drawn<T> {
+  const chosen = units
+    .map((unit) => ({ unit, rank: sha(`${runId}\n${unit.key}`) }))
+    .sort((a, b) => (a.rank < b.rank ? -1 : 1))
+    .map(({ unit }) => unit);
+  return { units: units.length, chosen: size === 'all' ? chosen : chosen.slice(0, size) };
+}
+
+/** The sample of a run as it stands; null when nothing was recorded. */
+export function sampleOf(
+  entries: Entries,
+  queries: readonly SearchQuery[],
+  sizes: SampleSizes = DEFAULT_SAMPLES,
+): Sample | null {
+  assertDistinct(entries);
+  const { searches, unrecordable } = entries;
+  const runId = (searches[0] ?? unrecordable[0])?.runId;
+  if (runId === undefined) return null;
+  const { listings, offers } = unitsOf(searches);
+  const identity = draw(
+    listings.filter((l) => l.seen.some(isExact)),
+    runId,
+    sizes.identity,
+  );
+  const price = draw(offers, runId, sizes.price);
+  const rank = (id: string) => sha(`${runId}\n${id}`);
+  const ids = [...new Set([...searches, ...unrecordable].map((r) => r.queryId))];
+  const done = byQuery(searches.filter(completed));
+  // Pairs in hash order: the order a reviewer works in is nobody's choice.
+  const pairs = ids
+    .sort((a, b) => (rank(a) < rank(b) ? -1 : 1))
+    .map((id): Pair => {
+      const query = queries.find((q) => q.id === id);
+      if (query === undefined) throw new Error(`no query ${id} in the set`);
+      const first = done.get(id)?.find((r) => r.trial === 1);
+      const firstTrialCompleted = first !== undefined;
+      const h = first === undefined ? null : headlineOf(first);
+      const row = first && shownRows(first).find((r) => r.listingId === h?.listingId);
+      if (first === undefined || h === null || row === undefined) {
+        return { query, firstTrialCompleted, headline: null };
+      }
+      const headline = {
+        store: store(row.host),
+        url: pageOf(first, row),
+        price: reviewPrice(h.price),
+      };
+      return { query, firstTrialCompleted, headline };
+    });
+  const keys = [...searches, ...unrecordable].map((r) => r.key).sort();
+  const drawn = [identity, price].map((d) => d.chosen.map((unit) => unit.key));
+  const heads = pairs.map((p) => [p.query.id, p.firstTrialCompleted, p.headline]);
+  const starts = [...searches.map((r) => r.startedAt), ...unrecordable.map((u) => u.at)].sort();
+  const ends = [...searches.map((r) => r.endedAt), ...unrecordable.map((u) => u.at)].sort();
+  return {
+    runId,
+    fingerprint: sha(JSON.stringify([runId, sizes, keys, drawn, heads])),
+    startedAt: starts[0] as string,
+    finishedAt: ends.at(-1) as string,
+    sizes,
+    identity,
+    price,
+    changed: listings.filter(
+      (l) => new Set(l.seen.map((row) => `${row.group} ${row.decidedBy}`)).size > 1,
+    ).length,
+    pairs,
+  };
+}
+
+/** The unlabelled review file of a sample. */
+export function buildReview(sample: Sample): SearchReviewFile {
+  const asked = new Set<Listing>([
+    ...sample.identity.chosen,
+    ...sample.price.chosen.map((o) => o.listing),
+  ]);
+  return SearchReviewFile.parse({
+    formatVersion: 3,
+    kind: 'search_review',
+    id: sample.runId,
+    samples: sample.sizes,
+    fingerprint: sample.fingerprint,
+    run: {
+      startedAt: sample.startedAt,
+      finishedAt: sample.finishedAt,
+      split: sample.pairs[0]?.query.split,
+      productList: 'evals/gold/sets/search-v1/queries.json',
+    },
+    review: {
+      reviewerId: null,
+      reviewedAt: null,
+      rule: REVIEW_RULE,
+      unlistedStores: 'unreviewed',
+    },
+    products: sample.pairs.map(({ query, firstTrialCompleted, headline }) => ({
+      id: query.id,
+      category: query.category,
+      query: query.query,
+      market: query.market,
+      identity: query.identity,
+      leftOpen: query.leftOpen,
+      firstTrialCompleted,
+      headline,
+      listings: [...asked]
+        .filter((l) => l.queryId === query.id)
+        .map((l) => {
+          const stored = l.record.listings.find((x) => x.listingId === l.row.listingId);
+          const { group, apart, relation, decidedBy, condition, availability } = l.row;
+          return {
+            id: l.id,
+            store: store(l.row.host),
+            url: l.url,
+            title: stored?.title ?? '',
+            readMethod: stored?.readMethod ?? 'unknown',
+            shown: { group, apart, relation, decidedBy, condition, availability },
+            inIdentitySample: sample.identity.chosen.includes(l),
+            label: { relation: null, note: null },
+            offers: sample.price.chosen
+              .filter((o) => o.listing === l)
+              .map((o) => ({
+                id: o.id,
+                price: reviewPrice(o.price),
+                observedAt: o.observedAt,
+                label: { priceCorrect: null },
+              })),
+          };
+        }),
+      label: { headlineRight: null, bestOffer: null, note: null },
+    })),
+  });
+}
+
+type Judged = 'right' | 'wrong' | 'unclear' | null;
+
+/**
+ * The share of a gate's units that are right; an unclear one is not. Every sampled unit must be
+ * labelled. When those are all the run showed it is the plain share, else an estimate with the
+ * exact lower limit of a simple random sample.
+ */
+function shareOf<T>(
+  gate: Pick<Figure, 'name' | 'of' | 'target'>,
+  { units, chosen }: Drawn<T>,
+  judge: (unit: T) => Judged,
+  /** The rows whose decider the table lists it under. */
+  rowsOf: (unit: T) => readonly Pick<ShownRow, 'decidedBy'>[],
+  beside: readonly string[] = [],
+): Figure {
+  const none = { ...gate, unit: 'plain share', n: 0, value: null };
+  if (units === 0) return none;
+  const count = (what: Judged, among = chosen) => among.filter((u) => judge(u) === what).length;
+  const n = chosen.length;
+  if (count(null) > 0) return { ...none, why: `${n - count(null)} of ${n} labelled` };
+  const by = (tier: string) => chosen.filter((u) => rowsOf(u).some((s) => tierOf(s) === tier));
+  const tiers = [...new Set(chosen.flatMap((u) => rowsOf(u).map(tierOf)))].sort().map((tier) => {
+    const right = count('right', by(tier));
+    return { tier, right, wrong: by(tier).length - right };
+  });
+  const note = [`${count('unclear')} unclear counted as not correct`, ...beside].join('; ');
+  const right = count('right');
+  const share = right / n;
+  if (n === units) return { ...none, n, value: share, note, tiers };
+  const limit = lowerLimit(units, n, right);
+  return { ...none, n, estimate: { share, limit, units }, note, tiers };
+}
+const tierOf = (row: Pick<ShownRow, 'decidedBy'>) => row.decidedBy ?? 'none';
+
+const PRICE = {
+  name: 'price_correctness',
+  of: 'offers (a page at a price) shown in some trial',
+  target: '>= 0.98',
+};
+const IDENTITY = {
+  name: 'identity_precision',
+  of: 'listings (pages) shown as exact in some trial',
+  target: '>= 0.90',
+};
+const RECALL = {
+  name: 'best_offer_recall',
+  of: '(product, market) pairs whose best offer is known',
+  target: '>= 0.70',
+};
+
+/**
+ * The three labelled gates of a run as it stands. Each is not measured, with the reason, while a
+ * label it needs is blank, when the file was made from another state of the run, or when there is
+ * no valid file (`problem`).
+ */
+export function rescoreReview(
+  file: SearchReviewFile | null,
+  sample: Sample | null,
+  problem: string | null = null,
+): Figure[] {
+  if (sample === null || file === null || file.fingerprint !== sample.fingerprint) {
+    const stale = sample !== null && file !== null;
+    const why = stale ? 'the labels belong to an earlier state of the run' : problem;
+    return [PRICE, IDENTITY, RECALL].map((g) => ({
+      ...g,
+      unit: 'share',
+      n: 0,
+      value: null,
+      ...(why === null ? {} : { why }),
+    }));
+  }
+  const listings = file.products.flatMap((p) => p.listings);
+  const relations = new Map(listings.map((l) => [l.id, l.label.relation]));
+  const prices = new Map(
+    listings.flatMap((l) => l.offers).map((o) => [o.id, o.label.priceCorrect]),
+  );
+  const price = (o: Offer): Judged => {
+    const label = prices.get(o.id) ?? null;
+    return label === 'yes' ? 'right' : label === 'no' ? 'wrong' : label;
+  };
+  const identity = (l: Listing): Judged => {
+    const label = relations.get(l.id) ?? null;
+    if (label === null) return null;
+    return label === 'exact' ? 'right' : label === 'unknown' ? 'unclear' : 'wrong';
+  };
+  return [
+    shareOf(PRICE, sample.price, price, (o) => o.seen),
+    shareOf(IDENTITY, sample.identity, identity, (l) => l.seen.filter(isExact), [
+      `${sample.changed} listings of the run changed group or decider between trials`,
+    ]),
+    recall(file, sample),
+  ];
+}
+
+/**
+ * The share of pairs whose trial 1 headlined the product at its page price, no dearer than the best
+ * offer the reviewer found. A pair whose trial 1 did not complete, had no headline or an unclear
+ * one, did not find it. Only a pair nobody sells is left out, and counted.
+ */
+function recall(file: SearchReviewFile, sample: Sample): Figure {
+  const none = { ...RECALL, unit: 'share', n: 0, value: null };
+  const labelOf = (pair: Pair) => file.products.find((p) => p.id === pair.query.id)?.label;
+  const headlineLabel = (pair: Pair) => labelOf(pair)?.headlineRight ?? null;
+  const judged = sample.pairs.map((pair): boolean | 'blank' | 'nobody' => {
+    const best = labelOf(pair)?.bestOffer ?? null;
+    if (best === null) return 'blank';
+    if (!best.found) return 'nobody';
+    if (pair.headline === null) return false;
+    const right = headlineLabel(pair);
+    if (right === null) return 'blank';
+    const { price } = pair.headline;
+    const amount = price.amountMinor ?? Number.POSITIVE_INFINITY;
+    return (
+      right === 'yes' &&
+      price.currency === best.price.currency &&
+      amount <= (best.price.amountMinor ?? Number.NEGATIVE_INFINITY)
+    );
+  });
+  const count = (what: (typeof judged)[number]) => judged.filter((j) => j === what).length;
+  const blank = count('blank');
+  if (blank > 0) return { ...none, why: `${judged.length - blank} of ${judged.length} labelled` };
+  const n = count(true) + count(false);
+  const lost = sample.pairs.filter((p) => !p.firstTrialCompleted).length;
+  const unclear = sample.pairs.filter(
+    (p, i) => judged[i] === false && p.headline !== null && headlineLabel(p) === 'unclear',
+  ).length;
+  return {
+    ...none,
+    n,
+    value: n === 0 ? null : count(true) / n,
+    note: `trial 1's headline; ${unclear} unclear counted as not found; ${count('nobody')} nobody sells, left out; ${lost} whose trial 1 did not complete, a miss where somebody sells it`,
+  };
+}

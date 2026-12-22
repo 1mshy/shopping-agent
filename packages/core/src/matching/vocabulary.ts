@@ -15,6 +15,51 @@ export const FILLER = set(`
 `);
 
 /**
+ * Condition words a title states about what it sells (S§5.5 "Title signal", search/title-condition.ts),
+ * by class. Like the lists around it, each is a class of words and not a list of products. Lower
+ * case, the words of a phrase one space apart (a hyphen there reads alike). `new` is not here: a
+ * title's "new" is as often a name ("New Balance") as a condition.
+ */
+export const TITLE_CONDITION_PHRASES = {
+  for_parts: ['for parts', 'not working', 'non working', 'defekt'],
+  used: ['used', 'pre owned', 'preowned', 'second hand', 'secondhand', 'gebraucht'],
+  refurbished: [
+    'refurbished',
+    'renewed',
+    'reconditioned',
+    'remanufactured',
+    'recertified',
+    'generalüberholt',
+    'refurbed',
+  ],
+  open_box: ['open box', 'openbox', 'b ware'],
+} as const;
+
+/** The German condition words, and the adjective endings they take ("Generalüberholtes iPhone"). */
+export const TITLE_INFLECTED: ReadonlySet<string> = new Set([
+  'generalüberholt',
+  'gebraucht',
+  'defekt',
+]);
+export const TITLE_ENDINGS = ['e', 'er', 'es', 'en', 'em'] as const;
+
+/** Words that, directly before a condition word, deny it ("not refurbished", "nicht gebraucht"). */
+export const TITLE_NEGATIONS = [
+  'not',
+  'never',
+  'non',
+  'no',
+  'nicht',
+  'kein',
+  'keine',
+  'keinen',
+  'keiner',
+] as const;
+
+/** Words that, directly before "used", make it the verb ("can be used indoors"). */
+export const TITLE_USED_AS_VERB = ['be', 'been', 'being'] as const;
+
+/**
  * Category and description words a store may add or drop without changing the product. They never
  * count as missing from a listing, and never as a line word of their own.
  */

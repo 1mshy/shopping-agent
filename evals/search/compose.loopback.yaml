@@ -1,0 +1,6 @@
+# Publishes the SearXNG add-on on loopback for the live search eval (README.md): the add-on itself
+# publishes no port, and the runner is not on its compose network. Used with docker/compose.yaml.
+services:
+  searxng:
+    ports:
+      - "127.0.0.1:18888:8080"
