@@ -116,7 +116,7 @@ const money = (m: { amountMinor: number; currency: string } | null) =>
   m === null ? '-' : `${m.amountMinor} ${m.currency} (minor units)`;
 
 try {
-  const started = runtime.search.start({ input });
+  const started = runtime.search.start({ input, origin: 'user' });
   if (!started.ok) throw new Error(`not started: ${started.code}`);
   const t0 = Date.now();
   await runtime.search.settled(started.searchRunId);

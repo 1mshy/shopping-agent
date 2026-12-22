@@ -38,7 +38,7 @@ describe('a store read the cut left unfinished (S§5.6)', () => {
     w.reads.set(page('b'), [{ hang: true, fail: 'no_price' }]);
     w.reads.set(page('c'), [{ delayMs: 2 * SEC, fail: 'wall' }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const id = started.searchRunId;
@@ -76,7 +76,7 @@ describe('a store read the cut left unfinished (S§5.6)', () => {
         }
       },
     });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     const id = started.searchRunId;
     await w.advance(SEC);
@@ -99,7 +99,7 @@ describe('a store read the cut left unfinished (S§5.6)', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
     w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(3 * SEC);
     expect(stateOf(w, started.searchRunId, 'a')).toBe('reading');
@@ -125,7 +125,7 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
       ]);
     }
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     return started.searchRunId;
   }
@@ -435,7 +435,7 @@ describe('a refined search: a ready intent (S§5.4)', () => {
         },
       },
     });
-    const started = svc.start({ input: 'Widget Pro', intent, refines: 41 });
+    const started = svc.start({ input: 'Widget Pro', intent, refines: 41, origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(interpreted).toBe(0);
@@ -453,13 +453,13 @@ describe('a refined search: a ready intent (S§5.4)', () => {
     const country = { ...intent, location: { country: 'US', postalCode: null } };
     const currency = { ...intent, currency: 'USD' as const };
     for (const changed of [country, currency]) {
-      expect(svc.start({ input: 'Widget Pro', intent: changed })).toMatchObject({
+      expect(svc.start({ input: 'Widget Pro', intent: changed, origin: 'user' })).toMatchObject({
         ok: false,
         code: 'market_changed',
       });
     }
     expect(runs()).toBe(0);
-    expect(svc.start({ input: 'Widget Pro', intent })).toMatchObject({ ok: true });
+    expect(svc.start({ input: 'Widget Pro', intent, origin: 'user' })).toMatchObject({ ok: true });
   });
 
   it('refuses a ready intent made under another market, and an intent that does not validate', () => {
@@ -470,12 +470,12 @@ describe('a refined search: a ready intent (S§5.4)', () => {
       currency: 'USD' as const,
       location: { country: 'US', postalCode: null },
     };
-    expect(svc.start({ input: 'Widget Pro', intent: usd })).toMatchObject({
+    expect(svc.start({ input: 'Widget Pro', intent: usd, origin: 'user' })).toMatchObject({
       ok: false,
       code: 'market_changed',
     });
     const bad = { ...intent, mustHave: [{ attribute: 'Storage', value: '256 GB' }] };
-    expect(svc.start({ input: 'Widget Pro', intent: bad })).toMatchObject({
+    expect(svc.start({ input: 'Widget Pro', intent: bad, origin: 'user' })).toMatchObject({
       ok: false,
       code: 'invalid_input',
     });

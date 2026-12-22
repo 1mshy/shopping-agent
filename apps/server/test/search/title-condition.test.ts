@@ -31,7 +31,7 @@ async function search(
   queries: readonly string[] = [input],
 ) {
   for (const q of queries) w.webAnswers.set(q, { outcome: { hits: hits(ENGINE, ...urls) } });
-  const started = w.build(extra).start({ input });
+  const started = w.build(extra).start({ input, origin: 'user' });
   if (!started.ok) throw new Error('not started');
   await w.finish(started.searchRunId);
   const stored = w.run(started.searchRunId)?.result as StoredResult;

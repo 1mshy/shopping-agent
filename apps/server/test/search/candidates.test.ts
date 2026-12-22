@@ -16,7 +16,7 @@ describe('the candidate filter in the pipeline (S§5.3, S§5.6 step 3)', () => {
     w = new World();
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, ...urls) } });
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const coverage = w.run(started.searchRunId)?.coverage as {

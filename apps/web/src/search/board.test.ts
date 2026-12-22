@@ -546,6 +546,7 @@ describe('a recent search', () => {
     createdAt: '2026-12-15T09:00:00.000Z',
     endedAt: '2026-12-15T09:00:31.000Z',
     headline: { price: cad(39_999), host: 'www.bestbuy.ca' },
+    origin: 'user',
   };
 
   it('names its input, its state, when, and the headline the server gave', () => {

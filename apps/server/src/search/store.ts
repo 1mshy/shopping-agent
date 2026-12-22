@@ -22,6 +22,7 @@ import {
   type CoverageRecord,
   ListingCurrency,
   type SearchIntent,
+  SearchOrigin,
   type SearchRunStatus,
   type TrustTier,
   VariantPin,
@@ -38,7 +39,11 @@ import type { SearchRunView, StoredResult } from './types.ts';
 const run = schema.searchRun;
 export const iso = (ms: number) => new Date(Math.floor(ms)).toISOString();
 
-/** Saves a person's search before anything else (S§2.9). Throws RunStoreBusyError when locked. */
+/** The stored origin, or null when it is none this version knows (0015's CHECK holds no set). */
+export const originOf = (stored: string): SearchOrigin | null =>
+  SearchOrigin.safeParse(stored).data ?? null;
+
+/** Saves a search before anything else (S§2.9). Throws RunStoreBusyError when locked. */
 export function saveRun(
   db: Database,
   values: {
@@ -50,8 +55,10 @@ export function saveRun(
     readonly at: string;
     /** The run this one refines (P2-6b): `search_run` has no column for it, so the budget says. */
     readonly refines?: number;
+    readonly origin: SearchOrigin;
   },
 ): number {
+  const origin = SearchOrigin.parse(values.origin);
   return briefly(
     db,
     () =>
@@ -76,6 +83,7 @@ export function saveRun(
           createdAt: values.at,
           endedAt: null,
           cancelRequestedAt: null,
+          origin,
         })
         .returning({ id: run.id })
         .get().id,
@@ -200,6 +208,7 @@ export function readRun(db: Database, id: number): SearchRunView | null {
     createdAt: r.createdAt,
     endedAt: r.endedAt,
     cancelRequestedAt: r.cancelRequestedAt,
+    origin: originOf(r.origin),
   };
 }
 
