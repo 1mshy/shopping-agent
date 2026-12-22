@@ -1,5 +1,5 @@
 // The report's text: every figure with its n, "not measured" where n is 0, no pass or fail.
-import type { Manifest, ReviewFileLine } from './files.ts';
+import type { Grader, Manifest, ReviewFileLine } from './files.ts';
 import type { Assertion, Figure, Grades } from './graders.ts';
 
 const number = (value: number) => String(Number(value.toPrecision(6)));
@@ -50,10 +50,12 @@ function briefFigure(f: Figure): string {
 
 function describeReviewFile(r: ReviewFileLine): string {
   const name = `${r.file}${!r.graded ? '' : r.problem === null ? ' (the one graded above)' : ' (the one to be graded)'}`;
-  const holds =
+  const sizes =
     r.samples === null
-      ? []
-      : [`identity ${r.samples.identity}, price ${r.samples.price}; ${r.labels} labels`];
+      ? 'sizes not readable'
+      : `identity ${r.samples.identity}, price ${r.samples.price}`;
+  const holds =
+    r.labels !== null ? [`${sizes}; ${r.labels} labels`] : r.samples === null ? [] : [sizes];
   const gives =
     r.problem === null
       ? r.figures.map((f) => `\n      ${briefFigure(f)}`).join('')
@@ -77,6 +79,7 @@ function setupLines(m: Manifest): string[] {
 
 export function formatReport(
   manifest: Manifest,
+  grader: Grader,
   selected: number,
   grades: Grades,
   labelled: readonly Figure[],
@@ -86,6 +89,7 @@ export function formatReport(
   const recorded = Number(grades.counts.searches) + Number(grades.counts.unrecordable);
   return [
     `run ${manifest.runId}: matcher ${manifest.matcherVersion}, commit ${manifest.commit ?? 'unknown'}`,
+    `graded with page key ${grader.pageKeyVersion}, review file format ${grader.reviewVersion}, commit ${grader.commit ?? 'unknown'}`,
     ...setupLines(manifest),
     recorded < selected
       ? `INCOMPLETE: ${recorded} of the ${selected} selected searches are recorded; nothing below speaks for the others`
@@ -98,7 +102,7 @@ export function formatReport(
     ...grades.assertions.map((a) => `  ${describeAssertion(a)}`),
     'Gates that need labels',
     ...labelled.map((f) => `  ${describeFigure(f)}`),
-    'Review files of the run, whichever is graded (a deleted one cannot be listed)',
+    'Review files of the run, whichever is graded (one deleted, renamed or moved cannot be listed)',
     ...reviewFiles.map((f) => `  ${describeReviewFile(f)}`),
     ...remarks,
   ].join('\n');

@@ -29,16 +29,16 @@ import { pageKey } from './page.ts';
 import {
   type Entries,
   headlineOf,
+  pageOf,
   type SearchRecord,
   type ShownRow,
   shownRows,
-  urlOf,
 } from './record.ts';
 import { SearchMarket, type SearchQuery } from './set.ts';
 import { lowerLimit } from './stats.ts';
 
-/** Bumped when the shape or the units change: labels of another version are refused. */
-export const REVIEW_VERSION = 4;
+/** Bumped when the shape, the units or the state change: labels of another version are refused. */
+export const REVIEW_VERSION = 5;
 
 /** How many units a gate's sample takes, or every one the run showed. */
 export const SampleSize = z.union([z.int().min(1), z.literal('all')]);
@@ -130,7 +130,10 @@ export const SearchReviewFile = z
     kind: z.literal('search_review'),
     id: GoldId,
     samples: SampleSizes,
-    /** Of the run the file was made from: its id, its searches, all their units and the pairs. */
+    /**
+     * Of the run the file was made from: its id, its searches, all their units, which listings are
+     * exact, and the pairs.
+     */
     state: z.string().regex(/^[0-9a-f]{64}$/),
     /** Of that state and the sizes of the samples drawn from it. */
     fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
@@ -167,18 +170,35 @@ export const SearchReviewFile = z
   });
 export type SearchReviewFile = z.infer<typeof SearchReviewFile>;
 
-/** How many of the labels asked for are filled in. */
-export function labelCount(file: Pick<SearchReviewFile, 'products'>): number {
-  return file.products
+const partOf = (value: unknown, key: string): unknown =>
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+const itemsOf = (value: unknown, key: string): unknown[] => {
+  const items = partOf(value, key);
+  return Array.isArray(items) ? items : [];
+};
+
+/**
+ * How many of the labels asked for are filled in; null for what holds no products. It takes any
+ * JSON, so that a file that cannot be graded still shows how many labels it has.
+ */
+export function labelCount(file: unknown): number | null {
+  if (!Array.isArray(partOf(file, 'products'))) return null;
+  const label = (of: unknown, name: string) => partOf(partOf(of, 'label'), name) ?? null;
+  return itemsOf(file, 'products')
     .flatMap((p) => [
-      p.label.headlineRight,
-      p.label.bestOffer,
-      ...p.listings.flatMap((l) => [
-        l.inIdentitySample ? l.label.relation : null,
-        ...l.offers.map((o) => o.label.priceCorrect),
+      label(p, 'headlineRight'),
+      label(p, 'bestOffer'),
+      ...itemsOf(p, 'listings').flatMap((l) => [
+        partOf(l, 'inIdentitySample') === true ? label(l, 'relation') : null,
+        ...itemsOf(l, 'offers').map((o) => label(o, 'priceCorrect')),
       ]),
     ])
-    .filter((label) => label !== null).length;
+    .filter((value) => value !== null).length;
+}
+
+/** The sizes of the samples a file says it was drawn with, whatever else it holds; null for none. */
+export function sizesOf(file: unknown): SampleSizes | null {
+  return SampleSizes.safeParse(partOf(file, 'samples')).data ?? null;
 }
 
 /** Whether a reviewer has written anything into the file: it is then never overwritten. */
@@ -199,8 +219,6 @@ const reviewPrice = (price: { amountMinor: number; currency: MinorUnitCurrency }
   if (!decimal.ok) throw new Error(`a shown price with no decimal: ${decimal.refusal.code}`);
   return { decimal: decimal.value, ...price, refusal: null };
 };
-const pageOf = (record: SearchRecord, row: Pick<ShownRow, 'listingId' | 'host'>) =>
-  urlOf(record, row.listingId) ?? `no page recorded at ${row.host}`;
 
 /** A page (`pageKey`) a run showed for one pair, whatever its prices. */
 interface Listing {
@@ -306,11 +324,8 @@ export function sampleOf(
   const runId = (searches[0] ?? unrecordable[0])?.runId;
   if (runId === undefined) return null;
   const { listings, offers } = unitsOf(searches);
-  const identity = draw(
-    listings.filter((l) => l.seen.some(isExact)),
-    runId,
-    sizes.identity,
-  );
+  const exact = listings.filter((l) => l.seen.some(isExact));
+  const identity = draw(exact, runId, sizes.identity);
   const price = draw(offers, runId, sizes.price);
   const rank = (id: string) => sha(`${runId}\n${id}`);
   const ids = [...new Set([...searches, ...unrecordable].map((r) => r.queryId))];
@@ -336,7 +351,7 @@ export function sampleOf(
       return { query, firstTrialCompleted, headline };
     });
   const keys = [...searches, ...unrecordable].map((r) => r.key).sort();
-  const units = [listings, offers].map((all) => all.map((unit) => unit.key).sort());
+  const units = [listings, offers, exact].map((all) => all.map((unit) => unit.key).sort());
   const heads = pairs.map((p) => [p.query.id, p.firstTrialCompleted, p.headline]);
   const starts = [...searches.map((r) => r.startedAt), ...unrecordable.map((u) => u.at)].sort();
   const ends = [...searches.map((r) => r.endedAt), ...unrecordable.map((u) => u.at)].sort();

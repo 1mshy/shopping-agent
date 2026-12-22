@@ -4,6 +4,7 @@ import { describeFigure } from '../lib/report.ts';
 import {
   buildReview,
   hasLabels,
+  labelCount,
   rescoreReview,
   type SampleSizes,
   SearchReviewFile,
@@ -177,6 +178,23 @@ describe('the hand-review file', () => {
     for (const o of listings.slice(0, 1).flatMap((l) => l.offers)) o.label.priceCorrect = 'no';
     expect(hasLabels(file)).toBe(true);
   });
+  it('counts every kind of label asked for, and no other', () => {
+    const { file, listings } = open([record({ rows: good(3) })], [], { identity: 1, price: 'all' });
+    const counts = [labelCount(file)];
+    for (const p of file.products) {
+      p.label.note = 'a note is no label';
+      counts.push(labelCount(file));
+      p.label.headlineRight = 'yes';
+      counts.push(labelCount(file));
+      p.label.bestOffer = { found: false };
+      counts.push(labelCount(file));
+    }
+    for (const l of listings) l.label.relation = 'exact';
+    counts.push(labelCount(file));
+    for (const l of listings) for (const o of l.offers) o.label.priceCorrect = 'unclear';
+    counts.push(labelCount(file));
+    expect(counts).toEqual([0, 0, 1, 2, 3, 6]);
+  });
   it('takes no best offer whose price it could not compare', () => {
     const { file } = open([record()]);
     file.review = { ...file.review, reviewerId: 'l1', reviewedAt: '2026-12-02T10:00:00.000Z' };
@@ -237,6 +255,21 @@ describe('identity precision', () => {
     expect(units(`${page}?variant=1`, `${page}?variant=2`)).toEqual([2, 2]);
     const long = 'https://www.shop.example/collections/sale/products/x/';
     expect(units(long, `${page}?srsltid=abc`)).toEqual([1, 1]);
+  });
+  it('does not fold a page and its variant: each stays a listing with its own label', () => {
+    const { listings, value } = open(
+      ['', '?variant=11', '?variant=11'].map((query, i) =>
+        record({
+          trial: i + 1,
+          rows: [...good(6), ...wrong()],
+          urls: Object.fromEntries(
+            good(6).map((x) => [x.listingId, `https://${x.host}/products/x${query}`]),
+          ),
+        }),
+      ),
+    );
+    labelAll(listings);
+    for (const name of GATES) expect([name, value(name)]).toEqual([name, { n: 16, value: 0.75 }]);
   });
   it('counts one page asked for in two markets as two listings', () => {
     const rows = [row(1, 'a.example', 100)];
@@ -549,6 +582,33 @@ describe('labels of an earlier state of the run', () => {
         expect(f.why).toContain('an earlier state of the run');
       }
     }
+  });
+  it('give no figure once other listings are the exact ones', () => {
+    const was = [record({ rows: [...good(6), ...wrong()] })];
+    const { file, listings, value } = open(was);
+    labelAll(listings);
+    expect(value('identity_precision')).toEqual({ n: 10, value: 0.6 });
+    const now = [record({ rows: [...good(6), ...wrong({ group: 'substitute' })] })];
+    for (const f of rescoreReview(file, sampleOf({ searches: now, unrecordable: [] }, queries))) {
+      expect([f.name, f.n, f.value]).toEqual([f.name, 0, null]);
+      expect(f.why).toContain('an earlier state of the run');
+    }
+  });
+  it('are known by each thing a label is about: listings, offers and headlines', () => {
+    const [a, b] = [row(1, 'a.example', 100), row(2, 'b.example', 200)];
+    const state = (rows: readonly ReturnType<typeof row>[], headline?: number) =>
+      sampleOf(
+        {
+          searches: [record({ rows, ...(headline === undefined ? {} : { headline }) })],
+          unrecordable: [],
+        },
+        queries,
+      )?.state;
+    const one = state([a, b]);
+    expect(state([a, b], 1)).toBe(one);
+    expect(state([a, row(2, 'b.example', 201)])).not.toBe(one);
+    expect(state([a, b, row(3, 'c.example', null, { ...unpriced, ...undecided })])).not.toBe(one);
+    expect(state([a, b], 2)).not.toBe(one);
   });
   it('are told from sizes that were changed by hand', () => {
     const { file, sample } = open([record({ rows: good(9) })], [], { identity: 4, price: 4 });

@@ -18,7 +18,9 @@ import {
   writeReport,
 } from '../lib/files.ts';
 import { heldOutProblem } from '../lib/options.ts';
+import { PAGE_KEY_VERSION } from '../lib/page.ts';
 import { runFromRows, storeReads, toEntry } from '../lib/record.ts';
+import { REVIEW_VERSION } from '../lib/review.ts';
 import { appendChecked, holdsKey, KeyLeak, keyFrom, writeChecked } from '../lib/secret.ts';
 import { loadSearchSet } from '../lib/set.ts';
 import { modelRun, record, row } from './synthetic.ts';
@@ -171,7 +173,9 @@ describe('the report', () => {
     kept('other.json', { ...file, id: 'r2' }, 'is of run r2, not r1', other);
     const nobody = { ...file, review: { ...file.review, reviewerId: null } };
     kept('review.json', nobody, 'a labelled file says who reviewed it');
-    kept('review.json', { ...file, formatVersion: 3 }, 'is of format version 3, not 4');
+    kept('review.json', { ...file, formatVersion: 3 }, 'is of format version 3, not 5');
+    // The version before the page key and the state changed.
+    kept('review.json', { ...file, formatVersion: 4 }, 'is of format version 4, not 5');
     expect(writeReport(dir).text).toContain(`is in ${path('review-current.json')}: label it`);
     kept('review.json', 7, 'review.json');
     writeFileSync(path('review.json'), '{');
@@ -226,6 +230,78 @@ describe('the report', () => {
     expect(away.join('\n')).toContain(`${join(outside, 'away.json')} (the one graded above)`);
     rmSync(outside, { recursive: true });
   });
+  it('lists a file it cannot use with its sizes, its label count and the reason', () => {
+    write('manifest.json', manifest({ trials: 1 }));
+    const rows = Array.from({ length: 9 }, (_, i) => row(i + 1, `s${i}.example`, 100));
+    appendEntry(dir, { ...record({ query: 'a1-mini', rows }), runId: 'r1' }, null);
+    writeReport(dir, { samples: { identity: 4, price: 5 } });
+    const file = label('review.json');
+    const { samples: _, ...unsized } = file;
+    write('blanked.json', { ...file, review: { ...file.review, reviewerId: null } });
+    write('old.json', { ...file, formatVersion: 3 });
+    write('other.json', { ...file, id: 'r2' });
+    write('sizes.json', { samples: { identity: 'all', price: 7 } });
+    write('unsized.json', unsized);
+    write('odd.json', { samples: 5, products: [null, { listings: 3 }, { listings: [{}] }] });
+    writeFileSync(path('cut.json'), '{');
+    const all = writeReport(dir, { labels: path('blanked.json') });
+    expect(all.refused).toBe(true);
+    const lines = all.text.split('\n');
+    const line = (name: string) => {
+      const i = lines.findIndex((l) => l.startsWith(`  ${name}`));
+      return [lines[i]?.trim(), lines[i + 1]?.trim()];
+    };
+    const held = 'identity 4, price 5; 9 labels';
+    expect(line('blanked.json')).toEqual([
+      `blanked.json (the one to be graded): ${held}`,
+      'cannot be used: the review file is not valid: review: a labelled file says who reviewed it (an opaque handle) and when',
+    ]);
+    expect(line('old.json')).toEqual([
+      `old.json: ${held}`,
+      expect.stringContaining('cannot be used: the review file is of format version 3'),
+    ]);
+    expect(line('other.json')).toEqual([
+      `other.json: ${held}`,
+      'cannot be used: the review file is of run r2, not r1',
+    ]);
+    expect(line('sizes.json')[0]).toBe('sizes.json: identity all, price 7');
+    expect(line('unsized.json')[0]).toBe('unsized.json: sizes not readable; 9 labels');
+    expect(line('odd.json')[0]).toBe('odd.json: sizes not readable; 0 labels');
+    expect(line('cut.json')).toEqual([
+      'cut.json',
+      'cannot be used: the review file cannot be read as JSON',
+    ]);
+    expect(all.text).toContain(
+      `${path('blanked.json')} could not be graded: the review file is not valid`,
+    );
+  });
+  it('says in the list why a gate is not measured', () => {
+    write('manifest.json', manifest({ trials: 1 }));
+    appendEntry(dir, trial(1), null);
+    const [, list] = writeReport(dir).text.split('Review files of the run');
+    expect(list).toContain('identity_precision not measured (0 of 1 labelled)');
+  });
+  it('says that a labelled file named on the command line does not exist', () => {
+    const missing = path('nowhere.json');
+    report({}, 1);
+    const after = writeReport(dir, { labels: missing });
+    expect(after.refused).toBe(true);
+    expect(after.text).toContain(`${missing} could not be graded: the review file does not exist`);
+    expect(after.text).not.toContain('cannot be read as JSON');
+    expect(existsSync(missing)).toBe(false);
+  });
+  it('names the grader that made it: its page key, its label format and its commit', () => {
+    const versions = `page key ${PAGE_KEY_VERSION}, review file format ${REVIEW_VERSION}`;
+    expect(report({}, 1)).toContain(`graded with ${versions}, commit unknown`);
+    expect(writeReport(dir, { commit: 'abc-dirty' }).text).toContain(
+      `graded with ${versions}, commit abc-dirty`,
+    );
+    expect(JSON.parse(text('report.json')).grader).toEqual({
+      pageKeyVersion: PAGE_KEY_VERSION,
+      reviewVersion: REVIEW_VERSION,
+      commit: 'abc-dirty',
+    });
+  });
   it('grades a run made before listings were keyed by page, under the new keys', () => {
     // As written by the runner of PR 90: manifest version 4, record version 2, review version 3.
     write('manifest.json', JSON.parse(OLD_MANIFEST));
@@ -243,7 +319,7 @@ describe('the report', () => {
     const first = writeReport(dir);
     expect(first.refused).toBe(true);
     expect(first.text).toContain('wall_p50: 10000 ms');
-    expect(first.text).toContain('is of format version 3, not 4');
+    expect(first.text).toContain('is of format version 3, not 5');
     expect(first.text).toContain(`The current sample is in ${path('review-current.json')}`);
     expect(JSON.parse(text('review.json'))).toEqual(old);
     label('review-current.json');

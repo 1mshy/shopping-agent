@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { type Figure, grade } from './graders.ts';
 import { type HeldOutMarker, plan, UsageError } from './options.ts';
+import { PAGE_KEY_VERSION } from './page.ts';
 import { type Entries, type Entry, parseEntries, RECORD_VERSION, Unrecordable } from './record.ts';
 import { formatReport } from './report.ts';
 import {
@@ -21,6 +22,7 @@ import {
   type SampleSizes,
   SearchReviewFile,
   sampleOf,
+  sizesOf,
 } from './review.ts';
 import { appendChecked, holdsKey, writeChecked } from './secret.ts';
 import { loadSearchSet } from './set.ts';
@@ -175,6 +177,7 @@ export function markHeldOut(
 
 /** A review file. One that is not valid, as with labels and no reviewer, is refused in words. */
 export function readReview(file: string): SearchReviewFile {
+  if (!existsSync(file)) throw new UsageError('the review file does not exist');
   let raw: unknown;
   try {
     raw = json(file);
@@ -241,15 +244,33 @@ function currentReview(
   return { file: free, labelled: false };
 }
 
+/** What a file holds of labels and sizes, whether or not it can be graded; null for what it lacks. */
+function heldIn(file: string): Pick<ReviewFileLine, 'labels' | 'samples'> {
+  try {
+    const raw = json(file);
+    return { labels: labelCount(raw), samples: sizesOf(raw) };
+  } catch {
+    return { labels: null, samples: null };
+  }
+}
+
 /** What the report says of one review file of the run. */
 export interface ReviewFileLine {
   readonly file: string;
   readonly graded: boolean;
-  /** Null, with `samples`, when the file cannot be used. */
+  /** Each is null when the file does not hold it. */
   readonly labels: number | null;
   readonly samples: SampleSizes | null;
   readonly figures: readonly Figure[];
   readonly problem: string | null;
+}
+
+/** What graded a run: figures under two page keys are not of the same units. */
+export interface Grader {
+  readonly pageKeyVersion: number;
+  readonly reviewVersion: number;
+  /** Of the checkout the report was made from; null when unknown. */
+  readonly commit: string | null;
 }
 
 /** Every JSON file of the run's folder but its manifest and report: any may hold labels. */
@@ -271,6 +292,8 @@ export function writeReport(
     readonly labels?: string | null;
     readonly key?: string | null;
     readonly samples?: Partial<SampleSizes>;
+    /** Of the checkout this code runs from (`commitOf`). */
+    readonly commit?: string | null;
   } = {},
 ): { readonly text: string; readonly refused: boolean } {
   const dir = resolve(folder);
@@ -294,8 +317,7 @@ export function writeReport(
     return {
       file: path,
       graded: path === file,
-      labels: review === null ? null : labelCount(review),
-      samples: review?.samples ?? null,
+      ...heldIn(path),
       figures: rescoreReview(review, its, problem),
       problem: problem ?? (review === null || its === null ? null : refusal(review, its)),
     };
@@ -322,15 +344,21 @@ export function writeReport(
     ...f,
     file: dirname(f.file) === dir ? basename(f.file) : f.file,
   }));
+  const grader: Grader = {
+    pageKeyVersion: PAGE_KEY_VERSION,
+    reviewVersion: REVIEW_VERSION,
+    commit: options.commit ?? null,
+  };
   const text = formatReport(
     manifest,
+    grader,
     plan(set, manifest).length,
     grades,
     labelled,
     listed,
     remarks,
   );
-  const all = { manifest, ...grades, labelled, reviewFiles: listed };
+  const all = { manifest, grader, ...grades, labelled, reviewFiles: listed };
   writeChecked(join(dir, 'report.json'), pretty(all), key);
   writeChecked(join(dir, 'report.txt'), `${text}\n`, key);
   return { text, refused: mine?.problem != null };
