@@ -1,3 +1,4 @@
+import { isTrackingParameter } from '@agentic-dasher/core';
 import { describe, expect, it } from 'vitest';
 import { pageKey } from '../lib/page.ts';
 
@@ -29,15 +30,34 @@ describe('the page a listing is counted under', () => {
       ),
     ).toBe(true);
   });
+  it('is one whatever parameter the product knows to track a visit', () => {
+    const engine = ['utm_source', 'utm_x', 'fbclid', 'gclid', 'ref', 'ref_', 'tag'];
+    const folded = ['srsltid', '_pos', '_sid', '_psq', '_ss', '_v'];
+    const click = 'gclsrc gbraid wbraid gad_source dclid msclkid ttclid twclid yclid igshid _gl';
+    const others = 'mc_cid mc_eid _fid pr_prod_strat pr_rec_id pr_rec_pid pr_ref_pid pr_seq spm scm';
+    const names = [...engine, ...folded, ...click.split(' '), ...others.split(' ')];
+    for (const name of [...names, ...names.map((n) => n.toUpperCase())]) {
+      expect([name, isTrackingParameter(name)]).toEqual([name, true]);
+      expect([name, pageKey(`${page}?${name}=abc&variant=7`)]).toEqual([
+        name,
+        `${page}?variant=7`,
+      ]);
+    }
+  });
   it('is another for another variant, parameter, path, market or shop', () => {
     const others = [
       page,
       `${page}?variant=1`,
       `${page}?variant=2`,
+      `${page}?variant=11`,
+      `${page}?variant=12`,
+      `${page}?currency=CAD`,
+      `${page}?currency=USD`,
       `${page}?color=red`,
       `${page}?pos=1`,
       'https://shop.example/products/y',
       'https://shop.example/en-ca/products/x',
+      'http://shop.example/products/x',
       'https://shop.example/collections/sale',
       'https://shop.example/collections/products/x',
       'https://shop.example/blog/collections/sale/products/x',

@@ -204,19 +204,23 @@ describe('identity precision', () => {
     expect(value('price_correctness')).toEqual({ n: 22, value: 18 / 22 });
   });
   it('counts a page once under every form of its link', () => {
-    const { listings, value } = open(
-      [1, 2, 3].map((trial) =>
-        record({
-          trial,
-          rows: [...good(6), ...wrong()],
-          urls: Object.fromEntries(
-            good(6).map((x) => [x.listingId, `https://${x.host}/products/x?srsltid=t${trial}`]),
-          ),
-        }),
-      ),
-    );
-    labelAll(listings);
-    for (const name of GATES) expect([name, value(name)]).toEqual([name, { n: 10, value: 0.6 }]);
+    for (const added of ['srsltid=t', 'pr_seq=uniform&pr_rec_id=q', 'msclkid=q']) {
+      const { listings, value } = open(
+        [1, 2, 3].map((trial) =>
+          record({
+            trial,
+            rows: [...good(6), ...wrong()],
+            urls: Object.fromEntries(
+              good(6).map((x) => [x.listingId, `https://${x.host}/products/x?${added}${trial}`]),
+            ),
+          }),
+        ),
+      );
+      labelAll(listings);
+      for (const name of GATES) {
+        expect([added, name, value(name)]).toEqual([added, name, { n: 10, value: 0.6 }]);
+      }
+    }
   });
   it('counts two variants of a page as two, and two forms in one search as one', () => {
     const units = (first: string, second: string) => {

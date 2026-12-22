@@ -338,8 +338,10 @@ describe('repeat agreement', () => {
     };
     const yes = { n: 1, value: 1 };
     const no = { n: 1, value: 0 };
-    const tracked = ['a', 'b', 'c'].map((id) => `${page}?srsltid=${id}`);
-    expect(both(tracked)).toEqual([yes, no]);
+    for (const name of ['srsltid', 'msclkid']) {
+      const tracked = ['a', 'b', 'c'].map((id) => `${page}?${name}=${id}`);
+      expect([name, ...both(tracked)]).toEqual([name, yes, no]);
+    }
     expect(both([page, page, page])).toEqual([yes, yes]);
     const variants = [1, 1, 2].map((v) => `${page}?variant=${v}`);
     expect(both(variants)).toEqual([no, no]);

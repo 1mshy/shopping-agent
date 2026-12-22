@@ -1,12 +1,17 @@
 // The page a listing is counted under. Row ids are of one search's database, so they cannot say that
 // two trials showed one page; the link can. The engine's own key for a link without a SKU
-// (`listingKey`, which is also the link it stores) drops utm_*, fbclid, gclid, ref, ref_, tag and
-// the fragment, and sorts the parameters. It keeps what a search result or a shop's own search and
-// collections add, so those are folded here. Every other parameter stays: `variant` is another item.
-import { listingKey } from '@agentic-dasher/core';
+// (`listingKey`, which is also the link it stores) drops a few tracking parameters and the fragment,
+// and sorts the parameters. On top of it every parameter the product knows to track a visit goes
+// (`isTrackingParameter`, the project's one list), and the forms of a path below, which are the
+// eval's own. Every other parameter stays: `variant` is another item.
+import { isTrackingParameter, listingKey } from '@agentic-dasher/core';
 
-/** Google's result id, and Shopify's search and recommendation positions. */
-const ADDED = new Set(['srsltid', '_pos', '_sid', '_psq', '_ss', '_v']);
+/**
+ * Bumped when what `pageKey` folds changes, a name added to `isTrackingParameter` included: labels
+ * are of units, and the units are named by this key. The report prints it.
+ */
+export const PAGE_KEY_VERSION = 2;
+
 /** A Shopify product under a collection, after its market prefix if any (`/en-ca`). */
 const IN_COLLECTION = /^((?:\/[a-z]{2}(?:-[a-z]{2})?)?)\/collections\/[^/]+(\/products\/[^/]+)$/i;
 
@@ -18,7 +23,7 @@ export function pageKey(link: string): string {
   const query = url.search
     .slice(1)
     .split('&')
-    .filter((part) => part !== '' && !ADDED.has((part.split('=')[0] ?? '').toLowerCase()))
+    .filter((part) => part !== '' && !isTrackingParameter(part.split('=')[0] ?? ''))
     .join('&');
   const path = url.pathname.replace(/\/$/, '').replace(IN_COLLECTION, '$1$2');
   return `${url.protocol}//${url.host.replace(/^www\./, '')}${path}${query === '' ? '' : `?${query}`}`;
