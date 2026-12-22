@@ -1503,8 +1503,8 @@ END;
 -- S§4.2 chat_message: what was said, never what a tool returned (tool calls and results are the
 -- run's steps). seq starts at 1 and rises by 1 per conversation. A user text is what the person
 -- typed; an assistant text is what a run answered, with refs_json: the ids of the searches and
--- proposals that run produced ({"searchRunIds": […], "proposalIds": […]}, written by code), by which
--- a screen reads fresh rows. run_id is null for a user text, and for an assistant text whose run
+-- proposals it refers to ({"searchRunIds": […], "proposalIds": […]}, written by code), by which a
+-- screen reads fresh rows. run_id is null for a user text, and for an assistant text whose run
 -- could not be stored (S§4.4). Lengths are in characters (code points).
 CREATE TABLE chat_message (
   id INTEGER PRIMARY KEY,
