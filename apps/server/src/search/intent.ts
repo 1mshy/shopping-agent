@@ -8,6 +8,7 @@
 import { normaliseGtin } from '@agentic-dasher/core';
 import { type MinorUnitCurrency, PlannerOutput, SearchIntent } from '@agentic-dasher/shared';
 import type { ListingRead, Market } from '@agentic-dasher/sources';
+import { isPlainQuery } from './plain-query.ts';
 
 /** Text a model or a page wrote, as SearchIntent's text fields take it (`modelText`). */
 function intentText(raw: string | null | undefined, max: number): string | null {
@@ -100,6 +101,16 @@ export function plannedIntent(
   if (!parsed.success) return null;
   const intent = valid({ ...base(market, parsed.data.intent.name), ...parsed.data.intent });
   return intent === null ? null : { intent, queries: parsed.data.queries };
+}
+
+/**
+ * The text a search sends out for the intent of a typed name: the intent's own name, which a model
+ * may have written, or null when it is neither what the person typed nor plain text beside it (a
+ * link, a search operator, a host they did not write: plain-query.ts). The typed text is sent then.
+ */
+export function plainName(intent: SearchIntent, typed: string): string | null {
+  const { name } = intent;
+  return name === nameOf(typed) || isPlainQuery(name, [typed]) ? name : null;
 }
 
 /** The country's name in the user's language (S§5.6 step 2: "name + country"). */

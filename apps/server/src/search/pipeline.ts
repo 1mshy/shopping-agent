@@ -96,7 +96,7 @@ import type { ReadListingFn } from '../sweep/check.ts';
 import { CHECK_REQUEST_BUDGET } from '../sweep/policy.ts';
 import { CUT, type Deadline } from './deadline.ts';
 import type { EventLog } from './events.ts';
-import { plannedIntent, readIntent, typedIntent, webQueries } from './intent.ts';
+import { plainName, plannedIntent, readIntent, typedIntent, webQueries } from './intent.ts';
 import { errorName } from './log.ts';
 import { personVerdict, specOf } from './model/judge.ts';
 import { readHints, type SavedRead, saveRead, storefrontOf, updateOpenRun } from './store.ts';
@@ -538,9 +538,16 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     let queries: readonly string[] = [];
     let planQueries: readonly string[] = [];
     let query: string | null = null;
+    /** What goes out for a typed name's intent: its name, else the typed text (plainName). */
+    const sentFor = (from: SearchIntent, typed: string): string => {
+      const name = plainName(from, typed);
+      if (name === null) log({ level: 'warn', event: 'planned_name_not_plain', searchRunId });
+      return name ?? typed;
+    };
     if (run.intent) {
       intent = run.intent;
-      query = intent.name;
+      // A refined search holds the first one's planned name; a pasted link's is its page's title.
+      query = decision.path === 'interpret' ? sentFor(intent, decision.name) : intent.name;
       queries = webQueries(query, market);
     } else if (decision.path === 'deterministic' && decision.input.kind === 'url') {
       const pasted = add(decision.input.url, null);
@@ -569,7 +576,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
           if (answered !== null) {
             intent = answered.intent;
             planQueries = answered.queries;
-            query = answered.intent.name;
+            query = sentFor(answered.intent, text);
             queries = webQueries(query, market);
           } else if (answer !== CUT && answer !== null) {
             log({ level: 'warn', event: 'interpret_refused', searchRunId });
