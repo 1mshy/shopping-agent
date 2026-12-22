@@ -45,7 +45,7 @@ describe('the page a listing is counted under', () => {
       'https://shop.example:8443/products/x',
       'https://wwwshop.example/products/x',
     ];
-    expect(new Set(others.map(pageKey)).size).toBe(others.length);
+    expect(others.map(pageKey)).toEqual(others);
   });
   it('is the root of a site with or without its slash', () => {
     expect(same('https://shop.example', 'https://www.shop.example/')).toBe(true);

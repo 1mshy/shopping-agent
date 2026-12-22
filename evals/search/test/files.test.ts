@@ -221,7 +221,9 @@ describe('the report', () => {
     // One kept outside the folder is listed when it is the one graded.
     const outside = mkdtempSync(join(tmpdir(), 'search-eval-test-'));
     writeFileSync(join(outside, 'away.json'), text('review.json'));
-    expect(listed(join(outside, 'away.json'))).toHaveLength(5);
+    const away = listed(join(outside, 'away.json'));
+    expect(away).toHaveLength(5);
+    expect(away.join('\n')).toContain(`${join(outside, 'away.json')} (the one graded above)`);
     rmSync(outside, { recursive: true });
   });
   it('grades a run made before listings were keyed by page, under the new keys', () => {
