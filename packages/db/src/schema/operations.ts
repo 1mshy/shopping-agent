@@ -368,7 +368,10 @@ export const searchQueryCache = sqliteTable(
   {
     id: id(),
     provider: text('provider').notNull(),
-    /** The normalised query. */
+    /**
+     * The normalised query; for a provider with a list of engines, then a line break and a digest of
+     * that list (cacheQueryKey in packages/sources).
+     */
     queryKey: text('query_key').notNull(),
     country: text('country').notNull(),
     language: text('language').notNull(),

@@ -18,7 +18,7 @@ Docker exposes the container’s interfaces to the fetch guard. Set `FETCH_DENY_
 
 ## Web search
 
-Open-web discovery is optional; the core works without it. The bundled add-on is a private [SearXNG](https://docs.searxng.org/) instance with DuckDuckGo and Brave (Google off), started as a Compose profile:
+Open-web discovery is optional; the core works without it. The bundled add-on is a private [SearXNG](https://docs.searxng.org/) instance with DuckDuckGo, Yahoo and Bing (Google off), started as a Compose profile:
 
 ```sh
 docker compose --profile searxng up -d

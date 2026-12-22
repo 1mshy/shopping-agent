@@ -9,6 +9,8 @@ import {
   SEARCH_CACHE_TTL_MS,
   sqliteQueryCache,
 } from '../../src/index.ts';
+import { cacheQueryKey } from '../../src/search/cache.ts';
+import { MAX_QUERY_CHARS } from '../../src/search/normalise.ts';
 import { T0, type TempDatabase, tempDatabase } from './helpers.ts';
 
 const KEY: CacheKey = {
@@ -20,6 +22,28 @@ const KEY: CacheKey = {
 const HITS = [
   { url: 'https://shop.example/p/pi-5', title: 'Pi 5', snippet: 'In stock', engine: 'brave' },
 ];
+
+describe('cacheQueryKey', () => {
+  const NEW = ['duckduckgo', 'yahoo', 'bing'];
+
+  it('differs by the engines configured and not by their order', () => {
+    const key = cacheQueryKey('pi 5', 'searxng', NEW);
+    expect(key).not.toBe(cacheQueryKey('pi 5', 'searxng', ['duckduckgo', 'brave']));
+    expect(key).not.toBe(cacheQueryKey('pi 5', 'searxng', ['duckduckgo', 'yahoo']));
+    expect(key).toBe(cacheQueryKey('pi 5', 'searxng', ['bing', 'duckduckgo', 'yahoo']));
+    expect(NEW).toEqual(['duckduckgo', 'yahoo', 'bing']);
+  });
+
+  it('keeps the query readable, on a line no normalised query can hold', () => {
+    expect(cacheQueryKey('pi 5', 'searxng', NEW)).toMatch(/^pi 5\n[0-9a-f]{16}$/);
+  });
+
+  it('is the query alone for a provider that is its own one engine', () => {
+    expect(cacheQueryKey('pi 5', 'tavily', ['tavily'])).toBe('pi 5');
+    expect(cacheQueryKey('pi 5', 'searxng', ['duckduckgo'])).not.toBe('pi 5');
+    expect(cacheQueryKey('pi 5', 'tavily', ['tavily', 'exa'])).not.toBe('pi 5');
+  });
+});
 
 function contract(name: string, make: () => QueryCache): void {
   describe(name, () => {
@@ -129,6 +153,15 @@ describe('sqliteQueryCache on the table', () => {
         fetchedAt: '2026-12-07T09:00:00.000Z',
       },
     ]);
+  });
+
+  it('holds the longest query with its engine list', () => {
+    const cache = sqliteQueryCache(temp.open());
+    // Outside the BMP: SQLite counts characters, JavaScript two units each.
+    const query = '😀'.repeat(MAX_QUERY_CHARS);
+    const key = { ...KEY, queryKey: cacheQueryKey(query, 'searxng', ['duckduckgo', 'yahoo']) };
+    cache.put(key, { hits: HITS, engines: ['yahoo'], fetchedAt: T0 });
+    expect(cache.get(key, T0)?.engines).toEqual(['yahoo']);
   });
 
   it('drops a stored hit that is not the shape it wrote, and the job purge works on the file', () => {
