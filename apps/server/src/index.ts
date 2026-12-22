@@ -6,6 +6,8 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
 import { createApp } from './app.ts';
 import { type AppEnv, createAuthService, sessionOf } from './auth/index.ts';
+import { createChatRoutes } from './chat/routes.ts';
+import { createChatStore } from './chat/store.ts';
 import { loadConfig } from './config.ts';
 import { createDirectoryDiscovery } from './directory/discover.ts';
 import { createLlmRoutes, createLlmService } from './llm/index.ts';
@@ -95,6 +97,8 @@ const watches = createWatchService({
   },
 });
 background.scheduler.register(watchLookupJob({ watches }));
+// One for the process: it knows which confirmed proposals are being applied (chat/store.ts).
+const chat = createChatStore({ db, now });
 
 /** `POST /api/refresh`: idempotent, because a running sweep is joined (S§5.8). */
 function refresh(): { runId: number; joined: boolean } {
@@ -148,6 +152,15 @@ const api = createApp({
       db,
       search: background.search,
       profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
+    }),
+    chat: createChatRoutes({
+      db,
+      chat,
+      watches,
+      profileId: (c) => sessionOf(c as Context<AppEnv>).profileId,
+      onError: (error, context) => {
+        console.error(`${context}: ${error instanceof Error ? error.message : String(error)}`);
+      },
     }),
   },
 });

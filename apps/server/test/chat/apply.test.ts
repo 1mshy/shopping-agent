@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WatchProposal } from '../../src/chat/proposals.ts';
 import { checkListing } from '../../src/sweep/index.ts';
+import { WatchError } from '../../src/watches/index.ts';
 import { noNetwork, readOf } from '../sweep/harness.ts';
 import { A, B, CA, Chat, urlOf } from './harness.ts';
 
@@ -224,6 +225,44 @@ describe('a confirmed update_watch', () => {
     await refused(target, 'currency_mismatch');
     setCurrency(listing, 'unknown');
     await refused(target, 'no_currency_yet');
+  });
+});
+
+describe('an error once the watch may be written', () => {
+  const gone = () => new WatchError('not_found', 'no such watch');
+
+  it('is thrown, never a refusal: a create or an update that cannot read back what it wrote', async () => {
+    const id = await chat.found();
+    const { create, update } = chat.watches;
+    const made = vi.spyOn(chat.watches, 'create').mockImplementation((...args) => {
+      create(...args);
+      throw gone();
+    });
+    await expect(chat.apply(creating(id))).rejects.toThrow('may have been written');
+    const [row] = chat.watchRows();
+    made.mockRestore();
+    await chat.watches.runLookup(row?.id as number);
+    vi.spyOn(chat.watches, 'update').mockImplementation((...args) => {
+      update(...args);
+      throw gone();
+    });
+    const paused = chat.apply(updating(row?.id as number, { paused: true }));
+    await expect(paused).rejects.toThrow('may have been written');
+    expect(chat.watchRows()).toMatchObject([{ pausedAt: chat.world.clock.iso }]);
+  });
+
+  it('nor is one from the read after the lookup', async () => {
+    const id = await chat.found();
+    const { runLookup } = chat.watches;
+    vi.spyOn(chat.watches, 'runLookup').mockImplementation(async (...args) => {
+      const due = await runLookup(...args);
+      vi.spyOn(chat.watches, 'get').mockImplementation(() => {
+        throw gone();
+      });
+      return due;
+    });
+    await expect(chat.apply(creating(id))).rejects.toThrow('no such watch');
+    expect(chat.watchRows()).toHaveLength(1);
   });
 });
 

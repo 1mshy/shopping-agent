@@ -93,6 +93,30 @@ describe('CoverageRecord (S§2.8)', () => {
     expectRefused(CoverageRecord, { sources: [{ ...store, kind: 'deal_feed' }] }, 'sources.0.kind');
   });
 
+  it('names a store’s failed reads by reason, each once, where it was asked and did not complete', () => {
+    const one = (o: object) => ({ sources: [{ ...store, completed: false, ...o }] });
+    expectValid(CoverageRecord, one({ readFailures: ['timed_out', 'not_found'], timedOut: true }));
+    expectRefused(CoverageRecord, one({ readFailures: [] }), 'sources.0.readFailures');
+    const twice = { readFailures: ['empty', 'empty'] };
+    expectRefused(CoverageRecord, one(twice), 'sources.0.readFailures');
+    expectRefused(CoverageRecord, one({ readFailures: ['HTTP 503'] }), 'sources.0.readFailures.0');
+    const failed = { readFailures: ['empty'] };
+    expectRefused(CoverageRecord, one({ ...failed, completed: true }), 'sources.0.readFailures');
+    const idle = { ...failed, attempted: false, ...counts };
+    expectRefused(CoverageRecord, one(idle), 'sources.0.readFailures');
+  });
+
+  it('names the model steps that gave no answer, each once', () => {
+    const record = (modelSteps: unknown) => ({ sources: [], modelSteps });
+    const cut = { step: 'judge', ended: 'cut' };
+    expectValid(CoverageRecord, record([{ step: 'interpret', ended: 'failed' }, cut]));
+    expectRefused(CoverageRecord, record([]), 'modelSteps');
+    expectRefused(CoverageRecord, record([cut, { ...cut, ended: 'failed' }]), 'modelSteps');
+    expectRefused(CoverageRecord, record([{ ...cut, ended: 'answered' }]), 'modelSteps.0.ended');
+    expectRefused(CoverageRecord, record([{ ...cut, step: 'chat' }]), 'modelSteps.0.step');
+    expectRefused(CoverageRecord, record([{ ...cut, error: 'x' }]), 'modelSteps.0');
+  });
+
   it('lists each source once and identifies it properly', () => {
     expectRefused(CoverageRecord, { sources: [store, { ...store, storeId: 5 }] }, 'sources');
     const catalog = record.sources[0];

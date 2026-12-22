@@ -6,7 +6,7 @@
 // integer basis points computed by code (S§2.1).
 import { z } from 'zod';
 import { AttributeName, Id, modelText, Timestamp } from './common.ts';
-import { CoverageRecord } from './coverage.ts';
+import { CoverageRecord, StoreReadFailure } from './coverage.ts';
 import { SearchIntent } from './intent.ts';
 import { Money } from './money.ts';
 import {
@@ -34,9 +34,17 @@ const plan = z.strictObject({
   intent: SearchIntent,
   /** Query variants; none on the deterministic path (S§5.6 step 1). */
   queries: z.array(z.string().min(1).max(200)).max(5),
+  /**
+   * Set for a pasted link whose page gave no name that could be searched: only that page is read
+   * and no other source is asked (P2-F7). Absent otherwise.
+   */
+  onlyPasted: z.literal(true).optional(),
 });
 
-/** One store being read. `priced` carries the observation and its sticker; nothing else does. */
+/**
+ * One store being read. `priced` carries the observation and its sticker, and `failed` the reason;
+ * nothing else does.
+ */
 const storeRead = z
   .strictObject({
     type: z.literal('store_read'),
@@ -47,6 +55,7 @@ const storeRead = z
     observationId: Id.nullable(),
     price: Money.nullable(),
     wallVendor: WallVendor.nullable(),
+    failure: StoreReadFailure.optional(),
   })
   .superRefine((b, ctx) => {
     const priced = b.state === 'priced';
@@ -55,6 +64,9 @@ const storeRead = z
     if (priced !== (b.observationId !== null)) refuse('observationId', 'set exactly when priced');
     if (priced !== (b.price !== null)) refuse('price', 'set exactly when priced');
     if (b.state !== 'walled' && b.wallVendor !== null) refuse('wallVendor', 'only when walled');
+    if ((b.state === 'failed') !== (b.failure !== undefined)) {
+      refuse('failure', 'set exactly when failed');
+    }
   });
 
 /** The observation a result row shows (S§5.12: item price, delivered total, tax label, read path). */
