@@ -70,9 +70,17 @@ export function changedSince(before: WatchBefore, watch: WatchView): boolean {
   );
 }
 
-/** Where a run's proposals wait for the person. */
+/** The profile has as many proposals waiting for the person as it may (store.ts); none was kept. */
+export class ProposalsFull extends Error {
+  override name = 'ProposalsFull';
+}
+
+/** Where a run's proposals wait for the person: the chat store's `proposalsFor`. */
 export interface ProposalStore {
-  /** Keeps the proposal, unconfirmed, and returns its id. A throw means it was not kept. */
+  /**
+   * Keeps the proposal, unconfirmed, and returns its id. A throw means it was not kept:
+   * `ProposalsFull` when too many wait already.
+   */
   add(proposal: WatchProposal): number;
 }
 

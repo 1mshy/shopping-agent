@@ -14,6 +14,7 @@ import {
   type ChatStore,
   createChatStore,
   MAX_PENDING_PROPOSALS,
+  type MessageRefs,
   PROPOSAL_TTL_MS,
 } from '../../src/chat/store.ts';
 import { createSqliteRunStore } from '../../src/runs/index.ts';
@@ -32,7 +33,7 @@ beforeEach(() => {
 });
 afterEach(() => chat.dispose());
 
-const NO_REFS = { searchRunIds: [], proposalIds: [] };
+const NO_REFS: MessageRefs = { searchRunIds: [], proposalIds: [] };
 const watchOn = (listingId: number, profileId = A): WatchProposal => ({
   kind: 'create_watch',
   profileId,
@@ -244,7 +245,7 @@ describe('messages (S2)', () => {
       return s.searchRunId;
     };
     const elsewhere = store.createConversation(A);
-    const reply = (refs: Partial<typeof NO_REFS>, r: number | null = runId) =>
+    const reply = (refs: Partial<MessageRefs>, r: number | null = runId) =>
       store.appendAssistant(A, talk, { text: 'x', runId: r, refs: { ...NO_REFS, ...refs } });
     const wrong = [
       { proposalIds: [987_654] },

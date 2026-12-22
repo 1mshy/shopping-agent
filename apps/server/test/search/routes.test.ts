@@ -341,6 +341,7 @@ describe('the search routes (S§5.6, S§5.12)', () => {
     expect(two.items[0]).toEqual({
       id: ids[0],
       input: 'Widget Pro',
+      origin: 'user',
       status: 'completed',
       createdAt: expect.any(String),
       endedAt: expect.any(String),

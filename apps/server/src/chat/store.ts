@@ -1,0 +1,435 @@
+// What a chat stores (S§4.2, S§5.7 "Chat tools"; migration 0015): conversations, their messages, and
+// the watch changes proposed in them. This file is the only code that reads or writes those tables.
+//
+// - Each function takes the profile id from code (the session), and answers another profile's
+//   conversation or proposal exactly as one that does not exist.
+// - A message is never changed. `appendUser` is the only writer of a `user` row, and
+//   `userMessagesOf`, which reads only those rows, is the only maker of `UserMessages`: the words
+//   that let a tool propose an amount (amount.ts) are the person's.
+// - A proposal is claimed at most once. The confirm route claims it, applies it (apply.ts), and
+//   says how that ended. One left without an end is `interrupted`, since the change may have been
+//   made, and is never tried again.
+//
+// Each write is one `briefly` transaction: it waits at most 250 ms for the write lock, then throws
+// RunStoreBusyError with nothing written, and the caller may try again.
+import { type Database, schema } from '@agentic-dasher/db';
+import { Id } from '@agentic-dasher/shared';
+import { and, asc, eq, gte, inArray, isNull, or, type SQL, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { briefly } from '../runs/tx.ts';
+import { iso } from '../scheduler/time.ts';
+import type { Applied } from './apply.ts';
+import { type ProposalStore, ProposalsFull, WatchProposal } from './proposals.ts';
+
+/** How long a proposal can be confirmed. */
+export const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1_000;
+/** A confirmation that has not said how it ended for longer than this never will. */
+export const APPLYING_MS = 2 * 60 * 1_000;
+/** Proposals of one profile that may wait for the person at once. */
+export const MAX_PENDING_PROPOSALS = 20;
+/** The longest texts, in characters (code points), as the table's CHECK has them. */
+export const USER_TEXT_MAX = 8_000;
+export const ASSISTANT_TEXT_MAX = 16_384;
+
+declare const readFromUserRows: unique symbol;
+/**
+ * Every message the person wrote in a conversation, in order, as typed. Only `userMessagesOf` makes
+ * one (the tests have a helper of their own), so model text cannot be passed as the person's.
+ */
+export type UserMessages = readonly string[] & { readonly [readFromUserRows]: true };
+
+/** The ids of what a run started and proposed, by which a screen reads the rows as they are now. */
+const MessageRefs = z.strictObject({
+  searchRunIds: z.array(Id).readonly(),
+  proposalIds: z.array(Id).readonly(),
+});
+export type MessageRefs = z.infer<typeof MessageRefs>;
+
+interface Said {
+  readonly id: number;
+  /** From 1, rising by 1 within the conversation. */
+  readonly seq: number;
+  readonly text: string;
+  readonly createdAt: string;
+}
+export type StoredMessage =
+  | (Said & { readonly author: 'user'; readonly runId: null; readonly refs: null })
+  | (Said & {
+      readonly author: 'assistant';
+      /** Null when its run could not be stored (S§4.4). */
+      readonly runId: number | null;
+      readonly refs: MessageRefs;
+    });
+type Appended = StoredMessage | 'not_found' | 'invalid_text';
+
+export type ProposalState = (typeof schema.chatProposal.$inferSelect)['state'];
+
+const ProposalOutcome = z.union([
+  z.strictObject({ watchId: Id, targetPriceStored: z.boolean().nullable() }),
+  z.strictObject({ refusalCode: z.string() }),
+]);
+export type ProposalOutcome = z.infer<typeof ProposalOutcome>;
+
+export interface StoredProposal {
+  readonly id: number;
+  readonly conversationId: number;
+  /** Null when its run had no stored row as it was made. */
+  readonly runId: number | null;
+  /** Null when what is stored is no longer a proposal this version reads. */
+  readonly proposal: WatchProposal | null;
+  /** As of now, whatever the row still says: see `stateAt`. */
+  readonly state: ProposalState;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  /** When it reached a state it never leaves; null too while no write has recorded that. */
+  readonly decidedAt: string | null;
+  /** Set once applied or refused. */
+  readonly outcome: ProposalOutcome | null;
+}
+
+export type Claim =
+  | { readonly claimed: true; readonly proposal: WatchProposal }
+  | { readonly claimed: false; readonly state: Exclude<ProposalState, 'pending'> | 'not_found' };
+
+type ProposalRow = typeof schema.chatProposal.$inferSelect;
+
+/** What the row proposes, or null when that is not a proposal for its own profile. */
+function proposalOf(row: ProposalRow): WatchProposal | null {
+  const parsed = WatchProposal.safeParse(row.proposal);
+  return parsed.success && parsed.data.profileId === row.profileId ? parsed.data : null;
+}
+
+/**
+ * What a row is at `now`. The two states time alone brings are written only when the next write
+ * touches the row, so every read works them out here.
+ */
+function stateAt(row: ProposalRow, now: number): ProposalState {
+  if (row.state === 'pending') {
+    return now > Date.parse(row.expiresAt) || proposalOf(row) === null ? 'expired' : 'pending';
+  }
+  if (row.state === 'applying' && row.claimedAt !== null) {
+    return now - Date.parse(row.claimedAt) > APPLYING_MS ? 'interrupted' : 'applying';
+  }
+  return row.state;
+}
+
+function shownProposal(row: ProposalRow, now: number): StoredProposal {
+  const { id, conversationId, runId, createdAt, expiresAt, decidedAt } = row;
+  return {
+    id,
+    conversationId,
+    runId,
+    proposal: proposalOf(row),
+    state: stateAt(row, now),
+    createdAt,
+    expiresAt,
+    decidedAt,
+    outcome: ProposalOutcome.safeParse(row.outcome).data ?? null,
+  };
+}
+
+function shownMessage(row: typeof schema.chatMessage.$inferSelect): StoredMessage {
+  const { id, seq, text, createdAt, runId } = row;
+  const said = { id, seq, text, createdAt };
+  if (row.author === 'user') return { ...said, author: 'user', runId: null, refs: null };
+  const refs = MessageRefs.safeParse(row.refs).data ?? { searchRunIds: [], proposalIds: [] };
+  return { ...said, author: 'assistant', runId, refs };
+}
+
+/** SQLite's length() stops at a NUL, so the table refuses a text that holds one. */
+function fits(text: string, min: number, max: number): boolean {
+  const { length } = [...text];
+  return length >= min && length <= max && !text.includes('\0');
+}
+
+export type ChatStore = ReturnType<typeof createChatStore>;
+
+export function createChatStore(deps: {
+  readonly db: Database;
+  /** Epoch milliseconds. */
+  readonly now: () => number;
+}) {
+  const { db } = deps;
+  const conversation = schema.chatConversation;
+  const message = schema.chatMessage;
+  const proposal = schema.chatProposal;
+
+  function owns(profileId: number, conversationId: number): boolean {
+    const own = and(eq(conversation.id, conversationId), eq(conversation.profileId, profileId));
+    return db.orm.select({ id: conversation.id }).from(conversation).where(own).get() !== undefined;
+  }
+
+  function append(
+    profileId: number,
+    conversationId: number,
+    values: Pick<typeof message.$inferInsert, 'author' | 'text' | 'runId' | 'refs'>,
+  ): StoredMessage {
+    const seq = sql`(select coalesce(max(m.seq), 0) + 1 from chat_message m
+      where m.conversation_id = ${conversationId})`;
+    const createdAt = iso(deps.now());
+    return shownMessage(
+      db.orm
+        .insert(message)
+        .values({ profileId, conversationId, seq, createdAt, ...values })
+        .returning()
+        .get(),
+    );
+  }
+
+  /** Throws unless the run made every search and proposal named, in this conversation. */
+  function checkRefs(
+    profileId: number,
+    conversationId: number,
+    runId: number | null,
+    refs: MessageRefs,
+  ): void {
+    const search = schema.searchRun;
+    const searches = db.orm
+      .select({ id: search.id })
+      .from(search)
+      .where(
+        and(
+          inArray(search.id, [...refs.searchRunIds]),
+          eq(search.profileId, profileId),
+          eq(search.origin, 'chat'),
+        ),
+      )
+      .all();
+    const proposals = db.orm
+      .select({ id: proposal.id })
+      .from(proposal)
+      .where(
+        and(
+          inArray(proposal.id, [...refs.proposalIds]),
+          eq(proposal.conversationId, conversationId),
+          // One made before its run had a row names none.
+          or(isNull(proposal.runId), sql`${proposal.runId} is ${runId}`),
+        ),
+      )
+      .all();
+    if (
+      searches.length !== new Set(refs.searchRunIds).size ||
+      proposals.length !== new Set(refs.proposalIds).size
+    ) {
+      throw new Error('chat message refs: a search or proposal this run did not make');
+    }
+  }
+
+  const ownProposal = (profileId: number, id: number) =>
+    and(eq(proposal.id, id), eq(proposal.profileId, profileId));
+
+  /**
+   * Moves a row to a state it never leaves; the table's trigger refuses any other move. The time is
+   * never before the row's own times, though the clock was set back.
+   */
+  function decide(
+    id: number,
+    state: Exclude<ProposalState, 'pending' | 'applying'>,
+    now: number,
+    outcome: ProposalOutcome | null = null,
+  ): void {
+    const { createdAt, claimedAt } = proposal;
+    const decidedAt = sql`max(${iso(now)}, ${createdAt}, coalesce(${claimedAt}, ${createdAt}))`;
+    db.orm.update(proposal).set({ state, decidedAt, outcome }).where(eq(proposal.id, id)).run();
+  }
+
+  /** Inside a write: the rows as they are now, with what time or their JSON ended written. */
+  function touched(where: SQL | undefined, now: number): StoredProposal[] {
+    const rows = db.orm.select().from(proposal).where(where).orderBy(asc(proposal.id)).all();
+    return rows.map((row) => {
+      const shown = shownProposal(row, now);
+      const { state } = shown;
+      if (state !== row.state && (state === 'expired' || state === 'interrupted')) {
+        decide(row.id, state, now);
+      }
+      return shown;
+    });
+  }
+
+  return {
+    /** A new conversation of the profile's; its id is never used again. */
+    createConversation(profileId: number): number {
+      const createdAt = iso(deps.now());
+      return briefly(
+        db,
+        () =>
+          db.orm
+            .insert(conversation)
+            .values({ profileId, createdAt })
+            .returning({ id: conversation.id })
+            .get().id,
+      );
+    },
+
+    /**
+     * Deletes the conversation; its messages and proposals go with it (the tables' ON DELETE
+     * CASCADE, so in the same transaction). False when the profile has no such conversation. Its
+     * runs' records and searches stay.
+     */
+    deleteConversation(profileId: number, conversationId: number): boolean {
+      const own = and(eq(conversation.id, conversationId), eq(conversation.profileId, profileId));
+      return briefly(db, () =>
+        db.orm.delete(conversation).where(own).returning({ id: conversation.id }).all(),
+      ).some(() => true);
+    },
+
+    /** Keeps what the person typed: 1 to 8,000 characters. The only writer of a `user` row. */
+    appendUser(profileId: number, conversationId: number, text: string): Appended {
+      return briefly(db, () => {
+        if (!owns(profileId, conversationId)) return 'not_found';
+        if (!fits(text, 1, USER_TEXT_MAX)) return 'invalid_text';
+        return append(profileId, conversationId, { author: 'user', text });
+      });
+    },
+
+    /**
+     * Keeps what a run answered, at most 16,384 characters, with the ids of what it started and
+     * proposed. Ids the run did not make are the caller's bug: throws, with nothing written.
+     */
+    appendAssistant(
+      profileId: number,
+      conversationId: number,
+      reply: { readonly text: string; readonly runId: number | null; readonly refs: MessageRefs },
+    ): Appended {
+      const { text, runId } = reply;
+      const refs = MessageRefs.parse(reply.refs);
+      return briefly(db, () => {
+        if (!owns(profileId, conversationId)) return 'not_found';
+        if (!fits(text, 0, ASSISTANT_TEXT_MAX)) return 'invalid_text';
+        checkRefs(profileId, conversationId, runId, refs);
+        return append(profileId, conversationId, { author: 'assistant', text, runId, refs });
+      });
+    },
+
+    /** The conversation's messages in order; null when the profile has no such conversation. */
+    messages(profileId: number, conversationId: number): StoredMessage[] | null {
+      if (!owns(profileId, conversationId)) return null;
+      return db.orm
+        .select()
+        .from(message)
+        .where(eq(message.conversationId, conversationId))
+        .orderBy(asc(message.seq))
+        .all()
+        .map(shownMessage);
+    },
+
+    /** The person's own words in the conversation, for `ChatScope.userMessages`; null as above. */
+    userMessagesOf(profileId: number, conversationId: number): UserMessages | null {
+      if (!owns(profileId, conversationId)) return null;
+      const rows = db.orm
+        .select({ text: message.text })
+        .from(message)
+        .where(and(eq(message.conversationId, conversationId), eq(message.author, 'user')))
+        .orderBy(asc(message.seq))
+        .all();
+      return Object.freeze(rows.map((r) => r.text)) as UserMessages;
+    },
+
+    /** Where one run's tools keep what they propose, bound to its profile and conversation. */
+    proposalsFor(run: {
+      readonly profileId: number;
+      readonly conversationId: number;
+      /** Null while the run has no stored row. */
+      readonly runId: number | null;
+    }): ProposalStore {
+      const { profileId, conversationId, runId } = run;
+      return {
+        add(proposed) {
+          const kept = WatchProposal.parse(proposed);
+          if (kept.profileId !== profileId) throw new Error('a proposal for another profile');
+          return briefly(db, () => {
+            if (!owns(profileId, conversationId)) throw new Error('no such conversation');
+            const now = deps.now();
+            const mine = and(eq(proposal.profileId, profileId), eq(proposal.state, 'pending'));
+            const waiting = touched(mine, now).filter((p) => p.state === 'pending');
+            if (waiting.length >= MAX_PENDING_PROPOSALS) throw new ProposalsFull();
+            return db.orm
+              .insert(proposal)
+              .values({
+                profileId,
+                conversationId,
+                runId,
+                proposal: kept,
+                state: 'pending',
+                createdAt: iso(now),
+                expiresAt: iso(now + PROPOSAL_TTL_MS),
+              })
+              .returning({ id: proposal.id })
+              .get().id;
+          });
+        },
+      };
+    },
+
+    /**
+     * Takes a proposal to apply it. One UPDATE both decides and marks it `applying`, so of two
+     * confirmations one gets it; the other, and every later one, is told what the proposal is.
+     */
+    claim(profileId: number, id: number, now = deps.now()): Claim {
+      return briefly(db, () => {
+        const own = ownProposal(profileId, id);
+        const [was] = touched(own, now);
+        if (was === undefined) return { claimed: false, state: 'not_found' };
+        const got = db.orm
+          .update(proposal)
+          .set({ state: 'applying', claimedAt: sql`max(${iso(now)}, ${proposal.createdAt})` })
+          .where(and(own, eq(proposal.state, 'pending'), gte(proposal.expiresAt, iso(now))))
+          .returning()
+          .get();
+        if (got !== undefined && was.proposal !== null) {
+          return { claimed: true, proposal: was.proposal };
+        }
+        if (was.state === 'pending') throw new Error('a pending proposal was not claimed');
+        return { claimed: false, state: was.state };
+      });
+    },
+
+    /**
+     * Records how a claimed proposal ended, and answers what it now is. Anything but `applied` or
+     * `refused` means nothing was recorded: `interrupted` when that took more than 2 minutes.
+     */
+    finish(profileId: number, id: number, applied: Applied): ProposalState | 'not_found' {
+      const state = applied.ok ? 'applied' : 'refused';
+      const outcome = applied.ok
+        ? { watchId: applied.watch.id, targetPriceStored: applied.targetPriceStored }
+        : { refusalCode: applied.refusal.code };
+      return briefly(db, () => {
+        const now = deps.now();
+        const [was] = touched(ownProposal(profileId, id), now);
+        if (was?.state !== 'applying') return was?.state ?? 'not_found';
+        decide(id, state, now, outcome);
+        return state;
+      });
+    },
+
+    /** The person said no. Answers what the proposal now is: only a pending one is dismissed. */
+    dismiss(profileId: number, id: number): Exclude<ProposalState, 'pending'> | 'not_found' {
+      return briefly(db, () => {
+        const now = deps.now();
+        const [was] = touched(ownProposal(profileId, id), now);
+        if (was === undefined) return 'not_found';
+        if (was.state !== 'pending') return was.state;
+        decide(id, 'dismissed', now);
+        return 'dismissed';
+      });
+    },
+
+    proposal(profileId: number, id: number): StoredProposal | null {
+      const row = db.orm.select().from(proposal).where(ownProposal(profileId, id)).get();
+      return row === undefined ? null : shownProposal(row, deps.now());
+    },
+
+    /** The conversation's proposals, oldest first; null when the profile has no such conversation. */
+    proposalsOf(profileId: number, conversationId: number): StoredProposal[] | null {
+      if (!owns(profileId, conversationId)) return null;
+      const now = deps.now();
+      return db.orm
+        .select()
+        .from(proposal)
+        .where(eq(proposal.conversationId, conversationId))
+        .orderBy(asc(proposal.id))
+        .all()
+        .map((row) => shownProposal(row, now));
+    },
+  };
+}

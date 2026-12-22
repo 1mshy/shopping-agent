@@ -6,6 +6,7 @@ import type { Timers } from '../scheduler/time.ts';
 import type { SearchService } from '../search/types.ts';
 import type { UserMarketSetting, WatchService } from '../watches/service.ts';
 import type { ProposalStore } from './proposals.ts';
+import type { UserMessages } from './store.ts';
 import type { StoredReads } from './stored.ts';
 
 export interface ChatScope {
@@ -15,9 +16,10 @@ export interface ChatScope {
   /**
    * Every message the person wrote in this conversation, as typed. Never model text, a tool result
    * or page text: an amount in one of these is what lets a target be proposed (amount.ts), and a
-   * host name in one is what lets a query hold it (query.ts).
+   * host name in one is what lets a query hold it (query.ts). Its type is made only by the chat
+   * store's `userMessagesOf`, from the rows the person wrote.
    */
-  readonly userMessages: readonly string[];
+  readonly userMessages: UserMessages;
   /** Epoch milliseconds. */
   readonly now: () => number;
   /** The run's signal: once it fires no tool starts a search or makes a proposal. */
