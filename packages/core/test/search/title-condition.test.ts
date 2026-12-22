@@ -30,7 +30,15 @@ describe('titleConditionOf: the words (T1, T2)', () => {
   });
 
   it('reads whole words only, in any script', () => {
-    for (const title of ['Unused', 'Reused', 'Usedom', 'Refurbishedly', 'used2', 'éused', 'usedé']) {
+    for (const title of [
+      'Unused',
+      'Reused',
+      'Usedom',
+      'Refurbishedly',
+      'used2',
+      'éused',
+      'usedé',
+    ]) {
       expect(read(`${title} ${NAME}`), title).toBeNull();
     }
     expect(read('Openboxes Acme')).toBeNull();
@@ -45,7 +53,13 @@ describe('titleConditionOf: the words (T1, T2)', () => {
   });
 
   it('wants the words of a phrase side by side', () => {
-    for (const title of ['Open, Box', 'Open - Box', 'Open the Box', 'Box Open', 'For Spare Parts']) {
+    for (const title of [
+      'Open, Box',
+      'Open - Box',
+      'Open the Box',
+      'Box Open',
+      'For Spare Parts',
+    ]) {
       expect(read(`Acme ${title}`), title).toBeNull();
     }
   });
@@ -136,11 +150,24 @@ describe('titleConditionOf: cost', () => {
     const MB = 1_000_000;
     const fill = (s: string) => s.repeat(Math.ceil(MB / s.length));
     const took: Record<string, number> = {};
-    for (const s of ['a', ' ', '-', 'not ', 'not-', 'open ', 'open-', 'used-a ', 'un-', 'é', '<', '𝐮']) {
+    for (const s of [
+      'a',
+      ' ',
+      '-',
+      'not ',
+      'not-',
+      'open ',
+      'open-',
+      'used-a ',
+      'un-',
+      'é',
+      '<',
+      '𝐮',
+    ]) {
       const title = `${fill(s)}; refurbished`;
-      const t0 = performance.now();
+      const t0 = Date.now();
       expect(titleConditionOf(title, NAME), s).toBe('refurbished');
-      took[s] = Math.round(performance.now() - t0);
+      took[s] = Date.now() - t0;
     }
     const asked = fill('used ');
     expect(titleConditionOf('Used Acme', asked)).toBeNull();

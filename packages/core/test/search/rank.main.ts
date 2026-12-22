@@ -21,7 +21,13 @@ import {
   type TrustTier,
   UNKNOWN_CURRENCY,
 } from '@agentic-dasher/shared';
-import { isAmount, isId, isMarket, minorUnitCurrency, timestampMs } from '../../src/prices/common.ts';
+import {
+  isAmount,
+  isId,
+  isMarket,
+  minorUnitCurrency,
+  timestampMs,
+} from '../../src/prices/common.ts';
 import type { PeerPrice } from '../../src/prices/verdict.ts';
 import { judgeOutliers, type OutlierOffer, type SearchOutlier } from '../../src/search/outlier.ts';
 
