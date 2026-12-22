@@ -158,6 +158,8 @@ const CODE_LIKE_WORDS = new Set(['2d', '3d', '4d', '3g', '4g', '5g', '3ddrucker'
 /** Form factors written like a model code: "SN850X M.2 SSD" names one model, not two. */
 const FORM_FACTORS = new Set(['m.2']);
 
+export const isFormFactor = (t: Token): boolean => FORM_FACTORS.has(t.key);
+
 function measureOf(value: string, unit: string): Measure | undefined {
   const u = UNITS.get(unit);
   if (u === undefined) return undefined;

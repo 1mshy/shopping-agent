@@ -20,40 +20,53 @@ export function normaliseBrand(raw: string | null | undefined): string {
   return typeof raw === 'string' ? compactKey(brandText(raw)) : '';
 }
 
+/** Known names used in brand fields, independent of the product's title or part number. */
+function fullName(raw: string): string {
+  const key = normaliseBrand(raw);
+  if (key === 'bambulabs') return 'bambulab';
+  if (key === 'keurigk') return 'keurig';
+  return key;
+}
+
 /**
- * Other names of a brand, by compact form: names used in brand fields, independent of the
- * product's title or part number, and a brand's own short names. Only names read on real listings
- * are here ("WD" and "WD_BLACK" for Western Digital: gold dev rows and live titles, P2-M1).
+ * A brand's own short names, by compact form. Only names read on real listings are here ("WD" and
+ * "WD_BLACK" for Western Digital: gold dev rows and live titles, P2-M1).
  */
-const BRAND_ALIASES: ReadonlyMap<string, string> = new Map([
-  ['bambulabs', 'bambulab'],
-  ['keurigk', 'keurig'],
+const SHORT_NAMES: ReadonlyMap<string, string> = new Map([
   ['wd', 'westerndigital'],
   ['wdblack', 'westerndigital'],
 ]);
 
 function brandKey(raw: string): string {
-  const key = normaliseBrand(raw);
-  return BRAND_ALIASES.get(key) ?? key;
+  const key = fullName(raw);
+  return SHORT_NAMES.get(key) ?? key;
 }
 
-/** Every compact form a brand is known under: its main name and its aliases. */
+/** Every compact form a brand is known under: its full name and its short ones. */
 export function brandForms(raw: string): readonly string[] {
   const key = brandKey(raw);
-  return [key, ...[...BRAND_ALIASES].filter(([, main]) => main === key).map(([alias]) => alias)];
+  return [key, ...[...SHORT_NAMES].filter(([, full]) => full === key).map(([short]) => short)];
 }
 
-/** Compare complete names, allowing store tags such as "Laifen - US" and "beta-anker-de". */
-export function brandFieldMatches(askedBrand: string, listingBrand: string | null): boolean {
+/**
+ * Compare complete names, allowing store tags such as "Laifen - US" and "beta-anker-de".
+ * `asWritten`: a short name does not stand for the full one.
+ */
+export function brandFieldMatches(
+  askedBrand: string,
+  listingBrand: string | null,
+  asWritten = false,
+): boolean {
   if (listingBrand === null) return false;
-  const asked = brandKey(askedBrand);
+  const nameOf = asWritten ? fullName : brandKey;
+  const asked = nameOf(askedBrand);
   if (asked === '') return false;
-  if (asked === brandKey(listingBrand)) return true;
+  if (asked === nameOf(listingBrand)) return true;
   const undecorated = brandText(listingBrand)
     .trim()
     .replace(/^beta[\s_-]+/iu, '')
     .replace(/[\s_-]+(?:us|usa|ca|de|uk|canada|germany)$/iu, '');
-  return asked === brandKey(undecorated);
+  return asked === nameOf(undecorated);
 }
 
 export interface Tier1Input {

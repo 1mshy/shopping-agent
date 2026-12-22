@@ -225,6 +225,24 @@ describe('what stands behind a model code stated in full', () => {
       'exact',
     ],
     [
+      'a title that opens with "M.2" names no other brand',
+      ask('Acme NV9000 SSD', { brand: 'Acme' }),
+      item('M.2 NVMe SSD NV9000'),
+      'exact',
+    ],
+    [
+      'beside "M.2" a longer code does not confirm',
+      ask('Acme NV900'),
+      item('Acme SSD M.2, NV900T'),
+      'unknown',
+    ],
+    [
+      'nor when "M.2" stands in the asked name',
+      ask('Acme NV900 M.2 SSD'),
+      item('SSD Acme, NV900T'),
+      'unknown',
+    ],
+    [
       '"M2" without the point can be a model',
       ask('Acme Book M4'),
       item('Acme Book M2'),

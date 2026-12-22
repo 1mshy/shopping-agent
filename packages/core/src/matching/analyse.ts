@@ -303,28 +303,42 @@ export function endingPart(segment: string, allowed: ReadonlySet<string>): strin
 
 /**
  * True when the brand's words appear in the tokens (joined forms count: "bambulab"), or another
- * name of the brand does ("WD" for Western Digital).
+ * name of the brand does ("WD" for Western Digital), unless the name has to stand as written.
  */
-export function brandInTokens(brand: readonly string[], forms: ReadonlySet<string>): boolean {
+export function brandInTokens(
+  brand: readonly string[],
+  forms: ReadonlySet<string>,
+  asWritten = false,
+): boolean {
   if (brand.length === 0) return false;
   if (brand.every((b) => forms.has(b))) return true;
+  if (asWritten) return forms.has(brand.join(''));
   return brandForms(brand.join('')).some((name) => forms.has(name));
 }
 
-/** Use a stated brand before inferring it from the title. */
-export function brandConfirmed(a: AskedView, l: ListingView): boolean {
-  if (l.brandField !== null && compactKey(l.brandField).length >= 2) {
-    if (brandFieldMatches(a.brandText, l.brandField)) return true;
+/** The brand field, when it says anything (one character is no brand). */
+export function statedBrand(l: ListingView): string | null {
+  return l.brandField !== null && compactKey(l.brandField).length >= 2 ? l.brandField : null;
+}
+
+/**
+ * Use a stated brand before inferring it from the title. `asWritten`: by the brand's name as the
+ * asked side writes it, not by a short name that stands for it.
+ */
+export function brandConfirmed(a: AskedView, l: ListingView, asWritten = false): boolean {
+  const field = statedBrand(l);
+  if (field !== null) {
+    if (brandFieldMatches(a.brandText, field, asWritten)) return true;
     if (!a.brandKnown) {
       // With a name-only watch, the inferred first word can be just part of a brand ("Bambu Lab").
       let prefix = '';
       for (const token of a.tokens) {
         if (token.kind !== 'word') break;
         prefix += token.key;
-        if (brandFieldMatches(prefix, l.brandField)) return true;
+        if (brandFieldMatches(prefix, field, asWritten)) return true;
       }
     }
     return false;
   }
-  return brandInTokens(a.brand, l.ownForms);
+  return brandInTokens(a.brand, l.ownForms, asWritten);
 }

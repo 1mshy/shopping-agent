@@ -24,6 +24,39 @@ describe('category words in the asked name do not decide', () => {
   });
 });
 
+describe('the older drive asked, the newer one listed (SN850 against SN850X)', () => {
+  const older = (name: string, brand: string | null = 'Western Digital') =>
+    drive(name, { brand, model: 'SN850' });
+  const verdict = (name: string, title: string, brand: string | null = null) =>
+    matchListing({ asked: older(name), listing: listing(title, { brand }) }).relation;
+
+  it.each([
+    ['Western Digital SN850 2TB', 'WD_BLACK SN850X 2TB', 'unknown'],
+    ['Western Digital SN850 2TB', 'WD_BLACK 2TB SN850X', 'unknown'],
+    ['WD_BLACK SN850 2 TB', 'WD_BLACK SN850X 2TB', 'other_model'],
+    ['WD_BLACK SN850 2 TB', 'WD_BLACK 2TB SN850X', 'unknown'],
+  ])('"%s" against "%s" is not exact', (name, title, relation) => {
+    expect(verdict(name, title)).toBe(relation);
+  });
+
+  it('OPEN, a wrong exact: a longer code beside the brand written out still confirms', () => {
+    expect(verdict('Western Digital SN850 2TB', 'Western Digital 2TB SN850X')).toBe('exact');
+  });
+
+  // matcher-t12.4 read "WD" as another brand here, so none of these was exact before the short
+  // name was the brand's own.
+  it.each(['WD', 'WD_BLACK', 'Western Digital (WD)'])(
+    'a brand field "%s" does not make the newer drive exact',
+    (brand) => {
+      for (const name of ['Western Digital SN850 2TB', 'WD_BLACK SN850 2 TB']) {
+        for (const title of ['WD_BLACK 2TB SN850X', 'Western Digital 2TB SN850X', '2TB SN850X']) {
+          expect(verdict(name, title, brand), `${name} | ${title}`).not.toBe('exact');
+        }
+      }
+    },
+  );
+});
+
 describe('known results, pinned so that a change to them is seen', () => {
   it('sn850x-2tb-s20: an SN850P under the field "WD_BLACK" is a variant (gold: other_model)', () => {
     const title =

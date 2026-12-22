@@ -11,6 +11,7 @@ import {
   type Designator,
   endingPart,
   type ListingView,
+  statedBrand,
   withTails,
 } from './analyse.ts';
 import {
@@ -24,7 +25,7 @@ import {
   mpnParts,
 } from './codes.ts';
 import { compareMeasures, type MeasureVerdict } from './measures.ts';
-import { prepare, type Token, tokenForms, tokenise } from './text.ts';
+import { isFormFactor, prepare, type Token, tokenForms, tokenise } from './text.ts';
 import type { MatchAsked, MatchListing } from './types.ts';
 import {
   BUNDLE_RE,
@@ -256,11 +257,23 @@ function isPartNumber(a: AskedView, t: Token): boolean {
  * The listing names an asked model code only without its last letters ("SN850" for "SN850X"): some
  * stores shorten a code so, but it is as often another model, so it does not confirm the asked one.
  */
-function codeShorter(a: AskedView, l: ListingView, mpn: readonly Token[]): boolean {
-  const stated = [...l.own, ...mpn].flatMap(tokenForms);
+function codeShorter(a: AskedView, stated: readonly string[]): boolean {
   return a.codes
     .filter(isModelCode)
     .some((c) => !stated.some((f) => ['same', 'narrower'].includes(compareCodes(c, f))));
+}
+
+/**
+ * The row is here on a lenient reading, and the listing's code is not the asked one letter for
+ * letter ("SN850X" for "SN850"). The lenient readings: a brand known only by a short name ("WD") or
+ * by a field made of asked words, and "M.2" read as no model. Each is right for the asked model;
+ * beside a longer code it would let another model of the brand through as `exact`.
+ */
+function looselyNamed(a: AskedView, l: ListingView, stated: readonly string[]): boolean {
+  const looseBrand =
+    !brandConfirmed(a, l, true) && (brandConfirmed(a, l) || statedBrand(l) !== null);
+  const lenient = looseBrand || [...a.tokens, ...l.own].some(isFormFactor);
+  return lenient && a.codes.filter(isModelCode).some((c) => !stated.includes(c));
 }
 
 /**
@@ -602,6 +615,7 @@ function urlFinding(a: AskedView, url: string | null): Finding | null {
 function leadingWord(l: ListingView): Token | null {
   for (const t of l.name) {
     if (FILLER.has(t.key) || GENERIC.has(t.key) || BUNDLE_RE.test(t.key)) continue;
+    if (isFormFactor(t)) return null;
     if (t.kind === 'number' || t.kind === 'measure' || t.kind === 'feature') continue;
     return t.kind === 'word' && t.key.length > 1 ? t : null;
   }
@@ -626,8 +640,8 @@ function fieldIsAsked(a: AskedView, field: string): boolean {
 /** Another brand: the listing opens with a name the asked side does not have, and never names the asked brand. */
 function otherBrand(a: AskedView, l: ListingView, brandOk: boolean): boolean {
   if (brandOk || a.brand.length === 0) return false;
-  const field = l.brandField;
-  if (field !== null && compactKey(field).length >= 2 && !fieldIsAsked(a, field)) return true;
+  const field = statedBrand(l);
+  if (field !== null && !fieldIsAsked(a, field)) return true;
   const lead = leadingWord(l);
   return lead !== null && !a.words.has(lead.key) && !l.ownForms.has(a.brand.join(''));
 }
@@ -736,8 +750,12 @@ function decideRules(
   }
   const variant = first([support, ...variantFindings(a, l), packFinding(a, l, asked)]);
   if (variant) return done(variant);
-  if (codeShorter(a, l, mpnTokens)) {
+  const stated = [...l.own, ...mpnTokens].flatMap(tokenForms);
+  if (codeShorter(a, stated)) {
     return done({ relation: 'unknown', attrs: [], rule: 'code_shorter' });
+  }
+  if (looselyNamed(a, l, stated)) {
+    return done({ relation: 'unknown', attrs: [], rule: 'loosely_named' });
   }
   if (listingCombo(l) === null) return done({ relation: 'unknown', attrs: [], rule: 'combo_open' });
   if (measures.verdict.kind === 'incomparable') {
