@@ -426,7 +426,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         };
       }
       const createdAt = iso(now());
-      const origin = request.origin ?? 'user';
+      const { origin } = request;
       let id: number;
       try {
         id = saveRun(db, {

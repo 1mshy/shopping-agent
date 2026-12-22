@@ -128,7 +128,10 @@ export interface SearchRunResponse {
   readonly endedAt: Timestamp | null;
   readonly cancelRequestedAt: Timestamp | null;
   readonly refines: number | null;
-  /** Who started it: the person, or a chat's assistant, whose query `input` then is. */
+  /**
+   * Who started it: the person, or a chat's assistant, whose query `input` then is. A refined run
+   * has the origin of the run it refines.
+   */
   readonly origin: SearchOrigin;
 }
 
@@ -140,8 +143,8 @@ export interface SearchListItem {
   readonly createdAt: Timestamp | null;
   readonly endedAt: Timestamp | null;
   readonly headline: { readonly price: Money; readonly host: string } | null;
-  /** Always sent since migration 0015; optional so that a reader's older fixtures still fit. */
-  readonly origin?: SearchOrigin;
+  /** Who started it, as `SearchRunResponse` has it. */
+  readonly origin: SearchOrigin;
 }
 
 export interface SearchListPage {

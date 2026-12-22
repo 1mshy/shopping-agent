@@ -221,8 +221,11 @@ export interface StartRequest {
   readonly intent?: SearchIntent;
   /** The run this one refines, kept in `budget_json` as `refines`. */
   readonly refines?: number;
-  /** Who starts it (P2-8b1): the person when absent, or a chat's assistant. */
-  readonly origin?: SearchOrigin;
+  /**
+   * Who starts it (P2-8b1): the person, or a chat's assistant. A refine passes the origin of the
+   * search it refines. Always stated, so that no caller leaves it to a default.
+   */
+  readonly origin: SearchOrigin;
 }
 
 /**

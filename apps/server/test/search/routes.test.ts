@@ -7,6 +7,7 @@ import { openDatabase, schema } from '@agentic-dasher/db';
 import {
   type SearchIntent,
   type SearchListPage,
+  type SearchOrigin,
   type SearchRunResponse,
   StartSearchResponse,
 } from '@agentic-dasher/shared';
@@ -190,7 +191,15 @@ describe('the search routes (S§5.6, S§5.12)', () => {
         error: { code: 'invalid_input', message: 'Enter one product name, link or barcode.' },
       });
     }
-    for (const body of ['{', { input: 'x', profileId: 2 }, { input: 7 }, {}]) {
+    for (const body of [
+      '{',
+      { input: 'x', profileId: 2 },
+      // Who started it is the route's to say.
+      { input: 'x', origin: 'chat' },
+      { input: 'x', origin: 'user' },
+      { input: 7 },
+      {},
+    ]) {
       const res = await post('/search', body);
       expect(res.status, JSON.stringify(body)).toBe(400);
       expect(await res.json()).toMatchObject({ error: { code: 'invalid' } });
@@ -425,7 +434,7 @@ describe('the search routes (S§5.6, S§5.12)', () => {
       default: 'show_all_grouped',
     };
 
-    function stored(clarify: unknown, profileId = 1): number {
+    function stored(clarify: unknown, profileId = 1, startedBy: SearchOrigin = 'user'): number {
       return w.db.orm
         .insert(schema.searchRun)
         .values({
@@ -457,10 +466,26 @@ describe('the search routes (S§5.6, S§5.12)', () => {
           createdAt: w.clock.iso,
           endedAt: w.clock.iso,
           cancelRequestedAt: null,
+          origin: startedBy,
         })
         .returning({ id: schema.searchRun.id })
         .get().id;
     }
+
+    it('is whose the search it refines is: a chat’s stays a chat’s', async () => {
+      w = new World();
+      const { post } = setup();
+      const pick = { attribute: 'Storage', value: '256 GB' };
+      for (const startedBy of ['chat', 'user'] as const) {
+        const refined = stored(chip, 1, startedBy);
+        const id = await started(await post(`/search/${refined}/refine`, pick));
+        expect(w.run(id)?.origin).toBe(startedBy);
+        await w.finish(id);
+        expect(w.run(id)?.origin).toBe(startedBy);
+      }
+      const asked = await post(`/search/${stored(chip)}/refine`, { ...pick, origin: 'chat' });
+      expect(asked.status).toBe(400);
+    });
 
     it('starts a new run on the stored intent plus the picked must-have, with no model call, linked', async () => {
       w = new World();

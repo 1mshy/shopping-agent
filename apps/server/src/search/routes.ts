@@ -192,7 +192,10 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
     .post('/search', async (c) => {
       const body = await parse(c, StartSearchBody);
       if (body === null) return refuse(c, 'invalid');
-      return answer(c, search.start({ input: body.input, profileId: profileOf(c) }));
+      return answer(
+        c,
+        search.start({ input: body.input, profileId: profileOf(c), origin: 'user' }),
+      );
     })
     .get('/search', (c) => {
       const query = SearchListQuery.safeParse(c.req.query());
@@ -243,7 +246,14 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
       const profileId = profileOf(c);
       return answer(
         c,
-        search.start({ input: view.input, profileId, intent: intent.data, refines: own.id }),
+        search.start({
+          input: view.input,
+          profileId,
+          intent: intent.data,
+          refines: own.id,
+          // Its `input` is still the words of whoever started the search it refines.
+          origin: view.origin,
+        }),
       );
     })
     .get('/search/:id/events', (c) => {
