@@ -310,8 +310,8 @@ export function createChatStore(deps: {
     ): 'deleted' | 'not_found' | 'applying' {
       return briefly(db, () => {
         if (!owns(profileId, conversationId)) return 'not_found';
-        const held = touched(eq(proposal.conversationId, conversationId), deps.now());
-        if (held.some((p) => p.state === 'applying')) return 'applying';
+        const all = touched(eq(proposal.conversationId, conversationId), deps.now());
+        if (all.some((p) => p.state === 'applying')) return 'applying';
         db.orm.delete(conversation).where(eq(conversation.id, conversationId)).run();
         return 'deleted';
       });
@@ -433,6 +433,9 @@ export function createChatStore(deps: {
       if (claim.claimed) held.add(id);
       return claim;
     },
+
+    /** Whether this process is applying the proposal: it claimed it, and has not let go of it. */
+    holds: (id: number): boolean => held.has(id),
 
     /**
      * Lets go of a claim whose outcome will not be recorded: what the clock says then decides, as

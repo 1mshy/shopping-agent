@@ -2,7 +2,7 @@
 // write. A model's request is not a person's decision: one reply can hold forty calls, and results
 // carry titles stores wrote. So the tools check a request and propose it, a person confirms it on
 // screen, and only then does apply.ts write it. The checks both sides make are here.
-import { normaliseWatchInput } from '@agentic-dasher/core';
+import { checkWatchRules, normaliseWatchInput } from '@agentic-dasher/core';
 import {
   DropBasisPoints,
   Id,
@@ -43,21 +43,24 @@ export const WatchProposal = z.discriminatedUnion('kind', [
       dropBasisPoints: DropBasisPoints.nullable(),
       restock: z.boolean(),
       /**
-       * The listings it tracked, by id. Absent in a proposal stored before this was recorded, which
-       * is then not compared on it.
+       * The listings it tracked, by id: compared when a target price is set (`changedSince`). Absent
+       * in a proposal stored before this was recorded, which is then not compared on it.
        */
       listingIds: z.array(Id).optional(),
     }),
   }),
 ]);
 export type WatchProposal = z.infer<typeof WatchProposal>;
-export type WatchBefore = Extract<WatchProposal, { kind: 'update_watch' }>['before'];
+export type WatchUpdate = Extract<WatchProposal, { kind: 'update_watch' }>;
+export type WatchBefore = WatchUpdate['before'];
+/** What a watch holds that a proposal can change or its card shows. */
+export type WatchHeld = Omit<WatchBefore, 'listingIds'>;
 
 /**
- * What a proposed update can change or its card shows, and which listings the change would be
- * about. No price a check reads is in it. The listings change when a person edits them (another
- * variant, an exclusion) and also when a lookup links one or a check finds that a discovered one is
- * another product: a target price would then be compared with other listings than the person saw.
+ * What a proposed update can change or its card shows, and the listings the watch tracks. No price a
+ * check reads is in it, and no check changes which listings those are: a person does (another
+ * variant, an exclusion), and so does a lookup that runs again (it links one, or demotes one it
+ * linked before).
  */
 export function heldBy({ watch: { status, rules }, listings }: WatchDetail) {
   const { targetPrice, dropBasisPoints, restock } = rules;
@@ -67,22 +70,54 @@ export function heldBy({ watch: { status, rules }, listings }: WatchDetail) {
     targetPrice,
     dropBasisPoints,
     restock,
-    listingIds: tracked.sort((a, b) => a - b),
+    listingIds: tracked,
   } satisfies WatchBefore;
 }
 
-/** Whether the watch holds other values, or tracks other listings, than when it was proposed. */
-export function changedSince(before: WatchBefore, watch: WatchDetail): boolean {
-  const now = heldBy(watch);
+function sameHeld(a: WatchHeld, b: WatchHeld): boolean {
   return (
-    now.paused !== before.paused ||
-    now.targetPrice?.amountMinor !== before.targetPrice?.amountMinor ||
-    now.targetPrice?.currency !== before.targetPrice?.currency ||
-    now.dropBasisPoints !== before.dropBasisPoints ||
-    now.restock !== before.restock ||
-    (before.listingIds !== undefined && now.listingIds.join() !== before.listingIds.join())
+    a.paused === b.paused &&
+    a.targetPrice?.amountMinor === b.targetPrice?.amountMinor &&
+    a.targetPrice?.currency === b.targetPrice?.currency &&
+    a.dropBasisPoints === b.dropBasisPoints &&
+    a.restock === b.restock
   );
 }
+
+/**
+ * Whether the watch changed since the update was proposed: it holds other values or, for a proposal
+ * that sets a target price, a listing it tracked then is no longer tracked. One added since is no
+ * change: the target applies to it as any target on the watch does.
+ */
+export function changedSince({ before, targetPrice }: WatchUpdate, watch: WatchDetail): boolean {
+  const now = heldBy(watch);
+  const lost = before.listingIds?.some((id) => !now.listingIds.includes(id)) ?? false;
+  return !sameHeld(now, before) || (targetPrice.change === 'set' && lost);
+}
+
+/**
+ * What a watch asked to hold these would hold: with no rule left, the service's default drop. Rules
+ * the service would refuse are answered as they are; confirming answers its refusal.
+ */
+export function asStored(asked: WatchHeld): WatchHeld {
+  const { paused, targetPrice, dropBasisPoints, restock } = asked;
+  const rules = { targetPrice, dropBasisPoints, restock };
+  const checked = checkWatchRules({ ...rules, cooldownSeconds: null });
+  if (!checked.ok) return { paused, ...rules };
+  const { cooldownSeconds: _, ...kept } = checked.rules;
+  return { paused, ...kept };
+}
+
+/** What the watch would hold once the update is applied to what it held. */
+export function wouldHold({ before, paused, targetPrice: target }: WatchUpdate): WatchHeld {
+  const { listingIds: _, ...held } = before;
+  const targetPrice =
+    target.change === 'set' ? target.price : target.change === 'clear' ? null : held.targetPrice;
+  return asStored({ ...held, paused: paused ?? held.paused, targetPrice });
+}
+
+/** Whether the update asks for something the watch did not hold already. */
+export const changesWatch = (p: WatchUpdate): boolean => !sameHeld(wouldHold(p), p.before);
 
 /** The profile has as many proposals waiting for the person as it may (store.ts); none was kept. */
 export class ProposalsFull extends Error {
@@ -131,6 +166,10 @@ export function watchable(own: OwnListing | null): OwnListing {
   return own;
 }
 
+/** The profile's watch at an address, whatever it tracks: the one `create` answers with there. */
+export const watchAt = (watches: ChatWatches, profileId: number, url: string) =>
+  watches.list(profileId).find((w) => w.kind === 'product' && w.input === url);
+
 /**
  * The profile's watch at the listing's address, when it tracks the listing; null when there is no
  * watch there. Refused when the watch there does not track it (the person switched its variant, or
@@ -142,7 +181,7 @@ export function watchOf(
   profileId: number,
   { id, url }: StoredListing,
 ): WatchDetail | null {
-  const there = watches.list(profileId).find((w) => w.kind === 'product' && w.input === url);
+  const there = watchAt(watches, profileId, url);
   if (there === undefined) return null;
   const detail = watches.get(profileId, there.id);
   const tracked = detail.listings.filter((l) => l.role === 'tracked');

@@ -15,7 +15,8 @@
 // between the two. The outcome is then recorded: that is tried again while the database is busy, the
 // claim and the apply never are. When the route cannot say what happened (the apply threw something
 // that is no refusal, or its outcome could not be recorded) it records nothing and says so,
-// `outcome_unknown`; the row becomes `interrupted` by the store's 2-minute rule.
+// `outcome_unknown`, then and to whoever asks again; the row becomes `interrupted` by the store's
+// 2-minute rule.
 import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { type Database, DEFAULT_PROFILE_ID } from '@agentic-dasher/db';
 import {
@@ -35,7 +36,7 @@ import type { WatchProposal } from './proposals.ts';
 import type { ApplyServices } from './scope.ts';
 import type { ChatStore, StoredProposal } from './store.ts';
 import { storedReads } from './stored.ts';
-import { MAYBE_MADE, saidOf } from './words.ts';
+import { answerOf, MAYBE_MADE } from './words.ts';
 
 /**
  * How long after the claim the apply's signal fires: well inside the store's 2 minutes. What it
@@ -85,9 +86,7 @@ export function createChatRoutes(deps: ChatRoutesDeps) {
   const idOf = (c: Context) => EventCursor.safeParse(c.req.param('id')).data ?? 0;
 
   const answer = (c: Context, p: StoredProposal | null) =>
-    p === null
-      ? refuse(c, 'not_found')
-      : c.json({ ...saidOf(p), result: p.state } satisfies ChatProposalAnswer);
+    p === null ? refuse(c, 'not_found') : c.json(answerOf(p, chat.holds(p.id)));
 
   /** Runs `fn`; a store that could not get the database's lock did nothing, and answers 503. */
   function orBusy<T>(c: Context, fn: () => T) {
@@ -142,7 +141,9 @@ export function createChatRoutes(deps: ChatRoutesDeps) {
       orBusy(c, () => {
         const p = chat.proposal(profileOf(c), idOf(c));
         if (p === null) return refuse(c, 'not_found');
-        return c.json(cardOf({ db, stored, watches }, p) satisfies ChatProposalCard);
+        return c.json(
+          cardOf({ db, stored, watches }, p, chat.holds(p.id)) satisfies ChatProposalCard,
+        );
       }),
     )
     .post('/chat/proposals/:id/confirm', async (c) => {

@@ -45,8 +45,9 @@ const said = {
 };
 
 /**
- * What the proposal now is. `applying`: another confirmation is making the change. `interrupted`
- * and `outcome_unknown`: the change may or may not have been made; it is never tried again.
+ * What the proposal now is. `applying`: another confirmation is making the change now. `interrupted`
+ * and `outcome_unknown`: the change may or may not have been made; it is never tried again. The
+ * second is also the answer while the row still says `applying` and the server is not making it.
  */
 export const ChatProposalAnswer = z.strictObject({
   ...said,
@@ -75,21 +76,44 @@ export type ChatCardListing = z.infer<typeof CardListing>;
 
 export const ChatProposalCard = z.strictObject({
   ...said,
+  /**
+   * As stored. An `applying` that the server is not making any more reads `interrupted` within
+   * minutes; `message` already says that it may have been made.
+   */
   state: z.enum(CHAT_PROPOSAL_STATES),
   createdAt: Timestamp,
   expiresAt: Timestamp,
   decidedAt: Timestamp.nullable(),
   /** Pending, and a confirmation now would be refused: the watch was changed since. */
   stale: z.boolean(),
-  /** What would be stored, beside the rows as they are now; null when it is no longer readable. */
+  /** What would be stored, beside the rows as they are now; null when that is no longer readable. */
   change: z
     .discriminatedUnion('kind', [
       z.strictObject({
         kind: z.literal('create_watch'),
-        wouldStore: Held,
+        /** The target price suggested, null for none; stored only when `wouldStore` has it. */
+        targetPrice: Money.nullable(),
+        /**
+         * What the watch would hold once this is confirmed now: a watch that already follows the
+         * listing at its address stays as it is. Null when confirming would be refused for the
+         * listing or for the watch there.
+         */
+        wouldStore: Held.nullable(),
         /** Null when it is no longer a listing of this person's searches or watches. */
         listing: CardListing.nullable(),
-        /** The person's watches that track the listing now. */
+        /**
+         * The person's watch already at the listing's address, null when there is none: confirming
+         * then makes no second one. `tracksListing`: false when it follows another listing there,
+         * or has not looked its own up yet.
+         */
+        watchThere: z
+          .strictObject({
+            watchId: Id,
+            status: z.enum(['active', 'paused', 'archived']),
+            tracksListing: z.boolean(),
+          })
+          .nullable(),
+        /** The person's watches that track the listing now, one on a name included. */
         followedBy: z.array(Id),
       }),
       z.strictObject({
