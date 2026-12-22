@@ -197,6 +197,15 @@ const dotComStore = (i: number, at = i) => ({
   ],
 });
 
+// The shapes of the answers measured on 2026-12-22, with invented tokens and video ids: Brave's web
+// results carried a redirect path and no host (SearXNG issue 6967), its videos a real link.
+const cloaked = (token: string) => hit(`http:///go/v1/${token}`, P1S, '', 'brave');
+const video = (id: string) => hit(`https://www.youtube.com/watch?v=${id}`, P1S, '', 'brave');
+const STAPLES = 'https://www.staples.ca/products/3135031-en-logitech-mx-master-3s';
+const linkRule = spec(
+  'S§5.3 URL candidate filter ("A link whose host, as a URL parser reads it, is a single label is not a link")',
+);
+
 export const pickCases: readonly CandidateFilterCase[] = [
   pick(
     'p1s-search-two-per-store-country-first',
@@ -746,6 +755,160 @@ export const pickCases: readonly CandidateFilterCase[] = [
       divergence:
         'The predecessor kept a link with login details (and grouped it under the host "user:pw@shop.example"). The watch-intake normalisation refuses login details, so the hit is dropped.',
     },
+  ),
+  pick(
+    'a-link-with-no-host',
+    'A redirect path with no host (http:///go/v1/…) is not a link: parsed, its first path word reads as the host',
+    { hits: [cloaked('AbZa8LIgK1Rq')], query: P1S, market: CANADA },
+    { stores: [], dropped: [{ hit: 0, reason: 'not_a_link' }] },
+    [linkRule],
+  ),
+  pick(
+    'a-host-of-one-label',
+    'A host of one label names no site on the web, whatever its path looks like',
+    {
+      hits: [
+        hit('http://go/v1/abc'),
+        hit('https://localhost/products/x'),
+        hit('http://intranet/p/1'),
+      ],
+      query: P1S,
+      market: CANADA,
+    },
+    {
+      stores: [],
+      dropped: [
+        { hit: 0, reason: 'not_a_link' },
+        { hit: 1, reason: 'not_a_link' },
+        { hit: 2, reason: 'not_a_link' },
+      ],
+    },
+    [linkRule],
+  ),
+  pick(
+    'a-store-link-beside-one-with-no-host',
+    'A store’s product link is kept when the hit before it has no host',
+    {
+      hits: [cloaked('Kq3vXw81Lm'), hit(STAPLES, 'Logitech MX Master 3S', '', 'yahoo')],
+      query: 'Logitech MX Master 3S',
+      market: CANADA,
+    },
+    {
+      stores: [
+        { host: 'staples.ca', country: 'CA', links: [{ hit: 1, url: STAPLES, signal: 'path' }] },
+      ],
+      dropped: [{ hit: 0, reason: 'not_a_link' }],
+    },
+    [spec('S§5.3 URL candidate filter (product-shaped paths)'), linkRule],
+  ),
+  pick(
+    'a-shop-of-a-search-engine-company',
+    'Yahoo’s shop in Taiwan has a host of its own: only Yahoo’s search and shopping-search hosts are denied',
+    {
+      hits: [hit('https://tw.buy.yahoo.com/gdsale/Logitech-MX-Master-3S-9876543.html')],
+      query: 'Logitech MX Master 3S',
+      market: CANADA,
+    },
+    {
+      stores: [
+        {
+          host: 'tw.buy.yahoo.com',
+          country: 'TW',
+          links: [
+            {
+              hit: 0,
+              url: 'https://tw.buy.yahoo.com/gdsale/Logitech-MX-Master-3S-9876543.html',
+              signal: 'sku',
+            },
+          ],
+        },
+      ],
+      dropped: [],
+    },
+    [
+      spec(
+        'S§5.3 URL candidate filter (deny list)',
+        'A candidate on main before this case too. Whether the shop still trades was not checked; the item number is invented',
+      ),
+    ],
+  ),
+  pick(
+    'an-ipv4-host',
+    'An IPv4 address is four labels, so the rule about one label leaves it a candidate',
+    { hits: [hit('http://192.0.2.1/products/x')], query: P1S, market: CANADA },
+    {
+      stores: [
+        {
+          host: '192.0.2.1',
+          country: null,
+          links: [{ hit: 0, url: 'http://192.0.2.1/products/x', signal: 'path' }],
+        },
+      ],
+      dropped: [],
+    },
+    [
+      {
+        file: 'packages/core/src/discovery/candidates.ts',
+        at: 'pickCandidates at commit afe9baf, before the rule about one label',
+        how: 'running the function offline',
+        note: 'The answer then and now; the fetch guard, not this filter, decides whether an address is read',
+      },
+    ],
+    { specSilent: true },
+  ),
+  pick(
+    'an-ipv6-host',
+    'An IPv6 address is no host name, so it is not a link',
+    { hits: [hit('https://[2001:db8::1]/products/x')], query: P1S, market: CANADA },
+    { stores: [], dropped: [{ hit: 0, reason: 'not_a_link' }] },
+    [
+      {
+        file: 'packages/core/src/discovery/candidates.ts',
+        at: 'pickCandidates at commit afe9baf, before the rule about one label',
+        how: 'running the function offline',
+        note: 'normaliseHost gives null for a bracketed address',
+      },
+    ],
+    { specSilent: true },
+  ),
+  pick(
+    'an-answer-of-links-with-no-host',
+    'Twenty results with no host and six videos: each is accounted for as what it is, and no store is read',
+    {
+      hits: [
+        ...Array.from({ length: 20 }, (_, i) => cloaked(`Tk${String(i).padStart(2, '0')}xQ`)),
+        ...Array.from({ length: 6 }, (_, i) => video(`vid0000000${i}`)),
+      ],
+      query: P1S,
+      market: CANADA,
+    },
+    {
+      stores: [],
+      dropped: Array.from({ length: 26 }, (_, i) => ({
+        hit: i,
+        reason: i < 20 ? ('not_a_link' as const) : ('denied_host' as const),
+      })),
+    },
+    [linkRule, spec('S§5.3 URL candidate filter (deny list; every hit returned with its reason)')],
+  ),
+  pick(
+    'a-repeated-link-with-no-host',
+    'The same link with no host twice is twice not a link, never a duplicate: that reason comes first',
+    {
+      hits: [cloaked('Rp7Yb2'), cloaked('Rp7Yb2'), video('vid00000009'), video('vid00000009')],
+      query: P1S,
+      market: CANADA,
+    },
+    {
+      stores: [],
+      dropped: [
+        { hit: 0, reason: 'not_a_link' },
+        { hit: 1, reason: 'not_a_link' },
+        { hit: 2, reason: 'denied_host' },
+        { hit: 3, reason: 'duplicate' },
+      ],
+    },
+    [linkRule],
   ),
   pick(
     'denied-hosts-are-dropped',

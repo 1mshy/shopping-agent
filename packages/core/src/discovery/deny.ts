@@ -3,12 +3,12 @@
 //
 // What belongs here: a site that talks about products, links to them or quotes their prices but has
 // no buy box of its own (social and video sites, Q&A and forums, wikis and manuals, review and tech
-// news sites, spec databases, price trackers and deal forums, maker communities, search engines,
-// affiliate "best of" lists, a business-to-business distributor that prices on account, a front
-// for other stores). What does not: a store that is merely untrustworthy or hard to read. That is
-// store trust's (S§5.5) or the fetch playbook's business, and a store denied here is never read,
-// so it is never even found to be a store. Each entry names a registrable domain and matches its
-// sub-domains too (m.youtube.com, old.reddit.com).
+// news sites, spec databases, price trackers, price comparisons and deal forums, maker
+// communities, search engines, affiliate "best of" lists, a business-to-business distributor that
+// prices on account, a front for other stores). What does not: a store that is merely untrustworthy
+// or hard to read. That is store trust's (S§5.5) or the fetch playbook's business, and a store
+// denied here is never read, so it is never even found to be a store. Each entry names a
+// registrable domain and matches its sub-domains too (m.youtube.com, old.reddit.com).
 import { normaliseHost } from '../currency/host.ts';
 
 export const DENY_HOSTS: readonly string[] = [
@@ -80,11 +80,12 @@ export const DENY_HOSTS: readonly string[] = [
   'all3dp.com',
   '3dprintingindustry.com',
   'verdict-reviews.com',
+  'chip.de',
   // Affiliate "best of" lists.
   '3dpros.com',
   'bestproductscanada.com',
   'toproductscanada.com',
-  // Price trackers and deal forums: they quote other stores' prices.
+  // Price trackers, price comparisons and deal forums: they quote other stores' prices.
   'camelcamelcamel.com',
   'keepa.com',
   'pricespy.co.uk',
@@ -93,10 +94,16 @@ export const DENY_HOSTS: readonly string[] = [
   'slickdeals.net',
   'pricecanada.com',
   'shopbot.ca',
+  'idealo.de',
+  'geizhals.de',
+  // Known and not measured, so not listed: idealo.at, geizhals.at, billiger.de.
   // Search engines.
   'google.com',
   'bing.com',
   'duckduckgo.com',
+  // Not yahoo.com: its shops in Taiwan (tw.buy.yahoo.com) sell.
+  'search.yahoo.com',
+  'shopping.yahoo.com',
   // Maker communities and model-sharing sites.
   'thingiverse.com',
   'printables.com',

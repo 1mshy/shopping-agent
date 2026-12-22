@@ -6,6 +6,7 @@ import {
   CANDIDATE_LINKS_PER_HOST,
   type CandidateInput,
   type CandidatePick,
+  normaliseWatchInput,
   pickCandidates,
   type SearchHit,
   type UserMarket,
@@ -37,10 +38,43 @@ describe('pickCandidates', () => {
     ['a vbscript: link', 'vbscript:msgbox(1)'],
     ['a line break inside', 'https://shop.example/products/x\nhttps://evil.example/products/y'],
     ['an IPv6 literal host', 'https://[::1]/products/x'],
+    ['a host with an underscore, which is no host name', 'https://my_shop.example/products/x'],
     ['an unparseable host', 'https://shop exa mple/products/x'],
     ['whitespace only', '   '],
   ])('%s is not a link', (_name, url) => {
     expect(pick([url])).toEqual({ stores: [], dropped: [{ hit: 0, reason: 'not_a_link' }] });
+  });
+
+  test.each([
+    ['one label', 'https://localhost/products/x'],
+    ['one label and a port', 'http://shop:8080/products/x'],
+    ['one label and a trailing dot', 'https://localhost./products/x'],
+    ['one label and two trailing dots', 'https://localhost../products/x'],
+    ['no host, as an engine passes it on', 'http:///go/products/AbZa8LIgK1Rq'],
+  ])('a host of %s is not a link', (_name, url) => {
+    expect(pick([url])).toEqual({ stores: [], dropped: [{ hit: 0, reason: 'not_a_link' }] });
+  });
+
+  test('a third slash before a whole host is read past, so the store is kept', () => {
+    expect(pick(['http:///shop.example/products/x']).stores).toEqual([
+      {
+        host: 'shop.example',
+        country: null,
+        links: [{ hit: 0, url: 'http://shop.example/products/x', signal: 'path' }],
+      },
+    ]);
+  });
+
+  test('the labels counted are the link’s own, before "www." is taken off the store’s name', () => {
+    expect(pick(['https://www.com/products/x']).stores.map((s) => s.host)).toEqual(['com']);
+  });
+
+  test('watch intake still takes a host of one label: the rule is the filter’s alone', () => {
+    expect(normaliseWatchInput('https://localhost/products/x')).toMatchObject({
+      ok: true,
+      kind: 'product',
+      value: 'https://localhost/products/x',
+    });
   });
 
   test('a hit whose url is not a string is not a link, and the rest still count', () => {

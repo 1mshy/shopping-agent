@@ -26,6 +26,7 @@ import {
   sqliteQueryCache,
   type WebSearchDeps,
 } from '../../src/index.ts';
+import { type CacheKey, cacheQueryKey } from '../../src/search/cache.ts';
 import {
   FakeClock,
   type ScriptedServer,
@@ -87,6 +88,13 @@ function options(over: Partial<SearchOptions> = {}): SearchOptions {
     ...over,
   };
 }
+
+/** The cache entry of `query` for a provider configured with `engines`. */
+const entry = (provider: string, engines: readonly string[], query: string): CacheKey => ({
+  provider,
+  queryKey: cacheQueryKey(query, provider, engines),
+  ...MARKET,
+});
 
 function deps(providers: SearchProvider[], over: Partial<WebSearchDeps> = {}): WebSearchDeps {
   return {
@@ -268,7 +276,7 @@ describe('provider order', () => {
     expect(outcome.provider).toBe('searxng');
     expect(outcome.providers[0]).toEqual({ provider: 'searxng', status: 'empty', reason: null });
     expect(second.calls).toHaveLength(0);
-    expect(cache.get({ provider: 'searxng', queryKey: 'pi 5', ...MARKET }, clock.now())).toBeNull();
+    expect(cache.get(entry('searxng', ['duckduckgo', 'brave'], 'pi 5'), clock.now())).toBeNull();
   });
 
   it('skips a provider whose engines have no token left, without asking it', async () => {
@@ -420,10 +428,11 @@ describe('the 24-hour cache', () => {
   it('uses a later provider’s cached answer when an earlier one fails, before spending its token', async () => {
     const cache = memoryQueryCache();
     const buckets = memoryBucketStore();
-    cache.put(
-      { provider: 'tavily', queryKey: 'pi 5', ...MARKET },
-      { hits: [hit('https://t.example/p', 'tavily')], engines: ['tavily'], fetchedAt: T0 - 60_000 },
-    );
+    cache.put(entry('tavily', ['tavily'], 'pi 5'), {
+      hits: [hit('https://t.example/p', 'tavily')],
+      engines: ['tavily'],
+      fetchedAt: T0 - 60_000,
+    });
     const first = fake('searxng', ['duckduckgo'], (req) => ({
       ok: false,
       reason: 'timed_out',
@@ -457,7 +466,64 @@ describe('the 24-hour cache', () => {
       engines: [{ engine: 'duckduckgo', status: 'errored', reason: 'http_error', hits: 0 }],
     }));
     await createWebSearch(deps([first], { cache })).search('pi 5', MARKET, options());
-    expect(cache.get({ provider: 'searxng', queryKey: 'pi 5', ...MARKET }, clock.now())).toBeNull();
+    expect(cache.get(entry('searxng', ['duckduckgo'], 'pi 5'), clock.now())).toBeNull();
+  });
+});
+
+describe('the cache and the engines a provider is configured with', () => {
+  const OLD = ['duckduckgo', 'brave'];
+  const NEW = ['duckduckgo', 'yahoo', 'bing'];
+
+  it('keeps an answer for the engine list it was asked under: another list asks again', async () => {
+    const cache = memoryQueryCache();
+    const before = fake('searxng', OLD, answering('https://old.example/p'));
+    const after = fake('searxng', NEW, answering('https://new.example/p'));
+    await createWebSearch(deps([before], { cache })).search('pi 5', MARKET, options());
+    const changed = createWebSearch(deps([after], { cache }));
+    const outcome = await changed.search('pi 5', MARKET, options());
+    expect(outcome.fromCache).toBeNull();
+    expect(outcome.hits.map((h) => h.url)).toEqual(['https://new.example/p']);
+    // Two entries: each list still finds its own.
+    expect((await changed.search('pi 5', MARKET, options())).fromCache).not.toBeNull();
+    const back = await createWebSearch(deps([before], { cache })).search('pi 5', MARKET, options());
+    expect(back.hits.map((h) => h.url)).toEqual(['https://old.example/p']);
+    expect([before.calls.length, after.calls.length]).toEqual([1, 1]);
+  });
+
+  it('writes a partly asked answer to the same entry, which answers when every engine is free again', async () => {
+    const buckets = memoryBucketStore();
+    backOffEngine(buckets, 'searxng:yahoo', T0 + 600_000, T0);
+    const first = fake('searxng', NEW, answering('https://a.example/p'));
+    const web = createWebSearch(deps([first], { buckets }));
+    await web.search('pi 5', MARKET, options());
+    expect(first.calls[0]?.engines).toEqual(['duckduckgo', 'bing']);
+    clock.advance(600_000);
+    const outcome = await web.search('pi 5', MARKET, options());
+    expect(outcome.fromCache).toEqual({ fetchedAt: '2026-12-07T09:00:00.000Z' });
+    expect(first.calls).toHaveLength(1);
+  });
+
+  it('reads the entry of a fully asked answer while an engine is backing off', async () => {
+    const buckets = memoryBucketStore();
+    const first = fake('searxng', NEW, answering('https://a.example/p'));
+    const web = createWebSearch(deps([first], { buckets }));
+    await web.search('pi 5', MARKET, options());
+    backOffEngine(buckets, 'searxng:yahoo', T0 + 600_000, T0);
+    expect((await web.search('pi 5', MARKET, options())).fromCache).not.toBeNull();
+    expect(first.calls).toHaveLength(1);
+  });
+
+  it('keys Tavily and Exa by the query alone, as before: each is one engine', async () => {
+    const cache = memoryQueryCache();
+    for (const id of ['tavily', 'exa']) {
+      await createWebSearch(
+        deps([fake(id, [id], answering(`https://${id}.example/p`))], { cache }),
+      ).search('pi 5', MARKET, options());
+      expect(
+        cache.get({ provider: id, queryKey: 'pi 5', ...MARKET }, clock.now())?.engines,
+        id,
+      ).toEqual([id]);
+    }
   });
 });
 
@@ -591,10 +657,11 @@ describe('a re-discovery run (S§5.3: it runs at most daily; S§5.6 step 2 makes
     expect((await web.search('tv', MARKET, run(1, 'r1'))).status).toBe('empty');
     expect((await web.search('tv', MARKET, run(1, 'r2'))).reason).toBe('rediscovery_daily');
 
-    cache.put(
-      { provider: 'searxng', queryKey: 'radio', ...MARKET },
-      { hits: [hit('https://a.example/p', 'duckduckgo')], engines: ['duckduckgo'], fetchedAt: T0 },
-    );
+    cache.put(entry('searxng', ['duckduckgo'], 'radio'), {
+      hits: [hit('https://a.example/p', 'duckduckgo')],
+      engines: ['duckduckgo'],
+      fetchedAt: T0,
+    });
     expect((await web.search('radio', MARKET, run(2, 'r1'))).fromCache).not.toBeNull();
     expect((await web.search('radio', MARKET, run(2, 'r2'))).reason).toBe('rediscovery_daily');
   });
@@ -824,7 +891,7 @@ describe('a provider that ignores the deadline and the signal', () => {
     if (asked === undefined) throw new Error('not asked');
     answer(answering('https://a.example/p')(asked));
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(cache.get({ provider: 'searxng', queryKey: 'pi 5', ...MARKET }, Date.now())).toBeNull();
+    expect(cache.get(entry('searxng', ['duckduckgo'], 'pi 5'), Date.now())).toBeNull();
     expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
   });
 
@@ -958,7 +1025,7 @@ describe('an engine that held no token', () => {
       ['searxng:brave', 'skipped_no_tokens', 0],
       ['searxng:bing', 'answered', 1],
     ]);
-    const cached = cache.get({ provider: 'searxng', queryKey: 'pi 5', ...MARKET }, clock.now());
+    const cached = cache.get(entry('searxng', ['duckduckgo', 'brave'], 'pi 5'), clock.now());
     expect(cached?.hits.map((h) => h.engine)).toEqual(['duckduckgo', 'bing']);
     expect(cached?.engines).toEqual(['duckduckgo', 'bing']);
   });
@@ -988,21 +1055,18 @@ describe('an engine that held no token', () => {
     expect(outcome.engines.find((e) => e.engine === 'searxng:brave')?.status).toBe(
       'skipped_no_tokens',
     );
-    expect(cache.get({ provider: 'searxng', queryKey: 'pi 5', ...MARKET }, clock.now())).toBeNull();
+    expect(cache.get(entry('searxng', ['duckduckgo', 'brave'], 'pi 5'), clock.now())).toBeNull();
   });
 });
 
 describe('a cached entry', () => {
   it('with no valid hit left after cleaning is a cache miss', async () => {
     const cache = memoryQueryCache();
-    cache.put(
-      { provider: 'searxng', queryKey: 'pi 5', ...MARKET },
-      {
-        hits: [hit('javascript:alert(1)', 'duckduckgo'), hit('/relative', 'duckduckgo')],
-        engines: ['duckduckgo'],
-        fetchedAt: T0 - 1_000,
-      },
-    );
+    cache.put(entry('searxng', ['duckduckgo'], 'pi 5'), {
+      hits: [hit('javascript:alert(1)', 'duckduckgo'), hit('/relative', 'duckduckgo')],
+      engines: ['duckduckgo'],
+      fetchedAt: T0 - 1_000,
+    });
     const first = fake('searxng', ['duckduckgo'], answering('https://a.example/p'));
     const outcome = await createWebSearch(deps([first], { cache })).search(
       'pi 5',
@@ -1092,7 +1156,7 @@ describe('end to end on SearXNG and SQLite', () => {
     server = await scriptedServer(() => ({
       body: searxngBody(
         [{ url: 'https://pishop.ca/p/pi5', engine: 'duckduckgo' }],
-        [['brave', 'too many requests']],
+        [['yahoo', 'too many requests']],
       ),
     }));
     temp = tempDatabase();
@@ -1102,7 +1166,7 @@ describe('end to end on SearXNG and SQLite', () => {
     temp.dispose();
   });
 
-  it('answers, backs Brave off in the table and caches the answer across a restart', async () => {
+  it('answers, backs Yahoo off in the table and caches the answer across a restart', async () => {
     const db = temp.open();
     const web = createWebSearch({
       providers: [createSearxngProvider({ id: 'searxng', baseUrl: server.origin })],
@@ -1115,9 +1179,10 @@ describe('end to end on SearXNG and SQLite', () => {
     expect(outcome.status).toBe('answered');
     expect(outcome.engines.map((e) => [e.engine, e.status])).toEqual([
       ['searxng:duckduckgo', 'answered'],
-      ['searxng:brave', 'throttled'],
+      ['searxng:yahoo', 'throttled'],
+      ['searxng:bing', 'empty'],
     ]);
-    expect(server.seen[0]?.url.searchParams.get('engines')).toBe('duckduckgo,brave');
+    expect(server.seen[0]?.url.searchParams.get('engines')).toBe('duckduckgo,yahoo,bing');
 
     const reopened = temp.open();
     const again = createWebSearch({
@@ -1131,27 +1196,27 @@ describe('end to end on SearXNG and SQLite', () => {
     expect(cached.fromCache).toEqual({ fetchedAt: '2026-12-07T09:00:00.000Z' });
     expect(server.seen).toHaveLength(1);
     const other = await again.search('raspberry pi 4', MARKET, options());
-    expect(other.engines.find((e) => e.engine === 'searxng:brave')?.status).toBe('skipped_backoff');
-    expect(server.seen[1]?.url.searchParams.get('engines')).toBe('duckduckgo');
+    expect(other.engines.find((e) => e.engine === 'searxng:yahoo')?.status).toBe('skipped_backoff');
+    expect(server.seen[1]?.url.searchParams.get('engines')).toBe('duckduckgo,bing');
   });
 
   it('keeps a hit an asked engine also found when the instance answered from an engine with no token', async () => {
-    // An instance that ignores `engines=`: Brave is backing off and was not asked.
+    // An instance that ignores `engines=`: Yahoo is backing off and was not asked.
     server.script(() => ({
       body: searxngBody([
-        { url: 'https://s1.example/p/1', engine: 'brave', engines: ['brave', 'duckduckgo'] },
-        { url: 'https://s2.example/p/2', engine: 'brave', engines: ['brave', 'duckduckgo'] },
-        { url: 'https://s3.example/p/3', engine: 'duckduckgo', engines: ['duckduckgo', 'brave'] },
-        { url: 'https://s4.example/p/4', engine: 'brave' },
+        { url: 'https://s1.example/p/1', engine: 'yahoo', engines: ['yahoo', 'duckduckgo'] },
+        { url: 'https://s2.example/p/2', engine: 'yahoo', engines: ['yahoo', 'duckduckgo'] },
+        { url: 'https://s3.example/p/3', engine: 'duckduckgo', engines: ['duckduckgo', 'yahoo'] },
+        { url: 'https://s4.example/p/4', engine: 'yahoo' },
       ]),
     }));
     const buckets = memoryBucketStore();
-    backOffEngine(buckets, 'searxng:brave', T0 + 600_000, T0);
+    backOffEngine(buckets, 'searxng:yahoo', T0 + 600_000, T0);
     const web = createWebSearch(
       deps([createSearxngProvider({ id: 'searxng', baseUrl: server.origin })], { buckets }),
     );
     const outcome = await web.search('pi 5', MARKET, options());
-    expect(server.seen[0]?.url.searchParams.get('engines')).toBe('duckduckgo');
+    expect(server.seen[0]?.url.searchParams.get('engines')).toBe('duckduckgo,bing');
     expect(outcome.hits.map((h) => [h.url, h.engine])).toEqual([
       ['https://s1.example/p/1', 'searxng:duckduckgo'],
       ['https://s2.example/p/2', 'searxng:duckduckgo'],
@@ -1159,7 +1224,8 @@ describe('end to end on SearXNG and SQLite', () => {
     ]);
     expect(outcome.engines.map((e) => [e.engine, e.status, e.hits])).toEqual([
       ['searxng:duckduckgo', 'answered', 3],
-      ['searxng:brave', 'skipped_backoff', 0],
+      ['searxng:yahoo', 'skipped_backoff', 0],
+      ['searxng:bing', 'empty', 0],
     ]);
   });
 

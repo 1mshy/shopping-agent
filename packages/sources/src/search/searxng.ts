@@ -45,8 +45,12 @@ import {
 
 /** The add-on on the compose network (docker/compose.yaml, profile `searxng`). */
 export const SEARXNG_ADDON_URL = 'http://searxng:8080';
-/** DuckDuckGo and Brave on, Google off (S§5.3; addons/searxng/settings.yml). */
-export const SEARXNG_DEFAULT_ENGINES: readonly string[] = ['duckduckgo', 'brave'];
+/**
+ * The engines the add-on loads (addons/searxng/settings.yml, held to this list by a test) and the
+ * default for an external instance. Google is off, and so is Brave: on 2026-12-22 its web results
+ * carried no usable link (S§5.3).
+ */
+export const SEARXNG_DEFAULT_ENGINES: readonly string[] = ['duckduckgo', 'yahoo', 'bing'];
 /** The largest answer read. A page of SearXNG results is a few tens of kilobytes. */
 export const SEARXNG_MAX_BYTES = 2_000_000;
 

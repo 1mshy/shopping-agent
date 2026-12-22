@@ -42,6 +42,7 @@ import {
 import {
   type CachedAnswer,
   type CacheKey,
+  cacheQueryKey,
   isCatalogProviderId,
   type QueryCache,
   type StoredHit,
@@ -346,7 +347,7 @@ export function createWebSearch(deps: WebSearchDeps): WebSearch {
       // 1. The cache: no token, no request. An entry with no valid hit left is a miss.
       const cacheKey: CacheKey = {
         provider: id,
-        queryKey: key,
+        queryKey: cacheQueryKey(key, id, provider.engines),
         country: searchMarket.country,
         language: searchMarket.language,
       };

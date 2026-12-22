@@ -12,11 +12,15 @@
 # "ultrasecretkey".
 use_default_settings:
   engines:
-    # DuckDuckGo and Brave, nothing else. Google is not loaded at all (S§5.3: "Google off"). Every
-    # engine forwards the query to a public engine that rate-limits; fewer engines, fewer bans.
+    # DuckDuckGo, Yahoo and Bing, nothing else: the list the core asks (SEARXNG_DEFAULT_ENGINES in
+    # packages/sources/src/search/searxng.ts; a test compares the two). Google is not loaded at all
+    # (S§5.3: "Google off"). Brave is not loaded either: on 2026-12-22 all 96 of its web results in
+    # 5 queries were redirect links with no host (searxng/searxng issue 6967, open). Every engine
+    # forwards the query to a public engine that rate-limits; fewer engines, fewer bans.
     keep_only:
       - duckduckgo
-      - brave
+      - yahoo
+      - bing
 
 general:
   instance_name: "Agentic Dasher search"
@@ -76,8 +80,10 @@ plugins:
     active: true
 
 engines:
-  # Brave is off in SearXNG's defaults; DuckDuckGo is on. Both on here.
+  # Yahoo and Bing are off in this version's defaults; DuckDuckGo is on. All three on here.
   - name: duckduckgo
     disabled: false
-  - name: brave
+  - name: yahoo
+    disabled: false
+  - name: bing
     disabled: false
