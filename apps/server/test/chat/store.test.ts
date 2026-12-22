@@ -6,7 +6,7 @@ import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { openDatabase, schema } from '@agentic-dasher/db';
 import type { WatchView } from '@agentic-dasher/shared';
 import { eq, sql } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Applied } from '../../src/chat/apply.ts';
 import { ProposalsFull, type WatchProposal } from '../../src/chat/proposals.ts';
 import {
@@ -586,5 +586,26 @@ describe('who started a search (S6)', () => {
     expect(chat.search.get(1)?.origin).toBe('user');
     expect(chat.search.get(json.search_id)?.origin).toBe('chat');
     expect(chat.world.run(json.search_id)?.origin).toBe('chat');
+  });
+
+  it('is told from memory when an ended search can be neither stored nor read', async () => {
+    const started = chat.search.start({ input: 'Widget Pro', profileId: A, origin: 'chat' });
+    if (!started.ok) throw new Error(started.code);
+    chat.world.readOnly(true);
+    await chat.world.advance(5_000);
+    expect(chat.world.run(started.searchRunId)?.status).toBe('running');
+    const unreadable = vi.spyOn(chat.db.orm, 'select').mockImplementation(() => {
+      throw new Error('disk I/O error');
+    });
+    try {
+      expect(chat.search.get(started.searchRunId)).toMatchObject({
+        status: 'completed',
+        origin: 'chat',
+      });
+    } finally {
+      unreadable.mockRestore();
+      chat.world.readOnly(false);
+    }
+    await chat.world.finish(started.searchRunId);
   });
 });
