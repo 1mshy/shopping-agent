@@ -12,7 +12,7 @@ export const area = defineArea<TitleConditionCase>({
     'Not ported from the predecessor: the ruling of 2026-12-22 for P2-C1 (docs/spec.md S§5.5 "Title signal"), after two searches for new were headlined by a refurbished offer, on 2026-12-16 and 2026-12-22',
     'cases/named.ts: the titles the ruling names, with the answers it gives',
     "cases/endings-and-joins.ts: the titles the ruling's last adjustment names (PR 92)",
-    'cases/measured.ts: one title and one look-alike for each word the review of PR 92 found missing (P2-C1-f1)',
+    'cases/measured.ts: a title for each word and spelling the reviews of PR 92 and PR 95 found missing, with look-alikes (P2-C1-f1)',
     'cases/titles.ts: titles written for the unit, answered from the rule before the function existed; none was read from a store',
   ],
   cases: [...namedCases, ...adjustedCases, ...measuredCases, ...titleCases],
