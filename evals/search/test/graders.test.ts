@@ -347,6 +347,13 @@ describe('repeat agreement', () => {
     expect(both(variants)).toEqual([no, no]);
     expect(both([page, page, page], [49_999, 49_999, 48_999])).toEqual([no, no]);
   });
+  it('sees the same amount in another currency as another price', () => {
+    const usd = { price: { amountMinor: 100, currency: 'USD' as const } };
+    const all = [{}, {}, usd].map((over, i) =>
+      record({ trial: i + 1, rows: [row(1, 'a.example', 100, over)] }),
+    );
+    expect(agreement(all)).toEqual({ n: 1, value: 0 });
+  });
   it('has its gate on the folded page alone', () => {
     const g = repeatAgreement([record()], 3);
     expect(g.filter((f) => f.target !== undefined).map((f) => f.name)).toEqual([

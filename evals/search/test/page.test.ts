@@ -1,6 +1,6 @@
 import { isTrackingParameter } from '@agentic-dasher/core';
 import { describe, expect, it } from 'vitest';
-import { pageKey } from '../lib/page.ts';
+import { PAGE_KEY_VERSION, pageKey } from '../lib/page.ts';
 
 const same = (...urls: string[]) => new Set(urls.map(pageKey)).size === 1;
 const page = 'https://shop.example/products/x';
@@ -31,6 +31,8 @@ describe('the page a listing is counted under', () => {
     ).toBe(true);
   });
   it('is one whatever parameter the product knows to track a visit', () => {
+    // These names are what version 2 folds: change them and the version together.
+    expect(PAGE_KEY_VERSION).toBe(2);
     const engine = ['utm_source', 'utm_x', 'fbclid', 'gclid', 'ref', 'ref_', 'tag'];
     const folded = ['srsltid', '_pos', '_sid', '_psq', '_ss', '_v'];
     const click = 'gclsrc gbraid wbraid gad_source dclid msclkid ttclid twclid yclid igshid _gl';
