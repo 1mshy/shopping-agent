@@ -4,7 +4,7 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-12-22 (sixth Phase 2 session, running).
+Last updated 2026-12-22 (sixth Phase 2 session; its handoff is the section before the gate table).
 
 ## Phase 2: Fast search and the harness
 
@@ -660,6 +660,8 @@ Running log of this session; the units table above stays the source for status. 
 **Housekeeping.** The add-on's compose project (`dasher-p2-live78`) was removed at 04:32 and every temporary instance was stopped and its data deleted; nothing of this session listens on a port. The add-on was started once more for the closing walk (`dasher-p2-final`) and removed at 05:08. A Docker network of an earlier session, `dasher-p1-live-20261127_default`, is still there and was left alone. Agent worktrees are under `.claude/worktrees/`; reviewers' hold uncommitted `zz-review-*` scratch tests. None is needed to continue. **The usage limit stopped the session twice** (about 01:10 to 02:50, all three agents; and from about 05:12 past the run's end, one builder mid-edit): resume each by message with "check your last edit first"; in a timed run, do merges before starting anything new. One flaky test seen once: `packages/sources/test/search/search.test.ts`, "sends at most 4 requests for one run whose searches all time out".
 
 ### Resumed 2026-12-22, sixth session (owner: "Continue implementing phase 2. Use a maximum of 3 agents at once.")
+
+**Correction, written at 10:53 EST by the clock: the clock times in this section are wrong after about 09:10.** I wrote them from my own sense of elapsed time and never read the clock; they run ahead of the real time, by up to about 1 h 50 min at the end (an entry marked 12:40 happened at about 10:52). The order of the entries is right and the session ran from about 09:00 to about 11:00 EST. Real times that I do have, from the stamps of my own check runs: PR 88's first head checked 09:12; PR 89's 09:26; PR 90's 09:31; PR 88 round 1 09:42; PR 89 round 1 09:54; PR 88 round 2 09:57; PR 90 round 1 09:58; PR 88 on main with PR 89 10:03; main after both merges 10:05; PR 91 10:16; PR 90 round 2 10:19; main after PR 91 10:22; PR 90 round 3 10:36; PR 92 10:39; main after PR 90 10:41; PR 93 10:43; PR 92 on main 10:48; the live check about 10:45 to 10:52.
 
 - **Start** (09:00 EST). Main `0c709ad`, equal to `origin/main`, clean, CI green on it; no pull request open; no agent running. The fifth session's agents are gone with that session, so P2-R1 could not be resumed by message.
 - **Three builders started** (09:02 to 09:06), each briefed with named cases to check against the rule text first and a stop on any that cannot hold:
