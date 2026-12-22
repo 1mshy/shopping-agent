@@ -119,8 +119,11 @@ export const tieKeyOn =
     ]);
   };
 
-/** Whether two rows of the result tie. */
-export function hasTie(result: SearchResult): boolean {
-  const keys = allRows(result).map(tieKeyOn(result.basis));
-  return new Set(keys).size !== keys.length;
+/** Whether two rows of the result tie; with `mixed`, a page-stated new row and one of another condition. */
+export function hasTie(result: SearchResult, mixed = false): boolean {
+  const rows = allRows(result);
+  const key = tieKeyOn(result.basis);
+  const differ = (a: ResultRow, b: ResultRow) =>
+    !mixed || (a.condition === 'new') !== (b.condition === 'new');
+  return rows.some((a, i) => rows.slice(i + 1).some((b) => key(a) === key(b) && differ(a, b)));
 }

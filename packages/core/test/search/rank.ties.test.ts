@@ -2,6 +2,7 @@
 // everything the ranking compares are ordered by the store's host, then by the listing's link, never
 // by when they were read nor by an id, which follows the order of reads. Where no two rows tie, the
 // result is main's exactly (rank.main-f7.ts, frozen).
+import type { Condition } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
   clarifyChip,
@@ -10,6 +11,7 @@ import {
   type ResultRow,
   rankResult,
   type SearchResult,
+  type TitleCondition,
 } from '../../src/index.ts';
 import { generator, INTENT, listing, pick, shuffle } from './fixtures.ts';
 import { rankResult as rankBefore } from './rank.main-f7.ts';
@@ -86,6 +88,47 @@ describe('a price tie', () => {
       const first = listings.find((l) => l.link === 'https://a.example/p/1');
       expect(rank(listings).headline?.listingId).toBe(first?.listingId);
     }
+  });
+
+  /** Both rows' ids in the order ranked, the same whichever is read or given first. */
+  function order(a: RankListing, b: RankListing, conditions: Condition[]): string[] {
+    const orders = everyWay(a, b).map((listings) => {
+      const r = value(rankResult({ intent: { ...INTENT, conditions }, listings }));
+      const rows = allRows(r).filter((row) => row.exclusions.length === 0);
+      expect(rows).toHaveLength(2);
+      const hosts = [...rows].map((row) => row.host);
+      const first = rows.find((row) => row.listingId === r.headline?.listingId)?.host;
+      return JSON.stringify([first, ...hosts.filter((h) => h !== first)]);
+    });
+    expect(new Set(orders).size).toBe(1);
+    return JSON.parse(orders[0] as string);
+  }
+
+  it('O2-a: goes to the one whose page states new, whatever the hosts', () => {
+    for (const other of ['refurbished', 'open_box', 'used_good'] as const) {
+      const old = listing(25_900, { host: 'a.example', condition: other });
+      const fresh = listing(25_900, { host: 'z.example' });
+      expect(order(old, fresh, ['new', other]), other).toEqual(['z.example', 'a.example']);
+    }
+  });
+
+  it('O2-b: then to the one whose title says nothing of its condition', () => {
+    const signalled = (host: string, titleCondition: TitleCondition | null, condition: Condition) =>
+      listing(25_900, { host, titleCondition, condition });
+    for (const [condition, first] of [
+      ['new', 'z.example'],
+      ['unknown', 'z.example'],
+      // A page that states another condition governs: its title's word counts for nothing.
+      ['refurbished', 'a.example'],
+    ] as const) {
+      const said = signalled('a.example', 'refurbished', condition);
+      const silent = signalled('z.example', null, condition);
+      expect(order(said, silent, ['new', 'refurbished'])[0], condition).toBe(first);
+    }
+    // The page's condition comes before the title's word.
+    const said = signalled('z.example', 'refurbished', 'new');
+    const old = signalled('a.example', null, 'refurbished');
+    expect(order(said, old, ['new', 'refurbished'])).toEqual(['z.example', 'a.example']);
   });
 
   it('leaves the link out of the result, and does not throw on one that is no text', () => {

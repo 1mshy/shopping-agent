@@ -249,7 +249,7 @@ function invalid(detail: string): RankResult {
  * nothing. Any other stated condition governs. It moves the row to the used group and excludes it
  * where its class was not asked; it never lifts an exclusion.
  */
-function activeSignal(l: RankListing): TitleCondition | null {
+function activeSignal(l: Pick<RankListing, 'condition' | 'titleCondition'>): TitleCondition | null {
   return NOT_USED.has(l.condition) ? (l.titleCondition ?? null) : null;
 }
 
@@ -620,6 +620,8 @@ function compareWork(a: Work, b: Work, basis: PriceBasis): number {
     cmp(trust(x), trust(y)) ||
     cmp(a.landed === null ? 1 : 0, b.landed === null ? 1 : 0) ||
     cmp(a.landed ?? 0, b.landed ?? 0) ||
+    cmp(x.condition === 'new' ? 0 : 1, y.condition === 'new' ? 0 : 1) ||
+    cmp(activeSignal(x) === null ? 0 : 1, activeSignal(y) === null ? 0 : 1) ||
     cmp(x.host.toLowerCase(), y.host.toLowerCase()) ||
     cmp(a.link, b.link) ||
     cmp(x.listingId, y.listingId)

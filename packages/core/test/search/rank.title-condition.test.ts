@@ -320,8 +320,10 @@ describe('the title signal over random runs', () => {
   });
 
   // Two passes, because P2-F7 changed the tie-break: the frozen copy gives a tie to the newer read,
-  // rankResult to the host. So the read times as generated are compared where no two rows tie, and
-  // every run, ties included, with its reads at one time, where both go by the host and then the id.
+  // rankResult to the row whose page states new, then to the host. So the read times as generated are
+  // compared where no two rows tie; and with the reads at one time, where both go by the host and
+  // then the id, every run, ties included, but those with a tie of a new row and one of another
+  // condition (rank.ties.test.ts has those).
   it('with no active signal the result is main’s exactly', () => {
     const seen = { compared: 0, ofTwoRowsOrMore: 0, signals: 0 };
     const compare = (run: ReturnType<typeof randomRun>, seed: number) => {
@@ -347,8 +349,11 @@ describe('the title signal over random runs', () => {
     }
     // The seeds are fixed, so these are too: a predicate that skipped more would show here.
     expect(seen).toEqual({ compared: 1_291, ofTwoRowsOrMore: 1_005, signals: 1_933 });
-    for (let seed = 1; seed <= RUNS; seed++) compare(readAtOnce(randomRun(seed)), seed);
-    expect(seen.compared).toBe(1_291 + RUNS);
+    for (let seed = 1; seed <= RUNS; seed++) {
+      const run = readAtOnce(randomRun(seed));
+      if (!hasTie(before(run), true)) compare(run, seed);
+    }
+    expect(seen.compared).toBe(1_291 + 1_823);
     expect(seen.signals - 1_933).toBeGreaterThan(RUNS / 2);
   });
 
