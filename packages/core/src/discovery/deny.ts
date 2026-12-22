@@ -95,10 +95,13 @@ export const DENY_HOSTS: readonly string[] = [
   'pricecanada.com',
   'shopbot.ca',
   'idealo.de',
+  'geizhals.de',
+  // Known and not measured, so not listed: idealo.at, geizhals.at, billiger.de.
   // Search engines.
   'google.com',
   'bing.com',
   'duckduckgo.com',
+  'yahoo.com',
   // Maker communities and model-sharing sites.
   'thingiverse.com',
   'printables.com',
