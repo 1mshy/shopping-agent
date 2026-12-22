@@ -11,7 +11,6 @@ import type { Context } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.ts';
 import { type AppEnv, createAuthService, sessionOf } from '../../src/auth/index.ts';
-import type { WatchProposal } from '../../src/chat/proposals.ts';
 import {
   APPLY_MS,
   createChatRoutes,
@@ -100,7 +99,12 @@ async function card(id: number) {
   expect(status, JSON.stringify(json)).toBe(200);
   return ChatProposalCard.parse(json);
 }
-const UNKNOWN = { result: 'outcome_unknown', message: MAYBE_MADE, applied: null, refusalCode: null };
+const UNKNOWN = {
+  result: 'outcome_unknown',
+  message: MAYBE_MADE,
+  applied: null,
+  refusalCode: null,
+};
 
 /** A listing a search found, and a watch on it made as the UI makes one. */
 async function watched(url = urlOf('shop')): Promise<{ id: number; listing: number }> {
@@ -150,6 +154,12 @@ const twoVariants = (listing: number) =>
       ],
     },
   });
+/** The person switches the watch to the other variant, whose price was read in CAD. */
+function switched(watch: number, listing: number): number {
+  const next = chat.watches.switchVariant(A, watch, listing, 'sku:B').listingId;
+  setListing(next, { currency: 'CAD' });
+  return next;
+}
 const busy = () => {
   throw new RunStoreBusyError('locked');
 };
@@ -206,11 +216,12 @@ describe('in the assembled app', () => {
     for (const verb of ['confirm', 'dismiss']) {
       const path = at(`${one}/${verb}`);
       expect((await call(whole, path, { body: {} })).status).toBe(401);
-      for (const headers of [
+      const wrong: Record<string, string>[] = [
         { Origin: 'https://evil.example' },
         { Origin: '' },
         { 'Content-Type': 'text/plain' },
-      ]) {
+      ];
+      for (const headers of wrong) {
         const res = await call(whole, path, { body: {}, cookie, headers });
         expect(res.status, JSON.stringify(headers)).toBe(403);
       }
@@ -754,10 +765,7 @@ describe('the card (R7)', () => {
 
   it('names a watch on a name by it, a title no read gave as none, and only what is followed', async () => {
     const watch = chat.watches.create(A, { input: 'Widget Pro' }).watch.id;
-    const [one, two] = [
-      await chat.found(),
-      await chat.found({}, { url: urlOf('b') }),
-    ];
+    const [one, two] = [await chat.found(), await chat.found({}, { url: urlOf('b') })];
     setListing(one, { title: urlOf('shop') });
     for (const [listingId, role] of [
       [one, 'tracked'],
@@ -781,7 +789,10 @@ describe('the card (R7)', () => {
     await confirm(done);
     expect(await card(done)).toMatchObject({ state: 'applied', stale: false });
     chat.watches.archive(A, watch);
-    expect(await card(left)).toMatchObject({ stale: false, change: { now: { status: 'archived' } } });
+    expect(await card(left)).toMatchObject({
+      stale: false,
+      change: { now: { status: 'archived' } },
+    });
     expect((await confirm(left)).refusalCode).toBe('archived');
     const never = proposals().add({
       kind: 'update_watch',
@@ -864,7 +875,7 @@ describe('which listings the watch followed (R8)', () => {
     twoVariants(listing);
     const id = await targeting(watch);
     expect(store.proposal(A, id)?.proposal).toMatchObject({ before: { listingIds: [listing] } });
-    const next = chat.watches.switchVariant(A, watch, listing, 'sku:B').listingId;
+    const next = switched(watch, listing);
     expect(await card(id)).toMatchObject({
       stale: true,
       change: { now: { listings: [{ listingId: next, variant: 'Red' }] } },
@@ -880,9 +891,9 @@ describe('which listings the watch followed (R8)', () => {
     const { id: watch, listing } = await watched();
     twoVariants(listing);
     const id = await targeting(watch);
-    const { listingIds, ...before } = (
-      store.proposal(A, id)?.proposal as Extract<WatchProposal, { kind: 'update_watch' }>
-    ).before;
+    const made = store.proposal(A, id)?.proposal;
+    if (made?.kind !== 'update_watch') throw new Error('not an update');
+    const { listingIds, ...before } = made.before;
     expect(listingIds).toEqual([listing]);
     const old = proposals().add({
       kind: 'update_watch',
@@ -892,7 +903,7 @@ describe('which listings the watch followed (R8)', () => {
       targetPrice: { change: 'set', price: CAD(80_000) },
       before,
     });
-    chat.watches.switchVariant(A, watch, listing, 'sku:B');
+    switched(watch, listing);
     expect((await card(old)).stale).toBe(false);
     expect((await confirm(old)).result).toBe('applied');
   });
@@ -938,11 +949,7 @@ describe('which listings the watch followed (R8)', () => {
 describe('the words are the route’s own (R9)', () => {
   it('says whether a watch was made, was there already, and kept its own target', async () => {
     const listing = await chat.found();
-    const ids = [
-      creating(listing, CAD(90_000)),
-      creating(listing, CAD(80_000)),
-      creating(listing),
-    ];
+    const ids = [creating(listing, CAD(90_000)), creating(listing, CAD(80_000)), creating(listing)];
     const answers = [];
     for (const id of ids) answers.push(await confirm(id));
     expect(answers.map((a) => [a.applied, a.message])).toEqual([

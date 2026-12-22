@@ -9,7 +9,6 @@ import {
   type MinorUnitCurrency,
   Money,
   type WatchDetail,
-  type WatchView,
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { storefrontOf } from '../search/store.ts';
@@ -43,6 +42,11 @@ export const WatchProposal = z.discriminatedUnion('kind', [
       targetPrice: Money.nullable(),
       dropBasisPoints: DropBasisPoints.nullable(),
       restock: z.boolean(),
+      /**
+       * The listings it tracked, by id. Absent in a proposal stored before this was recorded, which
+       * is then not compared on it.
+       */
+      listingIds: z.array(Id).optional(),
     }),
   }),
 ]);
@@ -50,23 +54,33 @@ export type WatchProposal = z.infer<typeof WatchProposal>;
 export type WatchBefore = Extract<WatchProposal, { kind: 'update_watch' }>['before'];
 
 /**
- * What a proposed update can change or its card shows. Nothing a sweep writes is in it, so a check
- * in between never makes a proposal stale; only an edit does.
+ * What a proposed update can change or its card shows, and which listings the change would be
+ * about. No price a check reads is in it. The listings change when a person edits them (another
+ * variant, an exclusion) and also when a lookup links one or a check finds that a discovered one is
+ * another product: a target price would then be compared with other listings than the person saw.
  */
-export function heldBy({ status, rules }: WatchView): WatchBefore {
+export function heldBy({ watch: { status, rules }, listings }: WatchDetail) {
   const { targetPrice, dropBasisPoints, restock } = rules;
-  return { paused: status === 'paused', targetPrice, dropBasisPoints, restock };
+  const tracked = listings.filter((l) => l.role === 'tracked').map((l) => l.listingId);
+  return {
+    paused: status === 'paused',
+    targetPrice,
+    dropBasisPoints,
+    restock,
+    listingIds: tracked.sort((a, b) => a - b),
+  } satisfies WatchBefore;
 }
 
-/** Whether the watch holds other values than when the change was proposed. */
-export function changedSince(before: WatchBefore, watch: WatchView): boolean {
+/** Whether the watch holds other values, or tracks other listings, than when it was proposed. */
+export function changedSince(before: WatchBefore, watch: WatchDetail): boolean {
   const now = heldBy(watch);
   return (
     now.paused !== before.paused ||
     now.targetPrice?.amountMinor !== before.targetPrice?.amountMinor ||
     now.targetPrice?.currency !== before.targetPrice?.currency ||
     now.dropBasisPoints !== before.dropBasisPoints ||
-    now.restock !== before.restock
+    now.restock !== before.restock ||
+    (before.listingIds !== undefined && now.listingIds.join() !== before.listingIds.join())
   );
 }
 

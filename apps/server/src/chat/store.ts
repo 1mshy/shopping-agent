@@ -107,19 +107,21 @@ function proposalOf(row: ProposalRow): WatchProposal | null {
  * The state that time, or JSON no longer readable, has ended the row in and it does not say yet.
  * A claim more than 2 minutes in the future was made before the clock was set back: how long ago
  * cannot be told, so it is `interrupted` too, or its row would be stuck until the clock caught up.
- * Not for `finish` (`finishing`), which knows how the claim ended.
+ * Not so for one of `held`, the claims this process is applying: those are not left behind.
  */
 function endedBy(
   row: ProposalRow,
   now: number,
-  finishing = false,
+  held: ReadonlySet<number>,
 ): 'expired' | 'interrupted' | null {
   if (row.state === 'pending') {
     return now > Date.parse(row.expiresAt) || proposalOf(row) === null ? 'expired' : null;
   }
   if (row.state === 'applying' && row.claimedAt !== null) {
     const since = now - Date.parse(row.claimedAt);
-    return since > APPLYING_MS || (!finishing && since < -APPLYING_MS) ? 'interrupted' : null;
+    return since > APPLYING_MS || (since < -APPLYING_MS && !held.has(row.id))
+      ? 'interrupted'
+      : null;
   }
   return null;
 }
@@ -164,6 +166,8 @@ export function createChatStore(deps: {
   const conversation = schema.chatConversation;
   const message = schema.chatMessage;
   const proposal = schema.chatProposal;
+  /** What this process claimed and has not finished or released; empty after a restart. */
+  const held = new Set<number>();
 
   function owns(profileId: number, conversationId: number): boolean {
     const own = and(eq(conversation.id, conversationId), eq(conversation.profileId, profileId));
@@ -260,9 +264,9 @@ export function createChatStore(deps: {
     db.orm.select().from(proposal).where(where).orderBy(asc(proposal.id)).all();
 
   /** Inside a write: the rows as they are now, with what time or their JSON ended stored. */
-  function touched(where: SQL | undefined, now: number, finishing = false): StoredProposal[] {
+  function touched(where: SQL | undefined, now: number): StoredProposal[] {
     return rowsOf(where).map((row) => {
-      const ended = endedBy(row, now, finishing);
+      const ended = endedBy(row, now, held);
       return shownProposal(ended === null ? row : decide(row.id, ended, now));
     });
   }
@@ -274,7 +278,7 @@ export function createChatStore(deps: {
   function reported(where: SQL | undefined): StoredProposal[] {
     const now = deps.now();
     const rows = rowsOf(where);
-    if (rows.every((row) => endedBy(row, now) === null)) return rows.map(shownProposal);
+    if (rows.every((row) => endedBy(row, now, held) === null)) return rows.map(shownProposal);
     return briefly(db, () => touched(where, now));
   }
 
@@ -297,8 +301,8 @@ export function createChatStore(deps: {
      * Deletes the conversation; its messages and proposals go with it (the tables' ON DELETE
      * CASCADE, so in the same transaction). `applying`: nothing was deleted, since a proposal of it
      * is being applied and its outcome has yet to be recorded; the caller may try again. A claim
-     * more than 2 minutes from now by the clock, either way, is `interrupted` and does not hold
-     * it. Its runs' records and searches stay.
+     * more than 2 minutes old by the clock is `interrupted` and does not hold it, nor does one as
+     * far in the future that this process does not hold. Its runs' records and searches stay.
      */
     deleteConversation(
       profileId: number,
@@ -405,10 +409,12 @@ export function createChatStore(deps: {
 
     /**
      * Takes a proposal to apply it. One UPDATE both decides and marks it `applying`, so of two
-     * confirmations one gets it; the other, and every later one, is told what the proposal is.
+     * confirmations one gets it; the other, and every later one, is told what the proposal is. The
+     * claim is held by this process until `finish` answers or `release` is called: meanwhile a
+     * clock set back does not make it look left behind (`endedBy`).
      */
     claim(profileId: number, id: number, now = deps.now()): Claim {
-      return briefly(db, () => {
+      const claim = briefly<Claim>(db, () => {
         const own = ownProposal(profileId, id);
         const [was] = touched(own, now);
         if (was === undefined) return { claimed: false, state: 'not_found' };
@@ -424,6 +430,16 @@ export function createChatStore(deps: {
         if (was.state === 'pending') throw new Error('a pending proposal was not claimed');
         return { claimed: false, state: was.state };
       });
+      if (claim.claimed) held.add(id);
+      return claim;
+    },
+
+    /**
+     * Lets go of a claim whose outcome will not be recorded: what the clock says then decides, as
+     * for a claim of a process that is gone.
+     */
+    release(id: number): void {
+      held.delete(id);
     },
 
     /**
@@ -440,13 +456,15 @@ export function createChatStore(deps: {
             targetPriceStored: applied.targetPriceStored,
           }
         : { refusalCode: applied.refusal.code };
-      return briefly(db, () => {
+      const became = briefly(db, () => {
         const now = deps.now();
-        const [was] = touched(ownProposal(profileId, id), now, true);
+        const [was] = touched(ownProposal(profileId, id), now);
         if (was?.state !== 'applying') return was?.state ?? 'not_found';
         decide(id, state, now, outcome);
         return state;
       });
+      held.delete(id);
+      return became;
     },
 
     /** The person said no. Answers what the proposal now is: only a pending one is dismissed. */

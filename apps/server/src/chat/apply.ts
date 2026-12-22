@@ -89,7 +89,7 @@ function update(
   const now = watches.get(profileId, watchId);
   // An archived watch is the service's to refuse, whatever else changed.
   if (now.watch.status !== 'archived') {
-    if (changedSince(proposal.before, now.watch)) {
+    if (changedSince(proposal.before, now)) {
       throw new ToolRefused(
         'watch_changed',
         'a watch that was changed after this was proposed; nothing was stored',
