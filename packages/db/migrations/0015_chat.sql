@@ -10,13 +10,16 @@
 -- SQLite's json_valid() and length() stop at a NUL character, where JSON.parse throws, so no JSON or
 -- message text here may hold one. (An escaped one, \u0000, is plain JSON and is allowed.)
 -- A trigger that guards an id is on every UPDATE: UPDATE OF id does not fire for SET rowid = ….
+-- An id is from 1 to 2^53 - 1: JavaScript cannot read a larger one, an AUTOINCREMENT table takes no
+-- row after the largest integer, and a BEFORE INSERT trigger sees -1 where no id was given, so a row
+-- that had the id -1 would make a no_replace trigger refuse every later insert.
 
 -- S§4.2 chat_conversation. It belongs to one profile, and the person may delete it, which takes its
 -- messages and proposals with it. AUTOINCREMENT, here and on chat_proposal: an id is never used
 -- again, so a card left open on a deleted conversation can never name, and confirm, a later one's
 -- proposal.
 CREATE TABLE chat_conversation (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN 1 AND 9007199254740991),
   profile_id INTEGER NOT NULL REFERENCES profile (id) ON DELETE RESTRICT,
   created_at TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', created_at) IS created_at),
   UNIQUE (id, profile_id)
@@ -53,7 +56,7 @@ END;
 -- screen reads fresh rows. run_id is null for a user text, and for an assistant text whose run
 -- could not be stored (S§4.4). Lengths are in characters (code points).
 CREATE TABLE chat_message (
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY CHECK (id BETWEEN 1 AND 9007199254740991),
   profile_id INTEGER NOT NULL REFERENCES profile (id) ON DELETE RESTRICT,
   conversation_id INTEGER NOT NULL,
   seq INTEGER NOT NULL CHECK (seq BETWEEN 1 AND 9007199254740991),
@@ -115,7 +118,7 @@ END;
 -- applying → interrupted (the confirmation never said how it ended: the change may or may not have
 -- been made). decided_at is when it reached a state it never leaves.
 CREATE TABLE chat_proposal (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN 1 AND 9007199254740991),
   profile_id INTEGER NOT NULL REFERENCES profile (id) ON DELETE RESTRICT,
   conversation_id INTEGER NOT NULL,
   run_id INTEGER,
@@ -143,7 +146,7 @@ CREATE TABLE chat_proposal (
   FOREIGN KEY (run_id, profile_id) REFERENCES run (id, profile_id) ON DELETE RESTRICT,
   CONSTRAINT chat_proposal_times CHECK (
     expires_at > created_at
-    AND (claimed_at IS NULL OR claimed_at >= created_at)
+    AND (claimed_at IS NULL OR claimed_at BETWEEN created_at AND expires_at)
     AND (decided_at IS NULL OR decided_at >= coalesce(claimed_at, created_at))
   ),
   CONSTRAINT chat_proposal_state CHECK (
@@ -177,12 +180,13 @@ BEGIN
   SELECT RAISE(ABORT, 'a chat proposal is kept while its conversation exists (S§5.7)');
 END;
 
--- What the person confirms is what was proposed.
+-- What the person confirms is what was proposed; when they did is set once, by the claim.
 CREATE TRIGGER chat_proposal_fixed BEFORE UPDATE ON chat_proposal
 WHEN NEW.id IS NOT OLD.id OR NEW.profile_id IS NOT OLD.profile_id
   OR NEW.conversation_id IS NOT OLD.conversation_id OR NEW.run_id IS NOT OLD.run_id
   OR NEW.proposal_json IS NOT OLD.proposal_json OR NEW.created_at IS NOT OLD.created_at
   OR NEW.expires_at IS NOT OLD.expires_at
+  OR (OLD.claimed_at IS NOT NULL AND NEW.claimed_at IS NOT OLD.claimed_at)
 BEGIN
   SELECT RAISE(ABORT, 'what a chat proposal holds never changes (S§5.7)');
 END;
@@ -197,6 +201,9 @@ BEGIN
   SELECT RAISE(ABORT, 'a chat proposal moves only along its states (S§5.7)');
 END;
 
--- S§4.2 search_run: who started the search, the person or a chat's assistant (whose query is then
--- its own words, not the person's).
-ALTER TABLE search_run ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'chat'));
+-- S§4.2 search_run: whose words `input` is, the person's (`user`) or a chat's assistant's (`chat`).
+-- A refine keeps the `input` of the search it refines and so its origin, whoever asked for it. The
+-- value is a SEARCH_ORIGINS value (packages/shared vocab.ts), validated at the boundary as an
+-- observation's origin is (0012), so a new one needs no rebuild; the CHECK only refuses an empty
+-- string.
+ALTER TABLE search_run ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK (origin <> '');

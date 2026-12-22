@@ -457,9 +457,9 @@ const TRIGGERS = [
 // llm_endpoint (5 named), 9 on search_run (2 named), 4 on search_event, 7 on search_query_cache
 // and 4 on search_engine_bucket. 0011 adds one, on run.detail_json; 0012 one, on
 // price_observation.origin; 0013 one, on llm_endpoint.record_meta_json; 0014 one, on
-// watch_listing.tracked_since. 0015 adds 18 (4 named): one on chat_conversation, 7 on chat_message,
-// 9 on chat_proposal and one on search_run.origin.
-const CHECK_COUNT = 267;
+// watch_listing.tracked_since. 0015 adds 21 (4 named): 2 on chat_conversation, 8 on chat_message,
+// 10 on chat_proposal and one on search_run.origin.
+const CHECK_COUNT = 270;
 
 describe('what only the SQL holds', () => {
   let db: Database;

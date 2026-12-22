@@ -225,6 +225,67 @@ describe('chat_proposal', () => {
     }
   });
 
+  it('keeps when it was claimed, and how a decided one ended', () => {
+    const early = '2026-11-17T08:00:00.000Z';
+    insert('chat_proposal', { id: 1, ...proposed() });
+    move(1, `state = 'applying', claimed_at = '${T1}'`);
+    const ends = {
+      applied: `state = 'applied', decided_at = '${T2}', outcome_json = '{"watchId":1}'`,
+      refused: `state = 'refused', decided_at = '${T2}', outcome_json = '{"refusalCode":"x"}'`,
+      interrupted: `state = 'interrupted', decided_at = '${T2}'`,
+    };
+    for (const [end, set] of Object.entries(ends)) {
+      for (const at of [T0, T2, early]) {
+        expect(
+          refusal(() => move(1, `${set}, claimed_at = '${at}'`)),
+          `${end} ${at}`,
+        ).toMatch(/never changes/);
+      }
+    }
+    move(1, ends.applied);
+    // No column of it moves, whether the update names the state or not.
+    for (const set of [
+      `outcome_json = '{"watchId":2}'`,
+      `decided_at = '${T1}'`,
+      `state = 'applied', outcome_json = '{"watchId":2}'`,
+    ]) {
+      expect(
+        refusal(() => move(1, set)),
+        set,
+      ).toMatch(/moves only/);
+    }
+  });
+
+  it('has its times in order: made, claimed by its expiry, decided', () => {
+    const early = '2026-11-17T08:00:00.000Z';
+    const afterExpiry = '2026-11-18T09:00:00.001Z';
+    expect([early < T0, T0 < T1, T1 < T2, T2 < afterExpiry]).toEqual([true, true, true, true]);
+    const fresh = (id: number) => {
+      insert('chat_proposal', { id, ...proposed() });
+      return id;
+    };
+    const claim = (id: number, at: string) => move(id, `state = 'applying', claimed_at = '${at}'`);
+    const outOfOrder = (go: () => void, why: string) =>
+      expect(refusal(go), why).toMatch(/chat_proposal_times/);
+    const one = fresh(1);
+    outOfOrder(() => claim(one, early), 'claimed before it was made');
+    outOfOrder(() => claim(one, afterExpiry), 'claimed after its expiry');
+    outOfOrder(
+      () => move(one, `state = 'dismissed', decided_at = '${early}'`),
+      'decided before it was made',
+    );
+    claim(one, T1);
+    outOfOrder(
+      () => move(one, `state = 'interrupted', decided_at = '${T0}'`),
+      'decided before it was claimed',
+    );
+    move(one, `state = 'interrupted', decided_at = '${T1}'`);
+    // Each bound itself is allowed.
+    claim(fresh(2), T0);
+    claim(fresh(3), T2);
+    move(fresh(4), `state = 'dismissed', decided_at = '${T0}'`);
+  });
+
   it('keeps what was proposed, for whom and until when', () => {
     insert('chat_proposal', { id: 7, ...proposed() });
     for (const set of [
@@ -333,6 +394,43 @@ describe('chat_conversation', () => {
     expect(db.orm.get(sql`select id from chat_conversation`)).toEqual({ id: 3 });
     insert('chat_proposal', proposed({ conversation_id: 3 }));
     expect(db.orm.get(sql`select id from chat_proposal`)).toEqual({ id: 10 });
+  });
+});
+
+describe('an id', () => {
+  it('is a positive safe integer, so no raw row stops the later ones', () => {
+    insert('chat_message', said());
+    insert('chat_proposal', proposed());
+    const rowsWith = (id: string): [string, string, string][] => [
+      ['chat_conversation', 'id, profile_id, created_at', `${id}, 1, '${T0}'`],
+      [
+        'chat_message',
+        'id, profile_id, conversation_id, seq, author, text, created_at',
+        `${id}, 1, 1, 2, 'user', 'x', '${T0}'`,
+      ],
+      [
+        'chat_proposal',
+        'id, profile_id, conversation_id, proposal_json, state, created_at, expires_at',
+        `${id}, 1, 1, '{}', 'pending', '${T0}', '${T2}'`,
+      ],
+    ];
+    for (const id of ['-1', '0', '9007199254740992', '9007199254740993', '9223372036854775807']) {
+      for (const [table, columns, values] of rowsWith(id)) {
+        expect(
+          refusal(() => db.exec(`INSERT INTO ${table} (${columns}) VALUES (${values})`)),
+          `${table} ${id}`,
+        ).toMatch(/CHECK/);
+      }
+    }
+    // The next ids are as if nothing had been tried.
+    insert('chat_conversation', { profile_id: 1, created_at: T0 });
+    insert('chat_message', said({ seq: 2 }));
+    insert('chat_proposal', proposed());
+    const last = (table: string) =>
+      db.orm.get(sql.raw(`select max(id) as id, count(*) as n from ${table}`));
+    expect(last('chat_conversation')).toEqual({ id: 3, n: 3 });
+    expect(last('chat_message')).toEqual({ id: 2, n: 2 });
+    expect(last('chat_proposal')).toEqual({ id: 2, n: 2 });
   });
 });
 

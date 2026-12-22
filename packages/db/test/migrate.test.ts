@@ -1057,7 +1057,7 @@ describe('migration chat', () => {
           expect(after, key(o)).toEqual(o);
           continue;
         }
-        const added = `, origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'chat'))`;
+        const added = `, origin TEXT NOT NULL DEFAULT 'user' CHECK (origin <> '')`;
         expect(after?.sql?.replace(added, '')).toBe(o.sql);
         expect(after?.sql).not.toBe(o.sql);
       }
@@ -1073,19 +1073,21 @@ describe('migration chat', () => {
       expect(schemaText(fresh)).toBe(schemaText(db));
       expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
 
-      // Stated or not, an origin is one of the two.
+      // Stated or not, a search has an origin. Which ones there are is code's to say (vocab.ts), as
+      // for an observation's (0012), so a new one needs no rebuild of the table.
       const insert = (columns: string, values: string) =>
         db.exec(`INSERT INTO search_run (profile_id, mode, budget_json, status, input, country,
           currency, language, created_at${columns}) VALUES (1, 'fast', '{}', 'queued', 'x', 'CA',
           'CAD', 'en-CA', '2026-12-22T10:00:00.000Z'${values})`);
       insert('', '');
       insert(', origin', ", 'chat'");
+      insert(', origin', ", 'feed'");
       expect(
         rowsOf('search_run')
-          .slice(-2)
+          .slice(-3)
           .map((r) => r.origin),
-      ).toEqual(['user', 'chat']);
-      for (const bad of ["''", "'model'", 'NULL']) {
+      ).toEqual(['user', 'chat', 'feed']);
+      for (const bad of ["''", 'NULL']) {
         expect(
           refusal(() => insert(', origin', `, ${bad}`)),
           bad,
