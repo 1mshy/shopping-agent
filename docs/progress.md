@@ -26,6 +26,11 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **Checked:** two independent reviews, the second on the head that merged; with "hi" as the only message its own sequences through the real loop changed no watch row and started 3 searches and 5 proposals at most. 8,130 tests on the head. **Not checked: a real model's use of the tools; any live search through them.**
 - **Open, as units:** a proposal made before the person edits the watch overwrites that edit when confirmed; the query filter and the search disagree on invisible characters (P2-8a-f1); the search's own planner is not held to the plain-text rule (P2-F7).
 
+### 2026-12-22 · Follow-ups of the chat tools' review (P2-8a-f1, PR 91, merged `257e90b`)
+
+- An update proposal carries the watch's values as they were when it was made (paused, target, drop rule, restock); a confirmation after any of them changed is refused `watch_changed` and writes nothing. The query filter judges the text the search sends (after the search's own cleaning, hosts after Unicode folding). The applied result says whether a confirmed target was stored; a queued lookup has its own refusal.
+- Independent review of the head that merged: safe to merge as is. Left for the confirm route's unit: two proposals for one watch block each other; `before` does not hold which listing the watch follows; a bare host with a suffix still passes the filter. 8,293 tests on main.
+
 ### 2026-12-22 · Inline markup out of a listing's title (P2-R1, PR 88, merged `99f4a28`)
 
 - **What changed:** a store's title such as `Anker <b>737</b> Power Bank` is stored and shown without its formatting tags where the store's own text reaches the reader: Shopify, WooCommerce and Magento product JSON, JSON-LD names, and the store searches of those three platforms and UCP. Rule (S§5.2 "Titles", the orchestrator's, open to the owner): a tag of `b, i, em, strong, u, small, span, mark, font` is removed only as one of a pair (or self-closing); `br` is a space and `wbr` nothing; a removed tag leaves one space where the text on its two sides would otherwise touch; everything else stays as text (`A<B>C`, a size written `<S>`, `<sup>`, `<s>`).
