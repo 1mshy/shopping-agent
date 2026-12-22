@@ -141,6 +141,12 @@ describe('what a search sends out as its query', () => {
     const typed = await sent({ input: 'widget evil\u200b.example' });
     expect(typed).toMatchObject(everywhere('widget evil .example'));
     w.dispose();
+    // So it does when the planner's name is that text, or is refused.
+    for (const name of ['widget evil .example', 'widget site:evil.example']) {
+      const out = await named('widget evil\u200b.example', name);
+      expect(out, name).toMatchObject(everywhere('widget evil .example'));
+      w.dispose();
+    }
     // Only what shows nothing is taken out: a sign a shop writes stays as written.
     const kept = await named('widget', 'Widget™ 3½ in');
     expect(kept).toMatchObject(everywhere('Widget™ 3½ in'));
@@ -155,6 +161,7 @@ describe('what a search sends out as its query', () => {
   it.each([
     ['O1-a, its own host in the title', 'Acme Widget 3000 | shop.example', LINK],
     ['its host without the www', 'Acme Widget | Shop.example', 'https://www.shop.example/p/1'],
+    ['its host with the www', 'Acme | www.shop.example', 'https://www.shop.example/p/1'],
     ['no host at all', 'Acme Widget: 3000', LINK],
   ])('%s: a pasted link’s title goes out as written', async (_, title, url) => {
     const out = await pasted(title, url);

@@ -707,6 +707,22 @@ describe('what the record says of a model step (P2-F7)', () => {
     expect(lostOf(s, id)).toBeNull();
   });
 
+  it('M3: a batch cut to nothing was not answered, and what the cache held still counts', async () => {
+    const plan = reply('json_schema', 'search_intent', PLAN);
+    // The interpret call took all but a little of the search's input tokens.
+    const usage = { ...plan.usage, 'gen_ai.usage.input_tokens': 29_000 };
+    const s = setUp([{ reply: plan }, { reply: { ...plan, usage } }], [judged('L1')], {
+      deps: { summary: false },
+    });
+    expect(lostOf(s, (await search(s)).id)).toBeNull();
+    pages(s, B, C);
+    const { id, blocks } = await search(s);
+    expect(s.w.logs.find((l) => l.event === 'judge_batch_cut')).toMatchObject({ sent: 0 });
+    expect(s.judge.calls).toHaveLength(1);
+    expect(lostOf(s, id)).toEqual([{ step: 'judge', ended: 'failed' }]);
+    expect(verdictOf(blocks, 'model')).toHaveLength(1);
+  });
+
   const thrown = () => {
     throw new Error('scripted');
   };
@@ -736,14 +752,20 @@ describe('what the record says of a model step (P2-F7)', () => {
     ]);
   });
 
-  it('L6: and a run that cannot be recorded, for the roles that have an endpoint', async () => {
-    const s = judgeOnly([]);
-    // The recorder refuses a key too short to scrub.
-    if (s.endpoints.judge) Object.assign(s.endpoints.judge.endpoint, { key: { length: 1 } });
-    const { id } = await search(s);
-    expect(s.w.logs.map((l) => l.event)).toContain('model_run_refused');
-    expect(lostOf(s, id)).toEqual([{ step: 'judge', ended: 'failed' }]);
-  });
+  it.each([
+    ['judge', { planner: false }, ['judge']],
+    ['planner', { judge: false }, ['interpret', 'summary']],
+  ] as const)(
+    'L6: and a run that cannot be recorded, with a %s alone',
+    async (role, roles, steps) => {
+      const s = setUp([], [], { roles });
+      // The recorder refuses a key too short to scrub.
+      Object.assign(s.endpoints[role]?.endpoint ?? {}, { key: { length: 1 } });
+      const { id } = await search(s);
+      expect(s.w.logs.map((l) => l.event)).toContain('model_run_refused');
+      expect(lostOf(s, id)).toEqual(steps.map((step) => ({ step, ended: 'failed' })));
+    },
+  );
 
   it('L6: and steps whose builder throws, but for those the service has of its own', async () => {
     const s = setUp([], []);

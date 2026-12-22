@@ -172,6 +172,27 @@ describe('M2: a shop that answers 429 to a first request of a read', () => {
     expect(ended).toEqual([['failed', 'rate_limited']]);
   });
 
+  it('is not the reason of another read, refused by the pause that robots.txt’s 429 set', async () => {
+    const { ended, asked } = await read(
+      ['/p/one', '/p/two'],
+      { '/robots.txt': limited() },
+      { robots: 'report' },
+    );
+    expect(asked).toEqual(['/robots.txt']);
+    expect(ended).toEqual([
+      ['failed', 'rate_limited'],
+      ['failed', 'refused_by_policy'],
+    ]);
+  });
+
+  it('is not the reason when what refused the page was no pause', async () => {
+    const { ended } = await read([PRODUCT], {
+      [`${PRODUCT}.js`]: limited('2'),
+      [PRODUCT]: reply(302, [['location', 'http://127.0.0.1/']]),
+    });
+    expect(ended).toEqual([['failed', 'refused_by_policy']]);
+  });
+
   it('a refusal of ours that is no pause stays ours', async () => {
     const { ended } = await read(['/p/widget-pro'], {
       '/p/widget-pro': reply(302, [['location', 'http://127.0.0.1/']]),

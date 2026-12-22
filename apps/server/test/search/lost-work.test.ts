@@ -291,7 +291,8 @@ describe('a store read whose request gave no page', () => {
     [40 * SEC + 300, 'cut', null],
     // A timer may fire a hair before the wall clock says so.
     [40 * SEC - 1, 'cut', null],
-    [40 * SEC - 100, 'failed', 'timed_out'],
+    [40 * SEC - 5, 'cut', null],
+    [40 * SEC - 6, 'failed', 'timed_out'],
     [5 * SEC, 'failed', 'timed_out'],
   ])('L1: a read that timed out %i ms into the search ends %s', async (at, state, reason) => {
     const { id, ended, stores } = await reads([network(TIMEOUT_CODE)], page, () => {
@@ -303,11 +304,14 @@ describe('a store read whose request gave no page', () => {
     expect(w.run(id)?.status).toBe('completed');
   });
 
-  it('L1: any other answer that comes as late keeps its own reason', async () => {
-    const { ended } = await reads([{ kind: 'not_found', ...http }], page, () => {
+  it.each<[string, FetchOutcome]>([
+    ['not_found', { kind: 'not_found', ...http }],
+    ['network_error', network('ECONNRESET')],
+  ])('L1: any other end that comes as late keeps its own reason, %s', async (reason, answer) => {
+    const { ended } = await reads([answer], page, () => {
       w.clock.ms = Date.parse(T0) + 40 * SEC;
     });
-    expect(ended).toEqual([['failed', 'not_found']]);
+    expect(ended).toEqual([['failed', reason]]);
   });
 
   it('reaches every reason there is', () => {
