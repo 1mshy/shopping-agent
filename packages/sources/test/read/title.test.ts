@@ -31,11 +31,15 @@ describe('titleText: the named cases', () => {
     'Understanding <span> and <div>',
     '<font> The Typography Book',
     'Anker </b> 737 <b>',
+    // A tag's partner has its own name.
+    '<b>x</i>',
     // Elements whose content means something else without the tag.
     'AirPods Pro<sup>2</sup>',
     'H<sub>2</sub>O',
     '<s>735</s> 737',
     '<del>735</del> 737',
+    // Not in the list.
+    '<big>737</big>',
     'USB-C <-> USB-A cable, 5 < 6',
     'Widget <script>x</script>',
     'Open <b tag',
