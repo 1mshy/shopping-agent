@@ -1,5 +1,5 @@
 // Synthetic search records for the grader tests: invented hosts, prices and times.
-import { SearchRecord, type ShownRow } from '../lib/record.ts';
+import { SearchRecord, type ShownRow, type Unrecordable } from '../lib/record.ts';
 
 const T0 = Date.parse('2026-12-01T10:00:00.000Z');
 export const at = (ms: number) => new Date(T0 + ms).toISOString();
@@ -122,7 +122,8 @@ export function record(spec: Spec = {}): SearchRecord {
   const currency = country === 'CA' ? 'CAD' : 'USD';
   const queryId = `${query}.${country.toLowerCase()}`;
   return SearchRecord.parse({
-    formatVersion: 1,
+    formatVersion: 2,
+    kind: 'search',
     runId: 'test-run',
     key: `${queryId}#${trial}`,
     queryId,
@@ -173,9 +174,24 @@ export function record(spec: Spec = {}): SearchRecord {
       host: r.host,
       at: at(1_000),
     })),
+    reads: rows.map((r) => ({ host: r.host, state: 'priced' })),
     run: modelRun(300_000),
     wire: [{ at: at(100), body: BODY }],
     requests: { store: 10, storeHosts: 2, catalog: 1 },
     ...spec.over,
   });
 }
+
+export const unrecordable = (over: Partial<Unrecordable> = {}): Unrecordable => ({
+  formatVersion: 2,
+  kind: 'unrecordable',
+  runId: 'test-run',
+  key: 'example-p001.ca#1',
+  queryId: 'example-p001.ca',
+  trial: 1,
+  at: at(10_000),
+  wallMs: null,
+  error: 'broken',
+  raw: null,
+  ...over,
+});

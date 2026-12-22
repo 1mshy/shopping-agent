@@ -6,7 +6,15 @@ import {
 } from '../../../apps/server/src/search/model/index.ts';
 import { SEARCH_DEADLINE_MS } from '../../../apps/server/src/search/types.ts';
 import { LIMITS } from '../lib/graders.ts';
-import { parseOptions, plan, SpendGuard, UsageError } from '../lib/options.ts';
+import {
+  enforcesCap,
+  heldOutProblem,
+  parseOptions,
+  plan,
+  SpendGuard,
+  treeProblem,
+  UsageError,
+} from '../lib/options.ts';
 import { loadSearchSet } from '../lib/set.ts';
 
 const set = loadSearchSet();
@@ -38,6 +46,45 @@ describe('the held-out lock', () => {
       const named = parseOptions([...base, '--products', `a1-mini,${id}`]);
       expect(() => plan(set, named)).toThrow(`${id} is not a product of the dev split`);
     }
+  });
+});
+
+describe('spending the held-out products once', () => {
+  const spent = { runs: [{ id: 'h1', at: '2026-12-01T10:00:00.000Z' }] };
+  it('refuses a second run id, and lets the first go on', () => {
+    expect(heldOutProblem(null, 'h1', false)).toBeNull();
+    expect(heldOutProblem(spent, 'h1', false)).toBeNull();
+    expect(heldOutProblem(spent, 'h2', false)).toContain('h1');
+    expect(heldOutProblem(spent, 'h2', true)).toBeNull();
+  });
+  it('takes --spend-heldout-again only with the held-out split', () => {
+    expect(() => parseOptions([...base, '--spend-heldout-again'])).toThrow(UsageError);
+    const args = ['--split', 'heldout', '--spend-heldout', '--spend-heldout-again'];
+    expect(parseOptions([...base, ...args]).heldOutAgain).toBe(true);
+  });
+});
+
+describe('what a run needs before it starts', () => {
+  it('is a committed tree, unless told otherwise', () => {
+    expect(treeProblem('abc', false)).toBeNull();
+    for (const commit of ['abc-dirty', null]) {
+      expect(treeProblem(commit, false)).toContain('--allow-dirty');
+      expect(treeProblem(commit, true)).toBeNull();
+    }
+  });
+  it('is a price the money cap can be enforced with', () => {
+    const card = {
+      inputNanosPerMTok: 1,
+      outputNanosPerMTok: 1,
+      cacheReadNanosPerMTok: null,
+      cacheWriteNanosPerMTok: null,
+    };
+    const prices = { currency: 'USD', standard: card, longPrompt: null } as const;
+    const noOutput = { ...card, outputNanosPerMTok: null };
+    expect(enforcesCap(prices)).toBe(true);
+    expect(enforcesCap(null)).toBe(false);
+    expect(enforcesCap({ ...prices, currency: 'EUR' })).toBe(false);
+    expect(enforcesCap({ ...prices, standard: noOutput })).toBe(false);
   });
 });
 

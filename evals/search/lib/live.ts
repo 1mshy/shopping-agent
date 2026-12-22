@@ -12,11 +12,11 @@
 // Nothing in the server is changed or patched. Two of its own injection points are used: the
 // endpoint service's `fetch`, to keep a copy of each model request body (never a header), and the
 // runtime's `network`, to count the exchanges with stores.
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLlmService } from '../../../apps/server/src/llm/index.ts';
-import { createSqliteRunStore } from '../../../apps/server/src/runs/index.ts';
+import { stepsNotRecordedOf } from '../../../apps/server/src/runs/index.ts';
 import { createRuntime } from '../../../apps/server/src/runtime.ts';
 import { createSecretBox, loadOrCreateKey } from '../../../apps/server/src/secrets/index.ts';
 import {
@@ -36,8 +36,9 @@ import {
   refillBucket,
   SEARXNG_DEFAULT_ENGINES,
 } from '../../../packages/sources/src/index.ts';
-import type { Planned } from './options.ts';
-import { SearchRecord } from './record.ts';
+import { enforcesCap, type Planned, UsageError } from './options.ts';
+import { type Entry, RECORD_VERSION, runFromRows, storeReads, toEntry } from './record.ts';
+import { writeChecked } from './secret.ts';
 
 /** The runtime's id for a SearXNG that is not the compose add-on's own address. */
 const PROVIDER = 'searxng-external';
@@ -62,6 +63,7 @@ export interface LiveOptions {
   readonly searxngUrl: string | null;
   readonly keepQueryCache: boolean;
   readonly cancelAfterMs: number | null;
+  readonly allowUnknownCost: boolean;
   /** Kept across runs: the buckets are this machine's, not one run's. */
   readonly politenessFile: string;
   readonly say: (line: string) => void;
@@ -75,7 +77,8 @@ export interface Live {
    * is not waited for: the search goes without it, as an install's would, and the record says so.
    */
   engineWaitMs(): number;
-  search(planned: Planned): Promise<SearchRecord>;
+  /** Never rejects for what a search did: one with no valid record gives an `unrecordable` entry. */
+  search(planned: Planned): Promise<Entry>;
   /** Deletes the temporary folder, the endpoints' encrypted key and its box key with it. */
   close(): void;
 }
@@ -140,7 +143,11 @@ export async function openLive(options: LiveOptions): Promise<Live> {
             : cost.amountNanos,
         );
         if (!probe.ok) throw new Error(`the ${role} endpoint's probe failed: ${probe.reason}`);
-        if (prices === null) say(`${role}: the endpoint has no complete prices; cost is unknown`);
+        if (!enforcesCap(prices) && !options.allowUnknownCost) {
+          throw new UsageError(
+            `the price of ${options.model} could not be read, so no money cap would be enforced: set it, or --allow-unknown-cost`,
+          );
+        }
       }
     }
   } catch (error) {
@@ -173,15 +180,24 @@ export async function openLive(options: LiveOptions): Promise<Live> {
         .filter((r) => r.backoffUntil !== null),
     };
     if (options.keepQueryCache) cache = db.orm.select().from(schema.searchQueryCache).all();
-    writeFileSync(options.politenessFile, `${JSON.stringify(polite)}\n`);
+    writeChecked(options.politenessFile, `${JSON.stringify(polite)}\n`, options.keyText);
   }
 
   let n = 0;
-  async function search({ key: recordKey, query, trial }: Planned): Promise<SearchRecord> {
+  async function search(planned: Planned): Promise<Entry> {
+    const { key: recordKey, query, trial } = planned;
+    let wallMs: number | null = null;
+    let raw: Record<string, unknown> = {};
+    const entry = (failure: string | null = null) =>
+      toEntry(
+        planned,
+        { runId: options.runId, at: iso(Date.now()), wallMs },
+        failure === null ? raw : { ...raw, wire },
+        clean,
+        failure,
+      );
     n += 1;
     const file = join(dir, `search-${n}.db`);
-    template.backupTo(file);
-    const db = openDatabase(file);
     const requests = { store: 0, catalog: 0, hosts: new Set<string>() };
     const real = createHttpNetwork({ now: Date.now });
     const network: HttpNetwork = {
@@ -201,9 +217,12 @@ export async function openLive(options: LiveOptions): Promise<Live> {
       },
     };
     wire = [];
-    const llm = options.model === null ? null : llmOf(db, secrets);
+    let db: Database | null = null;
     let runtime: ReturnType<typeof createRuntime> | null = null;
     try {
+      template.backupTo(file);
+      db = openDatabase(file);
+      const llm = options.model === null ? null : llmOf(db, secrets);
       carryIn(db);
       runtime = createRuntime({
         db,
@@ -230,18 +249,33 @@ export async function openLive(options: LiveOptions): Promise<Live> {
           ? null
           : setTimeout(() => service.cancel(id), options.cancelAfterMs);
       await service.settled(id);
-      const wallMs = performance.now() - t0;
+      wallMs = performance.now() - t0;
       if (timer !== null) clearTimeout(timer);
       const view = service.get(id);
       if (view === null) throw new Error(`${recordKey} left no search`);
 
+      raw = { status: view.status, result: view.result, coverage: view.coverage };
+      const events = db.orm
+        .select()
+        .from(schema.searchEvent)
+        .all()
+        .sort((a, b) => a.seq - b.seq);
       const runId = db.orm
         .select()
         .from(schema.searchRun)
         .all()
         .find((r) => r.id === id)?.runId;
-      const stored =
-        runId === null || runId === undefined ? null : createSqliteRunStore({ db }).getRun(runId);
+      const runRow = db.orm
+        .select()
+        .from(schema.run)
+        .all()
+        .find((r) => r.id === runId);
+      const steps = db.orm
+        .select()
+        .from(schema.runStep)
+        .all()
+        .filter((s) => s.runId === runId)
+        .sort((a, b) => a.index - b.index);
       const listings = new Map(
         db.orm
           .select()
@@ -249,8 +283,9 @@ export async function openLive(options: LiveOptions): Promise<Live> {
           .all()
           .map((l) => [l.id, l]),
       );
-      const record = {
-        formatVersion: 1,
+      raw = {
+        formatVersion: RECORD_VERSION,
+        kind: 'search',
         runId: options.runId,
         key: recordKey,
         queryId: query.id,
@@ -287,29 +322,21 @@ export async function openLive(options: LiveOptions): Promise<Live> {
             currency: o.currency,
             readMethod: o.readPath,
           })),
-        events: db.orm
-          .select()
-          .from(schema.searchEvent)
-          .all()
-          .sort((a, b) => a.seq - b.seq)
-          .map((e) => {
-            const block = e.payload.block as { type?: string; host?: string } | undefined;
-            return {
-              seq: e.seq,
-              event: e.event,
-              block: block?.type ?? null,
-              host: block?.host ?? null,
-              at: e.createdAt,
-            };
-          }),
+        events: events.map((e) => {
+          const block = e.payload.block as { type?: string; host?: string } | undefined;
+          return {
+            seq: e.seq,
+            event: e.event,
+            block: block?.type ?? null,
+            host: block?.host ?? null,
+            at: e.createdAt,
+          };
+        }),
+        reads: storeReads(events),
         run:
-          stored === null
+          runRow === undefined
             ? null
-            : {
-                record: stored.record,
-                steps: stored.steps,
-                stepsNotRecorded: stored.stepsNotRecorded?.count ?? 0,
-              },
+            : runFromRows(runRow, steps, stepsNotRecordedOf(runRow)?.count ?? 0),
         wire,
         requests: {
           store: requests.store,
@@ -317,12 +344,24 @@ export async function openLive(options: LiveOptions): Promise<Live> {
           catalog: requests.catalog,
         },
       };
-      // Scrubbed once more as a whole, then checked: what is written is what the graders can read.
-      return SearchRecord.parse(JSON.parse(clean(JSON.stringify(record))));
+      return entry();
+    } catch (error) {
+      return entry(error instanceof Error ? `${error.name}: ${error.message}` : 'unknown error');
     } finally {
-      await runtime?.stop();
-      carryOut(db);
-      db.close();
+      // The entry stands whatever the clean-up does; `carryOut` keeps the pacing in memory first.
+      const step = async (name: string, work: () => unknown) => {
+        try {
+          await work();
+        } catch (error) {
+          say(`${recordKey}: ${name}: ${error instanceof Error ? error.name : 'error'}`);
+        }
+      };
+      const used = db;
+      await step('stop', () => runtime?.stop());
+      if (used !== null) {
+        await step('politeness', () => carryOut(used));
+        await step('close', () => used.close());
+      }
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${file}${suffix}`, { force: true });
     }
   }

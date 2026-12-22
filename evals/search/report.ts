@@ -1,9 +1,11 @@
 // Grades a recorded run again, offline: no network, no model. With a labelled review file it also
-// computes the three gates that need labels.
+// computes the three gates that need labels. Exit 1 when the labels are of an earlier state of the
+// run, 2 on a usage error.
 // Usage: node evals/search/report.ts <run id> [--labels <review.json>]
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { OUT_DIR, writeReport } from './lib/files.ts';
+import { UsageError } from './lib/options.ts';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -14,4 +16,15 @@ if (runId === undefined || positionals.length !== 1) {
   console.error('usage: node evals/search/report.ts <run id> [--labels <review.json>]');
   process.exit(2);
 }
-console.info(writeReport(join(OUT_DIR, runId), values.labels ?? null));
+try {
+  const { text, outdated } = writeReport(join(OUT_DIR, runId), {
+    labels: values.labels ?? null,
+    key: process.env.CLAUDE_API_KEY ?? null,
+  });
+  console.info(text);
+  if (outdated) process.exitCode = 1;
+} catch (error) {
+  if (!(error instanceof UsageError)) throw error;
+  console.error(error.message);
+  process.exitCode = 2;
+}

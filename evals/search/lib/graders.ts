@@ -4,10 +4,19 @@
 import { ADAPTER_GRACE_MS } from '@agentic-dasher/agent';
 import { requestRuleViolations } from '@agentic-dasher/llm';
 import { CoverageRecord } from '@agentic-dasher/shared';
-import { headlineOf, type SearchRecord, type ShownRow, shownRows, urlOf } from './record.ts';
+import { trancoDomain } from '../../../apps/server/src/directory/trust.ts';
+import {
+  type Entries,
+  headlineOf,
+  type SearchRecord,
+  type ShownRow,
+  shownRows,
+  type Unrecordable,
+  urlOf,
+} from './record.ts';
 import { median, percentile, tally } from './stats.ts';
 
-/** The fast path's limits (S§5.6); test/limits.test.ts holds them equal to the server's own. */
+/** The fast path's limits (S§5.6); test/options.test.ts holds them equal to the server's own. */
 export const LIMITS = {
   searchMs: 40_000,
   callMs: 20_000,
@@ -29,6 +38,8 @@ export interface Figure {
   /** The S§6 gate, where the figure is one. */
   readonly target?: string;
   readonly note?: string;
+  /** Why it is not measured, when that is not simply that there was nothing to count. */
+  readonly why?: string;
 }
 export interface Assertion {
   readonly name: string;
@@ -42,6 +53,16 @@ export interface Grades {
   readonly figures: readonly Figure[];
   readonly assertions: readonly Assertion[];
 }
+
+/** What of a run's setup changes which figures mean anything. */
+export interface GradeSetup {
+  readonly trials: number;
+  readonly keepQueryCache: boolean;
+  readonly cancelAfterMs: number | null;
+}
+
+/** The figure withheld: no value, no n, and the reason. */
+export const withheld = (f: Figure, why: string): Figure => ({ ...f, n: 0, value: null, why });
 
 type Extra = Pick<Figure, 'target' | 'note'>;
 const figure = (
@@ -65,6 +86,7 @@ const at = (p: number) => (values: readonly number[]) => percentile(values, p);
 const ms = (iso: string) => Date.parse(iso);
 
 export const completed = (r: SearchRecord) => r.status === 'completed';
+/** Nothing but the runner's own `--cancel-after-ms` cancels a search here. */
 const cancelled = (r: SearchRecord) => r.status === 'cancelled' || r.cancelRequestedAt !== null;
 
 /** Records by (product, market), each group in trial order. */
@@ -78,13 +100,30 @@ export function byQuery(records: readonly SearchRecord[]): Map<string, SearchRec
 
 // Speed -----------------------------------------------------------------------------------------
 
-export function speed(records: readonly SearchRecord[]): Figure[] {
-  const wall = records.filter(completed).map((r) => r.wallMs);
-  const note = 'nearest-rank; completed searches only';
+const usedModel = (r: SearchRecord) => (r.run?.steps.length ?? 0) > 0 || r.wire.length > 0;
+
+export function speed(
+  records: readonly SearchRecord[],
+  broken: readonly Unrecordable[] = [],
+): Figure[] {
+  const ended = records.filter((r) => !cancelled(r));
+  const wall = (rs: readonly SearchRecord[]) => rs.map((r) => r.wallMs);
+  const lost = broken.flatMap((b) => b.wallMs ?? []);
+  const all = [...wall(ended), ...lost];
+  const of = 'searches that ended on their own, completed or failed';
+  const note = `nearest rank; ${records.length - ended.length} cancelled on purpose and ${broken.length - lost.length} that never ended are not in n`;
+  const parts: [string, SearchRecord[]][] = [
+    ['with a model step', ended.filter(usedModel)],
+    ['no model step', ended.filter((r) => !usedModel(r))],
+  ];
   return [
-    figure('wall_p50', 'ms', 'completed searches', wall, at(50), { target: '<= 30000', note }),
-    figure('wall_p95', 'ms', 'completed searches', wall, at(95), { target: '<= 60000', note }),
-    figure('wall_max', 'ms', 'completed searches', wall, max),
+    figure('wall_p50', 'ms', of, all, at(50), { target: '<= 30000', note }),
+    figure('wall_p95', 'ms', of, all, at(95), { target: '<= 60000', note }),
+    figure('wall_max', 'ms', of, all, max),
+    ...parts.flatMap(([name, rs]) => [
+      figure(`wall_p50[${name}]`, 'ms', of, wall(rs), at(50)),
+      figure(`wall_p95[${name}]`, 'ms', of, wall(rs), at(95)),
+    ]),
   ];
 }
 
@@ -98,7 +137,8 @@ export function costOf(r: SearchRecord): number | 'unknown' | 'no_run' {
   if (r.run === null) return r.wire.length === 0 ? 'no_run' : 'unknown';
   const { cost, status } = r.run.record;
   if (cost.source === 'none' || cost.currency !== 'USD') return 'unknown';
-  return status === 'running' || r.run.stepsNotRecorded > 0 ? 'unknown' : cost.amountNanos;
+  if (status === 'running' || r.run.stepsNotRecorded > 0) return 'unknown';
+  return cost.amountNanos ?? 'unknown';
 }
 
 export function spend(records: readonly SearchRecord[]): Figure[] {
@@ -123,14 +163,16 @@ export function spend(records: readonly SearchRecord[]): Figure[] {
 
 // Verified stores -------------------------------------------------------------------------------
 
-const storeKey = (host: string) => host.toLowerCase().replace(/^www\./, '');
+/**
+ * The shop a host is: its registrable domain by the public suffix list, so `www`, `shop` and `m` of
+ * one shop are one store; on a platform's shared domain (myshopify.com) the host itself.
+ */
+export const storeKey = (host: string): string =>
+  trancoDomain(host) ?? host.toLowerCase().replace(/^www\./, '');
 
 /** A row with a verified price of the product itself, in the market's currency. */
 const verifiedRow = (r: SearchRecord) => (row: ShownRow) =>
-  row.group === 'exact' &&
-  row.relation === 'exact' &&
-  row.observationId !== null &&
-  row.price?.currency === r.market.currency;
+  row.group === 'exact' && row.price?.currency === r.market.currency;
 
 /** The distinct stores of a search with such a row: shown as exact, in the exact group. */
 export function verifiedStores(r: SearchRecord): Set<string> {
@@ -156,7 +198,8 @@ export function stores(records: readonly SearchRecord[]): Figure[] {
       ).size,
   );
   const of = '(product, market) pairs';
-  const note = "a pair's value is the median of its trials; identity is the engine's claim";
+  const note =
+    "a pair's value is the median of its trials; identity is the engine's claim; out-of-stock rows count; hosts are folded to their registrable domain, so www, shop and m of one shop are one store, and each shop on a shared domain such as myshopify.com is its own";
   const markets = [...new Set(records.map((r) => r.market.country))].sort();
   const first = (trials: SearchRecord[]) => trials[0] as SearchRecord;
   return [
@@ -318,15 +361,18 @@ export function budgets(records: readonly SearchRecord[]): Assertion[] {
     ...(note === undefined ? {} : { note }),
   });
   const runs = records.flatMap((r) => (r.run === null ? [] : [{ r, run: r.run }]));
+  const attemptsOf = (steps: readonly { readonly payload: unknown }[]) =>
+    steps.reduce((t, { payload }) => {
+      const list = (payload as { attempts?: unknown } | null)?.attempts;
+      return t + (Array.isArray(list) ? list.length : 1);
+    }, 0);
   const steps = runs.flatMap(({ r, run }) =>
     run.steps.map((s) => ({ where: `${r.key} step ${s.index}`, r, s })),
   );
-  const took = (s: { startedAt: string; endedAt: string }) => ms(s.endedAt) - ms(s.startedAt);
+  const took = (s: { startedAt: string; endedAt: string | null }) =>
+    s.endedAt === null ? Number.POSITIVE_INFINITY : ms(s.endedAt) - ms(s.startedAt);
   const costs = records.map((r) => ({ where: r.key, cost: costOf(r) }));
-  const attempts = steps.reduce((t, { s }) => {
-    const list = (s.payload as { attempts?: unknown } | null)?.attempts;
-    return t + (Array.isArray(list) ? list.length : 1);
-  }, 0);
+  const attempts = runs.reduce((t, { run }) => t + attemptsOf(run.steps), 0);
   const bodies = records.flatMap((r) => r.wire.map((w, i) => ({ where: `${r.key} #${i}`, w })));
   return [
     check(
@@ -406,21 +452,25 @@ export function budgets(records: readonly SearchRecord[]): Assertion[] {
       'the same rules on the neutral request the recorder keeps',
     ),
     check(
-      'every_attempt_seen_on_the_wire',
-      'searches with a model run',
-      runs.map(({ r, run }) => {
-        const recorded = run.steps.reduce((t, s) => {
-          const list = (s.payload as { attempts?: unknown } | null)?.attempts;
-          return t + (Array.isArray(list) ? list.length : 1);
-        }, 0);
-        return {
-          where: r.key,
-          broke:
-            recorded === r.wire.length
-              ? null
-              : `${recorded} recorded, ${r.wire.length} on the wire`,
-        };
-      }),
+      'run_record_is_whole',
+      'searches that called a model',
+      records
+        .filter((r) => r.run !== null || r.wire.length > 0)
+        .map((r) => {
+          const recorded = attemptsOf(r.run?.steps ?? []);
+          const missing = r.run?.stepsNotRecorded ?? 0;
+          return {
+            where: r.key,
+            broke:
+              r.run === null
+                ? 'the run record is missing'
+                : missing > 0
+                  ? `${missing} steps were not recorded`
+                  : recorded === r.wire.length
+                    ? null
+                    : `${recorded} attempts recorded, ${r.wire.length} requests on the wire`,
+          };
+        }),
     ),
   ];
 }
@@ -445,6 +495,9 @@ export function sourceState(s: Source): string {
 /** A web search that never reported stands in the record as this one engine (S§5.6). */
 const UNREPORTED_WEB = 'web_search:web-search';
 
+/** A store read's last states that are no answer; `reading` never ended. A timeout has no state. */
+const NO_ANSWER: ReadonlySet<string> = new Set(['walled', 'cut', 'reading']);
+
 export function coverage(records: readonly SearchRecord[]): Assertion {
   let n = 0;
   const violations: string[] = [];
@@ -452,9 +505,7 @@ export function coverage(records: readonly SearchRecord[]): Assertion {
   for (const r of records.filter((x) => x.result?.kind !== 'not_started')) {
     const parsed = CoverageRecord.safeParse(r.coverage);
     const seen = new Set(parsed.success ? parsed.data.sources.map(sourceKey) : []);
-    const hosts = r.events.flatMap((e) =>
-      e.block === 'store_read' && e.host !== null ? [`store:${e.host}`] : [],
-    );
+    const hosts = r.reads.map((read) => `store:${read.host}`);
     const expected = new Set([...r.expectedSources, ...hosts]);
     n += expected.size;
     if (!parsed.success) {
@@ -465,12 +516,19 @@ export function coverage(records: readonly SearchRecord[]): Assertion {
       const stands = key.startsWith('web_search:') && seen.has(UNREPORTED_WEB);
       if (!seen.has(key) && !stands) violations.push(`${r.key}: ${key} is not in the record`);
     }
+    const done = new Set(parsed.data.sources.filter((s) => s.completed).map(sourceKey));
+    for (const { host, state } of r.reads) {
+      if (NO_ANSWER.has(state) && done.has(`store:${host}`)) {
+        violations.push(`${r.key}: store:${host} is completed, but a read of it ended ${state}`);
+      }
+    }
   }
   return {
     name: 'every_enabled_source_is_listed',
     n,
     of: 'sources enabled or read, over searches',
     violations,
+    note: "listed, and no store completed whose read ended walled or cut; a read that timed out ends `no_price` in the search's log and cannot be told apart",
   };
 }
 
@@ -486,18 +544,42 @@ function coverageStates(records: readonly SearchRecord[]): Record<string, number
 
 // Everything ------------------------------------------------------------------------------------
 
-export function grade(records: readonly SearchRecord[], trials = 3): Grades {
+/** Throws when one trial of a pair is there twice: every figure would count it twice. */
+export function assertDistinct(entries: Entries): void {
+  const seen = new Set<string>();
+  for (const { queryId, trial } of [...entries.searches, ...entries.unrecordable]) {
+    const at = `${queryId} trial ${trial}`;
+    if (seen.has(at)) throw new Error(`${at} is recorded twice`);
+    seen.add(at);
+  }
+}
+
+const DEFAULT_SETUP: GradeSetup = { trials: 3, keepQueryCache: false, cancelAfterMs: null };
+
+export function grade(entries: Entries, setup: GradeSetup = DEFAULT_SETUP): Grades {
+  assertDistinct(entries);
+  const { searches: records, unrecordable } = entries;
   const age = priceAge(records);
   const engines = records.flatMap((r) => {
     const parsed = CoverageRecord.safeParse(r.coverage);
     const web = parsed.success ? parsed.data.sources.filter((s) => s.kind === 'web_search') : [];
     return web.length === 0 ? [] : [web];
   });
+  const cancelledRun = setup.cancelAfterMs === null ? null : 'searches were cancelled on purpose';
+  const cacheKept = setup.keepQueryCache ? 'the query cache was kept between trials' : null;
+  const unless = (figures: readonly Figure[], ...reasons: (string | null)[]) => {
+    const why = reasons.filter((r) => r !== null).join('; ');
+    return why === '' ? figures : figures.map((f) => withheld(f, why));
+  };
   return {
     counts: {
       searches: records.length,
-      pairs: byQuery(records).size,
+      unrecordable: unrecordable.length,
+      pairs: new Set([...records, ...unrecordable].map((r) => r.queryId)).size,
       byStatus: tally(records.map((r) => r.status)),
+      rulesOnly: tally(
+        records.map((r) => (r.result?.kind === 'ranked' ? `${r.result.rulesOnly}` : 'no_result')),
+      ),
       byCost: tally(
         records.map((r) => {
           const cost = costOf(r);
@@ -521,12 +603,24 @@ export function grade(records: readonly SearchRecord[], trials = 3): Grades {
       sourceStates: coverageStates(records),
     },
     figures: [
-      ...speed(records),
+      ...unless(speed(records, unrecordable), cancelledRun),
       ...spend(records),
-      ...stores(records),
+      ...unless(stores(records), cancelledRun),
       age.figure,
-      ...repeatAgreement(records, trials),
+      ...unless(repeatAgreement(records, setup.trials), cancelledRun, cacheKept),
     ],
-    assertions: [age.check, currency(records), ...budgets(records), coverage(records)],
+    assertions: [
+      {
+        name: 'every_search_is_recorded',
+        n: records.length + unrecordable.length,
+        of: 'searches started',
+        violations: unrecordable.map((u) => `${u.key}: ${u.error}`),
+        note: 'one that could not be recorded is in no other figure but its wall time, and in best-offer recall as not completed',
+      },
+      age.check,
+      currency(records),
+      ...budgets(records),
+      coverage(records),
+    ],
   };
 }

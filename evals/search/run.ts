@@ -4,29 +4,38 @@
 // unless --rules-only, the model provider. README.md in this folder says how to run it.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MATCHER_VERSION } from '@agentic-dasher/core';
-import { Manifest, OUT_DIR, readRecords, writeReport } from './lib/files.ts';
+import {
+  appendEntry,
+  changedSetup,
+  MANIFEST_VERSION,
+  Manifest,
+  markHeldOut,
+  OUT_DIR,
+  readEntries,
+  readHeldOut,
+  readManifest,
+  resumeEntries,
+  writeReport,
+} from './lib/files.ts';
 import { costOf } from './lib/graders.ts';
 import { openLive, PROBE_RESERVE_NANOS } from './lib/live.ts';
 import {
+  heldOutProblem,
   type Options,
   parseOptions,
   plan,
   SpendGuard,
+  treeProblem,
   USAGE,
   UsageError,
   WORST_SEARCH_NANOS,
 } from './lib/options.ts';
+import type { Entries } from './lib/record.ts';
+import { writeChecked } from './lib/secret.ts';
 import { loadSearchSet } from './lib/set.ts';
 
 const usd = (nanos: number) => `USD ${(nanos / 1e9).toFixed(6)}`;
@@ -43,31 +52,32 @@ function commit(): string | null {
 }
 
 /** The run's manifest, written once; a later invocation must have the same setup. */
-function openManifest(dir: string, options: Options): void {
-  const file = join(dir, 'manifest.json');
+function openManifest(dir: string, options: Options, head: string | null, key: string | null) {
   const now = Manifest.parse({
-    formatVersion: 1,
+    formatVersion: MANIFEST_VERSION,
     runId: options.run,
     createdAt: new Date().toISOString(),
-    commit: commit(),
+    commit: head,
     setSha256: createHash('sha256').update(JSON.stringify(loadSearchSet())).digest('hex'),
     split: options.split,
+    products: options.products,
+    markets: options.markets,
+    trials: options.trials,
     model: options.model,
     matcherVersion: MATCHER_VERSION,
     webSearch: options.webSearch,
     engineWait: options.engineWait,
     keepQueryCache: options.keepQueryCache,
     cancelAfterMs: options.cancelAfterMs,
-    trials: options.trials,
+    allowDirty: options.allowDirty,
+    allowUnknownCost: options.allowUnknownCost,
   });
-  if (!existsSync(file)) {
-    writeFileSync(file, `${JSON.stringify(now, null, 2)}\n`);
+  const was = readManifest(dir);
+  if (was === null) {
+    writeChecked(join(dir, 'manifest.json'), `${JSON.stringify(now, null, 2)}\n`, key);
     return;
   }
-  const was = Manifest.parse(JSON.parse(readFileSync(file, 'utf8')));
-  const changed = (Object.keys(now) as (keyof Manifest)[]).filter(
-    (k) => k !== 'createdAt' && was[k] !== now[k],
-  );
+  const changed = changedSetup(was, now);
   if (changed.length > 0) {
     throw new UsageError(
       `run ${options.run} was started with another ${changed.join(', ')}: use a new --run id`,
@@ -75,22 +85,34 @@ function openManifest(dir: string, options: Options): void {
   }
 }
 
+const refuse = (problem: string | null) => {
+  if (problem !== null) throw new UsageError(problem);
+};
+
 async function main(): Promise<void> {
   const options = parseOptions(process.argv.slice(2));
   const planned = plan(loadSearchSet(), options);
   const dir = join(OUT_DIR, options.run);
-  const done = new Set(readRecords(dir).map((r) => r.key));
-  const todo = planned.filter((p) => !done.has(p.key));
-  console.info(
-    `${planned.length} searches selected, ${planned.length - todo.length} already recorded; this invocation starts at most ${options.maxSearches}, cap ${usd(options.capNanos)}`,
-  );
+  const left = ({ searches, unrecordable }: Entries) => {
+    const done = new Set([...searches, ...unrecordable].map((r) => r.key));
+    const todo = planned.filter((p) => !done.has(p.key));
+    console.info(
+      `${planned.length} searches selected, ${planned.length - todo.length} already recorded; this invocation starts at most ${options.maxSearches}, cap ${usd(options.capNanos)}`,
+    );
+    return todo;
+  };
   if (options.dryRun) {
-    for (const p of todo) console.info(`${p.key}\t${p.query.query}`);
+    for (const p of left(readEntries(dir))) console.info(`${p.key}\t${p.query.query}`);
     return;
   }
   if (process.env.CI) throw new UsageError('a live run is never part of CI');
-  const keyText = options.model === null ? null : (process.env.CLAUDE_API_KEY ?? '');
-  if (keyText === '') throw new UsageError('CLAUDE_API_KEY is empty or unset');
+  const head = commit();
+  refuse(treeProblem(head, options.allowDirty));
+  // The guard at write time looks for the key whenever the environment has one, model or not.
+  const key = process.env.CLAUDE_API_KEY || null;
+  if (options.model !== null && key === null) {
+    throw new UsageError('CLAUDE_API_KEY is empty or unset');
+  }
   const searxngUrl = options.webSearch ? process.env.SEARXNG_URL?.trim() || null : null;
   if (options.webSearch && searxngUrl === null) {
     throw new UsageError('SEARXNG_URL is unset: start the add-on (README.md) or --no-web-search');
@@ -103,8 +125,7 @@ async function main(): Promise<void> {
       `the cap does not cover two endpoint probes and one search (${usd(probes * PROBE_RESERVE_NANOS + worst)})`,
     );
   }
-  mkdirSync(dir, { recursive: true });
-  openManifest(dir, options);
+  mkdirSync(OUT_DIR, { recursive: true });
   // One invocation at a time on this machine: two would overlap searches and share no spend cap.
   const lock = join(OUT_DIR, 'running.lock');
   try {
@@ -118,14 +139,25 @@ async function main(): Promise<void> {
     stop = true;
   });
   try {
+    // Everything of the run is read under the lock: another invocation may just have added to it.
+    const heldOut = options.split === 'held_out';
+    if (heldOut) refuse(heldOutProblem(readHeldOut(), options.run, options.heldOutAgain));
+    mkdirSync(dir, { recursive: true });
+    openManifest(dir, options, head, key);
+    const { entries, partial } = resumeEntries(dir, key);
+    if (partial) {
+      console.info('the last line was half-written: moved to searches.jsonl.partial, and going on');
+    }
+    const todo = left(entries);
     if (todo.length > 0) {
       const live = await openLive({
         runId: options.run,
         model: options.model,
-        keyText,
+        keyText: options.model === null ? null : key,
         searxngUrl,
         keepQueryCache: options.keepQueryCache,
         cancelAfterMs: options.cancelAfterMs,
+        allowUnknownCost: options.allowUnknownCost,
         politenessFile: join(OUT_DIR, 'politeness.json'),
         say: (line) => console.info(line),
       });
@@ -151,13 +183,19 @@ async function main(): Promise<void> {
             for (const until = Date.now() + wait; !stop && Date.now() < until; ) await sleep(1_000);
             if (stop) break;
           }
+          if (heldOut) markHeldOut(options.run, new Date().toISOString());
           started += 1;
-          const record = await live.search(p);
-          appendFileSync(join(dir, 'searches.jsonl'), `${JSON.stringify(record)}\n`);
-          const cost = costOf(record);
+          const entry = await live.search(p);
+          appendEntry(dir, entry, key);
+          if (entry.kind === 'unrecordable') {
+            guard.book(null, worst);
+            console.info(`${p.key}: could not be recorded (${entry.error})`);
+            continue;
+          }
+          const cost = costOf(entry);
           if (cost !== 'no_run') guard.book(cost === 'unknown' ? null : cost, worst);
           console.info(
-            `${p.key}: ${record.status} in ${Math.round(record.wallMs)} ms, ${typeof cost === 'number' ? usd(cost) : cost}, ${record.requests.store} store requests`,
+            `${p.key}: ${entry.status} in ${Math.round(entry.wallMs)} ms, ${typeof cost === 'number' ? usd(cost) : cost}, ${entry.requests.store} store requests`,
           );
         }
         console.info(
@@ -167,10 +205,10 @@ async function main(): Promise<void> {
         live.close();
       }
     }
+    console.info(writeReport(dir, { key }).text);
   } finally {
     rmSync(lock, { force: true });
   }
-  console.info(writeReport(dir));
 }
 
 try {

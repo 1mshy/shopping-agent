@@ -1,6 +1,8 @@
 // What an invocation of the runner may do, decided before anything is contacted: its arguments, the
 // queries it selects, the held-out lock and the spend guard. Pure, so the tests reach all of it.
 import { parseArgs } from 'node:util';
+import { worstCaseCost } from '@agentic-dasher/llm';
+import type { EndpointPrices } from '@agentic-dasher/shared';
 import { GoldId } from '../../gold/lib/formats.ts';
 import { LIMITS } from './graders.ts';
 import { MARKETS, type SearchQuery, type SearchSet } from './set.ts';
@@ -17,6 +19,9 @@ export const USAGE = `usage: node [--env-file=<.env>] evals/search/run.ts --run 
   --no-engine-wait         do not wait for the search engines' token buckets to refill
   --no-web-search          run without SEARXNG_URL
   --cancel-after-ms <n>    cancel every search after n ms
+  --allow-dirty            run on local changes that are not committed
+  --allow-unknown-cost     run a model whose price is not known: no money cap is then enforced
+  --spend-heldout-again    run the held-out split under a second run id
   --dry-run                print the plan and contact nothing
 environment: CLAUDE_API_KEY (with --model), SEARXNG_URL`;
 
@@ -35,6 +40,9 @@ export interface Options {
   readonly engineWait: boolean;
   readonly webSearch: boolean;
   readonly cancelAfterMs: number | null;
+  readonly allowDirty: boolean;
+  readonly allowUnknownCost: boolean;
+  readonly heldOutAgain: boolean;
   readonly dryRun: boolean;
 }
 
@@ -77,6 +85,9 @@ export function parseOptions(argv: readonly string[]): Options {
         'no-engine-wait': { type: 'boolean' },
         'no-web-search': { type: 'boolean' },
         'cancel-after-ms': { type: 'string' },
+        'allow-dirty': { type: 'boolean' },
+        'allow-unknown-cost': { type: 'boolean' },
+        'spend-heldout-again': { type: 'boolean' },
         'dry-run': { type: 'boolean' },
       },
     }));
@@ -98,8 +109,8 @@ export function parseOptions(argv: readonly string[]): Options {
       'the held-out products are spent once, after the judge is frozen: --split heldout needs --spend-heldout too',
     );
   }
-  if (split === 'dev' && on('spend-heldout')) {
-    throw new UsageError('--spend-heldout goes with --split heldout');
+  if (split === 'dev' && (on('spend-heldout') || on('spend-heldout-again'))) {
+    throw new UsageError('--spend-heldout and --spend-heldout-again go with --split heldout');
   }
   const known = MARKETS.map((m) => m.country);
   const markets = text('markets') === undefined ? known : list(text('markets') as string);
@@ -115,8 +126,9 @@ export function parseOptions(argv: readonly string[]): Options {
     run,
     model,
     split: split === 'heldout' ? 'held_out' : 'dev',
-    products,
-    markets: [...new Set(markets)],
+    // In one order, so that a resume naming them in another is the same selection.
+    products: products === null ? null : [...new Set(products)].sort(),
+    markets: known.filter((m) => markets.includes(m)),
     trials: whole('trials', text('trials') as string, 1),
     capNanos: Math.floor(cap * 1e9),
     maxSearches: whole('max-searches', text('max-searches') as string, 1),
@@ -125,8 +137,38 @@ export function parseOptions(argv: readonly string[]): Options {
     engineWait: !on('no-engine-wait'),
     webSearch: !on('no-web-search'),
     cancelAfterMs: cancel === undefined ? null : whole('cancel-after-ms', cancel, 0),
+    allowDirty: on('allow-dirty'),
+    allowUnknownCost: on('allow-unknown-cost'),
+    heldOutAgain: on('spend-heldout-again'),
     dryRun: on('dry-run'),
   };
+}
+
+/** Why a run may not start on this commit (null: not known); null when it may. */
+export function treeProblem(commit: string | null, allowDirty: boolean): string | null {
+  if (allowDirty || (commit !== null && !commit.endsWith('-dirty'))) return null;
+  return 'the tree has local changes, so its commit does not say what ran: commit them, or --allow-dirty';
+}
+
+/** The local note of the held-out runs started from this checkout. */
+export interface HeldOutMarker {
+  readonly runs: readonly { readonly id: string; readonly at: string }[];
+}
+export function heldOutProblem(
+  marker: HeldOutMarker | null,
+  runId: string,
+  again: boolean,
+): string | null {
+  const spent = marker?.runs.map((r) => r.id) ?? [];
+  if (again || spent.length === 0 || spent.includes(runId)) return null;
+  return `the held-out products were already spent by ${spent.join(', ')}: go on with that run id, or --spend-heldout-again`;
+}
+
+/** Whether the harness can hold the USD cap with these prices: a call's worst case is known. */
+export function enforcesCap(prices: EndpointPrices | null): boolean {
+  if (prices === null || prices.currency !== 'USD') return false;
+  // A prompt this long is priced by both cards, where there are two.
+  return worstCaseCost(prices, 10_000_000, 1).source !== 'none';
 }
 
 export interface Planned {
@@ -140,7 +182,10 @@ export interface Planned {
  * is the search and not a day's price changes. A product outside the chosen split is refused by
  * name: a held-out product can never be reached through `--products`.
  */
-export function plan(set: SearchSet, options: Options): Planned[] {
+export function plan(
+  set: SearchSet,
+  options: Pick<Options, 'split' | 'products' | 'markets' | 'trials'>,
+): Planned[] {
   const side = set.queries.filter((q) => q.split === options.split);
   const ids = new Set(side.map((q) => q.productId));
   for (const id of options.products ?? []) {

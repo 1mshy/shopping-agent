@@ -6,6 +6,7 @@ import {
   coverage,
   currency,
   type Figure,
+  type GradeSetup,
   grade,
   priceAge,
   repeatAgreement,
@@ -15,9 +16,18 @@ import {
   stores,
   verifiedStores,
 } from '../lib/graders.ts';
-import { parseRecords } from '../lib/record.ts';
+import { parseEntries } from '../lib/record.ts';
 import { median, percentile } from '../lib/stats.ts';
-import { at, BODY, catalog, modelRun, record, row, storeSource } from './synthetic.ts';
+import {
+  at,
+  BODY,
+  catalog,
+  modelRun,
+  record,
+  row,
+  storeSource,
+  unrecordable,
+} from './synthetic.ts';
 
 const figure = (all: readonly Figure[], name: string) => {
   const found = all.find((f) => f.name === name);
@@ -45,7 +55,7 @@ describe('statistics', () => {
 
 describe('no searches', () => {
   it('gives no figure and no assertion a value', () => {
-    const g = grade([]);
+    const g = grade({ searches: [], unrecordable: [] });
     expect(g.figures.length).toBeGreaterThan(0);
     for (const f of g.figures) expect([f.name, f.n, f.value]).toEqual([f.name, 0, null]);
     for (const a of g.assertions) expect([a.name, a.n, a.violations]).toEqual([a.name, 0, []]);
@@ -53,12 +63,39 @@ describe('no searches', () => {
 });
 
 describe('speed', () => {
-  it('counts completed searches only', () => {
-    const wall = (trial: number, wallMs: number, status = 'completed') =>
-      record({ trial, over: { wallMs, status } });
-    const g = speed([wall(1, 9_000), wall(2, 31_000), wall(3, 12_000), wall(4, 99, 'cancelled')]);
-    expect(figure(g, 'wall_p50')).toEqual({ n: 3, value: 12_000 });
-    expect(figure(g, 'wall_p95')).toEqual({ n: 3, value: 31_000 });
+  const wall = (trial: number, wallMs: number, over: Record<string, unknown> = {}) =>
+    record({ trial, over: { wallMs, ...over } });
+  const failed = { status: 'failed', result: { kind: 'failed', code: 'crashed' } };
+  it('counts every search that ended on its own, failures at their wall time', () => {
+    const g = speed([
+      ...[1, 2, 3].map((t) => wall(t, 9_000)),
+      ...[4, 5, 6, 7, 8, 9].map((t) => wall(t, 90_000, failed)),
+    ]);
+    expect(figure(g, 'wall_p95')).toEqual({ n: 9, value: 90_000 });
+    expect(figure(g, 'wall_p50')).toEqual({ n: 9, value: 90_000 });
+  });
+  it('leaves out only what was cancelled on purpose, and says how many', () => {
+    const g = speed([
+      wall(1, 9_000),
+      wall(2, 99, { status: 'cancelled', cancelRequestedAt: at(50) }),
+    ]);
+    expect(figure(g, 'wall_max')).toEqual({ n: 1, value: 9_000 });
+    expect(g[0]?.note).toContain('1 cancelled on purpose');
+  });
+  it('gives p95 and not p90', () => {
+    const g = speed(Array.from({ length: 20 }, (_, i) => wall(i + 1, (i + 1) * 100)));
+    expect(figure(g, 'wall_p95')).toEqual({ n: 20, value: 1_900 });
+    expect(figure(g, 'wall_p50')).toEqual({ n: 20, value: 1_000 });
+  });
+  it('gives searches with a model step and without one apart', () => {
+    const g = speed([wall(1, 9_000), wall(2, 1_000, { run: null, wire: [] })]);
+    expect(figure(g, 'wall_p95')).toEqual({ n: 2, value: 9_000 });
+    expect(figure(g, 'wall_p95[with a model step]')).toEqual({ n: 1, value: 9_000 });
+    expect(figure(g, 'wall_p95[no model step]')).toEqual({ n: 1, value: 1_000 });
+  });
+  it('counts the wall time of a search that could not be recorded', () => {
+    const g = speed([wall(1, 9_000)], [unrecordable({ trial: 2, wallMs: 50_000 })]);
+    expect(figure(g, 'wall_max')).toEqual({ n: 2, value: 50_000 });
   });
 });
 
@@ -80,6 +117,13 @@ describe('spend', () => {
       n: 0,
       value: null,
     });
+  });
+  it('takes no cost as known in another currency, or of a run that has not ended', () => {
+    const run = modelRun(5);
+    const euro = { ...run.record, cost: { ...run.record.cost, currency: 'EUR' } };
+    expect(costOf(record({ over: { run: { ...run, record: euro } } }))).toBe('unknown');
+    const open = { ...run.record, status: 'running', endedAt: null };
+    expect(costOf(record({ over: { run: { ...run, record: open } } }))).toBe('unknown');
   });
   it('knows no_run from a call the run records lost', () => {
     expect(costOf(record({ over: { run: null, wire: [] } }))).toBe('no_run');
@@ -108,6 +152,21 @@ describe('verified stores', () => {
     const g = stores([r]);
     expect(figure(g, 'verified_stores_median')).toEqual({ n: 1, value: 2 });
     expect(figure(g, 'verified_stores_not_out_of_stock_median')).toEqual({ n: 1, value: 1 });
+  });
+  it('counts one shop once under its hosts, and two shops of one platform twice', () => {
+    const hosts = ['www.brand.ca', 'shop.brand.ca', 'm.brand.ca', 'brand.com'];
+    const shared = ['one.myshopify.com', 'two.myshopify.com'];
+    const r = record({ rows: [...hosts, ...shared].map((h, i) => row(i + 1, h, 100)) });
+    expect([...verifiedStores(r)].sort()).toEqual([
+      'brand.ca',
+      'brand.com',
+      'one.myshopify.com',
+      'two.myshopify.com',
+    ]);
+  });
+  it('says beside the figure what counts as a store', () => {
+    const note = stores([record()])[0]?.note ?? '';
+    for (const words of ['out-of-stock', 'registrable domain']) expect(note).toContain(words);
   });
   it('is a median over pairs of the median of their trials, never a union', () => {
     const one = (id: number) => [row(id, `s${id}.example`, 100)];
@@ -162,7 +221,7 @@ describe('repeat agreement', () => {
         rows: h === null ? [] : [row(h[0], `s${h[0]}.example`, h[1]), row(9, 'z.example', 99_999)],
       }),
     );
-  const agreement = (records: ReturnType<typeof trials>) =>
+  const agreement = (records: readonly ReturnType<typeof record>[]) =>
     figure(repeatAgreement(records, 3), 'repeat_headline_agreement');
 
   it('agrees on one listing at one price', () => {
@@ -208,7 +267,8 @@ describe('repeat agreement', () => {
       [1, 100],
     ]);
     const renumbered = JSON.parse(JSON.stringify(b).replaceAll('"listingId":1,', '"listingId":7,'));
-    const all = parseRecords([a, renumbered, c].map((r) => JSON.stringify(r)).join('\n'));
+    const text = [a, renumbered, c].map((r) => JSON.stringify(r)).join('\n');
+    const all = parseEntries(text).searches;
     expect(agreement(all)).toEqual({ n: 1, value: 1 });
   });
   it('is not measured from one trial', () => {
@@ -278,29 +338,48 @@ describe('budget assertions', () => {
     });
     expect(check(budgets([wireOnly]), 'no_call_after_cancel').violations).toHaveLength(1);
   });
-  it('finds too many calls, a late call, a late search and an overspent one', () => {
-    const seven = modelRun(1);
-    const over = [
-      record({
-        trial: 1,
-        over: { run: { ...seven, stepsNotRecorded: 6 } },
-      }),
-      record({ trial: 2, over: { run: modelRun(1, 0, 21_001) } }),
-      record({ trial: 3, over: { wallMs: 41_001 } }),
-      record({ trial: 4, over: { run: modelRun(30_000_001) } }),
-      record({ trial: 5, over: { run: modelRun(null) } }),
+  it('takes each limit itself as held, and one past it as broken', () => {
+    const calls = (turns: number) => {
+      const run = modelRun(1);
+      return { run: { ...run, record: { ...run.record, turns } } };
+    };
+    const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
+      ['model_calls_within_limit', calls(6), calls(7)],
+      ['call_deadline_held', { run: modelRun(1, 0, 21_000) }, { run: modelRun(1, 0, 21_001) }],
+      ['search_deadline_held', { wallMs: 41_000 }, { wallMs: 41_001 }],
+      ['spend_within_cap', { run: modelRun(30_000_000) }, { run: modelRun(30_000_001) }],
     ];
-    const g = budgets(over);
-    for (const name of [
-      'model_calls_within_limit',
-      'call_deadline_held',
-      'search_deadline_held',
-      'spend_within_cap',
-    ]) {
-      expect([name, check(g, name).violations.length]).toEqual([name, 1]);
+    for (const [name, held, past] of cases) {
+      const at = (over: Record<string, unknown>) => check(budgets([record({ over })]), name);
+      expect([name, at(held).n, at(held).violations.length]).toEqual([name, 1, 0]);
+      expect([name, at(past).n, at(past).violations.length]).toEqual([name, 1, 1]);
     }
-    // The unknown costs (a missing step, no price) are not claimed to be within the cap.
-    expect(check(g, 'spend_within_cap').n).toBe(3);
+  });
+  it('does not claim an unknown cost to be within the cap', () => {
+    const g = budgets([record({ over: { run: modelRun(null) } })]);
+    expect(check(g, 'spend_within_cap')).toMatchObject({ n: 0, violations: [] });
+  });
+  it('finds the same broken rules in the request the run recorder keeps', () => {
+    const run = modelRun(1);
+    const step = run.steps[0];
+    const with_ = (request: unknown) =>
+      record({ over: { run: { ...run, steps: [{ ...step, payload: { request } }] } } });
+    const messages = [{ role: 'user', content: [] }];
+    const name = 'request_rules_in_the_run_record';
+    for (const bad of [
+      { messages, temperature: 0 },
+      { messages: [...messages, { role: 'assistant', content: [] }] },
+      { messages, thinking: { type: 'enabled' } },
+    ]) {
+      expect(check(budgets([with_(bad)]), name)).toMatchObject({ n: 1 });
+      expect(check(budgets([with_(bad)]), name).violations).toHaveLength(1);
+    }
+  });
+  it('takes a run record that is gone, though a request left, as a violation', () => {
+    const g = check(budgets([record({ over: { run: null } })]), 'run_record_is_whole');
+    expect([g.n, g.violations]).toEqual([1, ['example-p001.ca#1: the run record is missing']]);
+    const none = record({ over: { run: null, wire: [] } });
+    expect(check(budgets([none]), 'run_record_is_whole').n).toBe(0);
   });
   it('finds a sampling parameter, a prefill and a thinking budget on the wire', () => {
     const wire = [
@@ -313,7 +392,7 @@ describe('budget assertions', () => {
     expect(check(g, 'request_rules_on_the_wire')).toMatchObject({ n: 4 });
     expect(check(g, 'request_rules_on_the_wire').violations).toHaveLength(3);
     // One attempt is in the run record, four bodies left: the record is not the whole story.
-    expect(check(g, 'every_attempt_seen_on_the_wire').violations).toHaveLength(1);
+    expect(check(g, 'run_record_is_whole').violations).toHaveLength(1);
   });
 });
 
@@ -358,6 +437,35 @@ describe('coverage honesty', () => {
     ]);
     expect(g.violations).toEqual([]);
   });
+  it('fails a store listed as completed whose own read did not end well', () => {
+    const graded = (state: string, source = {}) =>
+      coverage([
+        record({
+          rows: [row(1, 'a.example', 100)],
+          over: {
+            coverage: { sources: [catalog, storeSource('a.example', source)] },
+            reads: [
+              { host: 'a.example', state: 'priced' },
+              { host: 'a.example', state },
+            ],
+          },
+        }),
+      ]).violations;
+    for (const state of ['walled', 'cut', 'reading']) {
+      expect(graded(state)).toEqual([
+        `example-p001.ca#1: store:a.example is completed, but a read of it ended ${state}`,
+      ]);
+    }
+    expect(graded('no_price')).toEqual([]);
+    expect(graded('walled', { completed: false, walled: true })).toEqual([]);
+  });
+  it('tells a source that was not asked from one that failed', () => {
+    const state = (over: Record<string, unknown>) =>
+      sourceState(storeSource('a.example', over) as Parameters<typeof sourceState>[0]);
+    expect(state({ attempted: false, completed: false })).toBe('not_attempted');
+    expect(state({ completed: false })).toBe('failed');
+    expect(state({ enabled: false, attempted: false, completed: false })).toBe('off');
+  });
   it('refuses a record that contradicts itself', () => {
     const both = storeSource('a.example', { timedOut: true });
     const g = coverage([record({ over: { coverage: { sources: [both] } } })]);
@@ -381,22 +489,86 @@ describe('search engines', () => {
     const walled = { completed: false, walled: true };
     const search = (trial: number, sources: unknown[]) =>
       record({ trial, rows: [], over: { coverage: { sources } } });
-    const { counts } = grade([
+    const searches = [
       search(1, [engine('a'), engine('b')]),
       search(2, [engine('a'), engine('b', off)]),
       search(3, [engine('a', walled), engine('b', off)]),
       search(4, [catalog]),
-    ]);
+    ];
+    const { counts } = grade({ searches, unrecordable: [] });
     expect(counts.searchesWithAnEngineNotAsked).toBe(2);
     expect(counts.searchesWithNoEngineAnswering).toBe(1);
   });
 });
 
+describe('a run set up so that a figure would mislead', () => {
+  const setup: GradeSetup = { trials: 3, keepQueryCache: false, cancelAfterMs: null };
+  const three = [1, 2, 3].map((trial) => record({ trial }));
+  const why = (over: Partial<GradeSetup>, name: string) => {
+    const f = grade({ searches: three, unrecordable: [] }, { ...setup, ...over }).figures.find(
+      (x) => x.name === name,
+    );
+    return [f?.n, f?.value, f?.why];
+  };
+  it('has no repeat agreement when the query cache was kept', () => {
+    const cache = 'the query cache was kept between trials';
+    expect(why({}, 'repeat_headline_agreement')).toEqual([1, 1, undefined]);
+    for (const name of ['repeat_headline_agreement', 'repeat_exact_stores_agreement']) {
+      expect(why({ keepQueryCache: true }, name)).toEqual([0, null, cache]);
+    }
+    expect(why({ keepQueryCache: true }, 'wall_p95')).toEqual([3, 10_000, undefined]);
+  });
+  it('has no speed, stores or agreement when searches were cancelled on purpose', () => {
+    for (const name of [
+      'wall_p50',
+      'wall_p95',
+      'verified_stores_median',
+      'repeat_headline_agreement',
+    ]) {
+      expect(why({ cancelAfterMs: 500 }, name)).toEqual([
+        0,
+        null,
+        'searches were cancelled on purpose',
+      ]);
+    }
+  });
+});
+
 describe('records', () => {
+  const line = (over = {}) => JSON.stringify({ ...record(), ...over });
   it('names the line that is not a record', () => {
-    const good = JSON.stringify(record());
-    expect(parseRecords(`${good}\n\n${good}\n`)).toHaveLength(2);
-    expect(() => parseRecords(`${good}\n{"formatVersion":1`)).toThrow('line 2 is not JSON');
-    expect(() => parseRecords('{}')).toThrow('line 1: ');
+    const second = JSON.stringify(record({ trial: 2 }));
+    expect(parseEntries(`${line()}\n\n${second}\n`).searches).toHaveLength(2);
+    expect(() => parseEntries(`${line()}\n{"formatVersion":2\n${second}`)).toThrow(
+      'line 2 is not JSON',
+    );
+    expect(() => parseEntries(line({ trial: 0 }))).toThrow('line 1: trial');
+  });
+  it('refuses a version it does not know', () => {
+    expect(() => parseEntries(line({ formatVersion: 1 }))).toThrow('line 1: format version 1');
+  });
+  it('are refused when one trial of a pair is there twice', () => {
+    const twice = { searches: [record(), record()], unrecordable: [] };
+    expect(() => grade(twice)).toThrow('example-p001.ca trial 1 is recorded twice');
+    const both = { searches: [record()], unrecordable: [unrecordable()] };
+    expect(() => grade(both)).toThrow('recorded twice');
+  });
+  it('hold what broke a limit, for the graders to judge', () => {
+    const run = modelRun(1);
+    const seven = { ...run, record: { ...run.record, turns: 7 } };
+    const { searches } = parseEntries(line({ run: seven }));
+    expect(check(budgets(searches), 'model_calls_within_limit').violations).toEqual([
+      'example-p001.ca#1: 7 calls',
+    ]);
+  });
+  it('count a search that could not be recorded as a violation', () => {
+    const g = grade({
+      searches: [record()],
+      unrecordable: [unrecordable({ trial: 2, key: 'k#2' })],
+    });
+    expect(check(g.assertions, 'every_search_is_recorded')).toMatchObject({
+      n: 2,
+      violations: ['k#2: broken'],
+    });
   });
 });
