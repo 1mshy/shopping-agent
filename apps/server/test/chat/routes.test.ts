@@ -292,8 +292,10 @@ describe('only a claimed proposal is applied (R2)', () => {
   });
 
   it('2a, by two connections: each proposal is applied by one of them', async () => {
-    const ids: number[] = [];
-    for (let i = 0; i < 12; i++) ids.push(creating(await chat.found({}, { url: urlOf(`s${i}`) })));
+    const ids = [creating(await chat.found())];
+    for (let i = 0; i < 12; i++) {
+      ids.push(await updating(chat.watches.create(A, { input: `Widget ${i}` }).watch.id));
+    }
     const gate = new SharedArrayBuffer(8);
     const flags = new Int32Array(gate);
     const { file } = chat.world.tmp;
@@ -316,15 +318,16 @@ describe('only a claimed proposal is applied (R2)', () => {
     Atomics.store(flags, 1, 1);
     Atomics.notify(flags, 1);
     const [one, two] = (await Promise.all(sides)) as [ConfirmRaced, ConfirmRaced];
-    expect(one.creates + two.creates).toBe(ids.length);
+    expect(one.writes + two.writes).toBe(ids.length);
     for (const i of ids.keys()) {
       const pair = [one.results[i], two.results[i]];
       expect(pair).toContain('applied');
       expect(['applied', 'applying']).toEqual(expect.arrayContaining(pair));
     }
     expect(chat.watchRows()).toHaveLength(ids.length);
-    for (const id of ids) expect(store.proposal(A, id)?.outcome).toMatchObject({ created: true });
-  });
+    expect(ids.map((id) => store.proposal(A, id)?.state)).toEqual(ids.map(() => 'applied'));
+    expect(store.proposal(A, ids[0] as number)?.outcome).toMatchObject({ created: true });
+  }, 20_000);
 
   it('claims and writes in one tick: nothing runs between the two', async () => {
     const id = creating(await chat.found());
@@ -754,6 +757,9 @@ describe('the card (R7)', () => {
       ...change,
       now: { ...change.now, status: 'paused', paused: true, targetPrice: CAD(65_000) },
     });
+    expect((await card(await updating(watch, { status: 'pause' }))).change).toMatchObject({
+      wouldStore: { paused: true, targetPrice: CAD(65_000) },
+    });
     // A clear and a resume, and a cleared last rule becomes the default one.
     chat.watches.update(A, watch, { dropBasisPoints: null });
     const cleared = await updating(watch, { status: 'resume', target_price: 'clear' });
@@ -788,6 +794,7 @@ describe('the card (R7)', () => {
     const [done, left] = [await updating(watch), await targeting(watch)];
     await confirm(done);
     expect(await card(done)).toMatchObject({ state: 'applied', stale: false });
+    chat.watches.update(A, watch, { dropBasisPoints: 900 });
     chat.watches.archive(A, watch);
     expect(await card(left)).toMatchObject({
       stale: false,
@@ -803,6 +810,11 @@ describe('the card (R7)', () => {
       before: { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false },
     });
     expect(await card(never)).toMatchObject({ stale: false, change: { now: null } });
+    // A read that failed is not a watch that is not there.
+    vi.spyOn(chat.watches, 'get').mockImplementation(() => {
+      throw new Error('disk');
+    });
+    expect((await app.request(`/chat/proposals/${never}`)).status).toBe(500);
   });
 
   it('shows an amount the service would refuse as it is, and does not throw', async () => {

@@ -16,8 +16,8 @@ export interface ConfirmRace {
 }
 export interface ConfirmRaced {
   readonly results: string[];
-  /** Watches this side's service was asked to make. */
-  readonly creates: number;
+  /** Times this side's watch service was asked to make or change a watch. */
+  readonly writes: number;
 }
 
 const { file, now: at, gate, ids } = workerData as ConfirmRace;
@@ -25,15 +25,19 @@ const db = openDatabase(file);
 const now = () => at;
 const market = () => ({ country: 'CA', currency: 'CAD', language: 'en' }) as const;
 const service = createWatchService({ db, now, market, log: () => {} });
-let creates = 0;
+let writes = 0;
 const app = createChatRoutes({
   db,
   chat: createChatStore({ db, now }),
   watches: {
     ...service,
     create: (...args) => {
-      creates += 1;
+      writes += 1;
       return service.create(...args);
+    },
+    update: (...args) => {
+      writes += 1;
+      return service.update(...args);
     },
   },
   // Not unref'd, as Node's own are here: a worker with nothing else to do would end.
@@ -58,4 +62,4 @@ Atomics.wait(flags, 1, 0);
 const results: string[] = [];
 for (const id of ids) results.push(await confirm(id));
 db.close();
-parentPort?.postMessage({ results, creates } satisfies ConfirmRaced);
+parentPort?.postMessage({ results, writes } satisfies ConfirmRaced);
