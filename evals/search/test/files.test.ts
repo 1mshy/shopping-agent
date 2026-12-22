@@ -17,7 +17,7 @@ import {
   writeManifest,
   writeReport,
 } from '../lib/files.ts';
-import { heldOutProblem, UsageError } from '../lib/options.ts';
+import { heldOutProblem } from '../lib/options.ts';
 import { runFromRows, storeReads, toEntry } from '../lib/record.ts';
 import { appendChecked, holdsKey, KeyLeak, keyFrom, writeChecked } from '../lib/secret.ts';
 import { loadSearchSet } from '../lib/set.ts';
@@ -45,7 +45,7 @@ const manifest = (over: Partial<Manifest> = {}): Manifest => ({
   matcherVersion: 'm',
   webSearch: true,
   engineWait: true,
-  paceMs: 5_000,
+  paceMs: [5_000],
   keepQueryCache: false,
   cancelAfterMs: null,
   allowDirty: false,
@@ -68,7 +68,8 @@ describe('the report', () => {
     const file = readReview(path(name));
     file.review = { ...file.review, reviewerId: 'l1', reviewedAt: '2026-12-02T10:00:00.000Z' };
     for (const l of file.products.flatMap((p) => p.listings)) {
-      l.label = { relation: 'exact', priceCorrect: 'yes', note: null };
+      l.label = { relation: 'exact', note: null };
+      for (const o of l.offers) o.label.priceCorrect = 'yes';
     }
     write(name, { ...file, ...over });
     return file;
@@ -85,7 +86,7 @@ describe('the report', () => {
       cancelAfterMs: 700,
       allowDirty: true,
       allowUnknownCost: true,
-      paceMs: 1_234,
+      paceMs: [1_234, 99],
     }).split('Counts')[0];
     for (const words of [
       '--split dev',
@@ -96,7 +97,7 @@ describe('the report', () => {
       '--no-web-search',
       '--keep-query-cache',
       '--cancel-after-ms 700',
-      '--pace-ms 1234',
+      '--pace-ms 1234, 99',
       '--allow-dirty',
       '--allow-unknown-cost',
     ]) {
@@ -117,12 +118,12 @@ describe('the report', () => {
   it('refuses labels made before the run went on, and keeps them', () => {
     report({}, 1);
     const file = label('review.json');
-    expect(writeReport(dir).text).toContain('identity_precision[offers]: 1 plain share');
+    expect(writeReport(dir).text).toContain('identity_precision: 1 plain share');
     appendEntry(dir, trial(2), null);
     appendEntry(dir, trial(3), null);
     const after = writeReport(dir);
-    expect(after.outdated).toBe(true);
-    expect(after.text).toContain('identity_precision[offers]: not measured (');
+    expect(after.refused).toBe(true);
+    expect(after.text).toContain('identity_precision: not measured (');
     expect(after.text).toContain('an earlier state of the run');
     expect(readReview(path('review.json'))).toEqual(file);
     expect(readReview(path('review-current.json')).fingerprint).not.toBe(file.fingerprint);
@@ -133,37 +134,68 @@ describe('the report', () => {
     for (const [i, name] of ['review-current.json', 'review-current-2.json'].entries()) {
       appendEntry(dir, trial(i + 2), null);
       const after = writeReport(dir);
-      expect(after.outdated).toBe(true);
-      expect(after.text).toContain(`the current sample is in ${path(name)}: label it`);
+      expect(after.refused).toBe(true);
+      expect(after.text).toContain(`The current sample is in ${path(name)}: label it`);
       expect(after.text).toContain(`--labels ${path(name)}`);
       kept.push(label(name));
+      const forgotten = writeReport(dir).text;
+      expect(forgotten).toContain(`is in ${path(name)}, which already holds labels`);
+      expect(forgotten).toContain(`--labels ${path(name)}`);
+      expect(forgotten).not.toContain('label it');
       const labelled = writeReport(dir, { labels: path(name) });
-      expect(labelled.outdated).toBe(false);
-      expect(labelled.text).toContain('identity_precision[offers]: 1 plain share');
+      expect(labelled.refused).toBe(false);
+      expect(labelled.text).not.toContain('--labels');
+      expect(labelled.text).toContain('identity_precision: 1 plain share');
     }
     const names = ['review.json', 'review-current.json', 'review-current-2.json'];
     expect(names.map((n) => readReview(path(n)))).toEqual(kept);
     expect(existsSync(path('review-current-3.json'))).toBe(false);
   });
-  it('refuses the labels of another run', () => {
-    report({}, 1);
-    label('review.json');
-    write('other.json', { ...readReview(path('review.json')), id: 'r2' });
-    expect(() => writeReport(dir, { labels: path('other.json') })).toThrow('of run r2, not r1');
-  });
-  it('asks plainly for the reviewer of a labelled file', () => {
+  it('withholds only the label gates for a review file that cannot be used', () => {
     report({}, 1);
     const file = label('review.json');
-    write('review.json', { ...file, review: { ...file.review, reviewerId: null } });
-    let error: unknown;
-    try {
-      writeReport(dir);
-    } catch (e) {
-      error = e;
-    }
-    expect(error).toBeInstanceOf(UsageError);
-    expect(String(error)).toContain('a labelled file says who reviewed it');
-    expect(String(error)).not.toContain('"code"');
+    const kept = (name: string, value: unknown, words: string, labels?: string) => {
+      write(name, value);
+      const after = writeReport(dir, labels === undefined ? {} : { labels });
+      expect(after.refused).toBe(true);
+      expect(after.text).toContain('wall_p50: 10000 ms');
+      expect(after.text).toContain('identity_precision: not measured (');
+      expect(after.text).toContain(words);
+      expect(after.text).not.toContain('"code"');
+      expect(JSON.parse(text(name))).toEqual(JSON.parse(JSON.stringify(value)));
+    };
+    const other = path('other.json');
+    kept('other.json', { ...file, id: 'r2' }, 'is of run r2, not r1', other);
+    const nobody = { ...file, review: { ...file.review, reviewerId: null } };
+    kept('review.json', nobody, 'a labelled file says who reviewed it');
+    kept('review.json', { ...file, formatVersion: 2 }, 'formatVersion');
+    kept('review.json', 7, 'review.json');
+    writeFileSync(path('review.json'), '{');
+    expect(writeReport(dir).text).toContain('cannot be read as JSON');
+    expect(text('review.json')).toBe('{');
+  });
+  it('grades a labelled file by the sizes it was drawn with, and draws anew on request', () => {
+    write('manifest.json', manifest({ trials: 1 }));
+    const rows = Array.from({ length: 9 }, (_, i) => row(i + 1, `s${i}.example`, 100));
+    appendEntry(dir, { ...record({ query: 'a1-mini', rows }), runId: 'r1' }, null);
+    const sizes = { identity: 4, price: 5 };
+    writeReport(dir, { samples: sizes });
+    expect(readReview(path('review.json')).samples).toEqual(sizes);
+    // An unlabelled file keeps its sizes when nothing else is asked for.
+    writeReport(dir);
+    expect(readReview(path('review.json')).samples).toEqual(sizes);
+    label('review.json');
+    expect(writeReport(dir).text).toContain('(n = 4 labelled of 9 listings');
+    const more = writeReport(dir, { samples: { identity: 'all' } });
+    expect(more.refused).toBe(false);
+    expect(more.text).toContain('(n = 4 labelled of 9 listings');
+    expect(more.text).toContain(
+      `The current sample is in ${path('review-current.json')}: label it`,
+    );
+    expect(readReview(path('review-current.json')).samples).toEqual({ identity: 'all', price: 5 });
+    label('review-current.json');
+    const all = writeReport(dir, { labels: path('review-current.json') }).text;
+    expect(all).toContain('identity_precision: 1 plain share (n = 9');
   });
   it('says when it could not look for the key', () => {
     const words = 'not checked for the model key';
@@ -191,21 +223,25 @@ describe('the note of the held-out runs', () => {
 
 describe('the manifest', () => {
   it('is refused in a version the graders do not know', () => {
-    write('manifest.json', { ...manifest(), formatVersion: 1 });
-    expect(() => readManifest(dir)).toThrow('manifest version 1');
-    expect(() => writeReport(dir)).toThrow('manifest version 1');
+    write('manifest.json', { ...manifest(), formatVersion: 3 });
+    expect(() => readManifest(dir)).toThrow('manifest version 3');
+    expect(() => writeReport(dir)).toThrow('manifest version 3');
   });
   it('binds a run id only once it is written, so a refused start can be tried again', () => {
     const refused = manifest({ allowUnknownCost: false });
     const again = manifest({ allowUnknownCost: true });
-    expect(checkSetup(dir, refused)).toBe('new');
+    expect(checkSetup(dir, refused)).toEqual(refused);
     expect(readManifest(dir)).toBeNull();
-    expect(checkSetup(dir, again)).toBe('new');
+    expect(checkSetup(dir, again)).toEqual(again);
     writeManifest(dir, again, null);
     expect(readManifest(dir)).toEqual(again);
-    expect(checkSetup(dir, again)).toBe('same');
     expect(() => checkSetup(dir, refused)).toThrow('another allowUnknownCost');
     expect(() => writeManifest(dir, manifest({ runId: KEY }), KEY)).toThrow(KeyLeak);
+  });
+  it('takes a resume at another pace, and keeps every pace', () => {
+    writeManifest(dir, manifest(), null);
+    const next = checkSetup(dir, manifest({ paceMs: [360_000], createdAt: 'later' }));
+    expect(next).toEqual(manifest({ paceMs: [5_000, 360_000] }));
   });
   it('names what a resume changed, products and markets included', () => {
     const was = manifest();

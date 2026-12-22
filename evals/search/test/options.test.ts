@@ -113,6 +113,17 @@ describe('the selection', () => {
   });
 });
 
+describe('the sizes of the label samples', () => {
+  it('are a number or all, and left open when not given', () => {
+    expect(parseOptions(base).samples).toEqual({});
+    const args = ['--identity-sample', 'all', '--price-sample', '189'];
+    expect(parseOptions([...base, ...args]).samples).toEqual({ identity: 'all', price: 189 });
+    for (const bad of ['0', '1.5', 'most', '']) {
+      expect(() => parseOptions([...base, '--price-sample', bad])).toThrow(UsageError);
+    }
+  });
+});
+
 describe('the spend guard', () => {
   it('starts nothing whose worst case would pass the cap', () => {
     const guard = new SpendGuard(100);

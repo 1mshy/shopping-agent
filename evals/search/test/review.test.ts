@@ -5,11 +5,12 @@ import {
   buildReview,
   hasLabels,
   rescoreReview,
+  type SampleSizes,
   SearchReviewFile,
   sampleOf,
 } from '../lib/review.ts';
 import type { SearchQuery } from '../lib/set.ts';
-import { wilsonLower } from '../lib/stats.ts';
+import { lowerLimit } from '../lib/stats.ts';
 import { at, record, row, unrecordable } from './synthetic.ts';
 
 const query = (productId: string): SearchQuery => ({
@@ -33,12 +34,10 @@ const queries = [
 const open = (
   searches: readonly SearchRecord[],
   broken: readonly Unrecordable[] = [],
-  limit?: number,
-  only: (store: string) => boolean = () => true,
+  sizes?: SampleSizes,
 ) => {
-  const drawn = sampleOf({ searches, unrecordable: broken }, queries, limit);
-  if (drawn === null) throw new Error('no sample');
-  const sample = { ...drawn, chosen: drawn.chosen.filter((o) => only(o.row.host)) };
+  const sample = sampleOf({ searches, unrecordable: broken }, queries, sizes);
+  if (sample === null) throw new Error('no sample');
   const file = structuredClone(buildReview(sample));
   const listings = file.products.flatMap((p) => p.listings);
   const gate = (name: string) => {
@@ -59,43 +58,57 @@ const undecided = { relation: 'unknown', group: 'substitute' } as const;
 const wrong = (over = {}) =>
   Array.from({ length: 4 }, (_, i) => row(50 + i, `w${i}.example`, 5_000 + i, over));
 
-/** 60 exact rows by rules, 3 exact by identifier, 2 others by the model. */
-const rows = [
-  ...good(60),
-  ...Array.from({ length: 3 }, (_, i) =>
-    row(100 + i, `i${i}.example`, 10_000, { decidedBy: 'identifier' }),
-  ),
-  ...Array.from({ length: 2 }, (_, i) =>
-    row(200 + i, `m${i}.example`, 9_000, {
-      decidedBy: 'model',
-      relation: 'other_model',
-      group: 'substitute',
-    }),
-  ),
-];
-
-/** Labels every sampled offer: right unless its store begins with w. */
+/** Labels everything asked: right unless its store begins with w. */
 const labelAll = (listings: ReturnType<typeof open>['listings']) => {
   for (const l of listings) {
     const right = !l.store.startsWith('w');
-    l.label.relation = right ? 'exact' : 'other_model';
-    if (l.price !== null) l.label.priceCorrect = right ? 'yes' : 'no';
+    if (l.inIdentitySample) l.label.relation = right ? 'exact' : 'other_model';
+    for (const o of l.offers) o.label.priceCorrect = right ? 'yes' : 'no';
   }
 };
-const OFFERS = 'identity_precision[offers]';
-const OCCURRENCES = 'identity_precision[occurrences]';
-const GATES = ['price_correctness', OFFERS, OCCURRENCES];
+const GATES = ['price_correctness', 'identity_precision'];
+const ALL = { identity: 'all', price: 'all' } as const;
+const unpriced = { section: 'unpriced' } as const;
 
 describe('the hand-review file', () => {
-  it('samples at most 50 listings, the small decision tiers whole, each listing once', () => {
-    const { file, listings } = open([record({ rows }), record({ rows, trial: 2 })]);
-    expect(listings).toHaveLength(50);
-    expect(new Set(listings.map((l) => l.id)).size).toBe(50);
-    const of = (s: string) => listings.filter((l) => l.strata.includes(s)).length;
-    expect([of('identifier/exact'), of('model/other'), of('rules/exact')]).toEqual([3, 2, 45]);
-    expect(open([record({ rows, trial: 2 }), record({ rows })]).file).toEqual(file);
+  it('samples each gate by itself, in one fixed order, each unit once', () => {
+    const rows = [...good(300), ...wrong(undecided)];
+    const both = [record({ rows }), record({ rows, trial: 2 })];
+    const { listings, file } = open(both, [], { identity: 40, price: 30 });
+    expect(file.samples).toEqual({ identity: 40, price: 30 });
+    expect(new Set(listings.map((l) => l.id)).size).toBe(listings.length);
+    expect(listings.filter((l) => l.inIdentitySample)).toHaveLength(40);
+    expect(listings.flatMap((l) => l.offers)).toHaveLength(30);
+    expect(listings.filter((l) => !l.inIdentitySample && l.offers.length === 0)).toEqual([]);
+    expect(open([...both].reverse(), [], { identity: 40, price: 30 }).file).toEqual(file);
   });
-  it('asks once for an offer, and takes a new price as a new offer', () => {
+  it('samples 50 of each by default, and every one on request', () => {
+    const count = (sizes?: SampleSizes) => {
+      const { listings } = open([record({ rows: good(60) })], [], sizes);
+      return [
+        listings.filter((l) => l.inIdentitySample).length,
+        listings.flatMap((l) => l.offers).length,
+      ];
+    };
+    expect(count()).toEqual([50, 50]);
+    expect(count({ identity: 'all', price: 10 })).toEqual([60, 10]);
+    expect(count({ identity: 7, price: 'all' })).toEqual([7, 60]);
+  });
+  it('draws every unit as often as any other, whoever decided it', () => {
+    const identifier = good(2).map((x) => ({ ...x, decidedBy: 'identifier' as const }));
+    const one = record({ rows: [...identifier, ...good(20).slice(2)] });
+    const drawn = Array.from({ length: 400 }, (_, i) =>
+      open([{ ...one, runId: `run-${i}` }], [], { identity: 5, price: 5 })
+        .listings.filter((l) => l.inIdentitySample)
+        .map((l) => l.store),
+    ).flat();
+    // 400 draws of 5 from 20: 100 of each expected, and 100 +- 45 is over five standard deviations.
+    for (const { host } of one.result?.kind === 'ranked' ? one.result.result.groups.exact : []) {
+      const times = drawn.filter((s) => s === host).length;
+      expect([host, times > 55 && times < 145]).toEqual([host, true]);
+    }
+  });
+  it('takes a new price as a new offer of the same listing', () => {
     const later = { observedAt: at(6_000) };
     const { listings } = open([
       record({
@@ -104,31 +117,32 @@ describe('the hand-review file', () => {
       }),
       record({ trial: 1, rows: [row(1, 'a.example', 100), row(2, 'b.example', 200)] }),
     ]);
-    expect(listings.map((l) => [l.price?.amountMinor, l.observedAt]).sort()).toEqual([
-      [100, at(5_000)],
-      [200, at(5_000)],
-      [201, at(6_000)],
+    const offers = listings.flatMap((l) =>
+      l.offers.map((o) => [l.store, o.price.amountMinor, o.observedAt]),
+    );
+    expect(listings).toHaveLength(2);
+    expect(offers.sort()).toEqual([
+      ['a.example', 100, at(5_000)],
+      ['b.example', 200, at(5_000)],
+      ['b.example', 201, at(6_000)],
     ]);
   });
-  it('puts an offer in every stratum it was ever shown in', () => {
-    const { listings } = open([
-      record({ trial: 1, rows: [row(1, 'a.example', 100, undecided)] }),
-      record({ trial: 2, rows: [row(1, 'a.example', 100, { decidedBy: 'model' })] }),
-    ]);
-    expect(listings.map((l) => l.strata)).toEqual([['model/exact', 'rules/other']]);
-  });
-  it('takes an exact row with no price, and no other row without one', () => {
-    const none = { section: 'unpriced' } as const;
+  it('asks for no price of a row without one, and nothing of such a row that is not exact', () => {
     const { listings } = open([
       record({
         headline: null,
         rows: [
-          row(1, 'a.example', null, none),
-          row(2, 'b.example', null, { ...none, ...undecided }),
+          row(1, 'a.example', null, unpriced),
+          row(2, 'b.example', null, { ...unpriced, ...undecided }),
+          row(3, 'c.example', 100, undecided),
         ],
       }),
     ]);
-    expect(listings.map((l) => [l.store, l.price])).toEqual([['a.example', null]]);
+    const asked = listings.map((l) => [l.store, l.inIdentitySample, l.offers.length]);
+    expect(asked.sort()).toEqual([
+      ['a.example', true, 0],
+      ['c.example', false, 1],
+    ]);
   });
   it('is not made from no search', () => {
     expect(sampleOf({ searches: [], unrecordable: [] }, queries)).toBeNull();
@@ -137,7 +151,9 @@ describe('the hand-review file', () => {
     const { listings } = open([record({ rows: [row(1, 'www.a.example', 10_050)] })]);
     expect(listings[0]).toMatchObject({
       store: 'a.example',
-      price: { decimal: '100.50', amountMinor: 10_050, currency: 'CAD', refusal: null },
+      offers: [
+        { price: { decimal: '100.50', amountMinor: 10_050, currency: 'CAD', refusal: null } },
+      ],
     });
   });
   it('names its reviewer once anything is labelled', () => {
@@ -149,6 +165,11 @@ describe('the hand-review file', () => {
     file.review.reviewerId = 'l1';
     file.review.reviewedAt = '2026-12-02T10:00:00.000Z';
     expect(SearchReviewFile.safeParse(file).success).toBe(true);
+  });
+  it('is labelled once a price alone is', () => {
+    const { file, listings } = open([record()]);
+    for (const o of listings.slice(0, 1).flatMap((l) => l.offers)) o.label.priceCorrect = 'no';
+    expect(hasLabels(file)).toBe(true);
   });
   it('takes no best offer whose price it could not compare', () => {
     const { file } = open([record()]);
@@ -166,40 +187,55 @@ describe('the hand-review file', () => {
   });
 });
 
-describe('identity precision and price correctness', () => {
-  it('count a wrong offer that only a later trial showed as exact', () => {
-    const { listings, gate, value } = open([
-      record({ trial: 1, rows: [...good(6), ...wrong(undecided)] }),
-      record({ trial: 2, rows: [...good(6), ...wrong({ decidedBy: 'model' })] }),
-    ]);
+describe('identity precision', () => {
+  it('counts a page once, whatever its prices', () => {
+    const priced = (trial: number) => good(6).map((x, i) => row(i + 1, x.host, 10_000 + trial));
+    const { listings, value } = open(
+      [1, 2, 3].map((trial) => record({ trial, rows: [...priced(trial), ...wrong()] })),
+    );
     labelAll(listings);
-    expect(value(OCCURRENCES)).toEqual({ n: 16, value: 0.75 });
-    const { note } = gate(OCCURRENCES);
-    expect(note).toContain('10 offers');
-    expect(note).toContain('4 offers changed between trials');
+    expect(value('identity_precision')).toEqual({ n: 10, value: 0.6 });
+    expect(value('price_correctness')).toEqual({ n: 22, value: 18 / 22 });
   });
-  it('is given over occurrences and over offers, the gate on offers', () => {
-    const { listings, gate, value } = open([
-      record({ trial: 1, rows: [...good(6), ...wrong()] }),
-      record({ trial: 2, rows: [...good(6), ...wrong(undecided)] }),
-      record({ trial: 3, rows: [...good(6), ...wrong(undecided)] }),
-    ]);
-    labelAll(listings);
-    expect(value(OCCURRENCES)).toEqual({ n: 22, value: 18 / 22 });
-    expect(value(OFFERS)).toEqual({ n: 10, value: 0.6 });
-    expect([gate(OFFERS).target, gate(OCCURRENCES).target]).toEqual(['>= 0.90', undefined]);
+  it('counts once a wrong page shown with a price and without, or exact in one trial only', () => {
+    for (const other of [
+      row(1, 'w.example', null, unpriced),
+      row(1, 'w.example', 100, undecided),
+    ]) {
+      const first = record({ trial: 1, rows: [row(1, 'w.example', 100)] });
+      const second = record({ trial: 2, headline: null, rows: [other] });
+      for (const searches of [
+        [first, second],
+        [
+          { ...second, trial: 1, key: 'example-p001.ca#1' },
+          { ...first, trial: 2, key: 'example-p001.ca#2' },
+        ],
+      ]) {
+        const { listings, value } = open(searches);
+        labelAll(listings);
+        expect(value('identity_precision')).toEqual({ n: 1, value: 0 });
+      }
+    }
   });
   it('holds rows shown as exact with no price; price correctness does not', () => {
-    const none = Array.from({ length: 4 }, (_, i) =>
-      row(50 + i, `w${i}.example`, null, { section: 'unpriced' }),
-    );
+    const none = Array.from({ length: 4 }, (_, i) => row(50 + i, `w${i}.example`, null, unpriced));
     const { listings, value } = open([record({ rows: [...good(6), ...none] })]);
-    expect(listings).toHaveLength(10);
     labelAll(listings);
-    expect(value(OFFERS)).toEqual({ n: 10, value: 0.6 });
-    expect(value(OCCURRENCES)).toEqual({ n: 10, value: 0.6 });
+    expect(value('identity_precision')).toEqual({ n: 10, value: 0.6 });
     expect(value('price_correctness')).toEqual({ n: 6, value: 1 });
   });
+  it('leaves out a page never shown as exact, and says how many changed', () => {
+    const { listings, gate, value } = open([
+      record({ trial: 1, rows: [...good(1), ...wrong(undecided)] }),
+      record({ trial: 2, rows: [row(1, 'g0.example', 10_000, { decidedBy: 'model' })] }),
+    ]);
+    labelAll(listings);
+    expect(value('identity_precision')).toEqual({ n: 1, value: 1 });
+    expect(gate('identity_precision').note).toContain('1 listings of the run changed');
+  });
+});
+
+describe('the two listing gates', () => {
   it('are not measured without labels', () => {
     const { gate } = open([record()]);
     for (const name of [...GATES, 'best_offer_recall']) {
@@ -208,138 +244,132 @@ describe('identity precision and price correctness', () => {
   });
   it('are not measured while one needed label is blank', () => {
     const { listings, gate } = open([record({ rows: good(50) })]);
-    for (const [i, l] of listings.slice(0, 12).entries()) {
-      l.label.priceCorrect = i < 2 ? 'yes' : 'unclear';
-      l.label.relation = i < 2 ? 'exact' : 'unknown';
-    }
+    labelAll(listings.slice(0, 12));
     for (const name of GATES) {
       expect(gate(name).estimate).toBeUndefined();
+      expect(gate(name).tiers).toBeUndefined();
       expect([name, gate(name).value, gate(name).why]).toEqual([name, null, '12 of 50 labelled']);
     }
   });
   it('count unclear as not correct, and say so', () => {
     const { listings, gate, value } = open([record({ rows: good(12) })]);
     for (const [i, l] of listings.entries()) {
-      l.label.priceCorrect = i < 2 ? 'yes' : 'unclear';
       l.label.relation = i < 2 ? 'exact' : 'unknown';
+      for (const o of l.offers) o.label.priceCorrect = i < 2 ? 'yes' : 'unclear';
     }
     for (const name of GATES) {
       expect([name, value(name)]).toEqual([name, { n: 12, value: 2 / 12 }]);
       expect(gate(name).note).toContain('10 unclear counted as not correct');
     }
   });
-  it('need no identity label on an offer never shown as exact', () => {
-    const { listings, value } = open([record({ rows: [...good(1), ...wrong(undecided)] })]);
-    for (const l of listings) if (l.store.startsWith('g')) l.label.relation = 'exact';
-    expect(value(OFFERS)).toEqual({ n: 1, value: 1 });
+  it('are a plain share when everything the run showed is labelled', () => {
+    for (const sizes of [undefined, ALL]) {
+      const { listings, gate } = open([record({ rows: good(50) })], [], sizes);
+      labelAll(listings);
+      for (const name of GATES) {
+        expect(gate(name).estimate).toBeUndefined();
+        expect(describeFigure(gate(name))).toContain(`${name}: 1 plain share (n = 50`);
+      }
+    }
   });
-  it('are a plain share only when the run shows nothing that is not labelled', () => {
-    const { listings, gate } = open([record({ rows: good(50) })]);
+  it('are an estimate with a lower limit when the run showed one more', () => {
+    const { listings, gate } = open([record({ rows: good(51) })]);
     labelAll(listings);
     for (const name of GATES) {
-      expect(gate(name).estimate).toBeUndefined();
-      expect(describeFigure(gate(name))).toContain(': 1 plain share (n = 50');
+      expect(gate(name)).toMatchObject({
+        n: 50,
+        value: null,
+        estimate: { share: 1, limit: 51, units: 51 },
+      });
+      const line = describeFigure(gate(name));
+      expect(line).toContain(
+        `${name}: estimate 1, lower limit 1 (51 of 51) (n = 50 labelled of 51`,
+      );
+      expect(line).toContain('read on the lower limit');
     }
   });
-  it('weigh what was sampled by what the run showed, and call it an estimate', () => {
-    const { listings, gate } = open([record({ rows })]);
-    for (const l of listings) {
-      l.label.priceCorrect = l.strata.includes('model/other') ? 'no' : 'yes';
-      l.label.relation = l.strata.includes('identifier/exact') ? 'other_model' : 'exact';
-    }
-    // 50 of 65 offers are sampled: 45 of the 60 by rules, all of the others.
-    const price = gate('price_correctness');
-    expect([price.n, price.value, price.estimate?.rows]).toEqual([50, null, 65]);
-    expect(price.estimate?.value).toBeCloseTo(63 / 65, 12);
-    expect(price.estimate?.parts).toEqual([
-      { name: 'identifier/exact', right: 3, labelled: 3, rows: 3 },
-      { name: 'model/other', right: 0, labelled: 2, rows: 2 },
-      { name: 'rules/exact', right: 45, labelled: 45, rows: 60 },
+  it('estimate from the sample alone: one wrong of 50 of 400', () => {
+    const { listings, gate } = open([record({ rows: good(400) })]);
+    labelAll(listings);
+    const [first] = listings.filter((l) => l.inIdentitySample);
+    if (first !== undefined) first.label.relation = 'other_model';
+    expect(gate('identity_precision').estimate).toEqual({ share: 0.98, limit: 360, units: 400 });
+    expect(gate('price_correctness').estimate).toEqual({ share: 1, limit: 374, units: 400 });
+  });
+  it('list right and wrong by who decided, as no gate', () => {
+    const { listings, gate } = open([
+      record({ trial: 1, rows: [...good(3), ...wrong({ decidedBy: 'model' })] }),
+      record({ trial: 2, rows: [row(50, 'w0.example', 5_000, { ...undecided })] }),
     ]);
-    const bound = (3 * (3 / (3 + Z2)) + 60 * (45 / (45 + Z2))) / 65;
-    expect(price.estimate?.lowerBound).toBeCloseTo(bound, 12);
-    expect(gate(OFFERS).n).toBe(48);
-    expect(gate(OFFERS).estimate?.value).toBeCloseTo(60 / 63, 12);
-    const line = describeFigure(price);
-    expect(line).toContain('price_correctness: estimate 0.969231, lower bound 0.870711');
-    expect(line).toContain('rules/exact: 45 right of 45 labelled offers, standing for 60 of');
+    labelAll(listings);
+    expect(gate('identity_precision').tiers).toEqual([
+      { tier: 'model', right: 0, wrong: 4 },
+      { tier: 'rules', right: 3, wrong: 0 },
+    ]);
+    // The price of w0 was shown by a row of each.
+    expect(gate('price_correctness').tiers).toEqual([
+      { tier: 'model', right: 0, wrong: 4 },
+      { tier: 'rules', right: 3, wrong: 1 },
+    ]);
+    expect(describeFigure(gate('identity_precision'))).toContain(
+      'by who decided the row (no gate)\n      model: 0 right, 4 wrong',
+    );
+  });
+  it('pass few draws of a run just below the gate', { timeout: 60_000 }, () => {
+    // 41 of 400 are wrong, 0.8975: at most 1 draw in 40 may put the limit at 0.90 or above.
+    const rows = Array.from({ length: 400 }, (_, i) =>
+      row(i + 1, `${i < 41 ? 'w' : 'g'}${i}.example`, 10_000 + i),
+    );
+    const one = record({ rows });
+    const passed = Array.from({ length: 400 }, (_, i) => {
+      const { listings, gate } = open([{ ...one, runId: `run-${i}` }]);
+      labelAll(listings);
+      return (gate('identity_precision').estimate?.limit ?? 400) >= 360;
+    }).filter(Boolean).length;
+    expect(passed).toBeLessThanOrEqual(20);
   });
 });
 
-const Z2 = 1.96 ** 2;
-describe('the lower bound of an estimate', () => {
-  const identifier = (n: number) =>
-    Array.from({ length: n }, (_, i) =>
-      row(1_000 + i, `i${i}.example`, 10_000, { decidedBy: 'identifier' }),
-    );
-  it("is Wilson's lower limit", () => {
-    expect(wilsonLower(1, 6)).toBeCloseTo(6 / (6 + Z2), 12);
-    // 8 of 10, as published for z = 1.96: 0.490 to 0.943.
-    expect(wilsonLower(0.8, 10)).toBeCloseTo(0.4902, 4);
-    expect(wilsonLower(0, 10)).toBeCloseTo(0, 12);
-    expect(wilsonLower(0, 0)).toBe(0);
-  });
-  it('stands far below a few right labels of many rows', () => {
-    const { listings, gate } = open([record({ rows: good(400) })], [], 6);
-    labelAll(listings);
-    for (const name of GATES) {
-      expect(gate(name).estimate?.value).toBe(1);
-      expect(gate(name).estimate?.lowerBound.toFixed(3)).toBe('0.610');
+describe('the lower limit of a sample', () => {
+  /** By Pascal's triangle and a walk up from none right: nothing shared with `lowerLimit`. */
+  const triangle: number[][] = [[1]];
+  for (let a = 1; a <= 30; a++) {
+    const above = triangle[a - 1] as number[];
+    triangle.push(Array.from({ length: a + 1 }, (_, b) => (above[b - 1] ?? 0) + (above[b] ?? 0)));
+  }
+  const choose = (a: number, b: number) => triangle[a]?.[b] ?? 0;
+  const slow = (units: number, n: number, right: number) => {
+    for (let k = 0; k <= units; k++) {
+      let ways = 0;
+      for (let i = right; i <= n; i++) ways += choose(k, i) * choose(units - k, n - i);
+      if (ways * 40 > choose(units, n)) return k;
+    }
+    return Number.NaN;
+  };
+  it('is what counting every sample gives, for every run of up to 30', () => {
+    for (let units = 1; units <= 30; units++) {
+      for (let n = 1; n <= units; n++) {
+        for (let right = 0; right <= n; right++) {
+          const limit = lowerLimit(units, n, right);
+          if (limit !== slow(units, n, right)) {
+            expect([units, n, right, limit]).toEqual([units, n, right, slow(units, n, right)]);
+          }
+        }
+      }
     }
   });
-  it('counts labelled offers, not the trials that repeat them', () => {
-    const searches = [1, 2, 3].map((trial) => record({ trial, rows: good(400) }));
-    const { listings, gate } = open(searches, [], 6);
-    labelAll(listings);
-    expect(gate(OCCURRENCES).n).toBe(18);
-    expect(gate(OCCURRENCES).estimate?.rows).toBe(1_200);
-    expect(gate(OCCURRENCES).estimate?.lowerBound.toFixed(3)).toBe('0.610');
+  it('is the count itself when all are labelled', () => {
+    expect([lowerLimit(40, 40, 39), lowerLimit(40, 40, 0)]).toEqual([39, 0]);
   });
-  it('gives rows with no label nothing, and the estimate no value', () => {
-    const { listings, gate } = open(
-      [record({ rows: [...good(400), ...identifier(24)] })],
-      [],
-      424,
-      (host) => host.startsWith('i'),
-    );
-    labelAll(listings);
-    for (const name of GATES) {
-      const f = gate(name);
-      expect([f.value, f.estimate?.value, f.estimate?.unlabelled]).toEqual([null, null, 400]);
-      expect(f.estimate?.lowerBound).toBeCloseTo((24 / 424) * (24 / (24 + Z2)), 12);
-      expect(describeFigure(f)).toContain('estimate not measured for 400 of 424 rows, lower bound');
-    }
-  });
-  it('keeps rows with a price and rows without one apart, so each has a label', () => {
-    const none = Array.from({ length: 5 }, (_, i) =>
-      row(80 + i, `n${i}.example`, null, { section: 'unpriced' }),
-    );
-    const both = record({ rows: [...good(5), ...none] });
-    for (let i = 0; i < 20; i++) {
-      const { listings, gate } = open([{ ...both, runId: `run-${i}` }], [], 2);
-      labelAll(listings);
-      expect(gate('price_correctness')).toMatchObject({ n: 1, estimate: { rows: 5, value: 1 } });
-      expect(gate(OFFERS).estimate?.parts.map((p) => p.name)).toEqual([
-        'rules/exact',
-        'rules/exact (no price)',
-      ]);
-    }
-  });
-  it('is below the gate for every draw of a run that is below it', { timeout: 60_000 }, () => {
-    // 60 of the 400 rows by rules are wrong, the 24 by identifier are right: 364 / 424 = 0.858.
-    const rules = Array.from({ length: 400 }, (_, i) =>
-      row(i + 1, `${i < 60 ? 'w' : 'g'}${i}.example`, 10_000 + i),
-    );
-    const one = record({ rows: [...rules, ...identifier(24)] });
-    const drawn = Array.from({ length: 400 }, (_, i) => {
-      const { listings, gate } = open([{ ...one, runId: `run-${i}` }]);
-      labelAll(listings);
-      return gate(OFFERS).estimate;
-    });
-    const bounds = drawn.map((e) => e?.lowerBound ?? 1);
-    expect(Math.max(...bounds)).toBeLessThan(0.9);
-    // The estimate alone would have passed some of these draws.
-    expect(drawn.some((e) => (e?.value ?? 0) >= 0.9)).toBe(true);
+  it('needs these many labels, all right, to reach a gate', () => {
+    const least = (units: number, percent: number) => {
+      let n = 1;
+      while (lowerLimit(units, n, n) * 100 < percent * units) n++;
+      return n;
+    };
+    const sizes = [100, 200, 350, 400, 800, 1_500];
+    expect(sizes.map((u) => least(u, 90))).toEqual([28, 31, 33, 33, 34, 35]);
+    expect(sizes.map((u) => least(u, 98))).toEqual([71, 104, 128, 134, 155, 167]);
   });
 });
 
@@ -448,7 +478,10 @@ describe('labels of an earlier state of the run', () => {
   const label = (file: SearchReviewFile) => {
     for (const p of file.products) {
       p.label = { ...p.label, headlineRight: 'yes', bestOffer: { found: false } };
-      for (const l of p.listings) l.label = { ...l.label, relation: 'exact', priceCorrect: 'yes' };
+      for (const l of p.listings) {
+        l.label = { ...l.label, relation: 'exact' };
+        for (const o of l.offers) o.label.priceCorrect = 'yes';
+      }
     }
   };
   it('give no figure once the run went on, whether or not the offers changed', () => {
@@ -473,5 +506,7 @@ describe('labels of an earlier state of the run', () => {
     expect(print([one])).toBe(print([structuredClone(one)]));
     expect(print([one, record({ trial: 2, over: failed })])).not.toBe(print([one]));
     expect(print([{ ...one, runId: 'other-run' }])).not.toBe(print([one]));
+    const sized = sampleOf({ searches: [one], unrecordable: [] }, queries, ALL)?.fingerprint;
+    expect(sized).not.toBe(print([one]));
   });
 });

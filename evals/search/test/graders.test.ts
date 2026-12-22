@@ -239,8 +239,7 @@ describe('verified stores', () => {
     expect(figure(g, 'verified_stores_median')).toEqual({ n: 2, value: 3 });
     expect(figure(g, 'verified_stores_median[home market]')).toEqual({ n: 2, value: 3 });
     expect(figure(g, 'verified_stores_median[US]')).toEqual({ n: 1, value: 0 });
-    const note = g.find((f) => f.name === 'repeat_headline_agreement')?.note;
-    expect(note).toContain('1 pairs without 3 completed trials');
+    expect(figure(g, 'repeat_headline_agreement')).toEqual({ n: 2, value: 0.5 });
     expect(() => stores(searches, broken)).toThrow('no query example-p002.us in the set');
   });
   it("counts one trial that could not be recorded as 0 in its pair's median", () => {
@@ -330,7 +329,28 @@ describe('repeat agreement', () => {
     );
     expect(figure(g, 'repeat_exact_stores_agreement')).toEqual({ n: 1, value: 1 });
   });
-  it('takes no credit for a pair with no headline at all, or without its three trials', () => {
+  it('counts a pair with a trial that did not complete as a disagreement', () => {
+    const failed = { status: 'failed', result: { kind: 'failed', code: 'crashed' } };
+    const pair = (p: number, over: Record<string, unknown>) =>
+      [1, 2, 3].map((trial) =>
+        record({ query: `example-p${p}`, trial, over: trial === 3 ? over : {} }),
+      );
+    const nine = Array.from({ length: 9 }, (_, i) => pair(i + 2, failed)).flat();
+    const g = repeatAgreement([...pair(1, {}), ...nine], 3);
+    for (const name of ['repeat_headline_agreement', 'repeat_exact_stores_agreement']) {
+      expect(figure(g, name)).toEqual({ n: 10, value: 0.1 });
+    }
+    expect(g[0]?.note).toContain('9 pairs with a trial that did not complete');
+    // One failure is enough, before the other trials are run and whatever they show.
+    expect(agreement([record({ over: failed })])).toEqual({ n: 1, value: 0 });
+    const lost = unrecordable({ trial: 3 });
+    const two = [record({ trial: 1 }), record({ trial: 2 })];
+    expect(figure(repeatAgreement(two, 3, [lost]), 'repeat_headline_agreement')).toEqual({
+      n: 1,
+      value: 0,
+    });
+  });
+  it('leaves out a pair with no headline at all, or whose trials are not all run yet', () => {
     expect(agreement(trials([null, null, null]))).toEqual({ n: 0, value: null });
     expect(
       agreement(
