@@ -83,7 +83,7 @@ function decideAs(input: MatchInput, reading: Reading): MatchDecision {
   return decision('exact', [], decidedBy, byIdentifier ? ids.kind : title.rule);
 }
 
-/** The lenient pass's two rules that only restrict: they may take an `exact` back. */
+/** The lenient pass's two rules that only restrict (both say `unknown`): they take an `exact` back. */
 const RESTRICTING: ReadonlySet<string> = new Set(['code_shorter', 'loosely_named']);
 
 /**
@@ -99,9 +99,8 @@ const RESTRICTING: ReadonlySet<string> = new Set(['code_shorter', 'loosely_named
 export function decideMatch(input: MatchInput, options: MatchOptions = {}): MatchDecision {
   const strict = decideAs(input, 'strict');
   if (strict.relation === 'exact') {
-    const { relation, rule } = decideAs(input, 'lenient');
-    const takenBack = relation === 'unknown' && RESTRICTING.has(rule);
-    return takenBack ? decision('unknown', [], 'rules', rule) : strict;
+    const { rule } = decideAs(input, 'lenient');
+    return RESTRICTING.has(rule) ? decision('unknown', [], 'rules', rule) : strict;
   }
   const rejected = strict.relation === 'other_model' || strict.relation === 'other_line';
   if (options.openRejections !== true || !rejected) return strict;

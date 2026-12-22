@@ -125,6 +125,90 @@ describe('what only the lenient reading takes for the product is opened for the 
   ]);
 });
 
+describe('each part of the lenient reading, where it decides', () => {
+  const nv = (name: string, more: Partial<MatchAsked> = {}) =>
+    ask(name, { brand: 'Acme', ...more });
+  table([
+    [
+      '"M.2" in the asked name is not asked of the listing',
+      nv('Acme NV9000 M.2 SSD'),
+      item('Acme NV9000 SSD 4.0'),
+      'opened',
+    ],
+    [
+      '"M.2" in the asked model is not either',
+      nv('Acme NV9000 SSD', { model: 'NV9000 M.2' }),
+      item('Acme NV9000 SSD 4.0'),
+      'opened',
+    ],
+    [
+      '"M.2" after "with" is no model',
+      nv('Acme NV9000 SSD'),
+      item('Acme NV9000 SSD with NV9000 M.2'),
+      'opened',
+    ],
+    [
+      'a title that opens with "M.2" names no other brand',
+      nv('Acme NV9000 SSD'),
+      item('M.2 NVMe SSD 4.0 NV9000'),
+      'opened',
+    ],
+    [
+      'the full name of a brand asked by its short one',
+      ask('WD SN850X', { brand: 'WD' }),
+      item('Western Digital SN850X'),
+      'opened',
+    ],
+    [
+      'two asked codes, one of them longer in the title, are not stated in full',
+      nv('Acme ZX4400 QP220 Blender'),
+      item('QP220T Acme ZX4400 Blender 3'),
+      'other_model',
+    ],
+    [
+      'a longer code under a field of asked words is not opened',
+      ask('Nexo Audio ZX440 Mixer', { brand: 'Nexo Audio' }),
+      item('ZX440T Audio Mixer', { brand: 'Audio' }),
+      'other_line',
+    ],
+    [
+      'nor one for an asked "M.2" that clashes with the part number',
+      nv('Acme NV900 M.2 SSD'),
+      item('NV900T SSD Acme', { mpn: 'MZ-V9P2' }),
+      'other_model',
+    ],
+  ]);
+});
+
+describe('no part of the lenient reading reaches the strict one', () => {
+  table([
+    [
+      'the short name of a brand inferred from the name',
+      ask('WD SN850X'),
+      item('SN850X SSD', { brand: 'Western Digital' }),
+      'opened',
+    ],
+    [
+      'the short name in a clause that ends in a part noun',
+      ask('Western Digital SN850X', { brand: 'Western Digital' }),
+      item('WD Cable'),
+      'other_line',
+    ],
+    [
+      '"M.2" as a sibling code in a clause that ends in a part noun',
+      ask('Acme MX500', { brand: 'Acme' }),
+      item('M.2 Adapter'),
+      'accessory_or_part',
+    ],
+    [
+      '"M.2" as the second product behind a plus',
+      ask('Acme ZX4400', { brand: 'Acme' }),
+      item('Acme ZX4400 + M.2'),
+      'bundle',
+    ],
+  ]);
+});
+
 describe('what the lenient reading rejects too stays rejected', () => {
   const named = (name: string) => ask(name, { brand: 'Acme', model: 'ZX4400' });
   const strato = ask('Nexo Strato Pro Black 700', { brand: 'Nexo Audio', model: 'Strato Pro 700' });
@@ -400,6 +484,10 @@ describe('short names of a brand', () => {
   ])('%s and the field %s are one brand to the lenient reading only', (brand, field) => {
     expect(brandFieldMatches(brand, field, 'lenient')).toBe(true);
     expect(brandFieldMatches(brand, field)).toBe(false);
+  });
+
+  it('a brand that ends like a store tag is itself', () => {
+    expect(brandFieldMatches('Zentro US', 'Zentro US')).toBe(true);
   });
 
   it.each(['SanDisk', 'Western Digital Technologies'])('%s is neither’s', (field) => {
