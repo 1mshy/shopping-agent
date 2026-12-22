@@ -101,7 +101,9 @@ export const DENY_HOSTS: readonly string[] = [
   'google.com',
   'bing.com',
   'duckduckgo.com',
-  'yahoo.com',
+  // Not yahoo.com: its shops in Taiwan (tw.buy.yahoo.com) sell.
+  'search.yahoo.com',
+  'shopping.yahoo.com',
   // Maker communities and model-sharing sites.
   'thingiverse.com',
   'printables.com',
