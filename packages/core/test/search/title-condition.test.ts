@@ -201,7 +201,7 @@ describe('titleConditionOf: cost', () => {
       'not-',
       'open ',
       'open-',
-      'used-a ',
+      'useda ',
       'un-',
       'be ',
       'gebrauchte',
