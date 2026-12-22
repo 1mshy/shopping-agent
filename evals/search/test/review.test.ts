@@ -25,10 +25,16 @@ const query = (productId: string): SearchQuery => ({
   identity: { brand: 'Example', model: 'EX-100', mustHave: {}, condition: 'new', packQuantity: 1 },
   leftOpen: [],
 });
-const queries = [
+const queries: SearchQuery[] = [
   ...['example-p001', 'example-p002', 'example-p003'],
   ...Array.from({ length: 11 }, (_, i) => `example-q${i}`),
 ].map(query);
+const american: SearchQuery = {
+  ...query('example-p001'),
+  id: 'example-p001.us',
+  market: { country: 'US', currency: 'USD', language: 'en' },
+};
+queries.push(american);
 
 /** The sample of some records and its unlabelled file. */
 const open = (
@@ -197,6 +203,44 @@ describe('identity precision', () => {
     expect(value('identity_precision')).toEqual({ n: 10, value: 0.6 });
     expect(value('price_correctness')).toEqual({ n: 22, value: 18 / 22 });
   });
+  it('counts a page once under every form of its link', () => {
+    const { listings, value } = open(
+      [1, 2, 3].map((trial) =>
+        record({
+          trial,
+          rows: [...good(6), ...wrong()],
+          urls: Object.fromEntries(
+            good(6).map((x) => [x.listingId, `https://${x.host}/products/x?srsltid=t${trial}`]),
+          ),
+        }),
+      ),
+    );
+    labelAll(listings);
+    for (const name of GATES) expect([name, value(name)]).toEqual([name, { n: 10, value: 0.6 }]);
+  });
+  it('counts two variants of a page as two, and two forms in one search as one', () => {
+    const units = (first: string, second: string) => {
+      const { listings, value } = open([
+        record({
+          rows: [row(1, 'shop.example', 100), row(2, 'shop.example', 100)],
+          urls: { 1: first, 2: second },
+        }),
+      ]);
+      labelAll(listings);
+      return GATES.map((name) => value(name).n);
+    };
+    const page = 'https://shop.example/products/x';
+    expect(units(`${page}?variant=1`, `${page}?variant=2`)).toEqual([2, 2]);
+    const long = 'https://www.shop.example/collections/sale/products/x/';
+    expect(units(long, `${page}?srsltid=abc`)).toEqual([1, 1]);
+  });
+  it('counts one page asked for in two markets as two listings', () => {
+    const rows = [row(1, 'a.example', 100)];
+    const { listings, file, value } = open([record({ rows }), record({ rows, country: 'US' })]);
+    labelAll(listings);
+    expect(value('identity_precision')).toEqual({ n: 2, value: 1 });
+    expect(file.products.map((p) => p.listings.length)).toEqual([1, 1]);
+  });
   it('counts once a wrong page shown with a price and without, or exact in one trial only', () => {
     for (const other of [
       row(1, 'w.example', null, unpriced),
@@ -296,7 +340,9 @@ describe('the two listing gates', () => {
     if (first !== undefined) first.label.relation = 'other_model';
     expect(gate('identity_precision').estimate).toEqual({ share: 0.98, limit: 360, units: 400 });
     expect(gate('price_correctness').estimate).toEqual({ share: 1, limit: 374, units: 400 });
-    expect(describeFigure(gate('identity_precision'))).toContain('rules: 49 right, 1 wrong');
+    const line = describeFigure(gate('identity_precision'));
+    expect(line).toContain('estimate 0.98, lower limit 0.9 (360 of 400)');
+    expect(line).toContain('rules: 49 right, 1 wrong');
   });
   it('list right and wrong by who decided, as no gate', () => {
     const { listings, gate } = open([
@@ -498,6 +544,22 @@ describe('labels of an earlier state of the run', () => {
         expect([f.n, f.value]).toEqual([0, null]);
         expect(f.why).toContain('an earlier state of the run');
       }
+    }
+  });
+  it('are told from sizes that were changed by hand', () => {
+    const { file, sample } = open([record({ rows: good(9) })], [], { identity: 4, price: 4 });
+    label(file);
+    file.samples = { identity: 4, price: 5 };
+    const now = sampleOf(
+      { searches: [record({ rows: good(9) })], unrecordable: [] },
+      queries,
+      file.samples,
+    );
+    expect(now?.state).toBe(sample.state);
+    for (const f of rescoreReview(file, now)) {
+      expect([f.n, f.value]).toEqual([0, null]);
+      expect(f.why).toContain('sizes were changed after it was drawn');
+      expect(f.why).not.toContain('earlier state');
     }
   });
   it('are known by the searches recorded and by the run id, not by the offers alone', () => {

@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import { pageKey } from '../lib/page.ts';
+
+const same = (...urls: string[]) => new Set(urls.map(pageKey)).size === 1;
+const page = 'https://shop.example/products/x';
+
+describe('the page a listing is counted under', () => {
+  it('is one whatever the engine already cleans', () => {
+    expect(same(page, `${page}?utm_source=a&ref=b`, `${page}?gclid=1#top`)).toBe(true);
+    expect(same(`${page}?b=2&a=1`, `${page}?a=1&b=2`)).toBe(true);
+  });
+  it('is one whatever a search result, a shop search or a collection added', () => {
+    for (const name of ['srsltid', '_pos', '_sid', '_psq', '_ss', '_v', '_POS']) {
+      expect([name, same(page, `${page}?${name}=abc`)]).toEqual([name, true]);
+    }
+    expect(same(page, `${page}/`)).toBe(true);
+    expect(same(page, 'https://www.shop.example/products/x')).toBe(true);
+    expect(same(page, 'https://shop.example/collections/sale/products/x')).toBe(true);
+    expect(
+      same(
+        'https://www.shop.example/collections/sale/products/x/',
+        'https://shop.example/products/x?srsltid=abc',
+      ),
+    ).toBe(true);
+    expect(
+      same(
+        'https://shop.example/en-ca/collections/sale/products/x?_pos=1&variant=7',
+        'https://shop.example/en-ca/products/x?variant=7',
+      ),
+    ).toBe(true);
+  });
+  it('is another for another variant, parameter, path, market or shop', () => {
+    const others = [
+      page,
+      `${page}?variant=1`,
+      `${page}?variant=2`,
+      `${page}?color=red`,
+      `${page}?pos=1`,
+      'https://shop.example/products/y',
+      'https://shop.example/en-ca/products/x',
+      'https://shop.example/collections/sale',
+      'https://shop.example/collections/products/x',
+      'https://shop.example/blog/collections/sale/products/x',
+      'https://m.shop.example/products/x',
+      'https://shop.example:8443/products/x',
+      'https://wwwshop.example/products/x',
+    ];
+    expect(new Set(others.map(pageKey)).size).toBe(others.length);
+  });
+  it('is the root of a site with or without its slash', () => {
+    expect(same('https://shop.example', 'https://www.shop.example/')).toBe(true);
+  });
+  it('is the text itself for what the engine takes as no link', () => {
+    const long = `https://shop.example/${'a'.repeat(1_000)}`;
+    for (const text of ['no page recorded at shop.example', long]) expect(pageKey(text)).toBe(text);
+  });
+});
