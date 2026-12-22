@@ -108,7 +108,10 @@ describe('create_watch', () => {
     expect((await create(id)).json.already_watched).toBe(true);
     // A listing the person excluded is not waiting for a lookup, though one is queued again.
     chat.watches.setListingRole(A, watch, id, 'exclude');
-    chat.db.orm.update(schema.watch).set({ lookupState: 'queued' }).run();
+    chat.db.orm
+      .update(schema.watch)
+      .set({ lookupState: 'queued', lookupDueAt: chat.world.clock.iso })
+      .run();
     expect((await create(id)).json.code).toBe('listing_not_watchable');
   });
 
