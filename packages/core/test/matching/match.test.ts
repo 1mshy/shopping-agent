@@ -158,6 +158,18 @@ describe('what stands behind a model code stated in full', () => {
       'exact',
     ],
     [
+      'a code of four characters is long enough',
+      ask('Acme Q550 Blender'),
+      item('Blender 4.0 Acme Q550'),
+      'exact',
+    ],
+    [
+      'a part number after an asked qualifier is still read as another model',
+      ask('Acme ZX4400 Max'),
+      item('Acme ZX4400 Max KJB220'),
+      'other_model',
+    ],
+    [
       'a short code after the model is another version',
       named('Acme ZX4400'),
       item('Acme ZX4400 V2 Blender'),
@@ -297,6 +309,18 @@ describe('a code shorter than the asked one', () => {
       'variant',
     ],
     [
+      'the longer code still names the asked model with no brand in the title',
+      ask('Acme ZX440'),
+      item('ZX440T Blender'),
+      'exact',
+    ],
+    [
+      'a brand field of one character says nothing',
+      ask('Acme ZX440'),
+      item('Acme ZX440', { brand: 'N' }),
+      'exact',
+    ],
+    [
       'the longer code still names the asked model',
       ask('Acme ZX440'),
       item('Blender Acme, ZX440T'),
@@ -310,6 +334,14 @@ describe('a code shorter than the asked one', () => {
       listing: item('Blender Acme, ZX440', { brand: 'Acme', mpn: 'QQ-7710-A' }),
     });
     expect(d).toMatchObject({ relation: 'exact', decidedBy: 'identifier' });
+  });
+
+  it('a brand written as one word in the title is confirmed for an equal part number', () => {
+    const d = decideMatch({
+      asked: ask('Zentro Labs Mixer', { brand: 'Zentro Labs', mpn: 'QQ-7710-A' }),
+      listing: item('ZentroLabs Blender', { mpn: 'QQ-7710-A' }),
+    });
+    expect(d.rule).toMatch(/^mpn/);
   });
 
   it('names its rule', () => {

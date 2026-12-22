@@ -28,6 +28,7 @@ describe('brand normalisation', () => {
     ['Bambu Lab', 'BambuLabs'],
     ['Zentro Labs', 'Zentro-Labs™'],
     ['Zentro Labs', 'Zentro-Labs™ - US'],
+    ['Zentro US', 'Zentro US'],
     ['Western Digital', 'WD'],
     ['Western Digital', 'WD_BLACK'],
     ['Western Digital', 'WD BLACK - US'],

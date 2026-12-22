@@ -245,12 +245,7 @@ function codesInFull(a: AskedView, l: ListingView): boolean {
  * another first letter than every asked code, so not a sibling model of the asked one.
  */
 function isPartNumber(a: AskedView, t: Token): boolean {
-  return (
-    t.kind === 'code' &&
-    t.key.length >= 6 &&
-    /^[a-z]/.test(t.key) &&
-    a.codes.every((c) => c[0] !== t.key[0])
-  );
+  return t.key.length >= 6 && /^[a-z]/.test(t.key) && a.codes.every((c) => c[0] !== t.key[0]);
 }
 
 /**

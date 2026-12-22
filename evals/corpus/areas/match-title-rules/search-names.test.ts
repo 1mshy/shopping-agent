@@ -57,6 +57,17 @@ describe('the older drive asked, the newer one listed (SN850 against SN850X)', (
   );
 });
 
+describe('the older drive asked by name alone, with no brand known', () => {
+  it('a field with the full name for the short one asked does not confirm the newer drive', () => {
+    const asked = drive('WD SN850 2TB', { brand: null, model: null });
+    const l = listing('2TB SN850X SSD', { brand: 'Western Digital' });
+    expect(decideMatch({ asked, listing: l })).toMatchObject({
+      relation: 'unknown',
+      rule: 'loosely_named',
+    });
+  });
+});
+
 describe('known results, pinned so that a change to them is seen', () => {
   it('sn850x-2tb-s20: an SN850P under the field "WD_BLACK" is a variant (gold: other_model)', () => {
     const title =
