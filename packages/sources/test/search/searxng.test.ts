@@ -40,36 +40,48 @@ function request(over: Partial<ProviderRequest> = {}): ProviderRequest {
 }
 
 /**
- * Every value of a settings file with the keys above it, in file order: `search > formats > - json`.
- * Not a YAML parser: it reads block keys, block lists and one-line values, as the add-on's file
- * writes them, and leaves any other line as text under its parent, where the test does not expect it.
+ * Every value of a settings file with the keys above it: `search > formats > - json`. Not a YAML
+ * parser: it reads plain keys, block lists and one-line values, as the add-on's file writes them,
+ * and throws on any other line. It also throws on a key repeated under one parent, since YAML keeps
+ * only the last. A key with nothing under it, which YAML reads as null, is a value: `search > formats:`.
  */
 function settingsValues(yaml: string): string[] {
   const values: string[] = [];
-  const topLevel = new Set<string>();
-  const parents: { indent: number; key: string }[] = [];
+  const root = { indent: -1, key: '', keys: new Set<string>(), empty: false };
+  const open = [root];
+  const path = (last: string) => [...open.slice(1).map((o) => o.key), last].join(' > ');
+  const closeFrom = (indent: number) => {
+    for (let o = open.at(-1); o !== undefined && o.indent >= indent; o = open.at(-1)) {
+      open.pop();
+      if (o.empty) values.push(path(`${o.key}:`));
+    }
+  };
   for (const raw of yaml.split('\n')) {
     const line = raw.replace(/(^|\s)#.*$/, '').trimEnd();
     if (line === '') continue;
     let indent = line.search(/\S/);
     let text = line.slice(indent);
-    while ((parents.at(-1)?.indent ?? -1) >= indent) parents.pop();
+    closeFrom(indent);
+    let parent = open.at(-1) ?? root;
+    parent.empty = false;
     if (/^- [\w.]+:( |$)/.test(text)) {
-      parents.push({ indent, key: '-' });
+      parent = { indent, key: '-', keys: new Set(), empty: false };
+      open.push(parent);
       text = text.slice(2);
       indent += 2;
     }
-    const key = /^([\w.]+):$/.exec(text)?.[1];
-    if (indent === 0) {
-      // YAML keeps the last of two equal keys, so the first one's values would not count.
-      const name = /^([\w.]+):/.exec(text)?.[1];
-      if (name === undefined) throw new Error(`not a top-level key: ${text}`);
-      if (topLevel.has(name)) throw new Error(`two top-level "${name}"`);
-      topLevel.add(name);
+    const key = /^([\w.]+):( |$)/.exec(text)?.[1];
+    if (key === undefined) {
+      if (!text.startsWith('- ')) throw new Error(`not a plain key or a list item: ${text}`);
+      values.push(path(text));
+      continue;
     }
-    if (key !== undefined) parents.push({ indent, key });
-    else values.push([...parents.map((p) => p.key), text].join(' > '));
+    if (parent.keys.has(key)) throw new Error(`repeated key: ${path(key)}`);
+    parent.keys.add(key);
+    if (text === `${key}:`) open.push({ indent, key, keys: new Set(), empty: true });
+    else values.push(path(text));
   }
+  closeFrom(0);
   return values;
 }
 

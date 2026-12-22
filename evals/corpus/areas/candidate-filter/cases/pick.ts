@@ -802,6 +802,37 @@ export const pickCases: readonly CandidateFilterCase[] = [
     [spec('S§5.3 URL candidate filter (product-shaped paths)'), linkRule],
   ),
   pick(
+    'a-shop-of-a-search-engine-company',
+    'Yahoo’s shop in Taiwan has a host of its own: only Yahoo’s search and shopping-search hosts are denied',
+    {
+      hits: [hit('https://tw.buy.yahoo.com/gdsale/Logitech-MX-Master-3S-9876543.html')],
+      query: 'Logitech MX Master 3S',
+      market: CANADA,
+    },
+    {
+      stores: [
+        {
+          host: 'tw.buy.yahoo.com',
+          country: 'TW',
+          links: [
+            {
+              hit: 0,
+              url: 'https://tw.buy.yahoo.com/gdsale/Logitech-MX-Master-3S-9876543.html',
+              signal: 'sku',
+            },
+          ],
+        },
+      ],
+      dropped: [],
+    },
+    [
+      spec(
+        'S§5.3 URL candidate filter (deny list)',
+        'A candidate on main before this case too. Whether the shop still trades was not checked; the item number is invented',
+      ),
+    ],
+  ),
+  pick(
     'an-ipv4-host',
     'An IPv4 address is four labels, so the rule about one label leaves it a candidate',
     { hits: [hit('http://192.0.2.1/products/x')], query: P1S, market: CANADA },
