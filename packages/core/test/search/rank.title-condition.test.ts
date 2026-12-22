@@ -1,6 +1,7 @@
 // What a title's condition signal does to a search result (S§5.5 "Title signal"): it only
-// restricts, and only a row whose page states new or nothing. Compared with rankResult as it was
-// before a signal moved a row out of the new rows' outlier set (rank.main.ts, frozen).
+// restricts, and only a row whose page states new or nothing. In the outlier sets it can take a
+// voucher away, never a contradiction. Compared with rankResult as it was before a signal moved a
+// row out of the new rows' outlier set (rank.main.ts, frozen).
 import type { Condition } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
@@ -209,53 +210,91 @@ describe('the title signal and the outlier sets', () => {
     expect(rowOf(rank([l, other], ['refurbished']), l).exclusions).toEqual(['outlier']);
   });
 
-  // What else moves for the rows left behind.
-
-  it('a signalled row no longer sets a new one apart, which may then headline', () => {
-    const [cheap, dear] = [fresh(20_000), row(49_999, 'refurbished')];
-    expect(main([cheap, dear], ['new']).headline).toBeNull();
-    const r = rank([cheap, dear], ['new']);
-    expect(rowOf(r, cheap)).toMatchObject({ exclusions: [], outlier: null });
-    expect(r.headline?.listingId).toBe(cheap.listingId);
-  });
-
-  it('nor counts towards the four stores that raise the share from 50% to 60%', () => {
-    const cheap = fresh(5_500);
-    const all = [cheap, fresh(10_000), fresh(10_000), row(10_000, 'refurbished')];
-    expect(rowOf(main(all, ['new']), cheap).exclusions).toEqual(['outlier']);
-    expect(rowOf(rank(all, ['new']), cheap)).toMatchObject({
-      exclusions: [],
-      outlier: { thresholdBp: 5000, poolStores: 2 },
+  it('a row that is an outlier in both sets keeps the figures of its class’s', () => {
+    const a = row(20_000, 'refurbished');
+    const r = rank([a, row(49_999, 'refurbished'), fresh(60_000)], ['new', 'refurbished']);
+    expect(rowOf(r, a).outlier).toMatchObject({
+      outlier: true,
+      median: { amountMinor: 49_999 },
+      poolStores: 1,
     });
   });
 
-  it('the "cheapest of N" peers of another row follow: they can grow, and lose a cheaper one', () => {
+  // The rows left behind: a signalled row still contradicts them, as before (H1 of PR 95's review).
+  const stated = (price: number) => listing(price, { condition: 'refurbished' });
+  const out = (price: number) => listing(price, { observation: { availability: 'out' } });
+  const refurb = (...prices: number[]) => prices.map((p) => row(p, 'refurbished'));
+  it.each<[string, Condition, RankListing[], number | null, number[]]>([
+    ['one new row', 'new', [fresh(1_999), ...refurb(29_999)], null, [1_999]],
+    [
+      'one new row under five',
+      'new',
+      [fresh(100), ...refurb(29_800, 29_900, 30_000, 30_100, 30_200)],
+      null,
+      [100],
+    ],
+    [
+      'two new rows that back each other',
+      'new',
+      [fresh(1_999), fresh(2_100), fresh(49_999), ...refurb(30_000, 31_000)],
+      49_999,
+      [1_999, 2_100],
+    ],
+    [
+      'a new row whose only new contradictor is out of stock',
+      'new',
+      [fresh(1_999), out(49_999), ...refurb(30_000)],
+      null,
+      [1_999],
+    ],
+    [
+      'a new row under 60% of four stores, one of them signalled',
+      'new',
+      [fresh(5_500), fresh(10_000), fresh(10_000), ...refurb(10_000)],
+      10_000,
+      [5_500],
+    ],
+    [
+      'a row whose page states the class, though a signalled one backs it there',
+      'refurbished',
+      [stated(8_000), stated(30_000), stated(31_000), ...refurb(8_200)],
+      30_000,
+      [8_000],
+    ],
+    ['a new row under a "like new" one', 'new', [fresh(9_000), row(30_000, 'used')], null, [9_000]],
+  ])('a signal releases nothing: %s', (_, asked, all, headline, apart) => {
+    for (const r of [main(all, [asked]), rank(all, [asked])]) {
+      expect(r.headline?.price.amountMinor ?? null).toBe(headline);
+      const outliers = r.apart.filter((x) => x.apart === 'outlier');
+      expect(outliers.map((x) => x.price?.amountMinor)).toEqual(apart);
+    }
+  });
+
+  it('the "cheapest of N" peers of another row can lose a cheaper one no longer vouched for', () => {
     const ids = (r: SearchResult, l: RankListing) =>
       dealPeers(r, l.listingId).map((p) => p.listingId);
-    const [a, b] = [fresh(20_000), fresh(33_000)];
-    const grown = [a, b, row(200_000, 'refurbished'), row(210_000, 'refurbished')];
-    expect(ids(main(grown, ['new']), b)).toEqual([]);
-    expect(ids(rank(grown, ['new']), b)).toEqual([a.listingId]);
     const [c, d, e] = [listing(19_000), fresh(49_999), fresh(50_999)];
     const lost = [row(20_000, 'refurbished'), c, d, e];
     expect(ids(main(lost, ['new']), d)).toEqual([c.listingId]);
     expect(ids(rank(lost, ['new']), d)).toEqual([e.listingId]);
+    // Two that signalled rows contradict stay apart, so neither is a peer.
+    const [a, b] = [fresh(20_000), fresh(33_000)];
+    const kept = [a, b, row(200_000, 'refurbished'), row(210_000, 'refurbished')];
+    for (const r of [main(kept, ['new']), rank(kept, ['new'])]) expect(ids(r, b)).toEqual([]);
   });
 
-  it('and so do the offers the clarifying chip counts', () => {
+  it('and so can the offers the clarifying chip counts', () => {
     const sized = (price: number, size: string) => listing(price, { options: { Storage: size } });
     const all = [
-      sized(20_000, '128 GB'),
-      sized(33_000, '128 GB'),
-      sized(40_000, '256 GB'),
-      sized(42_000, '256 GB'),
-      row(200_000, 'refurbished'),
-      row(210_000, 'refurbished'),
-      row(220_000, 'refurbished'),
+      sized(19_000, '128 GB'),
+      sized(40_000, '128 GB'),
+      sized(60_000, '256 GB'),
+      sized(61_000, '256 GB'),
+      row(20_000, 'refurbished'),
     ];
     const chip = (result: SearchResult) => clarifyChip({ intent: INTENT, listings: all, result });
-    expect(chip(main(all, ['new']))).toEqual({ ask: false, reason: 'no_open_split' });
-    expect(chip(rank(all, ['new']))).toMatchObject({ ask: true, chip: { attribute: 'storage' } });
+    const asked = [chip(main(all, ['new'])).ask, chip(rank(all, ['new'])).ask];
+    expect(asked).toEqual([true, false]);
   });
 });
 
@@ -291,14 +330,15 @@ describe('the title signal over random runs', () => {
     expect(signals).toBeGreaterThan(RUNS / 2);
   });
 
-  it('only restricts its own row: none qualifies, and no exclusion goes, that did without signals', () => {
+  it('only restricts: no row loses an exclusion, and no headline is a row main set apart', () => {
     const seen = {
       lost: 0,
       kept: 0,
       newOutlier: 0,
       stillOutlier: 0,
-      othersGained: 0,
       othersLost: 0,
+      othersStillOutlier: 0,
+      headlines: 0,
     };
     for (let seed = 1; seed <= RUNS; seed++) {
       const run = randomRun(seed);
@@ -309,26 +349,31 @@ describe('the title signal over random runs', () => {
       const was = new Map(allRows(before(run)).map((r) => [r.listingId, r]));
       const now = value(rankResult({ ...run, listings }));
       expect(allRows(now)).toHaveLength(was.size);
+      if (now.headline !== null) {
+        seen.headlines++;
+        // Main sets a row apart alike with its signals and without them, so this is both.
+        expect(was.get(now.headline.listingId)?.exclusions).toEqual([]);
+      }
       for (const row of allRows(now)) {
         const old = was.get(row.listingId) as ResultRow;
         const added = row.exclusions.filter((e) => !old.exclusions.includes(e));
-        const gone = old.exclusions.filter((e) => !row.exclusions.includes(e));
+        const apart = old.exclusions.includes('outlier');
+        expect(old.exclusions.filter((e) => !row.exclusions.includes(e))).toEqual([]);
         const active =
           row.titleCondition !== undefined &&
           old.apart !== 'invalid_listing' &&
           (row.condition === 'new' || row.condition === 'unknown');
         if (!active) {
-          // Another row's signal can move only its outlier decision, either way.
-          expect([...added, ...gone].filter((e) => e !== 'outlier')).toEqual([]);
+          // Another row's signal can only make it an outlier.
+          expect(added.filter((e) => e !== 'outlier')).toEqual([]);
           if (added.length > 0) seen.othersLost++;
-          if (gone.length > 0) seen.othersGained++;
+          if (apart) seen.othersStillOutlier++;
           continue;
         }
-        expect(gone).toEqual([]);
         expect(added.filter((e) => e !== 'condition_not_asked' && e !== 'outlier')).toEqual([]);
         if (row.apart === null) expect(row.group).toBe('used');
         if (added.includes('outlier')) seen.newOutlier++;
-        if (old.exclusions.includes('outlier')) seen.stillOutlier++;
+        if (apart) seen.stillOutlier++;
         if (old.exclusions.length === 0) {
           if (row.exclusions.length > 0) seen.lost++;
           else seen.kept++;

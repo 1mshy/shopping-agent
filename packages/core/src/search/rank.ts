@@ -429,10 +429,11 @@ function problemOf(l: RankListing): string | null {
  * is new or unstated are judged together (stores often leave the condition unstated), and each
  * other condition is its own set.
  *
- * A row with an active title signal (`activeSignal`) is no voice among the new and unstated rows: it
- * is judged, and judges, in the set of its class (`used`, which no page condition is, has its own).
- * It also stays apart where the set of its page's condition, signals ignored, sets it apart, so its
- * signal never makes it qualify.
+ * A row with an active title signal (`activeSignal`) vouches for no new or unstated row: it is
+ * judged, and judges, in the set of its class (`used`, which no page condition is, has its own). But
+ * a signal takes a voucher away, never a contradiction: every row, signalled or not, is also set
+ * apart where the set of its page's condition, signals ignored, sets it apart. So a signal releases
+ * no row, its own included.
  *
  * A listing over the budget still sits in its set; one dearer store cannot set two cheaper ones
  * apart: budget 1000 and offers at 900, 950 and 5000 headline 900.
@@ -448,10 +449,9 @@ function outliers(
   });
   const byPage = (l: RankListing) => (l.condition === 'unknown' ? 'new' : l.condition);
   const decisions = judgedIn(eligible, currency, (l) => activeSignal(l) ?? byPage(l));
-  const signalled = eligible.filter((l) => activeSignal(l) !== null);
-  if (signalled.length === 0) return decisions;
+  if (eligible.every((l) => activeSignal(l) === null)) return decisions;
   const pageDecisions = judgedIn(eligible, currency, byPage);
-  for (const { listingId } of signalled) {
+  for (const { listingId } of eligible) {
     const page = pageDecisions.get(listingId) ?? null;
     if (page?.outlier && !decisions.get(listingId)?.outlier) decisions.set(listingId, page);
   }
