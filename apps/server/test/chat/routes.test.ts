@@ -835,11 +835,18 @@ describe('the card (R7)', () => {
       expect((await confirm(id)).refusalCode).toBe(code);
     }
     // A read that failed is not such a refusal.
-    vi.spyOn(chat.watches, 'list').mockImplementationOnce(() => {
-      throw new Error('disk');
-    });
     const listed = creating(await chat.found({}, { url: urlOf('c') }));
-    expect((await app.request(`/chat/proposals/${listed}`)).status).toBe(500);
+    const { list } = chat.watches;
+    for (const failing of [1, 2]) {
+      let calls = 0;
+      vi.spyOn(chat.watches, 'list').mockImplementation((...args) => {
+        calls += 1;
+        if (calls === failing) throw new Error('disk');
+        return list(...args);
+      });
+      const { status } = await app.request(`/chat/proposals/${listed}`);
+      expect(status, String(failing)).toBe(500);
+    }
   });
 
   it('names a variant by its pin, and no variant or title where none was read', async () => {
