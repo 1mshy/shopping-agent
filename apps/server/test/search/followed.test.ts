@@ -65,7 +65,7 @@ describe('a search and the watch path (S§5.6 "Rules only", S§5.8)', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, url) } });
     w.reads.set(url, [read]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     return started.searchRunId;
@@ -420,7 +420,7 @@ describe('the watch path reads no search observation, whatever names it (fix rou
     w.clock.ms += 5 * MINUTE;
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, URL_W) } });
     w.reads.set(URL_W, [read]);
-    const started = w.build().start({ input: 'Widget Pro' });
+    const started = w.build().start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
   }
@@ -558,7 +558,7 @@ describe("a search's price is no peer of the outlier rule (fix round 2)", () => 
           w.clock.ms += MINUTE;
           w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, url) } });
           w.reads.set(url, [{ read: { title: 'Widget Pro', sticker: 40_000 } }]);
-          const started = w.build().start({ input: 'Widget Pro' });
+          const started = w.build().start({ input: 'Widget Pro', origin: 'user' });
           if (!started.ok) throw new Error('not started');
           await w.finish(started.searchRunId);
         }

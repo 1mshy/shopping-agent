@@ -1,8 +1,8 @@
 // How the two watch tools record a proposal (../proposals.ts): at most MAX_PROPOSALS a run, counted
-// once kept, and a result that says nothing was done and what would be stored if confirmed.
+// once kept, while the profile has room for one more to wait, and a result that says nothing was done and what would be stored if confirmed.
 import { checkWatchRules } from '@agentic-dasher/core';
 import type { Money, WatchRules } from '@agentic-dasher/shared';
-import { MAX_PROPOSALS, type WatchProposal } from '../proposals.ts';
+import { MAX_PROPOSALS, ProposalsFull, type WatchProposal } from '../proposals.ts';
 import { asOf, shownPrice, type ToolDeps, ToolRefused } from './common.ts';
 
 /** The rules as the watch service would store them: with none left, its default drop. */
@@ -22,19 +22,31 @@ export function rulesShown(targetPrice: Money | null, rest?: WatchRules) {
   };
 }
 
-export function propose(
-  { services, scope }: ToolDeps,
-  proposal: WatchProposal,
-  wouldStore: object,
-): object {
-  if (scope.counts.proposals >= MAX_PROPOSALS) {
-    throw new ToolRefused(
-      'proposal_limit',
-      'a further proposal in a run that has made all it may; nothing was proposed',
-      'Ask the person to confirm or dismiss the proposals already on screen first.',
+const limit = (saw: string) =>
+  new ToolRefused(
+    'proposal_limit',
+    saw,
+    'Ask the person to confirm or dismiss the proposals already on screen first.',
+  );
+
+/** Keeps the proposal and returns its id, or refuses when too many of the person's wait already. */
+function keep({ services }: ToolDeps, proposal: WatchProposal): number {
+  try {
+    return services.proposals.add(proposal);
+  } catch (error) {
+    if (!(error instanceof ProposalsFull)) throw error;
+    throw limit(
+      'a further proposal while as many as may wait for this person do; nothing was proposed',
     );
   }
-  const id = services.proposals.add(proposal);
+}
+
+export function propose(deps: ToolDeps, proposal: WatchProposal, wouldStore: object): object {
+  const { scope } = deps;
+  if (scope.counts.proposals >= MAX_PROPOSALS) {
+    throw limit('a further proposal in a run that has made all it may; nothing was proposed');
+  }
+  const id = keep(deps, proposal);
   scope.counts.proposals += 1;
   return {
     proposal_id: id,

@@ -241,7 +241,7 @@ export function searchProducts(deps: ToolDeps) {
           'Answer from what you have, and say the search was not run.',
         );
       }
-      const started = search.start({ input: query, profileId: scope.profileId });
+      const started = search.start({ input: query, profileId: scope.profileId, origin: 'chat' });
       if (!started.ok) {
         if (started.code === 'market_not_set') throw marketNotSet();
         throw new ToolRefused(started.code, started.message, REFUSED[started.code]);

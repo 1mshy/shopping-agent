@@ -39,6 +39,11 @@ const OWNERSHIP: Record<string, 'user' | 'catalogue' | 'operational' | 'root' | 
   watch_blocked_url: 'user',
   // Migration 0010: the durable log of a search's progress stream (S§5.6 reconnect route).
   search_event: 'user',
+  // Migration 0015: a chat's conversations, what was said in them, and the watch proposals the
+  // person confirms (S§5.7 "Chat tools").
+  chat_conversation: 'user',
+  chat_message: 'user',
+  chat_proposal: 'user',
   // Catalogue: what the engine read about stores, products and prices, shared by every profile.
   store: 'catalogue',
   host_access: 'catalogue',
@@ -131,6 +136,15 @@ const NOT_AMOUNTS: Record<string, string> = {
   'deal_feed_item.price_text': 'text as read, never an amount',
 };
 
+/**
+ * The columns with a default, each with the reason: a NOT NULL column added without a rebuild needs
+ * one, and this one's default is true of every row it was added to.
+ */
+const DEFAULTS: Record<string, string> = {
+  // 0015: every search before the chat was started by the person.
+  'search_run.origin': "'user'",
+};
+
 const MONEY_NAME =
   /price|amount|cost|spend|nanos|sticker|coupon|shipping|tax|duty|effective|landed|budget/;
 
@@ -161,14 +175,15 @@ describe('table classification', () => {
     }
   });
 
-  it('makes every table STRICT and gives no column a default', () => {
+  it('makes every table STRICT and gives no column a default but the ones listed', () => {
     const strict = db.orm.all<{ name: string; strict: number }>(
       sql`select name, strict from pragma_table_list where schema = 'main'`,
     );
     for (const table of Object.keys(OWNERSHIP)) {
       expect(strict.find((t) => t.name === table)?.strict, table).toBe(1);
       for (const column of columnsOf(db, table)) {
-        expect(column.dflt_value, `${table}.${column.name}`).toBeNull();
+        const key = `${table}.${column.name}`;
+        expect(column.dflt_value, key).toBe(DEFAULTS[key] ?? null);
       }
     }
   });
@@ -277,10 +292,11 @@ describe('schema drift', () => {
         primaryKey: c.primary,
       }));
       expect(fromDrizzle).toEqual(fromSql);
-      // Drizzle marks the rowid as defaulted (SQLite assigns it); no other column has a default.
+      // Drizzle marks the rowid as defaulted (SQLite assigns it).
       for (const c of config.columns) {
         const rowid = c.primary && c.getSQLType() === 'integer';
-        expect(c.hasDefault, `${config.name}.${c.name}`).toBe(rowid);
+        const key = `${config.name}.${c.name}`;
+        expect(c.hasDefault, key).toBe(rowid || key in DEFAULTS);
       }
     });
 
@@ -336,6 +352,10 @@ function tableSql(db: Database, table: string): string {
 // What the drift test cannot see: CHECKs, triggers and STRICT live only in the hand-written SQL.
 // A migration regenerated from the Drizzle definitions would drop them and fail here.
 const NAMED_CHECKS = [
+  'chat_message_author',
+  'chat_message_text',
+  'chat_proposal_state',
+  'chat_proposal_times',
   'delivery_accepted_at',
   'delivery_next_attempt',
   'delivery_outcome',
@@ -391,6 +411,18 @@ const NAMED_CHECKS = [
 ];
 
 const TRIGGERS = [
+  'chat_conversation_fixed',
+  'chat_conversation_kept',
+  'chat_conversation_no_replace',
+  'chat_message_append_only',
+  'chat_message_in_sequence',
+  'chat_message_kept',
+  'chat_message_no_replace',
+  'chat_proposal_fixed',
+  'chat_proposal_kept',
+  'chat_proposal_no_replace',
+  'chat_proposal_starts_pending',
+  'chat_proposal_transition',
   'delivery_identity_fixed',
   'delivery_kept',
   'delivery_no_replace',
@@ -425,8 +457,9 @@ const TRIGGERS = [
 // llm_endpoint (5 named), 9 on search_run (2 named), 4 on search_event, 7 on search_query_cache
 // and 4 on search_engine_bucket. 0011 adds one, on run.detail_json; 0012 one, on
 // price_observation.origin; 0013 one, on llm_endpoint.record_meta_json; 0014 one, on
-// watch_listing.tracked_since.
-const CHECK_COUNT = 249;
+// watch_listing.tracked_since. 0015 adds 21 (4 named): 2 on chat_conversation, 8 on chat_message,
+// 10 on chat_proposal and one on search_run.origin.
+const CHECK_COUNT = 270;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -493,7 +526,7 @@ describe('what only the SQL holds', () => {
     }
   });
 
-  it('adds only nullable columns to the tables of 0001, so additions need no table rebuild', () => {
+  it('adds only nullable or defaulted columns to the tables of 0001, so additions need no rebuild', () => {
     // Columns that 0002 and 0004 add with ALTER TABLE … ADD COLUMN: a NOT NULL column there needs a
     // default, and no column has one (migrations/README.md).
     const added: Record<string, string[]> = {
@@ -561,6 +594,8 @@ describe('what only the SQL holds', () => {
         'created_at',
         'ended_at',
         'cancel_requested_at',
+        // 0015: who started it (NOT NULL with a default: `DEFAULTS`).
+        'origin',
       ],
       // 0011: who is recording a harness run, and why one a dead process left was closed.
       run: ['detail_json'],
@@ -573,7 +608,10 @@ describe('what only the SQL holds', () => {
         all.slice(-columns.length).map((c) => c.name),
         table,
       ).toEqual(columns);
-      for (const c of all.slice(-columns.length)) expect(c.notnull, `${table}.${c.name}`).toBe(0);
+      for (const c of all.slice(-columns.length)) {
+        const key = `${table}.${c.name}`;
+        expect(c.notnull, key).toBe(key in DEFAULTS ? 1 : 0);
+      }
     }
   });
 });

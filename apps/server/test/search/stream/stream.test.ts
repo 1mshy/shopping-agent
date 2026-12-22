@@ -43,7 +43,7 @@ async function endedRun(w: World, title = 'Widget Pro') {
   w.reads.set(page('a'), [{ delayMs: SEC, read: { title, sticker: 4_999 } }]);
   w.reads.set(page('b'), [{ delayMs: 2 * SEC, read: { title: 'Widget Pro', sticker: 5_999 } }]);
   const svc = w.build();
-  const started = svc.start({ input: 'Widget Pro' });
+  const started = svc.start({ input: 'Widget Pro', origin: 'user' });
   if (!started.ok) throw new Error('not started');
   await w.finish(started.searchRunId);
   return { svc, id: started.searchRunId };
@@ -143,7 +143,7 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
       ]);
     }
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     const { reader } = await connect(routes(w, svc), started.searchRunId);
     await readAll(reader, (ms) => w.advance(ms));
@@ -215,7 +215,7 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
     w.reads.set(page('a'), [{ delayMs: 2 * SEC, read: { title: 'Widget Pro', sticker: 4_999 } }]);
     w.reads.set(page('b'), [{ delayMs: 4 * SEC, read: { title: 'Widget Pro', sticker: 5_999 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     const id = started.searchRunId;
     const app = routes(w, svc);
@@ -242,8 +242,8 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
     w.webAnswers.set('second', { outcome: { hits: hits(ENGINE, page('b')) } });
     w.reads.set(page('b'), [{ read: { title: 'second', sticker: 1_000 } }]);
     const svc = w.build({ limits: { maxSearches: 1 } });
-    const first = svc.start({ input: 'first' });
-    const second = svc.start({ input: 'second' });
+    const first = svc.start({ input: 'first', origin: 'user' });
+    const second = svc.start({ input: 'second', origin: 'user' });
     if (!first.ok || !second.ok) throw new Error('not started');
     expect(second.status).toBe('queued');
     const { reader } = await connect(routes(w, svc), second.searchRunId);
@@ -262,7 +262,7 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
   it('stays open while the end is held, and ends when the end row exists', async () => {
     w = new World();
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     const id = started.searchRunId;
     w.readOnly(true);
@@ -298,7 +298,7 @@ describe('live following, without loss, repeat or reordering (S§5.6)', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
     w.reads.set(page('a'), [{ hang: true, fail: 'no_price' }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     const app = routes(w, svc);
     const { reader: live } = await connect(app, started.searchRunId);
@@ -328,7 +328,7 @@ describe('a client that goes away (S§5.6)', () => {
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, page('a')) } });
     w.reads.set(page('a'), [{ delayMs: 5 * SEC, read: { title: 'Widget Pro', sticker: 4_999 } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     const { reader } = await connect(routes(w, svc), started.searchRunId);
     await reader.next();
@@ -362,7 +362,7 @@ describe('a client that goes away (S§5.6)', () => {
         };
       },
     };
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(SEC);
     const timers = w.timers.size;

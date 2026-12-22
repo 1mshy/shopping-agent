@@ -32,7 +32,7 @@ describe('save first, then research (S§2.9)', () => {
       },
     };
     const svc = w.build({ catalog: { source: catalog.source, issuer } });
-    const started = svc.start({ input: '  Widget   Pro ' });
+    const started = svc.start({ input: '  Widget   Pro ', origin: 'user' });
     expect(started.ok).toBe(true);
     if (!started.ok) return;
     // Saved at once, with what was typed (as typed), the market and the time.
@@ -57,9 +57,15 @@ describe('save first, then research (S§2.9)', () => {
   it('refuses an input it cannot read, and a search with no market, before saving anything', () => {
     w = new World();
     const svc = w.build();
-    expect(svc.start({ input: '   ' })).toMatchObject({ ok: false, code: 'invalid_input' });
+    expect(svc.start({ input: '   ', origin: 'user' })).toMatchObject({
+      ok: false,
+      code: 'invalid_input',
+    });
     const none = w.build({ market: () => null });
-    expect(none.start({ input: 'Widget' })).toMatchObject({ ok: false, code: 'market_not_set' });
+    expect(none.start({ input: 'Widget', origin: 'user' })).toMatchObject({
+      ok: false,
+      code: 'market_not_set',
+    });
     expect(w.db.orm.select().from(schema.searchRun).all()).toHaveLength(0);
   });
 
@@ -74,7 +80,7 @@ describe('save first, then research (S§2.9)', () => {
         },
       },
     });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const row = w.run(started.searchRunId);
@@ -135,7 +141,7 @@ describe('the event loop (S§4.4: a write waits at most 250 ms for the lock)', (
     try {
       other.exec('BEGIN IMMEDIATE');
       const t0 = performance.now();
-      const started = svc.start({ input: 'Widget Pro' });
+      const started = svc.start({ input: 'Widget Pro', origin: 'user' });
       const waited = performance.now() - t0;
       expect(started).toMatchObject({ ok: false, code: 'busy' });
       expect(waited).toBeLessThan(2_000);
@@ -151,7 +157,7 @@ describe('the event loop (S§4.4: a write waits at most 250 ms for the lock)', (
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits('searxng:duckduckgo', PAGE) } });
     w.reads.set(PAGE, [{ read: { title: 'Widget Pro' } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     expect(w.requests.length).toBeGreaterThan(0);
@@ -166,7 +172,7 @@ describe('the event loop (S§4.4: a write waits at most 250 ms for the lock)', (
     });
     w.reads.set(PAGE, [{ read: { title: 'Widget Pro' } }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     const other = openDatabase(w.tmp.file);
     other.exec('BEGIN IMMEDIATE');
@@ -194,7 +200,7 @@ describe('the progress log (S§5.6, S§4.2 search_event)', () => {
     w.reads.set(PAGE, [{ read: { title: 'Widget Pro' } }]);
     w.reads.set('https://shop-b.example.ca/products/widget-pro', [{ fail: 'wall' }]);
     const svc = w.build();
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const events = w.events(started.searchRunId);
@@ -235,7 +241,7 @@ describe('the progress log (S§5.6, S§4.2 search_event)', () => {
     w = new World();
     let market: typeof CA | null = CA;
     const svc = w.build({ market: () => market });
-    const started = svc.start({ input: 'Widget Pro' });
+    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     market = null;
     await w.finish(started.searchRunId);

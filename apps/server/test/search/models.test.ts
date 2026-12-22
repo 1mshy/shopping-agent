@@ -25,7 +25,7 @@ describe('the model steps, when injected', () => {
 
   async function run(models: Parameters<World['build']>[0]) {
     const svc = w.build(models);
-    const started = svc.start({ input: 'Acme ZX100' });
+    const started = svc.start({ input: 'Acme ZX100', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const folded = foldStream(w.events(started.searchRunId));
@@ -86,7 +86,7 @@ describe('the model steps, when injected', () => {
       return [];
     };
     const svc = w.build({ models: { judge, summarise } });
-    const started = svc.start({ input: 'Acme ZX100' });
+    const started = svc.start({ input: 'Acme ZX100', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.advance(SEC);
     svc.cancel(started.searchRunId);
@@ -112,7 +112,7 @@ describe('a summary figure can come from code only (S§2.1, fix round 1)', () =>
           ];
         };
         const svc = w.build({ models: { summarise } });
-        const started = svc.start({ input: 'Acme ZX100' });
+        const started = svc.start({ input: 'Acme ZX100', origin: 'user' });
         if (!started.ok) throw new Error('not started');
         await w.finish(started.searchRunId);
         const folded = foldStream(w.events(started.searchRunId));

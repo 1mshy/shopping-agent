@@ -11,6 +11,7 @@ import { eq } from 'drizzle-orm';
 import { type Applied, applyProposal } from '../../src/chat/apply.ts';
 import type { ProposalStore, WatchProposal } from '../../src/chat/proposals.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from '../../src/chat/scope.ts';
+import type { UserMessages } from '../../src/chat/store.ts';
 import { storedReads } from '../../src/chat/stored.ts';
 import { createChatTools } from '../../src/chat/tools/index.ts';
 import { createWatchService, type WatchServiceDeps } from '../../src/watches/index.ts';
@@ -34,6 +35,9 @@ export interface Answer {
   // biome-ignore lint/suspicious/noExplicitAny: a parsed tool result, read freely by the tests
   readonly json: any;
 }
+
+/** The tests' own way to say what the person wrote; code gets it from the chat store only. */
+export const saidByUser = (texts: readonly string[]) => texts as UserMessages;
 
 /** Proposals in memory; ids start at 1. */
 export class MemoryProposals implements ProposalStore {
@@ -103,9 +107,13 @@ export class Chat {
 
   /** The tools of one run of `profileId`, whose person wrote `userMessages`. */
   tools(
-    options: Partial<ChatScope> & { services?: Partial<ChatServices>; strict?: boolean } = {},
+    options: Partial<Omit<ChatScope, 'userMessages'>> & {
+      userMessages?: readonly string[];
+      services?: Partial<ChatServices>;
+      strict?: boolean;
+    } = {},
   ): ReadonlyMap<string, Tool> {
-    const { services, strict = true, ...scope } = options;
+    const { services, strict = true, userMessages = [], ...scope } = options;
     const list = createChatTools({
       strict,
       services: {
@@ -120,7 +128,7 @@ export class Chat {
       scope: {
         profileId: A,
         market: this.market,
-        userMessages: [],
+        userMessages: saidByUser(userMessages),
         now: this.world.clock.now,
         signal: new AbortController().signal,
         counts: newRunCounts(),
@@ -187,7 +195,7 @@ export class Chat {
     { profileId = A, url = urlOf('shop') }: { profileId?: number; url?: string } = {},
   ): Promise<number> {
     this.script('Widget Pro', { [url]: { read: { title: 'Widget Pro', ...read } } });
-    const started = this.search.start({ input: 'Widget Pro', profileId });
+    const started = this.search.start({ input: 'Widget Pro', profileId, origin: 'user' });
     if (!started.ok) throw new Error(started.code);
     await this.world.finish(started.searchRunId);
     return this.listing(url).id;
