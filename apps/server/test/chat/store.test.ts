@@ -89,6 +89,17 @@ function rawProposal(json: string): number {
     .get().id;
 }
 
+/** Runs `fn` while another connection holds the write lock. */
+function locked<T>(fn: () => T): T {
+  const other = openDatabase(chat.world.tmp.file);
+  other.exec('BEGIN IMMEDIATE');
+  try {
+    return fn();
+  } finally {
+    other.close();
+  }
+}
+
 /** Runs the calls at once, each on a thread and a connection of its own. */
 async function race(...calls: Race['call'][]): Promise<unknown[][]> {
   const gate = new SharedArrayBuffer(8);
@@ -137,7 +148,7 @@ describe('a conversation belongs to one profile (S1)', () => {
       expect(store.messages(profileId, id)).toBeNull();
       expect(store.userMessagesOf(profileId, id)).toBeNull();
       expect(store.proposalsOf(profileId, id)).toBeNull();
-      expect(store.deleteConversation(profileId, id)).toBe(false);
+      expect(store.deleteConversation(profileId, id)).toBe('not_found');
       expect(() => add(1, id, profileId)).toThrow('no such conversation');
     }
     expect(everything()).toBe(before);
@@ -159,6 +170,8 @@ describe('a conversation belongs to one profile (S1)', () => {
     // Nor when it is past its expiry: another profile's look does not settle it.
     later(PROPOSAL_TTL_MS + 1);
     expect(answers(B, id)).toBe(answers(A, 987_654));
+    expect(store.proposalsOf(B, talk)).toBeNull();
+    expect(store.deleteConversation(B, talk)).toBe('not_found');
     expect(everything()).toBe(before);
   });
 
@@ -349,8 +362,28 @@ describe('proposals (S4)', () => {
     expect(store.proposal(A, id)).toMatchObject({
       state: 'applied',
       decidedAt: chat.world.clock.iso,
-      outcome: { watchId: 7, targetPriceStored: true },
+      outcome: { watchId: 7, created: true, targetPriceStored: true },
     });
+  });
+
+  it('two for one listing, both confirmed, say which of them made the watch', async () => {
+    const listingId = await chat.found();
+    const proposals = store.proposalsFor({ profileId: A, conversationId: talk, runId: null });
+    const confirm = async () => {
+      const id = proposals.add({
+        kind: 'create_watch',
+        profileId: A,
+        listingId,
+        targetPrice: null,
+      });
+      const claim = store.claim(A, id);
+      if (!claim.claimed) throw new Error(claim.state);
+      expect(store.finish(A, id, await chat.apply(claim.proposal))).toBe('applied');
+      return store.proposal(A, id)?.outcome;
+    };
+    expect(await confirm()).toEqual({ watchId: 1, created: true, targetPriceStored: null });
+    expect(await confirm()).toEqual({ watchId: 1, created: false, targetPriceStored: null });
+    expect(chat.watchRows()).toHaveLength(1);
   });
 
   it('records a refusal by its code', () => {
@@ -392,7 +425,6 @@ describe('proposals (S4)', () => {
     later(PROPOSAL_TTL_MS);
     expect(store.claim(A, last)).toEqual(claimed(1));
     later(1);
-    // Everywhere, before anything has written it.
     expect(store.proposal(A, seen)?.state).toBe('expired');
     expect(store.proposalsOf(A, talk)?.map((p) => p.state)).toEqual([
       'applying',
@@ -422,9 +454,9 @@ describe('proposals (S4)', () => {
     for (const json of bad) {
       const id = rawProposal(json);
       expect(store.proposal(A, id), json).toMatchObject({ state: 'expired', proposal: null });
+      expect(row(id), json).toMatchObject({ state: 'expired', decidedAt: chat.world.clock.iso });
       expect(store.proposalsOf(A, talk)?.at(-1)?.state).toBe('expired');
       expect(store.claim(A, id)).toEqual(not('expired'));
-      expect(row(id)?.state).toBe('expired');
       expect(store.dismiss(A, rawProposal(json))).toBe('expired');
     }
   });
@@ -466,6 +498,87 @@ describe('proposals (S4)', () => {
     later(PROPOSAL_TTL_MS);
     expect(store.claim(A, a)).toEqual(not('interrupted'));
     expect([APPLYING_MS, PROPOSAL_TTL_MS]).toEqual([120_000, 86_400_000]);
+  });
+
+  it('stores an expiry as it is first read, so a clock set back does not undo it', () => {
+    const [one, two] = [add(1), add(2)];
+    later(PROPOSAL_TTL_MS + 1);
+    const read = store.proposal(A, one);
+    const decidedAt = chat.world.clock.iso;
+    expect(read).toMatchObject({ state: 'expired', decidedAt });
+    expect(row(one)).toMatchObject({ state: 'expired', decidedAt });
+    // Only what was reported.
+    expect(row(two)?.state).toBe('pending');
+    expect(store.proposalsOf(A, talk)).toMatchObject([read, { state: 'expired', decidedAt }]);
+    expect(row(two)).toMatchObject({ state: 'expired', decidedAt });
+    later(-3_600_000);
+    expect(store.proposal(A, one)).toEqual(read);
+    for (const id of [one, two]) {
+      expect(store.claim(A, id)).toEqual(not('expired'));
+      expect(store.dismiss(A, id)).toBe('expired');
+    }
+  });
+
+  it('stores an interruption as it is first read, so a late finish is not recorded', () => {
+    const [one, two] = [add(1), add(2)];
+    for (const id of [one, two]) store.claim(A, id);
+    later(APPLYING_MS + 1);
+    const decidedAt = chat.world.clock.iso;
+    expect(store.proposal(A, one)).toMatchObject({ state: 'interrupted', decidedAt });
+    expect(row(one)).toMatchObject({ state: 'interrupted', decidedAt });
+    expect(row(two)?.state).toBe('applying');
+    expect(store.proposalsOf(A, talk)?.map((p) => p.state)).toEqual(['interrupted', 'interrupted']);
+    expect(row(two)).toMatchObject({ state: 'interrupted', decidedAt });
+    later(-APPLYING_MS);
+    for (const id of [one, two]) {
+      expect(store.finish(A, id, DONE)).toBe('interrupted');
+      expect(row(id)).toMatchObject({ state: 'interrupted', outcome: null });
+    }
+  });
+
+  it('are read while another connection writes, when time has ended none of them', () => {
+    const [pending, applying, dismissed] = [add(1), add(2), add(3)];
+    store.claim(A, applying);
+    store.dismiss(A, dismissed);
+    later(APPLYING_MS);
+    const before = everything();
+    locked(() => {
+      expect(store.proposal(A, pending)?.state).toBe('pending');
+      expect(store.proposal(A, applying)?.state).toBe('applying');
+      expect(store.proposal(A, dismissed)?.state).toBe('dismissed');
+      expect(store.proposal(A, 987_654)).toBeNull();
+      expect(store.proposalsOf(A, talk)?.map((p) => p.state)).toEqual([
+        'pending',
+        'applying',
+        'dismissed',
+      ]);
+    });
+    expect(everything()).toBe(before);
+  });
+
+  it('answer no state that could not be stored: busy, then what it is', () => {
+    const id = add();
+    later(PROPOSAL_TTL_MS + 1);
+    const before = everything();
+    locked(() => {
+      expect(() => store.proposal(A, id)).toThrow(RunStoreBusyError);
+      expect(() => store.proposalsOf(A, talk)).toThrow(RunStoreBusyError);
+    });
+    expect(everything()).toBe(before);
+    expect(store.proposal(A, id)?.state).toBe('expired');
+    // Stored, it is read under the lock too.
+    locked(() => expect(store.proposalsOf(A, talk)?.[0]?.state).toBe('expired'));
+  });
+
+  it('are pending at the very moment they expire, for a read and for a claim', () => {
+    const id = add(1);
+    later(PROPOSAL_TTL_MS);
+    const before = everything();
+    expect(row(id)?.expiresAt).toBe(chat.world.clock.iso);
+    expect(store.proposal(A, id)?.state).toBe('pending');
+    expect(store.proposalsOf(A, talk)?.[0]?.state).toBe('pending');
+    expect(everything()).toBe(before);
+    expect(store.claim(A, id)).toEqual(claimed(1));
   });
 
   it('are stored in order of time though the clock was set back', () => {
@@ -537,7 +650,7 @@ describe('the cap, through a tool', () => {
 });
 
 describe('deleting a conversation (S5)', () => {
-  it('takes its messages and proposals, whatever their state, and nothing else', () => {
+  it('takes its messages and proposals, waiting or decided, and nothing else', () => {
     const other = store.createConversation(A);
     store.appendUser(A, other, 'stays');
     add(1, other);
@@ -546,12 +659,13 @@ describe('deleting a conversation (S5)', () => {
     store.appendUser(A, talk, 'goes');
     const [a, b] = [add(2), add(3)];
     store.claim(A, a);
+    store.finish(A, a, DONE);
     store.appendAssistant(A, talk, { text: 'x', runId, refs: { ...NO_REFS, proposalIds: [b] } });
-    expect(store.deleteConversation(A, talk)).toBe(true);
+    expect(store.deleteConversation(A, talk)).toBe('deleted');
     expect(store.messages(A, talk)).toBeNull();
     expect(store.claim(A, b)).toEqual({ claimed: false, state: 'not_found' });
     expect(store.finish(A, a, DONE)).toBe('not_found');
-    expect(store.deleteConversation(A, talk)).toBe(false);
+    expect(store.deleteConversation(A, talk)).toBe('not_found');
     expect(JSON.stringify([store.messages(A, other), store.proposalsOf(A, other)])).toBe(kept);
     expect(chat.db.orm.select().from(schema.chatMessage).all()).toHaveLength(1);
     expect(chat.db.orm.select().from(schema.chatProposal).all()).toHaveLength(1);
@@ -559,6 +673,41 @@ describe('deleting a conversation (S5)', () => {
     // Its ids are not used again.
     expect(store.createConversation(A)).toBeGreaterThan(other);
     expect(add(1, other)).toBeGreaterThan(b);
+  });
+
+  it('waits for a proposal that is being applied, so its outcome is recorded', () => {
+    store.appendUser(A, talk, 'watch it');
+    const [id, other] = [add(1), add(2)];
+    store.claim(A, id);
+    later(60_000);
+    const before = everything();
+    expect(store.deleteConversation(A, talk)).toBe('applying');
+    expect(everything()).toBe(before);
+    expect(store.finish(A, id, DONE)).toBe('applied');
+    expect(store.proposal(A, other)?.state).toBe('pending');
+    expect(store.deleteConversation(A, talk)).toBe('deleted');
+    expect(store.proposal(A, id)).toBeNull();
+  });
+
+  it('does not wait for one that was never finished, nor for another conversation’s', () => {
+    const elsewhere = store.createConversation(A);
+    const id = add(1);
+    store.claim(A, id);
+    later(APPLYING_MS);
+    expect(store.deleteConversation(A, talk)).toBe('applying');
+    later(1);
+    store.claim(A, add(2, elsewhere));
+    // The table refuses to delete a conversation with an `applying` row, so it was stored first.
+    expect(store.deleteConversation(A, talk)).toBe('deleted');
+    expect(row(id)).toBeUndefined();
+    expect(store.deleteConversation(A, elsewhere)).toBe('applying');
+  });
+
+  it('stores what time has ended before it answers that one is being applied', () => {
+    const [taken, unreadable] = [add(1), rawProposal('{}')];
+    store.claim(A, taken);
+    expect(store.deleteConversation(A, talk)).toBe('applying');
+    expect(row(unreadable)?.state).toBe('expired');
   });
 
   it('takes all or nothing: when a proposal cannot go, the messages stay', () => {
