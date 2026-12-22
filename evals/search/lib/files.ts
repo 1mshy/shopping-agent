@@ -179,18 +179,18 @@ export function readReview(file: string): SearchReviewFile {
   try {
     raw = json(file);
   } catch {
-    throw new UsageError('it cannot be read as JSON');
+    throw new UsageError('the review file cannot be read as JSON');
   }
   const version = (raw as { formatVersion?: unknown } | null)?.formatVersion;
   if (version !== undefined && version !== REVIEW_VERSION) {
     throw new UsageError(
-      `it is of format version ${version}, not ${REVIEW_VERSION}: its labels are of other units`,
+      `the review file is of format version ${version}, not ${REVIEW_VERSION}: its labels are of other units`,
     );
   }
   const parsed = SearchReviewFile.safeParse(raw);
   if (parsed.success) return parsed.data;
   const issue = parsed.error.issues[0];
-  throw new UsageError(`it is not valid: ${issue?.path.join('.')}: ${issue?.message}`);
+  throw new UsageError(`the review file is not valid: ${issue?.path.join('.')}: ${issue?.message}`);
 }
 
 /** Where a run's sample may be written: review.json, then as many more as hold older labels. */
@@ -208,7 +208,7 @@ function tryReview(
   try {
     const review = readReview(file);
     if (review.id === runId) return { review, problem: null };
-    return { review: null, problem: `it is of run ${review.id}, not ${runId}` };
+    return { review: null, problem: `the review file is of run ${review.id}, not ${runId}` };
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
     return { review: null, problem: error.message };

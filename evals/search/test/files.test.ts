@@ -198,7 +198,7 @@ describe('the report', () => {
     };
     const own = listed();
     expect(own).toHaveLength(4);
-    expect(own.map((l) => l.trim().split(/[ :]/)[0])).toEqual([
+    expect(own.map((l) => l.trim().split(/[ :]/)[0]?.split('\n')[0])).toEqual([
       'broken.json',
       'mine.json',
       'review-current.json',

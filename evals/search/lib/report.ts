@@ -49,7 +49,7 @@ function briefFigure(f: Figure): string {
 }
 
 function describeReviewFile(r: ReviewFileLine): string {
-  const name = `${r.file}${r.graded ? ' (the one graded above)' : ''}`;
+  const name = `${r.file}${!r.graded ? '' : r.problem === null ? ' (the one graded above)' : ' (the one to be graded)'}`;
   const holds =
     r.samples === null
       ? []
