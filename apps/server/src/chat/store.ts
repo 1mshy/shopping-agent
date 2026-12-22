@@ -103,13 +103,23 @@ function proposalOf(row: ProposalRow): WatchProposal | null {
   return parsed.success && parsed.data.profileId === row.profileId ? parsed.data : null;
 }
 
-/** The state that time, or JSON no longer readable, has ended the row in and it does not say yet. */
-function endedBy(row: ProposalRow, now: number): 'expired' | 'interrupted' | null {
+/**
+ * The state that time, or JSON no longer readable, has ended the row in and it does not say yet.
+ * A claim more than 2 minutes in the future was made before the clock was set back: how long ago
+ * cannot be told, so it is `interrupted` too, or its row would be stuck until the clock caught up.
+ * Not for `finish` (`finishing`), which knows how the claim ended.
+ */
+function endedBy(
+  row: ProposalRow,
+  now: number,
+  finishing = false,
+): 'expired' | 'interrupted' | null {
   if (row.state === 'pending') {
     return now > Date.parse(row.expiresAt) || proposalOf(row) === null ? 'expired' : null;
   }
   if (row.state === 'applying' && row.claimedAt !== null) {
-    return now - Date.parse(row.claimedAt) > APPLYING_MS ? 'interrupted' : null;
+    const since = now - Date.parse(row.claimedAt);
+    return since > APPLYING_MS || (!finishing && since < -APPLYING_MS) ? 'interrupted' : null;
   }
   return null;
 }
@@ -250,9 +260,9 @@ export function createChatStore(deps: {
     db.orm.select().from(proposal).where(where).orderBy(asc(proposal.id)).all();
 
   /** Inside a write: the rows as they are now, with what time or their JSON ended stored. */
-  function touched(where: SQL | undefined, now: number): StoredProposal[] {
+  function touched(where: SQL | undefined, now: number, finishing = false): StoredProposal[] {
     return rowsOf(where).map((row) => {
-      const ended = endedBy(row, now);
+      const ended = endedBy(row, now, finishing);
       return shownProposal(ended === null ? row : decide(row.id, ended, now));
     });
   }
@@ -286,8 +296,9 @@ export function createChatStore(deps: {
     /**
      * Deletes the conversation; its messages and proposals go with it (the tables' ON DELETE
      * CASCADE, so in the same transaction). `applying`: nothing was deleted, since a proposal of it
-     * is being applied and its outcome has yet to be recorded; the caller may try again, and past 2
-     * minutes from the claim, by the clock, it no longer holds. Its runs' records and searches stay.
+     * is being applied and its outcome has yet to be recorded; the caller may try again. A claim
+     * more than 2 minutes from now by the clock, either way, is `interrupted` and does not hold
+     * it. Its runs' records and searches stay.
      */
     deleteConversation(
       profileId: number,
@@ -417,7 +428,8 @@ export function createChatStore(deps: {
 
     /**
      * Records how a claimed proposal ended, and answers what it now is. Anything but `applied` or
-     * `refused` means nothing was recorded: `interrupted` when that took more than 2 minutes.
+     * `refused` means nothing was recorded: `interrupted` when that took more than 2 minutes, or
+     * when another call stored that first (`endedBy`).
      */
     finish(profileId: number, id: number, applied: Applied): ProposalState | 'not_found' {
       const state = applied.ok ? 'applied' : 'refused';
@@ -430,7 +442,7 @@ export function createChatStore(deps: {
         : { refusalCode: applied.refusal.code };
       return briefly(db, () => {
         const now = deps.now();
-        const [was] = touched(ownProposal(profileId, id), now);
+        const [was] = touched(ownProposal(profileId, id), now, true);
         if (was?.state !== 'applying') return was?.state ?? 'not_found';
         decide(id, state, now, outcome);
         return state;
