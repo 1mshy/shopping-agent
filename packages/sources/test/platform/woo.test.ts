@@ -455,3 +455,26 @@ describe('wooReader.read: failures and hostile input', () => {
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
+
+describe('wooReader.read: inline markup in the title', () => {
+  const titled = async (name: string) => {
+    const body = pennant((p) => {
+      p.name = name;
+    });
+    const { context } = fakeContext({ [`${API}?slug=test-pennant`]: ok(body) });
+    return expectRead(await wooReader.read(woo(`${SHOP}/product/test-pennant/`), context)).title;
+  };
+
+  it('removes the listed tags, and white space collapses as in any title', async () => {
+    expect(await titled('Anker <b>737</b> Power Bank')).toBe('Anker 737 Power Bank');
+    expect(await titled('Line one <br/> Line two')).toBe('Line one Line two');
+  });
+
+  it('keeps tags the store escaped: the text it meant to show', async () => {
+    expect(await titled('Anker &lt;b&gt;737&lt;/b&gt;')).toBe('Anker <b>737</b>');
+  });
+
+  it('keeps other markup as text', async () => {
+    expect(await titled('Widget <script>x</script>')).toBe('Widget <script>x</script>');
+  });
+});

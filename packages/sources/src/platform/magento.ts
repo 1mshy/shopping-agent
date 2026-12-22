@@ -33,6 +33,7 @@ import type {
   ReadVariants,
   VariantSelector,
 } from '../read/contract.ts';
+import { titleText } from '../read/title.ts';
 import { urlNamesVariant } from '../structured/urls.ts';
 import {
   amountOf,
@@ -488,7 +489,7 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
   }
   const item = matching[0] as JsonObject;
   const base = cleanText(asString(getPath(data, 'currency', 'base_currency_code')), 16);
-  const title = cleanText(asString(getField(item, 'name')), 500);
+  const title = cleanText(titleText(asString(getField(item, 'name'))), 500);
   const variants = asArray(getField(item, 'variants'));
   if (
     asString(getField(item, '__typename')) === 'ConfigurableProduct' ||

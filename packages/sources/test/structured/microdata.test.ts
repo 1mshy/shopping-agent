@@ -166,3 +166,23 @@ describe('microdata: rules', () => {
     expect(read(wrap('<p itemprop="price">$5</p>')).kind).toBe('not_applicable');
   });
 });
+
+describe('microdata: a name is read as the parser gives it', () => {
+  // The HTML parser has decoded it: an escaped tag and a raw one are the same string by then.
+  const titled = (name: string) =>
+    expectRead(
+      read(
+        wrap(
+          `<div itemscope itemtype="https://schema.org/Product">${name}<div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="price" content="19.99"><meta itemprop="priceCurrency" content="CAD"></div></div>`,
+        ),
+      ),
+    ).title;
+
+  it.each([
+    '<meta itemprop="name" content="Anker <b>737</b>">',
+    '<meta itemprop="name" content="Anker &lt;b&gt;737&lt;/b&gt;">',
+    '<span itemprop="name">Anker &lt;b&gt;737&lt;/b&gt;</span>',
+  ])('keeps the tag as text: %s', (name) => {
+    expect(titled(name)).toBe('Anker <b>737</b>');
+  });
+});

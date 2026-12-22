@@ -46,3 +46,14 @@ it('ignores another store’s permalink and rejects a malformed payload', async 
     ),
   ).toEqual({ kind: 'invalid_response' });
 });
+
+it.each([
+  ['Anker <b>737</b> Power Bank', 'Anker 737 Power Bank'],
+  // This route decodes no entity: an escaped tag stays as the store wrote it.
+  ['Anker &lt;b&gt;737&lt;/b&gt;', 'Anker &lt;b&gt;737&lt;/b&gt;'],
+])('removes inline markup from the title %s', async (name, text) => {
+  const body = JSON.stringify([{ name, permalink: 'https://shop.example/product/anker-737/' }]);
+  expect(await searchWoo(input, fakeContext({ [endpoint]: { body } }).context)).toMatchObject({
+    candidates: [{ title: text }],
+  });
+});

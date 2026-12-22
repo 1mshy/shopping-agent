@@ -672,3 +672,33 @@ describe('JSON-LD: graphs, links and several products', () => {
     }
   });
 });
+
+describe('JSON-LD: inline markup in the name', () => {
+  const offers = { '@type': 'Offer', price: '10.00', priceCurrency: 'USD' };
+  const titled = (product: object, head = '') =>
+    expectRead(
+      readHtml(
+        `${head}${ldPage({ '@type': 'Product', offers, ...product })}`,
+        'https://shop.example.com/p/x',
+      ),
+    ).title;
+
+  it('removes the listed tags, and white space collapses as in any title', () => {
+    expect(titled({ name: 'Anker <b>737</b> Power Bank' })).toBe('Anker 737 Power Bank');
+    expect(titled({ name: 'Line one <br/> Line two' })).toBe('Line one Line two');
+  });
+
+  it('keeps tags the store escaped: the text it meant to show', () => {
+    expect(titled({ name: 'Anker &lt;b&gt;737&lt;/b&gt;' })).toBe('Anker <b>737</b>');
+  });
+
+  it('keeps other markup as text', () => {
+    expect(titled({ name: 'Mat <a href="x">737' })).toBe('Mat <a href="x">737');
+  });
+
+  it('leaves the og:title it falls back to as it is', () => {
+    expect(titled({}, '<meta property="og:title" content="Anker <b>737</b>">')).toBe(
+      'Anker <b>737</b>',
+    );
+  });
+});

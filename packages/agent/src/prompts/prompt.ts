@@ -124,6 +124,9 @@ function quoted(name: string, value: string): string {
   return `<data name="${name}">${json}</data>`;
 }
 
+/** The same quoting for a tool result that carries store-written text (S§5.15; P2-8a). */
+export { quoted as quotedData };
+
 /**
  * The prompt with the caller's values in its slots. Every slot needs a value and every value a
  * slot; values are strings. The same prompt and values give the same bytes.
