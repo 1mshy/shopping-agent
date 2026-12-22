@@ -62,7 +62,8 @@ function settingsValues(yaml: string): string[] {
     const key = /^([\w.]+):$/.exec(text)?.[1];
     if (indent === 0) {
       // YAML keeps the last of two equal keys, so the first one's values would not count.
-      const name = text.split(':')[0] ?? '';
+      const name = /^([\w.]+):/.exec(text)?.[1];
+      if (name === undefined) throw new Error(`not a top-level key: ${text}`);
       if (topLevel.has(name)) throw new Error(`two top-level "${name}"`);
       topLevel.add(name);
     }
