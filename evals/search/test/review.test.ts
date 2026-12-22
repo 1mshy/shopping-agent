@@ -260,6 +260,7 @@ describe('the two listing gates', () => {
     for (const name of GATES) {
       expect([name, value(name)]).toEqual([name, { n: 12, value: 2 / 12 }]);
       expect(gate(name).note).toContain('10 unclear counted as not correct');
+      expect(gate(name).tiers).toEqual([{ tier: 'rules', right: 2, wrong: 10 }]);
     }
   });
   it('are a plain share when everything the run showed is labelled', () => {
@@ -295,6 +296,7 @@ describe('the two listing gates', () => {
     if (first !== undefined) first.label.relation = 'other_model';
     expect(gate('identity_precision').estimate).toEqual({ share: 0.98, limit: 360, units: 400 });
     expect(gate('price_correctness').estimate).toEqual({ share: 1, limit: 374, units: 400 });
+    expect(describeFigure(gate('identity_precision'))).toContain('rules: 49 right, 1 wrong');
   });
   it('list right and wrong by who decided, as no gate', () => {
     const { listings, gate } = open([

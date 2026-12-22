@@ -29,14 +29,12 @@ export function lowerLimit(units: number, n: number, right: number): number {
     return out;
   };
   const samples = choose(units, n);
-  /** With `k` right units in the run: whether the samples with at least `right` are over 1 in 40. */
+  /** With `k` right units in the run, as many as the sample showed or more: whether the samples with at least `right` are over 1 in 40. */
   const likely = (k: number): boolean => {
     const wrong = units - k;
-    let i = Math.max(right, n - wrong);
-    if (i > Math.min(n, k)) return false;
-    let term = choose(k, i) * choose(wrong, n - i);
+    let term = choose(k, right) * choose(wrong, n - right);
     let sum = 0n;
-    for (; i <= Math.min(n, k); i++) {
+    for (let i = right; i <= Math.min(n, k); i++) {
       sum += term;
       term = (term * BigInt((k - i) * (n - i))) / BigInt((i + 1) * (wrong - n + i + 1));
     }

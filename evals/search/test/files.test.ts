@@ -173,6 +173,10 @@ describe('the report', () => {
     writeFileSync(path('review.json'), '{');
     expect(writeReport(dir).text).toContain('cannot be read as JSON');
     expect(text('review.json')).toBe('{');
+    label('review-current.json');
+    expect(writeReport(dir).text).toContain(
+      `is in ${path('review-current.json')}, which already holds labels`,
+    );
   });
   it('grades a labelled file by the sizes it was drawn with, and draws anew on request', () => {
     write('manifest.json', manifest({ trials: 1 }));
