@@ -835,7 +835,7 @@ describe('the card (R7)', () => {
       expect((await confirm(id)).refusalCode).toBe(code);
     }
     // A read that failed is not such a refusal.
-    vi.spyOn(chat.watches, 'list').mockImplementation(() => {
+    vi.spyOn(chat.watches, 'list').mockImplementationOnce(() => {
       throw new Error('disk');
     });
     const listed = creating(await chat.found({}, { url: urlOf('c') }));
@@ -1137,6 +1137,20 @@ describe('which listings the watch followed (R8)', () => {
     expect((await card(id)).stale).toBe(false);
     expect((await confirm(id)).result).toBe('applied');
     expect(chat.watches.get(A, watch).watch.rules.targetPrice).toEqual(CAD(80_000));
+  });
+
+  it('a target is refused when one of two listings it was about is gone, the other kept', async () => {
+    const { id: watch, listing } = await watched();
+    const other = await chat.found({}, { url: urlOf('b') });
+    follow(watch, other);
+    const id = await targeting(watch);
+    chat.watches.setListingRole(A, watch, other, 'exclude');
+    expect(chat.watches.get(A, watch).listings[0]).toMatchObject({
+      listingId: listing,
+      role: 'tracked',
+    });
+    expect((await card(id)).stale).toBe(true);
+    expect((await confirm(id)).refusalCode).toBe('watch_changed');
   });
 
   it('a target is refused when one of the listings is excluded, or demoted by a lookup', async () => {
