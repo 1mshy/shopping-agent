@@ -203,7 +203,7 @@ const cloaked = (token: string) => hit(`http:///go/v1/${token}`, P1S, '', 'brave
 const video = (id: string) => hit(`https://www.youtube.com/watch?v=${id}`, P1S, '', 'brave');
 const STAPLES = 'https://www.staples.ca/products/3135031-en-logitech-mx-master-3s';
 const linkRule = spec(
-  'S§5.3 URL candidate filter ("a link with no host, or whose host is one label, is not a link")',
+  'S§5.3 URL candidate filter ("A link with no host, or whose host is one label, is not a link")',
 );
 
 export const pickCases: readonly CandidateFilterCase[] = [
