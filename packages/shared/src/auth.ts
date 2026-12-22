@@ -40,6 +40,12 @@ export const SetupStatusResponse = z.strictObject({
   password: z.boolean(),
   /** Step 2: country, currency and language all have a value (from the database or the environment). */
   locale: z.boolean(),
+  /**
+   * Step 3: the wizard passed it (the `setup.llmStepDone` setting: a passing save or "No model
+   * yet"), or an endpoint for the `planner` or `judge` role is switched on. Until then the app
+   * shows the AI model step after the locale step.
+   */
+  llm: z.boolean(),
 });
 export type SetupStatusResponse = z.infer<typeof SetupStatusResponse>;
 

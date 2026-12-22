@@ -32,7 +32,9 @@ export type _PutParam = Expect<Equal<PutSetting['param'], { key: string }>>;
 type Status = InferResponseType<typeof client.api.auth.status.$get>;
 export type _AuthStatus = Expect<Equal<Status, { passwordSet: boolean; signedIn: boolean }>>;
 type Setup = InferResponseType<typeof client.api.setup.$get>;
-export type _SetupSteps = Expect<Equal<Setup, { password: boolean; locale: boolean }>>;
+export type _SetupSteps = Expect<
+  Equal<Setup, { password: boolean; locale: boolean; llm: boolean }>
+>;
 
 // A sub-app handed in through deps.routes keeps its types: GET /api/channels.
 type Channels = InferResponseType<typeof client.api.channels.$get>;

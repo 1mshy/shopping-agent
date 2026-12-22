@@ -540,6 +540,190 @@ export const t = {
     } as Record<string, string>,
     errorUnknown: 'The server refused the request.',
   },
+
+  // LLM endpoints: the wizard's step 3 and Settings → AI models (S§5.12, S§5.7)
+  llm: {
+    stepTitle: 'AI model',
+    stepIntro:
+      'Searches can use an AI model to read what you ask for and to judge which listings match. Choose where it runs, or go on without one: searches then run on rules only and say so.',
+    sectionTitle: 'AI models',
+    noModel: 'No model configured: searches run on rules only.',
+    chooseWire: 'Where the model runs',
+    wire: {
+      anthropic_messages: 'Anthropic (Claude)',
+      chat_completions: 'OpenAI-compatible',
+      responses: 'OpenAI Responses',
+    } as Record<string, string>,
+    wireUnknown: 'A connection type this screen cannot name',
+    role: {
+      planner: 'reading your searches',
+      judge: 'judging matches',
+      chat: 'chat',
+      browse: 'browsing',
+    } as Record<string, string>,
+    roleUnknown: 'a use this screen cannot name',
+    roleLabel: 'Used for',
+    keyLabel: 'API key',
+    keyOptionalLabel: 'API key (optional)',
+    keyHelp:
+      'Typed here, sent to this server once per save and stored encrypted; it is never shown again.',
+    keyAgainHelp:
+      'Leave it empty to keep the stored key. Type it again only if the key was wrong or the address changed.',
+    baseUrlLabel: 'Base URL',
+    baseUrlHelp: 'For example https://openrouter.ai/api/v1 or http://192.168.1.20:11434/v1',
+    modelLabel: 'Model',
+    modelIdLabel: 'Model id',
+    listModels: 'List the models this key can use',
+    listingModels: 'Asking Anthropic for the model list…',
+    noModels: 'This key can use no model.',
+    pickModel: 'Choose a model',
+    save: 'Save and test',
+    skip: 'No model yet',
+    skipping: 'Saving…',
+    continue: 'Continue',
+    bothRoles:
+      'The model is saved twice, once for reading searches and once for judging matches; each save tests it with about 9 short requests.',
+    savingRole: (role: string, n: number, of: number) =>
+      `Saving and testing the model for ${role} (${n} of ${of}, about 9 requests)…`,
+    defaultName: (wire: string, role: string) => `${wire} for ${role}`,
+    // Outcomes
+    passed: (role: string) => `The model for ${role} passed its test and is switched on.`,
+    savedOff: (role: string) => `The model for ${role} passed its test and was saved switched off.`,
+    failed: (role: string, why: string) =>
+      `The model for ${role} did not pass its test and was saved switched off: ${why} Fix it and try again, or remove it.`,
+    refusedRole: (role: string, why: string) => `The model for ${role} was not saved: ${why}`,
+    missingRoles: (roles: string) =>
+      `No model is working for ${roles}: that part runs on rules only.`,
+    notApplied: (why: string) => `Nothing was changed: ${why}`,
+    updated: 'Saved.',
+    updatedOn: 'Saved and switched on.',
+    probeDiffers: (n: number) =>
+      `The test passed, but its findings differ from the stored record in ${n} place${n === 1 ? '' : 's'}; the stored record was kept.`,
+    probeFailedNow: (why: string) => `The test failed: ${why}`,
+    probeFilled: 'The test passed and filled in the record.',
+    probeKept: 'The test passed; the stored record already agrees.',
+    pricesIncompleteNow:
+      'Its prices are incomplete: the spend cap cannot be enforced for it until they are confirmed or edited.',
+    retry: 'Try again',
+    retrying: 'Trying again…',
+    remove: 'Remove it',
+    removed: 'Removed.',
+    confirmRemove: (name: string) => `Remove "${name}"? Its stored key is deleted with it.`,
+    // Probe failure reasons
+    probeFailure: {
+      unreachable: 'the address could not be reached.',
+      unauthenticated: 'the key was refused.',
+      refused: 'this connection type cannot be tested.',
+      invalid_base_url: 'the base URL is not one this connection type takes.',
+      not_found: 'the address or the model was not found there.',
+      unavailable: 'the service was busy or did not answer in time: try again later.',
+      aborted: 'the test was cancelled.',
+    } as Record<string, string>,
+    probeFailureUnknown: 'the test failed.',
+    // Refusals
+    refusal: {
+      invalid: 'The server refused it.',
+      invalid_credentials: 'The key was refused.',
+      already_set:
+        'Another model already serves that use, or it changed meanwhile: switch the other one off first, or reload.',
+      not_found: 'That model entry no longer exists.',
+      network: 'The server cannot be reached.',
+    } as Record<string, string>,
+    refusalUnknown: 'The server refused the request.',
+    listUnavailable: 'The model list could not be read: try again.',
+    field: {
+      key: 'Check the key: 8 to 1,000 visible characters with no space, quote or backslash; a key goes over plain http only to a local address (use https otherwise).',
+      baseUrl:
+        'Check the base URL: an http(s) address with no user name, query or fragment; for Anthropic choose "Anthropic (Claude)" instead.',
+      model: 'Check the model id.',
+      name: 'Check the name.',
+      role: 'Check what it is used for.',
+      wire: 'Check the connection type.',
+      enable: 'It cannot be switched on this way.',
+      capabilities:
+        'Check the capabilities: "Reasoning can be switched off" must agree with how it is switched off.',
+      prices:
+        'Check the prices: the currency must be one with minor units, and a second (long-prompt) card stands only beside a whole first card.',
+      expectedUpdatedAt: 'It changed meanwhile: reload and edit again.',
+    } as Record<string, string>,
+    serverSays: (message: string) => `(The server says: ${message})`,
+    // The list
+    on: 'On',
+    off: 'Off',
+    keySet: 'Holds a key',
+    keyNone: 'No key',
+    keyUnreadable: 'Holds a key that cannot be read (the master key changed): enter it again.',
+    breakerOpen: (failures: number, when: string) =>
+      `Paused after ${failures} failed call${failures === 1 ? '' : 's'}; tried again after ${when}.`,
+    pricesIncomplete:
+      'Prices incomplete: the spend cap cannot be enforced for this model until its prices are confirmed or edited.',
+    priceNote: (note: string) => `Note from the price list: ${note}`,
+    pricesUnknown: 'Prices: not known.',
+    prices: (currency: string, parts: string) =>
+      `Prices per million tokens (${currency}): ${parts}`,
+    priceParts: (input: string, output: string, read: string, write: string) =>
+      `input ${input}, output ${output}, cache read ${read}, cache write ${write}`,
+    longPrompt: (above: string, parts: string) => `above ${above} input tokens: ${parts}`,
+    contextSize: (n: string) => `Context: ${n} tokens`,
+    neverProbed: 'Not tested yet.',
+    lastProbeOk: (when: string) => `Last test passed on ${when}.`,
+    lastProbeFailed: (when: string, why: string) => `Last test failed on ${when}: ${why}`,
+    switchOn: 'Switch on',
+    switchOff: 'Switch off',
+    probeAgain: 'Test again',
+    probing: 'Testing (about 9 requests)…',
+    add: 'Add a model',
+    cancel: 'Cancel',
+    // Editing the record by hand
+    editRecord: 'Edit capabilities and prices',
+    confirmPrices: 'Confirm these prices',
+    pricesConfirmed: 'Prices confirmed: the spend cap now counts this model.',
+    recordSaved: 'Saved by hand.',
+    nothingChanged: 'Nothing was changed.',
+    changedMeanwhile:
+      'It changed meanwhile, so nothing was saved: the values shown are the current ones.',
+    editDropped: 'The record changed, so what you typed was not kept.',
+    keyReplaced: 'The key was replaced and the test passed.',
+    keyReplacedStillOff:
+      'The key was replaced and the test passed. The model is still switched off: use "Switch on" when you want it used.',
+    rekey: 'Enter the key again',
+    rekeySave: 'Save the key and test',
+    rekeyEmpty: 'Type the key first.',
+    pricesTitle: 'Prices per million tokens',
+    pricesHelp:
+      'As decimals in the currency billed, up to nine places. Leave a price blank if it is not known (blank is not free: 0 is). Leave every field blank to clear the prices.',
+    currencyLabel: 'Currency (ISO code)',
+    priceInput: 'Input',
+    priceOutput: 'Output (reasoning included)',
+    priceCacheRead: 'Cache read',
+    priceCacheWrite: 'Cache write',
+    priceBad: (field: string) => `"${field}" is not a price this record can hold.`,
+    capabilitiesTitle: 'Capabilities',
+    capabilitiesHelp:
+      'What the test found. Change one only if you know better: "unknown" is never read as "no".',
+    numberBad: (field: string) => `"${field}" must be a whole number above 0, or blank.`,
+    flag: { yes: 'yes', no: 'no', unknown: 'unknown' } as Record<string, string>,
+    capability: {
+      contextLength: 'Context size (tokens)',
+      maxOutputTokens: 'Output cap (tokens)',
+      maxTokensField: 'Field that caps output',
+      supportsDeveloperRole: 'Developer role',
+      supportsUsageInStreaming: 'Usage in streamed replies',
+      thinkingFormat: 'Where reasoning arrives',
+      supportsTools: 'Tool calls',
+      requiresToolResultName: 'Tool results need the tool name',
+      supportsForcedToolChoice: 'Forced tool choice',
+      supportsParallelToolCalls: 'Parallel tool calls',
+      supportsToolChoiceNone: 'Tool choice "none"',
+      supportsJsonSchema: 'JSON Schema output',
+      supportsStrictMode: 'Strict mode',
+      supportsJsonObject: 'JSON object output',
+      supportsReasoningOff: 'Reasoning can be switched off',
+      reasoningOffSwitch: 'How reasoning is switched off',
+      cachedTokensSeen: 'Cached tokens reported',
+    } as Record<string, string>,
+    keptAsStored: 'The speed and the reasoning levels are kept as the test found them.',
+  },
 } as const;
 
 /**

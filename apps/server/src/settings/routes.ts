@@ -11,7 +11,7 @@
 // And the first-run status, mounted at /api/setup (readable before a password exists, then only
 // with a session: guard.ts OPEN_ROUTES):
 //
-//   GET    /          { password, locale }: which wizard steps are done (S§5.12)
+//   GET    /          { password, locale, llm }: which wizard steps are done (S§5.12)
 import { PutSettingRequest } from '@agentic-dasher/shared';
 import { type Context, Hono } from 'hono';
 import { type AppEnv, apiError, jsonBody } from '../auth/http.ts';
@@ -62,6 +62,20 @@ export const LOCALE_SETTINGS = [
 export interface SetupRoutesDeps {
   readonly passwordSet: () => boolean;
   readonly isSet: (key: SettingKey) => boolean;
+  /** Whether the wizard's AI model step was passed (the `setup.llmStepDone` setting). */
+  readonly llmStepDone: () => boolean;
+  /** Whether an endpoint for a role the search uses (`planner`, `judge`) is switched on. */
+  readonly llmEnabled: () => boolean;
+}
+
+/** The step's answer: the setting, or an endpoint the search uses; the table read is guarded. */
+function llmStep(deps: SetupRoutesDeps): boolean {
+  if (deps.llmStepDone()) return true;
+  try {
+    return deps.llmEnabled();
+  } catch {
+    return false;
+  }
 }
 
 export function createSetupRoutes(deps: SetupRoutesDeps) {
@@ -70,6 +84,7 @@ export function createSetupRoutes(deps: SetupRoutesDeps) {
       {
         password: deps.passwordSet(),
         locale: LOCALE_SETTINGS.every((key) => deps.isSet(key)),
+        llm: llmStep(deps),
       },
       200,
     ),

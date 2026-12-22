@@ -1,14 +1,16 @@
-// The minimal Phase 1 UI (S§5.12): the gate (setup or sign-in), the locale step, then the app:
-// search and a search's results board, watches, a watch's detail with history, alerts, settings
-// and diagnostics. No router library: the view lives in `location.hash` so back and forward work.
+// The minimal Phase 1 UI (S§5.12): the gate (setup or sign-in), the locale and AI model steps,
+// then the app: search and a search's results board, watches, a watch's detail with history,
+// alerts, settings and diagnostics. No router library: the view lives in `location.hash` so back and forward work.
 import type { AuthStatusResponse, SetupStatusResponse } from '@agentic-dasher/shared';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { describeFailure, request, setSessionEndedHandler } from './http.ts';
+import { stepFor } from './llm/endpoints.ts';
 import { t } from './strings.ts';
 import { Message } from './ui.tsx';
 import { AlertsView } from './views/Alerts.tsx';
 import { Login, Setup } from './views/Gate.tsx';
 import { LocaleStep } from './views/Locale.tsx';
+import { LlmStep } from './views/llm/LlmStep.tsx';
 import { DiagnosticsView, SettingsView } from './views/Settings.tsx';
 import { RunView } from './views/search/RunView.tsx';
 import { SearchView } from './views/search/SearchView.tsx';
@@ -21,6 +23,7 @@ type Phase =
   | { kind: 'setup' }
   | { kind: 'login'; notice: string | null }
   | { kind: 'locale' }
+  | { kind: 'llm' }
   | { kind: 'app' };
 
 type View =
@@ -82,7 +85,7 @@ export function App() {
       if (!status.passwordSet) return setPhase({ kind: 'setup' });
       if (!status.signedIn) return setPhase({ kind: 'login', notice: null });
       const setup = await request<SetupStatusResponse>('GET', '/setup');
-      setPhase(setup.locale ? { kind: 'app' } : { kind: 'locale' });
+      setPhase({ kind: stepFor(setup) });
     } catch (err) {
       setPhase((p) =>
         p.kind === 'login' ? p : { kind: 'unreachable', message: describeFailure(err) },
@@ -127,6 +130,9 @@ export function App() {
       break;
     case 'locale':
       body = <LocaleStep onDone={check} />;
+      break;
+    case 'llm':
+      body = <LlmStep onDone={check} />;
       break;
     case 'app':
       body = renderView();
@@ -174,7 +180,7 @@ export function App() {
     }
   }
 
-  const signedIn = phase.kind === 'app' || phase.kind === 'locale';
+  const signedIn = phase.kind === 'app' || phase.kind === 'locale' || phase.kind === 'llm';
   const tabs: { view: View; label: string }[] = [
     { view: { name: 'search' }, label: t.navSearch },
     { view: { name: 'watches' }, label: t.navWatches },
