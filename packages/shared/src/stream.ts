@@ -34,6 +34,11 @@ const plan = z.strictObject({
   intent: SearchIntent,
   /** Query variants; none on the deterministic path (S§5.6 step 1). */
   queries: z.array(z.string().min(1).max(200)).max(5),
+  /**
+   * Set for a pasted link whose page gave no name that could be searched: only that page is read
+   * and no other source is asked (P2-F7). Absent otherwise.
+   */
+  onlyPasted: z.literal(true).optional(),
 });
 
 /**

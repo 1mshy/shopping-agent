@@ -1,8 +1,10 @@
 // P2-F7: a name a model wrote is sent as a search (to the web search, the Catalog, a shop's own
 // search) only when it is plain text beside what the person typed (S§5.6 "Rules for the planner's
 // name", plain-query.ts); else the typed text is.
-import type { PlannerOutput } from '@agentic-dasher/shared';
+import { foldStream, type PlannerOutput } from '@agentic-dasher/shared';
+import { normaliseQuery } from '@agentic-dasher/sources';
 import { afterEach, describe, expect, it } from 'vitest';
+import { plainName, sentText } from '../../src/search/intent.ts';
 import type { SearchServiceDeps, StartRequest } from '../../src/search/types.ts';
 import { World } from './harness.ts';
 
@@ -23,6 +25,25 @@ const planned = (name: string): PlannerOutput => ({
   queries: ['one', 'two', 'three'],
 });
 
+describe('the text that is judged and sent', () => {
+  it('shows nothing hidden, and is to the web search the text it was cleaned from', () => {
+    const parts = ['widget', 'EVIL', 'example', '.', ':', '/', ' ', '\u200b', '\u2060', '\u00ad'];
+    parts.push('\u0007', '\t', '\u3000', '．', '。', '™', '½', 'e', '\u0301', '\ufeff', '\u202e');
+    let state = 7;
+    const next = (n: number) => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return (state >>> 8) % n;
+    };
+    for (let i = 0; i < 5_000; i++) {
+      const raw = Array.from({ length: 1 + next(9) }, () => parts[next(parts.length)]).join('');
+      const sent = sentText(raw);
+      expect(sent).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+      expect(normaliseQuery(sent), JSON.stringify(raw)).toBe(normaliseQuery(raw));
+      expect([sent, null]).toContain(plainName(raw, []));
+    }
+  });
+});
+
 describe('what a search sends out as its query', () => {
   let w: World;
   afterEach(() => w.dispose());
@@ -31,8 +52,10 @@ describe('what a search sends out as its query', () => {
   async function sent(
     request: Omit<StartRequest, 'origin'>,
     models: SearchServiceDeps['models'] = {},
+    before: () => void = () => {},
   ) {
     w = new World();
+    before();
     w.catalogLeads([]);
     const shops: string[] = [];
     const svc = w.build({
@@ -59,6 +82,11 @@ describe('what a search sends out as its query', () => {
   }
   const named = (typed: string, name: string) =>
     sent({ input: typed }, { interpret: async () => planned(name) });
+  function planOf(id: number) {
+    const folded = foldStream(w.events(id));
+    if (!folded.ok) throw new Error(folded.error);
+    return folded.blocks.find((b) => b.type === 'plan');
+  }
   const everywhere = (query: string) => ({
     web: [query, `${query} Canada`],
     catalog: [query],
@@ -101,21 +129,86 @@ describe('what a search sends out as its query', () => {
     expect(out.logged).toHaveLength(1);
   });
 
-  it('1f: a refined search of a pasted link sends the page’s title, as the first one did', async () => {
-    const url = 'https://shop.example.ca/products/acme';
-    w = new World();
-    w.reads.set(url, [{ read: { title: 'Acme: re:Zero vol.II' } }]);
-    const svc = w.build();
-    const started = svc.start({ input: url, origin: 'user' });
-    if (!started.ok) throw new Error('not started');
-    await w.finish(started.searchRunId);
-    const title = 'Acme: re:Zero vol.II';
-    expect(w.webCalls.map((c) => c.query)).toEqual([title, `${title} Canada`]);
-    const intent = w.intent(started.searchRunId);
+  it('L4: what is judged is what is sent, to every one of them', async () => {
+    // Cleaned, it names no host; with the character left in, a shop could read one.
+    const hidden = await named('widget', 'widget evil\u200b.example');
+    expect(hidden).toMatchObject(everywhere('widget evil .example'));
     w.dispose();
-    const out = await sent({ input: url, intent, refines: 1 });
+    const joined = await named('widget', 'widget\u2060 \u00ad pro\u0007max');
+    expect(joined).toMatchObject(everywhere('widget pro max'));
+    w.dispose();
+    // The typed text (a chat's assistant's too, whose search has no other) goes the same way.
+    const typed = await sent({ input: 'widget evil\u200b.example' });
+    expect(typed).toMatchObject(everywhere('widget evil .example'));
+    w.dispose();
+    // Only what shows nothing is taken out: a sign a shop writes stays as written.
+    const kept = await named('widget', 'Widget™ 3½ in');
+    expect(kept).toMatchObject(everywhere('Widget™ 3½ in'));
+  });
+
+  const nowhere = { web: [], catalog: [], shops: [] };
+  const LINK = 'https://shop.example/p/1';
+  const TITLE_EVENT = 'page_title_not_plain';
+  const pasted = (title: string | null, url = LINK) =>
+    sent({ input: url }, {}, () => w.reads.set(url, [{ read: { title, sticker: 1_000 } }]));
+
+  it.each([
+    ['O1-a, its own host in the title', 'Acme Widget 3000 | shop.example', LINK],
+    ['its host without the www', 'Acme Widget | Shop.example', 'https://www.shop.example/p/1'],
+    ['no host at all', 'Acme Widget: 3000', LINK],
+  ])('%s: a pasted link’s title goes out as written', async (_, title, url) => {
+    const out = await pasted(title, url);
     expect(out).toMatchObject(everywhere(title));
-    expect(out.logged).toEqual([]);
+    expect(w.logs.filter((r) => r.event === TITLE_EVENT)).toEqual([]);
+    expect(planOf(out.id)).not.toHaveProperty('onlyPasted');
+  });
+
+  it.each([
+    ['O1-b, an operator', 'Acme Widget site:evil.example'],
+    ['O1-c, another host', 'Acme Widget - also at other-shop.example'],
+  ])('%s: nothing goes out, and the page is still read and shown', async (_, title) => {
+    const out = await pasted(title);
+    expect(out).toMatchObject(nowhere);
+    expect(w.logs.filter((r) => r.event === TITLE_EVENT)).toEqual([
+      { level: 'warn', event: TITLE_EVENT, searchRunId: out.id },
+    ]);
+    expect(w.readCalls).toEqual([LINK]);
+    expect(w.run(out.id)).toMatchObject({
+      status: 'completed',
+      intent: { name: title },
+      result: { result: { headline: { price: { amountMinor: 1_000 } } } },
+    });
+    // What the person is told rests on this: no other shop was asked.
+    expect(planOf(out.id)).toMatchObject({ onlyPasted: true, queries: [] });
+  });
+
+  it('a page with no title says so too, and logs nothing of a name', async () => {
+    const out = await pasted(null);
+    expect(out).toMatchObject(nowhere);
+    expect(planOf(out.id)).toMatchObject({ onlyPasted: true });
+    expect(w.logs.filter((r) => r.event === TITLE_EVENT)).toEqual([]);
+  });
+
+  it('a refined search of a pasted link is held to it as well', async () => {
+    const good = await pasted('Acme Widget | shop.example');
+    const intent = w.intent(good.id);
+    w.dispose();
+    const again = await sent({ input: LINK, intent, refines: 1 });
+    expect(again).toMatchObject(everywhere('Acme Widget | shop.example'));
+    expect(w.readCalls).toEqual([]);
+    w.dispose();
+    // As a search stored before this rule could hold it: the page alone is read.
+    const old = { ...intent, name: 'Acme Widget site:evil.example' };
+    const out = await sent({ input: LINK, intent: old, refines: 1 });
+    expect(out).toMatchObject(nowhere);
+    expect(w.readCalls).toEqual([LINK]);
+    expect(planOf(out.id)).toMatchObject({ onlyPasted: true });
+  });
+
+  it('O1-d: a barcode goes out as typed', async () => {
+    const out = await sent({ input: '0 12345 67890 5' });
+    expect(out).toMatchObject(everywhere('0 12345 67890 5'));
+    expect(planOf(out.id)).not.toHaveProperty('onlyPasted');
   });
 
   it('with no step, or one that fails, the typed text goes out and nothing is logged of it', async () => {

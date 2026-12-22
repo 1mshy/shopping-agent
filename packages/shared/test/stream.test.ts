@@ -164,6 +164,11 @@ describe('StreamBlock (S§5.6)', () => {
     expect(applyBlockPatch(reading, ops.slice(0, 1))).toMatchObject({ ok: false });
   });
 
+  it('says of a pasted link that nothing else was asked, or nothing (P2-F7)', () => {
+    expectValid(StreamBlock, { ...plan, queries: [], onlyPasted: true });
+    expectRefused(StreamBlock, { ...plan, onlyPasted: false }, 'onlyPasted');
+  });
+
   it('takes labels from the vocabularies and never shows a substitute as exact', () => {
     expectRefused(StreamBlock, { ...verdict, relation: 'variant' }, 'group');
     expectRefused(StreamBlock, { ...verdict, deal: { label: 'great_deal' } }, 'deal.label');

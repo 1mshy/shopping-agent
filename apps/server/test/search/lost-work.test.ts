@@ -1,7 +1,7 @@
 // P2-F7: what a search's record says of work that gave nothing: a model step the deadline cut or
 // that failed (the coverage record's `modelSteps`), and a store read whose request gave no page
 // (the `store_read` block's `failed` and its reason, the store's `readFailures`). S§5.6.
-import { TIMEOUT_CODE } from '@agentic-dasher/fetch';
+import { TIMEOUT_CODE, TOO_MANY_REDIRECTS } from '@agentic-dasher/fetch';
 import {
   CoverageRecord,
   type FetchOutcome,
@@ -13,7 +13,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ModelSteps } from '../../src/search/types.ts';
 import type { ReadListingFn } from '../../src/sweep/check.ts';
-import { hits, SEC, World } from './harness.ts';
+import { hits, SEC, T0, World } from './harness.ts';
 
 const ENGINE = 'searxng:duckduckgo';
 const A = 'https://a.example.ca/products/acme-zx100';
@@ -144,6 +144,13 @@ describe('a model step that gave no answer', () => {
     w = new World();
   });
 
+  it('a summary the deadline left no time to start is cut', async () => {
+    const { record } = await run({ summarise: answering.summarise }, async () => {
+      w.reads.set(B, [{ hang: true, fail: 'no_price' }]);
+    });
+    expect(record.modelSteps).toEqual([{ step: 'summary', ended: 'cut' }]);
+  });
+
   it.each<[string, ModelSteps, string]>([
     ['throws', { interpret: fails }, 'interpret'],
     ['is absent', { interpret: async () => null }, 'interpret'],
@@ -203,7 +210,7 @@ describe('a store read whose request gave no page', () => {
   const network = (code: string): FetchOutcome => ({ kind: 'network_error', ...http, code });
 
   /** One search that reads one page per answer; each read's block and its store's entry. */
-  async function reads(answers: readonly Answer[], url = page) {
+  async function reads(answers: readonly Answer[], url = page, during: () => void = () => {}) {
     w = new World();
     const urls = answers.map((_, i) => url(i));
     w.webAnswers.set('Widget Pro', { outcome: { hits: hits(ENGINE, ...urls) } });
@@ -217,6 +224,9 @@ describe('a store read whose request gave no page', () => {
       if (typeof answer === 'string' || answer === undefined) {
         return w.readListing(request, readers, context);
       }
+      // Once the run waits for this read.
+      await Promise.resolve();
+      during();
       const detail = 'the page https://secret.example/path said "Access denied"';
       const none = { detail, methods: [], candidates: [] };
       return { kind: 'failed', reason: 'fetch_failed', fetch: answer, ...none };
@@ -245,6 +255,9 @@ describe('a store read whose request gave no page', () => {
     ['3b, a connection reset', network('ECONNRESET'), 'network_error'],
     ['3c, a 404', { kind: 'not_found', ...http }, 'not_found'],
     ['3c, a 500', { kind: 'server_error', ...http }, 'server_error'],
+    ['M1, a 451', network('HTTP_451'), 'http_error'],
+    ['M1, a 302 that names no address', network('HTTP_302'), 'http_error'],
+    ['M1, redirects without end', network(TOO_MANY_REDIRECTS), 'http_error'],
     ['a 429', { kind: 'rate_limited', ...http, retryAfterMs: null }, 'rate_limited'],
     ['a 401', { kind: 'login_required', ...http }, 'login_required'],
     ['a 402', { kind: 'payment_required', ...http }, 'payment_required'],
@@ -270,6 +283,31 @@ describe('a store read whose request gave no page', () => {
     });
     // The reason is a code: nothing the reader or the page said is kept.
     expect(w.rawEvents(id)).not.toContain('denied');
+  });
+
+  // L1: which of two timers at one moment fires first says nothing; the clock does.
+  it.each([
+    [40 * SEC, 'cut', null],
+    [40 * SEC + 300, 'cut', null],
+    // A timer may fire a hair before the wall clock says so.
+    [40 * SEC - 1, 'cut', null],
+    [40 * SEC - 100, 'failed', 'timed_out'],
+    [5 * SEC, 'failed', 'timed_out'],
+  ])('L1: a read that timed out %i ms into the search ends %s', async (at, state, reason) => {
+    const { id, ended, stores } = await reads([network(TIMEOUT_CODE)], page, () => {
+      w.clock.ms = Date.parse(T0) + at;
+    });
+    expect(ended).toEqual([[state, reason]]);
+    expect(stores[0]).toMatchObject({ completed: false, timedOut: true });
+    if (reason === null) expect(stores[0]).not.toHaveProperty('readFailures');
+    expect(w.run(id)?.status).toBe('completed');
+  });
+
+  it('L1: any other answer that comes as late keeps its own reason', async () => {
+    const { ended } = await reads([{ kind: 'not_found', ...http }], page, () => {
+      w.clock.ms = Date.parse(T0) + 40 * SEC;
+    });
+    expect(ended).toEqual([['failed', 'not_found']]);
   });
 
   it('reaches every reason there is', () => {

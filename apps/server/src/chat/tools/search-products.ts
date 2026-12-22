@@ -70,9 +70,10 @@ function ended(done: Promise<void>, timers: Timers, ms: number, signal?: AbortSi
 
 /**
  * False only when the search ended `completed`, nothing in its coverage record timed out or was
- * cut, and it ended within its deadline of being saved. The last because a step the deadline cuts
- * (the interpret call, the judge) leaves no mark in the record. The row has no start-of-work time,
- * so a search that waited in the queue can be called partial when it is whole: the safe side.
+ * cut, and it ended within its deadline of being saved. The last stands for a step the deadline cut
+ * (the interpret call, the judge), which the record names in `modelSteps` since P2-F7 and this does
+ * not read yet. The row has no start-of-work time, so a search that waited in the queue can be
+ * called partial when it is whole: the safe side.
  */
 function isPartial(view: SearchRunView, deadlineMs: number): boolean {
   const { status, coverage, createdAt, endedAt } = view;

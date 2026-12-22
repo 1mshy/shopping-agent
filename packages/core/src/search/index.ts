@@ -36,8 +36,9 @@
 // ("ranked"), then out of stock, then found without a verified price. Ranked rows by item price
 // (or, on the delivered basis, rows with a known delivered total first, by that total), then on a
 // tie: a stated condition before an unstated one; in stock before unknown stock; trust known, unverified, caution; a known delivered total
-// before an unknown one, lower first; the store's host in lower case; the listing's link; and, for
-// listings given without links, the listing id. The last key is unique, so the order is total and
+// before an unknown one, lower first; a page that states new before any other; a title with no
+// signal that counts before one with a signal (S§5.5 "Price ties"); the store's host in lower case;
+// the listing's link; and, for listings given without links, the listing id. The last key is unique, so the order is total and
 // does not depend on the input order; and with links given it depends neither on when a listing was
 // read nor on its id, which follow the order of the reads (P2-F7). Apart rows: by reason in the
 // order above, then by currency code, then as in a group.

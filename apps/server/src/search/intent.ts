@@ -104,13 +104,25 @@ export function plannedIntent(
 }
 
 /**
- * The text a search sends out for the intent of a typed name: the intent's own name, which a model
- * may have written, or null when it is neither what the person typed nor plain text beside it (a
- * link, a search operator, a host they did not write: plain-query.ts). The typed text is sent then.
+ * A text as a search sends it, to the web search, the Catalog and a shop's own search alike: control
+ * and invisible characters as spaces, white space collapsed. So what `plainName` judges is what each
+ * of them gets, and no shop can read a host in it that the check did not see.
  */
-export function plainName(intent: SearchIntent, typed: string): string | null {
-  const { name } = intent;
-  return name === nameOf(typed) || isPlainQuery(name, [typed]) ? name : null;
+export function sentText(text: string): string {
+  return text
+    .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+/**
+ * What is sent for a name the person did not write (the planner's, or a pasted page's title), or
+ * null when it is not plain text beside what they did: a link, a search operator, a host that is in
+ * none of `written` (plain-query.ts).
+ */
+export function plainName(name: string, written: readonly string[]): string | null {
+  const sent = sentText(name);
+  return isPlainQuery(sent, written) ? sent : null;
 }
 
 /** The country's name in the user's language (S§5.6 step 2: "name + country"). */

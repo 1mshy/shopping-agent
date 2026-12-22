@@ -44,7 +44,13 @@ import { eq } from 'drizzle-orm';
 import { briefly } from '../../runs/tx.ts';
 import type { Timers } from '../../scheduler/time.ts';
 import { errorName } from '../log.ts';
-import type { ModelSearch, ModelStepsFor, SearchLogRecord, SearchModelSteps } from '../types.ts';
+import {
+  type ModelSearch,
+  type ModelStepsFor,
+  NOT_BUILT,
+  type SearchLogRecord,
+  type SearchModelSteps,
+} from '../types.ts';
 import { JUDGE_ITEM, judgeValues, prepare, takeVerdicts, type Verdict } from './judge.ts';
 import { SUMMARY_REPLY, summaryFacts, toSegments } from './summary.ts';
 
@@ -187,17 +193,27 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
     const { searchRunId } = search;
     const log = (event: string, fields: Record<string, unknown> = {}) =>
       deps.log({ level: 'warn', event, searchRunId, ...fields });
+    /** Steps that are due and cannot be built (P2-F7): asked, each is absent, so the record says so. */
+    const notBuilt: { [K in 'interpret' | 'judge' | 'summarise']?: typeof NOT_BUILT } = {};
+    const lose = (role: 'planner' | 'judge') => {
+      if (role === 'judge') notBuilt.judge = NOT_BUILT;
+      else {
+        notBuilt.interpret = NOT_BUILT;
+        if (deps.summary === true) notBuilt.summarise = NOT_BUILT;
+      }
+    };
     const ask = (role: 'planner' | 'judge'): ModelEndpoint | null => {
       try {
         return deps.endpointFor(role);
       } catch (error) {
         log('model_endpoint_unavailable', { role, error: errorName(error) });
+        lose(role);
         return null;
       }
     };
     const planner = ask('planner');
     const judgeEndpoint = ask('judge');
-    if (planner === null && judgeEndpoint === null) return {};
+    if (planner === null && judgeEndpoint === null) return notBuilt;
 
     let recorder: RunRecorder;
     try {
@@ -213,7 +229,9 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
       });
     } catch (error) {
       log('model_run_refused', { error: errorName(error) });
-      return {};
+      if (planner !== null) lose('planner');
+      if (judgeEndpoint !== null) lose('judge');
+      return notBuilt;
     }
 
     let run: Run | null = null;
@@ -318,6 +336,7 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
     };
 
     const steps: SearchModelSteps = {
+      ...notBuilt,
       ...(planner === null
         ? {}
         : {
@@ -419,6 +438,10 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                   });
                   notify(c, c.source);
                 }
+                // The model answered for none of its batch: what the cache held still counts, and
+                // with nothing cached the step is absent (rules only).
+                const unanswered = () =>
+                  verdicts.length === 0 ? null : { failed: true as const, cached: verdicts };
                 // The batch, cut from its end until one call's input bound fits what is left.
                 let send = prepared.send;
                 const left =
@@ -436,8 +459,8 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                 if (send.length < prepared.send.length) {
                   log('judge_batch_cut', { asked: prepared.send.length, sent: send.length });
                 }
-                // Cut to nothing with nothing cached: the step is absent (rules only).
-                if (send.length === 0) return verdicts.length === 0 ? null : verdicts;
+                // Cut to nothing: nothing was sent.
+                if (send.length === 0) return unanswered();
                 const answer = await askStructuredBatch({
                   name: 'search_judge',
                   wire: judgeEndpoint.adapter.wire,
@@ -468,8 +491,7 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                     missing: answer.missingIds.length,
                   });
                 }
-                // Nothing judged and nothing cached: the step is absent (rules only).
-                return verdicts.length === 0 ? null : verdicts;
+                return judged.length === 0 ? unanswered() : verdicts;
               });
             },
           }),

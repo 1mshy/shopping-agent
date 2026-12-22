@@ -538,6 +538,19 @@ describe('codes in words', () => {
   });
 });
 
+describe('a pasted link that no other store was asked about', () => {
+  const notes = (extra: object) => {
+    const blocks = [{ ...plan, ...extra }];
+    return buildBoard({ live: live(blocks), run: null, nowMs: NOW, time }).notes;
+  };
+  it('says so, so that its one offer does not read as the only one there is', () => {
+    expect(notes({ queries: [], onlyPasted: true })).toEqual([
+      'Only the page you pasted was read. No other store was asked, because the page’s title could not be used as a search.',
+    ]);
+    expect(notes({})).toEqual([]);
+  });
+});
+
 describe('a recent search', () => {
   const item: SearchListItem = {
     id: 3,

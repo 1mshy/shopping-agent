@@ -39,6 +39,7 @@ import { finalCoverage, type PipelineDeps, type RunOutcome, runPipeline } from '
 import { finishRun, iso, readRun, recoverRuns, saveRun, updateOpenRun } from './store.ts';
 import {
   MAX_SEARCHES_AT_ONCE,
+  NOT_BUILT,
   READS_PER_SEARCH_AT_ONCE,
   SEARCH_DEADLINE_MS,
   type SearchModelSteps,
@@ -296,7 +297,9 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         searchRunId: run.id,
         error: errorName(error),
       });
-      return null;
+      // P2-F7: which roles have an endpoint is not known now, so both steps that have one by
+      // default are due; the summary is off unless it is asked for.
+      return { interpret: NOT_BUILT, judge: NOT_BUILT, ...pipeline.models };
     }
   }
 

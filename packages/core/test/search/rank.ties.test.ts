@@ -137,6 +137,11 @@ describe('a price tie', () => {
     const r = rank([good, bad]);
     expect(allRows(r)).toHaveLength(2);
     for (const row of allRows(r)) expect(row).not.toHaveProperty('link');
+    // It counts as no link, which comes before any link, whichever id is the lower.
+    for (const listings of everyWay(good, bad)) {
+      const first = listings.find((l) => typeof l.link !== 'string');
+      expect(rank(listings).headline?.listingId).toBe(first?.listingId);
+    }
   });
 });
 

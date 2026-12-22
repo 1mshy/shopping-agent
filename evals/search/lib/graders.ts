@@ -587,9 +587,18 @@ export function coverage(records: readonly SearchRecord[]): Assertion {
       if (!seen.has(key) && !stands) violations.push(`${r.key}: ${key} is not in the record`);
     }
     const done = new Set(parsed.data.sources.filter((s) => s.completed).map(sourceKey));
-    for (const { host, state } of r.reads) {
+    const reasons = new Map(
+      parsed.data.sources.flatMap((s) => (s.kind === 'store' ? [[s.host, s.readFailures]] : [])),
+    );
+    for (const { host, state, failure } of r.reads) {
       if (NO_ANSWER.has(state) && done.has(`store:${host}`)) {
         violations.push(`${r.key}: store:${host} is completed, but a read of it ended ${state}`);
+      }
+      if (state === 'failed' && !reasons.get(host)?.some((reason) => reason === failure)) {
+        const said = failure ?? 'none recorded';
+        violations.push(
+          `${r.key}: store:${host} does not give the reason a read of it failed (${said})`,
+        );
       }
     }
   }
@@ -598,7 +607,7 @@ export function coverage(records: readonly SearchRecord[]): Assertion {
     n,
     of: 'sources enabled or read, over searches',
     violations,
-    note: 'listed, and no store completed whose read ended walled, cut or failed (timed out, a network error, an HTTP error, a refusal); a search recorded before P2-F7 has `no_price` for a failed read, as for a page with no price, so none of those can be checked there',
+    note: 'listed, and no store completed whose read ended walled, cut or failed (timed out, a network error, an HTTP error, a refusal), and a store gives the reason of each read that failed there; a search recorded before P2-F7 has `no_price` for a failed read, as for a page with no price, so none of those can be checked there',
   };
 }
 

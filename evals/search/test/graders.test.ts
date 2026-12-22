@@ -17,7 +17,7 @@ import {
   stores,
   verifiedStores,
 } from '../lib/graders.ts';
-import { parseEntries } from '../lib/record.ts';
+import { parseEntries, storeReads } from '../lib/record.ts';
 import { median, percentile } from '../lib/stats.ts';
 import {
   at,
@@ -619,13 +619,52 @@ describe('coverage honesty', () => {
           },
         }),
       ]).violations;
-    for (const state of ['walled', 'cut', 'reading', 'failed']) {
+    for (const state of ['walled', 'cut', 'reading']) {
       expect(graded(state)).toEqual([
         `example-p001.ca#1: store:a.example is completed, but a read of it ended ${state}`,
       ]);
     }
     expect(graded('no_price')).toEqual([]);
     expect(graded('walled', { completed: false, walled: true })).toEqual([]);
+  });
+  it('checks a failed read against its store: not completed, and its reason there', () => {
+    const graded = (source: object, failure?: string) =>
+      coverage([
+        record({
+          rows: [],
+          over: {
+            coverage: { sources: [catalog, storeSource('a.example', source)] },
+            reads: [{ host: 'a.example', state: 'failed', ...(failure ? { failure } : {}) }],
+          },
+        }),
+      ]).violations;
+    const open = { completed: false, readFailures: ['timed_out', 'empty'] };
+    expect(graded(open, 'empty')).toEqual([]);
+    const where = 'example-p001.ca#1: store:a.example';
+    expect(graded({}, 'empty')).toEqual([
+      `${where} is completed, but a read of it ended failed`,
+      `${where} does not give the reason a read of it failed (empty)`,
+    ]);
+    expect(graded(open, 'not_found')).toHaveLength(1);
+    expect(graded(open)).toEqual([
+      `${where} does not give the reason a read of it failed (none recorded)`,
+    ]);
+  });
+  it('takes a failed read’s reason from the search’s log', () => {
+    const block = { type: 'store_read', host: 'a.example', state: 'reading' };
+    const ops = [
+      { op: 'replace', path: '/state', value: 'failed' },
+      { op: 'add', path: '/failure', value: 'timed_out' },
+    ];
+    const rows = [
+      { event: 'block', payload: { blockId: 1, block } },
+      { event: 'block', payload: { blockId: 2, block } },
+      { event: 'patch', payload: { blockId: 2, ops } },
+    ];
+    expect(storeReads(rows)).toEqual([
+      { host: 'a.example', state: 'reading' },
+      { host: 'a.example', state: 'failed', failure: 'timed_out' },
+    ]);
   });
   it('says which failed reads the log cannot tell apart', () => {
     const { note } = coverage([record()]);

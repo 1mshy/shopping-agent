@@ -409,6 +409,8 @@ export const t = {
       cut: 'cut off by the time limit or a cancel',
       failed: 'the page could not be fetched',
     } as Record<string, string>,
+    onlyPasted:
+      'Only the page you pasted was read. No other store was asked, because the page’s title could not be used as a search.',
     foundTitle: 'Found so far (not ranked yet)',
     groupTitle: {
       exact: 'Exact matches',

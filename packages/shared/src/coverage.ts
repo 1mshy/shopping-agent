@@ -72,14 +72,17 @@ function droppedNeedsAttempt(
 
 /**
  * Why a store read gave no page (P2-F7), on its `store_read` block and in its store's entry. The
- * outcomes of a fetch (S§5.1) but `ok` and `wall`, with the one network error that is a timeout
- * apart, and `reader_error`: the reader itself stopped on an error.
+ * outcomes of a fetch (S§5.1) but `ok` and `wall`, told apart further: `timed_out` gave up while the
+ * search still had time; `http_error` is an HTTP answer whose status has no reason of its own here
+ * (`server_error` is a 5xx); `network_error` got no HTTP answer. `reader_error`: the reader itself
+ * stopped on an error.
  */
 export const STORE_READ_FAILURES = [
   'timed_out',
   'network_error',
   'not_found',
   'server_error',
+  'http_error',
   'rate_limited',
   'login_required',
   'payment_required',
