@@ -259,6 +259,7 @@ describe('titleText: time', () => {
     ['opening tags only', filled('<b>')],
     ['closing tags only', filled('</b>')],
     ['pairs', filled('<b></b>')],
+    ['a gap after every letter', filled('x<b/>')],
     ['one deep nest', filled('<b>') + filled('</b>')],
   ])('a title of 1 MB is read in linear time: %s', (_, title) => {
     const started = performance.now();

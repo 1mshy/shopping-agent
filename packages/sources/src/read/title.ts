@@ -134,12 +134,15 @@ export function titleText(text: string | null): string | null {
   if (text === null) return null;
   let out = '';
   let copied = 0;
+  /** The last character kept. Read from the piece: reading `out` each time takes quadratic time. */
+  let last = '';
   /** A tag that keeps words apart was removed since the last text kept. */
   let gap = false;
   const keep = (piece: string) => {
     if (piece === '') return;
-    if (gap && /\S/.test(out.slice(-1)) && /\S/.test(piece.charAt(0))) out += ' ';
+    if (gap && /\S/.test(last) && /\S/.test(piece.charAt(0))) out += ' ';
     out += piece;
+    last = piece.charAt(piece.length - 1);
     gap = false;
   };
   for (const tag of removable(text)) {
