@@ -974,6 +974,128 @@ INSERT INTO watch_listing (id, profile_id, watch_id, listing_id, role, added_by)
   });
 });
 
+describe('migration chat', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_chat'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const NEW_TABLES = ['chat_conversation', 'chat_message', 'chat_proposal'];
+
+  /** A level-14 database with thousands of searches and watches, as Phase 2 leaves one. */
+  const level14 = () => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, at));
+    db.exec(`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+      INSERT INTO search_run (id, profile_id, mode, budget_json, status, input, country, currency,
+        language, created_at, ended_at)
+      SELECT i, 1, 'fast', '{}', CASE i % 2 WHEN 0 THEN 'completed' ELSE 'running' END,
+        'search ' || i, 'CA', 'CAD', 'en-CA', '2026-12-07T10:00:00.000Z',
+        CASE i % 2 WHEN 0 THEN '2026-12-07T10:00:30.000Z' END FROM n;
+      INSERT INTO search_event (search_run_id, profile_id, seq, event, payload_json, created_at)
+      SELECT id, 1, 1, 'end', '{}', created_at FROM search_run WHERE ended_at IS NOT NULL;
+      WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+      INSERT INTO watch (id, profile_id, kind, input, market, rules_json, cooldown_s, created_at,
+        dedupe_key, lookup_state, lookup_queued_at, lookup_due_at, lookup_attempts)
+      SELECT i, 1, 'query', 'watch ' || i, 'CA', '{}', 43200, '2026-12-07T10:00:00.000Z',
+        'query:watch ' || i, 'done', '2026-12-07T10:00:00.000Z', NULL, 1 FROM n;`);
+    return db;
+  };
+  const objects = (db: Database) =>
+    db.orm.all<{ type: string; name: string; tbl_name: string; sql: string | null }>(
+      sql`select type, name, tbl_name, sql from sqlite_master order by type, name`,
+    );
+
+  it('takes a fresh database from level 0 to level 15', () => {
+    expect(at).toBe(14);
+    const db = openDatabase(':memory:');
+    try {
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: 15,
+        applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('upgrades a level-14 database with thousands of rows: every value kept, every search the person’s', () => {
+    const db = level14();
+    const fresh = openDatabase(':memory:');
+    try {
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+      expect(before.get('search_run')).toHaveLength(3000);
+      expect(before.get('watch')).toHaveLength(3000);
+      const was = objects(db);
+
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+
+      for (const t of tables) {
+        if (t === 'search_run') continue;
+        expect(rowsOf(t), t).toEqual(before.get(t));
+      }
+      const searches = rowsOf('search_run');
+      expect(searches.map(({ origin: _, ...row }) => row)).toEqual(before.get('search_run'));
+      expect(new Set(searches.map((r) => r.origin))).toEqual(new Set(['user']));
+
+      // Nothing that was there changed but search_run's CREATE, which gains the one column; all
+      // that is new belongs to the new tables (sqlite_sequence is what AUTOINCREMENT keeps).
+      const now = objects(db);
+      const key = (o: { type: string; name: string }) => `${o.type} ${o.name}`;
+      const old = new Map(was.map((o) => [key(o), o]));
+      for (const o of was) {
+        const after = now.find((n) => key(n) === key(o));
+        if (key(o) !== 'table search_run') {
+          expect(after, key(o)).toEqual(o);
+          continue;
+        }
+        const added = `, origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'chat'))`;
+        expect(after?.sql?.replace(added, '')).toBe(o.sql);
+        expect(after?.sql).not.toBe(o.sql);
+      }
+      for (const o of now.filter((n) => !old.has(key(n)))) {
+        expect([...NEW_TABLES, 'sqlite_sequence'], key(o)).toContain(o.tbl_name);
+      }
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A second run is a no-op; a fresh database ends the same; the older build refuses it.
+      expect(migrate(db)).toEqual({ level: MIGRATIONS.length, applied: [] });
+      migrate(fresh);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
+
+      // Stated or not, an origin is one of the two.
+      const insert = (columns: string, values: string) =>
+        db.exec(`INSERT INTO search_run (profile_id, mode, budget_json, status, input, country,
+          currency, language, created_at${columns}) VALUES (1, 'fast', '{}', 'queued', 'x', 'CA',
+          'CAD', 'en-CA', '2026-12-22T10:00:00.000Z'${values})`);
+      insert('', '');
+      insert(', origin', ", 'chat'");
+      expect(
+        rowsOf('search_run')
+          .slice(-2)
+          .map((r) => r.origin),
+      ).toEqual(['user', 'chat']);
+      for (const bad of ["''", "'model'", 'NULL']) {
+        expect(
+          refusal(() => insert(', origin', `, ${bad}`)),
+          bad,
+        ).toMatch(/constraint failed/);
+      }
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+});
+
 describe('MIGRATIONS', () => {
   // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
   // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.
