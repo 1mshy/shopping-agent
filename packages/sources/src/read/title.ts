@@ -1,12 +1,13 @@
 // A listing's title as text (S§5.2 "Titles"). Some stores put inline formatting into a product's
 // name ("Anker <b>737</b> Power Bank"); the formatting is no part of the name. Of a fixed list of
-// formatting elements, a pair of tags is removed and its content kept; `br` becomes one space and
-// `wbr` nothing. Everything else stays as it is: a listed tag with no partner ("Vitamin <B>
+// formatting elements, a pair of tags is removed and its content kept; so are `br` and `wbr`. Words
+// a removed tag held apart stay apart by one space, as the matcher read them ("15<b>Pro</b>" is
+// "15 Pro"), except at a `wbr`, which only lets a line break inside a word. Everything else stays as it is: a listed tag with no partner ("Vitamin <B>
 // Komplex" is the store's text), other elements, a malformed tag, a lone `<` or `>`. This tidies a
 // name. It is not a sanitiser: a title stays untrusted text (S§2.7), whatever is left in it.
 //
 // Only for text as the store wrote it, before any entity is decoded: an escaped `&lt;b&gt;` is text
-// the store meant to show. White space is left to the caller, whose own rule runs after.
+// the store meant to show. White space the store wrote is left to the caller's own rule.
 
 /** Not `s`, `del`, `sub` or `sup`: without the tag, their content says something else (10<sup>6</sup>). */
 const FORMATTING: ReadonlySet<string> = new Set([
@@ -20,11 +21,7 @@ const FORMATTING: ReadonlySet<string> = new Set([
   'mark',
   'font',
 ]);
-/** What each becomes: `wbr` only allows a line to break there, inside a word. */
-const BREAKS: ReadonlyMap<string, string> = new Map([
-  ['br', ' '],
-  ['wbr', ''],
-]);
+const BREAKS: ReadonlySet<string> = new Set(['br', 'wbr']);
 
 const LETTER = /[A-Za-z]/;
 /** HTML's white space, narrower than `\s`. */
@@ -137,9 +134,19 @@ export function titleText(text: string | null): string | null {
   if (text === null) return null;
   let out = '';
   let copied = 0;
+  /** A tag that keeps words apart was removed since the last text kept. */
+  let gap = false;
+  const keep = (piece: string) => {
+    if (piece === '') return;
+    if (gap && /\S/.test(out.slice(-1)) && /\S/.test(piece.charAt(0))) out += ' ';
+    out += piece;
+    gap = false;
+  };
   for (const tag of removable(text)) {
-    out += text.slice(copied, tag.start) + (BREAKS.get(tag.name) ?? '');
+    keep(text.slice(copied, tag.start));
+    if (tag.name !== 'wbr') gap = true;
     copied = tag.end;
   }
-  return out + text.slice(copied);
+  keep(text.slice(copied));
+  return out;
 }
