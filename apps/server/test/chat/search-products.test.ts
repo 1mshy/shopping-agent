@@ -82,6 +82,37 @@ describe('a search that ends', () => {
     const { json } = await search({ query: 'Widget Pro' });
     expect(json.used.rows).toMatchObject([{ condition: 'new', title_condition: 'refurbished' }]);
     expect(json.exact.rows).toMatchObject([{ condition: 'new', title_condition: null }]);
+    expect(json.headline).toMatchObject({ condition: 'new', title_condition: null });
+  });
+
+  it('and beside the headline’s condition, when a refurbished title may headline', async () => {
+    chat.script('Widget Pro', {
+      [urlOf('a')]: {
+        read: { title: 'Widget Pro (Renewed)', condition: 'unknown', sticker: 9_000 },
+      },
+      [urlOf('b')]: { read: { title: 'Widget Pro', condition: 'new', sticker: 9_900 } },
+    });
+    const interpret = async () => ({
+      intent: {
+        kind: 'exact' as const,
+        name: 'Widget Pro',
+        brand: null,
+        model: null,
+        mustHave: [],
+        substitutes: [],
+        conditions: ['new' as const, 'refurbished' as const],
+        packQuantity: null,
+        fulfilment: ['delivery' as const],
+      },
+      queries: ['Widget Pro', 'Widget Pro price', 'Widget Pro buy'],
+    });
+    const asked = chat.world.build({ models: { interpret } });
+    const { json } = await search({ query: 'Widget Pro' }, { services: { search: asked } });
+    expect(json.headline).toMatchObject({
+      price: { amount_minor: 9_000 },
+      condition: 'unknown',
+      title_condition: 'refurbished',
+    });
   });
 
   it('says why there is no headline, and gives a row without a price the explicit unknown', async () => {

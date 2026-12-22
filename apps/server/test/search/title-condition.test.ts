@@ -1,5 +1,5 @@
-// The title signal at stage 6 (S§5.5 "Title signal"): the title this run read gives the row its
-// class, or the stored one when it read none; no text the search holds changes it; the stored
+// The title signal at stage 6 (S§5.5 "Title signal"): the title this run read and the stored one
+// each can give the row its class; no text the search holds changes it; the stored
 // result keeps it, and the listing row is stored as its page said.
 import { schema } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
@@ -116,23 +116,43 @@ describe('the title the signal is read from', () => {
   const signal = async () =>
     (await search(NAME, [RENEWED])).row('shop-a.example.ca')?.titleCondition;
 
-  it('is the one this run read, over an older stored one, both ways', async () => {
+  /** The signals of two runs whose reads of one page give these titles; the first is stored. */
+  async function twice(stored: string, fresh: string) {
     w = new World();
-    w.reads.set(RENEWED, [
-      page(NAME, 44_999, 'unknown'),
-      page(`${NAME} Refurbished`, 44_999, 'unknown'),
-    ]);
-    expect(await signal()).toBeNull();
-    expect(await signal()).toBe('refurbished');
-    expect(w.db.orm.select().from(schema.listing).get()?.title).toBe(NAME);
+    w.reads.set(RENEWED, [page(stored, 44_999, 'unknown'), page(fresh, 44_999, 'unknown')]);
+    const signals = [await signal(), await signal()];
+    expect(w.db.orm.select().from(schema.listing).get()?.title).toBe(stored);
+    return signals;
+  }
+
+  it('is the stored one too: a later read whose title lost the word cannot headline', async () => {
+    w = new World();
+    w.reads.set(RENEWED, [page(TITLE, 44_999, 'unknown'), page(NAME, 44_999, 'unknown')]);
+    w.reads.set(NEW, [page(NAME, 49_999, 'new')]);
+    for (const run of [1, 2]) {
+      const { result, row } = await search(NAME, [RENEWED, NEW]);
+      expect(row('shop-a.example.ca'), `run ${run}`).toMatchObject({
+        titleCondition: 'refurbished',
+        group: 'used',
+        exclusions: ['condition_not_asked'],
+      });
+      expect(result.headline?.price.amountMinor, `run ${run}`).toBe(49_999);
+    }
+  });
+
+  it('is the one this run read, over a stored one that has no word', async () => {
+    expect(await twice(NAME, `${NAME} Refurbished`)).toEqual([null, 'refurbished']);
+  });
+
+  it('is of the two classes the first a title with both words would have', async () => {
+    const [box, renewed] = [`${NAME} Open Box`, `${NAME} Refurbished`];
+    expect(await twice(box, renewed)).toEqual(['open_box', 'refurbished']);
     w.dispose();
-    w = new World();
-    w.reads.set(RENEWED, [
-      page(`${NAME} Refurbished`, 44_999, 'unknown'),
-      page(NAME, 44_999, 'unknown'),
-    ]);
-    expect(await signal()).toBe('refurbished');
-    expect(await signal()).toBeNull();
+    expect(await twice(renewed, box)).toEqual(['refurbished', 'refurbished']);
+  });
+
+  it('is none when neither has a word', async () => {
+    expect(await twice(NAME, `${NAME} Black`)).toEqual([null, null]);
   });
 
   it.each([null, '  ', RENEWED])('is the stored one when this run read none: %s', async (none) => {
@@ -163,10 +183,14 @@ describe('the title the signal is read from', () => {
     expect(w.db.orm.select().from(schema.listing).get()?.title).toBe(RENEWED);
   });
 
-  it('is none when neither is a title, whatever the address says', async () => {
+  it.each([
+    ['nothing', (_: string) => null],
+    ['the address', (url: string) => url],
+    ['the address with spaces around it', (url: string) => `  ${url} `],
+  ])('is none when neither is a title, whatever the address says: read %s', async (_, title) => {
     w = new World();
     const bare = 'https://shop-a.example.ca/refurbished/42';
-    w.reads.set(bare, [page(null, 44_999, 'unknown')]);
+    w.reads.set(bare, [page(title(bare), 44_999, 'unknown')]);
     const { row } = await search(bare, []);
     expect(row('shop-a.example.ca')).toMatchObject({ titleCondition: null });
   });
