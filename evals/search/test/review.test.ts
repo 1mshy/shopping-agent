@@ -121,6 +121,7 @@ describe('the hand-review file', () => {
     const none = { section: 'unpriced' } as const;
     const { listings } = open([
       record({
+        headline: null,
         rows: [
           row(1, 'a.example', null, none),
           row(2, 'b.example', null, { ...none, ...undecided }),
@@ -260,7 +261,7 @@ describe('identity precision and price correctness', () => {
     expect(gate(OFFERS).n).toBe(48);
     expect(gate(OFFERS).estimate?.value).toBeCloseTo(60 / 63, 12);
     const line = describeFigure(price);
-    expect(line).toContain('price_correctness: estimate 0.969231, lower bound 0.875');
+    expect(line).toContain('price_correctness: estimate 0.969231, lower bound 0.870711');
     expect(line).toContain('rules/exact: 45 right of 45 labelled offers, standing for 60 of');
   });
 });
