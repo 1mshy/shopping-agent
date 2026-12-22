@@ -8,8 +8,8 @@ export interface TitleConditionCase {
   /** Kebab-case, unique in this area. */
   readonly id: string;
   readonly title: string;
-  /** The product text of the search intent. */
-  readonly asked: string;
+  /** What a search was for, in the cases about it: no text a search holds changes the answer. */
+  readonly asked?: string;
   /** What the rule gives. */
   readonly expected: TitleCondition | null;
   /**
@@ -19,4 +19,4 @@ export interface TitleConditionCase {
   readonly shopper?: { readonly answer: TitleCondition | null; readonly why: string };
 }
 
-export type TitleConditionOf = (title: string, askedText: string) => TitleCondition | null;
+export type TitleConditionOf = (title: string) => TitleCondition | null;

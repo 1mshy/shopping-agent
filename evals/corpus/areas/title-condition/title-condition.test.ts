@@ -8,7 +8,7 @@ const titleConditionOf: TitleConditionOf = coreTitleConditionOf;
 
 corpusTests(
   area,
-  (c) => titleConditionOf(c.title, c.asked),
+  (c) => titleConditionOf(c.title),
   (c, actual) => expect(actual).toBe(c.expected),
 );
 

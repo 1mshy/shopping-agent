@@ -74,6 +74,16 @@ describe('a search that ends', () => {
     });
   });
 
+  it('shows what the title says of the condition beside what the page states', async () => {
+    chat.script('Widget Pro', {
+      [urlOf('a')]: { read: { title: 'Widget Pro (Renewed)', condition: 'new', sticker: 9_000 } },
+      [urlOf('b')]: { read: { title: 'Widget Pro', condition: 'new', sticker: 9_900 } },
+    });
+    const { json } = await search({ query: 'Widget Pro' });
+    expect(json.used.rows).toMatchObject([{ condition: 'new', title_condition: 'refurbished' }]);
+    expect(json.exact.rows).toMatchObject([{ condition: 'new', title_condition: null }]);
+  });
+
   it('says why there is no headline, and gives a row without a price the explicit unknown', async () => {
     chat.script('Widget Pro', {
       [urlOf('foreign')]: { read: { title: 'Widget Pro', sticker: 5_000, currency: 'USD' } },
