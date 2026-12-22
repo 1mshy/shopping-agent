@@ -17,27 +17,95 @@ export const FILLER = set(`
 /**
  * Condition words a title states about what it sells (S§5.5 "Title signal", search/title-condition.ts),
  * by class. Like the lists around it, each is a class of words and not a list of products. Lower
- * case, the words of a phrase one space apart (a hyphen there reads alike). `new` is not here: a
- * title's "new" is as often a name ("New Balance") as a condition.
+ * case, the words of a phrase one space apart (a dash there reads alike). French ones stand with and
+ * without their accents, but for "usagé": without it, it is the English "usage". `new` is not here: a title's "new" is as often a name ("New Balance")
+ * as a condition.
  */
 export const TITLE_CONDITION_PHRASES = {
-  for_parts: ['for parts', 'not working', 'non working', 'defekt'],
-  used: ['used', 'pre owned', 'preowned', 'second hand', 'secondhand', 'gebraucht'],
+  for_parts: [
+    'for parts',
+    'for spares',
+    'spares or repair',
+    'spares and repairs',
+    'spares & repairs',
+    'parts only',
+    'not working',
+    'non working',
+    'faulty',
+    'defekt',
+  ],
+  used: [
+    'used',
+    'pre owned',
+    'preowned',
+    'pre loved',
+    'preloved',
+    'second hand',
+    'secondhand',
+    '2nd hand',
+    'zweite hand',
+    'like new',
+    'gebraucht',
+    'wie neu',
+    'usagé',
+    'usagée',
+    'usagee',
+    "d'occasion",
+  ],
   refurbished: [
     'refurbished',
+    're furbished',
+    'refurbed',
+    'refurb',
     'renewed',
     'reconditioned',
+    'factory reconditioned',
+    'factory serviced',
     'remanufactured',
     'recertified',
     'generalüberholt',
-    'refurbed',
+    'generalueberholt',
+    'wiederaufbereitet',
+    'reconditionné',
+    'reconditionne',
+    'reconditionnée',
+    'reconditionnee',
+    'remis à neuf',
+    'remis a neuf',
   ],
-  open_box: ['open box', 'openbox', 'b ware'],
+  open_box: [
+    'open box',
+    'openbox',
+    'opened box',
+    'ex display',
+    'ex demo',
+    'display model',
+    'floor model',
+    'demo unit',
+    'b stock',
+    'b ware',
+    'scratch and dent',
+    'scratch & dent',
+    'scratch n dent',
+    'vorführgerät',
+    'vorführmodell',
+    'ausstellungsstück',
+    'ausstellungsgerät',
+    'aussteller',
+    'retoure',
+    'retourenware',
+    'rückläufer',
+    'retour client',
+    'boîte ouverte',
+    'boite ouverte',
+  ],
 } as const;
 
-/** The German condition words, and the adjective endings they take ("Generalüberholtes iPhone"). */
+/** The German adjectives among them, and the endings they take ("Generalüberholtes iPhone"). */
 export const TITLE_INFLECTED: ReadonlySet<string> = new Set([
   'generalüberholt',
+  'generalueberholt',
+  'wiederaufbereitet',
   'gebraucht',
   'defekt',
 ]);

@@ -429,6 +429,12 @@ function problemOf(l: RankListing): string | null {
  * is new or unstated are judged together (stores often leave the condition unstated), and each
  * other condition is its own set.
  *
+ * A row with an active title signal (`activeSignal`) vouches for no new or unstated row: it is
+ * judged, and judges, in the set of its class (`used`, which no page condition is, has its own). But
+ * a signal takes a voucher away, never a contradiction: every row, signalled or not, is also set
+ * apart where the set of its page's condition, signals ignored, sets it apart. So a signal releases
+ * no row, its own included.
+ *
  * A listing over the budget still sits in its set; one dearer store cannot set two cheaper ones
  * apart: budget 1000 and offers at 900, 950 and 5000 headline 900.
  */
@@ -436,16 +442,40 @@ function outliers(
   listings: readonly RankListing[],
   currency: MinorUnitCurrency,
 ): Map<number, SearchOutlier | null> {
-  const sets = new Map<Condition, { ids: number[]; offers: OutlierOffer[] }>();
+  const eligible = listings.filter((l) => {
+    const o = l.observation;
+    if (l.verdict?.relation !== 'exact' || l.trustTier === 'blocked' || o === null) return false;
+    return o.currency === currency && o.effective !== null;
+  });
+  const byPage = (l: RankListing) => (l.condition === 'unknown' ? 'new' : l.condition);
+  const decisions = judgedIn(eligible, currency, (l) => activeSignal(l) ?? byPage(l));
+  if (eligible.every((l) => activeSignal(l) === null)) return decisions;
+  const pageDecisions = judgedIn(eligible, currency, byPage);
+  for (const { listingId } of eligible) {
+    const page = pageDecisions.get(listingId) ?? null;
+    if (page?.outlier && !decisions.get(listingId)?.outlier) decisions.set(listingId, page);
+  }
+  return decisions;
+}
+
+/** The outlier decision of each listing within its set, the listings `setOf` gives one name. */
+function judgedIn(
+  listings: readonly RankListing[],
+  currency: MinorUnitCurrency,
+  setOf: (l: RankListing) => Condition | TitleCondition,
+): Map<number, SearchOutlier | null> {
+  const sets = new Map<string, { ids: number[]; offers: OutlierOffer[] }>();
   for (const l of listings) {
     const o = l.observation;
-    if (l.verdict?.relation !== 'exact' || l.trustTier === 'blocked' || o === null) continue;
-    if (o.currency !== currency || o.effective === null) continue;
-    const condition: Condition = l.condition === 'unknown' ? 'new' : l.condition;
-    const set = sets.get(condition) ?? { ids: [], offers: [] };
-    sets.set(condition, set);
+    const name = setOf(l);
+    const set = sets.get(name) ?? { ids: [], offers: [] };
+    sets.set(name, set);
     set.ids.push(l.listingId);
-    set.offers.push({ storeId: l.storeId, price: o.effective, out: o.availability === 'out' });
+    set.offers.push({
+      storeId: l.storeId,
+      price: o?.effective ?? 0,
+      out: o?.availability === 'out',
+    });
   }
   const decisions = new Map<number, SearchOutlier | null>();
   for (const { ids, offers } of sets.values()) {

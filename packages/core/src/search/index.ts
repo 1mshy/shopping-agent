@@ -23,7 +23,8 @@
 //   over the budget; a condition the intent did not ask, for a row that would be exact (moved out
 //   of the exact group with its reason, S§5.6 step 6); an outlier (S§5.5, shown separately; new
 //   and unstated conditions form one comparison set, each other condition its own, retail and
-//   marketplace together, out-of-stock listings in it; stores are the voices, one price each: a
+//   marketplace together, out-of-stock listings in it; a row whose title carries a condition word
+//   backs only the prices of that word's class, but still contradicts the others; stores are the voices, one price each: a
 //   listing is judged only against other stores' prices, a price no other store backs is set
 //   apart when another store contradicts it, and one other stores back only beyond a 4-times step
 //   and when at least as many stores contradict it as hold it; see outlier.ts).
