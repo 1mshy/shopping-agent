@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-22 · Sixth session ends: chat tools, the search eval, title markup and the title signal merged; three pull requests open
+
+- **Shipped to main** (each reviewed independently on the head that merged, the four checks exit 0 on it, CI green): the chat's seven tools, whose watch tools propose for a person to confirm (PRs 89 and 91); inline markup out of titles (PR 88); the gold search set and the live eval runner (PR 90); a title's condition word as a signal that keeps a row from headlining a search for new (PR 92). Entries below. Tests on main at the session's end: 8,561 in 382 files.
+- **Open, none mergeable as it stands:** chat storage with migration 0015 (PR 93: reviewed, held back for two fixes that belong in the SQL before it is released); the title signal's holes (PR 95) and the eval's listings keyed by page (PR 94), both built and green, neither independently reviewed.
+- **Measured live, small n, no gate closed:** 14 searches through the eval runner on `claude-haiku-5-5` in CA, US and DE: 4.5 to 10.2 s each, USD 0.00027 to 0.00030 a search, no assertion violated; **verified stores a pair: median 3 (n = 6) against a gate of 6**; the judge decided no row; a cancel at 1.2 s left no model call after it (n = 2). About USD 0.01 of model spend in the session.
+- **For the owner:** 50 labels a run cannot establish a price correctness of 0.98 at a stated confidence; a page that states `UsedCondition` is stored as unknown and can headline a search for new; the confirmation tap in chat is a departure from the plain reading of the spec. The handoff in `docs/orchestration.md` has the list.
+- **A correction of the record:** the clock times in this session's ledger section were written without reading the clock and run ahead of the real time by up to 1 h 50 min; a note at its top gives the real ones.
+
 ### 2026-12-22 · The chat tools: seven tools that read, search and propose (P2-8a, PR 89, merged `62edb49`)
 
 - **What exists:** `apps/server/src/chat/`: `search_products`, `get_listing`, `list_watches`, `create_watch`, `update_watch`, `dig_deeper`, `suggest_profile_note` as definitions and executors for the harness. No route, no model call and no view yet (P2-8b, P2-8c), so nothing calls them.
