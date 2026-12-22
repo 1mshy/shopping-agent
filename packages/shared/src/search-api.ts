@@ -129,10 +129,11 @@ export interface SearchRunResponse {
   readonly cancelRequestedAt: Timestamp | null;
   readonly refines: number | null;
   /**
-   * Who started it: the person, or a chat's assistant, whose query `input` then is. A refined run
-   * has the origin of the run it refines.
+   * Whose words `input` is: the person's, or a chat's assistant's. A refined run keeps the input
+   * and so the origin of the run it refines, whoever asked for it. Null when what is stored is no
+   * origin this version knows.
    */
-  readonly origin: SearchOrigin;
+  readonly origin: SearchOrigin | null;
 }
 
 /** One run of GET /search, newest first; `headline` when its result has one. */
@@ -143,8 +144,8 @@ export interface SearchListItem {
   readonly createdAt: Timestamp | null;
   readonly endedAt: Timestamp | null;
   readonly headline: { readonly price: Money; readonly host: string } | null;
-  /** Who started it, as `SearchRunResponse` has it. */
-  readonly origin: SearchOrigin;
+  /** Whose words `input` is, as `SearchRunResponse` has it. */
+  readonly origin: SearchOrigin | null;
 }
 
 export interface SearchListPage {

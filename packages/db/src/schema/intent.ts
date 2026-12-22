@@ -159,7 +159,10 @@ export const searchRun = sqliteTable(
     endedAt: timestamp('ended_at'),
     /** When the cancel door asked the search to stop (S§6). */
     cancelRequestedAt: timestamp('cancel_requested_at'),
-    /** Migration 0015: the person, or a chat's assistant; the one column with a default. */
+    /**
+     * Migration 0015: whose words `input` is, the person's or a chat's assistant's; the one column
+     * with a default. The SQL does not hold the set, so a read parses it.
+     */
     origin: text('origin').$type<SearchOrigin>().notNull().default('user'),
   },
   (t) => [

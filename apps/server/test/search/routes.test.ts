@@ -487,6 +487,24 @@ describe('the search routes (S§5.6, S§5.12)', () => {
       expect(asked.status).toBe(400);
     });
 
+    it('is refused for a search whose origin this version does not know, which reads as null', async () => {
+      w = new World();
+      const { svc, post, get } = setup();
+      // Raw SQL can store one, as a later version might; no code here writes it.
+      const id = stored(chip, 1, 'feed' as SearchOrigin);
+      expect(svc.get(id)?.origin).toBeNull();
+      const one = (await (await get(`/search/${id}`)).json()) as SearchRunResponse;
+      expect(one).toMatchObject({ id, input: 'Widget Pro', origin: null });
+      const { items } = (await (await get('/search')).json()) as SearchListPage;
+      expect(items.map((i) => [i.id, i.origin])).toEqual([[id, null]]);
+      const refine = await post(`/search/${id}/refine`, { attribute: 'Storage', value: '256 GB' });
+      expect(refine.status).toBe(400);
+      expect(await refine.json()).toMatchObject({ error: { code: 'not_offered' } });
+      const start = svc.start({ input: 'Widget Pro', origin: 'feed' as SearchOrigin });
+      expect(start).toMatchObject({ ok: false, code: 'storage_failed' });
+      expect(w.db.orm.select().from(schema.searchRun).all()).toHaveLength(1);
+    });
+
     it('starts a new run on the stored intent plus the picked must-have, with no model call, linked', async () => {
       w = new World();
       let interpreted = 0;

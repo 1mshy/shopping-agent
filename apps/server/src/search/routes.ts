@@ -45,6 +45,7 @@ import { type Context, Hono } from 'hono';
 import type { z } from 'zod';
 import { jsonBody } from '../auth/http.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
+import { originOf } from './store.ts';
 import { tableSource } from './stream/source.ts';
 import { openStream, STREAM_LIMITS, type StreamLimits } from './stream/stream.ts';
 import type { SearchService, StartResult, StoredResult } from './types.ts';
@@ -180,6 +181,7 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
       .all();
     const items = rows.slice(0, limit).map(({ amount, currency, host, ...r }) => ({
       ...r,
+      origin: originOf(r.origin),
       headline:
         amount !== null && currency !== null && host !== null
           ? { price: { amountMinor: amount, currency: currency as MinorUnitCurrency }, host }
@@ -243,6 +245,9 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
       if (!intent.success || !view?.input) {
         return refuse(c, 'not_offered', 'That option cannot be searched as a must-have.');
       }
+      if (view.origin === null) {
+        return refuse(c, 'not_offered', 'This search cannot be refined; start a new one.');
+      }
       const profileId = profileOf(c);
       return answer(
         c,
@@ -251,7 +256,7 @@ export function createSearchRoutes(deps: SearchRoutesDeps) {
           profileId,
           intent: intent.data,
           refines: own.id,
-          // Its `input` is still the words of whoever started the search it refines.
+          // It keeps that search's `input`, so whose words they are stays the same.
           origin: view.origin,
         }),
       );

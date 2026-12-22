@@ -222,8 +222,8 @@ export interface StartRequest {
   /** The run this one refines, kept in `budget_json` as `refines`. */
   readonly refines?: number;
   /**
-   * Who starts it (P2-8b1): the person, or a chat's assistant. A refine passes the origin of the
-   * search it refines. Always stated, so that no caller leaves it to a default.
+   * Whose words `input` is (P2-8b1): the person's, or a chat's assistant's. A refine passes the
+   * origin of the search it refines. Always stated, so that no caller leaves it to a default.
    */
   readonly origin: SearchOrigin;
 }
@@ -275,7 +275,8 @@ export interface SearchRunView {
   readonly createdAt: string | null;
   readonly endedAt: string | null;
   readonly cancelRequestedAt: string | null;
-  readonly origin: SearchOrigin;
+  /** Null when what is stored is no origin this version knows. */
+  readonly origin: SearchOrigin | null;
 }
 
 /** What a stream's listener hears: rows were written to the run's log, or the service stops. */

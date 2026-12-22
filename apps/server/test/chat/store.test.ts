@@ -589,6 +589,33 @@ describe('proposals (S4)', () => {
     expect(store.dismiss(A, b)).toBe('dismissed');
   });
 
+  it('are decided no earlier than they were claimed, the clock set back in between', () => {
+    const [applied, refused] = [add(1), add(2)];
+    later(600_000);
+    const claimedAt = chat.world.clock.iso;
+    for (const id of [applied, refused]) store.claim(A, id);
+    later(-60_000);
+    expect(store.proposal(A, applied)?.state).toBe('applying');
+    expect(store.finish(A, applied, DONE)).toBe('applied');
+    expect(store.finish(A, refused, REFUSED)).toBe('refused');
+    for (const id of [applied, refused]) {
+      expect(row(id)).toMatchObject({ claimedAt, decidedAt: claimedAt });
+    }
+  });
+
+  it('are claimed within their life whatever the clock did: the table takes every claim', () => {
+    for (const ms of [0, 1, PROPOSAL_TTL_MS, -1, -PROPOSAL_TTL_MS, -30 * PROPOSAL_TTL_MS]) {
+      const id = add(1);
+      later(ms);
+      expect(store.claim(A, id), String(ms)).toEqual(claimed(1));
+      const { createdAt, claimedAt, expiresAt } = row(id) ?? {};
+      expect([createdAt, claimedAt, expiresAt], String(ms)).toEqual(
+        [createdAt, claimedAt, expiresAt].sort(),
+      );
+      later(-ms);
+    }
+  });
+
   it('are at most 20 pending for a profile, across its conversations', () => {
     expect(MAX_PENDING_PROPOSALS).toBe(20);
     const other = store.createConversation(A);

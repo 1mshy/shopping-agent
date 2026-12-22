@@ -251,7 +251,7 @@ export const SEARCH_RUN_STATUSES = [
 export const SearchRunStatus = z.enum(SEARCH_RUN_STATUSES);
 export type SearchRunStatus = z.infer<typeof SearchRunStatus>;
 
-/** search_run.origin (migration 0015): the person started it, or a chat's assistant did (S§5.7). */
+/** search_run.origin (migration 0015): whose words its input is, the person's or a chat's (S§5.7). */
 export const SEARCH_ORIGINS = ['user', 'chat'] as const;
 export const SearchOrigin = z.enum(SEARCH_ORIGINS);
 export type SearchOrigin = z.infer<typeof SearchOrigin>;
