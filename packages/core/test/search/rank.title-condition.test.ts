@@ -17,7 +17,7 @@ import {
 } from '../../src/index.ts';
 import { generator, INTENT, listing, pick } from './fixtures.ts';
 import { rankResult as rankBefore } from './rank.main.ts';
-import { randomRun } from './runs.ts';
+import { hasTie, randomRun } from './runs.ts';
 
 function rank(listings: readonly RankListing[], conditions: Condition[]): SearchResult {
   const r = rankResult({ intent: { ...INTENT, conditions }, listings });
@@ -309,10 +309,22 @@ describe('the title signal over random runs', () => {
   const before = (run: { intent: RankIntent; listings: readonly RankListing[] }) =>
     value(rankBefore(run));
 
+  /** The run with every valid read time the same (an invalid one makes its listing invalid). */
+  const readAtOnce = (run: ReturnType<typeof randomRun>) => ({
+    ...run,
+    listings: run.listings.map((l) =>
+      l.observation?.observedAt.endsWith('Z')
+        ? { ...l, observation: { ...l.observation, observedAt: '2026-12-08T10:00:00.000Z' } }
+        : l,
+    ),
+  });
+
+  // Two passes, because P2-F7 changed the tie-break: the frozen copy gives a tie to the newer read,
+  // rankResult to the host. So the read times as generated are compared where no two rows tie, and
+  // every run, ties included, with its reads at one time, where both go by the host and then the id.
   it('with no active signal the result is main’s exactly', () => {
-    let signals = 0;
-    for (let seed = 1; seed <= RUNS; seed++) {
-      const run = randomRun(seed);
+    const seen = { compared: 0, ofTwoRowsOrMore: 0, signals: 0 };
+    const compare = (run: ReturnType<typeof randomRun>, seed: number) => {
       expect(value(rankResult(run))).toEqual(before(run));
       const rand = generator(seed ^ 0x5bd1);
       // Null, or a signal beside a page that states another condition, which governs.
@@ -325,9 +337,19 @@ describe('the title signal over random runs', () => {
       expect(now).toEqual(before({ ...run, listings }));
       // And the field is all it changes.
       expect(strip(now)).toEqual(strip(before(run)));
-      signals += allRows(now).filter((r) => r.titleCondition != null).length;
+      seen.compared++;
+      if (run.listings.length > 1) seen.ofTwoRowsOrMore++;
+      seen.signals += allRows(now).filter((r) => r.titleCondition != null).length;
+    };
+    for (let seed = 1; seed <= RUNS; seed++) {
+      const run = randomRun(seed);
+      if (!hasTie(before(run))) compare(run, seed);
     }
-    expect(signals).toBeGreaterThan(RUNS / 2);
+    // The seeds are fixed, so these are too: a predicate that skipped more would show here.
+    expect(seen).toEqual({ compared: 1_291, ofTwoRowsOrMore: 1_005, signals: 1_933 });
+    for (let seed = 1; seed <= RUNS; seed++) compare(readAtOnce(randomRun(seed)), seed);
+    expect(seen.compared).toBe(1_291 + RUNS);
+    expect(seen.signals - 1_933).toBeGreaterThan(RUNS / 2);
   });
 
   it('only restricts: no row loses an exclusion, and no headline is a row main set apart', () => {

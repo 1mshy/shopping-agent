@@ -979,6 +979,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         listingId: s.listingId,
         storeId: s.storeId,
         host: s.host,
+        link: e.link,
         channel: 'retail',
         condition: s.condition,
         titleCondition: titleSignal(e.page.title, s.title, e.link),

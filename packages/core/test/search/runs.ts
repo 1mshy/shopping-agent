@@ -6,7 +6,13 @@ import {
   MATCH_RELATIONS,
   TRUST_TIERS,
 } from '@agentic-dasher/shared';
-import type { PriceBasis, RankIntent, RankListing } from '../../src/index.ts';
+import type {
+  PriceBasis,
+  RankIntent,
+  RankListing,
+  ResultRow,
+  SearchResult,
+} from '../../src/index.ts';
 import { generator, INTENT, pick } from './fixtures.ts';
 
 export function randomRun(seed: number): {
@@ -84,4 +90,37 @@ export function randomRun(seed: number): {
     budget: rand(3) === 0 ? { amountMinor: pick(rand, [1000, 1200]), currency: 'CAD' } : null,
   };
   return { intent, listings, basis: rand(3) === 0 ? 'delivered' : 'item' };
+}
+
+export const allRows = (r: SearchResult): ResultRow[] => [
+  ...r.groups.exact,
+  ...r.groups.substitute,
+  ...r.groups.used,
+  ...r.apart,
+];
+
+/**
+ * What the ranking compares before a tie-break, of one row: two rows with one key tie. The group is
+ * not in it, since the headline is the first row of any group. On the delivered basis two rows with
+ * one delivered total tie whatever their item prices.
+ */
+export const tieKeyOn =
+  (basis: PriceBasis) =>
+  (row: ResultRow): string => {
+    const { apart, price, delivered, availability, trustTier } = row;
+    const total = basis === 'delivered' && availability !== 'out' && delivered !== null;
+    const amounts = [price?.currency, total ? null : price?.amountMinor, delivered?.amountMinor];
+    return JSON.stringify([
+      apart,
+      ...amounts,
+      availability,
+      trustTier,
+      row.condition === 'unknown',
+    ]);
+  };
+
+/** Whether two rows of the result tie. */
+export function hasTie(result: SearchResult): boolean {
+  const keys = allRows(result).map(tieKeyOn(result.basis));
+  return new Set(keys).size !== keys.length;
 }
