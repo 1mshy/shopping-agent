@@ -28,7 +28,10 @@ describe('what a search sends out as its query', () => {
   afterEach(() => w.dispose());
 
   /** Runs one search with every arm on; what each arm was sent. */
-  async function sent(request: StartRequest, models: SearchServiceDeps['models'] = {}) {
+  async function sent(
+    request: Omit<StartRequest, 'origin'>,
+    models: SearchServiceDeps['models'] = {},
+  ) {
     w = new World();
     w.catalogLeads([]);
     const shops: string[] = [];
@@ -43,7 +46,7 @@ describe('what a search sends out as its query', () => {
         },
       },
     });
-    const started = svc.start(request);
+    const started = svc.start({ ...request, origin: 'user' });
     if (!started.ok) throw new Error(`not started: ${started.code}`);
     await w.finish(started.searchRunId);
     return {
@@ -103,7 +106,7 @@ describe('what a search sends out as its query', () => {
     w = new World();
     w.reads.set(url, [{ read: { title: 'Acme: re:Zero vol.II' } }]);
     const svc = w.build();
-    const started = svc.start({ input: url });
+    const started = svc.start({ input: url, origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const title = 'Acme: re:Zero vol.II';

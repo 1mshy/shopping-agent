@@ -73,6 +73,12 @@ describe('a price tie', () => {
     ]);
   });
 
+  it('goes by the host before the link', () => {
+    const a = listing(25_900, { host: 'a.example', link: 'https://a.example/p' });
+    const b = listing(25_900, { host: 'b.example', link: 'http://b.example/p' });
+    expect(rank([b, a]).headline?.listingId).toBe(a.listingId);
+  });
+
   it('at one host goes to the first link', () => {
     const at = (path: string) =>
       listing(25_900, { host: 'a.example', storeId: 7, link: `https://a.example/${path}` });

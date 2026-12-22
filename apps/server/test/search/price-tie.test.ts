@@ -15,7 +15,7 @@ describe('two offers at one price', () => {
     w.webAnswers.set('Acme ZX100', { outcome: { hits: hits(ENGINE, first, second) } });
     w.reads.set(first, [{ read }]);
     w.reads.set(second, [{ delayMs: 5 * SEC, read }]);
-    const started = w.build().start({ input: 'Acme ZX100' });
+    const started = w.build().start({ input: 'Acme ZX100', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const result = w.run(started.searchRunId)?.result as {

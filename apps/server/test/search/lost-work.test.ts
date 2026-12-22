@@ -71,7 +71,7 @@ describe('a model step that gave no answer', () => {
     // The page states the asked MPN, and its title names a part: tiers 1-2 leave it unknown.
     w.reads.set(B, [{ read: { title: 'Case for Acme ZX100', identifiers: IDS, sticker: 900 } }]);
     const svc = w.build({ ...extra, models });
-    const started = svc.start({ input: 'Acme ZX100' });
+    const started = svc.start({ input: 'Acme ZX100', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await during(started.searchRunId);
     await w.finish(started.searchRunId);
@@ -221,7 +221,7 @@ describe('a store read whose request gave no page', () => {
       const none = { detail, methods: [], candidates: [] };
       return { kind: 'failed', reason: 'fetch_failed', fetch: answer, ...none };
     };
-    const started = w.build({ readListing }).start({ input: 'Widget Pro' });
+    const started = w.build({ readListing }).start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const id = started.searchRunId;
