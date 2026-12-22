@@ -69,6 +69,8 @@ describe('one reply with many calls', () => {
           targetPrice: { amountMinor: 5_000, currency: 'CAD' },
           dropBasisPoints: null,
           restock: false,
+          // Names whose lookup has not run: they follow no listing yet.
+          listingIds: [],
         },
       })),
     );

@@ -605,6 +605,10 @@ describe('proposals (S4)', () => {
 
   describe('claimed with the clock ahead, which was then set back', () => {
     const HOUR = 3_600_000;
+    /** The process that claimed them is gone: a new one opens the same database. */
+    const restart = () => {
+      store = createChatStore({ db: chat.db, now: chat.world.clock.now });
+    };
     /** Claimed a while after it was made, so that its claim is dated by the clock. */
     const taken = (n: number) => {
       const id = add(n);
@@ -613,7 +617,7 @@ describe('proposals (S4)', () => {
       return id;
     };
 
-    it('are interrupted for every call but finish, so that none is stuck', () => {
+    it('are interrupted for every call after a restart, so that none is stuck', () => {
       const calls: ((id: number) => unknown)[] = [
         (id) => store.proposal(A, id)?.state,
         (id) => store.proposalsOf(A, talk)?.find((p) => p.id === id)?.state,
@@ -624,6 +628,7 @@ describe('proposals (S4)', () => {
         const id = taken(i + 1);
         const { claimedAt } = row(id) ?? {};
         later(-HOUR);
+        restart();
         expect(call(id), String(i)).toBe('interrupted');
         expect(row(id)).toMatchObject({ state: 'interrupted', claimedAt, decidedAt: claimedAt });
         // For good: neither the clock put right again nor a late finish undoes it.
@@ -637,7 +642,73 @@ describe('proposals (S4)', () => {
     it('do not keep their conversation once the process that claimed them is gone', () => {
       taken(1);
       later(-HOUR);
+      expect(store.deleteConversation(A, talk)).toBe('applying');
+      restart();
       expect(store.deleteConversation(A, talk)).toBe('deleted');
+    });
+
+    /** Every call but finish that looks at a proposal, by the state it answers. */
+    const looks = (id: number) => [
+      store.proposal(A, id)?.state,
+      store.proposalsOf(A, talk)?.find((p) => p.id === id)?.state,
+      (store.claim(A, id) as { state?: string }).state,
+      store.dismiss(A, id),
+      store.deleteConversation(A, talk),
+    ];
+    const APPLYING = Array.from({ length: 5 }, () => 'applying');
+
+    it('6a: are being applied for every call while this process holds the claim', () => {
+      const id = add(1);
+      later(-HOUR);
+      expect(store.claim(A, id)).toEqual(claimed(1));
+      const before = everything();
+      expect(looks(id)).toEqual(APPLYING);
+      expect(everything()).toBe(before);
+      expect(store.finish(A, id, DONE)).toBe('applied');
+      expect(row(id)).toMatchObject({ state: 'applied', outcome: { watchId: 7 } });
+      expect(store.deleteConversation(A, talk)).toBe('deleted');
+    });
+
+    it('6b: are not held by a process that did not claim them', () => {
+      const id = add(1);
+      later(-HOUR);
+      store.claim(A, id);
+      restart();
+      expect(store.deleteConversation(A, talk)).toBe('deleted');
+    });
+
+    it('are held through a finish that found the database busy, and let go by a release', () => {
+      const id = add(1);
+      later(-HOUR);
+      store.claim(A, id);
+      locked(() => expect(() => store.finish(A, id, DONE)).toThrow(RunStoreBusyError));
+      expect(looks(id)).toEqual(APPLYING);
+      store.release(id);
+      expect(store.proposal(A, id)?.state).toBe('interrupted');
+    });
+
+    it('are not held by a claim that was refused', () => {
+      const id = add(1);
+      later(-HOUR);
+      const first = store;
+      first.claim(A, id);
+      restart();
+      const second = store;
+      later(HOUR);
+      expect(second.claim(A, id)).toEqual(not('applying'));
+      later(-HOUR);
+      expect(second.proposal(A, id)?.state).toBe('interrupted');
+    });
+
+    it('6c: held or not, are interrupted 2 minutes after the claim by the clock', () => {
+      const id = add(1);
+      later(-HOUR);
+      store.claim(A, id);
+      later(HOUR + APPLYING_MS);
+      expect(store.proposal(A, id)?.state).toBe('applying');
+      later(1);
+      expect(store.proposal(A, id)?.state).toBe('interrupted');
+      expect(store.finish(A, id, DONE)).toBe('interrupted');
     });
 
     it('are still being applied up to 2 minutes back, and finish records the outcome', () => {
@@ -658,7 +729,7 @@ describe('proposals (S4)', () => {
       expect(row(id)).toMatchObject({ state: 'applied', outcome: { watchId: 7 } });
     });
 
-    it('lose the outcome to a read in between, when made before the clock was set back', () => {
+    it('keep the outcome though read in between, when made before the clock was set back', () => {
       const [read, unread] = [add(1), add(2)];
       later(-HOUR);
       for (const id of [read, unread]) {
@@ -668,9 +739,9 @@ describe('proposals (S4)', () => {
       }
       expect(store.finish(A, unread, DONE)).toBe('applied');
       expect(row(unread)?.outcome).toMatchObject({ watchId: 7 });
-      expect(store.proposal(A, read)?.state).toBe('interrupted');
-      expect(store.finish(A, read, DONE)).toBe('interrupted');
-      expect(row(read)).toMatchObject({ state: 'interrupted', outcome: null });
+      expect(store.proposal(A, read)?.state).toBe('applying');
+      expect(store.finish(A, read, DONE)).toBe('applied');
+      expect(row(read)?.outcome).toMatchObject({ watchId: 7 });
     });
   });
 

@@ -56,7 +56,7 @@ export function updateWatch(deps: ToolDeps) {
             : watch.rules.targetPrice;
       return propose(
         deps,
-        { kind: 'update_watch', profileId, watchId, paused, targetPrice, before: heldBy(watch) },
+        { kind: 'update_watch', profileId, watchId, paused, targetPrice, before: heldBy(before) },
         {
           watch_id: watchId,
           status: paused === null ? watch.status : paused ? 'paused' : 'active',

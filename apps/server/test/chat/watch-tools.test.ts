@@ -260,7 +260,8 @@ describe('update_watch', () => {
 
   it('proposes a pause, a resume, a target and its clearing, and changes nothing', async () => {
     const id = await watched();
-    setListing(chat.listing(urlOf('shop')).id, { currency: 'CAD' });
+    const listing = chat.listing(urlOf('shop')).id;
+    setListing(listing, { currency: 'CAD' });
     const before = JSON.stringify(chat.watchRows());
     const write = vi.spyOn(chat.watches, 'update');
     const answers = [
@@ -281,7 +282,8 @@ describe('update_watch', () => {
         { status: 'active', target_price: null, drop_basis_points: 500 },
       ].map((w) => ({ watch_id: id, restock_alert: false, ...w })),
     );
-    const held = { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false };
+    const rules = { targetPrice: null, dropBasisPoints: 500, restock: false };
+    const held = { paused: false, ...rules, listingIds: [listing] };
     const base = { kind: 'update_watch', profileId: A, watchId: id, before: held };
     const price = { amountMinor: 80_000, currency: 'CAD' };
     expect(chat.proposals.all).toEqual([
