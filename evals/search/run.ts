@@ -2,12 +2,12 @@
 // search set one at a time, records each as a JSON line, then grades the records. A person starts
 // it; no test and no CI job does. It contacts stores, the Shopify Catalog, the search engines and,
 // unless --rules-only, the model provider. README.md in this folder says how to run it.
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MATCHER_VERSION } from '@agentic-dasher/core';
+import { commitOf } from './lib/commit.ts';
 import {
   appendEntry,
   checkSetup,
@@ -39,17 +39,6 @@ import { keyFrom } from './lib/secret.ts';
 import { loadSearchSet } from './lib/set.ts';
 
 const usd = (nanos: number) => `USD ${(nanos / 1e9).toFixed(6)}`;
-
-function commit(): string | null {
-  try {
-    const git = (...args: string[]) =>
-      execFileSync('git', args, { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
-    const head = git('rev-parse', 'HEAD');
-    return git('status', '--porcelain') === '' ? head : `${head}-dirty`;
-  } catch {
-    return null;
-  }
-}
 
 const manifestOf = (options: Options, head: string | null): Manifest =>
   Manifest.parse({
@@ -94,7 +83,7 @@ async function main(): Promise<void> {
     return;
   }
   if (process.env.CI) throw new UsageError('a live run is never part of CI');
-  const head = commit();
+  const head = commitOf();
   refuse(treeProblem(head, options.allowDirty));
   // The guard at write time looks for the key whenever the environment has one, model or not.
   const key = keyFrom(process.env);
@@ -196,7 +185,7 @@ async function main(): Promise<void> {
         live.close();
       }
     }
-    console.info(writeReport(dir, { key, samples: options.samples }).text);
+    console.info(writeReport(dir, { key, samples: options.samples, commit: head }).text);
   } finally {
     rmSync(lock, { force: true });
   }

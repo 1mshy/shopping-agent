@@ -5,6 +5,7 @@
 //   [--identity-sample <n|all>] [--price-sample <n|all>]
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { commitOf } from './lib/commit.ts';
 import { OUT_DIR, writeReport } from './lib/files.ts';
 import { parseSamples, UsageError } from './lib/options.ts';
 import { keyFrom } from './lib/secret.ts';
@@ -28,6 +29,7 @@ try {
   const { text, refused } = writeReport(join(OUT_DIR, runId), {
     labels: values.labels ?? null,
     key: keyFrom(process.env),
+    commit: commitOf(),
     samples: parseSamples(values['identity-sample'], values['price-sample']),
   });
   console.info(text);

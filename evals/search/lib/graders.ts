@@ -3,11 +3,13 @@
 // is 0. What each one means, and on which rows, is in evals/gold/sets/search-v1/README.md.
 import { ADAPTER_GRACE_MS } from '@agentic-dasher/agent';
 import { requestRuleViolations } from '@agentic-dasher/llm';
-import { CoverageRecord } from '@agentic-dasher/shared';
+import { CoverageRecord, HIT_DROP_REASONS } from '@agentic-dasher/shared';
 import { trancoDomain } from '../../../apps/server/src/directory/trust.ts';
+import { pageKey } from './page.ts';
 import {
   type Entries,
   headlineOf,
+  pageOf,
   type SearchRecord,
   type ShownRow,
   shownRows,
@@ -309,13 +311,16 @@ export function priceAge(records: readonly SearchRecord[]): { figure: Figure; ch
 
 // Repeat agreement ------------------------------------------------------------------------------
 
-/** What a trial's headline says: the listing's page and its price, or null for none. */
-function headlineKey(r: SearchRecord): string | null {
-  const h = headlineOf(r);
-  if (h === null) return null;
-  const url = urlOf(r, h.listingId) ?? `unknown listing of ${r.key}`;
-  return `${url} ${h.price.amountMinor} ${h.price.currency}`;
-}
+/** What a trial's headline says: its link, as `page` reads it, and its price; null for none. */
+const headlineKey =
+  (page: (link: string) => string) =>
+  (r: SearchRecord): string | null => {
+    const h = headlineOf(r);
+    if (h === null) return null;
+    const link = urlOf(r, h.listingId);
+    const url = link === null ? `unknown listing of ${r.key}` : page(link);
+    return `${url} ${h.price.amountMinor} ${h.price.currency}`;
+  };
 
 export function repeatAgreement(
   records: readonly SearchRecord[],
@@ -341,9 +346,15 @@ export function repeatAgreement(
   };
   return [
     {
-      ...agreement('repeat_headline_agreement', 'headline', headlineKey),
+      ...agreement('repeat_headline_agreement', 'headline', headlineKey(pageKey)),
       target: '>= 0.95',
     },
+    // Beside the gate, so what folding the links adds to it can be seen.
+    agreement(
+      'repeat_headline_agreement[links as stored]',
+      'headline',
+      headlineKey((link) => link),
+    ),
     agreement(
       'repeat_exact_stores_agreement',
       'exact store',
@@ -601,6 +612,26 @@ function coverageStates(records: readonly SearchRecord[]): Record<string, number
   );
 }
 
+// Listings one link holds ---------------------------------------------------------------------------
+
+/**
+ * Listings of one pair whose links differ in nothing but their query, as `/products/x` and
+ * `/products/x?variant=11` do. They may be one item: the record does not say which variant a plain
+ * page was read as, so the page key cannot fold them. Descriptive, no gate.
+ */
+function sharedLinks(records: readonly SearchRecord[]) {
+  const listings = new Set(
+    records.flatMap((r) => shownRows(r).map((row) => `${r.queryId} ${pageKey(pageOf(r, row))}`)),
+  );
+  const links = tally([...listings].map((key) => key.split('?')[0] ?? key));
+  const shared = Object.values(links).filter((n) => n > 1);
+  return {
+    links: shared.length,
+    listings: shared.reduce((a, b) => a + b, 0),
+    ofListings: listings.size,
+  };
+}
+
 // Everything ------------------------------------------------------------------------------------
 
 /** Throws when one trial of a pair is there twice: every figure would count it twice. */
@@ -650,8 +681,19 @@ export function grade(
           return typeof cost === 'number' ? 'known' : cost;
         }),
       ),
+      searchesWithWebSearchOn: engines.length,
       searchesWithAnEngineNotAsked: engines.filter((e) => e.some((s) => !s.attempted)).length,
       searchesWithNoEngineAnswering: engines.filter((e) => e.every((s) => !s.completed)).length,
+      // Both of a listing's counts are at 0 when no page an engine named got past the filter.
+      searchesWithNoListingFromWebSearch: engines.filter((e) =>
+        e.every((s) => s.verified + s.foundUnverified === 0),
+      ).length,
+      webSearchHitsDropped: Object.fromEntries(
+        HIT_DROP_REASONS.map((reason) => [
+          reason,
+          engines.flat().reduce((t, s) => t + (s.droppedHits?.[reason] ?? 0), 0),
+        ]),
+      ),
       storeRequests: records.reduce((t, r) => t + r.requests.store, 0),
       shownRowsByDecider: tally(
         records.flatMap((r) =>
@@ -665,6 +707,7 @@ export function grade(
         }),
       ),
       sourceStates: coverageStates(records),
+      listingsDifferingOnlyInTheirQuery: sharedLinks(records),
     },
     figures: [
       ...unless(speed(records, unrecordable), cancelledRun, cacheKept),

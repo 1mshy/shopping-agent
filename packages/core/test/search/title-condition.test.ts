@@ -5,7 +5,7 @@ import { TITLE_CONDITIONS, titleConditionOf } from '../../src/index.ts';
 import { TITLE_CONDITION_PHRASES } from '../../src/matching/vocabulary.ts';
 
 const NAME = 'Acme X100';
-const read = (title: string, asked = NAME) => titleConditionOf(title, asked);
+const read = (title: string) => titleConditionOf(title);
 
 describe('titleConditionOf: the words (T1, T2)', () => {
   it('reads every phrase of every class, in any case, with a hyphen or a space', () => {
@@ -20,7 +20,7 @@ describe('titleConditionOf: the words (T1, T2)', () => {
         }
       }
     }
-    expect(n).toBe(3 * 20);
+    expect(n).toBe(3 * 69);
   });
 
   it('never reads new', () => {
@@ -41,6 +41,8 @@ describe('titleConditionOf: the words (T1, T2)', () => {
     ]) {
       expect(read(`${title} ${NAME}`), title).toBeNull();
     }
+    // The English word, not "usagé" without its accent.
+    expect(read('Low Water Usage Acme')).toBeNull();
     expect(read('Openboxes Acme')).toBeNull();
     expect(read('Reopen Box Acme')).toBeNull();
   });
@@ -50,6 +52,74 @@ describe('titleConditionOf: the words (T1, T2)', () => {
     expect(read('Acme ｕｓｅｄ')).toBe('used');
     expect(read('Acme Open\u2011Box')).toBe('open_box');
     expect(read('Acme Open\u00a0 Box')).toBe('open_box');
+  });
+
+  it('takes every dash inside a phrase, and only a hyphen or a minus after a negation or prefix', () => {
+    for (const hyphen of ['-', '\u2010', '\u2011', '\u2212']) {
+      expect(read(`Acme Open${hyphen}Box`), hyphen).toBe('open_box');
+      for (const before of ['un', 're', 'not', 'be']) {
+        expect(read(`Acme ${before}${hyphen}used`), before + hyphen).toBeNull();
+      }
+    }
+    // Figure dash, en dash, em dash, horizontal bar: punctuation there, not a join.
+    for (const dash of ['\u2012', '\u2013', '\u2014', '\u2015']) {
+      expect(read(`Acme Open${dash}Box`), dash).toBe('open_box');
+      for (const before of ['un', 're', 'not', 'be']) {
+        expect(read(`Acme ${before}${dash}used`), before + dash).toBe('used');
+      }
+    }
+    expect(read('New? No\u2014Refurbished')).toBe('refurbished');
+    expect(read('Warranty: Non\u2014used')).toBe('used');
+    expect(read('Bosch RE\u2013Used Drill')).toBe('used');
+    expect(read('Pre\u2014Owned Acme')).toBe('used');
+    expect(read('Acme Non\u2014Working')).toBe('for_parts');
+  });
+
+  it('reads through characters that show nothing, and an apostrophe of either kind', () => {
+    for (const none of ['\u00ad', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff']) {
+      expect(read(`Acme refur${none}bished`), none).toBe('refurbished');
+    }
+    // An emoji's variation selector stands between it and the word.
+    expect(read('\u267b\ufe0fRefurbished Acme')).toBe('refurbished');
+    for (const quote of ["'", '\u2018', '\u2019']) {
+      expect(read(`Acme d${quote}occasion`), quote).toBe('used');
+    }
+  });
+
+  it('and takes one that shows nothing for a space too, whichever reading has a word', () => {
+    expect(read('Sony WH-1000XM5\u200bRefurbished')).toBe('refurbished');
+    expect(read('Used\u200cGood')).toBe('used');
+    expect(read('Refurbished\u00adGrade A')).toBe('refurbished');
+    expect(read('Pre-Owned\u200b128GB')).toBe('used');
+    expect(read('Refur\u00adbished iPhone')).toBe('refurbished');
+    expect(read('Open\u200bBox Acme')).toBe('open_box');
+    expect(read('Acme not\u200brefurbished')).toBeNull();
+    // Both readings have one: the usual order decides.
+    expect(read('Refur\u00adbished Acme\u200bused')).toBe('used');
+  });
+
+  it('takes a mark or a footnote number for no part of the word it follows', () => {
+    for (const mark of ['\u2122', '\u2120', '\u00ae', '\u00b9', '\u00b2', '\u2074', '\u2460']) {
+      expect(read(`Acme (Certified Refurbished${mark})`), mark).toBe('refurbished');
+      expect(read(`Acme Refurbished${mark}`), mark).toBe('refurbished');
+      expect(read(`Renewed${mark} Acme`), mark).toBe('refurbished');
+      // It joins nothing, so it cannot make a phrase or a denial.
+      expect(read(`Acme Open${mark}Box`), mark).toBeNull();
+      expect(read(`Acme No${mark} Used`), mark).toBe('used');
+    }
+    expect(read('ＵＳＥＤ Acme')).toBe('used');
+    expect(read('Acme ２nd hand')).toBe('used');
+  });
+
+  it('folds the dotted capital I, composed or not', () => {
+    expect(read('REFURB\u0130SHED Acme')).toBe('refurbished');
+    expect(read('REFURBI\u0307SHED Acme')).toBe('refurbished');
+  });
+
+  it('takes a combining mark for a part of the word it is on', () => {
+    // No composed letter exists for these, so the mark is still there after folding.
+    expect(read('Acme used\u0301')).toBeNull();
+    expect(read('Acme q\u0301used')).toBeNull();
   });
 
   it('wants the words of a phrase side by side', () => {
@@ -75,7 +145,13 @@ describe('titleConditionOf: the words (T1, T2)', () => {
   });
 
   it('reads the German words with an adjective ending, and no compound of them', () => {
-    const words = { generalüberholt: 'refurbished', gebraucht: 'used', defekt: 'for_parts' };
+    const words = {
+      generalüberholt: 'refurbished',
+      generalueberholt: 'refurbished',
+      wiederaufbereitet: 'refurbished',
+      gebraucht: 'used',
+      defekt: 'for_parts',
+    };
     for (const [word, c] of Object.entries(words)) {
       for (const ending of ['', 'e', 'er', 'es', 'en', 'em']) {
         expect(read(`${word}${ending} Acme`), word + ending).toBe(c);
@@ -133,45 +209,14 @@ describe('titleConditionOf: negation (T4)', () => {
     expect(read('Acme not working')).toBe('for_parts');
     expect(read('Acme not for parts')).toBeNull();
     expect(read('Acme not not working')).toBeNull();
+    // The longer phrase is read whole, so its negation reaches the word inside it.
+    expect(read('Acme not factory reconditioned')).toBeNull();
+    expect(read('Acme not for spares or repair')).toBeNull();
   });
 
   it('negates the one word, not the title', () => {
     expect(read('Acme not used, refurbished')).toBe('refurbished');
     expect(read('Acme used, not refurbished')).toBe('used');
-  });
-});
-
-describe('titleConditionOf: what was asked (T5)', () => {
-  it('does not read a word the asked text has, in any case, hyphen or space', () => {
-    expect(read('Refurbished Acme X100', 'refurbished acme x100')).toBeNull();
-    expect(read('Acme X100 Open-Box', 'OPEN BOX acme')).toBeNull();
-  });
-
-  it('still reads another word of the same class, and of another class', () => {
-    expect(read('Refurbished Acme X100 (renewed)', 'refurbished acme')).toBe('refurbished');
-    expect(read('Used, refurbished Acme X100', 'refurbished acme')).toBe('used');
-    expect(read('Used, refurbished Acme X100', 'used acme')).toBe('refurbished');
-  });
-
-  it('takes any spelling or ending of the phrase in the asked text as that phrase', () => {
-    for (const forms of [
-      ['open box', 'open-box', 'openbox'],
-      ['pre owned', 'pre-owned', 'preowned'],
-      ['second hand', 'second-hand', 'secondhand'],
-      ['gebraucht', 'gebrauchte', 'gebrauchtes'],
-    ]) {
-      for (const asked of forms) {
-        for (const title of forms) expect(read(`Acme ${title}`, `${asked} acme`)).toBeNull();
-      }
-    }
-  });
-
-  it('takes only a word the asked text affirms', () => {
-    expect(read('Refurbished Acme', 'not refurbished acme')).toBe('refurbished');
-    expect(read('Acme B-Ware', 'acme keine b-ware')).toBe('open_box');
-    expect(read('Used Acme', 'unused acme')).toBe('used');
-    expect(read('Used Acme', 'acme that can be used indoors')).toBe('used');
-    expect(read('Refurbished Acme', 'acme refurbished, not refurbished by a shop')).toBeNull();
   });
 });
 
@@ -209,14 +254,22 @@ describe('titleConditionOf: cost', () => {
       'é',
       '<',
       '𝐮',
+      '\u200b',
+      'not\u200b',
+      'open\u00ad',
+      '\u2122',
+      '\u00b9',
+      '\u2014',
+      'not\u2014',
+      'scratch ',
+      'spares or ',
+      'İ',
     ]) {
       const title = `${fill(s)}; refurbished`;
       const t0 = Date.now();
-      expect(titleConditionOf(title, NAME), s).toBe('refurbished');
+      expect(titleConditionOf(title), s).toBe('refurbished');
       took[s] = Date.now() - t0;
     }
-    const asked = fill('used ');
-    expect(titleConditionOf('Used Acme', asked)).toBeNull();
     // Tens of milliseconds each here; the bound leaves room for a loaded CI machine, and any
     // quadratic scan of 1 MB is far beyond it.
     expect(Math.max(...Object.values(took)), JSON.stringify(took)).toBeLessThan(1_000);

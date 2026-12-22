@@ -114,6 +114,8 @@ export function shownRow(row: ResultRow, listing: StoredListing | undefined) {
     title: quotedText('title', listing?.title ?? null),
     price: shownPrice(row.price),
     condition: row.condition,
+    // The class of condition word in a title of it, beside what its page states.
+    title_condition: row.titleCondition ?? null,
     availability: row.availability ?? 'unknown',
     trust: row.trustTier,
     match: row.relation,
@@ -132,6 +134,7 @@ function shownRanked(
   const { headline, noHeadline, groups, apart } = stored.result;
   const all = [groups.exact, groups.substitute, groups.used, apart];
   const top = headline && listings.get(headline.listingId);
+  const topRow = rowsOf(stored.result).find((r) => r.listingId === headline?.listingId);
   const shown = all.map((rows) =>
     rows.slice(0, ROWS_PER_GROUP).map((r) => shownRow(r, listings.get(r.listingId))),
   );
@@ -152,6 +155,7 @@ function shownRanked(
               title: quotedText('title', top?.title ?? null),
               price: shownPrice(headline.price),
               condition: headline.condition ?? 'unknown',
+              title_condition: topRow?.titleCondition ?? null,
               availability: headline.availability,
               qualified_stores: headline.qualifiedStores,
               meaning: 'lowest verified price among the offers checked',

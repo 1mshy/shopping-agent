@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 import {
   APART_REASONS,
   type PriceBasis,
-  type RankListing,
   type ResultRow,
   rankResult,
   type SearchResult,

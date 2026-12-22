@@ -108,6 +108,8 @@ export interface Spec {
   readonly rows?: readonly ShownRow[];
   /** The listing id of the headline row; null for none. Default: the first row in a group. */
   readonly headline?: number | null;
+  /** The page of a listing id, where it is not `https://<host>/p/<id>`. */
+  readonly urls?: Readonly<Record<number, string>>;
   readonly over?: Record<string, unknown>;
 }
 
@@ -162,7 +164,7 @@ export function record(spec: Spec = {}): SearchRecord {
     listings: rows.map((r) => ({
       listingId: r.listingId,
       observationId: r.listingId,
-      url: `https://${r.host}/p/${r.listingId}`,
+      url: spec.urls?.[r.listingId] ?? `https://${r.host}/p/${r.listingId}`,
       title: `Example ${r.listingId}`,
       currency: r.price?.currency ?? 'unknown',
       readMethod: 'jsonld',
