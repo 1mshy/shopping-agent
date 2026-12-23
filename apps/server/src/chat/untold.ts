@@ -6,13 +6,17 @@
 // Which ids a text or a record makes nameable is asked of the check itself (`knownIds`). An id that is
 // in no message sent is in no list, though the check would accept it: the list brings nothing back.
 //
-// What a search made of an offer is said only as the search the id was named from had it, as the
-// screen shows it. Its newest search may have looked for another product: told that the XM4 it had
-// rightly named was "another model", because a later search for the XM5 found the same page, a model
-// would take a true answer back.
+// What a search made of an offer (its match, why it was set apart) is said only with the id of that
+// search, and only where that id stands in what is sent. A reply's pin names the search, and that need
+// not be the one the reply was written from: a listing that no tool of its run showed and no earlier
+// reply named is pinned to the newest search that holds it, which may have looked for another product.
+// Told only that the XM4 it had rightly named was "another model", because a search for the XM5 found
+// the same page, a model would take a true answer back. What the title states is read from the listing
+// alone, whatever was looked for, and is said without a search.
 //
-// The list is made anew for each run and widens nothing. It holds no price, no time and no count. A
-// watch is in no list: its id is of no one shop.
+// The list is made anew for each run and widens nothing. It holds no price, no time and no count. No
+// watch and no proposal is in it, though on screen a watch's id shows the shop of the first listing it
+// tracks, where it tracks one, and a proposal's card can show a shop.
 import type { Carried } from './carried-fit.ts';
 import { type HeadlinePin, headlinePin, type ListingPin } from './pins.ts';
 import { knownIds, partsOf } from './reply.ts';
@@ -26,7 +30,7 @@ import { type Fields, unusual } from './unusual.ts';
 export const UNTOLD_MAX_BYTES = 4 * 1024;
 
 const SAYS =
-  'Note from code: these ids stand above, and no record says at which shop they are. Beside one may stand what is out of the ordinary: condition, page_gone and, by the search it was named from, title_condition, match, set_apart_because.';
+  'Note from code: these ids stand above, and no record says at which shop they are. Beside one may stand what is out of the ordinary: condition, title_condition, page_gone, match, set_apart_because. The last two are what the search whose id is given with them (by_search or search_id) made of it; another search may have looked for another product.';
 const NOT_ALL = 'There are more of which nothing is said here.';
 
 /** The list's words for these messages, sent with these calls; null where every id's shop is told. */
@@ -132,24 +136,32 @@ export function untoldBy(
     firsts.set(id, own ? { ...headlinePin(id, result), condition: top?.condition ?? 'new' } : null);
   }
   /**
-   * Its shop, and what is out of the ordinary: of its page as stored now, and by that search, the
-   * condition the search read included where it is known.
+   * Its shop, and what is out of the ordinary: of its page as stored now, and of what a search made of
+   * it (`made`), the condition the search read included where it is known.
    */
-  function offerOf(id: number, judged: Judged, condition?: Condition): Fields | null {
+  function offerOf(id: number, made: Fields, condition?: Condition): Fields | null {
     const listing = listings.get(id);
     return listing == null
       ? null
       : {
           store: quotedText('store', listing.host),
-          ...unusual({ condition }, { condition: listing.condition, ...madeOf(judged) }),
+          ...unusual({ condition }, { condition: listing.condition, ...made }),
           // As its row is now, so not `_then`.
           ...(listing.gone ? { page_gone: true } : {}),
         };
   }
-  function entryOf({ kind, id }: Named, pinned: (listingId: number) => Judged): Fields | null {
+  /** `searches`: the ids of those that stand in what is sent. */
+  function entryOf(
+    { kind, id }: Named,
+    pinned: (listingId: number) => Judged,
+    searches: ReadonlySet<number>,
+  ): Fields | null {
     if (kind === 'listing') {
-      const its = offerOf(id, pinned(id));
-      return its && { listing_id: id, ...its };
+      const pin = pinned(id);
+      const inSight = pin !== null && searches.has(pin.searchId);
+      const its = offerOf(id, inSight ? madeOf(pin) : { title_condition: pin?.titleCondition });
+      const judged = its !== null && ('match' in its || 'set_apart_because' in its);
+      return its && { listing_id: id, ...its, ...(judged ? { by_search: pin?.searchId } : {}) };
     }
     const first = firsts.get(id);
     if (first == null) return null;
@@ -158,13 +170,15 @@ export function untoldBy(
     const headline =
       offer === null
         ? { none_because: noneBecause }
-        : offerOf(offer.listingId, offer.judged, condition);
+        : offerOf(offer.listingId, madeOf(offer.judged), condition);
     return headline && { search_id: id, headline };
   }
 
   return (messages, calls) => {
     const told = toldIn(messages, calls);
-    const named = inView(messages, calls).filter((one) => !told(one));
+    const view = inView(messages, calls);
+    const searches = new Set(view.flatMap(({ kind, id }) => (kind === 'search' ? [id] : [])));
+    const named = view.filter((one) => !told(one));
     for (const { kind, id } of named) if (kind === 'search') readFirst(id);
     readListings(
       named.flatMap(({ kind, id }) =>
@@ -174,7 +188,7 @@ export function untoldBy(
     const pinned = pinnedIn(messages);
     const all = named
       .reverse()
-      .map((one) => entryOf(one, pinned))
+      .map((one) => entryOf(one, pinned, searches))
       .filter((one) => one !== null);
     // At the bound the ones named longest ago go.
     for (let n = all.length; n > 0; n--) {
