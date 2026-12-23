@@ -18,8 +18,8 @@ describe('the chat prompt', () => {
 
   it('has its text pinned to its version', () => {
     expect([CHAT_PROMPT.version, promptDigest(CHAT_PROMPT)]).toEqual([
-      'chat-2',
-      '64bb840975d8e1dd9fe84a934a10901bdf67b66d39c4ce9b62f29929d3921021',
+      'chat-3',
+      '9f95c8671a1134770c8aed60cc9312a987c4640dda855124cca78b7dbda9233c',
     ]);
   });
 
@@ -35,8 +35,11 @@ describe('the chat prompt', () => {
       .split('\n')
       .filter((l) => l.includes('kept') || l.includes('keeps'));
     expect(more).toEqual([]);
-    expect(kept).toMatch(/most earlier answers were given, as of then/);
-    expect(kept).toMatch(/For a watch or stock as it is now, call a tool again\.$/);
+    expect(kept).toMatch(/what tools gave you for most earlier answers, as of then/);
+    // It leaves room to put a wrong answer right, and does not say that an answer was right.
+    expect(kept).toMatch(/keep what it shows, correct what it contradicts\./);
+    expect(kept).not.toMatch(/never take/);
+    expect(kept).toMatch(/For a watch or stock now, call a tool again\.$/);
     // Its way out where a search offers no placeholder for its name (apps/server chat/slots.ts).
     expect(CHAT_PROMPT.system).toContain('only as {asked:12}, or as asked_for says.');
   });

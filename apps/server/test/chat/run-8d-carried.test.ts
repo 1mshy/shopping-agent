@@ -23,7 +23,8 @@ import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
 const NOTE =
-  'given to your answer below, which was right by it. A _then field may have changed since: for now, call list_watches or get_listing. Prices and times are left out: name a price by its id.';
+  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: for now, call list_watches or get_listing.';
+const CUT = 'there are more: do not call these all';
 /** A figure a watch had: that there was one, and not which. */
 const LEFT = 'set, left out here';
 const AMOUNT = 'in CAD, amount left out here';
@@ -102,10 +103,11 @@ describe('a later turn is given the calls of the earlier ones', () => {
           headline: { listing_id: first.headline.listing_id, qualified_stores: 2 },
           listings: first.exact.rows.map((r: Record<string, unknown>) => ({
             ...{ listing_id: r.listing_id, store: r.store, title: r.title },
-            ...{ condition: r.condition, title_condition: null, availability_then: 'in' },
+            ...{ condition: r.condition, availability_then: 'in' },
             ...{ trust: r.trust, match: 'exact', match_decided_by: r.match_decided_by },
-            ...{ section: r.section, set_apart_because: null },
+            ...{ section: r.section },
           })),
+          // Nothing was cut, and so nothing says it was.
           ...{ left_out: 0, asked_for: first.asked_for, counts: first.counts },
           what_this_is: NOTE,
         },
@@ -118,10 +120,35 @@ describe('a later turn is given the calls of the earlier ones', () => {
     ]);
     expect(first.exact.rows).toHaveLength(2);
     expect(typeof first.identity_checked_by_rules_only).toBe('boolean');
+    // Two fields that held nothing are not carried; what stands holds no word on the answer.
+    expect(first.exact.rows[0]).toMatchObject({ title_condition: null, set_apart_because: null });
+    expect(NOTE).not.toMatch(/right|correct|true|your answer/);
     // The answer stands after its calls, its placeholders unfilled.
     expect(messagesOf(2)[3]).toEqual({
       ...{ role: 'assistant', content: [{ type: 'text', text: 'Here: {headline:1}.' }] },
     });
+  });
+
+  it('of a listing why it was set apart, and a condition that is not known as not known', async () => {
+    shelf('Acme ZX100', ['shop']);
+    await t.ask(id, 'an Acme ZX100?', asks([search('Acme ZX100')]), says('That.'));
+    const [first] = t.results(1);
+    const [found] = first.exact.rows;
+    const why = { title_condition: 'for_parts', set_apart_because: 'outlier' };
+    const rows = [
+      { ...found, condition: null },
+      { ...found, ...why },
+    ];
+    const step = schema.runStep;
+    const where = eq(step.toolName, 'search_products');
+    const row = t.db.orm.select().from(step).where(where).get();
+    const content = JSON.stringify({ ...first, exact: { ...first.exact, rows } });
+    const payload = { ...(row?.payload as object), content } as never;
+    t.db.orm.update(step).set({ payload }).where(where).run();
+    await t.ask(id, 'and?', says('Ok.'));
+    const { listings } = carried(2)[0]?.result ?? {};
+    expect(listings).toMatchObject([{ condition: null }, why]);
+    expect(listings[0]).not.toHaveProperty('title_condition');
   });
 
   it('a listing and a watch list; not a change that was proposed, nor a call that was refused', async () => {
@@ -289,7 +316,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
       /active|paused/,
     );
     expect(JSON.stringify(t.requests[2]?.system)).toContain(
-      'For a watch or stock as it is now, call a tool again.',
+      'For a watch or stock now, call a tool again.',
     );
     // Asked again the tool says what is so, and the turn after that is given both as of then.
     expect(t.results(3)[0].watches[0].status).toBe('paused');
@@ -483,14 +510,51 @@ describe('code says beside the new message that a watch has changed since it was
     expect(await asked('and?')).toEqual(['and?']);
   });
 
-  it('not when the list was read before the newest 20 messages', async () => {
+  it('also when the list was read before the newest 20 messages, whose words may repeat it', async () => {
     const [watch = 0] = watched(1);
-    await t.ask(id, 'what do I watch?', list, says('That.'));
+    await t.ask(id, 'what do I watch?', list, says('That is {watch:1}.'));
     for (let i = 0; i < 9; i++) await t.ask(id, 'and?', says('Ok.'));
     t.watches.update(A, watch, { paused: true });
     // The answer to it is the twentieth from the end, and after one more turn it is not.
     expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+    await t.ask(id, 'so?', says('{watch:1} is paused.'));
+    t.watches.update(A, watch, { restock: true });
+    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+    // The list is not carried any more, and what was said after it is.
+    expect(carried(0)).toEqual([]);
+    expect(JSON.stringify(messagesOf(0))).toContain('{watch:1} is paused.');
+  });
+
+  it('not once the payload of that list was trimmed', async () => {
+    const [watch = 0] = watched(1);
+    await t.ask(id, 'what do I watch?', list, says('That.'));
+    const now = () => t.world.clock.ms + PAYLOAD_RETENTION_MS + 60_000;
+    expect((await trimPayloads({ db: t.db, now })).trimmedSteps).toBeGreaterThan(0);
+    t.watches.update(A, watch, { paused: true });
     expect(await asked('and?')).toEqual(['and?']);
+  });
+
+  it('for a deleted watch that the list had left out, which leaves fewer than it counted', async () => {
+    const all = watched(27);
+    await t.ask(id, 'what do I watch?', list, says('Those.'));
+    const [told] = t.results(1);
+    const shown = told.watches.map((w: { watch_id: number }) => w.watch_id);
+    const [out = 0] = all.filter((w) => !shown.includes(w));
+    expect([told.left_out, shown.includes(out)]).toEqual([2, false]);
+    t.watches.archive(A, out);
+    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+  });
+
+  it('also where the money is short and what the list gave does not go along', async () => {
+    const [watch = 0] = watched(8);
+    await t.ask(id, 'what do I watch?', list, says('Those.'));
+    t.watches.update(A, watch, { paused: true });
+    const nanos = 1_150_000_000;
+    const dear = { inputNanosPerMTok: nanos, outputNanosPerMTok: 5 * nanos };
+    const standard = { ...PRICES.standard, ...dear, cacheWriteNanosPerMTok: 1.25 * nanos };
+    t.prices = { ...PRICES, standard };
+    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+    expect([carried(0), roles(0)]).toEqual([[], ['user', 'assistant', 'user']]);
   });
 
   it('not where no list was read, nor in another conversation', async () => {
@@ -655,7 +719,7 @@ describe('what is left out: the oldest calls first, a call never without its res
       shelf(query, ['shop', 'mart', 'depot']);
       await t.ask(id, query, asks([search(query)]), says(`Of ${query}.`));
     }
-    const nanos = 1_000_000_000;
+    const nanos = 1_060_000_000;
     const standard = {
       ...PRICES.standard,
       inputNanosPerMTok: nanos,
@@ -683,10 +747,10 @@ describe('what is left out: the oldest calls first, a call never without its res
   });
 
   it.each([
-    [0.8, 3],
-    [0.9, 2],
-    [1, 1],
-    [1.15, 0],
+    [0.9, 3],
+    [0.96, 2],
+    [1.06, 1],
+    [1.2, 0],
   ])(
     'the calls of one answer at a time: at a price of %f those of %i answers',
     async (share, left) => {
@@ -707,7 +771,7 @@ describe('what is left out: the oldest calls first, a call never without its res
     },
   );
 
-  it('one answer alone never carries more than the limit, so the newest is never lost to it', async () => {
+  it('sixteen calls of one answer go along where every title is too long to be kept', async () => {
     const shops = Array.from({ length: 12 }, (_, i) => `shop-${'s'.repeat(30)}-${i}`);
     const wide = 'é'.repeat(190);
     for (const query of ['Acme Aurora', 'Acme Borealis', 'Acme Corona']) {
@@ -731,6 +795,8 @@ describe('what is left out: the oldest calls first, a call never without its res
     expect(Buffer.byteLength(JSON.stringify(calls))).toBeLessThanOrEqual(CARRIED_MAX_BYTES);
     // Rows were left out to fit, and the result says how many; then a long title, not its listing.
     expect(kept[0]?.result).toMatchObject({ listings: [], left_out: 12 });
+    // With no row there is no list to call all.
+    expect(kept[0]?.result).not.toHaveProperty('list_is_cut');
     expect(kept.slice(4).map((c) => c.result.listing_id)).toEqual(looks.map((_, i) => i + 1));
     expect(kept.slice(4).some((c) => 'title' in c.result)).toBe(false);
   });
@@ -746,10 +812,12 @@ describe('what is left out: the oldest calls first, a call never without its res
     const ids = (list: { watch_id: number }[]) => list.map((w) => w.watch_id);
     expect(ids(kept.watches)).toEqual(ids(first.watches).slice(0, CARRIED_ROWS));
     expect(kept.left_out).toBe(27 - CARRIED_ROWS);
+    expect(kept.list_is_cut).toBe(CUT);
   });
 
   it('counts the watches of a listing that its tool had left out', async () => {
     const listing = await t.found();
+    const watch = await priced(listing);
     await t.ask(id, 'that one?', asks([['get_listing', { listing_id: listing }]]), says('That.'));
     const step = schema.runStep;
     const row = t.db.orm.select().from(step).where(eq(step.toolName, 'get_listing')).get();
@@ -761,7 +829,9 @@ describe('what is left out: the oldest calls first, a call never without its res
       .where(eq(step.toolName, 'get_listing'))
       .run();
     await t.ask(id, 'and?', says('Ok.'));
-    expect(carried(2)[0]?.result).toMatchObject({ watches: [], watches_left_out: 3 });
+    expect(carried(2)[0]?.result).toMatchObject({
+      ...{ watches: [{ watch_id: watch }], watches_left_out: 3, list_is_cut: CUT },
+    });
   });
 
   it('one result alone is cut to 3 KiB, and says how many rows went', async () => {
@@ -774,6 +844,24 @@ describe('what is left out: the oldest calls first, a call never without its res
     expect(kept.listings.length).toBeGreaterThan(0);
     expect(kept.listings.length + kept.left_out).toBe(8);
     expect(kept.left_out).toBeGreaterThan(0);
+    expect(kept.list_is_cut).toBe(CUT);
+  });
+
+  it.each([
+    [15, 8],
+    [30, 7],
+    [60, 6],
+    [90, 6],
+    [120, 5],
+  ])('of eight shops with titles of %i characters %i go along', async (length, rows) => {
+    const shops = Array.from({ length: 8 }, (_, i) => `shop-${i}`);
+    shelf('Acme Thing', shops, `Acme Thing ${'word '.repeat(40)}`.slice(0, length));
+    await t.ask(id, 'Acme Thing', asks([search('Acme Thing')]), says('Found.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    const kept = carried(2)[0]?.result;
+    expect([kept.listings.length, kept.left_out, kept.list_is_cut]).toEqual([
+      ...[rows, 8 - rows, rows === 8 ? undefined : CUT],
+    ]);
   });
 
   it('a search is carried with eight rows at most, in the order code ranked them', async () => {

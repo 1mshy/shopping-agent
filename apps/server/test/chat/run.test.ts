@@ -101,7 +101,7 @@ describe('an answered message', () => {
     });
     expect(t.store.messages(A, id)?.at(-1)).toMatchObject({ runId: run?.id });
     const [step] = t.db.orm.select().from(schema.runStep).all();
-    expect(step).toMatchObject({ role: 'chat', promptVersion: 'chat-2', requestModel: 'scripted' });
+    expect(step).toMatchObject({ role: 'chat', promptVersion: 'chat-3', requestModel: 'scripted' });
     expect(t.breaker.told).toEqual(['success']);
   });
 

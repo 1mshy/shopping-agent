@@ -322,7 +322,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const carried = carriedBy(db, newest, (searchId) =>
       searchHandles(search.get(searchId), userMessages),
     );
-    const changed = watchesNote(db, newest, () => services.watches.list(profileId));
+    const changed = watchesNote(db, messages, () => services.watches.list(profileId));
     const given = await affordableTranscript(call, messages, head, carried, changed);
     const kept = given.flatMap((m) => (m.role === 'tool_result' ? [m] : []));
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));

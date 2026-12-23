@@ -5,31 +5,41 @@
 //   {qualified:12}  stores with an offer that qualified for its headline
 //   {found:12}      listings in its result, those set apart too
 //
-// The model wrote the query, so it is shown only when each word in it is a word the person typed in
-// this conversation, and it holds no currency or percent sign and no brace. Otherwise nothing of it
-// is shown, since a part of it would name another search ("Acme Aurora" of "Acme Aurora Plus"), and
-// `{asked:12}` is refused as an id no tool gave. A word is a run with no white space, less the
-// quotes, brackets and closing punctuation at its ends and a closing 's; two are the same after
-// compatibility forms are undone, in lower case. Any other mark is part of the word, so "-900",
-// ".900" and "900+" are not "900".
+// The model wrote the query, and the view shows it as what was searched, which is true whoever chose
+// its words. Its numbers are not the model's to choose: what the reply check would refuse as a number
+// in plain text is shown only when it is a word the person typed in this conversation, and the query
+// holds no currency or percent sign and no brace. Otherwise nothing of it is shown, since a part of it
+// would name another search ("Acme" of "Acme ZX200"), and `{asked:12}` is refused as an id no tool
+// gave. A word is a run with no white space, less the quotes, brackets and closing punctuation at its
+// ends and a closing 's; two are the same after compatibility forms are undone, in lower case. Whether
+// it bears a number is asked before that too, which makes letters of "Ⅸ". Any other mark is part of
+// the word, so "-900", ".900" and "900+" are not "900". Beside a number, what would change it must
+// have been typed as well: a mark alone ("- 900"), a word with a sign on that side ("kettle- 900"),
+// a word of the check's lists of scales, currencies and minus ("900 万"), and beside one with no letter
+// in it a word of a short Latin list or a currency's code ("900 k", "minus 900", "CAD 900").
 //
-// What this cannot see: words the person did type and the model put into the query ("Acme ZX100
-// under 900"), and typed words in another order.
+// What this cannot see: a number the person did type and the model put into the query ("Acme ZX100
+// under 900"), a word beside one that is on none of those lists ("900 plus", "900 pounds"), a number in
+// the words of a language other than English, and typed words in another order.
 import type { SearchRunView } from '../search/types.ts';
-import { bearsSign } from './reply.ts';
+import { bearsNumber, bearsSign, changesBareNumber, changesNumber, seen } from './reply.ts';
 import { readableRows } from './stored.ts';
+
+/** What a reply calls a search whose name it may not show: true whoever chose the words. */
+export const NO_NAME = '"my search", or what kind of product it was for, with no number';
 
 const QUOTE = /^[\p{Pi}\p{Pf}"']$/u;
 const OPENING = /^[\p{Ps}¿¡]$/u;
 const CLOSING = /^[\p{Pe}.,;:!?。、]$/u;
 const DIGIT = /^\p{N}$/u;
+const MARKS = /^[^\p{L}\p{N}]+$/u;
 
 /**
  * The words of a text. A quote right after a digit can be the mark of inches or feet, so `units`
  * keeps it.
  */
 function wordsOf(text: string, units: boolean): string[] {
-  const runs = text.normalize('NFKC').toLowerCase().match(/\S+/g) ?? [];
+  const runs = text.normalize('NFKC').match(/\S+/g) ?? [];
   return runs.map((run) => {
     const chars = [...run];
     const at = (i: number) => chars[i] ?? '';
@@ -41,9 +51,31 @@ function wordsOf(text: string, units: boolean): string[] {
     return chars
       .slice(from, to)
       .join('')
-      .replace(/(?<=.)['’]s$/u, '');
+      .replace(/(?<=.)['’]s$/iu, '');
   });
 }
+
+/**
+ * The words of a text, each with whether it bears a number as it was written or as it is read. One that
+ * does is told by its `key` from the word that only folding makes of it: "x" of "Ⅹ", "102" of "10²".
+ * It is `bare` with no letter beside its digits: "900" and "nine", not "ZX100".
+ */
+const numberedWords = (text: string, units: boolean) =>
+  (text.match(/\S+/g) ?? []).flatMap((run) => {
+    const words = wordsOf(run, units);
+    const numbered = bearsNumber(run) || words.some(bearsNumber);
+    const folded = (run.match(/[\p{Nl}\p{No}]/gu) ?? []).join('');
+    return words.map((word) => {
+      const lower = word.toLowerCase();
+      const key = numbered ? `${lower}\0${folded}` : lower;
+      return {
+        word,
+        numbered,
+        bare: numbered && !(/\p{N}/u.test(word) && /\p{L}/u.test(word)),
+        key,
+      };
+    });
+  });
 
 /** The search's query, when it may be shown to the person who typed these messages; else null. */
 export function askedOf(
@@ -52,8 +84,26 @@ export function askedOf(
 ): string | null {
   const query = view?.input ?? null;
   if (query === null || query.trim() === '' || bearsSign(query)) return null;
-  const typed = new Set(messages.flatMap((m) => [...wordsOf(m, true), ...wordsOf(m, false)]));
-  return wordsOf(query, true).every((word) => typed.has(word)) ? query : null;
+  // Unseen characters can stand in a word and part or join two: each text is read with and without.
+  const both = (text: string) => [text, seen(text)];
+  const typed = new Set(
+    messages
+      .flatMap(both)
+      .flatMap((m) => [...numberedWords(m, true), ...numberedWords(m, false)])
+      .map((w) => w.key),
+  );
+  const mayStand = (words: ReturnType<typeof numberedWords>) =>
+    words.every(({ word, numbered, key }, i) => {
+      if (typed.has(key)) return true;
+      const beside = (side: 'before' | 'after') => {
+        const number = words[side === 'before' ? i + 1 : i - 1];
+        if (!number?.numbered) return false;
+        if (number.bare && changesBareNumber(word, side)) return true;
+        return MARKS.test(word) || changesNumber(word, side);
+      };
+      return !numbered && !beside('before') && !beside('after');
+    });
+  return both(query).every((q) => mayStand(numberedWords(q, true))) ? query : null;
 }
 
 export interface SearchCounts {
@@ -86,7 +136,7 @@ export function searchHandles(view: SearchRunView | null, messages: readonly str
   return {
     asked_for:
       askedOf(view, messages) === null
-        ? 'no placeholder for this search: say "the one you named"'
+        ? `no placeholder for this search: say ${NO_NAME}`
         : `{asked:${id}} is the only way to name what this search looked for`,
     ...(countsOf(view) === null
       ? {}

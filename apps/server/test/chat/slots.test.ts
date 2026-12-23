@@ -1,5 +1,6 @@
 // P2-8d: what the placeholders of a search show: `{asked:ID}` its query, and its three counts.
 import { describe, expect, it } from 'vitest';
+import { replyFault } from '../../src/chat/reply.ts';
 import { askedOf, countsOf, searchHandles } from '../../src/chat/slots.ts';
 import type { SearchRunView } from '../../src/search/types.ts';
 
@@ -10,6 +11,7 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme ZX100', 'Find me an Acme ZX100.'],
     ['Acme ZX100', 'the ACME zx100, please'],
     ['Acme ZX100 case', "My Acme ZX100's case broke"],
+    ['Acme ZX100 case', "MY ACME ZX100'S CASE"],
     ['Acme Sound 7 Pro', 'Best price for an “Acme Sound 7 Pro”?'],
     ['Acme ZX100', 'Acme ＺＸ１００'],
     ['two-pack Aurora', 'a two-pack of the Aurora'],
@@ -27,17 +29,32 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 27 monitor', 'an Acme 27" monitor'],
     ['Acme Aurora C++', 'Acme Aurora C++'],
     ['Black & Decker', 'a black & decker'],
+    ['Acme ZX100', '¿ZX100 de Acme?'],
+    ['Acme ZX100', '¡ZX100!'],
+    ['Acme ZX100', 'Acme ZX100。'],
+    ['Acme ZX100', 'Acme ZX100、'],
+    // Words with no number are the model's to choose: the view says that they are what was searched.
+    ['burr grinder', 'a gift for someone who loves coffee?'],
+    ['Acme Aurora kettle', 'something like that but cheaper'],
+    ['Apple iPhone 15 Pro', 'best price for an iphone 15 pro?'],
+    ['noise-cancelling headphones', 'noise cancelling headphones?'],
+    ['Acme Aurora Plus', 'Acme Aurora'],
+    ['salt & pepper mill', 'a mill'],
+    ['running shoe - blue', 'running shoes'],
+    ['Acme ZX100 verified genuine', 'an Acme ZX100'],
+    // A number typed in another form of itself, or with what does not show.
+    ['Final Fantasy Ⅸ', 'the new final fantasy Ⅸ'],
+    ['Acme 10²', 'an Acme of 10²'],
+    ['Acme ZX100', 'an Acme ZX\u200B100'],
+    // What scales a number or names its currency, typed too, or beside no number.
+    ['Acme 900 万', 'Acme 900 万'],
+    ['Acme 万 kettle 900', 'Acme under 900'],
+    ['千元 Acme', 'an Acme'],
   ])('%s, when the person typed: %s %s', (query, ...typed) => {
     expect(asked(query, ...typed)).toBe(query);
   });
 
   it.each([
-    // A word nobody typed: a claim, another product, a correction.
-    ['Acme Aurora', 'anything'],
-    ['Acme Aurora', 'the Aurora'],
-    ['Acme Aurora Plus', 'Acme Aurora'],
-    ['Acme ZX100 verified genuine', 'an Acme ZX100'],
-    ['Acme 九百元', 'an Acme'],
     // A sign, a point or a unit against a number, which nobody typed so.
     ['Acme -900', 'Acme under 900'],
     ['Acme .900', 'Acme under 900'],
@@ -50,7 +67,9 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 6’', 'Acme with 6 feet'],
     ['Acme 900k', 'Acme under 900'],
     ['Acme - 900', 'Acme under 900'],
-    ['Acme CAD 900', 'Acme under 900'],
+    ['Acme 900 +', 'Acme under 900'],
+    ['Acme . 900', 'Acme under 900'],
+    ['Acme " 900', 'Acme under 900'],
     ['Acme .5', 'an Acme with 5 stars'],
     ['Acme 900', 'an Acme under $900'],
     // A digit nobody typed, or typed as another word.
@@ -65,6 +84,60 @@ describe('what a search looked for, as a reply may show it', () => {
     // A number word nobody typed.
     ['Acme Sound seven', 'Acme Sound 7'],
     ['two-pack Aurora', 'an Aurora'],
+    ['Acme sev\u200Ben', 'an Acme'],
+    // One that compatibility forms or a loose accent hide once they are undone.
+    ['Final Fantasy Ⅸ', 'a new final fantasy game'],
+    ['Final Fantasy Ⅸ', 'the new final fantasy ix'],
+    ['Acme Ⅹ', 'an Acme x'],
+    ['Acme 102', 'an Acme of 10²'],
+    ['Acme 10²', 'an Acme of 102'],
+    ['Acme ㈨', 'an Acme'],
+    ['Acme 〹', 'an Acme'],
+    ['Acme ni\u0301ne', 'an Acme'],
+    ['Acme ni\uFEFFne', 'an Acme'],
+    // This half-width mark is a loose one only once folded.
+    ['Acme ni\uFF9Ene', 'an Acme'],
+    ['Acme ni\uFEFFne', 'ni ne'],
+    // A word of the reply check's lists beside a typed number: it scales it, signs it or names a currency.
+    ['Acme 900 万', 'Acme under 900'],
+    ['Acme 900 만 원', 'Acme under 900'],
+    ['Acme 900 (万)', 'Acme under 900'],
+    ['Acme 900 ล้าน', 'Acme under 900'],
+    ['Acme ni\uFEFFne ล้าน', 'nine of Acme'],
+    ['Acme 900 元', 'Acme under 900'],
+    ['Acme 900 万円です', 'Acme under 900'],
+    ['Acme 900 배', 'Acme under 900'],
+    ['Acme 负 900', 'Acme under 900'],
+    ['Acme マイナス 900', 'Acme under 900'],
+    // One of the Latin list beside a bare number, and an ISO code on either side.
+    ['Acme 900 k', 'Acme under 900'],
+    ['Acme 900 grand', 'Acme under 900'],
+    ['Acme 900 bn', 'Acme under 900'],
+    ['Acme 900 mille', 'Acme under 900'],
+    ['Acme 900 Lakh', 'Acme under 900'],
+    ['Acme minus 900', 'Acme under 900'],
+    ['Acme Minus nine', 'Acme under nine'],
+    ['Acme 900 percent off', 'Acme under 900'],
+    ['Acme 900 pct', 'Acme under 900'],
+    ['Acme 900 dollars', 'Acme under 900'],
+    ['Acme 900 Euros', 'Acme under 900'],
+    ['Acme 900 euro', 'Acme under 900'],
+    ['Acme 900 bucks', 'Acme under 900'],
+    ['Acme 900 (yen).', 'Acme under 900'],
+    ['Acme CAD 900', 'Acme under 900'],
+    ['Acme 900 CAD', 'Acme under 900'],
+    ['Acme 900 cad', 'Acme under 900'],
+    ['Acme ＵＳＤ 900', 'Acme under 900'],
+    ['Acme US\u200BD 900', 'Acme under 900'],
+    // A code that is a word too in capitals, one that is a brand or a unit too on its other side.
+    ['Acme TRY 900', 'Acme under 900'],
+    ['Acme 900 CUP', 'Acme under 900'],
+    ['Acme 900 INR', 'Acme under 900'],
+    ['Acme 900 aed', 'Acme under 900'],
+    ['Acme KGS 900', 'Acme under 900'],
+    // A sign at the end of a word before a number, or at the start of one after it.
+    ['Acme kettle- 900', 'Acme kettle under 900'],
+    ['Acme 900 +kettle', 'Acme kettle under 900'],
     // A sign or a brace, typed or not.
     ['Acme ZX100 $499', 'an Acme ZX100 $499'],
     ['Acme ZX100 499€', 'an Acme ZX100 499€'],
@@ -75,6 +148,68 @@ describe('what a search looked for, as a reply may show it', () => {
     [' ', 'x'],
   ])('nothing of %s, when the person typed: %s', (query, ...typed) => {
     expect(asked(query, ...typed)).toBeNull();
+  });
+
+  // Names whose number the person typed, with a word beside it that they did not, and that is like one
+  // of the list or a currency code (P2-8d-f1; the whole set was measured there).
+  it.each([
+    ['PlayStation 5 console', 'the new playstation 5'],
+    ['iPhone 15 Plus', 'iphone 15, the big one'],
+    ['One Plus 12 phone', 'oneplus 12'],
+    ['Kindle 11 PEN', 'kindle 11'],
+    ['Olympus PEN 7 camera', 'olympus 7'],
+    ['AMD 7600 processor', 'ryzen 7600'],
+    ['NAD 3020 amplifier', '3020 amplifier'],
+    ['ASICS GEL 1130', 'asics 1130'],
+    ['Samsung INR 18650 battery', 'samsung 18650 battery'],
+    ['Nike Dunk CNY 2024', 'nike dunk chinese new year 2024'],
+    ['12 AWG wire', 'a 12 gauge wire'],
+    ['AWG 12 wire', 'a 12 gauge wire'],
+    ['20 KGS dumbbell', 'a 20 kilo dumbbell'],
+    ['Pokemon 151 ETB', 'pokemon 151 box'],
+    ['Cuisinart 12 cup food processor', 'cuisinart 12 food processor'],
+    ['Shark Matrix 2 mop', 'shark robot 2 for wet floors'],
+    ['Top 10 board game', '10 board game'],
+    ['USB-C 2 m cable', 'a 2 metre usb cable'],
+    ['35 mm film camera', 'a 35 film camera'],
+    ['20 pound dumbbell', 'a 20 lb dumbbell'],
+    ['6 mil nitrile gloves', 'nitrile gloves 6 thick'],
+    ['Kodak colour negative 400 film', 'kodak 400 film'],
+    ['14 K gold ring', 'a 14 carat gold ring'],
+    ['Moen 90 BN faucet', 'moen 90 faucet, nickel'],
+    ['Dodge 2019 Grand Caravan floor mats', 'floor mats for a 2019 caravan'],
+    ['Giannis 34 Bucks jersey', 'giannis 34 jersey'],
+    ['Euro 2024 football shirt', '2024 football championship shirt'],
+    ['Adidas 2024 Euro match ball', '2024 match ball adidas'],
+    // A model's number is no amount.
+    ['Samsung S24 k', 'samsung s24'],
+    ['CAD S24', 's24'],
+  ])('%s, when the person typed: %s', (query, typed) => {
+    expect(asked(query, typed)).toBe(query);
+  });
+
+  it('nothing that the reply check refuses as a figure in plain text, unless it was typed', () => {
+    const none = new Set<number>();
+    const known = {
+      ...{ listing: none, search: none, watch: none, proposal: none, asked: none, counted: none },
+    };
+    const all = Array.from({ length: 0x110000 }, (_, i) => i).filter(
+      (i) => i < 0xd800 || i > 0xdfff,
+    );
+    const numbers = all.map((i) => String.fromCodePoint(i)).filter((c) => /\p{N}/u.test(c));
+    expect(numbers.length).toBeGreaterThan(1_900);
+    const wide = (w: string) =>
+      w.replace(/[a-z]/g, (c) => String.fromCodePoint(c.charCodeAt(0) + 0xfee0));
+    const words = ['nine', 'half', 'fifteen', 'dozens'].flatMap((w) => [
+      ...[w, w.toUpperCase(), wide(w), `(${w})`, `_${w}_`],
+      ...['\u0301', '\u20DD', '\u200B', '\u00AD', '\uFEFF', '\u2060', '\u2800', '\u000B', '\r'].map(
+        (c) => w.slice(0, 2) + c + w.slice(2),
+      ),
+    ]);
+    const figures = [...numbers, ...numbers.map((c) => `x${c}`), ...words, 'ﬁve', 'ﬁfteen'];
+    expect(figures.filter((f) => replyFault(`Acme ${f}`, known) === null)).toEqual([]);
+    expect(figures.filter((f) => asked(`Acme ${f}`, 'an Acme, x') !== null)).toEqual([]);
+    expect(figures.filter((f) => asked(`Acme ${f}`, `an Acme ${f}`) === null)).toEqual([]);
   });
 
   it('nothing of a search that is gone, or holds no query', () => {
@@ -88,11 +223,15 @@ describe('what a search looked for, as a reply may show it', () => {
     expect(performance.now() - from).toBeLessThan(2_000);
   });
 
-  it('states what it cannot see: a figure the person did type, and the order of the words', () => {
+  it('states what it cannot see: a typed figure, words beside one, other languages, the order', () => {
     expect(asked('Acme ZX100 under 900', 'an Acme ZX100 under 900 dollars')).toBe(
       'Acme ZX100 under 900',
     );
     expect(asked('Acme 7 Sound', 'Acme Sound 7')).toBe('Acme 7 Sound');
+    for (const beside of ['900 plus', '900 mil', '900 pounds', 'INR 900', 'about CAD or 900']) {
+      expect(asked(`Acme ${beside}`, 'Acme under 900')).toBe(`Acme ${beside}`);
+    }
+    expect(asked('Acme 九百元', 'an Acme')).toBe('Acme 九百元');
   });
 });
 
@@ -163,7 +302,8 @@ describe('the counts of a search', () => {
     const typed = ['an acme aurora'];
     expect(searchHandles(view(), typed)).toEqual({ asked_for: `{asked:12} ${only}`, counts });
     expect(searchHandles(view({ input: 'Acme 5' }), typed)).toEqual({
-      asked_for: 'no placeholder for this search: say "the one you named"',
+      asked_for:
+        'no placeholder for this search: say "my search", or what kind of product it was for, with no number',
       counts,
     });
     expect(searchHandles(view({ result: null }), typed)).toEqual({

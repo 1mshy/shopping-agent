@@ -30,8 +30,9 @@ export const CARRIED_MAX_BYTES = 16 * 1024;
 /** What the results of one answer share, so that with their calls they stay within that. */
 const ANSWER_RESULTS_MAX_BYTES = 12 * 1024;
 
+// It says what the record is and judges no answer: code checked the figures of one, not its words.
 const NOTE =
-  'given to your answer below, which was right by it. A _then field may have changed since: for now, call list_watches or get_listing. Prices and times are left out: name a price by its id.';
+  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: for now, call list_watches or get_listing.';
 /**
  * Whether a watch held this figure then, and never which: a price with no amount is none. Its currency
  * is said, or a model takes back that it named the right one (live, P2-8d).
@@ -68,6 +69,17 @@ const ROW = [
   ...['match', 'match_decided_by', 'section', 'set_apart_because'],
 ];
 
+/** A search's row, without the two fields that most rows hold no value in: more rows fit. */
+const rowOf = (row: Fields): Fields =>
+  Object.fromEntries(
+    Object.entries(pickThen(row, ROW)).filter(
+      ([n, v]) => v !== null || (n !== 'title_condition' && n !== 'set_apart_because'),
+    ),
+  );
+
+/** Said in a record whose list, if it has a row, is not all that was found or watched. */
+const CUT = 'there are more: do not call these all';
+
 /** A result with its rows still to be cut to fit. */
 interface Short {
   readonly rows: readonly Fields[];
@@ -82,7 +94,7 @@ const SHORT: Readonly<
     const { headline, search_id: id } = result;
     const groups = ['exact', 'substitute', 'used', 'set_apart'].map((g) => result[g]);
     const lists = groups.filter(isFields);
-    const rows = lists.flatMap((g) => listOf(g.rows)).map((r) => pickThen(r, ROW));
+    const rows = lists.flatMap((g) => listOf(g.rows)).map(rowOf);
     const out = lists.reduce((n, g) => n + (Number(g.left_out) || 0), rows.length);
     return {
       rows,
@@ -147,7 +159,13 @@ const SHORT: Readonly<
  */
 function fitted(short: Short, max: number): string {
   for (let n = Math.min(short.rows.length, CARRIED_ROWS); ; n--) {
-    const value = { what_this_is: NOTE, ...short.with(short.rows.slice(0, n)) };
+    const fields = short.with(short.rows.slice(0, n));
+    const left = Number(fields.left_out ?? fields.watches_left_out) || 0;
+    const value = {
+      what_this_is: NOTE,
+      ...(left > 0 && n > 0 ? { list_is_cut: CUT } : {}),
+      ...fields,
+    };
     const text = JSON.stringify(value);
     if (Buffer.byteLength(text, 'utf8') <= max) return text;
     if (n === 0) return JSON.stringify({ ...value, title: undefined });
@@ -179,7 +197,11 @@ const answersOf = (messages: readonly StoredMessage[]) =>
   );
 
 /** The calls of read tools that the runs of these answers made. */
-function stepsOf(db: Database, answers: readonly { readonly runId: number }[]) {
+function stepsOf(
+  db: Database,
+  answers: readonly { readonly runId: number }[],
+  tools: readonly string[] = Object.keys(SHORT),
+) {
   const step = schema.runStep;
   return db.orm
     .select({ runId: step.runId, index: step.index, name: step.toolName, payload: step.payload })
@@ -191,7 +213,7 @@ function stepsOf(db: Database, answers: readonly { readonly runId: number }[]) {
           answers.map((a) => a.runId),
         ),
         eq(step.operationName, 'execute_tool'),
-        inArray(step.toolName, Object.keys(SHORT)),
+        inArray(step.toolName, tools),
       ),
     )
     .orderBy(asc(step.index))
@@ -203,8 +225,10 @@ const WATCHES_CHANGED =
 const SETTINGS = ['watch_id', 'status', 'target_price', 'drop_basis_points', 'restock_alert'];
 /**
  * What stands beside the person's new message when a watch is no longer as the newest watch list of
- * these answers said, or one is new or gone; else null. Told only in the record of that list, a model
- * went by its own last words and called a paused watch paused after it was not (live, P2-8d).
+ * the conversation said, or one is new or gone; else null. All its messages are asked, not only those
+ * that are sent: a later answer can repeat what a list said that is no longer among them. Told only in
+ * the record of that list, a model went by its own last words and called a paused watch paused after
+ * it was not (live, P2-8d).
  */
 export function watchesNote(
   db: Database,
@@ -212,10 +236,10 @@ export function watchesNote(
   watches: () => readonly WatchView[],
 ): string | null {
   const answers = answersOf(messages);
-  const steps = stepsOf(db, answers);
+  const steps = stepsOf(db, answers, ['list_watches']);
   const lists = answers.flatMap(({ runId }) =>
-    steps.flatMap(({ runId: of, name, payload }) => {
-      if (of !== runId || name !== 'list_watches' || !isFields(payload)) return [];
+    steps.flatMap(({ runId: of, payload }) => {
+      if (of !== runId || !isFields(payload)) return [];
       const list = payload.isError === false ? parsed(payload.content) : null;
       return list === null ? [] : [list];
     }),
