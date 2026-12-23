@@ -2,11 +2,13 @@
 // nothing against it (S§5.7). First the whole path (the harness's call, the adapters, the breaker
 // and the job over a scripted server), then sequences of slots through the job and the breaker.
 import { Run } from '@agentic-dasher/agent';
+import { NETWORK_PROBE_TIMEOUT_MS } from '@agentic-dasher/core';
 import { schema } from '@agentic-dasher/db';
 import { LLM_ENDPOINT_ROLES } from '@agentic-dasher/shared';
 import { asc, eq } from 'drizzle-orm';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { LLM_HEALTH_REQUEST_MS, llmHealthJob } from '../../src/llm/index.ts';
+import { createScheduler } from '../../src/scheduler/index.ts';
 import { createSecretBox } from '../../src/secrets/index.ts';
 import {
   claude,
@@ -166,6 +168,7 @@ describe('sequences of slots through the job and the breaker', () => {
     ['a key answered 401', 'K- K- Ko K- W- W-', 'down . . . . back'],
     ['a key answered 401, no search', 'K- K- W-', 'down . back'],
     ['a key answered 403', 'Go G- Go G- Ws', 'down . . . back'],
+    ['a refused model record in the outage', 'Go W- W-', 'down . back'],
     ['a model that is gone', 'Mo M- Mo M- Ws', 'down . . . back'],
     ['the same, repaired, no search', 'Mo M- M- W- W- W-', 'down . . . . .'],
     ['refused, calls failed too', 'R- R- Ro R- W- W-', '. down . . . back'],
@@ -273,7 +276,46 @@ describe('what the free request is answered after an outage with no failed call'
   }
 });
 
+describe('two endpoints on one server', () => {
+  it('have an outage each: what one has shown is no sign for the other', async () => {
+    r = rig();
+    // The judge is asked first. Only its calls had failed, and only the planner is reached again.
+    await r.service.create(localEndpoint({ role: 'judge', name: 'J' }), signal());
+    await r.service.create(localEndpoint({ name: 'P' }), signal());
+    const health = job();
+    const run = async (route: (q: Seen) => Reply) => {
+      r.route = route;
+      r.clock.advance(15 * MINUTE);
+      await health.handler(context());
+    };
+    const breaker = r.service.forRole('judge')?.breaker;
+    for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error');
+    for (const route of [unreachable, unreachable, error(503), error(503)]) await run(route);
+    const told = () => notices().map((n) => (n.text ?? '').slice(0, 28));
+    expect(told()).toEqual([
+      expect.stringMatching(/^The judge model "J" is down/),
+      expect.stringMatching(/^The planner model "P" is dow/),
+    ]);
+    // The free request succeeds: the planner is back at once, the judge a slot later.
+    await run(endpoints());
+    expect(told().slice(2)).toEqual([expect.stringMatching(/^The planner model "P" is bac/)]);
+    await run(endpoints());
+    expect(told().slice(3)).toEqual([expect.stringMatching(/^The judge model "J" is back/)]);
+  });
+});
+
 describe('a key', () => {
+  it('that does not decrypt behind an open breaker: the notice says the calls failed', async () => {
+    r = rig();
+    await r.service.create(localEndpoint(), signal());
+    const breaker = r.service.forRole('planner')?.breaker;
+    for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('auth');
+    const { db, clock, fetch } = r;
+    const other = createSecretBox(Buffer.alloc(32, 3));
+    await llmHealthJob({ db, secrets: other, now: clock.now, fetch }).handler(context());
+    expect(notices().map((n) => n.text)).toEqual([expect.stringMatching(/its last calls failed/)]);
+  });
+
   it('that decrypts again, and works, ends its own outage', async () => {
     r = rig();
     await r.service.create(claude(), signal());
@@ -315,22 +357,104 @@ describe('the free request while the breaker is open', () => {
     r.route = () => ({ hang: true });
   }
 
-  it('fits the run’s deadline with every role’s endpoint hanging', async () => {
+  it('is sent to every endpoint at once, and the notices come in a fixed order', async () => {
     await everyRoleDown();
-    const health = job(40);
-    // One enabled endpoint a role, one request each, one after another, each with its own limit.
-    expect(LLM_ENDPOINT_ROLES.length * LLM_HEALTH_REQUEST_MS).toBeLessThanOrEqual(
-      health.deadlineMs / 2,
-    );
     const before = r.fetch.seen.length;
-    const started = performance.now();
-    const detail = await health.handler(context());
-    expect(performance.now() - started).toBeGreaterThanOrEqual(LLM_ENDPOINT_ROLES.length * 35);
+    const running = job(200).handler(context());
+    // Every request is out before the first has ended.
+    await vi.waitFor(() =>
+      expect(r.fetch.seen.slice(before)).toHaveLength(LLM_ENDPOINT_ROLES.length),
+    );
+    expect(notices()).toHaveLength(0);
+    expect(await running).toMatchObject({ notices: LLM_ENDPOINT_ROLES.length });
     expect(r.fetch.seen.slice(before).map((s) => `${s.method} ${s.path}`)).toEqual(
       LLM_ENDPOINT_ROLES.map(() => 'GET /v1/models'),
     );
-    expect(detail).toMatchObject({ notices: LLM_ENDPOINT_ROLES.length });
+    expect(notices().map((n) => /^The (\w+) model/.exec(n.text ?? '')?.[1])).toEqual([
+      ...LLM_ENDPOINT_ROLES,
+    ]);
   });
+
+  for (const dns of ['at once', 'at its last probe'] as const) {
+    it(`fits the run’s deadline with every endpoint hanging and DNS answering ${dns}`, async () => {
+      await everyRoleDown();
+      const T = schema.llmEndpoint;
+      r.db.orm.update(T).set({ breakerOpenUntil: '2099-01-01T00:00:00.000Z' }).run();
+      vi.useFakeTimers({
+        now: Date.parse('2026-12-22T12:01:00.000Z'),
+        toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      });
+      let probes = 0;
+      const scheduler = createScheduler({
+        db: r.db,
+        // Five probes that never answer, and a sixth that does just inside its own limit.
+        probe: () => {
+          probes += 1;
+          if (dns === 'at once') return Promise.resolve(true);
+          return new Promise((resolve) => {
+            if (probes === 6) setTimeout(() => resolve(true), NETWORK_PROBE_TIMEOUT_MS - 1);
+          });
+        },
+      });
+      const health = llmHealthJob({
+        db: r.db,
+        secrets: r.secrets,
+        now: Date.now,
+        fetch: (_input, init) =>
+          new Promise((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      });
+      scheduler.register(health);
+      try {
+        scheduler.start();
+        await vi.advanceTimersByTimeAsync(health.deadlineMs + 1_000);
+        const [run] = r.db.orm.select().from(schema.jobRun).all();
+        const took = Date.parse(run?.endedAt ?? '') - Date.parse(run?.startedAt ?? '');
+        expect({ status: run?.status, told: notices().length, took }).toEqual({
+          status: 'completed',
+          told: LLM_ENDPOINT_ROLES.length,
+          // The gate's delays (68 s) and its six probes, then one request's limit for them all.
+          took: dns === 'at once' ? LLM_HEALTH_REQUEST_MS : 68_000 + 29_999 + LLM_HEALTH_REQUEST_MS,
+        });
+        expect(took).toBeLessThan(health.deadlineMs);
+      } finally {
+        const stopping = scheduler.stop();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await stopping;
+        vi.useRealTimers();
+      }
+    });
+  }
+
+  for (const how of ['switched off', 'deleted', 'moved to another model'] as const) {
+    it(`records nothing for an endpoint ${how} while it was asked`, async () => {
+      r = rig();
+      const { endpoint } = await r.service.create(localEndpoint(), signal());
+      await r.service.create(localEndpoint({ role: 'judge', name: 'Other' }), signal());
+      for (const role of ['planner', 'judge'] as const) {
+        const breaker = r.service.forRole(role)?.breaker;
+        for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error');
+      }
+      let asked = 0;
+      r.route = (q) => {
+        asked += 1;
+        if (asked === 1) {
+          if (how === 'switched off') r.service.disable(endpoint.id);
+          else if (how === 'deleted') r.service.remove(endpoint.id);
+          else {
+            const T = schema.llmEndpoint;
+            r.db.orm.update(T).set({ modelId: 'other' }).where(eq(T.id, endpoint.id)).run();
+          }
+        }
+        return endpoints()(q);
+      };
+      const detail = await job().handler(context());
+      expect(notices().map((n) => n.text)).toEqual([expect.stringMatching(/^The judge model/)]);
+      expect(detail).toMatchObject({ notices: 1 });
+      expect((detail as { down: number[] }).down).not.toContain(endpoint.id);
+    });
+  }
 
   it('does not change what the breaker said as the run began', async () => {
     r = rig();

@@ -26,17 +26,25 @@ import {
   MessagesAdapter,
   type ProbeFetch,
 } from '@agentic-dasher/llm';
-import { and, desc, eq, isNull, like } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, like } from 'drizzle-orm';
 import { recordEvent } from '../notify/record.ts';
 import type { JobDefinition } from '../scheduler/index.ts';
 import type { SecretBox } from '../secrets/index.ts';
 import { BREAKER_FAILURES } from './breaker.ts';
-import { capabilitiesOf, connectionKey, type Row, readKey, T } from './store.ts';
+import {
+  capabilitiesOf,
+  connectionKey,
+  type Row,
+  readKey,
+  rowById,
+  sameConnection,
+  T,
+} from './store.ts';
 
 export const LLM_HEALTH_JOB_NAME = 'llm-health';
 /**
- * Each endpoint's request. One endpoint at most is on for a role and they are asked in turn, so a
- * run in which every one hangs takes the number of roles times this, well inside its deadline.
+ * Each endpoint's request. They are all sent at once, so a run in which every one hangs takes this
+ * long after the DNS gate, whose own wait (at most about 98 s) counts against the run's deadline.
  */
 export const LLM_HEALTH_REQUEST_MS = 10_000;
 const MAX_MODELS_BYTES = 4 * 1024 * 1024;
@@ -149,18 +157,28 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
     deadlineMs: 2 * 60_000,
     networkGate: true,
     handler: async (context) => {
-      const rows = db.orm.select().from(T).where(isNull(T.disabledAt)).all();
+      const rows = db.orm.select().from(T).where(isNull(T.disabledAt)).orderBy(asc(T.id)).all();
       // A connection no longer read (moved, switched off, deleted) loses what is held of it.
       const read = new Set(rows.map(connectionKey));
       for (const m of [misses, outages]) for (const k of m.keys()) if (!read.has(k)) m.delete(k);
       const down: number[] = [];
       let notices = 0;
-      for (const row of rows) {
+      // The breakers as the run begins, and every request at once: one that hangs holds up the run by
+      // its own limit, not by one limit for each endpoint. Then judged and recorded in a fixed order.
+      const asked = await Promise.all(
+        rows.map(async (row) => {
+          const open = row.breakerOpenUntil !== null && Date.parse(row.breakerOpenUntil) > now();
+          const key = readKey(secrets, row);
+          const answer = key === 'unreadable' ? null : await ask(row, key, context.signal);
+          return { row, open, key, answer };
+        }),
+      );
+      for (const { row, open, key, answer } of asked) {
         if (context.signal.aborted) break;
-        const open = row.breakerOpenUntil !== null && Date.parse(row.breakerOpenUntil) > now();
-        const key = readKey(secrets, row);
-        const answer = key === 'unreadable' ? null : await ask(row, key, context.signal);
-        if (context.signal.aborted) break;
+        // Switched off, deleted or pointed elsewhere while it was asked: the answer is not about it.
+        const current = rowById(db, row.id);
+        if (current === undefined || current.disabledAt !== null) continue;
+        if (!sameConnection(current, row)) continue;
         let reason: Down | null = null;
         if (open) reason = 'breaker_open';
         else if (key === 'unreadable') reason = 'key_unreadable';
