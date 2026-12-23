@@ -16,7 +16,7 @@
 //
 // The list is made anew for each run and widens nothing. It holds no price, no time and no count. No
 // watch and no proposal is in it, though on screen a watch's id shows the shop of the first listing it
-// tracks, and a proposal's card shows a shop.
+// tracks, where it tracks one, and a proposal's card can show a shop.
 import type { Carried } from './carried-fit.ts';
 import { type HeadlinePin, headlinePin, type ListingPin } from './pins.ts';
 import { knownIds, partsOf } from './reply.ts';
