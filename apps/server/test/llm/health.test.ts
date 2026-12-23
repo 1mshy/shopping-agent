@@ -134,15 +134,18 @@ describe('the model health job (requirement 9)', () => {
     expect(events(r)).toHaveLength(3);
   });
 
-  it('counts an open breaker as down without sending anything', async () => {
+  it('counts an open breaker as down, and still asks for the free model record alone', async () => {
     r = rig();
     await r.service.create(localEndpoint(), signal());
     const breaker = r.service.forRole('planner')?.breaker;
     for (let i = 0; i < 3; i++) await breaker?.recordFailure('server_error');
     const before = r.fetch.seen.length;
     await check(r);
-    expect(r.fetch.seen.length).toBe(before);
+    expect(r.fetch.seen.slice(before).map((s) => `${s.method} ${s.path}`)).toEqual([
+      'GET /v1/models',
+    ]);
     expect(events(r)).toHaveLength(1);
+    expect(events(r)[0]?.text).toMatch(/is down: its last calls failed/);
   });
 
   it('counts a key that cannot be decrypted, or one the endpoint refuses, as down', async () => {

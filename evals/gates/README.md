@@ -15,7 +15,7 @@ request.
 ```bash
 node evals/gates/run.ts corpus
 node evals/gates/run.ts outage               # about nine minutes
-node evals/gates/run.ts outage --real-time   # about 80 minutes; the machine must stay awake
+node evals/gates/run.ts outage --real-time   # about 95 minutes; the machine must stay awake
 ```
 
 `--run <id>` names the run (an id is used once), and `--allow-dirty` lets a changed tree run; the
@@ -75,7 +75,7 @@ What it does not show:
   drill hands it that deadline less the offset. Nothing else is translated.
 - **Real hours.** The clock is the machine's plus an offset that the drill moves, and the scheduler
   is told to read it again, as after a laptop's sleep. The record states it. `--real-time` waits
-  instead (control and `refused`, five slots and one of recovery), after a jumped baseline.
+  instead (control and `refused`, five slots and two of recovery), after a jumped baseline.
 - **One notice per outage.** "Fires once" is read per endpoint: with a planner and a judge on one
   server, one outage gives two notices. The record holds both numbers.
 - **Who asked a closed port.** `jobs_ask_the_model_for_nothing_but_its_record` can only be read

@@ -103,8 +103,8 @@ async function corpus(options: Options): Promise<number> {
   return verdict === 'pass' ? 0 : 1;
 }
 
-/** Five health slots and one of recovery: about 81 minutes waited, after the jumped baseline. */
-const inRealTime = (plan: ArmPlan): ArmPlan => ({ ...plan, slots: 5, recoverySlots: 1 });
+/** Five health slots and two of recovery: about 96 minutes waited, after the jumped baseline. */
+const inRealTime = (plan: ArmPlan): ArmPlan => ({ ...plan, slots: 5, recoverySlots: 2 });
 
 async function outage(options: Options): Promise<number> {
   const startedAt = new Date().toISOString();
