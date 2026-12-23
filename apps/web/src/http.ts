@@ -10,6 +10,8 @@ export class ApiFailure extends Error {
   readonly fields: Readonly<Record<string, string>> | readonly string[] | undefined;
   /** Seconds from the Retry-After header of a 429, when given. */
   readonly retryAfterS: number | null;
+  /** The refusal's whole `error` object as sent, for a code that carries more; else null. */
+  readonly details: unknown;
 
   constructor(
     status: number,
@@ -17,12 +19,14 @@ export class ApiFailure extends Error {
     message: string,
     fields: ApiFailure['fields'],
     retryAfterS: number | null,
+    details: unknown = null,
   ) {
     super(message);
     this.status = status;
     this.code = code;
     this.fields = fields;
     this.retryAfterS = retryAfterS;
+    this.details = details;
   }
 }
 
@@ -71,6 +75,7 @@ export async function request<T>(method: Method, path: string, body?: unknown): 
     message,
     err?.fields as ApiFailure['fields'],
     Number.isFinite(retry) && retry > 0 ? retry : null,
+    err ?? null,
   );
   if (res.status === 401 && path !== '/auth/login') onSessionEnded();
   throw failure;

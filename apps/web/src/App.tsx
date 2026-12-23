@@ -1,8 +1,8 @@
 // The minimal Phase 1 UI (S§5.12): the gate (setup or sign-in), the locale and AI model steps,
-// then the app: search and a search's results board, watches, a watch's detail with history,
+// then the app: search and a search's results board, the chat, watches, a watch's detail with history,
 // alerts, settings and diagnostics. No router library: the view lives in `location.hash` so back and forward work.
 import type { AuthStatusResponse, SetupStatusResponse } from '@agentic-dasher/shared';
-import { type ReactNode, useCallback, useEffect, useState } from 'react';
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from 'react';
 import { describeFailure, request, setSessionEndedHandler } from './http.ts';
 import { stepFor } from './llm/endpoints.ts';
 import { t } from './strings.ts';
@@ -17,6 +17,23 @@ import { SearchView } from './views/search/SearchView.tsx';
 import { WatchDetailView } from './views/WatchDetail.tsx';
 import { WatchesView } from './views/Watches.tsx';
 
+/** The chat's code, fetched when its route is first opened. */
+const ChatView = lazy(() =>
+  import('./views/chat/ChatView.tsx').catch(() => ({ default: ChatNotLoaded })),
+);
+
+/** The chat's code did not arrive: an update may have replaced it, which only a reload mends. */
+function ChatNotLoaded() {
+  return (
+    <>
+      <Message kind="error" text={t.chat.loadFailed} />
+      <button type="button" onClick={() => window.location.reload()}>
+        {t.chat.reload}
+      </button>
+    </>
+  );
+}
+
 type Phase =
   | { kind: 'loading' }
   | { kind: 'unreachable'; message: string }
@@ -26,7 +43,8 @@ type Phase =
   | { kind: 'llm' }
   | { kind: 'app' };
 
-type View =
+export type View =
+  | { name: 'chat'; id: number | null }
   | { name: 'watches' }
   | { name: 'search' }
   | { name: 'search_run'; id: number }
@@ -36,7 +54,7 @@ type View =
   | { name: 'diagnostics' }
   | { name: 'market' };
 
-function viewFromHash(hash: string): View {
+export function viewFromHash(hash: string): View {
   const parts = hash.replace(/^#\/?/, '').split('/');
   switch (parts[0]) {
     case 'watch': {
@@ -49,6 +67,10 @@ function viewFromHash(hash: string): View {
         ? { name: 'search_run', id }
         : { name: 'search' };
     }
+    case 'chat': {
+      const id = Number(parts[1]);
+      return { name: 'chat', id: Number.isSafeInteger(id) && id > 0 ? id : null };
+    }
     case 'alerts':
     case 'settings':
     case 'diagnostics':
@@ -59,9 +81,10 @@ function viewFromHash(hash: string): View {
   }
 }
 
-function hashOf(view: View): string {
+export function hashOf(view: View): string {
   if (view.name === 'watch') return `#/watch/${view.id}`;
   if (view.name === 'search_run') return `#/search/${view.id}`;
+  if (view.name === 'chat' && view.id !== null) return `#/chat/${view.id}`;
   return `#/${view.name}`;
 }
 
@@ -162,6 +185,17 @@ export function App() {
             onMarketNotSet={() => go({ name: 'market' })}
           />
         );
+      case 'chat':
+        return (
+          <Suspense fallback={<p className="muted">{t.loading}</p>}>
+            <ChatView
+              key={view.id}
+              id={view.id}
+              onOpen={(id) => go({ name: 'chat', id })}
+              onBack={() => go({ name: 'chat', id: null })}
+            />
+          </Suspense>
+        );
       case 'alerts':
         return <AlertsView />;
       case 'settings':
@@ -183,6 +217,7 @@ export function App() {
   const signedIn = phase.kind === 'app' || phase.kind === 'locale' || phase.kind === 'llm';
   const tabs: { view: View; label: string }[] = [
     { view: { name: 'search' }, label: t.navSearch },
+    { view: { name: 'chat', id: null }, label: t.navChat },
     { view: { name: 'watches' }, label: t.navWatches },
     { view: { name: 'alerts' }, label: t.navAlerts },
     { view: { name: 'settings' }, label: t.navSettings },

@@ -1,0 +1,140 @@
+import type { ChatProposalCard } from '@agentic-dasher/shared';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { t } from '../strings.ts';
+import { card, doorAnswer, FakeServer, refusal } from './fixtures.ts';
+import { canDecide, ProposalController, sentenceOf } from './proposal.ts';
+
+const c = t.chat;
+const READ = 'GET /chat/proposals/8';
+const CONFIRM = 'POST /chat/proposals/8/confirm';
+const DISMISS = 'POST /chat/proposals/8/dismiss';
+
+let server: FakeServer;
+let door: ProposalController;
+const state = () => door.state();
+const both = () => [canDecide(state(), 'confirm'), canDecide(state(), 'dismiss')];
+const done = (over: Partial<ChatProposalCard> = {}) =>
+  card({ state: 'applied', message: 'The watch was added.', ...over });
+
+beforeEach(async () => {
+  server = new FakeServer();
+  door = new ProposalController(8, server.deps);
+  door.open();
+  await server.last().answer(card());
+});
+
+describe('a confirmation (requirement 12)', () => {
+  it('stays open as long as it takes, pressed once, and says that it is being done', async () => {
+    void door.decide('confirm');
+    expect([server.last().line, server.last().body]).toEqual([CONFIRM, {}]);
+    expect([sentenceOf(state()), both()]).toEqual([c.confirming, [false, false]]);
+    // Two minutes later nothing has given up, and pressing again sends nothing.
+    server.nowMs += 120_000;
+    void door.decide('confirm');
+    void door.decide('dismiss');
+    expect(server.lines()).toEqual([READ, CONFIRM]);
+    expect(state().acting).toBe('confirm');
+  });
+
+  it('answers with the door’s sentence, then reads the card again', async () => {
+    void door.decide('confirm');
+    await server.last().answer(doorAnswer());
+    expect([sentenceOf(state()), both()]).toEqual(['The watch was added.', [false, false]]);
+    expect(server.last().line).toBe(READ);
+    await server.last().answer(done({ message: 'As read again.' }));
+    expect(sentenceOf(state())).toBe('As read again.');
+  });
+
+  it('an unknown outcome is said, and the card may go on to say more', async () => {
+    const maybe = 'This may have been made. Check your watches.';
+    void door.decide('confirm');
+    await server
+      .last()
+      .answer(doorAnswer({ result: 'outcome_unknown', message: maybe, applied: null }));
+    expect(sentenceOf(state())).toBe(maybe);
+    await server.last().answer(card({ state: 'applying', message: maybe }));
+    expect([sentenceOf(state()), both()]).toEqual([maybe, [false, false]]);
+    void door.look();
+    await server.last().answer(done());
+    expect(sentenceOf(state())).toBe('The watch was added.');
+  });
+
+  it('a busy server did nothing: said, and it can be pressed again', async () => {
+    void door.decide('confirm');
+    await server.last().refuse(refusal(503, 'busy'));
+    expect([state().actError, both()]).toEqual([c.nothingDone, [true, true]]);
+    expect(server.lines()).toEqual([READ, CONFIRM]);
+    void door.decide('confirm');
+    expect([server.last().line, state().actError]).toEqual([CONFIRM, null]);
+  });
+
+  it('a lost answer is not known: no button and no old sentence until the card was read', async () => {
+    for (const [status, code] of [
+      [0, 'network'],
+      [504, 'http_504'],
+      [503, 'http_503'],
+    ] as const) {
+      void door.decide('confirm');
+      await server.last().refuse(refusal(status, code));
+      expect([state().actError, sentenceOf(state()), both()]).toEqual([
+        c.answerLost,
+        null,
+        [false, false],
+      ]);
+      // The read fails too: still nothing is offered but to look again.
+      await server.last().refuse(refusal(0, 'network'));
+      expect([state().loadError?.text, both()]).toEqual([c.error.network, [false, false]]);
+      void door.look();
+      await server.last().answer(card());
+      expect(both()).toEqual([true, true]);
+    }
+  });
+
+  it('what became of a lost one is on the card, which then stands alone', async () => {
+    void door.decide('confirm');
+    await server.last().refuse(refusal(0, 'network'));
+    await server.last().answer(done());
+    expect([state().actError, sentenceOf(state())]).toEqual([null, 'The watch was added.']);
+  });
+
+  it('a card read before the answer does not come after it', async () => {
+    void door.look();
+    const early = server.last();
+    void door.decide('confirm');
+    await server.last().answer(doorAnswer());
+    await early.answer(card());
+    expect(both()).toEqual([false, false]);
+    expect(sentenceOf(state())).toBe('The watch was added.');
+  });
+
+  it('is not sent for a card that says it would be refused', async () => {
+    void door.look();
+    await server.last().answer(card({ wouldRefuse: 'watch_lookup_pending' }));
+    void door.decide('confirm');
+    expect(server.lines()).toEqual([READ, READ]);
+    expect(both()).toEqual([false, true]);
+  });
+});
+
+describe('the rest of the card', () => {
+  it('a dismissal is sent to its own door', async () => {
+    void door.decide('dismiss');
+    expect([server.last().line, sentenceOf(state())]).toEqual([DISMISS, c.dismissing]);
+  });
+
+  it('a suggestion that is not there any more says so and offers nothing', async () => {
+    void door.decide('confirm');
+    await server.last().refuse(refusal(404, 'not_found'));
+    expect([sentenceOf(state()), both()]).toEqual([c.cardGone, [false, false]]);
+    door.open();
+    expect(server.lines()).toEqual([READ, CONFIRM]);
+  });
+
+  it('two cards for one listing stand alone', async () => {
+    const other = new ProposalController(9, server.deps);
+    other.open();
+    await server.last().answer(card({ id: 9 }));
+    void door.decide('confirm');
+    expect(canDecide(other.state(), 'confirm')).toBe(true);
+  });
+});
