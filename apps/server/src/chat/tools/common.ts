@@ -195,7 +195,15 @@ export function shownWatch(w: WatchView) {
     reference:
       w.reference === null
         ? null
-        : { price: shownPrice(w.reference.price), kind: w.reference.kind },
+        : {
+            price: shownPrice(w.reference.price),
+            // Its stored name says "verified", which no store in it need be; nor need a read in it
+            // be recent, on a paused watch (P2-V1).
+            kind:
+              w.reference.kind === 'median_verified'
+                ? 'worked_out_from_past_reads'
+                : w.reference.kind,
+          },
     lookup: w.lookup === null ? null : { state: w.lookup.state, error: w.lookup.error },
     tracked_listings: w.counts.tracked,
   };

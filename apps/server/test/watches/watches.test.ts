@@ -705,7 +705,7 @@ describe('read views', () => {
       ],
     });
     const item = (feed.items as { body: string }[])[0];
-    expect(item?.body).toContain('400.00 CAD');
+    expect(item?.body).toContain('CA$400.00');
     expect((await get('/notifications?limit=0')).status).toBe(400);
   });
 

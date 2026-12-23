@@ -4,10 +4,15 @@ import type { HistoryPoint, WatchListingView } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
   ageText,
+  atTargetText,
   availabilityText,
+  chartGutter,
+  checkNowText,
+  checkUnderWay,
   goneRunText,
   historyLine,
   listingHeading,
+  lowestShown,
   otherCurrencyText,
   priceShown,
   showsCondition,
@@ -338,5 +343,134 @@ describe('store trust (M5)', () => {
       underAYear: true,
     });
     expect(ageText('2026-12-01T00:00:00Z', NOW).text).toBe('today');
+  });
+});
+
+describe('a target the last price read already meets', () => {
+  const target = (amountMinor: number, currency = 'CAD') => ({ amountMinor, currency });
+  const watch = { status: 'active' } as const;
+  const already =
+    'The last price read at shop.example.ca, CA$119.95, is already at or under this target.';
+
+  it('is said before the target is saved: below and at the target, never above it', () => {
+    expect(atTargetText(watch, [base], target(12_000))).toBe(already);
+    expect(atTargetText(watch, [base], target(11_995))).toBe(already);
+    expect(atTargetText(watch, [base], target(11_994))).toBeNull();
+    // Nothing typed, or nothing that can be read as an amount.
+    expect(atTargetText(watch, [base], null)).toBeNull();
+  });
+
+  it('counts only a price an alert would compare with it', () => {
+    const cases: [string, Partial<WatchListingView>][] = [
+      ['another currency', { price: { ...base.price, effective: target(100, 'USD') } as never }],
+      ['no price read', { price: null, freshness: 'none' }],
+      ['a newer read in another currency', { otherCurrencyRead: base.price }],
+      ['page gone', { gone: { at: '2026-11-29T17:17:57.954Z', reason: 'not_found' } }],
+      ['blocked store', { trustTier: 'blocked' }],
+      ['no longer followed', { role: 'excluded' }],
+      ['only suggested', { role: 'candidate' }],
+      ['a price of zero', { price: { ...base.price, effective: target(0) } as never }],
+    ];
+    for (const [name, change] of cases) {
+      expect(atTargetText(watch, [{ ...base, ...change }], target(12_000)), name).toBeNull();
+    }
+  });
+
+  it('says it of a paused watch and of a price not in stock, and not of an archived watch', () => {
+    expect(atTargetText({ ...watch, status: 'paused' }, [base], target(12_000))).toBe(already);
+    for (const availability of ['out', 'unknown'] as const) {
+      expect(atTargetText(watch, [{ ...base, availability }], target(12_000))).toBe(already);
+    }
+    expect(atTargetText({ ...watch, status: 'archived' }, [base], target(12_000))).toBeNull();
+  });
+
+  it('names the store of the lowest price, one in stock first', () => {
+    const at = (storeHost: string, amountMinor: number, availability: 'in' | 'out') => ({
+      ...base,
+      storeHost,
+      availability,
+      price: { ...base.price, effective: target(amountMinor) } as never,
+    });
+    const listings = [at('a.example', 9_000, 'in'), at('b.example', 8_000, 'in')];
+    expect(atTargetText(watch, listings, target(10_000))).toContain('at b.example, CA$80.00,');
+    expect(
+      atTargetText(watch, [...listings, at('c.example', 7_000, 'out')], target(10_000)),
+    ).toContain('at b.example, CA$80.00,');
+  });
+});
+
+describe('the lowest price of a history', () => {
+  const read = (
+    observationId: number,
+    availability: HistoryPoint['availability'],
+    effective: number | null = null,
+    currency = 'HUF',
+  ) => ({ observationId, availability, effective, currency }) as HistoryPoint;
+  const price = (amountMinor: number) => ({ amountMinor, currency: 'HUF' });
+  const verdict = (today: number | null, before: number | null) => ({
+    today: today === null ? null : { observationId: 2, price: price(today) },
+    lowestRecorded: before === null ? null : { observationId: 1, price: price(before) },
+  });
+  const both = [read(1, 'in', 149_000), read(2, 'in', 124_050)];
+
+  it('is today’s when that is the lower, and never above the latest price beside it', () => {
+    expect(lowestShown(verdict(124_050, 149_000), both)?.price).toEqual(price(124_050));
+    expect(lowestShown(verdict(149_000, 124_050), both)?.price).toEqual(price(124_050));
+    expect(lowestShown(verdict(null, 149_000), both)?.price).toEqual(price(149_000));
+    expect(lowestShown(verdict(149_000, null), both)).toBeNull();
+    expect(lowestShown(null, both)).toBeNull();
+  });
+
+  it('says in stock only of a read that said so', () => {
+    const label = (points: HistoryPoint[], today = 124_050) =>
+      lowestShown(verdict(today, 149_000), points)?.label;
+    expect(label(both)).toBe('Lowest price in stock');
+    const unstated = 'Lowest price, out-of-stock reads left out';
+    const dearer = read(1, 'in', 149_000);
+    expect(label([dearer, read(2, 'unknown', 124_050)])).toBe(unstated);
+    // The same price at several reads: any that said in stock speaks for it, whichever was first.
+    expect(label([dearer, read(2, 'unknown', 124_050), read(3, 'in', 124_050)])).toBe(
+      'Lowest price in stock',
+    );
+    // The same figure in another currency is another price.
+    expect(label([dearer, read(2, 'unknown', 124_050), read(3, 'in', 124_050, 'EUR')])).toBe(
+      unstated,
+    );
+    expect(label([])).toBe(unstated);
+  });
+});
+
+describe('what "Check now" says', () => {
+  it('an answer this screen does not know claims nothing but that it was asked', () => {
+    for (const watch of [undefined, null, {}, { state: 'later' }, { state: 'toString' }]) {
+      expect(checkNowText(watch, time)).toBe('The check was asked for.');
+    }
+    expect(checkNowText({ state: 'not_due', nextCheckAt: null }, time)).toBe('Nothing is due yet.');
+  });
+});
+
+it('the page is read again shortly only when a check is under way', () => {
+  const states = [
+    'due',
+    'being_checked_or_soon',
+    'not_due',
+    'paused',
+    'market_not_set',
+    'nothing_followed',
+  ];
+  expect(states.filter((state) => checkUnderWay({ state }))).toEqual([
+    'due',
+    'being_checked_or_soon',
+  ]);
+  expect(checkUnderWay(undefined)).toBe(false);
+});
+
+describe('the room beside a chart for its prices', () => {
+  const widthOf = (label: string) => label.length * 7;
+  it('follows the longest label, and has room for the ticks', () => {
+    expect(chartGutter(['HUF 1,240.50', 'HUF 990.00'], widthOf)).toBe(12 * 7 + 15);
+    expect(chartGutter(['VND 123,456,789.00', ''], widthOf)).toBe(18 * 7 + 15);
+    expect(chartGutter(['€5'], widthOf)).toBe(50);
+    expect(chartGutter(null, widthOf)).toBe(50);
   });
 });

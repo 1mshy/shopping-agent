@@ -302,8 +302,9 @@ function judged(
 /**
  * Recomputes a watch's reference with no observation to evaluate: when one of its listings is
  * confirmed gone, or comes back (S§5.8 "Gone listings"), so a watch whose only listing is gone does
- * not keep a reference made of it. No rule is evaluated and no currency adopted. Runs in the
- * caller's transaction. Null for a watch that does not exist or is archived.
+ * not keep a reference made of it. No rule is evaluated. A watch with no currency yet takes that of
+ * the reference set here, if one is. Runs in the caller's transaction. Null for a watch that does not
+ * exist or is archived.
  */
 export function refreshReference(
   ctx: EvaluationContext,

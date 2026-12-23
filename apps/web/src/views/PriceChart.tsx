@@ -2,9 +2,13 @@ import { useEffect, useRef } from 'react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import type { ListingHistory } from '@agentic-dasher/shared';
+import { chartGutter } from '../listing-view.ts';
 import { formatMoney } from '../money.ts';
 import { t } from '../strings.ts';
 import { formatTime } from '../ui.tsx';
+
+/** The font of the axes, by which the room for the price labels is measured. */
+const AXIS_FONT = '12px system-ui, sans-serif';
 
 export default function PriceChart({
   points,
@@ -24,6 +28,10 @@ export default function PriceChart({
     const colour = css.getPropertyValue('--accent').trim();
     const ink = css.getPropertyValue('--muted').trim();
     const grid = { stroke: css.getPropertyValue('--border').trim(), width: 1 };
+    const pen = document.createElement('canvas').getContext('2d');
+    if (pen !== null) pen.font = AXIS_FONT;
+    // Without a canvas to measure on, a wide letter's room for each.
+    const widthOf = (label: string) => pen?.measureText(label).width ?? label.length * 8;
     const width = () => Math.max(1, Math.floor(el.clientWidth));
     const plot = new uPlot(
       {
@@ -31,11 +39,12 @@ export default function PriceChart({
         height: 190,
         cursor: { drag: { x: false, y: false } },
         axes: [
-          { stroke: ink, grid },
+          { stroke: ink, grid, font: AXIS_FONT },
           {
             stroke: ink,
             grid,
-            size: 88,
+            font: AXIS_FONT,
+            size: (_u, labels) => chartGutter(labels, widthOf),
             values: (_u, values) =>
               values.map((v) => (Number.isSafeInteger(v) ? formatMoney(v, currency) : '')),
           },
