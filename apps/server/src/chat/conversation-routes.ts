@@ -26,6 +26,7 @@ import { type Context, Hono } from 'hono';
 import { jsonBody } from '../auth/http.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { openStream, type StreamLimits } from '../search/stream/stream.ts';
+import { type KnownIds, replyFault } from './reply.ts';
 import type { ChatRuns } from './run.ts';
 import { type SegmentReads, segmentsOf, shownProposal } from './segments.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
@@ -63,6 +64,21 @@ function refuse(c: Context, why: keyof typeof REFUSALS) {
   const [code, status, message] = REFUSALS[why];
   return c.json({ error: { code, message } } satisfies ConversationError, status);
 }
+
+const NO_IDS: KnownIds = {
+  listing: new Set(),
+  search: new Set(),
+  watch: new Set(),
+  proposal: new Set(),
+};
+/**
+ * Whether the reply check reads a character as nothing (reply.ts). Asked of the check itself, so that
+ * there is one list: inside a number word, only what it takes out leaves the word to be found.
+ */
+const unseen = (character: string) => replyFault(`ni${character}ne`, NO_IDS) === 'number_word';
+/** Whether a message has no visible character, so that nothing was asked. */
+const showsNothing = (text: string) =>
+  [...new Set(text)].every((c) => c.trim() === '' || unseen(c));
 
 /** The start of a message on one line. */
 function previewOf(text: string | null): string | null {
@@ -152,7 +168,7 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
     })
     .post('/chat/conversations/:id/messages', async (c) => {
       const body = PostMessageBody.safeParse(await jsonBody(c));
-      if (!body.success) return refuse(c, 'invalid');
+      if (!body.success || showsNothing(body.data.text)) return refuse(c, 'invalid');
       const posted = runs.post(profileOf(c), idOf(c), body.data.text);
       if (!posted.ok) {
         const { code } = posted;

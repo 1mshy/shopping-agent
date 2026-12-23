@@ -18,11 +18,13 @@ export const SENTENCES = {
   refused: 'The AI model declined to answer this.',
   no_answer: 'The AI model gave no usable answer. Please ask again in other words.',
   figures:
-    'There was an answer, but it held figures or references that could not be checked, so it was left out.',
+    'There was an answer, but it held something that may be a figure or a reference and could not be checked, so it was left out.',
+  price_touched:
+    'There was an answer, but it wrote something directly against a price, which could change how the price reads, so it was left out.',
   malformed:
     'There was an answer, but part of it was not in the form that can be checked, so it was left out.',
   too_many:
-    'There was an answer, but it named more things than one answer may, so it was left out.',
+    'There was an answer, but it referred to stored items more often than one answer may, so it was left out.',
   deadline: 'This took too long and was stopped before there was an answer.',
   budget:
     'This needed more work than one answer may use, so it was stopped. Try a smaller question.',
@@ -43,6 +45,7 @@ export function sentenceFor(ending: Ending, refs: MessageRefs): string {
 /** What is said of a reply left out for this fault: no more than the rule found. */
 export function leftOutEnding(fault: ReplyFault): Ending {
   if (fault === 'brace') return 'malformed';
+  if (fault === 'price_touched') return fault;
   return fault === 'too_many_references' ? 'too_many' : 'figures';
 }
 
