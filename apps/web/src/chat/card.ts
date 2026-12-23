@@ -1,9 +1,16 @@
 // What a suggestion's card shows and which of its buttons are offered (S§5.7 "Chat tools", "The
 // card"), as plain functions of the door's card. Its sentence is the server's (`cardMessage`). `change` is
-// rebuilt from today's rows, so it is read only while the suggestion is pending.
-import type { ChatCardListing, ChatProposalCard, Money } from '@agentic-dasher/shared';
+// rebuilt from today's rows, so it is read only while the suggestion is pending. Where a target price
+// is asked for, the amount is what the person types here: nothing is filled in for them, and each line
+// says what confirming would store with the choice they have made, or that it is not chosen yet.
+import type {
+  ChatCardListing,
+  ChatProposalCard,
+  ConfirmProposalBody,
+  Money,
+} from '@agentic-dasher/shared';
 import type { TimeText } from '../listing-view.ts';
-import { basisPointsToPercent, formatMoney } from '../money.ts';
+import { basisPointsToPercent, exponentOf, formatMoney, parseAmount } from '../money.ts';
 import { t, worded } from '../strings.ts';
 import { seenTitle } from './segments.ts';
 
@@ -22,8 +29,26 @@ export interface CardListingView {
 export interface Fact {
   readonly name: string;
   readonly value: string;
-  /** What the person is asked to check before confirming it. */
-  readonly check?: string;
+}
+
+/** What the person has chosen and typed where a target price is asked for. */
+export interface TargetInput {
+  /** An amount, or the card's other choice: none on a new watch, the present one kept on a change. */
+  readonly pick: 'amount' | 'none' | null;
+  readonly text: string;
+}
+export const NOTHING_CHOSEN: TargetInput = { pick: null, text: '' };
+
+/** The question about the target price, as the card draws it. */
+export interface AskView extends TargetInput {
+  /** The field's label, which names the currency. */
+  readonly field: string;
+  /** The form to type, shown beside the field at all times. */
+  readonly form: string;
+  /** The other choice. */
+  readonly other: string;
+  /** Why what is typed cannot be taken, or null. */
+  readonly error: string | null;
 }
 
 export interface CardView {
@@ -36,6 +61,11 @@ export interface CardView {
   readonly facts: readonly Fact[];
   readonly notes: readonly string[];
   readonly watchId: number | null;
+  /** Null where nothing is asked. */
+  readonly ask: AskView | null;
+  /** The label of Confirm: it repeats the amount as it was read. */
+  readonly confirm: string;
+  /** Confirm is offered; where something is asked it still waits for the answer (`chosenTarget`). */
   readonly canConfirm: boolean;
   readonly canDismiss: boolean;
   /** What it says can change by itself. */
@@ -58,9 +88,53 @@ export function canConfirm(card: ChatProposalCard): boolean {
     : change.now !== null && change.now.status !== 'archived';
 }
 
+/** What the card asks of the person about a target price; null where it offers no confirmation. */
+const asksOf = (card: ChatProposalCard) => (canConfirm(card) ? (card.change?.asks ?? null) : null);
+
+/** What a confirmation would say of the target price: undefined while nothing usable is chosen. */
+type Choice = Money | null | undefined;
+
+/** Read as it is typed or not at all: an amount that could be meant two ways is not guessed at. */
+export function chosenTarget(card: ChatProposalCard, { pick, text }: TargetInput): Choice {
+  const asks = asksOf(card);
+  if (asks === null || pick === null) return undefined;
+  if (pick === 'none') return null;
+  const decimals = exponentOf(asks.currency);
+  const amountMinor = decimals === null ? null : parseAmount(text, decimals);
+  return amountMinor === null || amountMinor === 0
+    ? undefined
+    : { amountMinor, currency: asks.currency };
+}
+
+/** Whether the card has every answer it asks for. */
+export const isAnswered = (card: ChatProposalCard, input: TargetInput): boolean =>
+  asksOf(card) === null || chosenTarget(card, input) !== undefined;
+
+/** The body of a confirmation: an answer about the target price exactly where one is asked for. */
+export function confirmBody(card: ChatProposalCard, input: TargetInput): ConfirmProposalBody {
+  const targetPrice = chosenTarget(card, input);
+  return targetPrice === undefined ? {} : { targetPrice };
+}
+
+/** The target price the watch holds now, which the other choice on a change keeps. */
+const presentTarget = (change: Change) =>
+  change.kind === 'update_watch' ? (change.now?.targetPrice ?? null) : null;
+
+/**
+ * Whether two cards ask the same, so that what was chosen on one is still what the person meant on
+ * the other: in one currency, with the same other choice.
+ */
+export function asksTheSame(a: ChatProposalCard, b: ChatProposalCard): boolean {
+  const key = (card: ChatProposalCard) => {
+    const asks = asksOf(card);
+    if (asks === null || card.change === null) return null;
+    const present = presentTarget(card.change);
+    return [card.change.kind, asks.currency, present?.amountMinor, present?.currency].join(' ');
+  };
+  return key(a) !== null && key(a) === key(b);
+}
+
 const money = (m: Money) => formatMoney(m.amountMinor, m.currency);
-const sameMoney = (a: Money | null, b: Money | null) =>
-  a?.amountMinor === b?.amountMinor && a?.currency === b?.currency;
 const targetText = (m: Money | null) => (m === null ? c.noTarget : money(m));
 const dropText = (bp: number | null) =>
   bp === null ? c.noDrop : c.dropAt(basisPointsToPercent(bp));
@@ -82,50 +156,53 @@ const listingView = (l: ChatCardListing): CardListingView => ({
 });
 
 /**
- * The target fact, with the question to check it, where confirming would store a target price the
- * assistant suggested that is not held yet. The server took its amount only as a number the person
- * typed in the conversation, whatever that number was about.
+ * What the watch would hold once confirmed with this choice, one text for each of `HELD_FACTS`; null
+ * for one that the choice still to be made decides.
  */
-function targetFact(
-  value: string,
-  { suggested, held, store }: Readonly<Record<'suggested' | 'held' | 'store', Money | null>>,
-): Fact {
-  const newly = suggested !== null && sameMoney(store, suggested) && !sameMoney(held, store);
-  return { name: c.fact.target, value, ...(newly ? { check: c.checkTarget } : {}) };
+function outcomes({ asks }: Change, store: Held, choice: Choice): readonly (string | null)[] {
+  if (asks === null || choice === null) return HELD_FACTS.map(([, of]) => of(store));
+  const withOne: Held = { ...asks.holds, targetPrice: choice ?? null };
+  return HELD_FACTS.map(([name, of]) => {
+    if (choice !== undefined) return of(withOne);
+    return name !== c.fact.target && of(withOne) === of(store) ? of(store) : null;
+  });
 }
 
 /** `confirmable`: only then does anything here speak of what confirming would do. */
-function createParts(change: Extract<Change, { kind: 'create_watch' }>, confirmable: boolean) {
+function createParts(
+  change: Extract<Change, { kind: 'create_watch' }>,
+  confirmable: boolean,
+  choice: Choice,
+) {
   const { targetPrice, wouldStore, listing, watchThere, followedBy } = change;
   const store = confirmable ? wouldStore : null;
   const notes: string[] = [];
   if (listing === null) notes.push(c.listingNotYours);
   if (store !== null && watchThere !== null) {
     notes.push(c.changesNothing);
-    if (targetPrice !== null && !sameMoney(store.targetPrice, targetPrice))
-      notes.push(c.targetNotTaken(money(targetPrice)));
+    if (targetPrice === 'ask') notes.push(c.targetNotAsked);
   }
   if (watchThere === null && followedBy.length > 0) {
     notes.push(c.alreadyFollowed);
     if (store !== null) notes.push(c.oneMoreWatch);
   }
+  const after = store && outcomes(change, store, choice);
   return {
     watchName: null,
     watchId: watchThere?.watchId ?? followedBy[0] ?? null,
     listings: listing === null ? [] : [listingView(listing)],
     facts:
-      store === null
-        ? [{ name: c.fact.suggestedTarget, value: targetText(targetPrice) }]
-        : HELD_FACTS.map(([name, of]) =>
-            name === c.fact.target
-              ? targetFact(of(store), {
-                  suggested: targetPrice,
-                  // A watch already there keeps its own.
-                  held: watchThere === null ? null : store.targetPrice,
-                  store: store.targetPrice,
-                })
-              : { name, value: of(store) },
-          ),
+      after === null
+        ? [
+            {
+              name: c.fact.suggestedTarget,
+              value: targetPrice === 'ask' ? c.targetToType : c.noTarget,
+            },
+          ]
+        : HELD_FACTS.map(([name], i) => ({
+            name,
+            value: after[i] ?? (name === c.fact.target ? c.targetNotChosen : c.dependsOnTarget),
+          })),
     notes,
   };
 }
@@ -134,9 +211,9 @@ function createParts(change: Extract<Change, { kind: 'create_watch' }>, confirma
 function suggestedFacts({ suggested }: Extract<Change, { kind: 'update_watch' }>) {
   const { paused, targetPrice } = suggested;
   const facts: Fact[] = [];
-  if (targetPrice.change !== 'keep') {
-    const price = targetPrice.change === 'set' ? targetPrice.price : null;
-    facts.push({ name: c.fact.suggestedTarget, value: targetText(price) });
+  if (targetPrice !== 'keep') {
+    const value = targetPrice === 'ask' ? c.targetToType : c.noTarget;
+    facts.push({ name: c.fact.suggestedTarget, value });
   }
   if (paused !== null) {
     facts.push({ name: c.fact.suggestedChecked, value: paused ? c.paused : c.active });
@@ -144,47 +221,90 @@ function suggestedFacts({ suggested }: Extract<Change, { kind: 'update_watch' }>
   return facts;
 }
 
-function updateParts(change: Extract<Change, { kind: 'update_watch' }>, confirmable: boolean) {
+function updateParts(
+  change: Extract<Change, { kind: 'update_watch' }>,
+  confirmable: boolean,
+  choice: Choice,
+) {
   const { now, watchId } = change;
   const store = confirmable ? change.wouldStore : null;
+  const then = store && outcomes(change, store, choice);
   return {
     watchName: now === null ? null : seenTitle(now.name),
     watchId: now === null || now.status === 'archived' ? null : watchId,
     listings: now?.listings.map(listingView) ?? [],
     facts:
-      now === null || store === null
+      now === null || then === null
         ? suggestedFacts(change)
-        : HELD_FACTS.map(([name, of]) => {
-            const [is, after] = [of(now), of(store)];
-            const value = is === after ? c.stays(is) : c.change(is, after);
-            if (name !== c.fact.target) return { name, value };
-            const { targetPrice: asked } = change.suggested;
-            return targetFact(value, {
-              suggested: asked.change === 'set' ? asked.price : null,
-              held: now.targetPrice,
-              store: store.targetPrice,
-            });
+        : HELD_FACTS.map(([name, of], i) => {
+            const [is, after] = [of(now), then[i] ?? null];
+            if (after !== null)
+              return { name, value: is === after ? c.stays(is) : c.change(is, after) };
+            const open = name === c.fact.target ? c.changeNotChosen : c.changeDepends;
+            return { name, value: open(is) };
           }),
     notes: now !== null && now.listings.length === 0 ? [c.noListings] : [],
   };
 }
 
-export function cardView(card: ChatProposalCard, time: TimeText): CardView {
+function askView(card: ChatProposalCard, input: TargetInput, choice: Choice): AskView | null {
+  const asks = asksOf(card);
+  if (asks === null || card.change === null) return null;
+  const present = presentTarget(card.change);
+  const decimals = exponentOf(asks.currency) ?? 0;
+  const example = c.targetExample(decimals);
+  const unread = input.pick === 'amount' && input.text.trim() !== '' && choice === undefined;
+  return {
+    ...input,
+    field: c.targetField(asks.currency),
+    form: c.targetForm(decimals, example),
+    other:
+      present !== null
+        ? c.targetKeep(money(present))
+        : card.change.kind === 'update_watch'
+          ? c.targetKeepNone
+          : c.targetNone,
+    error: unread ? c.targetUnread(asks.currency, example) : null,
+  };
+}
+
+function confirmLabel(card: ChatProposalCard, choice: Choice): string {
+  if (choice === undefined || card.change === null) return c.confirm;
+  if (choice !== null) return c.confirmWith(money(choice));
+  const present = presentTarget(card.change);
+  return present === null ? c.confirmWithNone : c.confirmKeeping(money(present));
+}
+
+/** What target price the watch held once a suggestion was carried out; null when not recorded. */
+export function storedTarget(applied: ChatProposalCard['applied']): string | null {
+  const target = applied?.target ?? null;
+  if (target === null) return null;
+  return target.price === null ? c.heldNoTarget : c.heldTarget(money(target.price));
+}
+
+export function cardView(
+  card: ChatProposalCard,
+  time: TimeText,
+  input: TargetInput = NOTHING_CHOSEN,
+): CardView {
   const { state, change, applied, expiresAt } = card;
   const confirmable = canConfirm(card);
+  const choice = chosenTarget(card, input);
   const pending = state === 'pending';
   const shown = pending ? change : null;
   const parts =
     shown === null
       ? { watchName: null, watchId: null, listings: [], facts: [], notes: [] }
       : shown.kind === 'create_watch'
-        ? createParts(shown, confirmable)
-        : updateParts(shown, confirmable);
+        ? createParts(shown, confirmable, choice)
+        : updateParts(shown, confirmable, choice);
   return {
     kind: shown === null ? null : worded(c.cardKind, shown.kind, '').text,
     until: confirmable ? c.expires(time(expiresAt)) : null,
     ...parts,
     watchId: applied?.watchId ?? parts.watchId,
+    ask: askView(card, input, choice),
+    confirm: confirmLabel(card, choice),
     canConfirm: confirmable,
     canDismiss: pending,
     canLookAgain: state === 'applying' || (pending && !confirmable),

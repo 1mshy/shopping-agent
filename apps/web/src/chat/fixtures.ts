@@ -97,12 +97,9 @@ export type UpdateChange = Extract<Change, { kind: 'update_watch' }>;
 
 export const createChange = (over: Partial<CreateChange> = {}): CreateChange => ({
   kind: 'create_watch',
-  targetPrice: { amountMinor: 80_000, currency: 'CAD' },
-  wouldStore: {
-    ...HELD,
-    targetPrice: { amountMinor: 80_000, currency: 'CAD' },
-    dropBasisPoints: null,
-  },
+  targetPrice: 'none',
+  wouldStore: HELD,
+  asks: null,
   listing: cardListing(),
   watchThere: null,
   followedBy: [],
@@ -111,12 +108,33 @@ export const createChange = (over: Partial<CreateChange> = {}): CreateChange => 
 export const updateChange = (over: Partial<UpdateChange> = {}): UpdateChange => ({
   kind: 'update_watch',
   watchId: 4,
-  suggested: { paused: true, targetPrice: { change: 'keep' } },
+  suggested: { paused: true, targetPrice: 'keep' },
   wouldStore: { ...HELD, paused: true },
+  asks: null,
   before: HELD,
   now: { ...HELD, status: 'active', name: null, listings: [cardListing()] },
   ...over,
 });
+
+/** What a watch holds beside a target price: no default drop rule with one. */
+const WITH_TARGET = { paused: false, dropBasisPoints: null, restock: false } as const;
+/** A suggestion that asks the person for a target price, in this currency. */
+export const asking = (currency: 'CAD' | 'JPY' | 'KWD' = 'CAD'): CreateChange =>
+  createChange({ targetPrice: 'ask', asks: { currency, holds: WITH_TARGET } });
+/** The same of a watch that holds a target price already, or none. */
+export const askingUpdate = (present: number | null = 90_000): UpdateChange => {
+  const held =
+    present === null
+      ? HELD
+      : { ...WITH_TARGET, targetPrice: { amountMinor: present, currency: 'CAD' as const } };
+  return updateChange({
+    suggested: { paused: null, targetPrice: 'ask' },
+    before: held,
+    wouldStore: held,
+    asks: { currency: 'CAD', holds: WITH_TARGET },
+    now: { ...held, status: 'active', name: null, listings: [cardListing()] },
+  });
+};
 
 export const card = (over: Partial<ChatProposalCard> = {}): ChatProposalCard => ({
   id: 8,
@@ -136,7 +154,7 @@ export const card = (over: Partial<ChatProposalCard> = {}): ChatProposalCard => 
 export const doorAnswer = (over: Partial<ChatProposalAnswer> = {}): ChatProposalAnswer => ({
   id: 8,
   message: 'The watch was added.',
-  applied: { watchId: 4, created: true, targetPriceStored: true },
+  applied: { watchId: 4, created: true, targetPriceStored: null, target: { price: null } },
   refusalCode: null,
   result: 'applied',
   ...over,
