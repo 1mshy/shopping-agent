@@ -21,7 +21,7 @@ const ROLE = { interpret: 'planner', judge: 'judge', chat: 'chat' } as const;
 /**
  * The longest a run may go on after its cancel. The harness gives up on an adapter that does not
  * stop after 1,000 ms (packages/agent ADAPTER_GRACE_MS), so the bound is half of that; a sound run
- * took 2 to 18 ms (2026-12-22), which leaves room for a loaded machine.
+ * took 2 to 28 ms, live and on a loaded machine too (2026-12-22).
  */
 export const ACTED_WITHIN_MS = 500;
 

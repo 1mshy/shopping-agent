@@ -201,7 +201,7 @@ three seconds after the run ended.
 | whose attempt failed by itself, and whose run ended `cancelled` | not counted | a 529, say: the cancel stopped the retry |
 
 The 500 ms is half of what the harness itself waits for an adapter that does not stop (1,000 ms), and
-many times what a sound run takes (2 to 18 ms); the report prints the largest over every trial. A
+many times what a sound run takes (3 to 24 ms live, 28 at most on a loaded machine); the report prints the largest over every trial. A
 reply that ends within those few milliseconds, after the cancel was sent and before it was acted on,
 fails its trial. The result of a missed or uncounted trial is looked at too: the run ended as its
 cancel was answered, and what the shops said is still shown.
