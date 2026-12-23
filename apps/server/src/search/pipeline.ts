@@ -255,23 +255,28 @@ interface Answer {
   readonly closedBy?: FetcherResult['closedBy'];
 }
 
+/** Whether an outcome is what a request of this read was answered, not one an earlier read met. */
+const isOwn = (fetch: FetchOutcome, answers: readonly Answer[]) =>
+  answers.some((a) => a.outcome === fetch);
+
 /**
  * Why a read gave no page, from the fetch behind it (null: the reader itself threw) and what the
  * read's requests had been answered. The fetcher has no kind for some answers and gives them as a
  * network error with a code of their own; here they are what they are, an HTTP answer.
  *
  * `rate_limited` is a 429 this read was answered (P2-F7-f1): the reader can also give one an earlier
- * read met, for a request it then did not make (packages/sources read/steer.ts), and that is our
- * refusal.
+ * read met, or a wall (P2-F7-f2), for a request it then did not make (packages/sources
+ * read/steer.ts), and that is our refusal. A wall of the read's own is no failure but `walled`.
  */
 function failureOf(
-  fetch: Exclude<FetchOutcome, { kind: 'wall' }> | null,
+  fetch: FetchOutcome | null,
   answers: readonly Answer[],
   deadline: number,
   /** The failed request asked for the price in the currency the read needs (`forCurrency`). */
   currency: boolean,
 ): StoreReadFailure {
   if (fetch === null) return 'reader_error';
+  if (fetch.kind === 'wall') return 'refused_by_policy';
   // The shop had answered with the product: it does not say that there is no such page, nor was
   // there nothing to read in its answers. Every other end is as true of this request as of a page's.
   if (currency && (fetch.kind === 'not_found' || fetch.kind === 'empty')) {
@@ -601,9 +606,10 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     const answered = result !== null && (result.kind === 'read' || result.fetch === null);
     if (answered) h.answered = true;
     else h.failed = true;
-    const wall = fetchFailure?.kind === 'wall' ? fetchFailure : null;
+    const wall =
+      fetchFailure?.kind === 'wall' && isOwn(fetchFailure, answers) ? fetchFailure : null;
     const failure =
-      answered || fetchFailure?.kind === 'wall'
+      answered || wall !== null
         ? null
         : failureOf(
             fetchFailure,
