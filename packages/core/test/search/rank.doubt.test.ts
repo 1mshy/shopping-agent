@@ -122,6 +122,19 @@ it('a row in doubt vouches for no price: 10 is apart though 20 was its voucher, 
   expect(stands(at('unknown'))).toEqual({ apart: [1_000], headline: [3_000, 1] });
 });
 
+it('a row in doubt says how its own price stands to the others’', () => {
+  const rows = allRows(
+    ranked([
+      listing(10_000),
+      listing(10_100, verdictOf(shop(10_100, 'unknown'))),
+      listing(10_200, verdictOf(shop(10_200, 'unknown', 'unknown'))),
+    ]),
+  );
+  const own = (price: number) => rows.find((r) => r.price?.amountMinor === price)?.outlier;
+  expect(own(10_100)).toMatchObject({ outlier: false });
+  expect(own(10_200)).toBeNull();
+});
+
 it('a price in doubt contradicts alone: 49.99 beside it is apart, and nothing headlines', () => {
   // One product of the recorded run (P2-J1, trial 1): the cost of the rule on an honest offer.
   const at = (says: Says) => [shop(4_999, 'exact', 'unknown'), shop(14_375, says)];

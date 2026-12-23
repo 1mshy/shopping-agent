@@ -16,7 +16,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { createSqliteRunStore } from '../../src/runs/index.ts';
 import { createSearchModels, type ModelEndpoint } from '../../src/search/model/index.ts';
-import { specOf } from '../../src/search/model/judge.ts';
+import { JUDGE_MAX, prepare, recalled, specOf, verdictsOf } from '../../src/search/model/judge.ts';
 import type { StoredResult } from '../../src/search/types.ts';
 import { verdictKeys } from '../../src/sweep/identity.ts';
 import { hits, SEC, World } from './harness.ts';
@@ -593,6 +593,13 @@ describe('the judge is shown what the page states now', () => {
     expect([back.calls, back.says(0)]).toEqual([0, 'exact model']);
   });
 
+  it('of a brand, a part number and a barcode, another part number alone is judged anew', async () => {
+    const all = { ...FIRST, brand: 'Acme', mpn: 'ZZ-1', gtin: '04006381333931' };
+    await search([all], { judge: [says('exact')] });
+    const s = await search([{ ...all, mpn: 'ZZ-2' }], { judge: [says('bundle')], again: true });
+    expect([s.calls, s.says(0)]).toEqual([1, 'bundle model']);
+  });
+
   it('a verdict is kept without a term', async () => {
     await search([FIRST], { judge: [says('variant')] });
     (w as World).clock.ms += 400 * 24 * 3_600 * SEC;
@@ -663,6 +670,50 @@ describe('a verdict this search holds counts, whatever becomes of the call', () 
     const s = await search(TWO, { judge: null, again: true });
     expect([s.says(0), s.says(1)]).toEqual(['exact rules', 'exact rules']);
     expect(s).toMatchObject({ headline: hostOf(0), rulesOnly: true, modelSteps: null });
+  });
+});
+
+describe('the cache and the batch, asked directly', () => {
+  const VERSIONS = { promptVersion: 'p', modelId: 'm' };
+  async function one() {
+    const s = await search([page(EXACT, 9_000)], { judge: [says('variant')] });
+    const listing = {
+      ...{ listingId: s.at(0)?.listingId as number, title: EXACT, variant: {} },
+      ...{ brand: null, mpn: null, gtin: null },
+    };
+    return { s, listing, db: (w as World).db };
+  }
+
+  it('a person’s verdict comes before a model’s', async () => {
+    const { s, listing, db } = await one();
+    const { promptVersion, modelId } = db.orm.select().from(schema.matchVerdict).get() ?? {};
+    const versions = { promptVersion: promptVersion ?? '', modelId: modelId ?? '' };
+    const { listingId } = listing;
+    expect(recalled(db, s.intent, [listing], versions)).toEqual([
+      { listingId, relation: 'variant', decidedBy: 'model', source: 'cache' },
+    ]);
+    expect(recalled(db, s.intent, [listing], VERSIONS)).toEqual([]);
+    personSays(0, 'exact', s.intent);
+    expect(recalled(db, s.intent, [listing], versions)).toEqual([
+      { listingId, relation: 'exact', decidedBy: 'person', source: 'person' },
+    ]);
+  });
+
+  it('a batch has at most fifteen listings, and an id that was not sent answers for none', async () => {
+    const { s, listing, db } = await one();
+    const many = Array.from({ length: JUDGE_MAX + 1 }, () => listing);
+    const { send } = prepare(db, s.intent, many);
+    expect(send.map(({ id }) => id)).toEqual(many.slice(1).map((_, i) => `L${i + 1}`));
+    const item = { relation: 'exact' as const, differingAttrs: [], reason: 'x' };
+    expect(verdictsOf(send.slice(0, 1), [{ ...item, id: 'L2' }])).toEqual([]);
+  });
+
+  it('a cache that cannot be read is no verdict held: the search goes on, and logs it', async () => {
+    const { db } = await one();
+    db.orm.run('ALTER TABLE match_verdict RENAME TO match_verdict_gone');
+    const s = await search([page(EXACT, 9_000)], { judge: [says('exact')], again: true });
+    expect([s.status, s.calls, s.says(0)]).toEqual(['completed', 1, 'exact model']);
+    expect((w as World).logs.map((l) => l.event)).toContain('verdicts_unread');
   });
 });
 
