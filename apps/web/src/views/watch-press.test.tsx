@@ -517,6 +517,17 @@ describe('the rules form', () => {
       expect(watch.rules.targetPrice).toEqual(cad(5_500));
     });
 
+    it('cannot be typed while no currency is known', async () => {
+      watch = { ...watch, currency: null };
+      const page = await open();
+      const field = () => page.all('input').find((e) => e.props.id === 'target')?.props;
+      expect(label(page)).toBe('Target price (set your market first)');
+      expect(field()?.disabled).toBe(true);
+      watch = { ...watch, currency: 'USD' };
+      await page.press('Check now');
+      expect(field()?.disabled).toBe(false);
+    });
+
     it('is not said to be met by a price in the currency it was typed in', async () => {
       const read = {
         ...{ role: 'tracked', storeHost: 'shop.example.ca', trustTier: 'known', gone: null },
@@ -609,6 +620,24 @@ describe('the rules form', () => {
         await page.submit();
         expect(page.text()).toContain('The server refused a target in CAD.');
         expect(page.field('target')).toBe('55');
+      });
+
+      it('says what the server said while a later read of the page is still to come', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        watch = { ...watch, currency: 'USD' };
+        state = { state: 'not_due', nextCheckAt: NEXT };
+        const first = slowly('GET');
+        await page.submit();
+        const later = slowly('GET');
+        await page.press('Check now');
+        first();
+        await page.after(0);
+        expect(page.text()).toContain('The server refused a target in CAD.');
+        later();
+        await page.after(0);
+        expect(stands(page)).toEqual(['Target price (CAD)', '55']);
+        expect(note(page)).toContain(TYPED);
       });
 
       it('shows a watch archived meanwhile as archived, with what the server said', async () => {
