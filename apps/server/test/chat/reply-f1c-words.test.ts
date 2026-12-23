@@ -44,8 +44,49 @@ describe('a scale word after white space', () => {
     );
   });
 
-  it('keeps the gap the spec states: more letters after its currency word, or a bracket', () => {
-    expectAll(['{price:57} 万円です。', '{price:57} 만원입니다.', '{price:57} (万)'], null);
+  it('is refused with a currency word after it, whatever follows, in an opening bracket or not', () => {
+    expectAll(
+      [
+        ...[
+          '価格は {price:57} 万円です。',
+          '最安値は {price:57} 万円でした。',
+          '{price:57} 万円から',
+        ],
+        ...['{price:57} 億円ほど', '가격은 {price:57} 만원입니다.', '{price:57} 만원이에요'],
+        ...['{price:57} 천원부터', '{price:57} 억원대', '价格是 {price:57} 万元起。'],
+        ...['{price:57} 千元左右', '{price:57} 百块钱', '{price:57} 万人民币'],
+        ...['ราคา {price:57} ล้านบาทครับ', '{price:57} พันบาทค่ะ', '{price:57} แสนบาทเท่านั้น'],
+        ...['{price:57} (万円)', '{price:57} 万ドルです'],
+        // Other brackets, a space or something unseen between the words, several scale words.
+        ...[
+          '{price:57} （万円）',
+          '{price:57} 「万円」',
+          '{price:57} [만 원]',
+          '{price:57} 만 원입니다',
+        ],
+        ...['{price:57} 万\u200B円です', '{price:57} 万\u0336円です', '{price:57} 百万円です'],
+      ],
+      'price_touched',
+    );
+    // The stated cost: an honest word that begins with both.
+    expectAll(['{price:57} 千元机', '{price:57} 百円ショップで販売'], 'price_touched');
+  });
+
+  it('keeps the gaps the spec states: alone with letters after it, and brackets', () => {
+    expectAll(
+      [
+        ...['{price:57} 万です', '{price:57} 万起', '{price:57} 억이에요', '{price:57} 만이에요'],
+        ...['{price:57} ล้านครับ', '{price:57} 千左右', '{price:57} (万)', '{price:57}(万円)'],
+        // A currency word alone, and one that does not follow the scale word directly.
+        ...[
+          '{price:57} (円)',
+          '{price:57} 円です',
+          '{price:57} 万能充电器，美元',
+          '万円 {price:57}',
+        ],
+      ],
+      null,
+    );
   });
 });
 
@@ -72,6 +113,7 @@ describe('words for minus and "times"', () => {
       '{price:57}배송비 별도',
       '배{price:57}',
       '{price:57} 배 세트',
+      '{price:57} 배 비싸요',
     ];
     expectAll([...others, '{price:57}เท่านั้น'], null);
   });

@@ -31,8 +31,9 @@ import { briefly } from '../runs/tx.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
 import { affordableTranscript, type ChatCall } from './first-call.ts';
+import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
-import { knownIds, type ReplyFault, replyFault, storable } from './reply.ts';
+import { knownIds, partsOf, type ReplyFault, replyFault, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { type Ending, endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
@@ -108,8 +109,8 @@ interface Active {
   stoppedAs: 'cancelled' | 'server_stopped' | CodeStop;
   /** The person asked it to stop while its message was not stored: `keep` then stores that. */
   stoppedByPerson: boolean;
-  /** The model's reply passed the check and was still to be stored. */
-  replied: boolean;
+  /** What the model's reply is pinned to, once it passed the check; null until then. */
+  pins: ReplyPins | null;
   readonly refs: { readonly searchRunIds: number[]; readonly proposalIds: number[] };
   /** Its record; null when the model was never to be asked. */
   recorder: RunRecorder | null;
@@ -239,8 +240,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const market = deps.market();
     // Searches and proposals are made only by tools that run alone, so the last tool started is it.
     let current = 0;
+    const shown: ShownResult[] = [];
+    const services = servicesOf(run, () => current);
     const tools = createChatTools({
-      services: servicesOf(run, () => current),
+      services,
       scope: {
         profileId,
         market,
@@ -248,6 +251,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
         now: deps.now,
         signal: cancel.signal,
         counts: newRunCounts(),
+        shown,
       },
       strict: capabilities.supportsStrictMode === 'yes',
     }).map(
@@ -321,7 +325,9 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     const fault = replyFault(reply, knownIds(toolCalls, earlier));
     if (fault === null) {
-      run.replied = true;
+      const pins = messages.map((m) => (m.author === 'assistant' ? m.pins : null));
+      const seen = shownTo(shown, toolCalls);
+      run.pins = pinsOf(partsOf(reply), seen, pins, services, profileId);
       return reply;
     }
     noteLeftOut(run, fault);
@@ -348,9 +354,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
         : { runId: runIdOf(run), refs };
       const ending = run.stoppedByPerson ? 'cancelled' : plain ? 'crashed' : null;
       const text = ending === null ? answer : sentenceFor(ending, reply.refs);
+      // A fixed sentence names nothing.
+      const pins = (ending === null ? run.pins : null) ?? NO_PINS;
       let kept: ReturnType<ChatStore['appendAssistant']>;
       try {
-        kept = chat.appendAssistant(profileId, conversationId, { ...reply, text });
+        kept = chat.appendAssistant(profileId, conversationId, { ...reply, text, pins });
       } catch (error) {
         const busy = error instanceof RunStoreBusyError;
         if (busy && tries < SAVE_RETRIES) {
@@ -368,7 +376,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
         return end(null);
       }
       end(kept.id);
-      if (run.stoppedByPerson && run.replied) note(run, 'reply_left_out', 'cancelled');
+      if (run.stoppedByPerson && run.pins !== null) note(run, 'reply_left_out', 'cancelled');
       return;
     }
   }
@@ -406,7 +414,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
         cancel: new AbortController(),
         stoppedAs: 'cancelled',
         stoppedByPerson: false,
-        replied: false,
+        pins: null,
         refs: { searchRunIds: [], proposalIds: [] },
         recorder: null,
         done: Promise.resolve(),

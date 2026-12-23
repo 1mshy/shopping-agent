@@ -4,7 +4,14 @@
 // these functions (`storedReads`), not the database.
 import type { ResultRow } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
-import type { Condition, ListingCurrency, TrustTier } from '@agentic-dasher/shared';
+import {
+  type Availability,
+  type Condition,
+  type ListingCurrency,
+  MATCH_RELATIONS,
+  type Money,
+  type TrustTier,
+} from '@agentic-dasher/shared';
 import { and, asc, type Column, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { StoredResult } from '../search/types.ts';
 
@@ -38,6 +45,7 @@ const among = (column: Column, ids: readonly number[]) =>
 
 /** Stored listings by id. Not scoped: for ids that came from the profile's own rows. */
 function listingsById(db: Database, ids: readonly number[]): ReadonlyMap<number, StoredListing> {
+  if (ids.length === 0) return new Map();
   const { listing, store } = schema;
   const rows = db.orm
     .select({
@@ -73,6 +81,23 @@ export function rowsOf(result: Extract<StoredResult, { kind: 'ranked' }>['result
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
+const isId = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
+
+/** Whether a stored value has what this version reads of a row. */
+function isRow(value: unknown): boolean {
+  if (!isRecord(value) || !isId(value.listingId)) return false;
+  const { observationId, observedAt, price, relation } = value;
+  return (
+    (observationId === null || isId(observationId)) &&
+    (observedAt === null || typeof observedAt === 'string') &&
+    (price === null ||
+      (isRecord(price) &&
+        Number.isSafeInteger(price.amountMinor) &&
+        typeof price.currency === 'string')) &&
+    (MATCH_RELATIONS as readonly unknown[]).includes(relation)
+  );
+}
+
 /**
  * The rows of what a search stored, or null when that is no ranked result, or one not whole: a list
  * of rows missing, or something in one that is no row. A lookup passes such a search over, so that
@@ -83,21 +108,23 @@ export function readableRows(stored: unknown): ResultRow[] | null {
   const { groups, apart } = stored.result;
   if (!isRecord(groups)) return null;
   const lists = [groups.exact, groups.substitute, groups.used, apart];
-  if (!lists.every((list) => Array.isArray(list) && list.every(isRecord))) return null;
+  if (!lists.every((list) => Array.isArray(list) && list.every(isRow))) return null;
   return rowsOf(stored.result as unknown as Parameters<typeof rowsOf>[0]);
 }
 
 /**
  * For each listing, the newest search of the profile whose stored result holds it, with its row
  * there. The searches are read newest first, once for all the listings, until each is found: one
- * that no search holds has every search of the profile read.
+ * that no search holds has every search of the profile read, or every one of `searchIds` when given.
  */
 function foundBySearches(
   db: Database,
   profileId: number,
   ids: readonly number[],
+  searchIds?: readonly number[],
 ): ReadonlyMap<number, NonNullable<OwnListing['found']>> {
   const run = schema.searchRun;
+  const within = searchIds && among(run.id, searchIds);
   const left = new Set(ids);
   const found = new Map<number, NonNullable<OwnListing['found']>>();
   let before: number | undefined;
@@ -106,7 +133,7 @@ function foundBySearches(
     const page = db.orm
       .select({ id: run.id, result: run.result })
       .from(run)
-      .where(and(eq(run.profileId, profileId), isNotNull(run.result), older))
+      .where(and(eq(run.profileId, profileId), isNotNull(run.result), older, within))
       .orderBy(desc(run.id))
       .limit(SEARCHES_PER_PAGE)
       .all();
@@ -126,6 +153,7 @@ function ownListings(
   db: Database,
   profileId: number,
   ids: readonly number[],
+  searchIds?: readonly number[],
 ): ReadonlyMap<number, OwnListing> {
   const own = new Map<number, OwnListing>();
   if (ids.length === 0) return own;
@@ -147,11 +175,47 @@ function ownListings(
   for (const { id, listingId } of follows) {
     watchIds.set(listingId, [...(watchIds.get(listingId) ?? []), id]);
   }
-  const found = foundBySearches(db, profileId, ids);
+  const found = foundBySearches(db, profileId, ids, searchIds);
   for (const [id, listing] of listingsById(db, [...found.keys(), ...watchIds.keys()])) {
     own.set(id, { listing, found: found.get(id) ?? null, watchIds: watchIds.get(id) ?? [] });
   }
   return own;
+}
+
+/** One read of a listing, as its row holds it for good. */
+export interface StoredObservation {
+  readonly listingId: number;
+  /** Null when it gave no price, or one in no known currency. */
+  readonly price: Money | null;
+  readonly readAt: string;
+  readonly availability: Availability;
+}
+
+/** Observations by id. Not scoped: for ids that came from the profile's own rows. */
+function observationsById(
+  db: Database,
+  ids: readonly number[],
+): ReadonlyMap<number, StoredObservation> {
+  if (ids.length === 0) return new Map();
+  const o = schema.priceObservation;
+  const rows = db.orm
+    .select({
+      id: o.id,
+      listingId: o.listingId,
+      readAt: o.observedAt,
+      currency: o.currency,
+      effective: o.effective,
+      availability: o.availability,
+    })
+    .from(o)
+    .where(among(o.id, ids))
+    .all();
+  return new Map(
+    rows.map(({ id, currency, effective, ...read }) => {
+      const known = effective !== null && currency !== 'unknown';
+      return [id, { ...read, price: known ? { amountMinor: effective, currency } : null }];
+    }),
+  );
 }
 
 /** Whether the search is one of this profile's. */
@@ -182,9 +246,19 @@ export interface StoredReads {
     profileId: number,
     ids: readonly number[],
   ) => ReadonlyMap<number, OwnListing>;
+  /**
+   * Those followed by the profile's watches, or held by one of these searches of its own: no other
+   * search is read, so one that only another search holds is absent.
+   */
+  readonly ownAmong: (
+    profileId: number,
+    ids: readonly number[],
+    searchIds: readonly number[],
+  ) => ReadonlyMap<number, StoredListing>;
   readonly ownsSearch: (profileId: number, searchId: number) => boolean;
   // Of any id: a caller passes only ids from the profile's own rows (its search's result, its run).
   readonly listings: (ids: readonly number[]) => ReadonlyMap<number, StoredListing>;
+  readonly observations: (ids: readonly number[]) => ReadonlyMap<number, StoredObservation>;
   readonly searchDeadlineMs: (searchId: number) => number | null;
 }
 
@@ -193,7 +267,10 @@ export function storedReads(db: Database): StoredReads {
   return {
     listing: (profileId, id) => ownListings(db, profileId, [id]).get(id) ?? null,
     ownListings: (profileId, ids) => ownListings(db, profileId, ids),
+    ownAmong: (profileId, ids, searchIds) =>
+      new Map([...ownListings(db, profileId, ids, searchIds)].map(([id, l]) => [id, l.listing])),
     listings: (ids) => listingsById(db, ids),
+    observations: (ids) => observationsById(db, ids),
     ownsSearch: (profileId, searchId) => ownSearch(db, profileId, searchId),
     searchDeadlineMs: (searchId) => searchDeadlineMs(db, searchId),
   };

@@ -116,12 +116,13 @@ const MINUS = oneOf(['负', '負', 'マイナス', '마이너스', 'ลบ']);
 const ENDS = '(?![\\p{L}\\p{M}])';
 const LISTED_BEFORE = new RegExp(`(?:${SCALE}|${CURRENCY}|${MINUS})\\p{M}*$`, 'u');
 /**
- * After a figure also: 배 ("times") as a whole word, since 배송 is "delivery"; and past white space a
- * scale word as a whole word, a currency word after it or not. เท่า ("times") is not listed: เท่านั้น,
- * "only", begins with it.
+ * After a figure also: 배 ("times") as a whole word, since 배송 is "delivery". And past white space a
+ * scale word: with a currency word after it whatever follows ("万円です"), in an opening bracket or not;
+ * alone, only as a whole word. So an honest word that begins with both is refused ("千元机", "百円ショップ").
+ * เท่า ("times") is not listed: เท่านั้น, "only", begins with it.
  */
 const LISTED_AFTER = new RegExp(
-  `^(?:${SCALE}|${CURRENCY}|배${ENDS}|\\s+${SCALE}+${CURRENCY}?${ENDS})`,
+  `^(?:${SCALE}|${CURRENCY}|배${ENDS}|\\s+(?:\\p{Ps}?${SCALE}+\\s*${CURRENCY}|${SCALE}+${ENDS}))`,
   'u',
 );
 /** A mark at the start of the words would be drawn on the figure's last digit. */

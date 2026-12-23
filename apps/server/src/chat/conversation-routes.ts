@@ -114,7 +114,8 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
       reads,
       profileId,
       proposals,
-      replies.map((m) => m.text),
+      replies,
+      replies.flatMap((m) => m.refs.searchRunIds),
     );
     const segments = new Map(replies.map((m, i) => [m.id, filled[i] ?? []]));
     const shown = (m: StoredMessage, i: number): ConversationMessage => {
