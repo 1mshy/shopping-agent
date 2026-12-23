@@ -39,6 +39,23 @@ it('counts what the run has settled and what a call in flight holds, not the cap
   run.end('completed');
 });
 
+it('with a price missing, a call may start while the cap is not reached and not after', async () => {
+  const prices = { ...PRICES, standard: { ...PRICES.standard, outputNanosPerMTok: null } };
+  for (const [spent, room] of [
+    [3999, true],
+    [4000, false],
+  ] as const) {
+    const run = startRun({ type: 'chat', budget: budget({ maxSpend: CAP }) });
+    const first = new FakeAdapter([{ reply: fakeReply('a', { usage: usage(spent, 0) }) }]);
+    await drive(run.call(callSpec(endpointFor(first))));
+    const fake = new FakeAdapter([{ reply: fakeReply('b') }]);
+    const spec = callSpec(endpointFor(fake, { prices }));
+    expect(run.affords(spec)).toBe(room);
+    expect((await drive(run.call(spec))).kind).toBe(room ? 'reply' : 'budget');
+    run.end('completed');
+  }
+});
+
 it('says what the gate then does, on random prices, sizes and spending, and leaves no trace', async () => {
   let state = 7;
   const random = () => {
