@@ -250,9 +250,13 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
         upAt = clock.now();
         log(`${plan.arm}: the model's server is up at ${iso(upAt)} (drill clock)`);
       }
-      await reach(slot(k) - 2 * MINUTE + late(k));
+      const before = slot(k) - 2 * MINUTE + late(k);
+      await reach(before);
       const due = k > plan.slots ? 0 : (plan.searches.find((s) => s.beforeSlot === k)?.count ?? 0);
       for (let i = 1; i <= due; i += 1) await search('outage', `before slot ${k}, no. ${i}`);
+      // The outbox runs each minute. A search takes the clock through the next one by itself; an arm
+      // without a search here must not jump over it, or its alert would be late by the drill's doing.
+      await reach((Math.floor(before / MINUTE) + 1) * MINUTE);
       await reach(slot(k) + 1_000 + late(k));
       await reach(slot(k) + 2 * MINUTE + late(k));
     }

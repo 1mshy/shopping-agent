@@ -83,7 +83,9 @@ What it does not show:
 - **The clock of the model adapter.** An adapter reads its deadline on the machine's clock, so the
   drill hands it that deadline less the offset. Nothing else is translated.
 - **Real hours.** The clock is the machine's plus an offset that the drill moves, and the scheduler
-  is told to read it again, as after a laptop's sleep. The record states it. `--real-time` waits
+  is told to read it again, as after a laptop's sleep. The record states it. A minute the drill jumps
+  over is one no job ran in, so every arm steps through the minute after each read, where the outbox
+  sends an alert, whether or not it searches there. `--real-time` waits
   instead (control and `refused`, five slots and one of recovery), after a jumped baseline.
 - **One notice per outage.** "Fires once" is read per endpoint: with a planner and a judge on one
   server, one outage gives two notices. The record holds both numbers.

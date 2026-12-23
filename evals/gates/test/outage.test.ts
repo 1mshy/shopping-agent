@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { type Check, verdictOf } from '../lib/checks.ts';
 import { createClock } from '../lib/clock.ts';
-import { type ArmRecord, DROPPING_URL, drillStart, PLANS, runArm } from '../lib/outage.ts';
+import {
+  type ArmPlan,
+  type ArmRecord,
+  DROPPING_URL,
+  drillStart,
+  PLANS,
+  runArm,
+} from '../lib/outage.ts';
 import {
   armChecks,
   beside503,
@@ -309,11 +316,17 @@ describe('the drill clock', () => {
 describe('the drill itself, short', () => {
   it('finds a refused outage through the real server, and the control finds none', async () => {
     // Five slots: the second read of the lower price, which alerts, comes within the outage.
-    const short = { slots: 5, recoverySlots: 1, searches: [{ beforeSlot: 2, count: 1 }] };
+    const short = (plan: ArmPlan, beforeSlot: number) => ({
+      ...plan,
+      slots: 5,
+      recoverySlots: 1,
+      searches: [{ beforeSlot, count: 1 }],
+    });
+    // The control searches as the alert waits for the outbox's next minute, and the other arm does
+    // not: the clock must reach that minute in both, or the drill itself makes the alert late.
+    const plans = [short(PLANS.control, 5), short(PLANS.refused, 2)];
     const startAt = drillStart();
-    const records = await Promise.all(
-      [PLANS.control, PLANS.refused].map((p) => runArm({ ...p, ...short }, { startAt })),
-    );
+    const records = await Promise.all(plans.map((p) => runArm(p, { startAt })));
     const report = judgeOutage(records);
     expect(outageVerdict(report), outageText(records, report)).toBe('pass');
     expect(records.map((r) => r.notices.length)).toEqual([0, 4]);
