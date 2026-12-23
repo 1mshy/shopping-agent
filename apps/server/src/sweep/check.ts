@@ -40,7 +40,10 @@
 //    redirect (a weak signal) and any other failed read neither count nor reset; an observed read
 //    clears it. A redirect to another product page of the store is kept as listing_check.moved_to.
 // 4c. A read refused before it reached the store (the host is closed: host_limit; the budget) is
-//    not a failure of the listing: only next_check_at moves, to when the host opens.
+//    not a failure of the listing: only next_check_at moves, to when the host opens. A read whose
+//    own request the store answered 429 did reach it: it is a failed read (`rate_limited`, 4b),
+//    though the pause that 429 began then refused the read's next request. Put off instead, it
+//    asked a store that gives no Retry-After every minute, with no error counted (P2-S3).
 // 4d. Aborted: nothing is written and the listing is left due as it was.
 // A listing confirmed gone is read only when due (once every GONE_RECHECK_MS; a forced check does
 // not read it sooner). An observed read, or a failed one whose page answered, brings it back: its
@@ -52,6 +55,7 @@ import { type Database, schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
 import { ABORT_CODE, bindReaderGet, createRequestBudget } from '@agentic-dasher/fetch';
 import {
+  type FetchOutcome,
   type GoneReason,
   ListingCurrency,
   type ReadFailureCause,
@@ -506,6 +510,8 @@ async function runCheck(
   let retryUntil: number | null = null;
   const optional: { wait: number | null } = { wait: null };
   let learnt: StorePlatform | null = null;
+  /** What each request of this read was answered, a steering request's answer included. */
+  const answers: FetchOutcome[] = [];
   const bound = bindReaderGet(deps.fetcher, {
     pageKind: 'product',
     deadline: now() + (deps.checkDeadlineMs ?? CHECK_DEADLINE_MS),
@@ -523,6 +529,7 @@ async function runCheck(
   const context: ReaderContext = {
     get: async (request) => {
       const result: FetcherResult = await bound(request);
+      answers.push(result.outcome);
       // A currency steering request (optional) gives the store no directory evidence, and its
       // wait (a 429, a closed host) counts only when the read then failed (review of PR 55, L1
       // and L2; a needed steer's passing failure is a failed read, its re-review M-A).
@@ -648,7 +655,17 @@ async function runCheck(
 
   if (result.kind === 'failed' && result.reason === 'fetch_failed') {
     const f = result.fetch;
-    if (f?.kind === 'refused_by_policy' && (f.reason === 'host_limit' || f.reason === 'budget')) {
+    const unsent =
+      f?.kind === 'refused_by_policy' && (f.reason === 'host_limit' || f.reason === 'budget');
+    const limited = answers.find((a) => a.kind === 'rate_limited');
+    if (unsent && limited !== undefined) {
+      // The store answered this read 429, and only then was its next request refused (4c).
+      result = {
+        ...result,
+        fetch: limited,
+        detail: `${result.detail}, after the store answered 429 to this read's own request`,
+      };
+    } else if (unsent) {
       const nextCheckAt = later(atMs + (closedUntil === null ? DEFERRED_RETRY_MS : 0));
       immediate(db, () => {
         const lc = schema.listingCheck;
