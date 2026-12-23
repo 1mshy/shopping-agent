@@ -1,6 +1,6 @@
 // What the chat's components draw, as markup (`react-dom/server`, which runs no effect and no click):
 // what only a browser shows, focus and announcements among it, is not tested here.
-import type { ConversationResponse } from '@agentic-dasher/shared';
+import type { ChatSegment, ConversationResponse } from '@agentic-dasher/shared';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -10,11 +10,15 @@ import {
   answered,
   asked,
   card,
+  cardListing,
   conversation,
   createChange,
   FakeServer,
+  HELD,
   price,
   refusal,
+  TEN,
+  updateChange,
   words,
 } from '../../chat/fixtures.ts';
 import { ListController } from '../../chat/list.ts';
@@ -37,12 +41,15 @@ const textOf = (html: string) =>
     .replaceAll('&#x27;', "'")
     .replaceAll('&amp;', '&');
 
-async function shown(stored: ConversationResponse, then?: (s: FakeServer) => Promise<unknown>) {
+async function shown(
+  stored: ConversationResponse,
+  then?: (s: FakeServer, controller: ConversationController) => Promise<unknown>,
+) {
   const server = new FakeServer();
   const controller = new ConversationController(1, server.deps);
   controller.start();
   await server.last().answer(stored);
-  await then?.(server);
+  await then?.(server, controller);
   return draw(
     <ConversationView
       controller={controller}
@@ -56,22 +63,25 @@ async function shown(stored: ConversationResponse, then?: (s: FakeServer) => Pro
 describe('a reply on screen', () => {
   it('has each segment in its place with space on both sides (requirement 1)', async () => {
     const html = await shown(
-      conversation([
-        answered(2, {
-          segments: [
-            words('See'),
-            { kind: 'proposal', proposalId: 8, change: 'create_watch', state: 'pending' },
-            words('or'),
-            { kind: 'missing', of: 'watch', id: 4 },
-            words('at'),
-            { kind: 'store', listingId: 57, host: 'shop.example' },
-            words('now'),
-          ],
-        }),
-      ]),
+      conversation(
+        [
+          answered(2, {
+            segments: [
+              words('See'),
+              { kind: 'proposal', proposalId: 800, change: 'create_watch', state: 'pending' },
+              words('or'),
+              { kind: 'missing', of: 'watch', id: 4 },
+              words('at'),
+              { kind: 'store', listingId: 57, host: 'shop.example' },
+              words('now'),
+            ],
+          }),
+        ],
+        { proposals: [{ id: 800, state: 'pending' }] },
+      ),
     );
     expect(textOf(html).replace(/ +/g, ' ')).toContain(
-      `See ${c.proposalRef(8)} or ${c.missing.watch} at shop.example now `,
+      `See Suggestion A or ${c.figureLabel}: ${c.missing.watch} at shop.example now `,
     );
   });
 
@@ -86,13 +96,13 @@ describe('a reply on screen', () => {
     expect(html).toMatch(/<bdi class="words">It costs<\/bdi> +<div class="figure">/);
     expect(html).toMatch(/<\/div> +<bdi class="words">lakh, 万<\/bdi>/);
     // What it is a price of stands in the same block.
-    for (const beside of ['Widget Pro', 'shop.example', 'Read on', 'Condition', 'In search 3']) {
+    for (const beside of ['Widget Pro', 'shop.example', 'Read on', 'Condition', 'In search #3']) {
       expect(textOf(block)).toContain(beside);
     }
   });
 
   it('is plain text: no markup, link or entity of the assistant’s or a store’s', async () => {
-    const hostile = '<b>**bold**</b> [x](https://evil.example) &amp; \u202e';
+    const hostile = '<b>**bold**</b> [x](https://evil.example) &amp;';
     const html = await shown(
       conversation([
         asked(1, { text: hostile }),
@@ -101,8 +111,75 @@ describe('a reply on screen', () => {
     );
     expect(html).not.toMatch(/<b>|href="https/);
     expect(textOf(html).split(hostile)).toHaveLength(4);
-    // Each is isolated, so the mark that turns the direction ends with it.
-    expect(html.match(/\u202e<\/bdi>/g)).toHaveLength(3);
+  });
+
+  it('says of the app’s own sentences that they are the app’s, whoever’s message it is', async () => {
+    const records = `${c.figureLabel}: `;
+    const under = async (...segments: ChatSegment[]) =>
+      textOf(await shown(conversation([answered(2, { segments })])));
+    for (const why of ['no_listings', 'none_qualifies', 'no_result', 'not_kept'] as const) {
+      expect(
+        await under({ kind: 'headline', searchId: 3, offer: null, noneBecause: why }),
+      ).toContain(`${records}${c.noOffer[why]?.(3)}`);
+    }
+    expect(await under({ kind: 'missing', of: 'price', id: 1 })).toContain(
+      `${records}${c.missing.price}`,
+    );
+    const silent = textOf(await shown(conversation([asked(1, { reply: 'none', text: ' ' })])));
+    expect(silent).toContain(`${c.appSays} ${c.notAnswered}`);
+    expect(silent).toContain(`${c.appSays} ${c.nothingVisible}`);
+    const refs = { searchRunIds: [12], proposalIds: [] };
+    const searched = await shown(conversation([answered(2, { refs })]));
+    expect(textOf(searched)).toContain(`${c.appSays} ${c.searchesStarted} search #12`);
+    expect(searched).toContain('<a href="#/search/12">search #12</a>');
+    // Under its own name it need not say so again.
+    const own = await shown(conversation([answered(2, { ending: 'budget', refs })]));
+    expect(textOf(own)).toContain(c.searchesStarted);
+    expect(own).not.toContain(c.appSays);
+  });
+
+  it('heads a listing with no price as no price, and warns where there is something to warn of', async () => {
+    const block = async (over: Parameters<typeof price>[0]) =>
+      await shown(conversation([answered(2, { segments: [price(over)] })]));
+    const none = textOf(await block({ read: null }));
+    expect(none).toContain(`${c.noPriceLead}${c.noPriceRead}`);
+    expect(none).not.toContain(c.priceLead);
+    expect(await block({ now: { gone: true } })).toContain(
+      `<li class="warn-line">${c.goneWithPrice}</li>`,
+    );
+  });
+
+  it('says that a title is the store’s, and shows no database number of a reference', async () => {
+    const listing = { listingId: 700, title: '900', host: 'shop.example' };
+    const html = await shown(
+      conversation(
+        [
+          answered(2, {
+            segments: [
+              words('It costs'),
+              { kind: 'proposal', proposalId: 800, change: 'create_watch', state: 'pending' },
+              words('dollars, or'),
+              { kind: 'watch', watchId: 801, name: null, status: 'active', listing: null },
+              words('or'),
+              { kind: 'listing', ...listing },
+              price({ title: '900' }),
+            ],
+          }),
+        ],
+        { proposals: [{ id: 800, state: 'pending' }] },
+      ),
+    );
+    const text = textOf(html);
+    expect(text).not.toMatch(/80[01]|700/);
+    expect(html).toMatch(/<button type="button" class="ref-button">Suggestion A<\/button>/);
+    expect(text).toContain(`${c.watchRef} ${c.watchFollowsNone} (active)`);
+    expect(text).toContain(`${c.listingRef} 900 at shop.example`);
+    expect(text).toContain(`${c.storeTitle} 900 at shop.example`);
+    expect(html).not.toContain('<strong><bdi>900');
+    // The card it leads to goes by the same name, and can take the focus.
+    expect(html).toMatch(
+      /<article id="chat-suggestion-800" tabindex="-1" class="card suggestion" aria-label="Suggestion A">/,
+    );
   });
 
   it('is labelled the assistant’s only when the words are (requirements 2 and 10)', async () => {
@@ -133,16 +210,50 @@ describe('the conversation on screen', () => {
     const live = await shown(running);
     expect(live).toContain(c.stop);
     expect(live).not.toContain(c.followAgain);
-    expect(live).toMatch(new RegExp(`<div role="status" aria-live="polite">.*${c.progressAsking}`));
+    expect(live).toMatch(
+      new RegExp(`<div role="status" aria-live="polite">.*${c.progressWriting}`),
+    );
     const lost = await shown(running, (s) => s.stream().fail(true));
     for (const words of [c.stop, c.followAgain, c.readAgain]) expect(lost).toContain(words);
+    expect(lost).not.toContain(c.gaveUp);
+    const unread = await shown(running, (s) => s.stream().send('block', '{'));
+    expect(unread).toMatch(new RegExp(`<div role="status" aria-live="polite">.*${c.gaveUp}`));
     const over = await shown(running, (s) => s.stream().send('end', { messageId: 2 }));
     expect(over).not.toContain(c.stop);
   });
 
+  it('keeps Stop off while it is stopping', async () => {
+    const running = conversation([asked(1, { reply: 'running' })], { run: { answers: 1 } });
+    const html = await shown(running, async (s, controller) => {
+      void controller.stop(1);
+      expect(s.last().line).toContain('/cancel');
+    });
+    expect(html).toContain(`<button type="button" disabled="">${c.stopping}</button>`);
+  });
+
+  it('says what went wrong as an alert, with the conversation in the way to open', async () => {
+    const alert = (html: string) => /<div role="alert">(.*?)<\/div>/s.exec(html)?.[1] ?? '';
+    const refused = (details: object) =>
+      shown(conversation(), async (s, controller) => {
+        void controller.send('hello');
+        await s.last().refuse(refusal(409, 'answering', details));
+      });
+    const elsewhere = alert(await refused({ conversationId: 7 }));
+    expect(elsewhere).toContain(c.answeringElsewhere);
+    expect(elsewhere).toContain(`<button type="button">${c.openAnswering}</button>`);
+    const somewhere = alert(await refused({}));
+    expect(somewhere).toContain(c.answeringSomewhere);
+    expect(somewhere).not.toContain(c.openAnswering);
+  });
+
+  it('is a list of messages also to a reader that goes by its look', async () => {
+    const html = await shown(conversation([asked(1)]));
+    expect(html).toContain(`<ol class="plain" role="list" aria-label="${c.messagesLabel}">`);
+  });
+
   it('labels the box, and is one sentence with a way back when it does not exist', async () => {
     const html = await shown(conversation());
-    const id = /<textarea id="([^"]+)"/.exec(html)?.[1];
+    const id = /<textarea id="([^"]+)" name="message"/.exec(html)?.[1];
     expect(html).toContain(`<label for="${id}">${c.inputLabel}</label>`);
     const server = new FakeServer();
     const gone = new ConversationController(1, server.deps);
@@ -176,7 +287,7 @@ describe('the card on screen (requirements 11 and 12)', () => {
       void controller.decide('confirm');
       await then(server);
     }
-    return draw(<ProposalCard controller={controller} />);
+    return draw(<ProposalCard controller={controller} name={c.cardTitle('A')} />);
   }
   const button = (html: string, label: string) =>
     new RegExp(`<button[^>]*>${label}</button>`).exec(html)?.[0] ?? null;
@@ -200,6 +311,25 @@ describe('the card on screen (requirements 11 and 12)', () => {
     expect(html).toContain(message);
   });
 
+  it('shows its notes, that a page is gone, and that none of it is the assistant’s', async () => {
+    const html = await drawn({
+      change: createChange({ followedBy: [4], listing: cardListing({ gone: true }) }),
+    });
+    for (const note of [c.alreadyFollowed, c.oneMoreWatch]) {
+      expect(html).toContain(`<p class="msg warn">${note}</p>`);
+    }
+    expect(html).toContain(`<span class="badge warn">${c.pageGone}</span>`);
+    expect(html).toContain(c.cardFrom);
+    expect(html).toContain(`<a href="#/watch/4">${c.openWatch}</a>`);
+  });
+
+  it('says a refusal, and an answer that was lost, as an alert', async () => {
+    const html = await drawn({}, (s) => s.last().refuse(refusal(400, 'invalid')));
+    expect(html).toContain(
+      `<div role="alert"><p class="msg error">${c.refusedNothingDone}</p></div>`,
+    );
+  });
+
   it('keeps both buttons off while a confirmation is open', async () => {
     const html = await drawn({}, () => {});
     expect(button(html, c.confirm)).toMatch(/disabled/);
@@ -212,6 +342,66 @@ describe('the card on screen (requirements 11 and 12)', () => {
     expect(button(html, c.confirm)).toBeNull();
     expect(html).toContain(c.answerLost);
     expect(html).not.toContain('Nothing has changed yet');
+  });
+});
+
+describe('direction controls in what the assistant, a store or the person wrote', () => {
+  const CONTROLS = '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069';
+  const hostile = (name: string) => `${CONTROLS}${name}\u200e\u200f\u061c`;
+  /** Each name whole in a `<bdi>` of its own, its marks kept, and no control anywhere. */
+  function expectApart(html: string, ...names: string[]) {
+    for (const name of names) {
+      expect(html).toMatch(new RegExp(`<bdi[^>]*>${name}\u200e\u200f\u061c</bdi>`));
+    }
+    expect(html).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/);
+  }
+
+  it('do not reach the page from a message', async () => {
+    const listing = { listingId: 1, title: hostile('title'), host: hostile('host') };
+    const html = await shown(
+      conversation([
+        asked(1, { text: hostile('typed') }),
+        answered(2, {
+          segments: [
+            words(hostile('words')),
+            { kind: 'listing', ...listing },
+            { kind: 'store', listingId: 1, host: hostile('store') },
+            { kind: 'watch', watchId: 1, name: hostile('watch'), status: 'active', listing: null },
+            { kind: 'watch', watchId: 1, name: null, status: 'active', listing },
+            price({ title: hostile('priced'), host: hostile('seller') }),
+          ],
+        }),
+      ]),
+    );
+    expectApart(html, 'typed', 'words', 'title', 'host', 'store', 'watch', 'priced', 'seller');
+  });
+
+  it('nor from a card', async () => {
+    const listings = [
+      cardListing({
+        title: hostile('title'),
+        host: hostile('host'),
+        variant: hostile('variant'),
+      }),
+    ];
+    const now = { ...HELD, status: 'active', name: hostile('watch'), listings } as const;
+    const server = new FakeServer();
+    const controller = new ProposalController(8, server.deps);
+    controller.open();
+    await server.last().answer(card({ change: updateChange({ now }) }));
+    const html = draw(<ProposalCard controller={controller} name="Suggestion A" />);
+    expectApart(html, 'title', 'host', 'variant', 'watch');
+  });
+
+  it('nor from the list, the name of its delete button included', async () => {
+    const server = new FakeServer();
+    const list = new ListController(server.deps);
+    void list.load();
+    const preview = hostile('preview');
+    await server.last().answer({ items: [{ id: 3, createdAt: TEN, preview }], next: null });
+    const html = draw(<ConversationList controller={list} onOpen={nothing} />);
+    expectApart(html, 'preview');
+    expect(html).toContain('aria-label="Delete the conversation: preview');
   });
 });
 
@@ -228,6 +418,17 @@ describe('the list and the route (requirement 13)', () => {
     expect(html).not.toContain('<i>');
     expect(textOf(html)).toContain(preview);
     expect(html).toContain('aria-label="Delete the conversation: a &lt;i&gt;widget&lt;/i&gt;"');
+  });
+
+  it('says that one was deleted, politely', async () => {
+    const server = new FakeServer();
+    const list = new ListController(server.deps);
+    void list.remove(3);
+    await server.last().answer(null);
+    const html = draw(<ConversationList controller={list} onOpen={nothing} />);
+    expect(html).toContain(
+      `<div role="status" aria-live="polite"><p class="msg ok">${c.removed}</p></div>`,
+    );
   });
 
   it('has an address for the list and for each conversation', () => {

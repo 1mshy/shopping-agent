@@ -16,7 +16,7 @@ import type {
 import { ApiFailure } from '../http.ts';
 import { afterStreamError, NO_ERRORS } from '../search/follow.ts';
 import { t, type Worded } from '../strings.ts';
-import { type ChatDeps, chatError, Held, refusedWith } from './deps.ts';
+import { type ChatDeps, chatError, fateOf, Held, plain, refusedWith } from './deps.ts';
 import { progressLine, progressMessage } from './progress.ts';
 import { ProposalController } from './proposal.ts';
 
@@ -24,6 +24,11 @@ const c = t.chat;
 
 export interface SendError {
   readonly words: Worded;
+  /**
+   * What it hangs on: `here`, an answer in this conversation, and `unsure`, whether the message was
+   * saved, are over once an answer that was in progress here has ended and was read.
+   */
+  readonly about: 'here' | 'unsure' | 'other';
   /** Another conversation whose answer is in the way, to be opened from here. */
   readonly answering: number | null;
 }
@@ -77,21 +82,54 @@ export function stateLine(state: ConversationState): string | null {
   const { conversation, following, stopping, progress } = state;
   if (!conversation?.run) return state.arrived ? c.answerHere : null;
   const answers = inProgress(state);
-  if (answers === null) return c.progressEnded;
+  if (answers === null) return state.readError === null ? c.progressEnded : c.progressUnread;
   if (stopping === answers) return c.progressStopping;
   return following === answers ? progressLine(progress) : c.progressUnfollowed;
 }
 
-/** Refusals of a message after which it is certain that nothing was saved. */
-const NOT_SAVED: ReadonlySet<string> = new Set(['invalid', 'busy']);
-
-const plain = (text: string): Worded => ({ text, code: null });
-
-/** The conversation being answered, as a 409 `answering` names it. */
+/** The conversation being answered, as a 409 `answering` names it; null when it names none. */
 function answeringIn(err: unknown): number | null {
-  if (!refusedWith(err, 'answering')) return null;
-  const { conversationId } = ((err as ApiFailure).details ?? {}) as { conversationId?: unknown };
-  return typeof conversationId === 'number' ? conversationId : null;
+  const details = err instanceof ApiFailure ? err.details : null;
+  const { conversationId: id } = (details ?? {}) as { conversationId?: unknown };
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/** Why a message was not taken, or may not have been, in the conversation `here`. */
+function sendError(err: unknown, here: number): SendError {
+  const say = (text: string, about: SendError['about'] = 'other'): SendError => ({
+    words: plain(text),
+    about,
+    answering: null,
+  });
+  if (refusedWith(err, 'answering')) {
+    const where = answeringIn(err);
+    if (where === null) return say(c.answeringSomewhere);
+    if (where === here) return say(c.answeringHere, 'here');
+    return { ...say(c.answeringElsewhere), answering: where };
+  }
+  if (refusedWith(err, 'invalid')) return say(c.sendInvalid);
+  if (refusedWith(err, 'busy')) return say(c.sendBusy);
+  if (err instanceof ApiFailure && err.status === 401) return say(c.sendSignedOut);
+  switch (fateOf(err)) {
+    case 'refused':
+      return say(c.sendRefused);
+    case 'failed':
+      return say(c.sendFailed, 'unsure');
+    case 'lost':
+      return say(c.sendLost, 'unsure');
+    case 'unread':
+      return say(c.sendUnread, 'unsure');
+  }
+}
+
+/** What a send's error still says once nothing is being answered here; `over`: an answer just ended. */
+function whenIdle(error: SendError | null, over: boolean): SendError | null {
+  if (error === null || error.about === 'other') return error;
+  if (over) return null;
+  // The answer in the way had ended before it was ever seen here: the person is still told why.
+  return error.about === 'here'
+    ? { words: plain(c.answeringEnded), about: 'other', answering: null }
+    : error;
 }
 
 export class ConversationController {
@@ -127,9 +165,16 @@ export class ConversationController {
 
   /** The card of a suggestion of this conversation: one for each, however often it is drawn. */
   card(proposalId: number): ProposalController {
-    const card = this.#cards.get(proposalId) ?? new ProposalController(proposalId, this.#deps);
+    const card =
+      this.#cards.get(proposalId) ??
+      new ProposalController(proposalId, this.#deps, () => this.#changed(proposalId));
     this.#cards.set(proposalId, card);
     return card;
+  }
+
+  /** A suggestion was carried out: what the others would do may be something else now. */
+  #changed(by: number): void {
+    for (const [id, card] of this.#cards) if (id !== by) card.refresh();
   }
 
   async read(): Promise<void> {
@@ -143,8 +188,9 @@ export class ConversationController {
         `/chat/conversations/${this.id}`,
       );
       if (late()) return;
+      if (!Array.isArray(conversation?.messages)) throw new TypeError('no conversation in it');
       this.#applied = n;
-      this.#held.set({ readError: null, notFound: false });
+      this.#held.set({ readError: null });
       this.#stored(conversation);
     } catch (err) {
       if (late()) return;
@@ -176,6 +222,8 @@ export class ConversationController {
       this.#applied = this.#issued;
       const before = conversation.messages.filter((m) => m.id !== message.id);
       this.#stored({ ...conversation, messages: [...before, message], run });
+      // An answer that ended while it was not followed is not among those above.
+      void this.read();
       return true;
     } catch (err) {
       if (visit !== this.#visit) return false;
@@ -190,21 +238,12 @@ export class ConversationController {
       this.#gone();
       return;
     }
-    if (refusedWith(err, 'answering')) {
-      const where = answeringIn(err);
-      const elsewhere = where !== null && where !== this.id;
-      const words = plain(elsewhere ? c.answeringElsewhere : c.answeringHere);
-      this.#held.set({ sendError: { words, answering: elsewhere ? where : null } });
-      if (!elsewhere) void this.read();
-      return;
-    }
-    if (err instanceof ApiFailure && NOT_SAVED.has(err.code)) {
-      this.#held.set({ sendError: { words: chatError(err), answering: null } });
-      return;
-    }
-    // Broken off, or refused by something before the server: it may have been saved.
-    this.#held.set({ sendError: { words: plain(c.sendLost), answering: null } });
-    void this.read();
+    const error = sendError(err, this.id);
+    this.#held.set({ sendError: error });
+    // A read sent before this refusal may be from before the answer in the way.
+    this.#applied = this.#issued;
+    // What is stored says whether it was saved, and which answer is in the way.
+    if (error.about !== 'other') void this.read();
   }
 
   /** Stops the answer to this message; sends nothing when another one, or none, is in progress. */
@@ -221,10 +260,13 @@ export class ConversationController {
       );
       if (visit !== this.#visit) return;
       // Over already: what is stored says how it ended.
-      if (!ok) this.#held.set({ stopping: null });
+      if (!ok && this.state().stopping === answers) this.#held.set({ stopping: null });
     } catch (err) {
       if (visit !== this.#visit) return;
-      this.#held.set({ stopping: null, stopError: chatError(err) });
+      // A Stop of an earlier answer says nothing of the one in progress now.
+      if (this.state().stopping === answers) {
+        this.#held.set({ stopping: null, stopError: chatError(err) });
+      }
     }
     await this.read();
   }
@@ -236,8 +278,10 @@ export class ConversationController {
     else this.#follow(answers);
   }
 
+  /** Deleted, which nothing undoes: no read sent before brings it back. */
   #gone(): void {
     this.#close();
+    this.#applied = this.#issued;
     this.#held.set({ notFound: true, readError: null, following: null });
   }
 
@@ -250,6 +294,9 @@ export class ConversationController {
       conversation,
       arrived: answers === null && (over || was.arrived),
       stopping: was.stopping === answers ? was.stopping : null,
+      // Each is about an answer that is not in progress any more.
+      ...(over || answers === null ? { stopError: null } : {}),
+      ...(answers === null ? { sendError: whenIdle(was.sendError, over) } : {}),
     });
     for (const { id, state } of conversation.proposals) this.#cards.get(id)?.heard(state);
     if (answers === null) {

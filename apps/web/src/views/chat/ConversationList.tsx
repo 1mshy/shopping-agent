@@ -1,8 +1,10 @@
 // The profile's conversations (S§5.7 "Chat run"): start one, open one, delete one.
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { type ListController, previewText } from '../../chat/list.ts';
+import { drawable } from '../../chat/visible.ts';
 import { t } from '../../strings.ts';
-import { formatTime, WordedText } from '../../ui.tsx';
+import { formatTime, Message, WordedText } from '../../ui.tsx';
+import { Theirs } from './Reply.tsx';
 
 const c = t.chat;
 
@@ -19,9 +21,17 @@ export function StartButton({
     controller.state,
     controller.state,
   );
+  // One made after the person went elsewhere is in the list, and does not call them back.
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   async function start() {
     const id = await controller.create();
-    if (id !== null) onOpen(id);
+    if (id !== null && here.current) onOpen(id);
   }
   return (
     <button type="button" className="primary" disabled={starting} onClick={start}>
@@ -50,7 +60,7 @@ export function ConversationList({
   controller: ListController;
   onOpen: (id: number) => void;
 }) {
-  const { items, next, loading, removing, error } = useSyncExternalStore(
+  const { items, next, loading, removing, removed, error } = useSyncExternalStore(
     controller.subscribe,
     controller.state,
     controller.state,
@@ -62,7 +72,6 @@ export function ConversationList({
   }, [controller]);
 
   async function remove(id: number) {
-    if (!window.confirm(c.confirmRemove)) return;
     await controller.remove(id);
     // The button pressed went with its conversation.
     if (document.activeElement === document.body) heading.current?.focus();
@@ -74,6 +83,7 @@ export function ConversationList({
       <p className="muted">{c.intro}</p>
       <StartButton controller={controller} onOpen={onOpen} />
       <ListError controller={controller} />
+      <Message kind="ok" text={removed ? c.removed : null} />
       <h2 ref={heading} tabIndex={-1}>
         {c.listTitle}
       </h2>
@@ -90,13 +100,13 @@ export function ConversationList({
           return (
             <li key={item.id} className="card">
               <button type="button" className="link" onClick={() => onOpen(item.id)}>
-                <bdi>{preview}</bdi>
+                <Theirs text={preview} />
               </button>
               <p className="muted">{formatTime(item.createdAt)}</p>
               <div className="actions">
                 <button
                   type="button"
-                  aria-label={c.removeLabel(preview)}
+                  aria-label={c.removeLabel(drawable(preview))}
                   disabled={removing !== null}
                   onClick={() => remove(item.id)}
                 >

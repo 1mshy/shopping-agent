@@ -14,6 +14,8 @@ export interface ListState {
   readonly loading: boolean;
   readonly starting: boolean;
   readonly removing: number | null;
+  /** One was just deleted, which is said until the next thing is done. */
+  readonly removed: boolean;
   readonly error: Worded | null;
 }
 
@@ -23,6 +25,7 @@ const INITIAL: ListState = {
   loading: false,
   starting: false,
   removing: null,
+  removed: false,
   error: null,
 };
 
@@ -37,6 +40,8 @@ export class ListController {
   readonly #held = new Held<ListState>(INITIAL);
   readonly state = this.#held.get;
   readonly subscribe = this.#held.subscribe;
+  /** Deleted here: a page asked for before that may still hold them. */
+  readonly #removed = new Set<number>();
 
   constructor(deps: ChatDeps) {
     this.#deps = deps;
@@ -44,16 +49,17 @@ export class ListController {
 
   /** The first page, or the one after what is shown. */
   async load(more = false): Promise<void> {
-    const { loading, next, items } = this.state();
+    const { loading, next } = this.state();
     if (loading || (more && next === null)) return;
-    this.#held.set({ loading: true, error: null });
+    this.#held.set({ loading: true, removed: false, error: null });
     try {
       const page = await this.#deps.request<ConversationPage>(
         'GET',
         `/chat/conversations${more ? `?before=${next}` : ''}`,
       );
-      const shown = more ? (items ?? []) : [];
-      this.#held.set({ items: [...shown, ...page.items], next: page.next });
+      const shown = more ? (this.state().items ?? []) : [];
+      const fresh = page.items.filter((item) => !this.#removed.has(item.id));
+      this.#held.set({ items: [...shown, ...fresh], next: page.next });
     } catch (err) {
       this.#held.set({ error: chatError(err) });
     } finally {
@@ -64,7 +70,7 @@ export class ListController {
   /** A new conversation's id; null when none was made, and `error` says why. */
   async create(): Promise<number | null> {
     if (this.state().starting) return null;
-    this.#held.set({ starting: true, error: null });
+    this.#held.set({ starting: true, removed: false, error: null });
     try {
       const made = await this.#deps.request<CreateConversationResponse>(
         'POST',
@@ -80,9 +86,10 @@ export class ListController {
     }
   }
 
+  /** Asks the person first. */
   async remove(id: number): Promise<void> {
-    if (this.state().removing !== null) return;
-    this.#held.set({ removing: id, error: null });
+    if (this.state().removing !== null || !this.#deps.ask(t.chat.confirmRemove)) return;
+    this.#held.set({ removing: id, removed: false, error: null });
     try {
       await this.#deps.request('DELETE', `/chat/conversations/${id}`, {});
       this.#without(id);
@@ -96,6 +103,8 @@ export class ListController {
   }
 
   #without(id: number): void {
-    this.#held.set({ items: this.state().items?.filter((item) => item.id !== id) ?? null });
+    this.#removed.add(id);
+    const items = this.state().items?.filter((item) => item.id !== id) ?? null;
+    this.#held.set({ items, removed: true });
   }
 }

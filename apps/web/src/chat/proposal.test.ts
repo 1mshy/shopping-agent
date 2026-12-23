@@ -68,25 +68,42 @@ describe('a confirmation (requirement 12)', () => {
     expect([server.last().line, state().actError]).toEqual([CONFIRM, null]);
   });
 
-  it('a lost answer is not known: no button and no old sentence until the card was read', async () => {
+  it('a refusal did nothing: said as such, with the buttons back and no read', async () => {
     for (const [status, code] of [
-      [0, 'network'],
-      [504, 'http_504'],
-      [503, 'http_503'],
+      [400, 'invalid'],
+      [429, 'http_429'],
     ] as const) {
       void door.decide('confirm');
       await server.last().refuse(refusal(status, code));
-      expect([state().actError, sentenceOf(state()), both()]).toEqual([
-        c.answerLost,
-        null,
-        [false, false],
-      ]);
+      expect([state().actError, both()]).toEqual([c.refusedNothingDone, [true, true]]);
+      expect(server.last().line).toBe(CONFIRM);
+    }
+  });
+
+  it('a card that is no card is said, and can be looked at again', async () => {
+    void door.look();
+    await server.last().answer(null);
+    expect([state().loadError?.text, state().loading]).toEqual([c.errorUnread, false]);
+  });
+
+  it('a lost answer is not known: no button and no old sentence until the card was read', async () => {
+    for (const [error, text] of [
+      [refusal(0, 'network'), c.answerLost],
+      [refusal(500, 'http_500'), c.answerFailed],
+      [refusal(503, 'http_503'), c.answerFailed],
+      [new TypeError('not what this app reads'), c.answerUnread],
+    ] as const) {
+      void door.decide('confirm');
+      await server.last().refuse(error);
+      expect([state().actError, sentenceOf(state()), both()]).toEqual([text, null, [false, false]]);
       // The read fails too: still nothing is offered but to look again.
       await server.last().refuse(refusal(0, 'network'));
       expect([state().loadError?.text, both()]).toEqual([c.error.network, [false, false]]);
       void door.look();
       await server.last().answer(card());
       expect(both()).toEqual([true, true]);
+      // Not beside "nothing has changed yet": what is known now is what was read since.
+      expect(state().actError).toBe(c.readAfterLost);
     }
   });
 

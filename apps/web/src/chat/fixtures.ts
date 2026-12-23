@@ -168,6 +168,9 @@ export class FakeServer {
   }[] = [];
   status = 204;
   nowMs = 0;
+  /** What the person was asked, and what they answer. */
+  readonly asked: string[] = [];
+  yes = true;
 
   readonly deps: ChatDeps = {
     request: ((method: string, path: string, body?: unknown) =>
@@ -212,6 +215,10 @@ export class FakeServer {
     },
     streamStatus: async () => this.status,
     now: () => this.nowMs,
+    ask: (question) => {
+      this.asked.push(question);
+      return this.yes;
+    },
   };
 
   /** The newest request. */

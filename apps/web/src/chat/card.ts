@@ -1,5 +1,5 @@
 // What a suggestion's card shows and which of its buttons are offered (S§5.7 "Chat tools", "The
-// card"), as plain functions of the door's card. Its sentence is the server's (`message`). `change` is
+// card"), as plain functions of the door's card. Its sentence is the server's (`cardMessage`). `change` is
 // rebuilt from today's rows, so it is read only while the suggestion is pending.
 import type { ChatCardListing, ChatProposalCard, Money } from '@agentic-dasher/shared';
 import type { TimeText } from '../listing-view.ts';
@@ -22,7 +22,6 @@ export interface CardListingView {
 export interface CardView {
   /** What the suggestion would do; null when that is not to be shown. */
   readonly kind: string | null;
-  readonly message: string;
   readonly until: string | null;
   /** The watch an update is about, as the person named it, or null. */
   readonly watchName: string | null;
@@ -73,29 +72,31 @@ const listingView = (l: ChatCardListing): CardListingView => ({
   gone: l.gone,
 });
 
-function createParts(change: Extract<Change, { kind: 'create_watch' }>) {
+/** `confirmable`: only then does anything here speak of what confirming would do. */
+function createParts(change: Extract<Change, { kind: 'create_watch' }>, confirmable: boolean) {
   const { targetPrice, wouldStore, listing, watchThere, followedBy } = change;
+  const store = confirmable ? wouldStore : null;
   const notes: string[] = [];
   if (listing === null) notes.push(c.listingNotYours);
-  if (wouldStore !== null && watchThere !== null) {
+  if (store !== null && watchThere !== null) {
     notes.push(c.changesNothing);
-    const held = wouldStore.targetPrice;
+    const held = store.targetPrice;
     const same =
       held?.amountMinor === targetPrice?.amountMinor && held?.currency === targetPrice?.currency;
     if (targetPrice !== null && !same) notes.push(c.targetNotTaken(money(targetPrice)));
   }
   if (watchThere === null && followedBy.length > 0) {
-    notes.push(c.secondWatch(followedBy.join(', ')));
+    notes.push(c.alreadyFollowed);
+    if (store !== null) notes.push(c.oneMoreWatch);
   }
   return {
     watchName: null,
-    watchId: watchThere?.watchId ?? null,
+    watchId: watchThere?.watchId ?? followedBy[0] ?? null,
     listings: listing === null ? [] : [listingView(listing)],
-    // What would be stored; where nothing would be, what was suggested.
     facts:
-      wouldStore === null
-        ? [{ name: c.fact.target, value: targetText(targetPrice) }]
-        : HELD_FACTS.map(([name, of]) => ({ name, value: of(wouldStore) })),
+      store === null
+        ? [{ name: c.fact.suggestedTarget, value: targetText(targetPrice) }]
+        : HELD_FACTS.map(([name, of]) => ({ name, value: of(store) })),
     notes,
   };
 }
@@ -106,23 +107,26 @@ function suggestedFacts({ suggested }: Extract<Change, { kind: 'update_watch' }>
   const facts: { name: string; value: string }[] = [];
   if (targetPrice.change !== 'keep') {
     const price = targetPrice.change === 'set' ? targetPrice.price : null;
-    facts.push({ name: c.fact.target, value: targetText(price) });
+    facts.push({ name: c.fact.suggestedTarget, value: targetText(price) });
   }
-  if (paused !== null) facts.push({ name: c.fact.checked, value: paused ? c.paused : c.active });
+  if (paused !== null) {
+    facts.push({ name: c.fact.suggestedChecked, value: paused ? c.paused : c.active });
+  }
   return facts;
 }
 
-function updateParts(change: Extract<Change, { kind: 'update_watch' }>) {
-  const { now, wouldStore, watchId } = change;
+function updateParts(change: Extract<Change, { kind: 'update_watch' }>, confirmable: boolean) {
+  const { now, watchId } = change;
+  const store = confirmable ? change.wouldStore : null;
   return {
     watchName: now === null ? null : seenTitle(now.name),
     watchId: now === null || now.status === 'archived' ? null : watchId,
     listings: now?.listings.map(listingView) ?? [],
     facts:
-      now === null || wouldStore === null
+      now === null || store === null
         ? suggestedFacts(change)
         : HELD_FACTS.map(([name, of]) => {
-            const [is, after] = [of(now), of(wouldStore)];
+            const [is, after] = [of(now), of(store)];
             return { name, value: is === after ? c.stays(is) : c.change(is, after) };
           }),
     notes: now !== null && now.listings.length === 0 ? [c.noListings] : [],
@@ -130,24 +134,33 @@ function updateParts(change: Extract<Change, { kind: 'update_watch' }>) {
 }
 
 export function cardView(card: ChatProposalCard, time: TimeText): CardView {
-  const { state, message, change, applied, expiresAt } = card;
+  const { state, change, applied, expiresAt } = card;
+  const confirmable = canConfirm(card);
   const pending = state === 'pending';
   const shown = pending ? change : null;
   const parts =
     shown === null
       ? { watchName: null, watchId: null, listings: [], facts: [], notes: [] }
       : shown.kind === 'create_watch'
-        ? createParts(shown)
-        : updateParts(shown);
-  const confirmable = canConfirm(card);
+        ? createParts(shown, confirmable)
+        : updateParts(shown, confirmable);
   return {
     kind: shown === null ? null : worded(c.cardKind, shown.kind, '').text,
-    message,
-    until: confirmable ? c.confirmUntil(time(expiresAt)) : null,
+    until: confirmable ? c.expires(time(expiresAt)) : null,
     ...parts,
     watchId: applied?.watchId ?? parts.watchId,
     canConfirm: confirmable,
     canDismiss: pending,
     canLookAgain: state === 'applying' || (pending && !confirmable),
   };
+}
+
+/**
+ * The card's sentence: the server's, but for one that says "confirm this or dismiss it" on a card this
+ * screen offers no Confirm for. No answer of the server's is known to do that.
+ */
+export function cardMessage(card: ChatProposalCard): string {
+  const { state, wouldRefuse, message } = card;
+  const askedInVain = state === 'pending' && wouldRefuse === null && !canConfirm(card);
+  return askedInVain ? c.cannotConfirmHere : message;
 }

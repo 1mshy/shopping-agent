@@ -2,7 +2,7 @@ import { CHAT_ENDINGS, type ConversationMessage } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import { t } from '../strings.ts';
 import { answered, asGiven, asked, price, words } from './fixtures.ts';
-import { messageViews, unanswered } from './messages.ts';
+import { messageViews, suggestionLetters, unanswered } from './messages.ts';
 
 const c = t.chat;
 type Ending = Extract<ConversationMessage, { author: 'assistant' }>['ending'];
@@ -19,6 +19,9 @@ describe('whose words (requirements 2 and 10)', () => {
     for (const ending of CHAT_ENDINGS) expect(view(answered(2, { ending })).by).toBe('app');
     expect(view(answered(2, { ending: 'not_recorded' })).by).toBe('unknown');
     expect(view(answered(2, { ending: 'of_a_newer_server' as Ending })).by).toBe('app');
+    // A field that was not sent says nothing.
+    const { ending: _, ...without } = answered(2);
+    expect(view(without as ConversationMessage).by).toBe('unknown');
     expect(view(asked(1)).by).toBe('you');
   });
 
@@ -90,6 +93,25 @@ describe('where a suggestion’s card stands (requirement 11)', () => {
     ({ kind: 'proposal', proposalId: id, change: 'create_watch', state: 'pending' }) as const;
   const refs = (...proposalIds: number[]) => ({ searchRunIds: [], proposalIds });
   const pending = (...ids: number[]) => ids.map((id) => ({ id, state: 'pending' as const }));
+
+  it('goes by a letter, in the order made, that stays as more are made', () => {
+    const letters = (...ids: number[]) => [...suggestionLetters(pending(...ids))];
+    expect(letters(800, 12)).toEqual([
+      [12, 'A'],
+      [800, 'B'],
+    ]);
+    expect(letters(800, 12, 900).slice(0, 2)).toEqual(letters(800, 12));
+    const many = suggestionLetters(pending(...Array.from({ length: 703 }, (_, i) => i + 1)));
+    expect([26, 27, 52, 53, 702, 703].map((id) => many.get(id))).toEqual([
+      'Z',
+      'AA',
+      'AZ',
+      'BA',
+      'ZZ',
+      'AAA',
+    ]);
+    expect(new Set(many.values()).size).toBe(703);
+  });
 
   it('once, at the answer whose run made it, though another names it first', () => {
     const { messages, loose } = messageViews(

@@ -15,7 +15,7 @@ import {
   inProgress,
   stateLine,
 } from '../../chat/conversation.ts';
-import { messageViews, unanswered } from '../../chat/messages.ts';
+import { messageViews, suggestionLetters, unanswered } from '../../chat/messages.ts';
 import { t } from '../../strings.ts';
 import { formatTime, WordedText } from '../../ui.tsx';
 import { cardElementId, ProposalCard } from './ProposalCard.tsx';
@@ -112,21 +112,27 @@ export function ConversationView({
   const shown = messageViews(stored, conversation?.proposals ?? [], formatTime);
   const silent = new Set(stored.filter(unanswered).map((m) => m.id));
   const toCard = (id: number) => document.getElementById(cardElementId(id))?.focus();
+  const letters = suggestionLetters(conversation?.proposals ?? []);
+  const suggestion = (id: number) => c.cardTitle(letters.get(id) ?? null);
   const cards = (ids: readonly number[]) =>
-    ids.map((id) => <ProposalCard key={id} controller={controller.card(id)} />);
+    ids.map((id) => (
+      <ProposalCard key={id} controller={controller.card(id)} name={suggestion(id)} />
+    ));
   return (
     <section className="chat">
       {back}
       <h1>{c.title}</h1>
       {conversation === null && readError === null && <p className="muted">{t.loading}</p>}
       {conversation !== null && stored.length === 0 && <p className="muted">{c.noMessages}</p>}
-      <ol className="plain" aria-label={c.messagesLabel}>
+      {/* biome-ignore lint/a11y/noRedundantRoles: a list drawn without markers is no list to Safari. */}
+      <ol className="plain" role="list" aria-label={c.messagesLabel}>
         {shown.messages.map((m) => (
           <MessageItem
             key={m.id}
             message={m}
             unanswered={silent.has(m.id)}
-            onProposal={toCard}
+            suggestion={suggestion}
+            onSuggestion={toCard}
             newConversation={newConversation}
           >
             {cards(m.proposalIds)}
@@ -169,6 +175,7 @@ export function ConversationView({
         <label htmlFor={inputId}>{c.inputLabel}</label>
         <textarea
           id={inputId}
+          name="message"
           ref={input}
           rows={3}
           value={draft}

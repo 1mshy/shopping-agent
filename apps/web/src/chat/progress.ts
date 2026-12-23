@@ -27,9 +27,13 @@ export function progressMessage({ event, data }: StreamMessage): ProgressMessage
   return block.success ? { kind: 'block', progress: block.data } : { kind: 'malformed' };
 }
 
-/** What the answer is doing: the last tool still running by its kind, else the model is asked. */
+/**
+ * What the answer is doing: the last tool still running by its kind, else the model is asked; before
+ * the first snapshot no more than that it is being written.
+ */
 export function progressLine(progress: AnswerProgress | null): string {
-  const running = progress?.tools.findLast((tool) => tool.state === 'running');
+  if (progress === null) return c.progressWriting;
+  const running = progress.tools.findLast((tool) => tool.state === 'running');
   return running === undefined
     ? c.progressAsking
     : worded(c.tool, running.name, c.toolUnknown).text;

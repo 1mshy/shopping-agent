@@ -1,10 +1,11 @@
 // One suggestion's card and the person's answer to it (S§5.7 "The confirmation door"). A confirm can
-// stay open for about 100 s and nothing here ends it sooner. Once one was sent, no button is offered
-// until the card was read again: its answer, or what became of one that was lost, is on the card.
+// stay open for about 100 s and nothing here ends it sooner. Once one was answered, or its answer was
+// lost, no button is offered until the card was read again: what became of it is on the card. Only a
+// refusal that did nothing (busy, not valid) gives the buttons back at once.
 import type { ChatProposalAnswer, ChatProposalCard } from '@agentic-dasher/shared';
 import { t, type Worded } from '../strings.ts';
-import { canConfirm } from './card.ts';
-import { type ChatDeps, chatError, Held, refusedWith } from './deps.ts';
+import { canConfirm, cardMessage } from './card.ts';
+import { type ChatDeps, chatError, fateOf, Held, refusedWith } from './deps.ts';
 
 const c = t.chat;
 
@@ -35,6 +36,13 @@ const INITIAL: ProposalState = {
   actError: null,
 };
 
+/** What is said of a decision whose answer did not come as it should. */
+const UNANSWERED = {
+  failed: c.answerFailed,
+  lost: c.answerLost,
+  unread: c.answerUnread,
+} as const;
+
 /** Whether a decision can be sent now. */
 export function canDecide(state: ProposalState, what: Decision): boolean {
   const { card, acting, outdated, gone } = state;
@@ -50,21 +58,30 @@ export function sentenceOf({ card, acting, answer, outdated, gone }: ProposalSta
   if (acting !== null) return acting === 'confirm' ? c.confirming : c.dismissing;
   if (gone) return c.cardGone;
   if (answer !== null) return answer.message;
-  return outdated ? null : (card?.message ?? null);
+  return outdated || card === null ? null : cardMessage(card);
 }
 
 export class ProposalController {
   readonly id: number;
   readonly #deps: ChatDeps;
+  readonly #onApplied: () => void;
   readonly #held = new Held<ProposalState>(INITIAL);
   readonly state = this.#held.get;
   readonly subscribe = this.#held.subscribe;
   #issued = 0;
   #applied = 0;
 
-  constructor(id: number, deps: ChatDeps) {
+  /** `onApplied` hears that this one was carried out. */
+  constructor(id: number, deps: ChatDeps, onApplied: () => void = () => {}) {
     this.id = id;
     this.#deps = deps;
+    this.#onApplied = onApplied;
+  }
+
+  /** Reads a card again that could still be confirmed, when something else was carried out. */
+  refresh(): void {
+    const { card, acting, outdated } = this.state();
+    if (card?.state === 'pending' && acting === null && !outdated) void this.load();
   }
 
   /** Reads the card when it was never read. */
@@ -92,15 +109,18 @@ export class ProposalController {
     try {
       const card = await this.#deps.request<ChatProposalCard>('GET', `/chat/proposals/${this.id}`);
       if (n <= this.#applied) return;
+      if (typeof card?.state !== 'string') throw new TypeError('no card in it');
       this.#applied = n;
-      const settled = card.state !== 'pending';
+      const { outdated, answer } = this.state();
+      const lost = outdated && answer === null;
       this.#held.set({
         card,
         answer: null,
         outdated: false,
         loadError: null,
-        // What became of a lost answer is on the card, once it is no longer pending.
-        ...(settled ? { actError: null } : {}),
+        // What became of a lost answer is on the card. One still pending would alone read as if
+        // nothing had been pressed.
+        actError: lost && card.state === 'pending' ? c.readAfterLost : null,
       });
     } catch (err) {
       if (n <= this.#applied) return;
@@ -121,18 +141,23 @@ export class ProposalController {
         `/chat/proposals/${this.id}/${what}`,
         {},
       );
+      if (typeof answer?.message !== 'string') throw new TypeError('no answer in it');
       this.#held.set({ acting: null, answer, outdated: true });
+      if (answer.result === 'applied') this.#onApplied();
     } catch (err) {
       if (refusedWith(err, 'not_found')) {
         this.#held.set({ acting: null, gone: true });
         return;
       }
-      if (refusedWith(err, 'busy') || refusedWith(err, 'invalid')) {
-        const actError = refusedWith(err, 'busy') ? c.nothingDone : c.refusedNothingDone;
-        this.#held.set({ acting: null, actError });
+      const fate = fateOf(err);
+      if (refusedWith(err, 'busy') || fate === 'refused') {
+        this.#held.set({
+          acting: null,
+          actError: fate === 'refused' ? c.refusedNothingDone : c.nothingDone,
+        });
         return;
       }
-      this.#held.set({ acting: null, outdated: true, actError: c.answerLost });
+      this.#held.set({ acting: null, outdated: true, actError: UNANSWERED[fate] });
     }
     // A card read before the answer must not come after it.
     this.#applied = this.#issued;

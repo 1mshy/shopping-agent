@@ -590,7 +590,7 @@ export const t = {
   chat: {
     title: 'Chat',
     intro:
-      'Ask about products, prices and your watches. The assistant’s words are its own and can be wrong; every price comes from this app’s records and says what it is a price of.',
+      'Ask about products, prices and your watches. The assistant’s own words can be wrong, and so can an amount written in them. A price in a box headed “From this app’s records” is one this app read, shown with what it is a price of.',
     loadFailed: 'The chat could not be loaded. The app may have been updated meanwhile.',
     reload: 'Reload the page',
     // The list
@@ -603,7 +603,8 @@ export const t = {
     remove: 'Delete',
     removeLabel: (what: string) => `Delete the conversation: ${what}`,
     confirmRemove:
-      'Delete this conversation? Its messages and suggestions go with it; its searches and your watches stay.',
+      'Delete this conversation? Its messages and suggestions go with it, and an answer still being written is stopped. Its searches and your watches stay.',
+    removed: 'The conversation is deleted.',
     back: '← Conversations',
     readAgain: 'Read it again',
     // Whose words
@@ -613,6 +614,8 @@ export const t = {
       app: 'This app',
       unknown: 'Answer (who wrote it was not recorded)',
     } as Record<string, string>,
+    /** Before a sentence of the app's in a message under another's name. */
+    appSays: 'This app:',
     messagesLabel: 'Messages',
     noMessages: 'Nothing said yet. Type a message below.',
     emptyReply: 'The assistant answered, but nothing in its answer can be seen.',
@@ -620,16 +623,18 @@ export const t = {
     notAnswered: 'This was not answered, and nothing is answering it now.',
     openSettings: 'Open Settings',
     searchesStarted: 'Searches made for this answer:',
-    searchLink: (id: number) => `search ${id}`,
+    searchLink: (id: number) => `search #${id}`,
     // Sending and stopping
     inputLabel: 'Your message',
     send: 'Send',
     sending: 'Sending…',
     stop: 'Stop this answer',
     stopping: 'Stopping…',
+    progressWriting: 'An answer is being written…',
     progressAsking: 'Asking the AI model…',
     progressStopping: 'Stopping this answer…',
     progressEnded: 'The answer has ended; reading it…',
+    progressUnread: 'The answer has ended, but it could not be read.',
     progressUnfollowed: 'An answer is being written, but this page does not follow it live.',
     answerHere: 'The answer has ended.',
     tool: {
@@ -648,19 +653,23 @@ export const t = {
     // Figures, filled by code
     figureLabel: 'From this app’s records',
     priceLead: 'A price that was read',
-    headlineLead: (search: number) => `The offer that search ${search} put first`,
+    noPriceLead: 'A listing this answer refers to',
+    headlineLead: (search: number) => `The offer that search #${search} put first`,
     notKept: 'price not kept with this answer',
     noPriceRead: 'no price read',
     titleUnknown: 'title unknown',
+    storeTitle: 'The store’s title:',
+    listingRef: 'listing',
+    listingUntitled: 'a listing with no known title',
     atHost: 'at',
     readOn: (when: string) => `Read on ${when}`,
-    olderRead: 'This is the older read: a newer one of the same listing is also in this answer.',
+    olderRead: 'An older read: a newer one of the same listing is also in this answer.',
     conditionStated: (condition: string) => `Condition a read stated: ${condition}`,
     conditionNotStated: 'Condition: no read had stated one',
     conditionNotRecorded: 'Condition: not recorded',
     goneWithPrice: 'Its page is gone now: this price can no longer be had.',
     gone: 'Its page is gone now.',
-    judged: (search: number, what: string) => `In search ${search}: ${what}`,
+    judged: (search: number, what: string) => `In search #${search}: ${what}`,
     relation: {
       exact: 'taken for the product that search looked for',
       variant: 'a variant of what that search looked for',
@@ -672,7 +681,7 @@ export const t = {
     } as Record<string, string>,
     relationUnknown: 'placed in a way this screen cannot name',
     otherRead: (search: number) =>
-      `Search ${search} judged another read of this listing, not the one shown here.`,
+      `Search #${search} judged another read of this listing, not the one shown here.`,
     titleClass: {
       for_parts: 'its title says it is for parts or repair',
       used: 'its title says it is used',
@@ -691,29 +700,30 @@ export const t = {
     } as Record<string, string>,
     apartUnknown: 'shown apart, for a reason this screen cannot name',
     noOffer: {
-      no_listings: (search: number) => `Search ${search} found no offer to compare.`,
+      no_listings: (search: number) => `Search #${search} found no offer to compare.`,
       none_qualifies: (search: number) =>
-        `No offer of search ${search} qualified as the lowest verified price.`,
-      no_result: (search: number) => `Search ${search} had stored no ranked result.`,
+        `No offer of search #${search} qualified as the lowest verified price.`,
+      no_result: (search: number) => `Search #${search} had stored no ranked result.`,
       not_kept: (search: number) =>
-        `What search ${search} put first was not kept with this answer.`,
+        `What search #${search} put first was not kept with this answer.`,
     } as Record<string, (search: number) => string>,
-    noOfferUnknown: (search: number) => `Search ${search} has no offer to show here.`,
+    noOfferUnknown: (search: number) => `Search #${search} has no offer to show here.`,
     watchRef: 'your watch',
-    watchNumber: (id: number) => `number ${id}`,
-    proposalRef: (id: number) => `suggestion ${id}`,
+    watchFollowsNone: 'that follows no listing now',
     missing: {
-      listing: 'a listing that can no longer be shown',
-      store: 'a store that can no longer be shown',
-      price: 'a price that can no longer be shown',
-      headline: 'a search’s first offer that can no longer be shown',
-      watch: 'a watch that can no longer be shown',
-      proposal: 'a suggestion that can no longer be shown',
+      listing: 'a listing that cannot be shown here',
+      store: 'a store that cannot be shown here',
+      price: 'a price that cannot be shown here',
+      headline: 'a search’s first offer that cannot be shown here',
+      watch: 'a watch that cannot be shown here',
+      proposal: 'a suggestion that cannot be shown here',
     } as Record<string, string>,
-    missingUnknown: 'something that can no longer be shown',
+    missingUnknown: 'something that cannot be shown here',
     // The card of a suggestion
     looseProposals: 'Other suggestions made in this conversation',
-    cardTitle: (id: number) => `Suggestion ${id}`,
+    /** By its letter in the conversation: a letter cannot be read as an amount. */
+    cardTitle: (letter: string | null) => (letter === null ? 'Suggestion' : `Suggestion ${letter}`),
+    cardFrom: 'Shown by this app: none of this is the assistant’s words.',
     cardKind: { create_watch: 'Add a watch', update_watch: 'Change a watch' } as Record<
       string,
       string
@@ -723,9 +733,10 @@ export const t = {
     confirm: 'Confirm',
     dismiss: 'Dismiss',
     lookAgain: 'Look again',
-    confirming: 'This is being done. It can take about two minutes; it is safe to wait.',
+    confirming: 'Confirming… This can take about two minutes; it is safe to wait.',
     dismissing: 'Dismissing…',
-    confirmUntil: (when: string) => `It can be confirmed until ${when}.`,
+    expires: (when: string) => `It expires on ${when}.`,
+    cannotConfirmHere: 'Nothing has changed yet, but this cannot be confirmed here.',
     openWatch: 'Open the watch',
     aboutWatch: 'Watch',
     versionIs: 'version:',
@@ -736,6 +747,8 @@ export const t = {
     noListings: 'It follows no listing now.',
     fact: {
       target: 'Target price',
+      suggestedTarget: 'Suggested target price',
+      suggestedChecked: 'Suggested: checked',
       drop: 'Alert on a drop',
       restock: 'Alert when back in stock',
       checked: 'Checked',
@@ -751,30 +764,47 @@ export const t = {
     stays: (now: string) => `${now} (stays)`,
     changesNothing: 'You already watch this: confirming changes nothing.',
     targetNotTaken: (price: string) => `The target price suggested, ${price}, will not be stored.`,
-    secondWatch: (watches: string) =>
-      `You already follow this listing (watch ${watches}). Confirming makes another watch.`,
+    alreadyFollowed: 'A watch of yours already follows this listing.',
+    oneMoreWatch: 'Confirming makes one more watch.',
     nothingDone: 'The server was busy and nothing was done. You can press it again.',
     refusedNothingDone: 'The server refused the request and nothing was done.',
-    answerLost:
-      'The connection broke before the answer came, so whether this was done is not known here.',
+    answerLost: 'The server did not answer, so whether this was done is not known here.',
+    answerFailed: 'The server answered with an error, so whether this was done is not known here.',
+    answerUnread:
+      'The server’s answer could not be read, so whether this was done is not known here.',
+    readAfterLost:
+      'It was not known whether that was done; this is the suggestion as it was read afterwards.',
     // Refusals
     error: {
-      invalid:
-        'This was not sent: nothing in it can be seen, or it is longer than 8,000 characters.',
       not_found: 'This conversation does not exist, or it was deleted.',
-      applying: 'A change from this conversation is being made. Try again shortly.',
-      busy: 'The server is busy, so this was not done. Try again.',
+      applying: 'It was not deleted: a change suggested in it was being made. Try again shortly.',
+      busy: 'The server was busy, so this could not be done. Try again.',
       too_many_streams:
-        'Too many answers are being followed (in other tabs or windows): close one, then follow this one again.',
-      network: 'The server cannot be reached.',
+        'This answer is not followed live: too many were being followed at once, in other tabs or windows. Close one, then follow it again.',
+      network: 'The server did not answer.',
     } as Record<string, string>,
-    errorUnknown: 'The server refused the request.',
+    errorUnknown: 'The server answered with an error.',
+    errorUnread: 'The server’s answer could not be read.',
+    // A message that was not taken, or may not have been. Each says what happened then.
     answeringHere:
-      'An answer is still being written in this conversation, so nothing was sent. Wait for it, or stop it.',
+      'Your message was not sent: an answer was still being written in this conversation. Send it again once that one has ended, or stop it first.',
+    answeringEnded:
+      'Your message was not sent: an answer was still being written then. It has ended since, so you can send your message again.',
     answeringElsewhere:
-      'An answer is still being written in another conversation, so nothing was sent. Wait for it, or stop it there.',
+      'Your message was not sent: an answer was being written in another conversation. Send it again once that one has ended, or stop it there first.',
+    answeringSomewhere:
+      'Your message was not sent: another answer was being written. Send it again once that one has ended.',
+    sendInvalid:
+      'Your message was not sent: nothing in it can be seen, or it is longer than 8,000 characters.',
+    sendBusy: 'Your message was not sent: the server was busy. Try again.',
+    sendSignedOut: 'Your message was not sent: your session had ended. Sign in again.',
+    sendRefused: 'Your message was not sent: the server refused it.',
+    sendFailed:
+      'The server answered with an error, so your message may have been saved. Look above before you send it again.',
+    sendUnread:
+      'The server’s answer could not be read, so your message may have been saved. Look above before you send it again.',
     sendLost:
-      'The connection broke before the server answered, so your message may have been saved. Look above before you send it again.',
+      'The server did not answer, so your message may have been saved. Look above before you send it again.',
   },
 
   // LLM endpoints: the wizard's step 3 and Settings → AI models (S§5.12, S§5.7)

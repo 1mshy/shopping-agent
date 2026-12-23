@@ -26,6 +26,13 @@
   overflow-wrap: anywhere;
 }
 
+/* No number the app did not mean stands beside a message. */
+.chat ol.plain {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
 /* What code filled in: a look of its own, never that of the words around it. */
 .chat .ref {
   border: 1px solid var(--border);
@@ -36,9 +43,21 @@
   overflow-wrap: anywhere;
 }
 
+/* A reference that does something looks like the button it is. */
+.chat .ref-button {
+  min-height: 0;
+  padding: 0 0.6rem;
+  margin: 0 0.15rem;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* A figure is a block: no word before or after it stands on its line. */
 .chat .figure {
   display: block;
+  /* Above the words around it: marks stacked on a letter outside are not drawn over an amount. */
+  position: relative;
+  z-index: 1;
   border: 2px solid var(--accent);
   border-radius: 8px;
   background: var(--card);
@@ -50,6 +69,18 @@
 
 .chat .figure p {
   margin: 0 0 0.15rem;
+}
+
+/* The store's own words: lighter than the amount, and what is stacked on them stays in their line. */
+.chat .figure .title {
+  font-weight: 400;
+  overflow: hidden;
+}
+
+/* A sentence of the app's in place of something it cannot show. */
+.chat .figure.note {
+  border-width: 1px;
+  border-color: var(--border);
 }
 
 .chat .warn-line {

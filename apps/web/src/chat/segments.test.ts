@@ -30,7 +30,7 @@ describe('a price and what it is a price of (requirement 3)', () => {
       lines: [
         { text: `Read on ${TEN}`, warn: false },
         { text: 'Condition a read stated: New', warn: false },
-        { text: 'In search 3: taken for the product that search looked for', warn: false },
+        { text: 'In search #3: taken for the product that search looked for', warn: false },
       ],
     });
   });
@@ -53,6 +53,22 @@ describe('a price and what it is a price of (requirement 3)', () => {
     const empty = figure({ read: { ...READ, price: null } });
     expect([empty.amount, empty.none]).toEqual([null, c.noPriceRead]);
     expect(lines(empty)).toContain(`Read on ${TEN}`);
+  });
+
+  it('is headed as a price only where there is one', () => {
+    const heading = (over: Partial<ChatPriced>) => figure(over).lead;
+    expect(heading({})).toBe(c.priceLead);
+    for (const over of [
+      { kept: false },
+      { read: null },
+      { read: { ...READ, price: null } },
+    ] satisfies Partial<ChatPriced>[]) {
+      expect(heading(over)).toBe(c.noPriceLead);
+    }
+    // Which offer a search put first is so with or without its price.
+    const offer = priced({ read: null });
+    const [first] = figures({ kind: 'headline', searchId: 3, offer, noneBecause: null });
+    expect([first?.lead, first?.none]).toEqual([c.headlineLead(3), c.noPriceRead]);
   });
 
   it('has no title when none is known or none of it can be seen', () => {
@@ -88,10 +104,10 @@ describe('what a search made of it (requirement 4)', () => {
       sameRead: false,
     });
     expect(lines(f).slice(2)).toEqual([
-      'In search 12: another model than that search looked for',
-      'In search 12: its title says it is for parts or repair',
-      'In search 12: shown apart, because its price is far under what other stores ask',
-      'Search 12 judged another read of this listing, not the one shown here.',
+      'In search #12: another model than that search looked for',
+      'In search #12: its title says it is for parts or repair',
+      'In search #12: shown apart, because its price is far under what other stores ask',
+      'Search #12 judged another read of this listing, not the one shown here.',
     ]);
   });
 
@@ -155,7 +171,7 @@ describe('the other segments (requirement 1)', () => {
       segmentViews([{ kind: 'headline', searchId: 3, offer: null, noneBecause }], asGiven);
     expect(
       figures({ kind: 'headline', searchId: 3, offer: priced(), noneBecause: null })[0]?.lead,
-    ).toBe('The offer that search 3 put first');
+    ).toBe('The offer that search #3 put first');
     for (const why of ['no_listings', 'none_qualifies', 'no_result', 'not_kept'] as const) {
       expect(none(why)).toEqual([{ kind: 'note', text: c.noOffer[why]?.(3) }]);
     }

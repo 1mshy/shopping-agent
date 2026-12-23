@@ -123,6 +123,12 @@ function figureOf(
   };
 }
 
+/** A `{price}`: headed as a price only where there is one. */
+function priceFigure(p: ChatPriced, newest: ReadonlyMap<number, string>, time: TimeText) {
+  const figure = figureOf(p, c.priceLead, newest, time);
+  return figure.amount === null ? { ...figure, lead: c.noPriceLead } : figure;
+}
+
 /** Each segment as shown, one for one and in order: none is ever left out. */
 export function segmentViews(segments: readonly ChatSegment[], time: TimeText): SegmentView[] {
   const newest = newestReads(segments);
@@ -135,7 +141,7 @@ export function segmentViews(segments: readonly ChatSegment[], time: TimeText): 
       case 'store':
         return { kind: 'store', host: segment.host };
       case 'price':
-        return { kind: 'figure', figure: figureOf(segment, c.priceLead, newest, time) };
+        return { kind: 'figure', figure: priceFigure(segment, newest, time) };
       case 'headline': {
         const { searchId, offer, noneBecause } = segment;
         if (offer !== null) {

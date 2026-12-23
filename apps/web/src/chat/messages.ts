@@ -48,9 +48,34 @@ function assistantView(m: AssistantMessage, time: TimeText) {
   return { by: byOf(ending), segments: segmentViews(segments, time), note: null, offer };
 }
 
-/** Only null is the model's own words; every code, one of a newer server too, is the app's. */
-const byOf = (ending: string | null): Speaker =>
-  ending === null ? 'assistant' : ending === 'not_recorded' ? 'unknown' : 'app';
+/**
+ * Only null is the model's own words; every code, one of a newer server too, is the app's. An answer
+ * without the field (a server that does not send it) says nothing of whose it is.
+ */
+const byOf = (ending: string | null | undefined): Speaker => {
+  if (ending === null) return 'assistant';
+  return ending === undefined || ending === 'not_recorded' ? 'unknown' : 'app';
+};
+
+/**
+ * The letter each suggestion of the conversation goes by, in the order they were made: A to Z, then
+ * AA. A conversation only ever gains suggestions, so a letter stays. A letter and not a number, since
+ * the assistant writes the words around a reference: "It costs [Suggestion B] dollars" is no amount.
+ */
+export function suggestionLetters(
+  proposals: readonly ConversationProposal[],
+): ReadonlyMap<number, string> {
+  const ids = proposals.map((p) => p.id).sort((a, b) => a - b);
+  return new Map(
+    ids.map((id, i) => {
+      let letters = '';
+      for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) {
+        letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters;
+      }
+      return [id, letters];
+    }),
+  );
+}
 
 /** The conversation's messages, with each suggestion at the first answer whose run made or names it. */
 export function messageViews(

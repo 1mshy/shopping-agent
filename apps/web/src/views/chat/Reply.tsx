@@ -1,30 +1,45 @@
 // One message of a conversation (S§5.7 "Chat run"): whose words, then every segment in its place with
 // space on both sides. A figure is a block of its own, headed as the app's, with its currency and with
 // what it is a price of: a word the assistant wrote beside it stands outside the block and cannot be
-// read as part of the amount. Every text the assistant, a store or the person wrote is plain text in a
-// `<bdi>`, so its direction and its control characters end with it.
+// read as part of the amount. A sentence of the app's inside a message says that it is the app's.
 import { Fragment, type ReactNode } from 'react';
 import type { MessageView } from '../../chat/messages.ts';
 import type { FigureView, NameView, SegmentView } from '../../chat/segments.ts';
+import { drawable } from '../../chat/visible.ts';
 import { t } from '../../strings.ts';
 import { WordedText } from '../../ui.tsx';
 
 const c = t.chat;
 
-export function Name({ title, host }: NameView) {
+/**
+ * A text the assistant, a store or the person wrote, and the only way one is drawn in the chat: plain
+ * text, apart from the app's own words on its line, with nothing in it that could end that.
+ */
+export function Theirs({ text, className }: { text: string; className?: string }) {
+  return <bdi className={className}>{drawable(text)}</bdi>;
+}
+
+/** A listing by its store's title, which can hold any words and digits and so is said to be one. */
+export function Name({ title, host, label, untitled }: NameView & Labels) {
   return (
     <>
-      {title === null ? (
-        <span className="muted">{c.titleUnknown}</span>
-      ) : (
-        <strong>
-          <bdi>{title}</bdi>
-        </strong>
+      <span className="muted">{title === null ? untitled : label}</span>
+      {title !== null && (
+        <>
+          {' '}
+          <Theirs text={title} />
+        </>
       )}{' '}
-      {c.atHost} <bdi>{host}</bdi>
+      {c.atHost} <Theirs text={host} />
     </>
   );
 }
+interface Labels {
+  readonly label: string;
+  readonly untitled: string;
+}
+export const AS_TITLE: Labels = { label: c.storeTitle, untitled: c.titleUnknown };
+const AS_LISTING: Labels = { label: c.listingRef, untitled: c.listingUntitled };
 
 function Figure({ figure }: { figure: FigureView }) {
   return (
@@ -39,8 +54,8 @@ function Figure({ figure }: { figure: FigureView }) {
           <bdi className="price">{figure.amount}</bdi>
         )}
       </p>
-      <p>
-        <Name title={figure.title} host={figure.host} />
+      <p className="title">
+        <Name title={figure.title} host={figure.host} {...AS_TITLE} />
       </p>
       <ul className="plain">
         {figure.lines.map((line) => (
@@ -53,28 +68,32 @@ function Figure({ figure }: { figure: FigureView }) {
   );
 }
 
+interface Suggestions {
+  /** What a suggestion is called: "Suggestion B". */
+  readonly suggestion: (id: number) => string;
+  readonly onSuggestion: (id: number) => void;
+}
+
 function Segment({
   segment,
-  onProposal,
-}: {
-  segment: SegmentView;
-  onProposal: (id: number) => void;
-}) {
+  suggestion,
+  onSuggestion,
+}: { segment: SegmentView } & Suggestions): ReactNode {
   switch (segment.kind) {
     case 'words':
-      return <bdi className="words">{segment.text}</bdi>;
+      return <Theirs className="words" text={segment.text} />;
     case 'figure':
       return <Figure figure={segment.figure} />;
     case 'listing':
       return (
         <span className="ref">
-          <Name title={segment.title} host={segment.host} />
+          <Name title={segment.title} host={segment.host} {...AS_LISTING} />
         </span>
       );
     case 'store':
       return (
         <span className="ref">
-          <bdi>{segment.host}</bdi>
+          <Theirs text={segment.host} />
         </span>
       );
     case 'watch':
@@ -82,13 +101,11 @@ function Segment({
         <span className="ref">
           <a href={`#/watch/${segment.watchId}`}>{c.watchRef}</a>{' '}
           {segment.name !== null ? (
-            <strong>
-              <bdi>{segment.name}</bdi>
-            </strong>
+            <Theirs text={segment.name} />
           ) : segment.listing !== null ? (
-            <Name title={segment.listing.title} host={segment.listing.host} />
+            <Name {...segment.listing} {...AS_TITLE} />
           ) : (
-            c.watchNumber(segment.watchId)
+            c.watchFollowsNone
           )}{' '}
           <span className="muted">
             (<WordedText value={segment.status} />)
@@ -97,33 +114,41 @@ function Segment({
       );
     case 'proposal':
       return (
-        <span className="ref">
-          <button type="button" className="link" onClick={() => onProposal(segment.proposalId)}>
-            {c.proposalRef(segment.proposalId)}
-          </button>
-        </span>
+        <button
+          type="button"
+          className="ref-button"
+          onClick={() => onSuggestion(segment.proposalId)}
+        >
+          {suggestion(segment.proposalId)}
+        </button>
       );
     case 'note':
-      return <span className="ref">{segment.text}</span>;
+      return (
+        <div className="figure note">
+          <span className="muted">{c.figureLabel}:</span> {segment.text}
+        </div>
+      );
   }
 }
 
 export function MessageItem({
   message,
   unanswered,
-  onProposal,
+  suggestion,
+  onSuggestion,
   newConversation,
   children,
 }: {
   message: MessageView;
   unanswered: boolean;
-  onProposal: (id: number) => void;
   /** The button that starts one, for a message that offers it. */
   newConversation: ReactNode;
   /** The cards of the suggestions that stand at this message. */
   children?: ReactNode;
-}) {
+} & Suggestions) {
   const { by, segments, note, searchIds, offer } = message;
+  // Under another's name each sentence of the app's says that it is the app's.
+  const appSays = by === 'app' ? null : <strong>{c.appSays} </strong>;
   return (
     <li className={`message by-${by}`}>
       <h2>{c.by[by]}</h2>
@@ -133,13 +158,23 @@ export function MessageItem({
             // biome-ignore lint/suspicious/noArrayIndexKey: a message's segments never move.
             <Fragment key={i}>
               {' '}
-              <Segment segment={segment} onProposal={onProposal} />{' '}
+              <Segment segment={segment} suggestion={suggestion} onSuggestion={onSuggestion} />{' '}
             </Fragment>
           ))}
         </div>
       )}
-      {note !== null && <p className="muted">{note}</p>}
-      {unanswered && <p className="msg warn">{c.notAnswered}</p>}
+      {note !== null && (
+        <p className="muted">
+          {appSays}
+          {note}
+        </p>
+      )}
+      {unanswered && (
+        <p className="msg warn">
+          {appSays}
+          {c.notAnswered}
+        </p>
+      )}
       {(offer.settings || offer.newConversation) && (
         <div className="actions">
           {offer.settings && <a href="#/settings">{c.openSettings}</a>}
@@ -148,6 +183,7 @@ export function MessageItem({
       )}
       {searchIds.length > 0 && (
         <p className="muted">
+          {appSays}
           {c.searchesStarted}
           {searchIds.map((id) => (
             <Fragment key={id}>

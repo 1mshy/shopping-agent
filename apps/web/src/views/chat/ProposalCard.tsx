@@ -11,7 +11,7 @@ import {
 } from '../../chat/proposal.ts';
 import { t } from '../../strings.ts';
 import { formatTime, WordedText } from '../../ui.tsx';
-import { Name } from './Reply.tsx';
+import { AS_TITLE, Name, Theirs } from './Reply.tsx';
 
 const c = t.chat;
 
@@ -20,11 +20,11 @@ export const cardElementId = (id: number) => `chat-suggestion-${id}`;
 function CardListing({ listing }: { listing: CardListingView }) {
   return (
     <li>
-      <Name title={listing.title} host={listing.host} />
+      <Name title={listing.title} host={listing.host} {...AS_TITLE} />
       {listing.variant !== null && (
         <>
           {' '}
-          · {c.versionIs} <bdi>{listing.variant}</bdi>
+          · {c.versionIs} <Theirs text={listing.variant} />
         </>
       )}{' '}
       <span className="muted">· {listing.currency}</span>
@@ -33,7 +33,14 @@ function CardListing({ listing }: { listing: CardListingView }) {
   );
 }
 
-export function ProposalCard({ controller }: { controller: ProposalController }) {
+export function ProposalCard({
+  controller,
+  name,
+}: {
+  controller: ProposalController;
+  /** What it is called in the conversation: "Suggestion B". */
+  name: string;
+}) {
   const state = useSyncExternalStore(controller.subscribe, controller.state, controller.state);
   const box = useRef<HTMLElement>(null);
   // Once the person has decided, what became of it is announced; a card just read is not.
@@ -60,18 +67,19 @@ export function ProposalCard({ controller }: { controller: ProposalController })
       id={cardElementId(controller.id)}
       tabIndex={-1}
       className="card suggestion"
-      aria-label={c.cardTitle(controller.id)}
+      aria-label={name}
     >
       <h3>
-        {c.cardTitle(controller.id)}
+        {name}
         {current?.kind != null && `: ${current.kind}`}
       </h3>
+      <p className="muted">{c.cardFrom}</p>
       {card === null && loading && <p className="muted">{c.cardLoading}</p>}
       {current !== null && current.watchName !== null && (
         <p>
           {c.aboutWatch}:{' '}
           <strong>
-            <bdi>{current.watchName}</bdi>
+            <Theirs text={current.watchName} />
           </strong>
         </p>
       )}

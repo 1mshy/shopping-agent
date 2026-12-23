@@ -53,6 +53,31 @@ describe('the list of conversations (requirement 13)', () => {
     expect([ids(), list.state().error]).toEqual([[], null]);
   });
 
+  it('asks first, and sends nothing on a no', async () => {
+    server.yes = false;
+    void list.remove(3);
+    expect([server.asked, server.calls.length]).toEqual([[c.confirmRemove], 1]);
+  });
+
+  it('says that it was deleted, until the next thing is done', async () => {
+    void list.remove(3);
+    await server.last().answer(null);
+    expect(list.state().removed).toBe(true);
+    void list.load(true);
+    expect(list.state().removed).toBe(false);
+  });
+
+  it('does not take one back from a page that was asked for before', async () => {
+    for (const more of [false, true]) {
+      void list.load(more);
+      const page = server.last();
+      void list.remove(3);
+      await server.last().answer(null);
+      await page.answer({ items: [item(3), item(1)], next: 1 });
+      expect(ids()).not.toContain(3);
+    }
+  });
+
   it('keeps one whose change is being made, and says so', async () => {
     void list.remove(3);
     await server.last().refuse(refusal(409, 'applying'));

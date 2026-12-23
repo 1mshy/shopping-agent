@@ -3,7 +3,16 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { ERRORS_BEFORE_GIVING_UP, GIVE_UP_AFTER_MS } from '../search/follow.ts';
 import { t } from '../strings.ts';
 import { ConversationController, inProgress, stateLine } from './conversation.ts';
-import { answered, asked, card, conversation, FakeServer, refusal, settle } from './fixtures.ts';
+import {
+  answered,
+  asked,
+  card,
+  conversation,
+  doorAnswer,
+  FakeServer,
+  refusal,
+  settle,
+} from './fixtures.ts';
 
 const c = t.chat;
 const READ = 'GET /chat/conversations/1';
@@ -36,6 +45,9 @@ describe('what the stream says and what is read (requirement 8)', () => {
   it('shows what the answer is doing, by the kind of tool, and never a word of it', async () => {
     await server.last().answer(running(1));
     expect(server.stream().path).toBe('/chat/conversations/1/events');
+    // Before the stream has said anything, no more is claimed than is known.
+    expect(line()).toBe(c.progressWriting);
+    await server.stream().send('block', block(1));
     expect(line()).toBe(c.progressAsking);
     await server.stream().send('block', block(1, ['search_products', 'running']));
     expect(line()).toBe(c.tool.search_products);
@@ -163,6 +175,9 @@ describe('sending (requirement 7)', () => {
     expect([server.last().line, server.last().body]).toEqual([POST, { text: 'hello' }]);
     expect(state().sending).toBe(true);
     await server.last().answer(posted(1));
+    expect(server.last().line).toBe(READ);
+    await server.last().answer(running(1));
+    expect(server.streams).toHaveLength(1);
     expect(await sent).toBe(true);
     expect(state().conversation?.messages.map((m) => m.id)).toEqual([1]);
     expect([state().sending, state().following]).toEqual([false, 1]);
@@ -184,15 +199,21 @@ describe('sending (requirement 7)', () => {
   });
 
   it('a refusal says so, saves nothing and keeps what was typed', async () => {
-    for (const [status, code] of [
-      [400, 'invalid'],
-      [503, 'busy'],
+    for (const [status, code, text] of [
+      [400, 'invalid', c.sendInvalid],
+      [503, 'busy', c.sendBusy],
+      [401, 'unauthenticated', c.sendSignedOut],
+      [413, 'payload_too_large', c.sendRefused],
+      [429, 'http_429', c.sendRefused],
     ] as const) {
       const sent = view.send('\u200b');
+      // What was said of the one before is gone.
+      expect(state().sendError).toBeNull();
       await server.last().refuse(refusal(status, code));
       expect(await sent).toBe(false);
       expect(state().sendError).toEqual({
-        words: { text: c.error[code], code: null },
+        words: { text, code: null },
+        about: 'other',
         answering: null,
       });
       expect(server.last().line).toBe(POST);
@@ -205,6 +226,7 @@ describe('sending (requirement 7)', () => {
     expect(await sent).toBe(false);
     expect(state().sendError).toEqual({
       words: { text: c.answeringHere, code: null },
+      about: 'here',
       answering: null,
     });
     expect(server.last().line).toBe(READ);
@@ -217,6 +239,7 @@ describe('sending (requirement 7)', () => {
     await server.last().refuse(refusal(409, 'answering', { conversationId: 7 }));
     expect(state().sendError).toEqual({
       words: { text: c.answeringElsewhere, code: null },
+      about: 'other',
       answering: 7,
     });
     expect(server.last().line).toBe(POST);
@@ -234,20 +257,158 @@ describe('sending (requirement 7)', () => {
     expect(server.streams).toHaveLength(0);
   });
 
-  it('a connection that broke: it may have been saved, so what is stored is read', async () => {
+  it('one that may have been saved: said with why, and what is stored is read', async () => {
+    const cases: [(call: ReturnType<FakeServer['last']>) => Promise<void>, string][] = [
+      [(call) => call.refuse(refusal(0, 'network')), c.sendLost],
+      [(call) => call.refuse(refusal(500, 'http_500')), c.sendFailed],
+      [(call) => call.refuse(refusal(503, 'http_503')), c.sendFailed],
+      [(call) => call.refuse(refusal(408, 'http_408')), c.sendFailed],
+      [(call) => call.answer(null), c.sendUnread],
+    ];
+    for (const [ends, text] of cases) {
+      void view.send('hello');
+      await ends(server.last());
+      expect(state().sendError?.words.text).toBe(text);
+      expect(server.last().line).toBe(READ);
+      // Nothing was saved: it is still said.
+      await server.last().answer(conversation());
+      expect(state().sendError?.words.text).toBe(text);
+    }
+  });
+
+  it('a 409 that names no conversation claims none', async () => {
+    for (const details of [
+      {},
+      { conversationId: '7' },
+      { conversationId: null },
+      { conversationId: -1 },
+      { conversationId: 0 },
+      { conversationId: 1.5 },
+      { conversationId: Number.NaN },
+      { conversationId: 2 ** 60 },
+    ]) {
+      void view.send('hello');
+      await server.last().refuse(refusal(409, 'answering', details));
+      expect(state().sendError).toMatchObject({
+        words: { text: c.answeringSomewhere },
+        answering: null,
+      });
+    }
+  });
+
+  it('an answer that ended unseen is read with the next message', async () => {
+    void view.read();
+    await server.last().answer(running(1));
+    await server.stream().fail(true);
+    await server.last().answer(running(1));
     void view.send('hello');
-    await server.last().refuse(refusal(0, 'network'));
-    expect(state().sendError?.words.text).toBe(c.sendLost);
-    expect(server.last().line).toBe(READ);
-    void view.send('hello');
-    await server.last().refuse(refusal(502, 'http_502'));
-    expect(state().sendError?.words.text).toBe(c.sendLost);
+    await server.last().answer(posted(3));
+    expect(state().conversation?.messages.map((m) => m.id)).toEqual([1, 3]);
+    await server.last().answer(running(3, [asked(1), answered(2)]));
+    expect(state().conversation?.messages.map((m) => m.id)).toEqual([1, 2, 3]);
   });
 
   it('the conversation was deleted meanwhile', async () => {
     void view.send('hello');
     await server.last().refuse(refusal(404, 'not_found'));
     expect(state().notFound).toBe(true);
+  });
+});
+
+describe('what is said goes when it is over', () => {
+  const refuse409 = async (id: number) => {
+    void view.send('hello');
+    await server.last().refuse(refusal(409, 'answering', { conversationId: id }));
+  };
+  const end = async () => {
+    await server.stream().send('end', { messageId: 2 });
+    await server.last().answer(conversation([asked(1), answered(2)]));
+  };
+
+  it('a refusal for the answer here, and a Stop that failed, go with that answer', async () => {
+    await server.last().answer(running(1));
+    await refuse409(1);
+    await server.last().answer(running(1));
+    void view.stop(1);
+    await server.last().refuse(refusal(0, 'network'));
+    await server.last().answer(running(1));
+    expect(state().sendError?.words.text).toBe(c.answeringHere);
+    expect(state().stopError?.text).toBe(c.error.network);
+    await end();
+    expect([state().sendError, state().stopError, line()]).toEqual([null, null, c.answerHere]);
+  });
+
+  it('a message that may have been saved, once its answer has come', async () => {
+    await server.last().answer(conversation());
+    void view.send('hello');
+    await server.last().refuse(refusal(0, 'network'));
+    await server.last().answer(running(1));
+    expect(state().sendError?.words.text).toBe(c.sendLost);
+    await end();
+    expect(state().sendError).toBeNull();
+  });
+
+  it('an answer in the way that was over before it was seen: the person is told so', async () => {
+    await server.last().answer(conversation());
+    void view.read();
+    const early = server.last();
+    await refuse409(1);
+    // Sent before the refusal: it cannot say that the answer is over.
+    await early.answer(conversation());
+    expect(state().sendError?.words.text).toBe(c.answeringHere);
+    await server.last().answer(conversation([asked(1), answered(2)]));
+    expect(state().sendError).toEqual({
+      words: { text: c.answeringEnded, code: null },
+      about: 'other',
+      answering: null,
+    });
+  });
+
+  it('a refusal for another conversation stays: how that one goes is not known here', async () => {
+    await server.last().answer(running(1));
+    await refuse409(7);
+    await end();
+    expect(state().sendError?.answering).toBe(7);
+  });
+
+  it('an ended answer that could not be read is not said to be on its way', async () => {
+    await server.last().answer(running(1));
+    await server.stream().send('end', { messageId: 2 });
+    await server.last().refuse(refusal(503, 'busy'));
+    expect([line(), state().readError?.text]).toEqual([c.progressUnread, c.error.busy]);
+  });
+
+  it('an answer from the server that is no conversation is said', async () => {
+    await server.last().answer(null);
+    expect(state().readError?.text).toBe(c.errorUnread);
+  });
+
+  it('a conversation found deleted does not come back with a late read', async () => {
+    await server.last().answer(conversation());
+    void view.read();
+    const late = server.last();
+    void view.send('hello');
+    await server.last().refuse(refusal(404, 'not_found'));
+    await late.answer(conversation([asked(1), answered(2)]));
+    expect([state().notFound, state().conversation?.messages]).toEqual([true, []]);
+  });
+
+  it('nothing is asked, read or said by a stream once the view has gone', async () => {
+    await server.last().answer(running(1));
+    const stream = server.stream();
+    view.dispose();
+    server.status = 429;
+    await stream.fail(true);
+    expect([server.lines(), state().streamError, state().gaveUp]).toEqual([[READ], null, false]);
+  });
+
+  it('nor why a stream was refused, when that is known only after leaving', async () => {
+    server.status = 429;
+    await server.last().answer(running(1));
+    const failing = server.stream().fail(true);
+    view.dispose();
+    await failing;
+    expect(state().streamError).toBeNull();
   });
 });
 
@@ -280,6 +441,25 @@ describe('stopping (requirement 9)', () => {
     void view.stop(1);
     expect(server.lines()).toEqual([READ, READ, READ]);
     expect(state().stopping).toBeNull();
+  });
+
+  it('an old Stop’s late end says nothing of the one sent for the next answer', async () => {
+    for (const late of ['refused', 'failed'] as const) {
+      server = new FakeServer();
+      view = new ConversationController(1, server.deps);
+      view.start();
+      await server.last().answer(running(1));
+      void view.stop(1);
+      const first = server.last();
+      void view.read();
+      await server.last().answer(running(3, [asked(1), answered(2)]));
+      void view.stop(3);
+      if (late === 'refused') await first.answer({ ok: false });
+      else await first.refuse(refusal(0, 'network'));
+      expect([state().stopping, state().stopError]).toEqual([3, null]);
+      void view.stop(3);
+      expect(server.lines().filter((l) => l === CANCEL)).toHaveLength(2);
+    }
   });
 
   it('for an answer that has ended, it sends nothing', async () => {
@@ -319,6 +499,26 @@ describe('stopping (requirement 9)', () => {
 });
 
 describe('the cards of its suggestions', () => {
+  it('those that could still be confirmed are read again once one was carried out', async () => {
+    const [one, two, over] = [view.card(8), view.card(9), view.card(10)];
+    for (const [it, state] of [
+      [one, 'pending'],
+      [two, 'pending'],
+      [over, 'dismissed'],
+    ] as const) {
+      it.open();
+      await server.last().answer(card({ id: it.id, state }));
+    }
+    const from = server.calls.length;
+    void one.decide('confirm');
+    await server.last().answer(doorAnswer());
+    expect(server.lines().slice(from)).toEqual([
+      'POST /chat/proposals/8/confirm',
+      'GET /chat/proposals/9',
+      'GET /chat/proposals/8',
+    ]);
+  });
+
   it('there is one for each, read again when the conversation says that it changed', async () => {
     const one = view.card(8);
     expect(view.card(8)).toBe(one);
