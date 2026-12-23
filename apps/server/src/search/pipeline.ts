@@ -313,9 +313,8 @@ function pageOfRead(read: ListingRead): PageFacts {
  * platform's own currency request having failed (packages/sources read/ladder.ts).
  */
 function gaveNoPrice(result: ListingReadResult): boolean {
-  if (result.kind === 'read') {
-    return result.read.sticker === null || result.read.currency === 'unknown';
-  }
+  // A read in a currency that is not known has no sticker either (the reader contract).
+  if (result.kind === 'read') return result.read.sticker === null;
   // In a failed read, a method on the `http` rung is a reader that was given the page.
   return result.fetch === null || result.methods.some((m) => m.rung === 'http');
 }
