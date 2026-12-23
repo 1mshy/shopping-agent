@@ -58,12 +58,15 @@
 //                            attempt before this read failed: listing_check.last_error was set, at
 //                            listing_check.last_read_at, in the state before this read was applied
 //                            (check.ts writes listing_check only after evaluation, so the marker is
-//                            still there when a crashed evaluation is resumed).
+//                            still there when a crashed evaluation is resumed). Only that last
+//                            failure is known, however many there were. The confirmation of a drop
+//                            passes over it when the prices around it agree within 1% (core
+//                            `readToConfirmAgainst`); the restock rule reads it as before.
 //   lastAcceptedPriceAlert   notify `lastAcceptedAlert(kind price_drop)`: price and acceptedAt.
 //   Then: the outlier rule (assessOutlier over the confirmed listings of the same currency and
 //   condition, their latest priced observations, market = the user's country): an outlier needs the
-//   read before it to be an observation that confirmOutlierRead confirms (within 1%, same path and
-//   rung). And an alert already on its way holds a repeat: while the watch's newest price event is
+//   last good read before it (`readToConfirmAgainst` again, a failed read passed over) to be one
+//   that confirmOutlierRead confirms (within 1%, same path and rung). And an alert already on its way holds a repeat: while the watch's newest price event is
 //   awaiting delivery, a new one is recorded only for a price below it.
 //
 // evaluateRestock (restock.ts), when watch.restock_enabled_at is set:
@@ -90,6 +93,7 @@ import {
   type ReferenceLatestRead,
   type ReferenceListing,
   type RestockListing,
+  readToConfirmAgainst,
 } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import {
@@ -656,8 +660,8 @@ function outlierCheck(
   if (!judged.ok) return 'outlier_not_judged';
   if (!judged.value.outlier) return null;
 
-  const before = reads[reads.length - 2];
-  if (before === undefined || before.kind !== 'observation') return 'outlier_unconfirmed';
+  const before = readToConfirmAgainst(reads);
+  if (before === undefined) return 'outlier_unconfirmed';
   const asConfirming = (r: AlertObservedRead): ConfirmingRead => ({
     id: r.observationId,
     listingId: self.listing.id,
