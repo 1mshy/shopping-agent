@@ -420,6 +420,7 @@ export const t = {
       login_required: 'failed: the store asks for a login first',
       payment_required: 'failed: the store asks for a payment first',
       empty: 'failed: there was nothing to read in the store’s answer',
+      currency_not_given: 'failed: the store gave no price in the currency it was asked for',
       refused_by_policy:
         'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
       reader_error: 'failed: this app met an error of its own while reading',
@@ -432,8 +433,7 @@ export const t = {
         'No other store was asked, because the page you pasted gave no title to search for.',
       page_gave_no_price:
         'This app found no price it could use for the page you pasted. No other store was asked.',
-      page_not_read:
-        'The page you pasted was not read, so there was no product name to search for. No other store was asked.',
+      page_not_read: 'The page you pasted could not be read. No other store was asked.',
     } as Record<string, string>,
     /** For a search from before the reason was kept. */
     onlyPastedUnknown: 'For the page you pasted, no other store was asked.',

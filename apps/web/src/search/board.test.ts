@@ -558,6 +558,7 @@ describe('P2-F7-f1: why a read failed', () => {
     ['login_required', 'failed: the store asks for a login first'],
     ['payment_required', 'failed: the store asks for a payment first'],
     ['empty', 'failed: there was nothing to read in the store’s answer'],
+    ['currency_not_given', 'failed: the store gave no price in the currency it was asked for'],
     [
       'refused_by_policy',
       'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
@@ -629,10 +630,7 @@ describe('a pasted link that no other store was asked about', () => {
       'page_gave_no_price',
       'This app found no price it could use for the page you pasted. No other store was asked.',
     ],
-    [
-      'page_not_read',
-      'The page you pasted was not read, so there was no product name to search for. No other store was asked.',
-    ],
+    ['page_not_read', 'The page you pasted could not be read. No other store was asked.'],
   ])('%s has a sentence of its own', (onlyPasted, text) => {
     expect(notes({ queries: [], onlyPasted })).toEqual([text]);
   });

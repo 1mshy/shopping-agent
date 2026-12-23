@@ -102,6 +102,7 @@ import {
   type ListingRead,
   type ListingReadResult,
   type Market,
+  type ReaderOutcome,
   type SteeringMemory,
   type WebSearch,
 } from '@agentic-dasher/sources';
@@ -211,7 +212,10 @@ interface Entry {
   /** Its `store_read` block, while that block may still be patched to `cut`. */
   blockId: number | null;
   page: PageFacts | null;
-  /** Its page, or the shop's own data for it, was read and gave no usable price. */
+  /**
+   * Its page was read, or an answer of the shop held the product, and no usable price came of it.
+   * Kept as it becomes known, so it stands for a read the deadline cut (P2-F7-f2).
+   */
   noPrice: boolean;
   saved: SavedRead | null;
   done: Promise<void>;
@@ -264,8 +268,15 @@ function failureOf(
   fetch: Exclude<FetchOutcome, { kind: 'wall' }> | null,
   answers: readonly Answer[],
   deadline: number,
+  /** The failed request asked for the price in the currency the read needs (`forCurrency`). */
+  currency: boolean,
 ): StoreReadFailure {
   if (fetch === null) return 'reader_error';
+  // The shop had answered with the product: it does not say that there is no such page, nor was
+  // there nothing to read in its answers. Every other end is as true of this request as of a page's.
+  if (currency && (fetch.kind === 'not_found' || fetch.kind === 'empty')) {
+    return 'currency_not_given';
+  }
   if (fetch.kind === 'network_error') {
     if (fetch.code === TIMEOUT_CODE) return 'timed_out';
     const answered = fetch.code.startsWith('HTTP_') || fetch.code === TOO_MANY_REDIRECTS;
@@ -307,14 +318,45 @@ function pageOfRead(read: ListingRead): PageFacts {
   };
 }
 
+/** The refusal of a read whose price came in another currency and whose request for its own failed. */
+const forCurrency = (o: ReaderOutcome) => o.kind === 'no_read' && o.final === true;
+
 /**
- * Whether what was read gave no usable price. Not the block's state: a read is also `no_price` when
- * its price was not saved, and `failed` when its page was read but the price there not taken, the
- * platform's own currency request having failed (packages/sources read/ladder.ts).
+ * The reader, saying when an answer to it held the product (P2-F7-f2). A reader refuses for a reason
+ * other than a failed request only on such an answer, and makes a second request (for a currency, a
+ * variation) only after one: known at once, so it holds for a read the deadline then cuts.
  */
-function gaveNoPrice(result: ListingReadResult): boolean {
+function noting(reader: EndpointReader, held: () => void): EndpointReader {
+  return {
+    method: reader.method,
+    applies: (request) => reader.applies(request),
+    read: async (request, context) => {
+      let asked = 0;
+      const outcome = await reader.read(request, {
+        ...context,
+        get: (r) => {
+          asked += 1;
+          if (asked > 1) held();
+          return context.get(r);
+        },
+      });
+      if (outcome.kind === 'no_read' && (outcome.reason !== 'fetch_failed' || forCurrency(outcome)))
+        held();
+      return outcome;
+    },
+  };
+}
+
+/**
+ * Whether a read that ended gave no usable price; `held`: an answer of the shop held the product. Not
+ * the block's state: a read is also `no_price` when its price was not saved, and `failed` when its
+ * page was read but the price there not taken, the platform's own currency request having failed
+ * (packages/sources read/ladder.ts).
+ */
+function gaveNoPrice(result: ListingReadResult | null, held: boolean): boolean {
   // A read in a currency that is not known has no sticker either (the reader contract).
-  if (result.kind === 'read') return result.read.sticker === null;
+  if (result?.kind === 'read') return result.read.sticker === null;
+  if (held || result === null) return held;
   // In a failed read, a method on the `http` rung is a reader that was given the page.
   return result.fetch === null || result.methods.some((m) => m.rung === 'http');
 }
@@ -508,10 +550,15 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       steering: deps.steering,
     };
     const { storeId: _, ...request } = hints;
+    const readers = deps.endpointReaders.map((reader) =>
+      noting(reader, () => {
+        e.noPrice = true;
+      }),
+    );
     let result: ListingReadResult | typeof CUT | null;
     try {
       result = await deadline.race(
-        deps.readListing({ url: e.link, market, ...request }, deps.endpointReaders, context),
+        deps.readListing({ url: e.link, market, ...request }, readers, context),
       );
     } catch (error) {
       log({ level: 'warn', event: 'reader_error', searchRunId, error: errorName(error) });
@@ -535,7 +582,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       return;
     }
     h.inFlight -= 1;
-    e.noPrice = result !== null && gaveNoPrice(result);
+    e.noPrice = gaveNoPrice(result, e.noPrice);
     let saved: SavedRead | null = null;
     if (result?.kind === 'read') {
       e.page = pageOfRead(result.read);
@@ -556,7 +603,12 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     const failure =
       answered || fetchFailure?.kind === 'wall'
         ? null
-        : failureOf(fetchFailure, answers, deadline.at);
+        : failureOf(
+            fetchFailure,
+            answers,
+            deadline.at,
+            result?.kind === 'failed' && result.methods.some((m) => forCurrency(m.outcome)),
+          );
     if (failure !== null) h.failures.add(failure);
     if (h.storeId === null && saved !== null) h.storeId = saved.storeId;
     const at = sourceOf(e.host);
@@ -705,7 +757,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
      */
     const sentForPage = (title: string, link: string): string | null => {
       const { host } = storefrontOf(link);
-      const name = plainName(title, [host, host.replace(/^www\./, '')]);
+      const name = plainName(title, [host]);
       if (name === null) log({ level: 'warn', event: 'page_title_not_plain', searchRunId });
       return name;
     };

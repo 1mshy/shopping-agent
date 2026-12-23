@@ -74,7 +74,9 @@ function droppedNeedsAttempt(
  * Why a store read gave no page (P2-F7), on its `store_read` block and in its store's entry. The
  * outcomes of a fetch (S§5.1) but `ok` and `wall`, told apart further: `timed_out` gave up while the
  * search still had time; `http_error` is an HTTP answer whose status has no reason of its own here
- * (`server_error` is a 5xx); `network_error` got no HTTP answer. `reader_error`: the reader itself
+ * (`server_error` is a 5xx); `network_error` got no HTTP answer. `currency_not_given` (P2-F7-f2): the
+ * shop's own data gave the product in another currency than the read needs, and its answer to the
+ * request for that one was no such page, or nothing of the product. `reader_error`: the reader itself
  * stopped on an error.
  */
 export const STORE_READ_FAILURES = [
@@ -87,6 +89,7 @@ export const STORE_READ_FAILURES = [
   'login_required',
   'payment_required',
   'empty',
+  'currency_not_given',
   'refused_by_policy',
   'reader_error',
 ] as const;
