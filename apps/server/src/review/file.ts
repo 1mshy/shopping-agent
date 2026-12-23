@@ -30,6 +30,14 @@ export const REVIEW_FILE_VERSION = 5;
 /** The full search set has 174 pairs; a run of it shows a few thousand listings. */
 const MAX_PAIRS = 1_000;
 const MAX_UNITS = 20_000;
+/**
+ * The format nests eight levels. JSON.parse takes any depth, but the export is written by a function
+ * that calls itself for each level: a file some thousands deep would come in and never go out.
+ */
+const MAX_LEVELS = 100;
+
+/** Must-haves of a pair, and those left open: each is looked up among the others for the sheet. */
+const MAX_ATTRIBUTES = 100;
 
 const Text = z.string().max(4_000);
 const Price = z
@@ -63,11 +71,13 @@ const FilePair = z.object({
     model: Text.optional(),
     mpn: Text.optional(),
     gtin: Text.optional(),
-    mustHave: z.record(z.string(), Text),
+    mustHave: z
+      .record(z.string(), Text)
+      .refine((m) => Object.keys(m).length <= MAX_ATTRIBUTES, `more than ${MAX_ATTRIBUTES}`),
     condition: Condition,
     packQuantity: z.int().positive(),
   }),
-  leftOpen: z.array(Text),
+  leftOpen: z.array(Text).max(MAX_ATTRIBUTES),
   headline: z.object({ store: Text, url: Text, price: Price }).nullable(),
   listings: z.array(FileListing),
   label: z.object({
@@ -141,6 +151,11 @@ export function answerProblem(pair: FilePair, answer: ReviewAnswer): string | nu
 
 const failed = (message: string): FileResult => ({ ok: false, message });
 
+const deeperThan = (levels: number, value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  (levels === 0 || Object.values(value).some((v) => deeperThan(levels - 1, v)));
+
 /** Reads the JSON of a review file, labelled or not. */
 export function readReviewFile(raw: unknown): FileResult {
   const version = (raw as { formatVersion?: unknown } | null | undefined)?.formatVersion;
@@ -150,6 +165,7 @@ export function readReviewFile(raw: unknown): FileResult {
   if (version !== REVIEW_FILE_VERSION) {
     return failed(`This file has another format version than ${REVIEW_FILE_VERSION}.`);
   }
+  if (deeperThan(MAX_LEVELS, raw)) return failed('This file is nested too deep.');
   const parsed = FileShape.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -290,7 +306,12 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
   };
 }
 
-export function progressOf({ shape }: ReviewFile, answers: Answers): ReviewProgress {
+/** `changed`: the listings given another relation after their first. */
+export function progressOf(
+  { shape }: ReviewFile,
+  answers: Answers,
+  changed: number,
+): ReviewProgress {
   const pairs = shape.products;
   const listings = pairs.flatMap((p) => p.listings);
   const prices = listings.filter((l) => pricesShown(answers, l)).flatMap((l) => l.offers);
@@ -298,7 +319,7 @@ export function progressOf({ shape }: ReviewFile, answers: Answers): ReviewProgr
   const answered = (question: Question, units: readonly { readonly id: string }[]) =>
     units.filter((u) => answers.has(answerKey(question, u.id))).length;
   return {
-    relations: { answered: answered('relation', listings), total: listings.length },
+    relations: { answered: answered('relation', listings), total: listings.length, changed },
     bestOffers: { answered: answered('best', pairs), total: pairs.length },
     prices: { answered: answered('price', prices), shown: prices.length },
     headlines: { answered: answered('headline', headlines), shown: headlines.length },
