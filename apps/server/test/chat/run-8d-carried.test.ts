@@ -23,11 +23,9 @@ import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
 const NOTE =
-  'given to your answer below, not how things are now: for a watch or stock call list_watches or get_listing. Code left out its prices, times and stock. Name a price by its id.';
-/** What a result held and is not given again; a watch list says of each figure whether there was one. */
-const LEFT = 'left out';
-const LIST_NOTE =
-  'given to your answer below, not how things are now: call list_watches for that. "left out" stands for what it held then, null for none. Name a price by its id.';
+  'given to your answer below, which was right by it. A _then field may have changed since: for now, call list_watches or get_listing. Prices and times are left out: name a price by its id.';
+/** A figure a watch had: that there was one, and not which. */
+const LEFT = 'set, left out here';
 
 let t: Talk;
 let id: number;
@@ -58,6 +56,15 @@ const carried = (request: number) => {
     return [{ name: call.name, args: call.arguments, result: JSON.parse(result.content) }];
   });
 };
+/** What can change without the chat, under a name that does not say it is of then. */
+const undated = (request: number) =>
+  carried(request).flatMap(({ result: { status: _, ...rest } }) =>
+    keysOf(rest).filter((k) =>
+      /^(?:status|availability|page_gone|restock_alert|tracked_listings|price|target_price|drop_basis_points)$/.test(
+        k,
+      ),
+    ),
+  );
 /** Every key of a value, at any depth. */
 const keysOf = (value: unknown): string[] =>
   typeof value !== 'object' || value === null
@@ -85,7 +92,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
           headline: { listing_id: first.headline.listing_id, qualified_stores: 2 },
           listings: first.exact.rows.map((r: Record<string, unknown>) => ({
             ...{ listing_id: r.listing_id, store: r.store, title: r.title },
-            ...{ condition: r.condition, title_condition: null, availability: LEFT },
+            ...{ condition: r.condition, title_condition: null, availability_then: 'in' },
             ...{ trust: r.trust, match: 'exact', match_decided_by: r.match_decided_by },
             ...{ section: r.section, set_apart_because: null },
           })),
@@ -143,14 +150,14 @@ describe('a later turn is given the calls of the earlier ones', () => {
         args: { listing_id: listing },
         result: {
           ...{ listing_id: listing, store: own.store, title: own.title },
-          ...{ condition: own.condition, trust: own.trust, page_gone: false },
+          ...{ condition: own.condition, trust: own.trust, page_gone_then: false },
           last_search: {
             ...{ search_id: 1, group: 'exact', condition: found.condition, title_condition: null },
-            ...{ availability: LEFT, trust: found.trust, match: found.match },
+            ...{ availability_then: 'in', trust: found.trust, match: found.match },
             ...{ match_decided_by: found.match_decided_by, section: found.section },
             ...{ set_apart_because: null },
           },
-          watches: [{ watch_id: watch, role: 'tracked', availability: LEFT }],
+          watches: [{ watch_id: watch, role: 'tracked', availability_then: 'in' }],
           ...{ watches_left_out: 0, what_this_is: NOTE },
         },
       },
@@ -160,22 +167,27 @@ describe('a later turn is given the calls of the earlier ones', () => {
         result: {
           watches: [
             {
-              ...{ watch_id: watch, status: LEFT, name: null, restock_alert: false },
-              ...{ tracked_listings: 1, target_price: LEFT, drop_basis_points: LEFT },
+              ...{ watch_id: watch, status_then: 'active', name: null, restock_alert_then: false },
+              ...{
+                tracked_listings_then: 1,
+                target_price_then: LEFT,
+                drop_basis_points_then: LEFT,
+              },
               first_tracked_listing: {
                 ...{ listing_id: listing, store: first.store, title: first.title },
-                ...{ condition: first.condition, availability: LEFT },
-                ...{ trust: first.trust, page_gone: false, price: LEFT },
+                ...{ condition: first.condition, availability_then: 'in' },
+                ...{ trust: first.trust, page_gone_then: false, price_then: LEFT },
               },
             },
           ],
-          ...{ left_out: 0, what_this_is: LIST_NOTE },
+          ...{ left_out: 0, what_this_is: NOTE },
         },
       },
     ]);
     expect([held.status, first.availability, own.watches[0].availability]).toEqual([
       ...['active', 'in', 'in'],
     ]);
+    expect(undated(2)).toEqual([]);
     expect([held.target_price, held.drop_basis_points, first.price.amount_minor]).toEqual([
       { amount_minor: 43_210, currency: 'CAD' },
       ...[500, 87_654],
@@ -192,7 +204,8 @@ describe('a later turn is given the calls of the earlier ones', () => {
     expect([held.target_price, held.drop_basis_points]).toEqual([null, 500]);
     expect(held.first_tracked_listing.price.amount_minor).toBeNull();
     expect(carried(2)[0]?.result.watches[0]).toMatchObject({
-      ...{ target_price: null, drop_basis_points: LEFT, first_tracked_listing: { price: null } },
+      ...{ target_price_then: null, drop_basis_points_then: LEFT },
+      first_tracked_listing: { price_then: null },
     });
   });
 
@@ -216,13 +229,15 @@ describe('a later turn is given the calls of the earlier ones', () => {
     const figures = keysOf(results).filter(
       (k) => !said.includes(k) && /price|target|minor|currency|_at$|as_of|reference|drop/.test(k),
     );
-    expect(new Set(figures)).toEqual(new Set(['target_price', 'drop_basis_points', 'price']));
+    expect(new Set(figures)).toEqual(
+      new Set(['target_price_then', 'drop_basis_points_then', 'price_then']),
+    );
     // Of those only whether there was one.
     const told = JSON.stringify(results).match(
-      /"(?:target_price|drop_basis_points|price)":[^,}]+/g,
+      /"(?:target_price|drop_basis_points|price)_then":(?:"[^"]*"|[^,}]+)/g,
     );
     expect(told).toHaveLength(figures.length);
-    for (const one of told ?? []) expect(one).toMatch(/:(?:null|"left out")$/);
+    for (const one of told ?? []) expect(one).toMatch(/:(?:null|"set, left out here")$/);
     const text = JSON.stringify(results);
     expect(text).not.toMatch(/12345|98765|43210|87654|"?500\b|\d{4}-\d\d-\d\d|Renamed since/);
     const shown = JSON.stringify(t.results(1));
@@ -254,7 +269,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
   /** All that a request holds of earlier turns, but for the prompt's own part and the last message. */
   const earlier = (request: number) => JSON.stringify(messagesOf(request).slice(0, -1));
 
-  it('nothing of a watch as it is now: one paused on screen between two turns', async () => {
+  it('a watch as of then, never as it is now: one paused on screen between two turns', async () => {
     const listing = await t.found({ sticker: 98_765 });
     const watch = await priced(listing);
     const list = asks([['list_watches', {}]]);
@@ -263,21 +278,25 @@ describe('a later turn is given the calls of the earlier ones', () => {
     t.watches.update(A, watch, { paused: true });
     await t.world.advance(9 * 24 * 3_600_000);
     await t.ask(id, 'which of them is active?', list, says('None: {watch:1} is paused.'));
-    // What the first answer was given says that it is of then, and not the status it had.
+    // What the first answer was given is there, named as of then, and nowhere else.
     expect(carried(2)[0]?.result).toMatchObject({
-      ...{ what_this_is: LIST_NOTE, watches: [{ watch_id: watch, status: LEFT }] },
+      ...{ what_this_is: NOTE, watches: [{ watch_id: watch, status_then: 'active' }] },
     });
-    expect(earlier(2)).not.toMatch(/active|paused/);
+    expect(undated(2)).toEqual([]);
+    expect(earlier(2).split('\\"status_then\\":\\"active\\"').join('')).not.toMatch(
+      /active|paused/,
+    );
     expect(JSON.stringify(t.requests[2]?.system)).toContain(
       'For a watch or stock as it is now, call a tool again.',
     );
-    // Asked again the tool says what is so, and the turn after that is given neither as it is now.
+    // Asked again the tool says what is so, and the turn after that is given both as of then.
     expect(t.results(3)[0].watches[0].status).toBe('paused');
     await t.ask(id, 'and?', says('Ok.'));
-    expect(carried(4).map((c) => c.result.watches[0].status)).toEqual([LEFT, LEFT]);
+    expect(carried(4).map((c) => c.result.watches[0].status_then)).toEqual(['active', 'paused']);
+    expect(undated(4)).toEqual([]);
   });
 
-  it('nothing that says a watch is active after the person confirmed its pause', async () => {
+  it('nothing that says a watch is still active after the person confirmed its pause', async () => {
     const watch = await priced(await t.found());
     const pause: Call = [
       'update_watch',
@@ -296,10 +315,13 @@ describe('a later turn is given the calls of the earlier ones', () => {
     t.requests.length = 0;
     await t.ask(id, 'Is it paused now?', says('Let me look.'));
     expect(carried(0).map((c) => c.name)).toEqual(['list_watches']);
-    expect(earlier(0)).not.toMatch(/active|awaiting|pending|proposal/);
+    expect(carried(0)[0]?.result.watches[0].status_then).toBe('active');
+    expect(undated(0)).toEqual([]);
+    const rest = earlier(0).split('\\"status_then\\":\\"active\\"').join('');
+    expect(rest).not.toMatch(/active|awaiting|pending|proposal/);
   });
 
-  it('nothing of the stock a listing had', async () => {
+  it('the stock a listing had, as of then only', async () => {
     shelf('Acme ZX100', ['shop']);
     await t.ask(
       ...([id, 'an Acme ZX100?'] as const),
@@ -311,7 +333,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
     const results = carried(3).map((c) => JSON.stringify(c.result));
     expect(results).toHaveLength(2);
     for (const one of results) {
-      expect(one).toContain('"availability":"left out"');
+      expect(one).toContain('"availability_then":"in"');
       expect(one).not.toMatch(stock);
     }
   });

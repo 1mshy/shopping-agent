@@ -7,9 +7,10 @@
 // or the person wrote is the text the first turn was shown, quoted as it was then, a figure a store
 // put in a title included.
 //
-// What can change without the chat is not given as what is so now: of a watch's status and of a
-// listing's availability only that there was one, and each record says that it is what the answer
-// after it was given.
+// What can change without the chat (a watch's status and what it holds, a listing's stock) is never
+// given as what is so now: its field is named as of then, `status_then`, and each record says that such
+// a field may have changed since. It is not left out: a model that could not see it took back what it
+// had truly said of it (live, P2-8d).
 //
 // Nothing is carried of a call that was refused or failed, nor of a run whose payloads are gone: they
 // are trimmed 14 days after it (runs/trim.ts).
@@ -27,15 +28,11 @@ export const CARRIED_MAX_BYTES = 16 * 1024;
 /** What the results of one answer share, so that with their calls they stay within that. */
 const ANSWER_RESULTS_MAX_BYTES = 12 * 1024;
 
-// The notes say that what is left out was there: a model that could not see it took back what it had
-// said of it (live, P2-8d). A watch list also says of each figure whether there was one, since "none
-// has a target price" is said of a list of three.
-const LEFT = 'left out';
-const NOTE = `given to your answer below, not how things are now: for a watch or stock call list_watches or get_listing. Code left out its prices, times and stock. Name a price by its id.`;
-const LIST_NOTE = `given to your answer below, not how things are now: call list_watches for that. "${LEFT}" stands for what it held then, null for none. Name a price by its id.`;
-/** Whether a result held this, and never what: a price with no amount is none. */
+const NOTE =
+  'given to your answer below, which was right by it. A _then field may have changed since: for now, call list_watches or get_listing. Prices and times are left out: name a price by its id.';
+/** Whether a watch held this figure then, and never what: a price with no amount is none. */
 const held = (value: unknown) =>
-  value == null || (isFields(value) && value.amount_minor === null) ? null : LEFT;
+  value == null || (isFields(value) && value.amount_minor === null) ? null : 'set, left out here';
 
 type Fields = Readonly<Record<string, unknown>>;
 const isFields = (value: unknown): value is Fields =>
@@ -44,13 +41,18 @@ const listOf = (value: unknown): Fields[] => (Array.isArray(value) ? value.filte
 const pick = (from: Fields, names: readonly string[]): Fields =>
   Object.fromEntries(names.filter((n) => Object.hasOwn(from, n)).map((n) => [n, from[n]]));
 
-/** The same of a listing or a watch, whose state can change on a page or on screen. */
+/** What of a listing or a watch can change on its page or on screen. */
+const CHANGES = new Set([
+  'status',
+  'availability',
+  'page_gone',
+  'restock_alert',
+  'tracked_listings',
+]);
+/** The same of a listing or a watch, with what can change named as of then. */
 const pickThen = (from: Fields, names: readonly string[]): Fields =>
   Object.fromEntries(
-    Object.entries(pick(from, names)).map(([n, value]) => [
-      n,
-      n === 'status' || n === 'availability' ? held(value) : value,
-    ]),
+    Object.entries(pick(from, names)).map(([n, v]) => [CHANGES.has(n) ? `${n}_then` : n, v]),
   );
 
 const ROW = [
@@ -61,7 +63,6 @@ const ROW = [
 /** A result with its rows still to be cut to fit. */
 interface Short {
   readonly rows: readonly Fields[];
-  readonly note?: string;
   readonly with: (rows: readonly Fields[]) => Fields;
 }
 
@@ -91,18 +92,18 @@ const SHORT: Readonly<
   list_watches(result) {
     const rows = listOf(result.watches).map((w) => ({
       ...pickThen(w, ['watch_id', 'status', 'name', 'restock_alert', 'tracked_listings']),
-      ...{ target_price: held(w.target_price), drop_basis_points: held(w.drop_basis_points) },
+      target_price_then: held(w.target_price),
+      drop_basis_points_then: held(w.drop_basis_points),
       first_tracked_listing: isFields(w.first_tracked_listing)
         ? {
             ...pickThen(w.first_tracked_listing, [...ROW, 'page_gone']),
-            price: held(w.first_tracked_listing.price),
+            price_then: held(w.first_tracked_listing.price),
           }
         : null,
     }));
     const all = rows.length + (Number(result.left_out) || 0);
     return {
       rows,
-      note: LIST_NOTE,
       with: (kept) => ({ watches: kept, left_out: all - kept.length }),
     };
   },
@@ -115,7 +116,7 @@ const SHORT: Readonly<
     return {
       rows,
       with: (kept) => ({
-        ...pick(result, ['listing_id', 'store', 'title', 'condition', 'trust', 'page_gone']),
+        ...pickThen(result, ['listing_id', 'store', 'title', 'condition', 'trust', 'page_gone']),
         // The listing is named above; what is kept is what that search made of it.
         last_search: isFields(found)
           ? pickThen(found, [
@@ -138,7 +139,7 @@ const SHORT: Readonly<
  */
 function fitted(short: Short, max: number): string {
   for (let n = Math.min(short.rows.length, CARRIED_ROWS); ; n--) {
-    const value = { what_this_is: short.note ?? NOTE, ...short.with(short.rows.slice(0, n)) };
+    const value = { what_this_is: NOTE, ...short.with(short.rows.slice(0, n)) };
     const text = JSON.stringify(value);
     if (Buffer.byteLength(text, 'utf8') <= max) return text;
     if (n === 0) return JSON.stringify({ ...value, title: undefined });

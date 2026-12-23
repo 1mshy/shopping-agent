@@ -19,7 +19,7 @@ describe('the chat prompt', () => {
   it('has its text pinned to its version', () => {
     expect([CHAT_PROMPT.version, promptDigest(CHAT_PROMPT)]).toEqual([
       'chat-2',
-      'db61ecfd4bc5eab2938bf6732823ebdf830924dadf52d6d052d9bc19e8373b80',
+      '64bb840975d8e1dd9fe84a934a10901bdf67b66d39c4ce9b62f29929d3921021',
     ]);
   });
 
