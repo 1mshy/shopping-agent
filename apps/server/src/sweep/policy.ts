@@ -2,6 +2,7 @@
 // S§2.10, S§4.1 listing_check). Every number the spec leaves open is named here, once.
 
 import {
+  type FetchOutcome,
   MinorUnitCurrency,
   type Money,
   READ_FAILURE_CAUSES,
@@ -103,7 +104,11 @@ export function errorBackoff(errors: number, intervalMs: number): number {
  * Why a failed ladder read failed, as a `READ_FAILURE_CAUSES` value (listing_check.last_error,
  * store.last_error):
  * - `fetch_failed`: the page fetch's outcome kind (not_found, wall, rate_limited, …); a fetch that
- *   ended `ok` without a response is `empty`.
+ *   ended `ok` without a response is `empty`. A wall or a 429 that is none of `answers`, what this
+ *   read's own requests were answered, met an earlier read (the reader hands it on while that
+ *   store's currency steering is backed off, S§5.2): nothing of the store refused this read, this
+ *   app held a request back, so it is `refused_by_policy` (P2-S1). Told apart by identity, as the
+ *   search does (`isOwn`): the outcome of an earlier read is equal to one of this read's, not it.
  * - `multiple_prices`: `multiple_prices`.
  * - `no_price`, `unreadable_price`, `variant_not_found`, `converted_currency`,
  *   `no_structured_data`: `no_price` — the page was there and gave no usable price for the listing
@@ -111,12 +116,15 @@ export function errorBackoff(errors: number, intervalMs: number): number {
  */
 export function failureCause(
   result: Extract<ListingReadResult, { kind: 'failed' }>,
+  answers: readonly FetchOutcome[],
 ): ReadFailureCause {
   switch (result.reason) {
     case 'fetch_failed': {
-      const kind = result.fetch?.kind;
-      if (kind === undefined) return 'network_error';
-      return kind === 'ok' ? 'empty' : kind;
+      const { fetch } = result;
+      if (fetch === null) return 'network_error';
+      const refused = fetch.kind === 'wall' || fetch.kind === 'rate_limited';
+      if (refused && !answers.includes(fetch)) return 'refused_by_policy';
+      return fetch.kind === 'ok' ? 'empty' : fetch.kind;
     }
     case 'multiple_prices':
       return 'multiple_prices';
