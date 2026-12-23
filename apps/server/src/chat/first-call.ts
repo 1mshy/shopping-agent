@@ -61,15 +61,16 @@ export async function affordableTranscript(
   messages: readonly StoredMessage[],
   head: UserMessage,
   carried: Carried,
+  note: string | null = null,
 ): Promise<Message[]> {
   let kept = messages;
   let calls: Carried = carried;
-  let sent = transcriptOf(kept, head, calls);
+  let sent = transcriptOf(kept, head, calls, note);
   while (sent.length > 1 && !(await firstCallFits(call, sent))) {
     const less = lighter(sent, kept, calls);
     if (less === null) kept = kept.slice(1 - sent.length);
     else calls = less;
-    sent = transcriptOf(kept, head, calls);
+    sent = transcriptOf(kept, head, calls, note);
   }
   return sent;
 }

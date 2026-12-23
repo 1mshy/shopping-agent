@@ -35,12 +35,13 @@ function fitting(messages: readonly StoredMessage[], carried: Carried): Carried 
  * The newest messages, whole: at most 20 of them and 12 KiB of text, the oldest left out first, and
  * beginning at one the person wrote; before each answer the calls it carries, as far as they fit. The
  * newest message, which the run answers, is always there. `head` (the prompt's own user message)
- * opens the first of them.
+ * opens the first of them; `note` (code's, carried.ts) stands before the words of the newest.
  */
 export function transcriptOf(
   messages: readonly StoredMessage[],
   head: UserMessage,
   carried: Carried,
+  note: string | null = null,
 ): Message[] {
   let from = messages.length - 1;
   let text = bytesOf(messages.at(-1)?.text ?? '');
@@ -55,6 +56,9 @@ export function transcriptOf(
   return kept.flatMap((m, i): Message[] => {
     const said = { type: 'text', text: m.text } as const;
     if (i === 0) return [{ role: 'user', content: [...head.content, said] }];
+    if (note !== null && i === kept.length - 1) {
+      return [{ role: 'user', content: [{ type: 'text', text: note }, said] }];
+    }
     return [...(calls.get(m.id) ?? []), { role: m.author, content: [said] }];
   });
 }

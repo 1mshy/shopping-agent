@@ -33,7 +33,7 @@ import type { RunDetail } from '../runs/store.ts';
 import { briefly } from '../runs/tx.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
-import { carriedBy } from './carried.ts';
+import { carriedBy, watchesNote } from './carried.ts';
 import { affordableTranscript, type ChatCall } from './first-call.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
@@ -318,10 +318,12 @@ export function createChatRuns(deps: ChatRunsDeps) {
       finisher: () => null,
     };
     // What the answers the model is given were written from, short.
-    const carried = carriedBy(db, messages.slice(-TRANSCRIPT_MESSAGES), (searchId) =>
+    const newest = messages.slice(-TRANSCRIPT_MESSAGES);
+    const carried = carriedBy(db, newest, (searchId) =>
       searchHandles(search.get(searchId), userMessages),
     );
-    const given = await affordableTranscript(call, messages, head, carried);
+    const changed = watchesNote(db, newest, () => services.watches.list(profileId));
+    const given = await affordableTranscript(call, messages, head, carried, changed);
     const kept = given.flatMap((m) => (m.role === 'tool_result' ? [m] : []));
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);

@@ -74,6 +74,15 @@ const keysOf = (value: unknown): string[] =>
         ...keysOf(v),
       ]);
 
+/** A watch at the listing's address with a target price and a price the sweep has read. */
+async function priced(listing: number): Promise<number> {
+  const { id: watch } = t.watches.create(A, { input: urlOf('shop') }).watch;
+  await t.watches.runLookup(watch);
+  t.watches.update(A, watch, { targetPrice: { amountMinor: 43_210, currency: 'CAD' } });
+  t.swept(listing, { effective: 87_654 });
+  return watch;
+}
+
 describe('a later turn is given the calls of the earlier ones', () => {
   it('a search: its ids, what it checked and what it made of each listing', async () => {
     shelf('Acme ZX100', ['shop', 'mart']);
@@ -113,15 +122,6 @@ describe('a later turn is given the calls of the earlier ones', () => {
       ...{ role: 'assistant', content: [{ type: 'text', text: 'Here: {headline:1}.' }] },
     });
   });
-
-  /** A watch at the listing's address with a target price and a price the sweep has read. */
-  async function priced(listing: number): Promise<number> {
-    const { id: watch } = t.watches.create(A, { input: urlOf('shop') }).watch;
-    await t.watches.runLookup(watch);
-    t.watches.update(A, watch, { targetPrice: { amountMinor: 43_210, currency: 'CAD' } });
-    t.swept(listing, { effective: 87_654 });
-    return watch;
-  }
 
   it('a listing and a watch list; not a change that was proposed, nor a call that was refused', async () => {
     const listing = await t.found({ sticker: 98_765 });
@@ -377,6 +377,88 @@ describe('a later turn is given the calls of the earlier ones', () => {
       expect(wordsOf(await t.ask(talk, 'and?', says('Fine.')))).toBe('Fine.');
       expect(roles(from + 2)).toEqual(['user', 'assistant', 'user']);
     }
+  });
+});
+
+describe('code says beside the new message that a watch has changed since it was listed', () => {
+  const CHANGED =
+    'Note from code: a watch has changed since list_watches was last called here. What was said of the watches before may no longer hold.';
+  const list = asks([['list_watches', {}]]);
+  /** The texts of the newest message of the last run's first request. */
+  const newest = (request: number) => {
+    const last = messagesOf(request).at(-1);
+    if (last?.role !== 'user') throw new Error('the newest message is not the person\u2019s');
+    return last.content.map((p) => (p.type === 'text' ? p.text : p.type));
+  };
+  const asked = async (text: string) => {
+    t.requests.length = 0;
+    await t.ask(id, text, says('Ok.'));
+    return newest(0);
+  };
+  const watched = (n: number) =>
+    Array.from(
+      { length: n },
+      (_, i) => t.watches.create(A, { input: urlOf(`shop-${i}`) }).watch.id,
+    );
+
+  it('once it was paused, until the list is read again, and again when it is resumed', async () => {
+    const [watch = 0] = watched(2);
+    await t.ask(id, 'what do I watch?', list, says('Those.'));
+    expect(newest(0)).toHaveLength(2);
+    expect(newest(0).join()).not.toContain(CHANGED);
+    expect(await asked('and?')).toEqual(['and?']);
+    t.watches.update(A, watch, { paused: true });
+    expect(await asked('Which is paused?')).toEqual([CHANGED, 'Which is paused?']);
+    expect(await asked('Sure?')).toEqual([CHANGED, 'Sure?']);
+    await t.ask(id, 'look again', list, says('That one.'));
+    expect(await asked('and?')).toEqual(['and?']);
+    // What the person wrote is stored without it, and a later turn is not given an old one.
+    expect(t.store.userMessagesOf(A, id)).toContain('Sure?');
+    expect(JSON.stringify(t.requests[0]?.messages)).not.toContain(CHANGED);
+    t.watches.update(A, watch, { paused: false });
+    expect(await asked('Is it still paused?')).toEqual([CHANGED, 'Is it still paused?']);
+  });
+
+  it.each<[string, (watch: number) => unknown]>([
+    ['another drop rule', (watch) => t.watches.update(A, watch, { dropBasisPoints: 900 })],
+    ['a restock alert', (watch) => t.watches.update(A, watch, { restock: true })],
+    ['a new watch', () => t.watches.create(A, { input: urlOf('new') })],
+    ['a deleted watch', (watch) => t.watches.archive(A, watch)],
+  ])('for %s', async (_, change) => {
+    const [watch = 0] = watched(2);
+    await t.ask(id, 'what do I watch?', list, says('Those.'));
+    change(watch);
+    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+  });
+
+  it('for a target price, and for one of another amount', async () => {
+    const watch = await priced(await t.found());
+    await t.ask(id, 'what do I watch?', list, says('That.'));
+    expect(await asked('and?')).toEqual(['and?']);
+    t.watches.update(A, watch, { targetPrice: { amountMinor: 43_211, currency: 'CAD' } });
+    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+  });
+
+  it('not for a price the sweep read, nor for watches the list had left out', async () => {
+    const listing = await t.found();
+    await priced(listing);
+    watched(26);
+    await t.ask(id, 'what do I watch?', list, says('Those.'));
+    expect(t.results(1)[0].left_out).toBe(2);
+    t.swept(listing, { effective: 11_111 });
+    expect(await asked('and?')).toEqual(['and?']);
+  });
+
+  it('not where no list was read, nor in another conversation', async () => {
+    const [watch = 0] = watched(1);
+    await t.ask(id, 'hello', says('Hello.'));
+    t.watches.update(A, watch, { paused: true });
+    expect(await asked('and?')).toEqual(['and?']);
+    await t.ask(id, 'what do I watch?', list, says('That.'));
+    t.watches.update(A, watch, { paused: false });
+    id = await t.open();
+    await t.ask(id, 'hello', says('Hello.'));
+    expect(await asked('and?')).toEqual(['and?']);
   });
 });
 

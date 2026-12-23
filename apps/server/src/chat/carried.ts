@@ -16,8 +16,10 @@
 // are trimmed 14 days after it (runs/trim.ts).
 import { type Database, schema } from '@agentic-dasher/db';
 import { type Message, type ToolCallPart, toolCall } from '@agentic-dasher/llm';
+import type { WatchView } from '@agentic-dasher/shared';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { StoredMessage } from './store.ts';
+import { shownWatch } from './tools/common.ts';
 
 /** Rows of a search or of a watch list that go along, the first as code ranked them. */
 export const CARRIED_ROWS = 8;
@@ -165,20 +167,15 @@ function again(id: string, name: string, raw: unknown): ToolCallPart | null {
   return call?.argumentsParsed ? { ...call, rawArguments: JSON.stringify(call.arguments) } : null;
 }
 
-/**
- * By the id of each answer among these messages, the calls its run made and what they gave, in the
- * order they were made. One that left nothing is absent.
- */
-export function carriedBy(
-  db: Database,
-  messages: readonly StoredMessage[],
-  handles: (searchId: number) => object,
-): ReadonlyMap<number, readonly Message[]> {
-  const step = schema.runStep;
-  const answers = messages.flatMap((m) =>
+const answersOf = (messages: readonly StoredMessage[]) =>
+  messages.flatMap((m) =>
     m.author === 'assistant' && m.runId !== null ? [{ id: m.id, runId: m.runId }] : [],
   );
-  const steps = db.orm
+
+/** The calls of read tools that the runs of these answers made. */
+function stepsOf(db: Database, answers: readonly { readonly runId: number }[]) {
+  const step = schema.runStep;
+  return db.orm
     .select({ runId: step.runId, index: step.index, name: step.toolName, payload: step.payload })
     .from(step)
     .where(
@@ -193,6 +190,51 @@ export function carriedBy(
     )
     .orderBy(asc(step.index))
     .all();
+}
+
+const WATCHES_CHANGED =
+  'Note from code: a watch has changed since list_watches was last called here. What was said of the watches before may no longer hold.';
+const SETTINGS = ['watch_id', 'status', 'target_price', 'drop_basis_points', 'restock_alert'];
+/**
+ * What stands beside the person's new message when a watch is no longer as the newest watch list of
+ * these answers said, or one is new or gone; else null. Told only in the record of that list, a model
+ * went by its own last words and called a paused watch paused after it was not (live, P2-8d).
+ */
+export function watchesNote(
+  db: Database,
+  messages: readonly StoredMessage[],
+  watches: () => readonly WatchView[],
+): string | null {
+  const answers = answersOf(messages);
+  const steps = stepsOf(db, answers);
+  const lists = answers.flatMap(({ runId }) =>
+    steps.flatMap(({ runId: of, name, payload }) => {
+      if (of !== runId || name !== 'list_watches' || !isFields(payload)) return [];
+      const list = payload.isError === false ? parsed(payload.content) : null;
+      return list === null ? [] : [list];
+    }),
+  );
+  const told = lists.at(-1);
+  if (told === undefined) return null;
+  const then = listOf(told.watches).map((w) => JSON.stringify(pick(w, SETTINGS)));
+  const current = watches();
+  const now = new Set(current.map((w) => JSON.stringify(pick(shownWatch(w), SETTINGS))));
+  const same =
+    then.every((w) => now.has(w)) && current.length === then.length + (Number(told.left_out) || 0);
+  return same ? null : WATCHES_CHANGED;
+}
+
+/**
+ * By the id of each answer among these messages, the calls its run made and what they gave, in the
+ * order they were made. One that left nothing is absent.
+ */
+export function carriedBy(
+  db: Database,
+  messages: readonly StoredMessage[],
+  handles: (searchId: number) => object,
+): ReadonlyMap<number, readonly Message[]> {
+  const answers = answersOf(messages);
+  const steps = stepsOf(db, answers);
   const carried = new Map<number, readonly Message[]>();
   for (const { id, runId } of answers) {
     const made = steps.flatMap(({ name, payload, index, runId: of }) => {
