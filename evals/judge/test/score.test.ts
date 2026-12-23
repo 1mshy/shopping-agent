@@ -16,7 +16,7 @@ import {
   verdictsOf,
 } from '../lib/score.ts';
 import type { BatchRecord } from '../lib/step.ts';
-import { B, CANDIDATES, labeller, record } from './fixtures.ts';
+import { B, CANDIDATES, record, three } from './fixtures.ts';
 
 const ask = { name: 'x', brand: null, model: null, mustHave: [] };
 const listing = { title: 't', brand: null, mpn: null, gtin: null, variant: {} };
@@ -31,7 +31,7 @@ const a = (id: string, kind: FrozenRow['kind'], askId: string, decidable = true)
   listing,
   facts: {},
   source: 'test',
-  labels: ['exact', 'exact'],
+  labels: ['exact', 'exact', 'exact'],
   decidable,
 });
 const map = (o: Record<string, Verdict>) => new Map(Object.entries(o));
@@ -235,7 +235,11 @@ describe('trials', () => {
 });
 
 describe('the report', () => {
-  const frozen = freeze(CANDIDATES, [labeller('l1'), labeller('l2')]);
+  const [l1, l2, l3] = three();
+  const frozen = freeze(
+    CANDIDATES,
+    [l1, l2, l3].flatMap((f, i) => (f ? [{ ...f, model: i < 2 ? 'model-a' : 'model-b' }] : [])),
+  );
   const planned = planBatches(frozen, B);
   const truth = new Map<string, boolean>([
     ...frozen.rows.map((r) => [r.id, r.truth === 'right'] as const),
@@ -269,7 +273,7 @@ describe('the report', () => {
     expect(r.stability?.a).toEqual({ rows: 180, changed: 0, wrongEver: 0 });
     expect(r.spend).toMatchObject({ inputTokens: 10 * planned.length, unknownCosts: 0 });
     const text = reportText(r);
-    expect(text).toContain('the same model twice');
+    expect(text).toContain('l1 (model-a), l2 (model-a), l3 (model-b); 2 models');
     expect(text).toContain('opened, not the product: 0/120 = 0.000 [0.000, 0.030]');
     expect(text).toContain('69/125');
   });

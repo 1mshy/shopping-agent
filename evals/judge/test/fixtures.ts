@@ -61,6 +61,14 @@ export function labeller(
   };
 }
 
+/** The three label files of a freeze; `differs` is what labeller number `nth` says otherwise. */
+export const three = (
+  differs?: Parameters<typeof labeller>[1],
+  nth = 1,
+  candidates = CANDIDATES,
+): LabelFile[] =>
+  ['l1', 'l2', 'l3'].map((id, i) => labeller(id, i + 1 === nth ? differs : undefined, candidates));
+
 export const record = (
   patch: Partial<BatchRecord> & Pick<BatchRecord, 'key' | 'rows'>,
 ): BatchRecord => ({

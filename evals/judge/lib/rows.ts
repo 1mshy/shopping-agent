@@ -17,6 +17,8 @@ export const RIGHT_KINDS = ['dev', 'field', 'twin'] as const;
 
 /** Fixed before any call (the orchestrator's ruling on the design note, 2026-12-22). */
 export const SIZES = { wrongPerShape: 20, right: 60, perAsk: 3 } as const;
+/** How many labellers read every row: a row is kept only where all of them bear out its truth. */
+export const LABELLERS = 3;
 
 export const Ask = z.strictObject({
   name: z.string().min(1),

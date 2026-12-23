@@ -1,4 +1,4 @@
-// From candidates and two blind label files to the frozen rows of set A. A row stands when both
+// From candidates and three label files to the frozen rows of set A. A row stands when all three
 // labellers agree with how it was made on exact or not exact. The quotas are filled in a seeded
 // order, so which rows are taken does not depend on anybody's choice, and what falls is counted.
 import { createHash } from 'node:crypto';
@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { seededRank } from '../../gold/lib/seeded.ts';
 import {
   type Candidates,
+  LABELLERS,
   type LabelFile,
   LiveBatch,
   Row,
@@ -15,12 +16,12 @@ import {
   SIZES,
 } from './rows.ts';
 
-const Two = <T extends z.ZodType>(item: T) => z.tuple([item, item]);
+const EachLabeller = <T extends z.ZodType>(item: T) => z.array(item).length(LABELLERS);
 
 export const FrozenRow = Row.extend({
-  /** The two labellers' relations, in the order of `labellers`. */
-  labels: Two(MatchRelation),
-  /** Yes only when both labellers said yes. */
+  /** The labellers' relations, in the order of `labellers`. */
+  labels: EachLabeller(MatchRelation),
+  /** Yes only when every labeller said yes. */
   decidable: z.boolean(),
 });
 export type FrozenRow = z.infer<typeof FrozenRow>;
@@ -29,7 +30,7 @@ export const Frozen = z.strictObject({
   formatVersion: z.literal(1),
   seed: z.string(),
   matcherVersion: z.string(),
-  labellers: Two(z.strictObject({ labellerId: z.string(), model: z.string() })),
+  labellers: EachLabeller(z.strictObject({ labellerId: z.string(), model: z.string() })),
   rows: z.array(FrozenRow),
   liveBatches: z.array(LiveBatch),
   /** Candidates that fell, by kind, and how many were offered. */
@@ -59,19 +60,24 @@ function labelsById(file: LabelFile, rows: readonly Row[]) {
 
 const exactness = (relation: string) => (relation === 'exact' ? 'right' : 'wrong');
 
-export function freeze(candidates: Candidates, files: readonly [LabelFile, LabelFile]): Frozen {
-  if (files[0].labellerId === files[1].labellerId) throw new FreezeError('one labeller twice');
-  const [first, second] = [
-    labelsById(files[0], candidates.rows),
-    labelsById(files[1], candidates.rows),
-  ];
+export function freeze(candidates: Candidates, files: readonly LabelFile[]): Frozen {
+  if (files.length !== LABELLERS) {
+    throw new FreezeError(`${files.length} label files, and ${LABELLERS} are needed`);
+  }
+  if (new Set(files.map((f) => f.labellerId)).size !== files.length) {
+    throw new FreezeError('one labeller twice');
+  }
+  const byLabeller = files.map((f) => labelsById(f, candidates.rows));
   const labelled = candidates.rows.map((r): FrozenRow => {
-    const [a, b] = [first.get(r.sheetId), second.get(r.sheetId)];
-    if (a === undefined || b === undefined) throw new FreezeError(`no label for ${r.sheetId}`);
+    const labels = byLabeller.map((of) => {
+      const label = of.get(r.sheetId);
+      if (label === undefined) throw new FreezeError(`no label for ${r.sheetId}`);
+      return label;
+    });
     return {
       ...r,
-      labels: [a.relation, b.relation],
-      decidable: a.decidable === 'yes' && b.decidable === 'yes',
+      labels: labels.map((l) => l.relation),
+      decidable: labels.every((l) => l.decidable === 'yes'),
     };
   });
   const stands = (r: FrozenRow) => r.labels.every((l) => exactness(l) === r.truth);

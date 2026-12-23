@@ -128,7 +128,7 @@ export function reportText(r: Report): string {
   const out = [
     `P2-J1: ${r.batches.recorded} of ${r.batches.planned} batches recorded, ${r.failedBatches} failed, ${r.partialBatches} partial`,
     'Limits are exact two-sided 95% (Clopper-Pearson), as if rows were independent. Dev rows and model labels: a decision aid, not a gate figure.',
-    `Labels of set A: ${r.labellers.map((l) => `${l.labellerId} (${l.model})`).join(' and ')}${r.labellers[0].model === r.labellers[1].model ? ', the same model twice' : ''}`,
+    `Labels of set A: ${r.labellers.map((l) => `${l.labellerId} (${l.model})`).join(', ')}; ${new Set(r.labellers.map((l) => l.model)).size} models`,
     `Spend: USD ${(r.spend.knownNanos / 1e9).toFixed(6)} known, ${r.spend.unknownCosts} batches of unknown cost; ${r.spend.inputTokens} input and ${r.spend.outputTokens} output tokens`,
   ];
   if (r.figures === null)
