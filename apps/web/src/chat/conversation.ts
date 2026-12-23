@@ -240,10 +240,11 @@ export class ConversationController {
     }
     const error = sendError(err, this.id);
     this.#held.set({ sendError: error });
-    // A read sent before this refusal may be from before the answer in the way.
+    if (error.about === 'other') return;
+    // What is stored says whether it was saved, and which answer is in the way. A read sent before
+    // this refusal may be from before either.
     this.#applied = this.#issued;
-    // What is stored says whether it was saved, and which answer is in the way.
-    if (error.about !== 'other') void this.read();
+    void this.read();
   }
 
   /** Stops the answer to this message; sends nothing when another one, or none, is in progress. */

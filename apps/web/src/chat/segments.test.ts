@@ -107,7 +107,7 @@ describe('what a search made of it (requirement 4)', () => {
       'In search #12: another model than that search looked for',
       'In search #12: its title says it is for parts or repair',
       'In search #12: shown apart, because its price is far under what other stores ask',
-      'Search #12 judged another read of this listing, not the one shown here.',
+      'Search #12 did not judge the read shown here.',
     ]);
   });
 
@@ -117,6 +117,12 @@ describe('what a search made of it (requirement 4)', () => {
       'Condition a read stated: New',
     ]);
     expect(lines(judged({})).join()).not.toMatch(/apart|title says/);
+  });
+
+  it('speaks of the read shown only where one is', () => {
+    const other = { ...(priced().judged as NonNullable<ChatPriced['judged']>), sameRead: false };
+    expect(lines(figure({ judged: other }))).toContain(c.otherRead(3));
+    expect(lines(figure({ judged: other, read: null }))).not.toContain(c.otherRead(3));
   });
 
   it('gives no "exact match" badge', () => {

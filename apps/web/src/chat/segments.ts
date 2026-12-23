@@ -82,7 +82,7 @@ function conditionLine(condition: string | null): string {
 }
 
 /** What the search named made of the listing; a null of its says nothing. */
-function judgedLines(judged: ChatPriced['judged']): FigureLine[] {
+function judgedLines({ judged, read }: ChatPriced): FigureLine[] {
   if (judged === null) return [];
   const { searchId, relation, apart, titleCondition, sameRead } = judged;
   const says = (words: Readonly<Record<string, string>>, code: string, fallback: string) =>
@@ -92,7 +92,8 @@ function judgedLines(judged: ChatPriced['judged']): FigureLine[] {
     lines.push({ text: says(c.titleClass, titleCondition, c.titleClassUnknown), warn: true });
   }
   if (apart !== null) lines.push({ text: says(c.apart, apart, c.apartUnknown), warn: true });
-  if (!sameRead) lines.push({ text: c.otherRead(searchId), warn: true });
+  // It may have judged another read, or none: which is not said.
+  if (!sameRead && read !== null) lines.push({ text: c.otherRead(searchId), warn: true });
   return lines;
 }
 
@@ -118,7 +119,7 @@ function figureOf(
       ...(older ? [{ text: c.olderRead, warn: true }] : []),
       ...goneLine(price === null ? c.gone : c.goneWithPrice),
       ...(read === null ? [] : [{ text: conditionLine(read.condition), warn: false }]),
-      ...judgedLines(p.judged),
+      ...judgedLines(p),
     ],
   };
 }

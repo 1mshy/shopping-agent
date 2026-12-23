@@ -680,8 +680,7 @@ export const t = {
       unknown: 'whether it is the product that search looked for was not decided',
     } as Record<string, string>,
     relationUnknown: 'placed in a way this screen cannot name',
-    otherRead: (search: number) =>
-      `Search #${search} judged another read of this listing, not the one shown here.`,
+    otherRead: (search: number) => `Search #${search} did not judge the read shown here.`,
     titleClass: {
       for_parts: 'its title says it is for parts or repair',
       used: 'its title says it is used',

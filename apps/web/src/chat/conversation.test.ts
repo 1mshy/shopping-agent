@@ -371,6 +371,16 @@ describe('what is said goes when it is over', () => {
     expect(state().sendError?.answering).toBe(7);
   });
 
+  it('a message refused for itself does not lose the read of an answer that has ended', async () => {
+    await server.last().answer(running(1));
+    await server.stream().send('end', { messageId: 2 });
+    const read = server.last();
+    void view.send('\u200b');
+    await server.last().refuse(refusal(400, 'invalid'));
+    await read.answer(conversation([asked(1), answered(2)]));
+    expect([line(), state().sendError?.words.text]).toEqual([c.answerHere, c.sendInvalid]);
+  });
+
   it('an ended answer that could not be read is not said to be on its way', async () => {
     await server.last().answer(running(1));
     await server.stream().send('end', { messageId: 2 });
