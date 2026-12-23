@@ -54,11 +54,6 @@ export function Rules({
   onSaved: (watch: WatchView) => void;
 }) {
   const target = watch.rules.targetPrice;
-  // The watch's currency is adopted from its first real read; a target is typed in that currency.
-  // Before that read, the user's market currency is the one a target is written in (the server
-  // flags a mismatch later: `targetCurrencyMismatch`). Nothing is ever converted.
-  const currency = watch.currency ?? target?.currency ?? marketCurrency;
-  const exponent = currency === null ? null : exponentOf(currency);
   const saved = {
     drop:
       watch.rules.dropBasisPoints === null ? '' : basisPointsToPercent(watch.rules.dropBasisPoints),
@@ -70,44 +65,59 @@ export function Rules({
   // again, while a field they left alone follows what is saved (P2-V1).
   const [changed, setChanged] = useState<Partial<typeof saved>>({});
   const { drop, target: targetText, restock } = { ...saved, ...changed };
-  const change = (field: Partial<typeof saved>) =>
-    setChanged((now) => differing({ ...now, ...field }, saved));
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // During a save, what will be saved is not known yet: a field put back to its old value is kept
+  // as typed until the answer comes.
+  const change = (field: Partial<typeof saved>) =>
+    setChanged((now) => (busy ? { ...now, ...field } : differing({ ...now, ...field }, saved)));
+  /** What the server answered to a save that failed. */
+  const [error, setError] = useState<string | null>(null);
+  /** The field a save was stopped for: its error stands while that field is still wrong. */
+  const [stopped, setStopped] = useState<'drop' | 'target' | null>(null);
+
+  // A new amount is one of the watch's currency, adopted from its first real read. Before that read
+  // it is one of the saved target's, else of the user's market (the server flags a mismatch later:
+  // `targetCurrencyMismatch`). A saved target nobody changed keeps its own, and is not sent.
+  // Nothing is ever converted.
+  const newCurrency = watch.currency ?? target?.currency ?? marketCurrency;
+  const targetChanged = targetText !== saved.target;
+  const currency = target === null || targetChanged ? newCurrency : target.currency;
+  const exponent = currency === null ? null : exponentOf(currency);
 
   // What is typed, before it is saved: null for nothing, or for what is no amount above zero.
   const typed = exponent === null ? null : parseAmount(targetText, exponent);
-  // A saved target in another currency than the watch's is never compared, so it is not met either;
-  // an amount typed since is one of the watch's currency.
-  const neverCompared = watch.targetCurrencyMismatch && changed.target === undefined;
+  // A saved target in another currency than the watch's is never compared, so it is not met either.
+  const neverCompared = watch.targetCurrencyMismatch && !targetChanged;
   const alreadyMet =
     currency === null || typed === null || typed <= 0 || neverCompared
       ? null
       : atTargetText(watch, listings, { amountMinor: typed, currency });
 
+  const basisPoints = drop.trim() === '' ? null : percentToBasisPoints(drop);
+  const wrong = {
+    drop:
+      drop.trim() !== '' && (basisPoints === null || basisPoints <= 0 || basisPoints >= 10_000)
+        ? t.dropInvalid
+        : null,
+    target:
+      targetChanged &&
+      targetText.trim() !== '' &&
+      (typed === null || typed <= 0) &&
+      currency !== null &&
+      exponent !== null
+        ? t.targetInvalid(currency, exponent)
+        : null,
+  };
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    const body: Record<string, unknown> = { restock };
-    if (drop.trim() === '') body.dropBasisPoints = null;
-    else {
-      const bp = percentToBasisPoints(drop);
-      if (bp === null || bp <= 0 || bp >= 10_000) {
-        setError(t.dropInvalid);
-        return;
-      }
-      body.dropBasisPoints = bp;
-    }
-    if (currency !== null && exponent !== null) {
-      if (targetText.trim() === '') body.targetPrice = null;
-      else {
-        const minor = parseAmount(targetText, exponent);
-        if (minor === null || minor <= 0) {
-          setError(t.targetInvalid(currency, exponent));
-          return;
-        }
-        body.targetPrice = { amountMinor: minor, currency };
-      }
+    const at = wrong.drop !== null ? 'drop' : wrong.target !== null ? 'target' : null;
+    setStopped(at);
+    if (at !== null) return;
+    const body: Record<string, unknown> = { restock, dropBasisPoints: basisPoints };
+    if (targetChanged && currency !== null && exponent !== null) {
+      body.targetPrice = typed === null ? null : { amountMinor: typed, currency };
     }
     setBusy(true);
     try {
@@ -116,6 +126,7 @@ export function Rules({
       // Now saved, unless it was changed again meanwhile.
       setChanged((now) => differing(now, { drop, target: targetText, restock }));
     } catch (err) {
+      setChanged((now) => differing(now, saved));
       setError(describeFailure(err));
     } finally {
       setBusy(false);
@@ -137,10 +148,10 @@ export function Rules({
         id="target"
         inputMode="decimal"
         value={targetText}
-        disabled={currency === null || exponent === null}
+        disabled={newCurrency === null || exponentOf(newCurrency) === null}
         onChange={(e) => change({ target: e.target.value })}
       />
-      {watch.targetCurrencyMismatch && <p className="msg warn">{t.targetMismatch}</p>}
+      {neverCompared && <p className="msg warn">{t.targetMismatch}</p>}
       {alreadyMet !== null && <p className="muted">{alreadyMet}</p>}
       <label className="inline">
         <input
@@ -150,7 +161,7 @@ export function Rules({
         />
         {t.restockLabel}
       </label>
-      <Message kind="error" text={error} />
+      <Message kind="error" text={stopped === null ? error : wrong[stopped]} />
       <div className="actions">
         <button type="submit" className="primary" disabled={busy || watch.status === 'archived'}>
           {busy ? t.saving : t.save}
