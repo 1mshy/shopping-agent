@@ -4,7 +4,9 @@ import { schema } from '@agentic-dasher/db';
 import type { ChatSegment } from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NO_PINS, shownTo } from '../../src/chat/pins.ts';
+import { NO_PINS, pinsOf, type Shown, shownTo } from '../../src/chat/pins.ts';
+import { SENTENCES } from '../../src/chat/sentences.ts';
+import { storedReads } from '../../src/chat/stored.ts';
 import { SEC } from '../search/harness.ts';
 import { A, B, urlOf } from './harness.ts';
 import { asks, type Call, lastReply, says, Talk } from './run-harness.ts';
@@ -266,6 +268,49 @@ describe('what is pinned is what a tool showed', () => {
     ]);
   });
 
+  it('of several shown: the last of each kind, and the newer price, a watch’s on a tie', async () => {
+    await searched({ a: { sticker: 90_000 } });
+    const l = idOf('a');
+    const found = storedReads(t.db).listing(A, l)?.found;
+    if (!found) throw new Error('not found');
+    const at = (minute: number) => `2026-12-08T10:${10 + minute}:00.000Z`;
+    const row = (searchId: number, observationId: number, minute: number, priced = true) => ({
+      searchId,
+      row: {
+        ...{ ...found.row, observationId, observedAt: at(minute) },
+        price: priced ? found.row.price : null,
+      },
+    });
+    const watched = (observationId: number, minute: number, priced = true) => ({
+      listingId: l,
+      price: {
+        ...{ effective: priced ? found.row.price : null, sticker: null },
+        ...{ observationId, observedAt: at(minute) },
+      },
+    });
+    const pinned = (shown: Partial<Shown>) => {
+      const all = { rows: [], watched: [], headlines: [], ...shown };
+      const services = { stored: storedReads(t.db), watches: t.watches, search: t.search };
+      const [pin] = pinsOf([{ ref: 'price', id: l }], all, [], services, A).listings;
+      return [pin?.observationId, pin?.judged?.searchId, pin?.judged?.observationId];
+    };
+    expect(pinned({ rows: [row(1, 11, 1), row(2, 12, 2)] })).toEqual([12, 2, 12]);
+    expect(pinned({ rows: [row(1, 11, 1), row(2, 12, 2, false)] })).toEqual([12, 2, 12]);
+    expect(pinned({ rows: [row(1, 11, 3)], watched: [watched(21, 1), watched(22, 4)] })).toEqual([
+      ...[22, 1, 11],
+    ]);
+    expect(pinned({ rows: [row(1, 11, 3)], watched: [watched(21, 3)] })).toEqual([21, 1, 11]);
+    expect(pinned({ rows: [row(1, 11, 3)], watched: [watched(21, 2)] })).toEqual([11, 1, 11]);
+    expect(pinned({ rows: [row(1, 11, 3)], watched: [watched(21, 4, false)] })).toEqual([
+      ...[11, 1, 11],
+    ]);
+    expect(pinned({ rows: [row(1, 11, 3, false)], watched: [watched(21, 2)] })).toEqual([
+      ...[21, 1, 11],
+    ]);
+    // Of a watch alone, the judgement is the stored one's.
+    expect(pinned({ watched: [watched(21, 2)] })).toEqual([21, 1, found.row.observationId]);
+  });
+
   it('a result the loop dropped was not shown', () => {
     const kept = { ...{ content: '{"a":1}', rows: [], headlines: [] } };
     const [one, two] = [1, 2].map((listingId) => ({ listingId, price: null }));
@@ -295,6 +340,23 @@ describe('what is pinned is what a tool showed', () => {
     expect(json.exact.left_out).toBeGreaterThan(0);
     expect(new Set(shown[0]?.rows.map((r) => r.row.listingId))).toEqual(new Set(ids));
     expect(shown[0]?.headlines).toMatchObject([{ offer: { listingId: json.headline.listing_id } }]);
+  });
+
+  it('watches left out of a list to fit are noted by no tool either', async () => {
+    for (let i = 0; i < 25; i++) await watchOn(`w${i}`);
+    t.db.orm
+      .update(schema.listing)
+      .set({ title: 'é'.repeat(300) })
+      .run();
+    const shown: Parameters<typeof shownTo>[0][number][] = [];
+    const { json } = await t.call('list_watches', {}, { shown });
+    expect(json.left_out).toBeGreaterThan(0);
+    expect(shown[0]?.watched.map((w) => w.listingId)).toEqual(
+      json.watches.map(
+        (w: { first_tracked_listing: { listing_id: number } }) =>
+          w.first_tracked_listing.listing_id,
+      ),
+    );
   });
 });
 
@@ -337,7 +399,10 @@ describe('what stands behind a pin and is gone, or was never kept', () => {
     const [a, b] = [idOf('a'), idOf('b')];
     await watchOn('w');
     const w = idOf('w');
-    const text = `{price:${a}}{headline:${own}}{price:${w}}{price:${b}}{headline:${theirs}}`;
+    // Held by no search this conversation started, and by no watch: it is not looked for.
+    await searched({ c: { sticker: 70_000 } }, 'Widget Ultra');
+    const c = idOf('c');
+    const text = `{price:${a}}{headline:${own}}{price:${w}}{price:${b}}{headline:${theirs}}{price:${c}}`;
     t.script('Widget Pro', { [urlOf('a')]: { read: { title: 'Widget Pro', sticker: 90_000 } } });
     const chat = t.search.start({ input: 'Widget Pro', profileId: A, origin: 'chat' });
     if (!chat.ok) throw new Error(chat.code);
@@ -354,6 +419,7 @@ describe('what stands behind a pin and is gone, or was never kept', () => {
       // Another profile's stay what they were: nothing.
       { kind: 'missing', of: 'price', id: b },
       { kind: 'missing', of: 'headline', id: theirs },
+      { kind: 'missing', of: 'price', id: c },
     ]);
   });
 
@@ -413,10 +479,28 @@ describe('where pins are, and are not', () => {
     expect(await count()).toBe(before);
   });
 
-  it('a fixed sentence is pinned to nothing', async () => {
+  it('a fixed sentence is pinned to nothing, one in place of a finished reply too', async () => {
     await searched({ a: { sticker: 90_000 } });
-    const at = await replied('It costs nine dollars.', idOf('a'));
+    const l = idOf('a');
+    const at = await replied('It costs nine dollars.', l);
     expect(pinsAt(at)).toEqual(NO_PINS);
+    vi.spyOn(t.store, 'appendAssistant').mockImplementationOnce(() => {
+      t.runs.cancel(A, id, t.runs.inProgress(A, id)?.answers ?? 0);
+      throw new Error('broken');
+    });
+    const stopped = await replied(`{price:${l}}`, l);
+    expect(t.texts(id).at(-1)).toBe(SENTENCES.cancelled);
+    expect(pinsAt(stopped)).toEqual(NO_PINS);
+  });
+
+  it('a listing the reply’s own pins do not hold is missing, whatever another reply’s hold', async () => {
+    await searched({ a: { sticker: 90_000 } });
+    const l = idOf('a');
+    await replied(`{price:${l}}`, l);
+    t.store.appendUser(A, id, 'and?');
+    const said = { text: `{price:${l}}`, runId: null, refs: NO_REFS };
+    t.store.appendAssistant(A, id, { ...said, pins: NO_PINS });
+    expect(await figures(3)).toEqual([{ kind: 'missing', of: 'price', id: l }]);
   });
 });
 
@@ -437,6 +521,7 @@ describe('the store takes no pin that is not true (chat/store.ts)', () => {
       });
     const wrong: object[] = [
       { listings: [{ ...pinA, observationId: pinB.observationId }] },
+      { listings: [{ ...pinA, observationId: pinB.observationId, judged: null }], headlines: [] },
       { listings: [{ ...pinA, observationId: 999 }] },
       { listings: [{ ...pinA, judged: { ...pinA.judged, searchId: theirs } }] },
       { listings: [{ ...pinA, judged: { ...pinA.judged, observationId: pinB.observationId } }] },

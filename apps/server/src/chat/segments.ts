@@ -73,7 +73,7 @@ export function segmentsOf(
 
   /** As the search that made this read has it: an observation's own row does not say. */
   function conditionOf({ listingId, observationId, judged }: ListingPin): Condition | null {
-    if (judged === null || judged.observationId !== observationId) return null;
+    if (judged === null || observationId === null) return null;
     const row = rowsOfSearch(judged.searchId).find((r) => r.listingId === listingId);
     return row?.observationId === observationId ? row.condition : null;
   }
