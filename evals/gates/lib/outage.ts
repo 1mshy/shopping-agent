@@ -1,0 +1,314 @@
+// Gate 2, the model outage drill: one arm is one install (world.ts) taken through the same instants
+// of its clock: two listings are watched and read six times, the model's server goes down as one
+// watched price drops, the health job's slots pass with searches between them, and the server comes
+// back. The control arm lives the same hours with the model up, and the watches of an arm are
+// compared with the control's. This file runs an arm and records it; outage-checks.ts judges it.
+import { createClock } from './clock.ts';
+import {
+  ASKED,
+  MODEL,
+  type ModelServer,
+  SCRIPTED_KEY,
+  type ServerMode,
+  startModelServer,
+} from './model-server.ts';
+import { createShops, type Product, startEngine } from './shops.ts';
+import { type JobRunShot, openWorld, type SearchShot } from './world.ts';
+
+const MINUTE = 60_000;
+const QUARTER = 15 * MINUTE;
+export const HEALTH_JOB = 'llm-health';
+
+export const ARM_NAMES = [
+  'control',
+  'refused',
+  'refused_after_searches',
+  'hang',
+  'error_503',
+] as const;
+export type ArmName = (typeof ARM_NAMES)[number];
+
+export interface ArmPlan {
+  readonly arm: ArmName;
+  /** What the server does during the outage; `up` is the control. */
+  readonly down: ServerMode;
+  readonly slots: number;
+  readonly recoverySlots: number;
+  /** Searches two minutes before an outage slot (1 is the first after the server went down). */
+  readonly searches: readonly { readonly beforeSlot: number; readonly count: number }[];
+}
+
+/** The gate's plan. Four searches: the third failed call opens a breaker, the fourth meets it. */
+export const PLANS: Readonly<Record<ArmName, ArmPlan>> = {
+  control: {
+    arm: 'control',
+    down: 'up',
+    slots: 8,
+    recoverySlots: 2,
+    searches: [{ beforeSlot: 5, count: 1 }],
+  },
+  /** The health job finds the outage by itself, twice unreachable, before anyone searches. */
+  refused: {
+    arm: 'refused',
+    down: 'closed',
+    slots: 8,
+    recoverySlots: 2,
+    searches: [{ beforeSlot: 5, count: 4 }],
+  },
+  /** The searches open the breakers first, and the health job hears it from them. */
+  refused_after_searches: {
+    arm: 'refused_after_searches',
+    down: 'closed',
+    slots: 8,
+    recoverySlots: 2,
+    searches: [{ beforeSlot: 1, count: 4 }],
+  },
+  hang: {
+    arm: 'hang',
+    down: 'hang',
+    slots: 8,
+    recoverySlots: 2,
+    searches: [{ beforeSlot: 5, count: 2 }],
+  },
+  /** Beside the gate: a server that is reached and answers 503 (README.md). */
+  error_503: {
+    arm: 'error_503',
+    down: 'error_503',
+    slots: 8,
+    recoverySlots: 2,
+    searches: [
+      { beforeSlot: 1, count: 4 },
+      { beforeSlot: 5, count: 4 },
+    ],
+  },
+};
+
+export type Phase = 'before' | 'outage' | 'recovered';
+
+export interface ArmRecord {
+  readonly plan: ArmPlan;
+  readonly clock: {
+    /** How the outage's instants were reached; the hours before it are always jumped. */
+    readonly mode: 'offset' | 'real';
+    readonly offsetMsAtDown: number;
+    readonly offsetMsAtEnd: number;
+    readonly machineStartedAt: string;
+    readonly machineEndedAt: string;
+    /** On the drill's clock. */
+    readonly startedAt: string;
+    readonly downAt: string;
+    readonly upAt: string;
+  };
+  readonly endpoints: readonly number[];
+  readonly searches: readonly (SearchShot & { readonly phase: Phase })[];
+  readonly health: readonly (JobRunShot & { readonly phase: Phase })[];
+  readonly notices: readonly {
+    readonly endpoint: number;
+    readonly word: 'down' | 'up';
+    readonly at: string;
+    readonly phase: Phase;
+  }[];
+  readonly reads: readonly {
+    readonly url: string;
+    readonly at: string;
+    readonly sticker: number | null;
+    readonly currency: string;
+    readonly availability: string;
+    readonly phase: Phase;
+  }[];
+  readonly alerts: readonly {
+    readonly kind: string;
+    readonly url: string;
+    readonly phase: Phase;
+  }[];
+  readonly deliveries: readonly {
+    readonly of: string;
+    readonly channel: string;
+    readonly state: string;
+    readonly attempts: number;
+  }[];
+  readonly channels: readonly string[];
+  readonly jobRuns: number;
+  readonly failedJobRuns: readonly JobRunShot[];
+  readonly errors: readonly string[];
+  /** What reached the scripted server. A closed port sees nothing. */
+  readonly modelRequests: readonly {
+    readonly phase: string;
+    readonly mode: ServerMode;
+    readonly request: string;
+    readonly count: number;
+  }[];
+}
+
+/** The two pages a search finds: the product itself, and one the rules leave undecided. */
+const EXACT_URL = 'https://www.north-audio.example/p/zx100';
+export const UNDECIDED_URL = 'https://www.case-corner.example/p/zx100-case';
+/** The two watched pages; the first drops by 10% as the model goes down. */
+export const DROPPING_URL = 'https://www.steady-gear.example/p/lamp-l20';
+export const FLAT_URL = 'https://www.plain-goods.example/p/kettle-k30';
+
+const pages = (): Record<string, Product> => ({
+  [EXACT_URL]: { title: ASKED, brand: 'Acme', mpn: 'ZX100', price: '250.00' },
+  [UNDECIDED_URL]: { title: `Case for ${ASKED}`, brand: 'Acme', mpn: 'ZX100', price: '40.00' },
+  [DROPPING_URL]: { title: 'Lumo Lamp L20', brand: 'Lumo', mpn: 'L20', price: '100.00' },
+  [FLAT_URL]: { title: 'Boilo Kettle K30', brand: 'Boilo', mpn: 'K30', price: '60.00' },
+});
+
+/** The next noon UTC at least an hour ahead: one starting instant for every arm of a run. */
+export function drillStart(realNow: number = Date.now()): number {
+  const day = 24 * 60 * MINUTE;
+  const noon = Math.floor(realNow / day) * day + day / 2;
+  return noon - realNow >= 60 * MINUTE ? noon : noon + day;
+}
+
+export interface ArmOptions {
+  readonly startAt: number;
+  /** Waits the outage out on the machine's clock instead of jumping (`--real-time`). */
+  readonly realTime?: boolean;
+  readonly log?: (line: string) => void;
+}
+
+export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRecord> {
+  const machineStartedAt = new Date().toISOString();
+  const log = options.log ?? (() => {});
+  const { startAt } = options;
+  const clock = createClock(startAt);
+  const iso = (at: number) => new Date(at).toISOString();
+  const shops = createShops(pages());
+  const open: { close(): Promise<void> }[] = [];
+  try {
+    const model: ModelServer = await startModelServer();
+    open.push(model);
+    const engine = await startEngine([
+      { url: EXACT_URL, title: ASKED },
+      { url: UNDECIDED_URL, title: `Case for ${ASKED}` },
+    ]);
+    open.push(engine);
+    const world = await openWorld({
+      clock,
+      shops,
+      searxngUrl: engine.url,
+      endpoint: { baseUrl: model.baseUrl, model: MODEL, key: SCRIPTED_KEY },
+    });
+    open.push(world);
+
+    const endpoints = await world.saveEndpoints(['planner', 'judge']);
+    model.phase = 'jobs';
+    const reach = async (at: number) => {
+      await clock.reach(at, world.wake);
+      await world.quiet();
+    };
+    const searches: (SearchShot & { phase: Phase })[] = [];
+    const search = async (phase: Phase, when: string) => {
+      model.phase = 'search';
+      const shot = await world.search(ASKED, when);
+      model.phase = 'jobs';
+      searches.push({ ...shot, phase });
+      log(`${plan.arm}: search ${when}: ${shot.status} in ${shot.wallMs} ms`);
+    };
+
+    world.start();
+    // The jobs a first start runs end before the clock moves, or a jump would be past their deadlines.
+    await world.quiet();
+    await reach(startAt + 3 * MINUTE);
+    for (const url of [DROPPING_URL, FLAT_URL]) await world.watch(url);
+    await world.quiet();
+    // Six reads at the usual price: the watch has its baseline before the model goes.
+    for (let k = 1; k <= 5; k += 1) await reach(startAt + (3 + 31 * k) * MINUTE);
+
+    /** The first health slot of the outage: 14:45 on the drill's clock. */
+    const slot = (k: number) => startAt + 11 * QUARTER + (k - 1) * QUARTER;
+    // A little later each time, so that a listing read every 30 minutes is due by the same step.
+    const late = (k: number) => k * 10_000;
+    await reach(slot(1) - 3 * MINUTE);
+    await model.set(plan.down);
+    const drop = shops.pages.get(DROPPING_URL);
+    if (drop !== undefined) drop.price = '90.00';
+    const downAt = clock.now();
+    const offsetMsAtDown = clock.offsetMs();
+    if (options.realTime === true) clock.mode = 'real';
+    log(`${plan.arm}: the model's server is ${plan.down} at ${iso(downAt)} (drill clock)`);
+
+    let upAt = Number.POSITIVE_INFINITY;
+    for (let k = 1; k <= plan.slots + plan.recoverySlots; k += 1) {
+      if (k === plan.slots + 1) {
+        await model.set('up');
+        upAt = clock.now();
+        log(`${plan.arm}: the model's server is up at ${iso(upAt)} (drill clock)`);
+      }
+      await reach(slot(k) - 2 * MINUTE + late(k));
+      const due = k > plan.slots ? 0 : (plan.searches.find((s) => s.beforeSlot === k)?.count ?? 0);
+      for (let i = 1; i <= due; i += 1) await search('outage', `before slot ${k}, no. ${i}`);
+      await reach(slot(k) + 1_000 + late(k));
+      await reach(slot(k) + 2 * MINUTE + late(k));
+    }
+    await search('recovered', 'after the last slot');
+
+    const phaseOf = (at: string): Phase => {
+      const t = Date.parse(at);
+      return t < downAt ? 'before' : t < upAt ? 'outage' : 'recovered';
+    };
+    const events = world.events();
+    const urls = world.listingUrls();
+    const jobRuns = world.jobRuns();
+    const seen = new Map<string, ArmRecord['modelRequests'][number]>();
+    for (const r of model.requests) {
+      const request = `${r.method} ${r.path}`;
+      const id = [r.phase, r.mode, request].join(' ');
+      const count = (seen.get(id)?.count ?? 0) + 1;
+      seen.set(id, { phase: r.phase, mode: r.mode, request, count });
+    }
+    return {
+      plan,
+      clock: {
+        mode: clock.mode,
+        offsetMsAtDown,
+        offsetMsAtEnd: clock.offsetMs(),
+        machineStartedAt,
+        machineEndedAt: new Date().toISOString(),
+        startedAt: iso(startAt),
+        downAt: iso(downAt),
+        upAt: iso(upAt),
+      },
+      endpoints,
+      searches,
+      health: jobRuns
+        .filter((r) => r.job === HEALTH_JOB)
+        .map((r) => ({ ...r, phase: phaseOf(r.startedAt) })),
+      notices: events.flatMap((e) => {
+        const m = /^llm-endpoint:(\d+):.*:(down|up)$/.exec(e.key);
+        return m === null
+          ? []
+          : [
+              {
+                endpoint: Number(m[1]),
+                word: m[2] as 'down' | 'up',
+                at: e.createdAt,
+                phase: phaseOf(e.createdAt),
+              },
+            ];
+      }),
+      reads: world.sweepReads().map((r) => ({ ...r, phase: phaseOf(r.at) })),
+      alerts: events
+        .filter((e) => e.kind !== 'system')
+        .map((e) => ({
+          kind: e.kind,
+          url: urls.get(e.listingId ?? -1) ?? '?',
+          phase: phaseOf(e.createdAt),
+        })),
+      deliveries: world.deliveries().map((d) => ({
+        of: events.find((e) => e.id === d.eventId)?.kind ?? '?',
+        channel: d.channel,
+        state: d.state,
+        attempts: d.attempts,
+      })),
+      channels: world.channels(),
+      jobRuns: jobRuns.length,
+      failedJobRuns: jobRuns.filter((r) => r.status !== 'completed'),
+      errors: world.errors,
+      modelRequests: [...seen.values()],
+    };
+  } finally {
+    for (const o of open.reverse()) await o.close();
+  }
+}
