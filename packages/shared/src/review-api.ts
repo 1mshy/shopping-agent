@@ -1,0 +1,187 @@
+// The in-app review queue (S§5.16): a person labels the hand-review file an eval run wrote
+// (evals/search/lib/review.ts) and takes the same file back with its labels filled in.
+//
+// The sheet is blind. It never says which listings the engine called exact, and what would give that
+// away is held back until it no longer can: a listing's prices until its relation is answered (a
+// listing without a price question is only in the file because it was called exact), and a pair's
+// headline, whether there is one included, until every relation of the pair and its best offer are
+// answered. The progress counts only what is shown.
+//
+// A title, a store and an address are text a store wrote, to be shown as text.
+import { z } from 'zod';
+import { Timestamp } from './common.ts';
+import { MinorUnitCurrency } from './currency.ts';
+import { Money } from './money.ts';
+import { Condition, MatchRelation } from './vocab.ts';
+
+/** An opaque handle such as `l1`: never a name or an email. As evals' `LabellerId`. */
+export const ReviewerId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/, 'an opaque handle');
+
+/** The name of an imported file: the first 16 hex digits of its fingerprint. */
+export const ReviewFileId = z.string().regex(/^[0-9a-f]{16}$/);
+
+/** The id of a pair, a listing or an offer in the file. As evals' `GoldId`. */
+export const ReviewUnitId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
+
+/** `unclear` counts as not correct. */
+export const ReviewVerdict = z.enum(['yes', 'no', 'unclear']);
+export type ReviewVerdict = z.infer<typeof ReviewVerdict>;
+
+export const ReviewNote = z.string().max(4000);
+
+/**
+ * The best offer the person found: the amount as they typed it, a plain decimal ("1299.00") in the
+ * currency of the pair's market, or that nobody sells the product there.
+ */
+export const ReviewBestOffer = z.discriminatedUnion('found', [
+  z.strictObject({
+    found: z.literal(true),
+    url: z.url({ protocol: /^https?$/ }).max(2000),
+    decimal: z.string().min(1).max(40),
+    currency: MinorUnitCurrency,
+  }),
+  z.strictObject({ found: z.literal(false) }),
+]);
+export type ReviewBestOffer = z.infer<typeof ReviewBestOffer>;
+
+/** One question about one unit; null is a blank answer. */
+const answer = <Q extends string, T extends z.ZodType>(question: Q, value: T) => ({
+  question: z.literal(question),
+  id: ReviewUnitId,
+  value: value.nullable(),
+});
+const ANSWERS = {
+  relation: answer('relation', MatchRelation),
+  price: answer('price', ReviewVerdict),
+  best: answer('best', ReviewBestOffer),
+  headline: answer('headline', ReviewVerdict),
+  listingNote: answer('listing_note', ReviewNote),
+  pairNote: answer('pair_note', ReviewNote),
+};
+
+/** An answer: `id` is a listing's, an offer's (`price`) or a pair's. */
+export const ReviewAnswer = z.discriminatedUnion('question', [
+  z.strictObject(ANSWERS.relation),
+  z.strictObject(ANSWERS.price),
+  z.strictObject(ANSWERS.best),
+  z.strictObject(ANSWERS.headline),
+  z.strictObject(ANSWERS.listingNote),
+  z.strictObject(ANSWERS.pairNote),
+]);
+export type ReviewAnswer = z.infer<typeof ReviewAnswer>;
+
+/**
+ * A save: the answer, and the one it replaces as the person saw it (`was`). Another stored answer
+ * is a conflict, so a second tab never overwrites unseen. An undo is a save of the earlier answer.
+ */
+export const SaveReviewAnswer = z.discriminatedUnion('question', [
+  z.strictObject({ ...ANSWERS.relation, was: ANSWERS.relation.value }),
+  z.strictObject({ ...ANSWERS.price, was: ANSWERS.price.value }),
+  z.strictObject({ ...ANSWERS.best, was: ANSWERS.best.value }),
+  z.strictObject({ ...ANSWERS.headline, was: ANSWERS.headline.value }),
+  z.strictObject({ ...ANSWERS.listingNote, was: ANSWERS.listingNote.value }),
+  z.strictObject({ ...ANSWERS.pairNote, was: ANSWERS.pairNote.value }),
+]);
+export type SaveReviewAnswer = z.infer<typeof SaveReviewAnswer>;
+
+const Count = z.int().nonnegative();
+/**
+ * How far the labelling is. Of prices and headlines only those `shown` so far can be counted: how
+ * many are still to come is not said, because it would tell which listings have none.
+ */
+export const ReviewProgress = z.strictObject({
+  relations: z.strictObject({ answered: Count, total: Count }),
+  bestOffers: z.strictObject({ answered: Count, total: Count }),
+  prices: z.strictObject({ answered: Count, shown: Count }),
+  headlines: z.strictObject({ answered: Count, shown: Count }),
+});
+export type ReviewProgress = z.infer<typeof ReviewProgress>;
+
+export const ReviewListing = z.strictObject({
+  id: ReviewUnitId,
+  store: z.string(),
+  /** The page; not always a link: the run may have recorded none, and says so here. */
+  url: z.string(),
+  title: z.string(),
+  relation: MatchRelation.nullable(),
+  note: ReviewNote.nullable(),
+  /** The prices asked about, none included; null until the relation is answered. */
+  prices: z
+    .array(
+      z.strictObject({
+        id: ReviewUnitId,
+        price: Money,
+        observedAt: Timestamp.nullable(),
+        answer: ReviewVerdict.nullable(),
+      }),
+    )
+    .nullable(),
+});
+export type ReviewListing = z.infer<typeof ReviewListing>;
+
+export const ReviewPair = z.strictObject({
+  /** One product in one market. */
+  id: ReviewUnitId,
+  query: z.string(),
+  market: z.strictObject({
+    country: z.string(),
+    currency: MinorUnitCurrency,
+    language: z.string(),
+  }),
+  identity: z.strictObject({
+    brand: z.string(),
+    model: z.string().nullable(),
+    mpn: z.string().nullable(),
+    gtin: z.string().nullable(),
+    /** `anyValue`: the file leaves the attribute open. */
+    mustHave: z.array(
+      z.strictObject({ name: z.string(), value: z.string(), anyValue: z.boolean() }),
+    ),
+    condition: Condition,
+    packQuantity: z.int().positive(),
+  }),
+  /** In an order that says nothing: a hash of their ids. */
+  listings: z.array(ReviewListing),
+  bestOffer: ReviewBestOffer.nullable(),
+  note: ReviewNote.nullable(),
+  /** `later` until every relation above and the best offer are answered. */
+  headline: z.discriminatedUnion('state', [
+    z.strictObject({ state: z.literal('later') }),
+    z.strictObject({ state: z.literal('none') }),
+    z.strictObject({
+      state: z.literal('shown'),
+      store: z.string(),
+      url: z.string(),
+      price: Money,
+      answer: ReviewVerdict.nullable(),
+    }),
+  ]),
+});
+export type ReviewPair = z.infer<typeof ReviewPair>;
+
+export const ReviewEntry = z.strictObject({
+  id: ReviewFileId,
+  run: z.strictObject({
+    id: ReviewUnitId,
+    split: z.enum(['dev', 'held_out']),
+    startedAt: Timestamp,
+    finishedAt: Timestamp,
+  }),
+  reviewerId: ReviewerId,
+  importedAt: Timestamp,
+  /** The time of the last answer, an undo included; null before the first. */
+  reviewedAt: Timestamp.nullable(),
+  progress: ReviewProgress,
+});
+export type ReviewEntry = z.infer<typeof ReviewEntry>;
+
+export const ReviewSheet = z.strictObject({ ...ReviewEntry.shape, pairs: z.array(ReviewPair) });
+export type ReviewSheet = z.infer<typeof ReviewSheet>;
+
+/** What a save answers, and a conflict too: the pair as it now is. */
+export const ReviewSaved = z.strictObject({
+  pair: ReviewPair,
+  progress: ReviewProgress,
+  reviewedAt: Timestamp.nullable(),
+});
+export type ReviewSaved = z.infer<typeof ReviewSaved>;

@@ -677,7 +677,7 @@ As built (P2-7b and its fix round 1, the orchestrator's to overrule): `GET /api/
   - the search set: the same products across three countries, run live on demand;
   - WebMall as an offline regression suite for the agent path.
 - **Eval runner:** Vitest, with layers for the scripted fake LLM, recorded wire fixtures per server family, stored-run replay (all free in CI) and a paid live suite (3 trials, code graders first, budget assertions). Hand-review JSON plus offline rescoring is ported from `scripts/web-discovery-eval.py`.
-- **In-app review queue:** 50 listings per run, stratified by decision tier, with one-tap labels that feed the gold set.
+- **In-app review queue:** 50 listings per run, a simple random sample with an exact lower limit (as `evals/search` draws it), with one-tap labels that feed the gold set.
 - **Access lab** (`lab/`, a dev tool): each transport or browser setup is run model-free against a fixed store list, classified by wall vendor, with fingerprints recorded.
 
 ---
