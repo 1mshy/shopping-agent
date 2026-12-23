@@ -15,6 +15,7 @@ import {
 } from '@agentic-dasher/fetch';
 import { asc } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { ReadListingFn } from '../../src/sweep/check.ts';
 import { runSweep, type SweepDeps } from '../../src/sweep/index.ts';
 import type { SweepLogRecord } from '../../src/sweep/log.ts';
 import { listingState } from '../../src/sweep/state.ts';
@@ -41,8 +42,8 @@ let clock: Clock;
 let logs: SweepLogRecord[];
 /** The requests that reached the shop, and what it answered each. */
 let asked: { at: number; path: string; status: number }[];
-/** What the shop answers now: a status, and for a 429 its Retry-After. */
-let shop: { status: 200 | 429; retryAfter?: string };
+/** What the shop answers now: a status, for a 429 its Retry-After, and another for its pages. */
+let shop: { status: 200 | 404 | 429; retryAfter?: string; page?: 404 };
 let deps: SweepDeps;
 let storeId: number;
 
@@ -57,8 +58,10 @@ beforeEach(() => {
     open: () => ({
       lookup: async () => ['93.184.215.14'],
       exchange: async (_address, _port, url) => {
-        asked.push({ at: clock.ms, path: new URL(url).pathname, status: shop.status });
-        const ok = shop.status === 200;
+        const path = new URL(url).pathname;
+        const status = path.endsWith('.js') ? shop.status : (shop.page ?? shop.status);
+        asked.push({ at: clock.ms, path, status });
+        const ok = status === 200;
         const body = ok
           ? JSON.stringify({
               title: 'Widget',
@@ -71,7 +74,7 @@ beforeEach(() => {
           ...(shop.retryAfter ? [['retry-after', shop.retryAfter] as [string, string]] : []),
         ];
         return {
-          status: shop.status,
+          status,
           headers,
           location: undefined,
           contentLength: null,
@@ -262,4 +265,51 @@ describe('a shop that answers 429', () => {
       expect(shown(id)).toBe('stale');
     }
   });
+
+  it('for its product endpoint, then 404 for the page asked after the wait, is a page not found', async () => {
+    const id = tracked('a');
+    await runSweep(deps, { concurrency: 1 });
+    shop = { status: 429, retryAfter: '2', page: 404 };
+    clock.advance(30 * MIN);
+    await runSweep(deps, { concurrency: 1 });
+    expect(asked.slice(-2).map((r) => [r.path, r.status])).toEqual([
+      ['/products/a.js', 429],
+      ['/products/a', 404],
+    ]);
+    // The read ended by what the page answered, not by the 429 before it.
+    expect(checkRow(tmp.db, id)).toMatchObject({ lastError: 'not_found', goneReads: 1 });
+  });
+
+  it('to a steering request, whose pause then refuses the page, is a failed read too', async () => {
+    const id = tracked('a');
+    shop = { status: 429 };
+    const read: ReadListingFn = async (request, _readers, context) => {
+      await context.get({ url: `${request.url}.js?currency=CAD`, rung: 'api', optional: true });
+      const page = await context.get({ url: request.url, rung: 'http' });
+      expect(page.outcome).toMatchObject({ kind: 'refused_by_policy', reason: 'host_limit' });
+      return {
+        kind: 'failed',
+        reason: 'fetch_failed',
+        detail: 'scripted',
+        fetch: page.outcome,
+        methods: [],
+        candidates: [],
+      };
+    };
+    await runSweep({ ...deps, readListing: read }, { concurrency: 1 });
+    expect(checkRow(tmp.db, id)?.lastError).toBe('rate_limited');
+    expect(listingRow(tmp.db, id)?.consecutiveErrors).toBe(1);
+  });
+});
+
+it('a check whose request budget ran out is put off, with nothing counted', async () => {
+  const id = tracked('a');
+  shop = { status: 404 };
+  const at = clock.ms;
+  await runSweep({ ...deps, checkRequestBudget: 1 }, { concurrency: 1 });
+  expect(asked.map((r) => r.path)).toEqual(['/products/a.js']);
+  expect(logs.find((l) => l.event === 'deferred_read')).toMatchObject({ reason: 'budget' });
+  expect(nextIn(id, at)).toBe(5);
+  expect(listingRow(tmp.db, id)?.consecutiveErrors).toBe(0);
+  expect(checkRow(tmp.db, id)?.lastError).toBeNull();
 });
