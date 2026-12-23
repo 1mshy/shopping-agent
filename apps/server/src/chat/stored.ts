@@ -70,6 +70,23 @@ export function rowsOf(result: Extract<StoredResult, { kind: 'ranked' }>['result
   return [...groups.exact, ...groups.substitute, ...groups.used, ...apart];
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+/**
+ * The rows of what a search stored, or null when that is no ranked result, or one not whole: a list
+ * of rows missing, or something in one that is no row. A lookup passes such a search over, so that
+ * one stored result this version cannot read hides no other.
+ */
+export function readableRows(stored: unknown): ResultRow[] | null {
+  if (!isRecord(stored) || stored.kind !== 'ranked' || !isRecord(stored.result)) return null;
+  const { groups, apart } = stored.result;
+  if (!isRecord(groups)) return null;
+  const lists = [groups.exact, groups.substitute, groups.used, apart];
+  if (!lists.every((list) => Array.isArray(list) && list.every(isRecord))) return null;
+  return rowsOf(stored.result as unknown as Parameters<typeof rowsOf>[0]);
+}
+
 /**
  * For each listing, the newest search of the profile whose stored result holds it, with its row
  * there. The searches are read newest first, once for all the listings, until each is found: one
@@ -94,9 +111,7 @@ function foundBySearches(
       .limit(SEARCHES_PER_PAGE)
       .all();
     for (const { id: searchId, result } of page) {
-      const stored = result as StoredResult | null;
-      if (stored?.kind !== 'ranked') continue;
-      for (const row of rowsOf(stored.result)) {
+      for (const row of readableRows(result) ?? []) {
         if (left.delete(row.listingId)) found.set(row.listingId, { searchId, row });
       }
     }

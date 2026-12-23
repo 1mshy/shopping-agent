@@ -17,7 +17,7 @@
 import { z } from 'zod';
 import { Id, type Timestamp } from './common.ts';
 import type { Money } from './money.ts';
-import type { Condition } from './vocab.ts';
+import type { Availability, Condition, MatchRelation } from './vocab.ts';
 import type { WatchStatus } from './watch-api.ts';
 
 /** The longest message a person can post, in characters (code points). */
@@ -82,17 +82,32 @@ export interface ChatPriceRead {
 }
 
 /**
- * What a price is a price of, from the listing's own stored row, so that a view never shows a price
- * without it: the words around a price are the model's and may name another product.
+ * What a price is a price of, from stored rows, so that a view never shows a price without it: the
+ * words around a price are the model's and may name another product. "The search" below is the
+ * newest one that found the listing; for a headline, the search it heads. What it says is of that
+ * search, also where a watch has read the price since.
  */
 export interface ChatPriced extends ChatListingName, ChatPriceRead {
-  /** What its page states; `unknown` when it states none. */
+  /**
+   * The first condition a read of its page stated, not what the page says now: a later one is not
+   * stored. `unknown` when none did.
+   */
   readonly condition: Condition;
-  /** The class of condition word its title carries, whatever its page states. */
+  /**
+   * The class of condition word its title carried in the search, else the one in `title`, whatever
+   * its page states. `title` is the first a read gave, so this can say what `title` does not.
+   */
   readonly titleCondition: 'for_parts' | 'used' | 'refurbished' | 'open_box' | null;
   /**
-   * Why code set it apart in the newest search that found it; null when it did not, or when only a
-   * watch knows the listing. It is of that search, also where a watch has read the price since.
+   * What it is to the product the search looked for, which may be another than the words name;
+   * `unknown` when that was not decided, null when only a watch knows the listing.
+   */
+  readonly relation: MatchRelation | null;
+  /** As the search read it; null when it read none, or when only a watch knows the listing. */
+  readonly availability: Availability | null;
+  /**
+   * Why the search set it apart; null when it did not, or when only a watch knows the listing. A
+   * newer search that did not set it apart clears it, also one with too few offers to judge by.
    */
   readonly apart:
     | 'invalid_listing'
