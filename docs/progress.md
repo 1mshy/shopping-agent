@@ -18,6 +18,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-22 · The chat run's follow-ups (P2-8b2a-f1b, PR 105, merged `c275361`)
+
+- **What changed (S§5.7):** a first model call that fails at an endpoint too dear for a retry no longer yields an answer made without tools: the run ends as a model failure with its fixed sentence. Older messages are left out of what is sent, oldest first, until a call with tools fits the run's USD 0.05; "too dear" is said only when the question alone does not fit, and such a run is stored `completed` with its spend hit and a detail, not `cancelled`. A cancel's `ok: true` now means the stored message is the stopped one, and a reply that arrives after an accepted cancel is not stored. A message with no visible character is refused. The fixed sentences are true of each case they are shown for.
+- **How the chat asks whether a call fits:** it runs the harness's own loop on the same options with a stub adapter and stops when the harness starts the call or reports a forced finish for money. No price formula is copied and the harness is unchanged.
+- **Checked:** one independent review on the head that merged; 400 random cases of that rehearsal against the price rules, none wrong either way; a cancel at each of 260 timing steps for six kinds of run, 1,560 runs with no disagreement between the answer and what was stored. 9,262 tests on the merged tree. With the default model (Haiku 5.5) none of the money paths is reached.
+- **Open, low (unit P2-8b2a-f3):** a wall-clock jump of 75 to 90 s during a failed first call (a laptop asleep) still ends in an answer made without tools; with a dear model the assistant may not have seen the start of a long conversation, and nothing says so.
+
 ### 2026-12-22 · The chat reply's follow-ups (P2-8b2a-f1a, PR 104, merged `26d10e8`)
 
 - **What changed (S§5.7):** a price in a reply now says what the newest search's row says of its listing: the row's title condition (a page later read as "for parts" or "Refurbished" no longer shows as new), its `relation` and its `availability`, both of which may be null for a listing only a watch follows. `{headline}` is under the same rule as `{price}`: nothing may touch it. A reference may not split a number word. An incomplete stored result is passed over instead of making the conversation read throw.
