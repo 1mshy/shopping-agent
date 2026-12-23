@@ -42,6 +42,8 @@ describe('what stands against a figure', () => {
       ...['가격은 {price:57}입니다.', '{price:57}에 판매합니다.', '价格是 {price:57}。'],
       ...['{store:57}：{price:57}（全新）。', 'ｶｶｸ{price:57}ﾃﾞｽ', 'ラーメン{price:57}より'],
       ...['ລາຄາ{price:57}ຢູ່', 'តម្លៃ{price:57}នៅ', 'ဈေး{price:57}မှာ'],
+      // A listed word that does not touch the figure: "New Year price", "by all means".
+      ...['元旦价{price:57}，千万别错过', '只要{price:57}就能买到，不是万元'],
     ]);
     expect(faults(passes)).toEqual(all(passes, null));
   });
@@ -51,7 +53,7 @@ describe('what stands against a figure', () => {
       ...['万', '億', '千', '元', '円', '만', '원', 'บาท', '亿', '萬', '兆', '百', '十', '倍'],
       ...['块', '塊', '圆', '圓', '억', '천', '백', '조', 'ล้าน', 'พัน', 'ร้อย', 'หมื่น', 'แสน'],
       ...['ドル', 'ﾄﾞﾙ', 'ユーロ', 'ポンド', '美元', '日元', '人民币', '달러', '유로', '엔'],
-      ...['ກີບ', 'ພັນ', 'រៀល', 'ពាន់', 'ကျပ်', 'ထောင်'],
+      ...['ກີບ', 'ພັນ', 'រៀល', 'ពាន់', 'ကျပ်', 'ထောင်', 'ໝື່ນ'],
     ];
     const refused = both(words.flatMap((w) => [`{price:57}${w}`, `${w}{price:57}`]));
     expect(faults(refused)).toEqual(all(refused, 'price_touched'));
@@ -63,6 +65,9 @@ describe('what stands against a figure', () => {
         'บ\u200Bาท{price:57}',
       ],
       ...['{price:57}บ\u0336าท', '这个价格是{price:57}元。', '{price:57}บาทครับ', '{price:57}만 원'],
+      ...['共万{price:57}', '是美元{price:57}'],
+      // A mark or a character that shows nothing in or after a word that has marks of its own.
+      ...['ร้อย\u0336{price:57}', '{price:57}ร\uFE00้อย'],
     ]);
     expect(faults(hidden)).toEqual(all(hidden, 'price_touched'));
   });

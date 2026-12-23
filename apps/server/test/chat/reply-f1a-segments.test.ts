@@ -171,6 +171,7 @@ describe('a price says what the newest search’s row says of its listing (H1)',
 describe('a stored ranked result that cannot be read whole', () => {
   const broken: readonly [string, (whole: Extract<StoredResult, { kind: 'ranked' }>) => object][] =
     [
+      ['a kind this version does not know', ({ result }) => ({ kind: 'later', result })],
       ['no result', () => ({ kind: 'ranked' })],
       ['a null result', () => ({ kind: 'ranked', result: null })],
       ['no groups', ({ result: { groups: _, ...rest } }) => ({ kind: 'ranked', result: rest })],
