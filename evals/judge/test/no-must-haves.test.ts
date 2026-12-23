@@ -138,6 +138,9 @@ it('a run of the arm is not gone on with as one of P2-J1, nor the other way', ()
     checkManifest(join(dir, 'b'), manifest, null);
     expect(armOf(join(dir, 'b'))).toBe('j1');
     expect(() => checkManifest(join(dir, 'b'), arm, null)).toThrow('arm');
+    // Nor under another prompt.
+    const prompt = { ...manifest, promptVersion: 'q' };
+    expect(() => checkManifest(join(dir, 'b'), prompt, null)).toThrow('another promptVersion');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
