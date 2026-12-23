@@ -50,6 +50,8 @@ export interface ScriptedReply {
   /** An error status in place of a reply. */
   readonly status?: number;
   readonly text: string;
+  /** A tool call after the text: the reply then ends `tool_use`. */
+  readonly toolCall?: { readonly name: string; readonly input: object };
   readonly stop?: 'end_turn' | 'max_tokens' | 'refusal';
   /** A thinking block, and this many thinking tokens in the usage. */
   readonly thinkingTokens?: number;
@@ -75,6 +77,7 @@ function eventsOf(r: ScriptedReply): string[] {
   };
   const thought = r.thinkingTokens !== undefined;
   const at = thought ? 1 : 0;
+  const call = r.toolCall;
   replies += 1;
   const signature = { type: 'signature_delta', signature: 'c2NyaXB0ZWQ=' };
   return [
@@ -107,9 +110,27 @@ function eventsOf(r: ScriptedReply): string[] {
           sse('content_block_delta', { index: at, delta: { type: 'text_delta', text: r.text } }),
           sse('content_block_stop', { index: at }),
         ]),
+    ...(call === undefined
+      ? []
+      : [
+          sse('content_block_start', {
+            index: at + 1,
+            content_block: {
+              type: 'tool_use',
+              id: `toolu_scripted_${replies}`,
+              name: call.name,
+              input: {},
+            },
+          }),
+          sse('content_block_delta', {
+            index: at + 1,
+            delta: { type: 'input_json_delta', partial_json: JSON.stringify(call.input) },
+          }),
+          sse('content_block_stop', { index: at + 1 }),
+        ]),
     sse('message_delta', {
       delta: {
-        stop_reason: r.stop ?? 'end_turn',
+        stop_reason: r.stop ?? (call === undefined ? 'end_turn' : 'tool_use'),
         stop_sequence: null,
         ...(r.stop === 'refusal'
           ? { stop_details: { type: 'refusal', category: null, explanation: null } }

@@ -177,6 +177,14 @@ on a repeated prefix". Every later call repeats it, and more than half must read
 would also pass an adapter whose prefix changes from turn to turn, and the provider promises no hit,
 so one miss does not fail the drill. The report prints how many of how many did.
 
+**What the model wrote.** The product stores a chat reply only when it passes its check, and a fixed
+sentence otherwise. Each message of the conversation therefore has a `written` in its unit's line: the
+text of the run's last model call as the model wrote it, whether the stored message holds it or a
+sentence in its place, that sentence's `ending`, and the rule named in the run's detail (`leftOut`).
+The report gives one line a message, without the text. It is a record and nothing more: no check reads
+it, no verdict changes by it, and a run that cannot be read says so. The two chat trials of `cancel`
+have the same where the model had finished a reply.
+
 The truncation clause runs the ladder, the harness, the adapter and the recorder with the interpret
 step's own prompt. It runs no step of a search and no chat, so a step that asked again after a
 truncation would not be seen here (`refusal` does go through a search). The six searches are for one

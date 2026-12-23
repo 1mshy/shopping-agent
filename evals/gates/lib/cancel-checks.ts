@@ -16,6 +16,7 @@
 import { SENTENCES } from '../../../apps/server/src/chat/sentences.ts';
 import { type Check, check } from './checks.ts';
 import type { CancelPlan, CancelUnit } from './live.ts';
+import { WRITTEN_NOTE, writtenLine } from './written.ts';
 
 const ROLE = { interpret: 'planner', judge: 'judge', chat: 'chat' } as const;
 /**
@@ -212,6 +213,9 @@ const WORDS: Record<Fate['fate'], string> = {
 export function cancelNotes(units: readonly CancelUnit[], plans: readonly CancelPlan[]): string[] {
   const trials = countedOf(units);
   const times = trials.map((t) => t.cancel.endedAfterMs).sort((a, b) => a - b);
+  const written = units.flatMap((u) =>
+    u.written ? [`    ${u.key}: ${writtenLine(u.written)}`] : [],
+  );
   const every = units.flatMap((u) => (u.cancel === null ? [] : [u.cancel.endedAfterMs]));
   return [
     `  ${trials.length} of ${plans.length} planned trials landed in the step`,
@@ -227,6 +231,9 @@ export function cancelNotes(units: readonly CancelUnit[], plans: readonly Cancel
           `    ${Math.max(...every)} ms at most over every trial; the bound is ${ACTED_WITHIN_MS} ms`,
         ]),
     '  "cut" on the wire says that this side read the reply no further, or that the connection broke: not that the provider heard of it, stopped generating or stopped billing',
+    ...(written.length === 0
+      ? []
+      : ['  chat trials in which the model finished a reply', ...written, `    ${WRITTEN_NOTE}`]),
     `  records were read again ${units[0]?.settledMs ?? 0} ms after each run's end; nothing here shows that the provider stopped`,
   ];
 }

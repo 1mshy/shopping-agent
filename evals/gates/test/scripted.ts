@@ -35,6 +35,20 @@ export function soundModel(): (body: unknown) => ScriptedReply {
   };
 }
 
+/** What the person last wrote, of a chat's request; a tool's result is not theirs. */
+export function lastAsked(body: unknown): string {
+  type Part = { readonly type: string; readonly text?: string };
+  const { messages } = body as { messages: { role: string; content: string | Part[] }[] };
+  const texts = messages
+    .filter((m) => m.role === 'user')
+    .map((m) =>
+      typeof m.content === 'string'
+        ? m.content
+        : (m.content.findLast((p) => p.type === 'text')?.text ?? ''),
+    );
+  return texts.findLast((t) => t !== '') ?? '';
+}
+
 export async function scripted(script: (body: unknown) => ScriptedReply = soundModel()): Promise<{
   readonly server: ModelServer;
   readonly endpoint: {

@@ -33,7 +33,8 @@ import { dryRunText, liveProblem, liveReport, runLive, UNITS, type Unit } from '
 import { MODEL, SCRIPTED_KEY } from '../lib/model-server.ts';
 import { runRefusals } from '../lib/refusal.ts';
 import { addressOf, asksOf, networkOf } from '../lib/tap.ts';
-import { scripted, soundModel } from './scripted.ts';
+import { writtenOf } from '../lib/written.ts';
+import { lastAsked, scripted, soundModel } from './scripted.ts';
 
 const out = mkdtempSync(join(tmpdir(), 'dasher-gates-test-'));
 let server: Awaited<ReturnType<typeof scripted>>;
@@ -850,6 +851,172 @@ describe('the cancel drill', () => {
     });
     expect(fateOf(early)).toEqual({ fate: 'counted', when: 'mid_stream' });
   });
+});
+
+describe('what the model wrote in a chat', () => {
+  /** What a scripted model answers to each message, and what the product makes of it. */
+  const SAID: readonly [string, string, object][] = [
+    ['plain', 'You watch nothing yet.', { words: 'own', ending: null, leftOut: null }],
+    ['digit', 'It is the ZX100.', { words: 'replaced', ending: 'figures', leftOut: 'number' }],
+    [
+      'word',
+      'I looked at two shops.',
+      { words: 'replaced', ending: 'figures', leftOut: 'number_word' },
+    ],
+    [
+      'unseen',
+      '\u200b\u200b',
+      { words: 'replaced', ending: 'no_answer', leftOut: 'nothing_visible' },
+    ],
+  ];
+  const model = () =>
+    scripted((body) => {
+      if (asksOf(body) !== 'chat') return { text: 'ready' };
+      const text = SAID.find(([asked]) => asked === lastAsked(body))?.[1];
+      return { text: text ?? 'Nobody scripted this.' };
+    });
+  const talk = (messages: readonly string[]): Unit => ({
+    key: 'chat#1',
+    calls: 1,
+    nanos: 1,
+    run: (s) => s.chat('chat#1', messages),
+  });
+
+  it('is recorded whole for each message, with the ending and the rule', async () => {
+    const said = await model();
+    try {
+      const run = { runId: 'said', ...said.endpoint };
+      const r = await live('adapter', [talk(SAID.map(([asked]) => asked))], run);
+      const unit = read<ChatUnit>('said/adapter.jsonl').find((l) => l.kind === 'chat');
+      expect(unit?.messages.map((m) => m.written)).toEqual(
+        SAID.map(([, text, made]) => ({
+          runId: expect.any(Number),
+          text,
+          noText: null,
+          ended: 'end_turn',
+          ...made,
+        })),
+      );
+      for (const line of [
+        'message 1: the model’s own words',
+        'message 2: replaced (figures), rule number',
+        'message 3: replaced (figures), rule number_word',
+        'message 4: replaced (no_answer), rule nothing_visible',
+        'a record only: no check reads it',
+      ]) {
+        expect(r.text).toContain(line);
+      }
+    } finally {
+      await said.server.close();
+    }
+  }, 60_000);
+
+  it('is the last call of the run: not what stood beside a tool call', async () => {
+    const said = await scripted((body) => {
+      if (asksOf(body) !== 'chat') return { text: 'ready' };
+      return JSON.stringify(body).includes('tool_result')
+        ? { text: 'You watch nothing yet.' }
+        : { text: 'Let me look.', toolCall: { name: 'list_watches', input: {} } };
+    });
+    try {
+      await live('adapter', [talk(['What am I watching?'])], { runId: 'tool', ...said.endpoint });
+      const unit = read<ChatUnit>('tool/adapter.jsonl').find((l) => l.kind === 'chat');
+      expect(unit?.steps).toHaveLength(2);
+      expect(unit?.messages[0]?.written).toMatchObject({
+        text: 'You watch nothing yet.',
+        words: 'own',
+      });
+    } finally {
+      await said.server.close();
+    }
+  }, 60_000);
+
+  it('says when a run cannot be read, and changes no verdict by it', async () => {
+    const readRun = () => {
+      throw new Error('the database is gone');
+    };
+    const units = ADAPTER.filter((u) => u.key === 'chat#1');
+    const whole = await live('adapter', units, { runId: 'readable' });
+    const blind = await live('adapter', units, { runId: 'blind', readRun });
+    const checksOf = (text: string) => text.split('\nNotes\n')[0]?.split('\n').slice(1);
+    expect(checksOf(blind.text)).toEqual(checksOf(whole.text));
+    expect(blind.verdict).toBe(whole.verdict);
+    const unit = read<ChatUnit>('blind/adapter.jsonl').find((l) => l.kind === 'chat');
+    // The message itself still says whose words it holds.
+    expect(unit?.messages[0]?.written).toMatchObject({
+      text: null,
+      noText: 'unreadable',
+      words: 'own',
+    });
+    expect(blind.text).toContain('message 1: the model’s own words; its run could not be read');
+  }, 60_000);
+
+  const stored = (ending: 'figures' | null) =>
+    ({ author: 'assistant', runId: 7, ending }) as Parameters<typeof writtenOf>[0];
+  const reply = (text: string) => ({
+    attempts: [{ reply: { content: [{ type: 'text', text }], stop: { kind: 'end_turn' } } }],
+  });
+  it.each([
+    ['a trimmed payload', { detail: null, calls: [null] }],
+    ['a truncated payload', { detail: null, calls: [{ truncated: true, head: '{' }] }],
+    ['content of another shape', { detail: null, calls: [{ attempts: [{ reply: {} }] }] }],
+    ['no call at all', { detail: null, calls: [] }],
+    ['a run that lost steps', { detail: { steps_not_recorded: 1 }, calls: [reply('Hello.')] }],
+  ])('is not guessed from %s', (_what, run) => {
+    expect(writtenOf(stored(null), () => run)).toMatchObject({ text: null, noText: 'unreadable' });
+  });
+
+  it('tells no reply and no run from one that cannot be read', () => {
+    const failed = { attempts: [{ reply: null, failure: { kind: 'aborted' } }] };
+    const run = { detail: { reply_left_out: 'number' }, calls: [reply('It is 5.'), failed] };
+    expect(writtenOf(stored('figures'), () => run)).toEqual({
+      runId: 7,
+      text: null,
+      noText: 'no_reply',
+      ended: 'aborted',
+      words: 'replaced',
+      ending: 'figures',
+      leftOut: 'number',
+    });
+    const none = { runId: null, text: null, noText: 'no_run', words: 'none', ending: null };
+    expect(writtenOf(undefined, () => run)).toMatchObject(none);
+  });
+
+  it('is kept of a chat trial of the cancel drill only when a reply was finished', () => {
+    const chats = cancels.filter((c) => c.plan.step === 'chat');
+    expect(chats.map((c) => c.written)).toEqual([null, null]);
+    expect(cancels.find((c) => c.plan.step === 'judge')?.written).toBeNull();
+    const written = {
+      runId: 1,
+      text: 'You watch nothing yet.',
+      noText: null,
+      ended: 'end_turn',
+      words: 'replaced',
+      ending: 'cancelled',
+      leftOut: 'cancelled',
+    } as const;
+    const late = chats.map((c) => ({ ...c, written }));
+    const plans = chats.map((c) => c.plan);
+    expect(cancelChecks(late, plans)).toEqual(cancelChecks(chats, plans));
+    expect(cancelNotes(late, plans).join('\n')).toContain(
+      'cancel-chat-mid_stream#1: replaced (cancelled), rule cancelled',
+    );
+  });
+
+  it('records the reply of a chat trial whose cancel came after it', async () => {
+    // The whole reply is on the wire before the cancel is sent.
+    const plan = { step: 'chat', when: 'before_headers' } as const;
+    const late: Unit = {
+      key: 'late#1',
+      calls: 1,
+      nanos: 1,
+      cancels: plan,
+      run: (s) => s.cancel('late#1', plan, 1_000),
+    };
+    await live('cancel', [late], { runId: 'late-chat' });
+    const unit = read<CancelUnit>('late-chat/cancel.jsonl').find((l) => l.kind === 'cancel');
+    expect(unit?.written).toMatchObject({ text: 'You watch nothing yet.', words: 'own' });
+  }, 60_000);
 });
 
 describe('the refusal drill', () => {
