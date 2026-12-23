@@ -10,8 +10,9 @@ import { STEP_LIMITS } from '../../apps/server/src/search/model/index.ts';
 import { commitOf } from '../search/lib/commit.ts';
 import { treeProblem, UsageError } from '../search/lib/options.ts';
 import { keyFrom } from '../search/lib/secret.ts';
-import { MODEL, planText, runOptions } from './lib/args.ts';
-import { loadPlan, OUT_DIR, readRecords, writeText } from './lib/files.ts';
+import { type Arm, MODEL, planText, runOptions } from './lib/args.ts';
+import { loadNoMustHaves, loadPlan, OUT_DIR, readRecords, writeText } from './lib/files.ts';
+import { noMustReport, noMustText } from './lib/no-must-haves.ts';
 import { buildReport, reportText } from './lib/report.ts';
 import { runSession } from './lib/session.ts';
 import { baseUrlFrom, openLiveLab } from './lib/step.ts';
@@ -19,16 +20,35 @@ import { atEnd, tidyOnSignals } from './lib/tidy.ts';
 
 const USAGE = `usage: node --env-file=<.env> evals/judge/run.ts --run <id> --model ${MODEL} [--cap-usd 0.50] [--limit <n>]
        node evals/judge/run.ts --run <id> --model ${MODEL} --dry-run
+  --arm no-must-haves   the dev rows asked for with no must-have, in place of P2-J1's sets (cap 0.20)
   --limit <n>   start at most n batches in this invocation (the smoke is the first 3)
 environment: CLAUDE_API_KEY, CLAUDE_API_URL`;
 
+/** An arm's batches, what a dry run says of its rows, and the report of its records. */
+async function armOf(arm: Arm) {
+  if (arm === 'no-must-haves') {
+    const { rows, sha, ...plan } = await loadNoMustHaves();
+    return {
+      ...{ sha, planned: plan.planned, about: `${noMustText(rows, plan)}\n` },
+      report: ({ records, open }: ReturnType<typeof readRecords>) =>
+        noMustReport(rows, plan, records, open),
+    };
+  }
+  const { frozen, sha, b, planned } = await loadPlan();
+  return {
+    ...{ sha, planned, about: '' },
+    report: ({ records, open }: ReturnType<typeof readRecords>) =>
+      reportText(buildReport(frozen, b, planned, records, open)),
+  };
+}
+
 async function main(): Promise<void> {
   const o = runOptions(process.argv.slice(2));
-  const { frozen, sha, b, planned } = await loadPlan();
+  const { sha, planned, about, report } = await armOf(o.arm);
   const dir = join(OUT_DIR, o.run);
   if (o.dry) {
     for (const p of planned) console.info(`${p.key}\t${p.rows.length}`);
-    console.info(`rows ${sha}, model ${o.model}\n${planText(planned, o.capNanos)}`);
+    console.info(`${about}rows ${sha}, model ${o.model}\n${planText(planned, o.capNanos)}`);
     return;
   }
   if (process.env.CI) throw new UsageError('a run that spends is never part of CI');
@@ -56,6 +76,7 @@ async function main(): Promise<void> {
       dir,
       manifest: {
         formatVersion: 1,
+        ...(o.arm === 'j1' ? {} : { arm: o.arm }),
         runId: o.run,
         createdAt: new Date().toISOString(),
         commit,
@@ -76,8 +97,7 @@ async function main(): Promise<void> {
       `stopped: ${end.stopped}; ${end.started} batches started; the run has booked USD ${(end.spentNanos / 1e9).toFixed(6)} of its cap`,
     );
     if (end.stopped !== 'done' && end.stopped !== 'limit') process.exitCode = 1;
-    const { records, open } = readRecords(dir);
-    const text = reportText(buildReport(frozen, b, planned, records, open));
+    const text = report(readRecords(dir));
     writeText(join(dir, 'report.txt'), text);
     say(text);
   } finally {

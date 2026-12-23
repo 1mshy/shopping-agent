@@ -237,7 +237,7 @@ describe('the report of the frozen rows', () => {
     const live = new Map(
       frozen.rows.filter((r) => r.set === 'live').map((r) => [r.id, 'exact'] as const),
     );
-    const of = { A: s.batched, alone: s.alone, B: s.b, live };
+    const of = { A: s.batched, alone: s.alone, B: s.b, live, no_must_haves: new Map() };
     const records = planned.map((p) => {
       const ids = p.rows.map((r) => r.id);
       const verdicts = Object.fromEntries(

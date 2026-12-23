@@ -5,6 +5,9 @@
 // matcher calls `exact`, the share whose gold label is `exact`. Recall is the share of gold
 // `exact` listings the matcher calls `exact`. `unknown` is the code tiers declining to decide
 // (the listing would go to the judge or stay "unconfirmed"), so it is counted, not scored.
+//
+// These are the figures of the code tiers alone. A search with a model also asks its judge about what
+// they call `exact` by title rules (S§5.4 tier 3), so what it shows as `exact` is not measured here.
 import {
   attributeKey,
   type MatchAsked,
