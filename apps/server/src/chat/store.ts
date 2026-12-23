@@ -16,7 +16,7 @@
 // RunStoreBusyError with nothing written, and the caller may try again. `proposal` and
 // `proposalsOf` write, and so may throw it, only when time has ended a proposal they read.
 import { type Database, schema } from '@agentic-dasher/db';
-import { Id } from '@agentic-dasher/shared';
+import { CHAT_ENDINGS, type ChatEnding, Id } from '@agentic-dasher/shared';
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, type SQL, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { briefly } from '../runs/tx.ts';
@@ -48,6 +48,7 @@ const MessageRefs = z.strictObject({
   proposalIds: z.array(Id).readonly(),
 });
 export type MessageRefs = z.infer<typeof MessageRefs>;
+const StoredEnding = z.enum(CHAT_ENDINGS).nullable();
 
 interface Said {
   readonly id: number;
@@ -65,6 +66,11 @@ export type StoredMessage =
       readonly refs: MessageRefs;
       /** What it was written from; null on one stored before that was kept, or not readable. */
       readonly pins: ReplyPins | null;
+      /**
+       * Null: the text is the model's. A code: the app's sentence for it. `not_recorded`: stored
+       * before that was kept, or as a code this version does not know.
+       */
+      readonly ending: ChatEnding | 'not_recorded' | null;
     });
 type Appended = StoredMessage | 'not_found' | 'invalid_text';
 
@@ -148,8 +154,9 @@ function shownMessage(row: typeof schema.chatMessage.$inferSelect): StoredMessag
   const { id, seq, text, createdAt, runId } = row;
   const said = { id, seq, text, createdAt };
   if (row.author === 'user') return { ...said, author: 'user', runId: null, refs: null };
-  // Read apart, so that pins of a later shape lose only the pins.
-  const { pins, ...ids } = (row.refs ?? {}) as { readonly pins?: unknown };
+  // Each read apart, so that one of a later shape loses only itself.
+  const { pins, ending, ...ids } = (row.refs ?? {}) as Readonly<Record<string, unknown>>;
+  const known = StoredEnding.safeParse(ending);
   const refs = MessageRefs.safeParse(ids).data ?? { searchRunIds: [], proposalIds: [] };
   return {
     ...said,
@@ -157,6 +164,7 @@ function shownMessage(row: typeof schema.chatMessage.$inferSelect): StoredMessag
     runId,
     refs,
     pins: ReplyPins.safeParse(pins).data ?? null,
+    ending: known.success ? known.data : 'not_recorded',
   };
 }
 
@@ -380,9 +388,9 @@ export function createChatStore(deps: {
 
     /**
      * Keeps what a run answered, at most 16,384 characters, with the ids of what it started and
-     * proposed and the rows it was written from. Ids that cannot be the run's (`checkRefs`), or rows
-     * that are not what a pin says (`checkPins`), are the caller's bug: throws, with nothing
-     * written.
+     * proposed, the rows it was written from and whose words it is. Ids that cannot be the run's
+     * (`checkRefs`), or rows that are not what a pin says (`checkPins`), are the caller's bug:
+     * throws, with nothing written.
      */
     appendAssistant(
       profileId: number,
@@ -393,9 +401,11 @@ export function createChatStore(deps: {
         readonly refs: MessageRefs;
         /** Absent: what it was written from is not kept. */
         readonly pins?: ReplyPins;
+        /** As `StoredMessage` has it. Absent: not recorded. */
+        readonly ending?: ChatEnding | null;
       },
     ): Appended {
-      const { text, runId } = reply;
+      const { text, runId, ending } = reply;
       const refs = MessageRefs.parse(reply.refs);
       const pins = reply.pins && ReplyPins.parse(reply.pins);
       return briefly(db, () => {
@@ -403,7 +413,11 @@ export function createChatStore(deps: {
         if (!fits(text, 0, ASSISTANT_TEXT_MAX)) return 'invalid_text';
         checkRefs(profileId, conversationId, runId, refs);
         if (pins !== undefined) checkPins(profileId, pins);
-        const kept = pins === undefined ? refs : { ...refs, pins };
+        const kept = {
+          ...refs,
+          ...(pins === undefined ? {} : { pins }),
+          ...(ending === undefined ? {} : { ending }),
+        };
         return append(profileId, conversationId, { author: 'assistant', text, runId, refs: kept });
       });
     },
