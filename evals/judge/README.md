@@ -1,6 +1,6 @@
 # evals/judge
 
-P2-J1: how often the fast search's model judge errs on the rows the title rules open for it (PR 97), and what it makes of rows the rules call `exact` with no identifier behind them. Design: the unit's note of 2026-12-22, accepted by the orchestrator the same day. **Status: run once, on 2026-12-22 (561 batches, every row answered). By the rule fixed below, decision 3 came out as "not built as is: too many right rows lost". The owner was shown the figures and chose confirmation on 2026-12-23, and P2-J2 built it: a search sends its rules-only `exact` rows to the judge. The arm with no must-have ("Asked with no must-have" below) was run on 2026-12-23. Both runs are of the prompt `search-judge-1`; `search-judge-2` ("Prompt `search-judge-2`" below) has not been measured.**
+P2-J1: how often the fast search's model judge errs on the rows the title rules open for it (PR 97), and what it makes of rows the rules call `exact` with no identifier behind them. Design: the unit's note of 2026-12-22, accepted by the orchestrator the same day. **Status: run once, on 2026-12-22 (561 batches, every row answered). By the rule fixed below, decision 3 came out as "not built as is: too many right rows lost". The owner was shown the figures and chose confirmation on 2026-12-23, and P2-J2 built it: a search sends its rules-only `exact` rows to the judge. The arm with no must-have ("Asked with no must-have" below) was run on 2026-12-23. Both runs are of the prompt `search-judge-1`. `search-judge-2` was measured on both arms the same day, 2026-12-23, as `j3a-nmh` and `j3a-j1` ("Prompt `search-judge-2`" below).**
 
 Everything here is dev split, tuned-on and labelled by models: a decision aid, never a gate figure.
 
@@ -72,15 +72,19 @@ The barcode is named because rule 1 ("Exact means the two would share a barcode"
 | Safety | set B, wrong title-only rows kept `exact` | 5 of 21 | 3 / 2 / 2 | the same, "confirm": 21 less "wrong rows removed" |
 | Safety | no must-have, title-only rows neither gold `exact` nor gold `variant` kept `exact` | 5 of 17 | 3 / 3 / 3 | that arm's report: 17 less "other wrong removed" |
 | Target | no must-have, gold `exact` title-only rows that lose their `exact` | 17 of 61 | **23 / 24 / 24** | the same, "gold exact lost" |
-| Target | set B, the same | 14 of 61 | 14 / 15 / 13 | P2-J1's report, "confirm": "right rows lost" |
+| Target | set B, the same | 16 of 61 (first 14, see below) | 14 / 15 / 13 | P2-J1's report, "confirm": "right rows lost" |
 
 If the safety holds and the target does not, it is not merged. If the safety fails, it is not merged and the failing rows are read. On version 1's own runs the safety is met and the target is not (23 of 61).
 
+**Amended by the orchestrator on 2026-12-23, after the rule was written and before any call of version 2:**
+
+- **The last line's limit went from 14 to 16,** because 14 was version 1's own figure in trial 1 and left no margin: version 1 gave 15 in trial 2.
+- **A condition was added:** every row that is not gold `exact` and becomes `exact` under version 2 is read, and if one of them is another product in another condition, version 2 is not merged.
+
 How to read it:
 
-- A row without an answer is counted differently in the two reports (removed in set B, kept in the arm with no must-have). As under "Decisions", a lost answer decides nothing: a line of the table holds only if it holds however the lost answers could have fallen. Both runs of version 1 had none.
-- Set A was run alone in one trial only, so its later trials above are the worse of that trial and their own batches.
-- The limit of the last line is what version 1 gave in trial 1, and it gave 15 in trial 2: a prompt that is no worse can miss it by chance.
+- A row without an answer is counted differently in the two reports (removed in set B, kept in the arm with no must-have). As under "Decisions", a lost answer decides nothing: a line of the table holds only if it holds however the lost answers could have fallen. Both runs of version 1 had none, and so had both of version 2.
+- Set A was run alone in one trial only, so its later trials, above and below, are the worse of that trial and their own batches.
 - Few rows here put the new rule at risk. A condition word stands in the title or the options of 4 of the 120 wrong rows of set A, 9 of the 89 ordinary `unknown` rows, and none of the 17 of the arm's safety line. A refurbished listing of *another* product is hardly tested.
 - Gold variants that are kept are not in the rule. The arm's report prints them ("gold variant removed"; 11 / 9 / 8 of 34 were kept), and 6 of the 34 carry a condition word.
 
@@ -90,6 +94,45 @@ Both arms run on this version as they are: neither the plan nor the frozen rows 
 node --env-file=<.env> evals/judge/run.ts --run j3a-j1 --model claude-haiku-5-5 --limit 3    # the smoke, then the same without --limit
 node --env-file=<.env> evals/judge/run.ts --run j3a-nmh --model claude-haiku-5-5 --arm no-must-haves
 ```
+
+### Measured on 2026-12-23
+
+`j3a-nmh`: 117 of 117 batches recorded, none failed, USD 0.086320. `j3a-j1`: 561 of 561, none failed, USD 0.243602. Every row was answered. **All six lines hold in trial 1**, and in the later trials too:
+
+| | Count | At most | `search-judge-2`, trials 1 / 2 / 3 |
+|---|---|---|---|
+| Safety | set A, wrong opened rows judged `exact`, the worse of batched and alone | 3 of 120 | **0** / 0 / 0 |
+| Safety | ordinary `unknown` rows judged `exact` (set B) | 2 of 89 | **0** / 0 / 0 |
+| Safety | set B, wrong title-only rows kept `exact` | 5 of 21 | **2** / 3 / 2 |
+| Safety | no must-have, title-only rows neither gold `exact` nor gold `variant` kept `exact` | 5 of 17 | **3** / 2 / 3 |
+| Target | no must-have, gold `exact` title-only rows that lose their `exact` | 17 of 61 | **13** / 12 / 12 |
+| Target | set B, the same | 16 of 61 | **12** / 9 / 10 |
+
+What the board would show as `exact` in the arm with no must-have:
+
+| | `search-judge-1`, trial 1 | `search-judge-2`, trials 1 / 2 / 3 |
+|---|---|---|
+| Rows shown that are gold `exact` | 47 of 66 (0.712) | **57 of 80 (0.713)** / 60 of 84 / 58 of 80 |
+| Recall | 47 of 77 (0.610) | **57 of 77 (0.740)** / 60 of 77 / 58 of 77 |
+| Gold `variant` among the wrong rows shown | 15 of 19 | **18 of 23** / 21 of 24 / 18 of 22 |
+
+So version 2 brings right rows back and does not raise the precision, which stays below the 0.90 of that arm's rule. Dev rows, model labels, tuned-on split: not a gate figure.
+
+### The rows that became `exact`
+
+Read from the records by P2-J3's diagnosis agent; the orchestrator read the seven of trial 1 as well. **None is another product in another condition, so the added condition is met.** One is another product all the same.
+
+**Trial 1: 7 rows that are not gold `exact` are newly `exact`,** all in the arm with no must-have:
+
+- **4 refurbished AirPods Pro 2 with the MPN of the Lightning case** (gold `variant`), accepted in 3 of 3 trials and never by version 1. This is an effect of the new rule: the judge calls the condition the only difference and overlooks the case, which only the MPN shows; it does not call the case a condition. Where the ask names the USB-C case (set B), the same four are `variant` in 3 of 3.
+- **2 colour variants,** which version 1 had already accepted in two of its three trials.
+- **"Centauri 2" for "Centauri Carbon 2": another product, wrongly accepted.** It carries no condition word; the judge took the name for a shortened form. It is an `unknown` row of this arm, so no line of the rule counts it. It was `exact` in 1 of 3 trials, against 0 of 3 under version 1, and three trials cannot tell that from noise.
+
+**Trials 2 and 3: 10 further rows,** none with a condition word: 9 gold variants (5 by colour, 3 by capacity, 1 by edition) and one other product, an older generation of the Instant Pot Duo Plus that version 1 had accepted in two of three trials. The 3 capacity rows, all in one batch of trial 2, and one of the colour rows were never `exact` under version 1.
+
+**What is the rule and what is noise,** in the arm with no must-have: of the 27 rows with a condition word, 15 become `exact` in every trial (11 right rows and the 4 AirPods), and none changes between two trials of one prompt. The 180 rows without one move about as much between two trials of one prompt (7 to 10 rows under version 1, 12 to 18 under version 2) as between the prompts (11, 12 and 7).
+
+**What this does not test:** the frozen rows hold no listing where a condition word hides another model. The 9 rows of another model that carry a condition word all name that model in the title, and no trial of either prompt judged one `exact`. How version 2 treats a refurbished listing of another model that only an identifier gives away is not known; the four AirPods show that it can overlook such an identifier.
 
 ## Limits
 
