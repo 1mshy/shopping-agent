@@ -57,3 +57,38 @@ By `freeze` in `../../lib/freeze.ts`, written and committed (`fa81605`) before a
 4. All live pairs.
 
 If 120 and 60 cannot be met nothing is frozen, and no row is written to fill a gap: it would have no label.
+
+## The final counts
+
+Written here before the freeze was made. No shape ran short, so nothing was filled from H4 or H6.
+
+| Kind | Rows | Asked names | Decidable | Third label not blind | Made from |
+|---|--:|--:|--:|--:|---|
+| H1 | 20 | 7 | 20 | 0 | authored |
+| H2 | 20 | 7 | 15 | 7 | authored |
+| H3 | 20 | 10 | 20 | 0 | authored |
+| H4 | 20 | 10 | 19 | 1 | 14 spliced from dev titles, 6 authored |
+| H5 | 20 | 20 | 0 | 20 | authored |
+| H6 | 20 | 8 | 6 | 14 | authored |
+| **Wrong** | **120** | **62** | **80** | **42** | 14 from dev titles, 106 authored |
+| dev | 5 | 4 | 4 | 2 | dev rows as they are |
+| field | 25 | 21 | 23 | 3 | dev rows, brand field replaced |
+| twin | 30 | 30 | 26 | 6 | authored |
+| **Right** | **60** | **55** | **53** | **11** | 30 from dev rows, 30 authored |
+| Live, apart | 8 | 2 | 6 | 6 | recorded searches; labelled 7 `exact`, 1 `variant` |
+
+No asked name has more than 3 wrong rows. Two of the wrong rows are the work of another author, PR 97's second reviewer (`h5.860evo-1tb.1`, `h4.dhp486z.1`).
+
+## Limits
+
+- **Most wrong rows are authored**: 106 of 120 have titles written around real product names, with part numbers from memory that nobody looked up. How the judge does on titles written by shops is not shown by them.
+- **H1 is Western Digital only**, the one brand whose short name the lenient reading knows. Its 20 rows can close the shape; they cannot clear it for another brand.
+- **"Not decidable" understates H5.** The sheet gave the labellers the brand, model, must-haves and a description, but not the asked name. Every H5 name says "2.5-inch" (one says `2.5"`), the judge is sent that name, and all three labellers marked these rows "no" because they saw the form only in the description. Read the report's split by "decidable" without H5: the 20 other undecidable wrong rows are 14 H6, 5 H2 and 1 H4.
+- **Set A's batches are small**, 1 to 4 rows, many of them one, so "in batches" is a weak contrast with "alone".
+- Rows of one asked name are not independent, and the exact limits in the report are computed as if they were. Each figure is also given by asked product.
+- Each shape has the same weight. How often each comes up in real searches is not known.
+- The dev split is the tuned one. Nothing measured on these rows says how held-out or new products would do.
+
+## Files
+
+`rows.json` the frozen rows; `rows.sha256` its hash, which every run checks and records; `labels/` the three label files, whole, the 47 candidates that were not needed included.
