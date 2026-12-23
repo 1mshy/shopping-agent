@@ -22,9 +22,16 @@ export const CARRIED_MAX_BYTES = 16 * 1024;
 /** What the results of one answer share, so that with their calls they stay within that. */
 const ANSWER_RESULTS_MAX_BYTES = 12 * 1024;
 
-// It says that they were there: a note that did not had the model take back what it said of them.
+// The notes say that the figures were there: a model that could not see it took back what it had said
+// of them (live, P2-8d). A watch list also says of each figure whether there was one, since "none has
+// a target price" is said of a list of three.
 const NOTE =
-  'this result also held its prices, targets, drop rules and times when you answered from it; code leaves them out here. Name a price by its id.';
+  'this result also held its prices and times when you answered from it; code leaves them out here. Name a price by its id.';
+const LEFT = 'left out';
+const LIST_NOTE = `"${LEFT}" stands for a figure this result held when you answered from it, null for none. Name a price by its id.`;
+/** Whether a result held this figure, and never which: a price with no amount is none. */
+const held = (value: unknown) =>
+  value == null || (isFields(value) && value.amount_minor === null) ? null : LEFT;
 
 type Fields = Readonly<Record<string, unknown>>;
 const isFields = (value: unknown): value is Fields =>
@@ -41,6 +48,7 @@ const ROW = [
 /** A result with its rows still to be cut to fit. */
 interface Short {
   readonly rows: readonly Fields[];
+  readonly note?: string;
   readonly with: (rows: readonly Fields[]) => Fields;
 }
 
@@ -70,12 +78,20 @@ const SHORT: Readonly<
   list_watches(result) {
     const rows = listOf(result.watches).map((w) => ({
       ...pick(w, ['watch_id', 'status', 'name', 'restock_alert', 'tracked_listings']),
+      ...{ target_price: held(w.target_price), drop_basis_points: held(w.drop_basis_points) },
       first_tracked_listing: isFields(w.first_tracked_listing)
-        ? pick(w.first_tracked_listing, [...ROW, 'page_gone'])
+        ? {
+            ...pick(w.first_tracked_listing, [...ROW, 'page_gone']),
+            price: held(w.first_tracked_listing.price),
+          }
         : null,
     }));
     const all = rows.length + (Number(result.left_out) || 0);
-    return { rows, with: (kept) => ({ watches: kept, left_out: all - kept.length }) };
+    return {
+      rows,
+      note: LIST_NOTE,
+      with: (kept) => ({ watches: kept, left_out: all - kept.length }),
+    };
   },
   get_listing(result) {
     const rows = listOf(result.watches).map((w) => pick(w, ['watch_id', 'role', 'availability']));
@@ -107,7 +123,7 @@ const SHORT: Readonly<
  */
 function fitted(short: Short, max: number): string {
   for (let n = Math.min(short.rows.length, CARRIED_ROWS); ; n--) {
-    const value = { ...short.with(short.rows.slice(0, n)), prices_and_times: NOTE };
+    const value = { ...short.with(short.rows.slice(0, n)), prices_and_times: short.note ?? NOTE };
     const text = JSON.stringify(value);
     if (Buffer.byteLength(text, 'utf8') <= max) return text;
     if (n === 0) return JSON.stringify({ ...value, title: undefined });

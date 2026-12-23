@@ -16,12 +16,16 @@ import {
   transcriptOf,
 } from '../../src/chat/transcript.ts';
 import { PAYLOAD_RETENTION_MS, trimPayloads } from '../../src/runs/trim.ts';
-import { A, urlOf } from './harness.ts';
+import { A, NO_CURRENCY, urlOf } from './harness.ts';
 import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
 const NOTE =
-  'this result also held its prices, targets, drop rules and times when you answered from it; code leaves them out here. Name a price by its id.';
+  'this result also held its prices and times when you answered from it; code leaves them out here. Name a price by its id.';
+/** A watch list says of each figure whether there was one. */
+const LEFT = 'left out';
+const LIST_NOTE =
+  '"left out" stands for a figure this result held when you answered from it, null for none. Name a price by its id.';
 
 let t: Talk;
 let id: number;
@@ -93,11 +97,18 @@ describe('a later turn is given the calls of the earlier ones', () => {
     });
   });
 
+  /** A watch at the listing's address with a target price and a price the sweep has read. */
+  async function priced(listing: number): Promise<number> {
+    const { id: watch } = t.watches.create(A, { input: urlOf('shop') }).watch;
+    await t.watches.runLookup(watch);
+    t.watches.update(A, watch, { targetPrice: { amountMinor: 43_210, currency: 'CAD' } });
+    t.swept(listing, { effective: 87_654 });
+    return watch;
+  }
+
   it('a listing and a watch list; not a change that was proposed, nor a call that was refused', async () => {
     const listing = await t.found({ sticker: 98_765 });
-    const rules = { targetPrice: { amountMinor: 43_210, currency: 'CAD' } };
-    const watch = t.watches.create(A, { input: urlOf('shop'), rules } as never).watch.id;
-    await t.watches.runLookup(watch);
+    const watch = await priced(listing);
     const pause: Call = [
       'update_watch',
       { watch_id: watch, status: 'pause', target_price: 'keep', target_price_minor: null },
@@ -138,24 +149,42 @@ describe('a later turn is given the calls of the earlier ones', () => {
           watches: [
             {
               ...{ watch_id: watch, status: held.status, name: null, restock_alert: false },
-              tracked_listings: 1,
+              ...{ tracked_listings: 1, target_price: LEFT, drop_basis_points: LEFT },
               first_tracked_listing: {
                 ...{ listing_id: listing, store: first.store, title: first.title },
                 ...{ condition: first.condition, availability: first.availability },
-                ...{ trust: first.trust, page_gone: false },
+                ...{ trust: first.trust, page_gone: false, price: LEFT },
               },
             },
           ],
-          ...{ left_out: 0, prices_and_times: NOTE },
+          ...{ left_out: 0, prices_and_times: LIST_NOTE },
         },
       },
     ]);
+    expect([held.target_price, held.drop_basis_points, first.price.amount_minor]).toEqual([
+      { amount_minor: 43_210, currency: 'CAD' },
+      ...[500, 87_654],
+    ]);
+  });
+
+  it('a watch with no target and no price read says so, and not that they were left out', async () => {
+    // Live, P2-8d: without this the model took back "none has a target price", which was true.
+    await t.found(NO_CURRENCY);
+    await t.watches.runLookup(t.watches.create(A, { input: urlOf('shop') }).watch.id);
+    await t.ask(id, 'what do I watch?', asks([['list_watches', {}]]), says('That.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    const [held] = t.results(1)[0].watches;
+    expect([held.target_price, held.drop_basis_points]).toEqual([null, 500]);
+    expect(held.first_tracked_listing.price.amount_minor).toBeNull();
+    expect(carried(2)[0]?.result.watches[0]).toMatchObject({
+      ...{ target_price: null, drop_basis_points: LEFT, first_tracked_listing: { price: null } },
+    });
   });
 
   it('with no price, no time and no page text beyond what the first turn was shown', async () => {
     const listing = await t.found({ sticker: 98_765 });
-    t.watches.create(A, { input: urlOf('shop') });
-    shelf('Acme ZX100', ['shop', 'mart']);
+    await priced(listing);
+    shelf('Acme ZX100', ['mart', 'depot']);
     const calls: Call[] = [
       search('Acme ZX100'),
       ['get_listing', { listing_id: listing }],
@@ -169,13 +198,21 @@ describe('a later turn is given the calls of the earlier ones', () => {
     expect(results).toHaveLength(3);
     // The note itself, and a count of listings in the coverage.
     const said = ['prices_and_times', 'listings_without_verified_price'];
-    const keys = keysOf(results).filter((k) => !said.includes(k));
-    expect(
-      keys.filter((k) => /price|target|minor|currency|_at$|as_of|reference|drop/.test(k)),
-    ).toEqual([]);
+    const figures = keysOf(results).filter(
+      (k) => !said.includes(k) && /price|target|minor|currency|_at$|as_of|reference|drop/.test(k),
+    );
+    expect(new Set(figures)).toEqual(new Set(['target_price', 'drop_basis_points', 'price']));
+    // Of those only whether there was one.
+    const told = JSON.stringify(results).match(
+      /"(?:target_price|drop_basis_points|price)":[^,}]+/g,
+    );
+    expect(told).toHaveLength(figures.length);
+    for (const one of told ?? []) expect(one).toMatch(/:(?:null|"left out")$/);
     const text = JSON.stringify(results);
-    expect(text).not.toMatch(/12345|98765|\d{4}-\d\d-\d\d|Renamed since/);
+    expect(text).not.toMatch(/12345|98765|43210|87654|"?500\b|\d{4}-\d\d-\d\d|Renamed since/);
     const shown = JSON.stringify(t.results(1));
+    // Each was there to leave out.
+    for (const figure of [12_345, 98_765, 43_210, 87_654]) expect(shown).toContain(`:${figure}`);
     for (const quoted of text.match(/<data [^>]*>.*?<\/data>/g) ?? []) {
       expect(shown).toContain(quoted);
     }
