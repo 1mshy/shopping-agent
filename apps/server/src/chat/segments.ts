@@ -1,7 +1,8 @@
 // A stored reply as a client gets it (S§5.7 "Chat run"): the model's checked words, and what each
 // placeholder stands for, filled from the profile's stored rows as they are now. A price is a stored
 // read with its time, so one filled later may be newer than the reply; the time says so. It is never
-// bare: with it go the title, shop and condition of its own listing and why code set that apart.
+// bare: with it go the title, shop and condition of its own listing, and what the search that placed
+// that listing says of it.
 import { type ResultRow, titleConditionOf } from '@agentic-dasher/core';
 import type {
   ChatPriced,
@@ -16,7 +17,7 @@ import { partsOf, type ReplyPart } from './reply.ts';
 import type { ChatWatches } from './scope.ts';
 import type { StoredProposal } from './store.ts';
 import type { OwnListing, StoredListing, StoredReads } from './stored.ts';
-import { rowsOf } from './stored.ts';
+import { readableRows } from './stored.ts';
 
 export interface SegmentReads {
   readonly stored: StoredReads;
@@ -28,7 +29,12 @@ const OF_LISTING: ReadonlySet<ChatReferenceKind> = new Set(['listing', 'store', 
 
 const named = ({ id, title, host }: StoredListing) => ({ listingId: id, title, host });
 
-/** A price with what it is a price of; `row` is the listing's in the search that placed it. */
+/**
+ * A price with what it is a price of; `row` is the listing's in the search that placed it. The class
+ * its title carries is the row's first: the search read the page's title of that day, and the stored
+ * one is the first any read gave. The stored title still speaks where the row says nothing, since
+ * one a watch read later can carry a class no search has seen.
+ */
 const priced = (
   listing: StoredListing,
   row: ResultRow | undefined,
@@ -36,7 +42,10 @@ const priced = (
 ): ChatPriced => ({
   ...named(listing),
   condition: listing.condition,
-  titleCondition: listing.title === null ? null : titleConditionOf(listing.title),
+  titleCondition:
+    row?.titleCondition ?? (listing.title === null ? null : titleConditionOf(listing.title)),
+  relation: row?.relation ?? null,
+  availability: row?.availability ?? null,
   apart: row?.apart ?? null,
   gone: listing.gone,
   ...read,
@@ -84,7 +93,8 @@ export function segmentsOf(
   function headline(searchId: number): ChatSegment | null {
     if (!stored.ownsSearch(profileId, searchId)) return null;
     const result = search.get(searchId)?.result;
-    if (result?.kind !== 'ranked') {
+    const rows = readableRows(result);
+    if (result?.kind !== 'ranked' || rows === null) {
       return { kind: 'headline', searchId, offer: null, noneBecause: 'no_result' };
     }
     const { headline: top, noHeadline } = result.result;
@@ -92,7 +102,8 @@ export function segmentsOf(
     if (!top || !listing) {
       return { kind: 'headline', searchId, offer: null, noneBecause: noHeadline ?? 'no_result' };
     }
-    const row = rowsOf(result.result).find((r) => r.listingId === top.listingId);
+    // Its own search's row, not the newest: the price is that search's, and so is what it asked for.
+    const row = rows.find((r) => r.listingId === top.listingId);
     const offer = priced(listing, row, { price: top.price, readAt: row?.observedAt ?? null });
     return { kind: 'headline', searchId, offer, noneBecause: null };
   }

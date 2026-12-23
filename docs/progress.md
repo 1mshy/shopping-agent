@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-22 · The chat reply's follow-ups (P2-8b2a-f1a, PR 104, merged `26d10e8`)
+
+- **What changed (S§5.7):** a price in a reply now says what the newest search's row says of its listing: the row's title condition (a page later read as "for parts" or "Refurbished" no longer shows as new), its `relation` and its `availability`, both of which may be null for a listing only a watch follows. `{headline}` is under the same rule as `{price}`: nothing may touch it. A reference may not split a number word. An incomplete stored result is passed over instead of making the conversation read throw.
+- **Scripts written without spaces (the reviewer's rule, taken by the orchestrator; open to the owner):** a letter of Han, kana, Hangul, Thai, Lao, Khmer or Burmese may touch a figure, but for a closed list of scale and currency letters and words. Before, ordinary replies in those languages were refused. **Stated gap:** digit words in those scripts, fractions and discount words, and a scale word after a space still pass; the lists for Lao, Khmer and Burmese were not checked by a speaker.
+- **Not built, by ruling:** the page's condition as last read (after a read as `new` and then as `used_fair`, the second is in none of the 42 tables; the contract now says "the first condition a read stated"; a storage unit with migration 0016 will record what each read stated) and a rule for when a set-apart reason clears (two readings differ on the real ranker; it is settled by pinning a reply to the rows it was checked against, unit P2-8b2a-f2).
+- **Checked:** one independent review on the head that merged; over all 1,112,064 code points on both sides of a price, only letters of those scripts newly pass. 9,232 tests on the merged tree.
+- **Open before any view may show a reply (P2-8b2a-f2):** `availability` can come from another read than the price beside it; `relation` does not say of which search it is.
+
 ### 2026-12-22 · True reasons on the board and in the read records (P2-F7-f1, PR 101, merged `79697d5`)
 
 - **Why:** the review of PR 98 found one sentence on the board and two stored reasons untrue in ordinary cases.
