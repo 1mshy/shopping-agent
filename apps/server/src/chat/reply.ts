@@ -78,11 +78,10 @@ const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}\u2800]|(?![\n\t])\p
  * ｎｉｎｅ). An accented letter stays one: "tên", a name in Vietnamese, is not "ten".
  */
 const bare = (words: string) => words.replace(UNSEEN, '').normalize('NFKC');
-/** The same with the marks kept: in Thai or Khmer they are vowels, and tell one word from another. */
-const marked = (words: string) =>
-  words
-    .replace(UNSEEN, (c) => (/^(?!\p{Default_Ignorable_Code_Point})\p{M}$/u.test(c) ? c : ''))
-    .normalize('NFKC');
+/** Text without its unseen characters, its marks kept: in Thai or Khmer they tell words apart. */
+export const seen = (words: string) =>
+  words.replace(UNSEEN, (c) => (/^(?!\p{Default_Ignorable_Code_Point})\p{M}$/u.test(c) ? c : ''));
+const marked = (words: string) => seen(words).normalize('NFKC');
 
 /** Whether text holds a number, in digits or in an English word. */
 export function bearsNumber(text: string): boolean {
@@ -149,6 +148,20 @@ const LISTED_AFTER = new RegExp(
   `^(?:${SCALE}|${CURRENCY}|배${ENDS}|\\s+(?:\\p{Ps}?${SCALE}+\\s*${CURRENCY}|${SCALE}+${ENDS}))`,
   'u',
 );
+/** Those words with white space between them and the figure. */
+const LISTED_APART = new RegExp(`^(?:${SCALE}|${CURRENCY}|${MINUS}|배)+\\p{M}*$`, 'u');
+/**
+ * Whether a word with white space between it and a number changes that number: it is one of the lists
+ * above, or has a sign on the side of the number ("kettle- 900"). For the name of a search (slots.ts),
+ * where the number is the person's and the word beside it the model's.
+ */
+export function changesNumber(word: string, side: 'before' | 'after'): boolean {
+  const edge = [...bare(word)].at(side === 'before' ? -1 : 0) ?? '';
+  if (SCALES.test(edge) && !/\p{L}/u.test(edge)) return true;
+  return [bare(word), marked(word)].some(
+    (w) => LISTED_APART.test(w) || (side === 'after' && LISTED_AFTER.test(` ${w}`)),
+  );
+}
 /** A mark at the start of the words would be drawn on the figure's last digit. */
 const MARK_FIRST = /^\p{M}/u;
 

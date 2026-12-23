@@ -32,7 +32,7 @@ const ANSWER_RESULTS_MAX_BYTES = 12 * 1024;
 
 // It says what the record is and judges no answer: code checked the figures of one, not its words.
 const NOTE =
-  'what a tool gave you before the reply below. It had prices and times, left out here: name a price by its id. A _then field may have changed: for now, call list_watches or get_listing.';
+  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: for now, call list_watches or get_listing.';
 /**
  * Whether a watch held this figure then, and never which: a price with no amount is none. Its currency
  * is said, or a model takes back that it named the right one (live, P2-8d).

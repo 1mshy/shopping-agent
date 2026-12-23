@@ -1,5 +1,6 @@
 // P2-8d: what the placeholders of a search show: `{asked:ID}` its query, and its three counts.
 import { describe, expect, it } from 'vitest';
+import { replyFault } from '../../src/chat/reply.ts';
 import { askedOf, countsOf, searchHandles } from '../../src/chat/slots.ts';
 import type { SearchRunView } from '../../src/search/types.ts';
 
@@ -40,6 +41,14 @@ describe('what a search looked for, as a reply may show it', () => {
     ['salt & pepper mill', 'a mill'],
     ['running shoe - blue', 'running shoes'],
     ['Acme ZX100 verified genuine', 'an Acme ZX100'],
+    // A number typed in another form of itself, or with what does not show.
+    ['Final Fantasy Ⅸ', 'the new final fantasy Ⅸ'],
+    ['Acme 10²', 'an Acme of 10²'],
+    ['Acme ZX100', 'an Acme ZX\u200B100'],
+    // What scales a number or names its currency, typed too, or beside no number.
+    ['Acme 900 万', 'Acme 900 万'],
+    ['Acme 万 kettle 900', 'Acme under 900'],
+    ['千元 Acme', 'an Acme'],
   ])('%s, when the person typed: %s %s', (query, ...typed) => {
     expect(asked(query, ...typed)).toBe(query);
   });
@@ -75,6 +84,33 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme Sound seven', 'Acme Sound 7'],
     ['two-pack Aurora', 'an Aurora'],
     ['Acme sev\u200Ben', 'an Acme'],
+    // One that compatibility forms or a loose accent hide once they are undone.
+    ['Final Fantasy Ⅸ', 'a new final fantasy game'],
+    ['Final Fantasy Ⅸ', 'the new final fantasy ix'],
+    ['Acme Ⅹ', 'an Acme x'],
+    ['Acme 102', 'an Acme of 10²'],
+    ['Acme 10²', 'an Acme of 102'],
+    ['Acme ㈨', 'an Acme'],
+    ['Acme 〹', 'an Acme'],
+    ['Acme ni\u0301ne', 'an Acme'],
+    ['Acme ni\uFEFFne', 'an Acme'],
+    // This half-width mark is a loose one only once folded.
+    ['Acme ni\uFF9Ene', 'an Acme'],
+    ['Acme ni\uFEFFne', 'ni ne'],
+    // A word of the reply check's lists beside a typed number: it scales it, signs it or names a currency.
+    ['Acme 900 万', 'Acme under 900'],
+    ['Acme 900 만 원', 'Acme under 900'],
+    ['Acme 900 (万)', 'Acme under 900'],
+    ['Acme 900 ล้าน', 'Acme under 900'],
+    ['Acme ni\uFEFFne ล้าน', 'nine of Acme'],
+    ['Acme 900 元', 'Acme under 900'],
+    ['Acme 900 万円です', 'Acme under 900'],
+    ['Acme 900 배', 'Acme under 900'],
+    ['Acme 负 900', 'Acme under 900'],
+    ['Acme マイナス 900', 'Acme under 900'],
+    // A sign at the end of a word before a number, or at the start of one after it.
+    ['Acme kettle- 900', 'Acme kettle under 900'],
+    ['Acme 900 +kettle', 'Acme kettle under 900'],
     // A sign or a brace, typed or not.
     ['Acme ZX100 $499', 'an Acme ZX100 $499'],
     ['Acme ZX100 499€', 'an Acme ZX100 499€'],
@@ -85,6 +121,30 @@ describe('what a search looked for, as a reply may show it', () => {
     [' ', 'x'],
   ])('nothing of %s, when the person typed: %s', (query, ...typed) => {
     expect(asked(query, ...typed)).toBeNull();
+  });
+
+  it('nothing that the reply check refuses as a figure in plain text, unless it was typed', () => {
+    const none = new Set<number>();
+    const known = {
+      ...{ listing: none, search: none, watch: none, proposal: none, asked: none, counted: none },
+    };
+    const all = Array.from({ length: 0x110000 }, (_, i) => i).filter(
+      (i) => i < 0xd800 || i > 0xdfff,
+    );
+    const numbers = all.map((i) => String.fromCodePoint(i)).filter((c) => /\p{N}/u.test(c));
+    expect(numbers.length).toBeGreaterThan(1_900);
+    const wide = (w: string) =>
+      w.replace(/[a-z]/g, (c) => String.fromCodePoint(c.charCodeAt(0) + 0xfee0));
+    const words = ['nine', 'half', 'fifteen', 'dozens'].flatMap((w) => [
+      ...[w, w.toUpperCase(), wide(w), `(${w})`, `_${w}_`],
+      ...['\u0301', '\u20DD', '\u200B', '\u00AD', '\uFEFF', '\u2060', '\u2800', '\u000B', '\r'].map(
+        (c) => w.slice(0, 2) + c + w.slice(2),
+      ),
+    ]);
+    const figures = [...numbers, ...numbers.map((c) => `x${c}`), ...words, 'ﬁve', 'ﬁfteen'];
+    expect(figures.filter((f) => replyFault(`Acme ${f}`, known) === null)).toEqual([]);
+    expect(figures.filter((f) => asked(`Acme ${f}`, 'an Acme, x') !== null)).toEqual([]);
+    expect(figures.filter((f) => asked(`Acme ${f}`, `an Acme ${f}`) === null)).toEqual([]);
   });
 
   it('nothing of a search that is gone, or holds no query', () => {

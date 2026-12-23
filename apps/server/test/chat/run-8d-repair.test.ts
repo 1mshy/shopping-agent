@@ -127,6 +127,9 @@ describe('the name of what was asked for', () => {
     ['an Acme kettle under 900', 'Acme kettle -900'],
     ['an Acme kettle under 900', 'Acme kettle .900'],
     ['an Acme kettle under 900', 'Acme kettle ≤900'],
+    ['an Acme kettle under 900', 'Acme kettle 900 万'],
+    ['a new final fantasy game', 'Final Fantasy Ⅶ'],
+    ['an Acme kettle', 'Acme kettle ni\u0301ne'],
   ])('is not a number the model changed: typed "%s", searched "%s"', async (typed, query) => {
     const said = 'I looked for {asked:1}.';
     const view = await t.ask(id, typed, look(query), says(said), says(said));

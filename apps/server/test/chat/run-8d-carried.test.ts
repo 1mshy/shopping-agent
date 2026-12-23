@@ -23,7 +23,7 @@ import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
 const NOTE =
-  'what a tool gave you before the reply below. It had prices and times, left out here: name a price by its id. A _then field may have changed: for now, call list_watches or get_listing.';
+  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: for now, call list_watches or get_listing.';
 const CUT = 'there are more: do not call these all';
 /** A figure a watch had: that there was one, and not which. */
 const LEFT = 'set, left out here';
@@ -771,7 +771,7 @@ describe('what is left out: the oldest calls first, a call never without its res
     },
   );
 
-  it('one answer alone never carries more than the limit, so the newest is never lost to it', async () => {
+  it('sixteen calls of one answer go along where every title is too long to be kept', async () => {
     const shops = Array.from({ length: 12 }, (_, i) => `shop-${'s'.repeat(30)}-${i}`);
     const wide = 'é'.repeat(190);
     for (const query of ['Acme Aurora', 'Acme Borealis', 'Acme Corona']) {

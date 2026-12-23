@@ -243,10 +243,9 @@ describe('the other segments (requirement 1)', () => {
     expect(count('qualified', 3, '\u00a0shops, and')).toEqual(['3 shops', ', and']);
     expect(count('found', 2, ' listing')).toEqual(['2 listings', '']);
     expect(count('found', 2, ' listing, all new')).toEqual(['2 listings', ', all new']);
-    // The singular before a further word is that word's.
-    expect(count('shops', 3, ' shop credit.')).toEqual(['3 shops', ' shop credit.']);
-    expect(count('found', 3, ' listing prices')).toEqual(['3 listings', ' listing prices']);
-    expect(count('found', 3, ' listings with')).toEqual(['3 listings', ' with']);
+    // Its singular too, whatever follows: the model does not know the count as it writes.
+    expect(count('shops', 3, ' shop was read.')).toEqual(['3 shops', ' was read.']);
+    expect(count('shops', 0, ' shop qualified')).toEqual(['0 shops', ' qualified']);
     expect(count('shops', 1, ' shop was read')).toEqual(['1 shop', ' was read']);
     // Another word can be a verb there, and a capital begins something else.
     for (const kept of [' offer free shipping.', ' results', ' list', ' Listings']) {
