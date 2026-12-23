@@ -49,7 +49,7 @@ export type SegmentView =
       readonly status: Worded;
     }
   | { readonly kind: 'proposal'; readonly proposalId: number }
-  /** What a search looked for: words the person or the assistant wrote. */
+  /** What a search looked for: words the person or the assistant wrote, so it is shown as searched. */
   | { readonly kind: 'asked'; readonly name: string }
   /** A search's count with its noun, in the app's words. */
   | { readonly kind: 'count'; readonly text: string }
@@ -138,10 +138,16 @@ function priceFigure(p: ChatPriced, newest: ReadonlyMap<number, string>, time: T
 /**
  * The noun of a count where the assistant wrote it too, right after the placeholder: the count brings
  * its own, in the number that agrees with it. Only that noun, on that line and in small letters:
- * another word there can be a verb ("offer") or begin the next label ("Shops that qualified: ").
+ * another word there can be a verb ("offer") or begin the next label ("Shops that qualified: "). The
+ * singular before a further word is that word's ("3 shops" and "shop credit"), but after a one.
  */
-const nounAfter = (noun: string) =>
-  new RegExp(`^[^\\S\\n\\r\\v\\f\\u2028\\u2029]+${noun}s?(?![\\p{L}\\p{M}\\p{N}'’-])`, 'u');
+function nounAfter(noun: string) {
+  const space = '[^\\S\\n\\r\\v\\f\\u2028\\u2029]+';
+  const end = "(?![\\p{L}\\p{M}\\p{N}'’-])";
+  const one = new RegExp(`^${space}${noun}s?${end}`, 'u');
+  const more = new RegExp(`^${space}${noun}(?:s${end}|${end}(?!${space}\\p{L}))`, 'u');
+  return (count: number) => (count === 1 ? one : more);
+}
 const NOUN_AFTER = {
   shops: nounAfter('shop'),
   qualified: nounAfter('shop'),
@@ -155,7 +161,7 @@ export function segmentViews(segments: readonly ChatSegment[], time: TimeText): 
     switch (segment.kind) {
       case 'text': {
         const before = segments[i - 1];
-        const noun = before?.kind === 'count' ? NOUN_AFTER[before.of] : undefined;
+        const noun = before?.kind === 'count' ? NOUN_AFTER[before.of]?.(before.count) : undefined;
         return { kind: 'words', text: noun ? segment.text.replace(noun, '') : segment.text };
       }
       case 'listing':

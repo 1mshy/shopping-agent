@@ -738,6 +738,8 @@ export const t = {
       found: 'a number of listings that cannot be shown here',
     } as Record<string, string>,
     missingUnknown: 'something that cannot be shown here',
+    /** Beside what a search looked for: the words may be the assistant's own. */
+    asSearched: '(as searched)',
     /** A search's counts, each with its noun. */
     counted: {
       shops: (n: number) => (n === 1 ? '1 shop' : `${n} shops`),

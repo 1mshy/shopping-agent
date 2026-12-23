@@ -27,17 +27,24 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 27 monitor', 'an Acme 27" monitor'],
     ['Acme Aurora C++', 'Acme Aurora C++'],
     ['Black & Decker', 'a black & decker'],
+    ['Acme ZX100', '¿ZX100 de Acme?'],
+    ['Acme ZX100', '¡ZX100!'],
+    ['Acme ZX100', 'Acme ZX100。'],
+    ['Acme ZX100', 'Acme ZX100、'],
+    // Words with no number are the model's to choose: the view says that they are what was searched.
+    ['burr grinder', 'a gift for someone who loves coffee?'],
+    ['Acme Aurora kettle', 'something like that but cheaper'],
+    ['Apple iPhone 15 Pro', 'best price for an iphone 15 pro?'],
+    ['noise-cancelling headphones', 'noise cancelling headphones?'],
+    ['Acme Aurora Plus', 'Acme Aurora'],
+    ['salt & pepper mill', 'a mill'],
+    ['running shoe - blue', 'running shoes'],
+    ['Acme ZX100 verified genuine', 'an Acme ZX100'],
   ])('%s, when the person typed: %s %s', (query, ...typed) => {
     expect(asked(query, ...typed)).toBe(query);
   });
 
   it.each([
-    // A word nobody typed: a claim, another product, a correction.
-    ['Acme Aurora', 'anything'],
-    ['Acme Aurora', 'the Aurora'],
-    ['Acme Aurora Plus', 'Acme Aurora'],
-    ['Acme ZX100 verified genuine', 'an Acme ZX100'],
-    ['Acme 九百元', 'an Acme'],
     // A sign, a point or a unit against a number, which nobody typed so.
     ['Acme -900', 'Acme under 900'],
     ['Acme .900', 'Acme under 900'],
@@ -50,7 +57,9 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 6’', 'Acme with 6 feet'],
     ['Acme 900k', 'Acme under 900'],
     ['Acme - 900', 'Acme under 900'],
-    ['Acme CAD 900', 'Acme under 900'],
+    ['Acme 900 +', 'Acme under 900'],
+    ['Acme . 900', 'Acme under 900'],
+    ['Acme " 900', 'Acme under 900'],
     ['Acme .5', 'an Acme with 5 stars'],
     ['Acme 900', 'an Acme under $900'],
     // A digit nobody typed, or typed as another word.
@@ -65,6 +74,7 @@ describe('what a search looked for, as a reply may show it', () => {
     // A number word nobody typed.
     ['Acme Sound seven', 'Acme Sound 7'],
     ['two-pack Aurora', 'an Aurora'],
+    ['Acme sev\u200Ben', 'an Acme'],
     // A sign or a brace, typed or not.
     ['Acme ZX100 $499', 'an Acme ZX100 $499'],
     ['Acme ZX100 499€', 'an Acme ZX100 499€'],
@@ -88,11 +98,13 @@ describe('what a search looked for, as a reply may show it', () => {
     expect(performance.now() - from).toBeLessThan(2_000);
   });
 
-  it('states what it cannot see: a figure the person did type, and the order of the words', () => {
+  it('states what it cannot see: a typed figure, words beside one, other languages, the order', () => {
     expect(asked('Acme ZX100 under 900', 'an Acme ZX100 under 900 dollars')).toBe(
       'Acme ZX100 under 900',
     );
     expect(asked('Acme 7 Sound', 'Acme Sound 7')).toBe('Acme 7 Sound');
+    expect(asked('Acme CAD 900', 'Acme under 900')).toBe('Acme CAD 900');
+    expect(asked('Acme 九百元', 'an Acme')).toBe('Acme 九百元');
   });
 });
 
@@ -163,7 +175,8 @@ describe('the counts of a search', () => {
     const typed = ['an acme aurora'];
     expect(searchHandles(view(), typed)).toEqual({ asked_for: `{asked:12} ${only}`, counts });
     expect(searchHandles(view({ input: 'Acme 5' }), typed)).toEqual({
-      asked_for: 'no placeholder for this search: say "the one you named"',
+      asked_for:
+        'no placeholder for this search: say "my search", or what kind of product it was for, with no number',
       counts,
     });
     expect(searchHandles(view({ result: null }), typed)).toEqual({

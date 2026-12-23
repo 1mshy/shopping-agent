@@ -84,6 +84,11 @@ const marked = (words: string) =>
     .replace(UNSEEN, (c) => (/^(?!\p{Default_Ignorable_Code_Point})\p{M}$/u.test(c) ? c : ''))
     .normalize('NFKC');
 
+/** Whether text holds a number, in digits or in an English word. */
+export function bearsNumber(text: string): boolean {
+  const both = `${text}\n${bare(text)}`;
+  return NUMBER.test(both) || NUMBER_WORD.test(both);
+}
 /** Whether it holds what no reply may but a number: a currency or percent sign, a brace, an emoji of one. */
 export const bearsSign = (text: string): boolean =>
   /[{}\u{1F51E}\u{1F51F}\u{1F4AF}]/u.test(text) ||

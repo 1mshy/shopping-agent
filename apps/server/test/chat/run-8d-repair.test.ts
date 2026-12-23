@@ -109,7 +109,7 @@ describe('the name of what was asked for', () => {
       ...[look('Acme ZX200'), says('I looked for {asked:1}.'), says('I found {listing:1}.')],
     );
     expect(t.results(1)[0].asked_for).toBe(
-      'no placeholder for this search: say "the one you named"',
+      'no placeholder for this search: say "my search", or what kind of product it was for, with no number',
     );
     expect(user(2)).toBe(sendBackWords('unknown_id'));
     expect(wordsOf(view)).toBe('I found <listing>.');
@@ -127,15 +127,30 @@ describe('the name of what was asked for', () => {
     ['an Acme kettle under 900', 'Acme kettle -900'],
     ['an Acme kettle under 900', 'Acme kettle .900'],
     ['an Acme kettle under 900', 'Acme kettle ≤900'],
-    ['an Acme kettle under 900', 'Acme kettle CAD 900'],
-    ['an Acme kettle under 900', 'Acme kettle 900 in stock today'],
-    ['an Acme ZX100', 'Acme ZX100 cheapest anywhere verified genuine'],
-    ['an Acme ZX100', 'Acme ZX100 neunhundert Euro'],
-  ])('is not what the model added: typed "%s", searched "%s"', async (typed, query) => {
+  ])('is not a number the model changed: typed "%s", searched "%s"', async (typed, query) => {
     const said = 'I looked for {asked:1}.';
     const view = await t.ask(id, typed, look(query), says(said), says(said));
     expect(t.searchRows()[0]?.input).toBe(query);
     expect(wordsOf(view)).toBe(SENTENCES.figures + LEFT);
+  });
+
+  it.each([
+    ['a gift for someone who loves coffee?', 'burr grinder'],
+    ['something like that but cheaper', 'Acme Aurora kettle'],
+    ['best price for an iphone 15 pro?', 'Apple iPhone 15 Pro'],
+    ['noise cancelling headphones?', 'noise-cancelling headphones'],
+  ])('is what was searched, whoever chose it: typed "%s", searched "%s"', async (typed, query) => {
+    const view = await t.ask(id, typed, look(query), says('I looked for {asked:1}.'));
+    expect(t.results(1)[0].asked_for).toContain('{asked:1}');
+    expect(segments(view)[1]).toEqual({ kind: 'asked', searchId: 1, name: query });
+  });
+
+  it('two searches of one gift, neither named by the person, have each its own', async () => {
+    await t.ask(id, 'a gift for a coffee lover?', look('burr grinder'), says('For {asked:1}.'));
+    const view = await t.ask(id, 'or else?', look('milk frother'), says('{asked:1} or {asked:2}.'));
+    expect(segments(view).flatMap((s) => (s.kind === 'asked' ? [s.name] : []))).toEqual([
+      ...['burr grinder', 'milk frother'],
+    ]);
   });
 });
 
@@ -249,8 +264,16 @@ describe('the one repair', () => {
     for (const words of all) {
       expect(words).toMatch(/\{(?:listing|price|asked|shops):ID\}/);
       expect(words).not.toContain('watches:');
+      // The person may have named nothing (P2-8d-f1).
+      expect(words).not.toContain('you named"');
       // The sentence keeps the rules it states.
       expect(replyFault(words.replace(/\{[a-z]+:ID\}/g, 'it'), known), words).toBeNull();
+    }
+  });
+
+  it('says what to write for a search with no name to show, also after a digit was written', () => {
+    for (const fault of ['number', 'unknown_id'] as const) {
+      expect(sendBackWords(fault)).toContain('say "my search", or what kind of product it was for');
     }
   });
 

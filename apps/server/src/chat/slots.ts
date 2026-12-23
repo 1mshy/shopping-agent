@@ -5,24 +5,31 @@
 //   {qualified:12}  stores with an offer that qualified for its headline
 //   {found:12}      listings in its result, those set apart too
 //
-// The model wrote the query, so it is shown only when each word in it is a word the person typed in
-// this conversation, and it holds no currency or percent sign and no brace. Otherwise nothing of it
-// is shown, since a part of it would name another search ("Acme Aurora" of "Acme Aurora Plus"), and
-// `{asked:12}` is refused as an id no tool gave. A word is a run with no white space, less the
-// quotes, brackets and closing punctuation at its ends and a closing 's; two are the same after
-// compatibility forms are undone, in lower case. Any other mark is part of the word, so "-900",
-// ".900" and "900+" are not "900".
+// The model wrote the query, and the view shows it as what was searched, which is true whoever chose
+// its words. Its numbers are not the model's to choose: it is shown only when each word in it that
+// holds a digit, or is a number word, is a word the person typed in this conversation, and it holds
+// no currency or percent sign and no brace. Otherwise nothing of it is shown, since a part of it
+// would name another search ("Acme" of "Acme ZX200"), and `{asked:12}` is refused as an id no tool
+// gave. A word is a run with no white space, less the quotes, brackets and closing punctuation at its
+// ends and a closing 's; two are the same after compatibility forms are undone, in lower case. Any
+// other mark is part of the word, so "-900", ".900" and "900+" are not "900"; and a mark alone beside
+// a number ("- 900") must have been typed too.
 //
-// What this cannot see: words the person did type and the model put into the query ("Acme ZX100
-// under 900"), and typed words in another order.
+// What this cannot see: a number the person did type and the model put into the query ("Acme ZX100
+// under 900"), words the model put beside one ("CAD 900"), a number in the words of a language other
+// than English, and typed words in another order.
 import type { SearchRunView } from '../search/types.ts';
-import { bearsSign } from './reply.ts';
+import { bearsNumber, bearsSign } from './reply.ts';
 import { readableRows } from './stored.ts';
+
+/** What a reply calls a search whose name it may not show: true whoever chose the words. */
+export const NO_NAME = '"my search", or what kind of product it was for, with no number';
 
 const QUOTE = /^[\p{Pi}\p{Pf}"']$/u;
 const OPENING = /^[\p{Ps}¿¡]$/u;
 const CLOSING = /^[\p{Pe}.,;:!?。、]$/u;
 const DIGIT = /^\p{N}$/u;
+const MARKS = /^[^\p{L}\p{N}]+$/u;
 
 /**
  * The words of a text. A quote right after a digit can be the mark of inches or feet, so `units`
@@ -53,7 +60,11 @@ export function askedOf(
   const query = view?.input ?? null;
   if (query === null || query.trim() === '' || bearsSign(query)) return null;
   const typed = new Set(messages.flatMap((m) => [...wordsOf(m, true), ...wordsOf(m, false)]));
-  return wordsOf(query, true).every((word) => typed.has(word)) ? query : null;
+  const words = wordsOf(query, true);
+  const numbered = (word: string | undefined) => word !== undefined && bearsNumber(word);
+  const free = (word: string, i: number) =>
+    !numbered(word) && !(MARKS.test(word) && (numbered(words[i - 1]) || numbered(words[i + 1])));
+  return words.every((word, i) => free(word, i) || typed.has(word)) ? query : null;
 }
 
 export interface SearchCounts {
@@ -86,7 +97,7 @@ export function searchHandles(view: SearchRunView | null, messages: readonly str
   return {
     asked_for:
       askedOf(view, messages) === null
-        ? 'no placeholder for this search: say "the one you named"'
+        ? `no placeholder for this search: say ${NO_NAME}`
         : `{asked:${id}} is the only way to name what this search looked for`,
     ...(countsOf(view) === null
       ? {}

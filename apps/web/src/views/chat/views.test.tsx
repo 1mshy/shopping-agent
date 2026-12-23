@@ -107,9 +107,11 @@ describe('a reply on screen', () => {
       ]),
     );
     expect(textOf(html).replace(/ +/g, ' ')).toContain(
-      `For <b>Acme</b> ZX100 it read 5 shops . ${c.figureLabel}: ${c.missing.found}`,
+      `For <b>Acme</b> ZX100 (as searched) it read 5 shops . ${c.figureLabel}: ${c.missing.found}`,
     );
-    expect(html).toContain('<span class="ref"><bdi>&lt;b&gt;Acme&lt;/b&gt; ZX100</bdi></span>');
+    expect(html).toContain(
+      '<span class="ref"><bdi>&lt;b&gt;Acme&lt;/b&gt; ZX100</bdi> (as searched)</span>',
+    );
     expect(html).toContain('<span class="ref">5 shops</span>');
     expect(html).not.toContain('700');
   });
