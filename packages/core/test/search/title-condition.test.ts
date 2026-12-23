@@ -14,7 +14,7 @@ const read = (title: string) => titleConditionOf(title);
 
 describe('askedConditionOf: what the name of a watch asks for', () => {
   const JOINERS = [' or ', ' and ', ', ', ',', ' , ', ', or ', ', and '];
-  const DENIALS = [...TITLE_NEGATIONS, 'without', 'except'];
+  const DENIALS = [...TITLE_NEGATIONS, 'without', 'except', 'excluding'];
 
   it('asks by every phrase of the title’s lists', () => {
     for (const c of TITLE_CONDITIONS) {
@@ -54,12 +54,28 @@ describe('askedConditionOf: what the name of a watch asks for', () => {
     ['not used, new or refurbished', 'refurbished'],
     ['unused or refurbished', 'refurbished'],
     ['to be used or refurbished', 'refurbished'],
+    ['excluding battery, refurbished', 'refurbished'],
+    // Known misses (S§5.8): denials of more than one word.
+    ['other than refurbished', 'refurbished'],
+    ['any but refurbished', 'refurbished'],
   ])('and nothing else is refused: %s', (words, asks) => {
     expect(askedConditionOf(`${NAME} ${words}`)).toBe(asks);
   });
 
+  // Known misses (S§5.8): a comma is read as a list, whatever the word after it was meant to say.
+  it.each(['no used, refurbished only', 'new, not used, refurbished ok'])(
+    'is refused though it asks: %s',
+    (words) => {
+      expect(askedConditionOf(`${NAME} ${words}`)).toBeNull();
+    },
+  );
+
   it('is for names only: each title of a listing is read as a shop’s, wherever it stands', () => {
-    for (const title of [`${NAME} without refurbished`, `${NAME} not used or refurbished`]) {
+    for (const title of [
+      `${NAME} excluding refurbished`,
+      `${NAME} without refurbished`,
+      `${NAME} not used or refurbished`,
+    ]) {
       expect(statedConditionOf([title, NAME, NAME], {}), title).toBe('refurbished');
       expect(statedConditionOf([NAME, title, NAME], {}), title).toBe('refurbished');
       expect(statedConditionOf([NAME], { Edition: title }), title).toBe('refurbished');

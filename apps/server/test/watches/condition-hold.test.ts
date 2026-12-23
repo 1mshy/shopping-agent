@@ -326,7 +326,8 @@ describe('which listing speaks for a link watch', () => {
     expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'price_drop', listingId: w.next }]);
   });
 
-  it('and not a variant of it that they left for the new one', async () => {
+  /** Their page read refurbished, the new variant chosen on the card, its page gone, one found. */
+  async function leftForNew() {
     const variant = (sku: string, label: string) => ({
       key: `sku:${sku}`,
       label,
@@ -350,7 +351,33 @@ describe('which listing speaks for a link watch', () => {
     await relookup(w.watch);
     const next = (await detail(w.watch)).listings.find((l) => l.storeHost === 'other.example.ca');
     expect(next).toMatchObject({ role: 'tracked', addedBy: 'discovery' });
-    expect((await read(next?.listingId as number, SEEN))?.price).toMatchObject(HELD);
+    return { ...w, chosen: mine?.listingId as number, next: next?.listingId as number };
+  }
+
+  it('and not a variant of it that they left for the new one', async () => {
+    const w = await leftForNew();
+    expect((await read(w.next, SEEN))?.price).toMatchObject(HELD);
+  });
+
+  it.each(['exclude', 'wrong-match'])(
+    'nor once they follow neither, the new one the last they did: %s',
+    async (action) => {
+      const w = await leftForNew();
+      await act({ ...w, id: w.chosen }, action);
+      expect((await read(w.next, SEEN))?.price).toMatchObject(HELD);
+      const view = (await detail(w.watch)).listings.find((l) => l.listingId === w.next);
+      expect(view?.alerts).toMatchObject({ can: false, reason: 'condition' });
+    },
+  );
+
+  it('but the refurbished one does where they went back to it before they left that too', async () => {
+    const w = await leftForNew();
+    await act({ ...w, id: w.chosen }, 'exclude');
+    clock.advance(MIN);
+    await act(w, 'track');
+    await act(w, 'exclude');
+    await read(w.next, SEEN);
+    expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'price_drop', listingId: w.next }]);
   });
 
   it('nor another shop’s listing that they asked alerts of', async () => {
@@ -390,6 +417,8 @@ describe('who wants it', () => {
     'no refurbished or used',
     'without refurbished',
     'except refurbished',
+    'excluding refurbished',
+    'excluding used or refurbished',
     'no refurb, no open box',
   ])('a name that refuses it does not: %s', async (words) => {
     const title = `${NAME} Refurbished`;
@@ -680,6 +709,29 @@ describe('a return the hold did not keep back is still owed', () => {
     expect((await held.view()).alerts).toMatchObject({ reason: 'condition' });
     await read(w.id, SEEN);
     expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'restock', watchId: w.watch }]);
+  });
+
+  it('nor a held listing of the same watch, read in between', async () => {
+    found = [candidate(NAME), candidate(NAME, 'other.example.ca')];
+    const w = await watching(NAME, RESTOCK);
+    const other = (await detail(w.watch)).listings.find((l) => l.listingId !== w.id);
+    await read(w.id, { condition: 'new' });
+    await read(w.id, { condition: 'new', availability: 'out' });
+    await read(w.id, { condition: 'new', currency: 'USD' });
+    expect((await read(other?.listingId as number, SEEN))?.price).toMatchObject(HELD);
+    await read(w.id, { condition: 'new' });
+    expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'restock', listingId: w.id }]);
+  });
+
+  it('nor an older read, held then, that is judged after the return', async () => {
+    const w = await watching(NAME, RESTOCK, NAME);
+    await read(w.id, { condition: 'new' });
+    await read(w.id, { ...SEEN, availability: 'out' });
+    const then = newest(w.id);
+    await unjudged(w.watch, () => read(w.id, { condition: 'new' }));
+    expect(resume(w.id, then)?.restock?.fired).toBe(false);
+    await read(w.id, { condition: 'new' });
+    expect(kinds()).toEqual(['restock']);
   });
 
   it('nor a title stored after it, which says used', async () => {
