@@ -13,7 +13,8 @@
 // reads the sweep's observations only (sweep/rows.ts `sweepObservation`), so a search never alerts
 // and never moves a baseline. On a listing a watch follows (any role, a watch not archived:
 // `followedByWatch`, checked inside the write's own transaction) a search writes its observation
-// and nothing else: the listing and store rows are the sweep's to adopt, pin and date.
+// (with the title it stated) and nothing else: the listing and store rows are the sweep's to adopt,
+// pin and date.
 import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { buildObservationRecord, type RankObservation } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
@@ -32,7 +33,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { briefly } from '../runs/tx.ts';
-import { type ListingRow, type StoreRow, seenOf, selectorOf } from '../sweep/rows.ts';
+import { type ListingRow, type StoreRow, seenOf, selectorOf, statedBy } from '../sweep/rows.ts';
 import { type EventLog, endAbandoned } from './events.ts';
 import type { SearchRunView, StoredResult } from './types.ts';
 
@@ -314,8 +315,8 @@ export type SaveOutcome =
  *
  * It decides before it writes: what exists, whether a watch follows the listing, the default-
  * variant rule and the observation record; a read that makes no observation writes nothing. The
- * observation is written with origin `search`. On a listing a watch follows, it is the only row
- * written: no store or listing column is touched (no adoption, no pin, no `last_seen_at`, no
+ * observation is written with origin `search` and what this read stated (`statedBy`, whose title may
+ * be a new `listing_title` row). On a listing a watch follows, nothing else is written: no store or listing column is touched (no adoption, no pin, no `last_seen_at`, no
  * variants seen), and a read that took a variant by default while the listing has no pin is
  * refused (the sweep's own first read pins it).
  */
@@ -444,6 +445,7 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
         rung: r.rung,
         rawCandidates: r.rawCandidates,
         origin: 'search',
+        ...statedBy(db, l.id, read),
       })
       .returning({ id: schema.priceObservation.id })
       .get().id;

@@ -174,6 +174,9 @@ describe('round trip against the contracts in @agentic-dasher/shared', () => {
           missingComponents: ['sticker', 'shipping', 'tax'],
           availability: 'unknown',
           rawCandidates: [{ method: 'json_ld', confidence: 0.4, value: '449,99' }],
+          // The page stated neither (migration 0016).
+          statedCondition: 'unknown',
+          statedTitleId: null,
         },
         {
           ...rows.observation,
@@ -188,6 +191,9 @@ describe('round trip against the contracts in @agentic-dasher/shared', () => {
           missingComponents: ['sticker', 'shipping', 'tax'],
           availability: 'out',
           rawCandidates: [],
+          // Not recorded: a row from before 0016.
+          statedCondition: null,
+          statedTitleId: null,
         },
       ])
       .run();

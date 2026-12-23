@@ -192,7 +192,15 @@ export const rows = {
     rawCandidates: [{ method: 'platform_json', confidence: 0.95, value: '449.99' }],
     // Migration 0012: the sweep's (null).
     origin: null,
+    // Migration 0016: what the read stated.
+    statedCondition: 'new',
+    statedTitleId: 1,
   } satisfies typeof schema.priceObservation.$inferInsert,
+  listingTitle: {
+    id: 1,
+    listingId: 1,
+    title: 'Sony WH-1000XM5 Wireless Noise Cancelling Headphones, Black',
+  } satisfies typeof schema.listingTitle.$inferInsert,
   verdict: {
     id: 1,
     specFp: 'spec:5f2c',
@@ -534,6 +542,7 @@ export function seed(db: Database): void {
     .run();
   o.insert(schema.store).values(rows.store).run();
   o.insert(schema.listing).values(rows.listing).run();
+  o.insert(schema.listingTitle).values(rows.listingTitle).run();
   o.insert(schema.priceObservation).values(rows.observation).run();
   o.insert(schema.watch).values(rows.watch).run();
   o.insert(schema.feedCard).values(rows.feedCard).run();
