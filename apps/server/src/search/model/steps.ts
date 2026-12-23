@@ -428,18 +428,25 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
       ...(judgeEndpoint === null
         ? {}
         : {
+            // A read that fails costs its own listing's verdict; the failures are one log record.
             recall: ({ intent, listings }) => {
-              try {
-                return recalled(deps.db, intent, listings, versionsOf(judgeEndpoint)).map(
-                  ({ source, ...v }) => {
-                    notify(v, source);
-                    return v;
-                  },
-                );
-              } catch (error) {
-                log('verdicts_unread', { error: errorName(error) });
-                return [];
+              const versions = versionsOf(judgeEndpoint);
+              const errors: string[] = [];
+              const held = listings.flatMap((listing) => {
+                try {
+                  return recalled(deps.db, intent, [listing], versions);
+                } catch (error) {
+                  errors.push(errorName(error));
+                  return [];
+                }
+              });
+              if (errors.length > 0) {
+                log('verdicts_unread', { failed: errors.length, error: errors[0] ?? null });
               }
+              return held.map(({ source, ...v }) => {
+                notify(v, source);
+                return v;
+              });
             },
             judge: async (request) => {
               if (ended || search.cancelled.aborted) return null;
