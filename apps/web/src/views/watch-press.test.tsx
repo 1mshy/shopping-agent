@@ -79,6 +79,13 @@ beforeEach(() => {
     const body = init.body === undefined ? undefined : JSON.parse(init.body);
     asked.push({ method: init.method, path, body });
     if (init.method === 'PATCH') {
+      const refuse = (code: string, message: string) =>
+        Response.json({ error: { code, message } }, { status: 409 });
+      if (watch.status === 'archived') return refuse('archived', 'an archived watch cannot change');
+      const given = body.targetPrice?.currency;
+      if (given !== undefined && watch.currency !== null && given !== watch.currency) {
+        return refuse('currency_mismatch', `The server refused a target in ${given}.`);
+      }
       watch = { ...watch, rules: { ...watch.rules, ...body } };
       return Response.json({ watch: served() });
     }
@@ -292,7 +299,15 @@ describe('the rules form', () => {
       gone: null,
     } as unknown as WatchListingView;
     const page = await draw(
-      () => <Rules watch={watch} listings={[read]} marketCurrency="CAD" onSaved={() => {}} />,
+      () => (
+        <Rules
+          watch={watch}
+          listings={[read]}
+          marketCurrency="CAD"
+          onSaved={() => {}}
+          onStale={async () => true}
+        />
+      ),
       pass,
     );
     expect(page.text()).toContain('it is never compared.');
@@ -371,6 +386,253 @@ describe('the rules form', () => {
       await page.type('target', '');
       await page.submit();
       expect(watch.rules.targetPrice).toBeNull();
+    });
+  });
+
+  describe('of an amount typed before the watch took its currency (P2-V1-f2)', () => {
+    type Page = Awaited<ReturnType<typeof open>>;
+    const TYPED = 'You typed this amount in CAD, but this watch’s prices are in USD.';
+    const NOTHING = 'Nothing was saved: the target you typed is in CAD';
+    const IN_USD = 'This watch’s prices are in USD, so a target typed here is in USD.';
+    const NEVER = 'it is never compared.';
+    const label = (page: Page) => page.all('label').find((e) => e.props.htmlFor === 'target')?.text;
+    /** What stands in the live region the field is described by. */
+    const note = (page: Page) => {
+      const by = page.all('input').find((e) => e.props.id === 'target')?.props['aria-describedby'];
+      return page.all('div').find((e) => by !== undefined && e.props.id === by)?.text;
+    };
+    const stands = (page: Page) => [label(page), page.field('target')];
+    const sent = () => asked.filter((a) => a.method === 'PATCH').map((a) => a.body);
+    const usd = (amountMinor: number) => ({ amountMinor, currency: 'USD' as const });
+
+    /** A watch no price was read for, its target saved in CA$ or none, and a market of CA$. */
+    async function unread(targetPrice: WatchView['rules']['targetPrice'] = cad(6_000)) {
+      watch = { ...watch, currency: null, rules: { ...watch.rules, targetPrice } };
+      answers['/settings'] = { settings: [{ key: 'market.currency', value: 'CAD' }] };
+      state = { state: 'due' };
+      const page = await open();
+      expect(label(page)).toBe('Target price (CAD)');
+      return page;
+    }
+    /** "Check now", and what is typed before the page has read itself again, in US$ by then. */
+    async function readInUsdWhile(page: Page, act: () => Promise<unknown>) {
+      await page.press('Check now');
+      await act();
+      watch = { ...watch, currency: 'USD' };
+      await page.after(4_000);
+    }
+
+    it.each([
+      ['the saved target’s', cad(6_000)],
+      ['the market’s', null],
+    ])('keeps it in %s currency, says so, and is not saved', async (_name, targetPrice) => {
+      const page = await unread(targetPrice);
+      await readInUsdWhile(page, () => page.type('target', '45'));
+      expect(stands(page)).toEqual(['Target price (CAD)', '45']);
+      expect(note(page)).toContain(TYPED);
+      expect(page.text()).not.toContain(NOTHING);
+      await page.submit();
+      expect(page.text()).toContain(NOTHING);
+      expect(page.text()).not.toContain('Rules saved.');
+      expect(sent()).toEqual([]);
+      expect(watch.rules.targetPrice).toEqual(targetPrice);
+      // The way out it names: an empty field's next amount is one of the watch's currency.
+      await page.type('target', '');
+      expect(label(page)).toBe('Target price (USD)');
+      expect(note(page)).toBe(IN_USD);
+      expect(page.text()).not.toContain(NOTHING);
+      await page.type('target', '45');
+      expect(stands(page)).toEqual(['Target price (USD)', '45']);
+      await page.submit();
+      expect(sent()).toEqual([{ restock: false, dropBasisPoints: 500, targetPrice: usd(4_500) }]);
+    });
+
+    it('keeps it when the page is read again in the middle of typing', async () => {
+      const page = await unread();
+      await readInUsdWhile(page, () => page.type('target', '4'));
+      await page.type('target', '45');
+      expect(stands(page)).toEqual(['Target price (CAD)', '45']);
+      expect(note(page)).toContain(TYPED);
+      await page.submit();
+      expect(sent()).toEqual([]);
+    });
+
+    it('sends it when the watch took that very currency, or none yet', async () => {
+      const page = await unread();
+      await page.type('target', '45');
+      await page.submit();
+      expect(watch.rules.targetPrice).toEqual(cad(4_500));
+      await page.type('target', '40');
+      watch = { ...watch, currency: 'CAD' };
+      await page.press('Check now');
+      await page.after(4_000);
+      expect(stands(page)).toEqual(['Target price (CAD)', '40']);
+      expect(note(page)).toBe('');
+      await page.submit();
+      expect(watch.rules.targetPrice).toEqual(cad(4_000));
+    });
+
+    it('put back to the saved target, leaves the other rules to be saved', async () => {
+      const page = await unread();
+      await readInUsdWhile(page, async () => {
+        await page.type('target', '45');
+        await page.type('drop', '7');
+      });
+      await page.submit();
+      expect(sent()).toEqual([]);
+      await page.type('target', '60.00');
+      expect(label(page)).toBe('Target price (CAD)');
+      expect(note(page)).toContain(NEVER);
+      await page.submit();
+      expect(sent()).toEqual([{ restock: false, dropBasisPoints: 700 }]);
+      expect(watch.rules.targetPrice).toEqual(cad(6_000));
+    });
+
+    it.each(['55', '60'])('put back while %s in US$ is saved, stays in CA$', async (typed) => {
+      const page = await unread();
+      await readInUsdWhile(page, async () => {});
+      await page.type('target', typed);
+      expect(label(page)).toBe('Target price (USD)');
+      const letGo = slowly('PATCH');
+      await page.submit();
+      await page.type('target', '60.00');
+      expect(label(page)).toBe('Target price (CAD)');
+      letGo();
+      await page.after(0);
+      expect(watch.rules.targetPrice).toEqual(usd(Number(typed) * 100));
+      expect(stands(page)).toEqual(['Target price (CAD)', '60.00']);
+      expect(note(page)).toContain(TYPED);
+      await page.submit();
+      expect(sent()).toHaveLength(1);
+      expect(watch.rules.targetPrice).toEqual(usd(Number(typed) * 100));
+    });
+
+    it('before the first read is one of the saved target’s currency, not the market’s', async () => {
+      watch = { ...watch, currency: null, rules: { ...watch.rules, targetPrice: cad(6_000) } };
+      answers['/settings'] = { settings: [{ key: 'market.currency', value: 'USD' }] };
+      const page = await open();
+      await page.type('target', '55');
+      expect(label(page)).toBe('Target price (CAD)');
+      await page.submit();
+      expect(watch.rules.targetPrice).toEqual(cad(5_500));
+    });
+
+    it('is not said to be met by a price in the currency it was typed in', async () => {
+      const read = {
+        ...{ role: 'tracked', storeHost: 'shop.example.ca', trustTier: 'known', gone: null },
+        price: { effective: cad(4_000), sticker: null, observedAt: NEXT },
+        ...{ availability: 'in', otherCurrencyRead: null },
+      } as unknown as WatchListingView;
+      watch = { ...watch, currency: null };
+      const page = await draw(
+        () => (
+          <Rules
+            watch={watch}
+            listings={[read]}
+            marketCurrency="CAD"
+            onSaved={() => {}}
+            onStale={async () => true}
+          />
+        ),
+        pass,
+      );
+      await page.type('target', '45');
+      expect(page.text()).toContain('is already at or under this target');
+      watch = { ...watch, currency: 'USD' };
+      await page.type('drop', '6');
+      expect(note(page)).toContain(TYPED);
+      expect(page.text()).not.toContain('is already at or under this target');
+    });
+
+    it('tells a change of the label’s currency in a live region that is always there', async () => {
+      const page = await unread();
+      const region = () => {
+        const all = page.all('div');
+        const at = all.findIndex((e) => e.props.id === 'target-note');
+        return all[at + 1]?.props;
+      };
+      expect(note(page)).toBe('');
+      expect(region()).toMatchObject({ role: 'status', 'aria-live': 'polite' });
+      await readInUsdWhile(page, async () => {});
+      expect(note(page)).toContain('The saved target is in CAD');
+      expect(note(page)).toContain('prices are in USD');
+      await page.type('target', '5');
+      expect(note(page)).toBe(IN_USD);
+      expect(region()).toMatchObject({ role: 'status', 'aria-live': 'polite' });
+      await page.type('target', '60.00');
+      expect(note(page)).toContain('The saved target is in CAD');
+    });
+
+    it('tells it of an empty field too, and nothing where the currency is the expected one', async () => {
+      const page = await unread(null);
+      expect(note(page)).toBe('');
+      await readInUsdWhile(page, async () => {});
+      expect(label(page)).toBe('Target price (USD)');
+      expect(note(page)).toBe(IN_USD);
+      await page.type('target', '45');
+      await page.submit();
+      expect(stands(page)).toEqual(['Target price (USD)', '45.00']);
+      expect(note(page)).toBe('');
+    });
+
+    describe('when the server refuses it because the page is behind', () => {
+      it('shows the watch as it now is, and does not send it again', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        watch = { ...watch, currency: 'USD' };
+        const before = reads();
+        await page.submit();
+        expect(sent()).toHaveLength(1);
+        expect(reads()).toBe(before + 1);
+        expect(stands(page)).toEqual(['Target price (CAD)', '55']);
+        expect(note(page)).toContain(TYPED);
+        expect(page.text()).toContain(NOTHING);
+        expect(page.text()).not.toContain('The server refused');
+        await page.submit();
+        expect(sent()).toHaveLength(1);
+        await page.type('target', '');
+        expect(page.text()).not.toContain(NOTHING);
+        await page.type('target', '55');
+        await page.submit();
+        expect(watch.rules.targetPrice).toEqual(usd(5_500));
+        expect(page.text()).toContain('Rules saved.');
+      });
+
+      it('says what the server said when the page cannot be read', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        watch = { ...watch, currency: 'USD' };
+        const answering = globalThis.fetch;
+        vi.stubGlobal('fetch', async (url: string, init: { method: string }) =>
+          init.method === 'GET' ? Response.json({}, { status: 503 }) : answering(url, init),
+        );
+        await page.submit();
+        expect(page.text()).toContain('The server refused a target in CAD.');
+        expect(page.field('target')).toBe('55');
+      });
+
+      it('shows a watch archived meanwhile as archived, with what the server said', async () => {
+        const page = await unread();
+        await page.type('drop', '7');
+        watch = { ...watch, status: 'archived' };
+        await page.submit();
+        expect(page.text()).toContain('an archived watch cannot change');
+        const save = page.all('button').find((b) => b.text === 'Save');
+        expect(save?.props.disabled).toBe(true);
+      });
+
+      it('reads nothing again after another failure', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        const before = reads();
+        const answering = globalThis.fetch;
+        vi.stubGlobal('fetch', async (url: string, init: { method: string }) =>
+          init.method === 'PATCH' ? Response.json({}, { status: 503 }) : answering(url, init),
+        );
+        await page.submit();
+        expect(page.text()).toContain('HTTP 503');
+        expect(reads()).toBe(before);
+      });
     });
   });
 
