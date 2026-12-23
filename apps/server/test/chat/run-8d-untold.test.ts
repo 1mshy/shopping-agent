@@ -6,7 +6,7 @@ import { knownIds } from '../../src/chat/reply.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
 import { storedReads } from '../../src/chat/stored.ts';
 import { noteBytes, UNTOLD_MAX_BYTES, untoldBy } from '../../src/chat/untold.ts';
-import { urlOf } from './harness.ts';
+import { A, urlOf } from './harness.ts';
 import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
@@ -149,6 +149,63 @@ describe('in a conversation', () => {
       { listing_id: other, store: store(3) },
       { search_id: 1, headline: { store: store(0) } },
     ]);
+  });
+
+  /**
+   * The Sonex XM4 is looked for in the chat, then the XM5, which finds the same pages and calls them
+   * another model; only then does a reply name one of the first, and no tool of its run showed it.
+   */
+  async function namedAfterBoth(second: 'in the chat' | 'on the search page') {
+    const pages = (key: string, title: string) =>
+      [...'01234567'].map((s) => [urlOf(`shop-${s}-${key}`), { read: { title } }] as const);
+    const four = pages('a', 'Sonex XM4 headphones');
+    t.script('Sonex XM4', Object.fromEntries(four));
+    await t.ask(id, 'find the Sonex XM4', asks([search('Sonex XM4')]), says('Found.'));
+    const five = pages('b', 'Sonex XM5 headphones').slice(0, 3);
+    t.script('Sonex XM5', Object.fromEntries([...four, ...five]));
+    if (second === 'in the chat') {
+      await t.ask(id, 'and the Sonex XM5?', asks([search('Sonex XM5')]), says('Found.'));
+    } else {
+      const started = t.search.start({ input: 'Sonex XM5', profileId: A, origin: 'user' });
+      if (!started.ok) throw new Error(started.code);
+      await t.world.finish(started.searchRunId);
+    }
+    const listing = t.listing(urlOf('shop-3-a')).id;
+    const reply = `{store:${listing}} sells it: {listing:${listing}}.`;
+    const view = await t.ask(id, 'who else sells the XM4?', says(reply));
+    expect(wordsOf(view)).toBe('<store> sells it: <listing>.');
+    const pins = t.store.messages(A, id)?.flatMap((m) => (m.author === 'assistant' ? m.pins : []));
+    // Its pin is the newest search's, though the reply was about the first.
+    expect(pins?.at(-1)?.listings).toMatchObject([
+      { listingId: listing, judged: { searchId: 2, relation: 'other_model' } },
+    ]);
+    return { listing_id: listing, store: expect.stringContaining('"shop-3-a.example.ca"') };
+  }
+
+  it('of an offer pinned to a search made on the search page: nothing that search made of it', async () => {
+    const its = await namedAfterBoth('on the search page');
+    await filled('AB');
+    const { note, results } = await next();
+    expect(JSON.stringify(results)).not.toContain('other_model');
+    expect(listIn(note)).toEqual([its]);
+  });
+
+  it('of an offer pinned to a search of the chat that is in view: what that one made of it, with its id', async () => {
+    const its = await namedAfterBoth('in the chat');
+    await filled('AB');
+    const { note, results } = await next();
+    // Both searches are there, each with what it looked for, so the id says which one speaks.
+    expect(results.map((m) => JSON.parse(m.content)).slice(0, 2)).toMatchObject([
+      { search_id: 1, asked_for: '{asked:1}' },
+      { search_id: 2, asked_for: '{asked:2}' },
+    ]);
+    expect(listIn(note)).toEqual([{ ...its, by_search: 2, match: 'other_model' }]);
+    expect(note).not.toContain('named from');
+    // Once that search is no longer in view, nothing of what it made of the offer is.
+    await filled('CDEFG');
+    const later = await next();
+    expect(later.results.map((m) => JSON.parse(m.content).search_id)).not.toContain(2);
+    expect(listIn(later.note)).toEqual([its]);
   });
 
   it('of an offer whose title alone says that it is refurbished: that it does', async () => {
@@ -323,8 +380,11 @@ describe('the list', () => {
   const facts = (note: string | null) =>
     listIn(note ?? undefined).map(({ store: _, ...rest }) => rest);
 
-  it('says what of the page is out of the ordinary now, and what the search it was named from made of it', () => {
-    // Its newest search calls each an accessory: what counts is the one of the reply.
+  /** A record in which search 7 stands, whose first offer's shop it says. */
+  const SEVEN = { search_id: 7, headline: { listing_id: 70, store: 's' } };
+
+  it('says what of the page is out of the ordinary now, and what the search of its pin made of it', () => {
+    // Its newest search calls each an accessory: what counts is the pin of the reply.
     const own = (n: number) => ({
       ...listingOf(n, n === 1 ? { gone: true, condition: 'used' } : {}),
       found: { searchId: 9, row: row(n) },
@@ -332,40 +392,92 @@ describe('the list', () => {
     const replies = [
       ['{listing:1} {price:2}', pin(1, 'exact'), pin(2, 'other_model', 'outlier')],
       ['{listing:3} {listing:4}', pin(3, 'exact'), pin(4, null)],
+      ['{listing:5}', pin(5, 'exact', 'outlier')],
     ] as const;
-    expect(facts(listOf(replies, [], own as never).note)).toEqual([
-      { listing_id: 4 },
-      { listing_id: 3 },
+    const rest = [{ listing_id: 4 }, { listing_id: 3 }];
+    const gone = { listing_id: 1, condition: 'used', page_gone: true };
+    expect(facts(listOf(replies, [SEVEN], own as never).note)).toEqual([
+      { listing_id: 5, by_search: 7, set_apart_because: 'outlier' },
+      ...rest,
       {
         ...{ listing_id: 2, title_condition: 'refurbished' },
-        ...{ match: 'other_model', set_apart_because: 'outlier' },
+        ...{ by_search: 7, match: 'other_model', set_apart_because: 'outlier' },
       },
-      { listing_id: 1, condition: 'used', page_gone: true },
+      gone,
+    ]);
+    // Search 7 stands in nothing that is sent: what the title states is no search's judgement.
+    expect(facts(listOf(replies, [], own as never).note)).toEqual([
+      { listing_id: 5 },
+      ...rest,
+      { listing_id: 2, title_condition: 'refurbished' },
+      gone,
     ]);
   });
 
-  it('says nothing of a search\u2019s where the replies that name an offer rest on different ones', () => {
+  it('says nothing of a search\u2019s where the pins of the replies that name an offer differ', () => {
     const [exact, other] = [pin(2, 'exact'), pin(2, 'other_model')];
-    expect(
-      facts(
-        listOf([
-          ['{listing:2}', exact],
-          ['{store:2}', other],
-        ]).note,
-      ),
-    ).toEqual([{ listing_id: 2 }]);
+    const said = (...replies: Parameters<typeof listOf>[0]) => facts(listOf(replies, [SEVEN]).note);
+    expect(said(['{listing:2}', exact], ['{store:2}', other])).toEqual([{ listing_id: 2 }]);
     // Of one that names it, but was stored before there were pins, the same.
-    expect(facts(listOf([['{listing:2}', other], '{listing:2}']).note)).toEqual([
-      { listing_id: 2 },
+    expect(said(['{listing:2}', other], '{listing:2}')).toEqual([{ listing_id: 2 }]);
+    expect(said(['{listing:2}', other], ['{listing:2}', other])).toMatchObject([
+      { by_search: 7, match: 'other_model' },
     ]);
-    expect(
-      facts(
-        listOf([
-          ['{listing:2}', other],
-          ['{listing:2}', other],
-        ]).note,
-      ),
-    ).toMatchObject([{ match: 'other_model' }]);
+  });
+
+  it('states no match and no set-apart reason but with the id of a search in view whose row says it', () => {
+    let seed = 128;
+    const r = (n: number) => {
+      seed = (seed * 1_664_525 + 1_013_904_223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * n);
+    };
+    const never = { asked: () => false, counted: () => false };
+    /** What search `s` made of listing `n`: each search another thing. */
+    const made = (s: number, n: number) => ({
+      relation: ['exact', 'other_model', 'accessory_or_part'][(s + n) % 3] as string,
+      apart: (s * n) % 4 === 0 ? 'outlier' : null,
+    });
+    const seen = { stated: 0, withheld: 0 };
+    for (let i = 0; i < 400; i++) {
+      const replies = Array.from({ length: 1 + r(4) }, () => {
+        const [n, s] = [1 + r(6), 1 + r(5)];
+        const { relation, apart } = made(s, n);
+        const judged = { searchId: s, observationId: null, relation, apart, titleCondition: null };
+        const words = `{listing:${n}}${r(4) === 0 ? ` {headline:${1 + r(5)}}` : ''}`;
+        return [words, { ...pin(n, null), judged }] as never;
+      }) as Parameters<typeof listOf>[0];
+      const records = Array.from({ length: r(3) }, () => ({ ...SEVEN, search_id: 1 + r(5) }));
+      const { note, given } = listOf(replies, records);
+      const words = replies.map((reply) => String(reply[0]));
+      const view = knownIds(given, words, never).search;
+      for (const { listing_id: n, by_search: s, match, set_apart_because: apart } of listIn(
+        note ?? undefined,
+      )) {
+        if (n === undefined) continue;
+        if (match === undefined && apart === undefined) {
+          expect(s).toBeUndefined();
+          seen.withheld++;
+          continue;
+        }
+        expect(view).toContain(s);
+        const { relation, apart: why } = made(Number(s), n);
+        expect([match ?? 'exact', apart ?? null]).toEqual([relation, why]);
+        seen.stated++;
+      }
+    }
+    expect(Math.min(seen.stated, seen.withheld)).toBeGreaterThan(50);
+  });
+
+  it('claims of a judgement which search made it, by id, and not that the offer was named from it', () => {
+    const { note } = listOf([['{listing:2}', pin(2, 'other_model')]], [SEVEN]);
+    expect(note?.slice(0, note.indexOf(' [{'))).toBe(
+      'Note from code: these ids stand above, and no record says at which shop they are. ' +
+        'Beside one may stand what is out of the ordinary: condition, title_condition, page_gone, ' +
+        'match, set_apart_because. The last two are what the search whose id is given with them ' +
+        '(by_search or search_id) made of it; another search may have looked for another product.',
+    );
+    // The field that sentence names is the one that stands there.
+    expect(listIn(note ?? undefined)).toMatchObject([{ listing_id: 2, by_search: 7 }]);
   });
 
   it('says of a first offer what its own search made of it', () => {
