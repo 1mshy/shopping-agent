@@ -279,6 +279,8 @@ function failureOf(
   }
   if (fetch.kind === 'network_error') {
     if (fetch.code === TIMEOUT_CODE) return 'timed_out';
+    // No answer and no lack of one: asking threw, in this app (packages/sources platform/common.ts).
+    if (fetch.code === 'READER_GET_THREW') return 'reader_error';
     const answered = fetch.code.startsWith('HTTP_') || fetch.code === TOO_MANY_REDIRECTS;
     return answered ? 'http_error' : 'network_error';
   }

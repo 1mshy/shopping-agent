@@ -412,7 +412,8 @@ export const t = {
     /** Why a read failed, by its reason (packages/shared `STORE_READ_FAILURES`). */
     readFailed: {
       timed_out: 'failed: the store’s answer did not arrive in time',
-      network_error: 'failed: the connection broke before the store’s whole answer arrived',
+      network_error:
+        'failed: the store could not be reached, or the connection broke before its whole answer arrived',
       not_found: 'failed: the store says there is no such page',
       server_error: 'failed: the store answered with an error of its own',
       http_error: 'failed: the store answered, but not with the page',
