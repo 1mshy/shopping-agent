@@ -27,7 +27,7 @@ interface StoredRow {
   readonly host: string;
   readonly trustTier: string | null;
   readonly condition: string;
-  /** The class of condition word its title carries. */
+  /** The class of condition its title or an option says; `used` also for a grade in an option. */
   readonly titleCondition?: string | null;
   readonly relation: string;
   readonly decidedBy: string | null;

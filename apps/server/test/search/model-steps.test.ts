@@ -329,7 +329,7 @@ describe('the model steps, each through the harness and the ladder', () => {
       expect(end.cost.source === 'none' ? null : end.cost.amountNanos).toBe(run?.costNanos);
       expect(steps.map((x) => x.promptVersion)).toEqual([
         'search-interpret-2',
-        'search-judge-1',
+        'search-judge-2',
         'search-summary-1',
       ]);
       expect(steps.map((x) => x.role)).toEqual(['planner', 'judge', 'planner']);

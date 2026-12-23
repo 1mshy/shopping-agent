@@ -1,7 +1,7 @@
 // The reading rule of titleConditionOf, one block per clause (S§5.5 "Title signal"). The titles a
 // store would write are the corpus area evals/corpus/areas/title-condition.
 import { describe, expect, it } from 'vitest';
-import { TITLE_CONDITIONS, titleConditionOf } from '../../src/index.ts';
+import { statedConditionOf, TITLE_CONDITIONS, titleConditionOf } from '../../src/index.ts';
 import { TITLE_CONDITION_PHRASES } from '../../src/matching/vocabulary.ts';
 
 const NAME = 'Acme X100';
@@ -20,7 +20,7 @@ describe('titleConditionOf: the words (T1, T2)', () => {
         }
       }
     }
-    expect(n).toBe(3 * 69);
+    expect(n).toBe(3 * 70);
   });
 
   it('never reads new', () => {
@@ -233,6 +233,156 @@ describe('titleConditionOf: several classes (T6)', () => {
   });
 });
 
+describe('titleConditionOf: a word left out', () => {
+  it('CPO is no word, and written out it is read by "pre-owned"', () => {
+    for (const title of ['Acme X100 CPO', 'Acme X100 64GB CPO', 'Heavyweight Wool CPO']) {
+      expect(read(title), title).toBeNull();
+    }
+    expect(read('Acme X100 Certified Pre-Owned')).toBe('used');
+    expect(read('Certified Preowned Acme X100')).toBe('used');
+  });
+});
+
+describe('statedConditionOf: the options read of a listing', () => {
+  const option = (name: string, value: string) => statedConditionOf([NAME], { [name]: value });
+
+  it('reads a value as a title, whatever the option is called', () => {
+    expect(option('Version', 'Refurbished')).toBe('refurbished');
+    expect(option('Color', 'Black (Renewed)')).toBe('refurbished');
+    expect(option('Condition Level', 'Open-box')).toBe('open_box');
+    expect(option('Condition', 'Like New')).toBe('used');
+    expect(option('Condition', 'New - Open Box')).toBe('open_box');
+    expect(option('Color', 'Black')).toBeNull();
+  });
+
+  it('takes what is not new under a name that means condition for used', () => {
+    for (const name of [
+      ...['Condition', 'CONDITION:', 'Condition Level', 'Item Condition', 'product_condition'],
+      ...['Acme X100 (Condition)', 'Zustand', 'Zustandsstufe der Maschine', 'Produktzustand'],
+      ...['État', 'Etat du produit', 'État'],
+    ]) {
+      for (const value of [
+        'Good',
+        'Sehr gut',
+        'Hervorragender Zustand',
+        'Grade B',
+        'CPO',
+        'Comme neuf',
+        'Newish',
+        'Fair',
+      ]) {
+        expect(option(name, value), `${name}: ${value}`).toBe('used');
+      }
+    }
+  });
+
+  it('and gives nothing for a value there that says new, or that says nothing', () => {
+    for (const value of [
+      ...['New', 'Brand New', 'brand-new', 'New (sealed)', 'New other', 'Factory Sealed', 'Unused'],
+      ...[
+        'Never used',
+        'Neu',
+        'Neu & OVP',
+        'Neuware',
+        'Fabrikneu',
+        'Neuf',
+        '100% new',
+        '',
+        '-',
+        '1',
+      ],
+    ]) {
+      expect(option('Condition', value), value).toBeNull();
+    }
+  });
+
+  it.each([
+    ...['Neugerät', 'Neuartikel', 'Neuzustand', 'OVP', 'Original verpackt', 'Versiegelt', 'Nieuw'],
+    ...['À neuf', 'Produit neuf', 'Scellé', 'Not used', 'Unworn'],
+  ])('and "%s" says new', (value) => {
+    for (const name of ['Condition', 'Zustand', 'État'])
+      expect(option(name, value), name).toBeNull();
+  });
+
+  it.each(['(New)', '★ New', '1 - New', '[Neu]', '"Brand new"'])(
+    'new is read behind what is no letter: %s',
+    (value) => {
+      expect(option('Condition', value)).toBeNull();
+    },
+  );
+
+  it.each(['90% new', '9/10 New', '1 - Good', '★ Like New', '(Fair)'])(
+    'and behind it what is not new is not: %s',
+    (value) => {
+      expect(option('Condition', value)).toBe('used');
+    },
+  );
+
+  it.each(['N/A', 'None', 'Any', 'Default', 'Not specified', 'keine Angabe', '- none -'])(
+    '"%s" says nothing',
+    (value) => {
+      expect(option('Condition', value)).toBeNull();
+    },
+  );
+
+  // Known over-readings (S§5.5): any other value there counts as used, whatever it means.
+  it.each(['Original', 'Retail box', 'OEM', 'See description', 'Not refurbished', 'Any grade'])(
+    '"%s" counts as used',
+    (value) => {
+      expect(option('Condition', value)).toBe('used');
+    },
+  );
+
+  // Known misses (S§5.5): what begins with new is new, whatever follows but a class word.
+  it.each([
+    'New (other)',
+    'New with defects',
+    'Unused, damaged box',
+    'Neu, OVP beschädigt',
+    'OVP geöffnet',
+  ])('"%s" gives nothing', (value) => {
+    expect(option('Condition', value)).toBeNull();
+  });
+
+  it('reads a hyphen in a name as a space, and one with spaces around it as a dash', () => {
+    for (const name of ['Item-Condition', 'Condition-Level', 'Acme X100 - Condition']) {
+      expect(option(name, 'Good'), name).toBe('used');
+    }
+    expect(option('Skin-Condition', 'Good')).toBeNull();
+  });
+
+  it('takes no display or sensor of a state for a condition', () => {
+    expect(option('Zustandsanzeige', 'LED')).toBeNull();
+    expect(option('Zustandsüberwachung', 'Bluetooth')).toBeNull();
+    expect(option('Zustandsbeschreibung', 'Gebrauchsspuren')).toBe('used');
+  });
+
+  it('takes no other name for a condition’s', () => {
+    for (const name of [
+      ...[
+        'Skin Condition',
+        'Hair Condition',
+        'Conditioner',
+        'Air Conditioning',
+        'Quality',
+        'Grade',
+      ],
+      ...['Statut', 'Edition', 'Zustandekommen', 'Size', 'Precondition'],
+    ]) {
+      expect(option(name, 'Good'), name).toBeNull();
+    }
+  });
+
+  it('takes titles and options together, the first class of the order, a grade last', () => {
+    expect(statedConditionOf([], {})).toBeNull();
+    expect(statedConditionOf([NAME, 'Acme open box'], { Version: 'Refurbished' })).toBe(
+      'refurbished',
+    );
+    expect(statedConditionOf(['Acme Refurbished'], { Color: 'Used Look' })).toBe('used');
+    expect(statedConditionOf(['[Generalüberholt] Acme'], { Zustand: 'Gut' })).toBe('refurbished');
+  });
+});
+
 describe('titleConditionOf: cost', () => {
   it('reads a 1 MB title in linear time, whatever fills it', () => {
     const MB = 1_000_000;
@@ -264,6 +414,8 @@ describe('titleConditionOf: cost', () => {
       'scratch ',
       'spares or ',
       'İ',
+      '(',
+      ' - ',
     ]) {
       const title = `${fill(s)}; refurbished`;
       const t0 = Date.now();

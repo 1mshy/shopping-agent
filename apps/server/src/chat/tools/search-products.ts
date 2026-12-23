@@ -117,7 +117,7 @@ export function shownRow(row: ResultRow, listing: StoredListing | undefined) {
     title: quotedText('title', listing?.title ?? null),
     price: shownPrice(row.price),
     condition: row.condition,
-    // The class of condition word in a title of it, beside what its page states.
+    // The class of condition word in a title or an option of it, beside what its page states.
     title_condition: row.titleCondition ?? null,
     availability: row.availability ?? 'unknown',
     trust: row.trustTier,

@@ -721,12 +721,13 @@ export const t = {
     relationUnknown: 'placed in a way this screen cannot name',
     otherRead: (search: number) => `Search #${search} did not judge the read shown here.`,
     titleClass: {
-      for_parts: 'its title says it is for parts or repair',
-      used: 'its title says it is used',
-      refurbished: 'its title says it is refurbished',
-      open_box: 'its title says it is open box',
+      for_parts: 'its title or an option says it is for parts or repair',
+      used: 'its title or an option says it is used',
+      refurbished: 'its title or an option says it is refurbished',
+      open_box: 'its title or an option says it is open box',
     } as Record<string, string>,
-    titleClassUnknown: 'its title says something about its condition that this screen cannot name',
+    titleClassUnknown:
+      'its title or an option says something about its condition that this screen cannot name',
     apart: {
       invalid_listing: 'shown apart, because something the listing states is not valid',
       blocked_store: 'shown apart, because the store is blocked',

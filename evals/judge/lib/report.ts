@@ -75,7 +75,15 @@ export function repliesBySize(records: readonly BatchRecord[]): ReplyLine[] {
   });
 }
 
+/** The judge prompts a run's records were made under, for whoever reads two reports side by side. */
+export function promptText(records: readonly BatchRecord[]): string {
+  const versions = [...new Set(records.flatMap((r) => r.promptVersions))].sort();
+  return `Judge prompt: ${versions.length === 0 ? 'none recorded' : versions.join(', ')}`;
+}
+
 export interface Report {
+  /** `promptText` of the records. */
+  readonly prompt: string;
   readonly batches: { readonly planned: number; readonly recorded: number };
   readonly failedBatches: number;
   readonly partialBatches: number;
@@ -170,6 +178,7 @@ export function buildReport(
     };
   };
   return {
+    prompt: promptText(records),
     batches: { planned: planned.length, recorded: last.length },
     failedBatches: last.filter((r) => r.status === 'failed').length,
     partialBatches: last.filter((r) => r.status === 'partial').length,
@@ -368,7 +377,9 @@ export function reportText(r: Report): string {
         ]),
   ];
   if (r.figures === null) {
-    return [head, ...again, 'Trial 1 is not whole: no figure is read.', ...run, ''].join('\n');
+    return [head, r.prompt, ...again, 'Trial 1 is not whole: no figure is read.', ...run, ''].join(
+      '\n',
+    );
   }
   const { batched, alone, b, decisions, live } = r.figures;
   const reading = (name: string, x: BScore['veto']) => [
@@ -377,6 +388,7 @@ export function reportText(r: Report): string {
   ];
   const out = [
     head,
+    r.prompt,
     ...again,
     'Limits are exact two-sided 95% (Clopper-Pearson), as if rows were independent. Dev rows and model labels: a decision aid, not a gate figure.',
     '',

@@ -63,9 +63,8 @@ import {
   type SearchResult,
   type Storefront,
   startCoverage,
-  TITLE_CONDITIONS,
+  statedConditionOf,
   type TitleCondition,
-  titleConditionOf,
 } from '@agentic-dasher/core';
 import type { Database } from '@agentic-dasher/db';
 import {
@@ -238,15 +237,13 @@ interface HostState {
 }
 
 /**
- * What the titles say of the condition, beside what the page states: the one this run read and the
- * stored one (what a screen shows, and no read refreshes it) each can give a class, and of two the
- * first in `TITLE_CONDITIONS` counts. An address standing in for a title is none.
+ * What the titles and the options say of the condition, beside what the page states: the title this
+ * run read, the stored one (what a screen shows, and no read refreshes it) and the options of the
+ * variant this run read each can give a class. An address standing in for a title is none.
  */
-function titleSignal(read: string | null, stored: string, url: string): TitleCondition | null {
-  const classes = [read, stored].map((t) =>
-    t === null || t.trim() === url ? null : titleConditionOf(t),
-  );
-  return TITLE_CONDITIONS.find((c) => classes.includes(c)) ?? null;
+function titleSignal(page: PageFacts, stored: string, url: string): TitleCondition | null {
+  const titles = [page.title ?? '', stored].filter((t) => t.trim() !== url);
+  return statedConditionOf(titles, page.variant);
 }
 
 /** What one request of a read was answered, when, and what closed the host if that refused it. */
@@ -1262,7 +1259,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         link: e.link,
         channel: 'retail',
         condition: s.condition,
-        titleCondition: titleSignal(e.page.title, s.title, e.link),
+        titleCondition: titleSignal(e.page, s.title, e.link),
         trustTier: s.trustTier,
         verdict: verdicts.get(s.listingId) ?? null,
         // For the outlier rule: a model's doubt of an `exact` still contradicts a price (S§5.5).
