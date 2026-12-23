@@ -4,7 +4,7 @@
 // - The person's message is stored before anything else happens (S§2.9), and every run ends by
 //   storing one assistant message: the model's reply once it passes the check (reply.ts), else a
 //   fixed sentence (sentences.ts). A reply that does not pass is written once more, told by which
-//   rule (repair.ts). The caller is answered at once and waits for none of it.
+//   rules (repair.ts). The caller is answered at once and waits for none of it.
 // - One run at a time per profile, held in this process. No client cancels one by leaving.
 // - Scope comes from code: the profile, its market, the person's own messages, the clock, the
 //   run's signal and its counts. What the run started and proposed is noted as the search service
@@ -39,10 +39,10 @@ import { affordableTranscript, type ChatCall } from './first-call.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
 import { sendBackWords } from './repair.ts';
-import { knownIds, partsOf, type ReplyFault, replyFault, storable } from './reply.ts';
+import { knownIds, partsOf, type ReplyFault, replyFault, replyFaults, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
-import { askedOf, countsOf, searchHandles } from './slots.ts';
+import { askedOf, countsOf, fillUnnamed, searchHandles } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
@@ -361,14 +361,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
     /** Whether the search is one this conversation started, which `get_listing` need not name. */
     const isOurs = (id: number) => before.includes(id) || run.refs.searchRunIds.includes(id);
-    const faultOf = (text: string, results: readonly ToolCallRecord[]) =>
-      replyFault(
-        text,
-        knownIds([...kept, ...results], earlier, {
-          asked: (id) => isOurs(id) && askedOf(search.get(id), userMessages) !== null,
-          counted: (id) => isOurs(id) && countsOf(search.get(id)) !== null,
-        }),
-      );
+    const knownBy = (results: readonly ToolCallRecord[]) =>
+      knownIds([...kept, ...results], earlier, {
+        asked: (id) => isOurs(id) && askedOf(search.get(id), userMessages) !== null,
+        counted: (id) => isOurs(id) && countsOf(search.get(id)) !== null,
+      });
     let sent = false;
     let heard = false;
     let stop = null as CodeStop | null;
@@ -393,8 +390,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
       ...call,
       messages: given,
       sendBack(written, results) {
-        const fault = faultOf(storable(textOf(written.content)), results);
-        return fault === null ? null : sendBackWords(fault);
+        const text = storable(textOf(written.content));
+        const known = knownBy(results);
+        if (replyFault(text, known) === null) return null;
+        return sendBackWords({ ...replyFaults(text, known), asked: [...known.asked] });
       },
       signal: cancel.signal,
       onEvent,
@@ -402,13 +401,17 @@ export function createChatRuns(deps: ChatRunsDeps) {
     if (stop !== null) note(run, 'stopped', CODE_STOPS[stop].stopped);
     if (outcome.kind === 'refusal') return ended('refused');
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
+    const known = knownBy(toolCalls);
+    // No other writing follows. A search of this conversation that a tool gave the id of, and whose name
+    // may not be shown, gets fixed words in the place of its name.
+    const unnamed = (id: number) => isOurs(id) && known.search.has(id) && !known.asked.has(id);
     // Checked as it is stored: storing takes characters out, which may be what hid a number.
-    const reply = storable(textOf(outcome.reply.content));
+    const reply = storable(fillUnnamed(storable(textOf(outcome.reply.content)), unnamed));
     if (showsNothing(reply)) {
       noteLeftOut(run, 'nothing_visible');
       return ended('no_answer');
     }
-    const fault = faultOf(reply, toolCalls);
+    const fault = replyFault(reply, known);
     if (fault === null) {
       const pins = messages.map((m) => (m.author === 'assistant' ? m.pins : null));
       const seen = shownTo(shown, toolCalls);

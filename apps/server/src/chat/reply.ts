@@ -65,23 +65,32 @@ const PLACEHOLDER = new RegExp(`\\{(${CHAT_REFERENCE_KINDS.join('|')}):([1-9][0-
 /** Numbers of any script, and the emoji that picture one and are no `\p{N}`. */
 const NUMBER = /[\p{N}\u{1F51E}\u{1F51F}\u{1F4AF}]/u;
 const CURRENCY_OR_PERCENT = /[\p{Sc}%٪؉؊‰‱]/u;
-/**
- * The summary step's list less "one", "once" and "single", with the plurals that are amounts; as a
- * word of letters, so that an underscore beside it (`_nine_`) hides nothing.
- */
-const NUMBER_WORD =
-  /(?<!\p{L})(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|(?:hundred|thousand|million|billion|dozen)s?|half|double|twice|thrice)(?!\p{L})/iu;
+/** The summary step's list less "one", "once" and "single", with the plurals that are amounts. */
+export const NUMBER_WORDS: readonly string[] = [
+  ...['zero', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven'],
+  ...['twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'],
+  ...['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'],
+  ...['hundred', 'thousand', 'million', 'billion', 'dozen'].flatMap((w) => [w, `${w}s`]),
+  ...['half', 'double', 'twice', 'thrice'],
+];
+/** One of these as a word of letters, so that an underscore beside it (`_nine_`) hides nothing. */
+const asWord = (words: readonly string[]) =>
+  new RegExp(`(?<!\\p{L})(?:${words.join('|')})(?!\\p{L})`, 'iu');
+const NUMBER_WORD = asWord(NUMBER_WORDS);
+const EACH_NUMBER_WORD = NUMBER_WORDS.map((word) => ({ word, is: asWord([word]) }));
 
 /**
  * What shows nothing by itself or only marks the letter before it; line breaks and tabs stay. The
  * blank Braille cell is named: to Unicode it is a symbol like the cells that show dots.
  */
 const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}\u2800]|(?![\n\t])\p{Cc}/gu;
+/** Text as written, less its unseen characters and loose marks: folding first would join a mark to its letter. */
+export const unmarked = (words: string) => words.replace(UNSEEN, '');
 /**
  * As a person reads it: unseen characters and loose marks gone, compatibility forms undone (㏠,
  * ｎｉｎｅ). An accented letter stays one: "tên", a name in Vietnamese, is not "ten".
  */
-const bare = (words: string) => words.replace(UNSEEN, '').normalize('NFKC');
+const bare = (words: string) => unmarked(words).normalize('NFKC');
 /** Text without its unseen characters, its marks kept: in Thai or Khmer they tell words apart. */
 export const seen = (words: string) =>
   words.replace(UNSEEN, (c) => (/^(?!\p{Default_Ignorable_Code_Point})\p{M}$/u.test(c) ? c : ''));
@@ -155,6 +164,14 @@ const LISTED_AFTER = new RegExp(
 /** Those words with white space between them and the figure. */
 const LISTED_APART = new RegExp(`^(?:${SCALE}|${CURRENCY}|${MINUS}|배)+\\p{M}*$`, 'u');
 /**
+ * A word as it is, and its letters up to its first mark on the side of the number: "k" of "k/" and of
+ * "/k", "CAD" of "CAD/unit". A mark takes no word off a list.
+ */
+function besideNumber(word: string, side: 'before' | 'after'): string[] {
+  const letters = word.match(/[\p{L}\p{M}]+/gu) ?? [];
+  return [word, letters.at(side === 'before' ? -1 : 0) ?? ''];
+}
+/**
  * Whether a word with white space between it and a number changes that number: it is one of the lists
  * above, or has a sign on the side of the number ("kettle- 900"). For the name of a search (slots.ts),
  * where the number is the person's and the word beside it the model's.
@@ -162,9 +179,9 @@ const LISTED_APART = new RegExp(`^(?:${SCALE}|${CURRENCY}|${MINUS}|배)+\\p{M}*$
 export function changesNumber(word: string, side: 'before' | 'after'): boolean {
   const edge = [...bare(word)].at(side === 'before' ? -1 : 0) ?? '';
   if (SCALES.test(edge) && !/\p{L}/u.test(edge)) return true;
-  return [bare(word), marked(word)].some(
-    (w) => LISTED_APART.test(w) || (side === 'after' && LISTED_AFTER.test(` ${w}`)),
-  );
+  return [bare(word), marked(word)]
+    .flatMap((w) => besideNumber(w, side))
+    .some((w) => LISTED_APART.test(w) || (side === 'after' && LISTED_AFTER.test(` ${w}`)));
 }
 /**
  * Words in Latin letters that scale a number they stand beside, sign it or make it money, for the name
@@ -186,11 +203,13 @@ const NAME_AFTER = /^(?:AWG|ETB|KGS|PEN)$/;
 /** Whether a word, its case kept, changes the bare number beside it: one of that list, or a currency's code. */
 export function changesBareNumber(word: string, side: 'before' | 'after'): boolean {
   const before = side === 'before';
-  if (before ? LATIN_BEFORE.test(word) : LATIN_AFTER.test(word) || LATIN_AFTER_ANY_CASE.test(word))
-    return true;
-  const code = word.toUpperCase();
-  if (!CODES.has(code) || (before ? NAME_BEFORE : NAME_AFTER).test(code)) return false;
-  return word === code || !CODE_AND_WORD.test(code);
+  return besideNumber(word, side).some((w) => {
+    if (before ? LATIN_BEFORE.test(w) : LATIN_AFTER.test(w) || LATIN_AFTER_ANY_CASE.test(w))
+      return true;
+    const code = w.toUpperCase();
+    if (!CODES.has(code) || (before ? NAME_BEFORE : NAME_AFTER).test(code)) return false;
+    return w === code || !CODE_AND_WORD.test(code);
+  });
 }
 /** A mark at the start of the words would be drawn on the figure's last digit. */
 const MARK_FIRST = /^\p{M}/u;
@@ -255,6 +274,49 @@ export function replyFault(text: string, known: KnownIds): ReplyFault | null {
   const joined = parts.map((part) => ('text' in part ? part.text : '')).join('');
   return NUMBER_WORD.test(bare(joined)) ? 'number_word' : null;
 }
+
+/** All that is wrong with a reply, for the one repair (repair.ts). */
+export interface ReplyFaults {
+  /** In the order of `REPLY_FAULTS`; empty exactly where `replyFault` is null, which is one of them. */
+  readonly faults: readonly ReplyFault[];
+  /**
+   * The words of `NUMBER_WORDS` in it, as they stand in that list and never as the reply wrote them.
+   * What reads as a short one and, folded, as a longer one is both ("four\u24E3een").
+   */
+  readonly numberWords: readonly string[];
+}
+
+/** The check once more, which does not stop at the first fault. It decides nothing: `replyFault` does. */
+export function replyFaults(text: string, known: KnownIds): ReplyFaults {
+  const parts = partsOf(text);
+  const words = parts.flatMap((part) => ('text' in part ? [part.text] : []));
+  const refs = parts.flatMap((part, i) => ('ref' in part ? [{ ...part, i }] : []));
+  // A line break is no letter and no mark: it keeps the parts from making one word.
+  const all = [...words.flatMap((w) => [w, bare(w)]), bare(words.join(''))].join('\n');
+  const numberWords = EACH_NUMBER_WORD.flatMap(({ word, is }) => (is.test(all) ? [word] : []));
+  const found: Record<ReplyFault, boolean> = {
+    brace: words.some((w) => /[{}]/.test(w)),
+    number: NUMBER.test(all),
+    currency_or_percent: CURRENCY_OR_PERCENT.test(all),
+    number_word: numberWords.length > 0,
+    price_touched: refs.some(
+      ({ ref, i }) => SHOWS_FIGURE.has(ref) && touched(parts[i - 1], parts[i + 1]),
+    ),
+    unknown_id: refs.some(({ ref, id }) => !known[ID_OF[ref]].has(id)),
+    too_many_references: refs.length > MAX_REFERENCES,
+  };
+  return { faults: REPLY_FAULTS.filter((fault) => found[fault]), numberWords };
+}
+
+/** The text with these words in the place of each placeholder they are given for, the rest as written. */
+export const replacing = (
+  text: string,
+  words: (ref: ChatReferenceKind, id: number) => string | null,
+): string =>
+  text.replace(
+    PLACEHOLDER,
+    (whole, ref: string, id: string) => words(ref as ChatReferenceKind, Number(id)) ?? whole,
+  );
 
 type IdKind = Exclude<keyof KnownIds, 'asked' | 'counted'>;
 /** What the tools' results and earlier replies give ids of; the rest follows from the searches. */

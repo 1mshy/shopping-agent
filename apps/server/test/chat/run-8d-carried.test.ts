@@ -23,7 +23,7 @@ import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
 const NOTE =
-  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: for now, call list_watches or get_listing.';
+  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: call list_watches; only a search reads a page.';
 const CUT = 'there are more: do not call these all';
 /** A figure a watch had: that there was one, and not which. */
 const LEFT = 'set, left out here';
@@ -212,7 +212,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
         },
       },
     ]);
-    expect([held.status, first.availability, own.watches[0].availability]).toEqual([
+    expect([held.status, first.availability, own.watches[0].availability_when_read]).toEqual([
       ...['active', 'in', 'in'],
     ]);
     expect(undated(2)).toEqual([]);
@@ -316,7 +316,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
       /active|paused/,
     );
     expect(JSON.stringify(t.requests[2]?.system)).toContain(
-      'For a watch or stock now, call a tool again.',
+      'Watches now: list_watches. Only a search reads pages.',
     );
     // Asked again the tool says what is so, and the turn after that is given both as of then.
     expect(t.results(3)[0].watches[0].status).toBe('paused');
@@ -356,8 +356,8 @@ describe('a later turn is given the calls of the earlier ones', () => {
       ...([id, 'an Acme ZX100?'] as const),
       ...[asks([search('Acme ZX100')]), asks([['get_listing', { listing_id: 1 }]]), says('There.')],
     );
-    const stock = /"availability":"(?:in|out|unknown)"/;
-    expect(JSON.stringify(t.results(2))).toMatch(stock);
+    const stock = /"availability(?:_when_read)?":"(?:in|out|unknown)"/;
+    for (const result of t.results(2)) expect(JSON.stringify(result)).toMatch(stock);
     await t.ask(id, 'is it still in stock?', says('Ok.'));
     const results = carried(3).map((c) => JSON.stringify(c.result));
     expect(results).toHaveLength(2);
@@ -365,6 +365,34 @@ describe('a later turn is given the calls of the earlier ones', () => {
       expect(one).toContain('"availability_then":"in"');
       expect(one).not.toMatch(stock);
     }
+  });
+
+  it('a listing as an older build stored it, whose fields had the names of what is so now', async () => {
+    const listing = await t.found({ sticker: 98_765 });
+    await priced(listing);
+    await t.ask(id, 'that one?', asks([['get_listing', { listing_id: listing }]]), says('That.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    const now = carried(2)[0]?.result;
+    expect(now).toMatchObject({
+      ...{ page_gone_then: false, last_search: { availability_then: 'in' } },
+      watches: [{ availability_then: 'in' }],
+    });
+    // Stored before P2-8d-f2: kept for 14 days.
+    const step = schema.runStep;
+    const where = eq(step.toolName, 'get_listing');
+    const payload = t.db.orm.select().from(step).where(where).get()?.payload as { content: string };
+    const { no_page_was_read: _, ...fields } = JSON.parse(payload.content);
+    const content = JSON.stringify({ as_of: '2026-12-01T00:00:00.000Z', ...fields })
+      .replaceAll('availability_when_read', 'availability')
+      .replaceAll('page_gone_when_last_read', 'page_gone');
+    expect(content).toContain('"page_gone":false');
+    t.db.orm
+      .update(step)
+      .set({ payload: { ...payload, content } as never })
+      .where(where)
+      .run();
+    await t.ask(id, 'and?', says('Ok.'));
+    expect(carried(3)[0]?.result).toEqual(now);
   });
 
   it('a search that was cut: what it had, and that it is partial', async () => {

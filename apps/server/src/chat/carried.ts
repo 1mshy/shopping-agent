@@ -62,6 +62,18 @@ const pickThen = (from: Fields, names: readonly string[]): Fields =>
     Object.entries(pick(from, names)).map(([n, v]) => [CHANGES.has(n) ? `${n}_then` : n, v]),
   );
 
+/**
+ * A part of what `get_listing` gave, by the names the other tools have for the same: since P2-8d-f2 its
+ * own say that they are of when a page was read. A result stored before that has these already.
+ */
+function plain({ availability_when_read: stock, page_gone_when_last_read: gone, ...rest }: Fields) {
+  return {
+    ...rest,
+    ...(stock === undefined ? {} : { availability: stock }),
+    ...(gone === undefined ? {} : { page_gone: gone }),
+  } as Fields;
+}
+
 const ROW = [
   ...['listing_id', 'store', 'title', 'condition', 'title_condition', 'availability', 'trust'],
   ...['match', 'match_decided_by', 'section', 'set_apart_because'],
@@ -148,13 +160,14 @@ export const SHORT: Readonly<
       stub: all === 0 ? { watches_then: 'none' } : STUB,
     };
   },
-  get_listing(result) {
+  get_listing(given) {
+    const result = plain(given);
     const rows = listOf(result.watches).map((w) =>
-      pickThen(w, ['watch_id', 'role', 'availability']),
+      pickThen(plain(w), ['watch_id', 'role', 'availability']),
     );
     const all = rows.length + (Number(result.watches_left_out) || 0);
-    const { last_search: found } = result;
-    const { condition, ...other } = unusual(isFields(found) ? found : {});
+    const found = isFields(result.last_search) ? plain(result.last_search) : null;
+    const { condition, ...other } = unusual(found ?? {});
     const made = {
       ...(condition === undefined || condition === result.condition ? {} : { condition }),
       ...other,
@@ -164,7 +177,7 @@ export const SHORT: Readonly<
       with: (kept) => ({
         ...pickThen(result, ['listing_id', 'store', 'title', 'condition', 'trust', 'page_gone']),
         // The listing is named above; what is kept is what that search made of it.
-        last_search: isFields(found)
+        last_search: found
           ? pickThen(found, [
               'search_id',
               'group',
@@ -182,7 +195,7 @@ export const SHORT: Readonly<
         // Which search made that of it: its newest one may have looked for another product.
         ...(Object.keys(made).length === 0
           ? {}
-          : { last_search: { ...pick(found as Fields, ['search_id']), ...made } }),
+          : { last_search: { ...pick(found ?? {}, ['search_id']), ...made } }),
       },
     };
   },

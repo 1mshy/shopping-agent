@@ -104,13 +104,51 @@ describe('get_listing', () => {
       store: '<data name="store">"shop.example.ca"</data>',
       title: '<data name="title">"Widget Pro"</data>',
       currency: 'CAD',
-      page_gone: false,
-      last_search: { search_id: 2, price: { amount_minor: 9_000, currency: 'CAD' } },
+      page_gone_when_last_read: false,
+      last_search: {
+        search_id: 2,
+        availability_when_read: 'in',
+        price: { amount_minor: 9_000, currency: 'CAD' },
+      },
       watches: [
-        { watch_id: watch, role: 'tracked', price: { amount_minor: null, currency: 'unknown' } },
+        {
+          ...{ watch_id: watch, role: 'tracked', availability_when_read: expect.any(String) },
+          price: { amount_minor: null, currency: 'unknown' },
+        },
       ],
       watches_left_out: 0,
     });
+  });
+
+  it('says that no page was read for it, and gives nothing the name of what is so now', async () => {
+    // Live, P2-8d-f1: "I checked the listing again, and the shop's page still lists it as new".
+    const id = await chat.found();
+    const watch = chat.watches.create(A, { input: urlOf('shop') }).watch.id;
+    await chat.watches.runLookup(watch);
+    await chat.world.advance(6 * 3_600_000);
+    const { json } = await get(id);
+    expect(Object.keys(json)[0]).toBe('no_page_was_read');
+    expect(json.no_page_was_read).toBe(
+      'This call read no page: what it says of the page is as of the last read of it. Of the tools only search_products reads a page.',
+    );
+    const keys: string[] = [];
+    JSON.stringify(json, (key, value) => {
+      keys.push(key);
+      return value;
+    });
+    expect(keys.filter((k) => /^(?:as_of|availability|page_gone|now)$/.test(k))).toEqual([]);
+    // The hour of the call stands nowhere; those of the reads do.
+    expect(JSON.stringify(json)).not.toContain(chat.world.clock.iso.slice(0, 13));
+    expect(json.last_search.price_read_at).toMatch(/^\d{4}-/);
+    const { description } = [...chat.tools().values()][1]?.definition ?? {};
+    expect(description).toContain('It reads no page');
+    expect(description).toContain('only search_products does');
+  });
+
+  it('says of a page that was gone when it was last read that it was', async () => {
+    const id = await chat.found();
+    chat.db.orm.update(schema.listing).set({ goneAt: chat.world.clock.iso }).run();
+    expect((await get(id)).json.page_gone_when_last_read).toBe(true);
   });
 
   it('shows at most five of the watches that follow it, and counts the rest', async () => {
