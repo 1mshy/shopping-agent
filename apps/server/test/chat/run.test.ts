@@ -128,6 +128,7 @@ describe('an answered message', () => {
           price: { amountMinor: 9_000, currency: 'CAD' },
           readAt: expect.stringMatching(/Z$/),
           ...{ condition: 'new', titleCondition: null, apart: null, gone: false },
+          ...{ relation: 'exact', availability: 'in' },
         },
         noneBecause: null,
       },

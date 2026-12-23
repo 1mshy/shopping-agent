@@ -2,8 +2,8 @@
 // placeholders, `{price:57}`; code fills those from stored rows each time the reply is read
 // (segments.ts). Between them no figure stands: a number character, a currency or percent sign, a
 // brace that is no placeholder, or an English number word refuses the whole reply, and so does an
-// id this conversation's tools never showed, or a letter or sign against a price. So every digit a
-// person sees in a reply comes from a stored row or from code. What is checked is what is stored:
+// id this conversation's tools never showed, or a letter or sign against a figure that would change
+// it. So every digit a person sees in a reply comes from a stored row or from code. What is checked is what is stored:
 // the caller passes a reply through `storable` first.
 //
 // What this cannot see: a number in the words of another language, an English one the list does not
@@ -68,14 +68,46 @@ const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}]|(?![\n\t])\p{Cc}/g
  * ｎｉｎｅ). An accented letter stays one: "tên", a name in Vietnamese, is not "ten".
  */
 const bare = (words: string) => words.replace(UNSEEN, '').normalize('NFKC');
+/** The same with the marks kept: in Thai or Khmer they are vowels, and tell one word from another. */
+const marked = (words: string) =>
+  words
+    .replace(UNSEEN, (c) => (/^(?!\p{Default_Ignorable_Code_Point})\p{M}$/u.test(c) ? c : ''))
+    .normalize('NFKC');
+
+/** The placeholders that show a figure. */
+const SHOWS_FIGURE: ReadonlySet<ChatReferenceKind> = new Set(['price', 'headline']);
 /**
- * What would scale or sign a price it stands against: a letter, a mathematical sign, a hyphen or a
+ * What would scale or sign a figure it stands against: a letter, a mathematical sign, a hyphen or a
  * dash that reads as a minus. An em dash is punctuation.
  */
-const SCALES = '(?!\u2014)[\\p{L}\\p{Sm}\\p{Pd}]';
-const BEFORE_PRICE = new RegExp(`${SCALES}$`, 'u');
-const AFTER_PRICE = new RegExp(`^${SCALES}`, 'u');
-/** A mark at the start of the words would be drawn on the price's last digit. */
+const SCALES = /^(?!\u2014)[\p{L}\p{Sm}\p{Pd}]$/u;
+/** Letters of the scripts written without spaces between words, where a word must touch a figure. */
+const UNSPACED =
+  /^(?=\p{L})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]$/u;
+/**
+ * The words of those scripts that may still not touch one: they scale it (ten, hundred, thousand and
+ * up, times) or name a currency. A closed list, kept short, and only a list: it knows no digit (九),
+ * no fraction, percentage or discount (半, 折, 割, 成), no coin (分, 角, 毛), no unit (キロ), and no
+ * currency but these. It goes by letters, so it also refuses an honest word that begins or ends with
+ * one: "{price:57}十分划算", "a very good deal", and "{price:57}만", "only".
+ */
+const SCALE_OR_CURRENCY = [
+  ...'十百千万萬亿億兆拾佰仟倍元圆圓円块塊',
+  ...['美元', '美金', '米ドル', '日元', '日圆', '日圓', '日本円', '欧元', '歐元', '英镑', '英鎊'],
+  ...['加元', '澳元', '港元', '港币', '港幣', '台币', '台幣', '韩元', '韓元', '人民币', '人民幣'],
+  ...['ドル', 'ユーロ', 'ポンド', 'ウォン', 'セント'],
+  ...'십백천만억조원엔',
+  ...['달러', '유로', '위안', '파운드', '센트'],
+  ...['สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน', 'ล้าน', 'บาท', 'สตางค์', 'ดอลลาร์', 'ยูโร', 'เยน', 'ปอนด์'],
+  ...['ສິບ', 'ຮ້ອຍ', 'ພັນ', 'ໝື່ນ', 'ແສນ', 'ລ້ານ', 'ກີບ'],
+  ...['ដប់', 'រយ', 'ពាន់', 'ម៉ឺន', 'សែន', 'លាន', 'រៀល'],
+  ...['ဆယ်', 'ရာ', 'ထောင်', 'သောင်း', 'သိန်း', 'သန်း', 'ကျပ်'],
+]
+  .map((word) => word.normalize('NFKC'))
+  .join('|');
+const LISTED_BEFORE = new RegExp(`(?:${SCALE_OR_CURRENCY})\\p{M}*$`, 'u');
+const LISTED_AFTER = new RegExp(`^(?:${SCALE_OR_CURRENCY})`, 'u');
+/** A mark at the start of the words would be drawn on the figure's last digit. */
 const MARK_FIRST = /^\p{M}/u;
 
 /** The reply as words and placeholders, in order. A brace that is no placeholder stays in the words. */
@@ -99,11 +131,24 @@ function wordsFault(words: string): ReplyFault | null {
   return NUMBER_WORD.test(both) ? 'number_word' : null;
 }
 
-/** Whether the words directly before or after a price placeholder touch it. */
+/**
+ * Whether these words, directly before or after a figure, change how it reads. The character that
+ * touches it is judged as it is drawn, and spared only when it is a letter as written: "㌔" is drawn
+ * as letters and is none.
+ */
+function changes(words: string, side: 'before' | 'after'): boolean {
+  const [last, listed] = side === 'before' ? [-1, LISTED_BEFORE] : [0, LISTED_AFTER];
+  const written = [...words.replace(UNSEEN, '')].at(last) ?? '';
+  const drawn = [...written.normalize('NFKC')].at(last) ?? '';
+  if (SCALES.test(drawn) && !UNSPACED.test(written)) return true;
+  return listed.test(bare(words)) || listed.test(marked(words));
+}
+
+/** Whether the words directly before or after a placeholder that shows a figure touch it. */
 function touched(before: ReplyPart | undefined, after: ReplyPart | undefined): boolean {
-  if (before && 'text' in before && BEFORE_PRICE.test(bare(before.text).slice(-2))) return true;
+  if (before && 'text' in before && changes(before.text, 'before')) return true;
   if (!after || !('text' in after)) return false;
-  return MARK_FIRST.test(after.text) || AFTER_PRICE.test(bare(after.text).slice(0, 2));
+  return MARK_FIRST.test(after.text) || changes(after.text, 'after');
 }
 
 /** Why the reply cannot be shown, or null when it can. */
@@ -119,9 +164,11 @@ export function replyFault(text: string, known: KnownIds): ReplyFault | null {
     references += 1;
     if (references > MAX_REFERENCES) return 'too_many_references';
     if (!known[ID_OF[part.ref]].has(part.id)) return 'unknown_id';
-    if (part.ref === 'price' && touched(parts[i - 1], parts[i + 1])) return 'price_touched';
+    if (SHOWS_FIGURE.has(part.ref) && touched(parts[i - 1], parts[i + 1])) return 'price_touched';
   }
-  return null;
+  // Once more with the placeholders taken out: one inside a number word hides it from the above.
+  const joined = parts.map((part) => ('text' in part ? part.text : '')).join('');
+  return NUMBER_WORD.test(bare(joined)) ? 'number_word' : null;
 }
 
 const KEY_OF = new Map<string, keyof KnownIds>([

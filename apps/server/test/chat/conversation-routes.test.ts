@@ -467,13 +467,17 @@ describe('the routes', () => {
         store(text);
         return (await segments()).filter((s) => s.kind === 'price');
       };
-      const plain = { titleCondition: null, condition: 'new', apart: null, gone: false };
+      const plain = {
+        ...{ titleCondition: null, condition: 'new', apart: null, gone: false },
+        ...{ relation: 'exact', availability: 'in' },
+      };
       const CAD = (amountMinor: number) => ({ price: { amountMinor, currency: 'CAD' } });
       // (a) another product than the words name.
       expect(await priceOf(`The Widget Pro costs {price:${ids.other}}.`)).toEqual([
         {
           ...{ kind: 'price', listingId: ids.other, title: 'Case for Widget Pro' },
           ...{ ...plain, host: 'other.example.ca', apart: 'not_the_product' },
+          relation: 'accessory_or_part',
           ...{ ...CAD(2_000), readAt: expect.stringMatching(/Z$/) },
         },
       ]);
