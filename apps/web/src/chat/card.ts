@@ -238,10 +238,8 @@ function updateParts(
         ? suggestedFacts(change)
         : HELD_FACTS.map(([name, of], i) => {
             const [is, after] = [of(now), then[i] ?? null];
-            if (after !== null)
-              return { name, value: is === after ? c.stays(is) : c.change(is, after) };
-            const open = name === c.fact.target ? c.changeNotChosen : c.changeDepends;
-            return { name, value: open(is) };
+            if (after === null) return { name, value: c.changeNotChosen(is) };
+            return { name, value: is === after ? c.stays(is) : c.change(is, after) };
           }),
     notes: now !== null && now.listings.length === 0 ? [c.noListings] : [],
   };

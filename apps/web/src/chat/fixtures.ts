@@ -8,6 +8,7 @@ import type {
   ChatSegment,
   ConversationMessage,
   ConversationResponse,
+  MinorUnitCurrency,
 } from '@agentic-dasher/shared';
 import { ApiFailure } from '../http.ts';
 import type { ChatDeps } from './deps.ts';
@@ -116,22 +117,26 @@ export const updateChange = (over: Partial<UpdateChange> = {}): UpdateChange => 
   ...over,
 });
 
-/** What a watch holds beside a target price: no default drop rule with one. */
+/** What a watch made with a target price holds beside it: no default drop rule. */
 const WITH_TARGET = { paused: false, dropBasisPoints: null, restock: false } as const;
 /** A suggestion that asks the person for a target price, in this currency. */
-export const asking = (currency: 'CAD' | 'JPY' | 'KWD' = 'CAD'): CreateChange =>
+export const asking = (currency: MinorUnitCurrency = 'CAD'): CreateChange =>
   createChange({ targetPrice: 'ask', asks: { currency, holds: WITH_TARGET } });
-/** The same of a watch that holds a target price already, or none. */
+/**
+ * The same of a watch that holds a target price already, or none and the default drop rule. A target
+ * price leaves every other rule of a watch as it is, so the two choices differ in the target alone.
+ */
 export const askingUpdate = (present: number | null = 90_000): UpdateChange => {
   const held =
     present === null
       ? HELD
       : { ...WITH_TARGET, targetPrice: { amountMinor: present, currency: 'CAD' as const } };
+  const { targetPrice: _, ...holds } = held;
   return updateChange({
     suggested: { paused: null, targetPrice: 'ask' },
     before: held,
     wouldStore: held,
-    asks: { currency: 'CAD', holds: WITH_TARGET },
+    asks: { currency: 'CAD', holds },
     now: { ...held, status: 'active', name: null, listings: [cardListing()] },
   });
 };

@@ -315,6 +315,23 @@ describe('what the door takes before the claim', () => {
     });
   });
 
+  it('nor of a suggestion about a listing or a watch that is gone: the card says why', async () => {
+    const NEVER = 999;
+    const before = { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false };
+    const base = { kind: 'update_watch', profileId: A, watchId: NEVER, paused: true };
+    for (const id of [
+      stored({ kind: 'create_watch', profileId: A, listingId: NEVER, targetPrice: 'ask' }),
+      stored({ ...base, targetPrice: { change: 'ask' }, before }),
+    ]) {
+      await notTaken(id, {});
+      await notTaken(id, { targetPrice: CAD(85_000) });
+      expect(await card(id)).toMatchObject({
+        wouldRefuse: 'not_found',
+        change: { asks: null, wouldStore: null },
+      });
+    }
+  });
+
   it('a dismissal takes no amount, and needs none', async () => {
     const id = await create(await chat.found());
     expect((await post(id, { targetPrice: null }, 'dismiss')).status).toBe(400);
@@ -363,6 +380,15 @@ describe('the other choice', () => {
     expect(chat.watches.get(A, watch).watch).toMatchObject({
       status: 'paused',
       rules: { targetPrice: CAD(70_000) },
+    });
+  });
+
+  it('and an amount leaves the drop rule of a watch as it is', async () => {
+    const { id: watch } = await watched();
+    const id = await update(watch);
+    expect((await card(id)).change).toMatchObject({
+      wouldStore: { targetPrice: null, dropBasisPoints: 500 },
+      asks: { currency: 'CAD', holds: { paused: false, dropBasisPoints: 500, restock: false } },
     });
   });
 

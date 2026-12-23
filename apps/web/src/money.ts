@@ -2,18 +2,17 @@
 // currency; this module only formats them and turns typed text into minor units by string
 // handling. It never converts between currencies, never sums across them, and never multiplies a
 // float to get minor units.
+import { ISO_MINOR_UNITS } from '@agentic-dasher/shared';
 
-/** The minor-unit exponent of a currency as Intl knows it (EUR 2, JPY 0, KWD 3); null if unknown. */
+/**
+ * How many decimals an amount in minor units has in a currency (EUR 2, JPY 0, KWD 3): the ISO 4217
+ * table the server reads and stores amounts by, never the browser's Intl, which has none for HUF and
+ * 15 others where the table has two or three. Null for what no amount can be in.
+ */
 export function exponentOf(currency: string): number | null {
-  try {
-    const digits = new Intl.NumberFormat('en', {
-      style: 'currency',
-      currency,
-    }).resolvedOptions().maximumFractionDigits;
-    return typeof digits === 'number' ? digits : null;
-  } catch {
-    return null;
-  }
+  return Object.hasOwn(ISO_MINOR_UNITS, currency)
+    ? ISO_MINOR_UNITS[currency as keyof typeof ISO_MINOR_UNITS]
+    : null;
 }
 
 /** Integer minor units as an exact decimal string: 1999 with exponent 2 is "19.99". */

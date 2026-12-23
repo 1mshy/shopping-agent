@@ -171,6 +171,22 @@ describe('a target price that is asked for', () => {
     ]);
   });
 
+  it('is sent in the minor units the server means where a browser counts no decimals', async () => {
+    for (const [currency, amountMinor, shown] of [
+      ['HUF', 125_000, 'HUF\u00a01,250.00'],
+      ['IQD', 1_250_000, 'IQD\u00a01,250.000'],
+    ] as const) {
+      const price = { amountMinor, currency };
+      await read(asking(currency));
+      door.typeTarget('1250');
+      void door.decide('confirm');
+      expect(server.last().body).toEqual({ targetPrice: price });
+      const applied = { watchId: 4, created: true, targetPriceStored: true, target: { price } };
+      await server.last().answer(doorAnswer({ applied }));
+      expect(storedOf(state())).toBe(c.heldTarget(shown));
+    }
+  });
+
   it('is sent as null for the other choice, whatever was typed before it', () => {
     door.typeTarget('850');
     door.pickTarget('none');

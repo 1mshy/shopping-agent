@@ -788,7 +788,6 @@ export const t = {
     paused: 'paused',
     change: (now: string, after: string) => `${now} now, ${after} once confirmed`,
     changeNotChosen: (now: string) => `${now} now, what follows is not chosen yet`,
-    changeDepends: (now: string) => `${now} now, what follows depends on the target price`,
     stays: (now: string) => `${now} (stays)`,
     changesNothing: 'You already watch this: confirming changes nothing.',
     alreadyFollowed: 'A watch of yours already follows this listing.',

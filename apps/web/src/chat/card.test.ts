@@ -1,7 +1,14 @@
 import { CHAT_PROPOSAL_STATES } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import { t } from '../strings.ts';
-import { cardMessage, cardView, chosenTarget, storedTarget, type TargetInput } from './card.ts';
+import {
+  cardMessage,
+  cardView,
+  chosenTarget,
+  confirmBody,
+  storedTarget,
+  type TargetInput,
+} from './card.ts';
 import {
   asGiven,
   asking,
@@ -321,16 +328,16 @@ describe('a target price that is asked for', () => {
       'Confirm with CA$700.00',
     ]);
     expect(values(view({ change: askingUpdate() }, typed('900')))[0]).toBe('CA$900.00 (stays)');
-    // One without a target has the default drop rule, which goes with a target and stays without.
+    // One without a target has the default drop rule, and keeps it beside a target.
     const bare = askingUpdate(null);
     expect(view({ change: bare }).ask?.other).toBe(c.targetKeepNone);
     expect(values(view({ change: bare })).slice(0, 2)).toEqual([
       c.changeNotChosen('none'),
-      c.changeDepends('of at least 5%'),
+      'of at least 5% (stays)',
     ]);
     expect(values(view({ change: bare }, typed('700'))).slice(0, 2)).toEqual([
       'none now, CA$700.00 once confirmed',
-      'of at least 5% now, no once confirmed',
+      'of at least 5% (stays)',
     ]);
     const left = view({ change: bare }, NONE);
     expect([values(left)[1], left.confirm]).toEqual(['of at least 5% (stays)', c.confirmWithNone]);
@@ -382,6 +389,30 @@ describe('a target price that is asked for', () => {
       'Confirm with KWD\u00a01.250',
       c.targetForm(3, '1250 or 1249.999'),
     ]);
+  });
+
+  it('is in the server’s minor units where a browser counts no decimals, and said as it is meant', () => {
+    for (const [currency, amountMinor, shown, form] of [
+      ['HUF', 125_000, 'HUF\u00a01,250.00', c.targetForm(2, '1250 or 1249.99')],
+      ['IQD', 1_250_000, 'IQD\u00a01,250.000', c.targetForm(3, '1250 or 1249.999')],
+    ] as const) {
+      const asks = card({ change: asking(currency) });
+      const targetPrice = { amountMinor, currency };
+      expect(confirmBody(asks, typed('1250'))).toEqual({ targetPrice });
+      const v = cardView(asks, asGiven, typed('1250'));
+      expect([v.confirm, v.facts[0]?.value, v.ask?.form]).toEqual([
+        `Confirm with ${shown}`,
+        shown,
+        form,
+      ]);
+      const applied = { watchId: 4, created: true, targetPriceStored: true };
+      expect(storedTarget({ ...applied, target: { price: targetPrice } })).toBe(
+        c.heldTarget(shown),
+      );
+    }
+    expect(confirmBody(card({ change: asking('HUF') }), typed('1249.99'))).toEqual({
+      targetPrice: { amountMinor: 124_999, currency: 'HUF' },
+    });
   });
 
   it('is asked only where confirming would apply', () => {
