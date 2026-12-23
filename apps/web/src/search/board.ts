@@ -407,11 +407,13 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
   if (live.broken !== null) notes.push(s.interrupted);
   if (result?.leftOut !== undefined) notes.push(s.leftOut(result.leftOut.count));
   if (run?.result?.kind === 'not_started') notes.push(s.notStarted);
+  const plan = blocksOf(live, 'plan').at(-1);
+  if (plan?.onlyPasted) notes.push(s.onlyPasted);
   return {
     phase,
     status: statusCode === null ? null : worded(s.status, statusCode, t.statusUnknown),
     progress: progressOf(phase, statusCode, reads),
-    queries: blocksOf(live, 'plan').at(-1)?.queries ?? [],
+    queries: plan?.queries ?? [],
     reads: live.blocks.flatMap(({ blockId, block: b }) => {
       if (b.type !== 'store_read') return [];
       const state = worded(s.readState, b.state, t.statusUnknown);

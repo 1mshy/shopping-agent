@@ -8,6 +8,7 @@
 import { normaliseGtin } from '@agentic-dasher/core';
 import { type MinorUnitCurrency, PlannerOutput, SearchIntent } from '@agentic-dasher/shared';
 import type { ListingRead, Market } from '@agentic-dasher/sources';
+import { isPlainQuery } from './plain-query.ts';
 
 /** Text a model or a page wrote, as SearchIntent's text fields take it (`modelText`). */
 function intentText(raw: string | null | undefined, max: number): string | null {
@@ -100,6 +101,28 @@ export function plannedIntent(
   if (!parsed.success) return null;
   const intent = valid({ ...base(market, parsed.data.intent.name), ...parsed.data.intent });
   return intent === null ? null : { intent, queries: parsed.data.queries };
+}
+
+/**
+ * A text as a search sends it, to the web search, the Catalog and a shop's own search alike: control
+ * and invisible characters as spaces, white space collapsed. So what `plainName` judges is what each
+ * of them gets, and no shop can read a host in it that the check did not see.
+ */
+export function sentText(text: string): string {
+  return text
+    .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+/**
+ * What is sent for a name the person did not write (the planner's, or a pasted page's title), or
+ * null when it is not plain text beside what they did: a link, a search operator, a host that is in
+ * none of `written` (plain-query.ts).
+ */
+export function plainName(name: string, written: readonly string[]): string | null {
+  const sent = sentText(name);
+  return isPlainQuery(sent, written) ? sent : null;
 }
 
 /** The country's name in the user's language (S§5.6 step 2: "name + country"). */

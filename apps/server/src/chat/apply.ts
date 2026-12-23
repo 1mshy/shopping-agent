@@ -10,6 +10,7 @@ import {
   UpdateWatchBody,
   type WatchView,
 } from '@agentic-dasher/shared';
+import { WatchError } from '../watches/service.ts';
 import {
   changedSince,
   listingCurrency,
@@ -53,43 +54,61 @@ function sameCurrency(price: Money, now: MinorUnitCurrency | null): Money {
   return price;
 }
 
-async function create(
-  services: ApplyServices,
-  proposal: Extract<WatchProposal, { kind: 'create_watch' }>,
-  signal: AbortSignal,
-): Promise<Extract<Applied, { ok: true }>> {
-  const { stored, watches } = services;
-  const { profileId, listingId, targetPrice } = proposal;
+interface Written {
+  readonly created: boolean;
+  readonly watch: WatchView;
+}
+
+/**
+ * Calls the watch service's write. Its refusals come before it writes, all but `not_found`: a create
+ * looks for no watch, and an update's was read in this same tick, so that one can only be the
+ * service reading back what it wrote. It is no refusal, which would say that nothing was written.
+ */
+function written<T>(write: () => T): T {
+  try {
+    return write();
+  } catch (error) {
+    if (!(error instanceof WatchError) || error.code !== 'not_found') throw error;
+    throw new Error('a watch that may have been written cannot be read back', { cause: error });
+  }
+}
+
+function create(
+  { stored, watches }: ApplyServices,
+  { profileId, listingId, targetPrice }: Extract<WatchProposal, { kind: 'create_watch' }>,
+): Written {
   const own = watchable(stored.listing(profileId, listingId));
   watchOf(watches, profileId, own.listing);
   if (targetPrice !== null) sameCurrency(targetPrice, listingCurrency(own));
   const input = CreateWatchBody.parse({ input: own.listing.url, targetPrice });
-  const { created, watch } = watches.create(profileId, input);
-  if (created) {
-    try {
-      await watches.runLookup(watch.id, signal);
-    } catch (error) {
-      // The watch is saved and its lookup stays due: the `watch-lookup` job runs it (S§2.9).
-      services.onError?.(error, 'confirmed watch: lookup');
-    }
+  return written(() => watches.create(profileId, input));
+}
+
+/** The new watch's lookup, and the watch after it. */
+async function lookedUp(
+  { watches, onError }: ApplyServices,
+  profileId: number,
+  watchId: number,
+  signal: AbortSignal,
+): Promise<WatchView> {
+  try {
+    await watches.runLookup(watchId, signal);
+  } catch (error) {
+    // The watch is saved and its lookup stays due: the `watch-lookup` job runs it (S§2.9).
+    onError?.(error, 'confirmed watch: lookup');
   }
-  return {
-    ok: true,
-    created,
-    targetPriceStored: targetPrice === null ? null : created,
-    watch: watches.get(profileId, watch.id).watch,
-  };
+  return watches.get(profileId, watchId).watch;
 }
 
 function update(
   { watches }: ApplyServices,
   proposal: Extract<WatchProposal, { kind: 'update_watch' }>,
-): Extract<Applied, { ok: true }> {
+): Written {
   const { profileId, watchId, paused, targetPrice: target } = proposal;
   const now = watches.get(profileId, watchId);
   // An archived watch is the service's to refuse, whatever else changed.
   if (now.watch.status !== 'archived') {
-    if (changedSince(proposal.before, now.watch)) {
+    if (changedSince(proposal, now)) {
       throw new ToolRefused(
         'watch_changed',
         'a watch that was changed after this was proposed; nothing was stored',
@@ -103,18 +122,20 @@ function update(
     ...(target.change === 'clear' ? { targetPrice: null } : {}),
     ...(target.change === 'set' ? { targetPrice: target.price } : {}),
   });
-  return {
-    ok: true,
-    created: false,
-    targetPriceStored: target.change === 'set' ? true : null,
-    watch: watches.update(profileId, watchId, input),
-  };
+  return { created: false, watch: written(() => watches.update(profileId, watchId, input)) };
+}
+
+/** Whether the proposal's target price is what the watch holds; null when it set none. */
+function targetStored(p: WatchProposal, created: boolean): boolean | null {
+  if (p.kind === 'update_watch') return p.targetPrice.change === 'set' ? true : null;
+  return p.targetPrice === null ? null : created;
 }
 
 /**
  * Writes what the person of `profileId` confirmed, or answers a refusal with nothing written.
  * Another profile's proposal answers as an id that does not exist. `signal` is handed to the new
- * watch's lookup. An error that is not a refusal is thrown.
+ * watch's lookup. Only an error raised before the write becomes a refusal: any other is thrown, and
+ * then the watch may have been written.
  */
 export async function applyProposal(
   services: ApplyServices,
@@ -122,15 +143,19 @@ export async function applyProposal(
   proposal: WatchProposal,
   { signal }: { readonly signal: AbortSignal },
 ): Promise<Applied> {
+  const p = WatchProposal.parse(proposal);
+  let saved: Written;
   try {
-    const p = WatchProposal.parse(proposal);
     if (p.profileId !== profileId) {
       throw p.kind === 'create_watch' ? noSuchListing() : noSuchWatch();
     }
-    return p.kind === 'create_watch' ? await create(services, p, signal) : update(services, p);
+    saved = p.kind === 'create_watch' ? create(services, p) : update(services, p);
   } catch (error) {
     const refusal = refusalOf(error);
     if (refusal === null) throw error;
     return { ok: false, refusal };
   }
+  const { created } = saved;
+  const watch = created ? await lookedUp(services, profileId, saved.watch.id, signal) : saved.watch;
+  return { ok: true, created, targetPriceStored: targetStored(p, created), watch };
 }

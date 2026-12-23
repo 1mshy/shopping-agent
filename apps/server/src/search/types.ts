@@ -75,14 +75,20 @@ export interface JudgeRequest {
  * (nothing was judged; what tiers 1-2 left undecided stays unconfirmed, and the result is rules
  * only).
  */
-export type Judge = (request: JudgeRequest) => Promise<
-  | readonly {
-      readonly listingId: number;
-      readonly relation: MatchRelation;
-      readonly decidedBy?: 'model' | 'person';
-    }[]
-  | null
->;
+export type Judge = (request: JudgeRequest) => Promise<readonly Judged[] | JudgeFailed | null>;
+export interface Judged {
+  readonly listingId: number;
+  readonly relation: MatchRelation;
+  readonly decidedBy?: 'model' | 'person';
+}
+/**
+ * P2-F7: the model answered for none of the listings it was sent (or none could be sent), and these
+ * are the verdicts the cache held for others. They count; the step has still failed.
+ */
+export interface JudgeFailed {
+  readonly failed: true;
+  readonly cached: readonly Judged[];
+}
 
 /** The summary step: model text segments, the values in them filled by code (S§5.6 step 7). */
 export interface SummariseRequest {
@@ -103,6 +109,9 @@ export interface ModelSteps {
   readonly judge?: Judge;
   readonly summarise?: Summarise;
 }
+
+/** P2-F7: a step that is due and could not be built: absent whenever it is asked. */
+export const NOT_BUILT = async (): Promise<null> => null;
 
 /** P2-6c: what the model steps of one search are told about it when it starts running. */
 export interface ModelSearch {

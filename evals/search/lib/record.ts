@@ -126,7 +126,14 @@ export const SearchRecord = z.strictObject({
     }),
   ),
   /** Each store read's last state in the search's own log (`storeReads`), in the order they began. */
-  reads: z.array(z.strictObject({ host: z.string(), state: z.string() })),
+  reads: z.array(
+    z.strictObject({
+      host: z.string(),
+      state: z.string(),
+      /** Why a `failed` read failed; absent for any other, and in a record from before P2-F7. */
+      failure: z.string().optional(),
+    }),
+  ),
   /** Null when the search has no run. */
   run: RecordedRun.nullable(),
   /**
@@ -292,11 +299,11 @@ export function runFromRows(
   };
 }
 
-/** Each store read's host and last state, from the rows of a search's log in order. */
+/** Each store read's host, last state and reason if it failed, from the rows of a search's log in order. */
 export function storeReads(
   rows: readonly { readonly event: string; readonly payload: Readonly<Record<string, unknown>> }[],
 ): SearchRecord['reads'] {
-  const reads = new Map<unknown, { host: string; state: string }>();
+  const reads = new Map<unknown, SearchRecord['reads'][number]>();
   for (const { event, payload } of rows) {
     if (event === 'block') {
       const block = payload.block as { type?: string; host?: string; state?: string } | undefined;
@@ -306,7 +313,9 @@ export function storeReads(
       const read = reads.get(payload.blockId);
       const ops = payload.ops as readonly { path: string; value: unknown }[];
       const state = ops.findLast((op) => op.path === '/state');
+      const failure = ops.findLast((op) => op.path === '/failure');
       if (read !== undefined && state !== undefined) read.state = String(state.value);
+      if (read !== undefined && failure !== undefined) read.failure = String(failure.value);
     }
   }
   return [...reads.values()];

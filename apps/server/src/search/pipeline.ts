@@ -25,6 +25,11 @@
 // after ranking, the S§5.4 chip (`clarifyChip`) is a `clarify` block before the coverage block,
 // and its decision is kept in the stored result; a ready intent (a refined search) skips stage 1.
 //
+// P2-F7: the record says what gave nothing. A read whose request gave no page ends `failed` with a
+// reason (`failureOf`), never `no_price`, which is a page that was read; the reasons of a store's
+// reads are in its entry too. A model step that was due and gave no answer is in `modelSteps`: `cut`
+// when the run was cut by then (a step the cut left no time to start included), else `failed`.
+//
 // Catalog-derived, as this module reads the term (S§5.3): any value taken from a Catalog answer
 // (a lead's title, seller, identifiers, options, price hint, links, attribution, id). The line in
 // code: a lead gives the pipeline its `readUrl` (attribution already off) and that URL's host, in
@@ -67,15 +72,21 @@ import {
   bindReaderGet,
   createRequestBudget,
   type Fetcher,
+  type ReaderGetRequest,
   TIMEOUT_CODE,
+  TOO_MANY_REDIRECTS,
 } from '@agentic-dasher/fetch';
 import {
   type ClarifyRecord,
   type CoverageRecord,
   type CoverageSource,
+  type FetchOutcome,
+  type LostStep,
   MATCH_RELATIONS,
   type MatchRelation,
   SearchIntent,
+  STORE_READ_FAILURES,
+  type StoreReadFailure,
   StreamBlock,
   type SummarySegment,
 } from '@agentic-dasher/shared';
@@ -96,7 +107,15 @@ import type { ReadListingFn } from '../sweep/check.ts';
 import { CHECK_REQUEST_BUDGET } from '../sweep/policy.ts';
 import { CUT, type Deadline } from './deadline.ts';
 import type { EventLog } from './events.ts';
-import { plannedIntent, readIntent, typedIntent, webQueries } from './intent.ts';
+import {
+  nameOf,
+  plainName,
+  plannedIntent,
+  readIntent,
+  sentText,
+  typedIntent,
+  webQueries,
+} from './intent.ts';
 import { errorName } from './log.ts';
 import { personVerdict, specOf } from './model/judge.ts';
 import { readHints, type SavedRead, saveRead, storefrontOf, updateOpenRun } from './store.ts';
@@ -111,6 +130,8 @@ import {
   type StoredResult,
 } from './types.ts';
 
+/** A read that times out this close to the search's deadline ran out of the search's time. */
+const TIMER_SLACK_MS = 5;
 /** The web search and the Catalog end this much before the run, so their own report arrives. */
 const REPORT_MARGIN_MS = 1_000;
 /** S§5.9 Wave 1 marketplace adapters: not built yet, so never asked (shown so). */
@@ -175,6 +196,24 @@ interface PageFacts {
   readonly variant: Readonly<Record<string, string>>;
 }
 
+/** A row's verdict; the matcher's `rule` while the verdict is the matcher's. */
+interface RowVerdict {
+  readonly relation: MatchRelation;
+  readonly decidedBy: 'identifier' | 'rules' | 'model' | 'person';
+  readonly rule?: string;
+}
+
+/**
+ * The undecided rows that come later in the judge's list, of which it takes the first 15 (S§5.4
+ * "Two readings"): an `exact` the matcher took back, then a rejection it opened. Every other one
+ * comes before them, so neither takes the place of a row the strict rules leave undecided.
+ */
+const JUDGED_LATER: ReadonlyMap<string | undefined, number> = new Map([
+  ['code_shorter', 1],
+  ['loosely_named', 1],
+  ['lenient_only', 2],
+]);
+
 /** A listing to read, under every source that named it (S§5.3 listing key). */
 interface Entry {
   readonly link: string;
@@ -202,6 +241,8 @@ interface HostState {
   asked: number;
   answered: boolean;
   failed: boolean;
+  /** Why reads here gave no page, each reason once. */
+  readonly failures: Set<StoreReadFailure>;
 }
 
 /**
@@ -214,6 +255,33 @@ function titleSignal(read: string | null, stored: string, url: string): TitleCon
     t === null || t.trim() === url ? null : titleConditionOf(t),
   );
   return TITLE_CONDITIONS.find((c) => classes.includes(c)) ?? null;
+}
+
+/**
+ * Why a read gave no page, from the fetch behind it (null: the reader itself threw) and what the
+ * read's requests had been answered. The fetcher has no kind for some answers and gives them as a
+ * network error with a code of their own; here they are what they are, an HTTP answer.
+ */
+function failureOf(
+  fetch: Exclude<FetchOutcome, { kind: 'wall' }> | null,
+  answers: readonly FetchOutcome[],
+): StoreReadFailure {
+  if (fetch === null) return 'reader_error';
+  if (fetch.kind === 'network_error') {
+    if (fetch.code === TIMEOUT_CODE) return 'timed_out';
+    const answered = fetch.code.startsWith('HTTP_') || fetch.code === TOO_MANY_REDIRECTS;
+    return answered ? 'http_error' : 'network_error';
+  }
+  // The shop said 429 to an earlier request of this read, and our pause for it refused this one.
+  if (
+    fetch.kind === 'refused_by_policy' &&
+    fetch.reason === 'host_limit' &&
+    answers.some((a) => a.kind === 'rate_limited')
+  ) {
+    return 'rate_limited';
+  }
+  // Answered, with nothing in it to read.
+  return fetch.kind === 'ok' ? 'empty' : fetch.kind;
 }
 
 function pageOfRead(read: ListingRead): PageFacts {
@@ -315,7 +383,15 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
   const hostOf = (host: string, storeId: number | null): HostState => {
     let h = hosts.get(host);
     if (h === undefined) {
-      h = { storeId, inFlight: 0, searching: false, asked: 0, answered: false, failed: false };
+      h = {
+        storeId,
+        inFlight: 0,
+        searching: false,
+        asked: 0,
+        answered: false,
+        failed: false,
+        failures: new Set(),
+      };
       hosts.set(host, h);
     } else if (h.storeId === null) h.storeId = storeId;
     return h;
@@ -381,13 +457,21 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       wallVendor: null,
     });
     e.blockId = blockId;
+    const ask = bindReaderGet(fetcher, {
+      pageKind: 'product',
+      deadline: deadline.at,
+      signal: deadline.signal,
+      budget: createRequestBudget(CHECK_REQUEST_BUDGET),
+    });
+    /** What this read's requests were answered, its own request for robots.txt included. */
+    const answers: FetchOutcome[] = [];
     const context = {
-      get: bindReaderGet(fetcher, {
-        pageKind: 'product',
-        deadline: deadline.at,
-        signal: deadline.signal,
-        budget: createRequestBudget(CHECK_REQUEST_BUDGET),
-      }),
+      get: async (request: ReaderGetRequest) => {
+        const answer = await ask(request);
+        answers.push(answer.outcome);
+        if (answer.robots?.cached === false) answers.push(answer.robots.outcome);
+        return answer;
+      },
       now,
       steering: deps.steering,
     };
@@ -400,6 +484,17 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     } catch (error) {
       log({ level: 'warn', event: 'reader_error', searchRunId, error: errorName(error) });
       result = null;
+    }
+    // Its requests had until the search's deadline: one that ran out of that time was cut, whichever
+    // of the two timers fired first. The run's own is due within the slack, so this waits for it.
+    if (
+      result !== CUT &&
+      result?.kind === 'failed' &&
+      result.fetch?.kind === 'network_error' &&
+      result.fetch.code === TIMEOUT_CODE &&
+      deadline.at - now() <= TIMER_SLACK_MS
+    ) {
+      result = await deadline.race(new Promise<never>(() => {}));
     }
     if (result === CUT) {
       // Left in flight: the store is attempted and not completed, so the cut times it out.
@@ -419,17 +514,18 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       }
     }
     const fetchFailure = result?.kind === 'failed' ? result.fetch : null;
-    const wall = fetchFailure?.kind === 'wall' ? fetchFailure : null;
     // The page answered (an observation, or no usable price), or the read failed.
     const answered = result !== null && (result.kind === 'read' || result.fetch === null);
     if (answered) h.answered = true;
     else h.failed = true;
+    const wall = fetchFailure?.kind === 'wall' ? fetchFailure : null;
+    const failure =
+      answered || fetchFailure?.kind === 'wall' ? null : failureOf(fetchFailure, answers);
+    if (failure !== null) h.failures.add(failure);
     if (h.storeId === null && saved !== null) h.storeId = saved.storeId;
     const at = sourceOf(e.host);
     if (wall !== null) feed({ type: 'source_walled', source: at });
-    if (fetchFailure?.kind === 'network_error' && fetchFailure.code === TIMEOUT_CODE) {
-      feed({ type: 'source_timed_out', source: at });
-    }
+    if (failure === 'timed_out') feed({ type: 'source_timed_out', source: at });
     const o = saved?.observation;
     const verified = o !== undefined && o.sticker !== null && o.currency !== 'unknown';
     e.saved = saved;
@@ -440,8 +536,9 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         {
           op: 'replace',
           path: '/state',
-          value: verified ? 'priced' : wall ? 'walled' : 'no_price',
+          value: verified ? 'priced' : wall ? 'walled' : failure ? 'failed' : 'no_price',
         },
+        ...(failure === null ? [] : [{ op: 'add' as const, path: '/failure', value: failure }]),
         { op: 'replace', path: '/storeId', value: saved?.storeId ?? hints.storeId },
         { op: 'replace', path: '/observationId', value: verified ? (o?.id ?? null) : null },
         {
@@ -510,6 +607,24 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     }
   }
 
+  const lostSteps: LostStep[] = [];
+  /** A model step that was due and gave no answer: cut when the run is by now, else failed. */
+  const lost = (step: LostStep['step']) =>
+    lostSteps.push({ step, ended: cutNow() ? 'cut' : 'failed' });
+
+  /** The record as it stands: its sources, why reads at a store failed, and the steps lost. */
+  function recordNow(): CoverageRecord {
+    const { sources } = finalCoverage(coverageRecord(state), deps.catalog !== null);
+    return {
+      sources: sources.map((s) => {
+        const failures = s.kind === 'store' ? hosts.get(s.host)?.failures : undefined;
+        if (s.kind !== 'store' || !failures?.size) return s;
+        return { ...s, readFailures: STORE_READ_FAILURES.filter((f) => failures.has(f)) };
+      }),
+      ...(lostSteps.length > 0 ? { modelSteps: lostSteps } : {}),
+    };
+  }
+
   let intent: SearchIntent | null = null;
   try {
     return await stages();
@@ -523,7 +638,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     return {
       status: 'failed',
       intent,
-      coverage: finalCoverage(coverageRecord(state), deps.catalog !== null),
+      coverage: recordNow(),
       result: {
         kind: 'failed',
         code: 'crashed',
@@ -535,23 +650,42 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
   async function stages(): Promise<RunOutcome> {
     // Stage 1: the intent.
     const decision = run.input;
-    let queries: readonly string[] = [];
     let planQueries: readonly string[] = [];
     let query: string | null = null;
+    /** What goes out for a typed name's intent: its name, else the typed text (plainName). */
+    const sentFor = (from: SearchIntent, typed: string): string => {
+      if (from.name === nameOf(typed)) return sentText(typed);
+      const name = plainName(from.name, [typed]);
+      if (name === null) log({ level: 'warn', event: 'planned_name_not_plain', searchRunId });
+      return name ?? sentText(typed);
+    };
+    /**
+     * What goes out for a pasted page's title, which the shop wrote; null: nothing does. The link is
+     * the person's text, and so its host, with or without `www.`.
+     */
+    const sentForPage = (title: string, link: string): string | null => {
+      const { host } = storefrontOf(link);
+      const name = plainName(title, [link, host.replace(/^www\./, '')]);
+      if (name === null) log({ level: 'warn', event: 'page_title_not_plain', searchRunId });
+      return name;
+    };
+    const pastedLink =
+      decision.path === 'deterministic' && decision.input.kind === 'url'
+        ? decision.input.url
+        : null;
     if (run.intent) {
       intent = run.intent;
-      query = intent.name;
-      queries = webQueries(query, market);
-    } else if (decision.path === 'deterministic' && decision.input.kind === 'url') {
-      const pasted = add(decision.input.url, null);
+      // A refined search holds the first one's name: the planner's, or a pasted page's title.
+      if (pastedLink !== null) query = sentForPage(intent.name, pastedLink);
+      else query = decision.path === 'interpret' ? sentFor(intent, decision.name) : intent.name;
+      if (query === null && pastedLink !== null) add(pastedLink, null);
+    } else if (pastedLink !== null) {
+      const pasted = add(pastedLink, null);
       if (pasted !== null) {
         await deadline.race(pasted.done);
         const named = readIntent(pasted.page, pasted.host, market);
         intent = named?.intent ?? null;
-        if (named?.searchable) {
-          query = named.intent.name;
-          queries = webQueries(query, market);
-        }
+        if (named?.searchable) query = sentForPage(named.intent.name, pastedLink);
       }
     } else {
       const barcode =
@@ -569,8 +703,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
           if (answered !== null) {
             intent = answered.intent;
             planQueries = answered.queries;
-            query = answered.intent.name;
-            queries = webQueries(query, market);
+            query = sentFor(answered.intent, text);
           } else if (answer !== CUT && answer !== null) {
             log({ level: 'warn', event: 'interpret_refused', searchRunId });
           }
@@ -578,15 +711,22 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
           log({ level: 'warn', event: 'interpret_failed', searchRunId, error: errorName(error) });
         }
       }
+      if (interpret !== undefined && intent === null) lost('interpret');
       if (intent === null) {
         intent = typedIntent(text, market, gtin);
-        query = text;
-        queries = webQueries(text, market);
+        query = sentText(text);
       }
     }
+    const queries = query === null ? [] : webQueries(query, market);
     if (intent === null) throw new Error('no intent could be built for the input');
     const planned: SearchIntent = intent;
-    events.block({ type: 'plan', mode: 'fast', intent: planned, queries: [...planQueries] });
+    events.block({
+      type: 'plan',
+      mode: 'fast',
+      intent: planned,
+      queries: [...planQueries],
+      ...(query === null ? { onlyPasted: true as const } : {}),
+    });
     updateOpenRun(db, id, { intent: planned });
 
     // Stage 2 and 3: the fan-out, each arm raced against the cut, naming candidates as it goes.
@@ -887,10 +1027,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       (e): e is Entry & { saved: SavedRead; page: PageFacts } =>
         e.saved !== null && e.page !== null,
     );
-    const verdicts = new Map<
-      number,
-      { relation: MatchRelation; decidedBy: 'identifier' | 'rules' | 'model' | 'person' }
-    >();
+    const verdicts = new Map<number, RowVerdict>();
     for (const e of read) {
       const input = {
         asked,
@@ -905,7 +1042,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       };
       // Only here: what a lenient reading takes for the product goes to the judge (S§5.4).
       const d = decideMatch(input, { openRejections: true });
-      verdicts.set(e.saved.listingId, { relation: d.relation, decidedBy: d.decidedBy });
+      const { relation, decidedBy, rule } = d;
+      verdicts.set(e.saved.listingId, { relation, decidedBy, rule });
     }
     // A person's verdict from the verdict cache replaces the code tier's, with or without a model
     // (P2-6c fix round 1): a read in code, so `rulesOnly` stands; such a listing is not judged.
@@ -935,7 +1073,13 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     }
     let rulesOnly = true;
     const judge = models.judge;
-    const undecided = read.filter((e) => verdicts.get(e.saved.listingId)?.relation === 'unknown');
+    // In read order within each turn (the sort is stable).
+    const turn = (e: { saved: SavedRead }) =>
+      JUDGED_LATER.get(verdicts.get(e.saved.listingId)?.rule) ?? 0;
+    const undecided = read
+      .filter((e) => verdicts.get(e.saved.listingId)?.relation === 'unknown')
+      .sort((a, b) => turn(a) - turn(b));
+    let judged = false;
     if (judge !== undefined && reason === null && undecided.length > 0) {
       try {
         const answer = await deadline.race(
@@ -955,7 +1099,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         );
         // Null: the step is absent for this run (P2-6c), and the result stays rules only.
         if (answer !== CUT && answer !== null) {
-          for (const v of answer) {
+          const failed = 'failed' in answer;
+          for (const v of failed ? answer.cached : answer) {
             if (
               verdicts.get(v.listingId)?.relation === 'unknown' &&
               MATCH_RELATIONS.includes(v.relation)
@@ -967,11 +1112,13 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
               if (decidedBy === 'model') rulesOnly = false;
             }
           }
+          judged = !failed;
         }
       } catch (error) {
         log({ level: 'warn', event: 'judge_failed', searchRunId, error: errorName(error) });
       }
     }
+    if (judge !== undefined && undecided.length > 0 && !judged) lost('judge');
 
     // Stage 6: rank and group in code (packages/core rankResult).
     const listings = new Map<number, RankListing>();
@@ -981,6 +1128,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         listingId: s.listingId,
         storeId: s.storeId,
         host: s.host,
+        link: e.link,
         channel: 'retail',
         condition: s.condition,
         titleCondition: titleSignal(e.page.title, s.title, e.link),
@@ -1010,6 +1158,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       });
     }
     const summarise = models.summarise;
+    let summarised = false;
     if (summarise !== undefined && deadline.cut() === null) {
       try {
         const segments = await deadline.race(
@@ -1022,11 +1171,13 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         };
         if (StreamBlock.safeParse(block).success && valuesOfResult(block.segments, result)) {
           events.block(block);
+          summarised = true;
         }
       } catch (error) {
         log({ level: 'warn', event: 'summarise_failed', searchRunId, error: errorName(error) });
       }
     }
+    if (summarise !== undefined && !summarised) lost('summary');
     const clarify = clarifyRecord(
       clarifyChip({
         intent: planned,
@@ -1042,7 +1193,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       const { ask: _, ...chip } = clarify;
       events.block({ type: 'clarify', ...chip });
     }
-    const coverage = finalCoverage(coverageRecord(state), deps.catalog !== null);
+    const coverage = recordNow();
     events.block({ type: 'coverage', coverage });
     // The final status, from the deadline's state now, after the judge and the summary: a cancel
     // at any moment before this ends the run cancelled (and the service's end, up to its write).

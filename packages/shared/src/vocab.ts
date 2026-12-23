@@ -392,8 +392,18 @@ export const STREAM_BLOCK_TYPES = [
 export const StreamBlockType = z.enum(STREAM_BLOCK_TYPES);
 export type StreamBlockType = z.infer<typeof StreamBlockType>;
 
-/** `store_read` block states (S§5.6); `cut`: the deadline or a cancel ended the run first. */
-export const STORE_READ_STATES = ['reading', 'priced', 'no_price', 'walled', 'cut'] as const;
+/**
+ * `store_read` block states (S§5.6). `no_price`: the page was read and gave no usable price; `cut`:
+ * the deadline or a cancel ended the run first; `failed`: the request gave no page (P2-F7).
+ */
+export const STORE_READ_STATES = [
+  'reading',
+  'priced',
+  'no_price',
+  'walled',
+  'cut',
+  'failed',
+] as const;
 export const StoreReadState = z.enum(STORE_READ_STATES);
 export type StoreReadState = z.infer<typeof StoreReadState>;
 

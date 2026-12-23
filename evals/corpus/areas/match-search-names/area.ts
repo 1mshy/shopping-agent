@@ -1,5 +1,5 @@
 // The asked side as a search's planner writes it, against titles the live search eval read (P2-M1,
-// S§5.4 "What stands beside the model code"). An area of its own because these cases are not ported,
+// S§5.4 "Two readings"). An area of its own because these cases are not ported,
 // and because spike D's frozen dataset (evals/judge-spike) is the four ported matcher areas whole.
 import { defineArea } from '../../harness.ts';
 import { searchNames } from './cases/search-names.ts';
