@@ -3,10 +3,17 @@
 // may have changed since the proposal (`checkCreate` and `checkUpdate` in proposals.ts, which the
 // card asks too): whose rows they are, that the watch would follow this listing or still holds what
 // it held, the currency of the amount, and what the watch service itself would refuse. The amount
-// itself is not checked against the conversation again: the person confirmed the amount shown.
-import { CreateWatchBody, UpdateWatchBody, type WatchView } from '@agentic-dasher/shared';
+// is the one the person typed on the card and sent with the confirmation: no proposal holds one.
+import {
+  CreateWatchBody,
+  type Money,
+  UpdateWatchBody,
+  type WatchView,
+} from '@agentic-dasher/shared';
 import { WatchError } from '../watches/service.ts';
 import {
+  type Answer,
+  amountGiven,
   checkCreate,
   checkUpdate,
   createRows,
@@ -24,10 +31,12 @@ export type Applied =
       /** False when the listing was already watched (that watch is unchanged), and for an update. */
       readonly created: boolean;
       /**
-       * Whether the watch, as it was written or left, holds the proposal's target price: false when
-       * the listing was already watched with another target or none. Null when the proposal set none.
+       * Whether the watch, as it was written or left, holds the target price the person gave: false
+       * when the listing was watched meanwhile with another target or none. Null when they gave none.
        */
       readonly targetPriceStored: boolean | null;
+      /** The target price the watch holds, as it was written or left; null for none. */
+      readonly targetPrice: Money | null;
       readonly watch: WatchView;
     }
   | { readonly ok: false; readonly refusal: ToolRefused['refusal'] };
@@ -51,10 +60,10 @@ function written<T>(write: () => T): T {
   }
 }
 
-function create(services: ApplyServices, p: WatchCreate): Written {
+function create(services: ApplyServices, p: WatchCreate, answer: Answer): Written {
   const { watches } = services;
-  const { url } = checkCreate(p, createRows(services, p), watches);
-  const input = CreateWatchBody.parse({ input: url, targetPrice: p.targetPrice });
+  const { url } = checkCreate(p, createRows(services, p), watches, answer);
+  const input = CreateWatchBody.parse({ input: url, targetPrice: amountGiven(p, answer) });
   return written(() => watches.create(p.profileId, input));
 }
 
@@ -74,30 +83,23 @@ async function lookedUp(
   return watches.get(profileId, watchId).watch;
 }
 
-function update({ watches }: ApplyServices, proposal: WatchUpdate): Written {
+function update({ watches }: ApplyServices, proposal: WatchUpdate, answer: Answer): Written {
   const { profileId, watchId, paused, targetPrice: target } = proposal;
-  checkUpdate(proposal, watches.get(profileId, watchId));
+  checkUpdate(proposal, watches.get(profileId, watchId), answer);
+  const amount = amountGiven(proposal, answer);
   const input = UpdateWatchBody.parse({
     ...(paused === null ? {} : { paused }),
     ...(target.change === 'clear' ? { targetPrice: null } : {}),
-    ...(target.change === 'set' ? { targetPrice: target.price } : {}),
+    // The other choice leaves the target out: the watch keeps the one it has.
+    ...(amount === null ? {} : { targetPrice: amount }),
   });
   return { created: false, watch: written(() => watches.update(profileId, watchId, input)) };
 }
 
-/** Whether the watch, as the write left it, holds the proposal's target; null when it set none. */
-function targetStored(p: WatchProposal, { rules }: WatchView): boolean | null {
-  const asked =
-    p.kind === 'create_watch'
-      ? p.targetPrice
-      : p.targetPrice.change === 'set'
-        ? p.targetPrice.price
-        : null;
-  return asked === null ? null : sameMoney(asked, rules.targetPrice);
-}
-
 /**
  * Writes what the person of `profileId` confirmed, or answers a refusal with nothing written.
+ * `answer` is what they answered where the proposal asks for a target price; the confirm route has
+ * checked that it is one to what is asked now (`answers`).
  * Another profile's proposal answers as an id that does not exist. `signal` is handed to the new
  * watch's lookup. Only an error raised before the write becomes a refusal: any other is thrown, and
  * then the watch may have been written.
@@ -106,7 +108,7 @@ export async function applyProposal(
   services: ApplyServices,
   profileId: number,
   proposal: WatchProposal,
-  { signal }: { readonly signal: AbortSignal },
+  { signal, answer }: { readonly signal: AbortSignal; readonly answer: Answer },
 ): Promise<Applied> {
   const p = WatchProposal.parse(proposal);
   let saved: Written;
@@ -114,7 +116,7 @@ export async function applyProposal(
     if (p.profileId !== profileId) {
       throw p.kind === 'create_watch' ? noSuchListing() : noSuchWatch();
     }
-    saved = p.kind === 'create_watch' ? create(services, p) : update(services, p);
+    saved = p.kind === 'create_watch' ? create(services, p, answer) : update(services, p, answer);
   } catch (error) {
     const refusal = refusalOf(error);
     if (refusal === null) throw error;
@@ -122,5 +124,8 @@ export async function applyProposal(
   }
   const { created } = saved;
   const watch = created ? await lookedUp(services, profileId, saved.watch.id, signal) : saved.watch;
-  return { ok: true, created, targetPriceStored: targetStored(p, saved.watch), watch };
+  const { targetPrice } = saved.watch.rules;
+  const amount = amountGiven(p, answer);
+  const targetPriceStored = amount === null ? null : sameMoney(amount, targetPrice);
+  return { ok: true, created, targetPriceStored, targetPrice, watch };
 }

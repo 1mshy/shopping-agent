@@ -1,8 +1,8 @@
 import type { ChatProposalCard } from '@agentic-dasher/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { t } from '../strings.ts';
-import { card, doorAnswer, FakeServer, refusal } from './fixtures.ts';
-import { canDecide, ProposalController, sentenceOf } from './proposal.ts';
+import { asking, askingUpdate, card, doorAnswer, FakeServer, refusal } from './fixtures.ts';
+import { canDecide, ProposalController, sentenceOf, storedOf } from './proposal.ts';
 
 const c = t.chat;
 const READ = 'GET /chat/proposals/8';
@@ -69,15 +69,22 @@ describe('a confirmation (requirement 12)', () => {
   });
 
   it('a refusal did nothing: said as such, with the buttons back and no read', async () => {
-    for (const [status, code] of [
-      [400, 'invalid'],
-      [429, 'http_429'],
-    ] as const) {
-      void door.decide('confirm');
-      await server.last().refuse(refusal(status, code));
-      expect([state().actError, both()]).toEqual([c.refusedNothingDone, [true, true]]);
-      expect(server.last().line).toBe(CONFIRM);
-    }
+    void door.decide('confirm');
+    await server.last().refuse(refusal(429, 'http_429'));
+    expect([state().actError, both()]).toEqual([c.refusedNothingDone, [true, true]]);
+    expect(server.last().line).toBe(CONFIRM);
+  });
+
+  it('one that says the answer does not fit the card reads the card again, and stays said', async () => {
+    void door.decide('confirm');
+    await server.last().refuse(refusal(400, 'invalid'));
+    expect([server.last().line, state().actError]).toEqual([READ, c.refusedNothingDone]);
+    await server.last().answer(card({ change: asking() }));
+    // It asks now what it did not ask before.
+    expect([state().actError, both()]).toEqual([c.refusedNothingDone, [false, true]]);
+    door.typeTarget('850');
+    void door.decide('confirm');
+    expect(state().actError).toBeNull();
   });
 
   it('a card that is no card is said, and can be looked at again', async () => {
@@ -130,6 +137,110 @@ describe('a confirmation (requirement 12)', () => {
     void door.decide('confirm');
     expect(server.lines()).toEqual([READ, READ]);
     expect(both()).toEqual([false, true]);
+  });
+});
+
+describe('a target price that is asked for', () => {
+  const cad = (amountMinor: number) => ({ amountMinor, currency: 'CAD' });
+  const read = async (change: ChatProposalCard['change']) => {
+    void door.look();
+    await server.last().answer(card({ change }));
+  };
+  beforeEach(() => read(asking()));
+
+  it('is not confirmed while nothing is chosen, or what is typed cannot be read', () => {
+    const cannot = () => {
+      void door.decide('confirm');
+      expect([both(), server.last().line]).toEqual([[false, true], READ]);
+    };
+    cannot();
+    door.pickTarget('amount');
+    cannot();
+    for (const text of ['0', '1,250.00', '$850']) {
+      door.typeTarget(text);
+      cannot();
+    }
+  });
+
+  it('is sent as typed, in minor units of the currency asked in', () => {
+    door.typeTarget('849,50');
+    void door.decide('confirm');
+    expect([server.last().line, server.last().body]).toEqual([
+      CONFIRM,
+      { targetPrice: cad(84_950) },
+    ]);
+  });
+
+  it('is sent in the minor units the server means where a browser counts no decimals', async () => {
+    for (const [currency, amountMinor, shown] of [
+      ['HUF', 125_000, 'HUF\u00a01,250.00'],
+      ['IQD', 1_250_000, 'IQD\u00a01,250.000'],
+    ] as const) {
+      const price = { amountMinor, currency };
+      await read(asking(currency));
+      door.typeTarget('1250');
+      void door.decide('confirm');
+      expect(server.last().body).toEqual({ targetPrice: price });
+      const applied = { watchId: 4, created: true, targetPriceStored: true, target: { price } };
+      await server.last().answer(doorAnswer({ applied }));
+      expect(storedOf(state())).toBe(c.heldTarget(shown));
+    }
+  });
+
+  it('is sent as null for the other choice, whatever was typed before it', () => {
+    door.typeTarget('850');
+    door.pickTarget('none');
+    expect(state()).toMatchObject({ pick: 'none', text: '850' });
+    void door.decide('confirm');
+    expect(server.last().body).toEqual({ targetPrice: null });
+  });
+
+  it('is no part of a dismissal', () => {
+    door.typeTarget('850');
+    void door.decide('dismiss');
+    expect([server.last().line, server.last().body]).toEqual([DISMISS, {}]);
+  });
+
+  it('cannot be changed while a confirmation of it is open', () => {
+    door.typeTarget('850');
+    void door.decide('confirm');
+    door.typeTarget('900');
+    door.pickTarget('none');
+    expect(state()).toMatchObject({ pick: 'amount', text: '850' });
+  });
+
+  it('is kept over a read that asks the same, and dropped where the card asks otherwise', async () => {
+    door.typeTarget('850');
+    await read(asking());
+    expect(state()).toMatchObject({ pick: 'amount', text: '850' });
+    // The same digits would be another amount.
+    await read(asking('JPY'));
+    expect(state()).toMatchObject({ pick: null, text: '' });
+    door.typeTarget('850');
+    await read(asking());
+    door.pickTarget('none');
+    // "No target price" is not "keep the present one".
+    await read(askingUpdate());
+    expect(state()).toMatchObject({ pick: null, text: '' });
+    door.pickTarget('none');
+    await read(askingUpdate(70_000));
+    expect(state()).toMatchObject({ pick: null, text: '' });
+  });
+
+  it('says what was stored from the answer on, once', async () => {
+    door.typeTarget('850');
+    void door.decide('confirm');
+    expect(storedOf(state())).toBeNull();
+    const applied = {
+      watchId: 4,
+      created: true,
+      targetPriceStored: true,
+      target: { price: { amountMinor: 85_000, currency: 'CAD' as const } },
+    };
+    await server.last().answer(doorAnswer({ applied }));
+    expect(storedOf(state())).toBe(c.heldTarget('CA$850.00'));
+    await server.last().answer(done({ applied, change: null }));
+    expect(storedOf(state())).toBe(c.heldTarget('CA$850.00'));
   });
 });
 

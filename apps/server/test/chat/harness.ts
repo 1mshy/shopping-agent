@@ -9,7 +9,11 @@ import type { ToolCallPart } from '@agentic-dasher/llm';
 import type { ListingRead } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
 import { type Applied, applyProposal } from '../../src/chat/apply.ts';
-import type { ProposalStore, WatchProposal } from '../../src/chat/proposals.ts';
+import type {
+  ProposalStore,
+  Answer as TargetAnswer,
+  WatchProposal,
+} from '../../src/chat/proposals.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from '../../src/chat/scope.ts';
 import type { UserMessages } from '../../src/chat/store.ts';
 import { storedReads } from '../../src/chat/stored.ts';
@@ -173,6 +177,8 @@ export class Chat {
     proposal: WatchProposal | undefined = this.proposals.all.at(-1),
     profileId = A,
     signal = new AbortController().signal,
+    /** What the person answered where a target price is asked for. */
+    answer?: TargetAnswer,
   ): Promise<Applied> {
     if (proposal === undefined) throw new Error('nothing was proposed');
     const services = {
@@ -180,7 +186,7 @@ export class Chat {
       watches: this.watches,
       onError: (error: unknown) => this.errors.push(String(error)),
     };
-    return applyProposal(services, profileId, proposal, { signal });
+    return applyProposal(services, profileId, proposal, { signal, answer });
   }
 
   /** Scripts the web hits and page reads a search of `query` meets. */
