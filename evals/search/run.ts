@@ -34,6 +34,7 @@ import {
   UsageError,
   WORST_SEARCH_NANOS,
 } from './lib/options.ts';
+import { writePages } from './lib/pages.ts';
 import type { Entries } from './lib/record.ts';
 import { keyFrom } from './lib/secret.ts';
 import { loadSearchSet } from './lib/set.ts';
@@ -165,7 +166,13 @@ async function main(): Promise<void> {
           }
           if (heldOut) markHeldOut(options.run, new Date().toISOString(), key);
           started += 1;
-          const entry = await live.search(p);
+          const { entry, pages } = await live.search(p);
+          try {
+            if (pages !== null) writePages(dir, pages, key);
+          } catch (error) {
+            // The search is worth more than its pages: it is recorded without them.
+            console.info(`${p.key}: its pages were not kept: ${(error as Error).name}`);
+          }
           appendEntry(dir, entry, key);
           if (entry.kind === 'unrecordable') {
             guard.book(null, worst);
