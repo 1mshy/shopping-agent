@@ -202,31 +202,17 @@ export async function openLive(options: LiveOptions): Promise<Live> {
   ): Promise<KeptPages | null> {
     try {
       const listings = db.orm.select().from(schema.listing).all();
-      const stores = db.orm.select().from(schema.store).all();
       const rows = db.orm
         .select()
         .from(schema.priceObservation)
         .all()
-        .map((o): Observed => {
-          const listing = listings.find((l) => l.id === o.listingId);
-          const store = stores.find((s) => s.id === listing?.storeId);
-          return {
+        .map(
+          (o): Observed => ({
             ...o,
             observationId: o.id,
-            url: listing?.urlCanonical ?? '',
-            // As the product's own hints read for a store it saved in this search (`readHints`).
-            store:
-              store === undefined
-                ? null
-                : {
-                    platform: store.platform,
-                    marketPrefix: store.marketPrefix,
-                    country: store.country,
-                    baseCurrency: 'unknown',
-                    locale: null,
-                  },
-          };
-        });
+            url: listings.find((l) => l.id === o.listingId)?.urlCanonical ?? '',
+          }),
+        );
       const search = { runId: options.runId, key: recordKey, market: query.market };
       return await keepPages(search, rows, asked);
     } catch (error) {

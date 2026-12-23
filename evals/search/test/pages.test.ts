@@ -18,6 +18,7 @@ import { createRuntime } from '../../../apps/server/src/runtime.ts';
 import { createSecretBox } from '../../../apps/server/src/secrets/index.ts';
 import { advanceBy, FakeClock, FakeTimers } from '../../../apps/server/test/scheduler/harness.ts';
 import { CA, TempDb } from '../../../apps/server/test/sweep/harness.ts';
+import { buildObservationRecord } from '../../../packages/core/src/index.ts';
 import { type Database, schema } from '../../../packages/db/src/index.ts';
 import {
   CookieJars,
@@ -26,7 +27,7 @@ import {
   fetchPage,
   type HttpNetwork,
 } from '../../../packages/fetch/src/index.ts';
-import { fixture } from '../../../packages/sources/test/platform/fake.ts';
+import { PLATFORM_READERS, readListing } from '../../../packages/sources/src/index.ts';
 import {
   type Asked,
   type KeptPages,
@@ -38,7 +39,18 @@ import {
   writePages,
 } from '../lib/pages.ts';
 import { KeyLeak } from '../lib/secret.ts';
-import { html, json, LINKS, MOVED_TO, pageOf, type Reply, SESSION, SHOPS, shops } from './shops.ts';
+import {
+  html,
+  json,
+  LINKS,
+  MOVED_TO,
+  pageOf,
+  type Reply,
+  SESSION,
+  SHOPS,
+  SSD,
+  shops,
+} from './shops.ts';
 
 const KEY = 'sk-fake-0123456789-abcdefgh?>?>';
 const T0 = Date.parse('2026-12-08T10:00:00.000Z');
@@ -71,19 +83,6 @@ async function kept(
   }
   return recorder.asked;
 }
-const observed = (over: Partial<Observed>): Observed => ({
-  listingId: 1,
-  observationId: 1,
-  url: LINKS.page,
-  observedAt: new Date(T0 + 500).toISOString(),
-  currency: 'CAD',
-  sticker: 14_950,
-  effective: 14_950,
-  readPath: 'json_ld',
-  rawCandidates: null,
-  store: null,
-  ...over,
-});
 
 /** Every row of every table a search writes, as text. */
 const dump = (db: Database) =>
@@ -194,8 +193,8 @@ describe('what is kept', () => {
       contentType: 'application/json; charset=utf-8',
       at: new Date(T0).toISOString(),
       cartCurrency: 'CAD',
-      bytes: Buffer.byteLength(fixture('shopify/ssd-capacity.js.json')),
-      text: fixture('shopify/ssd-capacity.js.json'),
+      bytes: Buffer.byteLength(SSD),
+      text: SSD,
       omitted: null,
     });
     expect(answers[1]).toMatchObject({
@@ -250,30 +249,107 @@ describe('what is kept', () => {
 });
 
 describe('which answers a price was read from', () => {
-  const candidates = async (
+  const JS = 'https://us-shop.example/products/example-nvme-ssd';
+  const dollars = json(SSD, 'cart_currency=USD; path=/');
+  /** What the product would store of a read of `url` at `at`, by its own readers. */
+  async function stored(
     routes: Readonly<Record<string, Reply>>,
-    urls: string[],
-    row: Observed,
-  ) => (await keepPages(SEARCH, [row], await kept(routes, urls))).reads[0];
+    url: string,
+    at: number,
+    held = false,
+  ): Promise<Observed> {
+    const result = await readListing(
+      { url, market: CA, store: null, variant: null },
+      PLATFORM_READERS,
+      {
+        now: () => at,
+        get: (request) => ask(shops(routes), request.url, at),
+        ...(held
+          ? {
+              steering: {
+                held: (_key: string, since: number) => ({ at: since, detail: 'failed before' }),
+                remember: () => {},
+                backedOff: () => null,
+                backOff: () => {},
+              },
+            }
+          : {}),
+      },
+    );
+    if (result.kind !== 'read') throw new Error(`not read: ${result.reason}`);
+    const observedAt = new Date(at).toISOString();
+    const built = buildObservationRecord({ ...result.read, observedAt });
+    if (!built.ok) throw new Error('no record');
+    const { currency, sticker, effective, readPath, rawCandidates } = built.value;
+    return {
+      ...{ listingId: 1, observationId: 1, url, observedAt },
+      ...{ currency, sticker, effective, readPath, rawCandidates },
+    };
+  }
+  const readOf = async (row: Observed, asked: readonly Asked[]) =>
+    (await keepPages(SEARCH, [row], asked)).reads[0];
 
-  it('is not said when the stored price is another one', async () => {
-    const read = await candidates(SHOPS, [LINKS.page], observed({ sticker: 1, effective: 1 }));
-    expect(read).toEqual({
-      listingId: 1,
-      observationId: 1,
-      url: LINKS.page,
-      reproduced: false,
-      from: [],
-      variant: null,
-      ids: [],
-      figures: [],
+  it('is said only when every stored fact comes out again', async () => {
+    const row = await stored(SHOPS, LINKS.page, T0 + 500);
+    const asked = await kept(SHOPS, [LINKS.page]);
+    expect(row.sticker).toBe(14_950);
+    expect(await readOf(row, asked)).toMatchObject({
+      ...{ reproduced: true, from: [0], figures: ['149.50'] },
     });
+    for (const other of [
+      { sticker: 1 },
+      { effective: 1 },
+      { currency: 'USD' },
+      { readPath: 'microdata' },
+      { rawCandidates: [] },
+    ]) {
+      expect(await readOf({ ...row, ...other }, asked)).toEqual({
+        ...{ listingId: 1, observationId: 1, url: LINKS.page, reproduced: false },
+        ...{ from: [], variant: null, ids: [], figures: [] },
+      });
+    }
   });
 
-  it('is not said when nothing was kept, or it came after the price was stored', async () => {
-    expect((await candidates({}, [], observed({})))?.reproduced).toBe(false);
-    const early = observed({ observedAt: new Date(T0 - 1).toISOString() });
-    expect((await candidates(SHOPS, [LINKS.page], early))?.reproduced).toBe(false);
+  it('is the last answer that had come when the price was stored', async () => {
+    const [before, after] = [
+      { [LINKS.page]: html(pageOf('10.00')) },
+      { [LINKS.page]: html(pageOf('20.00')) },
+    ];
+    const asked = [
+      ...(await kept(before, [LINKS.page])),
+      ...(await kept(before, [LINKS.page])),
+      ...(await kept(after, [LINKS.page])),
+    ].map((request, i) => Object.assign(request, { at: T0 + i * 1_000 }));
+    const from = async (routes: typeof before, at: number) =>
+      (await readOf(await stored(routes, LINKS.page, at), asked))?.from;
+    expect(await from(before, T0 + 500)).toEqual([0]);
+    expect(await from(before, T0 + 1_500)).toEqual([1]);
+    expect(await from(after, T0 + 2_500)).toEqual([2]);
+    // The older price is not tied to an answer that had been replaced, nor to one yet to come.
+    expect(await from(before, T0 + 2_500)).toEqual([]);
+    expect(await from(after, T0 + 1_500)).toEqual([]);
+    expect(await from(before, T0 - 1)).toEqual([]);
+  });
+
+  it('is both answers of a shop asked again in the market currency', async () => {
+    const routes = {
+      [`${JS}.js`]: dollars,
+      [`${JS}.js?currency=CAD`]: json(SSD, 'cart_currency=CAD; path=/'),
+    };
+    const url = `${JS}?variant=44000000000002`;
+    const row = await stored(routes, url, T0 + 5_000);
+    expect(row.currency).toBe('CAD');
+    const read = await readOf(row, await kept(routes, Object.keys(routes)));
+    expect(read).toMatchObject({ reproduced: true, from: [0, 1], variant: '2TB / No' });
+  });
+
+  it('is the one answer of a shop whose currency switch was known to fail', async () => {
+    const routes = { [`${JS}.js`]: dollars };
+    const url = `${JS}?variant=44000000000002`;
+    const row = await stored(routes, url, T0 + 5_000, true);
+    expect(row.currency).toBe('USD');
+    const read = await readOf(row, await kept(routes, Object.keys(routes)));
+    expect(read).toMatchObject({ reproduced: true, from: [0] });
   });
 });
 

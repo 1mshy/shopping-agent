@@ -32,6 +32,15 @@ describe('the excerpts of a price', () => {
     );
     expect(excerpts.every((e) => e.answer === 0 && e.kind === 'source')).toBe(true);
   });
+  it("finds the priced variant's entry among many at the same price", () => {
+    const variants = Array.from({ length: 12 }, (_, i) => ({
+      ...{ id: 44000000000100 + i, title: `Colour ${i}`, filler: 'x'.repeat(600), price: 15999 },
+    }));
+    const { excerpts } = cut([api(JSON.stringify({ variants }))], '159.99', {
+      ids: ['44000000000109'],
+    });
+    expect(texts(excerpts, 'source').join('\n')).toContain('"title":"Colour 9"');
+  });
   it('finds a price in yen the shop writes in hundredths, and in the view that names the currency', () => {
     const { excerpts } = cut(
       [api(fixture('shopify/real-jpy.js.json')), api(fixture('shopify/real-jpy.json.json'))],
@@ -130,7 +139,7 @@ describe('the excerpts of a price', () => {
   it('is short whatever the answer, and never ends inside a character', () => {
     const many = `<p>${'😀$159.99 '.repeat(20_000)}</p><script>${'"price":159.99,'.repeat(20_000)}</script>`;
     const { excerpts } = cut(
-      Array.from({ length: 9 }, () => page(many)),
+      Array.from({ length: 30 }, () => page(many)),
       '159.99',
     );
     const all = excerpts.map((e) => e.text);

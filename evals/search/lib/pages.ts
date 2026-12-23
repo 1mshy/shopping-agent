@@ -30,7 +30,6 @@ import {
   type Market,
   PLATFORM_READERS,
   type ReaderContext,
-  type ReadRequest,
   readListing,
   type SteeringMemory,
 } from '@agentic-dasher/sources';
@@ -227,8 +226,6 @@ export interface Observed {
   readonly effective: number | null;
   readonly readPath: string;
   readonly rawCandidates: unknown;
-  /** What the product knew of the store, if it did: the search may have read another page there. */
-  readonly store: ReadRequest['store'];
 }
 
 /** A store whose currency switch did not take on another page of it in this search. */
@@ -242,7 +239,7 @@ const HELD: SteeringMemory = {
 function gives(read: ListingRead, row: Observed): boolean {
   const record = buildObservationRecord({ ...read, observedAt: row.observedAt });
   if (!record.ok) return false;
-  const facts = (of: Omit<Observed, 'listingId' | 'observationId' | 'url' | 'store'>) =>
+  const facts = (of: Omit<Observed, 'listingId' | 'observationId' | 'url'>) =>
     JSON.parse(
       JSON.stringify([of.currency, of.sticker, of.effective, of.readPath, of.rawCandidates]),
     );
@@ -256,27 +253,26 @@ async function readAgain(
   asked: readonly Asked[],
 ): Promise<{ readonly read: ListingRead; readonly used: readonly Asked[] } | null> {
   const at = Date.parse(row.observedAt);
-  // What the first read of a store was told is not recorded: nothing, or the store's row and that
-  // its currency switch is held. Each is tried; only a match counts.
-  for (const store of row.store === null ? [null] : [null, row.store]) {
-    for (const steering of [undefined, HELD]) {
-      const used: Asked[] = [];
-      const network = replayed(
-        (url) => asked.findLast((r) => r.hops[0]?.url === url && Math.floor(r.at) <= at),
-        used,
-      );
-      const context: ReaderContext = {
-        now: () => at,
-        get: ({ url, rung }) => page({ url, rung }, network, at),
-        ...(steering === undefined ? {} : { steering }),
-      };
-      try {
-        const request = { url: row.url, market, store, variant: null };
-        const result = await readListing(request, PLATFORM_READERS, context);
-        if (result.kind === 'read' && gives(result.read, row)) return { read: result.read, used };
-      } catch {
-        // A reader that throws here gave no observation there either.
-      }
+  // A search starts with an empty database, so all it knows of a store is the market prefix in the
+  // link itself: no store hint changes a read. Only that the store's currency switch was held is not
+  // recorded, so both are tried; only a match counts.
+  for (const steering of [undefined, HELD]) {
+    const used: Asked[] = [];
+    const network = replayed(
+      (url) => asked.findLast((r) => r.hops[0]?.url === url && Math.floor(r.at) <= at),
+      used,
+    );
+    const context: ReaderContext = {
+      now: () => at,
+      get: ({ url, rung }) => page({ url, rung }, network, at),
+      ...(steering === undefined ? {} : { steering }),
+    };
+    try {
+      const request = { url: row.url, market, store: null, variant: null };
+      const result = await readListing(request, PLATFORM_READERS, context);
+      if (result.kind === 'read' && gives(result.read, row)) return { read: result.read, used };
+    } catch {
+      // A reader that throws here gave no observation there either.
     }
   }
   return null;
