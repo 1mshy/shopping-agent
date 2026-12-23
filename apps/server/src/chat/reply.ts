@@ -39,6 +39,9 @@ export interface KnownIds {
   readonly search: ReadonlySet<number>;
   readonly watch: ReadonlySet<number>;
   readonly proposal: ReadonlySet<number>;
+  /** The searches whose query may be shown (slots.ts), and those that have counts. */
+  readonly asked: ReadonlySet<number>;
+  readonly counted: ReadonlySet<number>;
 }
 
 const ID_OF = {
@@ -48,6 +51,10 @@ const ID_OF = {
   headline: 'search',
   watch: 'watch',
   proposal: 'proposal',
+  asked: 'asked',
+  shops: 'counted',
+  qualified: 'counted',
+  found: 'counted',
 } as const satisfies Record<ChatReferenceKind, keyof KnownIds>;
 
 const PLACEHOLDER = new RegExp(`\\{(${CHAT_REFERENCE_KINDS.join('|')}):([1-9][0-9]{0,15})\\}`, 'g');
@@ -77,8 +84,20 @@ const marked = (words: string) =>
     .replace(UNSEEN, (c) => (/^(?!\p{Default_Ignorable_Code_Point})\p{M}$/u.test(c) ? c : ''))
     .normalize('NFKC');
 
-/** The placeholders that show a figure. */
-const SHOWS_FIGURE: ReadonlySet<ChatReferenceKind> = new Set(['price', 'headline']);
+/** Whether it holds what no reply may but a number: a currency or percent sign, a brace, an emoji of one. */
+export const bearsSign = (text: string): boolean =>
+  /[{}\u{1F51E}\u{1F51F}\u{1F4AF}]/u.test(text) ||
+  CURRENCY_OR_PERCENT.test(`${text}\n${bare(text)}`);
+
+/** The placeholders that show a figure, or a name that may hold one. */
+const SHOWS_FIGURE: ReadonlySet<ChatReferenceKind> = new Set([
+  'price',
+  'headline',
+  'asked',
+  'shops',
+  'qualified',
+  'found',
+]);
 /**
  * What would scale or sign a figure it stands against: a letter, a mathematical sign, a hyphen or a
  * dash that reads as a minus. An em dash is punctuation.
@@ -189,7 +208,9 @@ export function replyFault(text: string, known: KnownIds): ReplyFault | null {
   return NUMBER_WORD.test(bare(joined)) ? 'number_word' : null;
 }
 
-const KEY_OF = new Map<string, keyof KnownIds>([
+type IdKind = Exclude<keyof KnownIds, 'asked' | 'counted'>;
+/** What the tools' results and earlier replies give ids of; the rest follows from the searches. */
+const KEY_OF = new Map<string, IdKind>([
   ['listing_id', 'listing'],
   ['search_id', 'search'],
   ['watch_id', 'watch'],
@@ -199,13 +220,15 @@ const KEY_OF = new Map<string, keyof KnownIds>([
 /**
  * The ids a reply of this conversation may name: those the tools of this run returned, and those
  * earlier replies named (each checked here before it was stored). The tools' results are JSON code
- * built, in which store-written text is only ever a string, so no title can make an id.
+ * built, in which store-written text is only ever a string, so no title can make an id. Of the
+ * searches among them, `may` says which can be named by their query and by their counts.
  */
 export function knownIds(
   results: readonly { readonly content: string; readonly isError: boolean }[],
   earlierReplies: readonly string[],
+  may: Readonly<Record<'asked' | 'counted', (searchId: number) => boolean>>,
 ): KnownIds {
-  const known = {
+  const known: Record<IdKind, Set<number>> = {
     listing: new Set<number>(),
     search: new Set<number>(),
     watch: new Set<number>(),
@@ -220,9 +243,16 @@ export function knownIds(
     });
   }
   for (const part of earlierReplies.flatMap(partsOf)) {
-    if ('ref' in part) known[ID_OF[part.ref]].add(part.id);
+    if (!('ref' in part)) continue;
+    const kind = ID_OF[part.ref];
+    known[kind === 'asked' || kind === 'counted' ? 'search' : kind].add(part.id);
   }
-  return known;
+  const searches = [...known.search];
+  return {
+    ...known,
+    asked: new Set(searches.filter(may.asked)),
+    counted: new Set(searches.filter(may.counted)),
+  };
 }
 
 /** The reply as the store takes it: no NUL, at most 16,384 characters, no placeholder cut in half. */

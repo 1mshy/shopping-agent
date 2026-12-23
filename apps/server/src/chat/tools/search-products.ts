@@ -15,6 +15,7 @@ import {
 } from '../../search/types.ts';
 import { barcodeStated } from '../amount.ts';
 import { headlinePin, type Shown } from '../pins.ts';
+import { searchHandles } from '../slots.ts';
 import { rowsOf, type StoredListing } from '../stored.ts';
 import {
   asOf,
@@ -191,6 +192,7 @@ export function searchProducts(deps: ToolDeps) {
       partial: isPartial(view, reads.searchDeadlineMs(view.id) ?? SEARCH_DEADLINE_MS),
       as_of: asOf(scope),
       coverage: shownCoverage(view.coverage),
+      ...searchHandles(view, scope.userMessages),
     };
     const stored = view.result;
     if (stored?.kind === 'failed') {

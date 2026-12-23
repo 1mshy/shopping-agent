@@ -53,7 +53,9 @@ export function says(text: string, more: Partial<WireReply> = {}): Step {
 }
 export type Call = readonly [name: string, args: object];
 export function asks(calls: readonly Call[], more: Partial<WireReply> = {}): Step {
-  const parts = calls.map(([name, args], i) => toolCall(`c${i}`, name, JSON.stringify(args)));
+  // A model sends no text at all for a call without arguments: Claude Haiku 5.5 always did.
+  const raw = (args: object) => (Object.keys(args).length === 0 ? '' : JSON.stringify(args));
+  const parts = calls.map(([name, args], i) => toolCall(`c${i}`, name, raw(args)));
   return () => ({ ok: true, reply: fakeReply(parts, more) });
 }
 export function fails(kind: WireFailureKind): Step {
@@ -247,11 +249,11 @@ export class Talk extends Chat {
     return this.db.orm.select().from(schema.searchRun).orderBy(asc(schema.searchRun.id)).all();
   }
 
-  /** The tool results a request carries, parsed. */
+  /** The results of the run's own calls in a request, parsed: not those carried from earlier turns. */
   // biome-ignore lint/suspicious/noExplicitAny: parsed tool results, read freely by the tests
   results(request: number): any[] {
     return (this.requests[request]?.messages ?? []).flatMap((m) =>
-      m.role === 'tool_result' ? [JSON.parse(m.content)] : [],
+      m.role === 'tool_result' && !m.callId.startsWith('kept_') ? [JSON.parse(m.content)] : [],
     );
   }
 

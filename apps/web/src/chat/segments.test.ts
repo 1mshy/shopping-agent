@@ -1,4 +1,9 @@
-import type { ChatPriced, ChatRead, ChatSegment } from '@agentic-dasher/shared';
+import {
+  CHAT_REFERENCE_KINDS,
+  type ChatPriced,
+  type ChatRead,
+  type ChatSegment,
+} from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import { t } from '../strings.ts';
 import { asGiven, ELEVEN, price, priced, TEN, words } from './fixtures.ts';
@@ -218,8 +223,83 @@ describe('the other segments (requirement 1)', () => {
     ]);
   });
 
+  it('what a search looked for is shown as it is, and its counts with their noun (P2-8d)', () => {
+    const name = 'Acme ZX100';
+    const count = (of: 'shops' | 'qualified' | 'found', n: number, after = '') =>
+      segmentViews([{ kind: 'count', searchId: 1, of, count: n }, words(after)], asGiven).map(
+        (v) => ('text' in v ? v.text : v.kind),
+      );
+    expect(segmentViews([{ kind: 'asked', searchId: 1, name }], asGiven)).toEqual([
+      { kind: 'asked', name },
+    ]);
+    expect([count('shops', 5), count('qualified', 1), count('found', 0)]).toEqual([
+      ['5 shops', ''],
+      ['1 shop', ''],
+      ['0 listings', ''],
+    ]);
+    // The noun the assistant wrote too goes, whole and right after the count only.
+    expect(count('shops', 1, ' shops were read.')).toEqual(['1 shop', ' were read.']);
+    expect(count('shops', 5, '  shop')).toEqual(['5 shops', '']);
+    expect(count('qualified', 3, '\u00a0shops, and')).toEqual(['3 shops', ', and']);
+    expect(count('found', 2, ' listing')).toEqual(['2 listings', '']);
+    // Another word can be a verb there, and a capital begins something else.
+    for (const kept of [' offer free shipping.', ' results', ' list', ' Listings']) {
+      expect(count('found', 3, kept)).toEqual(['3 listings', kept]);
+    }
+    for (const kept of [
+      ' store credit',
+      ' stores',
+      ' Shops that qualified: ',
+      ' shopkeepers',
+      ' shop-worn',
+      ' qualifying shops',
+      ', shops',
+      ' listings',
+    ]) {
+      expect(count('shops', 4, kept)).toEqual(['4 shops', kept]);
+    }
+    expect(count('found', 4, ' shops')).toEqual(['4 listings', ' shops']);
+    // Words after anything else are never touched.
+    expect(segmentViews([words('a'), words(' shops')], asGiven)[1]).toEqual({
+      kind: 'words',
+      text: ' shops',
+    });
+  });
+
+  it.each([
+    ['Shops read: ', 'shops', 3, '\nShops that qualified: ', 'qualified', 1],
+    ['I checked ', 'shops', 3, '\n\nStores that qualified: ', 'qualified', 1],
+    ['Listings found: ', 'found', 3, '\nOffers that qualified: ', 'qualified', 1],
+    ['read: ', 'shops', 3, ' \nshops that qualified: ', 'qualified', 1],
+    ['read: ', 'shops', 3, ' \r\n shops that qualified: ', 'qualified', 1],
+    ['found: ', 'found', 3, '\u2028listings that qualified: ', 'qualified', 1],
+  ] as const)('nothing goes past a line break: %s{%s}, %i, %j', (lead, of, n, label, next, m) => {
+    const shown = segmentViews(
+      [
+        words(lead),
+        { kind: 'count', searchId: 1, of, count: n },
+        words(label),
+        { kind: 'count', searchId: 1, of: next, count: m },
+      ],
+      asGiven,
+    );
+    expect(shown.map((v) => ('text' in v ? v.text : v.kind))).toEqual([
+      ...[lead, of === 'found' ? '3 listings' : '3 shops', label, '1 shop'],
+    ]);
+  });
+
+  it('a name none of which can be seen, and a count of a newer kind, are said to be missing', () => {
+    expect(segmentViews([{ kind: 'asked', searchId: 1, name: '\u200b' }], asGiven)).toEqual([
+      { kind: 'note', text: c.missing.asked },
+    ]);
+    const newer = { kind: 'count', searchId: 1, of: 'toString', count: 2 };
+    expect(segmentViews([newer as unknown as ChatSegment], asGiven)).toEqual([
+      { kind: 'note', text: c.missingUnknown },
+    ]);
+  });
+
   it('something missing, or of a kind not known here, is said in its place', () => {
-    for (const of of ['listing', 'store', 'price', 'headline', 'watch', 'proposal'] as const) {
+    for (const of of CHAT_REFERENCE_KINDS) {
       expect(segmentViews([{ kind: 'missing', of, id: 1 }], asGiven)).toEqual([
         { kind: 'note', text: c.missing[of] },
       ]);

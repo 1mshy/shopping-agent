@@ -9,6 +9,8 @@ const ALL: KnownIds = {
   search: new Set([12]),
   watch: new Set(),
   proposal: new Set(),
+  asked: new Set([12]),
+  counted: new Set([12]),
 };
 function expectAll(texts: readonly string[], fault: 'price_touched' | null) {
   const both = texts.flatMap((t) => [t, t.replaceAll('{price:57}', '{headline:12}')]);

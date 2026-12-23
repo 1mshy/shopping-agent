@@ -68,6 +68,11 @@ export const CHAT_REFERENCE_KINDS = [
   'headline',
   'watch',
   'proposal',
+  // Of a search of the conversation's: what it looked for, and its counts.
+  'asked',
+  'shops',
+  'qualified',
+  'found',
 ] as const;
 export type ChatReferenceKind = (typeof CHAT_REFERENCE_KINDS)[number];
 
@@ -163,6 +168,22 @@ export type ChatSegment =
       /** Null when what is stored is no longer a proposal this version reads. */
       readonly change: 'create_watch' | 'update_watch' | null;
       readonly state: ConversationProposal['state'];
+    }
+  /**
+   * The query a search ran with, as the model wrote it. A word in it that holds a digit, or is a
+   * number word, is one the person typed in this conversation (S§5.7).
+   */
+  | { readonly kind: 'asked'; readonly searchId: number; readonly name: string }
+  | {
+      /** A count of a search's, from its stored rows. It is shown with its noun, never bare. */
+      readonly kind: 'count';
+      readonly searchId: number;
+      /**
+       * `shops`: stores whose pages the search finished reading; `qualified`: those with an offer
+       * that qualified for its headline; `found`: listings in its result, those set apart too.
+       */
+      readonly of: 'shops' | 'qualified' | 'found';
+      readonly count: number;
     }
   /** It is no longer among the person's own (a deleted watch's listing). */
   | { readonly kind: 'missing'; readonly of: ChatReferenceKind; readonly id: number };

@@ -1,8 +1,9 @@
 // What a reply's segments show (S§5.7 "Chat run"), as plain functions of what the server sent. The
 // model's words stay words; every figure is a stored row's, and none is given without what it is a
 // price of, when it was read and what is known of it (S§2 invariant 1). A null is "not recorded" or
-// nothing, never a good sign. A read's `availability` is left out on purpose: it can be of an older
-// read than the newest one the assistant was shown.
+// nothing, never a good sign. A count is a stored search's and stands with what it counts. A read's
+// `availability` is left out on purpose: it can be of an older read than the newest one the assistant
+// was shown.
 import type { ChatListingName, ChatPriced, ChatSegment } from '@agentic-dasher/shared';
 import type { TimeText } from '../listing-view.ts';
 import { formatMoney } from '../money.ts';
@@ -48,6 +49,10 @@ export type SegmentView =
       readonly status: Worded;
     }
   | { readonly kind: 'proposal'; readonly proposalId: number }
+  /** What a search looked for: words the person or the assistant wrote. */
+  | { readonly kind: 'asked'; readonly name: string }
+  /** A search's count with its noun, in the app's words. */
+  | { readonly kind: 'count'; readonly text: string }
   /** A sentence of the app's in the place of something it cannot show. */
   | { readonly kind: 'note'; readonly text: string };
 
@@ -130,13 +135,29 @@ function priceFigure(p: ChatPriced, newest: ReadonlyMap<number, string>, time: T
   return figure.amount === null ? { ...figure, lead: c.noPriceLead } : figure;
 }
 
+/**
+ * The noun of a count where the assistant wrote it too, right after the placeholder: the count brings
+ * its own, in the number that agrees with it. Only that noun, on that line and in small letters:
+ * another word there can be a verb ("offer") or begin the next label ("Shops that qualified: ").
+ */
+const nounAfter = (noun: string) =>
+  new RegExp(`^[^\\S\\n\\r\\v\\f\\u2028\\u2029]+${noun}s?(?![\\p{L}\\p{M}\\p{N}'’-])`, 'u');
+const NOUN_AFTER = {
+  shops: nounAfter('shop'),
+  qualified: nounAfter('shop'),
+  found: nounAfter('listing'),
+} as const;
+
 /** Each segment as shown, one for one and in order: none is ever left out. */
 export function segmentViews(segments: readonly ChatSegment[], time: TimeText): SegmentView[] {
   const newest = newestReads(segments);
-  return segments.map((segment): SegmentView => {
+  return segments.map((segment, i): SegmentView => {
     switch (segment.kind) {
-      case 'text':
-        return { kind: 'words', text: segment.text };
+      case 'text': {
+        const before = segments[i - 1];
+        const noun = before?.kind === 'count' ? NOUN_AFTER[before.of] : undefined;
+        return { kind: 'words', text: noun ? segment.text.replace(noun, '') : segment.text };
+      }
       case 'listing':
         return { kind: 'listing', ...nameOf(segment) };
       case 'store':
@@ -167,6 +188,17 @@ export function segmentViews(segments: readonly ChatSegment[], time: TimeText): 
       }
       case 'proposal':
         return { kind: 'proposal', proposalId: segment.proposalId };
+      case 'asked': {
+        const name = seenTitle(segment.name);
+        if (name !== null) return { kind: 'asked', name };
+        return { kind: 'note', text: worded(c.missing, 'asked', c.missingUnknown).text };
+      }
+      case 'count': {
+        const noun = Object.hasOwn(c.counted, segment.of) ? c.counted[segment.of] : undefined;
+        return noun === undefined
+          ? { kind: 'note', text: c.missingUnknown }
+          : { kind: 'count', text: noun(segment.count) };
+      }
       case 'missing':
         return { kind: 'note', text: worded(c.missing, segment.of, c.missingUnknown).text };
       default:
