@@ -192,6 +192,9 @@ export class SlotPlayer {
   async play(q: readonly Slot[], restartAt: number | null = null): Promise<Word[]> {
     if (this.#played === PER_DATABASE) {
       this.dispose();
+      // Nothing above waits for more than a microtask. SQLite's finished statements are freed on the
+      // event loop, so without a turn of it they pile up (gigabytes over a long run).
+      await new Promise((resolve) => setImmediate(resolve));
       const { r, id } = await SlotPlayer.#install();
       this.#r = r;
       this.#id = id;
