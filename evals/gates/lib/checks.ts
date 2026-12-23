@@ -9,12 +9,14 @@ export interface Check {
   readonly of: string;
   readonly violations: readonly string[];
   readonly note?: string;
+  /** The least n that shows it (1 when absent): fewer is not measured. */
+  readonly needs?: number;
 }
 
 export type Verdict = 'pass' | 'fail' | 'not_measured';
 
 export const verdictOf = (c: Check): Verdict =>
-  c.violations.length > 0 ? 'fail' : c.n > 0 ? 'pass' : 'not_measured';
+  c.violations.length > 0 ? 'fail' : c.n >= (c.needs ?? 1) ? 'pass' : 'not_measured';
 
 /** The gate's: a failure decides, then anything not measured; no check at all is not measured. */
 export function gateOf(checks: readonly Check[]): Verdict {

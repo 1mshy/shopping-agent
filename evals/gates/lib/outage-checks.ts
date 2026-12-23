@@ -2,12 +2,17 @@
 // break one field and see its check fail. The words of the gate (design plan, Phase 2, "Model outage
 // drill"): searches return rules-ranked results labelled "unconfirmed", watches unaffected, the
 // system notification fires once.
-import { t } from '../../../apps/web/src/strings.ts';
 import { type Check, check, checkLines, gateOf, verdictText } from './checks.ts';
 import { type ArmName, type ArmRecord, DROPPING_URL, type Phase, UNDECIDED_URL } from './outage.ts';
 
-/** The board's words for a row the rules left undecided while no model judged (S§5.6). */
-export const UNCONFIRMED = t.search.unconfirmedRulesOnly;
+/**
+ * What the board must say of a row the rules left undecided while no model judged (S§5.6). Written
+ * here and not taken from the app's strings: a label reworded into something false must fail.
+ */
+export const UNCONFIRMED =
+  'Unconfirmed: the rules could not tell whether this is the product, and no model judged it';
+/** A tick of the sweep: how much later than the control's a read, an alert or a delivery may be. */
+export const LATE_MS = 60_000;
 /** A search's own 40 s deadline (S§5.6) and a second for what the drill's timer holds beside it. */
 export const SEARCH_LIMIT_MS = 41_000;
 /** The dropped listing after its drop (outage.ts). */
@@ -18,6 +23,8 @@ const of = <T extends { readonly phase: Phase }>(items: readonly T[], phase: Pha
   items.filter((i) => i.phase === phase);
 const firstOf = (...broken: readonly (string | false | null)[]): string | null =>
   broken.find((b): b is string => typeof b === 'string') ?? null;
+
+const GATE_ARMS: ReadonlySet<ArmName> = new Set(['refused', 'refused_after_searches', 'hang']);
 
 /** The checks of one outage arm, against the control arm of the same run. */
 export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
@@ -31,6 +38,16 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
       .map((d) => `${d.of} ${d.channel} ${d.state} after ${d.attempts}`),
   });
   const [mine, theirs] = [watchPath(arm), watchPath(control)];
+  /** What the watch path did and when, in the order it did it. */
+  const timesOf = (r: ArmRecord) => ({
+    reads: r.reads.map((o) => o.at),
+    alerts: r.alerts.map((a) => a.at),
+    deliveries: r.deliveries.filter((d) => d.of !== 'system').map((d) => d.acceptedAt),
+  });
+  const [myTimes, theirTimes] = [timesOf(arm), timesOf(control)];
+  /** The health slot of its phase that a notice came at: the runs begun by then. */
+  const slotOf = (n: ArmRecord['notices'][number]) =>
+    of(arm.health, n.phase).filter((h) => h.startedAt <= n.at).length;
   const drops = of(arm.alerts, 'outage').filter(
     (a) => a.kind === 'price_drop' && a.url === DROPPING_URL,
   );
@@ -109,6 +126,25 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
       }),
     ),
     check(
+      'watches_are_no_later_than_with_the_model_up',
+      "times of the watch path's reads, alerts and deliveries",
+      (['reads', 'alerts', 'deliveries'] as const).flatMap((what) =>
+        myTimes[what].flatMap((mineAt, i) => {
+          const theirsAt = theirTimes[what][i];
+          // One that is missing on either side is the check's above.
+          if (theirsAt === undefined || theirsAt === null || mineAt === null) return [];
+          const late = Date.parse(mineAt) - Date.parse(theirsAt);
+          return [
+            {
+              where: `${what} no. ${i + 1}`,
+              broke: late > LATE_MS ? `${late} ms later than with the model up` : null,
+            },
+          ];
+        }),
+      ),
+      `at most ${LATE_MS} ms later, a tick of the sweep`,
+    ),
+    check(
       'the_drop_during_the_outage_is_alerted_once',
       'watched listings read at a lower price during the outage',
       of(arm.reads, 'outage').some((r) => r.url === DROPPING_URL && r.sticker === DROPPED_MINOR)
@@ -141,12 +177,17 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
       'one_down_notice_per_endpoint',
       'endpoints that went down',
       arm.endpoints.map((id) => {
-        const words = of(arm.notices, 'outage')
-          .filter((n) => n.endpoint === id)
-          .map((n) => n.word);
+        // One from before the outage counts too: nothing was down then.
+        const mine = arm.notices.filter((n) => n.endpoint === id && n.phase !== 'recovered');
+        const words = mine.map((n) => n.word);
+        const slot = mine[0] === undefined ? 0 : slotOf(mine[0]);
         return {
           where: `endpoint ${id}`,
-          broke: words.join() === 'down' ? null : `its notices were: ${words.join(', ') || 'none'}`,
+          broke: firstOf(
+            words.join() !== 'down' && `its notices were: ${words.join(', ') || 'none'}`,
+            slot !== arm.plan.noticeAtSlot &&
+              `it came at slot ${slot}, and slot ${arm.plan.noticeAtSlot} can see the outage`,
+          ),
         };
       }),
       `${of(arm.notices, 'outage').length} notices for the one outage: one for each endpoint`,
@@ -155,12 +196,15 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
       'one_back_notice_per_endpoint',
       'endpoints that came back',
       arm.endpoints.map((id) => {
-        const words = of(arm.notices, 'recovered')
-          .filter((n) => n.endpoint === id)
-          .map((n) => n.word);
+        const mine = of(arm.notices, 'recovered').filter((n) => n.endpoint === id);
+        const words = mine.map((n) => n.word);
+        const slot = mine[0] === undefined ? 0 : slotOf(mine[0]);
         return {
           where: `endpoint ${id}`,
-          broke: words.join() === 'up' ? null : `its notices were: ${words.join(', ') || 'none'}`,
+          broke: firstOf(
+            words.join() !== 'up' && `its notices were: ${words.join(', ') || 'none'}`,
+            slot !== 1 && `it came at slot ${slot} after the recovery`,
+          ),
         };
       }),
     ),
@@ -195,9 +239,13 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
   ];
 }
 
-/** Only a server that can be reached sees who asks: the control's, and a silent one. */
+/**
+ * Only a server that can be reached sees who asks: the control's, and a silent one. The 503 arm's
+ * could too, and is left out: nothing of that arm is part of the gate.
+ */
 export function requestCheck(arms: readonly ArmRecord[]): Check {
   const seen = arms
+    .filter((a) => a.plan.arm === 'control' || GATE_ARMS.has(a.plan.arm))
     .filter((a) => a.plan.down !== 'closed')
     .flatMap((a) => a.modelRequests.map((r) => ({ ...r, arm: a.plan.arm })))
     .filter((r) => r.phase === 'jobs');
@@ -232,8 +280,6 @@ export interface OutageReport {
   readonly requests: Check;
   readonly beside: Beside503 | null;
 }
-
-const GATE_ARMS: ReadonlySet<ArmName> = new Set(['refused', 'refused_after_searches', 'hang']);
 
 export function judgeOutage(records: readonly ArmRecord[]): OutageReport {
   const control = records.find((r) => r.plan.arm === 'control');

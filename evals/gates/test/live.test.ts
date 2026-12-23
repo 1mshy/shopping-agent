@@ -1,0 +1,906 @@
+// The live drills on the scripted server: sound records first, made by the drills' own code, then one
+// thing broken in them at a time. Nothing here reaches a provider.
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  adapterChecks,
+  adapterNotes,
+  neverSent,
+  type RefusalShot,
+  refusalChecks,
+} from '../lib/adapter-checks.ts';
+import { cancelChecks, cancelNotes, fateOf, leastOf } from '../lib/cancel-checks.ts';
+import { type Check, checkLines, gateOf, verdictOf } from '../lib/checks.ts';
+import {
+  CARD_PRICES,
+  type CancelUnit,
+  type ChatUnit,
+  type SearchUnit,
+  type SetupRecord,
+  type TruncationUnit,
+  type UnitRecord,
+} from '../lib/live.ts';
+import { dryRunText, liveProblem, liveReport, runLive, UNITS, type Unit } from '../lib/live-run.ts';
+import { MODEL, SCRIPTED_KEY } from '../lib/model-server.ts';
+import { runRefusals } from '../lib/refusal.ts';
+import { addressOf, asksOf, isLoopback } from '../lib/tap.ts';
+import { scripted, soundModel } from './scripted.ts';
+
+const out = mkdtempSync(join(tmpdir(), 'dasher-gates-test-'));
+let server: Awaited<ReturnType<typeof scripted>>;
+let setup: SetupRecord;
+let search: SearchUnit;
+let truncation: TruncationUnit;
+let chat: ChatUnit;
+let cancels: CancelUnit[];
+let refusals: RefusalShot[];
+
+const ADAPTER: Unit[] = [
+  { key: 'search#1', calls: 2, nanos: 1, run: (s) => s.search('search#1') },
+  { key: 'truncation#1', calls: 1, nanos: 1, run: (s) => s.truncation('truncation#1', 16) },
+  { key: 'chat#1', calls: 3, nanos: 1, run: (s) => s.chat('chat#1', ['Hello', 'And', 'So']) },
+];
+const CANCEL: Unit[] = UNITS.cancel.filter((u) => u.key.endsWith('#1'));
+const PLANNED = CANCEL.flatMap((u) => (u.cancels === undefined ? [] : [u.cancels]));
+const live = (drill: 'adapter' | 'cancel', units: readonly Unit[], more: object = {}) =>
+  runLive({
+    drill,
+    units,
+    outDir: out,
+    runId: 'one',
+    commit: 'c1',
+    say: () => {},
+    settleMs: 50,
+    ...server.endpoint,
+    ...more,
+  });
+const read = <T>(file: string): T[] =>
+  readFileSync(join(out, file), 'utf8')
+    .split('\n')
+    .filter((l) => l !== '')
+    .map((l) => JSON.parse(l) as T);
+
+const clone = <T>(x: T): T => structuredClone(x);
+/** A copy with one thing changed in it. */
+function broken<T>(x: T, change: (copy: { -readonly [K in keyof T]: T[K] }) => void): T {
+  const copy = clone(x);
+  change(copy as never);
+  return copy;
+}
+// biome-ignore lint/suspicious/noExplicitAny: the tests write into read-only records
+const loose = (x: unknown) => x as any;
+const names = (checks: readonly Check[], verdict = 'fail') =>
+  checks.filter((c) => verdictOf(c) === verdict).map((c) => c.name);
+
+beforeAll(async () => {
+  server = await scripted();
+  await live('adapter', ADAPTER);
+  await live('cancel', CANCEL);
+  const lines = read<SetupRecord | UnitRecord>('one/adapter.jsonl');
+  [setup, search, truncation, chat] = lines as [SetupRecord, SearchUnit, TruncationUnit, ChatUnit];
+  cancels = read<SetupRecord | CancelUnit>('one/cancel.jsonl').filter((l) => l.kind === 'cancel');
+  refusals = await runRefusals();
+}, 240_000);
+afterAll(async () => {
+  await server.server.close();
+  rmSync(out, { recursive: true, force: true });
+});
+
+describe('the adapter drill', () => {
+  const adapter = (...units: UnitRecord[]) => adapterChecks([setup], units);
+
+  it('passes on sound records, but for the ten calls the cost clause needs', () => {
+    const checks = adapter(search, truncation, chat);
+    expect(names(checks)).toEqual([]);
+    expect(names(checks, 'not_measured')).toEqual(['recorded_cost_equals_the_hand_calculation']);
+    const twice = adapter(search, truncation, chat, search, chat);
+    expect(gateOf(twice)).toBe('pass');
+    expect(adapterNotes([chat]).join('\n')).toContain(
+      'call 2 (message 2): cache write 0, cache read 1800',
+    );
+  });
+
+  const cost = ['recorded_cost_equals_the_hand_calculation'];
+  const reasoning = 'reasoning_tokens_are_recorded_where_a_call_thought';
+  const cases: [string, () => UnitRecord, string[]][] = [
+    [
+      'a cost one nano-dollar off',
+      () =>
+        broken(search, (s) => {
+          loose(s).steps[0].attempts[0].costNanos += 1;
+        }),
+      cost,
+    ],
+    [
+      'a step row one nano-dollar off',
+      () =>
+        broken(search, (s) => {
+          loose(s).steps[0].costNanos += 1;
+        }),
+      cost,
+    ],
+    [
+      'a cost from another source',
+      () =>
+        broken(search, (s) => {
+          loose(s).steps[0].attempts[0].costSource = 'provider';
+        }),
+      cost,
+    ],
+    [
+      'a reply no step holds',
+      () =>
+        broken(chat, (s) => {
+          loose(s).steps.pop();
+        }),
+      cost,
+    ],
+    [
+      'a usage the wire did not state',
+      () =>
+        broken(chat, (s) => {
+          loose(s).calls[0].usage = null;
+        }),
+      cost,
+    ],
+    [
+      'a thought with no tokens recorded',
+      () =>
+        broken(search, (s) => {
+          loose(s).steps[1].attempts[0].reasoningTokens = 0;
+        }),
+      [reasoning],
+    ],
+    [
+      'a thought recorded with another count',
+      () =>
+        broken(search, (s) => {
+          loose(s).steps[1].attempts[0].reasoningTokens += 1;
+        }),
+      [reasoning],
+    ],
+    [
+      'a step row without its thought',
+      () =>
+        broken(search, (s) => {
+          loose(s).steps[1].reasoningTokens = null;
+        }),
+      [reasoning],
+    ],
+    [
+      'a search with no judge reply',
+      () =>
+        broken(search, (s) => {
+          loose(s).steps[1].attempts[0].replied = false;
+        }),
+      ['searches_made_both_model_steps'],
+    ],
+    [
+      'a search that lost a step',
+      () =>
+        broken(search, (s) => {
+          loose(s).search.modelSteps = [{ step: 'judge', ended: 'failed' }];
+        }),
+      ['searches_made_both_model_steps'],
+    ],
+    [
+      'a search that failed',
+      () =>
+        broken(search, (s) => {
+          loose(s).search.status = 'failed';
+        }),
+      ['searches_made_both_model_steps'],
+    ],
+    [
+      'no cached token on any later turn',
+      () =>
+        broken(chat, (s) => {
+          for (const c of loose(s).calls.slice(1)) c.usage.cacheRead = 0;
+          for (const [i, p] of loose(s).steps.entries())
+            if (i > 0) {
+              p.costNanos -= 18_000;
+              p.attempts[0].costNanos -= 18_000;
+            }
+        }),
+      ['later_chat_turns_read_the_cache'],
+    ],
+    [
+      'a prefix that is cached on every other turn',
+      () =>
+        broken(chat, (s) => {
+          loose(s).calls[1].usage.cacheRead = 0;
+          loose(s).steps[1].costNanos -= 18_000;
+          loose(s).steps[1].attempts[0].costNanos -= 18_000;
+        }),
+      ['later_chat_turns_read_the_cache'],
+    ],
+    [
+      'a truncation asked again',
+      () =>
+        broken(truncation, (s) => {
+          loose(s).calls.push({ ...clone(s.calls[0]), ended: 'cut', stopReason: null });
+        }),
+      ['truncation_is_typed_and_not_retried'],
+    ],
+    [
+      'a truncation attempted again',
+      () =>
+        broken(truncation, (s) => {
+          loose(s).steps[0].attempts.push({
+            ...s.steps[0]?.attempts[0],
+            ended: 'network',
+            responseId: null,
+          });
+        }),
+      ['truncation_is_typed_and_not_retried'],
+    ],
+    [
+      'a truncation typed otherwise',
+      () =>
+        broken(truncation, (s) => {
+          s.outcome = 'invalid';
+        }),
+      ['truncation_is_typed_and_not_retried'],
+    ],
+    [
+      'a truncation not in the record',
+      () =>
+        broken(truncation, (s) => {
+          loose(s).steps[0].attempts[0].ended = 'end_turn';
+        }),
+      ['truncation_is_typed_and_not_retried'],
+    ],
+    [
+      'a truncation the wire did not make',
+      () =>
+        broken(truncation, (s) => {
+          loose(s).calls[0].stopReason = 'end_turn';
+        }),
+      ['truncation_is_typed_and_not_retried'],
+    ],
+    [
+      'a truncation held against the breaker',
+      () =>
+        broken(truncation, (s) => {
+          loose(s).breakerFailures.planner = 1;
+        }),
+      ['truncation_is_typed_and_not_retried'],
+    ],
+    [
+      'a sampling parameter',
+      () =>
+        broken(chat, (s) => {
+          loose(s).calls[1].body.temperature = 0;
+        }),
+      ['no_request_breaks_the_rules'],
+    ],
+    [
+      'a prefill',
+      () =>
+        broken(chat, (s) => {
+          loose(s).calls[1].body.messages.push({ role: 'assistant', content: 'It' });
+        }),
+      ['no_request_breaks_the_rules'],
+    ],
+    [
+      'a thinking budget',
+      () =>
+        broken(search, (s) => {
+          loose(s).calls[0].body.thinking = { type: 'enabled', budget_tokens: 1_024 };
+        }),
+      ['no_request_breaks_the_rules'],
+    ],
+  ];
+  it.each(cases)('fails on %s, and on nothing else', (_what, unit, expected) => {
+    expect(names(adapter(unit()))).toEqual(expected);
+  });
+
+  it('fails on what only one of its questions can see', () => {
+    const check = (name: string, unit: UnitRecord) =>
+      adapter(unit)
+        .find((c) => c.name === name)
+        ?.violations.join() ?? '';
+    const thought = (recorded: number, wire: number) =>
+      check(
+        reasoning,
+        broken(search, (s) => {
+          loose(s).calls[1].usage.thinking = wire;
+          loose(s).steps[1].reasoningTokens = recorded;
+          loose(s).steps[1].attempts[0].reasoningTokens = recorded;
+        }),
+      );
+    // A thinking block came, and record and wire agree on no token.
+    expect(thought(0, 0)).toContain('recorded 0');
+    // The whole record agrees with itself, and not with the wire.
+    expect(thought(6, 5)).toContain('recorded 6, the wire said 5');
+    const unstated = broken(chat, (s) => {
+      loose(s).calls[0].usage = null;
+    });
+    expect(check(cost[0] ?? '', unstated)).toContain('its usage was not stated');
+    const noPlanner = broken(search, (s) => {
+      loose(s).steps[0].attempts[0].replied = false;
+    });
+    expect(check('searches_made_both_model_steps', noPlanner)).toContain('interpret');
+    const cut = 'truncation_is_typed_and_not_retried';
+    const unsent = broken(truncation, (s) => {
+      s.calls = [];
+    });
+    expect(check(cut, unsent)).toContain('never said max_tokens');
+    const unrecorded = broken(truncation, (s) => {
+      s.steps = [];
+    });
+    expect(check(cut, unrecorded)).toContain('no attempt of the record');
+  });
+
+  it('does not count a failure before the truncated reply as a retry of it', () => {
+    const late = broken(truncation, (s) => {
+      loose(s).calls.unshift({ ...clone(s.calls[0]), ended: 'failed', stopReason: null });
+      loose(s).steps[0].attempts.unshift({
+        ...s.steps[0]?.attempts[0],
+        ended: 'overloaded',
+        responseId: null,
+      });
+    });
+    expect(names(adapter(late))).toEqual([]);
+  });
+
+  it("knows the forbidden words without the product's own list", () => {
+    const body = { messages: [{ role: 'user' }], thinking: { type: 'adaptive' } };
+    expect(neverSent(body)).toEqual([]);
+    for (const more of [
+      { temperature: 0 },
+      { top_p: 1 },
+      { top_k: 5 },
+      { messages: [{ role: 'user' }, { role: 'assistant' }] },
+      { thinking: { type: 'enabled' } },
+      { thinking: { type: 'adaptive', budget_tokens: 9 } },
+    ]) {
+      expect(neverSent({ ...body, ...more })).toHaveLength(1);
+    }
+  });
+
+  it('fails when an endpoint was saved at another price, or at none', () => {
+    const at = (prices: unknown) =>
+      names(
+        adapterChecks(
+          [
+            broken(setup, (s) => {
+              loose(s).prices[1].prices = prices;
+            }),
+          ],
+          [],
+        ),
+      );
+    const card = ['the_saved_prices_are_the_drills_card'];
+    expect(at(null)).toEqual(card);
+    expect(at({ ...CARD_PRICES, currency: 'EUR' })).toEqual(card);
+    expect(
+      at({ ...CARD_PRICES, standard: { ...CARD_PRICES.standard, cacheReadNanosPerMTok: 1 } }),
+    ).toEqual(card);
+    const long = (aboveInputTokens: number) => ({
+      ...CARD_PRICES,
+      longPrompt: { aboveInputTokens, card: CARD_PRICES.standard },
+    });
+    expect(at(long(50_000))).toEqual(card);
+    expect(at(long(100_000))).toEqual([]);
+  });
+
+  it('calls every clause with nothing to look at not measured', () => {
+    expect(names(adapterChecks([], []), 'not_measured')).toHaveLength(7);
+    // One message is no repeated prefix.
+    const once = broken(chat, (s) => {
+      s.messages = s.messages.slice(0, 1);
+    });
+    expect(names(adapter(once), 'not_measured')).toContain('later_chat_turns_read_the_cache');
+  });
+});
+
+describe('the cancel drill', () => {
+  const at = (key: string) => {
+    const unit = cancels.find((c) => c.key === `${key}#1`);
+    if (unit === undefined) throw new Error(key);
+    return unit;
+  };
+  const cell = 'no_model_call_after_a_cancel_';
+
+  it('passes on sound records, a trial in every cell', () => {
+    expect(cancels.map((c) => fateOf(c))).toEqual(
+      cancels.map((c) => ({ fate: 'counted', when: c.plan.when })),
+    );
+    expect(gateOf(cancelChecks(cancels, PLANNED))).toBe('pass');
+  });
+
+  const JUDGE = 'cancel-judge-mid_stream';
+  const cases: [
+    string,
+    string,
+    (u: { -readonly [K in keyof CancelUnit]: CancelUnit[K] }) => void,
+    string[],
+  ][] = [
+    [
+      'a request after the cancel',
+      JUDGE,
+      (u) => {
+        loose(u).calls.push(clone(u.calls[0]));
+      },
+      [`${cell}judge_mid_stream`],
+    ],
+    [
+      'a step after the cancel',
+      JUDGE,
+      (u) => {
+        loose(u).steps.unshift({ ...clone(u.steps[0]), startedAt: '2999-01-01T00:00:00.000Z' });
+      },
+      [`${cell}judge_mid_stream`],
+    ],
+    [
+      'a search that ended completed',
+      JUDGE,
+      (u) => {
+        loose(u).search.status = 'completed';
+      },
+      ['the_run_ends_cancelled'],
+    ],
+    [
+      'a cut the coverage does not name',
+      JUDGE,
+      (u) => {
+        loose(u).search.modelSteps = [];
+      },
+      ['the_cut_step_is_named'],
+    ],
+    [
+      'a cut named for another step',
+      JUDGE,
+      (u) => {
+        loose(u).search.modelSteps = [{ step: 'interpret', ended: 'cut' }];
+      },
+      ['the_cut_step_is_named'],
+    ],
+    [
+      'a cut named as a failure',
+      JUDGE,
+      (u) => {
+        loose(u).search.modelSteps = [{ step: 'judge', ended: 'failed' }];
+      },
+      ['the_cut_step_is_named'],
+    ],
+    [
+      'no shop read, and so nothing to return',
+      JUDGE,
+      (u) => {
+        loose(u).search.rows = [];
+        u.shopsRead = [];
+      },
+      ['a_cancel_in_the_judge_returns_what_was_read'],
+    ],
+    [
+      'no evidence returned',
+      JUDGE,
+      (u) => {
+        loose(u).search.rows = [];
+      },
+      ['a_cancel_in_the_judge_returns_what_was_read'],
+    ],
+    [
+      'a shop read and not shown',
+      JUDGE,
+      (u) => {
+        loose(u).search.rows.pop();
+      },
+      ['a_cancel_in_the_judge_returns_what_was_read'],
+    ],
+    [
+      'a chat run that ended completed',
+      'cancel-chat-mid_stream',
+      (u) => {
+        loose(u).runStatus = 'completed';
+      },
+      ['the_run_ends_cancelled'],
+    ],
+    [
+      'a chat that stored an answer',
+      'cancel-chat-mid_stream',
+      (u) => {
+        loose(u).reply = 'You watch nothing.';
+      },
+      ['the_chat_says_it_was_stopped'],
+    ],
+  ];
+  it.each(cases)('fails on %s, and on nothing else', (_what, key, change, expected) => {
+    const units = cancels.map((c) => (c === at(key) ? broken(c, change) : c));
+    expect(names(cancelChecks(units, PLANNED))).toEqual(expected);
+  });
+
+  /**
+   * Every case of the rule, its result worked out by hand from the ruling before the checks were
+   * written: what the cancel did, how the step's last attempt ended, how many requests came after.
+   */
+  type Cancelled = 'before_headers' | 'mid_stream' | 'after_the_step' | 'not_acted_on';
+  type Last = 'aborted' | 'completed' | 'failed';
+  const QUIET: Record<Cancelled, Record<Last, string>> = {
+    before_headers: { aborted: 'counted', completed: 'FAIL', failed: 'failed_by_itself' },
+    mid_stream: { aborted: 'counted', completed: 'FAIL', failed: 'failed_by_itself' },
+    after_the_step: { aborted: 'missed', completed: 'missed', failed: 'missed' },
+    // An abort is the act, so the first is the record of a cancel that landed.
+    not_acted_on: { aborted: 'counted', completed: 'FAIL', failed: 'FAIL' },
+  };
+  const every = (['interpret', 'judge', 'chat'] as const).flatMap((step) =>
+    (Object.keys(QUIET) as Cancelled[]).flatMap((how) =>
+      (['aborted', 'completed', 'failed'] as const).flatMap((last) =>
+        [0, 1, 2].map((later) => ({
+          step,
+          how,
+          last,
+          later,
+          expected: later > 0 ? 'FAIL' : QUIET[how][last],
+        })),
+      ),
+    ),
+  );
+  it.each(every)('$step, $how, last attempt $last, $later requests after: $expected', (c) => {
+    const { step, how, last, later, expected } = c;
+    const from = at(`cancel-${step}-${how === 'before_headers' ? how : 'mid_stream'}`);
+    const unit = broken(from, (u) => {
+      const w = loose(u);
+      const mine = w.steps.at(-1);
+      if (last !== 'aborted') {
+        const ended = last === 'completed' ? 'end_turn' : 'overloaded';
+        Object.assign(mine.attempts.at(-1), { ended, replied: last === 'completed' });
+      }
+      if (how === 'after_the_step') {
+        mine.endedAt = new Date(Date.parse(w.cancel.at) - 1).toISOString();
+        w.cancel.stepReply = last === 'completed' ? 'whole' : 'failed';
+      }
+      if (how === 'not_acted_on' && last !== 'aborted') {
+        // What the product writes of a step no cancel cut.
+        const lost = last === 'failed' ? [{ step, ended: 'failed' }] : [];
+        if (w.search === null) w.runStatus = last;
+        else w.search.modelSteps = lost;
+      }
+      for (let i = 0; i < later; i += 1) w.calls.push(clone(w.calls[0]));
+    });
+    const is = fateOf(unit);
+    const when = is.fate === 'counted' ? is.when : unit.plan.when;
+    const cellOf = cancelChecks([unit], [unit.plan]).find(
+      (x) => x.name === `${cell}${step}_${when}`,
+    );
+    if (cellOf === undefined) throw new Error('no cell');
+    expect(cellOf.violations.length > 0 ? 'FAIL' : is.fate).toBe(expected);
+    // And only a counted trial makes a cell pass.
+    expect(verdictOf(cellOf) === 'pass').toBe(expected === 'counted');
+  });
+
+  it('is not measured with too few counted trials in a cell, and prints counted against planned', () => {
+    expect([1, 2, 3, 5].map(leastOf)).toEqual([1, 2, 2, 4]);
+    const none = broken(at(JUDGE), (u) => {
+      u.cancel = null;
+    });
+    const plans = (n: number) => Array.from({ length: n }, () => none.plan);
+    const cellOf = (counted: number, planned: number) => {
+      const units = [
+        ...Array.from({ length: counted }, () => at(JUDGE)),
+        ...Array.from({ length: planned - counted }, () => none),
+      ];
+      const c = cancelChecks(units, plans(planned)).find(
+        (x) => x.name === `${cell}judge_mid_stream`,
+      );
+      return c === undefined ? '' : checkLines([c]).join();
+    };
+    expect(cellOf(4, 5)).toContain(
+      'pass (n = 4 of 5 planned trials landed in the step, at least 4',
+    );
+    expect(cellOf(3, 5)).toContain('not measured (n = 3 of 5');
+    // A trial that was never run is planned all the same.
+    expect(names(cancelChecks(cancels, [...PLANNED, ...plans(2)]), 'not_measured')).toEqual([
+      `${cell}judge_mid_stream`,
+    ]);
+    expect(cancelNotes([none], plans(1)).join()).toContain('0 of 1 planned trials landed');
+  });
+
+  it('judges the step that was running, not a later one, and a reply already here as ended', () => {
+    const chatty = broken(at('cancel-chat-mid_stream'), (u) => {
+      const next = clone(loose(u).steps.at(-1));
+      next.startedAt = '2999-01-01T00:00:00.000Z';
+      Object.assign(next.attempts.at(-1), { ended: 'end_turn', replied: true });
+      loose(u).steps.push(next);
+    });
+    expect(fateOf(chatty)).toEqual({ fate: 'counted', when: 'mid_stream' });
+    expect(names(cancelChecks([chatty], [chatty.plan]))).toEqual([`${cell}chat_mid_stream`]);
+    // The record's clock says that the step ended after the cancel; the wire had its last event.
+    const whole = broken(at(JUDGE), (u) => {
+      Object.assign(loose(u).steps.at(-1).attempts.at(-1), { ended: 'end_turn', replied: true });
+      loose(u).cancel.stepReply = 'whole';
+    });
+    expect(fateOf(whole).fate).toBe('missed');
+  });
+
+  it('fails on a cancelled step the record does not hold', () => {
+    const lost = broken(at(JUDGE), (u) => {
+      u.steps = [];
+    });
+    expect(fateOf(lost).fate).toBe('ignored');
+  });
+
+  it('fails when the product answers ok to a cancel and goes on, for some trials or for all', async () => {
+    // The reviewer's C3 and C4, through the real search service and its route.
+    const two = UNITS.cancel.filter((u) => /interpret-.*#[12]$|#1$/.test(u.key));
+    const some = await live('cancel', two, {
+      runId: 'deaf-some',
+      deafTo: (trial: string) => /interpret-.*#2$/.test(trial),
+    });
+    expect(some.verdict, some.text).toBe('fail');
+    const all = await live('cancel', CANCEL, { runId: 'deaf-all', deafTo: () => true });
+    expect(all.verdict, all.text).toBe('fail');
+    // Not one of them is called a miss.
+    expect(all.text).not.toContain('missed:');
+    expect(some.text).toContain('NOT ACTED ON: cancel-interpret-mid_stream#2');
+  }, 120_000);
+
+  it('misses a step that ended first, and does not blame a cancel for a failure of its own', async () => {
+    const plan = { step: 'interpret', when: 'before_headers' } as const;
+    const trial = (key: string, waitMs: number): Unit => ({
+      key,
+      calls: 1,
+      nanos: 1,
+      cancels: plan,
+      run: (s) => s.cancel(key, plan, waitMs),
+    });
+    const late = await live('cancel', [trial('late#1', 400)], { runId: 'late' });
+    expect(late.text).toContain('missed: late#1: the step had ended before the cancel was sent');
+    expect(late.verdict).toBe('not_measured');
+    // Answered 529 at once, and cancelled in the wait before the retry.
+    const sound = soundModel();
+    const busy = await scripted((body) =>
+      asksOf(body) === 'interpret' ? { text: '', status: 529 } : sound(body),
+    );
+    try {
+      const own = await live('cancel', [trial('own#1', 300)], { runId: 'own', ...busy.endpoint });
+      expect(own.text).toContain('not counted: own#1: the attempt had failed by itself');
+      expect(own.verdict).toBe('not_measured');
+      const deaf = { runId: 'own-deaf', ...busy.endpoint, deafTo: () => true };
+      const ignored = await live('cancel', [trial('own#1', 300)], deaf);
+      expect(ignored.verdict, ignored.text).toBe('fail');
+    } finally {
+      await busy.server.close();
+    }
+  }, 120_000);
+
+  it('puts a trial where it landed, not where it was planned', () => {
+    const early = broken(at('cancel-judge-before_headers'), (u) => {
+      loose(u).cancel.headersHadCome = true;
+    });
+    expect(fateOf(early)).toEqual({ fate: 'counted', when: 'mid_stream' });
+  });
+});
+
+describe('the refusal drill', () => {
+  it('passes on the product, and is scripted', () => {
+    expect(gateOf(refusalChecks(refusals))).toBe('pass');
+  });
+  const typed = 'a_refusal_is_typed_and_not_retried';
+  const on = 'the_search_goes_on_without_the_step';
+  const cases: [string, (u: RefusalShot) => void, string[]][] = [
+    [
+      'a refused request sent again',
+      (r) => {
+        loose(r).unit.calls.push(clone(r.unit.calls[0]));
+      },
+      [typed],
+    ],
+    [
+      'a second step',
+      (r) => {
+        loose(r).unit.steps.push(clone(r.unit.steps[0]));
+      },
+      [typed],
+    ],
+    [
+      'a second attempt',
+      (r) => {
+        loose(r).unit.steps[0].attempts.push(clone(r.unit.steps[0]?.attempts[0]));
+      },
+      [typed],
+    ],
+    [
+      'another finish reason',
+      (r) => {
+        loose(r).unit.steps[0].finishReasons = ['end_turn'];
+      },
+      [typed],
+    ],
+    [
+      'another outcome',
+      (r) => {
+        loose(r).unit.steps[0].attempts[0].ended = 'end_turn';
+      },
+      [typed],
+    ],
+    [
+      'a breaker that counted it',
+      (r) => {
+        loose(r).unit.breakerFailures.planner = 1;
+      },
+      [typed],
+    ],
+    [
+      'a search that failed',
+      (r) => {
+        loose(r).unit.search.status = 'failed';
+      },
+      [on],
+    ],
+    [
+      'a search with no price',
+      (r) => {
+        loose(r).unit.search.rows = [];
+      },
+      [on],
+    ],
+    [
+      'a loss that is not recorded',
+      (r) => {
+        loose(r).unit.search.modelSteps = [];
+      },
+      [on],
+    ],
+  ];
+  it.each(cases)('fails on %s', (_what, change, expected) => {
+    const [first, ...rest] = refusals as [RefusalShot, ...RefusalShot[]];
+    expect(first.step).toBe('interpret');
+    expect(names(refusalChecks([broken(first, change), ...rest]))).toEqual(expected);
+  });
+});
+
+describe('a live run', () => {
+  it('leaves the key in no file, and its lock behind it', () => {
+    const files = readdirSync(join(out, 'one'));
+    expect(files.sort()).toEqual([
+      'adapter-report.txt',
+      'adapter.jsonl',
+      'cancel-report.txt',
+      'cancel.jsonl',
+      'manifest.json',
+      'spend.jsonl',
+    ]);
+    for (const f of files)
+      expect(readFileSync(join(out, 'one', f), 'utf8')).not.toContain(SCRIPTED_KEY);
+  });
+
+  it('runs nothing twice, and nothing on another commit', async () => {
+    const asked = server.server.requests.length;
+    const again = await live('adapter', ADAPTER);
+    expect(again.text).toContain('every_planned_unit_is_recorded: pass (n = 3 of 3 units)');
+    expect(server.server.requests.length).toBe(asked);
+    await expect(live('adapter', ADAPTER, { commit: 'c2' })).rejects.toThrow('another commit');
+    const elsewhere = { baseUrl: 'https://provider.example/v1' };
+    await expect(live('adapter', ADAPTER, elsewhere)).rejects.toThrow('another address');
+    expect(server.server.requests.length).toBe(asked);
+  });
+
+  it('says which server answered, and never calls one on this machine live', () => {
+    const { host } = new URL(server.endpoint.baseUrl);
+    const manifest = JSON.parse(readFileSync(join(out, 'one/manifest.json'), 'utf8'));
+    expect(manifest.address).toBe(`${host}/v1`);
+    for (const drill of ['adapter', 'cancel']) {
+      const text = readFileSync(join(out, `one/${drill}-report.txt`), 'utf8');
+      expect(text).toMatch(/^NOT LIVE, a server on this machine/);
+      expect(text).toContain(`requests went to ${host}/v1/messages`);
+      expect(text).toContain(`the replies name the model ${MODEL}`);
+      expect(text).not.toContain('live clauses');
+      for (const line of read<{ address: string }>(`one/${drill}.jsonl`)) {
+        expect(line.address).toBe(`${host}/v1`);
+      }
+    }
+    const far = 'provider.example/v1';
+    const sent = <T extends SetupRecord | UnitRecord>(r: T): T =>
+      broken(r, (x) => {
+        for (const c of loose(x).calls) c.address = `${far}/messages`;
+      });
+    const lines = [setup, search, truncation, chat].map(sent);
+    expect(liveReport('adapter', ADAPTER, lines, far).text).toMatch(
+      /^The native adapter, live clauses, asked at provider\.example\/v1: /,
+    );
+    // Said to be the provider, and answered here.
+    const mixed = liveReport('adapter', ADAPTER, [setup, ...lines.slice(1)], far);
+    expect(mixed.text).toMatch(/^NOT LIVE/);
+    expect(mixed.text).toContain('every_request_went_to_the_address: FAIL');
+    expect(mixed.verdict).toBe('fail');
+  });
+
+  it('writes an address without what may be secret in it', () => {
+    expect(addressOf('https://me:pass@api.example:8443/v1/?token=x#y')).toBe('api.example:8443/v1');
+    const here = ['127.0.0.1:80/v1', 'localhost/v1', '[::1]:9/v1', '127.9.9.9'];
+    expect(here.map(isLoopback)).toEqual([true, true, true, true]);
+    expect(['api.example/v1', '127.0.0.1.example/v1', 'localhost.example'].some(isLoopback)).toBe(
+      false,
+    );
+  });
+
+  it('goes on after a stop and a half-written line, and is not measured until it is whole', async () => {
+    let left = 1;
+    const stop = () => left-- <= 0;
+    const run = { runId: 'two', stop };
+    const cut = ADAPTER.slice(0, 2).reverse();
+    const first = await live('adapter', cut, run);
+    expect(first.text).toContain('every_planned_unit_is_recorded: not measured (n = 1 of 2 units)');
+    expect(first.verdict).toBe('not_measured');
+    writeFileSync(join(out, 'two/adapter.jsonl'), '{"kind":"sea', { flag: 'a' });
+    const second = await live('adapter', cut, { runId: 'two' });
+    expect(second.text).toContain('every_planned_unit_is_recorded: pass (n = 2 of 2 units)');
+    const kinds = read<{ kind: string }>('two/adapter.jsonl').map((l) => l.kind);
+    expect(kinds).toEqual(['setup', 'truncation', 'setup', 'search']);
+  }, 120_000);
+
+  it('stops at the cap, over invocations, and records no unit that the cap cut', async () => {
+    const spent = () =>
+      read<{ t: string; id: number; nanos: number }>('three/spend.jsonl').reduce(
+        (m, l) => m.set(l.id, l.nanos),
+        new Map<number, number>(),
+      );
+    const said: string[] = [];
+    // The probes settle low; the search's first request then needs more than is left.
+    const run = { runId: 'three', capNanos: 1_700_000, say: (l: string) => said.push(l) };
+    const only = ADAPTER.slice(0, 1);
+    await live('adapter', only, { ...run, capNanos: 5_000_000 });
+    const before = [...spent().values()].reduce((a, b) => a + b, 0);
+    const more = [{ ...(only[0] as Unit), key: 'search#2' }];
+    // Enough for the probes, whose requests are small, and not for a search's.
+    await live('adapter', more, { ...run, capNanos: before + 1_500_000 });
+    expect(said.at(-1)).toContain('the cap refused a request of search#2');
+    const keys = read<{ key: string }>('three/adapter.jsonl').map((l) => l.key);
+    expect(keys).toEqual(['setup', 'search#1', 'setup']);
+    expect([...spent().values()].reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(
+      before + 1_500_000,
+    );
+  }, 120_000);
+
+  it('records a unit that broke, fails for it, and does not run it again', async () => {
+    const bad: Unit = {
+      key: 'bad#1',
+      calls: 0,
+      nanos: 1,
+      run: async () => {
+        throw new Error(`it broke on ${SCRIPTED_KEY}`);
+      },
+    };
+    const r = await live('adapter', [bad], { runId: 'four' });
+    expect(r.verdict).toBe('fail');
+    expect(r.text).toContain('bad#1: Error: it broke on');
+    expect(r.text).not.toContain(SCRIPTED_KEY);
+    const asked = server.server.requests.length;
+    await live('adapter', [bad], { runId: 'four' });
+    expect(server.server.requests.length).toBe(asked);
+  });
+});
+
+describe('what may start a live drill', () => {
+  const fine = { run: 'gates-1', model: MODEL, key: 'k', commit: 'abc', ci: undefined };
+  it.each([
+    ['CI', { ci: 'true' }, 'never part of CI'],
+    ['no run id', { run: undefined }, '--run'],
+    ['a run id that is a path', { run: '../x' }, 'a run id is'],
+    ['no model', { model: undefined }, 'typed out'],
+    ['another model', { model: 'claude-opus-5-6' }, 'price card'],
+    ['a changed tree', { commit: 'abc-dirty' }, 'uncommitted'],
+    ['no commit', { commit: null }, 'which commit'],
+    ['no key', { key: null }, 'CLAUDE_API_KEY'],
+  ])('is not one with %s', (_what, change, words) => {
+    expect(liveProblem({ ...fine, ...change })).toContain(words);
+    expect(liveProblem(fine)).toBeNull();
+  });
+
+  it('plans what was ruled, under the cap', () => {
+    const count = (drill: 'adapter' | 'cancel', start: string) =>
+      UNITS[drill].filter((u) => u.key.startsWith(start)).length;
+    expect([count('adapter', 'search'), count('adapter', 'truncation')]).toEqual([6, 3]);
+    expect(count('cancel', 'cancel-interpret')).toBe(6);
+    expect(count('cancel', 'cancel-judge')).toBe(10);
+    expect(count('cancel', 'cancel-chat')).toBe(2);
+    const text = dryRunText('cancel', out, null);
+    expect(text).toContain('18 of 18 units left; projected 52 model calls');
+    expect(dryRunText('adapter', out, 'one')).toMatch(/search#2: 2 calls(?!.*search#1:)/s);
+  });
+});

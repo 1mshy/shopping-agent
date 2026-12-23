@@ -31,16 +31,20 @@ export function openRun(runId: string, outDir: string = OUT_DIR): string {
   return dir;
 }
 
+/** Writes the run's files; the report's text as written, its commit with it. */
 export function writeRun(
   dir: string,
   manifest: Manifest,
   lines: readonly unknown[],
   text: string,
-): void {
+): string {
   writeFileSync(
     join(dir, `${manifest.drill}.jsonl`),
     lines.map((l) => `${JSON.stringify(l)}\n`).join(''),
   );
-  writeFileSync(join(dir, 'report.txt'), `${text}\n`);
+  // Said in the report too: it is what gets copied.
+  const full = `${text}\nCommit ${manifest.commit ?? 'unknown (git did not say)'}, node ${manifest.node}`;
+  writeFileSync(join(dir, 'report.txt'), `${full}\n`);
   writeFileSync(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  return full;
 }

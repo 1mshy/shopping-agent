@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 export const MODEL = 'claude-haiku-5-5';
 /** Not a credential: what the scripted endpoint is saved with. */
@@ -44,13 +45,42 @@ const modelRecord = (): string =>
 const sse = (event: string, data: Record<string, unknown>) =>
   `event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`;
 
+/** A scripted reply: its text, and what a test wants beside it. */
+export interface ScriptedReply {
+  /** An error status in place of a reply. */
+  readonly status?: number;
+  readonly text: string;
+  readonly stop?: 'end_turn' | 'max_tokens' | 'refusal';
+  /** A thinking block, and this many thinking tokens in the usage. */
+  readonly thinkingTokens?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cacheWrite?: number;
+  readonly cacheRead?: number;
+  readonly headersAfterMs?: number;
+  /** Between the start of the stream and the rest of it. */
+  readonly restAfterMs?: number;
+}
+
 /** One whole streamed reply holding `text`. */
-export function streamOf(text: string): string {
-  const usage = { input_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+export const streamOf = (text: string): string => eventsOf({ text }).join('');
+
+let replies = 0;
+/** The events of a reply: the shapes of evals/wire's recordings, and for a refusal the documented one. */
+function eventsOf(r: ScriptedReply): string[] {
+  const usage = {
+    input_tokens: r.inputTokens ?? 20,
+    cache_creation_input_tokens: r.cacheWrite ?? 0,
+    cache_read_input_tokens: r.cacheRead ?? 0,
+  };
+  const thought = r.thinkingTokens !== undefined;
+  const at = thought ? 1 : 0;
+  replies += 1;
+  const signature = { type: 'signature_delta', signature: 'c2NyaXB0ZWQ=' };
   return [
     sse('message_start', {
       message: {
-        id: 'msg_scripted',
+        id: `msg_scripted_${replies}`,
         type: 'message',
         role: 'assistant',
         model: MODEL,
@@ -60,15 +90,39 @@ export function streamOf(text: string): string {
         usage: { ...usage, output_tokens: 1 },
       },
     }),
-    sse('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
-    sse('content_block_delta', { index: 0, delta: { type: 'text_delta', text } }),
-    sse('content_block_stop', { index: 0 }),
+    ...(thought
+      ? [
+          sse('content_block_start', {
+            index: 0,
+            content_block: { type: 'thinking', thinking: '', signature: '' },
+          }),
+          sse('content_block_delta', { index: 0, delta: signature }),
+          sse('content_block_stop', { index: 0 }),
+        ]
+      : []),
+    ...(r.stop === 'refusal'
+      ? []
+      : [
+          sse('content_block_start', { index: at, content_block: { type: 'text', text: '' } }),
+          sse('content_block_delta', { index: at, delta: { type: 'text_delta', text: r.text } }),
+          sse('content_block_stop', { index: at }),
+        ]),
     sse('message_delta', {
-      delta: { stop_reason: 'end_turn', stop_sequence: null },
-      usage: { ...usage, output_tokens: 7, output_tokens_details: { thinking_tokens: 0 } },
+      delta: {
+        stop_reason: r.stop ?? 'end_turn',
+        stop_sequence: null,
+        ...(r.stop === 'refusal'
+          ? { stop_details: { type: 'refusal', category: null, explanation: null } }
+          : {}),
+      },
+      usage: {
+        ...usage,
+        output_tokens: r.outputTokens ?? 7,
+        output_tokens_details: { thinking_tokens: r.thinkingTokens ?? 0 },
+      },
     }),
     sse('message_stop', {}),
-  ].join('');
+  ];
 }
 
 /** What the drill's product is asked as, and the planner's answer to it. */
@@ -117,7 +171,9 @@ async function bodyOf(req: IncomingMessage): Promise<unknown> {
   return text === '' ? null : JSON.parse(text);
 }
 
-export async function startModelServer(): Promise<ModelServer> {
+export async function startModelServer(
+  script: (body: unknown) => ScriptedReply = (body) => ({ text: answerTo(body) }),
+): Promise<ModelServer> {
   const requests: ModelRequest[] = [];
   const record = modelRecord();
   let mode: ServerMode = 'up';
@@ -144,8 +200,17 @@ export async function startModelServer(): Promise<ModelServer> {
     }
     if (req.method === 'GET' && path === `/v1/models/${MODEL}`) return json(200, record);
     if (req.method === 'POST' && path === '/v1/messages') {
+      const reply = script(body);
+      if (reply.status !== undefined) {
+        const error = { type: 'overloaded_error', message: 'scripted: overloaded' };
+        return json(reply.status, JSON.stringify({ type: 'error', error }));
+      }
+      const [start, ...rest] = eventsOf(reply);
+      if (reply.headersAfterMs !== undefined) await sleep(reply.headersAfterMs);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
-      res.end(streamOf(answerTo(body)));
+      res.write(start ?? '');
+      if (reply.restAfterMs !== undefined) await sleep(reply.restAfterMs);
+      res.end(rest.join(''));
       return;
     }
     const error = { type: 'not_found_error', message: 'scripted: no such path' };

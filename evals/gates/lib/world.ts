@@ -10,11 +10,16 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createLlmService } from '../../../apps/server/src/llm/index.ts';
 import { createRuntime } from '../../../apps/server/src/runtime.ts';
 import { createSearchRoutes } from '../../../apps/server/src/search/routes.ts';
-import { createSecretBox, loadOrCreateKey } from '../../../apps/server/src/secrets/index.ts';
+import {
+  createSecretBox,
+  loadOrCreateKey,
+  type SecretBox,
+} from '../../../apps/server/src/secrets/index.ts';
 import { createWatchService, watchLookupJob } from '../../../apps/server/src/watches/index.ts';
 import { buildBoard } from '../../../apps/web/src/search/board.ts';
 import { applyMessage, EMPTY_LIVE } from '../../../apps/web/src/search/live.ts';
 import {
+  type Database,
   DEFAULT_PROFILE_ID,
   ensureDefaultProfile,
   migrate,
@@ -60,26 +65,48 @@ export interface JobRunShot {
   readonly detail: Readonly<Record<string, unknown>> | null;
 }
 
+type LlmDeps = Parameters<typeof createLlmService>[0];
+export type DrillRole = 'planner' | 'judge' | 'chat';
+
 export interface WorldOptions {
   readonly clock: DrillClock;
   readonly shops: Shops;
   readonly searxngUrl: string;
   readonly endpoint: { readonly baseUrl: string; readonly model: string; readonly key: string };
+  /** The endpoints' transport, and whether their probe reads the public price lists (live.ts). */
+  readonly llm?: { readonly fetch: NonNullable<LlmDeps['fetch']>; readonly prefill: boolean };
+  /** Starts from a copy of this install's database: its endpoints, and nothing learnt since. */
+  readonly from?: Origin;
 }
 
 export type World = Awaited<ReturnType<typeof openWorld>>;
+/** Written out, or the type of a world would be made of itself. */
+interface Origin {
+  readonly db: Database;
+  readonly secrets: SecretBox;
+}
 
-export async function openWorld({ clock, shops, searxngUrl, endpoint }: WorldOptions) {
+export async function openWorld(options: WorldOptions) {
+  const { clock, shops, searxngUrl, endpoint, from } = options;
   // Owner-only: it holds the endpoint's key, encrypted, with the box key beside it.
   const dir = mkdtempSync(join(tmpdir(), 'dasher-gate-drill-'));
   chmodSync(dir, 0o700);
-  const db = openDatabase(join(dir, 'drill.db'));
+  const file = join(dir, 'drill.db');
+  from?.db.backupTo(file);
+  const db = openDatabase(file);
   migrate(db);
   ensureDefaultProfile(db);
-  const secrets = createSecretBox(loadOrCreateKey({ dataDir: dir }).key);
+  const secrets = from?.secrets ?? createSecretBox(loadOrCreateKey({ dataDir: dir }).key);
   const { now } = clock;
   const errors: string[] = [];
-  const llm = createLlmService({ db, secrets, now, prefill: () => false, log: () => {} });
+  const llm = createLlmService({
+    db,
+    secrets,
+    now,
+    prefill: () => options.llm?.prefill ?? false,
+    ...(options.llm === undefined ? {} : { fetch: options.llm.fetch }),
+    log: () => {},
+  });
   /**
    * An adapter reads its deadline on the machine's clock (the seam: "as `Date.now()`"), and a run
    * gives it on the drill's. Without this a silent server is cut by the run's guard a second late,
@@ -174,11 +201,16 @@ export async function openWorld({ clock, shops, searxngUrl, endpoint }: WorldOpt
     throw new Error('a job was still running after 90 s');
   }
 
-  async function search(input: string, when: string): Promise<SearchShot> {
+  async function search(
+    input: string,
+    when: string,
+    onStart: (searchRunId: number) => void = () => {},
+  ): Promise<SearchShot> {
     const t0 = performance.now();
     const started = runtime.search.start({ input, origin: 'user' });
     if (!started.ok) throw new Error(`the search was not started: ${started.code}`);
     const id = started.searchRunId;
+    onStart(id);
     await runtime.search.settled(id);
     const wallMs = Math.round(performance.now() - t0);
     const response = await routes.request(`/search/${id}`);
@@ -245,10 +277,20 @@ export async function openWorld({ clock, shops, searxngUrl, endpoint }: WorldOpt
 
   return {
     db,
+    secrets,
     llm,
+    runtime,
+    watches,
+    routes,
+    market: () => MARKET,
+    now,
+    /** The hosts whose pages were asked for, in order. */
+    shopsAsked: () => shops.asked.map((url) => new URL(url).host),
+    /** What serves a role, as the runtime is given it. */
+    served: (role: DrillRole) => onMachineTime(llm.forRole(role)),
     errors,
     /** Saves an endpoint for each role: its probe must pass, as an install's must. */
-    async saveEndpoints(roles: readonly ('planner' | 'judge')[]): Promise<number[]> {
+    async saveEndpoints(roles: readonly DrillRole[]): Promise<number[]> {
       const ids: number[] = [];
       for (const role of roles) {
         const { probe, endpoint: saved } = await llm.create(
@@ -309,6 +351,7 @@ export async function openWorld({ clock, shops, searxngUrl, endpoint }: WorldOpt
           channel: types.get(d.channelId) ?? '?',
           state: d.state,
           attempts: d.attempts,
+          acceptedAt: d.acceptedAt,
         }));
     },
     listingUrls,
