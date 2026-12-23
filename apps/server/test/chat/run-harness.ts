@@ -21,11 +21,14 @@ import {
   type PostMessageResponse,
   UNKNOWN_CAPABILITIES,
 } from '@agentic-dasher/shared';
-import { asc } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { createConversationRoutes } from '../../src/chat/conversation-routes.ts';
+import { pinsOf, type ReplyPins } from '../../src/chat/pins.ts';
+import { partsOf } from '../../src/chat/reply.ts';
 import { type ChatLogRecord, type ChatRuns, createChatRuns } from '../../src/chat/run.ts';
 import { createChatStore } from '../../src/chat/store.ts';
+import { storedReads } from '../../src/chat/stored.ts';
 import { createSqliteRunStore } from '../../src/runs/index.ts';
 import { clockOf } from '../../src/search/model/steps.ts';
 import { A, Chat } from './harness.ts';
@@ -195,6 +198,40 @@ export class Talk extends Chat {
     const res = await this.request('GET', `/${id}`);
     if (res.status !== 200) throw new Error(`read answered ${res.status}`);
     return (await res.json()) as ConversationResponse;
+  }
+
+  /** What a reply of this text is pinned to when no tool of its run showed what it names. */
+  pinsNow(text: string): ReplyPins {
+    const { search, watches } = this;
+    const none = { rows: [], watched: [], headlines: [] };
+    return pinsOf(partsOf(text), none, [], { stored: storedReads(this.db), search, watches }, A);
+  }
+
+  /** A read of the listing as the sweep writes one (no `origin`); the observation's id. */
+  swept(
+    listingId: number,
+    read: Partial<typeof schema.priceObservation.$inferInsert> & { readonly effective: number },
+  ): number {
+    const o = schema.priceObservation;
+    const row = this.db.orm
+      .select()
+      .from(o)
+      .where(eq(o.listingId, listingId))
+      .orderBy(asc(o.id))
+      .get();
+    if (row === undefined) throw new Error('no read to copy');
+    const { id: _, ...copy } = row;
+    const observedAt = new Date(this.world.clock.ms).toISOString();
+    const values = { ...copy, sticker: read.effective, observedAt, origin: null, ...read };
+    return this.db.orm.insert(o).values(values).returning({ id: o.id }).get().id;
+  }
+
+  /** Stores a question and this answer to it, pinned as a run would pin it now. */
+  answered(id: number, text: string): void {
+    this.store.appendUser(A, id, 'hi');
+    const refs = { searchRunIds: [], proposalIds: [] };
+    const pins = this.pinsNow(text);
+    this.store.appendAssistant(A, id, { text, runId: null, refs, pins, ending: null });
   }
 
   /** The stored texts of a conversation, in order. */

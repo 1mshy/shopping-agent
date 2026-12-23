@@ -654,26 +654,53 @@ export class Run {
   ): Held | Exclude<BudgetKind, 'turns'> {
     if (this.clock.now() >= deadlineAt) return 'deadline';
     if (!options.final && this.#inputCharged >= this.budget.maxInputTokens) return 'input_tokens';
+    const { held, unenforced, fits } = this.#money(endpoint, request, options.keepFor);
+    if (unenforced !== null) this.#unenforce(unenforced, endpoint.role);
+    if (!fits) return 'spend';
+    if (unenforced === null && !this.#ledger.tryReserve(held.nanos)) return 'spend';
+    return held;
+  }
+
+  /**
+   * The money gate's answer for one attempt, as the ledger stands: what it would hold, why no cap
+   * can be enforced on it (null when one can), and whether it may be sent. Changes nothing.
+   */
+  #money(
+    endpoint: RunEndpoint,
+    request: Request,
+    keepFor?: CallSpec,
+  ): {
+    readonly held: Held;
+    readonly unenforced: 'no_prices' | 'currency_mismatch' | null;
+    readonly fits: boolean;
+  } {
     const inputBound = inputTokenBound(request, endpoint.endpoint.capabilities.contextLength);
     const prices = endpoint.prices;
     const free: Held = { nanos: 0, cost: NONE, inputBound };
-    if (prices === null) {
-      this.#unenforce('no_prices', endpoint.role);
-      return free;
-    }
+    if (prices === null) return { held: free, unenforced: 'no_prices', fits: true };
     if (prices.currency !== this.budget.maxSpend.currency) {
-      this.#unenforce('currency_mismatch', endpoint.role);
-      return free;
+      return { held: free, unenforced: 'currency_mismatch', fits: true };
     }
     const worst = worstCaseCost(prices, inputBound, request.maxOutputTokens);
     if (worst.source === 'none') {
-      this.#unenforce('no_prices', endpoint.role);
-      return this.#ledger.hasRoom() ? free : 'spend';
+      return { held: free, unenforced: 'no_prices', fits: this.#ledger.hasRoom() };
     }
-    const keep = options.keepFor === undefined ? 0 : this.#worstNanos(options.keepFor);
-    if (!this.#ledger.fits(worst.amountNanos + keep)) return 'spend';
-    if (!this.#ledger.tryReserve(worst.amountNanos)) return 'spend';
-    return { nanos: worst.amountNanos, cost: worst, inputBound };
+    const keep = keepFor === undefined ? 0 : this.#worstNanos(keepFor);
+    return {
+      held: { nanos: worst.amountNanos, cost: worst, inputBound },
+      unenforced: null,
+      fits: this.#ledger.fits(worst.amountNanos + keep),
+    };
+  }
+
+  /**
+   * Whether the money gate would let this call's first attempt through now: the gate's own answer
+   * (`#money`), so a caller can size a request before it sends it. It reserves nothing, records no
+   * hit and emits nothing, and it speaks for money only: turns, time, input tokens and the breaker
+   * are asked when the call is made.
+   */
+  affords(spec: CallSpec): boolean {
+    return this.#money(spec.endpoint, requestOf(spec)).fits;
   }
 
   /** What a call would reserve in the cap's currency; 0 where it could reserve nothing. */

@@ -1,8 +1,8 @@
 // Reading the asked side and a listing into the parts the rules compare. No rule decides here.
 import { compactKey } from './codes.ts';
-import { brandFieldMatches } from './identifiers.ts';
+import { brandFieldMatches, brandForms } from './identifiers.ts';
 import { prepare, type Token, tokenForms, tokenise } from './text.ts';
-import type { MatchAsked, MatchListing } from './types.ts';
+import type { MatchAsked, MatchListing, Reading } from './types.ts';
 import {
   COLOURS,
   FILLER,
@@ -33,6 +33,7 @@ export interface Designator {
 }
 
 export interface AskedView {
+  readonly reading: Reading;
   readonly prepared: string;
   readonly tokens: readonly Token[];
   /** Brand words (from `brand`, else the name's first name word). */
@@ -73,6 +74,7 @@ export interface Clause {
 }
 
 export interface ListingView {
+  readonly reading: Reading;
   readonly prepared: string;
   readonly clauses: readonly Clause[];
   /** Name tokens of every clause, in order. */
@@ -94,12 +96,12 @@ const isNameWord = (t: Token): boolean =>
   t.kind === 'word' && !FILLER.has(t.key) && !GENERIC.has(t.key) && t.key.length > 1;
 
 /** Reads the asked side. */
-export function analyseAsked(asked: MatchAsked): AskedView {
+export function analyseAsked(asked: MatchAsked, reading: Reading = 'strict'): AskedView {
   const name = asked.name;
   const extra = [asked.model].filter((s): s is string => typeof s === 'string' && s !== '');
   const prepared = prepare(name);
-  const tokens = tokenise(prepared);
-  const extraTokens = extra.flatMap((e) => tokenise(prepare(e)));
+  const tokens = tokenise(prepared, reading);
+  const extraTokens = extra.flatMap((e) => tokenise(prepare(e), reading));
   const brandTokens =
     typeof asked.brand === 'string' && asked.brand.trim() !== ''
       ? tokenise(prepare(asked.brand)).filter((t) => t.kind !== 'measure')
@@ -173,9 +175,10 @@ export function analyseAsked(asked: MatchAsked): AskedView {
     ),
   ];
   const relation = RELATION_RE.test(prepared);
-  const firstClause = cutClause(prepared.split(CLAUSE_RE)[0] ?? prepared).nameText;
+  const firstClause = cutClause(prepared.split(CLAUSE_RE)[0] ?? prepared, reading).nameText;
   const headPart = endingPart(firstClause, new Set());
   return {
+    reading,
     prepared,
     tokens,
     brand,
@@ -198,7 +201,7 @@ export function analyseAsked(asked: MatchAsked): AskedView {
 /** Clause separators: punctuation, brackets, " / ", and a dash with spaces around it. */
 const CLAUSE_RE = /[,;:|()·•!?]|\s\/\s|\s\.\s/;
 
-function cutClause(text: string): Clause {
+function cutClause(text: string, reading: Reading): Clause {
   const rel = RELATION_RE.exec(text);
   const inc = INCLUSION_RE.exec(text);
   const relAt = rel ? rel.index : Number.POSITIVE_INFINITY;
@@ -219,22 +222,22 @@ function cutClause(text: string): Clause {
     tailText = next ? rest.slice(next.index + next[0].length) : '';
   }
   return {
-    name: tokenise(nameText),
+    name: tokenise(nameText, reading),
     nameText: nameText.trim(),
-    tail: tokenise(tailText),
-    incl: tokenise(inclText),
+    tail: tokenise(tailText, reading),
+    incl: tokenise(inclText, reading),
     text: text.trim(),
   };
 }
 
 /** Reads a listing's title and variant options. */
-export function analyseListing(listing: MatchListing): ListingView {
+export function analyseListing(listing: MatchListing, reading: Reading = 'strict'): ListingView {
   const prepared = prepare(listing.title);
   const clauses = prepared
     .split(CLAUSE_RE)
     .map((c) => c.trim())
     .filter((c) => c !== '')
-    .map(cutClause);
+    .map((c) => cutClause(c, reading));
   const segments = clauses.flatMap((c) => [c.name, c.incl]).filter((s) => s.length > 0);
   const variantText = prepare(
     Object.entries(listing.variant)
@@ -243,6 +246,7 @@ export function analyseListing(listing: MatchListing): ListingView {
   );
   return withSegments(
     {
+      reading,
       prepared,
       clauses,
       name: clauses.flatMap((c) => c.name),
@@ -301,27 +305,48 @@ export function endingPart(segment: string, allowed: ReadonlySet<string>): strin
   return ok ? compactKey(last[0]).replace(/s$/, '') : null;
 }
 
-/** True when the brand's words appear in the tokens (joined forms count: "bambulab"). */
-export function brandInTokens(brand: readonly string[], forms: ReadonlySet<string>): boolean {
+/**
+ * True when the brand's words appear in the tokens (joined forms count: "bambulab"). The lenient
+ * reading also takes another name of the brand ("WD" for Western Digital).
+ */
+export function brandInTokens(
+  brand: readonly string[],
+  forms: ReadonlySet<string>,
+  reading: Reading,
+): boolean {
   if (brand.length === 0) return false;
   if (brand.every((b) => forms.has(b))) return true;
-  return forms.has(brand.join(''));
+  if (reading === 'strict') return forms.has(brand.join(''));
+  return brandForms(brand.join('')).some((name) => forms.has(name));
 }
 
-/** Use a stated brand before inferring it from the title. */
-export function brandConfirmed(a: AskedView, l: ListingView): boolean {
-  if (l.brandField !== null && compactKey(l.brandField).length >= 2) {
-    if (brandFieldMatches(a.brandText, l.brandField)) return true;
+/** The brand field, when it says anything (one character is no brand). */
+export function statedBrand(l: ListingView): string | null {
+  return l.brandField !== null && compactKey(l.brandField).length >= 2 ? l.brandField : null;
+}
+
+/**
+ * Use a stated brand before inferring it from the title. The strict reading takes the brand's name
+ * as the asked side writes it, not a short name that stands for it.
+ */
+export function brandConfirmed(
+  a: AskedView,
+  l: ListingView,
+  reading: Reading = l.reading,
+): boolean {
+  const field = statedBrand(l);
+  if (field !== null) {
+    if (brandFieldMatches(a.brandText, field, reading)) return true;
     if (!a.brandKnown) {
       // With a name-only watch, the inferred first word can be just part of a brand ("Bambu Lab").
       let prefix = '';
       for (const token of a.tokens) {
         if (token.kind !== 'word') break;
         prefix += token.key;
-        if (brandFieldMatches(prefix, l.brandField)) return true;
+        if (brandFieldMatches(prefix, field, reading)) return true;
       }
     }
     return false;
   }
-  return brandInTokens(a.brand, l.ownForms);
+  return brandInTokens(a.brand, l.ownForms, reading);
 }

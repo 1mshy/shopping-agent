@@ -26,7 +26,10 @@ export const CHAT_MESSAGE_MAX_CHARACTERS = 8_000;
 /** POST /chat/conversations. */
 export const NoFieldsBody = z.strictObject({});
 
-/** POST …/messages: what the person typed, 1 to 8,000 characters, not all white space, no NUL. */
+/**
+ * POST …/messages: what the person typed, 1 to 8,000 characters, not all white space, no NUL. The
+ * route also refuses, with the same 400, one in which no character is visible.
+ */
 export const PostMessageBody = z.strictObject({
   text: z
     .string()
@@ -75,40 +78,25 @@ export interface ChatListingName {
   readonly host: string;
 }
 
-/** A price as last read; both null when no price in a known currency is stored. */
-export interface ChatPriceRead {
+/** One read of a listing's page, as its row holds it for good. */
+export interface ChatRead {
+  /** Null when it gave no price, or one in no known currency. */
   readonly price: Money | null;
-  readonly readAt: Timestamp | null;
+  readonly readAt: Timestamp;
+  readonly availability: Availability;
+  /**
+   * As the search that made the read stored it: the first condition any read of the page had stated
+   * by then, `unknown` when none had. Null when it is not recorded, as for a watch's own read.
+   */
+  readonly condition: Condition | null;
 }
 
-/**
- * What a price is a price of, from stored rows, so that a view never shows a price without it: the
- * words around a price are the model's and may name another product. "The search" below is the
- * newest one that found the listing; for a headline, the search it heads. What it says is of that
- * search, also where a watch has read the price since.
- */
-export interface ChatPriced extends ChatListingName, ChatPriceRead {
-  /**
-   * The first condition a read of its page stated, not what the page says now: a later one is not
-   * stored. `unknown` when none did.
-   */
-  readonly condition: Condition;
-  /**
-   * The class of condition word its title carried in the search, else the one in `title`, whatever
-   * its page states. `title` is the first a read gave, so this can say what `title` does not.
-   */
-  readonly titleCondition: 'for_parts' | 'used' | 'refurbished' | 'open_box' | null;
-  /**
-   * What it is to the product the search looked for, which may be another than the words name;
-   * `unknown` when that was not decided, null when only a watch knows the listing.
-   */
-  readonly relation: MatchRelation | null;
-  /** As the search read it; null when it read none, or when only a watch knows the listing. */
-  readonly availability: Availability | null;
-  /**
-   * Why the search set it apart; null when it did not, or when only a watch knows the listing. A
-   * newer search that did not set it apart clears it, also one with too few offers to judge by.
-   */
+/** What a search made of a listing, as its result held it when the reply was checked. */
+export interface ChatJudged {
+  readonly searchId: number;
+  /** What it is to the product that search looked for; `unknown`: that was not decided. */
+  readonly relation: MatchRelation;
+  /** Why it was set apart there; null when it was not, which is no sign that nothing is wrong. */
   readonly apart:
     | 'invalid_listing'
     | 'blocked_store'
@@ -118,8 +106,28 @@ export interface ChatPriced extends ChatListingName, ChatPriceRead {
     | 'condition_not_asked'
     | 'outlier'
     | null;
-  /** Its page is gone: the price is the last one read, not one that can be had. */
-  readonly gone: boolean;
+  /** The class of condition word its title carried there, whatever its page stated. */
+  readonly titleCondition: 'for_parts' | 'used' | 'refurbished' | 'open_box' | null;
+  /** Whether that search judged the read shown beside this; false when it judged another. */
+  readonly sameRead: boolean;
+}
+
+/**
+ * What a price is a price of, from stored rows, so that a view never shows a price without it: the
+ * words around a price are the model's and may name another product. `read` and `judged` are what the
+ * reply was written from and stay so; `now` is so today. `title` is the first a read gave.
+ */
+export interface ChatPriced extends ChatListingName {
+  /** False on a reply stored before this was kept: `read` and `judged` are then not known. */
+  readonly kept: boolean;
+  /** Null, when kept: the listing was shown with no price. */
+  readonly read: ChatRead | null;
+  /** Null, when kept: no search of the person's held the listing. */
+  readonly judged: ChatJudged | null;
+  readonly now: {
+    /** Its page is gone: the price is one that can no longer be had. */
+    readonly gone: boolean;
+  };
 }
 
 export type ChatSegment =
@@ -127,15 +135,18 @@ export type ChatSegment =
   | { readonly kind: 'text'; readonly text: string }
   | ({ readonly kind: 'listing' } & ChatListingName)
   | { readonly kind: 'store'; readonly listingId: number; readonly host: string }
-  /** The price last read for that listing: not the lowest, nor of the product the words name. */
+  /** The price the reply was written from: not the lowest, nor of the product the words name. */
   | ({ readonly kind: 'price' } & ChatPriced)
   | {
       /** The offer the search core put first. */
       readonly kind: 'headline';
       readonly searchId: number;
       readonly offer: ChatPriced | null;
-      /** Set exactly when there is no offer; `no_result`: the search stored no ranked result. */
-      readonly noneBecause: 'no_listings' | 'none_qualifies' | 'no_result' | null;
+      /**
+       * Set exactly when there is no offer. `no_result`: the search had stored no ranked result;
+       * `not_kept`: the reply is from before what it was written from was kept.
+       */
+      readonly noneBecause: 'no_listings' | 'none_qualifies' | 'no_result' | 'not_kept' | null;
     }
   | {
       readonly kind: 'watch';
@@ -174,6 +185,41 @@ interface Said {
   readonly createdAt: Timestamp;
 }
 
+/**
+ * Every way an answer can end without a reply of the model's to show: the app then says so in a fixed
+ * sentence of its own.
+ */
+export const CHAT_ENDINGS = [
+  /** No model is switched on for the chat. */
+  'no_endpoint',
+  'key_unreadable',
+  /** The model takes no tools, which the chat needs. */
+  'no_tools',
+  /** At the model's prices one answer could cost more than it may, so it was not asked. */
+  'too_dear',
+  /** The model failed several times in a row and is not asked for a few minutes. */
+  'breaker_open',
+  'model_failed',
+  /** The model declined. */
+  'refused',
+  /** Its reply was empty or cut short. */
+  'no_answer',
+  /** These four: there was a reply, and the check left it out whole. */
+  'figures',
+  'price_touched',
+  'malformed',
+  'too_many',
+  'deadline',
+  /** Another limit of one answer: its turns, tokens or money. */
+  'budget',
+  /** The person stopped it. */
+  'cancelled',
+  'server_stopped',
+  /** An error of the server's own. */
+  'crashed',
+] as const;
+export type ChatEnding = (typeof CHAT_ENDINGS)[number];
+
 export type ConversationMessage =
   | (Said & {
       readonly author: 'user';
@@ -187,6 +233,12 @@ export type ConversationMessage =
   | (Said & {
       readonly author: 'assistant';
       readonly segments: readonly ChatSegment[];
+      /**
+       * Whose words the segments are. Null, and only null: the model's own, in a reply that passed
+       * the check. A code: the app's fixed sentence for that ending. `not_recorded`: not known, as on
+       * a message stored before this was kept.
+       */
+      readonly ending: ChatEnding | 'not_recorded' | null;
       /** The searches its run started and the changes it proposed, from the tools' own records. */
       readonly refs: {
         readonly searchRunIds: readonly number[];
@@ -213,8 +265,10 @@ export interface PostMessageResponse {
 }
 
 /**
- * `ok`: the answer named is in progress and was asked to stop, now or before. False when it is not:
- * it is over, or no answer of this conversation has that id; nothing was stopped.
+ * `ok`: the answer named was stopped, now or before: the message stored for it is the one that says
+ * so, whatever the model still answered (none is stored when the conversation was deleted, or the
+ * database stayed locked). False when its message is stored already, or no answer of this
+ * conversation has that id; nothing was stopped.
  */
 export interface CancelAnswerResponse {
   readonly ok: boolean;
@@ -245,13 +299,25 @@ export const CONVERSATION_ERROR_CODES = [
   'not_found',
   /** 409 on a delete: a change proposed in it is being applied. */
   'applying',
-  /** 409: an answer is in progress; 503: the database was locked. Nothing was saved. */
+  /** 409 on a message: an answer of the profile's is in progress. Nothing was saved. */
+  'answering',
+  /** 503: the database was locked, or the server is stopping. Nothing was saved. */
   'busy',
   'too_many_streams',
 ] as const;
 export interface ConversationError {
-  readonly error: {
-    readonly code: (typeof CONVERSATION_ERROR_CODES)[number];
-    readonly message: string;
-  };
+  readonly error:
+    | {
+        readonly code: Exclude<(typeof CONVERSATION_ERROR_CODES)[number], 'answering'>;
+        readonly message: string;
+      }
+    | {
+        readonly code: 'answering';
+        readonly message: string;
+        /**
+         * The profile's conversation being answered, which may be another than the one written to. A
+         * read of it is 404 when it was deleted and its answer is still ending.
+         */
+        readonly conversationId: number;
+      };
 }

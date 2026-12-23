@@ -223,7 +223,7 @@ describe('the routes', () => {
     for (const where of [id, other]) {
       const res = await t.request('POST', `/${where}/messages`, { text: 'second' });
       expect(res.status).toBe(409);
-      expect(await res.json()).toMatchObject({ error: { code: 'busy' } });
+      expect(await res.json()).toMatchObject({ error: { code: 'answering', conversationId: id } });
     }
     expect(t.texts(id)).toEqual(['first']);
     expect(t.texts(other)).toEqual([]);
@@ -410,10 +410,7 @@ describe('the routes', () => {
   });
 
   describe('a reply’s placeholders, filled when it is read (D1)', () => {
-    const store = (text: string) => {
-      t.store.appendUser(A, id, 'hi');
-      t.store.appendAssistant(A, id, { text, runId: null, refs: NO_REFS });
-    };
+    const store = (text: string) => t.answered(id, text);
     const segments = async () => lastReply(await t.read(id)).segments;
 
     it('a listing, its store and its price, from the newest search that read it', async () => {
@@ -424,14 +421,12 @@ describe('the routes', () => {
         ...{ kind: 'listing', listingId: listing, title: 'Widget Pro', host: 'shop.example.ca' },
       });
       expect(host).toEqual({ kind: 'store', listingId: listing, host: 'shop.example.ca' });
-      expect(price).toMatchObject({ price: { amountMinor: 9_500, currency: 'CAD' } });
-      const before = price?.kind === 'price' ? (price.readAt ?? '') : '';
+      const read = { price: { amountMinor: 9_500, currency: 'CAD' } };
+      expect(price).toMatchObject({ read });
       await t.world.advance(60 * SEC);
       await t.found({ sticker: 9_000 });
-      // The words are as stored; the price is the last read, and says when that was.
-      const now = (await segments())[4];
-      expect(now).toMatchObject({ price: { amountMinor: 9_000 } });
-      expect(now?.kind === 'price' && (now.readAt ?? '') > before).toBe(true);
+      // The words are as stored, and so is what they were written from.
+      expect((await segments())[4]).toEqual(price);
       expect(t.texts(id).at(-1)).toContain('{price:');
     });
 
@@ -453,7 +448,7 @@ describe('the routes', () => {
     }
 
     it('a price is never bare: it says what it is a price of', async () => {
-      const { id: ids } = await searched({
+      const { searchId, id: ids } = await searched({
         a: { sticker: 90_000 },
         b: { sticker: 91_000 },
         c: { sticker: 92_000 },
@@ -467,18 +462,21 @@ describe('the routes', () => {
         store(text);
         return (await segments()).filter((s) => s.kind === 'price');
       };
-      const plain = {
-        ...{ titleCondition: null, condition: 'new', apart: null, gone: false },
-        ...{ relation: 'exact', availability: 'in' },
-      };
-      const CAD = (amountMinor: number) => ({ price: { amountMinor, currency: 'CAD' } });
+      const CAD = (amountMinor: number, condition = 'new') => ({
+        read: {
+          ...{ price: { amountMinor, currency: 'CAD' }, availability: 'in', condition },
+          readAt: expect.stringMatching(/Z$/),
+        },
+      });
+      const judged = { relation: 'exact', apart: null, titleCondition: null, sameRead: true };
       // (a) another product than the words name.
       expect(await priceOf(`The Widget Pro costs {price:${ids.other}}.`)).toEqual([
         {
           ...{ kind: 'price', listingId: ids.other, title: 'Case for Widget Pro' },
-          ...{ ...plain, host: 'other.example.ca', apart: 'not_the_product' },
-          relation: 'accessory_or_part',
-          ...{ ...CAD(2_000), readAt: expect.stringMatching(/Z$/) },
+          ...{ host: 'other.example.ca', kept: true, ...CAD(2_000), now: { gone: false } },
+          judged: {
+            ...{ ...judged, searchId, relation: 'accessory_or_part', apart: 'not_the_product' },
+          },
         },
       ]);
       // (b) one shop's name beside another shop's price: the price names its own.
@@ -487,15 +485,15 @@ describe('the routes', () => {
       ).toEqual([
         {
           ...{ kind: 'price', listingId: ids.a, title: 'Widget Pro', host: 'a.example.ca' },
-          ...{ ...plain, ...CAD(90_000), readAt: expect.stringMatching(/Z$/) },
+          ...{ kept: true, ...CAD(90_000), judged: { ...judged, searchId }, now: { gone: false } },
         },
       ]);
       // (c) used, for parts, an outlier.
       const labelled = await priceOf(`{price:${ids.used}} {price:${ids.parts}} {price:${ids.low}}`);
       expect(labelled).toMatchObject([
-        { ...CAD(40_000), condition: 'used_fair', titleCondition: null, apart: null },
-        { ...CAD(3_000), titleCondition: 'for_parts', apart: 'outlier' },
-        { ...CAD(1_000), condition: 'new', titleCondition: null, apart: 'outlier' },
+        { ...CAD(40_000, 'used_fair'), judged: { titleCondition: null, apart: null } },
+        { ...CAD(3_000), judged: { titleCondition: 'for_parts', apart: 'outlier' } },
+        { ...CAD(1_000), judged: { titleCondition: null, apart: 'outlier' } },
       ]);
     });
 
@@ -516,8 +514,9 @@ describe('the routes', () => {
       t.db.orm.update(listing).set({ title }).where(eq(listing.id, watched)).run();
       store(`{price:${ids.a}}{price:${watched}}`);
       expect(await segments()).toMatchObject([
-        { listingId: ids.a, gone: true },
-        { listingId: watched, title, titleCondition: 'refurbished', apart: null, gone: false },
+        { listingId: ids.a, now: { gone: true } },
+        // No search says what it is: its title does.
+        { listingId: watched, title, kept: true, judged: null, now: { gone: false } },
       ]);
     });
 
@@ -528,7 +527,8 @@ describe('the routes', () => {
         {
           offer: {
             ...{ listingId: ids.a, title: 'Widget Pro', host: 'a.example.ca' },
-            ...{ condition: 'unknown', titleCondition: null, apart: null, gone: false },
+            read: { condition: 'unknown' },
+            ...{ judged: { titleCondition: null, apart: null }, now: { gone: false } },
           },
         },
       ]);
@@ -552,13 +552,13 @@ describe('the routes', () => {
       });
       store(`{price:${ids.a}} {price:${ids.b}} {price:999}`);
       expect((await segments()).filter((s) => s.kind !== 'text')).toMatchObject([
-        { price: { amountMinor: 9_000 } },
-        { price: { amountMinor: 8_000 } },
+        { read: { price: { amountMinor: 9_000 } } },
+        { read: { price: { amountMinor: 8_000 } } },
         { kind: 'missing', of: 'price', id: 999 },
       ]);
     });
 
-    it('looks the stored searches through once, whatever the replies name', async () => {
+    it('takes the same few looks, whatever the replies name', async () => {
       const hosts = Array.from({ length: 12 }, (_, i) => `h${i}`);
       const { id: ids } = await searched(
         Object.fromEntries(hosts.map((h, i) => [h, { sticker: 9_000 + i }])),
@@ -568,8 +568,7 @@ describe('the routes', () => {
       const counted = async (texts: readonly string[]) => {
         const where = await t.open();
         for (const text of texts) {
-          t.store.appendUser(A, where, 'hi');
-          t.store.appendAssistant(A, where, { text, runId: null, refs: NO_REFS });
+          t.answered(where, text);
         }
         lookups.mockClear();
         const view = await t.read(where);
@@ -577,7 +576,7 @@ describe('the routes', () => {
         return lookups.mock.calls.length;
       };
       const naming = (l: number) => `{listing:${l}} at {store:${l}} for {price:${l}}`;
-      const one = await counted([`{listing:${all[0]}}`]);
+      const one = await counted([naming(all[0] as number)]);
       expect(await counted(all.map(naming))).toBe(one);
       expect(await counted([all.map(naming).join(', ')])).toBe(one);
     });
@@ -586,7 +585,7 @@ describe('the routes', () => {
       const listing = await t.found(NO_CURRENCY);
       store(`{price:${listing}}`);
       expect(await segments()).toMatchObject([
-        { kind: 'price', listingId: listing, price: null, readAt: null },
+        { kind: 'price', listingId: listing, kept: true, read: { price: null } },
       ]);
     });
 
@@ -596,7 +595,8 @@ describe('the routes', () => {
       await t.watches.runLookup(1);
       const readAt = (offset: number) => new Date(t.world.clock.ms + offset).toISOString();
       const read = (offset: number, amountMinor: number) => ({
-        ...{ effective: { amountMinor, currency: 'CAD' }, sticker: null, observationId: 1 },
+        ...{ effective: { amountMinor, currency: 'CAD' }, sticker: null },
+        observationId: t.swept(listing, { effective: amountMinor, observedAt: readAt(offset) }),
         observedAt: readAt(offset),
       });
       const get = t.watches.get.bind(t.watches);
@@ -606,17 +606,20 @@ describe('the routes', () => {
         const listings = detail.listings.map((l) => ({ ...l, price }) as typeof l);
         return { ...detail, listings };
       });
-      store(`{price:${listing}}`);
-      expect(await segments()).toMatchObject([{ price: { amountMinor: 9_500 } }]);
+      const shown = async () => {
+        store(`{price:${listing}}`);
+        return segments();
+      };
+      expect(await shown()).toMatchObject([{ read: { price: { amountMinor: 9_500 } } }]);
       price = read(60 * SEC, 8_000);
-      expect(await segments()).toMatchObject([
+      expect(await shown()).toMatchObject([
         {
-          ...{ kind: 'price', listingId: listing, readAt: readAt(60 * SEC) },
-          price: { amountMinor: 8_000, currency: 'CAD' },
+          ...{ kind: 'price', listingId: listing, judged: { sameRead: false } },
+          read: { price: { amountMinor: 8_000 }, readAt: readAt(60 * SEC), condition: null },
         },
       ]);
       price = read(-60 * 60 * SEC, 8_000);
-      expect(await segments()).toMatchObject([{ price: { amountMinor: 9_500 } }]);
+      expect(await shown()).toMatchObject([{ read: { price: { amountMinor: 9_500 } } }]);
     });
 
     it('a search with no headline says why, and one with no result says that', async () => {
@@ -630,6 +633,7 @@ describe('the routes', () => {
       const none = { kind: 'headline', searchId: empty, offer: null };
       expect(await segments()).toEqual([{ ...none, noneBecause: 'no_result' }]);
       await t.world.finish(empty);
+      store(`{headline:${empty}}`);
       expect(await segments()).toEqual([{ ...none, noneBecause: 'no_listings' }]);
       const theirs = search(B);
       await t.world.finish(theirs);

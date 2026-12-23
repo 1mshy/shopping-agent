@@ -392,15 +392,16 @@ export const t = {
     } as Record<string, string>,
     progressStarting: 'Starting the search…',
     progressQueued: 'Waiting: another search runs first.',
-    progressRunning: (reading: number, done: number) =>
-      `Searching: ${reading} page${reading === 1 ? '' : 's'} being read, ${done} read so far.`,
+    progressRunning: (reading: number, read: number, tried: number) =>
+      `Searching: ${reading} page${reading === 1 ? '' : 's'} being read, ${read} read so far${read === tried ? '' : `, of ${tried} tried`}.`,
     progressEnded: {
       completed: 'Search finished.',
       cancelled: 'Search cancelled: what it found before it stopped is below.',
       failed: 'The search stopped on an error.',
     } as Record<string, string>,
     queries: 'Searched for',
-    readsTitle: (n: number) => `Store pages read (${n})`,
+    readsTitle: (read: number, tried: number) =>
+      `Store pages read (${read === tried ? read : `${read} of ${tried} tried`})`,
     readState: {
       reading: 'reading…',
       priced: 'price read',
@@ -412,7 +413,8 @@ export const t = {
     /** Why a read failed, by its reason (packages/shared `STORE_READ_FAILURES`). */
     readFailed: {
       timed_out: 'failed: the store’s answer did not arrive in time',
-      network_error: 'failed: the connection broke before the store’s whole answer arrived',
+      network_error:
+        'failed: the store could not be reached, or the connection broke before its whole answer arrived',
       not_found: 'failed: the store says there is no such page',
       server_error: 'failed: the store answered with an error of its own',
       http_error: 'failed: the store answered, but not with the page',
@@ -420,6 +422,7 @@ export const t = {
       login_required: 'failed: the store asks for a login first',
       payment_required: 'failed: the store asks for a payment first',
       empty: 'failed: there was nothing to read in the store’s answer',
+      currency_not_given: 'failed: the store gave no price in the currency it was asked for',
       refused_by_policy:
         'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
       reader_error: 'failed: this app met an error of its own while reading',
@@ -432,8 +435,7 @@ export const t = {
         'No other store was asked, because the page you pasted gave no title to search for.',
       page_gave_no_price:
         'This app found no price it could use for the page you pasted. No other store was asked.',
-      page_not_read:
-        'The page you pasted was not read, so there was no product name to search for. No other store was asked.',
+      page_not_read: 'The page you pasted could not be read. No other store was asked.',
     } as Record<string, string>,
     /** For a search from before the reason was kept. */
     onlyPastedUnknown: 'For the page you pasted, no other store was asked.',

@@ -125,10 +125,16 @@ describe('an answered message', () => {
         searchId: searched?.id,
         offer: {
           ...name,
-          price: { amountMinor: 9_000, currency: 'CAD' },
-          readAt: expect.stringMatching(/Z$/),
-          ...{ condition: 'new', titleCondition: null, apart: null, gone: false },
-          ...{ relation: 'exact', availability: 'in' },
+          read: {
+            price: { amountMinor: 9_000, currency: 'CAD' },
+            readAt: expect.stringMatching(/Z$/),
+            ...{ condition: 'new', availability: 'in' },
+          },
+          judged: {
+            ...{ searchId: searched?.id, relation: 'exact', apart: null },
+            ...{ titleCondition: null, sameRead: true },
+          },
+          ...{ kept: true, now: { gone: false } },
         },
         noneBecause: null,
       },

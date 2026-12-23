@@ -21,6 +21,7 @@ import {
 import { buildBoard } from '../../../web/src/search/board.ts';
 import { applyMessage, blocksOf, EMPTY_LIVE } from '../../../web/src/search/live.ts';
 import type { ReadListingFn } from '../../src/sweep/check.ts';
+import { insertStore } from '../sweep/harness.ts';
 import { type ReadStep, SEC, World } from './harness.ts';
 
 const SHOP = 'https://shop.example';
@@ -36,8 +37,7 @@ const SENTENCE: Record<OnlyPastedReason, string> = {
     'No other store was asked, because the page you pasted gave no title to search for.',
   page_gave_no_price:
     'This app found no price it could use for the page you pasted. No other store was asked.',
-  page_not_read:
-    'The page you pasted was not read, so there was no product name to search for. No other store was asked.',
+  page_not_read: 'The page you pasted could not be read. No other store was asked.',
 };
 
 const page = (head: string): PageReply => ({
@@ -64,17 +64,20 @@ const offer = (price: string, currency: string | null = 'CAD') => ({
   price,
   ...(currency === null ? {} : { priceCurrency: currency }),
 });
-/** A Shopify product's `.js` at a shop that bills in USD. */
-const inUsd = json(
-  {
-    title: TITLE,
-    options: ['Title'],
-    variants: [
-      { id: 1, title: 'Default Title', option1: 'Default Title', price: 1000, available: true },
-    ],
-  },
-  [['set-cookie', 'cart_currency=USD; path=/']],
-);
+/** A Shopify product's `.js`. */
+const js = (currency: string, price: number | null) =>
+  json(
+    {
+      title: TITLE,
+      options: ['Title'],
+      variants: [
+        { id: 1, title: 'Default Title', option1: 'Default Title', price, available: true },
+      ],
+    },
+    [['set-cookie', `cart_currency=${currency}; path=/`]],
+  );
+/** At a shop that bills in USD. */
+const inUsd = js('USD', 1000);
 
 let w: World;
 afterEach(() => w.dispose());
@@ -247,13 +250,132 @@ describe('the page was not read', () => {
     );
   });
 
-  it('a currency request that failed, before the page was asked for', async () => {
+  // P2-F7-f2: nothing of the product came with any answer.
+  it('neither the shop’s product data nor the page', async () => {
+    expectOnlyPasted(
+      await paste(PRODUCT, { [`${PRODUCT}.js`]: status(500), [PRODUCT]: status(500) }),
+      ['failed', 'server_error'],
+      'page_not_read',
+    );
+  });
+
+  it('a product address that is no Shopify product, and then a page that answers 404', async () => {
+    expectOnlyPasted(
+      await paste(PRODUCT, { [`${PRODUCT}.js`]: page(''), [PRODUCT]: status(404) }),
+      ['failed', 'not_found'],
+      'page_not_read',
+    );
+  });
+});
+
+// P2-F7-f2 M1: the shop's own data for the product was read, and a later request gave nothing. The
+// page was not, so it is not said that it was; nor that it was not, nor that there was no name.
+describe('the shop’s product data was read, and a later request failed', () => {
+  const html = page('<title>An answer</title>');
+  const elsewhere = status(302, [['location', `${SHOP}/en-us/products/widget.js?currency=CAD`]]);
+  const later: [string, PageReply, string, string | null][] = [
+    ['429', status(429), 'failed', 'rate_limited'],
+    ['403', status(403), 'walled', null],
+    ['401', status(401), 'failed', 'login_required'],
+    ['402', status(402), 'failed', 'payment_required'],
+    ['451', status(451), 'failed', 'http_error'],
+    ['500', status(500), 'failed', 'server_error'],
+    ['a reset', { status: 200, body: [coded('ECONNRESET')] }, 'failed', 'network_error'],
+  ];
+
+  it.each([
+    ...later,
+    // The shop had just answered with the product: it does not say there is none.
+    ['404', status(404), 'failed', 'currency_not_given'],
+    ['410', status(410), 'failed', 'currency_not_given'],
+    ['HTML', html, 'failed', 'currency_not_given'],
+    ['another market’s product', elsewhere, 'failed', 'currency_not_given'],
+  ] as const)('its request for the currency answers %s', async (_, answer, state, failure) => {
     const got = await paste(PRODUCT, {
       [`${PRODUCT}.js`]: inUsd,
-      [`${PRODUCT}.js?currency=CAD`]: status(429),
+      [`${PRODUCT}.js?currency=CAD`]: answer,
+      [`${SHOP}/en-us/products/widget.js?currency=CAD`]: inUsd,
     });
     expect(got.asked).not.toContain('/products/widget');
-    expectOnlyPasted(got, ['failed', 'rate_limited'], 'page_not_read');
+    expectOnlyPasted(got, [state, failure], 'page_gave_no_price');
+  });
+
+  it.each([...later, ['404', status(404), 'failed', 'not_found'] as const])(
+    'its data gives no price, and the page answers %s',
+    async (_, answer, state, failure) => {
+      for (const price of [null, 0]) {
+        const got = await paste(PRODUCT, {
+          [`${PRODUCT}.js`]: js('CAD', price),
+          [PRODUCT]: answer,
+        });
+        expect(got.asked).toEqual(['/products/widget.js', '/products/widget']);
+        expectOnlyPasted(got, [state, failure], 'page_gave_no_price');
+        w.dispose();
+      }
+      w = new World();
+    },
+  );
+
+  it.each([
+    ['its request for the currency', inUsd, '/products/widget.js?currency=CAD'],
+    ['the page, its data giving no price', js('CAD', null), '/products/widget'],
+  ])('and the deadline cut %s', async (_, first, hangs) => {
+    const script = scriptedNetwork({
+      dns: { 'shop.example': ['93.184.215.14'] },
+      replies: { [`${PRODUCT}.js`]: first },
+    });
+    const asked: string[] = [];
+    const network: HttpNetwork = {
+      open: (context) => {
+        const net = script.network.open(context);
+        return {
+          lookup: net.lookup,
+          exchange: (address, port, url) => {
+            asked.push(url.slice(SHOP.length));
+            return url === SHOP + hangs ? new Promise(() => {}) : net.exchange(address, port, url);
+          },
+        };
+      },
+    };
+    const got = await paste(PRODUCT, {}, { network });
+    expect(asked).toEqual(['/products/widget.js', hangs]);
+    expectOnlyPasted(got, ['cut', null], 'page_gave_no_price');
+  });
+
+  // A WooCommerce product's variation has an answer of its own; its store is known from before.
+  it('and the variation it names answers 500, then the page', async () => {
+    const link = `${SHOP}/product/widget/?attribute_pa_size=l`;
+    const parent = {
+      id: 7,
+      slug: 'widget',
+      name: TITLE,
+      type: 'variable',
+      attributes: [
+        {
+          name: 'Size',
+          taxonomy: 'pa_size',
+          has_variations: true,
+          terms: [{ name: 'L', slug: 'l' }],
+        },
+      ],
+      variations: [{ id: 8, attributes: [{ name: 'Size', value: 'l' }] }],
+    };
+    const got = await paste(
+      link,
+      {
+        [`${SHOP}/wp-json/wc/store/v1/products?slug=widget`]: json([parent]),
+        [`${SHOP}/wp-json/wc/store/v1/products/8`]: status(500),
+        [link]: status(500),
+      },
+      {
+        before: () => {
+          insertStore(w.db, { host: 'shop.example' });
+          w.exec("UPDATE store SET platform = 'woo'");
+        },
+      },
+    );
+    expect(got.asked).toHaveLength(3);
+    expectOnlyPasted(got, ['failed', 'server_error'], 'page_gave_no_price');
   });
 });
 
@@ -317,6 +439,31 @@ describe('the page was read and gave a listing', () => {
     expect(got.plan).not.toHaveProperty('onlyPasted');
     expect(got.notes).toEqual([]);
     expect(got.sentTo).toEqual({ web: 2, catalog: 1, shops: 1 });
+  });
+
+  it('priced, with no title, though the shop’s product data gave no price', async () => {
+    const got = await paste(PRODUCT, {
+      [`${PRODUCT}.js`]: js('CAD', null),
+      [PRODUCT]: page(ld({ offers: offer('10.00') })),
+    });
+    expectOnlyPasted(got, ['priced', null], 'page_has_no_title');
+  });
+
+  // P2-F7-f2: the absolute form of a host. No block, coverage entry or store row holds it.
+  it.each([
+    ['https://shop.example./p/1', LINK],
+    ['https://shop.example.:8443/p/1', 'https://shop.example:8443/p/1'],
+  ])('%s, a host with a trailing dot, is read and recorded without it', async (link, read) => {
+    const got = await paste(link, {
+      [read]: page(ld({ name: `${TITLE} | shop.example`, offers: offer('10.00') })),
+    });
+    expect(got.read).toEqual(['priced', null]);
+    expect(got.notes).toEqual([]);
+    expect(got.sentTo).toEqual({ web: 2, catalog: 1, shops: 1 });
+    expect(w.logs).toEqual([]);
+    expect(w.coverage(1)).toContainEqual(
+      expect.objectContaining({ host: 'shop.example', completed: true, verified: 1 }),
+    );
   });
 
   /** The page's read as given, by the scripted reader. */

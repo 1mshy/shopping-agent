@@ -25,16 +25,17 @@ import {
 } from '@agentic-dasher/agent';
 import { type Database, schema } from '@agentic-dasher/db';
 import { textOf } from '@agentic-dasher/llm';
-import type { RunBudget } from '@agentic-dasher/shared';
+import type { ChatEnding, RunBudget } from '@agentic-dasher/shared';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { briefly } from '../runs/tx.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
 import { affordableTranscript, type ChatCall } from './first-call.ts';
+import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
-import { knownIds, type ReplyFault, replyFault, storable } from './reply.ts';
+import { knownIds, partsOf, type ReplyFault, replyFault, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
-import { type Ending, endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
+import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
@@ -108,8 +109,8 @@ interface Active {
   stoppedAs: 'cancelled' | 'server_stopped' | CodeStop;
   /** The person asked it to stop while its message was not stored: `keep` then stores that. */
   stoppedByPerson: boolean;
-  /** The model's reply passed the check and was still to be stored. */
-  replied: boolean;
+  /** What the model's reply is pinned to, once it passed the check; null until then. */
+  pins: ReplyPins | null;
   readonly refs: { readonly searchRunIds: number[]; readonly proposalIds: number[] };
   /** Its record; null when the model was never to be asked. */
   recorder: RunRecorder | null;
@@ -119,7 +120,12 @@ export type ActiveRun = Pick<Active, 'conversationId' | 'answers' | 'progress'>;
 
 export type PostResult =
   | { readonly ok: true; readonly message: Extract<StoredMessage, { author: 'user' }> }
-  | { readonly ok: false; readonly code: 'answering' | 'stopping' | 'not_found' | 'invalid_text' };
+  /** `conversationId`: the profile's conversation in which the answer in progress is. */
+  | { readonly ok: false; readonly code: 'answering'; readonly conversationId: number }
+  | { readonly ok: false; readonly code: 'stopping' | 'not_found' | 'invalid_text' };
+
+/** What a run came to: the model's checked reply, or the ending the app's sentence is for. */
+type Answer = { readonly reply: string } | { readonly ending: ChatEnding };
 
 export type ChatRuns = ReturnType<typeof createChatRuns>;
 
@@ -208,11 +214,12 @@ export function createChatRuns(deps: ChatRunsDeps) {
     note(run, 'reply_left_out', rule);
   }
 
-  /** Runs the loop; the text to store. */
-  async function answered(run: Active): Promise<string> {
+  /** Runs the loop. */
+  async function answered(run: Active): Promise<Answer> {
     const { profileId, conversationId, progress, cancel } = run;
-    const ended = (ending: Ending) =>
-      sentenceFor(ending === 'cancelled' ? run.stoppedAs : ending, run.refs);
+    const ended = (ending: ChatEnding): Answer => ({
+      ending: ending === 'cancelled' ? run.stoppedAs : ending,
+    });
     const endpoint = deps.endpointFor();
     if (endpoint === null) return ended('no_endpoint');
     if (endpoint === 'key_unreadable') return ended(endpoint);
@@ -239,8 +246,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const market = deps.market();
     // Searches and proposals are made only by tools that run alone, so the last tool started is it.
     let current = 0;
+    const shown: ShownResult[] = [];
+    const services = servicesOf(run, () => current);
     const tools = createChatTools({
-      services: servicesOf(run, () => current),
+      services,
       scope: {
         profileId,
         market,
@@ -248,6 +257,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
         now: deps.now,
         signal: cancel.signal,
         counts: newRunCounts(),
+        shown,
       },
       strict: capabilities.supportsStrictMode === 'yes',
     }).map(
@@ -321,8 +331,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     const fault = replyFault(reply, knownIds(toolCalls, earlier));
     if (fault === null) {
-      run.replied = true;
-      return reply;
+      const pins = messages.map((m) => (m.author === 'assistant' ? m.pins : null));
+      const seen = shownTo(shown, toolCalls);
+      run.pins = pinsOf(partsOf(reply), seen, pins, services, profileId);
+      return { reply };
     }
     noteLeftOut(run, fault);
     return ended(leftOutEnding(fault));
@@ -332,9 +344,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
    * Stores the message the run ends in and ends the run, in one tick. This is the one place that
    * decides between the answer and a cancel: whichever came first. One taken before the write, also
    * while the write waits for the database, has its own sentence stored in the answer's place; after
-   * it there is no run left to stop (`cancel`).
+   * it there is no run left to stop (`cancel`). The ending stored is the one decided here, and the
+   * text is made from it, so the two cannot differ.
    */
-  async function keep(run: Active, answer: string): Promise<void> {
+  async function keep(run: Active, answer: Answer): Promise<void> {
     const { profileId, conversationId, refs } = run;
     const end = (messageId: number | null) => {
       active.delete(profileId);
@@ -343,14 +356,22 @@ export function createChatRuns(deps: ChatRunsDeps) {
     let plain = false;
     for (let tries = 0; ; tries++) {
       // Whatever was wrong with the first, the person is still told that there is no answer.
-      const reply = plain
+      const made = plain
         ? { runId: null, refs: { searchRunIds: [], proposalIds: [] } }
         : { runId: runIdOf(run), refs };
-      const ending = run.stoppedByPerson ? 'cancelled' : plain ? 'crashed' : null;
-      const text = ending === null ? answer : sentenceFor(ending, reply.refs);
+      const last: Answer = run.stoppedByPerson
+        ? { ending: 'cancelled' }
+        : plain
+          ? { ending: 'crashed' }
+          : answer;
+      const said =
+        'reply' in last
+          ? { text: last.reply, ending: null, pins: run.pins ?? NO_PINS }
+          : // A fixed sentence names nothing.
+            { text: sentenceFor(last.ending, made.refs), ending: last.ending, pins: NO_PINS };
       let kept: ReturnType<ChatStore['appendAssistant']>;
       try {
-        kept = chat.appendAssistant(profileId, conversationId, { ...reply, text });
+        kept = chat.appendAssistant(profileId, conversationId, { ...made, ...said });
       } catch (error) {
         const busy = error instanceof RunStoreBusyError;
         if (busy && tries < SAVE_RETRIES) {
@@ -368,19 +389,19 @@ export function createChatRuns(deps: ChatRunsDeps) {
         return end(null);
       }
       end(kept.id);
-      if (run.stoppedByPerson && run.replied) note(run, 'reply_left_out', 'cancelled');
+      if (run.stoppedByPerson && run.pins !== null) note(run, 'reply_left_out', 'cancelled');
       return;
     }
   }
 
   async function go(run: Active): Promise<void> {
-    let answer: string;
+    let answer: Answer;
     try {
       answer = await answered(run);
     } catch (error) {
       const { conversationId } = run;
       log({ level: 'error', event: 'run_crashed', conversationId, error: errorName(error) });
-      answer = sentenceFor('crashed', run.refs);
+      answer = { ending: 'crashed' };
     }
     await keep(run, answer);
   }
@@ -393,7 +414,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
      */
     post(profileId: number, conversationId: number, text: string): PostResult {
       if (stopping) return { ok: false, code: 'stopping' };
-      if (active.has(profileId)) return { ok: false, code: 'answering' };
+      const current = active.get(profileId);
+      if (current !== undefined) {
+        return { ok: false, code: 'answering', conversationId: current.conversationId };
+      }
       const message = chat.appendUser(profileId, conversationId, text);
       if (typeof message === 'string') return { ok: false, code: message };
       if (message.author !== 'user')
@@ -406,7 +430,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
         cancel: new AbortController(),
         stoppedAs: 'cancelled',
         stoppedByPerson: false,
-        replied: false,
+        pins: null,
         refs: { searchRunIds: [], proposalIds: [] },
         recorder: null,
         done: Promise.resolve(),

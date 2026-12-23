@@ -2,7 +2,7 @@
 
 Tooling for the matcher gold set (S§5.16): file formats, validators, the dev/held-out split, and double-labelling with an agreement report. The gold set measures the identity-precision gate (S§6).
 
-**Gold data:** set v1 is `sets/matcher-v1/` (61 products, 1,307 snapshots, agent primary labels; see its README). It was captured with `capture/` and labelled with `agent-label.ts` (Claude Opus 5.5, two passes with different prompt orderings plus a tie-break, owner decision 2026-11-23). The tests use only the **synthetic** inputs built in `test/`. Every example below is marked as an example and uses invented values.
+**Gold data:** set v1 is `sets/matcher-v1/` (61 products, 1,307 snapshots, agent primary labels; see its README). It was captured with `capture/` and labelled with `agent-label.ts` (Claude Opus 5.5, two passes with different prompt orderings plus a tie-break, owner decision 2026-11-23). The tests of the tooling use only the **synthetic** inputs built in `test/`; `test/readings.test.ts` reads the dev split of `matcher-v1`, and never the held-out one, to check the matcher's properties (S§5.4 "Two readings") on real rows. Every example below is marked as an example and uses invented values.
 
 A set directory may also hold `agent-passes.json` (each agent pass with its evidence), `README.md` and the owner's review sheets (`REVIEW*.md`); the loader reads only the files listed below.
 
@@ -185,8 +185,11 @@ node evals/gold/split.ts assign <dir> --seed <s>  # first run; later runs reuse 
 node evals/gold/split.ts rotate <dir> --count 10 --reason "<why>"
 node evals/gold/double-label.ts pick <dir> --seed <s>
 node evals/gold/double-label.ts agreement <dir>
+node evals/gold/score-matcher.ts <dir> dev [--planner-shaped [--category-words]] [--rows]
 node evals/gold/agent-label.ts <dir> --env <path/.env> --out evals/out/<run> [--cap-usd 15] [--concurrency 3]
 ```
+
+`score-matcher.ts` prints the code tiers' identity precision and recall of `exact`, each with its n. **Planner-shaped** (`--planner-shaped`) scores the same rows again as a search asks for them: the gold identity without its MPN and GTIN, because the search's planner has no field for either, and with the search's option, which leaves a rejection only the lenient reading would lift to the judge (S§5.4). It also prints how many rows were opened so, by gold label. A gold identity lets tier 1 confirm or refuse a listing that a search leaves to the title rules, so the two figures differ, and the planner-shaped one is the closer to a live search. `--category-words` adds a third report with a phrase for the kind of thing behind the name ("NVMe SSD"), as the planner may write it. The phrases are in `lib/planner-shaped.ts`, one per dev product, written by hand by the unit's builder (a Claude agent), not by a planner: they show whether a verdict depends on such words, not how often a planner writes them. Both flags are refused on the held-out side.
 
 `agent-label.ts` reads `CLAUDE_API_KEY` and `CLAUDE_API_URL` from the given `.env` (never printed), keeps each raw response under `--out` (gitignored, and a re-run resumes from it), and stops before a call whose projected spend (at $4 / $20 per million input / output tokens, from the usage the API reports) would pass the cap.
 

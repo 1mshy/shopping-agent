@@ -52,17 +52,28 @@ export interface ConversationRoutesDeps {
 }
 
 const REFUSALS = {
-  invalid: ['invalid', 400, 'The request is not valid.'],
-  not_found: ['not_found', 404, 'No such conversation.'],
-  applying: ['applying', 409, 'A change from this conversation is being made. Try again shortly.'],
-  answering: ['busy', 409, 'An answer is still being written. Wait for it, or stop it.'],
-  busy: ['busy', 503, 'The server is busy; try again.'],
-  too_many_streams: ['too_many_streams', 429, 'Too many open streams; close one and try again.'],
-} as const satisfies Record<string, readonly [ConversationError['error']['code'], number, string]>;
+  invalid: [400, 'The request is not valid.'],
+  not_found: [404, 'No such conversation.'],
+  applying: [409, 'A change from this conversation is being made. Try again shortly.'],
+  busy: [503, 'The server is busy; try again.'],
+  too_many_streams: [429, 'Too many open streams; close one and try again.'],
+} as const satisfies Record<
+  Exclude<ConversationError['error']['code'], 'answering'>,
+  readonly [number, string]
+>;
 
-function refuse(c: Context, why: keyof typeof REFUSALS) {
-  const [code, status, message] = REFUSALS[why];
+function refuse(c: Context, code: keyof typeof REFUSALS) {
+  const [status, message] = REFUSALS[code];
   return c.json({ error: { code, message } } satisfies ConversationError, status);
+}
+
+/** The conversation named is of the session's profile: `runs` keeps one run for each. */
+function refuseAnswering(c: Context, conversationId: number) {
+  const message = 'An answer is still being written. Wait for it, or stop it.';
+  return c.json(
+    { error: { code: 'answering', message, conversationId } } satisfies ConversationError,
+    409,
+  );
 }
 
 const NO_IDS: KnownIds = {
@@ -114,14 +125,16 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
       reads,
       profileId,
       proposals,
-      replies.map((m) => m.text),
+      replies,
+      replies.flatMap((m) => m.refs.searchRunIds),
     );
     const segments = new Map(replies.map((m, i) => [m.id, filled[i] ?? []]));
     const shown = (m: StoredMessage, i: number): ConversationMessage => {
       const { seq, createdAt } = m;
       const said = { id: m.id, seq, createdAt };
       if (m.author === 'assistant') {
-        return { ...said, author: 'assistant', segments: segments.get(m.id) ?? [], refs: m.refs };
+        const { ending, refs } = m;
+        return { ...said, author: 'assistant', segments: segments.get(m.id) ?? [], ending, refs };
       }
       const answered = messages[i + 1]?.author === 'assistant';
       const reply = answered ? 'stored' : run?.answers === m.id ? 'running' : 'none';
@@ -171,6 +184,7 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
       if (!body.success || showsNothing(body.data.text)) return refuse(c, 'invalid');
       const posted = runs.post(profileOf(c), idOf(c), body.data.text);
       if (!posted.ok) {
+        if (posted.code === 'answering') return refuseAnswering(c, posted.conversationId);
         const { code } = posted;
         return refuse(c, code === 'stopping' ? 'busy' : code === 'invalid_text' ? 'invalid' : code);
       }
