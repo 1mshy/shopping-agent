@@ -230,7 +230,8 @@ export class Talk extends Chat {
   answered(id: number, text: string): void {
     this.store.appendUser(A, id, 'hi');
     const refs = { searchRunIds: [], proposalIds: [] };
-    this.store.appendAssistant(A, id, { text, runId: null, refs, pins: this.pinsNow(text) });
+    const pins = this.pinsNow(text);
+    this.store.appendAssistant(A, id, { text, runId: null, refs, pins, ending: null });
   }
 
   /** The stored texts of a conversation, in order. */

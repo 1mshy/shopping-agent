@@ -2,6 +2,7 @@
 // sentence for each way it can end, stored as the assistant's message. They hold no figure and no
 // brace, so they read as a checked reply does.
 import type { FinishReason } from '@agentic-dasher/agent';
+import type { ChatEnding } from '@agentic-dasher/shared';
 import type { ReplyFault } from './reply.ts';
 import type { MessageRefs } from './store.ts';
 
@@ -31,26 +32,25 @@ export const SENTENCES = {
   cancelled: 'You stopped this answer.',
   server_stopped: 'The server stopped before there was an answer. Please ask again.',
   crashed: 'Something went wrong on the server, so there is no answer. Please ask again.',
-} as const;
-export type Ending = keyof typeof SENTENCES;
+} as const satisfies Record<ChatEnding, string>;
 
 const SHOWN = 'What was searched or proposed before that is kept with this message.';
 
 /** The ending's sentence, and that the run left something, when it did. */
-export function sentenceFor(ending: Ending, refs: MessageRefs): string {
+export function sentenceFor(ending: ChatEnding, refs: MessageRefs): string {
   const left = refs.searchRunIds.length + refs.proposalIds.length > 0;
   return left ? `${SENTENCES[ending]} ${SHOWN}` : SENTENCES[ending];
 }
 
 /** What is said of a reply left out for this fault: no more than the rule found. */
-export function leftOutEnding(fault: ReplyFault): Ending {
+export function leftOutEnding(fault: ReplyFault): ChatEnding {
   if (fault === 'brace') return 'malformed';
   if (fault === 'price_touched') return fault;
   return fault === 'too_many_references' ? 'too_many' : 'figures';
 }
 
 /** How a run the model did not answer ended. A cancel is the caller's to name: it knows whose. */
-export function endingOf(reason: FinishReason): Ending {
+export function endingOf(reason: FinishReason): ChatEnding {
   switch (reason.kind) {
     case 'budget':
       return reason.budget === 'deadline' ? 'deadline' : 'budget';
