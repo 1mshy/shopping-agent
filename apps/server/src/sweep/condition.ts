@@ -68,21 +68,24 @@ export function notNewOf(db: Database, listing: ListingRow, upTo: ReadPoint | nu
  * Whether the watch asks for goods that are not new: its name has a word for them, or, for a link
  * watch (it has no name), the person's own page, which its replacements stand in for, was not new.
  * That page is the listing of it that they follow, and where they follow none any more (its page is
- * dead) those they did: a variant they left for another does not speak for the one they chose.
+ * dead) the one they came to follow last: a variant they left for another does not speak for the one
+ * they chose.
  */
 function asksForNotNew(db: Database, watch: WatchRow): boolean {
   if (watch.kind !== 'product') return askedConditionOf(askedOf(watch).name ?? '') !== null;
   const { listing, watchListing: link } = schema;
   const page = pageUrlOf(watch.input);
   const own = db.orm
-    .select({ listing, role: link.role })
+    .select({ listing, role: link.role, since: link.trackedSince })
     .from(link)
     .innerJoin(listing, eq(listing.id, link.listingId))
     .where(and(eq(link.watchId, watch.id), eq(link.addedBy, 'user')))
     .all()
     .filter((r) => pageUrlOf(r.listing.urlCanonical) === page);
   const followed = own.filter((r) => r.role === 'tracked');
-  return (followed.length > 0 ? followed : own).some((r) => notNewOf(db, r.listing, null) !== null);
+  const last = own.reduce((at, r) => ((r.since ?? '') > at ? (r.since ?? '') : at), '');
+  const speaks = followed.length > 0 ? followed : own.filter((r) => (r.since ?? '') === last);
+  return speaks.some((r) => notNewOf(db, r.listing, null) !== null);
 }
 
 export interface HoldInput {

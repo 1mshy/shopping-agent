@@ -1,0 +1,361 @@
+// The hand-review file of an eval run (S§5.16), as the review queue reads, shows and gives it back.
+// `evals/search/lib/review.ts` defines the format, draws the sample and grades the labels. The image
+// holds no evals, so this file checks the fields it reads, carries the rest untouched, and accepts
+// one format version. evals/search/test/review-queue.test.ts holds the two together.
+//
+// Nothing here judges a label or counts a right one, and what the engine decided about a listing
+// (`shown`, `inIdentitySample`, its place among the others) is never read: packages/shared
+// review-api.ts says what the sheet holds back, and until when.
+import { createHash } from 'node:crypto';
+import { moneyFromDecimal } from '@agentic-dasher/core';
+import {
+  Condition,
+  MatchRelation,
+  MinorUnitCurrency,
+  type ReviewAnswer,
+  ReviewBestOffer,
+  ReviewerId,
+  type ReviewListing,
+  ReviewNote,
+  type ReviewPair,
+  type ReviewProgress,
+  ReviewUnitId,
+  ReviewVerdict,
+  Timestamp,
+} from '@agentic-dasher/shared';
+import { z } from 'zod';
+
+/** evals' `REVIEW_VERSION`. */
+export const REVIEW_FILE_VERSION = 5;
+/** The full search set has 174 pairs; a run of it shows a few thousand listings. */
+const MAX_PAIRS = 1_000;
+const MAX_UNITS = 20_000;
+
+const Text = z.string().max(4_000);
+const Price = z
+  .object({ decimal: Text, currency: MinorUnitCurrency, amountMinor: z.int() })
+  .refine(
+    (p) => amountOf(p.decimal, p.currency) === p.amountMinor,
+    'not the amount of its decimal',
+  );
+
+const FileListing = z.object({
+  id: ReviewUnitId,
+  store: Text,
+  url: Text,
+  title: Text,
+  label: z.object({ relation: MatchRelation.nullable(), note: ReviewNote.nullable() }),
+  offers: z.array(
+    z.object({
+      id: ReviewUnitId,
+      price: Price,
+      observedAt: Timestamp.nullable(),
+      label: z.object({ priceCorrect: ReviewVerdict.nullable() }),
+    }),
+  ),
+});
+const FilePair = z.object({
+  id: ReviewUnitId,
+  query: Text,
+  market: z.object({ country: Text, currency: MinorUnitCurrency, language: Text }),
+  identity: z.object({
+    brand: Text,
+    model: Text.optional(),
+    mpn: Text.optional(),
+    gtin: Text.optional(),
+    mustHave: z.record(z.string(), Text),
+    condition: Condition,
+    packQuantity: z.int().positive(),
+  }),
+  leftOpen: z.array(Text),
+  headline: z.object({ store: Text, url: Text, price: Price }).nullable(),
+  listings: z.array(FileListing),
+  label: z.object({
+    headlineRight: ReviewVerdict.nullable(),
+    bestOffer: z
+      .discriminatedUnion('found', [
+        z.object({ found: z.literal(true), url: Text, price: Price }),
+        z.object({ found: z.literal(false) }),
+      ])
+      .nullable(),
+    note: ReviewNote.nullable(),
+  }),
+});
+type FilePair = z.infer<typeof FilePair>;
+type FileListing = z.infer<typeof FileListing>;
+
+const FileShape = z.object({
+  kind: z.literal('search_review'),
+  id: ReviewUnitId,
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  run: z.object({
+    startedAt: Timestamp,
+    finishedAt: Timestamp,
+    split: z.enum(['dev', 'held_out']),
+  }),
+  review: z.object({ reviewerId: ReviewerId.nullable(), reviewedAt: Timestamp.nullable() }),
+  products: z.array(FilePair).max(MAX_PAIRS),
+});
+type FileShape = z.infer<typeof FileShape>;
+
+export type Question = ReviewAnswer['question'];
+type Value = ReviewAnswer['value'];
+
+/** The answers held, blank ones left out. */
+export type Answers = ReadonlyMap<string, NonNullable<Value>>;
+export const answerKey = (question: Question, id: string) => `${question} ${id}`;
+
+/** A checked file. */
+export interface ReviewFile {
+  /** The JSON as it was imported. */
+  readonly raw: unknown;
+  readonly shape: FileShape;
+  /** The first 16 hex digits of its fingerprint. */
+  readonly id: string;
+  /** The labels it was imported with. */
+  readonly labels: Answers;
+  /** The pair of every question of the file, by `answerKey`. */
+  readonly questions: ReadonlyMap<string, FilePair>;
+}
+
+export type FileResult =
+  | { readonly ok: true; readonly file: ReviewFile }
+  | { readonly ok: false; readonly message: string };
+
+function amountOf(decimal: string, currency: MinorUnitCurrency): number | null {
+  const money = moneyFromDecimal(decimal, currency);
+  return money.ok ? money.value.amountMinor : null;
+}
+
+/** Why an answer cannot be stored for a pair; null when it can. Its shape is checked already. */
+export function answerProblem(pair: FilePair, answer: ReviewAnswer): string | null {
+  if (answer.question !== 'best' || answer.value?.found !== true) return null;
+  const { decimal, currency } = answer.value;
+  if (currency !== pair.market.currency) {
+    return `The best offer is asked in ${pair.market.currency}, the currency of this market.`;
+  }
+  const amount = amountOf(decimal, currency);
+  if (amount === null) return `This is not an amount in ${currency}, such as 1299 or 1299.00.`;
+  return amount > 0 ? null : 'The price of an offer is more than zero.';
+}
+
+const failed = (message: string): FileResult => ({ ok: false, message });
+
+/** Reads the JSON of a review file, labelled or not. */
+export function readReviewFile(raw: unknown): FileResult {
+  const version = (raw as { formatVersion?: unknown } | null | undefined)?.formatVersion;
+  if ((raw as { kind?: unknown } | null | undefined)?.kind !== 'search_review') {
+    return failed('This is not the review.json of a search eval run.');
+  }
+  if (version !== REVIEW_FILE_VERSION) {
+    return failed(`This file has another format version than ${REVIEW_FILE_VERSION}.`);
+  }
+  const parsed = FileShape.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return failed(`This file cannot be read at ${issue?.path.join('.')}: ${issue?.message}.`);
+  }
+  const shape = parsed.data;
+  const questions = new Map<string, FilePair>();
+  const labels = new Map<string, NonNullable<Value>>();
+  let problem: string | null = null;
+  const add = (pair: FilePair, answer: ReviewAnswer) => {
+    const key = answerKey(answer.question, answer.id);
+    if (questions.has(key)) problem ??= `This file holds ${answer.id} twice.`;
+    questions.set(key, pair);
+    if (answer.value === null) return;
+    const wrong = answerProblem(pair, answer);
+    if (wrong !== null) problem ??= `A label of ${answer.id} cannot be read. ${wrong}`;
+    labels.set(key, answer.value);
+  };
+  for (const pair of shape.products) {
+    const { bestOffer, headlineRight, note } = pair.label;
+    const best = bestOf(bestOffer);
+    if (best === undefined) {
+      return failed(`The best offer of ${pair.id} is not at a web address of usual length.`);
+    }
+    add(pair, { question: 'best', id: pair.id, value: best });
+    add(pair, { question: 'pair_note', id: pair.id, value: note });
+    if (pair.headline !== null) {
+      add(pair, { question: 'headline', id: pair.id, value: headlineRight });
+    } else if (headlineRight !== null) {
+      return failed(`${pair.id} has a label for a headline it does not have.`);
+    }
+    for (const { id, label, offers } of pair.listings) {
+      add(pair, { question: 'relation', id, value: label.relation });
+      add(pair, { question: 'listing_note', id, value: label.note });
+      for (const o of offers)
+        add(pair, { question: 'price', id: o.id, value: o.label.priceCorrect });
+    }
+  }
+  if (problem !== null) return failed(problem);
+  if (questions.size > MAX_UNITS) return failed('This file asks more than the queue can hold.');
+  const { reviewerId, reviewedAt } = shape.review;
+  if (labels.size > 0 && (reviewerId === null || reviewedAt === null)) {
+    return failed('This file holds labels but does not say who made them and when.');
+  }
+  return {
+    ok: true,
+    file: { raw, shape, id: shape.fingerprint.slice(0, 16), labels, questions },
+  };
+}
+
+/** A best offer of the file as an answer; undefined when its address is none that an answer takes. */
+function bestOf(best: FilePair['label']['bestOffer']): ReviewBestOffer | null | undefined {
+  if (best === null || !best.found) return best;
+  const { decimal, currency } = best.price;
+  return ReviewBestOffer.safeParse({ found: true, url: best.url, decimal, currency }).data;
+}
+
+// `Answers` holds each value under a key made with its own question.
+const relationOf = (a: Answers, id: string) =>
+  (a.get(answerKey('relation', id)) ?? null) as MatchRelation | null;
+const verdictOf = (a: Answers, question: 'price' | 'headline', id: string) =>
+  (a.get(answerKey(question, id)) ?? null) as ReviewVerdict | null;
+const bestOfferOf = (a: Answers, id: string) =>
+  (a.get(answerKey('best', id)) ?? null) as ReviewBestOffer | null;
+const noteOf = (a: Answers, question: 'listing_note' | 'pair_note', id: string) =>
+  (a.get(answerKey(question, id)) ?? null) as string | null;
+
+const pricesShown = (a: Answers, listing: FileListing) => relationOf(a, listing.id) !== null;
+/** The headline is one of the listings, most often one called exact: every one is judged first. */
+const headlineShown = (a: Answers, pair: FilePair) =>
+  bestOfferOf(a, pair.id) !== null && pair.listings.every((l) => relationOf(a, l.id) !== null);
+
+/** The pair of a question the sheet shows; null for one held back, and for one the file lacks. */
+export function shownQuestion(
+  file: ReviewFile,
+  answers: Answers,
+  { question, id }: Pick<ReviewAnswer, 'question' | 'id'>,
+): FilePair | null {
+  const pair = file.questions.get(answerKey(question, id));
+  if (pair === undefined) return null;
+  if (question === 'headline') return headlineShown(answers, pair) ? pair : null;
+  if (question !== 'price') return pair;
+  const listing = pair.listings.find((l) => l.offers.some((o) => o.id === id));
+  return listing !== undefined && pricesShown(answers, listing) ? pair : null;
+}
+
+const money = ({ amountMinor, currency }: z.infer<typeof Price>) => ({ amountMinor, currency });
+const rank = (file: ReviewFile, id: string) =>
+  createHash('sha256').update(`${file.shape.id}\n${id}`).digest('hex');
+
+export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): ReviewPair {
+  const { id, query, market, identity, headline } = pair;
+  const { brand, model = null, mpn = null, gtin = null, condition, packQuantity } = identity;
+  const mustHave = Object.entries(identity.mustHave).map(([name, value]) => ({
+    name,
+    value,
+    anyValue: pair.leftOpen.includes(name),
+  }));
+  const listing = (l: FileListing): ReviewListing => ({
+    id: l.id,
+    store: l.store,
+    url: l.url,
+    title: l.title,
+    relation: relationOf(answers, l.id),
+    note: noteOf(answers, 'listing_note', l.id),
+    prices: pricesShown(answers, l)
+      ? l.offers.map((o) => ({
+          id: o.id,
+          price: money(o.price),
+          observedAt: o.observedAt,
+          answer: verdictOf(answers, 'price', o.id),
+        }))
+      : null,
+  });
+  return {
+    id,
+    query,
+    market,
+    identity: { brand, model, mpn, gtin, mustHave, condition, packQuantity },
+    // The file puts the listings called exact first.
+    listings: pair.listings
+      .map((l) => ({ l, at: rank(file, l.id) }))
+      .sort((a, b) => (a.at < b.at ? -1 : 1))
+      .map(({ l }) => listing(l)),
+    bestOffer: bestOfferOf(answers, id),
+    note: noteOf(answers, 'pair_note', id),
+    headline: !headlineShown(answers, pair)
+      ? { state: 'later' }
+      : headline === null
+        ? { state: 'none' }
+        : {
+            state: 'shown',
+            store: headline.store,
+            url: headline.url,
+            price: money(headline.price),
+            answer: verdictOf(answers, 'headline', id),
+          },
+  };
+}
+
+export function progressOf({ shape }: ReviewFile, answers: Answers): ReviewProgress {
+  const pairs = shape.products;
+  const listings = pairs.flatMap((p) => p.listings);
+  const prices = listings.filter((l) => pricesShown(answers, l)).flatMap((l) => l.offers);
+  const headlines = pairs.filter((p) => p.headline !== null && headlineShown(answers, p));
+  const answered = (question: Question, units: readonly { readonly id: string }[]) =>
+    units.filter((u) => answers.has(answerKey(question, u.id))).length;
+  return {
+    relations: { answered: answered('relation', listings), total: listings.length },
+    bestOffers: { answered: answered('best', pairs), total: pairs.length },
+    prices: { answered: answered('price', prices), shown: prices.length },
+    headlines: { answered: answered('headline', headlines), shown: headlines.length },
+  };
+}
+
+/** The labels of a file's JSON, which `readReviewFile` has checked; the rest is not looked at. */
+interface RawFile {
+  review: { reviewerId: string | null; reviewedAt: string | null };
+  products: {
+    label: { headlineRight: unknown; bestOffer: unknown; note: unknown };
+    listings: {
+      label: { relation: unknown; note: unknown };
+      offers: { label: { priceCorrect: unknown } }[];
+    }[];
+  }[];
+}
+
+/**
+ * The imported JSON with its labels set to `answers`, those held back included, and nothing else
+ * changed. A file without a label keeps its `review` as imported.
+ */
+export function withAnswers(
+  { raw, shape }: ReviewFile,
+  answers: Answers,
+  review: { readonly reviewerId: string; readonly reviewedAt: string | null },
+): unknown {
+  const out = JSON.parse(JSON.stringify(raw)) as RawFile;
+  if (answers.size > 0) Object.assign(out.review, review);
+  shape.products.forEach((pair, i) => {
+    const to = out.products[i] as RawFile['products'][number];
+    to.label.bestOffer = bestLabel(bestOfferOf(answers, pair.id));
+    to.label.headlineRight = verdictOf(answers, 'headline', pair.id);
+    to.label.note = noteOf(answers, 'pair_note', pair.id);
+    pair.listings.forEach((listing, j) => {
+      const row = to.listings[j] as RawFile['products'][number]['listings'][number];
+      row.label.relation = relationOf(answers, listing.id);
+      row.label.note = noteOf(answers, 'listing_note', listing.id);
+      listing.offers.forEach((offer, k) => {
+        const price = row.offers[k] as (typeof row.offers)[number];
+        price.label.priceCorrect = verdictOf(answers, 'price', offer.id);
+      });
+    });
+  });
+  return out;
+}
+
+/** The file with no label and no reviewer: what two imports of one sample have in common. */
+export function unlabelled(file: ReviewFile): unknown {
+  const out = withAnswers(file, new Map(), { reviewerId: '', reviewedAt: null }) as RawFile;
+  Object.assign(out.review, { reviewerId: null, reviewedAt: null });
+  return out;
+}
+
+function bestLabel(best: ReviewBestOffer | null) {
+  if (best === null || !best.found) return best;
+  const { url, decimal, currency } = best;
+  const amountMinor = amountOf(decimal, currency);
+  return { found: true, url, price: { decimal, currency, amountMinor, refusal: null } };
+}
