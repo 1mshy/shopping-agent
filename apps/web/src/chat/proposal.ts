@@ -65,10 +65,10 @@ export function canDecide(state: ProposalState, what: Decision): boolean {
 }
 
 /** What target price the watch held once this was done, from the door's answer on; else null. */
-export function storedOf({ card, acting, answer, outdated, gone }: ProposalState): string | null {
-  if (acting !== null || gone) return null;
+export function storedOf({ card, answer, gone }: ProposalState): string | null {
+  if (gone) return null;
   if (answer !== null) return storedTarget(answer.applied);
-  return outdated || card === null ? null : storedTarget(card.applied);
+  return card === null ? null : storedTarget(card.applied);
 }
 
 /**

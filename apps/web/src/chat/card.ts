@@ -121,7 +121,7 @@ const presentTarget = (change: Change) =>
   change.kind === 'update_watch' ? (change.now?.targetPrice ?? null) : null;
 
 /**
- * Whether two cards ask the same, so that what was chosen on one is still what the person meant on
+ * Whether two cards of one suggestion ask the same, so that what was chosen on one is still what the person meant on
  * the other: in one currency, with the same other choice.
  */
 export function asksTheSame(a: ChatProposalCard, b: ChatProposalCard): boolean {
@@ -129,7 +129,7 @@ export function asksTheSame(a: ChatProposalCard, b: ChatProposalCard): boolean {
     const asks = asksOf(card);
     if (asks === null || card.change === null) return null;
     const present = presentTarget(card.change);
-    return [card.change.kind, asks.currency, present?.amountMinor, present?.currency].join(' ');
+    return [asks.currency, present?.amountMinor, present?.currency].join(' ');
   };
   return key(a) !== null && key(a) === key(b);
 }
@@ -255,7 +255,8 @@ function askView(card: ChatProposalCard, input: TargetInput, choice: Choice): As
   const example = c.targetExample(decimals);
   const unread = input.pick === 'amount' && input.text.trim() !== '' && choice === undefined;
   return {
-    ...input,
+    pick: input.pick,
+    text: input.text,
     field: c.targetField(asks.currency),
     form: c.targetForm(decimals, example),
     other:

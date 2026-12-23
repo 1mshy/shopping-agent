@@ -1,12 +1,14 @@
-// Pressing a suggestion's reference, without a page: the button's own handler, and what the view gives
-// it. That a browser then moves the focus and scrolls is not shown here.
+// Pressing a suggestion's reference, and answering what a card asks, without a page: the elements' own
+// handlers, and what the view gives them. That a browser then moves the focus and scrolls is not shown here.
 import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
+import { cardView } from '../../chat/card.ts';
 import { ConversationController } from '../../chat/conversation.ts';
-import { answered, conversation, FakeServer } from '../../chat/fixtures.ts';
+import { answered, asGiven, asking, card, conversation, FakeServer } from '../../chat/fixtures.ts';
+import { ProposalController } from '../../chat/proposal.ts';
 import { ConversationView } from './ConversationView.tsx';
-import { cardElementId } from './ProposalCard.tsx';
+import { cardElementId, TargetQuestion } from './ProposalCard.tsx';
 import type { MessageItem } from './Reply.tsx';
 
 type Props = Parameters<typeof MessageItem>[0];
@@ -33,6 +35,36 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
     typeof type === 'function' ? (type as (p: object) => ReactNode)(props) : props.children;
   return [element, ...elements(inside as ReactNode)];
 }
+
+it('takes the target price typed on a card, and the other choice', async () => {
+  const server = new FakeServer();
+  const controller = new ProposalController(8, server.deps);
+  controller.open();
+  await server.last().answer(card({ change: asking() }));
+  /** The question as it is drawn now: the amount's radio, the field, the other choice's radio. */
+  const inputs = () => {
+    const { ask } = cardView(card({ change: asking() }), asGiven, controller.state());
+    if (ask === null) throw new Error('nothing is asked');
+    return elements(TargetQuestion({ ask, controller, disabled: false }))
+      .filter(({ type }) => type === 'input')
+      .map(({ props }) => props);
+  };
+  const held = () => inputs().map((p) => p.checked ?? p.value);
+  const change = (i: number, value?: string) => {
+    const input = inputs()[i];
+    if (input === undefined) throw new Error('no such input');
+    (input.onChange as (e: object) => void)({ target: { value } });
+  };
+  expect(held()).toEqual([false, '', false]);
+  change(1, '850');
+  expect(held()).toEqual([true, '850', false]);
+  change(2);
+  expect(held()).toEqual([false, '850', true]);
+  change(0);
+  expect(held()).toEqual([true, '850', false]);
+  // One question a card: its radios are one group, apart from another card's.
+  expect(new Set(inputs().flatMap((p) => p.name ?? [])).size).toBe(1);
+});
 
 it('sends the focus to the card of the suggestion pressed', async () => {
   const names = (id: number) =>

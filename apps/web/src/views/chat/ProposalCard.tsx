@@ -1,7 +1,7 @@
 // A suggestion's card (S§5.7 "The confirmation door"): the one place in the chat where something the
 // assistant asked for becomes a change, because a person presses Confirm. What is suggested is the
 // assistant's choice; every word of the card is the door's or this app's (chat/card.ts).
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { type AskView, type CardListingView, cardView } from '../../chat/card.ts';
 import {
   canDecide,
@@ -38,7 +38,7 @@ function CardListing({ listing }: { listing: CardListingView }) {
 }
 
 /** The question about the target price: an amount the person types, or the other choice. */
-function TargetQuestion({
+export function TargetQuestion({
   ask,
   controller,
   disabled,
@@ -47,7 +47,7 @@ function TargetQuestion({
   controller: ProposalController;
   disabled: boolean;
 }) {
-  const id = useId();
+  const id = `${cardElementId(controller.id)}-target`;
   const radio = (pick: 'amount' | 'none', label: string) => (
     <label className="inline">
       <input
