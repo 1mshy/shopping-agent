@@ -5,6 +5,7 @@
 import type { Timers } from '../scheduler/time.ts';
 import type { SearchService } from '../search/types.ts';
 import type { UserMarketSetting, WatchService } from '../watches/service.ts';
+import type { ShownResult } from './pins.ts';
 import type { ProposalStore } from './proposals.ts';
 import type { UserMessages } from './store.ts';
 import type { StoredReads } from './stored.ts';
@@ -26,6 +27,8 @@ export interface ChatScope {
   readonly signal: AbortSignal;
   /** What this run has used of its limits: one object per run (`newRunCounts`). */
   readonly counts: RunCounts;
+  /** What each tool result showed, noted by the tools: a reply is pinned to it (pins.ts). */
+  readonly shown: ShownResult[];
 }
 
 export interface RunCounts {
@@ -40,7 +43,7 @@ export const newRunCounts = (): RunCounts => ({ searches: 0, proposals: 0 });
 export type ChatWatches = Pick<WatchService, 'list' | 'get'>;
 
 interface Shared {
-  /** The lookups (`storedReads`): three within a profile, two by ids its own rows gave. */
+  /** The lookups (`storedReads`): four within a profile, three by ids its own rows gave. */
   readonly stored: StoredReads;
   /** Hears an error the caller is told of only as a fixed sentence, or not at all. */
   readonly onError?: (error: unknown, context: string) => void;

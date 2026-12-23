@@ -132,6 +132,7 @@ export class Chat {
         now: this.world.clock.now,
         signal: new AbortController().signal,
         counts: newRunCounts(),
+        shown: [],
         ...scope,
       },
     });

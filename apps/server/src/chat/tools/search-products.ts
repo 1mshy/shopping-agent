@@ -14,6 +14,7 @@ import {
   type StoredResult,
 } from '../../search/types.ts';
 import { barcodeStated } from '../amount.ts';
+import { headlinePin, type Shown } from '../pins.ts';
 import { rowsOf, type StoredListing } from '../stored.ts';
 import {
   asOf,
@@ -130,7 +131,8 @@ export function shownRow(row: ResultRow, listing: StoredListing | undefined) {
 function shownRanked(
   stored: Extract<StoredResult, { kind: 'ranked' }>,
   listings: ReadonlyMap<number, StoredListing>,
-  head: object,
+  head: { readonly search_id: number },
+  show: (rows: Partial<Shown>) => void,
 ): object {
   const { headline, noHeadline, groups, apart } = stored.result;
   const all = [groups.exact, groups.substitute, groups.used, apart];
@@ -139,7 +141,14 @@ function shownRanked(
   const shown = all.map((rows) =>
     rows.slice(0, ROWS_PER_GROUP).map((r) => shownRow(r, listings.get(r.listingId))),
   );
+  const searchId = head.search_id;
   return fitted(shown, (kept) => {
+    // The headline is shown whole, also where its row was left out.
+    const rows = all.flatMap((group, i) => group.slice(0, kept[i]?.length ?? 0));
+    show({
+      rows: [...(topRow ? [topRow] : []), ...rows].map((row) => ({ searchId, row })),
+      headlines: [headlinePin(searchId, stored)],
+    });
     const group = (i: number) => ({
       rows: kept[i] ?? [],
       left_out: (all[i]?.length ?? 0) - (kept[i]?.length ?? 0),
@@ -174,7 +183,7 @@ export function searchProducts(deps: ToolDeps) {
   const { stored: reads, search } = services;
   const timers = services.timers ?? nodeTimers;
 
-  function shown(view: SearchRunView): object {
+  function shown(view: SearchRunView, show: (rows: Partial<Shown>) => void): object {
     const head = {
       search_id: view.id,
       status: view.status,
@@ -191,9 +200,12 @@ export function searchProducts(deps: ToolDeps) {
       );
     }
     // Cut before it started, or its end not stored in time: the record is all there is.
-    if (stored?.kind !== 'ranked') return { ...head, partial: true, no_result: true };
+    if (stored?.kind !== 'ranked') {
+      show({ headlines: [headlinePin(view.id, stored)] });
+      return { ...head, partial: true, no_result: true };
+    }
     const ids = rowsOf(stored.result).map((r) => r.listingId);
-    return shownRanked(stored, reads.listings(ids), head);
+    return shownRanked(stored, reads.listings(ids), head, show);
   }
 
   return chatTool(deps, {
@@ -202,7 +214,7 @@ export function searchProducts(deps: ToolDeps) {
       'Searches shops in the person’s market for one product and returns verified offers, grouped and ordered by code, with what was checked. Prices are integers in minor units of the currency beside them. A partial result was cut short: say so. Takes plain words, no link; only a few searches per answer.',
     schema,
     sequential: true,
-    async execute({ query }, context) {
+    async execute({ query }, context, show) {
       if (scope.market === null) throw marketNotSet();
       const input = searchInputPath(query);
       // What the search itself would take for a link ("node.js" alone) is one, whoever wrote it.
@@ -255,7 +267,7 @@ export function searchProducts(deps: ToolDeps) {
       }
       const view = search.get(id);
       if (view === null) throw new Error('a started search has no row');
-      return shown(view);
+      return shown(view, show);
     },
   });
 }
