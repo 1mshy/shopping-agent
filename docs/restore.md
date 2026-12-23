@@ -52,9 +52,15 @@ When the restored app looks right, delete `agentic-dasher.db.before-restore`.
 
 ## When a table takes no more rows
 
-Rows added to the database by hand can stop a table for good: one with the id -1, or one whose id is close to the largest there is. The app never writes such an id, and since schema level 16 the database refuses most of them. An upgrade does not repair a table that is already stopped: it succeeds, `/api/health` says `ok`, and every new row of that table is refused, with SQLite's error "… is never replaced" (price observations, alerts, deliveries), or "CHECK constraint failed" or "database or disk is full" (the chat). The same goes for a database whose `sqlite_sequence` table was edited.
+The app lets SQLite number its rows. A row added by hand with an id of its own can leave a table with no id for the next one: a row with the id -1, one with a lower id when the table holds no higher one, or, in the chat's tables, one near the largest id there is. An edit of the `sqlite_sequence` table can do the same to the chat. Since schema level 16 the database refuses most such rows, not all. An upgrade does not repair a table that is already stopped: it succeeds, and `/api/health` still says `ok`.
 
-Restore the newest backup from before the row was added. A backup made after it holds it too.
+What you see, by the table that is stopped:
+
+- **Price observations, alerts or deliveries:** the sweep logs a line with `"event":"check_error"` for each listing concerned, whose error begins `DrizzleQueryError: Failed query: insert into` and names the table (`price_observation`, `notification_event` or `delivery`). The line does not say why the insert was refused.
+- **Price observations, in a search:** the search ends as completed without the listings it could not store, and logs `"event":"read_not_saved"`.
+- **The chat:** opening a chat or sending a message fails with a server error, or a watch the assistant proposes is not saved, which logs `"event":"tool_error"`.
+
+Restore the newest backup from before the row was added or the table edited. A backup made after it holds the same fault.
 
 ## What a restore does not bring back
 

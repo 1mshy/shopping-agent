@@ -81,9 +81,9 @@ export function seenOf(read: ListingRead, observedAt: string): VariantsSeen | nu
 }
 
 /**
- * What a read stated of its listing, for the observation about to be written (migration 0016): the
- * condition, `unknown` when the read gave none (the page stated none, or one the readers do not
- * grade, such as a bare "used"), and the `listing_title` row of its title, written if it is new. The listing's own columns hold what it adopted, which may be older. Call it inside
+ * What a read gave of its listing, for the observation about to be written (migration 0016): the
+ * condition, `unknown` when it gave none, which says nothing of the page (it may state one this read
+ * did not take), and the `listing_title` row of its title, written if it is new. The listing's own columns hold what it adopted, which may be older. Call it inside
  * the observation's transaction. It stays out of `buildObservationRecord`, whose refusal would lose
  * the observation: no title a page can state makes this one refuse.
  */

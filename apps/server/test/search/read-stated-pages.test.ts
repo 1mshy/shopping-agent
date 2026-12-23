@@ -1,111 +1,203 @@
-// What the real readers give of a page's condition, through both writers (migration 0016). They give
-// `new`, `refurbished` and `unknown` only: a bare "used" or "damaged" has no grade and stays
-// `unknown` (packages/sources structured/vocab.ts, the owner's ruling), as a page that says nothing
-// does. So a stored `unknown` never means that the page stated no condition.
+// What the real readers give of a page's condition, through both writers with every reader each has
+// (migration 0016). They give `new`, `refurbished` and `unknown` only, and `unknown` says nothing of
+// the page: it may state no condition, one the readers do not grade (a bare "used", "damaged": the
+// owner's ruling, packages/sources structured/vocab.ts), or one they do grade where this read did not
+// take it from, or in a form they do not know.
 import { schema } from '@agentic-dasher/db';
 import type { Fetcher } from '@agentic-dasher/fetch';
-import { readListing } from '@agentic-dasher/sources';
+import type { StorePlatform } from '@agentic-dasher/shared';
+import { PLATFORM_READERS, readListing } from '@agentic-dasher/sources';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkListing } from '../../src/sweep/index.ts';
 import { CA, Clock, follow, insertListing, insertStore, insertWatch } from '../sweep/harness.ts';
-import { hits, World } from './harness.ts';
+import { World } from './harness.ts';
 
-const URL_W = 'https://w.example.ca/products/widget-pro';
+const HOST = 'w.example.ca';
+const URL_W = `https://${HOST}/products/widget-pro`;
 const TITLE = 'Widget Pro';
 
-const jsonLd = (condition: string | null) => `<!DOCTYPE html><html lang="en"><head>
-<title>${TITLE}</title><script type="application/ld+json">${JSON.stringify({
-  '@context': 'https://schema.org',
-  '@type': 'Product',
-  name: TITLE,
-  offers: {
-    '@type': 'Offer',
-    price: '100.00',
-    priceCurrency: 'CAD',
-    availability: 'https://schema.org/InStock',
-    url: URL_W,
-    ...(condition === null ? {} : { itemCondition: condition }),
-  },
-})}</script></head><body><h1>${TITLE}</h1></body></html>`;
-const openGraph = (condition: string) => `<!DOCTYPE html><html lang="en"><head>
-<title>${TITLE}</title><meta property="og:type" content="product" />
-<meta property="og:title" content="${TITLE}" /><meta property="og:url" content="${URL_W}" />
+const html = (head: string, body = '') => `<!DOCTYPE html><html lang="en"><head>
+<title>${TITLE}</title>${head}</head><body><h1>${TITLE}</h1>${body}</body></html>`;
+const jsonLdBlock = (condition: unknown) =>
+  `<script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: TITLE,
+    offers: {
+      '@type': 'Offer',
+      price: '100.00',
+      priceCurrency: 'CAD',
+      availability: 'https://schema.org/InStock',
+      ...(condition === null ? {} : { itemCondition: condition }),
+    },
+  })}</script>`;
+const openGraphTags = (
+  condition: string,
+) => `<meta property="og:type" content="product" /><meta property="og:title" content="${TITLE}" />
 <meta property="product:price:amount" content="100.00" />
 <meta property="product:price:currency" content="CAD" />
 <meta property="product:availability" content="in stock" />
-<meta property="product:condition" content="${condition}" /></head><body><h1>${TITLE}</h1></body></html>`;
+<meta property="product:condition" content="${condition}" />`;
+const jsonLd = (condition: unknown) => html(jsonLdBlock(condition));
+const openGraph = (condition: string) => html(openGraphTags(condition));
+const microdata = (condition: string) =>
+  html(
+    '',
+    `<div itemscope itemtype="https://schema.org/Product"><span itemprop="name">${TITLE}</span>
+<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">
+<meta itemprop="price" content="100.00" /><meta itemprop="priceCurrency" content="CAD" />
+<link itemprop="availability" href="https://schema.org/InStock" />
+<link itemprop="itemCondition" href="https://schema.org/${condition}" /></div></div>`,
+  );
 
-/** Each page form, and the condition the readers give of it. */
-const PAGES: readonly (readonly [string, string, 'new' | 'refurbished' | 'unknown'])[] = [
+type Given = 'new' | 'refurbished' | 'unknown';
+/** Each page form, read from the page itself, and the condition the readers give of it. */
+const PAGES: readonly (readonly [string, string, Given])[] = [
+  ['JSON-LD NewCondition', jsonLd('https://schema.org/NewCondition'), 'new'],
+  ['JSON-LD RefurbishedCondition', jsonLd('RefurbishedCondition'), 'refurbished'],
+  ['microdata NewCondition', microdata('NewCondition'), 'new'],
+  ['microdata RefurbishedCondition', microdata('RefurbishedCondition'), 'refurbished'],
+  ['OpenGraph new', openGraph('new'), 'new'],
+  ['OpenGraph refurbished', openGraph('refurbished'), 'refurbished'],
+  // No condition, or one that has no grade.
+  ['no condition', jsonLd(null), 'unknown'],
   ['JSON-LD UsedCondition', jsonLd('https://schema.org/UsedCondition'), 'unknown'],
   ['JSON-LD DamagedCondition', jsonLd('https://schema.org/DamagedCondition'), 'unknown'],
   ['JSON-LD "Used - Good"', jsonLd('Used - Good'), 'unknown'],
   ['JSON-LD "For parts"', jsonLd('For parts'), 'unknown'],
+  ['microdata UsedCondition', microdata('UsedCondition'), 'unknown'],
   ['OpenGraph used', openGraph('used'), 'unknown'],
-  ['no condition', jsonLd(null), 'unknown'],
-  ['JSON-LD NewCondition', jsonLd('https://schema.org/NewCondition'), 'new'],
-  ['OpenGraph new', openGraph('new'), 'new'],
+  // New, in a form the readers do not know, or beside the markup the read was taken from.
+  ['JSON-LD, the plain word "New"', jsonLd('New'), 'unknown'],
+  ['JSON-LD, a node', jsonLd({ '@id': 'https://schema.org/NewCondition' }), 'unknown'],
+  ['JSON-LD, two values', jsonLd(['NewCondition', 'RefurbishedCondition']), 'unknown'],
   [
-    'JSON-LD RefurbishedCondition',
-    jsonLd('https://schema.org/RefurbishedCondition'),
-    'refurbished',
+    'OpenGraph new, beside a silent JSON-LD',
+    html(jsonLdBlock(null) + openGraphTags('new')),
+    'unknown',
   ],
-  ['OpenGraph refurbished', openGraph('refurbished'), 'refurbished'],
+  ['only text a person reads', html(jsonLdBlock(null), '<p>Condition: New</p>'), 'unknown'],
+];
+
+/** A store's platform endpoint: the listing's address, and what the endpoint says of the product. */
+const PLATFORMS: readonly (readonly [StorePlatform, string, string, unknown])[] = [
+  [
+    'shopify',
+    URL_W,
+    `https://${HOST}/products/widget-pro.js`,
+    {
+      id: 1,
+      title: TITLE,
+      handle: 'widget-pro',
+      price: 10_000,
+      available: true,
+      options: [{ name: 'Title', position: 1, values: ['Default Title'] }],
+      variants: [
+        { id: 2, title: 'Default Title', option1: 'Default Title', price: 10_000, available: true },
+      ],
+    },
+  ],
+  [
+    'woo',
+    `https://${HOST}/product/widget-pro/`,
+    `https://${HOST}/wp-json/wc/store/v1/products`,
+    [
+      {
+        id: 34,
+        name: TITLE,
+        slug: 'widget-pro',
+        type: 'simple',
+        prices: { price: '10000', currency_code: 'CAD', currency_minor_unit: 2, price_range: null },
+        variations: [],
+        attributes: [],
+        is_purchasable: true,
+        is_in_stock: true,
+      },
+    ],
+  ],
+  [
+    'magento',
+    `https://${HOST}/widget-pro.html`,
+    `https://${HOST}/graphql`,
+    {
+      data: {
+        products: {
+          items: [
+            {
+              __typename: 'SimpleProduct',
+              id: 5,
+              name: TITLE,
+              url_key: 'widget-pro',
+              stock_status: 'IN_STOCK',
+              price_range: { minimum_price: { final_price: { value: 100, currency: 'CAD' } } },
+            },
+          ],
+        },
+        currency: { base_currency_code: 'CAD' },
+      },
+    },
+  ],
 ];
 
 let w: World;
+let asked: string[];
 beforeEach(() => {
   w = new World();
+  asked = [];
 });
 afterEach(() => w.dispose());
 
-const serving = (page: string): Fetcher => ({
-  get: async (request) => ({
-    outcome: { kind: 'ok', rung: request.rung },
-    response: {
-      status: 200,
-      finalUrl: request.url,
-      headers: { 'content-type': 'text/html; charset=utf-8' },
-      setCookies: [],
-      contentType: 'text/html; charset=utf-8',
-      body: new TextEncoder().encode(page),
-      text: page,
-    },
-    robots: null,
-    closedUntil: null,
-  }),
+/** Serves `page` to a page request; to an endpoint request `answer` when it is `endpoint`, or a 404. */
+const serving = (page: string, endpoint?: string, answer?: unknown): Fetcher => ({
+  get: async (request) => {
+    const { rung } = request;
+    asked.push(rung);
+    const address = new URL(request.url);
+    const here = rung === 'http' || `${address.origin}${address.pathname}` === endpoint;
+    const text = rung === 'http' ? page : here ? JSON.stringify(answer) : 'Not found';
+    const type = rung === 'http' ? 'text/html; charset=utf-8' : 'application/json';
+    return {
+      outcome: here ? { kind: 'ok', rung } : { kind: 'not_found', rung },
+      response: {
+        status: here ? 200 : 404,
+        finalUrl: request.url,
+        headers: { 'content-type': type },
+        setCookies: here && rung === 'api' ? ['cart_currency=CAD; path=/'] : [],
+        contentType: type,
+        body: new TextEncoder().encode(text),
+        text,
+      },
+      robots: null,
+      closedUntil: null,
+    };
+  },
 });
-async function search(page: string) {
+const store = (platform: StorePlatform) => {
+  const id = insertStore(w.db, { host: HOST });
+  w.db.orm.update(schema.store).set({ platform }).run();
+  return id;
+};
+/** The pasted link's search, which reads its page first. */
+async function search(url: string, fetcher: Fetcher, platform: StorePlatform = 'unknown') {
+  store(platform);
   w.clock.ms += 60_000;
-  w.webAnswers.set(TITLE, { outcome: { hits: hits('searxng:duckduckgo', URL_W) } });
   const started = w
-    .build({ fetcher: serving(page), readListing })
-    .start({ input: TITLE, origin: 'user' });
+    .build({ fetcher, readListing, endpointReaders: PLATFORM_READERS })
+    .start({ input: url, origin: 'user' });
   if (!started.ok) throw new Error('not started');
   await w.finish(started.searchRunId);
 }
-function tracked(): number {
+function tracked(url: string, platform: StorePlatform = 'unknown'): number {
   const clock = new Clock();
-  const storeId = insertStore(w.db, { host: 'w.example.ca', platform: 'unknown' });
-  const id = insertListing(w.db, clock, { storeId, url: URL_W, condition: 'unknown' });
+  const id = insertListing(w.db, clock, { storeId: store(platform), url, condition: 'unknown' });
   follow(w.db, insertWatch(w.db, clock), id);
   return id;
 }
-async function sweep(page: string, listingId: number) {
+/** One check of the sweep, which has the three platform readers unless it is given others. */
+async function sweep(listingId: number, fetcher: Fetcher) {
   w.clock.ms += 30 * 60_000;
-  const { outcome } = await checkListing(
-    {
-      db: w.db,
-      fetcher: serving(page),
-      now: w.clock.now,
-      market: () => CA,
-      readListing,
-      endpointReaders: [],
-      logger: () => {},
-    },
-    listingId,
-    { force: true },
-  );
+  const deps = { db: w.db, fetcher, now: w.clock.now, market: () => CA, logger: () => {} };
+  const { outcome } = await checkListing(deps, listingId, { force: true });
   expect(outcome.kind).toBe('read');
 }
 const stored = () => {
@@ -117,26 +209,66 @@ const stored = () => {
     .map((o) => ({
       sticker: o.sticker,
       origin: o.origin,
+      rung: o.rung,
       condition: o.statedCondition,
       title: titles.find((t) => t.id === o.statedTitleId)?.title,
     }));
 };
+/** What a search and the sweep each store of one page. */
+async function both(url: string, fetcher: Fetcher, platform?: StorePlatform) {
+  await search(url, fetcher, platform);
+  const [bySearch, ...more] = stored();
+  w.dispose();
+  w = new World();
+  await sweep(tracked(url, platform), fetcher);
+  expect([more, stored().length]).toEqual([[], 1]);
+  return [bySearch, stored()[0]];
+}
 
 describe('a page read by the real readers', () => {
   it.each(PAGES)('%s, through a search and through the sweep', async (_, page, condition) => {
-    const row = { sticker: 10_000, condition, title: TITLE };
-    await search(page);
-    expect(stored()).toEqual([{ ...row, origin: 'search' }]);
-    w.dispose();
-    w = new World();
-    await sweep(page, tracked());
-    expect(stored()).toEqual([{ ...row, origin: null }]);
+    const row = { sticker: 10_000, rung: 'http', condition, title: TITLE };
+    expect(await both(URL_W, serving(page))).toEqual([
+      { ...row, origin: 'search' },
+      { ...row, origin: null },
+    ]);
   });
 
-  it('that turns from new to used is recorded as `unknown`, not as new, and the listing stays new', async () => {
-    const id = tracked();
-    await sweep(jsonLd('https://schema.org/NewCondition'), id);
-    await sweep(jsonLd('https://schema.org/UsedCondition'), id);
+  it.each(PLATFORMS)(
+    '%s: its endpoint gives no condition, whatever the page states, which is not fetched',
+    async (platform, url, endpoint, answer) => {
+      for (const condition of ['NewCondition', 'RefurbishedCondition', 'UsedCondition']) {
+        const row = { sticker: 10_000, rung: 'api', condition: 'unknown', title: TITLE };
+        const found = await both(url, serving(jsonLd(condition), endpoint, answer), platform);
+        expect(found, condition).toEqual([
+          { ...row, origin: 'search' },
+          { ...row, origin: null },
+        ]);
+        expect(asked).not.toContain('http');
+        w.dispose();
+        w = new World();
+      }
+    },
+  );
+
+  it('a listing goes new, unknown, new as its endpoint answers or not: the page never changed', async () => {
+    const page = jsonLd('NewCondition');
+    const [platform, url, endpoint, answer] = PLATFORMS[0] as (typeof PLATFORMS)[number];
+    const id = tracked(url, platform);
+    await sweep(id, serving(page));
+    await sweep(id, serving(page, endpoint, answer));
+    await sweep(id, serving(page));
+    expect(stored().map((o) => [o.rung, o.condition])).toEqual([
+      ['http', 'new'],
+      ['api', 'unknown'],
+      ['http', 'new'],
+    ]);
+  });
+
+  it('that turns from new to used is recorded as `unknown`, and the listing stays new', async () => {
+    const id = tracked(URL_W);
+    await sweep(id, serving(jsonLd('NewCondition')));
+    await sweep(id, serving(jsonLd('UsedCondition')));
     expect(stored().map((o) => o.condition)).toEqual(['new', 'unknown']);
     expect(w.db.orm.select().from(schema.listing).get()?.condition).toBe('new');
   });

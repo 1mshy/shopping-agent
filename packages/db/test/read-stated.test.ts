@@ -361,7 +361,29 @@ describe('an id that would stop a table: broken at level 15, closed at level 16'
     },
   );
 
-  // Whatever a database already holds, a table that took rows at level 15 takes them at level 16.
+  it('keeps the gap 0016 states: below -1 three tables still take an id, and stop at -2', () => {
+    for (const table of ['event', 'restock_coverage', 'search_event']) {
+      const db = level16();
+      db.exec(`INSERT INTO ${row(table, '-3')}`);
+      db.exec(`INSERT INTO ${row(table, 'NULL', 2)}`);
+      expect(largest(db, table)).toBe(-2);
+      expect(
+        refusal(() => db.exec(`INSERT INTO ${row(table, 'NULL', 3)}`)),
+        table,
+      ).toMatch(/never -1/);
+    }
+    // The alert tables refuse one, but a database that already ends at -2 stops at the upgrade.
+    const old = level15();
+    old.exec(`INSERT INTO ${row('notification_event', '-2', 9)}`);
+    old.exec('DROP TRIGGER notification_event_kept; DROP TRIGGER delivery_kept');
+    old.exec('DELETE FROM delivery; DELETE FROM notification_event WHERE id > 0');
+    migrate(old, MIGRATIONS.slice(0, at + 1));
+    expect(refusal(() => old.exec(`INSERT INTO ${row('notification_event', 'NULL')}`))).toMatch(
+      /never -1/,
+    );
+  });
+
+  // Large ids: a table that took rows after one at level 15 takes them at level 16.
   it.each(
     BOUNDED.filter((t) => t !== 'listing_title').flatMap((table) =>
       (table.startsWith('chat_')

@@ -186,9 +186,9 @@ const fields = z.strictObject({
   /** Who made it (migration 0012): null or absent is the sweep; `search` a search run (S§5.6). */
   origin: ObservationOrigin.nullable().optional(),
   /**
-   * What this read stated (migration 0016), where the listing has what it adopted: the condition
-   * (null or absent: not recorded; `unknown`: the read gave none of the others, since the page stated
-   * none or one the readers do not grade, such as a bare "used") and its `listing_title` row.
+   * What this read gave (migration 0016), where the listing has what it adopted: the condition (null
+   * or absent: not recorded; `unknown`: the read gave none of the others, which says nothing of the
+   * page, since it may state one this read did not take) and its `listing_title` row.
    */
   statedCondition: Condition.nullable().optional(),
   statedTitleId: Id.nullable().optional(),

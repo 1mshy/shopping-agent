@@ -1,16 +1,17 @@
--- 0016_read_stated: what each read stated of its listing, kept with its observation (unit P2-R2a).
--- A listing's condition and title are the ones it adopted (the reference price and the verdict cache
--- rest on them), so a page that later says "for parts" left no trace beside the price it stated.
+-- 0016_read_stated: the condition and the title each read gave, kept with its observation (unit
+-- P2-R2a). A listing's own condition and title are the ones it adopted (the reference price and the
+-- verdict cache rest on them), so what a later read gave instead was not kept with its price.
 -- Then guards against ids that would stop a table, and a repair of 0001's delivery_identity_fixed.
 -- Hand-written in the conventions of 0001_initial.sql (its header); once released, this file never
 -- changes.
 --
--- As in 0002_phase1_state.sql and 0010 to 0015, the table that exists changes without a rebuild:
--- two nullable columns, added with ALTER TABLE … ADD COLUMN.
+-- As in 0002_phase1_state.sql and 0010 to 0015, a table that exists changes without a rebuild:
+-- price_observation gains two nullable columns, added with ALTER TABLE … ADD COLUMN.
 
--- S§4.1 listing_title: every title the reads of a listing stated, once each, so that a history of
--- thousands of observations does not repeat it. Trimmed and cut to 500 characters by code, as
--- listing.title is; page text, shown as data. An id is from 1 to 2^53 - 1 for the reasons in 0015.
+-- S§4.1 listing_title: the titles the observations of a listing name (stated_title_id, below), each
+-- once per listing, so that a long history does not repeat them. Text from the store, to be shown
+-- as data. The app trims it and cuts it to 500 UTF-16 units; here it is only never empty. An id is
+-- from 1 to 2^53 - 1 for the reasons in 0015.
 CREATE TABLE listing_title (
   id INTEGER PRIMARY KEY CHECK (id BETWEEN 1 AND 9007199254740991),
   listing_id INTEGER NOT NULL REFERENCES listing (id) ON DELETE RESTRICT,
@@ -39,11 +40,15 @@ BEGIN
 END;
 
 -- S§4.1 price_observation. stated_condition is the condition this read gave, a CONDITIONS value
--- (packages/shared vocab.ts), validated at the boundary as origin is (0012). `unknown` when the read
--- gave none of the others: the page stated no condition, or one the readers do not grade (a bare
--- "used", "damaged"), so `unknown` never says that the page stated nothing. NULL: not recorded, which
--- every row written before 0016 is.
--- stated_title_id is the title it gave; NULL beside a condition when it gave none.
+-- (packages/shared vocab.ts) by the app's types; here it is any text but an empty one, so a value
+-- added later needs no rebuild. NULL: not recorded, which every row written before 0016 is.
+-- `unknown`: the read gave none of the others, which says nothing of the page. It may state no
+-- condition, one the readers do not grade (a bare "used", "damaged"), or one they do grade that
+-- this read did not take, for whatever reason: a platform's API gives none, and the page is then
+-- not fetched; and a page can state it in a place or a form its readers do not take it from. So an
+-- `unknown` after a `new` does not show that the page changed.
+-- stated_title_id is the title this read gave; NULL beside a condition: it gave none, or a blank
+-- one.
 ALTER TABLE price_observation ADD COLUMN stated_condition TEXT CHECK (
   stated_condition IS NULL OR stated_condition <> ''
 );
@@ -66,12 +71,17 @@ BEGIN
   SELECT RAISE(ABORT, 'an observation''s title is one of its own listing (S§4.1)');
 END;
 
--- Ids that stop a table. Only SQL written by hand can give one: the app lets SQLite number the rows.
+-- Ids that stop a table. Only SQL written by hand can give one: the app gives no id to a row of the
+-- tables below, and SQLite numbers it.
 --
--- -1: a BEFORE INSERT trigger sees -1 where no id was given, so once a row has the id -1, the table's
--- _no_replace trigger refuses every later insert, for good. An AFTER trigger sees the row's own id.
--- (The tables of 0015 and listing_title refuse it by a CHECK, which these cannot gain without a
--- rebuild.)
+-- -1. A BEFORE INSERT trigger sees -1 where no id was given, so beside a row with the id -1 a
+-- table's _no_replace trigger refuses every insert that gives no id, for as long as that row is
+-- there. An AFTER trigger sees the row's own id, and refuses that row. (The tables of 0015 and
+-- listing_title refuse it by a CHECK, which these six cannot gain without a rebuild.)
+-- Not closed: ids below -1. event, restock_coverage and search_event still take one. While there is
+-- room, SQLite numbers a row of these six one above the largest id, so when the largest is -2 the
+-- next row would be -1, and every insert that gives no id is refused. The other three refuse a given
+-- id below 1 (further down), but end the same way when their largest id was already -2 before 0016.
 CREATE TRIGGER price_observation_id_not_minus_one AFTER INSERT ON price_observation
 WHEN NEW.id = -1
 BEGIN
@@ -108,13 +118,16 @@ BEGIN
   SELECT RAISE(ABORT, 'an id is never -1');
 END;
 
--- Too large: past 2^53 JavaScript may read another number than the one stored, so an alert could name
--- another observation and a delivery's update miss its row; and where a CHECK bounds the id, or
--- AUTOINCREMENT keeps a counter (which an INSERT OR IGNORE moves even when the row is refused), the
--- table takes no row again. So a given id is at most 2^52, which leaves about as many after it.
--- A BEFORE trigger, for the counter; and it sees only an id that was given, so the next id of a table
--- that already holds a large one is not refused, and such a database goes on as it did.
--- On the tables whose ids others name or an update finds a row by, and those with a bound of their own.
+-- Too large. Past 2^53 JavaScript may read another number than the one stored, so an alert could
+-- name another observation and a delivery's update miss its row. And where a CHECK bounds the id,
+-- or AUTOINCREMENT keeps a counter (which an INSERT OR IGNORE moves even when the row is refused),
+-- a row or a counter at the end leaves no id for an insert that gives none. So a given id is at
+-- most 2^52, which leaves about as many after it.
+-- A BEFORE trigger, which refuses before the counter moves. It lets the -1 pass that stands for no
+-- id, so a table that went on after a larger id at level 15 goes on.
+-- On price_observation, notification_event and delivery, with a lower bound of 1, since these are
+-- what an alert rests on; and on listing_title and the chat's three tables, whose CHECK bounds the
+-- id.
 CREATE TRIGGER price_observation_id_in_range BEFORE INSERT ON price_observation
 WHEN NEW.id <> -1 AND NEW.id NOT BETWEEN 1 AND 4503599627370496
 BEGIN
@@ -157,13 +170,15 @@ BEGIN
   SELECT RAISE(ABORT, 'a given id is at most 2^52');
 END;
 
--- What this does not do: a database that already holds such a row, or whose counter in
--- sqlite_sequence is already at its end, or is edited there later, stays stopped; this file applies to
--- it and says nothing (docs/restore.md).
+-- What this does not do. It repairs nothing: a table that refuses every insert without an id at
+-- level 15 (beside a row with the id -1, or with its ids at their end) still does at level 16, and
+-- this file is applied without saying so (docs/restore.md). Nor does it guard sqlite_sequence,
+-- where AUTOINCREMENT's counters are: SQLite allows no trigger on that table.
 
--- 0001's trigger, on every UPDATE: UPDATE OF id does not fire for SET rowid = …, which moves the id.
--- With OR REPLACE, and no recursive triggers on the connection (src/open.ts sets them), that would
--- also delete the delivery that had the id, with the proof that its alert was accepted (S§2.11).
+-- 0001's trigger, on every UPDATE: UPDATE OF id does not fire for SET rowid = …, which moves the
+-- id. With OR REPLACE, on a connection without recursive triggers (src/open.ts turns them on), that
+-- would also delete the delivery that had the id, and with it any proof that its alert was accepted
+-- (S§2.11).
 DROP TRIGGER delivery_identity_fixed;
 CREATE TRIGGER delivery_identity_fixed BEFORE UPDATE ON delivery
 WHEN NEW.id IS NOT OLD.id OR NEW.profile_id IS NOT OLD.profile_id
