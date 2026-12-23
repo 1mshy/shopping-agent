@@ -2,12 +2,13 @@
 // assistant asked for becomes a change, because a person presses Confirm. What is suggested is the
 // assistant's choice; every word of the card is the door's or this app's (chat/card.ts).
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { type CardListingView, cardView } from '../../chat/card.ts';
+import { type AskView, type CardListingView, cardView } from '../../chat/card.ts';
 import {
   canDecide,
   type Decision,
   type ProposalController,
   sentenceOf,
+  storedOf,
 } from '../../chat/proposal.ts';
 import { t } from '../../strings.ts';
 import { formatTime, WordedText } from '../../ui.tsx';
@@ -36,6 +37,56 @@ function CardListing({ listing }: { listing: CardListingView }) {
   );
 }
 
+/** The question about the target price: an amount the person types, or the other choice. */
+export function TargetQuestion({
+  ask,
+  controller,
+  disabled,
+}: {
+  ask: AskView;
+  controller: ProposalController;
+  disabled: boolean;
+}) {
+  const id = `${cardElementId(controller.id)}-target`;
+  const radio = (pick: 'amount' | 'none', label: string) => (
+    <label className="inline">
+      <input
+        type="radio"
+        name={`${id}-pick`}
+        checked={ask.pick === pick}
+        onChange={() => controller.pickTarget(pick)}
+      />
+      {label}
+    </label>
+  );
+  return (
+    <fieldset className="target-question" disabled={disabled}>
+      <legend>{c.targetAsk}</legend>
+      {radio('amount', c.targetAmount)}
+      <div className="target-field">
+        <label htmlFor={`${id}-text`}>{ask.field}</label>
+        <input
+          type="text"
+          id={`${id}-text`}
+          inputMode="decimal"
+          autoComplete="off"
+          value={ask.text}
+          aria-describedby={`${id}-form ${id}-error`}
+          aria-invalid={ask.error !== null}
+          onChange={(e) => controller.typeTarget(e.target.value)}
+        />
+        <p id={`${id}-form`} className="muted">
+          {ask.form}
+        </p>
+        <div id={`${id}-error`} role="status" aria-live="polite">
+          {ask.error !== null && <p className="warn-line">{ask.error}</p>}
+        </div>
+      </div>
+      {radio('none', ask.other)}
+    </fieldset>
+  );
+}
+
 export function ProposalCard({
   controller,
   name,
@@ -60,10 +111,17 @@ export function ProposalCard({
   }
 
   const { card, acting, gone, loadError, actError, loading } = state;
-  const view = card === null ? null : cardView(card, formatTime);
+  const view = card === null ? null : cardView(card, formatTime, state);
   // Before the card is read again nothing of an old one is offered or claimed.
   const current = view !== null && !state.outdated && !gone ? view : null;
   const said = sentenceOf(state);
+  const stored = storedOf(state);
+  const outcome = (
+    <>
+      {said !== null && <p>{said}</p>}
+      {stored !== null && <p>{stored}</p>}
+    </>
+  );
   return (
     <article
       ref={box}
@@ -98,10 +156,7 @@ export function ProposalCard({
           {current.facts.map((f) => (
             <div key={f.name} className="fact">
               <dt>{f.name}</dt>
-              <dd>
-                {f.value}
-                {f.check !== undefined && <p className="warn-line">{f.check}</p>}
-              </dd>
+              <dd>{f.value}</dd>
             </div>
           ))}
         </dl>
@@ -111,9 +166,9 @@ export function ProposalCard({
           {note}
         </p>
       ))}
-      {!decided && said !== null && <p>{said}</p>}
+      {!decided && outcome}
       <div role="status" aria-live="polite">
-        {decided && said !== null && <p>{said}</p>}
+        {decided && outcome}
       </div>
       {current !== null && current.until !== null && <p className="muted">{current.until}</p>}
       <div role="alert">
@@ -124,6 +179,9 @@ export function ProposalCard({
           </p>
         )}
       </div>
+      {current !== null && current.ask !== null && (
+        <TargetQuestion ask={current.ask} controller={controller} disabled={acting !== null} />
+      )}
       <div className="actions">
         {current?.canConfirm && (
           <button
@@ -132,7 +190,7 @@ export function ProposalCard({
             disabled={!canDecide(state, 'confirm')}
             onClick={() => decide('confirm')}
           >
-            {c.confirm}
+            {current.confirm}
           </button>
         )}
         {current?.canDismiss && (

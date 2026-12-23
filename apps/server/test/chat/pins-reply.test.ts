@@ -259,7 +259,7 @@ describe('what is pinned is what a tool showed', () => {
   it('an id a tool gave with no price is pinned from the stored rows of that moment', async () => {
     const first = await searched({ a: { sticker: 90_000 } });
     const l = idOf('a');
-    const propose = asks([['create_watch', { listing_id: l, target_price_minor: null }]]);
+    const propose = asks([['create_watch', { listing_id: l, target_price: 'none' }]]);
     const view = await t.ask(id, 'watch it', propose, says(`Proposed for {price:${l}}.`));
     const at = view.messages.length - 1;
     await searched({ a: { sticker: 70_000 } });

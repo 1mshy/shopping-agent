@@ -3,20 +3,25 @@
 // stored proposal and from rows read at this moment, never from anything a model wrote. Titles,
 // hosts and variant names are store-written text and go out as plain strings.
 import type { Database } from '@agentic-dasher/db';
-import type { ChatCardListing, ChatProposalCard, WatchDetail } from '@agentic-dasher/shared';
+import type { ChatCardListing, ChatProposalCard, Money, WatchDetail } from '@agentic-dasher/shared';
 import { listingById, pinOf, variantsSeenOf } from '../sweep/rows.ts';
-import { WatchError, type WatchService } from '../watches/service.ts';
+import type { WatchService } from '../watches/service.ts';
 import {
+  type Asked,
+  askedOfCreate,
+  askedOfUpdate,
   asStored,
   type CreateRows,
   checkCreate,
   checkUpdate,
   createRows,
   heldBy,
+  someAmount,
   type WatchBefore,
   type WatchCreate,
   type WatchHeld,
   type WatchUpdate,
+  watchNow,
   wouldHold,
 } from './proposals.ts';
 import type { ChatWatches } from './scope.ts';
@@ -64,19 +69,30 @@ function codeOf(check: () => void): string | null {
 }
 
 /**
- * What the watch would hold once a create is confirmed: a watch that already follows the listing at
- * its address stays as it is, whatever the proposal asks.
+ * What the watch would hold once a create is confirmed with this amount, null for none: a watch that
+ * already follows the listing at its address stays as it is.
  */
-const createWouldStore = ({ targetPrice }: WatchCreate, { there }: CreateRows): WatchHeld =>
+const createWouldStore = ({ there }: CreateRows, targetPrice: Money | null): WatchHeld =>
   there === null
     ? asStored({ paused: false, targetPrice, dropBasisPoints: null, restock: false })
     : held(heldBy(there));
 
+/**
+ * What the card asks: in which currency, and what else the watch would hold with an amount, whatever
+ * it is. Null where nothing is asked, and where a confirmation would be refused.
+ */
+function asksOf(asked: Asked | null, wouldHoldWith: (amount: Money) => WatchHeld): Change['asks'] {
+  if (asked === null || asked.currency === null) return null;
+  const { targetPrice: _, ...holds } = wouldHoldWith(someAmount(asked.currency));
+  return { currency: asked.currency, holds };
+}
+
 function readCreate(reads: CardReads, p: WatchCreate, pending: boolean): Read {
-  const { profileId, listingId, targetPrice } = p;
+  const { profileId, listingId } = p;
   const rows = createRows(reads, p);
   const { own, there } = rows;
-  const wouldRefuse = pending ? codeOf(() => checkCreate(p, rows, reads.watches)) : null;
+  const wouldRefuse = pending ? codeOf(() => checkCreate(p, rows, reads.watches, null)) : null;
+  const confirmable = pending && wouldRefuse === null;
   const listing: ChatCardListing | null = own && {
     listingId,
     host: own.listing.host,
@@ -88,8 +104,9 @@ function readCreate(reads: CardReads, p: WatchCreate, pending: boolean): Read {
   const follows = (watch: WatchDetail) => heldBy(watch).listingIds.includes(listingId);
   const change: Change = {
     kind: 'create_watch',
-    targetPrice,
-    wouldStore: pending && wouldRefuse === null ? createWouldStore(p, rows) : null,
+    targetPrice: p.targetPrice ?? 'none',
+    wouldStore: confirmable ? createWouldStore(rows, null) : null,
+    asks: confirmable ? asksOf(askedOfCreate(p, rows), (m) => createWouldStore(rows, m)) : null,
     listing,
     watchThere: there && {
       watchId: there.watch.id,
@@ -101,28 +118,21 @@ function readCreate(reads: CardReads, p: WatchCreate, pending: boolean): Read {
   return { change, wouldRefuse };
 }
 
-function watchNow({ watches }: CardReads, p: WatchUpdate): WatchDetail | null {
-  try {
-    return watches.get(p.profileId, p.watchId);
-  } catch (error) {
-    if (error instanceof WatchError && error.code === 'not_found') return null;
-    throw error;
-  }
-}
-
 function readUpdate(reads: CardReads, p: WatchUpdate, pending: boolean): Read {
-  const now = watchNow(reads, p);
+  const now = watchNow(reads.watches, p);
   const wouldRefuse = pending
     ? codeOf(() => {
         if (now === null) throw noSuchWatch();
-        checkUpdate(p, now);
+        checkUpdate(p, now, null);
       })
     : null;
+  const confirmable = pending && wouldRefuse === null;
   const change: Change = {
     kind: 'update_watch',
     watchId: p.watchId,
-    suggested: { paused: p.paused, targetPrice: p.targetPrice },
-    wouldStore: pending && wouldRefuse === null ? wouldHold(p) : null,
+    suggested: { paused: p.paused, targetPrice: p.targetPrice.change },
+    wouldStore: confirmable ? wouldHold(p, null) : null,
+    asks: confirmable ? asksOf(askedOfUpdate(p, now), (m) => wouldHold(p, m)) : null,
     before: held(p.before),
     now: now && {
       ...held(heldBy(now)),

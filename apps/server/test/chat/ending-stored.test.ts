@@ -34,7 +34,7 @@ const priced = (usd: number) => {
 };
 const propose = (): Call => {
   const watch_id = t.watches.create(A, { input: 'Widget' }).watch.id;
-  const rest = { status: 'pause', target_price: 'keep', target_price_minor: null };
+  const rest = { status: 'pause', target_price: 'keep' };
   return ['update_watch', { watch_id, ...rest }];
 };
 
