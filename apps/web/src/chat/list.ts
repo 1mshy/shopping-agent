@@ -42,6 +42,7 @@ export class ListController {
   readonly subscribe = this.#held.subscribe;
   /** Deleted here: a page asked for before that may still hold them. */
   readonly #removed = new Set<number>();
+  #visit = 0;
 
   constructor(deps: ChatDeps) {
     this.#deps = deps;
@@ -65,6 +66,18 @@ export class ListController {
     } finally {
       this.#held.set({ loading: false });
     }
+  }
+
+  /** Starts one and opens it; one made after the person went elsewhere does not call them back. */
+  async start(open: (id: number) => void): Promise<void> {
+    const visit = this.#visit;
+    const id = await this.create();
+    if (id !== null && visit === this.#visit) open(id);
+  }
+
+  /** The view goes. */
+  leave(): void {
+    this.#visit += 1;
   }
 
   /** A new conversation's id; null when none was made, and `error` says why. */

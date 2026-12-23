@@ -26,13 +26,6 @@
   overflow-wrap: anywhere;
 }
 
-/* No number the app did not mean stands beside a message. */
-.chat ol.plain {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
 /* What code filled in: a look of its own, never that of the words around it. */
 .chat .ref {
   border: 1px solid var(--border);
@@ -71,10 +64,14 @@
   margin: 0 0 0.15rem;
 }
 
-/* The store's own words: lighter than the amount, and what is stacked on them stays in their line. */
+/* A store's title, or a watch's name: what is stacked on it stays in its own line. */
+.chat .title {
+  overflow: hidden;
+}
+
+/* Lighter than the amount above it. */
 .chat .figure .title {
   font-weight: 400;
-  overflow: hidden;
 }
 
 /* A sentence of the app's in place of something it cannot show. */

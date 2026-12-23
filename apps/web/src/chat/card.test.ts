@@ -62,6 +62,10 @@ describe('the buttons (requirement 11)', () => {
 });
 
 describe('every combination of what a card can hold', () => {
+  /** The facts that ask the person to check the target, with what they stand beside. */
+  const asks = (v: ReturnType<typeof view>) =>
+    v.facts.filter((f) => f.check !== undefined).map((f) => [f.name, f.check]);
+  const CHECK = [[c.fact.target, c.checkTarget]];
   const said = (v: ReturnType<typeof view>) =>
     [v.until ?? '', ...v.notes, ...v.facts.flatMap((f) => [f.name, f.value])].join('\n');
   const refusals = [null, 'listing_not_watchable'];
@@ -69,6 +73,7 @@ describe('every combination of what a card can hold', () => {
 
   it('a new watch: what confirming would do is said only where it can be confirmed', () => {
     let seen = 0;
+    let asked = 0;
     for (const wouldRefuse of refusals)
       for (const wouldStore of stores)
         for (const targetPrice of [null, cad(80_000)])
@@ -108,18 +113,29 @@ describe('every combination of what a card can hold', () => {
                     wouldStore?.targetPrice == null,
                 );
                 expect(has(c.listingNotYours)).toBe(listing === null);
+                // Only a target confirming would store: not one a watch already there keeps out.
+                const stored = targetPrice !== null && wouldStore?.targetPrice != null;
+                const newly = v.canConfirm && watchThere === null && stored;
+                expect(asks(v)).toEqual(newly ? CHECK : []);
+                if (newly) asked += 1;
               }
-    expect(seen).toBe(216);
+    expect([seen, asked]).toEqual([216, 3]);
   });
 
   it('a change of a watch: the same', () => {
     let seen = 0;
+    let asked = 0;
     const targets = [
       { change: 'keep' },
       { change: 'clear' },
-      { change: 'set', price: cad(70_000) },
+      { change: 'set', price: cad(80_000) },
     ] as const;
-    const nows = [null, NOW, { ...NOW, status: 'archived' as const }, { ...NOW, listings: [] }];
+    const nows = [
+      null,
+      NOW,
+      { ...NOW, status: 'archived' as const },
+      { ...NOW, listings: [], targetPrice: cad(80_000) },
+    ];
     for (const wouldRefuse of refusals)
       for (const wouldStore of stores)
         for (const paused of [null, true, false])
@@ -144,8 +160,16 @@ describe('every combination of what a card can hold', () => {
                   ...(paused === null ? [] : [c.fact.suggestedChecked]),
                 ]);
               }
+              // Set to what the watch does not hold yet: one that stays, or goes, is not asked about.
+              const newly =
+                v.canConfirm &&
+                targetPrice.change === 'set' &&
+                wouldStore?.targetPrice != null &&
+                now?.targetPrice === null;
+              expect(asks(v)).toEqual(newly ? CHECK : []);
+              if (newly) asked += 1;
             }
-    expect(seen).toBe(216);
+    expect([seen, asked]).toEqual([216, 3]);
   });
 
   it('never asks for a confirmation that is not offered', () => {
@@ -230,7 +254,7 @@ describe('what the card says', () => {
       { name: c.fact.target, value: 'CA$900.00 now, CA$700.00 once confirmed' },
       { name: c.fact.drop, value: 'of at least 5% (stays)' },
       { name: c.fact.restock, value: 'no (stays)' },
-      { name: c.fact.checked, value: 'yes now, no, paused once confirmed' },
+      { name: c.fact.checked, value: 'yes now, paused once confirmed' },
     ]);
   });
 
@@ -246,6 +270,23 @@ describe('what the card says', () => {
       { name: c.fact.suggestedChecked, value: c.active },
     ]);
     expect(facts({ paused: null, targetPrice: { change: 'keep' } })).toEqual([]);
+  });
+
+  it('a target changed from one amount to another is asked about; the same one is not', () => {
+    const check = (now: number, price: number) =>
+      view({
+        change: updateChange({
+          suggested: { paused: null, targetPrice: { change: 'set', price: cad(price) } },
+          now: { ...NOW, targetPrice: cad(now) },
+          wouldStore: { ...HELD, targetPrice: cad(price) },
+        }),
+      }).facts[0];
+    expect(check(90_000, 70_000)).toEqual({
+      name: c.fact.target,
+      value: 'CA$900.00 now, CA$700.00 once confirmed',
+      check: c.checkTarget,
+    });
+    expect(check(70_000, 70_000)).toEqual({ name: c.fact.target, value: 'CA$700.00 (stays)' });
   });
 
   it('a currency that is not known is said, not guessed', () => {

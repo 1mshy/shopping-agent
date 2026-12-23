@@ -18,7 +18,7 @@ import {
 import { messageViews, suggestionLetters, unanswered } from '../../chat/messages.ts';
 import { t } from '../../strings.ts';
 import { formatTime, WordedText } from '../../ui.tsx';
-import { cardElementId, ProposalCard } from './ProposalCard.tsx';
+import { focusCard, ProposalCard } from './ProposalCard.tsx';
 import { MessageItem } from './Reply.tsx';
 
 const c = t.chat;
@@ -111,7 +111,6 @@ export function ConversationView({
   const stored = conversation?.messages ?? [];
   const shown = messageViews(stored, conversation?.proposals ?? [], formatTime);
   const silent = new Set(stored.filter(unanswered).map((m) => m.id));
-  const toCard = (id: number) => document.getElementById(cardElementId(id))?.focus();
   const letters = suggestionLetters(conversation?.proposals ?? []);
   const suggestion = (id: number) => c.cardTitle(letters.get(id) ?? null);
   const cards = (ids: readonly number[]) =>
@@ -125,20 +124,20 @@ export function ConversationView({
       {conversation === null && readError === null && <p className="muted">{t.loading}</p>}
       {conversation !== null && stored.length === 0 && <p className="muted">{c.noMessages}</p>}
       {/* biome-ignore lint/a11y/noRedundantRoles: a list drawn without markers is no list to Safari. */}
-      <ol className="plain" role="list" aria-label={c.messagesLabel}>
+      <ul className="plain" role="list" aria-label={c.messagesLabel}>
         {shown.messages.map((m) => (
           <MessageItem
             key={m.id}
             message={m}
             unanswered={silent.has(m.id)}
             suggestion={suggestion}
-            onSuggestion={toCard}
+            onSuggestion={focusCard}
             newConversation={newConversation}
           >
             {cards(m.proposalIds)}
           </MessageItem>
         ))}
-      </ol>
+      </ul>
       {shown.loose.length > 0 && (
         <section>
           <h2>{c.looseProposals}</h2>

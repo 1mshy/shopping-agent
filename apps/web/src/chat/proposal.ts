@@ -70,12 +70,21 @@ export class ProposalController {
   readonly subscribe = this.#held.subscribe;
   #issued = 0;
   #applied = 0;
+  /** `onApplied` was told. */
+  #told = false;
 
   /** `onApplied` hears that this one was carried out. */
   constructor(id: number, deps: ChatDeps, onApplied: () => void = () => {}) {
     this.id = id;
     this.#deps = deps;
     this.#onApplied = onApplied;
+  }
+
+  /** Says once that it was carried out. */
+  #carriedOut(): void {
+    if (this.#told) return;
+    this.#told = true;
+    this.#onApplied();
   }
 
   /** Reads a card again that could still be confirmed, when something else was carried out. */
@@ -111,7 +120,7 @@ export class ProposalController {
       if (n <= this.#applied) return;
       if (typeof card?.state !== 'string') throw new TypeError('no card in it');
       this.#applied = n;
-      const { outdated, answer } = this.state();
+      const { card: was, outdated, answer } = this.state();
       const lost = outdated && answer === null;
       this.#held.set({
         card,
@@ -122,6 +131,8 @@ export class ProposalController {
         // nothing had been pressed.
         actError: lost && card.state === 'pending' ? c.readAfterLost : null,
       });
+      // Found out by reading: its confirm was lost or in doubt, or was pressed elsewhere.
+      if (was !== null && was.state !== 'applied' && card.state === 'applied') this.#carriedOut();
     } catch (err) {
       if (n <= this.#applied) return;
       this.#applied = n;
@@ -143,7 +154,7 @@ export class ProposalController {
       );
       if (typeof answer?.message !== 'string') throw new TypeError('no answer in it');
       this.#held.set({ acting: null, answer, outdated: true });
-      if (answer.result === 'applied') this.#onApplied();
+      if (answer.result === 'applied') this.#carriedOut();
     } catch (err) {
       if (refusedWith(err, 'not_found')) {
         this.#held.set({ acting: null, gone: true });

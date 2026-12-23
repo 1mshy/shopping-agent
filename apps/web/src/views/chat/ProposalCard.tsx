@@ -1,6 +1,6 @@
 // A suggestion's card (S§5.7 "The confirmation door"): the one place in the chat where something the
-// assistant asked for becomes a change, because a person presses Confirm. All of it is the door's card
-// (chat/card.ts), none of it the assistant's words.
+// assistant asked for becomes a change, because a person presses Confirm. What is suggested is the
+// assistant's choice; every word of the card is the door's or this app's (chat/card.ts).
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { type CardListingView, cardView } from '../../chat/card.ts';
 import {
@@ -17,9 +17,12 @@ const c = t.chat;
 
 export const cardElementId = (id: number) => `chat-suggestion-${id}`;
 
+/** Takes the person to a suggestion's card. */
+export const focusCard = (id: number): void => document.getElementById(cardElementId(id))?.focus();
+
 function CardListing({ listing }: { listing: CardListingView }) {
   return (
-    <li>
+    <li className="title">
       <Name title={listing.title} host={listing.host} {...AS_TITLE} />
       {listing.variant !== null && (
         <>
@@ -76,7 +79,7 @@ export function ProposalCard({
       <p className="muted">{c.cardFrom}</p>
       {card === null && loading && <p className="muted">{c.cardLoading}</p>}
       {current !== null && current.watchName !== null && (
-        <p>
+        <p className="title">
           {c.aboutWatch}:{' '}
           <strong>
             <Theirs text={current.watchName} />
@@ -95,7 +98,10 @@ export function ProposalCard({
           {current.facts.map((f) => (
             <div key={f.name} className="fact">
               <dt>{f.name}</dt>
-              <dd>{f.value}</dd>
+              <dd>
+                {f.value}
+                {f.check !== undefined && <p className="warn-line">{f.check}</p>}
+              </dd>
             </div>
           ))}
         </dl>

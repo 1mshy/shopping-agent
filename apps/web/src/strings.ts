@@ -722,7 +722,9 @@ export const t = {
     looseProposals: 'Other suggestions made in this conversation',
     /** By its letter in the conversation: a letter cannot be read as an amount. */
     cardTitle: (letter: string | null) => (letter === null ? 'Suggestion' : `Suggestion ${letter}`),
-    cardFrom: 'Shown by this app: none of this is the assistant’s words.',
+    cardFrom: 'The assistant chose what to suggest here. The words on this card are this app’s.',
+    checkTarget:
+      'Check the target price before you confirm: it matches a number you typed, which may have been about something else.',
     cardKind: { create_watch: 'Add a watch', update_watch: 'Change a watch' } as Record<
       string,
       string
@@ -758,7 +760,7 @@ export const t = {
     yes: 'yes',
     no: 'no',
     active: 'yes',
-    paused: 'no, paused',
+    paused: 'paused',
     change: (now: string, after: string) => `${now} now, ${after} once confirmed`,
     stays: (now: string) => `${now} (stays)`,
     changesNothing: 'You already watch this: confirming changes nothing.',

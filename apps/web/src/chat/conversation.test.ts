@@ -388,6 +388,26 @@ describe('what is said goes when it is over', () => {
     expect([line(), state().readError?.text]).toEqual([c.progressUnread, c.error.busy]);
   });
 
+  it('is said to be read again while it is, also after a read that failed', async () => {
+    await server.last().answer(running(1));
+    void view.read();
+    await server.last().refuse(refusal(503, 'busy'));
+    await server.stream().send('end', { messageId: 2 });
+    expect(line()).toBe(c.progressEnded);
+    await server.last().refuse(refusal(503, 'busy'));
+    expect(line()).toBe(c.progressUnread);
+    // Pressed by the person.
+    void view.read();
+    expect(line()).toBe(c.progressEnded);
+    // An earlier read that ends does not say that the later one has.
+    const first = server.last();
+    void view.read();
+    await first.refuse(refusal(503, 'busy'));
+    expect(line()).toBe(c.progressEnded);
+    await server.last().answer(conversation([asked(1), answered(2)]));
+    expect(line()).toBe(c.answerHere);
+  });
+
   it('an answer from the server that is no conversation is said', async () => {
     await server.last().answer(null);
     expect(state().readError?.text).toBe(c.errorUnread);
@@ -527,6 +547,44 @@ describe('the cards of its suggestions', () => {
       'GET /chat/proposals/9',
       'GET /chat/proposals/8',
     ]);
+  });
+
+  it('and once one is found to have been, by a read: a lost confirm, or one in doubt', async () => {
+    const maybe = doorAnswer({ result: 'outcome_unknown', applied: null });
+    for (const ends of ['lost', 'in doubt'] as const) {
+      const [one, two] = [view.card(8), view.card(9)];
+      for (const it of [one, two]) {
+        void it.load();
+        await server.last().answer(card({ id: it.id }));
+      }
+      const from = server.calls.length;
+      void one.decide('confirm');
+      if (ends === 'lost') await server.last().refuse(refusal(0, 'network'));
+      else await server.last().answer(maybe);
+      if (ends === 'in doubt') {
+        await server.last().answer(card({ state: 'applying' }));
+        void one.look();
+      }
+      expect(server.lines().slice(from)).not.toContain('GET /chat/proposals/9');
+      await server.last().answer(card({ state: 'applied' }));
+      expect(server.last().line).toBe('GET /chat/proposals/9');
+      await server.last().answer(card({ id: 9 }));
+      // Told once: reading it again tells nobody.
+      const told = server.calls.length;
+      void one.look();
+      await server.last().answer(card({ state: 'applied' }));
+      expect(server.calls).toHaveLength(told + 1);
+      view = new ConversationController(1, server.deps);
+    }
+  });
+
+  it('one that was carried out before it was ever read here tells nobody', async () => {
+    const [one, two] = [view.card(8), view.card(9)];
+    two.open();
+    await server.last().answer(card({ id: 9 }));
+    one.open();
+    await server.last().answer(card({ state: 'applied' }));
+    expect(server.last().line).toBe('GET /chat/proposals/8');
   });
 
   it('there is one for each, read again when the conversation says that it changed', async () => {

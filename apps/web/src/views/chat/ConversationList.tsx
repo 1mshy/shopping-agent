@@ -21,20 +21,13 @@ export function StartButton({
     controller.state,
     controller.state,
   );
-  // One made after the person went elsewhere is in the list, and does not call them back.
-  const here = useRef(false);
-  useEffect(() => {
-    here.current = true;
-    return () => {
-      here.current = false;
-    };
-  }, []);
-  async function start() {
-    const id = await controller.create();
-    if (id !== null && here.current) onOpen(id);
-  }
   return (
-    <button type="button" className="primary" disabled={starting} onClick={start}>
+    <button
+      type="button"
+      className="primary"
+      disabled={starting}
+      onClick={() => controller.start(onOpen)}
+    >
       {starting ? c.starting : c.start}
     </button>
   );

@@ -38,6 +38,8 @@ export interface ConversationState {
   readonly notFound: boolean;
   /** The last read's failure; what was read before stays. */
   readonly readError: Worded | null;
+  /** A read is on its way whose answer will count. */
+  readonly reading: boolean;
   /** The newest snapshot of the answer followed. */
   readonly progress: AnswerProgress | null;
   /** The answer whose stream is open. */
@@ -59,6 +61,7 @@ const INITIAL: ConversationState = {
   conversation: null,
   notFound: false,
   readError: null,
+  reading: false,
   progress: null,
   following: null,
   ended: null,
@@ -82,7 +85,9 @@ export function stateLine(state: ConversationState): string | null {
   const { conversation, following, stopping, progress } = state;
   if (!conversation?.run) return state.arrived ? c.answerHere : null;
   const answers = inProgress(state);
-  if (answers === null) return state.readError === null ? c.progressEnded : c.progressUnread;
+  if (answers === null) {
+    return state.reading || state.readError === null ? c.progressEnded : c.progressUnread;
+  }
   if (stopping === answers) return c.progressStopping;
   return following === answers ? progressLine(progress) : c.progressUnfollowed;
 }
@@ -160,7 +165,7 @@ export class ConversationController {
     this.#visit += 1;
     this.#close();
     this.#followed = null;
-    this.#held.set({ following: null, sending: false, stopping: null });
+    this.#held.set({ following: null, reading: false, sending: false, stopping: null });
   }
 
   /** The card of a suggestion of this conversation: one for each, however often it is drawn. */
@@ -182,6 +187,7 @@ export class ConversationController {
     this.#issued += 1;
     const n = this.#issued;
     const late = () => visit !== this.#visit || n <= this.#applied;
+    this.#held.set({ reading: true });
     try {
       const conversation = await this.#deps.request<ConversationResponse>(
         'GET',
@@ -197,6 +203,8 @@ export class ConversationController {
       this.#applied = n;
       if (refusedWith(err, 'not_found')) this.#gone();
       else this.#held.set({ readError: chatError(err) });
+    } finally {
+      if (visit === this.#visit && n === this.#issued) this.#held.set({ reading: false });
     }
   }
 

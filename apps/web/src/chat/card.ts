@@ -19,6 +19,13 @@ export interface CardListingView {
   readonly gone: boolean;
 }
 
+export interface Fact {
+  readonly name: string;
+  readonly value: string;
+  /** What the person is asked to check before confirming it. */
+  readonly check?: string;
+}
+
 export interface CardView {
   /** What the suggestion would do; null when that is not to be shown. */
   readonly kind: string | null;
@@ -26,7 +33,7 @@ export interface CardView {
   /** The watch an update is about, as the person named it, or null. */
   readonly watchName: string | null;
   readonly listings: readonly CardListingView[];
-  readonly facts: readonly { readonly name: string; readonly value: string }[];
+  readonly facts: readonly Fact[];
   readonly notes: readonly string[];
   readonly watchId: number | null;
   readonly canConfirm: boolean;
@@ -52,6 +59,8 @@ export function canConfirm(card: ChatProposalCard): boolean {
 }
 
 const money = (m: Money) => formatMoney(m.amountMinor, m.currency);
+const sameMoney = (a: Money | null, b: Money | null) =>
+  a?.amountMinor === b?.amountMinor && a?.currency === b?.currency;
 const targetText = (m: Money | null) => (m === null ? c.noTarget : money(m));
 const dropText = (bp: number | null) =>
   bp === null ? c.noDrop : c.dropAt(basisPointsToPercent(bp));
@@ -72,6 +81,19 @@ const listingView = (l: ChatCardListing): CardListingView => ({
   gone: l.gone,
 });
 
+/**
+ * The target fact, with the question to check it, where confirming would store a target price the
+ * assistant suggested that is not held yet. The server took its amount only as a number the person
+ * typed in the conversation, whatever that number was about.
+ */
+function targetFact(
+  value: string,
+  { suggested, held, store }: Readonly<Record<'suggested' | 'held' | 'store', Money | null>>,
+): Fact {
+  const newly = suggested !== null && sameMoney(store, suggested) && !sameMoney(held, store);
+  return { name: c.fact.target, value, ...(newly ? { check: c.checkTarget } : {}) };
+}
+
 /** `confirmable`: only then does anything here speak of what confirming would do. */
 function createParts(change: Extract<Change, { kind: 'create_watch' }>, confirmable: boolean) {
   const { targetPrice, wouldStore, listing, watchThere, followedBy } = change;
@@ -80,10 +102,8 @@ function createParts(change: Extract<Change, { kind: 'create_watch' }>, confirma
   if (listing === null) notes.push(c.listingNotYours);
   if (store !== null && watchThere !== null) {
     notes.push(c.changesNothing);
-    const held = store.targetPrice;
-    const same =
-      held?.amountMinor === targetPrice?.amountMinor && held?.currency === targetPrice?.currency;
-    if (targetPrice !== null && !same) notes.push(c.targetNotTaken(money(targetPrice)));
+    if (targetPrice !== null && !sameMoney(store.targetPrice, targetPrice))
+      notes.push(c.targetNotTaken(money(targetPrice)));
   }
   if (watchThere === null && followedBy.length > 0) {
     notes.push(c.alreadyFollowed);
@@ -96,7 +116,16 @@ function createParts(change: Extract<Change, { kind: 'create_watch' }>, confirma
     facts:
       store === null
         ? [{ name: c.fact.suggestedTarget, value: targetText(targetPrice) }]
-        : HELD_FACTS.map(([name, of]) => ({ name, value: of(store) })),
+        : HELD_FACTS.map(([name, of]) =>
+            name === c.fact.target
+              ? targetFact(of(store), {
+                  suggested: targetPrice,
+                  // A watch already there keeps its own.
+                  held: watchThere === null ? null : store.targetPrice,
+                  store: store.targetPrice,
+                })
+              : { name, value: of(store) },
+          ),
     notes,
   };
 }
@@ -104,7 +133,7 @@ function createParts(change: Extract<Change, { kind: 'create_watch' }>, confirma
 /** What was suggested, where nothing would be stored: only what the suggestion names. */
 function suggestedFacts({ suggested }: Extract<Change, { kind: 'update_watch' }>) {
   const { paused, targetPrice } = suggested;
-  const facts: { name: string; value: string }[] = [];
+  const facts: Fact[] = [];
   if (targetPrice.change !== 'keep') {
     const price = targetPrice.change === 'set' ? targetPrice.price : null;
     facts.push({ name: c.fact.suggestedTarget, value: targetText(price) });
@@ -127,7 +156,14 @@ function updateParts(change: Extract<Change, { kind: 'update_watch' }>, confirma
         ? suggestedFacts(change)
         : HELD_FACTS.map(([name, of]) => {
             const [is, after] = [of(now), of(store)];
-            return { name, value: is === after ? c.stays(is) : c.change(is, after) };
+            const value = is === after ? c.stays(is) : c.change(is, after);
+            if (name !== c.fact.target) return { name, value };
+            const { targetPrice: asked } = change.suggested;
+            return targetFact(value, {
+              suggested: asked.change === 'set' ? asked.price : null,
+              held: now.targetPrice,
+              store: store.targetPrice,
+            });
           }),
     notes: now !== null && now.listings.length === 0 ? [c.noListings] : [],
   };

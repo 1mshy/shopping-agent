@@ -1,6 +1,10 @@
 // What the chat's components draw, as markup (`react-dom/server`, which runs no effect and no click):
 // what only a browser shows, focus and announcements among it, is not tested here.
-import type { ChatSegment, ConversationResponse } from '@agentic-dasher/shared';
+import {
+  CHAT_PROPOSAL_STATES,
+  type ChatSegment,
+  type ConversationResponse,
+} from '@agentic-dasher/shared';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -248,7 +252,9 @@ describe('the conversation on screen', () => {
 
   it('is a list of messages also to a reader that goes by its look', async () => {
     const html = await shown(conversation([asked(1)]));
-    expect(html).toContain(`<ol class="plain" role="list" aria-label="${c.messagesLabel}">`);
+    // `ul.plain` is drawn without markers all over the app; an `ol` would number the messages.
+    expect(html).toContain(`<ul class="plain" role="list" aria-label="${c.messagesLabel}">`);
+    expect(html).not.toContain('<ol');
   });
 
   it('labels the box, and is one sentence with a way back when it does not exist', async () => {
@@ -311,7 +317,7 @@ describe('the card on screen (requirements 11 and 12)', () => {
     expect(html).toContain(message);
   });
 
-  it('shows its notes, that a page is gone, and that none of it is the assistant’s', async () => {
+  it('shows its notes, that a page is gone, and who chose what', async () => {
     const html = await drawn({
       change: createChange({ followedBy: [4], listing: cardListing({ gone: true }) }),
     });
@@ -319,8 +325,27 @@ describe('the card on screen (requirements 11 and 12)', () => {
       expect(html).toContain(`<p class="msg warn">${note}</p>`);
     }
     expect(html).toContain(`<span class="badge warn">${c.pageGone}</span>`);
-    expect(html).toContain(c.cardFrom);
+    // Beside the target itself, and only there.
+    expect(html).toContain(`CA$800.00<p class="warn-line">${c.checkTarget}</p></dd>`);
+    expect(html.split(c.checkTarget)).toHaveLength(2);
     expect(html).toContain(`<a href="#/watch/4">${c.openWatch}</a>`);
+  });
+
+  it('says in every state who chose what is suggested, and whose the words are', async () => {
+    for (const state of CHAT_PROPOSAL_STATES) expect(await drawn({ state })).toContain(c.cardFrom);
+    expect(await drawn({ change: null })).toContain(c.cardFrom);
+    const lost = await drawn({}, (s) => s.last().refuse(refusal(0, 'network')));
+    const gone = await drawn({}, (s) => s.last().refuse(refusal(404, 'not_found')));
+    expect(lost).toContain(c.cardFrom);
+    expect(gone).toContain(c.cardFrom);
+  });
+
+  it('keeps what is stacked on a store’s title, or a watch’s name, in its own line', async () => {
+    const listings = [cardListing()];
+    const now = { ...HELD, status: 'active', name: 'mine', listings } as const;
+    const html = await drawn({ change: updateChange({ now }) });
+    expect(html).toMatch(/<p class="title">[^/]*<strong><bdi>mine/);
+    expect(html).toMatch(/<li class="title"><span[^>]*>[^<]*<\/span> <bdi>Widget Pro/);
   });
 
   it('says a refusal, and an answer that was lost, as an alert', async () => {
@@ -347,13 +372,15 @@ describe('the card on screen (requirements 11 and 12)', () => {
 
 describe('direction controls in what the assistant, a store or the person wrote', () => {
   const CONTROLS = '\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069';
-  const hostile = (name: string) => `${CONTROLS}${name}\u200e\u200f\u061c`;
+  /** What ends a paragraph, and so any isolation in it, or draws a line's end. */
+  const SEPARATORS = '\u2028\u2029\u0085\u001c\u001d\u001e\r';
+  const hostile = (name: string) => `${CONTROLS}${SEPARATORS}${name}\u200e\u200f\u061c`;
   /** Each name whole in a `<bdi>` of its own, its marks kept, and no control anywhere. */
   function expectApart(html: string, ...names: string[]) {
     for (const name of names) {
-      expect(html).toMatch(new RegExp(`<bdi[^>]*>${name}\u200e\u200f\u061c</bdi>`));
+      expect(html).toMatch(new RegExp(`<bdi[^>]*> {7}${name}\u200e\u200f\u061c</bdi>`));
     }
-    expect(html).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/);
+    expect(html).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u2028\u2029]|(?!\n)\p{Cc}/u);
   }
 
   it('do not reach the page from a message', async () => {
@@ -374,6 +401,11 @@ describe('direction controls in what the assistant, a store or the person wrote'
       ]),
     );
     expectApart(html, 'typed', 'words', 'title', 'host', 'store', 'watch', 'priced', 'seller');
+  });
+
+  it('while a line the person or the assistant ended stays ended', async () => {
+    const html = await shown(conversation([asked(1, { text: 'one\ntwo\tthree' })]));
+    expect(html).toContain('<bdi class="words">one\ntwo\tthree</bdi>');
   });
 
   it('nor from a card', async () => {
@@ -401,7 +433,7 @@ describe('direction controls in what the assistant, a store or the person wrote'
     await server.last().answer({ items: [{ id: 3, createdAt: TEN, preview }], next: null });
     const html = draw(<ConversationList controller={list} onOpen={nothing} />);
     expectApart(html, 'preview');
-    expect(html).toContain('aria-label="Delete the conversation: preview');
+    expect(html).toContain(`aria-label="Delete the conversation: ${' '.repeat(7)}preview`);
   });
 });
 

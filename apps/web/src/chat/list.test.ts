@@ -43,6 +43,24 @@ describe('the list of conversations (requirement 13)', () => {
     expect([list.state().error?.text, list.state().starting]).toEqual([c.error.busy, false]);
   });
 
+  it('opens the one it started, but not after the person went elsewhere', async () => {
+    const opened: number[] = [];
+    const open = (id: number) => void opened.push(id);
+    void list.start(open);
+    await server.last().answer({ conversationId: 4 });
+    expect(opened).toEqual([4]);
+    void list.start(open);
+    list.leave();
+    await server.last().answer({ conversationId: 5 });
+    expect(opened).toEqual([4]);
+    // Back again, it works as before; one that was refused opens nothing.
+    void list.start(open);
+    await server.last().answer({ conversationId: 6 });
+    void list.start(open);
+    await server.last().refuse(refusal(503, 'busy'));
+    expect(opened).toEqual([4, 6]);
+  });
+
   it('deletes one; one that is gone already is gone', async () => {
     void list.remove(3);
     expect(server.last().line).toBe('DELETE /chat/conversations/3');
