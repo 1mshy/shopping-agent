@@ -1,5 +1,6 @@
 export * from './auth.ts';
 export * from './chat-api.ts';
+export * from './chat-conversation.ts';
 export * from './common.ts';
 export * from './coverage.ts';
 export * from './currency.ts';

@@ -44,6 +44,19 @@ describe('the endpoint for a role (requirement 7)', () => {
     expect(r.service.forRole('planner')).toBeNull();
   });
 
+  it('says when that is because the stored key does not decrypt', async () => {
+    r = rig();
+    expect(r.service.keyUnreadable('planner')).toBe(false);
+    const { endpoint } = await r.service.create(localEndpoint(), signal());
+    expect(r.service.keyUnreadable('planner')).toBe(false);
+    const moved = rig({ temp: r.temp, secretKey: new Uint8Array(32).fill(9) });
+    expect(moved.service.forRole('planner')).toBeNull();
+    expect(moved.service.keyUnreadable('planner')).toBe(true);
+    expect(moved.service.keyUnreadable('judge')).toBe(false);
+    moved.service.disable(endpoint.id);
+    expect(moved.service.keyUnreadable('planner')).toBe(false);
+  });
+
   it('holds the adapter, record, prices and breaker in the shape the harness takes, the key opaque', async () => {
     r = rig();
     const { endpoint } = await r.service.create(localEndpoint(), signal());
