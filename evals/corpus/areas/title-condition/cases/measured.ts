@@ -1,8 +1,7 @@
 // The words the reviews of PR 92 and PR 95 found missing (P2-C1-f1): a title each should catch, a
 // look-alike it should not, and where the rule and a shopper disagree. Answers were written before
 // the code. The `over-usage-`, `miss-preloved` and `miss-reconditionnee` cases keep their ids
-// from when the list read them the other way, and so do `miss-grade-a`, `miss-grade-b` and `miss-cpo`
-// (the review of PR 123).
+// from when the list read them the other way.
 import type { TitleConditionCase } from '../contract.ts';
 
 const hits: readonly TitleConditionCase[] = [
@@ -278,24 +277,25 @@ const disagreements: readonly TitleConditionCase[] = [
     id: 'miss-grade-a',
     title: 'iPhone 12 64GB Grade A',
     expected: 'used',
-    shopper: { answer: 'refurbished', why: 'a grade says "not new" and no more: read as used' },
+    shopper: { answer: 'refurbished', why: 'read after a size since P2-J3a, and as not new only' },
   },
   {
     id: 'miss-grade-b',
     title: 'iPhone 12 64GB Grade B',
     expected: 'used',
-    shopper: { answer: 'refurbished', why: 'a grade says "not new" and no more: read as used' },
+    shopper: { answer: 'refurbished', why: 'read after a size since P2-J3a, and as not new only' },
   },
   {
     id: 'miss-cpo',
     title: 'Rolex Datejust 36 CPO',
-    expected: 'used',
+    expected: null,
+    shopper: { answer: 'used', why: 'left out on purpose' },
   },
   {
     id: 'miss-as-is',
     title: 'HP LaserJet 4250, as is',
     expected: null,
-    shopper: { answer: 'for_parts', why: 'a comma does not set it off' },
+    shopper: { answer: 'for_parts', why: 'left out on purpose' },
   },
   { id: 'miss-preloved', title: 'Preloved Gucci Marmont Bag', expected: 'used' },
   { id: 'miss-reconditionnee', title: 'Console PS5 reconditionnée', expected: 'refurbished' },
@@ -309,13 +309,13 @@ const disagreements: readonly TitleConditionCase[] = [
     id: 'miss-aufbereitet',
     title: 'Thermomix TM31 aufbereitet',
     expected: null,
-    shopper: { answer: 'refurbished', why: 'nothing sets it off, as in a book’s title' },
+    shopper: { answer: 'refurbished', why: 'left out on purpose' },
   },
   {
     id: 'miss-parts-slash-repair',
     title: 'iPhone 11 64GB Parts/Repair',
     expected: null,
-    shopper: { answer: 'for_parts', why: 'left out on purpose: a manual is "parts/repair", too' },
+    shopper: { answer: 'for_parts', why: 'left out on purpose' },
   },
   {
     id: 'miss-vorfuehrgeraet-ue',

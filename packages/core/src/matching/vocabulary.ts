@@ -51,10 +51,6 @@ export const TITLE_CONDITION_PHRASES = {
     'usagée',
     'usagee',
     "d'occasion",
-    'neuwertig',
-    'neuwertige',
-    'neuwertiger',
-    'neuwertiges',
   ],
   refurbished: [
     'refurbished',
@@ -76,10 +72,6 @@ export const TITLE_CONDITION_PHRASES = {
     'reconditionnee',
     'remis à neuf',
     'remis a neuf',
-    'ricondizionato',
-    'ricondizionata',
-    'reacondicionado',
-    'reacondicionada',
   ],
   open_box: [
     'open box',
@@ -103,7 +95,6 @@ export const TITLE_CONDITION_PHRASES = {
     'aussteller',
     'retoure',
     'retourenware',
-    'kundenretoure',
     'rückläufer',
     'retour client',
     'boîte ouverte',
@@ -112,25 +103,53 @@ export const TITLE_CONDITION_PHRASES = {
 } as const;
 
 /**
- * Condition words that are ordinary words, names or labels too ("Grade A maple syrup", "for any
- * occasion", a "CPO jacket"), so they count by where they stand (search/title-condition.ts):
- * `closing` ones where nothing of the name follows; `alone` ones only as a piece of their own, set
- * off on both sides, or after a storage size; `bracketed` ones only as all that a bracket holds.
+ * Condition words that a new product's title can hold as well ("Vanilla Beans (Grade A)", a stamp
+ * that says "Customer Return", "Pflege für neuwertiges Aussehen"). They count directly after a
+ * storage size alone ("iPhone 12 64GB Grade A"), where no such title was found: search/title-condition.ts.
  */
-export const TITLE_CONDITION_PLACED = {
-  closing: { used: ['cpo'], refurbished: ['rfb'], open_box: ['customer return'] },
-  alone: {
-    for_parts: ['as is'],
-    used: ['occasion', 'usato', 'usata'],
-    refurbished: ['aufbereitet'],
-  },
+export const TITLE_CONDITION_AFTER_SIZE = {
+  for_parts: ['as is'],
+  used: ['occasion', 'usato', 'usata', 'neuwertig'],
+  refurbished: [
+    ...['rfb', 'aufbereitet', 'ricondizionato', 'ricondizionata'],
+    ...['reacondicionado', 'reacondicionada'],
+  ],
+  open_box: ['customer return', 'kundenretoure'],
 } as const;
 
-/** Grades, by place as above: they say that a listing is not new, and not what it is. */
+/**
+ * Grades, after a storage size as above, the `bracketed` ones only as all that a bracket there
+ * holds: they say that a listing is not new, and not what it is.
+ */
 export const TITLE_GRADES = {
-  alone: ['grade a', 'grade b', 'grade c'],
+  written: ['grade a', 'grade b', 'grade c'],
   bracketed: ['good', 'very good', 'excellent', 'acceptable'],
 } as const;
+
+/**
+ * Words of a title that sells storage or memory itself, new and with a size and a chip grade in its
+ * name ("USB Flash Drive 64GB Grade A"): in one of these nothing counts for standing after a size.
+ */
+export const STORAGE_PRODUCT_WORDS = [
+  ...['usb', 'flash', 'drive', 'drives', 'stick', 'pendrive', 'card', 'cards', 'nand', 'chip'],
+  ...[
+    'sd',
+    'sdhc',
+    'sdxc',
+    'microsd',
+    'microsdhc',
+    'microsdxc',
+    'tf',
+    'ssd',
+    'hdd',
+    'nvme',
+    'emmc',
+  ],
+  ...['ram', 'memory', 'dimm', 'sodimm', 'ddr', 'ddr2', 'ddr3', 'ddr3l', 'ddr4', 'ddr5'],
+  ...['clé', 'cle', 'carte', 'mémoire', 'memoire', 'barrette', 'disque'],
+  ...['karte', 'speicher', 'speicherkarte', 'speicherstick', 'arbeitsspeicher', 'festplatte'],
+  ...['scheda', 'chiavetta', 'memoria', 'disco', 'tarjeta'],
+] as const;
 
 /** What an option is called whose values are conditions ("Condition Level", "Zustandsstufe"). */
 export const CONDITION_OPTION_NAMES = {

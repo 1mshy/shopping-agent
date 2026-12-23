@@ -81,6 +81,8 @@ const failing = (kind: Parameters<typeof wireFailure>[0]): FakeStep[] =>
   Array.from({ length: 9 }, () => ({ failure: wireFailure(kind) }));
 
 interface Options {
+  /** What is searched for; `NAME` without it. */
+  readonly name?: string;
   /** Null: no model is configured. */
   readonly judge: FakeStep[] | null;
   readonly prices?: EndpointPrices;
@@ -143,7 +145,8 @@ async function search(pages: readonly Page[], options: Options) {
       { delayMs, read: { title, identifiers, variant, sticker: price, condition } },
     ]);
   }
-  world.webAnswers.set(NAME, { outcome: { hits: hits('searxng:duckduckgo', ...urls) } });
+  const name = options.name ?? NAME;
+  world.webAnswers.set(name, { outcome: { hits: hits('searxng:duckduckgo', ...urls) } });
   const judge = new FakeAdapter(options.judge ?? [], 'anthropic_messages');
   const usage = {
     'gen_ai.usage.input_tokens': options.plannerInput ?? 0,
@@ -176,7 +179,7 @@ async function search(pages: readonly Page[], options: Options) {
     }),
   });
   const { intent, whileJudging } = options;
-  const started = service.start({ input: NAME, origin: 'user', ...(intent && { intent }) });
+  const started = service.start({ input: name, origin: 'user', ...(intent && { intent }) });
   if (!started.ok) throw new Error(started.code);
   const { searchRunId } = started;
   if (whileJudging !== undefined) {
@@ -852,6 +855,8 @@ describe('the clarifying question and the judge (S§5.4)', () => {
 describe('a condition stated in an option or by a title word, and the judge calls the row exact', () => {
   const odd = (title: string, condition: 'new' | 'unknown', variant: Record<string, string> = {}) =>
     page(title, 5_000, { condition, variant });
+  /** No SSD: a title that sells storage is not read for a word after its size. */
+  const PHONE = 'Acme NV900 128GB';
   const CONDITIONED: [string, Page][] = [
     ['option Condition: Refurbished, page new', odd(EXACT, 'new', { Condition: 'Refurbished' })],
     [
@@ -859,8 +864,7 @@ describe('a condition stated in an option or by a title word, and the judge call
       odd(EXACT, 'unknown', { Condition: 'Refurbished' }),
     ],
     ['title Newopenbox, page new', odd(`Newopenbox ${EXACT}`, 'new')],
-    ['title Grade A, page unknown', odd(`${EXACT} - Grade A`, 'unknown')],
-    ['title CPO, page unknown', odd(`${EXACT} CPO`, 'unknown')],
+    ['title Grade A after a storage size, page unknown', odd(`${PHONE} Grade A`, 'unknown')],
   ];
   const ANSWERS = ['no model', 'exact', 'variant'] as const;
   it.each(CONDITIONED.flatMap(([name, one]) => ANSWERS.map((a) => [name, a, one] as const)))(
@@ -868,7 +872,8 @@ describe('a condition stated in an option or by a title word, and the judge call
     async (_, answer, one) => {
       // The odd row is the cheaper, so it is asked about first.
       const judge = answer === 'no model' ? null : [says(answer, 'exact')];
-      const s = await search([one, page(EXACT, 9_000)], { judge });
+      const name = one.title?.startsWith(PHONE) ? PHONE : EXACT;
+      const s = await search([one, page(name, 9_000)], { judge, name });
       const relation = answer === 'no model' ? 'exact rules' : `${answer} model`;
       expect([s.says(0), s.at(0)?.condition]).toEqual([relation, one.condition]);
       expect(s.at(0)?.exclusions).toContain('condition_not_asked');
@@ -876,4 +881,19 @@ describe('a condition stated in an option or by a title word, and the judge call
       expect(s.headline).toBe(hostOf(1));
     },
   );
+
+  // Known misses (S§5.5), pinned: no real title was read with either word, and new products say
+  // both ("Pure Maple Syrup - Grade A", a garment called a CPO). To push one of those out of the
+  // headline is a wrong answer too, so such a row is not set apart, whatever it really is.
+  it.each([
+    [`${EXACT} - Grade A`, 'no model'],
+    [`${EXACT} - Grade A`, 'exact'],
+    [`${EXACT} CPO`, 'no model'],
+    [`${EXACT} CPO`, 'exact'],
+  ] as const)('a known miss: "%s", %s, headlines a search for new', async (title, answer) => {
+    const judge = answer === 'no model' ? null : [says(answer, 'exact')];
+    const s = await search([odd(title, 'unknown'), page(EXACT, 9_000)], { judge });
+    expect(s.at(0)).toMatchObject({ titleCondition: null, group: 'exact', exclusions: [] });
+    expect(s.headline).toBe(hostOf(0));
+  });
 });

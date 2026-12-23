@@ -4,8 +4,9 @@
 import {
   CONDITION_OPTION_NAMES,
   NEW_CONDITION,
+  STORAGE_PRODUCT_WORDS,
+  TITLE_CONDITION_AFTER_SIZE,
   TITLE_CONDITION_PHRASES,
-  TITLE_CONDITION_PLACED,
   TITLE_ENDINGS,
   TITLE_GRADES,
   TITLE_INFLECTED,
@@ -27,19 +28,14 @@ const PHRASES = TITLE_CONDITIONS.flatMap((c) =>
     ['', ...(TITLE_INFLECTED.has(p) ? TITLE_ENDINGS : [])].map((e) => [p + e, c] as const),
   ),
 );
-const placed = (words: Partial<Record<TitleCondition, readonly string[]>>) =>
-  TITLE_CONDITIONS.flatMap((c) => (words[c] ?? []).map((p) => [p, c] as const));
-const graded = (words: readonly string[]) => words.map((p) => [p, 'graded'] as const);
-const CLOSING = placed(TITLE_CONDITION_PLACED.closing);
-const ALONE = [...placed(TITLE_CONDITION_PLACED.alone), ...graded(TITLE_GRADES.alone)];
-const BRACKETED = graded(TITLE_GRADES.bracketed);
+/** Those that count directly after a storage size alone. */
+const SIZED: readonly (readonly [string, Said])[] = [
+  ...TITLE_CONDITIONS.flatMap((c) => TITLE_CONDITION_AFTER_SIZE[c].map((p) => [p, c] as const)),
+  ...TITLE_GRADES.written.map((p) => [p, 'graded'] as const),
+];
+const BRACKETED = TITLE_GRADES.bracketed.map((p) => [p, 'graded'] as const);
 
-const SAYS: ReadonlyMap<string, Said> = new Map<string, Said>([
-  ...PHRASES,
-  ...CLOSING,
-  ...ALONE,
-  ...BRACKETED,
-]);
+const SAYS: ReadonlyMap<string, Said> = new Map([...PHRASES, ...SIZED, ...BRACKETED]);
 
 /** A character of a word: a combining mark belongs to the letter before it. */
 const WORD = '[\\p{L}\\p{N}\\p{M}]';
@@ -47,27 +43,35 @@ const WORD = '[\\p{L}\\p{N}\\p{M}]';
 const GAP = '[ \u2013-]';
 /** Between a phrase and what unmakes it: a dash there is punctuation ("New? No\u2014Refurbished"). */
 const JOIN = '[ -]';
-/** What sets a piece of a title off: a stop, a bracket, a dash, a hyphen with spaces around it. */
+/** What ends a piece of a text: a stop, a bracket, a dash. */
 const STOP = '[|:;\u00b7\u2022()\\[\\]\u3010\u3011\u2013]';
-const PIECE_STARTS = `(?<=${STOP} ?| - |\\d ?(?:gb|tb|go) )`;
-const PIECE_ENDS = `(?= ?(?:$|${STOP}|[,/.!])| - )`;
+/** A phone's size of storage, then at most a sign or a bracket: "64GB ", "1 TB - ", "128 Go (". */
+const SIZE = '(?:\\d{2} ?(?:gb|go)|\\d ?tb)[ ,|:;\u00b7\u2022\u2013-]{0,3}';
+const OPENS = '[(\\[\u3010] ?';
+/** Nothing of the name follows. */
+const ENDS = `(?= ?(?:$|${STOP}|[,/.!])| - )`;
 const oneOf = (phrases: readonly (readonly [string, Said])[]) =>
   `(?:${phrases.map(([p]) => p.replaceAll(' ', GAP)).join('|')})`;
 /**
  * A phrase as whole words, with what directly before it unmakes it when there is any (group 1): a
  * negation, "un-", and before "used" alone "re-" or a form of "be". A hyphen after the phrase
  * leaves it whole ("Used-Like New"). Every part has a bounded length, so a match attempt costs the
- * same wherever it starts. The words that count by their place carry it here (vocabulary.ts).
+ * same wherever it starts.
  */
 const PHRASE_RE = new RegExp(
   `(?<!${WORD})` +
     `((?:${TITLE_NEGATIONS.join('|')})${JOIN}|un-` +
     `|(?:re-|(?:${TITLE_USED_AS_VERB.join('|')})${JOIN})(?=used))?` +
-    `(${oneOf(PHRASES)}|${oneOf(CLOSING)}${PIECE_ENDS}|${PIECE_STARTS}${oneOf(ALONE)}${PIECE_ENDS}` +
-    `|(?<=[([\u3010] ?)${oneOf(BRACKETED)}(?= ?[)\\]\u3011]))` +
-    `(?!${WORD})`,
+    `(${oneOf(PHRASES)})(?!${WORD})`,
   'gu',
 );
+/** The words that count after a size, read only in a title that sells no storage itself. */
+const SIZED_RE = new RegExp(
+  `${SIZE}(?:(?:${OPENS})?(?<!${WORD})(${oneOf(SIZED)})(?!${WORD})${ENDS}` +
+    `|${OPENS}(${oneOf(BRACKETED)}) ?[)\\]\u3011])`,
+  'gu',
+);
+const STORAGE_RE = new RegExp(`(?<!${WORD})(?:${STORAGE_PRODUCT_WORDS.join('|')})(?!${WORD})`, 'u');
 
 /**
  * A title as the phrases are written: `unseen` for each character that shows nothing (a soft hyphen,
@@ -94,11 +98,16 @@ function folded(title: string, unseen: '' | ' '): string {
 function saidIn(text: string): Set<Said> {
   const said = new Set<Said>();
   // One text, read once, when it holds no character that shows nothing.
+  const add = (written: string) => {
+    const says = SAYS.get(written.replace(/[\u2013-]/g, ' '));
+    if (says !== undefined) said.add(says);
+  };
   for (const reading of new Set([folded(text, ''), folded(text, ' ')])) {
     for (const [, unmade, written = ''] of reading.matchAll(PHRASE_RE)) {
-      const says = SAYS.get(written.replace(/[\u2013-]/g, ' '));
-      if (unmade === undefined && says !== undefined) said.add(says);
+      if (unmade === undefined) add(written);
     }
+    if (STORAGE_RE.test(reading)) continue;
+    for (const [, word, grade] of reading.matchAll(SIZED_RE)) add(word ?? grade ?? '');
   }
   return said;
 }

@@ -14,7 +14,7 @@ export const area = defineArea<TitleConditionCase>({
     'cases/named.ts: the titles the ruling names, with the answers it gives',
     "cases/endings-and-joins.ts: the titles the ruling's last adjustment names (PR 92)",
     'cases/measured.ts: a title for each word and spelling the reviews of PR 92 and PR 95 found missing, with look-alikes (P2-C1-f1)',
-    'cases/placed.ts: a title for each word the review of PR 123 found missing, and look-alikes',
+    'cases/placed.ts: a title for each word the review of PR 123 found missing, the new products each would hit, and what is missed',
     'cases/titles.ts: titles written for the unit, answered from the rule before the function existed; none was read from a store',
   ],
   cases: [...namedCases, ...adjustedCases, ...measuredCases, ...placedCases, ...titleCases],
