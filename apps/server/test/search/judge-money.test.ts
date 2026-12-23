@@ -43,11 +43,11 @@ const mix = (ordinary: number, opened: number, tail = '') =>
   );
 
 /** USD for a million tokens in and out, cache writes at 1.25 times the input price. */
-const card = (input: number | null, output: number | null): EndpointPriceCard => ({
-  inputNanosPerMTok: input === null ? null : Math.round(input * 1e9),
-  outputNanosPerMTok: output === null ? null : Math.round(output * 1e9),
-  cacheReadNanosPerMTok: input === null ? null : Math.round(input * 1e8),
-  cacheWriteNanosPerMTok: input === null ? null : Math.round(input * 1.25e9),
+const card = (input: number, output: number) => ({
+  inputNanosPerMTok: Math.round(input * 1e9),
+  outputNanosPerMTok: Math.round(output * 1e9),
+  cacheReadNanosPerMTok: Math.round(input * 1e8),
+  cacheWriteNanosPerMTok: Math.round(input * 1.25e9),
 });
 const usd = (input: number, output: number): EndpointPrices => ({
   currency: 'USD',
@@ -331,25 +331,34 @@ describe('(f) on random prices, rows and titles', () => {
         .map((l) => l.id);
       expect(ids).toHaveLength(15);
 
-      const randomCard = () => {
-        const input = 0.3 * 5 ** random();
-        return card(input, random() < 0.05 ? null : input * (2 + 5 * random()));
+      /** Mostly near the price at which `bytes` of rows take the `usdLeft`, else any. */
+      const randomCard = (usdLeft: number, bytes: number) => {
+        const ratio = 3 + 2.5 * random();
+        const near = (usdLeft * 1e6) / ((5_000 + bytes) * 1.25 + 4_096 * ratio);
+        const input = random() < 0.8 ? near * (0.85 + 0.5 * random()) : 0.1 * 20 ** random();
+        return card(input, input * ratio);
       };
-      const randomPrices = (): EndpointPrices | null =>
+      /** Only the standard card can lack a price. */
+      const standardCard = (usdLeft: number, bytes: number): EndpointPriceCard => {
+        const whole = randomCard(usdLeft, bytes);
+        const lacks = random();
+        if (lacks < 0.04) return { ...whole, inputNanosPerMTok: null };
+        return lacks < 0.08 ? { ...whole, outputNanosPerMTok: null } : whole;
+      };
+      const randomPrices = (usdLeft: number, bytes: number): EndpointPrices | null =>
         random() < 0.05
           ? null
           : {
               currency: random() < 0.05 ? 'EUR' : 'USD',
-              standard: randomCard(),
+              standard: standardCard(usdLeft, bytes),
               longPrompt:
                 random() < 0.6
                   ? null
-                  : { aboveInputTokens: 4_000 + below(6_000), card: randomCard() },
+                  : { aboveInputTokens: 4_000 + below(6_000), card: randomCard(usdLeft, bytes) },
             };
 
       const seen = { cut: 0, whole: 0, none: 0, mainOnly: 0 };
-      for (let round = 0; round < 40; round++) {
-        const prices = randomPrices();
+      for (let round = 0; round < 60; round++) {
         const schemaOutput = random() < 0.7;
         const planner =
           random() < 0.6
@@ -367,6 +376,14 @@ describe('(f) on random prices, rows and titles', () => {
             ...{ brand: null, mpn: null, gtin: null, variant: {} },
           }),
         );
+        const usdLeft =
+          0.03 - (planner === null ? 0 : (planner.input * 0.5 + planner.output * 5) / 1e6);
+        const some = listings.slice(0, 1 + below(listings.length));
+        const bytes = some.reduce(
+          (sum, l) => sum + Buffer.byteLength(l.title.slice(0, 300)) + 90,
+          0,
+        );
+        const prices = randomPrices(usdLeft, bytes);
         /** The judge step on these rows, after the planner's call if there is one. */
         const judge = async (rows: readonly JudgeListing[]) => {
           world.db.orm.delete(schema.matchVerdict).run();

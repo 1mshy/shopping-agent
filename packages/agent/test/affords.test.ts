@@ -46,19 +46,26 @@ it('says what the gate then does, on random prices, sizes and spending, and leav
     return state / 0x80000000;
   };
   const price = () => Math.floor(10 ** (8 + 2 * random()));
-  const card = (): EndpointPriceCard => ({
+  /** Only the standard card can lack a price. */
+  const standard = (): EndpointPriceCard => ({
     inputNanosPerMTok: random() < 0.1 ? null : price(),
     outputNanosPerMTok: random() < 0.1 ? null : price(),
     cacheReadNanosPerMTok: null,
     cacheWriteNanosPerMTok: random() < 0.5 ? null : price(),
+  });
+  const long = () => ({
+    inputNanosPerMTok: price(),
+    outputNanosPerMTok: price(),
+    cacheReadNanosPerMTok: price(),
+    cacheWriteNanosPerMTok: price(),
   });
   const prices = (): EndpointPrices | null =>
     random() < 0.1
       ? null
       : {
           currency: random() < 0.1 ? 'EUR' : 'USD',
-          standard: card(),
-          longPrompt: random() < 0.5 ? null : { aboveInputTokens: 3000, card: card() },
+          standard: standard(),
+          longPrompt: random() < 0.5 ? null : { aboveInputTokens: 3000, card: long() },
         };
   const seen = { sent: 0, refused: 0 };
   for (let i = 0; i < 300; i++) {
