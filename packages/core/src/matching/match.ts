@@ -109,6 +109,14 @@ export function decideMatch(input: MatchInput, options: MatchOptions = {}): Matc
     : strict;
 }
 
+/** `exact` by the title rules alone, no identifier confirming it: a search asks the judge (S§5.4). */
+export function isRulesOnlyExact(verdict: {
+  readonly relation: MatchRelation;
+  readonly decidedBy: string;
+}): boolean {
+  return verdict.relation === 'exact' && verdict.decidedBy === 'rules';
+}
+
 /** The matcher of S§5.4 tiers 1-2: a relation label and the attributes that differ. */
 export function matchListing(input: MatchInput, options: MatchOptions = {}): MatchOutput {
   const d = decideMatch(input, options);

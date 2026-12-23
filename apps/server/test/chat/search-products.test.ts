@@ -9,7 +9,7 @@ import {
   MAX_SEARCHES,
   ROWS_PER_GROUP,
 } from '../../src/chat/tools/search-products.ts';
-import type { SearchRunView } from '../../src/search/types.ts';
+import type { JudgeRequest, SearchRunView } from '../../src/search/types.ts';
 import { SEC } from '../search/harness.ts';
 import { Clock, insertListing, insertStore } from '../sweep/harness.ts';
 import { A, type Answer, B, Chat, NO_CURRENCY, urlOf } from './harness.ts';
@@ -113,6 +113,23 @@ describe('a search that ends', () => {
       condition: 'unknown',
       title_condition: 'refurbished',
     });
+  });
+
+  // P2-J2: the price that leads can rest on title rules alone, and the assistant has to know.
+  it('says who decided that the headline is the product', async () => {
+    const pages = { [urlOf('a')]: { read: { title: 'Widget Pro', sticker: 9_000 } } };
+    chat.script('Widget Pro', pages);
+    const byRules = await search({ query: 'Widget Pro' });
+    expect(byRules.json.headline).toMatchObject({
+      price: { amount_minor: 9_000 },
+      match_decided_by: 'rules',
+    });
+    const judge = async ({ listings }: JudgeRequest) =>
+      listings.map(({ listingId }) => ({ listingId, relation: 'exact' as const }));
+    const asked = chat.world.build({ models: { judge } });
+    chat.script('Widget Pro', pages);
+    const { json } = await search({ query: 'Widget Pro' }, { services: { search: asked } });
+    expect(json.headline).toMatchObject({ match_decided_by: 'model' });
   });
 
   it('says why there is no headline, and gives a row without a price the explicit unknown', async () => {

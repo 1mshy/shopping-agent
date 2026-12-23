@@ -166,6 +166,7 @@ function shownRanked(
               price: shownPrice(headline.price),
               condition: headline.condition ?? 'unknown',
               title_condition: topRow?.titleCondition ?? null,
+              match_decided_by: topRow?.decidedBy ?? null,
               availability: headline.availability,
               qualified_stores: headline.qualifiedStores,
               meaning: 'lowest verified price among the offers checked',

@@ -156,15 +156,15 @@ describe('freezing', () => {
       expect(ids(2)).toEqual(ids(1));
     });
 
-    it('is projected by the size of a batch, as spike D measured it', () => {
+    it('is projected by the size of a batch, as the recorded run measured it', () => {
       expect([1, 2, 5, 6, 10, 11, 15].map(projectedNanos)).toEqual([
-        258_000, 421_000, 421_000, 502_000, 502_000, 512_000, 512_000,
+        300_000, 478_000, 761_000, 1_023_000, 1_023_000, 1_364_000, 1_364_000,
       ]);
     });
 
     it('is projected far under the cap', () => {
       const nanos = plan.reduce((s, p) => s + projectedNanos(p.rows.length), 0);
-      expect(nanos).toBeLessThan(250_000_000);
+      expect(nanos).toBeLessThan(300_000_000);
     });
   });
 });

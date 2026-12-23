@@ -46,6 +46,7 @@ import { PlannerOutput, type ReasoningEffort } from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
 import { briefly } from '../../runs/tx.ts';
 import type { Timers } from '../../scheduler/time.ts';
+import { keepFirst } from '../judged.ts';
 import { errorName } from '../log.ts';
 import {
   type ModelSearch,
@@ -470,8 +471,10 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                     call,
                   });
                 };
-                // The batch, cut from its end (where the rows opened for the judge are, S§5.4) until
-                // one call's input bound fits what is left of the input tokens…
+                // The batch, less the rows that are the last to keep a place (S§5.4, ../judged.ts)
+                // until one call's input bound fits what is left of the input tokens…
+                const kept = (rows: Prepared['send'], n: number) =>
+                  keepFirst(rows, request.keep, n);
                 let send = prepared.send;
                 const left =
                   FAST_SEARCH_MAX_INPUT_TOKENS - r.totals('completed').inputTokensCharged;
@@ -480,7 +483,7 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                     { ...render(send), tools: [], toolChoice: { type: 'auto' }, output: null },
                     null,
                   ) + LADDER_ALLOWANCE_TOKENS;
-                while (send.length > 0 && bound() > left) send = send.slice(0, -1);
+                while (send.length > 0 && bound() > left) send = kept(send, send.length - 1);
                 // …and until the harness's money gate would let the call through. The gate is asked
                 // about the very request the ladder makes for these rows, which is not sent here.
                 const affordable = async (rows: Prepared['send']): Promise<boolean> => {
@@ -496,8 +499,9 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                 // Where not even one row can be paid for, the batch stays as it is: the harness
                 // refuses it, and the run records the spend hit.
                 for (let n = send.length; n > 0; n--) {
-                  if (await affordable(send.slice(0, n))) {
-                    send = send.slice(0, n);
+                  const fewer = kept(send, n);
+                  if (await affordable(fewer)) {
+                    send = fewer;
                     break;
                   }
                 }

@@ -53,7 +53,10 @@ export interface InterpretRequest {
 /** Null (P2-6c): the step is absent for this run (it failed, and said so in its own log record). */
 export type Interpret = (request: InterpretRequest) => Promise<PlannerOutput | null>;
 
-/** One listing the code tiers left `unknown`, as the judge (model call 2) sees it: page text. */
+/**
+ * One listing the judge (model call 2) is asked about, as it sees it: page text. The code tiers left
+ * it `unknown`, or call it `exact` by the title rules alone (judged.ts).
+ */
 export interface JudgeListing {
   readonly listingId: number;
   readonly title: string;
@@ -65,6 +68,11 @@ export interface JudgeListing {
 export interface JudgeRequest {
   readonly intent: SearchIntent;
   readonly listings: readonly JudgeListing[];
+  /**
+   * The ids of `listings` in the order they keep their place when the call has no room for all, the
+   * first to keep it first (P2-J2). Without it the batch is cut from its end.
+   */
+  readonly keep?: readonly number[];
   readonly signal: AbortSignal;
   readonly deadline: number;
 }
@@ -72,8 +80,8 @@ export interface JudgeRequest {
  * A relation per listing id it judged; anything else it returns is ignored. Never a figure.
  * `decidedBy` (P2-6c): `person` for a person's override the verdict cache holds, which the judge
  * returns in place of a model verdict; `model` when absent. Null: the step is absent for this run
- * (nothing was judged; what tiers 1-2 left undecided stays unconfirmed, and the result is rules
- * only).
+ * (nothing was judged; what tiers 1-2 left undecided stays unconfirmed, what they call `exact`
+ * stands as theirs, and the result is rules only).
  */
 export type Judge = (request: JudgeRequest) => Promise<readonly Judged[] | JudgeFailed | null>;
 export interface Judged {
@@ -101,8 +109,9 @@ export type Summarise = (request: SummariseRequest) => Promise<readonly SummaryS
 
 /**
  * The model steps (P2-6c). Each is optional: without `interpret` a name takes the rules of
- * `intent.ts`; without `judge` what tiers 1-2 cannot decide stays `unknown` (shown unconfirmed);
- * without `summarise` there is no summary block.
+ * `intent.ts`; without `judge` what tiers 1-2 cannot decide stays `unknown` (shown unconfirmed),
+ * and an `exact` by title rules is shown as one no model confirmed; without `summarise` there is no
+ * summary block.
  */
 export interface ModelSteps {
   readonly interpret?: Interpret;
@@ -258,7 +267,10 @@ export type StoredResult =
   | {
       readonly kind: 'ranked';
       readonly result: SearchResult;
-      /** True when no judge ran: what tiers 1-2 could not decide is shown unconfirmed. */
+      /**
+       * True when no model verdict was taken: every row stands as tiers 1-2 or a person has it. A
+       * row's own `decidedBy` says whether a model judged that row.
+       */
       readonly rulesOnly: boolean;
       /** The S§5.4 chip's decision (P2-6b); absent on a result stored before it. */
       readonly clarify?: ClarifyRecord;

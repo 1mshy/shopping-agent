@@ -1,5 +1,6 @@
 // The batched judge (S§5.4 tier 3, S§5.6 step 5, P2-6c): one batch of at most JUDGE_MAX listings a
-// search, the ones tiers 1-2 left `unknown`, in the pipeline's order. Each listing gets a short
+// search, the ones ../judged.ts says are due (what tiers 1-2 left `unknown` or call `exact` by the
+// title rules alone), in the pipeline's order. Each listing gets a short
 // ASCII id (L1…) that code maps back; the judge sees the asked product and each listing's title and
 // attributes only, as quoted data. The verdict cache comes first: a person's override wins and is
 // never sent; a model verdict made under this prompt version and model is reused; the rest are sent

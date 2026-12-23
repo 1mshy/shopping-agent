@@ -232,7 +232,14 @@ export function coverageItems(record: CoverageRecord): string[] {
   return items;
 }
 
-/** `rulesOnly` null: not known yet whether a model judged (the run has no stored result). */
+/** An `exact` that title rules alone gave: the judge was not there for it (S§5.4). */
+const isUnconfirmedExact = (relation: string, decidedBy: string | null) =>
+  relation === 'exact' && decidedBy === 'rules';
+
+/**
+ * A row's match by who decided that row: a model can have judged one row of a search and not the
+ * next. `rulesOnly` null: not known yet whether a model judged (the run has no stored result).
+ */
 function identityText(
   relation: string,
   decidedBy: string | null,
@@ -240,13 +247,14 @@ function identityText(
 ): Worded {
   if (relation === 'unknown') {
     const text =
-      rulesOnly === null
-        ? s.unconfirmedYet
-        : rulesOnly
-          ? s.unconfirmedRulesOnly
-          : s.unconfirmedJudged;
+      decidedBy === 'model'
+        ? s.unconfirmedByModel
+        : rulesOnly === null
+          ? s.unconfirmedYet
+          : s.unconfirmedRulesOnly;
     return { text, code: null };
   }
+  if (isUnconfirmedExact(relation, decidedBy)) return { text: s.exactByRules, code: null };
   const words = worded(s.relation, relation, s.relationUnknown);
   if (decidedBy === null) return words;
   const by = worded(s.decidedBy, decidedBy, '');
@@ -470,6 +478,9 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
               ...(h.condition === 'unknown' ? [s.headlineConditionUnknown] : []),
               ...(h.availability === 'unknown' ? [s.headlineStockUnknown] : []),
               ...(h.basis === 'delivered' ? [s.headlineDeliveredBasis] : []),
+              ...(hRow !== undefined && isUnconfirmedExact(hRow.relation, hRow.decidedBy)
+                ? [s.headlineExactByRules]
+                : []),
             ],
           },
     noHeadline:

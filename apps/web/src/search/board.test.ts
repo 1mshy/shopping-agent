@@ -208,8 +208,30 @@ describe('the headline', () => {
     expect(b.headline?.lead).toBe(
       'Lowest verified price among the offers checked (3 stores qualified)',
     );
-    expect(b.headline?.notes).toEqual([]);
+    expect(b.headline?.notes).toEqual(['exact match by title rules; no model confirmed it']);
     expect(b.noHeadline).toBeNull();
+  });
+
+  // P2-J2: with no answer the rules' `exact` stands, and the price that leads must say so too.
+  it.each([
+    ['rules', ['exact match by title rules; no model confirmed it']],
+    ['model', []],
+    ['identifier', []],
+    ['person', []],
+  ])('says that no model confirmed it only where title rules alone did: %s', (decidedBy, notes) => {
+    const headline = {
+      listingId: 1,
+      basis: 'item',
+      price: cad(39_999),
+      delivered: null,
+      availability: 'in',
+      qualifiedStores: 2,
+      condition: 'new',
+    };
+    // Another row's label says nothing of the headline's own.
+    const other = row(2, 41_000, { decidedBy: decidedBy === 'rules' ? 'model' : 'rules' });
+    const b = board({ run: run({ headline, exact: [row(1, 39_999, { decidedBy }), other] }) });
+    expect(b.headline?.notes).toEqual(notes);
   });
 
   it('says when its condition is not stated and its stock not known', () => {
@@ -232,7 +254,11 @@ describe('the headline', () => {
     expect(b.headline?.lead).toBe(
       'Lowest verified price among the offers checked (1 store qualified)',
     );
-    expect(b.headline?.notes).toEqual(['condition not stated', 'stock not known']);
+    expect(b.headline?.notes).toEqual([
+      'condition not stated',
+      'stock not known',
+      'exact match by title rules; no model confirmed it',
+    ]);
   });
 
   it('says why there is none, an unknown reason as the generic sentence with its code', () => {
@@ -329,16 +355,50 @@ describe('unknowns are values', () => {
     expect(u?.condition).toEqual({ text: 'Not known', code: 'mint' });
   });
 
-  it('labels an unconfirmed identity, saying when no model judged it', () => {
-    const unsure = row(1, 39_999, { relation: 'unknown', group: 'substitute' });
-    const rulesOnly = board({ run: run({ substitute: [unsure] }, { rulesOnly: true }) });
-    expect(rulesOnly.groups[0]?.rows[0]?.identity?.text).toBe(
-      'Unconfirmed: the rules could not tell whether this is the product, and no model judged it',
+  // P2-J2: by the row, not by the search: a model can have judged one row and not the next.
+  it.each([true, false])(
+    'says of each row who decided it, whatever the search as a whole (rules only: %s)',
+    (rulesOnly) => {
+      const said = (relation: string, decidedBy: string | null) =>
+        board({ run: run({ exact: [row(1, 39_999, { relation, decidedBy })] }, { rulesOnly }) })
+          .groups[0]?.rows[0]?.identity;
+      const words = (text: string) => ({ text, code: null });
+      expect(said('unknown', 'model')).toEqual(
+        words('Unconfirmed: a model was asked and could not tell whether this is the product'),
+      );
+      const noModel = words(
+        'Unconfirmed: the rules could not tell whether this is the product, and no model judged it',
+      );
+      expect(said('unknown', 'rules')).toEqual(noModel);
+      expect(said('unknown', null)).toEqual(noModel);
+      expect(said('exact', 'rules')).toEqual(
+        words('Exact match by title rules; no model confirmed it'),
+      );
+      expect(said('exact', 'model')).toEqual(words('Exact match (judged by the model)'));
+      expect(said('exact', 'identifier')).toEqual(words('Exact match (barcode or part number)'));
+      expect(said('exact', 'person')).toEqual(words('Exact match (confirmed by you)'));
+      expect(said('variant', 'rules')).toEqual(
+        words('A variant of what you asked for (title rules)'),
+      );
+      expect(said('bundle', 'model')).toEqual(
+        words('A bundle with more than the product (judged by the model)'),
+      );
+    },
+  );
+
+  it('and says the same of a row the stream described, before the result is stored', () => {
+    const found = (relation: string, decidedBy: string) =>
+      board({
+        live: live(
+          [candidate(1, 's1.example.ca', 39_999), { ...verdict(1, null), relation, decidedBy }],
+          null,
+        ),
+      }).found[0]?.identity?.text;
+    expect(found('exact', 'rules')).toBe('Exact match by title rules; no model confirmed it');
+    expect(found('unknown', 'model')).toBe(
+      'Unconfirmed: a model was asked and could not tell whether this is the product',
     );
-    const judged = board({ run: run({ substitute: [unsure] }, { rulesOnly: false }) });
-    expect(judged.groups[0]?.rows[0]?.identity?.text).toBe(
-      'Unconfirmed: neither the rules nor the model could tell whether this is the product',
-    );
+    expect(found('unknown', 'rules')).toBe('Not confirmed yet');
   });
 });
 

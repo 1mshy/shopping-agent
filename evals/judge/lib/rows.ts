@@ -2,6 +2,7 @@
 // be true of the pair. Every reading of the matcher here is the search's own (`openRejections`).
 import {
   decideMatch,
+  isRulesOnlyExact,
   type MatchAsked,
   type MatchDecision,
   type MatchListing,
@@ -104,8 +105,8 @@ export const decide = (
   decideMatch({ asked: askedOf(ask), listing: { ...listing, url } }, { openRejections: true });
 
 export const isOpened = (d: MatchDecision) => d.rule === 'lenient_only';
-export const isRulesOnlyExact = (d: MatchDecision) =>
-  d.relation === 'exact' && d.decidedBy === 'rules';
+/** The search's own test of what goes to the judge to be confirmed. */
+export { isRulesOnlyExact };
 
 /** The longest must-have value a planner may write (`PlannerIntent`). */
 const VALUE_MAX = 64;

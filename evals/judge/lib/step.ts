@@ -34,7 +34,7 @@ import {
   schema,
 } from '../../../packages/db/src/index.ts';
 import { enforcesCap, UsageError } from '../../search/lib/options.ts';
-import type { Batch } from './plan.ts';
+import { type Batch, PARTS } from './plan.ts';
 import { intentOf, judgeListing } from './rows.ts';
 import { atEnd } from './tidy.ts';
 
@@ -45,7 +45,7 @@ export const BatchRecord = z.strictObject({
   formatVersion: z.literal(1),
   kind: z.literal('batch'),
   key: z.string(),
-  part: z.enum(['A', 'alone', 'B', 'live']),
+  part: z.enum(PARTS),
   trial: z.int().min(1),
   /** 2: asked once more, since no model reply came back the first time (attempts.ts). */
   attempt: z.union([z.literal(1), z.literal(2)]),

@@ -13,7 +13,7 @@ export {
 } from './fingerprint.ts';
 export { gtinCheckDigitHolds, normaliseGtin } from './gtin.ts';
 export { brandFieldMatches, mpnConflict, normaliseBrand, tier1 } from './identifiers.ts';
-export { decideMatch, MATCHER_VERSION, matchListing } from './match.ts';
+export { decideMatch, isRulesOnlyExact, MATCHER_VERSION, matchListing } from './match.ts';
 export { attributeKey, checkMustHave } from './must-have.ts';
 export { titleRules } from './rules.ts';
 export { isTrackingParameter } from './tracking.ts';
