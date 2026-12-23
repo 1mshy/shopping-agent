@@ -1,8 +1,8 @@
 {
   "formatVersion": 1,
-  "commit": "734f62085e8ab28f80eab7917f129705be76c10f",
-  "ruling": "The first baseline: the corpus as P2-G1 found it (orchestrator, 2026-12-22)",
-  "fingerprint": "077af1437a0d50119182f0e75fcf0c5b2c398d58fa9e3a8a4d6bc47c33bc14be",
+  "commit": "cfefe491871740b9e1ffe665ad2ae5dfb13780dc",
+  "ruling": "The area match-search-names (26 cases) was added by P2-M1, PR 97, merged as 867cdf4 after the first baseline; taken again on main cfefe49 (orchestrator, 2026-12-22)",
+  "fingerprint": "881cd5d1112d902a3870cbb5cc4d35442e05e0b70bf1e731ee3354b6bc9d2e8e",
   "harness": "46376de491ee54a1681ca327b15fa60a3b9e5f5bd235e47b380b55f43c8df6c8",
   "areas": {
     "alert-delivery-gating": {
@@ -416,6 +416,37 @@
         "a-look-alike-jug": "other:516a3ebb7336572c47a78d7aa1fdba3c82b96b3e8276d185df4aa2281ea70336",
         "another-brand-same-designator": "other:c01b36ee2cfb57dd2b0781a9ba7c4bb2a907052a4471eb45502aae67070fd201",
         "another-printer-of-the-brand": "other:af08bfacaca952209d014cb3014a0af210b0d08f9d0312bfacd6c550086d577b"
+      }
+    },
+    "match-search-names": {
+      "files": "c6065f1f5178ed27529269d9dbd6d7c37cb92219a4d213632ddd18ffcef75b09",
+      "cases": {
+        "category-word-before-a-part-number": "other:65332afc152838e22e4f43d4ba432118373a222c27b70afd22500bdc2488ae56",
+        "part-number-without-the-category-word": "other:94cd57958c5c29b36161d705ae07c7d1392ab10124eb27dc6d9bbb6630665017",
+        "part-number-after-the-model": "other:f23ca7843c93fc4f29f408673cdbd09faecace8c1adaca847f3f340fad5fa01e",
+        "part-number-in-brackets": "other:face8e8f48eb5fe826bbc44820f29124fba8b41c21bf200782e2dff35948609d",
+        "form-factor-after-the-model": "other:c40543c9b1cb9eb6ff158e406b5c4d8b9ba502b244b61f5b0c65ccf90a4f0f64",
+        "form-factor-after-the-capacity": "other:83ded7ec0ca38567b479de74a67627427c0d4772aeb56db7724b37f56a8c702e",
+        "us-name-part-number-after-the-brand": "other:4f61d497f42dd994e7ce0171f6b1f8a389ee3bb1ece65b9f39d919ebb4ce884f",
+        "us-name-part-number-after-the-model": "other:25d9399b454fa4a80a5732bddd6a403509ebe0edf6afdf14bff389104ed6badf",
+        "us-name-retail-part-number-after-ssd": "other:d4dec003eb910a04dd693aa8747a5cd18c6117efd493cb6b8f1b1a4a1552f609",
+        "us-name-part-number-with-a-suffix": "other:1ec224784bd748bcda5ba6eba30514f6ca03f97898c50aa9eb052aac49e31925",
+        "form-factor-then-another-capacity": "other:b835d5ccf516d213f40a1e6f232f2850fb0175d2c3cb6f4d649c346413894422",
+        "form-factor-is-no-model": "other:6f6e9a4d3e7371c21559b2d8d15b66006f6da05b570ef7e56635c8cf90a05831",
+        "shorter-code-after-the-brand": "other:de79322d4d515d6e53c38482f85cc723abbd33e7d74ad63cf997cb03193cb1ec",
+        "shorter-code-after-the-capacity": "other:32544959d95f501a6a3987cf20530d622b49dc477a49420ddbdc05051eda071e",
+        "brand-field-short-name-1-first": "other:08924732c8e6c28dd17225d9358ec1ad66b3354f95cdedd65d1143259d5c5b61",
+        "brand-field-short-name-1-second": "other:caece2f1f5721d2797ac8b478067b7556b0565dbca841393b46fb515408709ed",
+        "brand-field-short-name-2-first": "other:2a7c2868f53912d06f4ecf79360be24c0674068693c5140a7e405bd25d4a0f53",
+        "brand-field-short-name-2-second": "other:6d3993d1238c191c8b9d8ac6511c7b69857edad8be1d428b4b19da33906aa580",
+        "brand-field-short-name-3-first": "other:90f9db049063613df7663b7faca86ab79a986803e4994390ad96b3adca038c91",
+        "brand-field-short-name-3-second": "other:3be36a75b781a77e6236d37390581d4397223f0046a34d996a2ff3fb72c88af7",
+        "brand-field-both-names": "other:15923fbd1f44da8a27d31f44dbd70a5f30e826101fa32425e4b3c067991b7d57",
+        "brand-field-other-word-1": "other:f4758e6c14f46098df1545e8fab7c19b0f4137b9fe9caeb4aa3781071889071a",
+        "brand-field-other-word-2": "other:b4ee745a7167dfd3528c4bf2d6dcb9db5fe09aaa6a253e374b01ed19f44c2165",
+        "brand-field-half-of-the-asked-brand": "other:9d37a94717f24b771effe53e467d2b3203e9aaa6daf098763a8ce4cdf1d0adeb",
+        "brand-field-the-line-of-the-asked-name": "other:02329839f94d80bdf89e334f25767333b70ddbdf5047b6838a80d831d5bc5dfb",
+        "brand-short-name-in-the-title": "other:62402cc836e7f8b896b34812f8265ab042326637656bd482b057b7f43e95811a"
       }
     },
     "match-title-rules": {
