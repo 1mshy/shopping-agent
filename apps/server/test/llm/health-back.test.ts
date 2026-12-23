@@ -178,6 +178,8 @@ describe('sequences of slots through the job and the breaker', () => {
     ['a call that worked, though the free request fails', 'So S- Es', 'down . back'],
     ['a server that starts in stages', 'Ro R- M- Mo W- W-', 'down . . . . back'],
     ['calls failed at a run that could not reach it', 'K- Rh Es', 'down . back'],
+    ['a call that worked, then one that failed', 'So Sx S-', 'down . .'],
+    ['calls that failed and worked before the outage was found', 'Rh Rq E-', '. down .'],
     ['a second outage after a recovery', 'So Ws So S- W- W-', 'down back down . . back'],
     ['what an ended outage left does not count for the next', 'R- W- Mo W- W-', '. . down . .'],
     ['a restart, then 503', 'R- R- S- S- W-', '. down . . back', 3],

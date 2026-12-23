@@ -32,9 +32,10 @@ export type Server = keyof typeof SERVERS;
  * The calls before a slot: `-` none; `s` one that worked; `o` three that failed 2 minutes before
  * (the breaker is open at the slot); `h` three that failed 8 minutes before (its window has passed);
  * `b` as `h`, on an endpoint that works again at the slot; `f` one that failed 8 minutes before;
- * `q` one that worked 8 minutes before, on an endpoint that is broken at the slot.
+ * `q` one that worked 8 minutes before, on an endpoint that is broken at the slot; `x` as `q`, and
+ * one that failed right after it.
  */
-export type Calls = '-' | 's' | 'o' | 'h' | 'b' | 'f' | 'q';
+export type Calls = '-' | 's' | 'o' | 'h' | 'b' | 'f' | 'q' | 'x';
 export interface Slot {
   readonly server: Server;
   readonly calls: Calls;
@@ -78,6 +79,7 @@ export function wordsByRule(q: readonly Slot[], restartAt: number | null = null)
   return q.map(({ server, calls }, i) => {
     if (i === restartAt) o = { ...fresh };
     if (calls === 's' || calls === 'q') failures = 0;
+    else if (calls === 'x') failures = 1;
     else if (calls === 'f') failures += 1;
     else if (calls !== '-') failures += 3;
     const { free } = SERVERS[server];
@@ -176,13 +178,14 @@ export class SlotPlayer {
   async #call(calls: Calls): Promise<void> {
     const breaker = this.#r.service.forRole('planner')?.breaker;
     if (breaker === undefined) throw new Error('no endpoint');
-    const worked = calls === 's' || calls === 'q';
+    const worked = calls === 's' || calls === 'q' || calls === 'x';
     // As the harness does: it asks the breaker, then reports the call once.
     for (let i = 0; i < (worked || calls === 'f' ? 1 : 3); i += 1) {
       if (await breaker.isOpen()) continue;
       if (worked) await breaker.recordSuccess();
       else await breaker.recordFailure('server_error');
     }
+    if (calls === 'x') await breaker.recordFailure('server_error');
   }
 
   /** The notices of a sequence, one word for each slot. Each sequence is an endpoint of its own. */
