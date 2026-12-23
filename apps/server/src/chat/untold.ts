@@ -1,14 +1,24 @@
-// Ids a reply may name though no record that is sent says at which shop they are (S§5.7 "Chat run").
+// Ids in what a turn is sent of which no record there says at which shop they are (S§5.7 "Chat run").
 // The check accepts every id an earlier reply named, also once the row or the call that showed it is
 // cut: "with that shop left out: {listing:57}" was accepted and showed the very shop. So code says
-// beside the person's new message what each of them is: its shop, and what of it must not be missed.
+// beside the person's new message at which shop each of them is, and what of it must not be missed.
 //
-// What the check accepts is asked of the check itself (`knownIds`). The list is made anew from the
-// stored rows for each run and widens nothing: an id in it is one that may be named already. It holds
-// no price, no time and no count. A watch is in no list: its id is of no one shop.
-import { headlinePin } from './pins.ts';
-import { knownIds } from './reply.ts';
+// Which ids a text or a record makes nameable is asked of the check itself (`knownIds`). An id that is
+// in no message sent is in no list, though the check would accept it: the list brings nothing back.
+//
+// What a search made of an offer is said only as the search the id was named from had it, as the
+// screen shows it. Its newest search may have looked for another product: told that the XM4 it had
+// rightly named was "another model", because a later search for the XM5 found the same page, a model
+// would take a true answer back.
+//
+// The list is made anew for each run and widens nothing. It holds no price, no time and no count. A
+// watch is in no list: its id is of no one shop.
+import type { Carried } from './carried-fit.ts';
+import { type HeadlinePin, headlinePin, type ListingPin } from './pins.ts';
+import { knownIds, partsOf } from './reply.ts';
 import type { ChatServices } from './scope.ts';
+import type { StoredMessage } from './store.ts';
+import type { StoredListing } from './stored.ts';
 import { quotedText } from './tools/common.ts';
 import { type Fields, unusual } from './unusual.ts';
 
@@ -16,93 +26,163 @@ import { type Fields, unusual } from './unusual.ts';
 export const UNTOLD_MAX_BYTES = 4 * 1024;
 
 const SAYS =
-  'Note from code: these can still be named by id, and no record here says at which shop they are. What is out of the ordinary stands beside each.';
+  'Note from code: these ids stand above, and no record says at which shop they are. Beside one may stand what is out of the ordinary: condition, page_gone and, by the search it was named from, title_condition, match, set_apart_because.';
 const NOT_ALL = 'There are more of which nothing is said here.';
 
-type Result = { readonly content: string; readonly isError: boolean };
-/** The list's words for these results, or null where they say of every id at which shop it is. */
-export type Untold = (results: readonly Result[]) => string | null;
+/** The list's words for these messages, sent with these calls; null where every id's shop is told. */
+export type Untold = (messages: readonly StoredMessage[], calls: Carried) => string | null;
 
-/** The listings these results give a shop of, and the first offer of each search they give one of. */
-function toldIn(results: readonly Result[]) {
+interface Named {
+  readonly kind: 'listing' | 'search';
+  readonly id: number;
+}
+const NEVER = { asked: () => false, counted: () => false };
+
+const resultsOf = (calls: Carried, { id }: StoredMessage) =>
+  (calls.get(id) ?? []).flatMap((m) => (m.role === 'tool_result' ? [m] : []));
+
+/** The listings and searches that stand in these messages and their calls, the one named last at the end. */
+function inView(messages: readonly StoredMessage[], calls: Carried): Named[] {
+  const last = new Map<string, Named>();
+  const note = (known: ReturnType<typeof knownIds>) => {
+    for (const kind of ['listing', 'search'] as const) {
+      for (const id of known[kind]) {
+        last.delete(`${kind} ${id}`);
+        last.set(`${kind} ${id}`, { kind, id });
+      }
+    }
+  };
+  for (const m of messages) {
+    if (m.author !== 'assistant') continue;
+    for (const result of resultsOf(calls, m)) note(knownIds([result], [], NEVER));
+    for (const part of partsOf(m.text)) {
+      if ('ref' in part) note(knownIds([], [`{${part.ref}:${part.id}}`], NEVER));
+    }
+  }
+  return [...last.values()];
+}
+
+/** Whether these records say at which shop a listing is, or a search's first offer. */
+function toldIn(messages: readonly StoredMessage[], calls: Carried): (named: Named) => boolean {
   const listings = new Set<unknown>();
   const firsts = new Map<unknown, unknown>();
-  for (const { content } of results) {
+  for (const { content } of messages.flatMap((m) => resultsOf(calls, m))) {
     JSON.parse(content, (_key, value) => {
       if (typeof value?.store === 'string') listings.add(value.listing_id);
       if (value?.headline) firsts.set(value.search_id, value.headline.listing_id);
       return value;
     });
   }
-  const search = (id: number) =>
-    firsts.has(id) && (firsts.get(id) == null || listings.has(firsts.get(id)));
-  return { listing: (id: number) => listings.has(id), search };
+  return ({ kind, id }) =>
+    kind === 'listing'
+      ? listings.has(id)
+      : firsts.has(id) && (firsts.get(id) == null || listings.has(firsts.get(id)));
+}
+
+type Judged = ListingPin['judged'];
+type Condition = StoredListing['condition'];
+const madeOf = (judged: Judged): Fields =>
+  judged === null
+    ? {}
+    : {
+        title_condition: judged.titleCondition,
+        match: judged.relation,
+        set_apart_because: judged.apart,
+      };
+
+/**
+ * What the replies among these that name a listing were pinned to: what a search made of it, or null
+ * where they do not all say the same, or one of them says nothing.
+ */
+function pinnedIn(messages: readonly StoredMessage[]): (listingId: number) => Judged {
+  const replies = messages.flatMap((m) =>
+    m.author === 'assistant'
+      ? [{ pins: m.pins?.listings ?? [], names: knownIds([], [m.text], NEVER).listing }]
+      : [],
+  );
+  return (id) => {
+    const [first = null, ...rest] = replies
+      .filter(({ names }) => names.has(id))
+      .map(({ pins }) => pins.find((p) => p.listingId === id)?.judged ?? null);
+    const same = JSON.stringify(madeOf(first));
+    return rest.every((one) => JSON.stringify(madeOf(one)) === same) ? first : null;
+  };
 }
 
 export function untoldBy(
   { stored, search }: Pick<ChatServices, 'stored' | 'search'>,
   profileId: number,
-  earlierReplies: readonly string[],
 ): Untold {
-  const never = { asked: () => false, counted: () => false };
-  /** What is said of each, null of one that is not to be found: read once a run. */
-  const listings = new Map<number, Fields | null>();
-  const searches = new Map<number, Fields | null>();
+  /** Read once a run; null of one that is not the profile's. */
+  const listings = new Map<number, StoredListing | null>();
+  const firsts = new Map<number, (HeadlinePin & { readonly condition: Condition }) | null>();
 
+  /** All at once: each reading goes through the profile's searches. */
   function readListings(ids: readonly number[]): void {
-    const own = stored.ownListings(profileId, ids);
-    for (const id of ids) {
-      const its = own.get(id);
-      const row = its?.found?.row;
-      const judged = {
-        condition: row?.condition,
-        match: row?.relation,
-        set_apart_because: row?.apart,
-      };
-      listings.set(
-        id,
-        its === undefined
-          ? null
-          : {
-              listing_id: id,
-              store: quotedText('store', its.listing.host),
-              ...unusual({ condition: its.listing.condition }, judged),
-              // As its row is now, so not `_then`.
-              ...(its.listing.gone ? { page_gone: true } : {}),
-            },
-      );
-    }
+    const unread = ids.filter((id) => !listings.has(id));
+    const own = stored.ownListings(profileId, unread);
+    for (const id of unread) listings.set(id, own.get(id)?.listing ?? null);
   }
-  function firstOffer(id: number): Fields | null {
-    if (!stored.ownsSearch(profileId, id)) return null;
-    const { offer, noneBecause } = headlinePin(id, search.get(id)?.result ?? null);
-    if (offer === null) return { search_id: id, headline: { none_because: noneBecause } };
-    if (!listings.has(offer.listingId)) readListings([offer.listingId]);
-    const its = listings.get(offer.listingId);
-    if (its == null) return null;
+  /** A search's first offer as its own row has it. */
+  function readFirst(id: number): void {
+    if (firsts.has(id)) return;
+    const result = search.get(id)?.result ?? null;
+    const top = result?.kind === 'ranked' ? result.result.headline : null;
+    const own = stored.ownsSearch(profileId, id);
+    firsts.set(id, own ? { ...headlinePin(id, result), condition: top?.condition ?? 'new' } : null);
+  }
+  /**
+   * Its shop, and what is out of the ordinary: of its page as stored now, and by that search, the
+   * condition the search read included where it is known.
+   */
+  function offerOf(id: number, judged: Judged, condition?: Condition): Fields | null {
+    const listing = listings.get(id);
+    return listing == null
+      ? null
+      : {
+          store: quotedText('store', listing.host),
+          ...unusual({ condition }, { condition: listing.condition, ...madeOf(judged) }),
+          // As its row is now, so not `_then`.
+          ...(listing.gone ? { page_gone: true } : {}),
+        };
+  }
+  function entryOf({ kind, id }: Named, pinned: (listingId: number) => Judged): Fields | null {
+    if (kind === 'listing') {
+      const its = offerOf(id, pinned(id));
+      return its && { listing_id: id, ...its };
+    }
+    const first = firsts.get(id);
+    if (first == null) return null;
+    const { offer, noneBecause, condition } = first;
     // Its listing's id is left out: named by that, the check may not know it.
-    const { listing_id: _, ...headline } = its;
-    return { search_id: id, headline };
+    const headline =
+      offer === null
+        ? { none_because: noneBecause }
+        : offerOf(offer.listingId, offer.judged, condition);
+    return headline && { search_id: id, headline };
   }
 
-  return (results) => {
-    const known = knownIds(results, earlierReplies, never);
-    const told = toldIn(results);
-    const named = [...known.listing].filter((id) => !told.listing(id));
-    readListings(named.filter((id) => !listings.has(id)));
-    const firsts = [...known.search].filter((id) => !told.search(id));
-    for (const id of firsts) if (!searches.has(id)) searches.set(id, firstOffer(id));
-    // The newest named first: at the bound the oldest go.
-    const all = [
-      ...named.reverse().map((id) => listings.get(id)),
-      ...firsts.reverse().map((id) => searches.get(id)),
-    ].filter((one) => one != null);
-    if (all.length === 0) return null;
-    for (let n = all.length; ; n--) {
+  return (messages, calls) => {
+    const told = toldIn(messages, calls);
+    const named = inView(messages, calls).filter((one) => !told(one));
+    for (const { kind, id } of named) if (kind === 'search') readFirst(id);
+    readListings(
+      named.flatMap(({ kind, id }) =>
+        kind === 'listing' ? [id] : (firsts.get(id)?.offer?.listingId ?? []),
+      ),
+    );
+    const pinned = pinnedIn(messages);
+    const all = named
+      .reverse()
+      .map((one) => entryOf(one, pinned))
+      .filter((one) => one !== null);
+    // At the bound the ones named longest ago go.
+    for (let n = all.length; n > 0; n--) {
       const words = [SAYS, ...(n < all.length ? [NOT_ALL] : []), JSON.stringify(all.slice(0, n))];
       const text = words.join(' ');
-      if (n === 0 || noteBytes(text) <= UNTOLD_MAX_BYTES) return n === 0 ? null : text;
+      if (noteBytes(text) <= UNTOLD_MAX_BYTES) return text;
     }
+    return null;
   };
 }
 

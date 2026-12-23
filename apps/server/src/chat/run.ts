@@ -347,7 +347,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
     };
     // What the answers the model is given were written from, short.
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
-    const untold = untoldBy(services, profileId, earlier);
+    const untold = untoldBy(services, profileId);
     const { calls: carried, cut } = carriedBy(
       db,
       newestOf(messages),

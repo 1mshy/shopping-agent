@@ -154,6 +154,11 @@ export const SHORT: Readonly<
     );
     const all = rows.length + (Number(result.watches_left_out) || 0);
     const { last_search: found } = result;
+    const { condition, ...other } = unusual(isFields(found) ? found : {});
+    const made = {
+      ...(condition === undefined || condition === result.condition ? {} : { condition }),
+      ...other,
+    };
     return {
       rows,
       with: (kept) => ({
@@ -173,7 +178,11 @@ export const SHORT: Readonly<
       stub: {
         ...STUB,
         ...pick(result, ['listing_id', 'store']),
-        ...unusual(result, isFields(found) ? found : {}),
+        ...unusual(pick(result, ['condition', 'page_gone'])),
+        // Which search made that of it: its newest one may have looked for another product.
+        ...(Object.keys(made).length === 0
+          ? {}
+          : { last_search: { ...pick(found as Fields, ['search_id']), ...made } }),
       },
     };
   },
@@ -293,15 +302,15 @@ export function carriedBy(
   for (let room = CARRIED_MAX_BYTES; ; ) {
     const { sent, cut } = fitCarried(made, room);
     const all = sent.flat();
-    const list = noteBytes(untold(resultsOf(all)));
+    const calls = new Map(
+      answers.flatMap(({ id }, i) => (sent[i]?.length ? [[id, sent[i]] as const] : [])),
+    );
+    const list = noteBytes(untold(messages, calls));
     const over = Buffer.byteLength(JSON.stringify(all), 'utf8') + list - CARRIED_MAX_BYTES;
     if (over > 0 && list > 0) {
       room -= Math.max(over, 128);
       continue;
     }
-    const calls = new Map(
-      answers.flatMap(({ id }, i) => (sent[i]?.length ? [[id, sent[i]] as const] : [])),
-    );
     return { calls, cut };
   }
 }

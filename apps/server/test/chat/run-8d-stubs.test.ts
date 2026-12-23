@@ -198,7 +198,10 @@ describe('what a stub says', () => {
   const stubOf = (tool: string, result: object, asked = '{asked:7} is the only way to name it') =>
     SHORT[tool]?.({ ...result }, () => ({ asked_for: asked })).stub;
   const of = { listing_id: 9, store: 's.example' };
-  const ordinary = { condition: 'new', match: 'exact', set_apart_because: null, page_gone: false };
+  const ordinary = {
+    ...{ condition: 'new', title_condition: null },
+    ...{ match: 'exact', set_apart_because: null, page_gone: false },
+  };
 
   it('of a search that was cut, or checked by rules only, that it was, and else nothing of it', () => {
     const whole = { search_id: 7, partial: false, identity_checked_by_rules_only: false };
@@ -224,20 +227,41 @@ describe('what a stub says', () => {
   it.each<[string, object, object]>([
     ['used', { condition: 'used' }, { condition: 'used' }],
     ['of a condition nobody knows', { condition: 'unknown' }, { condition: 'unknown' }],
+    [
+      'refurbished by its title',
+      { title_condition: 'refurbished' },
+      { title_condition: 'refurbished' },
+    ],
     ['another product', { match: 'accessory' }, { match: 'accessory' }],
     ['set apart', { set_apart_because: 'outlier' }, { set_apart_because: 'outlier' }],
     ['gone', { page_gone: true }, { page_gone_then: true }],
     ['ordinary', {}, {}],
   ])('of a listing that was %s so much and no more', (_, its, said) => {
-    const { match, set_apart_because, ...own } = { ...ordinary, ...its };
-    const found = { search_id: 7, condition: own.condition, match, set_apart_because };
-    const result = { ...of, title: 't', ...own, last_search: found, watches: [] };
-    expect(stubOf('get_listing', result)).toEqual({ cut_to_fit: STUB, ...of, ...said });
+    const { condition, page_gone, ...judged } = { ...ordinary, ...its };
+    const own = { condition, page_gone };
+    const result = {
+      ...{ ...of, title: 't', ...own, watches: [] },
+      last_search: { search_id: 7, group: 'exact', condition, ...judged },
+    };
+    // What a search made of it stands with the id of that search: it may have looked for another product.
+    const { condition: is, page_gone_then: gone, ...made } = said as Record;
+    const page = { ...(is && { condition: is }), ...(gone && { page_gone_then: gone }) };
+    const by = (what: object) =>
+      Object.keys(what).length ? { last_search: { search_id: 7, ...what } } : {};
+    expect(stubOf('get_listing', result)).toEqual({
+      cut_to_fit: STUB,
+      ...of,
+      ...page,
+      ...by(made),
+    });
     // Where only that search knew the condition.
-    const late = { ...result, condition: 'new' };
-    expect(stubOf('get_listing', late)).toEqual({ cut_to_fit: STUB, ...of, ...said });
+    expect(stubOf('get_listing', { ...result, condition: 'new' })).toEqual({
+      ...{ cut_to_fit: STUB, ...of },
+      ...(gone && { page_gone_then: gone }),
+      ...by({ ...(is && { condition: is }), ...made }),
+    });
     // The first offer of a search the same, in a stub and where its row is cut.
-    const row = { ...of, ...own, match, set_apart_because };
+    const row = { ...of, ...own, ...judged };
     const result2 = {
       search_id: 7,
       headline: { ...of, ...own },
@@ -526,6 +550,26 @@ describe('fitCarried, over calls of any size', () => {
     expect(cut.dropped.length).toBeGreaterThan(0);
     expect(older.length + cut.dropped.length).toBe(16);
     expect(newest[0]?.listings.length).toBeGreaterThan(0);
+  });
+
+  it('no older call has more than a stub while a call of the newest answer has one', () => {
+    // An older search that found nothing needs less room than a call of the newest answer does: at some
+    // of these sizes what is left would hold its record and no other.
+    let seen = 0;
+    for (let query = 180; query < 200; query++) {
+      const calls = Array.from({ length: 14 }, (_, i) => made(1 + i, 8, query, 10));
+      const [older = [], newest = []] = recordsOf(fitCarried([[made(0, 0, 1, 1)], calls]).sent);
+      const stubs = newest.filter((r) => 'cut_to_fit' in r).length;
+      if (older.length === 0 || stubs === 0 || stubs === newest.length) continue;
+      seen += 1;
+      expect(older[0]).toHaveProperty('cut_to_fit');
+    }
+    expect(seen).toBeGreaterThan(5);
+  });
+
+  it('an answer that made no call is not the newest whose rows come first', () => {
+    const [all] = fitCarried([sixteen(0, 165)]).sent;
+    expect(fitCarried([sixteen(0, 165), []]).sent).toEqual([all, []]);
   });
 
   it('nothing at all of no calls', () => {

@@ -485,9 +485,8 @@ describe('code says beside the new message that a watch has changed since it was
     const look = asks([['get_listing', { listing_id: listing }]]);
     await t.ask(id, 'and that listing?', look, says('That one.'));
     // The search that found it may be named by now, and no record says its first offer (untold.ts).
-    const untold = expect.stringMatching(
-      /^Note from code: these can still be named.*"search_id":1,/,
-    );
+    // The listing's record names the search that found it, and none says at which shop its first offer is.
+    const untold = expect.stringMatching(/^Note from code: these ids stand above.*"search_id":1,/);
     expect(await asked('and?')).toEqual([untold, 'and?']);
     t.watches.update(A, watch, { paused: true });
     await t.ask(id, 'and that listing?', look, says('That one.'));

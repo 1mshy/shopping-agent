@@ -9,10 +9,9 @@
 // "Endpoint service"), which a question about money must not use up.
 import { type AgentOptions, runAgent } from '@agentic-dasher/agent';
 import { type Message, type UserMessage, wireFailure } from '@agentic-dasher/llm';
-import { resultsOf } from './carried.ts';
 import { type Carried, sayOlder } from './carried-fit.ts';
 import type { StoredMessage } from './store.ts';
-import { transcriptOf } from './transcript.ts';
+import { newestOf, transcriptOf } from './transcript.ts';
 import type { Untold } from './untold.ts';
 
 /** What the run and its rehearsals have in common: all that decides whether a call fits. */
@@ -74,7 +73,7 @@ export async function affordableTranscript(
 ): Promise<Message[]> {
   let kept = messages;
   let calls: Carried = carried;
-  let list = untold(resultsOf([...calls.values()].flat()));
+  let list = untold(newestOf(kept), calls);
   const transcript = () =>
     transcriptOf(
       kept,
@@ -87,7 +86,7 @@ export async function affordableTranscript(
     const less = lighter(sent, kept, calls);
     if (less !== null) {
       calls = less;
-      list = untold(resultsOf([...calls.values()].flat()));
+      list = untold(newestOf(kept), calls);
     } else if (list !== null) list = null;
     else kept = kept.slice(1 - sent.length);
     sent = transcript();
