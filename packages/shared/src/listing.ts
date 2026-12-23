@@ -185,6 +185,13 @@ const fields = z.strictObject({
   rawCandidates: z.array(RawCandidate).max(20),
   /** Who made it (migration 0012): null or absent is the sweep; `search` a search run (S§5.6). */
   origin: ObservationOrigin.nullable().optional(),
+  /**
+   * What this read gave (migration 0016), where the listing has what it adopted: the condition (null
+   * or absent: not recorded; `unknown`: the read gave none of the others, which says nothing of the
+   * page, since it may state one this read did not take) and its `listing_title` row.
+   */
+  statedCondition: Condition.nullable().optional(),
+  statedTitleId: Id.nullable().optional(),
 });
 type Fields = z.infer<typeof fields>;
 
@@ -220,6 +227,9 @@ export const PriceObservation = fields.superRefine((o, ctx) => {
     for (const field of OBSERVATION_AMOUNT_FIELDS) {
       if (o[field] !== null) refuse(field, 'currency is unknown, so every amount is null (S§2.2)');
     }
+  }
+  if (o.statedTitleId != null && o.statedCondition == null) {
+    refuse('statedTitleId', 'a stated title is recorded with the stated condition');
   }
   const shippingHasAmount = o.shippingStatus === 'known' || o.shippingStatus === 'estimated';
   if (shippingHasAmount !== (o.shipping !== null)) {

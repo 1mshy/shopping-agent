@@ -9,6 +9,7 @@ import {
   hostAccess,
   listing,
   listingCheck,
+  listingTitle,
   matchVerdict,
   priceObservation,
   product,
@@ -92,4 +93,6 @@ export const TABLES = [
   chatConversation,
   chatMessage,
   chatProposal,
+  // 0016_read_stated
+  listingTitle,
 ] as const;

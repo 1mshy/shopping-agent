@@ -192,6 +192,20 @@ describe('PriceObservation', () => {
     });
   });
 
+  it('keeps what the read stated (migration 0016), a title only beside its condition', () => {
+    for (const stated of [
+      { statedCondition: 'for_parts', statedTitleId: 3 },
+      { statedCondition: 'unknown', statedTitleId: null },
+      { statedCondition: null, statedTitleId: null },
+    ]) {
+      expectValid(PriceObservation, { ...observation, ...stated });
+    }
+    const title = { ...observation, statedTitleId: 3 };
+    expectRefused(PriceObservation, title, 'statedTitleId');
+    expectRefused(PriceObservation, { ...title, statedCondition: null }, 'statedTitleId');
+    expectRefused(PriceObservation, { ...observation, statedCondition: 'mint' }, 'statedCondition');
+  });
+
   it('holds amounts only as integer minor units', () => {
     for (const sticker of [399.99, '39999', '399.99', -1, 2 ** 53, Number.NaN]) {
       expectRefused(PriceObservation, { ...observation, sticker, effective: null }, 'sticker');

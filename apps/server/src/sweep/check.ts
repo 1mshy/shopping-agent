@@ -14,7 +14,8 @@
 //    the listing's pinned variant, else its stored options, else none (rows.ts `selectorOf`).
 //    A read that took a variant by default (S§5.2) is kept only as the listing's first priced
 //    read, and its variant is pinned in transaction A; on a listing with prices it is a failed read.
-// 4a. A read: transaction A writes the observation (append-only, one row per read), the listing
+// 4a. A read: transaction A writes the observation (append-only, one row per read, with the
+//    condition and title this read stated: rows.ts `statedBy`), the listing
 //    (last_seen_at, errors reset, fields adopted only while unknown, the default variant's pin
 //    while there is none, the variants the read saw) and the store's health; then
 //    every watch is evaluated (evaluate.ts, one transaction per watch); then transaction C writes
@@ -126,6 +127,7 @@ import {
   type StoreRow,
   seenOf,
   selectorOf,
+  statedBy,
   storeById,
   watchById,
 } from './rows.ts';
@@ -769,6 +771,7 @@ async function runCheck(
             readPath: r.readPath,
             rung: r.rung,
             rawCandidates: r.rawCandidates,
+            ...statedBy(db, listingId, read),
           })
           .returning({ id: schema.priceObservation.id })
           .get().id;

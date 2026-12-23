@@ -1,8 +1,8 @@
 // The sweep's SQL side: the rows it reads and the transaction it writes in. Every read here is of
-// tables other units own; the sweep writes price_observation, listing, listing_check, store health,
-// watch reference and lookup columns, and (through the outbox) notification_event and delivery.
+// tables other units own; the sweep writes price_observation, listing_title, listing, listing_check,
+// store health, watch reference and lookup columns, and (through the outbox) notification_event and delivery.
 import { type Database, schema } from '@agentic-dasher/db';
-import { VariantPin, VariantsSeen } from '@agentic-dasher/shared';
+import { type Condition, VariantPin, VariantsSeen } from '@agentic-dasher/shared';
 import type { ListingRead, VariantSelector } from '@agentic-dasher/sources';
 import {
   and,
@@ -78,6 +78,31 @@ export function seenOf(read: ListingRead, observedAt: string): VariantsSeen | nu
     seen: v.seen.map((s) => ({ key: s.key, label: s.label, selector: s.selector })),
   });
   return parsed.success ? parsed.data : null;
+}
+
+/**
+ * What a read gave of its listing, for the observation about to be written (migration 0016): the
+ * condition, `unknown` when it gave none, which says nothing of the page (it may state one this read
+ * did not take), and the `listing_title` row of its title, written if it is new. The listing's own columns hold what it adopted, which may be older. Call it inside
+ * the observation's transaction. It stays out of `buildObservationRecord`, whose refusal would lose
+ * the observation: no title a page can state makes this one refuse.
+ */
+export function statedBy(
+  db: Database,
+  listingId: number,
+  read: Pick<ListingRead, 'condition' | 'title'>,
+): { readonly statedCondition: Condition; readonly statedTitleId: number | null } {
+  const t = schema.listingTitle;
+  const title = read.title?.trim().slice(0, 500);
+  if (!title) return { statedCondition: read.condition, statedTitleId: null };
+  // Compared by the database, which stores half a character (a lone surrogate) as U+FFFD.
+  const known = db.orm
+    .select({ id: t.id })
+    .from(t)
+    .where(and(eq(t.listingId, listingId), eq(t.title, title)))
+    .get();
+  const row = known ?? db.orm.insert(t).values({ listingId, title }).returning({ id: t.id }).get();
+  return { statedCondition: read.condition, statedTitleId: row.id };
 }
 
 /**

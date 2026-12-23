@@ -50,6 +50,18 @@ Do not run `sqlite3`, a database browser or a copy command against `agentic-dash
 
 When the restored app looks right, delete `agentic-dasher.db.before-restore`.
 
+## When a table takes no more rows
+
+The app lets SQLite number its rows. A row added by hand with an id of its own can leave a table with no id for the next one: a row with the id -1, one with a lower id when the table holds no higher one, or, in the chat's tables, one near the largest id there is. An edit of the `sqlite_sequence` table can do the same to the chat. Since schema level 16 the database refuses most such rows, not all. An upgrade does not repair a table that is already stopped: it succeeds, and `/api/health` still says `ok`.
+
+What you see, by the table that is stopped:
+
+- **Price observations, alerts or deliveries:** the sweep logs a line with `"event":"check_error"` for each listing concerned, whose error begins `DrizzleQueryError: Failed query: insert into` and names the table (`price_observation`, `notification_event` or `delivery`). The line does not say why the insert was refused.
+- **Price observations, in a search:** the search ends as completed without the listings it could not store, and logs `"event":"read_not_saved"`.
+- **The chat:** opening a chat or sending a message fails with a server error, or a watch the assistant proposes is not saved, which logs `"event":"tool_error"`.
+
+Restore the newest backup from before the row was added or the table edited. A backup made after it holds the same fault.
+
 ## What a restore does not bring back
 
 Anything that happened after the backup was made: price observations, alerts and settings changed since then. Pending notifications that were already sent before the backup will not be sent again; ones recorded but not yet accepted by a channel at backup time will be retried.
