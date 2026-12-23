@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-23 · The target price is typed by the person on the card (P2-8b2b-f3, PR 119, merged `ef3e94d`)
+
+- **Why:** the door accepted a target from the model when it equalled any number the person had typed anywhere in the conversation, in the listing's currency whatever currency was named. The real door run over 470 generated conversations with the model scripted to pass the wrong number: the wrong amount was offered with Confirm enabled in 323 of 327 traps and stored by one press in all 323 ("the 900 W model" gave a target of CA$900.00). That says what the door let through when the model errs, not how often a model errs. The owner's word: "investigate further and apply the best solution". No rule about the typed words reached zero in both directions.
+- **What was built:** the model's tools say only that a target is wanted (`none`, `ask`; `keep`, `ask`, `clear`); the card shows an empty field in the listing's currency and a "no target price" choice; what the person submits is what is stored, checked before the claim; a suggestion that still holds an old amount is read as "asked". No migration.
+- **A money fault found and mended on the way:** the web took a currency's decimals from the browser's `Intl`, the server from the ISO table; they differed for 16 currencies (HUF, IDR, COP, PKR and others; IQD by three places), so a typed HUF 1250 was stored as 12.50, and every price in those currencies was shown a hundred times too large. The web now reads the shared table; one test holds all 165 currencies. **A target saved earlier through the watch page in one of those currencies now shows as what the server has compared prices with all along, and may need correcting by the person.**
+- **Checked:** the independent reviewer found no number of the model's in any row, card or watch over 306 tool calls, and the amount stored equal to the amount typed in 165 of 165 currencies through the route; lint, typecheck, build and test exit 0 (10,616 tests); walked in a browser with a scripted assistant: button, sentence and database agreed in every confirm.
+- **Known and left:** "no target price" on a listing whose currency is not known uses the suggestion up; the second of two tabs is not told its amount was not used; no upper bound on the amount; a tab opened before the update keeps the old decimals until it is reloaded. Not measured: how often the model asks for a target when it should.
+
 ### 2026-12-23 · The sweep at a shop that answers 429 (P2-S3 and P2-S1, PRs 116 and 118, merged `71ce085` and `4be427c`)
 
 - **What was built:** a sent request answered 429 is a failed read (an error counted, the listing backed off, the old price shown as stale), and a stated Retry-After holds a listing one hour at most (S§5.8); a read stores a wall or a 429 only when one of its own requests met it.

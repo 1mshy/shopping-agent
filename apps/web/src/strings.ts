@@ -734,8 +734,29 @@ export const t = {
     /** By its letter in the conversation: a letter cannot be read as an amount. */
     cardTitle: (letter: string | null) => (letter === null ? 'Suggestion' : `Suggestion ${letter}`),
     cardFrom: 'The assistant chose what to suggest here. The words on this card are this app’s.',
-    checkTarget:
-      'Check the target price before you confirm: it matches a number you typed, which may have been about something else.',
+    // The target price a suggestion asks for: the person types it, and no amount is ever offered.
+    targetAsk: 'Choose the target price before you confirm',
+    targetAmount: 'Set a target price',
+    targetNone: 'No target price',
+    targetKeep: (price: string) => `Keep the present target price, ${price}`,
+    targetKeepNone: 'Leave it with no target price',
+    targetField: (currency: string) => `Target price (${currency})`,
+    /** Amounts as they can be typed in a currency of so many decimals. */
+    targetExample: (decimals: number) =>
+      decimals === 0 ? '1250' : `1250 or 1249.${'9'.repeat(decimals)}`,
+    targetForm: (decimals: number, example: string) =>
+      decimals === 0
+        ? `Digits only, with no separator and no decimals: ${example}.`
+        : `Digits only, with no thousands separator; a point or a comma goes before the decimals, of which there can be ${decimals}: ${example}.`,
+    targetUnread: (currency: string, example: string) =>
+      `This cannot be read as an amount of ${currency} above zero. Type it like ${example}.`,
+    targetNotChosen: 'not chosen yet',
+    dependsOnTarget: 'depends on the target price',
+    targetToType: 'an amount for you to type',
+    targetNotAsked:
+      'A target price was suggested too. The watch keeps its own settings, so none is asked for.',
+    heldTarget: (price: string) => `Once this was done, the watch held a target price of ${price}.`,
+    heldNoTarget: 'Once this was done, the watch held no target price.',
     cardKind: { create_watch: 'Add a watch', update_watch: 'Change a watch' } as Record<
       string,
       string
@@ -743,6 +764,9 @@ export const t = {
     cardLoading: 'Reading the suggestion…',
     cardGone: 'This suggestion can no longer be shown.',
     confirm: 'Confirm',
+    confirmWith: (price: string) => `Confirm with ${price}`,
+    confirmWithNone: 'Confirm with no target price',
+    confirmKeeping: (price: string) => `Confirm, keeping ${price}`,
     dismiss: 'Dismiss',
     lookAgain: 'Look again',
     confirming: 'Confirming… This can take about two minutes; it is safe to wait.',
@@ -773,9 +797,9 @@ export const t = {
     active: 'yes',
     paused: 'paused',
     change: (now: string, after: string) => `${now} now, ${after} once confirmed`,
+    changeNotChosen: (now: string) => `${now} now, what follows is not chosen yet`,
     stays: (now: string) => `${now} (stays)`,
     changesNothing: 'You already watch this: confirming changes nothing.',
-    targetNotTaken: (price: string) => `The target price suggested, ${price}, will not be stored.`,
     alreadyFollowed: 'A watch of yours already follows this listing.',
     oneMoreWatch: 'Confirming makes one more watch.',
     nothingDone: 'The server was busy and nothing was done. You can press it again.',

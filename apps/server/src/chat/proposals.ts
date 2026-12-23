@@ -4,6 +4,9 @@
 // screen, and only then does apply.ts write it. The checks both sides make are here, and so is what a
 // confirmation is refused for (`checkCreate`, `checkUpdate`): apply.ts asks it before it writes,
 // card.ts to say beforehand what confirming would answer.
+//
+// No proposal holds the amount of a target price. A tool can propose that one be set; the person
+// types the amount on the card, and it comes with their confirmation (`Answer`).
 import { checkWatchRules, normaliseWatchInput } from '@agentic-dasher/core';
 import {
   DropBasisPoints,
@@ -19,14 +22,20 @@ import type { ChatWatches } from './scope.ts';
 import type { OwnListing, StoredListing, StoredReads } from './stored.ts';
 import { marketNotSet, noCurrencyYet, noSuchListing, ToolRefused } from './tools/common.ts';
 
-/** A stored proposal is parsed with this before it is applied. `profileId` is the run's own. */
+const ASK = 'ask' as const;
+
+/**
+ * A stored proposal is parsed with this before it is applied. `profileId` is the run's own. One
+ * stored before the person was asked for the amount holds the number the model passed: it is read as
+ * asking, and the number is dropped here, so nothing past this line can show or store it.
+ */
 export const WatchProposal = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('create_watch'),
     profileId: Id,
     listingId: Id,
     /** Null: no target, so the default drop rule. */
-    targetPrice: Money.nullable(),
+    targetPrice: z.union([z.literal(ASK), Money.transform(() => ASK)]).nullable(),
   }),
   z.strictObject({
     kind: z.literal('update_watch'),
@@ -37,7 +46,8 @@ export const WatchProposal = z.discriminatedUnion('kind', [
     targetPrice: z.discriminatedUnion('change', [
       z.strictObject({ change: z.literal('keep') }),
       z.strictObject({ change: z.literal('clear') }),
-      z.strictObject({ change: z.literal('set'), price: Money }),
+      z.strictObject({ change: z.literal(ASK) }),
+      z.strictObject({ change: z.literal('set'), price: Money }).transform(() => ({ change: ASK })),
     ]),
     /** What the watch held when this was proposed: applied only while it still does. */
     before: z.strictObject({
@@ -46,7 +56,7 @@ export const WatchProposal = z.discriminatedUnion('kind', [
       dropBasisPoints: DropBasisPoints.nullable(),
       restock: z.boolean(),
       /**
-       * The listings it tracked, by id: compared when a target price is set (`changedSince`). Absent
+       * The listings it tracked, by id: compared when a target price is asked (`changedSince`). Absent
        * in a proposal stored before this was recorded, which is then not compared on it.
        */
       listingIds: z.array(Id).optional(),
@@ -59,6 +69,18 @@ export type WatchUpdate = Extract<WatchProposal, { kind: 'update_watch' }>;
 export type WatchBefore = WatchUpdate['before'];
 /** What a watch holds that a proposal can change or its card shows. */
 export type WatchHeld = Omit<WatchBefore, 'listingIds'>;
+
+/**
+ * What the person answered where a proposal asks for a target price: the amount they typed, or null
+ * for the other choice (none on a new watch, the present one kept on a change). Undefined: nothing.
+ */
+export type Answer = Money | null | undefined;
+
+/** The amount the person gave for a proposal that asks for one; null for any other. */
+export function amountGiven({ targetPrice }: WatchProposal, answer: Answer): Money | null {
+  const asks = targetPrice === ASK || (targetPrice !== null && targetPrice.change === ASK);
+  return asks ? (answer ?? null) : null;
+}
 
 /**
  * What a proposed update can change or its card shows, and the listings the watch tracks. No price a
@@ -92,7 +114,7 @@ function sameHeld(a: WatchHeld, b: WatchHeld): boolean {
 
 /**
  * Whether the watch changed since the update was proposed: it holds other values or, for a proposal
- * that sets a target price, a listing it tracked then is no longer tracked, or it tracked none then
+ * that asks for a target price, a listing it tracked then is no longer tracked, or it tracked none then
  * and tracks one now. One added beside others is no change: the target applies to it as any target
  * on the watch does.
  */
@@ -104,7 +126,7 @@ export function changedSince({ before, targetPrice }: WatchUpdate, watch: WatchD
     (then.length === 0
       ? now.listingIds.length > 0
       : then.some((id) => !now.listingIds.includes(id)));
-  return !sameHeld(now, before) || (targetPrice.change === 'set' && others);
+  return !sameHeld(now, before) || (targetPrice.change === ASK && others);
 }
 
 /**
@@ -120,16 +142,21 @@ export function asStored(asked: WatchHeld): WatchHeld {
   return { paused, ...kept };
 }
 
-/** What the watch would hold once the update is applied to what it held. */
-export function wouldHold({ before, paused, targetPrice: target }: WatchUpdate): WatchHeld {
-  const { listingIds: _, ...held } = before;
+/**
+ * What the watch would hold once the update is applied to what it held; `amount` is the target price
+ * the person gave, null for none.
+ */
+export function wouldHold(p: WatchUpdate, amount: Money | null): WatchHeld {
+  const { listingIds: _, ...held } = p.before;
+  const { change } = p.targetPrice;
   const targetPrice =
-    target.change === 'set' ? target.price : target.change === 'clear' ? null : held.targetPrice;
-  return asStored({ ...held, paused: paused ?? held.paused, targetPrice });
+    change === 'clear' ? null : ((change === ASK ? amount : null) ?? held.targetPrice);
+  return asStored({ ...held, paused: p.paused ?? held.paused, targetPrice });
 }
 
-/** Whether the update asks for something the watch did not hold already. */
-export const changesWatch = (p: WatchUpdate): boolean => !sameHeld(wouldHold(p), p.before);
+/** Whether the update, with the amount the person gave, asked for what the watch did not hold. */
+export const changesWatch = (p: WatchUpdate, amount: Money | null): boolean =>
+  !sameHeld(wouldHold(p, amount), p.before);
 
 /** The profile has as many proposals waiting for the person as it may (store.ts); none was kept. */
 export class ProposalsFull extends Error {
@@ -241,16 +268,89 @@ export function watchCurrency({ watch, listings }: WatchDetail): MinorUnitCurren
     : first;
 }
 
-function sameCurrency(price: Money, now: MinorUnitCurrency | null): void {
+const changed = () =>
+  new ToolRefused(
+    'watch_changed',
+    'a watch that was changed after this was proposed; nothing was stored',
+    'Show the person the watch as it is now, and ask whether they still want the change.',
+  );
+
+/** A target price is asked of the person: in which currency, null while that cannot be said. */
+export interface Asked {
+  readonly currency: MinorUnitCurrency | null;
+}
+
+/** What confirming the create now asks. A watch already at the address keeps its own target. */
+export function askedOfCreate(
+  { targetPrice }: WatchCreate,
+  { own, there }: CreateRows,
+): Asked | null {
+  if (targetPrice === null || there !== null) return null;
+  if (own === null) return { currency: null };
+  try {
+    return { currency: listingCurrency(own) };
+  } catch (error) {
+    if (error instanceof ToolRefused) return { currency: null };
+    throw error;
+  }
+}
+
+/** What confirming the update now asks. */
+export const askedOfUpdate = (p: WatchUpdate, now: WatchDetail | null): Asked | null =>
+  p.targetPrice.change === ASK ? { currency: now && watchCurrency(now) } : null;
+
+/** The profile's watch, or null when it has none of that id. */
+export function watchNow(
+  watches: ChatWatches,
+  { profileId, watchId }: WatchUpdate,
+): WatchDetail | null {
+  try {
+    return watches.get(profileId, watchId);
+  } catch (error) {
+    if (error instanceof WatchError && error.code === 'not_found') return null;
+    throw error;
+  }
+}
+
+/** What confirming the proposal now asks of the person, read from the rows as they are. */
+export function askedNow(
+  services: { readonly stored: StoredReads; readonly watches: ChatWatches },
+  p: WatchProposal,
+): Asked | null {
+  return p.kind === 'create_watch'
+    ? askedOfCreate(p, createRows(services, p))
+    : askedOfUpdate(p, watchNow(services.watches, p));
+}
+
+/**
+ * Whether the answer is one to what is asked: none where nothing is, else the other choice or an
+ * amount in that very currency. The confirm route asks before it claims, so that an answer to an
+ * older card, or none, stores nothing and uses nothing up.
+ */
+export function answers(asked: Asked | null, answer: Answer): boolean {
+  if (asked === null) return answer === undefined;
+  return answer === null || (answer !== undefined && answer.currency === asked.currency);
+}
+
+/**
+ * Throws unless a target price can be asked in `now` and the answer is one to that. The route has
+ * asked already (`answers`): only a write by another process since then can make it untrue here.
+ */
+function answered(now: MinorUnitCurrency | null, answer: Answer): MinorUnitCurrency {
   if (now === null) throw noCurrencyYet();
-  if (now !== price.currency) {
+  if (answer === undefined) throw changed();
+  if (answer !== null && answer.currency !== now) {
     throw new ToolRefused(
       'currency_mismatch',
-      `a target price in ${price.currency} where prices are now in ${now}`,
+      `a target price in ${answer.currency} where prices are now in ${now}`,
       'Ask the person for a target price in the currency the store uses now.',
     );
   }
+  return now;
 }
+
+/** Any amount: what is checked, or shown, with one is the same whatever it is. */
+export const someAmount = (currency: MinorUnitCurrency): Money => ({ amountMinor: 1, currency });
 
 /** The watch service's own validation of the rules it would be asked to store. */
 function validRules(rules: Parameters<typeof checkWatchRules>[0]): void {
@@ -273,38 +373,42 @@ export function createRows(
 }
 
 /**
- * Throws the refusal confirming the create would answer now, and writes nothing. The listing it
- * would watch otherwise. The order is the watch service's own: a watch already there is answered
- * before the market is asked for.
+ * Throws the refusal confirming the create with this answer would get now, and writes nothing. The
+ * listing it would watch otherwise. The order is the watch service's own: a watch already there is
+ * answered before the market is asked for. The card, which has no answer yet, passes null: an amount
+ * in the currency it asks in is refused for nothing else.
  */
 export function checkCreate(
-  { targetPrice }: WatchCreate,
+  p: WatchCreate,
   { own: found, there }: CreateRows,
   { market }: Pick<WatchService, 'market'>,
+  answer: Answer,
 ): StoredListing {
   const own = watchable(found);
-  if (there !== null) mustTrack(there, own.listing);
-  if (targetPrice !== null) sameCurrency(targetPrice, listingCurrency(own));
-  validRules({ targetPrice, dropBasisPoints: null, restock: false, cooldownSeconds: null });
-  if (there === null && market() === null) throw marketNotSet();
+  if (there !== null) {
+    mustTrack(there, own.listing);
+    return own.listing;
+  }
+  if (p.targetPrice !== null) answered(listingCurrency(own), answer);
+  const rules = { targetPrice: amountGiven(p, answer), dropBasisPoints: null, restock: false };
+  validRules({ ...rules, cooldownSeconds: null });
+  if (market() === null) throw marketNotSet();
   return own.listing;
 }
 
-/** Throws the refusal confirming the update would answer with the watch as it is now. */
-export function checkUpdate(p: WatchUpdate, now: WatchDetail): void {
+/** Throws the refusal confirming the update with this answer would get; null as above. */
+export function checkUpdate(p: WatchUpdate, now: WatchDetail, answer: Answer): void {
   const { rules, status, cooldownSeconds } = now.watch;
   // A deleted watch is refused as deleted, whatever else changed.
   if (status === 'archived') throw new WatchError('archived', 'an archived watch cannot change');
-  if (changedSince(p, now)) {
-    throw new ToolRefused(
-      'watch_changed',
-      'a watch that was changed after this was proposed; nothing was stored',
-      'Show the person the watch as it is now, and ask whether they still want the change.',
-    );
+  if (changedSince(p, now)) throw changed();
+  const { change } = p.targetPrice;
+  if (change === 'keep') return;
+  let targetPrice: Money | null = null;
+  if (change === ASK) {
+    const currency = answered(watchCurrency(now), answer);
+    // Checked as with an amount for the other choice too: the card says one thing for both.
+    targetPrice = answer ?? someAmount(currency);
   }
-  const { targetPrice: target } = p;
-  if (target.change === 'keep') return;
-  if (target.change === 'set') sameCurrency(target.price, watchCurrency(now));
-  const targetPrice = target.change === 'set' ? target.price : null;
   validRules({ ...rules, targetPrice, cooldownSeconds });
 }

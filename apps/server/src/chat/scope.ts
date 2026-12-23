@@ -16,8 +16,8 @@ export interface ChatScope {
   readonly market: UserMarketSetting | null;
   /**
    * Every message the person wrote in this conversation, as typed. Never model text, a tool result
-   * or page text: an amount in one of these is what lets a target be proposed (amount.ts), and a
-   * host name in one is what lets a query hold it (query.ts). Its type is made only by the chat
+   * or page text: a host name in one of these is what lets a query hold it (plain-query.ts), and
+   * a barcode in one is what lets a query hold that (amount.ts). Its type is made only by the chat
    * store's `userMessagesOf`, from the rows the person wrote.
    */
   readonly userMessages: UserMessages;

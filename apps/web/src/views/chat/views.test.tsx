@@ -13,6 +13,8 @@ import { ConversationController } from '../../chat/conversation.ts';
 import {
   answered,
   asked,
+  asking,
+  askingUpdate,
   card,
   cardListing,
   conversation,
@@ -307,11 +309,16 @@ describe('the conversation on screen', () => {
 });
 
 describe('the card on screen (requirements 11 and 12)', () => {
-  async function drawn(over: Parameters<typeof card>[0], then?: (s: FakeServer) => unknown) {
+  async function drawn(
+    over: Parameters<typeof card>[0],
+    then?: (s: FakeServer) => unknown,
+    before: (controller: ProposalController) => void = nothing,
+  ) {
     const server = new FakeServer();
     const controller = new ProposalController(8, server.deps);
     controller.open();
     await server.last().answer(card(over));
+    before(controller);
     if (then) {
       void controller.decide('confirm');
       await then(server);
@@ -325,7 +332,63 @@ describe('the card on screen (requirements 11 and 12)', () => {
     const html = await drawn({});
     expect(button(html, c.confirm)).not.toMatch(/disabled/);
     expect(button(html, c.dismiss)).not.toMatch(/disabled/);
-    expect(html).toContain('CA$800.00');
+    expect(html).not.toContain('<input');
+  });
+
+  it('asks for a target price with an empty field and the form to type, and Confirm off', async () => {
+    const html = await drawn({ change: asking() });
+    const field = /<input type="text"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(field).toMatch(/inputMode="decimal"/i);
+    expect(field).toContain('value=""');
+    expect(field).not.toMatch(/disabled|placeholder/);
+    const id = / id="([^"]+)"/.exec(field)?.[1];
+    expect(html).toContain(`<label for="${id}">Target price (CAD)</label>`);
+    const form = /aria-describedby="([^" ]+)/.exec(field)?.[1];
+    expect(html).toContain(`id="${form}"`);
+    expect(textOf(html)).toContain(c.targetForm(2, '1250 or 1249.99'));
+    expect(html.match(/<input type="radio"/g)).toHaveLength(2);
+    expect(html).not.toContain('checked=""');
+    expect(textOf(html)).toContain(c.targetNone);
+    expect(button(html, c.confirm)).toMatch(/disabled/);
+    expect(button(html, c.dismiss)).not.toMatch(/disabled/);
+    expect(html).not.toContain('CA$');
+  });
+
+  it('repeats the amount typed on the button, and off again with why when it cannot be read', async () => {
+    const good = await drawn({ change: asking() }, undefined, (d) => d.typeTarget('850'));
+    expect(good).toMatch(/<button[^>]*>Confirm with CA\$850\.00<\/button>/);
+    expect(good).not.toMatch(/<button[^>]*disabled[^>]*>Confirm/);
+    expect(good).toContain('value="850"');
+    const bad = await drawn({ change: asking() }, undefined, (d) => d.typeTarget('1,250.00'));
+    expect(button(bad, c.confirm)).toMatch(/disabled/);
+    expect(textOf(bad)).toContain(c.targetUnread('CAD', '1250 or 1249.99'));
+    expect(bad).toContain('aria-invalid="true"');
+    // What was typed stays there to be put right.
+    expect(bad).toContain('value="1,250.00"');
+  });
+
+  it('offers to keep the present target price of a watch, by its amount', async () => {
+    const html = await drawn({ change: askingUpdate() }, undefined, (d) => d.pickTarget('none'));
+    expect(textOf(html)).toContain(c.targetKeep('CA$900.00'));
+    expect(button(html, c.confirmKeeping('CA$900.00').replace('$', '\\$'))).not.toMatch(/disabled/);
+  });
+
+  it('takes no typing while a confirmation is open', async () => {
+    const html = await drawn({ change: asking() }, nothing, (d) => d.typeTarget('850'));
+    expect(html).toMatch(/<fieldset[^>]*disabled/);
+  });
+
+  it('says once it was done which target price the watch holds, or that it holds none', async () => {
+    const done = (price: { amountMinor: number; currency: 'CAD' } | null) => ({
+      state: 'applied' as const,
+      message: 'The watch was added.',
+      change: null,
+      applied: { watchId: 4, created: true, targetPriceStored: null, target: { price } },
+    });
+    expect(await drawn(done({ amountMinor: 85_000, currency: 'CAD' }))).toContain(
+      c.heldTarget('CA$850.00'),
+    );
+    expect(await drawn(done(null))).toContain(c.heldNoTarget);
   });
 
   it('has no Confirm, and the card’s own sentence, when it would be refused', async () => {
@@ -348,9 +411,6 @@ describe('the card on screen (requirements 11 and 12)', () => {
       expect(html).toContain(`<p class="msg warn">${note}</p>`);
     }
     expect(html).toContain(`<span class="badge warn">${c.pageGone}</span>`);
-    // Beside the target itself, and only there.
-    expect(html).toContain(`CA$800.00<p class="warn-line">${c.checkTarget}</p></dd>`);
-    expect(html.split(c.checkTarget)).toHaveLength(2);
     expect(html).toContain(`<a href="#/watch/4">${c.openWatch}</a>`);
   });
 

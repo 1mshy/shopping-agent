@@ -9,12 +9,23 @@
 // A refusal of the request answers `{ error: { code, message } }`.
 import { z } from 'zod';
 import { Id, Timestamp } from './common.ts';
-import { ListingCurrency } from './currency.ts';
+import { ListingCurrency, MinorUnitCurrency } from './currency.ts';
 import { Money } from './money.ts';
 import { DropBasisPoints } from './watch-api.ts';
 
-/** The body of a confirmation and of a dismissal: an empty object. The path names the proposal. */
+/** The body of a dismissal: an empty object. The path names the proposal. */
 export const DecideProposalBody = z.strictObject({});
+
+/**
+ * The body of a confirmation. `targetPrice` is the person's answer, and is there exactly when the
+ * card asks for one (`asks`): the amount they typed, in the currency asked in, or null for the
+ * card's other choice (no target price on a new watch, the present one kept on a change). Asked and
+ * not answered, answered and not asked, or in another currency, is a 400 that does nothing.
+ */
+export const ConfirmProposalBody = z.strictObject({
+  targetPrice: Money.extend({ amountMinor: z.int().positive() }).nullable().optional(),
+});
+export type ConfirmProposalBody = z.infer<typeof ConfirmProposalBody>;
 
 /** The states of a stored proposal. Only `pending` can be confirmed or dismissed. */
 export const CHAT_PROPOSAL_STATES = [
@@ -35,11 +46,17 @@ const said = {
   /**
    * Set once applied (null too when the record of it is no longer readable). `created`: this
    * proposal made the watch; false for an update, and for a listing already watched.
-   * `targetPriceStored`: whether the watch held its target price once this was done, stored by it
-   * or there already; null when it set none.
+   * `targetPriceStored`: whether the watch held the target price the person gave once this was
+   * done, stored by it or there already; null when they gave none. `target`: the target price the
+   * watch held once this was done, null in it for none; null itself when that was not recorded.
    */
   applied: z
-    .strictObject({ watchId: Id, created: z.boolean(), targetPriceStored: z.boolean().nullable() })
+    .strictObject({
+      watchId: Id,
+      created: z.boolean(),
+      targetPriceStored: z.boolean().nullable(),
+      target: z.strictObject({ price: Money.nullable() }).nullable(),
+    })
     .nullable(),
   /** Why it was refused, with nothing written; null unless `refused`. */
   refusalCode: z.string().nullable(),
@@ -63,6 +80,15 @@ const Held = z.strictObject({
   dropBasisPoints: DropBasisPoints.nullable(),
   restock: z.boolean(),
 });
+
+/**
+ * Set exactly while a confirmation would apply and needs the person's answer about a target price:
+ * the currency an amount is asked in, and what else the watch would hold with one. What it would hold
+ * without one is `wouldStore`. No amount is ever suggested.
+ */
+const Asks = z
+  .strictObject({ currency: MinorUnitCurrency, holds: Held.omit({ targetPrice: true }) })
+  .nullable();
 
 const CardListing = z.strictObject({
   listingId: Id,
@@ -96,19 +122,22 @@ export const ChatProposalCard = z.strictObject({
   stale: z.boolean(),
   /**
    * What was suggested and what would be stored, beside the rows as they are now; null when the
-   * proposal is no longer readable. `wouldStore` is set exactly while a confirmation would apply.
+   * proposal is no longer readable. `wouldStore` is set exactly while a confirmation would apply;
+   * where the card asks for a target price, it is what the other choice would leave.
    */
   change: z
     .discriminatedUnion('kind', [
       z.strictObject({
         kind: z.literal('create_watch'),
-        /** The target price suggested, null for none; stored only when `wouldStore` has it. */
-        targetPrice: Money.nullable(),
+        /** Whether a target price was suggested: the person is asked for the amount (`asks`). */
+        targetPrice: z.enum(['none', 'ask']),
         /**
          * What the watch would hold once this is confirmed now: a watch that already follows the
          * listing at its address stays as it is. Null when it is not pending or would be refused.
          */
         wouldStore: Held.nullable(),
+        /** Null too for a listing already watched, whose watch keeps its own target. */
+        asks: Asks,
         /** Null when it is no longer a listing of this person's searches or watches. */
         listing: CardListing.nullable(),
         /**
@@ -133,17 +162,15 @@ export const ChatProposalCard = z.strictObject({
         suggested: z.strictObject({
           /** True to pause, false to resume, null to leave it. */
           paused: z.boolean().nullable(),
-          targetPrice: z.discriminatedUnion('change', [
-            z.strictObject({ change: z.literal('keep') }),
-            z.strictObject({ change: z.literal('clear') }),
-            z.strictObject({ change: z.literal('set'), price: Money }),
-          ]),
+          /** `ask`: another target price, whose amount the person is asked for (`asks`). */
+          targetPrice: z.enum(['keep', 'ask', 'clear']),
         }),
         /**
          * What the watch would hold once this is confirmed now. Null when it is not pending or
          * would be refused.
          */
         wouldStore: Held.nullable(),
+        asks: Asks,
         /** What the watch held when this was proposed. */
         before: Held,
         /** The watch now; null when there is none. */
