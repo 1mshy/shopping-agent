@@ -24,7 +24,16 @@ const of = <T extends { readonly phase: Phase }>(items: readonly T[], phase: Pha
 const firstOf = (...broken: readonly (string | false | null)[]): string | null =>
   broken.find((b): b is string => typeof b === 'string') ?? null;
 
-const GATE_ARMS: ReadonlySet<ArmName> = new Set(['refused', 'refused_after_searches', 'hang']);
+const GATE_ARMS: ReadonlySet<ArmName> = new Set([
+  'refused',
+  'refused_after_searches',
+  'hang',
+  'error_503',
+]);
+const PHASES: readonly Phase[] = ['before', 'outage', 'recovered'];
+/** The health slot of its phase that a notice came at: the runs begun by then. */
+const slotOf = (r: ArmRecord, n: ArmRecord['notices'][number]) =>
+  of(r.health, n.phase).filter((h) => h.startedAt <= n.at).length;
 
 /** The checks of one outage arm, against the control arm of the same run. */
 export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
@@ -45,9 +54,6 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
     deliveries: r.deliveries.filter((d) => d.of !== 'system').map((d) => d.acceptedAt),
   });
   const [myTimes, theirTimes] = [timesOf(arm), timesOf(control)];
-  /** The health slot of its phase that a notice came at: the runs begun by then. */
-  const slotOf = (n: ArmRecord['notices'][number]) =>
-    of(arm.health, n.phase).filter((h) => h.startedAt <= n.at).length;
   const drops = of(arm.alerts, 'outage').filter(
     (a) => a.kind === 'price_drop' && a.url === DROPPING_URL,
   );
@@ -182,7 +188,7 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
         // One from before the outage counts too: nothing was down then.
         const mine = arm.notices.filter((n) => n.endpoint === id && n.phase !== 'recovered');
         const words = mine.map((n) => n.word);
-        const slot = mine[0] === undefined ? 0 : slotOf(mine[0]);
+        const slot = mine[0] === undefined ? 0 : slotOf(arm, mine[0]);
         return {
           where: `endpoint ${id}`,
           broke: firstOf(
@@ -200,7 +206,7 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
       arm.endpoints.map((id) => {
         const mine = of(arm.notices, 'recovered').filter((n) => n.endpoint === id);
         const words = mine.map((n) => n.word);
-        const slot = mine[0] === undefined ? 0 : slotOf(mine[0]);
+        const slot = mine[0] === undefined ? 0 : slotOf(arm, mine[0]);
         return {
           where: `endpoint ${id}`,
           broke: firstOf(
@@ -242,39 +248,58 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
 }
 
 /**
- * Only a server that can be reached sees who asks: the control's, and a silent one. The 503 arm's
- * could too, and is left out: nothing of that arm is part of the gate.
+ * What the server's jobs ask the model for (S§5.7 "The health probe"): its record, which is free, and
+ * one small call at most for an endpoint at a health slot, only once that endpoint is notified as
+ * down. None with the model up, and none to a server that does not answer. Every arm is read; a
+ * closed port hears nothing, and a probe sent to one is still in the run rows.
  */
 export function requestCheck(arms: readonly ArmRecord[]): Check {
-  const seen = arms
-    .filter((a) => a.plan.arm === 'control' || GATE_ARMS.has(a.plan.arm))
-    .filter((a) => a.plan.down !== 'closed')
-    .flatMap((a) => a.modelRequests.map((r) => ({ ...r, arm: a.plan.arm })))
-    .filter((r) => r.phase === 'jobs');
-  return check(
-    'jobs_ask_the_model_for_nothing_but_its_record',
-    "kinds of request from the server's jobs, at a server that can hear them",
-    seen.map((r) => ({
-      where: r.arm,
-      broke: r.request.startsWith('GET /v1/models/') ? null : `${r.request} (${r.count} times)`,
-    })),
+  const kinds = arms.flatMap((a) =>
+    a.modelRequests
+      .filter((r) => r.phase === 'jobs')
+      .map((r) => ({
+        where: a.plan.arm,
+        broke:
+          r.request.startsWith('GET /v1/models/') || r.request === 'POST /v1/messages'
+            ? null
+            : `${r.request} (${r.count} times)`,
+      })),
   );
-}
-
-/** The 503 arm, reported beside the gate and never part of it. */
-export interface Beside503 {
-  readonly notices: readonly string[];
-  /** "Is back" notices sent while the server still answered every call with 503. */
-  readonly falseBacks: number;
-  readonly downs: number;
-}
-export function beside503(arm: ArmRecord): Beside503 {
-  const during = of(arm.notices, 'outage');
-  return {
-    notices: arm.notices.map((n) => `${n.at} endpoint ${n.endpoint} ${n.word} (${n.phase})`),
-    falseBacks: during.filter((n) => n.word === 'up').length,
-    downs: during.filter((n) => n.word === 'down').length,
-  };
+  const calls = arms.flatMap((a) =>
+    a.jobCalls
+      .filter((c) => c.heard > 0 || c.probed.length > 0)
+      .map((c) => {
+        /** The word an endpoint was last told by before this slot. */
+        const wordAt = (endpoint: number) =>
+          a.notices
+            .filter((n) => n.endpoint === endpoint)
+            .filter((n) =>
+              n.phase === c.phase
+                ? slotOf(a, n) < c.slot
+                : PHASES.indexOf(n.phase) < PHASES.indexOf(c.phase),
+            )
+            .at(-1)?.word;
+        const early = c.probed.find((id) => wordAt(id) !== 'down');
+        return {
+          where: `${a.plan.arm}, ${c.phase} slot ${c.slot}`,
+          broke: firstOf(
+            a.plan.arm === 'control' && 'a model call with the model up',
+            a.plan.down === 'hang' &&
+              c.phase === 'outage' &&
+              'a model call to a server that does not answer',
+            c.heard !== c.probed.length &&
+              `${c.heard} model calls heard, and ${c.probed.length} probes recorded`,
+            new Set(c.probed).size !== c.probed.length && 'an endpoint probed twice',
+            early !== undefined && `endpoint ${early} probed, and not notified as down`,
+          ),
+        };
+      }),
+  );
+  return check(
+    'jobs_ask_the_model_only_for_its_record_and_a_probe_after_a_down',
+    "kinds of request from the server's jobs, and slots with a model call of theirs",
+    [...kinds, ...calls],
+  );
 }
 
 export interface OutageReport {
@@ -283,13 +308,11 @@ export interface OutageReport {
   /** Which arms there are: all of the gate's, or the one that is waited out in real time. */
   readonly ran: Check;
   readonly realTime: boolean;
-  readonly beside: Beside503 | null;
 }
 
 export function judgeOutage(records: readonly ArmRecord[]): OutageReport {
   const control = records.find((r) => r.plan.arm === 'control');
   if (control === undefined) throw new Error('the outage drill has no control arm');
-  const broken = records.find((r) => r.plan.arm === 'error_503');
   const realTime = records.every((r) => r.clock.mode === 'real');
   const ran = new Set(records.map((r) => r.plan.arm).filter((a) => GATE_ARMS.has(a)));
   const needs = realTime ? 1 : GATE_ARMS.size;
@@ -306,7 +329,6 @@ export function judgeOutage(records: readonly ArmRecord[]): OutageReport {
       .filter((r) => GATE_ARMS.has(r.plan.arm))
       .map((r) => ({ arm: r.plan.arm, checks: armChecks(control, r) })),
     requests: requestCheck(records),
-    beside: broken === undefined ? null : beside503(broken),
   };
 }
 
@@ -319,7 +341,7 @@ export function outageText(records: readonly ArmRecord[], r: OutageReport): stri
       ? `the machine's clock plus a constant ${a.clock.offsetMsAtDown} ms from the outage on`
       : `the machine's clock plus an offset moved from ${a.clock.offsetMsAtDown} to ${a.clock.offsetMsAtEnd} ms during the outage`;
   const title = r.realTime
-    ? `Beside gate 2, the model outage drill in real time, one arm of three (${r.arms.map((a) => a.arm).join(', ')})`
+    ? `Beside gate 2, the model outage drill in real time, one arm of four (${r.arms.map((a) => a.arm).join(', ')})`
     : 'Gate 2, the model outage drill';
   return [
     `${title}: ${verdictText(outageVerdict(r))}`,
@@ -337,12 +359,5 @@ export function outageText(records: readonly ArmRecord[], r: OutageReport): stri
     ...r.arms.flatMap((a) => [`Checks, ${a.arm}`, ...checkLines(a.checks)]),
     'Checks, who asks the model',
     ...checkLines([r.requests]),
-    ...(r.beside === null
-      ? []
-      : [
-          'Beside the gate, never its result: a server that is reached and answers 503',
-          `  ${r.beside.downs} "is down" and ${r.beside.falseBacks} "is back" notices while every call was answered 503`,
-          ...r.beside.notices.map((n) => `  ${n}`),
-        ]),
   ].join('\n');
 }

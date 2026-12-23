@@ -15,7 +15,7 @@ broken. A gate with a check that is not measured is not measured.
 ```bash
 node evals/gates/run.ts corpus
 node evals/gates/run.ts outage               # about nine minutes
-node evals/gates/run.ts outage --real-time   # about 95 minutes; the machine must stay awake
+node evals/gates/run.ts outage --real-time   # about 80 minutes; the machine must stay awake
 ```
 
 `--run <id>` names the run (an id is used once), and `--allow-dirty` lets a changed tree run; the
@@ -67,7 +67,7 @@ health slots pass, and it comes back for two more.
 | `refused` | port closed; the health job finds it | 4, before slot 5 |
 | `refused_after_searches` | port closed; the searches open the breakers first | 4, before slot 1 |
 | `hang` | accepts and never answers | 2, before slot 5 |
-| `error_503` | answers 503; **beside the gate** | 4 before slot 1, 4 before slot 5 |
+| `error_503` | answers every request with 503 | 4 before slot 1, 4 before slot 5 |
 
 What it shows: a search during the outage ends ranked, with prices, inside its deadline; both its
 model steps are recorded as lost; the row only a model could decide reads "Unconfirmed: the rules
@@ -78,8 +78,15 @@ the first slot after it. That first slot is the second where the health job find
 itself (one run that cannot reach an endpoint is not evidence yet), and the first where searches
 opened the breakers before it.
 
-The gate needs its three outage arms: with one missing it is not measured. `--real-time` runs one of
-them, so its report is titled "Beside gate 2 ... one arm of three" and is never the gate's.
+The server's jobs ask the model for its free record, and for one small call an endpoint and slot once
+that endpoint is notified as down (the health probe, S§5.7), which is what says "is back". So
+`jobs_ask_the_model_only_for_its_record_and_a_probe_after_a_down` fails on any such call in the control
+arm or during `hang`, on one before the "down" or after the "back", on a second for an endpoint at one
+slot, and on one that no run row holds. In `error_503` the probes fail at every slot, and the arm shows
+that none of them brings a "back" before the server answers again.
+
+The gate needs its four outage arms: with one missing it is not measured. `--real-time` runs one of
+them, so its report is titled "Beside gate 2 ... one arm of four" and is never the gate's.
 
 What it does not show:
 
@@ -89,11 +96,11 @@ What it does not show:
   is told to read it again, as after a laptop's sleep. The record states it. A minute the drill jumps
   over is one no job ran in, so every arm steps through the minute after each read, where the outbox
   sends an alert, whether or not it searches there. `--real-time` waits
-  instead (control and `refused`, five slots and two of recovery), after a jumped baseline.
+  instead (control and `refused`, five slots and one of recovery), after a jumped baseline.
 - **One notice per outage.** "Fires once" is read per endpoint: with a planner and a judge on one
   server, one outage gives two notices. The record holds both numbers.
-- **Who asked a closed port.** `jobs_ask_the_model_for_nothing_but_its_record` can only be read
-  where a server hears the requests: the control and `hang` arms. A request a job makes
+- **Who asked a closed port.** It hears nothing. A probe sent to one would still be in the run rows,
+  which the check reads too; a request of any other kind would not be seen. A request a job makes
   while a search runs is recorded as the search's, so the check covers the time between searches.
 - **Delivery to a device.** Only the in-app channel is configured.
 - **A row already judged.** A model's verdict is cached, so a product searched before an outage can
@@ -237,5 +244,4 @@ shape; no refusal has been recorded.
 - A cache read taken from the endpoint probe. A search makes no multi-turn call and asks for no
   caching, so a cache read is shown on the chat's repeated prefix or not at all.
 - A scripted refusal reported as a live one.
-- The 503 arm, either way. No check of the gate reads anything of it.
 - Any clause with n = 0.

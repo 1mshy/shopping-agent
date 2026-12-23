@@ -11,7 +11,6 @@ import {
 } from '../lib/outage.ts';
 import {
   armChecks,
-  beside503,
   judgeOutage,
   outageText,
   outageVerdict,
@@ -175,11 +174,11 @@ describe('the outage checks', () => {
   });
 
   it('do not pass with an arm of the outage missing', () => {
-    for (const missing of ['refused', 'refused_after_searches', 'hang']) {
+    for (const missing of ['refused', 'refused_after_searches', 'hang', 'error_503']) {
       const records = [control, ...outageArms().filter((a) => a.plan.arm !== missing)];
       const report = judgeOutage(records);
       expect(outageVerdict(report)).toBe('not_measured');
-      expect(outageText(records, report)).toContain('every_outage_arm_ran: not measured (n = 2 ');
+      expect(outageText(records, report)).toContain('every_outage_arm_ran: not measured (n = 3 ');
     }
     // One arm twice is still one.
     const twice = judgeOutage([control, refused, refused, refused]);
@@ -192,7 +191,7 @@ describe('the outage checks', () => {
     const report = judgeOutage(records);
     expect(outageVerdict(report)).toBe('pass');
     expect(outageText(records, report)).toMatch(
-      /^Beside gate 2, the model outage drill in real time, one arm of three \(refused\): pass/,
+      /^Beside gate 2, the model outage drill in real time, one arm of four \(refused\): pass/,
     );
     const whole = [control, ...outageArms()];
     expect(outageText(whole, judgeOutage(whole))).toMatch(/^Gate 2, the model outage drill: pass/);
@@ -287,30 +286,68 @@ describe('the outage checks', () => {
     expect(() => judgeOutage([refused])).toThrow('no control arm');
   });
 
-  it('count what the jobs ask only where a server can hear it', () => {
-    expect(verdictOf(requestCheck([refused]))).toBe('not_measured');
-    const asked = { phase: 'jobs', mode: 'up', request: 'POST /v1/messages', count: 1 } as const;
-    expect(verdictOf(requestCheck([control]))).toBe('pass');
-    expect(verdictOf(requestCheck([{ ...control, modelRequests: [asked] }]))).toBe('fail');
+  describe('of what the jobs ask the model', () => {
+    type Call = ArmRecord['jobCalls'][number];
+    const at = (phase: Call['phase'], slot: number, heard: number, probed: number[]): Call => ({
+      phase,
+      slot,
+      heard,
+      probed,
+    });
+    const hang: ArmRecord = { ...refused, plan: PLANS.hang };
+    const broken: ArmRecord = { ...refused, plan: PLANS.error_503 };
+    const verdict = (r: ArmRecord, ...jobCalls: Call[]) =>
+      verdictOf(requestCheck([{ ...r, jobCalls }]));
+
+    it('take its record, and a probe an endpoint and slot after a down', () => {
+      expect(verdictOf(requestCheck([control]))).toBe('pass');
+      expect(verdictOf(requestCheck([refused]))).toBe('pass');
+      // Both endpoints were told down at slot 2 of the outage.
+      const all = [3, 4, 5, 6, 7, 8].map((slot) => at('outage', slot, 2, [1, 2]));
+      expect(verdict(broken, ...all, at('recovered', 1, 2, [2, 1]))).toBe('pass');
+      expect(verdict(broken, at('outage', 5, 1, [2]))).toBe('pass');
+      const quiet = { ...control, modelRequests: [] };
+      expect(verdictOf(requestCheck([quiet]))).toBe('not_measured');
+    });
+
+    it.each<[string, ArmRecord, Call]>([
+      ['a call in the control arm', control, at('outage', 3, 1, [1])],
+      ['a call during a hang', hang, at('outage', 5, 2, [1, 2])],
+      ['a probe at the slot that found the outage', broken, at('outage', 2, 1, [1])],
+      ['a probe before the outage', broken, at('before', 0, 1, [1])],
+      ['a probe after the "back"', refused, at('recovered', 2, 1, [1])],
+      ['two probes of one endpoint', broken, at('outage', 4, 2, [1, 1])],
+      ['a call that is no recorded probe', broken, at('outage', 4, 3, [1, 2])],
+      ['a probe that was recorded and never heard', broken, at('outage', 4, 1, [1, 2])],
+    ])('fail on %s', (_what, arm, call) => {
+      expect(verdict(arm, call)).toBe('fail');
+      // Whichever arm it is in, the gate fails with it.
+      const arms = outageArms().map((r) =>
+        r.plan.arm === arm.plan.arm ? { ...arm, jobCalls: [call] } : r,
+      );
+      const base = arm.plan.arm === 'control' ? { ...control, jobCalls: [call] } : control;
+      expect(judgeOutage([base, ...arms]).requests.violations).not.toEqual([]);
+    });
+
+    it('fail on a request of any other kind', () => {
+      const other = { phase: 'jobs', mode: 'up', request: 'POST /v1/other', count: 1 } as const;
+      expect(verdictOf(requestCheck([{ ...control, modelRequests: [other] }]))).toBe('fail');
+    });
   });
 
-  it('report the 503 arm beside the gate: its false "is back" changes no verdict', () => {
-    const [first] = refused.notices;
-    if (first === undefined) throw new Error('a notice');
-    const broken: ArmRecord = {
-      ...refused,
-      plan: PLANS.error_503,
-      notices: [first, { ...first, word: 'up' }, first],
-    };
-    expect(beside503(broken)).toMatchObject({ downs: 2, falseBacks: 1 });
-    // Not even what its jobs asked for is a check of the gate.
-    const asked = { phase: 'jobs', mode: 'error_503', request: 'POST /v1/messages', count: 1 };
-    const arms = outageArms();
-    const records = [control, ...arms, { ...broken, modelRequests: [asked] } as ArmRecord];
-    const report = judgeOutage(records);
-    expect(report.arms.map((a) => a.arm)).toEqual(arms.map((a) => a.plan.arm));
-    expect(outageVerdict(report)).toBe('pass');
-    expect(outageText(records, report)).toContain('2 "is down" and 1 "is back" notices');
+  it('hold the 503 arm to one down, no "back" while every call fails, and one after', () => {
+    const [first, second, ...back] = refused.notices;
+    if (first === undefined || second === undefined) throw new Error('two notices');
+    const verdict = (notices: ArmRecord['notices']) =>
+      outageVerdict(
+        judgeOutage([
+          control,
+          ...outageArms().map((r) => (r.plan.arm === 'error_503' ? { ...r, notices } : r)),
+        ]),
+      );
+    expect(verdict(refused.notices)).toBe('pass');
+    expect(verdict([first, second, { ...first, word: 'up' }, first, ...back])).toBe('fail');
+    expect(verdict([first, second])).toBe('fail');
   });
 });
 
@@ -347,7 +384,7 @@ describe('the drill clock', () => {
 });
 
 describe('the drill itself, short', () => {
-  it('finds a refused outage through the real server, and the control finds none', async () => {
+  it('finds a refused outage and a 503 through the real server, and the control finds none', async () => {
     // Five slots: the second read of the lower price, which alerts, comes within the outage.
     const short = (plan: ArmPlan, beforeSlot: number) => ({
       ...plan,
@@ -357,14 +394,22 @@ describe('the drill itself, short', () => {
     });
     // The control searches as the alert waits for the outbox's next minute, and the other arm does
     // not: the clock must reach that minute in both, or the drill itself makes the alert late.
-    const plans = [short(PLANS.control, 5), short(PLANS.refused, 2)];
+    // The 503's three searches open the breakers before slot 1, and the probes run from slot 2.
+    const broken = { ...short(PLANS.error_503, 1), searches: [{ beforeSlot: 1, count: 3 }] };
+    const plans = [short(PLANS.control, 5), short(PLANS.refused, 2), broken];
     const startAt = drillStart();
     const records = await Promise.all(plans.map((p) => runArm(p, { startAt })));
     const report = judgeOutage(records);
-    // One arm of the three: every check of it passes, and only the arms left out are missing.
+    // Two arms of the four: every check of them passes, and only the arms left out are missing.
     const text = outageText(records, report);
     expect(failing(report.arms.flatMap((a) => a.checks)), text).toEqual([]);
     expect([verdictOf(report.requests), outageVerdict(report)]).toEqual(['pass', 'not_measured']);
-    expect(records.map((r) => r.notices.length)).toEqual([0, 4]);
+    expect(records.map((r) => r.notices.length)).toEqual([0, 4, 4]);
+    // None with the model up; one an endpoint after the closed port opens again; in the 503 one an
+    // endpoint at every slot after the "down", none of which worked, and the one that did.
+    const probes = records.map((r) =>
+      r.jobCalls.map((c) => [c.heard, c.probed.length]).filter(([n]) => n !== 0),
+    );
+    expect(probes).toEqual([[], [[2, 2]], Array.from({ length: 5 }, () => [2, 2])]);
   }, 240_000);
 });

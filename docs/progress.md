@@ -18,6 +18,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-23 · "Is back" is said when a model call worked: the health probe (P2-H4, PR 115)
+
+- **Why:** the model-health job said "is back" whenever a run found nothing against an endpoint, so a server that answered 503 to everything gave down, back, down, back.
+- **What changed (S§5.7; the orchestrator's ruling, open to the owner):** an endpoint notified as down is back once a model call to it has worked, a person's or the job's own probe: one call of at most 16 output tokens, sent only after a "down" and when the free request was answered, at most 96 an endpoint in 24 hours. New run type `health_probe`; no migration.
+- **Deviation from the spec as it stood:** the job "sends no model call" and was a "deterministic probe". Finding "down" still is both; only "back" may take a call. S§2.4 holds: no sweep, alert or delivery waits for the job or reads its result.
+- **Measured on models of the rules** (one outage, 261,333 sequences of four slots): false "back" 41,580 before, 0 now; "back" missing though a run could see it 66 before, 66 now. The real job equals the rule on 29,907 sequences.
+- **The outage drill (gate 2)** now holds the 503 arm too, and what the jobs ask the model for.
+- **Known limits, in the spec:** a model slower than 30 s for a small call waits for a person's; an endpoint that answers the probe and fails real calls is said to be back and down again; failed probes are booked at their full reservation.
+- **Open:** one notice for one outage instead of one an endpoint (the next unit). No real provider has been probed by the job.
+
 ### 2026-12-22 · Four exit gates drilled on main, two of them live (P2-G1 part two, PR 111, merged `cfefe49`; the runs on `d8f0d8e`)
 
 - **What was built (`evals/gates`, no product change):** the live drills `adapter` and `cancel` and the scripted `refusal`, with a spend cap of USD 0.50 a run id in code, a record of every request as sent, and a report that names the address asked. A first review found that the cancel drill passed while the product went on calling the model after a cancel; the round made any request after a cancel a failure, set a least count for each cell of the plan, compared times in the outage drill and made a failing or pending corpus area fail. A second review on the head that merged: safe to merge with follow-ups.

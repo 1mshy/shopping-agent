@@ -80,7 +80,7 @@ export const PLANS: Readonly<Record<ArmName, ArmPlan>> = {
     searches: [{ beforeSlot: 5, count: 2 }],
     noticeAtSlot: 2,
   },
-  /** Beside the gate: a server that is reached and answers 503 (README.md). */
+  /** A server that is reached and answers 503: only the health job's probes can find it back. */
   error_503: {
     arm: 'error_503',
     down: 'error_503',
@@ -152,6 +152,15 @@ export interface ArmRecord {
     readonly request: string;
     readonly count: number;
   }[];
+  /** The model calls of the server's jobs, health slot by slot; slot 0 is all the time before. */
+  readonly jobCalls: readonly {
+    readonly phase: Phase;
+    readonly slot: number;
+    /** Calls that reached the scripted server. */
+    readonly heard: number;
+    /** The endpoints whose probe was recorded, one entry a probe. */
+    readonly probed: readonly number[];
+  }[];
 }
 
 /** The two pages a search finds: the product itself, and one the rules leave undecided. */
@@ -221,6 +230,15 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       log(`${plan.arm}: search ${when}: ${shot.status} in ${shot.wallMs} ms`);
     };
 
+    const jobCalls: ArmRecord['jobCalls'][number][] = [];
+    let [heard, probed] = [0, 0];
+    const noteJobCalls = (phase: Phase, slot: number) => {
+      const calls = model.requests.filter((r) => r.phase === 'jobs' && r.method === 'POST').length;
+      const probes = world.probes();
+      jobCalls.push({ phase, slot, heard: calls - heard, probed: probes.slice(probed) });
+      [heard, probed] = [calls, probes.length];
+    };
+
     world.start();
     // The jobs a first start runs end before the clock moves, or a jump would be past their deadlines.
     await world.quiet();
@@ -235,6 +253,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
     // A little later each time, so that a listing read every 30 minutes is due by the same step.
     const late = (k: number) => k * 10_000;
     await reach(slot(1) - 3 * MINUTE);
+    noteJobCalls('before', 0);
     await model.set(plan.down);
     const drop = shops.pages.get(DROPPING_URL);
     if (drop !== undefined) drop.price = '90.00';
@@ -259,6 +278,8 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       await reach((Math.floor(before / MINUTE) + 1) * MINUTE);
       await reach(slot(k) + 1_000 + late(k));
       await reach(slot(k) + 2 * MINUTE + late(k));
+      if (k <= plan.slots) noteJobCalls('outage', k);
+      else noteJobCalls('recovered', k - plan.slots);
     }
     await search('recovered', 'after the last slot');
 
@@ -327,6 +348,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       failedJobRuns: jobRuns.filter((r) => r.status !== 'completed'),
       errors: world.errors,
       modelRequests: [...seen.values()],
+      jobCalls,
     };
   } finally {
     for (const o of open.reverse()) await o.close();

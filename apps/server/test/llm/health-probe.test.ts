@@ -172,6 +172,18 @@ describe('when a probe is sent', () => {
     }
   }
 
+  it('not once the run’s signal has fired', async () => {
+    await downEndpoint();
+    const stop = new AbortController();
+    r.route = (q) => {
+      stop.abort();
+      return endpoints()(q);
+    };
+    await job().handler(context({ signal: stop.signal }));
+    expect(r.fetch.seen.map((s) => s.method)).toEqual(['GET']);
+    expect([probeRuns(), words()]).toEqual([[], ['down']]);
+  });
+
   it('ends with the run’s signal, and says nothing after it', async () => {
     await downEndpoint();
     r.route = calls(() => ({ hang: true }));
@@ -271,12 +283,12 @@ describe('a probe that gets no reply', () => {
         },
         longPrompt: null,
       });
-    const set = (nanos: number) =>
+    const set = (nanos: number, incomplete = false) =>
       r.db.orm
         .update(T)
         .set({
           ...price(nanos),
-          recordMeta: { ...meta, prices: { incomplete: false, note: null } },
+          recordMeta: { ...meta, prices: { incomplete, note: null } },
         })
         .where(eq(T.id, id))
         .run();
@@ -290,9 +302,15 @@ describe('a probe that gets no reply', () => {
       ['completed', ['spend'], 0],
     ]);
     expect([words(), breakerColumns(id)]).toEqual([['down'], before]);
-    set(1e9);
+    // Prices a person has yet to confirm price nothing: the probe goes out, and fails.
+    set(100_000 * 1e9, true);
+    r.route = calls(error(503));
     await health.handler(context());
-    expect([posts().length, words()]).toEqual([1, ['down', 'up']]);
+    expect([posts().length, words()]).toEqual([1, ['down']]);
+    set(1e9);
+    r.route = endpoints();
+    await health.handler(context());
+    expect([posts().length, words()]).toEqual([2, ['down', 'up']]);
   });
 
   it('is not sent when it cannot be recorded', async () => {
@@ -335,6 +353,8 @@ describe('its record', () => {
       expect(posts()).toHaveLength(1);
       expect(sent?.body).not.toHaveProperty('tools');
       expect(sent?.body.max_tokens ?? sent?.body.max_completion_tokens).toBe(16);
+      // Effort off, as the recorded model takes it.
+      if (wire === 'anthropic_messages') expect(sent?.body.thinking).toEqual({ type: 'disabled' });
       const text = JSON.stringify([sent?.body.system, sent?.body.messages]);
       expect(text).toContain(HEALTH_PROBE_PROMPT.system);
       expect(text).toContain(HEALTH_PROBE_PROMPT.user);

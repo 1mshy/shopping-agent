@@ -367,6 +367,17 @@ export async function openWorld(options: WorldOptions) {
           acceptedAt: d.acceptedAt,
         }));
     },
+    /** The health job's probes as their run rows tell them, in order: whose endpoint each was. */
+    probes: (): number[] =>
+      db.orm
+        .select()
+        .from(schema.run)
+        .all()
+        .filter((r) => r.type === 'health_probe')
+        .sort((a, b) => a.id - b.id)
+        .map((r) =>
+          Number.parseInt((r.detail as { endpoint?: string } | null)?.endpoint ?? '', 10),
+        ),
     listingUrls,
     channels: (): string[] =>
       db.orm

@@ -196,9 +196,8 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
         // Nothing found against an endpoint notified as down is not yet a recovery.
         const isDown = reason !== null || (last.down && !worked);
         if (isDown) down.push(row.id);
-        // Not down: the next outage starts afresh. And a call that worked before an outage was found
-        // is no sign of its end.
-        if (!isDown || (!last.down && failures < BREAKER_FAILURES)) sawFailed.delete(id);
+        // Each outage starts afresh: a call that worked before it was found is no sign of its end.
+        if (!last.down && failures < BREAKER_FAILURES) sawFailed.delete(id);
         if (isDown === last.down) continue;
         const name = [...(row.name ?? `endpoint ${row.id}`).replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')]
           .slice(0, 100)
