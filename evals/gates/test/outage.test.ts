@@ -51,6 +51,11 @@ describe('the outage checks', () => {
       'a judge that is not lost',
       search({ modelSteps: [{ step: 'interpret', ended: 'failed' }] }),
     ],
+    [
+      'both_model_steps_were_lost: fail',
+      'an interpret step that is not lost',
+      search({ modelSteps: [{ step: 'judge', ended: 'failed' }] }),
+    ],
     ['both_model_steps_were_lost: fail', 'not rules only', search({ rulesOnly: false })],
     [
       'both_model_steps_were_lost: fail',
@@ -67,6 +72,19 @@ describe('the outage checks', () => {
       'the_model_decides_that_row_while_it_answers: fail',
       'a model that is not back',
       { searches: [lostSearch('a'), { ...lostSearch('after'), phase: 'recovered' }] },
+    ],
+    [
+      'the_model_decides_that_row_while_it_answers: fail',
+      'a step lost after the recovery',
+      {
+        searches: [
+          lostSearch('a'),
+          {
+            ...judgedSearch('after', 'recovered'),
+            modelSteps: [{ step: 'interpret', ended: 'failed' }],
+          },
+        ],
+      },
     ],
     [
       'watches_are_as_with_the_model_up: fail',
