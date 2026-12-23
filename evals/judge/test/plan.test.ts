@@ -23,39 +23,19 @@ describe('the order of a batch', () => {
   it('is the one the search gives, in every part that has one', async () => {
     const same: Select = async (_, rows) => rows.map((r) => r.id);
     const turned: Select = async (_, rows) => rows.map((r) => r.id).reverse();
-    const opened = B.filter((r) => r.part !== 'rules_exact');
-    const plan = await planBatches(frozen, opened, same);
-    const back = await planBatches(frozen, opened, turned);
+    const plan = await planBatches(frozen, B, same);
+    const back = await planBatches(frozen, B, turned);
     expect(back.map((p) => p.key)).toEqual(plan.map((p) => p.key));
     for (const [i, p] of plan.entries()) {
       expect(back[i]?.rows, p.key).toEqual([...p.rows].reverse());
     }
   });
 
-  it.each([
-    ['before the first opened row', ['u', 'v', 'o', 'p'], ['u', 'v', 'r', 's', 'o', 'p']],
-    ['wherever the search puts that one', ['o', 'u', 'p', 'v'], ['r', 's', 'o', 'u', 'p', 'v']],
-  ])('puts the rows no search sends %s', async (_, sent, want) => {
-    const rows = [
-      b('r', 'rules_exact'),
-      b('o', 'opened'),
-      b('u', 'unknown'),
-      b('s', 'rules_exact'),
-      b('p', 'opened'),
-      b('v', 'unknown'),
-    ];
-    expect(await order(rows, async () => sent)).toEqual(want);
-  });
-
-  it('puts them last where no row is opened, and alone where none is sent', async () => {
-    const rows = [b('r', 'rules_exact'), b('u', 'unknown')];
-    expect(await order(rows, async () => ['u'])).toEqual(['u', 'r']);
-    expect(await order(rows.slice(0, 1), async () => [])).toEqual(['r']);
-  });
-
-  it('refuses a row the search would not send', async () => {
-    const rows = [b('u', 'unknown'), b('o', 'opened')];
-    await expect(order(rows, async () => ['u'])).rejects.toThrow('o: no search sends it');
+  it('refuses a row the search would not send, of whatever kind', async () => {
+    const rows = [b('u', 'unknown'), b('o', 'opened'), b('r', 'rules_exact')];
+    expect(await order(rows, async () => ['r', 'u', 'o'])).toEqual(['r', 'u', 'o']);
+    await expect(order(rows, async () => ['u', 'r'])).rejects.toThrow('o: no search sends it');
+    await expect(order(rows, async () => ['u', 'o'])).rejects.toThrow('r: no search sends it');
     await expect(planBatches(frozen, [], async () => [])).rejects.toThrow('no search sends it');
   });
 });
@@ -65,15 +45,18 @@ describe('the search’s own selection', () => {
   afterAll(() => search.close());
   const row = (id: string, title: string) => ({ id, listing: listing(title) });
 
-  it('leaves out what the rules decide', async () => {
+  it('leaves out what the rules reject, and sends what they call exact by the title', async () => {
     const rows = [
       row('one', 'Acme ZX4400 V2'),
       row('two', 'Acme ZX4400 Blender'),
       row('three', 'Acme Blender'),
     ];
-    const left = rows.filter((r) => decide(ask, r.listing).relation === 'unknown');
-    expect(left.length).toBeLessThan(rows.length);
-    expect(await search.select(ask, rows)).toEqual(left.map((r) => r.id));
+    expect(rows.map((r) => decide(ask, r.listing).relation)).toEqual([
+      'other_model',
+      'exact',
+      'unknown',
+    ]);
+    expect([...(await search.select(ask, rows))].sort()).toEqual(['three', 'two']);
     expect(await search.select(ask, rows.slice(0, 1))).toEqual([]);
   });
 
@@ -92,8 +75,7 @@ describe('the search’s own selection', () => {
   it('takes the ask whose must-have is longer than a planner writes', async () => {
     const long = B.filter((r) => r.askId === 'kobra-3-max-v2-combo-de');
     const sent = await search.select((long[0] as BRow).ask, long);
-    const want = long.filter((r) => r.part !== 'rules_exact').map((r) => r.id);
-    expect([...sent].sort()).toEqual(want.sort());
+    expect([...sent].sort()).toEqual(long.map((r) => r.id).sort());
   });
 });
 
@@ -105,7 +87,6 @@ describe('the plan of the frozen rows', () => {
     expect([count('A'), count('alone'), count('B')]).toEqual([180, 180, 175]);
     expect(count('live')).toBe(frozen.liveBatches.flatMap((l) => l.pairs).length);
 
-    const ours = new Set(b.filter((r) => r.part === 'rules_exact').map((r) => r.id));
     const live = new Map(frozen.rows.map((r) => [r.id, r]));
     const search = openSelection();
     try {
@@ -118,8 +99,7 @@ describe('the plan of the frozen rows', () => {
                 (id) => live.get(id) ?? [],
               );
         expect(read, p.key).toHaveLength(p.rows.length);
-        const sent = p.rows.map((r) => r.id).filter((id) => !ours.has(id));
-        expect(await search.select(p.ask, read), p.key).toEqual(sent);
+        expect(await search.select(p.ask, read), p.key).toEqual(p.rows.map((r) => r.id));
       }
     } finally {
       await search.close();

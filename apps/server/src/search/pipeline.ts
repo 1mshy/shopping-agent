@@ -84,8 +84,6 @@ import {
   type CoverageSource,
   type FetchOutcome,
   type LostStep,
-  MATCH_RELATIONS,
-  type MatchRelation,
   type OnlyPastedReason,
   SearchIntent,
   STORE_READ_FAILURES,
@@ -120,6 +118,7 @@ import {
   typedIntent,
   webQueries,
 } from './intent.ts';
+import { dueAs, dueForJudge, type RowVerdict, withAnswers } from './judged.ts';
 import { errorName } from './log.ts';
 import { personVerdict, specOf } from './model/judge.ts';
 import { readHints, type SavedRead, saveRead, storefrontOf, updateOpenRun } from './store.ts';
@@ -128,6 +127,8 @@ import {
   type CatalogDeps,
   type DirectorySearch,
   type DirectoryStore,
+  type Judged,
+  type JudgeListing,
   type ModelSteps,
   type SearchLogRecord,
   STORE_SEARCH_LINKS,
@@ -199,24 +200,6 @@ interface PageFacts {
   };
   readonly variant: Readonly<Record<string, string>>;
 }
-
-/** A row's verdict; the matcher's `rule` while the verdict is the matcher's. */
-interface RowVerdict {
-  readonly relation: MatchRelation;
-  readonly decidedBy: 'identifier' | 'rules' | 'model' | 'person';
-  readonly rule?: string;
-}
-
-/**
- * The undecided rows that come later in the judge's list, of which it takes the first 15 (S§5.4
- * "Two readings"): an `exact` the matcher took back, then a rejection it opened. Every other one
- * comes before them, so neither takes the place of a row the strict rules leave undecided.
- */
-const JUDGED_LATER: ReadonlyMap<string | undefined, number> = new Map([
-  ['code_shorter', 1],
-  ['loosely_named', 1],
-  ['lenient_only', 2],
-]);
 
 /** A listing to read, under every source that named it (S§5.3 listing key). */
 interface Entry {
@@ -1166,7 +1149,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       (e): e is Entry & { saved: SavedRead; page: PageFacts } =>
         e.saved !== null && e.page !== null,
     );
-    const verdicts = new Map<number, RowVerdict>();
+    const byCode = new Map<number, RowVerdict>();
     for (const e of read) {
       const input = {
         asked,
@@ -1182,8 +1165,9 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       // Only here: what a lenient reading takes for the product goes to the judge (S§5.4).
       const d = decideMatch(input, { openRejections: true });
       const { relation, decidedBy, rule } = d;
-      verdicts.set(e.saved.listingId, { relation, decidedBy, rule });
+      byCode.set(e.saved.listingId, { relation, decidedBy, rule });
     }
+    let verdicts = new Map(byCode);
     // A person's verdict from the verdict cache replaces the code tier's, with or without a model
     // (P2-6c fix round 1): a read in code, so `rulesOnly` stands; such a listing is not judged.
     // One lookup that fails skips only its listing; the failures are one log record.
@@ -1210,54 +1194,62 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         error: personError,
       });
     }
+    // Rules only until a verdict the model decided (of this search, or kept from another) is taken. A
+    // row with no answer keeps the rules' verdict, an `exact` included (S§5.4).
     let rulesOnly = true;
-    const judge = models.judge;
-    // In read order within each turn (the sort is stable).
-    const turn = (e: { saved: SavedRead }) =>
-      JUDGED_LATER.get(verdicts.get(e.saved.listingId)?.rule) ?? 0;
-    const undecided = read
-      .filter((e) => verdicts.get(e.saved.listingId)?.relation === 'unknown')
-      .sort((a, b) => turn(a) - turn(b));
+    const take = (answers: readonly Judged[]) => {
+      const taken = withAnswers(verdicts, answers);
+      verdicts = taken.verdicts;
+      if (taken.byModel) rulesOnly = false;
+    };
+    // What the judge is shown is what the matcher read above, never the stored row's own title.
+    const shown = ({ saved, page }: (typeof read)[number]): JudgeListing => ({
+      listingId: saved.listingId,
+      title: page.title ?? '',
+      brand: page.identifiers.brand,
+      mpn: page.identifiers.mpn,
+      gtin: page.identifiers.gtin,
+      variant: page.variant,
+    });
+    // The verdicts already held come first, for every row that is due and though the run was cut: a
+    // row that has one needs none of the judge's places and none of the time left.
+    const { recall, judge } = models;
+    if (recall !== undefined) {
+      const open = read.filter((e) => dueAs(verdicts.get(e.saved.listingId)) !== null);
+      take(recall({ intent: planned, listings: open.map(shown) }));
+    }
+    // What the rules leave undecided, and what they call `exact` by the title alone (judged.ts).
+    const due = dueForJudge(read, ({ saved: { listingId: id } }) => ({
+      id,
+      verdict: verdicts.get(id),
+    }));
     let judged = false;
-    if (judge !== undefined && reason === null && undecided.length > 0) {
+    if (judge !== undefined && reason === null && due.rows.length > 0) {
+      let standing: readonly Judged[] = [];
       try {
         const answer = await deadline.race(
           judge({
             intent: planned,
-            listings: undecided.map((e) => ({
-              listingId: e.saved.listingId,
-              title: e.saved.title,
-              brand: e.page.identifiers.brand,
-              mpn: e.page.identifiers.mpn,
-              gtin: e.page.identifiers.gtin,
-              variant: e.page.variant,
-            })),
+            listings: due.rows.map(shown),
+            keep: due.keep,
+            onStanding: (answers) => {
+              standing = answers;
+            },
             signal: deadline.signal,
             deadline: deadline.at,
           }),
         );
-        // Null: the step is absent for this run (P2-6c), and the result stays rules only.
-        if (answer !== CUT && answer !== null) {
-          const failed = 'failed' in answer;
-          for (const v of failed ? answer.cached : answer) {
-            if (
-              verdicts.get(v.listingId)?.relation === 'unknown' &&
-              MATCH_RELATIONS.includes(v.relation)
-            ) {
-              // A person's override from the verdict cache keeps its decider (P2-6c).
-              const decidedBy = v.decidedBy === 'person' ? 'person' : 'model';
-              verdicts.set(v.listingId, { relation: v.relation, decidedBy });
-              // Rules only unless a verdict the model decided (fresh or cached) was applied.
-              if (decidedBy === 'model') rulesOnly = false;
-            }
-          }
-          judged = !failed;
+        // Null: the step is absent for this run (P2-6c). Cut: what a first reply had settled counts.
+        if (answer === CUT) take(standing);
+        else if (answer !== null) {
+          take(answer);
+          judged = true;
         }
       } catch (error) {
         log({ level: 'warn', event: 'judge_failed', searchRunId, error: errorName(error) });
       }
     }
-    if (judge !== undefined && undecided.length > 0 && !judged) lost('judge');
+    if (judge !== undefined && due.rows.length > 0 && !judged) lost('judge');
 
     // Stage 6: rank and group in code (packages/core rankResult).
     const listings = new Map<number, RankListing>();
@@ -1273,6 +1265,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         titleCondition: titleSignal(e.page.title, s.title, e.link),
         trustTier: s.trustTier,
         verdict: verdicts.get(s.listingId) ?? null,
+        // For the outlier rule: a model's doubt of an `exact` still contradicts a price (S§5.5).
+        codeRelation: byCode.get(s.listingId)?.relation,
         observation: s.observation,
         options: e.page.variant,
       });

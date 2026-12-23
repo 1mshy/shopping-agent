@@ -1,6 +1,6 @@
 // The three model injection points (absent in this unit; P2-6c fills them): what code accepts
-// from each. The judge decides only what tiers 1-2 left `unknown`; a summary is shown only when
-// every value in it is one the result holds (S§2.1); no step is called after a cancel.
+// from each. The judge decides only what tiers 1-2 left `unknown` or call `exact` by the title rules
+// alone; a summary is shown only when every value in it is one the result holds (S§2.1); no step is called after a cancel.
 import { foldStream, type SummarySegment } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Judge, Summarise } from '../../src/search/types.ts';
@@ -33,8 +33,14 @@ describe('the model steps, when injected', () => {
     return { id: started.searchRunId, blocks: folded.blocks };
   }
 
-  it('the judge decides only the listings tiers 1-2 left unknown', async () => {
+  it.each([
+    ['exact by the title rules alone', undefined, 2, ['model', 'model']],
+    ['exact by the MPN it states', IDS, 1, ['identifier', 'model']],
+  ])('the judge decides the listing left unknown; beside it one %s', async (_, ids, n, by) => {
     setUp();
+    w.reads.set(A, [
+      { read: { title: 'Acme ZX100', sticker: 5_000, ...(ids && { identifiers: ids }) } },
+    ]);
     const asked: number[][] = [];
     const judge: Judge = async (request) => {
       asked.push(request.listings.map((l) => l.listingId));
@@ -42,9 +48,9 @@ describe('the model steps, when injected', () => {
     };
     const { id, blocks } = await run({ models: { judge } });
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toHaveLength(1);
+    expect(asked[0]).toHaveLength(n);
     const verdicts = blocks.filter((b) => b.type === 'verdict');
-    expect(verdicts.map((v) => v.decidedBy).sort()).toEqual(['model', 'rules']);
+    expect(verdicts.map((v) => v.decidedBy).sort()).toEqual(by);
     expect(w.run(id)?.result).toMatchObject({ kind: 'ranked', rulesOnly: false });
   });
 

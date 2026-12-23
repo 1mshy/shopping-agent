@@ -457,8 +457,13 @@ export const t = {
     noHeadline: {
       no_listings: 'No offer was found to compare.',
       none_qualifies:
-        'None of the offers found qualifies as the lowest verified price: that needs an exact match with a verified price in your currency, not out of stock, at a store not marked caution, within your budget.',
+        'None of the offers found qualifies as the lowest verified price: that needs an exact match in a condition you asked for, with a verified price in your currency, not out of stock, at a store neither blocked nor marked caution, within your budget.',
     } as Record<string, string>,
+    /** After it, where offers have all of that and are apart for their price alone. */
+    noHeadlineOutliers: (n: number) =>
+      n === 1
+        ? 'One offer has all of that, but its price is far under what is asked elsewhere, so it is shown apart and not taken for the lowest.'
+        : `${n} offers have all of that, but their prices are far under what is asked elsewhere, so they are shown apart and not taken for the lowest.`,
     noHeadlineUnknown: 'There is no lowest price to show.',
     relation: {
       exact: 'Exact match',
@@ -478,8 +483,10 @@ export const t = {
     unconfirmedYet: 'Not confirmed yet',
     unconfirmedRulesOnly:
       'Unconfirmed: the rules could not tell whether this is the product, and no model judged it',
-    unconfirmedJudged:
-      'Unconfirmed: neither the rules nor the model could tell whether this is the product',
+    unconfirmedByModel:
+      'Unconfirmed: a model was asked and could not tell whether this is the product',
+    exactByRules: 'Exact match by title rules; no model confirmed it',
+    headlineExactByRules: 'exact match by title rules; no model confirmed it',
     noPrice: 'no verified price',
     taxIncluded: 'tax included',
     taxBefore: 'before tax',
@@ -500,13 +507,21 @@ export const t = {
       over_budget: 'Shown apart: over your budget.',
       condition_not_asked: 'Shown apart: a condition you did not ask for.',
       outlier:
-        'Shown apart: the price is far under what other stores ask; check it before you trust it.',
+        'Shown apart: the price is far under what is asked elsewhere; check it before you trust it.',
     } as Record<string, string>,
     apartOtherCurrency: (currency: string, own: string) =>
       `Shown apart: priced in ${currency}, which is never compared with prices in ${own}.`,
     apartUnknown: 'Shown apart from the results.',
     outlierNote: (percent: string, stores: number, median: string) =>
-      `Under ${percent}% of the median of ${stores} other stores' prices (median ${median}).`,
+      stores === 1
+        ? `Under ${percent}% of the price at 1 other store (${median}).`
+        : `Under ${percent}% of the median of the prices at ${stores} other stores (median ${median}).`,
+    /** After it, where offers it was compared with are ones a model could not tell about. */
+    outlierDoubt: {
+      one: 'A model was asked about that offer and could not tell whether it is the product.',
+      some: 'A model was asked about some of those offers and could not tell whether they are the product.',
+      all: 'A model was asked about those offers and could not tell whether they are the product.',
+    },
     problem: (text: string) => `What is wrong: ${text}`,
     deal: {
       lowest_seen: 'Lowest price seen',

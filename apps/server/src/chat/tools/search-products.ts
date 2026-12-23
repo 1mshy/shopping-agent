@@ -166,6 +166,7 @@ function shownRanked(
               price: shownPrice(headline.price),
               condition: headline.condition ?? 'unknown',
               title_condition: topRow?.titleCondition ?? null,
+              match_decided_by: topRow?.decidedBy ?? null,
               availability: headline.availability,
               qualified_stores: headline.qualifiedStores,
               meaning: 'lowest verified price among the offers checked',
@@ -211,7 +212,7 @@ export function searchProducts(deps: ToolDeps) {
   return chatTool(deps, {
     name: 'search_products',
     description:
-      'Searches shops in the person’s market for one product and returns verified offers, grouped and ordered by code, with what was checked. Prices are integers in minor units of the currency beside them. A partial result was cut short: say so. Takes plain words, no link; only a few searches per answer.',
+      'Searches shops in the person’s market for one product and returns verified offers, grouped and ordered by code, with what was checked. Prices are integers in minor units of the currency beside them. Say if a result is partial (cut short) or match_decided_by "rules" (no model confirmed it). Takes plain words, no link; only a few searches per answer.',
     schema,
     sequential: true,
     async execute({ query }, context, show) {

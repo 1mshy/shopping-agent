@@ -77,9 +77,9 @@ describe('the run', () => {
   });
 
   it('stops after the first three when they cost over twice the projection', async () => {
-    // Two rows a batch: 421,000 nano-dollars projected.
-    expect(await run(5, { cost: 842_000 })).toMatchObject({ stopped: 'done', started: 5 });
-    expect(await run(5, { cost: 842_001 })).toMatchObject({
+    // Two rows a batch: 478,000 nano-dollars projected.
+    expect(await run(5, { cost: 956_000 })).toMatchObject({ stopped: 'done', started: 5 });
+    expect(await run(5, { cost: 956_001 })).toMatchObject({
       stopped: 'over_projection',
       started: 3,
     });
@@ -87,7 +87,7 @@ describe('the run', () => {
 
   it('does not go on from such a smoke when it is started again', async () => {
     const before = [0, 1, 2].map((i) =>
-      record({ key: `A/z${i}#1`, rows: ['a', 'b'], costNanos: 900_000 }),
+      record({ key: `A/z${i}#1`, rows: ['a', 'b'], costNanos: 1_000_000 }),
     );
     expect(overProjection(before)).toBe(true);
     expect(await run(5, { before })).toMatchObject({ stopped: 'over_projection', started: 0 });
@@ -112,7 +112,7 @@ describe('the run', () => {
     expect(overProjection(before)).toBe(false);
     expect(await run(5, { before })).toMatchObject({ stopped: 'done', started: 5 });
     // The first three that were answered are the smoke.
-    expect(await run(5, { before, cost: 842_001 })).toMatchObject({
+    expect(await run(5, { before, cost: 956_001 })).toMatchObject({
       stopped: 'over_projection',
       started: 3,
     });

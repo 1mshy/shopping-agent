@@ -42,6 +42,8 @@ const ENGINE = 'searxng:duckduckgo';
 const A = 'https://a.example.ca/products/acme-zx100';
 const B = 'https://b.example.ca/products/acme-zx100-case';
 const IDS = { brand: 'Acme', mpn: 'ZX100', gtin: null, sku: null, externalId: null };
+/** The page at A: `exact` by the MPN it states, so no judge is asked about it. */
+const READ_A = { read: { title: 'Acme ZX100', identifiers: IDS, sticker: 5_000 } };
 const SECRET = 'sk-test-secret-key-0123456789';
 /** A figure no listing holds: if it is stored anywhere, it came from a model reply. */
 const FIGURE = '7654321';
@@ -201,7 +203,7 @@ function setUp(
   // The fake adapter reads the real clock for its deadline: the search's clock runs ahead of it.
   w.clock.ms = Date.now() + 24 * 60 * 60 * SEC;
   w.webAnswers.set('Acme ZX100', { outcome: { hits: hits(ENGINE, A, B) } });
-  w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+  w.reads.set(A, [READ_A]);
   // The page states the asked MPN, and its title names a part: tiers 1-2 leave it unknown.
   w.reads.set(B, [
     { read: { title: options.titleB ?? 'Case for Acme ZX100', identifiers: IDS, sticker: 900 } },
@@ -546,28 +548,30 @@ describe('the verdict cache', () => {
           onVerdict: (_, v) => seen.push(`${v.source}:${v.relation}`),
         }),
       });
-    w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+    w.reads.set(A, [READ_A]);
     w.reads.set(B, [{ read: { title: 'Case for Acme ZX100', identifiers: IDS, sticker: 900 } }]);
     build();
     const again = await search({ ...first, judge });
     expect(judge.calls).toHaveLength(0);
     expect(seen).toEqual(['cache:accessory_or_part']);
     expect(verdictOf(again.blocks, 'model')).toHaveLength(1);
-    // A person's word on the same key wins over the model's.
+    // A person's word on the same listing wins over the model's.
     const model = rows(w).verdicts.find((v) => v.decidedBy === 'model');
     if (model === undefined) throw new Error('no model verdict');
     const { id: _, ...row } = model;
+    const { listing, store: shop } = listingAt(w, B);
     w.db.orm
       .insert(schema.matchVerdict)
       .values({
         ...row,
+        listingFp: verdictKeys(listing, shop).primary,
         decidedBy: 'person',
         relation: 'exact',
         promptVersion: null,
         modelId: null,
       })
       .run();
-    w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+    w.reads.set(A, [READ_A]);
     w.reads.set(B, [{ read: { title: 'Case for Acme ZX100', identifiers: IDS, sticker: 900 } }]);
     build();
     const third = await search({ ...first, judge });
@@ -668,7 +672,7 @@ describe('what the record says of a model step (P2-F7)', () => {
   /** The pages of one more search on the same database, B and C undecided by the rules. */
   function pages(s: Setup, ...urls: string[]) {
     s.w.webAnswers.set('Acme ZX100', { outcome: { hits: hits(ENGINE, A, ...urls) } });
-    s.w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+    s.w.reads.set(A, [READ_A]);
     for (const [i, url] of urls.entries()) {
       const title = `${url === B ? 'Case' : 'Bag'} for Acme ZX100`;
       s.w.reads.set(url, [{ read: { title, identifiers: IDS, sticker: 900 + i } }]);
@@ -877,7 +881,7 @@ function personSays(w: World, searchRunId: number, url: string, relation: MatchR
 }
 
 function readAgain(w: World, titleB = 'Case for Acme ZX100') {
-  w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+  w.reads.set(A, [READ_A]);
   w.reads.set(B, [{ read: { title: titleB, identifiers: IDS, sticker: 900 } }]);
 }
 
@@ -926,7 +930,10 @@ describe('fix round 1, item 2: a person override does not depend on the judge', 
     const first = await search(s);
     const a = listingAt(s.w, A).listing.id;
     const b = listingAt(s.w, B).listing.id;
-    expect(blockFor(first.blocks, a)).toMatchObject({ relation: 'exact', decidedBy: 'rules' });
+    expect(blockFor(first.blocks, a)).toMatchObject({
+      relation: 'exact',
+      decidedBy: 'identifier',
+    });
     expect(blockFor(first.blocks, b)).toMatchObject({ relation: 'unknown' });
     personSays(s.w, first.id, A, 'other_model');
     personSays(s.w, first.id, B, 'exact');
@@ -1151,7 +1158,7 @@ describe('fix round 1, item 7: the cases the surviving mutants passed', () => {
     expect(rows(s.w).runs).toEqual([]);
   });
 
-  it('the judge never changes a verdict a code tier decided', async () => {
+  it('the judge never changes a verdict an identifier decided', async () => {
     const s = setUp([], [], { roles: { planner: false, judge: false } });
     s.w.build({
       models: {
@@ -1165,7 +1172,7 @@ describe('fix round 1, item 7: the cases the surviving mutants passed', () => {
     const { blocks } = await search(s);
     expect(blockFor(blocks, listingAt(s.w, A).listing.id)).toMatchObject({
       relation: 'exact',
-      decidedBy: 'rules',
+      decidedBy: 'identifier',
     });
     expect(blockFor(blocks, listingAt(s.w, B).listing.id)).toMatchObject({
       relation: 'other_line',
@@ -1276,7 +1283,7 @@ describe('fix round 2: the model verdict cache key uses the variant the judge is
     const judged = () => ({ reply: reply('json_schema', 'search_judge', VERDICTS()) });
     const s = setUp([], [judged(), judged()], { roles: { planner: false } });
     const readB = (colour: string) => {
-      s.w.reads.set(A, [{ read: { title: 'Acme ZX100', sticker: 5_000 } }]);
+      s.w.reads.set(A, [READ_A]);
       s.w.reads.set(B, [
         {
           read: {

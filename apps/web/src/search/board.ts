@@ -23,9 +23,12 @@ type Block<K extends StreamBlock['type']> = Extract<StreamBlock, { type: K }>;
 /** A row of packages/core's SearchResult as GET /api/search/:id returns it (the fields shown). */
 interface StoredRow {
   readonly listingId: number;
+  readonly storeId: number;
   readonly host: string;
   readonly trustTier: string | null;
   readonly condition: string;
+  /** The class of condition word its title carries. */
+  readonly titleCondition?: string | null;
   readonly relation: string;
   readonly decidedBy: string | null;
   readonly section: string | null;
@@ -39,7 +42,10 @@ interface StoredRow {
     readonly thresholdBp: number;
     readonly median: Money;
     readonly poolStores: number;
+    readonly weak: boolean;
   } | null;
+  /** Every reason the row cannot headline. */
+  readonly exclusions?: readonly string[];
   readonly problem: string | null;
 }
 
@@ -232,7 +238,14 @@ export function coverageItems(record: CoverageRecord): string[] {
   return items;
 }
 
-/** `rulesOnly` null: not known yet whether a model judged (the run has no stored result). */
+/** An `exact` that title rules alone gave: the judge was not there for it (S§5.4). */
+const isUnconfirmedExact = (relation: string, decidedBy: string | null) =>
+  relation === 'exact' && decidedBy === 'rules';
+
+/**
+ * A row's match by who decided that row: a model can have judged one row of a search and not the
+ * next. `rulesOnly` null: not known yet whether a model judged (the run has no stored result).
+ */
 function identityText(
   relation: string,
   decidedBy: string | null,
@@ -240,13 +253,14 @@ function identityText(
 ): Worded {
   if (relation === 'unknown') {
     const text =
-      rulesOnly === null
-        ? s.unconfirmedYet
-        : rulesOnly
-          ? s.unconfirmedRulesOnly
-          : s.unconfirmedJudged;
+      decidedBy === 'model'
+        ? s.unconfirmedByModel
+        : rulesOnly === null
+          ? s.unconfirmedYet
+          : s.unconfirmedRulesOnly;
     return { text, code: null };
   }
+  if (isUnconfirmedExact(relation, decidedBy)) return { text: s.exactByRules, code: null };
   const words = worded(s.relation, relation, s.relationUnknown);
   if (decidedBy === null) return words;
   const by = worded(s.decidedBy, decidedBy, '');
@@ -268,7 +282,59 @@ function taxText(included: boolean | null): string {
   return included === null ? s.taxUnknown : included ? s.taxIncluded : s.taxBefore;
 }
 
+/**
+ * Whether the stores a price was compared with hold offers a model could not tell about (S§5.5 "a
+ * model's doubt"): the server counts the stores, and those with an exact offer of the row's set are
+ * counted here; the ones over that count have only such an offer. Null: none, as far as can be told.
+ */
+function doubtOf(r: StoredRow, rows: readonly StoredRow[]): string | null {
+  const o = r.outlier;
+  if (o === null) return null;
+  const page = (x: StoredRow) => (x.condition === 'unknown' ? 'new' : x.condition);
+  const title = (x: StoredRow) => (page(x) === 'new' ? (x.titleCondition ?? 'new') : page(x));
+  // The pool of a buyable row: the buyable offers, or the out-of-stock ones where there is no other.
+  const pool = rows.filter(
+    (x) =>
+      x.storeId !== r.storeId &&
+      x.relation === 'exact' &&
+      x.trustTier !== 'blocked' &&
+      x.price !== null &&
+      x.price.currency === r.price?.currency &&
+      (r.availability === 'out' || (x.availability === 'out') === o.weak),
+  );
+  // Sets are made by the page's condition or by the title's, and the row does not say by which: the
+  // larger count, so that a doubt is never told where there may be none.
+  const exact = Math.max(
+    ...[page, title].map(
+      (set) => new Set(pool.filter((x) => set(x) === set(r)).map((x) => x.storeId)).size,
+    ),
+  );
+  if (o.poolStores <= exact) return null;
+  if (o.poolStores === 1) return s.outlierDoubt.one;
+  return exact === 0 ? s.outlierDoubt.all : s.outlierDoubt.some;
+}
+
+/** What an outlier's price was compared with; null for a row that is none. */
+function outlierText(r: StoredRow, rows: readonly StoredRow[]): string | null {
+  const o = r.outlier;
+  if (o?.outlier !== true) return null;
+  const share = basisPointsToPercent(o.thresholdBp);
+  const note = s.outlierNote(share, o.poolStores, money(o.median) ?? '');
+  const doubt = doubtOf(r, rows);
+  return doubt === null ? note : `${note} ${doubt}`;
+}
+
+/** Why there is no headline, with the offers that miss it for their price alone. */
+function noHeadlineText(reason: string, rows: readonly StoredRow[]): Worded {
+  const words = worded(s.noHeadline, reason, s.noHeadlineUnknown);
+  const n = rows.filter(({ exclusions: e }) => e?.length === 1 && e[0] === 'outlier').length;
+  if (reason !== 'none_qualifies' || n === 0) return words;
+  return { ...words, text: `${words.text} ${s.noHeadlineOutliers(n)}` };
+}
+
 interface Joined {
+  /** Every row of the stored result. */
+  readonly rows: readonly StoredRow[];
   readonly candidates: ReadonlyMap<number, Block<'candidate'>>;
   readonly verdicts: ReadonlyMap<number, Block<'verdict'>>;
   readonly rulesOnly: boolean | null;
@@ -304,7 +370,6 @@ function apartText(r: StoredRow, currency: string): Worded | null {
 }
 
 function storedRow(r: StoredRow, j: Joined): RowView {
-  const o = r.outlier;
   return {
     listingId: r.listingId,
     host: r.host,
@@ -320,10 +385,7 @@ function storedRow(r: StoredRow, j: Joined): RowView {
     section: sectionText(r.section),
     freshness: r.observedAt === null ? null : freshText(r.observedAt, j.nowMs, j.time),
     apart: apartText(r, j.currency),
-    outlier:
-      o?.outlier === true
-        ? s.outlierNote(basisPointsToPercent(o.thresholdBp), o.poolStores, money(o.median) ?? '')
-        : null,
+    outlier: outlierText(r, j.rows),
     problem: typeof r.problem === 'string' ? s.problem(r.problem) : null,
     ...streamed(r.listingId, j),
   };
@@ -403,7 +465,9 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
         : statusCode === null && live.blocks.length === 0
           ? 'starting'
           : 'running';
+  const all = GROUPS.flatMap((g) => result?.groups[g] ?? []);
   const j: Joined = {
+    rows: [...all, ...(result?.apart ?? [])],
     candidates: new Map(blocksOf(live, 'candidate').map((c) => [c.listingId, c])),
     verdicts: new Map(blocksOf(live, 'verdict').map((v) => [v.listingId, v])),
     rulesOnly: run?.result?.kind === 'ranked' ? run.result.rulesOnly : null,
@@ -417,7 +481,6 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
     title: worded(s.groupTitle, key, key).text,
     rows: (result?.groups[key] ?? []).map((r) => storedRow(r, j)),
   })).filter((g) => g.rows.length > 0);
-  const all = GROUPS.flatMap((g) => result?.groups[g] ?? []);
   const h = result?.headline ?? null;
   const hRow = h === null ? undefined : all.find((r) => r.listingId === h.listingId);
   const hStreamed = h === null ? null : streamed(h.listingId, j);
@@ -470,12 +533,15 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
               ...(h.condition === 'unknown' ? [s.headlineConditionUnknown] : []),
               ...(h.availability === 'unknown' ? [s.headlineStockUnknown] : []),
               ...(h.basis === 'delivered' ? [s.headlineDeliveredBasis] : []),
+              ...(hRow !== undefined && isUnconfirmedExact(hRow.relation, hRow.decidedBy)
+                ? [s.headlineExactByRules]
+                : []),
             ],
           },
     noHeadline:
       result === null || h !== null || result.noHeadline === null
         ? null
-        : worded(s.noHeadline, result.noHeadline, s.noHeadlineUnknown),
+        : noHeadlineText(result.noHeadline, j.rows),
     groups,
     apart: (result?.apart ?? []).map((r) => storedRow(r, j)),
     coverage: coverage === null || coverage === undefined ? null : coverageItems(coverage),

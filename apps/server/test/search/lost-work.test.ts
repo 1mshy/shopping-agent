@@ -53,7 +53,7 @@ function recordOf(id: number): CoverageRecord {
 }
 
 describe('a model step that gave no answer', () => {
-  const answering: Required<ModelSteps> = {
+  const answering: Required<Omit<ModelSteps, 'recall'>> = {
     interpret: async () => PLAN,
     judge: async ({ listings }) =>
       listings.map(({ listingId }) => ({ listingId, relation: 'accessory_or_part' })),
@@ -132,7 +132,8 @@ describe('a model step that gave no answer', () => {
     const slow = { delayMs: 60 * SEC, read: { title: 'Acme ZX100', sticker: 5_000 } };
     for (const [read, want] of [
       [{ title: 'Case for Acme ZX100', identifiers: IDS, sticker: 900 }, 'cut'],
-      [{ title: 'Acme ZX100', sticker: 900 }, null],
+      [{ title: 'Acme ZX100', sticker: 900 }, 'cut'],
+      [{ title: 'Acme ZX100', identifiers: IDS, sticker: 900 }, null],
     ] as const) {
       const { record } = await run({ judge: answering.judge }, async () => {
         w.reads.set(A, [slow]);

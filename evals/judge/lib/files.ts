@@ -1,5 +1,6 @@
 // Where things live, and reading them: the frozen rows (committed), the dev rows, and a run's folder
 // under evals/out/judge/ (gitignored). Only the dev side of the gold set can be loaded from here.
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -8,8 +9,10 @@ import { z } from 'zod';
 import { loadSide } from '../../gold/lib/side.ts';
 import { UsageError } from '../../search/lib/options.ts';
 import { appendChecked, writeChecked } from '../../search/lib/secret.ts';
+import type { Arm } from './args.ts';
 import { type BRow, buildB } from './candidates.ts';
 import { type Frozen, openFrozen } from './freeze.ts';
+import { buildNoMustHaves, planNoMustHaves } from './no-must-haves.ts';
 import { type Batch, planBatches } from './plan.ts';
 import { openSelection } from './selection.ts';
 import { BatchRecord, type Endpoint } from './step.ts';
@@ -44,8 +47,22 @@ export async function loadPlan(dir = SET_DIR) {
   return { frozen, sha, b, planned: await planFor(frozen, b) };
 }
 
+/** The arm's rows and batches. Its rows are read from the dev split each time: the hash names them. */
+export async function loadNoMustHaves() {
+  const rows = buildNoMustHaves(loadDev());
+  const sha = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  const search = openSelection();
+  try {
+    return { rows, sha, ...(await planNoMustHaves(rows, search.select)) };
+  } finally {
+    await search.close();
+  }
+}
+
 export const Manifest = z.strictObject({
   formatVersion: z.literal(1),
+  /** Absent for P2-J1's own sets, as in the run recorded before there was another arm. */
+  arm: z.literal('no-must-haves').optional(),
   runId: z.string(),
   createdAt: z.string(),
   commit: z.string(),
@@ -64,6 +81,8 @@ export type Manifest = z.infer<typeof Manifest>;
 
 const readManifest = (dir: string): Manifest =>
   Manifest.parse(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')));
+/** Which arm a recorded run is of. */
+export const armOf = (dir: string): Arm => readManifest(dir).arm ?? 'j1';
 const writeManifest = (dir: string, manifest: Manifest, key: string | null) =>
   writeChecked(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 1)}\n`, key);
 
