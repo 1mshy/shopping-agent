@@ -451,6 +451,46 @@ describe('code says beside the new message that a watch has changed since it was
     expect(await asked('and?')).toEqual(['and?']);
   });
 
+  it('once, beside the newest message only, and also after another tool was asked since', async () => {
+    const listing = await t.found();
+    const watch = await priced(listing);
+    await t.ask(id, 'what do I watch?', list, says('That.'));
+    t.watches.update(A, watch, { paused: true });
+    const look = asks([['get_listing', { listing_id: listing }]]);
+    await t.ask(id, 'and that listing?', look, says('That one.'));
+    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+    expect(JSON.stringify(t.requests[0]?.messages).split(CHANGED)).toHaveLength(2);
+  });
+
+  it('by the newest list that was read, not by a call for one that failed', async () => {
+    watched(1);
+    await t.ask(id, 'what do I watch?', list, says('That.'));
+    await t.ask(id, 'again', list, says('Sorry.'));
+    const step = schema.runStep;
+    const last = t.db.orm.select().from(step).where(eq(step.toolName, 'list_watches')).all().at(-1);
+    const failed = {
+      ...(last?.payload as object),
+      content: '{"code":"tool_failed"}',
+      isError: true,
+    };
+    t.db.orm
+      .update(step)
+      .set({ payload: failed as never })
+      .where(eq(step.id, last?.id ?? 0))
+      .run();
+    expect(await asked('and?')).toEqual(['and?']);
+  });
+
+  it('not when the list was read before the newest 20 messages', async () => {
+    const [watch = 0] = watched(1);
+    await t.ask(id, 'what do I watch?', list, says('That.'));
+    for (let i = 0; i < 9; i++) await t.ask(id, 'and?', says('Ok.'));
+    t.watches.update(A, watch, { paused: true });
+    // The answer to it is the twentieth from the end, and after one more turn it is not.
+    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+    expect(await asked('and?')).toEqual(['and?']);
+  });
+
   it('not where no list was read, nor in another conversation', async () => {
     const [watch = 0] = watched(1);
     await t.ask(id, 'hello', says('Hello.'));
@@ -639,6 +679,31 @@ describe('what is left out: the oldest calls first, a call never without its res
     expect(messagesOf(2)[0]?.role).toBe('user');
     expect(answers(2).length).toBeLessThan(5);
   });
+
+  it.each([
+    [0.8, 3],
+    [0.9, 2],
+    [1, 1],
+    [1.15, 0],
+  ])(
+    'the calls of one answer at a time: at a price of %f those of %i answers',
+    async (share, left) => {
+      const queries = ['Acme Aurora', 'Acme Borealis', 'Acme Corona'];
+      for (const query of queries) {
+        shelf(query, ['shop', 'mart', 'depot']);
+        await t.ask(id, query, asks([search(query)]), says('Ok.'));
+      }
+      const nanos = share * 1_000_000_000;
+      const dear = { inputNanosPerMTok: nanos, outputNanosPerMTok: 5 * nanos };
+      const standard = { ...PRICES.standard, ...dear, cacheWriteNanosPerMTok: 1.25 * nanos };
+      t.prices = { ...PRICES, standard };
+      t.requests.length = 0;
+      await t.ask(id, 'and?', says('Ok.'));
+      const kept = carried(0).map((c) => (c.args as { query: string }).query);
+      expect(kept).toEqual(queries.slice(3 - left));
+      expect(messagesOf(0).filter((m) => m.role === 'user')).toHaveLength(4);
+    },
+  );
 
   it('one answer alone never carries more than the limit, so the newest is never lost to it', async () => {
     const shops = Array.from({ length: 12 }, (_, i) => `shop-${'s'.repeat(30)}-${i}`);
