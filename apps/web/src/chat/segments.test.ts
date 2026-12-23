@@ -1,0 +1,238 @@
+import type { ChatPriced, ChatRead, ChatSegment } from '@agentic-dasher/shared';
+import { describe, expect, it } from 'vitest';
+import { t } from '../strings.ts';
+import { asGiven, ELEVEN, price, priced, TEN, words } from './fixtures.ts';
+import { type FigureView, segmentViews } from './segments.ts';
+
+const c = t.chat;
+const READ = priced().read as ChatRead;
+
+function figures(...segments: ChatSegment[]): FigureView[] {
+  return segmentViews(segments, asGiven).flatMap((v) => (v.kind === 'figure' ? [v.figure] : []));
+}
+const figure = (over: Partial<ChatPriced>): FigureView => {
+  const [one] = figures(price(over));
+  if (one === undefined) throw new Error('no figure');
+  return one;
+};
+const lines = (f: FigureView) => f.lines.map((l) => l.text);
+const judged = (over: Partial<NonNullable<ChatPriced['judged']>>) =>
+  figure({ judged: { ...(priced().judged as NonNullable<ChatPriced['judged']>), ...over } });
+
+describe('a price and what it is a price of (requirement 3)', () => {
+  it('stands with its currency, title, host, time and condition', () => {
+    expect(figure({})).toEqual({
+      lead: c.priceLead,
+      amount: 'CA$900.00',
+      none: null,
+      title: 'Widget Pro',
+      host: 'shop.example',
+      lines: [
+        { text: `Read on ${TEN}`, warn: false },
+        { text: 'Condition a read stated: New', warn: false },
+        { text: 'In search #3: taken for the product that search looked for', warn: false },
+      ],
+    });
+  });
+
+  it('that was not kept says so, whatever else is null, and never "no price read"', () => {
+    const f = figure({ kept: false, read: null, judged: null });
+    expect([f.amount, f.none, f.lines]).toEqual([null, c.notKept, []]);
+    expect([f.title, f.host]).toEqual(['Widget Pro', 'shop.example']);
+  });
+
+  it('shows no figure when it was not kept, though a read came along', () => {
+    const f = figure({ kept: false });
+    expect([f.amount, f.none, f.lines]).toEqual([null, c.notKept, []]);
+  });
+
+  it('with no read, or a read with no price, says "no price read"', () => {
+    const none = figure({ read: null });
+    expect([none.amount, none.none]).toEqual([null, c.noPriceRead]);
+    expect(lines(none).join()).not.toContain('Condition');
+    const empty = figure({ read: { ...READ, price: null } });
+    expect([empty.amount, empty.none]).toEqual([null, c.noPriceRead]);
+    expect(lines(empty)).toContain(`Read on ${TEN}`);
+  });
+
+  it('is headed as a price only where there is one', () => {
+    const heading = (over: Partial<ChatPriced>) => figure(over).lead;
+    expect(heading({})).toBe(c.priceLead);
+    for (const over of [
+      { kept: false },
+      { read: null },
+      { read: { ...READ, price: null } },
+    ] satisfies Partial<ChatPriced>[]) {
+      expect(heading(over)).toBe(c.noPriceLead);
+    }
+    // Which offer a search put first is so with or without its price.
+    const offer = priced({ read: null });
+    const [first] = figures({ kind: 'headline', searchId: 3, offer, noneBecause: null });
+    expect([first?.lead, first?.none]).toEqual([c.headlineLead(3), c.noPriceRead]);
+  });
+
+  it('has no title when none is known or none of it can be seen', () => {
+    expect(figure({ title: null }).title).toBeNull();
+    expect(figure({ title: '\u200b\u3164' }).title).toBeNull();
+  });
+
+  it('says of a condition that it was stated, not stated, or not recorded; null is never new', () => {
+    const condition = (value: ChatRead['condition']) =>
+      lines(figure({ read: { ...READ, condition: value } })).filter((l) =>
+        l.startsWith('Condition'),
+      );
+    expect(condition('used_fair')).toEqual(['Condition a read stated: Used, fair']);
+    expect(condition('unknown')).toEqual([c.conditionNotStated]);
+    expect(condition(null)).toEqual([c.conditionNotRecorded]);
+  });
+
+  it('says that the page is gone, beside the old price and without one', () => {
+    const now = { gone: true };
+    expect(figure({ now }).lines).toContainEqual({ text: c.goneWithPrice, warn: true });
+    expect(lines(figure({ now, read: null }))).toContain(c.gone);
+    expect(lines(figure({ now, kept: false }))).toEqual([c.gone]);
+  });
+});
+
+describe('what a search made of it (requirement 4)', () => {
+  it('names the search with each thing it said', () => {
+    const f = judged({
+      searchId: 12,
+      relation: 'other_model',
+      apart: 'outlier',
+      titleCondition: 'for_parts',
+      sameRead: false,
+    });
+    expect(lines(f).slice(2)).toEqual([
+      'In search #12: another model than that search looked for',
+      'In search #12: its title says it is for parts or repair',
+      'In search #12: shown apart, because its price is far under what other stores ask',
+      'Search #12 did not judge the read shown here.',
+    ]);
+  });
+
+  it('says nothing of a null: no search, no reason, no class', () => {
+    expect(lines(figure({ judged: null }))).toEqual([
+      `Read on ${TEN}`,
+      'Condition a read stated: New',
+    ]);
+    expect(lines(judged({})).join()).not.toMatch(/apart|title says/);
+  });
+
+  it('speaks of the read shown only where one is', () => {
+    const other = { ...(priced().judged as NonNullable<ChatPriced['judged']>), sameRead: false };
+    expect(lines(figure({ judged: other }))).toContain(c.otherRead(3));
+    expect(lines(figure({ judged: other, read: null }))).not.toContain(c.otherRead(3));
+  });
+
+  it('gives no "exact match" badge', () => {
+    expect(JSON.stringify(judged({ relation: 'exact' }))).not.toMatch(/exact/i);
+  });
+});
+
+describe('two figures of one listing (requirement 5)', () => {
+  const later = priced({
+    read: { ...READ, price: { amountMinor: 80_000, currency: 'CAD' }, readAt: ELEVEN },
+  });
+  const headline: ChatSegment = {
+    kind: 'headline',
+    searchId: 3,
+    offer: priced(),
+    noneBecause: null,
+  };
+
+  it('are both shown with their times, the older one marked', () => {
+    const [first, second] = figures(headline, { kind: 'price', ...later });
+    expect([first?.amount, second?.amount]).toEqual(['CA$900.00', 'CA$800.00']);
+    expect(first?.lines).toContainEqual({ text: c.olderRead, warn: true });
+    expect(second && lines(second)).not.toContain(c.olderRead);
+    expect([first && lines(first)[0], second && lines(second)[0]]).toEqual([
+      `Read on ${TEN}`,
+      `Read on ${ELEVEN}`,
+    ]);
+  });
+
+  it('marks the older one also when it comes second', () => {
+    const [first, second] = figures({ kind: 'price', ...later }, headline);
+    expect(first && lines(first)).not.toContain(c.olderRead);
+    expect(second && lines(second)).toContain(c.olderRead);
+  });
+
+  it('marks nothing between two listings, two mentions of one read, or one not kept', () => {
+    const other = { ...later, listingId: 58 };
+    const notKept = { ...later, kept: false };
+    for (const pair of [
+      [headline, { kind: 'price', ...other }],
+      [headline, headline],
+      [headline, { kind: 'price', ...notKept }],
+    ] as ChatSegment[][]) {
+      expect(JSON.stringify(figures(...pair))).not.toContain(c.olderRead);
+    }
+  });
+});
+
+describe('the other segments (requirement 1)', () => {
+  it('a headline is the offer its search put first, or why there is none', () => {
+    const none = (noneBecause: Extract<ChatSegment, { kind: 'headline' }>['noneBecause']) =>
+      segmentViews([{ kind: 'headline', searchId: 3, offer: null, noneBecause }], asGiven);
+    expect(
+      figures({ kind: 'headline', searchId: 3, offer: priced(), noneBecause: null })[0]?.lead,
+    ).toBe('The offer that search #3 put first');
+    for (const why of ['no_listings', 'none_qualifies', 'no_result', 'not_kept'] as const) {
+      expect(none(why)).toEqual([{ kind: 'note', text: c.noOffer[why]?.(3) }]);
+    }
+    expect(none(null)).toEqual([{ kind: 'note', text: c.noOfferUnknown(3) }]);
+  });
+
+  it('every segment is shown, one for one and in order', () => {
+    const listing = { listingId: 57, title: null, host: 'shop.example' };
+    const segments: ChatSegment[] = [
+      words('a'),
+      { kind: 'listing', ...listing },
+      { kind: 'store', listingId: 57, host: 'shop.example' },
+      { kind: 'watch', watchId: 4, name: 'a widget', status: 'paused', listing: null },
+      { kind: 'watch', watchId: 5, name: null, status: 'active', listing },
+      { kind: 'proposal', proposalId: 8, change: null, state: 'expired' },
+      words(' '),
+    ];
+    expect(segmentViews(segments, asGiven)).toEqual([
+      { kind: 'words', text: 'a' },
+      { kind: 'listing', title: null, host: 'shop.example' },
+      { kind: 'store', host: 'shop.example' },
+      {
+        kind: 'watch',
+        watchId: 4,
+        name: 'a widget',
+        listing: null,
+        status: { text: 'paused', code: null },
+      },
+      {
+        kind: 'watch',
+        watchId: 5,
+        name: null,
+        listing: { title: null, host: 'shop.example' },
+        status: { text: 'active', code: null },
+      },
+      { kind: 'proposal', proposalId: 8 },
+      { kind: 'words', text: ' ' },
+    ]);
+  });
+
+  it('something missing, or of a kind not known here, is said in its place', () => {
+    for (const of of ['listing', 'store', 'price', 'headline', 'watch', 'proposal'] as const) {
+      expect(segmentViews([{ kind: 'missing', of, id: 1 }], asGiven)).toEqual([
+        { kind: 'note', text: c.missing[of] },
+      ]);
+    }
+    const newer = { kind: 'chart', id: 1 } as unknown as ChatSegment;
+    expect(segmentViews([newer], asGiven)).toEqual([{ kind: 'note', text: c.missingUnknown }]);
+  });
+});
+
+it('no stock is ever told, whatever the read says (requirement 6)', () => {
+  const shown = (['in', 'out', 'unknown'] as const).map((availability) =>
+    JSON.stringify(figure({ read: { ...READ, availability } })),
+  );
+  expect(new Set(shown).size).toBe(1);
+  expect(shown[0]).not.toMatch(/stock|availab/i);
+});

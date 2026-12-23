@@ -1,0 +1,177 @@
+// What a reply's segments show (S§5.7 "Chat run"), as plain functions of what the server sent. The
+// model's words stay words; every figure is a stored row's, and none is given without what it is a
+// price of, when it was read and what is known of it (S§2 invariant 1). A null is "not recorded" or
+// nothing, never a good sign. A read's `availability` is left out on purpose: it can be of an older
+// read than the newest one the assistant was shown.
+import type { ChatListingName, ChatPriced, ChatSegment } from '@agentic-dasher/shared';
+import type { TimeText } from '../listing-view.ts';
+import { formatMoney } from '../money.ts';
+import { t, type Worded, worded } from '../strings.ts';
+import { showsSomething } from './visible.ts';
+
+const c = t.chat;
+
+export interface FigureLine {
+  readonly text: string;
+  readonly warn: boolean;
+}
+
+/** One figure with all that must stand beside it, for one block. */
+export interface FigureView {
+  /** What was picked: a price that was read, or a search's first offer. */
+  readonly lead: string;
+  /** The amount with its currency; null when there is none, and `none` says why. */
+  readonly amount: string | null;
+  readonly none: string | null;
+  /** Store-written; null when it is not known. */
+  readonly title: string | null;
+  readonly host: string;
+  readonly lines: readonly FigureLine[];
+}
+
+export interface NameView {
+  readonly title: string | null;
+  readonly host: string;
+}
+
+export type SegmentView =
+  | { readonly kind: 'words'; readonly text: string }
+  | { readonly kind: 'figure'; readonly figure: FigureView }
+  | ({ readonly kind: 'listing' } & NameView)
+  | { readonly kind: 'store'; readonly host: string }
+  | {
+      readonly kind: 'watch';
+      readonly watchId: number;
+      /** What a name watch looks for, else null. */
+      readonly name: string | null;
+      readonly listing: NameView | null;
+      readonly status: Worded;
+    }
+  | { readonly kind: 'proposal'; readonly proposalId: number }
+  /** A sentence of the app's in the place of something it cannot show. */
+  | { readonly kind: 'note'; readonly text: string };
+
+/** A store's title, or null when there is none or nothing of it can be seen. */
+export const seenTitle = (title: string | null): string | null =>
+  title !== null && showsSomething(title) ? title : null;
+
+const nameOf = ({ title, host }: ChatListingName): NameView => ({ title: seenTitle(title), host });
+
+const pricedOf = (segment: ChatSegment): ChatPriced | null =>
+  segment.kind === 'price' ? segment : segment.kind === 'headline' ? segment.offer : null;
+
+/** When each listing's newest read among these segments was made. */
+function newestReads(segments: readonly ChatSegment[]): ReadonlyMap<number, string> {
+  const newest = new Map<number, string>();
+  for (const segment of segments) {
+    const p = pricedOf(segment);
+    // A read is known only on a reply that kept it. Stored times have one fixed form, so text order
+    // is time order (packages/shared common.ts).
+    if (!p?.kept || p.read === null) continue;
+    const held = newest.get(p.listingId);
+    if (held === undefined || p.read.readAt > held) newest.set(p.listingId, p.read.readAt);
+  }
+  return newest;
+}
+
+/** The condition as a read stated it: null is not recorded, and neither is `new`. */
+function conditionLine(condition: string | null): string {
+  if (condition === null) return c.conditionNotRecorded;
+  if (condition === 'unknown') return c.conditionNotStated;
+  return c.conditionStated(worded(t.conditionLabel, condition, t.conditionUnknownCode).text);
+}
+
+/** What the search named made of the listing; a null of its says nothing. */
+function judgedLines({ judged, read }: ChatPriced): FigureLine[] {
+  if (judged === null) return [];
+  const { searchId, relation, apart, titleCondition, sameRead } = judged;
+  const says = (words: Readonly<Record<string, string>>, code: string, fallback: string) =>
+    c.judged(searchId, worded(words, code, fallback).text);
+  const lines = [{ text: says(c.relation, relation, c.relationUnknown), warn: false }];
+  if (titleCondition !== null) {
+    lines.push({ text: says(c.titleClass, titleCondition, c.titleClassUnknown), warn: true });
+  }
+  if (apart !== null) lines.push({ text: says(c.apart, apart, c.apartUnknown), warn: true });
+  // It may have judged another read, or none: which is not said.
+  if (!sameRead && read !== null) lines.push({ text: c.otherRead(searchId), warn: true });
+  return lines;
+}
+
+function figureOf(
+  p: ChatPriced,
+  lead: string,
+  newest: ReadonlyMap<number, string>,
+  time: TimeText,
+): FigureView {
+  const base = { lead, ...nameOf(p) };
+  const goneLine = (text: string): FigureLine[] => (p.now.gone ? [{ text, warn: true }] : []);
+  // `kept` first: on a reply from before it was kept, a null `read` does not mean "no price".
+  if (!p.kept) return { ...base, amount: null, none: c.notKept, lines: goneLine(c.gone) };
+  const { read } = p;
+  const price = read?.price ?? null;
+  const older = read !== null && read.readAt < (newest.get(p.listingId) ?? read.readAt);
+  return {
+    ...base,
+    amount: price === null ? null : formatMoney(price.amountMinor, price.currency),
+    none: price === null ? c.noPriceRead : null,
+    lines: [
+      ...(read === null ? [] : [{ text: c.readOn(time(read.readAt)), warn: false }]),
+      ...(older ? [{ text: c.olderRead, warn: true }] : []),
+      ...goneLine(price === null ? c.gone : c.goneWithPrice),
+      ...(read === null ? [] : [{ text: conditionLine(read.condition), warn: false }]),
+      ...judgedLines(p),
+    ],
+  };
+}
+
+/** A `{price}`: headed as a price only where there is one. */
+function priceFigure(p: ChatPriced, newest: ReadonlyMap<number, string>, time: TimeText) {
+  const figure = figureOf(p, c.priceLead, newest, time);
+  return figure.amount === null ? { ...figure, lead: c.noPriceLead } : figure;
+}
+
+/** Each segment as shown, one for one and in order: none is ever left out. */
+export function segmentViews(segments: readonly ChatSegment[], time: TimeText): SegmentView[] {
+  const newest = newestReads(segments);
+  return segments.map((segment): SegmentView => {
+    switch (segment.kind) {
+      case 'text':
+        return { kind: 'words', text: segment.text };
+      case 'listing':
+        return { kind: 'listing', ...nameOf(segment) };
+      case 'store':
+        return { kind: 'store', host: segment.host };
+      case 'price':
+        return { kind: 'figure', figure: priceFigure(segment, newest, time) };
+      case 'headline': {
+        const { searchId, offer, noneBecause } = segment;
+        if (offer !== null) {
+          return {
+            kind: 'figure',
+            figure: figureOf(offer, c.headlineLead(searchId), newest, time),
+          };
+        }
+        const why = noneBecause ?? '';
+        const words = Object.hasOwn(c.noOffer, why) ? c.noOffer[why] : undefined;
+        return { kind: 'note', text: (words ?? c.noOfferUnknown)(searchId) };
+      }
+      case 'watch': {
+        const { watchId, name, listing, status } = segment;
+        return {
+          kind: 'watch',
+          watchId,
+          name: seenTitle(name),
+          listing: listing === null ? null : nameOf(listing),
+          status: worded(t.status, status, t.statusUnknown),
+        };
+      }
+      case 'proposal':
+        return { kind: 'proposal', proposalId: segment.proposalId };
+      case 'missing':
+        return { kind: 'note', text: worded(c.missing, segment.of, c.missingUnknown).text };
+      default:
+        // A kind of a newer server.
+        return { kind: 'note', text: c.missingUnknown };
+    }
+  });
+}

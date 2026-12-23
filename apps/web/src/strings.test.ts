@@ -1,9 +1,12 @@
 import {
   AVAILABILITIES,
+  CHAT_REFERENCE_KINDS,
+  type ChatJudged,
   CONDITIONS,
   DEAL_VERDICTS,
   GONE_REASONS,
   LOST_STEP_ENDS,
+  MATCH_RELATIONS,
   MODEL_STEPS,
   ONLY_PASTED_REASONS,
   READ_FAILURE_CAUSES,
@@ -43,6 +46,9 @@ describe('a gone listing (S§5.8 gone listings)', () => {
 // The UI check of 2026-12-01 (M1) found raw codes on screen: `not_found`, `rate_limited`, `in`,
 // `tracked`, "Lookup: queued", `mixed_currency`. Every value of each vocabulary the watch page shows
 // has words of its own in strings.ts; a code added later falls back to a generic sentence.
+/** Every code of a type that has no list of its own: one left out does not compile. */
+const codesOf = <K extends string>(all: Record<K, true>) => Object.keys(all);
+
 describe('every code the watch page shows has words (M1)', () => {
   const vocabularies: [string, readonly string[], Readonly<Record<string, string>>][] = [
     ['read failure causes', [...READ_FAILURE_CAUSES, 'fetch_failed'], t.readFailure],
@@ -61,6 +67,45 @@ describe('every code the watch page shows has words (M1)', () => {
     ['why only a pasted link was looked at', ONLY_PASTED_REASONS, t.search.onlyPasted],
     ['model steps', MODEL_STEPS, t.search.modelStep],
     ['ends of a model step', LOST_STEP_ENDS, t.search.modelStepEnded],
+    ['what is missing from a chat reply', CHAT_REFERENCE_KINDS, t.chat.missing],
+    ['what a search made of a listing', MATCH_RELATIONS, t.chat.relation],
+    [
+      'why a search set a listing apart',
+      codesOf<NonNullable<ChatJudged['apart']>>({
+        invalid_listing: true,
+        blocked_store: true,
+        not_the_product: true,
+        other_currency: true,
+        over_budget: true,
+        condition_not_asked: true,
+        outlier: true,
+      }),
+      t.chat.apart,
+    ],
+    [
+      'the condition a title carries',
+      codesOf<NonNullable<ChatJudged['titleCondition']>>({
+        for_parts: true,
+        used: true,
+        refurbished: true,
+        open_box: true,
+      }),
+      t.chat.titleClass,
+    ],
+    // apps/server chat/tools (the server is no runtime dependency of the web app).
+    [
+      'the chat’s tools',
+      [
+        'search_products',
+        'get_listing',
+        'list_watches',
+        'create_watch',
+        'update_watch',
+        'dig_deeper',
+        'suggest_profile_note',
+      ],
+      t.chat.tool,
+    ],
     // packages/core prices/verdict.ts UnjudgedReason (core is not a dependency of the web app).
     [
       'unjudged reasons',

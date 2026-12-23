@@ -1,0 +1,158 @@
+// A suggestion's card (S§5.7 "The confirmation door"): the one place in the chat where something the
+// assistant asked for becomes a change, because a person presses Confirm. What is suggested is the
+// assistant's choice; every word of the card is the door's or this app's (chat/card.ts).
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { type CardListingView, cardView } from '../../chat/card.ts';
+import {
+  canDecide,
+  type Decision,
+  type ProposalController,
+  sentenceOf,
+} from '../../chat/proposal.ts';
+import { t } from '../../strings.ts';
+import { formatTime, WordedText } from '../../ui.tsx';
+import { AS_TITLE, Name, Theirs } from './Reply.tsx';
+
+const c = t.chat;
+
+export const cardElementId = (id: number) => `chat-suggestion-${id}`;
+
+/** Takes the person to a suggestion's card. */
+export const focusCard = (id: number): void => document.getElementById(cardElementId(id))?.focus();
+
+function CardListing({ listing }: { listing: CardListingView }) {
+  return (
+    <li className="title">
+      <Name title={listing.title} host={listing.host} {...AS_TITLE} />
+      {listing.variant !== null && (
+        <>
+          {' '}
+          · {c.versionIs} <Theirs text={listing.variant} />
+        </>
+      )}{' '}
+      <span className="muted">· {listing.currency}</span>
+      {listing.gone && <span className="badge warn">{c.pageGone}</span>}
+    </li>
+  );
+}
+
+export function ProposalCard({
+  controller,
+  name,
+}: {
+  controller: ProposalController;
+  /** What it is called in the conversation: "Suggestion B". */
+  name: string;
+}) {
+  const state = useSyncExternalStore(controller.subscribe, controller.state, controller.state);
+  const box = useRef<HTMLElement>(null);
+  // Once the person has decided, what became of it is announced; a card just read is not.
+  const [decided, setDecided] = useState(false);
+
+  useEffect(() => controller.open(), [controller]);
+
+  async function decide(what: Decision) {
+    setDecided(true);
+    await controller.decide(what);
+    // The button pressed is gone or was disabled: focus stays at the card, unless it moved on.
+    const at = document.activeElement;
+    if (at === document.body || box.current?.contains(at)) box.current?.focus();
+  }
+
+  const { card, acting, gone, loadError, actError, loading } = state;
+  const view = card === null ? null : cardView(card, formatTime);
+  // Before the card is read again nothing of an old one is offered or claimed.
+  const current = view !== null && !state.outdated && !gone ? view : null;
+  const said = sentenceOf(state);
+  return (
+    <article
+      ref={box}
+      id={cardElementId(controller.id)}
+      tabIndex={-1}
+      className="card suggestion"
+      aria-label={name}
+    >
+      <h3>
+        {name}
+        {current?.kind != null && `: ${current.kind}`}
+      </h3>
+      <p className="muted">{c.cardFrom}</p>
+      {card === null && loading && <p className="muted">{c.cardLoading}</p>}
+      {current !== null && current.watchName !== null && (
+        <p className="title">
+          {c.aboutWatch}:{' '}
+          <strong>
+            <Theirs text={current.watchName} />
+          </strong>
+        </p>
+      )}
+      {current !== null && current.listings.length > 0 && (
+        <ul className="plain">
+          {current.listings.map((l) => (
+            <CardListing key={l.listingId} listing={l} />
+          ))}
+        </ul>
+      )}
+      {current !== null && current.facts.length > 0 && (
+        <dl className="facts">
+          {current.facts.map((f) => (
+            <div key={f.name} className="fact">
+              <dt>{f.name}</dt>
+              <dd>
+                {f.value}
+                {f.check !== undefined && <p className="warn-line">{f.check}</p>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {current?.notes.map((note) => (
+        <p key={note} className="msg warn">
+          {note}
+        </p>
+      ))}
+      {!decided && said !== null && <p>{said}</p>}
+      <div role="status" aria-live="polite">
+        {decided && said !== null && <p>{said}</p>}
+      </div>
+      {current !== null && current.until !== null && <p className="muted">{current.until}</p>}
+      <div role="alert">
+        {actError !== null && <p className="msg error">{actError}</p>}
+        {loadError !== null && (
+          <p className="msg error">
+            <WordedText value={loadError} />
+          </p>
+        )}
+      </div>
+      <div className="actions">
+        {current?.canConfirm && (
+          <button
+            type="button"
+            className="primary"
+            disabled={!canDecide(state, 'confirm')}
+            onClick={() => decide('confirm')}
+          >
+            {c.confirm}
+          </button>
+        )}
+        {current?.canDismiss && (
+          <button
+            type="button"
+            disabled={!canDecide(state, 'dismiss')}
+            onClick={() => decide('dismiss')}
+          >
+            {c.dismiss}
+          </button>
+        )}
+        {!gone && acting === null && (loadError !== null || current?.canLookAgain) && (
+          <button type="button" disabled={loading} onClick={() => controller.look()}>
+            {c.lookAgain}
+          </button>
+        )}
+        {current !== null && current.watchId !== null && (
+          <a href={`#/watch/${current.watchId}`}>{c.openWatch}</a>
+        )}
+      </div>
+    </article>
+  );
+}
