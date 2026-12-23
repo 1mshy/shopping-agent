@@ -185,3 +185,44 @@ export const ReviewSaved = z.strictObject({
   reviewedAt: Timestamp.nullable(),
 });
 export type ReviewSaved = z.infer<typeof ReviewSaved>;
+
+// Over HTTP (apps/server/src/review/routes.ts), under /api and behind the session:
+//
+//   POST   /review/files             ImportReviewBody → ImportReviewResponse; 201, or 200 when the
+//                                    same file was here already
+//   GET    /review/files             ReviewFileList
+//   GET    /review/files/:id         ReviewSheet
+//   PUT    /review/files/:id/labels  SaveReviewAnswer → ReviewSaved; 409 with `saved` when `was` is
+//                                    not what is stored
+//   GET    /review/files/:id/export  the imported file with its labels, as a download. Not blind: it
+//                                    holds all the import held, at any time
+//   DELETE /review/files/:id         204; 409 when it holds answers
+//
+// A refusal is a ReviewApiError. The guard and the body limits answer before these, with an ApiError.
+
+/** `file` is the JSON of a review.json; what is wrong with it, or with the handle, is said. */
+export const ImportReviewBody = z.strictObject({ reviewerId: z.string(), file: z.unknown() });
+export type ImportReviewBody = z.infer<typeof ImportReviewBody>;
+
+export const ImportReviewResponse = z.strictObject({ created: z.boolean(), entry: ReviewEntry });
+export type ImportReviewResponse = z.infer<typeof ImportReviewResponse>;
+
+export const ReviewFileList = z.strictObject({
+  /** The last imported first. */
+  entries: z.array(ReviewEntry),
+  /** Those whose stored files cannot be read. */
+  damaged: z.array(ReviewFileId),
+});
+export type ReviewFileList = z.infer<typeof ReviewFileList>;
+
+export const ReviewApiError = z.strictObject({
+  error: z.strictObject({
+    /** `not_saved`: the server failed to write; nothing is taken as saved. */
+    code: z.enum(['invalid', 'not_found', 'conflict', 'full', 'damaged', 'not_saved']),
+    /** A sentence to show. */
+    message: z.string(),
+  }),
+  /** With the `conflict` of a save: what is stored. */
+  saved: ReviewSaved.optional(),
+});
+export type ReviewApiError = z.infer<typeof ReviewApiError>;
