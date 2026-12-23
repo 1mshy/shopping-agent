@@ -2,6 +2,7 @@
 // from the server's stored result and stream blocks only. Nothing here ranks, sums or converts.
 import {
   type CoverageRecord,
+  ONLY_PASTED_REASONS,
   type SearchListItem,
   type SearchRunResponse,
   STORE_READ_FAILURES,
@@ -614,11 +615,38 @@ describe('a pasted link that no other store was asked about', () => {
     const blocks = [{ ...plan, ...extra }];
     return buildBoard({ live: live(blocks), run: null, nowMs: NOW, time }).notes;
   };
-  it('says so, so that its one offer does not read as the only one there is', () => {
-    expect(notes({ queries: [], onlyPasted: true })).toEqual([
-      'Only the page you pasted was read. No other store was asked, because the page’s title could not be used as a search.',
-    ]);
+  // So that its one offer does not read as the only one there is.
+  it.each([
+    [
+      'page_title_not_plain',
+      'No other store was asked, because the title of the page you pasted could not be used as a search.',
+    ],
+    [
+      'page_has_no_title',
+      'No other store was asked, because the page you pasted gave no title to search for.',
+    ],
+    [
+      'page_gave_no_price',
+      'This app found no price it could use for the page you pasted. No other store was asked.',
+    ],
+    [
+      'page_not_read',
+      'The page you pasted was not read, so there was no product name to search for. No other store was asked.',
+    ],
+  ])('%s has a sentence of its own', (onlyPasted, text) => {
+    expect(notes({ queries: [], onlyPasted })).toEqual([text]);
+  });
+
+  it('gives every reason a different one, and none to a search that asked the others', () => {
+    const all = ONLY_PASTED_REASONS.map((onlyPasted) => notes({ onlyPasted }).join());
+    expect(new Set(all).size).toBe(ONLY_PASTED_REASONS.length);
     expect(notes({})).toEqual([]);
+  });
+
+  it('gives no reason for a search stored before the reason was kept', () => {
+    expect(notes({ queries: [], onlyPasted: true })).toEqual([
+      'For the page you pasted, no other store was asked.',
+    ]);
   });
 });
 

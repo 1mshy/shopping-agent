@@ -424,8 +424,19 @@ export const t = {
         'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
       reader_error: 'failed: this app met an error of its own while reading',
     } as Record<string, string>,
-    onlyPasted:
-      'Only the page you pasted was read. No other store was asked, because the page’s title could not be used as a search.',
+    /** Why only a pasted link was looked at, by its reason (packages/shared `ONLY_PASTED_REASONS`). */
+    onlyPasted: {
+      page_title_not_plain:
+        'No other store was asked, because the title of the page you pasted could not be used as a search.',
+      page_has_no_title:
+        'No other store was asked, because the page you pasted gave no title to search for.',
+      page_gave_no_price:
+        'This app found no price it could use for the page you pasted. No other store was asked.',
+      page_not_read:
+        'The page you pasted was not read, so there was no product name to search for. No other store was asked.',
+    } as Record<string, string>,
+    /** For a search from before the reason was kept. */
+    onlyPastedUnknown: 'For the page you pasted, no other store was asked.',
     foundTitle: 'Found so far (not ranked yet)',
     groupTitle: {
       exact: 'Exact matches',

@@ -5,6 +5,7 @@ import {
   GONE_REASONS,
   LOST_STEP_ENDS,
   MODEL_STEPS,
+  ONLY_PASTED_REASONS,
   READ_FAILURE_CAUSES,
   REFERENCE_KINDS,
   STORE_READ_FAILURES,
@@ -57,6 +58,7 @@ describe('every code the watch page shows has words (M1)', () => {
     ['deal verdicts', DEAL_VERDICTS, t.verdictLabel],
     ['store read states', STORE_READ_STATES, t.search.readState],
     ['store read failures', STORE_READ_FAILURES, t.search.readFailed],
+    ['why only a pasted link was looked at', ONLY_PASTED_REASONS, t.search.onlyPasted],
     ['model steps', MODEL_STEPS, t.search.modelStep],
     ['ends of a model step', LOST_STEP_ENDS, t.search.modelStepEnded],
     // packages/core prices/verdict.ts UnjudgedReason (core is not a dependency of the web app).

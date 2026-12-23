@@ -417,7 +417,9 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
   if (result?.leftOut !== undefined) notes.push(s.leftOut(result.leftOut.count));
   if (run?.result?.kind === 'not_started') notes.push(s.notStarted);
   const plan = blocksOf(live, 'plan').at(-1);
-  if (plan?.onlyPasted) notes.push(s.onlyPasted);
+  if (plan?.onlyPasted !== undefined) {
+    notes.push(worded(s.onlyPasted, String(plan.onlyPasted), s.onlyPastedUnknown).text);
+  }
   return {
     phase,
     status: statusCode === null ? null : worded(s.status, statusCode, t.statusUnknown),

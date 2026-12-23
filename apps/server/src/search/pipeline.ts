@@ -86,6 +86,7 @@ import {
   type LostStep,
   MATCH_RELATIONS,
   type MatchRelation,
+  type OnlyPastedReason,
   SearchIntent,
   STORE_READ_FAILURES,
   type StoreReadFailure,
@@ -210,6 +211,8 @@ interface Entry {
   /** Its `store_read` block, while that block may still be patched to `cut`. */
   blockId: number | null;
   page: PageFacts | null;
+  /** Its page, or the shop's own data for it, was read and gave no usable price. */
+  noPrice: boolean;
   saved: SavedRead | null;
   done: Promise<void>;
 }
@@ -302,6 +305,26 @@ function pageOfRead(read: ListingRead): PageFacts {
     },
     variant: read.variant,
   };
+}
+
+/**
+ * Whether what was read gave no usable price. Not the block's state: a read is also `no_price` when
+ * its price was not saved, and `failed` when its page was read but the price there not taken, the
+ * platform's own currency request having failed (packages/sources read/ladder.ts).
+ */
+function gaveNoPrice(result: ListingReadResult): boolean {
+  if (result.kind === 'read') {
+    return result.read.sticker === null || result.read.currency === 'unknown';
+  }
+  // In a failed read, a method on the `http` rung is a reader that was given the page.
+  return result.fetch === null || result.methods.some((m) => m.rung === 'http');
+}
+
+/** Why a pasted page, whose read has ended, gave no name to search for (S§5.6). */
+function whyOnlyPasted({ page, noPrice }: Pick<Entry, 'page' | 'noPrice'>): OnlyPastedReason {
+  if (page !== null && sentText(page.title ?? '') !== '') return 'page_title_not_plain';
+  if (noPrice) return 'page_gave_no_price';
+  return page === null ? 'page_not_read' : 'page_has_no_title';
 }
 
 /** Amazon's regional storefronts (S§2.3), for `regionalListingUrl`; the link's own first. */
@@ -513,6 +536,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       return;
     }
     h.inFlight -= 1;
+    e.noPrice = result !== null && gaveNoPrice(result);
     let saved: SavedRead | null = null;
     if (result?.kind === 'read') {
       e.page = pageOfRead(result.read);
@@ -582,6 +606,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         state: 'queued',
         blockId: null,
         page: null,
+        noPrice: false,
         saved: null,
         done: Promise.resolve(),
       };
@@ -665,6 +690,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     const decision = run.input;
     let planQueries: readonly string[] = [];
     let query: string | null = null;
+    /** Why no other source is asked: set for a pasted link exactly when `query` stays null. */
+    let onlyPasted: OnlyPastedReason | null = null;
     /** What goes out for a typed name's intent: its name, else the typed text (plainName). */
     const sentFor = (from: SearchIntent, typed: string): string => {
       if (from.name === nameOf(typed)) return sentText(typed);
@@ -692,7 +719,11 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       // A refined search holds the first one's name: the planner's, or a pasted page's title.
       if (pastedLink !== null) query = sentForPage(intent.name, pastedLink);
       else query = decision.path === 'interpret' ? sentFor(intent, decision.name) : intent.name;
-      if (query === null && pastedLink !== null) add(pastedLink, null);
+      if (query === null && pastedLink !== null) {
+        // Not read yet: what stops the search is the title an earlier search read there.
+        onlyPasted = 'page_title_not_plain';
+        add(pastedLink, null);
+      }
     } else if (pastedLink !== null) {
       const pasted = add(pastedLink, null);
       if (pasted !== null) {
@@ -700,6 +731,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
         const named = readIntent(pasted.page, pasted.host, market);
         intent = named?.intent ?? null;
         if (named?.searchable) query = sentForPage(named.intent.name, pastedLink);
+        if (query === null) onlyPasted = whyOnlyPasted(pasted);
       }
     } else {
       const barcode =
@@ -739,7 +771,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       mode: 'fast',
       intent: planned,
       queries: [...planQueries],
-      ...(query === null ? { onlyPasted: true as const } : {}),
+      ...(onlyPasted === null ? {} : { onlyPasted }),
     });
     updateOpenRun(db, id, { intent: planned });
 
