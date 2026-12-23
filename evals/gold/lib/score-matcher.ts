@@ -110,6 +110,15 @@ export function scoreRows(rows: readonly ScoredRow[]): MatcherScore {
   };
 }
 
+/** The rejections opened for the search's judge (rule `lenient_only`), by gold label. */
+export function formatOpened(rows: readonly (ScoredRow & { readonly rule: string })[]): string {
+  const opened = rows.filter((r) => r.rule === 'lenient_only');
+  const by = MATCH_RELATIONS.map((g) => [g, opened.filter((r) => r.gold === g).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([g, n]) => `${g} ${n}`);
+  return `rejections opened for the judge: ${opened.length} of ${rows.length}, by gold label: ${by.join(', ') || 'none'}`;
+}
+
 const pct = (x: number | null) => (x === null ? 'n/a' : `${(x * 100).toFixed(1)}%`);
 
 /** The report as printed: every figure with the count it rests on. */
