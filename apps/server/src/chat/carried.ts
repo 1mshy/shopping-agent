@@ -22,7 +22,9 @@ export const CARRIED_MAX_BYTES = 16 * 1024;
 /** What the results of one answer share, so that with their calls they stay within that. */
 const ANSWER_RESULTS_MAX_BYTES = 12 * 1024;
 
-const NOTE = 'left out of an earlier result: name them by id';
+// It says that they were there: a note that did not had the model take back what it said of them.
+const NOTE =
+  'this result also held its prices, targets, drop rules and times when you answered from it; code leaves them out here. Name a price by its id.';
 
 type Fields = Readonly<Record<string, unknown>>;
 const isFields = (value: unknown): value is Fields =>
@@ -56,6 +58,7 @@ const SHORT: Readonly<
       rows,
       with: (kept) => ({
         ...pick(result, ['search_id', 'status', 'partial', 'no_result', 'coverage']),
+        ...pick(result, ['identity_checked_by_rules_only']),
         ...(isFields(headline)
           ? { headline: pick(headline, ['listing_id', 'none_because', 'qualified_stores']) }
           : {}),

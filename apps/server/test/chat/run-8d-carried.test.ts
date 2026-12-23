@@ -20,7 +20,8 @@ import { A, urlOf } from './harness.ts';
 import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
-const NOTE = 'left out of an earlier result: name them by id';
+const NOTE =
+  'this result also held its prices, targets, drop rules and times when you answered from it; code leaves them out here. Name a price by its id.';
 
 let t: Talk;
 let id: number;
@@ -71,6 +72,8 @@ describe('a later turn is given the calls of the earlier ones', () => {
         args: { query: 'Acme ZX100' },
         result: {
           ...{ search_id: 1, status: 'completed', partial: false, coverage: first.coverage },
+          // Without it the model took back that a match was by rules only (live, P2-8d).
+          identity_checked_by_rules_only: first.identity_checked_by_rules_only,
           headline: { listing_id: first.headline.listing_id, qualified_stores: 2 },
           listings: first.exact.rows.map((r: Record<string, unknown>) => ({
             ...{ listing_id: r.listing_id, store: r.store, title: r.title },
@@ -83,6 +86,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
       },
     ]);
     expect(first.exact.rows).toHaveLength(2);
+    expect(typeof first.identity_checked_by_rules_only).toBe('boolean');
     // The answer stands after its calls, its placeholders unfilled.
     expect(messagesOf(2)[3]).toEqual({
       ...{ role: 'assistant', content: [{ type: 'text', text: 'Here: {headline:1}.' }] },
