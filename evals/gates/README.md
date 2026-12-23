@@ -14,7 +14,7 @@ request.
 
 ```bash
 node evals/gates/run.ts corpus
-node evals/gates/run.ts outage               # about six minutes
+node evals/gates/run.ts outage               # about nine minutes
 node evals/gates/run.ts outage --real-time   # about 80 minutes; the machine must stay awake
 ```
 
@@ -79,7 +79,8 @@ What it does not show:
 - **One notice per outage.** "Fires once" is read per endpoint: with a planner and a judge on one
   server, one outage gives two notices. The record holds both numbers.
 - **Who asked a closed port.** `jobs_ask_the_model_for_nothing_but_its_record` can only be read
-  where a server hears the requests: the control, `hang` and `error_503` arms.
+  where a server hears the requests: the control, `hang` and `error_503` arms. A request a job makes
+  while a search runs is recorded as the search's, so the check covers the time between searches.
 - **Delivery to a device.** Only the in-app channel is configured.
 - **A row already judged.** A model's verdict is cached, so a product searched before an outage can
   keep its judged label during it. Each arm searches for the first time after the server went down.
