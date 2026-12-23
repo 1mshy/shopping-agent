@@ -396,7 +396,7 @@ export function RunView({
       {board.coverage !== null && <CoverageStrip items={board.coverage} />}
       {board.reads.length > 0 && (
         <details open={running}>
-          <summary>{s.readsTitle(board.reads.length)}</summary>
+          <summary>{board.readsTitle}</summary>
           <ul className="plain reads">
             {board.reads.map((r) => (
               <li key={r.key}>

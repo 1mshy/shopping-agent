@@ -585,6 +585,55 @@ describe('P2-F7-f1: why a read failed', () => {
   });
 });
 
+// P2-F7-f2 L1: beside "The page you pasted could not be read", "Store pages read (1)" was false.
+describe('how many pages were read', () => {
+  const at = (state: string, extra: object = {}) => ({
+    ...reading('a.example.ca'),
+    state,
+    ...extra,
+  });
+  const priced = at('priced', { observationId: 9, price: cad(1_000) });
+  const failed = at('failed', { failure: 'not_found' });
+  const heads = (...blocks: object[]) => {
+    const { readsTitle, progress } = board({ live: live(blocks, null) });
+    return [readsTitle, progress];
+  };
+
+  it('counts those that were, and says how many were tried when that is more', () => {
+    expect(heads(priced, at('no_price'))).toEqual([
+      'Store pages read (2)',
+      'Searching: 0 pages being read, 2 read so far.',
+    ]);
+    expect(heads(priced, at('no_price'), failed)).toEqual([
+      'Store pages read (2 of 3 tried)',
+      'Searching: 0 pages being read, 2 read so far, of 3 tried.',
+    ]);
+  });
+
+  it.each([
+    ['failed', failed],
+    ['refused', at('failed', { failure: 'refused_by_policy' })],
+    ['walled', at('walled')],
+    ['cut', at('cut')],
+  ])('does not count one that was %s', (_, block) => {
+    expect(heads(block)).toEqual([
+      'Store pages read (0 of 1 tried)',
+      'Searching: 0 pages being read, 0 read so far, of 1 tried.',
+    ]);
+  });
+
+  it('nor one still being read, which has not been tried yet', () => {
+    expect(heads(priced, at('reading'))).toEqual([
+      'Store pages read (1)',
+      'Searching: 1 page being read, 1 read so far.',
+    ]);
+    expect(heads(priced, failed, at('reading'))).toEqual([
+      'Store pages read (1 of 2 tried)',
+      'Searching: 1 page being read, 1 read so far, of 2 tried.',
+    ]);
+  });
+});
+
 describe('P2-F7-f1: a model step that gave no answer', () => {
   const items = (...modelSteps: unknown[]) =>
     coverageItems({ ...coverageRecord, modelSteps } as CoverageRecord).slice(6);
