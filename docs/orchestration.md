@@ -4,7 +4,7 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-12-22, 23:52 (end of the ninth Phase 2 session, stopped on a word of the owner's relayed by an agent; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 102, 100, 101, 104, 105, 109, 97, 103, 110, 106, 112 and 108 107, 114, 113 and 111 merged in it, P2-J1's run done, four gates drilled; open: PRs 115, 116, 117 and 118; the eighth session's handoff stands before this session's log).
+Last updated 2026-12-23, 17:30 (the eleventh Phase 2 session is under way; **its log is the last section before the gate table**, after the tenth session's handoff). Before that: 2026-12-22, 23:52 (end of the ninth Phase 2 session, stopped on a word of the owner's relayed by an agent; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 102, 100, 101, 104, 105, 109, 97, 103, 110, 106, 112 and 108 107, 114, 113 and 111 merged in it, P2-J1's run done, four gates drilled; open: PRs 115, 116, 117 and 118; the eighth session's handoff stands before this session's log).
 
 ## Phase 2: Fast search and the harness
 
@@ -1960,6 +1960,21 @@ PRs 129, 130 and 128 do not touch each other's files (`git merge-tree` of 129 wi
 - **Slips in the work itself:** PR 126 was closed with an empty comment because I sent the comment's file and the closing command together and the file was held by a hook (the comment was added a minute later); several ledger times were estimated before I read the clock and corrected after; a "sealed" held-out file was re-read by the builder that wrote it, to answer a question of mine.
 - **Agents' slips, each reported by the agent itself:** a `grep` or `sed` or `awk` in a wait loop or on an agent's own output (six times across builders and reviewers), one refused script rerun by another route early in the day, foreground `cd` into a worktree by one reviewer. None read a repository file that way after being told.
 - **Unexplained, seen once each and not chased:** a test worker died with SIGILL in `apps/server/test/chat/routes.test.ts` (Node 26.2.0, load about 9.5); a test run exited 1 with 0 failures because 46 tests of `apps/server/test/chat/store.test.ts` did not report. Both files passed alone afterwards. They belong to P2-T1.
+
+### Resumed 2026-12-23, eleventh session (owner: "Continue implementing. Use up to 7 agents at once.")
+
+The owner's message carried the tenth session's closing summary back with its five questions unanswered. **Read as: no ruling on any of the five.** So PR 115 still waits on the owner's word (the edit to its one assertion was refused by the session's check; nobody routes around that), the watch's currency (P2-A1) and the pasted address with a refurbished variant stay with the owner, the ruling of PR 127 stands, and the price of the chat's live run is decided by me when the second part is built, under the owner's word of 2026-12-07 that open questions are the orchestrator's to settle and record. **At most seven agents at a time, reviewers included.**
+
+- **State found at the start** (17:21, load 5.6): main `edc96c3`, clean, equal to `origin/main`; PRs 129 `b726111`, 130 `796c7bf`, 128 `b9cc2c2` and 115 `05c60da` open at the heads the handoff names. No agent of the tenth session can be resumed. **The sweep fallback's simulation (P2-S4) left no result:** nothing of it is in the ledger or in `lab/out/session-10/s4` beyond the design note and its scripts, and its scratch folder is gone; the unit stands as the handoff says (design only; "main's schedule stays" is an acceptable end), behind the work below.
+- **Seven agents started (17:27), each in a worktree of its own, each told to bring cases of its own and to state no figure it did not read back from a file:**
+  - **Independent review of PR 129** with a browser (the fault on main first, then the head; whether a product page can still change a target's currency unasked).
+  - **Independent review of PR 130** (histories and names of its own; every reader of the changed vocabulary, the search matcher above all, against main's code).
+  - **Independent look at PR 128's head `b9cc2c2`** by a new reviewer with the two earlier looks to read: the narrowed list first; three separate answers asked (fit as the base of the second PR, fit for the live run, better without the list).
+  - **P2-8d-f2's second part, the words**, branch `p2/chat-words` from PR 128's head, stacked: my three rulings of 14:43 checked against the recorded replies before any code (the fixed words for an unnameable search replayed over every recorded reply; stop on a sentence that reads false), then the repair naming every fault, `get_listing` no longer looking like a fresh read (prompt `chat-4`), the lows. No model call; the live plan brought up to date as a file.
+  - **P2-S5, diagnosis and design note only** (a drop confirmed across failed reads): the report reproduced through the real code, a held-out set of history shapes written before any candidate and run once, every candidate measured against main, the corpus cases that would change listed for the owner.
+  - **P2-S6, diagnosis and design note only** (the steering's give-up; which refusals a read stores; the one 429 that stopped steering for a store for 6 h): the same method, with the requests sent into a refusing shop counted for every candidate.
+  - **P2-9b, the in-app review queue, design note first** (what is reviewed and how 50 are drawn by tier; a label's questions taken from what `evals/search` already reads; files or a table; what the labeller must not be shown). It is the way to the hand labels that three open gates wait on.
+- **Builders do not touch `docs/progress.md` or this file**; I write both on main, so that open PRs do not conflict on them.
 
 ### Phase 2 exit gates
 
