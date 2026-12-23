@@ -420,10 +420,10 @@ describe('what a message says', () => {
     expect(req?.headers.authorization).toBe(`Bearer ${TOKEN}`);
     expect(JSON.parse(req?.body ?? '')).toEqual({
       topic: 'dasher-alerts',
-      title: 'Price drop: Sony WH-1000XM5 Wireless Noise Cancelling Headphones, Black',
+      title: 'Price alert: Sony WH-1000XM5 Wireless Noise Cancelling Headphones, Black',
       message: [
-        'Now 379.99 CAD at shop.example.ca',
-        'Sticker price 449.99 CAD',
+        'Now CA$379.99 at shop.example.ca',
+        'Sticker price CA$449.99',
         'Read at 2026-11-17 09:29 UTC',
         'https://shop.example.ca/products/wh-1000xm5',
       ].join('\n'),
@@ -450,10 +450,10 @@ describe('what a message says', () => {
         kind: 'price_drop',
         createdAt: recorded.event.createdAt,
       },
-      title: 'Price drop: Sony WH-1000XM5 Wireless Noise Cancelling Headphones, Black',
+      title: 'Price alert: Sony WH-1000XM5 Wireless Noise Cancelling Headphones, Black',
       text: [
-        'Now 399.99 CAD at shop.example.ca',
-        'Sticker price 449.99 CAD',
+        'Now CA$399.99 at shop.example.ca',
+        'Sticker price CA$449.99',
         'Read at 2026-11-17 09:29 UTC',
         'Unconfirmed: this listing may not be the exact product you watch.',
         'https://shop.example.ca/products/wh-1000xm5',
@@ -483,7 +483,7 @@ describe('what a message says', () => {
     const message: string = JSON.parse(s.received[0]?.body ?? '').message;
     expect(message).not.toMatch(/^Now /m);
     expect(message.split('\n')[0]).toBe(
-      '379.99 CAD at shop.example.ca when read at 2026-11-17 09:29 UTC, 3 days before this message was sent; the price may have changed since.',
+      'CA$379.99 at shop.example.ca when read at 2026-11-17 09:29 UTC, 3 days before this message was sent; the price may have changed since.',
     );
   });
 
@@ -521,7 +521,7 @@ describe('what a message says', () => {
     await pass();
     const message: string = JSON.parse(s.received[0]?.body ?? '').message;
     expect(message.split('\n')[0]).toBe(
-      'In stock at shop.example.ca for 399.99 CAD when read at 2026-11-17 09:29 UTC, 5 hours before this message was sent; stock and price may have changed since.',
+      'In stock at shop.example.ca for CA$399.99 when read at 2026-11-17 09:29 UTC, 5 hours before this message was sent; stock and price may have changed since.',
     );
   });
 

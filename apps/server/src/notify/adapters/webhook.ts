@@ -9,7 +9,7 @@
 //     "test": false,                       // true for a Test button send
 //     "event": { "key": "price_drop:watch:1:observation:9", "kind": "price_drop",
 //                "createdAt": "2026-11-17T09:30:00.000Z" },
-//     "title": "Price drop: Sony WH-1000XM5 …",
+//     "title": "Price alert: Sony WH-1000XM5 …",
 //     "text": "…plain text, the same as the push body…",
 //     "url": "https://shop.example.ca/products/…" | null,
 //     "alert": {                           // null unless kind is price_drop, restock, new_listing

@@ -110,6 +110,12 @@ describe('the figures of the arm', () => {
     const none = { batches: 0, probes: 0 };
     const text = noMustReport(ROWS, plan, [one], none);
     expect(text).toContain('1 of 3 batches recorded');
+    expect(text).toContain('\nJudge prompt: search-judge-1\n');
+    const [, second] = plan.planned;
+    const two = { ...one, key: second?.key ?? '', trial: 2, promptVersions: ['search-judge-2'] };
+    expect(noMustReport(ROWS, plan, [two, one], none)).toContain(
+      '\nJudge prompt: search-judge-1, search-judge-2\n',
+    );
     expect(text).toContain('the rules alone: exact rows right 3/5');
     expect(text).toContain('trial 1: exact rows right 4/7');
     expect(text).toContain('trial 2: not whole, no figure is read');
@@ -132,6 +138,9 @@ it('a run of the arm is not gone on with as one of P2-J1, nor the other way', ()
     checkManifest(join(dir, 'b'), manifest, null);
     expect(armOf(join(dir, 'b'))).toBe('j1');
     expect(() => checkManifest(join(dir, 'b'), arm, null)).toThrow('arm');
+    // Nor under another prompt.
+    const prompt = { ...manifest, promptVersion: 'q' };
+    expect(() => checkManifest(join(dir, 'b'), prompt, null)).toThrow('another promptVersion');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

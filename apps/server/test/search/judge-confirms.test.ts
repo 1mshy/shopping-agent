@@ -36,6 +36,8 @@ interface Page {
   readonly brand?: string;
   readonly mpn?: string;
   readonly gtin?: string;
+  /** What the page states; `new` without it. */
+  readonly condition?: 'new' | 'unknown';
   readonly variant?: Record<string, string>;
 }
 const page = (title: string, price: number, more: Partial<Page> = {}): Page => ({
@@ -130,14 +132,15 @@ async function search(pages: readonly Page[], options: Options) {
   }
   const world = w as World;
   const urls = pages.map((_, i) => `https://${hostOf(i)}/products/x`);
-  for (const [i, { title, price, brand, mpn, gtin, variant = {} }] of pages.entries()) {
+  for (const [i, one] of pages.entries()) {
+    const { title, price, brand, mpn, gtin, variant = {}, condition = 'new' } = one;
     const identifiers = {
       ...{ brand: brand ?? (mpn === undefined ? null : 'Acme'), sku: null, externalId: null },
       ...{ mpn: mpn ?? null, gtin: gtin ?? null },
     };
     const delayMs = i === pages.length - 1 ? (options.lastReadMs ?? 0) : 0;
     world.reads.set(urls[i] as string, [
-      { delayMs, read: { title, identifiers, variant, sticker: price, condition: 'new' } },
+      { delayMs, read: { title, identifiers, variant, sticker: price, condition } },
     ]);
   }
   world.webAnswers.set(NAME, { outcome: { hits: hits('searxng:duckduckgo', ...urls) } });
@@ -640,6 +643,25 @@ describe('the judge is shown what the page states now', () => {
     expect([s.calls, s.says(0)]).toEqual([1, 'bundle model']);
   });
 
+  // P2-J3a: version 1 took another condition for another product.
+  it('a verdict made under the prompt before this one is not held: the row is judged anew', async () => {
+    await search([FIRST], { judge: [says('variant')] });
+    const { orm } = (w as World).db;
+    const v = schema.matchVerdict;
+    const held = () =>
+      orm
+        .select()
+        .from(v)
+        .all()
+        .map((r) => `${r.relation} ${r.promptVersion}`)
+        .sort();
+    expect(held()).toEqual(['variant search-judge-2']);
+    orm.update(v).set({ promptVersion: 'search-judge-1' }).run();
+    const s = await search([FIRST], { judge: [says('exact')], again: true });
+    expect([s.calls, s.says(0)]).toEqual([1, 'exact model']);
+    expect(held()).toEqual(['exact search-judge-2', 'variant search-judge-1']);
+  });
+
   it('a verdict is kept without a term', async () => {
     await search([FIRST], { judge: [says('variant')] });
     (w as World).clock.ms += 400 * 24 * 3_600 * SEC;
@@ -822,5 +844,76 @@ describe('the clarifying question and the judge (S§5.4)', () => {
     ],
   ])('%s', async (_, judge, clarify) => {
     expect((await search(PAGES, { judge })).clarify).toMatchObject(clarify);
+  });
+});
+
+// The judge is told that condition is no part of identity (search-judge-2), so its `exact` says
+// nothing of it: what keeps such a row out of a headline for new is the code's own signal.
+describe('a condition stated in an option or by a title word, and the judge calls the row exact', () => {
+  const odd = (title: string, condition: 'new' | 'unknown', variant: Record<string, string> = {}) =>
+    page(title, 5_000, { condition, variant });
+  const CONDITIONED: [string, Page][] = [
+    ['option Condition: Refurbished, page new', odd(EXACT, 'new', { Condition: 'Refurbished' })],
+    [
+      'option Condition: Refurbished, page unknown',
+      odd(EXACT, 'unknown', { Condition: 'Refurbished' }),
+    ],
+    ['title Newopenbox, page new', odd(`Newopenbox ${EXACT}`, 'new')],
+  ];
+  const ANSWERS = ['no model', 'exact', 'variant'] as const;
+  it.each(CONDITIONED.flatMap(([name, one]) => ANSWERS.map((a) => [name, a, one] as const)))(
+    '%s, %s: the clean row headlines',
+    async (_, answer, one) => {
+      // The odd row is the cheaper, so it is asked about first.
+      const judge = answer === 'no model' ? null : [says(answer, 'exact')];
+      const s = await search([one, page(EXACT, 9_000)], { judge });
+      const relation = answer === 'no model' ? 'exact rules' : `${answer} model`;
+      expect([s.says(0), s.at(0)?.condition]).toEqual([relation, one.condition]);
+      expect(s.at(0)?.exclusions).toContain('condition_not_asked');
+      expect(s.at(0)?.group).toBe('used');
+      expect(s.headline).toBe(hostOf(1));
+    },
+  );
+
+  // The rule for an option called a condition must not cost a new product its place.
+  const NOT_USED: [string, string][] = [
+    ['Zustand', 'Neugerät'],
+    ['Condition', 'N/A'],
+    ['Condition', 'Not specified'],
+  ];
+  it.each(NOT_USED.flatMap(([name, value]) => ANSWERS.map((a) => [name, value, a] as const)))(
+    'option %s: %s, %s: takes no place from the row',
+    async (name, value, answer) => {
+      const judge = answer === 'no model' ? null : [says(answer, 'exact')];
+      const one = odd(EXACT, 'new', { [name]: value });
+      const s = await search([one, page(EXACT, 9_000)], { judge });
+      expect(s.at(0)?.titleCondition).toBeNull();
+      expect(s.at(0)?.exclusions).toEqual(answer === 'variant' ? ['not_exact'] : []);
+      expect(s.headline).toBe(hostOf(answer === 'variant' ? 1 : 0));
+    },
+  );
+
+  // A known over-reading (S§5.5), pinned: under such a name any other unknown value counts as used.
+  it.each(ANSWERS)('option Condition: Original, %s: the row loses the headline', async (answer) => {
+    const judge = answer === 'no model' ? null : [says(answer, 'exact')];
+    const one = odd(EXACT, 'new', { Condition: 'Original' });
+    const s = await search([one, page(EXACT, 9_000)], { judge });
+    expect(s.at(0)).toMatchObject({ titleCondition: 'used', group: 'used' });
+    expect(s.headline).toBe(hostOf(1));
+  });
+
+  // Known misses (S§5.5), pinned: no real title was read with either word, and new products say
+  // both ("Pure Maple Syrup - Grade A", a garment called a CPO). To push one of those out of the
+  // headline is a wrong answer too, so such a row is not set apart, whatever it really is.
+  it.each([
+    [`${EXACT} - Grade A`, 'no model'],
+    [`${EXACT} - Grade A`, 'exact'],
+    [`${EXACT} CPO`, 'no model'],
+    [`${EXACT} CPO`, 'exact'],
+  ] as const)('a known miss: "%s", %s, headlines a search for new', async (title, answer) => {
+    const judge = answer === 'no model' ? null : [says(answer, 'exact')];
+    const s = await search([odd(title, 'unknown'), page(EXACT, 9_000)], { judge });
+    expect(s.at(0)).toMatchObject({ titleCondition: null, group: 'exact', exclusions: [] });
+    expect(s.headline).toBe(hostOf(0));
   });
 });

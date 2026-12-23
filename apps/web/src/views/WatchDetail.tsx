@@ -8,7 +8,10 @@ import type {
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import {
+  atTargetText,
   availabilityText,
+  checkNowText,
+  checkUnderWay,
   goneRunText,
   listingHeading,
   otherCurrencyText,
@@ -31,14 +34,23 @@ import { LookupLine } from './Watches.tsx';
 
 const REFETCH_AFTER_MS = 4000;
 
-function Rules({
+/** The fields that are not as in `from`. */
+function differing<T extends object>(fields: Partial<T>, from: T): Partial<T> {
+  const others = Object.entries(fields).filter(([name, value]) => value !== from[name as keyof T]);
+  return Object.fromEntries(others) as Partial<T>;
+}
+
+export function Rules({
   watch,
+  listings,
   marketCurrency,
   onSaved,
 }: {
   watch: WatchView;
+  listings: readonly WatchListingView[];
   marketCurrency: string | null;
-  onSaved: () => void;
+  /** The watch as the server saved it. */
+  onSaved: (watch: WatchView) => void;
 }) {
   const target = watch.rules.targetPrice;
   // The watch's currency is adopted from its first real read; a target is typed in that currency.
@@ -46,15 +58,31 @@ function Rules({
   // flags a mismatch later: `targetCurrencyMismatch`). Nothing is ever converted.
   const currency = watch.currency ?? target?.currency ?? marketCurrency;
   const exponent = currency === null ? null : exponentOf(currency);
-  const [drop, setDrop] = useState(
-    watch.rules.dropBasisPoints === null ? '' : basisPointsToPercent(watch.rules.dropBasisPoints),
-  );
-  const [targetText, setTargetText] = useState(
-    target === null ? '' : minorToDecimal(target.amountMinor, exponentOf(target.currency) ?? 0),
-  );
-  const [restock, setRestock] = useState(watch.rules.restock);
+  const saved = {
+    drop:
+      watch.rules.dropBasisPoints === null ? '' : basisPointsToPercent(watch.rules.dropBasisPoints),
+    target:
+      target === null ? '' : minorToDecimal(target.amountMinor, exponentOf(target.currency) ?? 0),
+    restock: watch.rules.restock,
+  };
+  // What the person changed and has not saved, field by field: it stays when the watch is read
+  // again, while a field they left alone follows what is saved (P2-V1).
+  const [changed, setChanged] = useState<Partial<typeof saved>>({});
+  const { drop, target: targetText, restock } = { ...saved, ...changed };
+  const change = (field: Partial<typeof saved>) =>
+    setChanged((now) => differing({ ...now, ...field }, saved));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // What is typed, before it is saved: null for nothing, or for what is no amount above zero.
+  const typed = exponent === null ? null : parseAmount(targetText, exponent);
+  // A saved target in another currency than the watch's is never compared, so it is not met either;
+  // an amount typed since is one of the watch's currency.
+  const neverCompared = watch.targetCurrencyMismatch && changed.target === undefined;
+  const alreadyMet =
+    currency === null || typed === null || typed <= 0 || neverCompared
+      ? null
+      : atTargetText(watch, listings, { amountMinor: typed, currency });
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -82,8 +110,10 @@ function Rules({
     }
     setBusy(true);
     try {
-      await request('PATCH', `/watches/${watch.id}`, body);
-      onSaved();
+      const answer = await request<{ watch: WatchView }>('PATCH', `/watches/${watch.id}`, body);
+      onSaved(answer.watch);
+      // Now saved, unless it was changed again meanwhile.
+      setChanged((now) => differing(now, { drop, target: targetText, restock }));
     } catch (err) {
       setError(describeFailure(err));
     } finally {
@@ -95,18 +125,28 @@ function Rules({
     <form className="card" onSubmit={submit}>
       <h2>{t.rulesTitle}</h2>
       <label htmlFor="drop">{t.dropLabel}</label>
-      <input id="drop" inputMode="decimal" value={drop} onChange={(e) => setDrop(e.target.value)} />
+      <input
+        id="drop"
+        inputMode="decimal"
+        value={drop}
+        onChange={(e) => change({ drop: e.target.value })}
+      />
       <label htmlFor="target">{t.targetLabel(currency)}</label>
       <input
         id="target"
         inputMode="decimal"
         value={targetText}
         disabled={currency === null || exponent === null}
-        onChange={(e) => setTargetText(e.target.value)}
+        onChange={(e) => change({ target: e.target.value })}
       />
       {watch.targetCurrencyMismatch && <p className="msg warn">{t.targetMismatch}</p>}
+      {alreadyMet !== null && <p className="muted">{alreadyMet}</p>}
       <label className="inline">
-        <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={restock}
+          onChange={(e) => change({ restock: e.target.checked })}
+        />
         {t.restockLabel}
       </label>
       <Message kind="error" text={error} />
@@ -116,6 +156,22 @@ function Rules({
         </button>
       </div>
     </form>
+  );
+}
+
+/** The watch's reference price and how it came, in the words of the list of watches. */
+export function ReferenceLine({ watch }: { watch: WatchView }) {
+  const reference = watch.reference;
+  return (
+    <p>
+      {t.reference}: <MoneyText value={reference?.price ?? null} empty={t.referenceNone} />
+      {reference !== null && (
+        <span className="muted">
+          {' '}
+          (<WordedText value={worded(t.referenceKind, reference.kind, t.referenceKindUnknown)} />)
+        </span>
+      )}
+    </p>
   );
 }
 
@@ -420,14 +476,17 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [version, setVersion] = useState(0);
+  /** Counts the reads of the page: an answer that a later read overtook is not shown. */
+  const newest = useRef(0);
 
   const load = useCallback(async () => {
+    newest.current += 1;
+    const mine = newest.current;
     try {
-      setDetail(await request<WatchDetail>('GET', `/watches/${id}`));
-      setVersion((v) => v + 1);
+      const read = await request<WatchDetail>('GET', `/watches/${id}`);
+      if (mine === newest.current) setDetail(read);
     } catch (err) {
-      setError(describeFailure(err));
+      if (mine === newest.current) setError(describeFailure(err));
     }
   }, [id]);
 
@@ -467,10 +526,18 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
     setError(null);
     setBusy(true);
     try {
-      await request('POST', '/refresh', {});
-      setNotice(t.checkQueued);
-      setTimeout(() => {
-        void load();
+      const answer = await request<{ watch?: unknown }>('POST', '/refresh', { watchId: id });
+      const said = checkNowText(answer?.watch, formatTime);
+      setNotice(said);
+      if (!checkUnderWay(answer?.watch)) {
+        await load();
+        setBusy(false);
+        return;
+      }
+      setTimeout(async () => {
+        await load();
+        // It said that the page would refresh; a notice given since then stays.
+        setNotice((now) => (now === said ? null : now));
         setBusy(false);
       }, REFETCH_AFTER_MS);
     } catch (err) {
@@ -505,9 +572,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         </span>
         <LookupLine watch={watch} />
       </div>
-      <p>
-        {t.reference}: <MoneyText value={watch.reference?.price ?? null} empty={t.referenceNone} />
-      </p>
+      <ReferenceLine watch={watch} />
       <p className="muted">
         {t.counts(watch.counts.tracked, watch.counts.candidate, watch.counts.excluded)}
       </p>
@@ -550,11 +615,13 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
       <Message kind="error" text={error} />
       <Message kind="ok" text={notice} />
       <Rules
-        key={version}
+        key={watch.id}
         watch={watch}
+        listings={listings}
         marketCurrency={marketCurrency}
-        onSaved={() => {
+        onSaved={(saved) => {
           setNotice(t.rulesSaved);
+          setDetail((now) => (now === null ? now : { ...now, watch: saved }));
           void load();
         }}
       />

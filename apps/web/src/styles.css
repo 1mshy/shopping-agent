@@ -336,6 +336,11 @@ dl.facts dd {
   overflow-wrap: anywhere;
 }
 
+/* A long label wraps, so that a price on a narrow screen is not broken inside its number. */
+dl.facts.history {
+  grid-template-columns: fit-content(50%) 1fr;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
