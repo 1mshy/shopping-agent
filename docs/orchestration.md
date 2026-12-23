@@ -1481,6 +1481,22 @@ Every clock time in this section was read from the clock (`date`) when the entry
 - I started a fifth agent once and stopped it within a minute. I count an agent the owner resumes against the four.
 - The first walk of the chat view missed the numbers beside the messages, which were in my own screenshot; the reviewer's reading found them. A screenshot is to be read line by line.
 
+### Resumed 2026-12-23, tenth session (owner: "Continue implementing. use up to 4 agents at once. Keep going all day.")
+
+- **Start** (07:20 EST): main `df5b28f`, clean, equal to `origin/main`; nothing running; load average 6.7. The agents of the ninth session cannot be resumed from this session (none is listed), so each piece of work starts with a new agent and the saved reports in `lab/out/session-9/`. The owner did not dispute the stop.
+- **The owner's answers, in the message that resumed the work** (the handoff's questions returned with the answers written in):
+  - **One health notice per outage** (not one per endpoint).
+  - **An unasked price may be shown as current for 5 days.**
+  - **Rules-only `exact` rows go to the judge as a confirmation** (P2-J1's decision 3; on dev 55 of 59 right, 14 right rows lost).
+  - **The door's target price:** "Not sure, investigate further and apply the best solution."
+  - **The health job's one real call a slot while an endpoint is marked down and waiting: the question came back with my own sentence ("My view is yes") unedited and no word of the owner's.** I take that as read and not objected, and decide **yes** under the owner's standing word of 2026-12-07 (open design questions are mine to decide and record); the estimate is about USD 0.001 a day an endpoint. For the owner to overrule. The brief I gave the design agent says "the owner decided yes"; that sentence is wrong in the way stated here and changes nothing in its task.
+- **Four agents started** (07:22 to 07:24):
+  - the review of PR 117 on `2c9bafa` (a new reviewer; the questions of the ninth session's brief, the breaks at the bound made again by it);
+  - the review of PRs 116 and 118 on `3fdfe95` and `19ccba9` (a new reviewer; its own enumeration through the real fetcher, pacing, playbook and sweep);
+  - **a design note for the health job under the two answers** (the probe call as a fourth way to a "back" or in place of one of 3n's three; what "an outage" is for two roles on one server, on two servers, in different slots; each candidate modelled against 3n and main on the earlier sequence sets; at which slot each drill arm's "back" then comes; whether it goes into PR 115 or after it). **PR 115's round on the drill's check waits for this note:** if the probe brings the "back" to the first recovery slot, correcting the check to the second would be undone a unit later;
+  - **a diagnosis of the door's target rule** (the rule as built, the real door run over generated conversations by class of number, four candidate fixes measured, among them the structural one: what is stored is what the person submits on the card). No product file changes before I rule on it.
+- **Queued, in this order as places free:** P2-T1 finished from its worktree's uncommitted diff; after PR 117 merges, the adapter drill's conversation again under a new run id (P2-8d's first evidence); the judge's confirmation of rules-only `exact` rows (new unit P2-J2, a design note first, with P2-M1-f1 in the same file); after PRs 116 and 118, P2-S4 and P2-S2 with the 5-day limit on an unasked price.
+
 ### Phase 2 exit gates
 
 | Gate (plan P2 exit criteria) | Value | Status | What closes it |
@@ -1499,7 +1515,7 @@ Every clock time in this section was read from the clock (`date`) when the entry
 
 On 2026-12-07 the owner allowed live requests without asking and left the open questions to the orchestrator; the decisions are in the progress log of that day (breaker policy, tracking parameters, spend caps of $3 / $10 / $25, local Ollama and llama.cpp for the probe matrix, OpenRouter with the shell's key under $1 unless the owner objects).
 
-- **New in the ninth session (2026-12-22), each set out in its handoff above:** one real model call a slot by the health job while an endpoint waits for its "back"; one health notice per outage or per endpoint; how old an unasked price may be and still be shown as current; P2-J1's decision 3 (rules-only `exact` rows to the judge: veto, confirmation, or not at all); the door's rule for a target price; and whether the chat may be offered at all before P2-8d.
+- **The ninth session's questions, answered by the owner on 2026-12-23 (the tenth session's first entry has the words):** one health notice per outage; an unasked price is shown as current for 5 days at most; rules-only `exact` rows go to the judge as a confirmation; the door's target rule is to be investigated and the best solution applied. The health job's one real call a slot came back unanswered and is decided yes by the orchestrator, for the owner to overrule. **Still open from that session:** whether the chat may be offered at all before P2-8d.
 - A Tavily or Exa key if those providers are to be tested live.
 - A person's check of the 37 held-out `exact` labels, if the identity-precision figure is to be more than "against model labels".
 - Whether `optionKey` in `packages/core/src/matching/must-have.ts` may be exported (an agent's edit to it was refused by the session's auto-mode check on 2026-12-08, and the orchestrator did not make it).
