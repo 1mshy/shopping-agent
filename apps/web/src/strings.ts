@@ -590,7 +590,7 @@ export const t = {
   chat: {
     title: 'Chat',
     intro:
-      'Ask about products, prices and your watches. The assistant’s words are its own and nobody checks them; every price comes from this app’s records and says what it is a price of.',
+      'Ask about products, prices and your watches. The assistant’s words are its own and can be wrong; every price comes from this app’s records and says what it is a price of.',
     loadFailed: 'The chat could not be loaded. The app may have been updated meanwhile.',
     reload: 'Reload the page',
     // The list
@@ -712,7 +712,7 @@ export const t = {
     } as Record<string, string>,
     missingUnknown: 'something that can no longer be shown',
     // The card of a suggestion
-    looseProposals: 'Suggestions kept from answers that did not end in a message',
+    looseProposals: 'Other suggestions made in this conversation',
     cardTitle: (id: number) => `Suggestion ${id}`,
     cardKind: { create_watch: 'Add a watch', update_watch: 'Change a watch' } as Record<
       string,
