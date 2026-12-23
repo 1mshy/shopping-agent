@@ -1167,6 +1167,19 @@ Every clock time in this section was read from the clock (`date`) when the entry
 
 **Housekeeping.** Worktrees in use: `agent-a0148cb97fe877cf4` (`p2/chat-confirm-f1`, new this session), `agent-a9e25b8162c4a39a3` (`p2/chat-run`), `agent-a95cd72ae4926620c` (`p2/pipeline-followups-f1`), `agent-ab027f2674a3c13e6` (`p2/matcher-slot-and-brand`), `agent-ae0fc12935ee9290c` (`p2/judge-on-opened-rows`, with `evals/out/judge/j1-scratch/`), and `eval-run` (detached at `64f48da`, holding the recorded live runs); all six were clean at their pushed heads at 18:05. The remote branches of the merged PRs 98 and 99 were not deleted. The 17 containers running on the machine are the owner's; none is this session's. Model spend this session: USD 0.
 
+### Resumed 2026-12-22, ninth session (owner: "Continue implementing. use up to 4 agents at once.")
+
+Every clock time in this section was read from the clock (`date`) when the entry was written.
+
+- **Start** (19:19 EST; load average 6 to 16). Main `039cfd3`, equal to `origin/main`, clean. The four open pull requests are at the heads the handoff names (102 `b6c78ab`, 100 `ea9a76d`, 101 `13f4984`, 97 `447db21`) and `p2/judge-on-opened-rows` at `fa81605`; the six worktrees in use are clean at those heads. No agent running. **The owner set the limit at four agents at a time, reviewers and labellers included.** The owner pasted the handoff's summary back with "Continue implementing" and answered none of its open questions, so they stay open for the owner; the work below does not depend on them, but for the one ruling the handoff says is owed.
+- **Ruled: PR 101's first item is built as option A** (orchestrator, under the owner's standing word of 2026-12-07; for the owner to overrule): a fourth reason, `page_gave_no_price`, beside `page_title_not_plain`, `page_has_no_title` and `page_not_read`, each with a sentence of its own that says nothing it cannot know (the no-price reason says nothing of the title). Option B (the reader returns the title of a page with no price, so the product is searched elsewhere) stays with the owner: it changes what a search does for the big shops, and bears on the verified-stores gate.
+- **Four agents started** (19:21):
+  - **Two blind labellers for P2-J1** (`l1`, `l2`), each given a copy of one sheet in a folder of its own in the session's scratch folder (SHA-256 equal to the sheets in the unit's worktree) and nothing else: no repository file, no search, no script that decides a label. The sheets hold 235 items (the handoff said 230).
+  - **An independent reviewer on PR 102** (`b6c78ab`, the whole PR): its own comparison of confirm's answers against main's outside L4's state, the card against confirm in every state, the `market()` read, each fixed sentence, mutants on the narrow chat tests. No full suite, no server.
+  - **A new builder for PR 101's first item** on the branch's old worktree: the four reasons with ten named cases, a table of every final state of a pasted page's read to write and check before any code, and a stop on the smallest counter-example.
+- **The progress log was two sessions behind** (found 19:30): `docs/progress.md` had no entry for anything the seventh and eighth sessions merged (PRs 93, 94, 95, 96, 98, 99). One entry, marked as entered late and written from this ledger, is now at the top of its Phase 2. From here each merge gets its entry when it merges.
+- **A limit of the labels, known before they exist:** the design note asked for two labellers of different Claude models. The session's tool for starting an agent has no choice of model, so both labellers run on whatever model a session agent gets, and each writes that name in its file. The set's README must say so; agreement between two runs of one model is a weaker check than agreement between two models.
+
 ### Phase 2 exit gates
 
 | Gate (plan P2 exit criteria) | Value | Status | What closes it |
