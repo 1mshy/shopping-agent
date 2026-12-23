@@ -640,6 +640,25 @@ describe('the judge is shown what the page states now', () => {
     expect([s.calls, s.says(0)]).toEqual([1, 'bundle model']);
   });
 
+  // P2-J3a: version 1 took another condition for another product.
+  it('a verdict made under the prompt before this one is not held: the row is judged anew', async () => {
+    await search([FIRST], { judge: [says('variant')] });
+    const { orm } = (w as World).db;
+    const v = schema.matchVerdict;
+    const held = () =>
+      orm
+        .select()
+        .from(v)
+        .all()
+        .map((r) => `${r.relation} ${r.promptVersion}`)
+        .sort();
+    expect(held()).toEqual(['variant search-judge-2']);
+    orm.update(v).set({ promptVersion: 'search-judge-1' }).run();
+    const s = await search([FIRST], { judge: [says('exact')], again: true });
+    expect([s.calls, s.says(0)]).toEqual([1, 'exact model']);
+    expect(held()).toEqual(['exact search-judge-2', 'variant search-judge-1']);
+  });
+
   it('a verdict is kept without a term', async () => {
     await search([FIRST], { judge: [says('variant')] });
     (w as World).clock.ms += 400 * 24 * 3_600 * SEC;
