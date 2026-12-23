@@ -9,9 +9,8 @@
 // way). Any other answer (a gateway's 403 on a side door, a 404, a 5xx) is not taken as down: the
 // breaker hears real calls. It is not taken as back either: a run that finds nothing against an
 // endpoint leaves the state notified last as it is, unless there is evidence of a recovery
-// (`recovered`). The free request is sent while the breaker is open too, to know whether it fails
-// in this outage; what the outage has shown is kept in memory, so after a restart a "back" can
-// wait for the next model call that works.
+// (`recovered`). What an outage has shown is kept in memory, so after a restart a "back" can wait
+// for the next model call that works.
 //
 // One system notification when an endpoint goes from up to down, none while it stays down, and
 // one "back" notice when it recovers. The once-only state is the outbox's own audit trail: each
@@ -24,13 +23,14 @@ import {
   ChatCompletionsAdapter,
   type EndpointKey,
   MessagesAdapter,
+  madeNoConnection,
   type ProbeFetch,
 } from '@agentic-dasher/llm';
 import { and, asc, desc, eq, isNull, like } from 'drizzle-orm';
 import { recordEvent } from '../notify/record.ts';
 import type { JobDefinition } from '../scheduler/index.ts';
 import type { SecretBox } from '../secrets/index.ts';
-import { BREAKER_FAILURES } from './breaker.ts';
+import { BREAKER_FAILURES, noConnectionFailures } from './breaker.ts';
 import {
   capabilitiesOf,
   connectionKey,
@@ -65,27 +65,32 @@ type Answer = 'ok' | 'shut' | 'refused' | 'unreachable' | 'other';
 
 /** What the runs of one outage have shown of a connection. */
 interface Outage {
-  /** The free request has failed. */
-  readonly freeFailed: boolean;
   /** Model calls had failed, as many in a row as open the breaker. */
   readonly callsFailed: boolean;
   /** Runs in a row, up to this one, that found nothing against it and whose free request succeeded. */
   readonly successes: number;
 }
-const NOTHING_SHOWN: Outage = { freeFailed: false, callsFailed: false, successes: 0 };
+const NOTHING_SHOWN: Outage = { callsFailed: false, successes: 0 };
 
 /**
- * Whether an endpoint notified as down, with nothing found against it in this run, is back:
- * - a model call has worked since calls had failed in this outage (and none has failed after it); or
+ * Whether an endpoint notified as down, with nothing found against it in this run, is back. What
+ * ends an outage answers what was seen of it:
+ * - calls had failed, and one has worked since (and none has failed after it); or
  * - too few calls have failed in a row to open the breaker, and the free request succeeded or met a
  *   shut door; or
- * - the free request had failed in this outage and has now succeeded on two runs in a row. Its
- *   success alone is no news where it worked all along: a removed model still has a model list.
+ * - every failed call since the last that worked made no connection, and the server is reached
+ *   again: the free request has succeeded on two runs in a row. For calls the server answered, or
+ *   let time out, that success is no news: a removed model still has a model list.
  */
-function recovered(outage: Outage, failures: number, answer: Answer | null): boolean {
+function recovered(
+  outage: Outage,
+  failures: number,
+  noConnection: boolean,
+  answer: Answer | null,
+): boolean {
   if (outage.callsFailed && failures === 0) return true;
-  if (failures < BREAKER_FAILURES && (answer === 'ok' || answer === 'shut')) return true;
-  return outage.freeFailed && outage.successes >= 2;
+  if (failures < BREAKER_FAILURES) return answer === 'ok' || answer === 'shut';
+  return noConnection && outage.successes >= 2;
 }
 
 export interface LlmHealthJobOptions {
@@ -111,6 +116,7 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
 
   /** What the runs of the outage an endpoint is in have shown, per connection. */
   const outages = new Map<string, Outage>();
+  const noConnections = noConnectionFailures(db);
 
   /** The cheapest keyed request on the endpoint's wire. */
   async function ask(row: Row, key: EndpointKey | null, signal: AbortSignal): Promise<Answer> {
@@ -133,7 +139,7 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
     if (r.ok) return 'ok';
     const { kind, status } = r.failure;
     if (kind === 'auth' && status === 401) return 'refused';
-    if ((kind === 'network' && status === null) || kind === 'timeout') return 'unreachable';
+    if (madeNoConnection(kind, status) || kind === 'timeout') return 'unreachable';
     if (status === null || status < 400 || status >= 500) return 'other';
     return status === 408 || status === 429 ? 'other' : 'shut';
   }
@@ -167,13 +173,16 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
       // its own limit, not by one limit for each endpoint. Then judged and recorded in a fixed order.
       const asked = await Promise.all(
         rows.map(async (row) => {
+          const id = connectionKey(row);
           const open = row.breakerOpenUntil !== null && Date.parse(row.breakerOpenUntil) > now();
+          const failures = row.consecutiveFailures ?? 0;
+          const noConnection = (noConnections.get(id) ?? 0) >= failures;
           const key = readKey(secrets, row);
-          const answer = key === 'unreadable' ? null : await ask(row, key, context.signal);
-          return { row, open, key, answer };
+          const answer = open || key === 'unreadable' ? null : await ask(row, key, context.signal);
+          return { row, id, open, failures, noConnection, key, answer };
         }),
       );
-      for (const { row, open, key, answer } of asked) {
+      for (const { row, id, open, failures, noConnection, key, answer } of asked) {
         if (context.signal.aborted) break;
         // Switched off, deleted or pointed elsewhere while it was asked: the answer is not about it.
         const current = rowById(db, row.id);
@@ -185,13 +194,10 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
         else if (answer === 'refused') reason = 'key_refused';
         else if (answer === 'unreachable') reason = 'unreachable';
 
-        const id = connectionKey(row);
         const missed = reason === 'unreachable' ? (misses.get(id) ?? 0) + 1 : 0;
         misses.set(id, missed);
-        const failures = row.consecutiveFailures ?? 0;
         const had = outages.get(id) ?? NOTHING_SHOWN;
         const outage: Outage = {
-          freeFailed: had.freeFailed || (answer !== null && answer !== 'ok'),
           callsFailed: had.callsFailed || failures >= BREAKER_FAILURES,
           successes: reason === null && answer === 'ok' ? had.successes + 1 : 0,
         };
@@ -200,9 +206,9 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
         if (missed === 1) continue;
         const last = notified(row);
         // Nothing found against an endpoint notified as down is not yet a recovery.
-        const isDown = reason !== null || (last.down && !recovered(outage, failures, answer));
+        const isDown =
+          reason !== null || (last.down && !recovered(outage, failures, noConnection, answer));
         if (isDown) down.push(row.id);
-        else outages.delete(id);
         if (isDown === last.down) continue;
         // A call that worked before the outage was found is no sign of its end.
         if (isDown) outages.set(id, { ...outage, callsFailed: failures >= BREAKER_FAILURES });

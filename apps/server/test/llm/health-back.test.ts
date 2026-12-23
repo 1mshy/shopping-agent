@@ -4,10 +4,16 @@
 import { Run } from '@agentic-dasher/agent';
 import { NETWORK_PROBE_TIMEOUT_MS } from '@agentic-dasher/core';
 import { schema } from '@agentic-dasher/db';
+import type { ProbeFetch } from '@agentic-dasher/llm';
 import { LLM_ENDPOINT_ROLES } from '@agentic-dasher/shared';
 import { asc, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { LLM_HEALTH_REQUEST_MS, llmHealthJob } from '../../src/llm/index.ts';
+import {
+  createLlmService,
+  LLM_HEALTH_REQUEST_MS,
+  llmHealthJob,
+  noConnectionFailures,
+} from '../../src/llm/index.ts';
 import { createScheduler } from '../../src/scheduler/index.ts';
 import { createSecretBox } from '../../src/secrets/index.ts';
 import {
@@ -24,9 +30,9 @@ import {
   unreachable,
 } from './harness.ts';
 import {
+  ALPHABET,
   context,
-  oneOutage,
-  SERVERS,
+  type Slot,
   SlotPlayer,
   sequences,
   show,
@@ -52,8 +58,8 @@ const job = (requestMs?: number) =>
   });
 
 /** One model call as a search makes it: the harness's Run, the adapter, the persisted breaker. */
-async function modelCall(role: 'planner' | 'judge'): Promise<string> {
-  const endpoint = r.service.forRole(role);
+async function modelCall(role: 'planner' | 'judge', service = r.service): Promise<string> {
+  const endpoint = service.forRole(role);
   if (endpoint === null) throw new Error('no endpoint');
   const run = new Run({
     type: 'chat',
@@ -161,39 +167,67 @@ describe('sequences of slots through the job and the breaker', () => {
 
   /** `restart` is the slot (from 1) before which the process starts again. */
   const CASES: readonly (readonly [what: string, q: string, words: string, restart?: number])[] = [
-    ['503, searches before slots 1 and 5', 'So S- S- S- So S- S- W- W-', 'down . . . . . . . back'],
-    ['503 with no search is not told', 'S- S- S- S- W- W-', '. . . . . .'],
-    ['429 for an hour is not told', 'L- L- L- L- W-', '. . . . .'],
-    ['429 for an hour after a refused outage', 'R- R- L- L- L- L- W-', '. down . . . . back'],
-    ['a key answered 401', 'K- K- Ko K- W- W-', 'down . . . . back'],
-    ['a key answered 401, no search', 'K- K- W-', 'down . back'],
-    ['a key answered 403', 'Go G- Go G- Ws', 'down . . . back'],
-    ['a refused model record in the outage', 'Go W- W-', 'down . back'],
+    // Calls that made no connection: two good runs answer them.
+    [
+      'internet off, a real outage later',
+      'X- Wu W- W- W- R- R- W- W-',
+      '. down . back . . down . back',
+    ],
+    ['a server that restarts between two slots', 'W- Wu W- W- W-', '. down . back .'],
+    [
+      'the same, the app restarted: how they failed is forgotten',
+      'Wu W- W- Ws',
+      'down . . back',
+      2,
+    ],
+    ['the same, restarted after the first good run', 'Wu W- W- Ws', 'down . . back', 3],
+    ['refused, calls failed too', 'R- R- Ru R- W- W-', '. down . . . back'],
+    ['the breaker open at the first good run', 'Ru Wu W- W-', 'down . . back'],
+    ['one good run, a miss, one good run', 'Wu W- R- W- W-', 'down . . . back'],
+    ['one good run, a 503, one good run', 'Wu W- S- W- W-', 'down . . . back'],
+    ['a server that starts in stages', 'Ru R- S- S- W- W-', 'down . . . . back'],
+    ['no connection, then an answer: only a call ends it', 'Wu Wh W- W- Ws', 'down . . . back'],
+    ['an answer, then no connection: only a call ends it', 'So Su W- W- Ws', 'down . . . back'],
+    // Calls that were answered, or timed out: only a call that works ends it.
+    ['503, searches before slots 1 and 5', 'So S- S- S- So S- W- W- Ws', 'down . . . . . . . back'],
+    ['503, recovered, nobody searches: still down', 'So S- S- W- W- W-', 'down . . . . .'],
+    ['the same, the app restarted', 'So S- S- W- Ws', 'down . . . back', 3],
+    ['a slow model: every call times out', 'Mt M- M- Mt M- M-', 'down . . . . .'],
+    ['the same, the app restarted', 'Mt M- M- Mt M- M-', 'down . . . . .', 3],
+    ['an empty account, one blip of the free request', 'Mo M- S- M- M- Mo', 'down . . . . .'],
+    ['the same, the app restarted at the blip', 'Mo M- S- M- M- Mo', 'down . . . . .', 3],
     ['a model that is gone', 'Mo M- Mo M- Ws', 'down . . . back'],
-    ['the same, repaired, no search', 'Mo M- M- W- W- W-', 'down . . . . .'],
-    ['refused, calls failed too', 'R- R- Ro R- W- W-', '. down . . . back'],
-    ['refused, no search', 'R- R- W-', '. down back'],
-    ['refused, a server with a shut model list', 'D- R- R- D-', '. . down back'],
-    ['refused, one failed call', 'R- Rf R- W-', '. down . back'],
-    ['the free request failed only while the breaker was open', 'So W- W-', 'down . back'],
-    ['one success, a miss, one success', 'So W- R- W- W-', 'down . . . back'],
-    ['one success, a 503, one success', 'So W- S- W- W-', 'down . . . back'],
+    ['a refused model record, calls answered: waits for one', 'Go W- W- Ws', 'down . . back'],
+    ['a key answered 401, calls answered: waits for one', 'K- K- Ko K- W- Ws', 'down . . . . back'],
     ['a call that worked, though the free request fails', 'So S- Es', 'down . back'],
-    ['a server that starts in stages', 'Ro R- M- Mo W- W-', 'down . . . . back'],
     ['calls failed at a run that could not reach it', 'K- Rh Es', 'down . back'],
     ['a call that worked, then one that failed', 'So Sx S-', 'down . .'],
     ['calls that failed and worked before the outage was found', 'Rh Rq E-', '. down .'],
-    ['a second outage after a recovery', 'So Ws So S- W- W-', 'down back down . . back'],
-    ['what an ended outage left does not count for the next', 'R- W- Mo W- W-', '. . down . .'],
+    [
+      'no connection, a call worked, then calls answered',
+      'Wu Ws Mo M- M- M-',
+      'down back down . . .',
+    ],
+    ['a second outage after a recovery', 'So Ws Wu W- W-', 'down back down . back'],
+    // Fewer than three failed calls: the free request says it.
+    ['refused, no search', 'R- R- W-', '. down back'],
+    ['refused, a server with a shut model list', 'D- R- R- D-', '. . down back'],
+    ['refused, one failed call', 'R- Rf R- W-', '. down . back'],
+    ['a key answered 401, no search', 'K- K- W-', 'down . back'],
     ['a restart, then 503', 'R- R- S- S- W-', '. down . . back', 3],
-    ['a restart, then 503, calls failed', 'So S- S- W- W-', 'down . . . back', 3],
-    ['a restart as the server recovers waits for a call', 'So S- W- W- Ws', 'down . . . back', 3],
-    ['a restart while it is up', 'W- W- So W- W-', '. . down . back', 2],
+    ['429 for an hour after a refused outage', 'R- R- L- L- L- L- W-', '. down . . . . back'],
+    // Never told.
+    ['503 with no search', 'S- S- S- S- W- W-', '. . . . . .'],
+    ['429 for an hour', 'L- L- L- L- W-', '. . . . .'],
     // The known limits S§5.7 states: said here so that a change of one is seen.
-    ['limit: the model list recovers, calls still fail', 'So S- M- M-', 'down . . back'],
-    ['limit: the same with no call made', 'R- R- M-', '. down back'],
+    ['limit: no connection, then calls still fail', 'Wu M- M- Mu', 'down . back down'],
+    ['limit: the free request recovers, no call made', 'R- R- M-', '. down back'],
     ['limit: 401, then 403', 'K- G-', 'down back'],
+    ['limit: a call worked just before it failed again', 'So Sq S-', 'down back .'],
+    ['limit: no model list, short outage', 'Du D- D- Ds', 'down . . back'],
+    ['limit: a later outage while "back" waits', 'So W- W- R- R- W- Ws', 'down . . . . . back'],
     ['limit: a broken model list, no failed calls', 'E- R- R- E- Es R- R-', '. . down . . . .'],
+    ['limit: the same, one failed call and one that worked', 'E- R- R- Ef Es', '. . down . .'],
     ['limit: calls that failed long before the slot', 'Sh S- Sh S-', '. . . .'],
   ];
   for (const [what, q, words, restart] of CASES) {
@@ -205,30 +239,124 @@ describe('sequences of slots through the job and the breaker', () => {
     });
   }
 
-  for (const restartAt of [null, 2]) {
-    it(`agree with the rule on every sequence of 3, ${restartAt === null ? 'no restart' : 'a restart before the last'}`, async () => {
+  for (const restartAt of [null, 1, 3]) {
+    const when = restartAt === null ? 'no restart' : `a restart before slot ${restartAt + 1}`;
+    it(`agree with the rule on every pair of slots and 6,000 longer sequences, ${when}`, async () => {
+      expect(ALPHABET).toHaveLength(63);
       const differs: string[] = [];
-      const wrong: string[] = [];
-      let played = 0;
-      for (const q of sequences(3)) {
+      const compare = async (q: readonly Slot[]) => {
         const words = await player.play(q, restartAt);
-        played += 1;
         if (words.join() !== wordsByRule(q, restartAt).join()) differs.push(show(q));
-        if (!oneOutage(q)) continue;
-        // One server, one outage: no "back" while it is broken, no "down" while it works, one of each.
-        const falseWord = q.some(({ server }, i) => {
-          const { works } = SERVERS[server];
-          return words[i] === (works === true ? 'down' : 'back');
-        });
-        const repeated = (['down', 'back'] as const).some(
-          (w) => words.filter((x) => x === w).length > 1,
-        );
-        if (falseWord || repeated) wrong.push(`${show(q)}: ${words}`);
-      }
-      expect(played).toBe(15_625);
+      };
+      for (const q of sequences(2)) await compare(q);
+      // A fixed sequence of numbers, so a failure is the same on every run.
+      let seed = 115 + (restartAt ?? 0);
+      const any = () => {
+        seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+        return ALPHABET[Math.floor((seed / 2 ** 31) * ALPHABET.length)] as Slot;
+      };
+      for (let i = 0; i < 6000; i += 1) await compare(Array.from({ length: 6 }, any));
       expect(differs).toEqual([]);
-      expect(wrong).toEqual([]);
     }, 240_000);
+  }
+});
+
+describe('calls that make no connection, through the scheduler and its network gate', () => {
+  const at = (hhmm: string) => Date.parse(`2026-12-22T${hhmm}:00.000Z`);
+  const between = (from: string, to: string) => Date.now() >= at(from) && Date.now() < at(to);
+  const until = (hhmm: string) => vi.advanceTimersByTimeAsync(at(hhmm) - Date.now());
+  const told = () =>
+    notices().map((n) => `${n.createdAt.slice(11, 16)} ${n.key.split(':').at(-1)}`);
+
+  async function live(input: object, dns: () => boolean, run: () => Promise<void>) {
+    r = rig();
+    await r.service.create(input, signal());
+    vi.useFakeTimers({ now: at('12:05'), toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { db, secrets, fetch } = r;
+    const scheduler = createScheduler({ db, probe: async () => dns() });
+    scheduler.register(llmHealthJob({ db, secrets, now: Date.now, fetch }));
+    try {
+      scheduler.start();
+      await run();
+    } finally {
+      const stopping = scheduler.stop();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await stopping;
+      vi.useRealTimers();
+    }
+  }
+  const failingCall = async (hhmm: string, role: 'planner' | 'judge') => {
+    await until(hhmm);
+    r.clock.t = Date.now();
+    expect(await modelCall(role)).toBe('failed');
+  };
+
+  it('ten minutes without internet, then a real outage: each is told, and each end', async () => {
+    const offline = () => between('12:10', '12:20');
+    await live(
+      claude(),
+      () => !offline(),
+      async () => {
+        r.route = (q) => (offline() || between('13:40', '14:20') ? unreachable() : endpoints()(q));
+        for (const t of ['12:17', '12:18', '12:19']) await failingCall(t, 'judge');
+        await until('14:50');
+      },
+    );
+    expect(told()).toEqual(['12:20 down', '12:45 up', '14:00 down', '14:45 up']);
+  });
+
+  it('a local server that restarts in two minutes', async () => {
+    await live(
+      localEndpoint(),
+      () => true,
+      async () => {
+        r.route = (q) => (between('12:12', '12:15') ? unreachable() : endpoints()(q));
+        for (const t of ['12:12', '12:13', '12:14']) await failingCall(t, 'planner');
+        await until('13:20');
+      },
+    );
+    expect(told()).toEqual(['12:15 down', '12:45 up']);
+  });
+});
+
+describe('what counts as no connection', () => {
+  /** Three calls through a transport of their own, then four slots with the server working. */
+  async function afterCalls(role: 'planner' | 'judge', fetch: ProbeFetch) {
+    r = rig();
+    r.clock.t = Date.now();
+    await r.service.create(role === 'planner' ? localEndpoint() : claude(), signal());
+    const { db, secrets, clock } = r;
+    const calling = createLlmService({ db, secrets, now: clock.now, fetch, log: () => {} });
+    for (let i = 0; i < 3; i += 1) expect(await modelCall(role, calling)).toBe('failed');
+    const health = job();
+    for (let slot = 1; slot <= 4; slot += 1) {
+      await health.handler(context());
+      clock.advance(15 * MINUTE);
+    }
+    return notices().map((n) => n.key.split(':').at(-1));
+  }
+  const cut: ProbeFetch = async () => {
+    const first = new TextEncoder().encode('event: ping\ndata: {"type": "ping"}\n\n');
+    let sent = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (sent) c.error(new TypeError('terminated'));
+        else c.enqueue(first);
+        sent = true;
+      },
+    });
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+  };
+
+  for (const role of ['planner', 'judge'] as const) {
+    const wire = role === 'planner' ? 'Chat Completions' : 'Messages';
+    it(`a refused connection does (${wire})`, async () => {
+      const refused: ProbeFetch = () => Promise.reject(new TypeError('fetch failed'));
+      expect(await afterCalls(role, refused)).toEqual(['down', 'up']);
+    });
+    it(`a 200 whose body is cut does not: the server answered (${wire})`, async () => {
+      expect(await afterCalls(role, cut)).toEqual(['down']);
+    });
   }
 });
 
@@ -276,31 +404,56 @@ describe('what the free request is answered after an outage with no failed call'
   }
 });
 
-describe('two endpoints on one server', () => {
-  it('have an outage each: what one has shown is no sign for the other', async () => {
+it('a model list cut short is an answer: the endpoint is not taken as unreachable', async () => {
+  r = rig();
+  await r.service.create(localEndpoint(), signal());
+  const { db, secrets, clock } = r;
+  const fetch: ProbeFetch = async () => {
+    const body = new ReadableStream<Uint8Array>({
+      pull: (c) => c.error(new TypeError('terminated')),
+    });
+    return new Response(body, { headers: { 'content-type': 'application/json' } });
+  };
+  const health = llmHealthJob({ db, secrets, now: clock.now, fetch });
+  for (let i = 0; i < 3; i += 1) await health.handler(context());
+  expect(notices()).toEqual([]);
+});
+
+describe('endpoints on one server', () => {
+  it('have an outage each: what one has shown is no sign for another', async () => {
     r = rig();
-    // The judge is asked first. Only its calls had failed, and only the planner is reached again.
-    await r.service.create(localEndpoint({ role: 'judge', name: 'J' }), signal());
-    await r.service.create(localEndpoint({ name: 'P' }), signal());
+    const breakers = [];
+    for (const role of ['judge', 'planner', 'chat'] as const) {
+      await r.service.create(localEndpoint({ role, name: role }), signal());
+      breakers.push(r.service.forRole(role)?.breaker);
+    }
+    const [judge, planner, chat] = breakers;
+    for (let i = 0; i < 3; i += 1) {
+      await judge?.recordFailure('network', null);
+      await planner?.recordFailure('network', null);
+      await chat?.recordFailure('server_error', 500);
+    }
     const health = job();
-    const run = async (route: (q: Seen) => Reply) => {
-      r.route = route;
-      r.clock.advance(15 * MINUTE);
+    const slot = async () => {
+      const before = notices().length;
       await health.handler(context());
+      r.clock.advance(15 * MINUTE);
+      return notices()
+        .slice(before)
+        .map((n) =>
+          /^The (\w+) model .*? is (\w+)/
+            .exec(n.text ?? '')
+            ?.slice(1)
+            .join(' '),
+        );
     };
-    const breaker = r.service.forRole('judge')?.breaker;
-    for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error');
-    for (const route of [unreachable, unreachable, error(503), error(503)]) await run(route);
-    const told = () => notices().map((n) => (n.text ?? '').slice(0, 28));
-    expect(told()).toEqual([
-      expect.stringMatching(/^The judge model "J" is down/),
-      expect.stringMatching(/^The planner model "P" is dow/),
-    ]);
-    // The free request succeeds: the planner is back at once, the judge a slot later.
-    await run(endpoints());
-    expect(told().slice(2)).toEqual([expect.stringMatching(/^The planner model "P" is bac/)]);
-    await run(endpoints());
-    expect(told().slice(3)).toEqual([expect.stringMatching(/^The judge model "J" is back/)]);
+    expect(await slot()).toEqual(['judge down', 'planner down', 'chat down']);
+    expect(await slot()).toEqual([]);
+    // Two good runs for each that made no connection; the one that was answered waits for a call.
+    expect(await slot()).toEqual(['judge back', 'planner back']);
+    expect(await slot()).toEqual([]);
+    await chat?.recordSuccess();
+    expect(await slot()).toEqual(['chat back']);
   });
 });
 
@@ -346,21 +499,22 @@ describe('a key', () => {
   });
 });
 
-describe('the free request while the breaker is open', () => {
-  async function everyRoleDown(): Promise<void> {
+describe('a run with several endpoints', () => {
+  /** An endpoint for every role, each of which hangs once it is on. */
+  async function everyRoleHangs(): Promise<void> {
     r = rig();
     for (const role of LLM_ENDPOINT_ROLES) {
       await r.service.create(localEndpoint({ role, name: role }), signal());
-      const breaker = r.service.forRole(role)?.breaker;
-      for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('timeout');
     }
     r.route = () => ({ hang: true });
   }
 
-  it('is sent to every endpoint at once, and the notices come in a fixed order', async () => {
-    await everyRoleDown();
+  it('asks them all at once, and gives the notices in a fixed order', async () => {
+    await everyRoleHangs();
+    const health = job(200);
+    await health.handler(context());
     const before = r.fetch.seen.length;
-    const running = job(200).handler(context());
+    const running = health.handler(context());
     // Every request is out before the first has ended.
     await vi.waitFor(() =>
       expect(r.fetch.seen.slice(before)).toHaveLength(LLM_ENDPOINT_ROLES.length),
@@ -376,10 +530,8 @@ describe('the free request while the breaker is open', () => {
   });
 
   for (const dns of ['at once', 'at its last probe'] as const) {
-    it(`fits the run’s deadline with every endpoint hanging and DNS answering ${dns}`, async () => {
-      await everyRoleDown();
-      const T = schema.llmEndpoint;
-      r.db.orm.update(T).set({ breakerOpenUntil: '2099-01-01T00:00:00.000Z' }).run();
+    it(`fits the run’s deadline with every one hanging and DNS answering ${dns}`, async () => {
+      await everyRoleHangs();
       vi.useFakeTimers({
         now: Date.parse('2026-12-22T12:01:00.000Z'),
         toFake: ['setTimeout', 'clearTimeout', 'Date'],
@@ -387,12 +539,12 @@ describe('the free request while the breaker is open', () => {
       let probes = 0;
       const scheduler = createScheduler({
         db: r.db,
-        // Five probes that never answer, and a sixth that does just inside its own limit.
+        // Of each run's six probes, five never answer and the last does just inside its own limit.
         probe: () => {
           probes += 1;
           if (dns === 'at once') return Promise.resolve(true);
           return new Promise((resolve) => {
-            if (probes === 6) setTimeout(() => resolve(true), NETWORK_PROBE_TIMEOUT_MS - 1);
+            if (probes % 6 === 0) setTimeout(() => resolve(true), NETWORK_PROBE_TIMEOUT_MS - 1);
           });
         },
       });
@@ -408,16 +560,20 @@ describe('the free request while the breaker is open', () => {
       scheduler.register(health);
       try {
         scheduler.start();
-        await vi.advanceTimersByTimeAsync(health.deadlineMs + 1_000);
-        const [run] = r.db.orm.select().from(schema.jobRun).all();
-        const took = Date.parse(run?.endedAt ?? '') - Date.parse(run?.startedAt ?? '');
-        expect({ status: run?.status, told: notices().length, took }).toEqual({
-          status: 'completed',
-          told: LLM_ENDPOINT_ROLES.length,
-          // The gate's delays (68 s) and its six probes, then one request's limit for them all.
-          took: dns === 'at once' ? LLM_HEALTH_REQUEST_MS : 68_000 + 29_999 + LLM_HEALTH_REQUEST_MS,
-        });
+        // The run at the start misses each once; the slot's run, at 12:15, tells them down.
+        await vi.advanceTimersByTimeAsync(17 * MINUTE);
+        const runs = r.db.orm.select().from(schema.jobRun).orderBy(asc(schema.jobRun.id)).all();
+        // The gate's delays (68 s) and its six probes, then one request's limit for them all.
+        const took =
+          dns === 'at once' ? LLM_HEALTH_REQUEST_MS : 68_000 + 29_999 + LLM_HEALTH_REQUEST_MS;
+        expect(
+          runs.map((x) => [x.status, Date.parse(x.endedAt ?? '') - Date.parse(x.startedAt)]),
+        ).toEqual([
+          ['completed', took],
+          ['completed', took],
+        ]);
         expect(took).toBeLessThan(health.deadlineMs);
+        expect(notices()).toHaveLength(LLM_ENDPOINT_ROLES.length);
       } finally {
         const stopping = scheduler.stop();
         await vi.advanceTimersByTimeAsync(10_000);
@@ -428,16 +584,12 @@ describe('the free request while the breaker is open', () => {
   }
 
   for (const how of ['switched off', 'deleted', 'moved to another model'] as const) {
-    it(`records nothing for an endpoint ${how} while it was asked`, async () => {
+    it(`records nothing for one ${how} while it was asked`, async () => {
       r = rig();
       const { endpoint } = await r.service.create(localEndpoint(), signal());
       await r.service.create(localEndpoint({ role: 'judge', name: 'Other' }), signal());
-      for (const role of ['planner', 'judge'] as const) {
-        const breaker = r.service.forRole(role)?.breaker;
-        for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error');
-      }
       let asked = 0;
-      r.route = (q) => {
+      r.route = () => {
         asked += 1;
         if (asked === 1) {
           if (how === 'switched off') r.service.disable(endpoint.id);
@@ -447,7 +599,7 @@ describe('the free request while the breaker is open', () => {
             r.db.orm.update(T).set({ modelId: 'other' }).where(eq(T.id, endpoint.id)).run();
           }
         }
-        return endpoints()(q);
+        return error(401)();
       };
       const detail = await job().handler(context());
       expect(notices().map((n) => n.text)).toEqual([expect.stringMatching(/^The judge model/)]);
@@ -456,47 +608,85 @@ describe('the free request while the breaker is open', () => {
     });
   }
 
-  it('does not change what the breaker said as the run began', async () => {
+  it('reads each breaker as the run begins, however long another endpoint takes', async () => {
     r = rig();
     await r.service.create(localEndpoint(), signal());
+    await r.service.create(localEndpoint({ role: 'judge', name: 'Slow' }), signal());
     const breaker = r.service.forRole('planner')?.breaker;
-    for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error');
+    for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error', 500);
     r.route = (q) => {
       r.clock.advance(5 * MINUTE);
       return endpoints()(q);
     };
     await job().handler(context());
-    expect(notices().map((n) => n.text)).toEqual([expect.stringMatching(/its last calls failed/)]);
+    expect(notices().map((n) => n.text)).toEqual([
+      expect.stringMatching(/^The planner model .* its last calls failed/),
+    ]);
   });
 
-  it('is forgotten with the endpoint switched off: a "back" then waits for a call', async () => {
+  it('ends with the run’s signal, and records nothing after it', async () => {
+    await everyRoleHangs();
+    const health = job(100);
+    await health.handler(context());
+    // One has answered, and refused the key, by the time the others are cut.
+    let asked = 0;
+    r.route = () => {
+      asked += 1;
+      return asked === 1 ? error(401)() : { hang: true };
+    };
+    const stop = new AbortController();
+    const running = health.handler(context({ signal: stop.signal }));
+    setTimeout(() => stop.abort(), 20);
+    expect(await running).toMatchObject({ notices: 0 });
+    expect(notices()).toHaveLength(0);
+  });
+});
+
+describe('what the breaker has heard of a connection', () => {
+  it('outlives a switch-off and on, and goes with the endpoint', async () => {
     r = rig();
     const { endpoint } = await r.service.create(localEndpoint(), signal());
     const health = job();
     const breaker = r.service.forRole('planner')?.breaker;
-    for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error');
-    r.route = error(503);
-    await health.handler(context());
-    r.service.disable(endpoint.id);
-    await health.handler(context());
-    r.service.enable(endpoint.id, {});
-    r.route = endpoints();
-    for (let i = 0; i < 3; i += 1) {
-      r.clock.advance(15 * MINUTE);
+    for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('network', null);
+    const words: number[] = [];
+    const slot = async () => {
       await health.handler(context());
-    }
-    expect(notices()).toHaveLength(1);
-    await r.service.forRole('planner')?.breaker.recordSuccess();
-    await health.handler(context());
+      r.clock.advance(15 * MINUTE);
+      words.push(notices().length);
+    };
+    // Down, then one good run; the runs seen before the switch-off do not count after it.
+    await slot();
+    await slot();
+    r.service.disable(endpoint.id);
+    await slot();
+    r.service.enable(endpoint.id, {});
+    await slot();
+    await slot();
+    expect(words).toEqual([1, 1, 1, 1, 2]);
     expect(notices().at(-1)?.text).toMatch(/is back\.$/);
+    expect(noConnectionFailures(r.db).size).toBe(1);
+    r.service.remove(endpoint.id);
+    expect(noConnectionFailures(r.db).size).toBe(0);
   });
 
-  it('ends with the run’s signal, and says nothing of an endpoint it was still asking', async () => {
-    await everyRoleDown();
-    const stop = new AbortController();
-    const running = job().handler(context({ signal: stop.signal }));
-    setTimeout(() => stop.abort(), 20);
-    expect(await running).toMatchObject({ notices: 0 });
-    expect(notices()).toHaveLength(0);
+  it('starts again with the count: a model changed and changed back', async () => {
+    r = rig();
+    const { endpoint } = await r.service.create(localEndpoint(), signal());
+    const calls = async (kind: 'server_error' | 'network', status: number | null) => {
+      const breaker = r.service.forRole('planner')?.breaker;
+      for (let i = 0; i < 3; i += 1) await breaker?.recordFailure(kind, status);
+    };
+    await calls('network', null);
+    for (const model of ['another-model', endpoint.model]) {
+      expect((await r.service.update(endpoint.id, { model }, signal())).applied).toBe(true);
+    }
+    await calls('server_error', 500);
+    const health = job();
+    for (let i = 0; i < 3; i += 1) {
+      await health.handler(context());
+      r.clock.advance(15 * MINUTE);
+    }
+    expect(notices().map((n) => n.key.split(':').at(-1))).toEqual(['down']);
   });
 });

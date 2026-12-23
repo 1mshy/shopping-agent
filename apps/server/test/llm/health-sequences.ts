@@ -4,7 +4,7 @@
 import { schema } from '@agentic-dasher/db';
 import type { ProbeFetch } from '@agentic-dasher/llm';
 import { desc, eq } from 'drizzle-orm';
-import { llmHealthJob } from '../../src/llm/index.ts';
+import { llmHealthJob, noConnectionFailures } from '../../src/llm/index.ts';
 import type { JobContext } from '../../src/scheduler/index.ts';
 import { endpoints, localEndpoint, type Rig, rig, signal } from './harness.ts';
 
@@ -25,17 +25,29 @@ export const SERVERS = {
   G: { works: false, free: 403 },
   /** Rate limited: neither working nor broken. */
   L: { works: null, free: 429 },
+  /** No DNS: the network gate skips the run. */
+  X: { works: false, free: 'skipped' },
 } as const;
 export type Server = keyof typeof SERVERS;
 
+/** How three calls failed: answered with an error, no connection made, or no answer in time. */
+type Failure = 'answered' | 'no_connection' | 'timeout';
 /**
- * The calls before a slot: `-` none; `s` one that worked; `o` three that failed 2 minutes before
- * (the breaker is open at the slot); `h` three that failed 8 minutes before (its window has passed);
- * `b` as `h`, on an endpoint that works again at the slot; `f` one that failed 8 minutes before;
- * `q` one that worked 8 minutes before, on an endpoint that is broken at the slot; `x` as `q`, and
- * one that failed right after it.
+ * The calls before a slot: `-` none; `s` one that worked. Three that failed, 2 minutes before (the
+ * breaker is open at the slot) or 8 minutes before (its window has passed): `o` and `h` answered,
+ * `u` and `v` with no connection, `t` and `w` timed out. Beside the alphabet: `f` one answered
+ * failure 8 minutes before; `q` one that worked 8 minutes before, on an endpoint broken at the
+ * slot; `x` as `q`, and one answered failure right after it.
  */
-export type Calls = '-' | 's' | 'o' | 'h' | 'b' | 'f' | 'q' | 'x';
+export type Calls = '-' | 's' | 'o' | 'h' | 'u' | 'v' | 't' | 'w' | 'f' | 'q' | 'x';
+const FAILED: Partial<Record<Calls, readonly [Failure, minutesBefore: number]>> = {
+  o: ['answered', 2],
+  h: ['answered', 8],
+  u: ['no_connection', 2],
+  v: ['no_connection', 8],
+  t: ['timeout', 2],
+  w: ['timeout', 8],
+};
 export interface Slot {
   readonly server: Server;
   readonly calls: Calls;
@@ -43,9 +55,9 @@ export interface Slot {
 export type Word = 'down' | 'back' | null;
 
 export const ALPHABET: readonly Slot[] = (Object.keys(SERVERS) as Server[]).flatMap((server) => {
-  const { works } = SERVERS[server];
-  const calls: Calls[] = works === null ? ['-'] : works ? ['-', 's', 'b'] : ['-', 'o', 'h'];
-  return calls.map((c) => ({ server, calls: c }));
+  const calls =
+    server === 'L' ? '-' : server === 'X' ? '-vw' : SERVERS[server].works ? '-souhvtw' : '-ouhvtw';
+  return ([...calls] as Calls[]).map((c) => ({ server, calls: c }));
 });
 
 /** `So S- W-`: a letter for the server and one for the calls, a slot each. */
@@ -59,60 +71,54 @@ export function* sequences(n: number): Generator<Slot[]> {
   else for (const head of sequences(n - 1)) for (const x of ALPHABET) yield [...head, x];
 }
 
-/** One kind of working server, broken in one way for one stretch. */
-export function oneOutage(q: readonly Slot[]): boolean {
-  const kinds = (works: boolean) =>
-    new Set(q.filter((x) => (SERVERS[x.server].works === true) === works).map((x) => x.server));
-  const shape = q.map((x) => (SERVERS[x.server].works === true ? 'w' : 'x')).join('');
-  return kinds(true).size <= 1 && kinds(false).size === 1 && /^w*x+w*$/.test(shape);
-}
-
 /**
- * The rule, written apart from the job: the words of a sequence. `restartAt` is the slot before
- * which the process starts again and forgets all but the last word.
+ * The rule, written apart from the job, over the runs of an outage and the calls that failed since
+ * the last one that worked. `restartAt` is the slot before which the process starts again: it
+ * forgets the runs and how the calls failed, not how many did, nor the last word.
  */
 export function wordsByRule(q: readonly Slot[], restartAt: number | null = null): Word[] {
-  const fresh = { freeFailed: false, callsFailed: false, successes: 0, misses: 0 };
-  let o = { ...fresh };
+  let failed: (Failure | 'forgotten')[] = [];
+  let runs: { readonly good: boolean; readonly manyFailed: boolean }[] = [];
+  let missed = false;
   let down = false;
-  let failures = 0;
   return q.map(({ server, calls }, i) => {
-    if (i === restartAt) o = { ...fresh };
-    if (calls === 's' || calls === 'q') failures = 0;
-    else if (calls === 'x') failures = 1;
-    else if (calls === 'f') failures += 1;
-    else if (calls !== '-') failures += 3;
-    const { free } = SERVERS[server];
-    const manyFailed = failures >= 3;
-    const open = calls === 'o';
-
-    o.misses = !open && free === null ? o.misses + 1 : 0;
-    o.freeFailed ||= free !== 200;
-    if (down) o.callsFailed ||= manyFailed;
-    if (o.misses === 1) {
-      o.successes = 0;
-      return null;
+    if (i === restartAt) {
+      failed = failed.map(() => 'forgotten');
+      runs = [];
+      missed = false;
     }
-    if (open || free === 401 || free === null) {
-      o.successes = 0;
-      o.callsFailed ||= manyFailed;
+    const three = FAILED[calls];
+    if (three !== undefined) failed = [...failed, three[0], three[0], three[0]];
+    else if (calls === 'f') failed = [...failed, 'answered'];
+    else if (calls === 'x') failed = ['answered'];
+    else if (calls !== '-') failed = [];
+    const { free } = SERVERS[server];
+    if (free === 'skipped') return null;
+
+    const open = three?.[1] === 2;
+    const firstMiss = !open && free === null && !missed;
+    missed = !open && free === null;
+    const against = open || free === 401 || free === null;
+    const manyFailed = failed.length >= 3;
+    runs.push({ good: !against && free === 200, manyFailed });
+    if (firstMiss) return null;
+    if (against) {
       if (down) return null;
       down = true;
+      runs = runs.slice(-1);
       return 'down';
     }
-    if (!down) {
-      o = { ...fresh };
-      return null;
-    }
-    o.successes = free === 200 ? o.successes + 1 : 0;
-    const back =
-      (o.callsFailed && failures === 0) ||
-      (!manyFailed && (free === 200 || free === 403)) ||
-      (o.freeFailed && o.successes >= 2);
-    if (!back) return null;
-    o = { ...fresh };
+    const aCallWorked = runs.some((r) => r.manyFailed) && failed.length === 0;
+    const reached = !manyFailed && (free === 200 || free === 403);
+    const reachedAgain =
+      manyFailed &&
+      failed.every((f) => f === 'no_connection') &&
+      runs.slice(-2).filter((r) => r.good).length === 2;
+    if (down && !aCallWorked && !reached && !reachedAgain) return null;
+    const word = down ? 'back' : null;
     down = false;
-    return 'back';
+    runs = [];
+    return word;
   });
 }
 
@@ -165,7 +171,7 @@ export class SlotPlayer {
 
   readonly #fetch: ProbeFetch = async () => {
     const { free } = SERVERS[this.#server];
-    if (free === null) throw new TypeError('fetch failed');
+    if (free === null || free === 'skipped') throw new TypeError('fetch failed');
     const body = free === 200 ? '{"object":"list","data":[]}' : '{"error":{"message":"x"}}';
     return new Response(body, { status: free, headers: { 'content-type': 'application/json' } });
   };
@@ -178,14 +184,19 @@ export class SlotPlayer {
   async #call(calls: Calls): Promise<void> {
     const breaker = this.#r.service.forRole('planner')?.breaker;
     if (breaker === undefined) throw new Error('no endpoint');
+    const failure = FAILED[calls]?.[0] ?? 'answered';
+    const report = {
+      answered: () => breaker.recordFailure('server_error', 500),
+      no_connection: () => breaker.recordFailure('network', null),
+      timeout: () => breaker.recordFailure('timeout', null),
+    }[failure];
     const worked = calls === 's' || calls === 'q' || calls === 'x';
     // As the harness does: it asks the breaker, then reports the call once.
     for (let i = 0; i < (worked || calls === 'f' ? 1 : 3); i += 1) {
       if (await breaker.isOpen()) continue;
-      if (worked) await breaker.recordSuccess();
-      else await breaker.recordFailure('server_error');
+      await (worked ? breaker.recordSuccess() : report());
     }
-    if (calls === 'x') await breaker.recordFailure('server_error');
+    if (calls === 'x') await report();
   }
 
   /** The notices of a sequence, one word for each slot. Each sequence is an endpoint of its own. */
@@ -221,13 +232,20 @@ export class SlotPlayer {
     let at = clock.now();
     const words: Word[] = [];
     for (const [i, { server, calls }] of q.entries()) {
-      if (i === restartAt) job = this.#job();
+      if (i === restartAt) {
+        job = this.#job();
+        noConnectionFailures(db).clear();
+      }
       at += 15 * MINUTE;
       if (calls !== '-') {
-        clock.t = at - (calls === 'o' ? 2 : 8) * MINUTE;
+        clock.t = at - (FAILED[calls]?.[1] ?? 8) * MINUTE;
         await this.#call(calls);
       }
       clock.t = at;
+      if (server === 'X') {
+        words.push(null);
+        continue;
+      }
       this.#server = server;
       const { notices } = (await job.handler(this.#context)) as { notices: number };
       const last = db.orm.select({ key: E.key }).from(E).orderBy(desc(E.id)).limit(1).get();

@@ -10,6 +10,7 @@ import {
   failureKindForResponse,
   failureKindForStatus,
   MAX_RETRY_AFTER_MS,
+  madeNoConnection,
   opaqueData,
   opaquePart,
   parseRetryAfter,
@@ -29,6 +30,16 @@ describe('the seam', () => {
 
   it('keeps the test helpers out of the main entry', () => {
     expect(Object.keys(llm).filter((name) => /fake/i.test(name))).toEqual([]);
+  });
+});
+
+describe('a request that made no connection', () => {
+  it('is a network failure with no status, and nothing else', () => {
+    for (const kind of WIRE_FAILURE_KINDS) {
+      expect(madeNoConnection(kind, null), kind).toBe(kind === 'network');
+      // An answer came, then the body was cut.
+      expect(madeNoConnection(kind, 200), kind).toBe(false);
+    }
   });
 });
 

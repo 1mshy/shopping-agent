@@ -14,11 +14,15 @@
 // model and key): a report that arrives after any of them changed is dropped. The trial belongs to
 // the connection too: the service holds one per connection and hands it to every served object it
 // builds for it, so an edit that builds a second object (a rename) does not let a second trial out.
+//
+// How many of the row's failures made no connection is not in the row. It is kept in memory for the
+// health job (health.ts), per connection, so after a restart it is not known of those before it.
 import { type EndpointBreaker, RunStoreBusyError } from '@agentic-dasher/agent';
 import type { Database } from '@agentic-dasher/db';
+import { madeNoConnection } from '@agentic-dasher/llm';
 import { eq } from 'drizzle-orm';
 import { briefly } from '../runs/tx.ts';
-import { type Connection, iso, sameConnection, T } from './store.ts';
+import { type Connection, connectionKey, iso, sameConnection, T } from './store.ts';
 
 /** Consecutive failed calls that open the breaker (S§5.7). */
 export const BREAKER_FAILURES = 3;
@@ -34,6 +38,19 @@ interface State {
   readonly failures: number;
   readonly lastFailureAt: string | null;
   readonly openUntil: string | null;
+}
+
+const NO_CONNECTION = new WeakMap<Database, Map<string, number>>();
+/**
+ * Per connection (store.ts `connectionKey`), how many of the failures its row counts are known to
+ * have made no connection (packages/llm `madeNoConnection`): all of them when it is the row's count.
+ * One map for a database: the breakers write it and the health job reads it, each built without the
+ * other.
+ */
+export function noConnectionFailures(db: Database): Map<string, number> {
+  const known = NO_CONNECTION.get(db) ?? new Map<string, number>();
+  NO_CONNECTION.set(db, known);
+  return known;
 }
 
 /** The trial call of one connection: when it started, or null while none is out. */
@@ -73,6 +90,8 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
     if (row === undefined || !sameConnection(row, connection)) return null;
     return { failures: row.f ?? 0, lastFailureAt: row.last, openUntil: row.open };
   };
+  const noConnection = noConnectionFailures(db);
+  const key = connectionKey({ ...connection, id });
   let held: State = { failures: 0, lastFailureAt: null, openUntil: null };
   /** True while a write was dropped and none has landed since: the row is behind what is held. */
   let behind = false;
@@ -141,9 +160,12 @@ export function persistedBreaker(options: BreakerOptions): EndpointBreaker {
       trial.startedAt = null;
       write((s) => ({ ...s, failures: 0, openUntil: null }));
     },
-    recordFailure: () => {
+    recordFailure: (kind, status = null) => {
       trial.startedAt = null;
       write((s) => {
+        // It starts again with the row's count: a call worked, or the endpoint was changed.
+        const before = s.failures === 0 ? 0 : (noConnection.get(key) ?? 0);
+        noConnection.set(key, before + (madeNoConnection(kind, status) ? 1 : 0));
         const t = now();
         const failures = s.failures + 1;
         const open = s.openUntil !== null && Date.parse(s.openUntil) > t;

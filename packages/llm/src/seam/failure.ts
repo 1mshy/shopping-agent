@@ -20,6 +20,14 @@ export const WIRE_FAILURE_KINDS = [
 ] as const;
 export type WireFailureKind = (typeof WIRE_FAILURE_KINDS)[number];
 
+/**
+ * Whether a failed request made no connection: refused, reset or lost before any answer, or a name
+ * that does not resolve. With a status the server was reached, whatever happened to the body after
+ * it, and a timeout says that a server is slow or silent, not that there is none.
+ */
+export const madeNoConnection = (kind: WireFailureKind, status: number | null): boolean =>
+  kind === 'network' && status === null;
+
 interface FailurePolicy {
   readonly retryable: boolean;
   readonly countsForBreaker: boolean;
