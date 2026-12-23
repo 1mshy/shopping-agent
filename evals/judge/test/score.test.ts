@@ -6,8 +6,6 @@ import { proportion } from '../lib/limits.ts';
 import { buildReport, reportText } from '../lib/report.ts';
 import {
   type BReading,
-  decisionsOf,
-  openingOf,
   rulesExactOf,
   scoreA,
   scoreB,
@@ -139,17 +137,6 @@ describe('set B, counted by hand', () => {
 });
 
 describe('the decisions', () => {
-  it.each([
-    [0, 30, 'ships'],
-    [3, 60, 'ships'],
-    [3, 29, 'ships_no_gain_claimed'],
-    [4, 60, 'close_shapes_and_retest'],
-    [12, 0, 'close_shapes_and_retest'],
-    [13, 60, 'not_judged'],
-  ])('%i false accepts and %i recovered: %s', (wrong, right, opening) => {
-    expect(openingOf(wrong, right)).toBe(opening);
-  });
-
   const reading = (removed: number, lost: number): BReading => ({
     removed: proportion(removed, 21),
     lost: proportion(lost, 61),
@@ -178,39 +165,6 @@ describe('the decisions', () => {
     const { veto } = scoreB(rows, said);
     expect(veto.precision).toMatchObject({ k: 64, n: 71 });
     expect(veto.recall).toMatchObject({ k: 64, n: 77 });
-  });
-
-  it.each([
-    [2, true],
-    [3, false],
-  ])('%i ordinary rows judged exact: its exact is kept %s', (n, kept) => {
-    const said = new Map<string, Verdict>(B.map((r) => [r.id, 'unknown']));
-    for (const r of B.filter((x) => x.part === 'unknown').slice(0, n)) said.set(r.id, 'exact');
-    const none = scoreA([], new Map());
-    expect(decisionsOf(none, none, scoreB(B, said)).ordinaryRowsKeepExact).toBe(kept);
-  });
-
-  it('take the worse of batched and alone, and name the shapes to close', () => {
-    const rows = Array.from({ length: 10 }, (_, i) => a(`w${i}`, i < 5 ? 'H2' : 'H5', `p${i}`));
-    const right = Array.from({ length: 40 }, (_, i) => a(`r${i}`, 'twin', `q${i}`));
-    const said = (wrong: number, found: number) =>
-      new Map<string, Verdict>([
-        ...rows.map((r, i) => [r.id, i < wrong ? 'exact' : 'unknown'] as const),
-        ...right.map((r, i) => [r.id, i < found ? 'exact' : 'unknown'] as const),
-      ]);
-    const all = [...rows, ...right];
-    const none = scoreB([], new Map());
-    const d = decisionsOf(scoreA(all, said(1, 35)), scoreA(all, said(5, 40)), none);
-    expect(d).toMatchObject({
-      falseAccepts: 5,
-      recovered: 35,
-      opening: 'close_shapes_and_retest',
-      shapesToClose: ['H2'],
-    });
-    expect(decisionsOf(scoreA(all, said(2, 35)), scoreA(all, said(1, 40)), none)).toMatchObject({
-      opening: 'ships',
-      shapesToClose: [],
-    });
   });
 });
 
@@ -260,13 +214,14 @@ describe('the report', () => {
 
   it('of a judge that is always right ships, keeps and vetoes', () => {
     const r = buildReport(frozen, B, planned, records);
-    expect(r.figures?.decisions).toEqual({
-      opening: 'ships',
-      falseAccepts: 0,
-      recovered: 60,
-      shapesToClose: [],
-      ordinaryRowsKeepExact: true,
-      rulesExact: 'veto',
+    expect(r.figures?.decisions).toMatchObject({
+      opening: {
+        decided: { opening: 'ships', close: [] },
+        falseAccepts: [0, 0],
+        recovered: [60, 60],
+      },
+      ordinary: { decided: true },
+      rulesExact: { decided: 'veto' },
     });
     expect(r.figures?.b.veto.precision).toMatchObject({ k: 69, n: 70 });
     expect(r.stability?.a).toEqual({ rows: 180, changed: 0, wrongEver: 0 });

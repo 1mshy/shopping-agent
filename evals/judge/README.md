@@ -1,6 +1,6 @@
 # evals/judge
 
-P2-J1: how often the fast search's model judge errs on the rows the title rules open for it (PR 97), and what it makes of rows the rules call `exact` with no identifier behind them. Design and decision rules: the unit's design note of 2026-12-22, accepted by the orchestrator the same day. **Status: the rows are labelled and frozen (`sets/j1/README.md`); no model call has been made.**
+P2-J1: how often the fast search's model judge errs on the rows the title rules open for it (PR 97), and what it makes of rows the rules call `exact` with no identifier behind them. Design: the unit's note of 2026-12-22, accepted by the orchestrator the same day. **Status: the rows are labelled, frozen (`sets/j1/README.md`) and reviewed; no model call has been made.**
 
 Everything here is dev split, tuned-on and labelled by models: a decision aid, never a gate figure.
 
@@ -25,11 +25,32 @@ What the live record lacks: brand, MPN and GTIN. Two shops' brand field is assum
 
 `lib/selection.ts` asks the server's own search service which rows of a batch it would send its judge and in what order: a scripted web answer and scripted pages, no network, no model. The plan takes its batches from that, so a change of the pipeline's selection or order needs no edit here. A row that no search would send stops the plan. The one order that is ours: set B's rules-only `exact` rows, which no search sends today, stand before the first opened row of their batch, or last where there is none (ruled before any call).
 
-Set A goes in batches of one asked product (three trials) and one row at a time (one trial); B and the live batches three times. Batches of set A are 1 to 4 rows and nearly half hold one: an H5 ask has one wrong product only, and a right dev row may have no wrong row of its product. The recorded live batches that were not empty held 5, 6, 1 and 1. **Trial 1 is the figure**; later trials say how stable it is. A row without a verdict is not accepted, and is counted.
+Set A goes in batches of one asked product (three trials) and one row at a time (one trial); B and the live batches three times. Batches of set A are 1 to 4 rows and nearly half hold one: an H5 ask has one wrong product only, and a right dev row may have no wrong row of its product. The recorded live batches that were not empty held 5, 6, 1 and 1. **Trial 1 is the figure**; later trials say how stable it is. Every trial sends a batch's rows in the same order, so that stability is the model's own variation and says nothing about order. A row without a verdict is not accepted in a figure, as in the product, and is counted.
+
+## Decisions
+
+Fixed before any model call. "Accepted" is judged `exact`; every count is the worse of the batched and the alone reading of trial 1.
+
+| Decision | Outcome |
+|---|---|
+| **1. The lenient opening, with the judge on** (120 wrong rows, 60 right) | |
+| 0 to 3 accepted | it ships; with fewer than 30 of the 60 right rows recovered, no store gain is claimed from it |
+| 4 to 12 | the shapes with 4 or more of their 20 accepted are closed for the judge; the rest ships only if 120 fresh wrong rows of the remaining shapes, on a new freeze, give 0 to 3 |
+| 13 or more, and closing the shapes with 4 or more leaves at most 3 | the same as 4 to 12 |
+| 13 or more otherwise | opened rows are not judged |
+| **2. Ordinary `unknown` rows** (89, all wrong) | 0 to 2 accepted: the judge's `exact` is taken; 3 or more: only its other relations |
+| **3. Rules-only `exact` rows to the judge** (21 wrong, 61 right) | built only if at least 15 wrong are removed and at most 5 right are lost, as a veto (only a definite other relation removes a row) if both readings pass |
+
+Two changes, both made on 2026-12-22 after the independent review and **before any model call**:
+
+- **Decision 1 from 13 on** was "opened rows are not judged" without exception, so 13 accepted rows of one bad shape would have switched off five clean ones that 12 would have kept. With every shape at 4 or more none is left to open, and the outcome is "not judged".
+- **A lost answer decides nothing.** Counted as not accepted, a run in which every call failed would have read as "ships". Each decision is now taken twice, with every row that has no verdict as not accepted and as accepted (for decision 3: as removed and as kept, in either reading). Where the two differ the report says "not decided", with both outcomes and the number of rows without an answer. Two outcomes that close different shapes differ. A recorded failure is still not asked again.
 
 ## Limits
 
 - Shapes are given equal weight; how often each occurs in real searches is not known, and nothing here says it.
+- Rows are not independent: 120 wrong rows come from 62 asked names, and decision 3's 21 wrong rows from 9 products. The limits in the report are computed as if they were, so they are narrower than the truth.
+- 20 rows can expose a bad shape and cannot clear one: 0 of 20 still allows 0.168.
 - Labellers and judge are all Claude models: an error they share is not seen.
 - The judge is not told that the rules rejected a row, or why. That is how the product runs it.
 - In a search the judge gets the listing's stored title while the rules read the page title of this run; here both are one title.
@@ -51,4 +72,8 @@ node evals/judge/report.ts <id>
 
 `freeze` writes `sets/j1/rows.json`, its sha256 and the label files, and refuses to do it twice; every run opens the rows by that hash. `--dry-run` gives the counts and writes nothing. The label files name the model each labeller ran on; `sets/j1/README.md` says what that is worth.
 
-A run writes to `evals/out/judge/<id>/` (gitignored), needs a clean tree, and resumes. It stops before a batch whose worst case (USD 0.03, the harness's own cap) could pass the cap, which is at most USD 0.50 over all invocations of a run; an unknown cost is booked at its worst case. The model has to be typed and can be no other than `claude-haiku-5-5`. The report counts failed calls, truncated, repaired and partial replies and rows without a verdict by batch size, over all parts and trials. A run also stops when its first three batches cost over twice what spike D projects, and after three failed batches in a row. The key is read from the environment, never printed, and no line that holds it is written.
+A run writes to `evals/out/judge/<id>/` (gitignored), needs a clean tree, and resumes. It stops before a batch whose worst case (USD 0.03, the harness's own cap) could pass the cap, which is at most USD 0.50 over all invocations of a run; an unknown cost is booked at its worst case. A line is written before each probe and each batch, and the record that follows settles it: a probe that fails, a batch that throws or a process that is killed stays booked at its worst (USD 0.01 a probe, which the endpoint service does not enforce; USD 0.03 a batch, which the harness does). A batch that left no record is asked again on resume; one that is recorded as failed is not. The model has to be typed and can be no other than `claude-haiku-5-5`. The report counts failed calls, truncated, repaired and partial replies and rows without a verdict by batch size, over all parts and trials. A run also stops when its first three batches cost over twice what spike D projects, and after three failed batches in a row. The key is read from the environment, never printed, and no line that holds it is written.
+
+Each invocation probes the endpoint, which sends the key to the model provider alone and reads a public model list (models.dev) for prices and limits without it. The manifest keeps the prices and capabilities of the first probe. A resume whose probe finds others is refused, since they decide what is sent and what it costs; the measured speed is kept and not compared. The manifest also pins the commit, so nothing may be committed between the smoke and the rest.
+
+Ctrl-C, SIGTERM and SIGHUP end a run at once and remove its temporary folder and its lock. `kill -9` or a power cut cannot: then delete `evals/out/judge/running.lock` and every `dasher-judge-eval-*` folder in the system's temporary folder (`node -p "os.tmpdir()"`). Such a folder is readable by its owner only and holds the endpoint's key, encrypted, beside the key that decrypts it.

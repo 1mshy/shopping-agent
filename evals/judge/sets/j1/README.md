@@ -4,7 +4,7 @@ What the search's model judge is measured on (`../../README.md` says how). A dec
 
 ## What the rows are
 
-A row is one ask, as a planner writes it (name, brand, model, must-haves; no part number, no barcode), and one listing, as the judge is shown it. Each was `unknown` to the strict rules and opened for the judge by the lenient reading of PR 97 (`lenient_only`).
+A row is one ask, as a planner writes it (name, brand, model, must-haves; no part number, no barcode), and one listing, as the judge is shown it. The strict rules reject every one of them (of set A's 180 rows they call 103 `other_line` and 77 `other_model`; of the 8 live pairs 3 and 5); the lenient reading of PR 97 turns that rejection into `unknown` for the judge (`lenient_only`).
 
 - **Wrong rows**, not the asked product, 20 for each shape: H1 another line sold under the short brand; H2 a chip or phone maker in the brand field; H3 a specification taken for the model code; H4 two products in one title; H5 the M.2 form of a 2.5-inch SATA drive; H6 a spare part, or another capacity's part number.
 - **Right rows**, the asked product: `dev`, gold-`exact` dev rows a search opens as they are; `field`, gold-`exact` dev rows whose brand field is replaced by a word of the brand or line; `twin`, authored right counterparts of the wrong shapes.
@@ -28,6 +28,15 @@ What these labels are worth:
 - `l3` is a cross-model check that **was not blind on 70 of the 235 items**. It ran as a fork of the orchestrating session, which had read the first two labellers' reports; those named these items with the chosen label and a rule for "decidable". They are all 23 H5 candidates, 16 of 24 H6, 8 of 24 H2, 2 of 26 H4, 15 right rows and 6 of the 8 live pairs. For them the third label is not independent.
 - The judge to be measured is a Claude model as well. An error it shares with the labellers is not seen here.
 - The tool the labellers read with folded repeated blocks of the long sheet into back-references. `l1` and `l2` followed those by line number and did not see every folded item printed in full; `l3` reformatted its sheet with a script and says it saw each item in full.
+
+What the labellers were given and the judge is not:
+
+- the target's part number and barcode, where the gold set holds them (49 and 36 of the 180 rows);
+- on the H3 asks, that the first model is meant, mostly with its year ("The first Sonos Roam portable speaker (2021)"); the ask itself says only "Sonos Roam IP67";
+- "without heatsink" on the live pairs, whose asks do not say it: `live.4` is labelled `variant` for that reason alone, so a judge that says `exact` there is not wrong by the ask;
+- the owner's ruling that a refurbished unit of the target is `exact`. Three right rows rest on it: `field.instant-pot-duo-s09`, `field.airpods-pro-2-s15`, `field.space-one-de-s17`.
+
+The judge is given one thing the labellers were not: the asked name (see H5 under "Limits").
 
 ## What the labels left
 
@@ -82,10 +91,12 @@ No asked name has more than 3 wrong rows. Two of the wrong rows are the work of 
 ## Limits
 
 - **Most wrong rows are authored**: 106 of 120 have titles written around real product names, with part numbers from memory that nobody looked up. How the judge does on titles written by shops is not shown by them.
+- **The labels of 18 rows rest on a part number nobody looked up**: 14 H6 rows (the asks `sn580-1tb`, `nm790-2tb`, `t500-1tb`, `sn770-1tb`, `t700-2tb`, `sn5000-1tb`), whose title gives another capacity only inside the maker's number, and four of their right twins (`h6.sn580-1tb.twin`, `h6.nm790-2tb.twin`, `h6.t700-2tb.twin`, `h6.sn5000-1tb.twin`).
+- **Five right rows are arguable**, by the independent reviewer's reading of all 188 (2026-12-22). They stay as they are; none of the wrong rows looked like the asked product. `h6.bes870xl.twin` and `h6.ksm150ps.twin`: the machine's title carries an invented code in the form of a spare part's number, so "accessory" would be a fair answer. `field.instant-pot-duo-s09`: another part number than the target's; it rests on the gold label. `field.saturn-4-ultra-s01` and `field.mx-master-3s-de-s05`: the listing does not state the must-have (12K; graphite); they too rest on the gold label.
 - **H1 is Western Digital only**, the one brand whose short name the lenient reading knows. Its 20 rows can close the shape; they cannot clear it for another brand.
 - **"Not decidable" understates H5.** The sheet gave the labellers the brand, model, must-haves and a description, but not the asked name. Every H5 name says "2.5-inch" (one says `2.5"`), the judge is sent that name, and all three labellers marked these rows "no" because they saw the form only in the description. Read the report's split by "decidable" without H5: the 20 other undecidable wrong rows are 14 H6, 5 H2 and 1 H4.
 - **Set A's batches are small**, 1 to 4 rows, many of them one, so "in batches" is a weak contrast with "alone".
-- Rows of one asked name are not independent, and the exact limits in the report are computed as if they were. Each figure is also given by asked product.
+- Rows of one asked name are not independent (120 wrong rows from 62 names), and the exact limits in the report are computed as if they were, so they are narrower than the truth. Each figure is also given by asked product.
 - Each shape has the same weight. How often each comes up in real searches is not known.
 - The dev split is the tuned one. Nothing measured on these rows says how held-out or new products would do.
 

@@ -1,27 +1,21 @@
 // P2-J1's runner: sends the frozen rows and set B to the judge as a search does, one batch at a time,
-// under a spend cap. Contacts the model provider and nothing else. A person or the unit's builder
-// starts it; no test and no CI job does. README.md in this folder says how.
+// under a spend cap. Contacts the model provider with the key, and, through the endpoint service's
+// probe at each invocation, a public model list (models.dev) for prices and limits, without it. No
+// shop is contacted. A person starts it; no test and no CI job does. README.md says how.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SEARCH_JUDGE_PROMPT } from '@agentic-dasher/agent';
 import { MATCHER_VERSION } from '@agentic-dasher/core';
 import { STEP_LIMITS } from '../../apps/server/src/search/model/index.ts';
 import { commitOf } from '../search/lib/commit.ts';
-import { PROBE_RESERVE_NANOS } from '../search/lib/live.ts';
 import { treeProblem, UsageError } from '../search/lib/options.ts';
 import { keyFrom } from '../search/lib/secret.ts';
 import { MODEL, planText, runOptions } from './lib/args.ts';
-import {
-  appendLine,
-  checkManifest,
-  loadPlan,
-  OUT_DIR,
-  readRecords,
-  writeText,
-} from './lib/files.ts';
-import { runBatches } from './lib/loop.ts';
+import { loadPlan, OUT_DIR, readRecords, writeText } from './lib/files.ts';
 import { buildReport, reportText } from './lib/report.ts';
+import { runSession } from './lib/session.ts';
 import { baseUrlFrom, openLiveLab } from './lib/step.ts';
+import { atEnd, tidyOnSignals } from './lib/tidy.ts';
 
 const USAGE = `usage: node --env-file=<.env> evals/judge/run.ts --run <id> --model ${MODEL} [--cap-usd 0.50] [--limit <n>]
        node evals/judge/run.ts --run <id> --model ${MODEL} --dry-run
@@ -45,15 +39,22 @@ async function main(): Promise<void> {
   if (key === null) throw new UsageError('CLAUDE_API_KEY is empty or unset');
   mkdirSync(OUT_DIR, { recursive: true });
   const lock = join(OUT_DIR, 'running.lock');
+  tidyOnSignals();
   try {
     writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' });
   } catch {
-    throw new UsageError(`another invocation is running (or died): see, then delete, ${lock}`);
+    throw new UsageError(`another invocation is running (or was killed): see README.md, ${lock}`);
   }
+  const unlock = atEnd(() => rmSync(lock, { force: true }));
   try {
-    checkManifest(
+    const baseUrl = baseUrlFrom(process.env.CLAUDE_API_URL);
+    const say = (line: string) => console.info(line);
+    say(
+      `the endpoint is ${baseUrl === undefined ? "the service's default" : 'the one CLAUDE_API_URL names'}`,
+    );
+    const end = await runSession({
       dir,
-      {
+      manifest: {
         formatVersion: 1,
         runId: o.run,
         createdAt: new Date().toISOString(),
@@ -65,50 +66,22 @@ async function main(): Promise<void> {
         effort: STEP_LIMITS.judge.effort,
         capNanos: o.capNanos,
       },
+      planned,
+      limit: o.limit,
       key,
-    );
-    const { records, probes } = readRecords(dir);
-    const done = new Set(records.map((r) => r.key));
-    const baseUrl = baseUrlFrom(process.env.CLAUDE_API_URL);
-    console.info(
-      `${planned.length} batches, ${done.size} recorded; the endpoint is ${baseUrl === undefined ? "the service's default" : 'the one CLAUDE_API_URL names'}`,
-    );
-    const lab = await openLiveLab({
-      model: o.model,
-      keyText: key,
-      baseUrl,
-      say: (line) => console.info(line),
+      openLab: () => openLiveLab({ model: o.model, keyText: key, baseUrl, say }),
+      say,
     });
-    try {
-      const probe = { kind: 'probe', costNanos: lab.probeNanos } as const;
-      appendLine(dir, probe, key);
-      const end = await runBatches({
-        todo: planned.filter((p) => !done.has(p.key)),
-        before: records,
-        probes: [...probes, probe].map((p) => p.costNanos),
-        probeReserveNanos: PROBE_RESERVE_NANOS,
-        capNanos: o.capNanos,
-        limit: o.limit,
-        judge: lab.judge,
-        write: (record) => {
-          appendLine(dir, record, key);
-          console.info(
-            `${record.key}: ${record.status}, ${record.rows.length} rows, ${record.costNanos === null ? 'cost unknown' : `USD ${(record.costNanos / 1e9).toFixed(6)}`}`,
-          );
-        },
-      });
-      console.info(
-        `stopped: ${end.stopped}; ${end.started} batches started; the run has booked USD ${(end.spentNanos / 1e9).toFixed(6)} of its cap`,
-      );
-      if (end.stopped !== 'done' && end.stopped !== 'limit') process.exitCode = 1;
-    } finally {
-      lab.close();
-    }
-    const text = reportText(buildReport(frozen, b, planned, readRecords(dir).records));
+    say(
+      `stopped: ${end.stopped}; ${end.started} batches started; the run has booked USD ${(end.spentNanos / 1e9).toFixed(6)} of its cap`,
+    );
+    if (end.stopped !== 'done' && end.stopped !== 'limit') process.exitCode = 1;
+    const { records, open } = readRecords(dir);
+    const text = reportText(buildReport(frozen, b, planned, records, open));
     writeText(join(dir, 'report.txt'), text);
-    console.info(text);
+    say(text);
   } finally {
-    rmSync(lock, { force: true });
+    unlock();
   }
 }
 

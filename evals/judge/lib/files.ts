@@ -2,6 +2,8 @@
 // under evals/out/judge/ (gitignored). Only the dev side of the gold set can be loaded from here.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { EndpointCapabilities, EndpointPrices } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { loadSide } from '../../gold/lib/side.ts';
 import { UsageError } from '../../search/lib/options.ts';
@@ -10,7 +12,7 @@ import { type BRow, buildB } from './candidates.ts';
 import { type Frozen, openFrozen } from './freeze.ts';
 import { type Batch, planBatches } from './plan.ts';
 import { openSelection } from './selection.ts';
-import { BatchRecord } from './step.ts';
+import { BatchRecord, type Endpoint } from './step.ts';
 
 const root = join(import.meta.dirname, '..');
 export const SET_DIR = join(root, 'sets', 'j1');
@@ -53,18 +55,31 @@ export const Manifest = z.strictObject({
   promptVersion: z.string(),
   effort: z.string(),
   capNanos: z.int(),
+  /** What the endpoint's first probe settled and what its calls were priced by; null before it. */
+  endpoint: z
+    .strictObject({ prices: EndpointPrices.nullable(), capabilities: EndpointCapabilities })
+    .nullable(),
 });
 export type Manifest = z.infer<typeof Manifest>;
 
+const readManifest = (dir: string): Manifest =>
+  Manifest.parse(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')));
+const writeManifest = (dir: string, manifest: Manifest, key: string | null) =>
+  writeChecked(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 1)}\n`, key);
+
 /** The run's manifest: written once, and a later invocation must be of the same run in every field. */
-export function checkManifest(dir: string, manifest: Manifest, key: string | null): void {
+export function checkManifest(
+  dir: string,
+  manifest: Omit<Manifest, 'endpoint'>,
+  key: string | null,
+): void {
   const file = join(dir, 'manifest.json');
   if (!existsSync(file)) {
     mkdirSync(dir, { recursive: true });
-    writeChecked(file, `${JSON.stringify(manifest, null, 1)}\n`, key);
+    writeManifest(dir, { ...manifest, endpoint: null }, key);
     return;
   }
-  const { createdAt: _, ...stored } = Manifest.parse(JSON.parse(readFileSync(file, 'utf8')));
+  const { createdAt: _, ...stored } = readManifest(dir);
   const { createdAt: __, ...now } = manifest;
   const other = Object.keys(now).filter(
     (k) => now[k as keyof typeof now] !== stored[k as keyof typeof stored],
@@ -74,12 +89,54 @@ export function checkManifest(dir: string, manifest: Manifest, key: string | nul
   }
 }
 
-const Probe = z.strictObject({ kind: z.literal('probe'), costNanos: z.int().nullable() });
+/**
+ * Notes the endpoint of the run's first probe in the manifest, and refuses a later one with other
+ * prices or capabilities: they decide what is sent and what it costs. The measured speed is noted and
+ * not compared, since it differs at every probe and decides neither.
+ */
+export function checkEndpoint(dir: string, endpoint: Endpoint, key: string | null): void {
+  const manifest = readManifest(dir);
+  if (manifest.endpoint === null) {
+    writeManifest(dir, { ...manifest, endpoint }, key);
+    return;
+  }
+  const sent = ({ outputTokensPerSecond: _, ...rest }: Endpoint['capabilities']) => rest;
+  const { prices, capabilities } = manifest.endpoint;
+  const other = [
+    ...(isDeepStrictEqual(prices, endpoint.prices) ? [] : ['prices']),
+    ...(isDeepStrictEqual(sent(capabilities), sent(endpoint.capabilities)) ? [] : ['capabilities']),
+  ];
+  if (other.length > 0) {
+    throw new UsageError(
+      `this probe found other ${other.join(' and ')} than run ${manifest.runId} began with: start it again if a probe step failed in passing, else take a new run`,
+    );
+  }
+}
+
+const Probe = z.strictObject({
+  kind: z.literal('probe'),
+  key: z.string(),
+  costNanos: z.int().nullable(),
+});
 export type Probe = z.infer<typeof Probe>;
-const Line = z.union([BatchRecord, Probe]);
+/** Written before a probe or a batch is sent; the record under the same key settles it. */
+const Started = z.strictObject({ kind: z.literal('started'), key: z.string() });
+export type Started = z.infer<typeof Started>;
+const Line = z.union([BatchRecord, Probe, Started]);
+
+/** Probes and batches that were started and never recorded. */
+export interface Open {
+  readonly batches: number;
+  readonly probes: number;
+}
 
 /** Each line written before the next batch starts. A half-written last line stops the reading. */
-export function readRecords(dir: string): { records: BatchRecord[]; probes: Probe[] } {
+export function readRecords(dir: string): {
+  records: BatchRecord[];
+  probes: Probe[];
+  open: Open;
+  probesStarted: number;
+} {
   const file = join(dir, 'batches.jsonl');
   const lines = existsSync(file)
     ? readFileSync(file, 'utf8')
@@ -87,13 +144,22 @@ export function readRecords(dir: string): { records: BatchRecord[]; probes: Prob
         .filter((l) => l !== '')
         .map((l) => Line.parse(JSON.parse(l)))
     : [];
+  const records = lines.filter((l): l is BatchRecord => l.kind === 'batch');
+  const probes = lines.filter((l): l is Probe => l.kind === 'probe');
+  const started = lines.filter((l): l is Started => l.kind === 'started');
+  const probesStarted = started.filter((l) => l.key.startsWith('probe#')).length;
   return {
-    records: lines.filter((l): l is BatchRecord => l.kind === 'batch'),
-    probes: lines.filter((l): l is Probe => l.kind === 'probe'),
+    records,
+    probes,
+    open: {
+      batches: started.length - probesStarted - records.length,
+      probes: probesStarted - probes.length,
+    },
+    probesStarted,
   };
 }
 
-export const appendLine = (dir: string, entry: BatchRecord | Probe, key: string | null) =>
+export const appendLine = (dir: string, entry: BatchRecord | Probe | Started, key: string | null) =>
   appendChecked(join(dir, 'batches.jsonl'), `${JSON.stringify(entry)}\n`, key);
 
 export const writeText = (file: string, text: string) => writeFileSync(file, text);

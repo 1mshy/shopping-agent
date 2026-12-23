@@ -6,8 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunEvent } from '@agentic-dasher/agent';
 import { MATCHER_VERSION } from '@agentic-dasher/core';
-import { costFromPrices, EndpointKey } from '@agentic-dasher/llm';
-import { MatchRelation } from '@agentic-dasher/shared';
+import { costFromPrices, EndpointKey, type ProbeFetch } from '@agentic-dasher/llm';
+import {
+  type EndpointCapabilities,
+  type EndpointPrices,
+  MatchRelation,
+  UNKNOWN_CAPABILITIES,
+} from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { createLlmService } from '../../../apps/server/src/llm/index.ts';
 import { MESSAGES_BASE_URL } from '../../../apps/server/src/llm/store.ts';
@@ -31,6 +36,7 @@ import {
 import { enforcesCap, UsageError } from '../../search/lib/options.ts';
 import type { Batch } from './plan.ts';
 import { intentOf, judgeListing } from './rows.ts';
+import { atEnd } from './tidy.ts';
 
 /** The harness holds each batch's run to this; the runner reserves it before the batch starts. */
 export const WORST_BATCH_NANOS = FAST_SEARCH_MAX_SPEND.amountNanos;
@@ -108,10 +114,21 @@ export function requestOf(db: Database, batch: Batch, now: number, signal: Abort
   return { request, rowOf: new Map(ids.map((x) => [x.listingId, x.id])) };
 }
 
+/** What the endpoint's probe settled, as the run's manifest keeps it. */
+export interface Endpoint {
+  readonly prices: EndpointPrices | null;
+  readonly capabilities: EndpointCapabilities;
+}
+export interface Probed {
+  readonly probeNanos: number | null;
+  readonly endpoint: Endpoint;
+}
+
 export interface Lab {
   judge(batch: Batch): Promise<BatchRecord>;
   /** What the endpoint's probe cost; null when not known or when none was made. */
   readonly probeNanos: number | null;
+  readonly endpoint: Endpoint;
   close(): void;
 }
 
@@ -122,23 +139,28 @@ export interface LabOptions {
   /** Takes the key out of a text before it is kept. */
   readonly clean: (text: string) => string;
   /** Prepares the database every batch starts from. */
-  readonly prepare?: (template: Database, dir: string) => Promise<number | null>;
+  readonly prepare?: (template: Database, dir: string) => Promise<Probed>;
 }
 
 /** An owner-only temporary folder with a template database; each batch works on a copy of it. */
 export async function openLab(options: LabOptions): Promise<Lab> {
   const dir = mkdtempSync(join(tmpdir(), 'dasher-judge-eval-'));
   chmodSync(dir, 0o700);
+  // The folder goes first: it holds the key, and a database that does not close must not keep it.
+  const remove = atEnd(() => rmSync(dir, { recursive: true, force: true }));
   const template = openDatabase(join(dir, 'template.db'));
   const close = () => {
+    remove();
     template.close();
-    rmSync(dir, { recursive: true, force: true });
   };
-  let probeNanos: number | null;
+  let probed: Probed;
   try {
     migrate(template);
     ensureDefaultProfile(template);
-    probeNanos = (await options.prepare?.(template, dir)) ?? null;
+    probed = (await options.prepare?.(template, dir)) ?? {
+      probeNanos: null,
+      endpoint: { prices: null, capabilities: UNKNOWN_CAPABILITIES },
+    };
   } catch (error) {
     close();
     throw error;
@@ -217,7 +239,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${file}${suffix}`, { force: true });
     }
   }
-  return { judge, probeNanos, close };
+  return { judge, ...probed, close };
 }
 
 /** The base URL to save, from CLAUDE_API_URL: none when it is unset or is the service's own default. */
@@ -235,6 +257,9 @@ export function openLiveLab(options: {
   readonly keyText: string;
   readonly baseUrl: string | undefined;
   readonly say: (line: string) => void;
+  /** For tests: the endpoint's transport and the public model lists'; the network's by default. */
+  readonly fetch?: ProbeFetch;
+  readonly prefillFetch?: ProbeFetch;
 }): Promise<Lab> {
   const key = new EndpointKey(options.keyText);
   let box: ReturnType<typeof createSecretBox> | null = null;
@@ -245,6 +270,8 @@ export function openLiveLab(options: {
       secrets: box,
       now: Date.now,
       log: (line) => options.say(key.scrub(`llm: ${line}`)),
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      ...(options.prefillFetch === undefined ? {} : { prefillFetch: options.prefillFetch }),
     });
   };
   return openLab({
@@ -266,14 +293,18 @@ export function openLiveLab(options: {
         AbortSignal.timeout(90_000),
       );
       if (!probe.ok) throw new Error(`the endpoint's probe failed: ${probe.reason}`);
-      const prices = service.forRole('judge')?.prices ?? null;
-      if (prices === null || !enforcesCap(prices)) {
+      const served = service.forRole('judge');
+      const prices = served?.prices ?? null;
+      if (served === null || prices === null || !enforcesCap(prices)) {
         throw new UsageError(
           `the price of ${options.model} could not be read, so no money cap would hold`,
         );
       }
       const cost = costFromPrices(probe.spend.usage, prices);
-      return cost.source === 'none' || cost.currency !== 'USD' ? null : cost.amountNanos;
+      return {
+        probeNanos: cost.source === 'none' || cost.currency !== 'USD' ? null : cost.amountNanos,
+        endpoint: { prices, capabilities: served.capabilities },
+      };
     },
   });
 }

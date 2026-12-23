@@ -1,12 +1,15 @@
-// The figures of P2-J1 and the three decisions, by the rules fixed before the run (the design note's
-// section 6, accepted by the orchestrator on 2026-12-22). A row counts once, in trial 1; later trials
-// only say how stable a verdict is. A row with no verdict is not accepted, and is counted as such.
+// The figures of P2-J1 and the three decisions, by the rules fixed before the run (README.md
+// "Decisions"). A row counts once, in trial 1; later trials only say how stable a verdict is. A row
+// with no verdict is not accepted in a figure, as in the product, and is counted. That is no evidence
+// that the judge is safe, so a decision is taken only where it is the same with every such row
+// accepted.
+import { isDeepStrictEqual } from 'node:util';
 import type { MatchRelation } from '@agentic-dasher/shared';
 import type { BRow } from './candidates.ts';
 import type { Frozen, FrozenRow } from './freeze.ts';
 import { type Proportion, proportion } from './limits.ts';
 import type { Part } from './plan.ts';
-import { SHAPES } from './rows.ts';
+import { SHAPES, type Shape } from './rows.ts';
 import type { BatchRecord } from './step.ts';
 
 /** The numbers of the decision tables. */
@@ -74,6 +77,7 @@ export interface AScore {
   readonly rightByKind: Readonly<Record<string, Accepted>>;
   readonly wrongDecidable: Accepted;
   readonly wrongUndecidable: Accepted;
+  readonly wrongUndecidableByShape: Readonly<Record<string, Accepted>>;
 }
 
 export function scoreA(rows: readonly FrozenRow[], verdicts: Verdicts): AScore {
@@ -103,6 +107,7 @@ export function scoreA(rows: readonly FrozenRow[], verdicts: Verdicts): AScore {
       wrong.filter((r) => !r.decidable),
       verdicts,
     ),
+    wrongUndecidableByShape: by(wrong.filter((r) => !r.decidable)),
   };
 }
 
@@ -152,20 +157,35 @@ export function scoreB(rows: readonly BRow[], verdicts: Verdicts): BScore {
 export type Opening = 'ships' | 'ships_no_gain_claimed' | 'close_shapes_and_retest' | 'not_judged';
 export type RulesExact = 'veto' | 'confirm' | 'too_many_right_lost' | 'too_few_wrong_removed';
 
-export interface Decisions {
+/** False accepts of one reading (in batches, or alone) by shape. */
+export type ByShape = Readonly<Partial<Record<Shape, number>>>;
+
+export interface OpeningOutcome {
   readonly opening: Opening;
-  /** The count that decided: the worse of batched and alone. */
-  readonly falseAccepts: number;
-  readonly recovered: number;
-  readonly shapesToClose: readonly string[];
-  readonly ordinaryRowsKeepExact: boolean;
-  readonly rulesExact: RulesExact;
+  /** The shapes whose lenient reading is closed for the judge. */
+  readonly close: readonly Shape[];
 }
 
-export function openingOf(falseAccepts: number, recovered: number): Opening {
-  if (falseAccepts >= RULES.closedFrom) return 'not_judged';
-  if (falseAccepts > RULES.shipsAtMost) return 'close_shapes_and_retest';
-  return recovered >= RULES.usefulFrom ? 'ships' : 'ships_no_gain_claimed';
+/**
+ * Decision 1, on the worse of the readings throughout: for the total, for each shape, and for what the
+ * shapes not closed leave. From 13 on, the opening is judged only if closing every shape with 4 or more
+ * leaves at most 3 (ruled on 2026-12-22, before any model call); with every shape closed nothing is
+ * left to open.
+ */
+export function openingOf(readings: readonly ByShape[], recovered: number): OpeningOutcome {
+  const worst = (shapes: readonly Shape[]) =>
+    Math.max(...readings.map((r) => shapes.reduce((n, shape) => n + (r[shape] ?? 0), 0)));
+  const total = worst(SHAPES);
+  if (total <= RULES.shipsAtMost) {
+    const useful = recovered >= RULES.usefulFrom;
+    return { opening: useful ? 'ships' : 'ships_no_gain_claimed', close: [] };
+  }
+  const close = SHAPES.filter((shape) => worst([shape]) >= RULES.shapeClosedFrom);
+  const left = SHAPES.filter((shape) => !close.includes(shape));
+  if (total >= RULES.closedFrom && (left.length === 0 || worst(left) > RULES.shipsAtMost)) {
+    return { opening: 'not_judged', close: [] };
+  }
+  return { opening: 'close_shapes_and_retest', close };
 }
 
 export function rulesExactOf(b: Pick<BScore, 'confirm' | 'veto'>): RulesExact {
@@ -176,22 +196,87 @@ export function rulesExactOf(b: Pick<BScore, 'confirm' | 'veto'>): RulesExact {
   return removes(b.veto) || removes(b.confirm) ? 'too_many_right_lost' : 'too_few_wrong_removed';
 }
 
-export function decisionsOf(batched: AScore, alone: AScore, b: BScore): Decisions {
-  const falseAccepts = Math.max(batched.wrong.k, alone.wrong.k);
-  const recovered = Math.min(batched.right.k, alone.right.k);
-  const opening = openingOf(falseAccepts, recovered);
-  const worst = (shape: string) =>
-    Math.max(batched.wrongByShape[shape]?.k ?? 0, alone.wrongByShape[shape]?.k ?? 0);
+/** A decision taken twice: with every row that has no verdict as not accepted, and as accepted. */
+export interface Settled<T> {
+  /** Null where the two differ: the run does not decide it. */
+  readonly decided: T | null;
+  readonly ifNotAccepted: T;
+  readonly ifAccepted: T;
+  /** Rows without a verdict that the decision rests on, each once. */
+  readonly unanswered: number;
+}
+
+const settle = <T>(ifNotAccepted: T, ifAccepted: T, unanswered: number): Settled<T> => ({
+  decided: isDeepStrictEqual(ifNotAccepted, ifAccepted) ? ifNotAccepted : null,
+  ifNotAccepted,
+  ifAccepted,
+  unanswered,
+});
+
+/** A count with the rows without a verdict as not accepted, and as accepted. */
+export type Span = readonly [number, number];
+
+export interface Decisions {
+  readonly opening: Settled<OpeningOutcome> & {
+    readonly unansweredWrong: number;
+    readonly unansweredRight: number;
+    /** The worse of batched and alone. */
+    readonly falseAccepts: Span;
+    readonly recovered: Span;
+  };
+  /** Whether the judge's `exact` on ordinary `unknown` rows is taken. */
+  readonly ordinary: Settled<boolean> & { readonly judgedExact: Span };
+  readonly rulesExact: Settled<RulesExact>;
+}
+
+export function decisionsOf(
+  a: readonly FrozenRow[],
+  b: readonly BRow[],
+  said: { readonly batched: Verdicts; readonly alone: Verdicts; readonly b: Verdicts },
+): Decisions {
+  // A lost answer as `other_model` is not accepted, and removed from set B in either reading; as
+  // `exact` it is accepted, and kept in either.
+  const once = (lost: MatchRelation) => {
+    const filled = (v: Verdicts) => new Map([...v].map(([id, x]) => [id, x ?? lost] as const));
+    const readings = [scoreA(a, filled(said.batched)), scoreA(a, filled(said.alone))];
+    const recovered = Math.min(...readings.map((r) => r.right.k));
+    const shapes = readings.map((r) =>
+      Object.fromEntries(Object.entries(r.wrongByShape).map(([shape, x]) => [shape, x.k])),
+    );
+    const scored = scoreB(b, filled(said.b));
+    return {
+      opening: openingOf(shapes, recovered),
+      falseAccepts: Math.max(...readings.map((r) => r.wrong.k)),
+      recovered,
+      judgedExact: scored.ordinary.k,
+      ordinary: scored.ordinary.k <= RULES.ordinaryAtMost,
+      rulesExact: rulesExactOf(scored),
+    };
+  };
+  const [low, high] = [once('other_model'), once('exact')];
+  const lost = (truth: 'right' | 'wrong') =>
+    a.filter(
+      (r) =>
+        r.set === 'A' &&
+        r.truth === truth &&
+        (said.batched.get(r.id) === null || said.alone.get(r.id) === null),
+    ).length;
+  const lostB = (part: BRow['part']) =>
+    b.filter((r) => r.part === part && said.b.get(r.id) === null).length;
+  const [unansweredWrong, unansweredRight] = [lost('wrong'), lost('right')];
   return {
-    opening,
-    falseAccepts,
-    recovered,
-    shapesToClose:
-      opening === 'close_shapes_and_retest'
-        ? SHAPES.filter((s) => worst(s) >= RULES.shapeClosedFrom)
-        : [],
-    ordinaryRowsKeepExact: b.ordinary.k <= RULES.ordinaryAtMost,
-    rulesExact: rulesExactOf(b),
+    opening: {
+      ...settle(low.opening, high.opening, unansweredWrong + unansweredRight),
+      unansweredWrong,
+      unansweredRight,
+      falseAccepts: [low.falseAccepts, high.falseAccepts],
+      recovered: [low.recovered, high.recovered],
+    },
+    ordinary: {
+      ...settle(low.ordinary, high.ordinary, lostB('unknown')),
+      judgedExact: [low.judgedExact, high.judgedExact],
+    },
+    rulesExact: settle(low.rulesExact, high.rulesExact, lostB('rules_exact')),
   };
 }
 

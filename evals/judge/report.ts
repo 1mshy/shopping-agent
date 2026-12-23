@@ -12,7 +12,8 @@ if (!run.success) {
 }
 const dir = join(OUT_DIR, run.data);
 const { frozen, b, planned } = await loadPlan();
-const report = buildReport(frozen, b, planned, readRecords(dir).records);
+const { records, open } = readRecords(dir);
+const report = buildReport(frozen, b, planned, records, open);
 writeText(join(dir, 'report.json'), `${JSON.stringify(report, null, 1)}\n`);
 writeText(join(dir, 'report.txt'), reportText(report));
 console.info(reportText(report));

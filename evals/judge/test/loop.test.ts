@@ -25,7 +25,9 @@ function run(
   const end = runBatches({
     todo: batches(n),
     before: [],
+    openBatches: 0,
     probes: [],
+    start: () => {},
     probeReserveNanos: 10_000_000,
     capNanos: 500_000_000,
     limit: Number.POSITIVE_INFINITY,
