@@ -97,8 +97,7 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
 
   /**
    * The connections that a run saw with as many failed calls in a row as open the breaker, until a
-   * run with fewer finds something against them, or they are up. In memory: after a restart the probe
-   * answers.
+   * run with fewer finds something against them. In memory: after a restart the probe answers.
    */
   const sawFailed = new Set<string>();
   const log = options.log ?? (() => {});
@@ -221,9 +220,9 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
         else if (answer === 'refused') reason = 'key_refused';
         else if (answer === 'unreachable') reason = 'unreachable';
 
-        // What earlier runs saw is no sign once this one has found something, or once it is up: a call
-        // that worked before either says nothing of what comes after.
-        if (failures < BREAKER_FAILURES && (reason !== null || !last.down)) sawFailed.delete(id);
+        // What earlier runs saw is no sign once this one has found something: a call that worked before
+        // it says nothing of what comes after.
+        if (reason !== null && failures < BREAKER_FAILURES) sawFailed.delete(id);
         const missed = reason === 'unreachable' ? (misses.get(id) ?? 0) + 1 : 0;
         misses.set(id, missed);
         // One run that could not reach it is not evidence yet, of an outage or of a recovery.
