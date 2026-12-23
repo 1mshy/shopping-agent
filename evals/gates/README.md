@@ -78,6 +78,9 @@ the first slot after it. That first slot is the second where the health job find
 itself (one run that cannot reach an endpoint is not evidence yet), and the first where searches
 opened the breakers before it.
 
+The gate needs its three outage arms: with one missing it is not measured. `--real-time` runs one of
+them, so its report is titled "Beside gate 2 ... one arm of three" and is never the gate's.
+
 What it does not show:
 
 - **The clock of the model adapter.** An adapter reads its deadline on the machine's clock, so the
@@ -125,9 +128,12 @@ invocation saves three endpoints, and the endpoint service's own probe sends abo
 requests for each and reads the public model price lists.
 
 **Which server answered.** The manifest, every record and the report's first line name the address
-asked: host and path, never credentials or a query. When it, or any address a request went to, is
-this machine's own, the report begins "NOT LIVE". The report also gives the model as the replies
-name it.
+asked: host and path, never credentials or a query. A path other than the Messages API's own (`/v1`,
+`/v1/messages`) may hold a token, so it is written as "(path withheld)"; two such paths on one host
+are then not told apart, also not when a run id is continued. When the address, or any a request went
+to, is this machine's own or on a private network, in any spelling, the report begins "NOT LIVE". A
+public name is not looked up: one that this machine resolves to itself reads as public. The report
+also gives the model as the replies name it.
 
 **What a folder holds**, `evals/out/gates/<run id>/`: `manifest.json` (commit, model, price card),
 `spend.jsonl`, and for each drill `<drill>.jsonl` and `<drill>-report.txt`. A unit's line holds every
@@ -186,16 +192,27 @@ three seconds after the run ended.
 | A trial | Is | Because |
 | --- | --- | --- |
 | after whose cancel a request or a model step began | **a failure** | counted or not |
-| whose step ended `aborted` | counted, where it landed | the cancel hit the step |
+| whose run went on for more than 500 ms after a cancel that was answered `ok` | **a failure** | whatever ended it: a deadline ends a run too |
+| whose step ended `aborted`, its request cut on the wire | counted, where it landed | the cancel hit the step |
+| whose step ended `aborted`, its request not cut | **a failure** | the harness gave the call up, and the request went on |
 | whose step had ended before the cancel was sent | missed | the cancel came too late |
+| whose cancel was refused while the step was running | **a failure** | the service said that nothing was running |
 | whose step went on to its end after the cancel | **a failure** | it was answered and not acted on |
-| whose attempt failed by itself, and the record says the cancel took hold | not counted | a 529, say: the cancel stopped the retry |
+| whose attempt failed by itself, and whose run ended `cancelled` | not counted | a 529, say: the cancel stopped the retry |
+
+The 500 ms is half of what the harness itself waits for an adapter that does not stop (1,000 ms), and
+many times what a sound run takes (2 to 18 ms); the report prints the largest over every trial. A
+reply that ends within those few milliseconds, after the cancel was sent and before it was acted on,
+fails its trial. The result of a missed or uncounted trial is looked at too: the run ended as its
+cancel was answered, and what the shops said is still shown.
 
 Each of the six cells (step, and before the headers or mid-stream) prints its counted trials against
 the planned ones. It needs all of one or two planned and all but one of more; with fewer it is not
 measured, and neither is the gate. A trial is not replaced: a new try is a new run id.
 
-It does not show that the provider stopped generating or billing. A cancel during interpret comes
+"Cut" on the wire says that this side stopped reading the reply before its last event, or that the
+connection broke. It does not show that the provider heard of the cancel, or that it stopped
+generating or billing. A cancel during interpret comes
 before any shop is read, so only the judge trials can show evidence returned.
 
 ### `refusal`

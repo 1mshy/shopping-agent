@@ -147,6 +147,10 @@ export interface SessionOptions {
   readonly settleMs?: number;
   /** For the tests: the trials whose cancel the product answers with ok and does nothing about. */
   readonly deafTo?: (trial: string) => boolean;
+  /** For the tests: the trials whose model adapter is never told of the cancel. */
+  readonly untold?: (trial: string) => boolean;
+  /** For the tests: a search's deadline, in place of its 40 s. */
+  readonly searchDeadlineMs?: number;
 }
 
 export type Session = Awaited<ReturnType<typeof openSession>>;
@@ -173,13 +177,19 @@ export async function openSession(options: SessionOptions) {
       [UNDECIDED_URL]: { title: `Case for ${ASKED}`, brand: 'Acme', mpn: 'ZX100', price: '40.00' },
     });
   // The machine's own time: no offset.
-  const open = (from?: World) =>
+  const open = (from?: World, trial = '') =>
     openWorld({
       clock: createClock(0),
       shops: shops(),
       searxngUrl: engine.url,
       endpoint: { baseUrl: options.baseUrl, model: options.model, key: options.keyText },
       llm: { fetch: tap.fetch, prefill: options.prices === null },
+      broken: {
+        untold: options.untold?.(trial) === true,
+        ...(options.searchDeadlineMs === undefined
+          ? {}
+          : { searchDeadlineMs: options.searchDeadlineMs }),
+      },
       ...(from === undefined ? {} : { from }),
     });
   const template = await open();
@@ -208,7 +218,7 @@ export async function openSession(options: SessionOptions) {
     name: string,
     work: (world: World, sent: () => readonly WireCall[]) => Promise<T>,
   ): Promise<T & Base> {
-    const world = await open(template);
+    const world = await open(template, name);
     const from = tap.calls.length;
     const sent = () => tap.calls.slice(from);
     tap.unit = name;

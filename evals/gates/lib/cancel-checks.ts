@@ -1,11 +1,13 @@
 // Gate 3, "cancelling a run during a model step returns partial evidence and makes no further model
-// call", as functions of the records alone. The orchestrator's rule (2026-12-22, after the review):
+// call", as functions of the records alone. The orchestrator's rule (2026-12-22, after two reviews):
 //
 // - A request or a model step that starts after a cancel was sent fails the drill, whether or not
 //   the trial counts.
-// - A trial counts when the cancel hit the step: the step's last attempt ended `aborted`.
+// - A trial counts when the cancel hit the step: the step's last attempt ended `aborted`, its request
+//   was cut on the wire, and the run ended within ACTED_WITHIN_MS.
 // - It is missed only when the step had already ended as the cancel was sent.
-// - A cancel that was answered and not acted on fails the drill; it is no miss.
+// - A cancel that was answered and not acted on fails the drill; it is no miss. So does one after
+//   which the run went on past the bound, whatever ended it then: a deadline ends a run too.
 // - A cell of the plan with fewer counted trials than its least is not measured.
 //
 // One kind of trial the rule does not name: the attempt failed by itself (a 529, say) and the cancel
@@ -16,6 +18,12 @@ import { type Check, check } from './checks.ts';
 import type { CancelPlan, CancelUnit } from './live.ts';
 
 const ROLE = { interpret: 'planner', judge: 'judge', chat: 'chat' } as const;
+/**
+ * The longest a run may go on after its cancel. The harness gives up on an adapter that does not
+ * stop after 1,000 ms (packages/agent ADAPTER_GRACE_MS), so the bound is half of that; a sound run
+ * took 2 to 18 ms (2026-12-22), which leaves room for a loaded machine.
+ */
+export const ACTED_WITHIN_MS = 500;
 
 export type Fate =
   | { readonly fate: 'counted'; readonly when: CancelPlan['when'] }
@@ -26,31 +34,70 @@ export function fateOf(u: CancelUnit): Fate {
   if (cancel === null) {
     return { fate: 'not_sent', why: "the step's request never left, so nothing was cancelled" };
   }
+  const ignored = (why: string): Fate => ({ fate: 'ignored', why });
   // The step that was running: one that began later is a call after the cancel (`afterCancel`).
   const step = u.steps.findLast((s) => s.role === ROLE[plan.step] && s.startedAt <= cancel.at);
   const last = step?.attempts.at(-1);
   if (step === undefined || last === undefined) {
-    return { fate: 'ignored', why: 'the record does not hold the step that was cancelled' };
+    return ignored('the record does not hold the step that was cancelled');
   }
-  const late = 'the step had ended before the cancel was sent';
-  if (step.endedAt < cancel.at) return { fate: 'missed', why: late };
+  const answer = `the cancel was answered ${JSON.stringify(cancel.answered)}`;
+  if (accepted(cancel) && cancel.endedAfterMs > ACTED_WITHIN_MS) {
+    return ignored(
+      `${answer} and the run went on for ${cancel.endedAfterMs} ms, more than ${ACTED_WITHIN_MS}; the step ended ${last.ended}`,
+    );
+  }
+  // Or its whole reply was here as the cancel was sent, whatever the record's clock says.
+  if (step.endedAt < cancel.at || cancel.stepReply === 'whole') {
+    return { fate: 'missed', why: 'the step had ended before the cancel was sent' };
+  }
+  if (!accepted(cancel)) return ignored(`${answer} while the step was running`);
   if (last.ended === 'aborted') {
+    const sent = u.calls.slice(0, cancel.callsBefore);
+    const wire = sent.findLast((c) => c.asks === plan.step)?.ended;
+    if (wire !== 'cut') {
+      return ignored(`the record says aborted, and on the wire its request was ${wire}, not cut`);
+    }
     // By what had come, not by what was planned.
     return { fate: 'counted', when: cancel.headersHadCome ? 'mid_stream' : 'before_headers' };
   }
-  // Its whole reply was here as the cancel was sent, whatever the record's clock says.
-  if (cancel.stepReply === 'whole') return { fate: 'missed', why: late };
+  // A search's own deadline writes "cut" as a cancel does; only a cancel ends it `cancelled`.
   const tookHold =
     u.search === null
       ? u.runStatus === 'cancelled'
-      : u.search.modelSteps.some((m) => m.step === plan.step && m.ended === 'cut');
+      : u.search.status === 'cancelled' &&
+        u.search.modelSteps.some((m) => m.step === plan.step && m.ended === 'cut');
   if (!last.replied && tookHold) {
     return { fate: 'failed_by_itself', why: `the attempt had failed by itself (${last.ended})` };
   }
-  return {
-    fate: 'ignored',
-    why: `the cancel was answered ${JSON.stringify(cancel.answered)} and not acted on: the step went on and ended ${last.ended}`,
-  };
+  return ignored(`${answer} and not acted on: the step went on and ended ${last.ended}`);
+}
+
+/** Whether the service said that it stops the run; it says no of one that had ended. */
+const accepted = (cancel: NonNullable<CancelUnit['cancel']>): boolean =>
+  (cancel.answered as { ok?: unknown } | null)?.ok === true;
+
+/** The shops a search asked whose price it does not show. */
+function lostRows(u: CancelUnit): string | null {
+  const priced = new Set(u.search?.rows.filter((r) => r.priceMinor !== null).map((r) => r.host));
+  const lost = u.shopsRead.filter((host) => !priced.has(host));
+  return lost.length > 0 ? `read and not shown: ${lost.join(', ')}` : null;
+}
+
+/** What is wrong with the result of a trial that is not counted, by how its cancel was answered. */
+function wrongResult(u: CancelUnit): string | null {
+  if (u.cancel === null) return null;
+  const ok = accepted(u.cancel);
+  if (u.search === null) {
+    const stopped = u.reply?.startsWith(SENTENCES.cancelled) === true;
+    if (ok) return stopped ? null : 'the stored reply is not the one for a stopped answer';
+    return u.reply === null || stopped ? 'its cancel was refused, and no answer is stored' : null;
+  }
+  const { status } = u.search;
+  const expected = ok ? 'cancelled' : 'completed';
+  if (status !== expected) return `the search ended ${status}, not ${expected}`;
+  // Before the judge a shop may have been asked and not yet read.
+  return u.plan.step === 'judge' ? lostRows(u) : null;
 }
 
 /** What began after the cancel was sent, in words; null when nothing did. */
@@ -97,9 +144,13 @@ export function cancelChecks(units: readonly CancelUnit[], plans: readonly Cance
         needs,
         violations: here.flatMap(({ u, is }) => {
           const after = afterCancel(u);
+          // A counted trial's result has checks of its own, below.
+          const quiet = is.fate === 'missed' || is.fate === 'failed_by_itself';
+          const wrong = quiet ? wrongResult(u) : null;
           return [
             ...(after === null ? [] : [`${u.key}: ${after}`]),
             ...(is.fate === 'ignored' ? [`${u.key}: ${is.why}`] : []),
+            ...(wrong === null ? [] : [`${u.key}: ${WORDS[is.fate]}, and ${wrong}`]),
           ];
         }),
       };
@@ -127,21 +178,12 @@ export function cancelChecks(units: readonly CancelUnit[], plans: readonly Cance
       'judge trials whose cancel hit the step',
       searches
         .filter((t) => t.u.plan.step === 'judge')
-        .map(({ u }) => {
-          const priced = new Set(
-            u.search?.rows.filter((r) => r.priceMinor !== null).map((r) => r.host),
-          );
-          const lost = u.shopsRead.filter((host) => !priced.has(host));
-          return {
-            where: u.key,
-            broke:
-              priced.size === 0
-                ? 'no row with a price'
-                : lost.length > 0
-                  ? `read and not shown: ${lost.join(', ')}`
-                  : null,
-          };
-        }),
+        .map(({ u }) => ({
+          where: u.key,
+          broke: u.search?.rows.some((r) => r.priceMinor !== null)
+            ? lostRows(u)
+            : 'no row with a price',
+        })),
       'a cancel in the interpret step comes before any shop is read, so it has no row to return',
     ),
     check(
@@ -159,7 +201,8 @@ export function cancelChecks(units: readonly CancelUnit[], plans: readonly Cance
   ];
 }
 
-const WORDS: Record<Exclude<Fate['fate'], 'counted'>, string> = {
+const WORDS: Record<Fate['fate'], string> = {
+  counted: 'counted',
   missed: 'missed',
   not_sent: 'not counted',
   failed_by_itself: 'not counted',
@@ -169,6 +212,7 @@ const WORDS: Record<Exclude<Fate['fate'], 'counted'>, string> = {
 export function cancelNotes(units: readonly CancelUnit[], plans: readonly CancelPlan[]): string[] {
   const trials = countedOf(units);
   const times = trials.map((t) => t.cancel.endedAfterMs).sort((a, b) => a - b);
+  const every = units.flatMap((u) => (u.cancel === null ? [] : [u.cancel.endedAfterMs]));
   return [
     `  ${trials.length} of ${plans.length} planned trials landed in the step`,
     ...judged(units).flatMap(({ u, is }) =>
@@ -176,7 +220,13 @@ export function cancelNotes(units: readonly CancelUnit[], plans: readonly Cancel
     ),
     ...(times.length === 0
       ? []
-      : [`  from the cancel to the run's end: ${times[0]} to ${times.at(-1)} ms`]),
+      : [`  from the cancel to the run's end: ${times[0]} to ${times.at(-1)} ms where it counted`]),
+    ...(every.length === 0
+      ? []
+      : [
+          `    ${Math.max(...every)} ms at most over every trial; the bound is ${ACTED_WITHIN_MS} ms`,
+        ]),
+    '  "cut" on the wire says that this side read the reply no further, or that the connection broke: not that the provider heard of it, stopped generating or stopped billing',
     `  records were read again ${units[0]?.settledMs ?? 0} ms after each run's end; nothing here shows that the provider stopped`,
   ];
 }
