@@ -28,6 +28,21 @@ import {
 /** A code-computed share in basis points (0 to 10,000 = 0% to 100%). */
 const BasisPoints = z.int().min(0).max(10_000);
 
+/**
+ * Why a search of a pasted link, with nothing typed, asked no other store (P2-F7-f1), set by code
+ * from how the page's read ended. `page_title_not_plain`: its title may not be sent as a search;
+ * `page_has_no_title`: it gave a listing without one; `page_gave_no_price`: it was read, the shop's
+ * own product data included, and gave no usable price (nothing is said of a title: such a read
+ * does not carry one); `page_not_read`: any other end.
+ */
+export const ONLY_PASTED_REASONS = [
+  'page_title_not_plain',
+  'page_has_no_title',
+  'page_gave_no_price',
+  'page_not_read',
+] as const;
+export type OnlyPastedReason = (typeof ONLY_PASTED_REASONS)[number];
+
 const plan = z.strictObject({
   type: z.literal('plan'),
   mode: SearchMode,
@@ -35,10 +50,10 @@ const plan = z.strictObject({
   /** Query variants; none on the deterministic path (S§5.6 step 1). */
   queries: z.array(z.string().min(1).max(200)).max(5),
   /**
-   * Set for a pasted link whose page gave no name that could be searched: only that page is read
-   * and no other source is asked (P2-F7). Absent otherwise.
+   * Set for a pasted link that gave no name to search for, so no other source is asked: why.
+   * Absent otherwise. `true` in a block stored before the reason was kept (P2-F7).
    */
-  onlyPasted: z.literal(true).optional(),
+  onlyPasted: z.union([z.enum(ONLY_PASTED_REASONS), z.literal(true)]).optional(),
 });
 
 /**

@@ -201,7 +201,10 @@ export function summaryText(segments: readonly SummarySegment[]): string {
     .join('');
 }
 
-/** The coverage strip: the record's entries counted (S§2.8 totals are derived, never stored). */
+/**
+ * The coverage strip: the record's entries counted (S§2.8 totals are derived, never stored), then
+ * each model step that was due and gave no answer.
+ */
 export function coverageItems(record: CoverageRecord): string[] {
   const stores = record.sources.filter((x) => x.kind === 'store');
   const attempted = stores.filter((x) => x.attempted);
@@ -217,6 +220,12 @@ export function coverageItems(record: CoverageRecord): string[] {
     if (x.kind === 'web_search') items.push(s.coverageEngineLate(x.engine));
     if (x.kind === 'marketplace') items.push(s.coverageMarketplaceLate(x.adapterId));
     if (x.kind === 'catalog') items.push(s.coverageCatalogLate);
+  }
+  for (const { step, ended } of record.modelSteps ?? []) {
+    const what = worded(s.modelStep, step, s.modelStepUnknown).text;
+    items.push(
+      s.modelStepLost(what, worded(s.modelStepEnded, ended, s.modelStepEndedUnknown).text),
+    );
   }
   return items;
 }
@@ -408,7 +417,9 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
   if (result?.leftOut !== undefined) notes.push(s.leftOut(result.leftOut.count));
   if (run?.result?.kind === 'not_started') notes.push(s.notStarted);
   const plan = blocksOf(live, 'plan').at(-1);
-  if (plan?.onlyPasted) notes.push(s.onlyPasted);
+  if (plan?.onlyPasted !== undefined) {
+    notes.push(worded(s.onlyPasted, String(plan.onlyPasted), s.onlyPastedUnknown).text);
+  }
   return {
     phase,
     status: statusCode === null ? null : worded(s.status, statusCode, t.statusUnknown),
@@ -416,7 +427,10 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
     queries: plan?.queries ?? [],
     reads: live.blocks.flatMap(({ blockId, block: b }) => {
       if (b.type !== 'store_read') return [];
-      const state = worded(s.readState, b.state, t.statusUnknown);
+      const state =
+        b.failure === undefined
+          ? worded(s.readState, b.state, t.statusUnknown)
+          : worded(s.readFailed, b.failure, s.readState.failed ?? t.statusUnknown);
       const vendor = b.wallVendor === null ? '' : ` (${b.wallVendor})`;
       return [
         {

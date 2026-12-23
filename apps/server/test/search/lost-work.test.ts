@@ -1,7 +1,7 @@
 // P2-F7: what a search's record says of work that gave nothing: a model step the deadline cut or
 // that failed (the coverage record's `modelSteps`), and a store read whose request gave no page
 // (the `store_read` block's `failed` and its reason, the store's `readFailures`). S§5.6.
-import { TIMEOUT_CODE, TOO_MANY_REDIRECTS } from '@agentic-dasher/fetch';
+import { type Fetcher, TIMEOUT_CODE, TOO_MANY_REDIRECTS } from '@agentic-dasher/fetch';
 import {
   CoverageRecord,
   type FetchOutcome,
@@ -209,7 +209,12 @@ describe('a store read whose request gave no page', () => {
   const http = { rung: 'http' } as const;
   const network = (code: string): FetchOutcome => ({ kind: 'network_error', ...http, code });
 
-  /** One search that reads one page per answer; each read's block and its store's entry. */
+  const hostLimit: FetchOutcome = { kind: 'refused_by_policy', ...http, reason: 'host_limit' };
+
+  /**
+   * One search that reads one page per answer; each read's block and its store's entry. A scripted
+   * answer is what the read's one request was answered, through the run's own fetcher.
+   */
   async function reads(answers: readonly Answer[], url = page, during: () => void = () => {}) {
     w = new World();
     const urls = answers.map((_, i) => url(i));
@@ -224,6 +229,7 @@ describe('a store read whose request gave no page', () => {
       if (typeof answer === 'string' || answer === undefined) {
         return w.readListing(request, readers, context);
       }
+      await context.get({ url: request.url, rung: 'http' });
       // Once the run waits for this read.
       await Promise.resolve();
       during();
@@ -231,7 +237,16 @@ describe('a store read whose request gave no page', () => {
       const none = { detail, methods: [], candidates: [] };
       return { kind: 'failed', reason: 'fetch_failed', fetch: answer, ...none };
     };
-    const started = w.build({ readListing }).start({ input: 'Widget Pro', origin: 'user' });
+    const fetcher: Fetcher = {
+      get: async (request) => {
+        const seen = await w.fetcher.get(request);
+        const answer = answers[urls.indexOf(request.url)];
+        return typeof answer === 'object' ? { ...seen, outcome: answer } : seen;
+      },
+    };
+    const started = w
+      .build({ readListing, fetcher })
+      .start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const id = started.searchRunId;
@@ -302,6 +317,33 @@ describe('a store read whose request gave no page', () => {
     expect(stores[0]).toMatchObject({ completed: false, timedOut: true });
     if (reason === null) expect(stores[0]).not.toHaveProperty('readFailures');
     expect(w.run(id)?.status).toBe('completed');
+  });
+
+  // P2-F7-f1 M2: a read still waiting for its host's turn has a timer of its own for that moment.
+  it.each([
+    [40 * SEC + 300, 'cut', null],
+    [40 * SEC, 'cut', null],
+    [40 * SEC - 5, 'cut', null],
+    [40 * SEC - 6, 'failed', 'refused_by_policy'],
+    [5 * SEC, 'failed', 'refused_by_policy'],
+  ])(
+    'M2: a read our own pacing refused %i ms into the search ends %s',
+    async (at, state, reason) => {
+      const { ended, stores } = await reads([hostLimit], page, () => {
+        w.clock.ms = Date.parse(T0) + at;
+      });
+      expect(ended).toEqual([[state, reason]]);
+      expect(stores[0]).toMatchObject({ completed: false, timedOut: reason === null });
+      if (reason === null) expect(stores[0]).not.toHaveProperty('readFailures');
+    },
+  );
+
+  it('M2: a refusal that is no wait keeps its reason, however late', async () => {
+    const robots: FetchOutcome = { kind: 'refused_by_policy', ...http, reason: 'robots' };
+    const { ended } = await reads([robots], page, () => {
+      w.clock.ms = Date.parse(T0) + 40 * SEC - 5;
+    });
+    expect(ended).toEqual([['failed', 'refused_by_policy']]);
   });
 
   it.each<[string, FetchOutcome]>([

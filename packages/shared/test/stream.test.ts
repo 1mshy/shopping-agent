@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { applyBlockPatch, foldStream, StreamBlock, StreamEvent } from '../src/index.ts';
+import {
+  applyBlockPatch,
+  foldStream,
+  ONLY_PASTED_REASONS,
+  StreamBlock,
+  StreamEvent,
+} from '../src/index.ts';
 import { expectRefused, expectValid } from './check.ts';
 
 const intent = {
@@ -164,9 +170,15 @@ describe('StreamBlock (S§5.6)', () => {
     expect(applyBlockPatch(reading, ops.slice(0, 1))).toMatchObject({ ok: false });
   });
 
-  it('says of a pasted link that nothing else was asked, or nothing (P2-F7)', () => {
+  it('says of a pasted link why nothing else was asked, or nothing (P2-F7-f1)', () => {
+    for (const onlyPasted of ONLY_PASTED_REASONS) {
+      expectValid(StreamBlock, { ...plan, queries: [], onlyPasted });
+    }
+    // As a block stored before the reason was kept has it.
     expectValid(StreamBlock, { ...plan, queries: [], onlyPasted: true });
-    expectRefused(StreamBlock, { ...plan, onlyPasted: false }, 'onlyPasted');
+    for (const onlyPasted of [false, null, '', 'the title said "Access denied"']) {
+      expectRefused(StreamBlock, { ...plan, onlyPasted }, 'onlyPasted');
+    }
   });
 
   it('takes labels from the vocabularies and never shows a substitute as exact', () => {

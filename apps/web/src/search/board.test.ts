@@ -1,6 +1,12 @@
 // The results board's view model (S§5.12 "Search results board"): what each row and label says,
 // from the server's stored result and stream blocks only. Nothing here ranks, sums or converts.
-import type { CoverageRecord, SearchListItem, SearchRunResponse } from '@agentic-dasher/shared';
+import {
+  type CoverageRecord,
+  ONLY_PASTED_REASONS,
+  type SearchListItem,
+  type SearchRunResponse,
+  STORE_READ_FAILURES,
+} from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
   type BoardInput,
@@ -538,16 +544,109 @@ describe('codes in words', () => {
   });
 });
 
+describe('P2-F7-f1: why a read failed', () => {
+  const failed = (failure: string) => ({ ...reading('a.example.ca'), state: 'failed', failure });
+  const stateOf = (block: object) => board({ live: live([block], null) }).reads[0]?.state;
+
+  it.each([
+    ['timed_out', 'failed: the store’s answer did not arrive in time'],
+    ['network_error', 'failed: the connection broke before the store’s whole answer arrived'],
+    ['not_found', 'failed: the store says there is no such page'],
+    ['server_error', 'failed: the store answered with an error of its own'],
+    ['http_error', 'failed: the store answered, but not with the page'],
+    ['rate_limited', 'failed: the store said it was getting too many requests'],
+    ['login_required', 'failed: the store asks for a login first'],
+    ['payment_required', 'failed: the store asks for a payment first'],
+    ['empty', 'failed: there was nothing to read in the store’s answer'],
+    [
+      'refused_by_policy',
+      'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
+    ],
+    ['reader_error', 'failed: this app met an error of its own while reading'],
+  ])('%s has a sentence of its own', (failure, text) => {
+    expect(stateOf(failed(failure))).toEqual({ text, code: null });
+  });
+
+  it('gives every reason a different one', () => {
+    const texts = STORE_READ_FAILURES.map((failure) => stateOf(failed(failure))?.text);
+    expect(new Set(texts).size).toBe(STORE_READ_FAILURES.length);
+  });
+
+  it('leaves the other states as they were', () => {
+    const walled = { ...reading('a.example.ca'), state: 'walled', wallVendor: 'akamai' };
+    expect(stateOf(walled)).toEqual({ text: 'stopped by a bot check (akamai)', code: null });
+    expect(stateOf({ ...reading('a.example.ca'), state: 'no_price' })?.text).toBe(
+      'no price on the page',
+    );
+  });
+});
+
+describe('P2-F7-f1: a model step that gave no answer', () => {
+  const items = (...modelSteps: unknown[]) =>
+    coverageItems({ ...coverageRecord, modelSteps } as CoverageRecord).slice(6);
+
+  it('has a line in what was checked, by step and by how it ended', () => {
+    expect(
+      items(
+        { step: 'interpret', ended: 'failed' },
+        { step: 'judge', ended: 'cut' },
+        { step: 'summary', ended: 'failed' },
+      ),
+    ).toEqual([
+      'AI model, reading your request: gave no usable answer',
+      'AI model, judging which offers match: cut off by the time limit or a cancel',
+      'AI model, writing the summary: gave no usable answer',
+    ]);
+  });
+
+  it('has none when every step that was due answered', () => {
+    expect(coverageItems(coverageRecord)).toHaveLength(6);
+  });
+
+  it('never shows a code this screen does not know', () => {
+    expect(items({ step: 'toString', ended: 'sideways' })).toEqual([
+      'AI model, a step this screen cannot name: gave no answer',
+    ]);
+  });
+});
+
 describe('a pasted link that no other store was asked about', () => {
   const notes = (extra: object) => {
     const blocks = [{ ...plan, ...extra }];
     return buildBoard({ live: live(blocks), run: null, nowMs: NOW, time }).notes;
   };
-  it('says so, so that its one offer does not read as the only one there is', () => {
-    expect(notes({ queries: [], onlyPasted: true })).toEqual([
-      'Only the page you pasted was read. No other store was asked, because the page’s title could not be used as a search.',
-    ]);
+  // So that its one offer does not read as the only one there is.
+  it.each([
+    [
+      'page_title_not_plain',
+      'No other store was asked, because the title of the page you pasted could not be used as a search.',
+    ],
+    [
+      'page_has_no_title',
+      'No other store was asked, because the page you pasted gave no title to search for.',
+    ],
+    [
+      'page_gave_no_price',
+      'This app found no price it could use for the page you pasted. No other store was asked.',
+    ],
+    [
+      'page_not_read',
+      'The page you pasted was not read, so there was no product name to search for. No other store was asked.',
+    ],
+  ])('%s has a sentence of its own', (onlyPasted, text) => {
+    expect(notes({ queries: [], onlyPasted })).toEqual([text]);
+  });
+
+  it('gives every reason a different one, and none to a search that asked the others', () => {
+    const all = ONLY_PASTED_REASONS.map((onlyPasted) => notes({ onlyPasted }).join());
+    expect(new Set(all).size).toBe(ONLY_PASTED_REASONS.length);
     expect(notes({})).toEqual([]);
+  });
+
+  it('gives no reason for a search stored before the reason was kept', () => {
+    expect(notes({ queries: [], onlyPasted: true })).toEqual([
+      'For the page you pasted, no other store was asked.',
+    ]);
   });
 });
 
