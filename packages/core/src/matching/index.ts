@@ -22,6 +22,7 @@ export type {
   MatchDecision,
   MatchInput,
   MatchListing,
+  MatchOptions,
   MatchOutput,
   MatchTier,
 } from './types.ts';

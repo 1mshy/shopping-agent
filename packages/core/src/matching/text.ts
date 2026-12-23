@@ -1,4 +1,5 @@
 // Text preparation and tokens for the title rules. Pure string work: no locale, no clock.
+import type { Reading } from './types.ts';
 
 /** A quantity a title states, folded to one base unit per dimension. */
 export interface Measure {
@@ -155,6 +156,12 @@ const MEASURE_RE = /^(\d+(?:\.\d+)?)([a-zäöü]+)$/;
 /** Words written with a digit that are not model codes ("3D printer", "5G"). */
 const CODE_LIKE_WORDS = new Set(['2d', '3d', '4d', '3g', '4g', '5g', '3ddrucker']);
 
+/** Form factors written like a model code: "SN850X M.2 SSD" names one model, not two. */
+const FORM_FACTORS = new Set(['m.2']);
+
+/** Read only by the lenient pass: "M.2" is also what tells two drives of one name apart. */
+export const isFormFactor = (t: Token): boolean => FORM_FACTORS.has(t.key);
+
 function measureOf(value: string, unit: string): Measure | undefined {
   const u = UNITS.get(unit);
   if (u === undefined) return undefined;
@@ -185,12 +192,13 @@ function rawWords(prepared: string): string[] {
   });
 }
 
-function classify(raw: string): Token {
+function classify(raw: string, reading: Reading): Token {
   const plus = raw.endsWith('+') && raw.length > 1;
   const bare = raw.replace(/\++$/, '').replace(/\.$/, '');
   const parts = bare.split('-').filter((p) => p !== '');
   const key = parts.join('');
   if (CODE_LIKE_WORDS.has(key)) return { key, kind: 'word', parts, plus };
+  if (reading === 'lenient' && FORM_FACTORS.has(key)) return { key, kind: 'feature', parts, plus };
   const m = MEASURE_RE.exec(key);
   if (m?.[1] !== undefined && m[2] !== undefined) {
     const measure = measureOf(m[1], m[2]);
@@ -214,7 +222,7 @@ function classify(raw: string): Token {
  * The tokens of prepared text. A number followed by a unit word becomes one measure ("10 cup",
  * "6.0-quart", "2 tb"); "pla plus" becomes "pla+".
  */
-export function tokenise(prepared: string): Token[] {
+export function tokenise(prepared: string, reading: Reading = 'strict'): Token[] {
   const words = rawWords(prepared);
   const out: Token[] = [];
   for (let i = 0; i < words.length; i++) {
@@ -252,7 +260,7 @@ export function tokenise(prepared: string): Token[] {
         continue;
       }
     }
-    out.push(classify(w));
+    out.push(classify(w, reading));
   }
   return out;
 }
