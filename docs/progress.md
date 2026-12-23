@@ -18,6 +18,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-22 · An observation records what its read stated (P2-R2a, migration 0016, PR 107, merged `0e1d779`)
+
+- **Why:** a listing kept the condition and the title it was adopted with, and a later read's were stored nowhere, so nothing could say what a page stated when a given price was read. A chat reply's price, and later an alert, need that.
+- **What changed (S§4.1; migration 0016, checksummed and now released):** `price_observation` gains `stated_condition` and `stated_title_id`, both nullable, with titles kept once per listing in a new table `listing_title`; a search's read and a sweep's both write them. No table is rebuilt. Triggers keep a title to its own listing and guard the ids of seven tables against a hand-written row that would stop later inserts.
+- **What `unknown` means, and does not:** the read gave no condition the readers grade. **It says nothing of the page.** A page may state none, or one the readers do not grade (a bare "used", "damaged"), or one they do grade that this read did not take: a read through a platform's API (Shopify, WooCommerce, Magento) carries no condition at all and the page is then not fetched, and a page can state it in a form its readers do not take (the plain word "New", a condition written as a node, two values at once). So a listing can read `new`, `unknown`, `new` with its page unchanged, and an `unknown` after a `new` does not show that the page changed.
+- **Checked:** three looks by one independent reviewer over two rounds, the last on the head that merged. 250 databases written by main's code and upgraded, 27,107 rows compared, none wrong; the upgrade killed partway 10 times, each time still at level 15 and at 16 on the next start; a million observations upgraded in 4.0 to 4.5 s; 250 histories of reads and alerts identical to main's but for the SQL text inside a refused insert; a later migration that adds a column and a condition value outside today's set needs no rebuild, shown on a million rows. Every comment sentence of the migration was read as a claim about the data, since the file cannot be corrected after release. 9,996 tests on the merged tree.
+- **Known and stated in the migration:** a hand-written id of -2 in three tables is accepted and then stops that table's automatic ids (raw SQL only; the app gives no id); a database already stopped by such a row stays stopped, and `docs/restore.md` says what is then logged and to restore a backup from before the edit.
+- **Open:** nothing reads the new columns yet (P2-R2b: the readers and the chat reply). Titles have no bound on how many a listing may keep. A page stating `UsedCondition` is still stored as `unknown`; grading it is the readers' unit and the owner's question.
+
 ### 2026-12-22 · The gate drills that ask no model, and the corpus count on main (P2-G1 part one, PR 108, merged `157aa2d`)
 
 - **Why:** the plan's Phase 2 exit criteria had been answered by tests scattered over the suite and by single live runs. A gate needs one run that leaves a record and can fail.
