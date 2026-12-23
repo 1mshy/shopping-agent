@@ -419,7 +419,8 @@ describe('an id', () => {
         expect(
           refusal(() => db.exec(`INSERT INTO ${table} (${columns}) VALUES (${values})`)),
           `${table} ${id}`,
-        ).toMatch(/CHECK/);
+          // On the AUTOINCREMENT tables a trigger refuses a large one before the CHECK (0016).
+        ).toMatch(/CHECK|id is at most 2\^53 - 1/);
       }
     }
     // The next ids are as if nothing had been tried.

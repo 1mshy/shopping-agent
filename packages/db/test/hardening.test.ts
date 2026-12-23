@@ -397,7 +397,7 @@ describe('outbox references (items 6, 7, 8)', () => {
       .run();
     db.orm
       .insert(schema.priceObservation)
-      .values({ ...rows.observation, id: 2, listingId: 2 })
+      .values({ ...rows.observation, id: 2, listingId: 2, statedTitleId: null })
       .run();
     const act = () =>
       db.orm

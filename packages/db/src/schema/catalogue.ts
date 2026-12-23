@@ -140,6 +140,22 @@ export const listing = sqliteTable(
   (t) => [unique().on(t.storeId, t.urlCanonical), index('listing_product_idx').on(t.productId)],
 );
 
+/**
+ * Every title the reads of a listing stated, once each (migration 0016): what an observation's
+ * `statedTitleId` names. Append-only and kept, as the observations are.
+ */
+export const listingTitle = sqliteTable(
+  'listing_title',
+  {
+    id: id(),
+    listingId: integer('listing_id')
+      .notNull()
+      .references(() => listing.id, { onDelete: 'restrict' }),
+    title: text('title').notNull(),
+  },
+  (t) => [unique().on(t.listingId, t.title)],
+);
+
 /** Append-only and kept forever: the migration's triggers refuse UPDATE, DELETE and REPLACE. */
 export const priceObservation = sqliteTable(
   'price_observation',
@@ -173,12 +189,21 @@ export const priceObservation = sqliteTable(
     // Migration 0012: who made it. Null is the sweep (and every row before 0012); `search` is a
     // search run (S§5.6). The watch path reads origin-null rows only (apps/server sweep/rows.ts).
     origin: text('origin').$type<ObservationOrigin>(),
+    // Migration 0016: what this read stated, where `listing` holds what the listing adopted. A null
+    // condition is "not recorded" (every row before 0016); `unknown` is a page that stated none.
+    statedCondition: text('stated_condition').$type<Condition>(),
+    statedTitleId: integer('stated_title_id').references(() => listingTitle.id, {
+      onDelete: 'restrict',
+    }),
   },
   (t) => [
     // The parent key of notification_event's (observation_id, listing_id).
     unique().on(t.id, t.listingId),
     index('price_observation_listing_time_idx').on(t.listingId, t.observedAt),
     index('price_observation_stock_time_idx').on(t.listingId, t.availability, t.observedAt),
+    index('price_observation_stated_title_idx')
+      .on(t.statedTitleId)
+      .where(sql`${t.statedTitleId} is not null`),
   ],
 );
 
