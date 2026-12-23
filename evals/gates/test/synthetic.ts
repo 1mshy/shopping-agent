@@ -1,0 +1,154 @@
+// Outage records as a sound drill leaves them, for the tests to break one field at a time.
+import {
+  type ArmRecord,
+  DROPPING_URL,
+  FLAT_URL,
+  HEALTH_JOB,
+  PLANS,
+  UNDECIDED_URL,
+} from '../lib/outage.ts';
+import { UNCONFIRMED } from '../lib/outage-checks.ts';
+
+type Search = ArmRecord['searches'][number];
+
+const EXACT_ROW = {
+  host: 'www.north-audio.example',
+  relation: 'exact',
+  decidedBy: 'identifier',
+  priceMinor: 25_000,
+  label: 'Exact match (barcode or part number)',
+};
+const UNDECIDED_HOST = new URL(UNDECIDED_URL).host;
+
+export const lostSearch = (when: string): Search => ({
+  when,
+  phase: 'outage',
+  wallMs: 17_000,
+  status: 'completed',
+  kind: 'ranked',
+  rulesOnly: true,
+  modelSteps: [
+    { step: 'interpret', ended: 'failed' },
+    { step: 'judge', ended: 'failed' },
+  ],
+  rows: [
+    EXACT_ROW,
+    {
+      host: UNDECIDED_HOST,
+      relation: 'unknown',
+      decidedBy: 'rules',
+      priceMinor: 4_000,
+      label: UNCONFIRMED,
+    },
+  ],
+  calls: [],
+});
+export const judgedSearch = (when: string, phase: Search['phase']): Search => ({
+  ...lostSearch(when),
+  phase,
+  rulesOnly: false,
+  modelSteps: [],
+  rows: [
+    EXACT_ROW,
+    {
+      host: UNDECIDED_HOST,
+      relation: 'accessory_or_part',
+      decidedBy: 'model',
+      priceMinor: 4_000,
+      label: 'An accessory',
+    },
+  ],
+});
+
+const reads: ArmRecord['reads'] = (
+  [
+    ['before', 10_000],
+    ['outage', 9_000],
+    ['recovered', 9_000],
+  ] as const
+).flatMap(([phase, sticker]) =>
+  [
+    { url: DROPPING_URL, sticker },
+    { url: FLAT_URL, sticker: 6_000 },
+  ].map((r) => ({
+    ...r,
+    phase,
+    at: '2026-12-23T15:00:00.000Z',
+    currency: 'CAD',
+    availability: 'in',
+  })),
+);
+
+const slots = (count: number, phase: 'outage' | 'recovered'): ArmRecord['health'] =>
+  Array.from({ length: count }, () => ({
+    job: HEALTH_JOB,
+    startedAt: '2026-12-23T15:00:00.000Z',
+    status: 'completed',
+    detail: { checked: 2, down: [], notices: 0 },
+    phase,
+  }));
+
+const delivery = (of: string) => ({ of, channel: 'in_app', state: 'accepted', attempts: 1 });
+
+export const control: ArmRecord = {
+  plan: PLANS.control,
+  clock: {
+    mode: 'offset',
+    offsetMsAtDown: 1,
+    offsetMsAtEnd: 2,
+    machineStartedAt: '2026-12-22T00:00:00.000Z',
+    machineEndedAt: '2026-12-22T00:01:00.000Z',
+    startedAt: '2026-12-23T12:00:00.000Z',
+    downAt: '2026-12-23T14:42:00.000Z',
+    upAt: '2026-12-23T16:33:20.000Z',
+  },
+  endpoints: [1, 2],
+  searches: [
+    judgedSearch('before slot 5, no. 1', 'outage'),
+    judgedSearch('after the last slot', 'recovered'),
+  ],
+  health: [...slots(8, 'outage'), ...slots(2, 'recovered')],
+  notices: [],
+  reads,
+  alerts: [{ kind: 'price_drop', url: DROPPING_URL, phase: 'outage' }],
+  deliveries: [delivery('price_drop')],
+  channels: ['in_app'],
+  jobRuns: 140,
+  failedJobRuns: [],
+  errors: [],
+  modelRequests: [
+    { phase: 'jobs', mode: 'up', request: 'GET /v1/models/claude-haiku-5-5', count: 20 },
+    { phase: 'search', mode: 'up', request: 'POST /v1/messages', count: 4 },
+  ],
+};
+
+const notice = (endpoint: number, word: 'down' | 'up', phase: 'outage' | 'recovered') => ({
+  endpoint,
+  word,
+  phase,
+  at: '2026-12-23T15:00:21.000Z',
+});
+
+export const refused: ArmRecord = {
+  ...control,
+  plan: PLANS.refused,
+  searches: [
+    lostSearch('before slot 5, no. 1'),
+    lostSearch('before slot 5, no. 2'),
+    judgedSearch('after the last slot', 'recovered'),
+  ],
+  notices: [
+    notice(2, 'down', 'outage'),
+    notice(1, 'down', 'outage'),
+    notice(2, 'up', 'recovered'),
+    notice(1, 'up', 'recovered'),
+  ],
+  deliveries: [
+    delivery('system'),
+    delivery('system'),
+    delivery('price_drop'),
+    delivery('system'),
+    delivery('system'),
+  ],
+  modelRequests: [],
+};
