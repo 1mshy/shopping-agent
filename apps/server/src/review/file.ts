@@ -31,7 +31,7 @@ export const REVIEW_FILE_VERSION = 5;
 const MAX_PAIRS = 1_000;
 const MAX_UNITS = 20_000;
 /**
- * The format nests nine levels. JSON.parse takes any depth, but the export is written by a function
+ * The format nests eight levels. JSON.parse takes any depth, but the export is written by a function
  * that calls itself for each level: a file some thousands deep would come in and never go out.
  */
 const MAX_LEVELS = 100;
