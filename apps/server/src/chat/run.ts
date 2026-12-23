@@ -25,8 +25,9 @@ import {
 } from '@agentic-dasher/agent';
 import { type Database, schema } from '@agentic-dasher/db';
 import { textOf } from '@agentic-dasher/llm';
-import type { ChatEnding, RunBudget } from '@agentic-dasher/shared';
+import type { BudgetKind, ChatEnding, RunBudget } from '@agentic-dasher/shared';
 import { and, eq, ne, sql } from 'drizzle-orm';
+import type { RunDetail } from '../runs/store.ts';
 import { briefly } from '../runs/tx.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
@@ -39,6 +40,7 @@ import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
+import { showsNothing } from './visible.ts';
 
 /** S§5.7's run-type table. The searches a run starts have budgets of their own. */
 export const CHAT_BUDGET = {
@@ -84,11 +86,11 @@ export interface ChatRunsDeps {
 }
 
 /**
- * Why code ends a run whose money does not cover a call with the tools before the model has replied
- * once: that call was not made, or it was and failed. What the harness would do is ask without the
- * tools, and be answered from nothing.
+ * Why code ends a run that hits a budget before the model has replied once. What the harness would do
+ * is ask without the tools, and be answered from nothing. For money: the call with the tools was not
+ * made, or it was and failed. `deadline` and `budget`: another budget was over by then.
  */
-type CodeStop = 'too_dear' | 'model_failed';
+type CodeStop = 'too_dear' | 'model_failed' | 'deadline' | 'budget';
 /**
  * How such a run is recorded: the status of a run that hit a budget (packages/shared vocab.ts), or of
  * one whose model failed, and `stopped` in its detail, which tells it from the others.
@@ -96,6 +98,8 @@ type CodeStop = 'too_dear' | 'model_failed';
 const CODE_STOPS = {
   too_dear: { status: 'completed', stopped: 'too_dear_to_ask' },
   model_failed: { status: 'failed', stopped: 'first_call_failed' },
+  deadline: { status: 'completed', stopped: 'no_reply_in_budget' },
+  budget: { status: 'completed', stopped: 'no_reply_in_budget' },
 } as const satisfies Record<CodeStop, object>;
 
 interface Active {
@@ -128,6 +132,11 @@ export type PostResult =
 type Answer = { readonly reply: string } | { readonly ending: ChatEnding };
 
 export type ChatRuns = ReturnType<typeof createChatRuns>;
+
+function stopOf(budget: BudgetKind, sent: boolean): CodeStop {
+  if (budget === 'spend') return sent ? 'model_failed' : 'too_dear';
+  return budget === 'deadline' ? 'deadline' : 'budget';
+}
 
 export function createChatRuns(deps: ChatRunsDeps) {
   const { db, chat, search } = deps;
@@ -185,7 +194,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
   }
 
   /** Adds a word to the ended run's record, beside what the harness wrote. */
-  function note(run: Active, what: 'reply_left_out' | 'stopped', why: string): void {
+  function note(
+    run: Active,
+    what: keyof RunDetail & ('reply_left_out' | 'stopped'),
+    why: string,
+  ): void {
     const { conversationId } = run;
     const runId = runIdOf(run);
     if (runId === null) return;
@@ -208,7 +221,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
   }
 
   /** The run's record says that its reply was left out, and why. */
-  function noteLeftOut(run: Active, rule: ReplyFault): void {
+  function noteLeftOut(run: Active, rule: ReplyFault | 'nothing_visible'): void {
     const { conversationId } = run;
     log({ level: 'warn', event: 'reply_left_out', conversationId, runId: runIdOf(run), rule });
     note(run, 'reply_left_out', rule);
@@ -310,10 +323,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
       );
       if (event.type === 'step_started') sent = true;
       if (event.type === 'model_call' && event.reply !== null) heard = true;
-      // No call without the tools for want of money before the model has replied once (`CodeStop`).
+      // No call without the tools before the model has replied once (`CodeStop`): only a budget can
+      // force a finish by then.
       if (event.type !== 'forced_finish' || heard || cancel.signal.aborted) return;
-      if (event.reason.kind !== 'budget' || event.reason.budget !== 'spend') return;
-      stop = sent ? 'model_failed' : 'too_dear';
+      if (event.reason.kind !== 'budget') return;
+      stop = stopOf(event.reason.budget, sent);
       run.stoppedAs = stop;
       cancel.abort();
     };
@@ -329,6 +343,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
     // Checked as it is stored: storing takes characters out, which may be what hid a number.
     const reply = storable(textOf(outcome.reply.content));
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
+    if (showsNothing(reply)) {
+      noteLeftOut(run, 'nothing_visible');
+      return ended('no_answer');
+    }
     const fault = replyFault(reply, knownIds(toolCalls, earlier));
     if (fault === null) {
       const pins = messages.map((m) => (m.author === 'assistant' ? m.pins : null));
@@ -349,9 +367,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
    */
   async function keep(run: Active, answer: Answer): Promise<void> {
     const { profileId, conversationId, refs } = run;
-    const end = (messageId: number | null) => {
+    /** `lost`: what became of a finished reply that is not in the message, for the run's record. */
+    const end = (messageId: number | null, lost: 'cancelled' | 'deleted' | 'not_stored' | null) => {
       active.delete(profileId);
       run.progress.end(messageId);
+      if (lost !== null && run.pins !== null) note(run, 'reply_left_out', lost);
     };
     let plain = false;
     for (let tries = 0; ; tries++) {
@@ -379,18 +399,16 @@ export function createChatRuns(deps: ChatRunsDeps) {
           continue;
         }
         log({ level: 'error', event: 'reply_not_stored', conversationId, error: errorName(error) });
-        if (busy || plain) return end(null);
+        if (busy || plain) return end(null, 'not_stored');
         plain = true;
         continue;
       }
       if (typeof kept === 'string') {
         // Deleted while the run went on.
         log({ level: 'warn', event: 'reply_not_kept', conversationId, code: kept });
-        return end(null);
+        return end(null, kept === 'not_found' ? 'deleted' : 'not_stored');
       }
-      end(kept.id);
-      if (run.stoppedByPerson && run.pins !== null) note(run, 'reply_left_out', 'cancelled');
-      return;
+      return end(kept.id, run.stoppedByPerson ? 'cancelled' : plain ? 'not_stored' : null);
     }
   }
 

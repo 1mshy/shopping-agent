@@ -26,11 +26,11 @@ import { type Context, Hono } from 'hono';
 import { jsonBody } from '../auth/http.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { openStream, type StreamLimits } from '../search/stream/stream.ts';
-import { type KnownIds, replyFault } from './reply.ts';
 import type { ChatRuns } from './run.ts';
 import { type SegmentReads, segmentsOf, shownProposal } from './segments.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
+import { showsNothing } from './visible.ts';
 
 /** Open streams per profile; one more is refused 429. */
 export const CHAT_STREAMS_PER_PROFILE = 16;
@@ -75,21 +75,6 @@ function refuseAnswering(c: Context, conversationId: number) {
     409,
   );
 }
-
-const NO_IDS: KnownIds = {
-  listing: new Set(),
-  search: new Set(),
-  watch: new Set(),
-  proposal: new Set(),
-};
-/**
- * Whether the reply check reads a character as nothing (reply.ts). Asked of the check itself, so that
- * there is one list: inside a number word, only what it takes out leaves the word to be found.
- */
-const unseen = (character: string) => replyFault(`ni${character}ne`, NO_IDS) === 'number_word';
-/** Whether a message has no visible character, so that nothing was asked. */
-const showsNothing = (text: string) =>
-  [...new Set(text)].every((c) => c.trim() === '' || unseen(c));
 
 /** The start of a message on one line. */
 function previewOf(text: string | null): string | null {
