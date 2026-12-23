@@ -105,7 +105,9 @@ describe('isPlainQuery', () => {
     for (const query of HIDDEN) {
       expect(isPlainQuery(query, ['is evil.example any good?']), query).toBe(true);
     }
+    // A path belongs to the name it follows.
     expect(isPlainQuery('evil.example../x', ['evil.example'])).toBe(false);
+    expect(isPlainQuery('widget..evil.example/x', ['evil.example'])).toBe(false);
   });
 
   it.each([

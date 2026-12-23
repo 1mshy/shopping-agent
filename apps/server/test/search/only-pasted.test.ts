@@ -441,10 +441,21 @@ describe('the page was read and gave a listing', () => {
     expect(got.sentTo).toEqual({ web: 2, catalog: 1, shops: 1 });
   });
 
+  it('priced, with no title, though the shop’s product data gave no price', async () => {
+    const got = await paste(PRODUCT, {
+      [`${PRODUCT}.js`]: js('CAD', null),
+      [PRODUCT]: page(ld({ offers: offer('10.00') })),
+    });
+    expectOnlyPasted(got, ['priced', null], 'page_has_no_title');
+  });
+
   // P2-F7-f2: the absolute form of a host. No block, coverage entry or store row holds it.
-  it('a link whose host has a trailing dot is read and recorded as the host without it', async () => {
-    const got = await paste('https://shop.example./p/1', {
-      [LINK]: page(ld({ name: `${TITLE} | shop.example`, offers: offer('10.00') })),
+  it.each([
+    ['https://shop.example./p/1', LINK],
+    ['https://shop.example.:8443/p/1', 'https://shop.example:8443/p/1'],
+  ])('%s, a host with a trailing dot, is read and recorded without it', async (link, read) => {
+    const got = await paste(link, {
+      [read]: page(ld({ name: `${TITLE} | shop.example`, offers: offer('10.00') })),
     });
     expect(got.read).toEqual(['priced', null]);
     expect(got.notes).toEqual([]);

@@ -126,10 +126,10 @@ function open(replies: Record<string, PageReply>, options: Options = {}) {
     webSearch: null,
   });
   /** One search of pasted links or hits at the shop; each read's end, and the store's entry. */
-  return async (paths: readonly string[]) => {
+  return async (paths: readonly string[], input = 'Widget Pro') => {
     urls = paths.map((p) => `${SHOP}${p}`);
     const before = net.hops.length;
-    const started = svc.start({ input: 'Widget Pro', origin: 'user' });
+    const started = svc.start({ input, origin: 'user' });
     if (!started.ok) throw new Error('not started');
     await w.finish(started.searchRunId);
     const folded = foldStream(w.events(started.searchRunId));
@@ -142,6 +142,7 @@ function open(replies: Record<string, PageReply>, options: Options = {}) {
       ),
       reasons: store?.kind === 'store' ? store.readFailures : null,
       walled: store?.walled,
+      onlyPasted: folded.blocks.flatMap((b) => (b.type === 'plan' ? [b.onlyPasted] : []))[0],
       asked: net.hops.slice(before).map((h) => h.url.slice(SHOP.length)),
     };
   };
@@ -346,6 +347,13 @@ describe('P2-F7-f2: whose answer it was', () => {
     expect(second.asked).toEqual(['/products/three.js']);
     expect(second.ended).toEqual([['failed', 'refused_by_policy']]);
     expect(second).toMatchObject({ reasons: ['refused_by_policy'], walled: false });
+    // M1: pasted, its product data was read too, though nothing more was asked.
+    const pasted = await search([], `${SHOP}/products/three`);
+    expect(pasted.asked).toEqual(['/products/three.js']);
+    expect(pasted).toMatchObject({
+      ended: [['failed', 'refused_by_policy']],
+      onlyPasted: 'page_gave_no_price',
+    });
     // Once it is over the shop is asked again, and that wall is this read's.
     await w.advance(6 * HOUR);
     replies['/products/three.js?currency=CAD'] = reply(403);
@@ -373,22 +381,28 @@ describe('P2-F7-f2: whose answer it was', () => {
     });
   });
 
-  it('L2: another read’s 429 is not this one’s, though its own robots.txt answered a short one', async () => {
-    const replies: Record<string, PageReply> = {
-      '/robots.txt': reply(500),
-      '/products/one.js': inUsd,
-      [CURRENCY]: limited('2'),
-      '/products/two.js': inUsd,
-    };
-    const search = open(replies, { robots: 'report' });
-    expect((await search(['/products/one'])).ended).toEqual([['failed', 'rate_limited']]);
-    // The robots.txt answer is kept for a while; the steering back-off, longer.
-    await w.advance(20 * 60 * SEC);
-    replies['/robots.txt'] = limited('1');
-    const { asked, ended } = await search(['/products/two']);
-    expect(asked).toEqual(['/robots.txt', '/products/two.js']);
-    expect(ended).toEqual([['failed', 'refused_by_policy']]);
-  });
+  it.each([
+    ['L2: another read’s 429', limited('2'), ['failed', 'rate_limited'], limited('1')],
+    ['M3: another read’s wall', reply(403), ['walled', null], reply(403)],
+  ])(
+    '%s is not this one’s, though its own robots.txt answered one',
+    async (_, first, ends, robots) => {
+      const replies: Record<string, PageReply> = {
+        '/robots.txt': reply(500),
+        '/products/one.js': inUsd,
+        [CURRENCY]: first,
+        '/products/two.js': inUsd,
+      };
+      const search = open(replies, { robots: 'report' });
+      expect((await search(['/products/one'])).ended).toEqual([ends]);
+      // The robots.txt answer is kept for a while; the steering back-off, longer.
+      await w.advance(20 * 60 * SEC);
+      replies['/robots.txt'] = robots;
+      const { asked, ended } = await search(['/products/two']);
+      expect(asked).toEqual(['/robots.txt', '/products/two.js']);
+      expect(ended).toEqual([['failed', 'refused_by_policy']]);
+    },
+  );
 
   // The search has 40 s; the pacing's gap after a first request is 2,688 ms here.
   it.each([3, 6])(
@@ -419,6 +433,12 @@ describe('P2-F7-f2: whose answer it was', () => {
       expect(ended).toEqual([['failed', 'rate_limited']]);
     },
   );
+
+  it('a pause of the read’s own 429 that ends as the search does refuses the page too', async () => {
+    const { ended, asked } = await read(['/products/one'], { '/products/one.js': limited('40') });
+    expect(asked).toEqual(['/products/one.js']);
+    expect(ended).toEqual([['failed', 'rate_limited']]);
+  });
 
   it('L3: a read whose turn at its host does not come in time is still cut', async () => {
     // The gap after the first request lasts past this search's deadline.
