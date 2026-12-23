@@ -455,8 +455,10 @@ describe('code says beside the new message that a watch has changed since it was
     const listing = await t.found();
     const watch = await priced(listing);
     await t.ask(id, 'what do I watch?', list, says('That.'));
-    t.watches.update(A, watch, { paused: true });
     const look = asks([['get_listing', { listing_id: listing }]]);
+    await t.ask(id, 'and that listing?', look, says('That one.'));
+    expect(await asked('and?')).toEqual(['and?']);
+    t.watches.update(A, watch, { paused: true });
     await t.ask(id, 'and that listing?', look, says('That one.'));
     expect(await asked('and?')).toEqual([CHANGED, 'and?']);
     expect(JSON.stringify(t.requests[0]?.messages).split(CHANGED)).toHaveLength(2);
