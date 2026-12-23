@@ -284,6 +284,43 @@ describe('the adapter drill', () => {
     expect(names(adapter(unit()))).toEqual(expected);
   });
 
+  it('fails on what only one of its questions can see', () => {
+    const check = (name: string, unit: UnitRecord) =>
+      adapter(unit)
+        .find((c) => c.name === name)
+        ?.violations.join() ?? '';
+    const thought = (recorded: number, wire: number) =>
+      check(
+        reasoning,
+        broken(search, (s) => {
+          loose(s).calls[1].usage.thinking = wire;
+          loose(s).steps[1].reasoningTokens = recorded;
+          loose(s).steps[1].attempts[0].reasoningTokens = recorded;
+        }),
+      );
+    // A thinking block came, and record and wire agree on no token.
+    expect(thought(0, 0)).toContain('recorded 0');
+    // The whole record agrees with itself, and not with the wire.
+    expect(thought(6, 5)).toContain('recorded 6, the wire said 5');
+    const unstated = broken(chat, (s) => {
+      loose(s).calls[0].usage = null;
+    });
+    expect(check(cost[0] ?? '', unstated)).toContain('its usage was not stated');
+    const noPlanner = broken(search, (s) => {
+      loose(s).steps[0].attempts[0].replied = false;
+    });
+    expect(check('searches_made_both_model_steps', noPlanner)).toContain('interpret');
+    const cut = 'truncation_is_typed_and_not_retried';
+    const unsent = broken(truncation, (s) => {
+      s.calls = [];
+    });
+    expect(check(cut, unsent)).toContain('never said max_tokens');
+    const unrecorded = broken(truncation, (s) => {
+      s.steps = [];
+    });
+    expect(check(cut, unrecorded)).toContain('no attempt of the record');
+  });
+
   it('does not count a failure before the truncated reply as a retry of it', () => {
     const late = broken(truncation, (s) => {
       loose(s).calls.unshift({ ...clone(s.calls[0]), ended: 'failed', stopReason: null });
@@ -348,7 +385,12 @@ describe('the cancel drill', () => {
   });
 
   const JUDGE = 'cancel-judge-mid_stream';
-  const cases: [string, string, (u: CancelUnit) => void, string[]][] = [
+  const cases: [
+    string,
+    string,
+    (u: { -readonly [K in keyof CancelUnit]: CancelUnit[K] }) => void,
+    string[],
+  ][] = [
     [
       'a request after the cancel',
       JUDGE,
@@ -380,6 +422,31 @@ describe('the cancel drill', () => {
         loose(u).search.modelSteps = [];
       },
       ['the_cut_step_is_named'],
+    ],
+    [
+      'a cut named for another step',
+      JUDGE,
+      (u) => {
+        loose(u).search.modelSteps = [{ step: 'interpret', ended: 'cut' }];
+      },
+      ['the_cut_step_is_named'],
+    ],
+    [
+      'a cut named as a failure',
+      JUDGE,
+      (u) => {
+        loose(u).search.modelSteps = [{ step: 'judge', ended: 'failed' }];
+      },
+      ['the_cut_step_is_named'],
+    ],
+    [
+      'no shop read, and so nothing to return',
+      JUDGE,
+      (u) => {
+        loose(u).search.rows = [];
+        u.shopsRead = [];
+      },
+      ['a_cancel_in_the_judge_returns_what_was_read'],
     ],
     [
       'no evidence returned',

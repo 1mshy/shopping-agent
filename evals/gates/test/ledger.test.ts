@@ -132,6 +132,7 @@ describe('the tap', () => {
     expect(ledger.spentNanos()).toBe(10 * 100 + 9 * 500);
     expect(tap.calls[0]).toMatchObject({
       ended: 'whole',
+      nanos: 10 * 100 + 9 * 500,
       responseId: 'msg_1',
       stopReason: 'end_turn',
       thought: true,
@@ -139,6 +140,17 @@ describe('the tap', () => {
     });
     expect(heard).toEqual(['left', 'first_bytes']);
     expect(JSON.stringify(tap.calls)).not.toContain(KEY);
+  });
+
+  it('sees a thinking block whose tokens are not stated', async () => {
+    const thinking = REST.replace('"output_tokens_details":{"thinking_tokens":4}', '"more":0');
+    const said = async (text: string) => {
+      const { tap } = tapOn(replying(text));
+      await (await tap.fetch(URL_, post())).text();
+      return [tap.calls[0]?.thought, tap.calls[0]?.usage?.thinking];
+    };
+    expect(await said(START + thinking)).toEqual([true, null]);
+    expect(await said(START + thinking.replace('"thinking"', '"text"'))).toEqual([false, null]);
   });
 
   it('leaves a request that was cut, refused or never answered booked at its most', async () => {
