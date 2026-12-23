@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-22 · The chat run's follow-ups: an invisible reply, the first reply, what a run leaves behind (P2-8b2a-f6, PR 114, merged `0d38fb1`)
+
+- **Why:** the review of the stored ending found that no test held the path of a reply arriving as the server stops (two one-line breaks passed every test, one of them letting a figure through), and that a reply with nothing visible in it was stored as the model's own words where the spec promises the app's sentence. An earlier review's lows on the same files were still open.
+- **What changed (S§4.2, S§5.7):** a reply in which nothing is visible (only invisible characters, only white space) ends as the fixed sentence for no answer; a reply that shows anything, a reference included, is kept unaltered. Until the model has replied once in a run, no call without the tools is made, whichever budget is hit: the run ends there with a true sentence. A finished reply that is not in the stored message leaves why on its run (the rule that refused it, nothing visible, cancelled, deleted, not stored); the refused words themselves go nowhere new. A build passes over a key of a message's references it does not know. Stored-run replay refuses a run its own code ended, with the reason.
+- **Checked:** one independent review on the head that merged. 4,320 runs with a cancel, a stop or both at each step: the stored text and its code never disagreed, and no reply that shows something was replaced. 3,000 random runs for the first-reply rule: no call without tools before a reply, none after the end, no missing message. Both of the reviewer's earlier breaks now fail tests. 10,037 tests on the merged tree.
+- **Known and accepted:** a reply made only of a lone accent or vowel sign, an enclosing mark, or one of a few format characters is replaced though a font may draw it; three characters that draw nothing still pass (U+1D159, U+13441, U+13442; not a complete list). How often a model sends such a reply has not been measured.
+- **Open:** five test gaps the reviewer's mutants found; three sentences left as they were because changing them is a choice of words for a person ("or start a new conversation" where a full conversation is not the cause; "touched a price" where there is no price; the one remedy named when a question is too dear); a later version's key inside a message's pins still costs that message its pins on an older build.
+
 ### 2026-12-22 · An observation records what its read stated (P2-R2a, migration 0016, PR 107, merged `0e1d779`)
 
 - **Why:** a listing kept the condition and the title it was adopted with, and a later read's were stored nowhere, so nothing could say what a page stated when a given price was read. A chat reply's price, and later an alert, need that.

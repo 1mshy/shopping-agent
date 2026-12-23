@@ -1,6 +1,7 @@
 // P2-8b2a-f5: a client can tell the app's fixed sentences from the model's words. The named cases of
 // the unit's brief, through the run with a scripted model, the store and the read route.
 import { openDatabase, schema } from '@agentic-dasher/db';
+import { textOf } from '@agentic-dasher/llm';
 import type { ChatEnding } from '@agentic-dasher/shared';
 import * as shared from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
@@ -265,11 +266,29 @@ describe('a message that says nothing of its ending', () => {
     expect(t.store.messages(A, id)).toEqual(unknown.map(() => expect.objectContaining({ pins })));
   });
 
-  it('one it knows is read whatever the rest of the row holds', async () => {
-    written({ later: 1, pins: { later: true }, ending: 'deadline' });
-    expect(await ended()).toMatchObject({ ending: 'deadline', refs: NO_REFS });
-    written({ later: 1, ending: null });
-    expect(await ended()).toMatchObject({ ending: null, refs: NO_REFS });
+  it('a field of a later build, beside the ones it knows, costs none of them', async () => {
+    const { refs, pins } = await refsAndPins();
+    for (const later of [1, null, { deep: [1] }, [refs]]) {
+      written({ later, ...refs, pins, ending: 'deadline', another: later });
+      expect(await ended()).toMatchObject({ ending: 'deadline', refs });
+      expect(t.store.messages(A, id)?.at(-1)).toMatchObject({ pins, refs });
+    }
+    // Nor does it reach a client.
+    expect(JSON.stringify(await t.read(id))).not.toMatch(/later|another/);
+  });
+
+  it('a bad value of one it knows costs only that one', async () => {
+    const { refs, pins } = await refsAndPins();
+    const good = { ...refs, pins, ending: 'deadline' };
+    written({ ...good, pins: { later: true } });
+    expect(await ended()).toMatchObject({ ending: 'deadline', refs });
+    expect(t.store.messages(A, id)?.at(-1)).toMatchObject({ pins: null });
+    // The two lists of ids are one value: they are read together or not at all.
+    for (const bad of [{ searchRunIds: ['1'] }, { proposalIds: 1 }, { searchRunIds: undefined }]) {
+      written({ ...good, ...bad });
+      expect(await ended()).toMatchObject({ ending: 'deadline', refs: NO_REFS });
+      expect(t.store.messages(A, id)?.at(-1)).toMatchObject({ pins });
+    }
   });
 
   it('is in the row beside the pins, and in no request to the model', async () => {
@@ -287,7 +306,12 @@ describe('a message that says nothing of its ending', () => {
       { ...NO_REFS, pins, ending: 'figures' },
       { ...NO_REFS, pins, ending: null },
     ]);
-    expect(JSON.stringify(t.requests)).not.toContain('ending');
+    // The model is sent each earlier message as it is stored, with no code or word beside it.
+    const sent = (t.requests.at(-1)?.messages ?? []).flatMap((m) =>
+      m.role === 'assistant' ? [textOf(m.content)] : [],
+    );
+    expect(sent).toEqual(['Hi.', SENTENCES.figures]);
+    expect(JSON.stringify(t.requests)).not.toMatch(/ending|not_recorded/);
   });
 });
 

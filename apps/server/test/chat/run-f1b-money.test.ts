@@ -84,7 +84,7 @@ describe('M1: the first call fails and its retry does not fit the money', () => 
     ]);
   });
 
-  it('a budget other than money before the first reply is not this rule’s', async () => {
+  it('a budget other than money before the first reply: no call without tools either', async () => {
     // The clock passes the run's working deadline while the first call fails.
     const view = await t.ask(
       id,
@@ -95,6 +95,7 @@ describe('M1: the first call fails and its retry does not fit the money', () => 
       },
       says(''),
     );
+    expect(tools()).toEqual([7]);
     expect(wordsOf(view)).toBe(SENTENCES.deadline);
     expect(t.runRows()).toMatchObject([{ status: 'completed', budgetHits: ['deadline'] }]);
   });
@@ -203,7 +204,9 @@ describe('L1: the row of a run too dear to ask', () => {
     // What reads runs by their status finds it among the completed.
     const by = (status: 'completed' | 'cancelled') => t.runStore.listRuns({ status }).runs.length;
     expect([by('completed'), by('cancelled')]).toEqual([1, 0]);
-    expect(t.runStore.getRun(row?.id ?? 0)).toMatchObject({ endReason: null, steps: [] });
+    expect(t.runStore.getRun(row?.id ?? 0)).toMatchObject({
+      ...{ endReason: 'too_dear_to_ask', steps: [] },
+    });
   });
 
   it('a person’s cancel still is a cancelled run', async () => {
