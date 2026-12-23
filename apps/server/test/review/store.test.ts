@@ -12,7 +12,18 @@ import type { ReviewBestOffer } from '@agentic-dasher/shared';
 import { ReviewPair, ReviewSaved, ReviewSheet } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_LOG_BYTES, MAX_REVIEW_FILES } from '../../src/review/store.ts';
-import { best, listing, offer, pair, reviewFile, save, sha, T0, tempStore } from './synthetic.ts';
+import {
+  asVersion6,
+  best,
+  listing,
+  offer,
+  pair,
+  reviewFile,
+  save,
+  sha,
+  T0,
+  tempStore,
+} from './synthetic.ts';
 
 const disk = vi.hoisted(() => ({ full: false }));
 vi.mock('node:fs', async (original) => {
@@ -64,6 +75,21 @@ describe('importing a review file', () => {
     const id = imported(file);
     const result = store.open().export(id);
     expect(result.ok && result.value).toEqual({ runId: 'run-1', json: pretty(file) });
+  });
+
+  it('takes version 6, and carries what each price was read from through its labels', () => {
+    const file = asVersion6(reviewFile(), (id) => id === 'p1-l1-o');
+    const id = imported(file);
+    put(id, 'relation', 'p1-l1', 'exact');
+    expect(code(put(id, 'price', 'p1-l1-o', 'yes'))).toBe('ok');
+    const back = exported(id);
+    const [mine, its] = [back, structuredClone(file)].map((f) => f.products[0]?.listings[0]);
+    expect(mine?.offers[0]?.label.priceCorrect).toBe('yes');
+    for (const l of [mine, its]) {
+      Object.assign(l?.label ?? {}, { relation: null });
+      Object.assign(l?.offers[0]?.label ?? {}, { priceCorrect: null });
+    }
+    expect({ ...back, review: null }).toEqual({ ...file, review: null });
   });
 
   it('lists what it holds, the last imported first', () => {
@@ -169,7 +195,8 @@ describe('importing a review file', () => {
       ['nothing', null, 'not the review.json'],
       ['a list', [], 'not the review.json'],
       ['another kind', { ...reviewFile(), kind: 'review' }, 'not the review.json'],
-      ['another version', { ...reviewFile(), formatVersion: 4 }, 'format version'],
+      ['an older version', { ...reviewFile(), formatVersion: 4 }, 'format version than 5 or 6'],
+      ['a later version', { ...reviewFile(), formatVersion: 7 }, 'format version than 5 or 6'],
       ['a path for a fingerprint', { ...reviewFile(), fingerprint: '../../x' }, 'fingerprint'],
       ['a listing twice', reviewFile([pair('p1', [listing('l1'), listing('l1')])]), 'l1 twice'],
       [

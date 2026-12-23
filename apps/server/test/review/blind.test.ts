@@ -6,10 +6,12 @@
 // `inIdentitySample`, the order of the listings, whether a listing has a price question (one
 // without is there because it was called exact) and what the headline is, if there is one. The last
 // two are shown in the end, so the walk leaves open, in every pair where they differ, an answer that
-// they wait for.
+// they wait for. Every second pair of twins is of format version 6: which prices were drawn for the
+// price sample differs, and what each was read from does too, since the sheet shows neither.
 import { describe, expect, it, vi } from 'vitest';
 import type { ReviewStore } from '../../src/review/store.ts';
 import {
+  asVersion6,
   best,
   cad,
   listing,
@@ -38,7 +40,7 @@ const NOTES = ['a note', 'another', null];
 type Ask = { question: string; id: string; values: readonly unknown[] };
 
 /** Two files, the questions a walk may answer, and those it must leave open. */
-function twins(random: Random) {
+function twins(random: Random, version: 5 | 6) {
   const products = Array.from({ length: 1 + random.int(4) }, (_, p) =>
     pair(
       `p${p}`,
@@ -82,6 +84,15 @@ function twins(random: Random) {
       side.listings = random.shuffle(side.listings).sort((a, b) => first(a) - first(b));
     }
   }
+  if (version === 6) {
+    for (const [side, name] of [one, two].map((file, i) => [file, `twin${i}`] as const)) {
+      asVersion6(
+        side,
+        () => random.chance(0.5),
+        (id) => `${name} ${id}`,
+      );
+    }
+  }
   return { one, two, open };
 }
 
@@ -107,10 +118,10 @@ describe('the blind view', () => {
   it('says the same of two files that differ only in what the engine called exact', {
     timeout: 60_000,
   }, () => {
-    const seen = { differed: 0, prices: 0, headlines: 0, refused: 0 };
-    for (let seed = 0; seed < 80; seed++) {
+    const seen = { differed: 0, prices: 0, headlines: 0, refused: 0, reads: 0 };
+    for (let seed = 0; seed < 120; seed++) {
       const random = seeded(seed);
-      const { one, two, open } = twins(random);
+      const { one, two, open } = twins(random, seed % 2 === 0 ? 5 : 6);
       const [a, b] = [tempStore(), tempStore()];
       try {
         const id = one.fingerprint.slice(0, 16);
@@ -145,6 +156,7 @@ describe('the blind view', () => {
         const { prices, headlines } = sheetOf(a.open(), id).progress;
         seen.prices += prices.shown;
         seen.headlines += headlines.shown;
+        if (one.formatVersion === 6) seen.reads += prices.shown;
       } finally {
         a.close();
         b.close();
@@ -153,20 +165,41 @@ describe('the blind view', () => {
     // The walks reach what is held back, on both sides of it.
     expect(seen.differed).toBeGreaterThan(30);
     expect(seen.prices).toBeGreaterThan(50);
+    expect(seen.reads).toBeGreaterThan(20);
     expect(seen.headlines).toBeGreaterThan(10);
     expect(seen.refused).toBeGreaterThan(100);
   });
 
-  it('names no field of the engine, and no size of a sample', () => {
+  it('names no field of the engine, no size of a sample, and nothing a price was read from', () => {
     const store = tempStore();
     try {
-      const file = reviewFile();
-      store.open().import('l1', file);
-      const text = JSON.stringify([
-        store.open().list(),
-        store.open().sheet(file.fingerprint.slice(0, 16)),
-      ]);
+      const file = asVersion6(reviewFile(), (id) => id === 'p1-l1-o');
+      const id = file.fingerprint.slice(0, 16);
+      const said: unknown[] = [store.open().import('l1', file), store.open().list()];
+      const answer = (question: string, unit: string, value: unknown) =>
+        said.push(store.open().save(id, save(question, unit, value)), store.open().sheet(id));
+      // To the end, so that every price and headline is shown.
+      for (const p of file.products) {
+        answer('best', p.id, best());
+        for (const l of p.listings) {
+          answer('relation', l.id, 'exact');
+          for (const o of l.offers) answer('price', o.id, 'yes');
+        }
+        answer('headline', p.id, 'yes');
+      }
+      expect(sheetOf(store.open(), id).progress).toMatchObject({
+        prices: { answered: 4, shown: 4 },
+        headlines: { answered: 2, shown: 2 },
+      });
+      const text = JSON.stringify(said);
       for (const word of [
+        'inPriceSample',
+        '"read"',
+        'excerpts',
+        'reproduced',
+        'pages/',
+        '100.00',
+        'variant p',
         'shown":{',
         'inIdentitySample',
         'decidedBy',
