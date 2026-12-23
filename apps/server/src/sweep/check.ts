@@ -53,7 +53,12 @@
 import { buildObservationRecord } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
-import { ABORT_CODE, bindReaderGet, createRequestBudget } from '@agentic-dasher/fetch';
+import {
+  ABORT_CODE,
+  bindReaderGet,
+  createRequestBudget,
+  MAX_HOST_PAUSE_MS,
+} from '@agentic-dasher/fetch';
 import {
   type FetchOutcome,
   type GoneReason,
@@ -509,6 +514,8 @@ async function runCheck(
   let closedUntil: number | null = null;
   let retryUntil: number | null = null;
   const optional: { wait: number | null } = { wait: null };
+  /** When a stated Retry-After opens the host: an hour from now at most, as its pacing (S§5.1). */
+  const reopens = (retryAfterMs: number) => now() + Math.min(retryAfterMs, MAX_HOST_PAUSE_MS);
   let learnt: StorePlatform | null = null;
   /** What each request of this read was answered, a steering request's answer included. */
   const answers: FetchOutcome[] = [];
@@ -538,7 +545,7 @@ async function runCheck(
           optional.wait = Math.max(optional.wait ?? 0, result.closedUntil);
         }
         if (result.outcome.kind === 'rate_limited' && result.outcome.retryAfterMs !== null) {
-          optional.wait = Math.max(optional.wait ?? 0, now() + result.outcome.retryAfterMs);
+          optional.wait = Math.max(optional.wait ?? 0, reopens(result.outcome.retryAfterMs));
         }
         return result;
       }
@@ -580,7 +587,7 @@ async function runCheck(
       }
       if (result.closedUntil !== null) closedUntil = Math.max(closedUntil ?? 0, result.closedUntil);
       if (result.outcome.kind === 'rate_limited' && result.outcome.retryAfterMs !== null) {
-        retryUntil = Math.max(retryUntil ?? 0, now() + result.outcome.retryAfterMs);
+        retryUntil = Math.max(retryUntil ?? 0, reopens(result.outcome.retryAfterMs));
       }
       return result;
     },

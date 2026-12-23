@@ -210,6 +210,27 @@ describe('a shop that answers 429', () => {
     expect(shown(id)).toBe('current');
   });
 
+  // An hour is the longest a Retry-After closes a host (S§5.1 Pacing), so it moves only the first
+  // of the back-off's steps.
+  it.each([
+    ['2 hours', '7200'],
+    ['3 days', '259200'],
+  ])(
+    'and asks for %s, holds the listing for an hour, then the failed-read schedule',
+    async (_, retryAfter) => {
+      const id = tracked('a');
+      const at = await limited(id, retryAfter);
+      expect(nextIn(id, at)).toBe(60);
+      await until(at + 24 * H);
+      expect(askedAfter(at)).toEqual([0, 1, 2, 4, 8, 14, 20]);
+      shop = { status: 200 };
+      // Six hours after the seventh failed read at the latest.
+      await until(at + 26 * H + MIN);
+      expect(asked.at(-1)).toMatchObject({ at: at + 26 * H, status: 200 });
+      expect(shown(id)).toBe('current');
+    },
+  );
+
   it('is not asked for another listing inside the pause: that one is put off, not failed, and fails by its own 429', async () => {
     const [a, b, c] = [tracked('a'), tracked('b'), tracked('c')];
     await runSweep(deps, { concurrency: 1 });
