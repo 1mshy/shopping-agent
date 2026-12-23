@@ -52,10 +52,13 @@ describe('L3: a message with no visible character', () => {
     }
   });
 
-  it('the blank Braille cell is accepted: the reply check does not know it as invisible', async () => {
-    t.steps.push(says('Hi.'));
-    expect(await post('\u2800')).toBe(201);
-    await t.settle();
+  it('the blank Braille cell is refused like the others: nothing stored, nothing sent', async () => {
+    for (const text of ['\u2800', '\u2800'.repeat(50), ' \u2800\n']) {
+      expect(await post(text), JSON.stringify(text)).toBe(400);
+    }
+    expect(t.texts(id)).toEqual([]);
+    expect(t.requests).toEqual([]);
+    expect(t.runRows()).toEqual([]);
   });
 });
 

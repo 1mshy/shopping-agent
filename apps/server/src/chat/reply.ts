@@ -61,8 +61,11 @@ const CURRENCY_OR_PERCENT = /[\p{Sc}%٪؉؊‰‱]/u;
 const NUMBER_WORD =
   /(?<!\p{L})(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|(?:hundred|thousand|million|billion|dozen)s?|half|double|twice|thrice)(?!\p{L})/iu;
 
-/** What shows nothing by itself or only marks the letter before it; line breaks and tabs stay. */
-const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}]|(?![\n\t])\p{Cc}/gu;
+/**
+ * What shows nothing by itself or only marks the letter before it; line breaks and tabs stay. The
+ * blank Braille cell is named: to Unicode it is a symbol like the cells that show dots.
+ */
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}\u2800]|(?![\n\t])\p{Cc}/gu;
 /**
  * As a person reads it: unseen characters and loose marks gone, compatibility forms undone (㏠,
  * ｎｉｎｅ). An accented letter stays one: "tên", a name in Vietnamese, is not "ten".
@@ -86,27 +89,42 @@ const UNSPACED =
   /^(?=\p{L})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]$/u;
 /**
  * The words of those scripts that may still not touch one: they scale it (ten, hundred, thousand and
- * up, times) or name a currency. A closed list, kept short, and only a list: it knows no digit (九),
- * no fraction, percentage or discount (半, 折, 割, 成), no coin (分, 角, 毛), no unit (キロ), and no
- * currency but these. It goes by letters, so it also refuses an honest word that begins or ends with
- * one: "{price:57}十分划算", "a very good deal", and "{price:57}만", "only".
+ * up, times) or name a currency. Closed lists, kept short, and only lists: they know no digit (九),
+ * no fraction, percentage or discount (半, 折, 割, 成), no coin (分, 角, 毛), no unit (キロ), no
+ * "times" but 倍 and 배, and no currency but these. They go by letters, so they also refuse an honest
+ * word that begins or ends with one: "{price:57}十分划算", "a very good deal", and "{price:57}만", "only".
  */
-const SCALE_OR_CURRENCY = [
-  ...'十百千万萬亿億兆拾佰仟倍元圆圓円块塊',
+const oneOf = (words: readonly string[]) =>
+  `(?:${words.map((word) => word.normalize('NFKC')).join('|')})`;
+const SCALE = oneOf([
+  ...'十百千万萬亿億兆拾佰仟倍십백천만억조',
+  ...['สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน', 'ล้าน'],
+  ...['ສິບ', 'ຮ້ອຍ', 'ພັນ', 'ໝື່ນ', 'ແສນ', 'ລ້ານ'],
+  ...['ដប់', 'រយ', 'ពាន់', 'ម៉ឺន', 'សែន', 'លាន'],
+  ...['ဆယ်', 'ရာ', 'ထောင်', 'သောင်း', 'သိန်း', 'သန်း'],
+]);
+const CURRENCY = oneOf([
+  ...'元圆圓円块塊원엔',
   ...['美元', '美金', '米ドル', '日元', '日圆', '日圓', '日本円', '欧元', '歐元', '英镑', '英鎊'],
   ...['加元', '澳元', '港元', '港币', '港幣', '台币', '台幣', '韩元', '韓元', '人民币', '人民幣'],
-  ...['ドル', 'ユーロ', 'ポンド', 'ウォン', 'セント'],
-  ...'십백천만억조원엔',
-  ...['달러', '유로', '위안', '파운드', '센트'],
-  ...['สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน', 'ล้าน', 'บาท', 'สตางค์', 'ดอลลาร์', 'ยูโร', 'เยน', 'ปอนด์'],
-  ...['ສິບ', 'ຮ້ອຍ', 'ພັນ', 'ໝື່ນ', 'ແສນ', 'ລ້ານ', 'ກີບ'],
-  ...['ដប់', 'រយ', 'ពាន់', 'ម៉ឺន', 'សែន', 'លាន', 'រៀល'],
-  ...['ဆယ်', 'ရာ', 'ထောင်', 'သောင်း', 'သိန်း', 'သန်း', 'ကျပ်'],
-]
-  .map((word) => word.normalize('NFKC'))
-  .join('|');
-const LISTED_BEFORE = new RegExp(`(?:${SCALE_OR_CURRENCY})\\p{M}*$`, 'u');
-const LISTED_AFTER = new RegExp(`^(?:${SCALE_OR_CURRENCY})`, 'u');
+  ...['ドル', 'ユーロ', 'ポンド', 'ウォン', 'セント', '달러', '유로', '위안', '파운드', '센트'],
+  ...['บาท', 'สตางค์', 'ดอลลาร์', 'ยูโร', 'เยน', 'ปอนด์', 'ກີບ', 'រៀល', 'ကျပ်'],
+]);
+/** Minus, which counts before a figure only: "{price:57}负担得起", "affordable", begins with one. */
+const MINUS = oneOf(['负', '負', 'マイナス', '마이너스', 'ลบ']);
+/** The word ends there: no letter of a longer one follows, nor a mark of its last letter. */
+const ENDS = '(?![\\p{L}\\p{M}])';
+const LISTED_BEFORE = new RegExp(`(?:${SCALE}|${CURRENCY}|${MINUS})\\p{M}*$`, 'u');
+/**
+ * After a figure also: 배 ("times") as a whole word, since 배송 is "delivery". And past white space a
+ * scale word: with a currency word after it whatever follows ("万円です"), in an opening bracket or not;
+ * alone, only as a whole word. So an honest word that begins with both is refused ("千元机", "百円ショップ").
+ * เท่า ("times") is not listed: เท่านั้น, "only", begins with it.
+ */
+const LISTED_AFTER = new RegExp(
+  `^(?:${SCALE}|${CURRENCY}|배${ENDS}|\\s+(?:\\p{Ps}?${SCALE}+\\s*${CURRENCY}|${SCALE}+${ENDS}))`,
+  'u',
+);
 /** A mark at the start of the words would be drawn on the figure's last digit. */
 const MARK_FIRST = /^\p{M}/u;
 
