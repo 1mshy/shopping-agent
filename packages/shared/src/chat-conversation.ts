@@ -185,6 +185,41 @@ interface Said {
   readonly createdAt: Timestamp;
 }
 
+/**
+ * Every way an answer can end without a reply of the model's to show: the app then says so in a fixed
+ * sentence of its own.
+ */
+export const CHAT_ENDINGS = [
+  /** No model is switched on for the chat. */
+  'no_endpoint',
+  'key_unreadable',
+  /** The model takes no tools, which the chat needs. */
+  'no_tools',
+  /** At the model's prices one answer could cost more than it may, so it was not asked. */
+  'too_dear',
+  /** The model failed several times in a row and is not asked for a few minutes. */
+  'breaker_open',
+  'model_failed',
+  /** The model declined. */
+  'refused',
+  /** Its reply was empty or cut short. */
+  'no_answer',
+  /** These four: there was a reply, and the check left it out whole. */
+  'figures',
+  'price_touched',
+  'malformed',
+  'too_many',
+  'deadline',
+  /** Another limit of one answer: its turns, tokens or money. */
+  'budget',
+  /** The person stopped it. */
+  'cancelled',
+  'server_stopped',
+  /** An error of the server's own. */
+  'crashed',
+] as const;
+export type ChatEnding = (typeof CHAT_ENDINGS)[number];
+
 export type ConversationMessage =
   | (Said & {
       readonly author: 'user';
@@ -198,6 +233,12 @@ export type ConversationMessage =
   | (Said & {
       readonly author: 'assistant';
       readonly segments: readonly ChatSegment[];
+      /**
+       * Whose words the segments are. Null, and only null: the model's own, in a reply that passed
+       * the check. A code: the app's fixed sentence for that ending. `not_recorded`: not known, as on
+       * a message stored before this was kept.
+       */
+      readonly ending: ChatEnding | 'not_recorded' | null;
       /** The searches its run started and the changes it proposed, from the tools' own records. */
       readonly refs: {
         readonly searchRunIds: readonly number[];
@@ -258,13 +299,25 @@ export const CONVERSATION_ERROR_CODES = [
   'not_found',
   /** 409 on a delete: a change proposed in it is being applied. */
   'applying',
-  /** 409: an answer is in progress; 503: the database was locked. Nothing was saved. */
+  /** 409 on a message: an answer of the profile's is in progress. Nothing was saved. */
+  'answering',
+  /** 503: the database was locked, or the server is stopping. Nothing was saved. */
   'busy',
   'too_many_streams',
 ] as const;
 export interface ConversationError {
-  readonly error: {
-    readonly code: (typeof CONVERSATION_ERROR_CODES)[number];
-    readonly message: string;
-  };
+  readonly error:
+    | {
+        readonly code: Exclude<(typeof CONVERSATION_ERROR_CODES)[number], 'answering'>;
+        readonly message: string;
+      }
+    | {
+        readonly code: 'answering';
+        readonly message: string;
+        /**
+         * The profile's conversation being answered, which may be another than the one written to. A
+         * read of it is 404 when it was deleted and its answer is still ending.
+         */
+        readonly conversationId: number;
+      };
 }
