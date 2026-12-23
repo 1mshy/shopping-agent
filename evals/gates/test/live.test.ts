@@ -600,6 +600,23 @@ describe('the cancel drill', () => {
     expect(cancelNotes([none], plans(1)).join()).toContain('0 of 1 planned trials landed');
   });
 
+  it('judges the step that was running, not a later one, and a reply already here as ended', () => {
+    const chatty = broken(at('cancel-chat-mid_stream'), (u) => {
+      const next = clone(loose(u).steps.at(-1));
+      next.startedAt = '2999-01-01T00:00:00.000Z';
+      Object.assign(next.attempts.at(-1), { ended: 'end_turn', replied: true });
+      loose(u).steps.push(next);
+    });
+    expect(fateOf(chatty)).toEqual({ fate: 'counted', when: 'mid_stream' });
+    expect(names(cancelChecks([chatty], [chatty.plan]))).toEqual([`${cell}chat_mid_stream`]);
+    // The record's clock says that the step ended after the cancel; the wire had its last event.
+    const whole = broken(at(JUDGE), (u) => {
+      Object.assign(loose(u).steps.at(-1).attempts.at(-1), { ended: 'end_turn', replied: true });
+      loose(u).cancel.stepReply = 'whole';
+    });
+    expect(fateOf(whole).fate).toBe('missed');
+  });
+
   it('fails on a cancelled step the record does not hold', () => {
     const lost = broken(at(JUDGE), (u) => {
       u.steps = [];
