@@ -90,11 +90,13 @@ export function openLedger(file: string, key: string | null, capNanos: number = 
         take(JSON.parse(line) as Line);
       } catch {
         // Closed, not open: money that cannot be read may have been spent.
-        throw new Error(`${file}: line ${i + 1} cannot be read: start another run id`);
+        throw new Error(
+          `${file}: line ${i + 1} cannot be read: start another run id (its cap is a new one)`,
+        );
       }
     }
     if (text !== '' && !text.endsWith('\n')) {
-      throw new Error(`${file} ends in half a line: start another run id`);
+      throw new Error(`${file} ends in half a line: start another run id (its cap is a new one)`);
     }
   }
   let refused = false;

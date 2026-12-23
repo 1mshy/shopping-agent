@@ -18,7 +18,7 @@ import {
   readCorpus,
   readResults,
 } from '../lib/corpus.ts';
-import { openRun, runIdProblem } from '../lib/record.ts';
+import { openRun, runIdProblem, writeRun } from '../lib/record.ts';
 
 const PRINT: CorpusPrint = {
   harness: 'h',
@@ -51,8 +51,12 @@ const report = (statuses: Record<string, string | null> = {}) => ({
     ],
   })),
 });
-const judge = (now: CorpusPrint = PRINT, statuses?: Record<string, string | null>) =>
-  compareCorpus(baseline, now, readResults(report(statuses), AREAS));
+const BUILT = { money: 'implemented', match: 'implemented', old: 'implemented' } as const;
+const judge = (
+  now: CorpusPrint = PRINT,
+  statuses?: Record<string, string | null>,
+  areas: Parameters<typeof compareCorpus>[3] = BUILT,
+) => compareCorpus(baseline, now, readResults(report(statuses), AREAS), areas);
 const failing = (r: ReturnType<typeof judge>) =>
   r.checks.filter((c) => verdictOf(c) !== 'pass').flatMap((c) => [c.name, ...c.violations]);
 const withCases = (area: string, cases: Record<string, string>): CorpusPrint => ({
@@ -117,17 +121,64 @@ describe('the corpus against its baseline', () => {
   });
 
   it('names what was added and does not count it', () => {
-    const r = judge(withCases('old', { e: 'stale:5', new: 'stale:7' }));
-    expect(r.added).toEqual(['old new']);
+    const more = withCases('old', { e: 'stale:5', new: 'stale:7' });
+    const results = report();
+    results.testResults[2]?.assertionResults.push({
+      ancestorTitles: ['corpus: old (implemented)'],
+      title: 'new',
+      status: 'passed',
+    });
+    const r = compareCorpus(baseline, more, readResults(results, AREAS), BUILT);
+    expect(r.added).toEqual([{ where: 'old new', broke: null }]);
     expect(r.counts[2]).toEqual({ category: 'stale', cases: 1, passed: 1 });
+    expect(gateOf(r.checks)).toBe('pass');
+    expect(corpusText(r)).toContain('not counted; of them 0 do not pass');
+  });
+
+  it('fails, and says so, when a case outside the baseline does not pass', () => {
+    // A whole new area, whose one case failed (the reviewer's F6), and one that never ran.
+    for (const [status, words] of [
+      ['failed', 'ended failed'],
+      [null, 'did not run'],
+    ] as const) {
+      const results = report();
+      if (status !== null) {
+        results.testResults.push({
+          name: `${AREAS}/fresh/fresh.test.ts`,
+          assertionResults: [
+            { ancestorTitles: ['corpus: fresh (implemented)'], title: 'one', status },
+          ],
+        });
+      }
+      const r = compareCorpus(
+        baseline,
+        withCases('fresh', { one: 'other:9' }),
+        readResults(results, AREAS),
+        { ...BUILT, fresh: 'implemented' },
+      );
+      expect(gateOf(r.checks)).toBe('fail');
+      expect(failing(r)).toEqual(['cases_outside_the_baseline_hold', `fresh one: ${words}`]);
+      expect(corpusText(r)).toContain('of them 1 do not pass');
+    }
+  });
+
+  it('never counts a pending area as passed, whatever the baseline and the runner say', () => {
+    const r = judge(PRINT, {}, { ...BUILT, old: 'pending' });
+    expect(r.counts[2]).toEqual({ category: 'stale', cases: 1, passed: 0 });
+    expect(failing(r)).toEqual([
+      'no_stale_regression',
+      'old e: its area is pending, so nothing implements it',
+      'no_area_is_pending',
+      'old: is pending: its subject is not implemented',
+    ]);
   });
 
   it('fails on a baseline edited by hand, and on a test beside the cases', () => {
     const results = readResults(report(), AREAS);
-    const byHand = compareCorpus({ ...baseline, fingerprint: 'x' }, PRINT, results);
+    const byHand = compareCorpus({ ...baseline, fingerprint: 'x' }, PRINT, results, BUILT);
     expect(failing(byHand)[0]).toBe('the_baseline_is_whole');
     const others = [{ name: 'beside', status: 'failed' }];
-    expect(failing(compareCorpus(baseline, PRINT, { ...results, others }))).toEqual([
+    expect(failing(compareCorpus(baseline, PRINT, { ...results, others }, BUILT))).toEqual([
       'tests_beside_the_cases_hold',
       'beside: ended failed',
     ]);
@@ -136,7 +187,7 @@ describe('the corpus against its baseline', () => {
   it('is not measured with no case of a category', () => {
     const { old: _old, ...areas } = PRINT.areas;
     const none = { ...baseline, areas, fingerprint: fingerprintOf({ harness: 'h', areas }) };
-    const r = compareCorpus(none, PRINT, readResults(report(), AREAS));
+    const r = compareCorpus(none, PRINT, readResults(report(), AREAS), BUILT);
     expect(gateOf(r.checks)).toBe('not_measured');
   });
 
@@ -218,6 +269,17 @@ describe('a run folder', () => {
       expect(() => openRun('one', out)).toThrow('EEXIST');
       expect(() => openRun('../two', out)).toThrow('a run id is');
       expect(runIdProblem('outage-20261222t101010')).toBeNull();
+      const manifest = {
+        drill: 'corpus',
+        runId: 'one',
+        startedAt: '',
+        endedAt: '',
+        commit: 'abc-dirty',
+        node: 'v26',
+        verdict: 'pass',
+      };
+      expect(writeRun(join(out, 'one'), manifest, [], 'Gate: pass')).toContain('Commit abc-dirty');
+      expect(readFileSync(join(out, 'one/report.txt'), 'utf8')).toContain('Commit abc-dirty');
     } finally {
       rmSync(out, { recursive: true, force: true });
     }

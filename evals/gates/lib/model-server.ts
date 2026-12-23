@@ -47,6 +47,8 @@ const sse = (event: string, data: Record<string, unknown>) =>
 
 /** A scripted reply: its text, and what a test wants beside it. */
 export interface ScriptedReply {
+  /** An error status in place of a reply. */
+  readonly status?: number;
   readonly text: string;
   readonly stop?: 'end_turn' | 'max_tokens' | 'refusal';
   /** A thinking block, and this many thinking tokens in the usage. */
@@ -199,6 +201,10 @@ export async function startModelServer(
     if (req.method === 'GET' && path === `/v1/models/${MODEL}`) return json(200, record);
     if (req.method === 'POST' && path === '/v1/messages') {
       const reply = script(body);
+      if (reply.status !== undefined) {
+        const error = { type: 'overloaded_error', message: 'scripted: overloaded' };
+        return json(reply.status, JSON.stringify({ type: 'error', error }));
+      }
       const [start, ...rest] = eventsOf(reply);
       if (reply.headersAfterMs !== undefined) await sleep(reply.headersAfterMs);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });

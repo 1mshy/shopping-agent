@@ -122,6 +122,25 @@ export function reasoningCheck(units: readonly UnitRecord[]): Check {
   );
 }
 
+/**
+ * What a request must never carry (S§5.7), written here beside the product's own function: that one
+ * also stands between the adapter and the wire, so a word lost from it would be missed twice.
+ */
+const NEVER_SENT = ['temperature', 'top_p', 'top_k'] as const;
+export function neverSent(body: unknown): string[] {
+  const b = body as {
+    messages?: readonly { role?: unknown }[];
+    thinking?: { type?: unknown };
+  } & Record<string, unknown>;
+  return [
+    ...NEVER_SENT.filter((word) => word in b).map((word) => `it carries ${word}`),
+    ...(b.messages?.at(-1)?.role === 'assistant' ? ['its last message is the assistant’s'] : []),
+    ...(b.thinking?.type === 'enabled' || JSON.stringify(b.thinking ?? {}).includes('budget_tokens')
+      ? ['it carries a thinking budget']
+      : []),
+  ];
+}
+
 /** S§5.7: no sampling parameter, no prefill, no thinking budget, on every body that left. */
 export function ruleCheck(records: readonly { readonly calls: readonly WireCall[] }[]): Check {
   return check(
@@ -131,7 +150,7 @@ export function ruleCheck(records: readonly { readonly calls: readonly WireCall[
       .flatMap((r) => r.calls)
       .map((c, i) => ({
         where: `${c.unit} request ${i + 1}`,
-        broke: requestRuleViolations(c.body).join('; ') || null,
+        broke: [...neverSent(c.body), ...requestRuleViolations(c.body)].join('; ') || null,
       })),
   );
 }
@@ -177,6 +196,7 @@ function truncationCheck(units: readonly TruncationUnit[]): Check {
         ),
       };
     }),
+    'through the ladder, the harness, the adapter and the recorder; no step of a search and no chat was truncated',
   );
 }
 
@@ -194,18 +214,25 @@ export function chatTurns(u: ChatUnit) {
   );
 }
 
+/**
+ * The plan's words are "above zero on a repeated prefix". Every later call of a conversation repeats
+ * it, so more than half of them must read some: one hit would also pass an adapter whose prefix
+ * changes from turn to turn, and all of them would fail the drill for a miss of the provider's cache,
+ * which promises no hit.
+ */
 function cacheCheck(units: readonly ChatUnit[]): Check {
   const turns = units.map((u) => ({ where: u.key, later: chatTurns(u).slice(1) }));
   const later = turns.flatMap((t) => t.later);
   const read = later.filter((t) => (t.cacheRead ?? 0) > 0).length;
   return {
-    name: 'a_later_chat_turn_reads_the_cache',
+    name: 'later_chat_turns_read_the_cache',
     of: "chat calls after a conversation's first",
     n: later.length,
     violations: turns
-      .filter((t) => t.later.length > 0 && !t.later.some((l) => (l.cacheRead ?? 0) > 0))
-      .map((t) => `${t.where}: none of its ${t.later.length} later calls read a cached token`),
-    note: `${read} of ${later.length} read some; the cached prefix is the tools and the system text`,
+      .map((t) => ({ ...t, hits: t.later.filter((l) => (l.cacheRead ?? 0) > 0).length }))
+      .filter((t) => t.later.length > 0 && t.hits * 2 <= t.later.length)
+      .map((t) => `${t.where}: ${t.hits} of its ${t.later.length} later calls read a cached token`),
+    note: `${read} of ${later.length} read some, more than half must; the cached prefix is the tools and the system text`,
   };
 }
 

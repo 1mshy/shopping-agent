@@ -15,11 +15,15 @@ export interface WireCall {
   /** The unit of the drill it was sent in; `setup` is an endpoint's probe. */
   readonly unit: string;
   readonly asks: Asks;
+  /** Where it was sent: host and path. */
+  readonly address: string;
   readonly body: unknown;
   readonly sentAt: string;
   headersAt: string | null;
   status: number | null;
   responseId: string | null;
+  /** The model as the reply names it. */
+  replyModel: string | null;
   stopReason: string | null;
   thought: boolean;
   usage: WireUsage | null;
@@ -28,6 +32,15 @@ export interface WireCall {
   /** Booked in the ledger: what it cost when whole, else the most it can have. */
   nanos: number;
 }
+
+/** An address without what may be secret in it: no credentials, no query, no fragment. */
+export function addressOf(url: string | URL): string {
+  const { host, pathname } = new URL(url);
+  return `${host}${pathname}`.replace(/\/+$/, '');
+}
+/** Whether an address is this machine's own: no provider answers there. */
+export const isLoopback = (address: string): boolean =>
+  /^(?:localhost|127(?:\.[0-9]{1,3}){3}|0\.0\.0\.0|\[::1?\])(?::|\/|$)/i.test(address);
 
 export type Moment = 'left' | 'first_bytes';
 
@@ -62,9 +75,14 @@ function reader(call: WireCall, clean: (text: string) => string): (bytes: Uint8A
   const event = (data: string) => {
     const e = JSON.parse(data) as Record<string, unknown>;
     if (e.type === 'message_start') {
-      const message = e.message as { id?: unknown; usage?: Record<string, unknown> };
+      const message = e.message as {
+        id?: unknown;
+        model?: unknown;
+        usage?: Record<string, unknown>;
+      };
       // Scrubbed as the run's record is, so that the two can be matched.
       call.responseId = typeof message.id === 'string' ? clean(message.id) : null;
+      call.replyModel = typeof message.model === 'string' ? clean(message.model) : null;
       raw = { ...message.usage };
     } else if (e.type === 'content_block_start') {
       const type = (e.content_block as { type?: unknown } | undefined)?.type;
@@ -122,11 +140,13 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
     const call: WireCall = {
       unit: tap.unit,
       asks: asksOf(body),
+      address: clean(addressOf(url)),
       body,
       sentAt: new Date().toISOString(),
       headersAt: null,
       status: null,
       responseId: null,
+      replyModel: null,
       stopReason: null,
       thought: false,
       usage: null,
@@ -161,8 +181,6 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
               if (call.ended === 'open') call.ended = 'cut';
               return controller.close();
             }
-            if (first) tap.hear?.('first_bytes', call);
-            first = false;
             if (read(value) && call.ended === 'open') {
               call.ended = 'whole';
               const cost = call.usage === null ? null : handCost(call.usage);
@@ -172,6 +190,9 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
                 ledger.settle(id, cost);
               }
             }
+            // Read first: a reply that came in one piece is whole as it is heard.
+            if (first) tap.hear?.('first_bytes', call);
+            first = false;
             controller.enqueue(value);
           } catch (error) {
             if (call.ended === 'open') call.ended = 'cut';

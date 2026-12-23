@@ -68,7 +68,7 @@ describe('the ledger', () => {
     ['an amount below zero', '{"t":"reserve","id":1,"unit":"a","nanos":-5}\n'],
   ])('does not open on %s', (_what, text) => {
     writeFileSync(file, text);
-    expect(() => openLedger(file, null)).toThrow('start another run id');
+    expect(() => openLedger(file, null)).toThrow('its cap is a new one');
   });
 });
 
@@ -140,6 +140,15 @@ describe('the tap', () => {
     });
     expect(heard).toEqual(['left', 'first_bytes']);
     expect(JSON.stringify(tap.calls)).not.toContain(KEY);
+  });
+
+  it('hears a reply that came in one piece as whole', async () => {
+    const { tap } = tapOn(async () => new Response(START + REST));
+    const heard: string[] = [];
+    tap.hear = (moment, call) => heard.push(`${moment} ${call.ended}`);
+    await (await tap.fetch(URL_, post())).text();
+    expect(heard).toEqual(['left open', 'first_bytes whole']);
+    expect(tap.calls[0]?.address).toBe('provider.example/v1/messages');
   });
 
   it('sees a thinking block whose tokens are not stated', async () => {

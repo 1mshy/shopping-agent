@@ -80,15 +80,25 @@ const reads: ArmRecord['reads'] = (
 );
 
 const slots = (count: number, phase: 'outage' | 'recovered'): ArmRecord['health'] =>
-  Array.from({ length: count }, () => ({
+  Array.from({ length: count }, (_, i) => ({
     job: HEALTH_JOB,
-    startedAt: '2026-12-23T15:00:00.000Z',
+    // 14:45 and every quarter hour after it, the recovery's from 16:45.
+    startedAt: new Date(
+      Date.parse(phase === 'outage' ? '2026-12-23T14:45:11.000Z' : '2026-12-23T16:45:11.000Z') +
+        i * 900_000,
+    ).toISOString(),
     status: 'completed',
     detail: { checked: 2, down: [], notices: 0 },
     phase,
   }));
 
-const delivery = (of: string) => ({ of, channel: 'in_app', state: 'accepted', attempts: 1 });
+export const delivery = (of: string) => ({
+  of,
+  channel: 'in_app',
+  state: 'accepted',
+  attempts: 1,
+  acceptedAt: '2026-12-23T15:27:00.000Z',
+});
 
 export const control: ArmRecord = {
   plan: PLANS.control,
@@ -110,7 +120,14 @@ export const control: ArmRecord = {
   health: [...slots(8, 'outage'), ...slots(2, 'recovered')],
   notices: [],
   reads,
-  alerts: [{ kind: 'price_drop', url: DROPPING_URL, phase: 'outage' }],
+  alerts: [
+    {
+      kind: 'price_drop',
+      url: DROPPING_URL,
+      at: '2026-12-23T15:27:00.000Z',
+      phase: 'outage',
+    },
+  ],
   deliveries: [delivery('price_drop')],
   channels: ['in_app'],
   jobRuns: 140,
@@ -126,7 +143,8 @@ const notice = (endpoint: number, word: 'down' | 'up', phase: 'outage' | 'recove
   endpoint,
   word,
   phase,
-  at: '2026-12-23T15:00:21.000Z',
+  // The second slot of the outage, and the first after it.
+  at: phase === 'outage' ? '2026-12-23T15:00:21.000Z' : '2026-12-23T16:45:21.000Z',
 });
 
 export const refused: ArmRecord = {

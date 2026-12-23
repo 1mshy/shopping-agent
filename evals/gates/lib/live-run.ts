@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { appendChecked, writeChecked } from '../../search/lib/secret.ts';
 import { adapterChecks, adapterNotes, cardCheck, ofKind, ruleCheck } from './adapter-checks.ts';
 import { cancelChecks, cancelNotes } from './cancel-checks.ts';
-import { type Check, checkLines, gateOf, type Verdict, verdictText } from './checks.ts';
+import { type Check, check, checkLines, gateOf, type Verdict, verdictText } from './checks.ts';
 import { CAP_NANOS, CARD, openLedger } from './ledger.ts';
 import {
   type CancelPlan,
@@ -21,6 +21,7 @@ import {
   type UnitRecord,
 } from './live.ts';
 import { runIdProblem } from './record.ts';
+import { addressOf, isLoopback } from './tap.ts';
 
 export type LiveDrill = 'adapter' | 'cancel';
 export const isLiveDrill = (drill: unknown): drill is LiveDrill =>
@@ -32,6 +33,8 @@ export interface Unit {
   readonly calls: number;
   readonly nanos: number;
   readonly run: (session: Session) => Promise<UnitRecord>;
+  /** What a cancel trial is meant to hit. */
+  readonly cancels?: CancelPlan;
 }
 
 /** Too few to answer in: thinking or text is cut at once. */
@@ -64,7 +67,7 @@ const cancelUnits = (n: number, plan: CancelPlan): Unit[] =>
   times(n).map((i) => {
     const key = `cancel-${plan.step}-${plan.when}#${i}`;
     const expected = plan.step === 'chat' ? EXPECTED.chatCancel : EXPECTED[plan.step];
-    return { key, ...expected, run: (s) => s.cancel(key, plan) };
+    return { key, ...expected, cancels: plan, run: (s) => s.cancel(key, plan) };
   });
 
 /** The plan of each drill (the orchestrator's rulings, 2026-12-22). */
@@ -149,8 +152,7 @@ export function dryRunText(drill: LiveDrill, outDir: string, runId: string | nul
   ].join('\n');
 }
 
-export interface LiveOptions
-  extends Pick<SessionOptions, 'baseUrl' | 'model' | 'keyText' | 'prices' | 'fetch' | 'settleMs'> {
+export interface LiveOptions extends Omit<SessionOptions, 'ledger'> {
   readonly drill: LiveDrill;
   readonly outDir: string;
   readonly runId: string;
@@ -178,7 +180,8 @@ export async function runLive(
     throw new Error(`another invocation is running (or died): see, then delete, ${lock}`);
   }
   try {
-    bindSetup(dir, { runId, commit, model }, key);
+    const address = addressOf(options.baseUrl);
+    bindSetup(dir, { runId, commit, model, address }, key);
     const file = linesFile(dir, drill);
     const { lines, torn } = readLines(file);
     if (torn) {
@@ -227,7 +230,7 @@ export async function runLive(
         await session.close();
       }
     }
-    const { text, verdict } = liveReport(drill, units, lines);
+    const { text, verdict } = liveReport(drill, units, lines, address);
     const full = [
       text,
       `Money: ${usd(ledger.spentNanos())} booked for this run id over both drills, of ${usd(options.capNanos ?? CAP_NANOS)}; a cut request is booked at the most it can have cost`,
@@ -240,17 +243,20 @@ export async function runLive(
   }
 }
 
-/** A run id is one commit and one model: a later invocation on another is refused. */
+/** A run id is one commit, one model and one address: a later invocation on another is refused. */
 function bindSetup(
   dir: string,
-  now: { readonly runId: string; readonly commit: string; readonly model: string },
+  now: Readonly<Record<'runId' | 'commit' | 'model' | 'address', string>>,
   key: string,
 ): void {
   const file = join(dir, 'manifest.json');
   if (existsSync(file)) {
     const was = JSON.parse(readFileSync(file, 'utf8')) as typeof now;
-    if (was.commit !== now.commit || was.model !== now.model) {
-      throw new Error(`run id ${now.runId} was started on another commit or model: use a new one`);
+    const other = (['commit', 'model', 'address'] as const).find((k) => was[k] !== now[k]);
+    if (other !== undefined) {
+      throw new Error(
+        `run id ${now.runId} was started on another ${other}: use a new one, which has a cap of its own`,
+      );
     }
     return;
   }
@@ -268,6 +274,7 @@ export function liveReport(
   drill: LiveDrill,
   units: readonly Unit[],
   lines: readonly Line[],
+  address: string,
 ): { readonly text: string; readonly verdict: Verdict } {
   const setups = lines.filter((l) => l.kind === 'setup');
   const lost = lines.filter((l) => l.kind === 'unrecordable');
@@ -282,22 +289,45 @@ export function liveReport(
     violations: lost.map((l) => `${l.key}: ${l.error}`),
   };
   const cancels = ofKind(records, 'cancel');
+  const plans = units.flatMap((u) => (u.cancels === undefined ? [] : [u.cancels]));
+  const calls = [...setups, ...records].flatMap((r) => r.calls);
+  const hostOf = (a: string) => a.split('/')[0];
+  const asked: Check = check(
+    'every_request_went_to_the_address',
+    'model requests',
+    calls.map((c) => ({
+      where: c.unit,
+      broke: hostOf(c.address) === hostOf(address) ? null : `went to ${c.address}`,
+    })),
+  );
   const checks =
     drill === 'adapter'
-      ? [whole, ...adapterChecks(setups, records)]
-      : [whole, ...cancelChecks(cancels), cardCheck(setups), ruleCheck([...setups, ...records])];
+      ? [whole, asked, ...adapterChecks(setups, records)]
+      : [
+          whole,
+          asked,
+          ...cancelChecks(cancels, plans),
+          cardCheck(setups),
+          ruleCheck([...setups, ...records]),
+        ];
   const verdict = gateOf(checks);
-  const title =
-    drill === 'adapter'
-      ? 'The native adapter, live clauses'
-      : 'Gate 3, cancelling a run during a model step';
+  const name =
+    drill === 'adapter' ? 'The native adapter' : 'Gate 3, cancelling a run during a model step';
+  // From where the requests went, not from what was asked for.
+  const went = [...new Set(calls.map((c) => c.address))];
+  const scripted = [address, ...went].some(isLoopback);
+  const title = scripted
+    ? `NOT LIVE, a server on this machine (${address}) answered. ${name}`
+    : `${name}, live clauses, asked at ${address}`;
+  const models = [...new Set(calls.flatMap((c) => (c.replyModel === null ? [] : [c.replyModel])))];
   return {
     verdict,
     text: [
       `${title}: ${verdictText(verdict)}`,
       ...checkLines(checks),
       'Notes',
-      ...(drill === 'adapter' ? adapterNotes(records) : cancelNotes(cancels)),
+      `  requests went to ${went.join(', ') || 'no address'}; the replies name the model ${models.join(', ') || 'nowhere'}`,
+      ...(drill === 'adapter' ? adapterNotes(records) : cancelNotes(cancels, plans)),
     ].join('\n'),
   };
 }

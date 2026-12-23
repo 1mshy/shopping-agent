@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { MESSAGES_BASE_URL } from '../../apps/server/src/llm/index.ts';
+import { EndpointKey } from '../../packages/llm/src/index.ts';
 import { commitOf } from '../search/lib/commit.ts';
 import { keyFrom } from '../search/lib/secret.ts';
 import { refusalChecks } from './lib/adapter-checks.ts';
@@ -65,7 +66,7 @@ const runIdFor = (drill: string): string =>
   `${drill}-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').toLowerCase()}`;
 
 async function corpus(options: Options): Promise<number> {
-  const { print } = await readCorpus();
+  const { print, statuses } = await readCorpus();
   if (options.writeBaseline) {
     if (options.ruling === undefined) throw new UsageError('--write-baseline needs --ruling');
     const commit = commitOf();
@@ -90,10 +91,10 @@ async function corpus(options: Options): Promise<number> {
   const startedAt = new Date().toISOString();
   const runId = options.run ?? runIdFor('corpus');
   const dir = openRun(runId);
-  const report = compareCorpus(baseline, print, readResults(corpusResults()));
+  const report = compareCorpus(baseline, print, readResults(corpusResults()), statuses);
   const verdict = gateOf(report.checks);
   const text = corpusText(report);
-  writeRun(
+  const written = writeRun(
     dir,
     {
       drill: 'corpus',
@@ -107,7 +108,7 @@ async function corpus(options: Options): Promise<number> {
     [report],
     text,
   );
-  console.info(`${text}\nrecord: ${dir}`);
+  console.info(`${written}\nrecord: ${dir}`);
   return verdict === 'pass' ? 0 : 1;
 }
 
@@ -132,7 +133,7 @@ async function outage(options: Options): Promise<number> {
   const report = judgeOutage(records);
   const verdict = outageVerdict(report);
   const text = outageText(records, report);
-  writeRun(
+  const written = writeRun(
     dir,
     {
       drill: 'outage',
@@ -148,7 +149,7 @@ async function outage(options: Options): Promise<number> {
     records,
     text,
   );
-  console.info(`${text}\nrecord: ${dir}`);
+  console.info(`${written}\nrecord: ${dir}`);
   return verdict === 'pass' ? 0 : 1;
 }
 
@@ -163,7 +164,7 @@ async function refusal(options: Options): Promise<number> {
     `The refusal clause, on a SCRIPTED server (no provider was asked): ${verdictText(verdict)}`,
     ...checkLines(checks),
   ].join('\n');
-  writeRun(
+  const written = writeRun(
     dir,
     {
       drill: 'refusal',
@@ -178,18 +179,19 @@ async function refusal(options: Options): Promise<number> {
     shots,
     text,
   );
-  console.info(`${text}\nrecord: ${dir}`);
+  console.info(`${written}\nrecord: ${dir}`);
   return verdict === 'pass' ? 0 : 1;
 }
 
 /** The two drills that cost money. Everything that may refuse one is asked before it is started. */
 async function live(drill: 'adapter' | 'cancel', options: Options): Promise<number> {
-  const commit = commitOf();
-  const key = keyFrom(process.env);
+  // First: a dry run reads nothing of the environment.
   if (options.dryRun) {
     console.info(dryRunText(drill, OUT_DIR, options.run ?? null));
     return 0;
   }
+  const commit = commitOf();
+  const key = keyFrom(process.env);
   const { run, model } = options;
   const problem = liveProblem({ run, model, key, commit, ci: process.env.CI });
   if (problem !== null || run === undefined || model === undefined || key === null) {
@@ -200,6 +202,7 @@ async function live(drill: 'adapter' | 'cancel', options: Options): Promise<numb
     console.info('stopping after what is running');
     stop = true;
   });
+  const clean = (words: string) => new EndpointKey(key).scrub(words);
   const { text, dir, verdict } = await runLive({
     drill,
     outDir: OUT_DIR,
@@ -211,6 +214,11 @@ async function live(drill: 'adapter' | 'cancel', options: Options): Promise<numb
     prices: null,
     say: (line) => console.info(line),
     stop: () => stop,
+  }).catch((error: unknown) => {
+    // Whatever threw, its words may hold what was sent.
+    throw new UsageError(
+      clean(error instanceof Error ? `${error.name}: ${error.message}` : 'unknown error'),
+    );
   });
   console.info(`${text}\nrecord: ${dir}`);
   return verdict === 'pass' ? 0 : 1;

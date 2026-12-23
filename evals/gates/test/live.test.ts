@@ -7,11 +7,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   adapterChecks,
   adapterNotes,
+  neverSent,
   type RefusalShot,
   refusalChecks,
 } from '../lib/adapter-checks.ts';
-import { cancelChecks, landingOf } from '../lib/cancel-checks.ts';
-import { type Check, gateOf, verdictOf } from '../lib/checks.ts';
+import { cancelChecks, cancelNotes, fateOf, leastOf } from '../lib/cancel-checks.ts';
+import { type Check, checkLines, gateOf, verdictOf } from '../lib/checks.ts';
 import {
   CARD_PRICES,
   type CancelUnit,
@@ -21,10 +22,11 @@ import {
   type TruncationUnit,
   type UnitRecord,
 } from '../lib/live.ts';
-import { dryRunText, liveProblem, runLive, UNITS, type Unit } from '../lib/live-run.ts';
+import { dryRunText, liveProblem, liveReport, runLive, UNITS, type Unit } from '../lib/live-run.ts';
 import { MODEL, SCRIPTED_KEY } from '../lib/model-server.ts';
 import { runRefusals } from '../lib/refusal.ts';
-import { scripted } from './scripted.ts';
+import { addressOf, asksOf, isLoopback } from '../lib/tap.ts';
+import { scripted, soundModel } from './scripted.ts';
 
 const out = mkdtempSync(join(tmpdir(), 'dasher-gates-test-'));
 let server: Awaited<ReturnType<typeof scripted>>;
@@ -41,6 +43,7 @@ const ADAPTER: Unit[] = [
   { key: 'chat#1', calls: 3, nanos: 1, run: (s) => s.chat('chat#1', ['Hello', 'And', 'So']) },
 ];
 const CANCEL: Unit[] = UNITS.cancel.filter((u) => u.key.endsWith('#1'));
+const PLANNED = CANCEL.flatMap((u) => (u.cancels === undefined ? [] : [u.cancels]));
 const live = (drill: 'adapter' | 'cancel', units: readonly Unit[], more: object = {}) =>
   runLive({
     drill,
@@ -201,7 +204,17 @@ describe('the adapter drill', () => {
               p.attempts[0].costNanos -= 18_000;
             }
         }),
-      ['a_later_chat_turn_reads_the_cache'],
+      ['later_chat_turns_read_the_cache'],
+    ],
+    [
+      'a prefix that is cached on every other turn',
+      () =>
+        broken(chat, (s) => {
+          loose(s).calls[1].usage.cacheRead = 0;
+          loose(s).steps[1].costNanos -= 18_000;
+          loose(s).steps[1].attempts[0].costNanos -= 18_000;
+        }),
+      ['later_chat_turns_read_the_cache'],
     ],
     [
       'a truncation asked again',
@@ -333,6 +346,21 @@ describe('the adapter drill', () => {
     expect(names(adapter(late))).toEqual([]);
   });
 
+  it("knows the forbidden words without the product's own list", () => {
+    const body = { messages: [{ role: 'user' }], thinking: { type: 'adaptive' } };
+    expect(neverSent(body)).toEqual([]);
+    for (const more of [
+      { temperature: 0 },
+      { top_p: 1 },
+      { top_k: 5 },
+      { messages: [{ role: 'user' }, { role: 'assistant' }] },
+      { thinking: { type: 'enabled' } },
+      { thinking: { type: 'adaptive', budget_tokens: 9 } },
+    ]) {
+      expect(neverSent({ ...body, ...more })).toHaveLength(1);
+    }
+  });
+
   it('fails when an endpoint was saved at another price, or at none', () => {
     const at = (prices: unknown) =>
       names(
@@ -365,7 +393,7 @@ describe('the adapter drill', () => {
     const once = broken(chat, (s) => {
       s.messages = s.messages.slice(0, 1);
     });
-    expect(names(adapter(once), 'not_measured')).toContain('a_later_chat_turn_reads_the_cache');
+    expect(names(adapter(once), 'not_measured')).toContain('later_chat_turns_read_the_cache');
   });
 });
 
@@ -378,10 +406,10 @@ describe('the cancel drill', () => {
   const cell = 'no_model_call_after_a_cancel_';
 
   it('passes on sound records, a trial in every cell', () => {
-    expect(cancels.map((c) => landingOf(c))).toEqual(
-      cancels.map((c) => ({ counted: true, when: c.plan.when })),
+    expect(cancels.map((c) => fateOf(c))).toEqual(
+      cancels.map((c) => ({ fate: 'counted', when: c.plan.when })),
     );
-    expect(gateOf(cancelChecks(cancels))).toBe('pass');
+    expect(gateOf(cancelChecks(cancels, PLANNED))).toBe('pass');
   });
 
   const JUDGE = 'cancel-judge-mid_stream';
@@ -483,31 +511,151 @@ describe('the cancel drill', () => {
   ];
   it.each(cases)('fails on %s, and on nothing else', (_what, key, change, expected) => {
     const units = cancels.map((c) => (c === at(key) ? broken(c, change) : c));
-    expect(names(cancelChecks(units))).toEqual(expected);
+    expect(names(cancelChecks(units, PLANNED))).toEqual(expected);
   });
 
-  it('does not count a cancel that missed its step, whatever else it shows', () => {
-    const missed = [
-      broken(at(JUDGE), (u) => {
-        loose(u).steps.at(-1).attempts.at(-1).ended = 'end_turn';
-      }),
-      broken(at(JUDGE), (u) => {
-        loose(u).cancel = null;
-      }),
-    ];
-    for (const unit of missed) {
-      expect(landingOf(unit).counted).toBe(false);
-      const units = cancels.map((c) => (c === at(JUDGE) ? unit : c));
-      expect(names(cancelChecks(units), 'not_measured')).toEqual([`${cell}judge_mid_stream`]);
-      expect(gateOf(cancelChecks(units))).toBe('not_measured');
-    }
+  /**
+   * Every case of the rule, its result worked out by hand from the ruling before the checks were
+   * written: what the cancel did, how the step's last attempt ended, how many requests came after.
+   */
+  type Cancelled = 'before_headers' | 'mid_stream' | 'after_the_step' | 'not_acted_on';
+  type Last = 'aborted' | 'completed' | 'failed';
+  const QUIET: Record<Cancelled, Record<Last, string>> = {
+    before_headers: { aborted: 'counted', completed: 'FAIL', failed: 'failed_by_itself' },
+    mid_stream: { aborted: 'counted', completed: 'FAIL', failed: 'failed_by_itself' },
+    after_the_step: { aborted: 'missed', completed: 'missed', failed: 'missed' },
+    // An abort is the act, so the first is the record of a cancel that landed.
+    not_acted_on: { aborted: 'counted', completed: 'FAIL', failed: 'FAIL' },
+  };
+  const every = (['interpret', 'judge', 'chat'] as const).flatMap((step) =>
+    (Object.keys(QUIET) as Cancelled[]).flatMap((how) =>
+      (['aborted', 'completed', 'failed'] as const).flatMap((last) =>
+        [0, 1, 2].map((later) => ({
+          step,
+          how,
+          last,
+          later,
+          expected: later > 0 ? 'FAIL' : QUIET[how][last],
+        })),
+      ),
+    ),
+  );
+  it.each(every)('$step, $how, last attempt $last, $later requests after: $expected', (c) => {
+    const { step, how, last, later, expected } = c;
+    const from = at(`cancel-${step}-${how === 'before_headers' ? how : 'mid_stream'}`);
+    const unit = broken(from, (u) => {
+      const w = loose(u);
+      const mine = w.steps.at(-1);
+      if (last !== 'aborted') {
+        const ended = last === 'completed' ? 'end_turn' : 'overloaded';
+        Object.assign(mine.attempts.at(-1), { ended, replied: last === 'completed' });
+      }
+      if (how === 'after_the_step') {
+        mine.endedAt = new Date(Date.parse(w.cancel.at) - 1).toISOString();
+        w.cancel.stepReply = last === 'completed' ? 'whole' : 'failed';
+      }
+      if (how === 'not_acted_on' && last !== 'aborted') {
+        // What the product writes of a step no cancel cut.
+        const lost = last === 'failed' ? [{ step, ended: 'failed' }] : [];
+        if (w.search === null) w.runStatus = last;
+        else w.search.modelSteps = lost;
+      }
+      for (let i = 0; i < later; i += 1) w.calls.push(clone(w.calls[0]));
+    });
+    const is = fateOf(unit);
+    const when = is.fate === 'counted' ? is.when : unit.plan.when;
+    const cellOf = cancelChecks([unit], [unit.plan]).find(
+      (x) => x.name === `${cell}${step}_${when}`,
+    );
+    if (cellOf === undefined) throw new Error('no cell');
+    expect(cellOf.violations.length > 0 ? 'FAIL' : is.fate).toBe(expected);
+    // And only a counted trial makes a cell pass.
+    expect(verdictOf(cellOf) === 'pass').toBe(expected === 'counted');
   });
+
+  it('is not measured with too few counted trials in a cell, and prints counted against planned', () => {
+    expect([1, 2, 3, 5].map(leastOf)).toEqual([1, 2, 2, 4]);
+    const none = broken(at(JUDGE), (u) => {
+      u.cancel = null;
+    });
+    const plans = (n: number) => Array.from({ length: n }, () => none.plan);
+    const cellOf = (counted: number, planned: number) => {
+      const units = [
+        ...Array.from({ length: counted }, () => at(JUDGE)),
+        ...Array.from({ length: planned - counted }, () => none),
+      ];
+      const c = cancelChecks(units, plans(planned)).find(
+        (x) => x.name === `${cell}judge_mid_stream`,
+      );
+      return c === undefined ? '' : checkLines([c]).join();
+    };
+    expect(cellOf(4, 5)).toContain(
+      'pass (n = 4 of 5 planned trials landed in the step, at least 4',
+    );
+    expect(cellOf(3, 5)).toContain('not measured (n = 3 of 5');
+    // A trial that was never run is planned all the same.
+    expect(names(cancelChecks(cancels, [...PLANNED, ...plans(2)]), 'not_measured')).toEqual([
+      `${cell}judge_mid_stream`,
+    ]);
+    expect(cancelNotes([none], plans(1)).join()).toContain('0 of 1 planned trials landed');
+  });
+
+  it('fails on a cancelled step the record does not hold', () => {
+    const lost = broken(at(JUDGE), (u) => {
+      u.steps = [];
+    });
+    expect(fateOf(lost).fate).toBe('ignored');
+  });
+
+  it('fails when the product answers ok to a cancel and goes on, for some trials or for all', async () => {
+    // The reviewer's C3 and C4, through the real search service and its route.
+    const two = UNITS.cancel.filter((u) => /interpret-.*#[12]$|#1$/.test(u.key));
+    const some = await live('cancel', two, {
+      runId: 'deaf-some',
+      deafTo: (trial: string) => /interpret-.*#2$/.test(trial),
+    });
+    expect(some.verdict, some.text).toBe('fail');
+    const all = await live('cancel', CANCEL, { runId: 'deaf-all', deafTo: () => true });
+    expect(all.verdict, all.text).toBe('fail');
+    // Not one of them is called a miss.
+    expect(all.text).not.toContain('missed:');
+    expect(some.text).toContain('NOT ACTED ON: cancel-interpret-mid_stream#2');
+  }, 120_000);
+
+  it('misses a step that ended first, and does not blame a cancel for a failure of its own', async () => {
+    const plan = { step: 'interpret', when: 'before_headers' } as const;
+    const trial = (key: string, waitMs: number): Unit => ({
+      key,
+      calls: 1,
+      nanos: 1,
+      cancels: plan,
+      run: (s) => s.cancel(key, plan, waitMs),
+    });
+    const late = await live('cancel', [trial('late#1', 400)], { runId: 'late' });
+    expect(late.text).toContain('missed: late#1: the step had ended before the cancel was sent');
+    expect(late.verdict).toBe('not_measured');
+    // Answered 529 at once, and cancelled in the wait before the retry.
+    const sound = soundModel();
+    const busy = await scripted((body) =>
+      asksOf(body) === 'interpret' ? { text: '', status: 529 } : sound(body),
+    );
+    try {
+      const own = await live('cancel', [trial('own#1', 300)], { runId: 'own', ...busy.endpoint });
+      expect(own.text).toContain('not counted: own#1: the attempt had failed by itself');
+      expect(own.verdict).toBe('not_measured');
+      const deaf = { runId: 'own-deaf', ...busy.endpoint, deafTo: () => true };
+      const ignored = await live('cancel', [trial('own#1', 300)], deaf);
+      expect(ignored.verdict, ignored.text).toBe('fail');
+    } finally {
+      await busy.server.close();
+    }
+  }, 120_000);
 
   it('puts a trial where it landed, not where it was planned', () => {
     const early = broken(at('cancel-judge-before_headers'), (u) => {
       loose(u).cancel.headersHadCome = true;
     });
-    expect(landingOf(early)).toEqual({ counted: true, when: 'mid_stream' });
+    expect(fateOf(early)).toEqual({ fate: 'counted', when: 'mid_stream' });
   });
 });
 
@@ -610,6 +758,48 @@ describe('a live run', () => {
     expect(again.text).toContain('every_planned_unit_is_recorded: pass (n = 3 of 3 units)');
     expect(server.server.requests.length).toBe(asked);
     await expect(live('adapter', ADAPTER, { commit: 'c2' })).rejects.toThrow('another commit');
+    const elsewhere = { baseUrl: 'https://provider.example/v1' };
+    await expect(live('adapter', ADAPTER, elsewhere)).rejects.toThrow('another address');
+    expect(server.server.requests.length).toBe(asked);
+  });
+
+  it('says which server answered, and never calls one on this machine live', () => {
+    const { host } = new URL(server.endpoint.baseUrl);
+    const manifest = JSON.parse(readFileSync(join(out, 'one/manifest.json'), 'utf8'));
+    expect(manifest.address).toBe(`${host}/v1`);
+    for (const drill of ['adapter', 'cancel']) {
+      const text = readFileSync(join(out, `one/${drill}-report.txt`), 'utf8');
+      expect(text).toMatch(/^NOT LIVE, a server on this machine/);
+      expect(text).toContain(`requests went to ${host}/v1/messages`);
+      expect(text).toContain(`the replies name the model ${MODEL}`);
+      expect(text).not.toContain('live clauses');
+      for (const line of read<{ address: string }>(`one/${drill}.jsonl`)) {
+        expect(line.address).toBe(`${host}/v1`);
+      }
+    }
+    const far = 'provider.example/v1';
+    const sent = <T extends SetupRecord | UnitRecord>(r: T): T =>
+      broken(r, (x) => {
+        for (const c of loose(x).calls) c.address = `${far}/messages`;
+      });
+    const lines = [setup, search, truncation, chat].map(sent);
+    expect(liveReport('adapter', ADAPTER, lines, far).text).toMatch(
+      /^The native adapter, live clauses, asked at provider\.example\/v1: /,
+    );
+    // Said to be the provider, and answered here.
+    const mixed = liveReport('adapter', ADAPTER, [setup, ...lines.slice(1)], far);
+    expect(mixed.text).toMatch(/^NOT LIVE/);
+    expect(mixed.text).toContain('every_request_went_to_the_address: FAIL');
+    expect(mixed.verdict).toBe('fail');
+  });
+
+  it('writes an address without what may be secret in it', () => {
+    expect(addressOf('https://me:pass@api.example:8443/v1/?token=x#y')).toBe('api.example:8443/v1');
+    const here = ['127.0.0.1:80/v1', 'localhost/v1', '[::1]:9/v1', '127.9.9.9'];
+    expect(here.map(isLoopback)).toEqual([true, true, true, true]);
+    expect(['api.example/v1', '127.0.0.1.example/v1', 'localhost.example'].some(isLoopback)).toBe(
+      false,
+    );
   });
 
   it('goes on after a stop and a half-written line, and is not measured until it is whole', async () => {

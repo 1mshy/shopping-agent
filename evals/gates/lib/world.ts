@@ -351,6 +351,7 @@ export async function openWorld(options: WorldOptions) {
           channel: types.get(d.channelId) ?? '?',
           state: d.state,
           attempts: d.attempts,
+          acceptedAt: d.acceptedAt,
         }));
     },
     listingUrls,

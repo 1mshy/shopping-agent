@@ -36,6 +36,12 @@ export interface ArmPlan {
   readonly recoverySlots: number;
   /** Searches two minutes before an outage slot (1 is the first after the server went down). */
   readonly searches: readonly { readonly beforeSlot: number; readonly count: number }[];
+  /**
+   * The first slot at which the health job can call the endpoints down: 1 when searches have opened
+   * their breakers before it, else 2, since one run that cannot reach them is not evidence yet
+   * (llm/health.ts). Null where nothing goes down.
+   */
+  readonly noticeAtSlot: number | null;
 }
 
 /** The gate's plan. Four searches: the third failed call opens a breaker, the fourth meets it. */
@@ -46,6 +52,7 @@ export const PLANS: Readonly<Record<ArmName, ArmPlan>> = {
     slots: 8,
     recoverySlots: 2,
     searches: [{ beforeSlot: 5, count: 1 }],
+    noticeAtSlot: null,
   },
   /** The health job finds the outage by itself, twice unreachable, before anyone searches. */
   refused: {
@@ -54,6 +61,7 @@ export const PLANS: Readonly<Record<ArmName, ArmPlan>> = {
     slots: 8,
     recoverySlots: 2,
     searches: [{ beforeSlot: 5, count: 4 }],
+    noticeAtSlot: 2,
   },
   /** The searches open the breakers first, and the health job hears it from them. */
   refused_after_searches: {
@@ -62,6 +70,7 @@ export const PLANS: Readonly<Record<ArmName, ArmPlan>> = {
     slots: 8,
     recoverySlots: 2,
     searches: [{ beforeSlot: 1, count: 4 }],
+    noticeAtSlot: 1,
   },
   hang: {
     arm: 'hang',
@@ -69,6 +78,7 @@ export const PLANS: Readonly<Record<ArmName, ArmPlan>> = {
     slots: 8,
     recoverySlots: 2,
     searches: [{ beforeSlot: 5, count: 2 }],
+    noticeAtSlot: 2,
   },
   /** Beside the gate: a server that is reached and answers 503 (README.md). */
   error_503: {
@@ -80,6 +90,7 @@ export const PLANS: Readonly<Record<ArmName, ArmPlan>> = {
       { beforeSlot: 1, count: 4 },
       { beforeSlot: 5, count: 4 },
     ],
+    noticeAtSlot: 1,
   },
 };
 
@@ -119,6 +130,7 @@ export interface ArmRecord {
   readonly alerts: readonly {
     readonly kind: string;
     readonly url: string;
+    readonly at: string;
     readonly phase: Phase;
   }[];
   readonly deliveries: readonly {
@@ -126,6 +138,8 @@ export interface ArmRecord {
     readonly channel: string;
     readonly state: string;
     readonly attempts: number;
+    /** When the channel took it; null while it has not. */
+    readonly acceptedAt: string | null;
   }[];
   readonly channels: readonly string[];
   readonly jobRuns: number;
@@ -294,6 +308,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
         .map((e) => ({
           kind: e.kind,
           url: urls.get(e.listingId ?? -1) ?? '?',
+          at: e.createdAt,
           phase: phaseOf(e.createdAt),
         })),
       deliveries: world.deliveries().map((d) => ({
@@ -301,6 +316,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
         channel: d.channel,
         state: d.state,
         attempts: d.attempts,
+        acceptedAt: d.acceptedAt,
       })),
       channels: world.channels(),
       jobRuns: jobRuns.length,

@@ -7,6 +7,7 @@ import { createConversationRoutes } from '../../../apps/server/src/chat/conversa
 import { createChatRuns } from '../../../apps/server/src/chat/run.ts';
 import { createChatStore } from '../../../apps/server/src/chat/store.ts';
 import { createSqliteRunStore } from '../../../apps/server/src/runs/index.ts';
+import { createSearchRoutes } from '../../../apps/server/src/search/routes.ts';
 import {
   recordRun,
   renderPrompt,
@@ -25,7 +26,7 @@ import { CARD, type Ledger } from './ledger.ts';
 import { ASKED } from './model-server.ts';
 import { EXACT_URL, UNDECIDED_URL } from './outage.ts';
 import { createShops, startEngine } from './shops.ts';
-import { createTap, type Fetch, type Moment, type Tap, type WireCall } from './tap.ts';
+import { addressOf, createTap, type Fetch, type Moment, type Tap, type WireCall } from './tap.ts';
 import { type DrillRole, openWorld, type SearchShot, type World } from './world.ts';
 
 const ROLES: readonly DrillRole[] = ['planner', 'judge', 'chat'];
@@ -57,6 +58,7 @@ export interface StepShot {
   readonly role: string | null;
   readonly runType: string;
   readonly startedAt: string;
+  readonly endedAt: string;
   readonly finishReasons: readonly string[];
   /** The step's own columns. */
   readonly costNanos: number | null;
@@ -67,6 +69,8 @@ export interface StepShot {
 interface Base {
   readonly key: string;
   readonly at: string;
+  /** The endpoint asked, host and path (tap.ts `addressOf`). */
+  readonly address: string;
   readonly calls: readonly WireCall[];
   readonly steps: readonly StepShot[];
   /** Failures in a row each endpoint's breaker holds at the end. */
@@ -106,6 +110,8 @@ export interface CancelUnit extends Base {
     /** Requests that had left; every later one is a request after the cancel. */
     readonly callsBefore: number;
     readonly headersHadCome: boolean;
+    /** How far the step's latest request was as the cancel was sent. */
+    readonly stepReply: WireCall['ended'];
     readonly answered: unknown;
     /** From the cancel to the run's end. */
     readonly endedAfterMs: number;
@@ -123,6 +129,7 @@ export interface SetupRecord {
   readonly kind: 'setup';
   readonly key: string;
   readonly at: string;
+  readonly address: string;
   readonly model: string;
   readonly prices: readonly { readonly role: string; readonly prices: EndpointPrices | null }[];
   readonly calls: readonly WireCall[];
@@ -138,6 +145,8 @@ export interface SessionOptions {
   readonly prices: EndpointPrices | null;
   /** How long after a cancelled run's end its record is read again. */
   readonly settleMs?: number;
+  /** For the tests: the trials whose cancel the product answers with ok and does nothing about. */
+  readonly deafTo?: (trial: string) => boolean;
 }
 
 export type Session = Awaited<ReturnType<typeof openSession>>;
@@ -147,6 +156,7 @@ export async function openSession(options: SessionOptions) {
   const { ledger } = options;
   const key = new EndpointKey(options.keyText);
   const clean = (text: string) => key.scrub(text);
+  const address = clean(addressOf(options.baseUrl));
   const tap = createTap({
     ledger,
     clean,
@@ -187,6 +197,7 @@ export async function openSession(options: SessionOptions) {
     kind: 'setup',
     key: 'setup',
     at: new Date().toISOString(),
+    address,
     model: options.model,
     prices: ROLES.map((role) => ({ role, prices: template.served(role)?.prices ?? null })),
     calls: [...tap.calls],
@@ -208,6 +219,7 @@ export async function openSession(options: SessionOptions) {
         ...made,
         key: name,
         at,
+        address,
         calls: sent(),
         steps: stepsOf(world),
         breakerFailures: Object.fromEntries(
@@ -324,7 +336,13 @@ export async function openSession(options: SessionOptions) {
 
     cancel: (name: string, plan: CancelPlan, beforeHeadersMs = 100): Promise<CancelUnit> =>
       unit(name, async (world, sent) => {
-        const talk = plan.step === 'chat' ? await openTalk(world) : null;
+        const deaf = options.deafTo?.(name) === true;
+        const talk = plan.step === 'chat' ? await openTalk(world, deaf) : null;
+        const { db, now, runtime } = world;
+        const ignoring = { cancel: () => ({ ok: true, status: 'running' }) as const };
+        const routes = deaf
+          ? createSearchRoutes({ db, search: { ...runtime.search, ...ignoring }, now })
+          : world.routes;
         let searchRunId = 0;
         let since = 0;
         const stop = async (call: WireCall) => {
@@ -333,10 +351,11 @@ export async function openSession(options: SessionOptions) {
             at: new Date().toISOString(),
             callsBefore: sent().length,
             headersHadCome: call.headersAt !== null,
+            stepReply: sent().findLast((c) => c.asks === plan.step)?.ended ?? call.ended,
           };
           const response =
             talk === null
-              ? await world.routes.request(`/search/${searchRunId}/cancel`, { method: 'POST' })
+              ? await routes.request(`/search/${searchRunId}/cancel`, { method: 'POST' })
               : await talk.cancel();
           return { ...before, answered: (await response.json()) as unknown };
         };
@@ -386,7 +405,7 @@ export async function openSession(options: SessionOptions) {
 }
 
 /** The chat as index.ts composes it, over its routes. */
-async function openTalk(world: World) {
+async function openTalk(world: World, deaf = false) {
   const { db, now, runtime, watches, market } = world;
   const chat = createChatStore({ db, now });
   const runStore = createSqliteRunStore({ db, now });
@@ -401,7 +420,8 @@ async function openTalk(world: World) {
     market,
     endpointFor: () => world.served('chat'),
   });
-  const routes = createConversationRoutes({ db, chat, runs, search, watches });
+  const heard = deaf ? { ...runs, cancel: () => true } : runs;
+  const routes = createConversationRoutes({ db, chat, runs: heard, search, watches });
   const send = (path: string, body: object) =>
     routes.request(`/chat/conversations${path}`, {
       method: 'POST',
@@ -466,6 +486,7 @@ function stepsOf(world: World): StepShot[] {
       role: s.role,
       runType: runs.get(s.runId) ?? '?',
       startedAt: s.startedAt,
+      endedAt: s.endedAt,
       finishReasons: s.finishReasons ?? [],
       costNanos: s.costNanos,
       reasoningTokens: s.reasoningOutputTokens,
