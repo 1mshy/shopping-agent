@@ -146,7 +146,10 @@ describe('through a run and the read route', () => {
       rules.push(t.runRows().at(-1)?.detail ?? null);
     }
     expect(Object.values(said)).toEqual([
-      ...Array(4).fill(SENTENCES.figures),
+      SENTENCES.price_touched,
+      SENTENCES.price_touched,
+      SENTENCES.figures,
+      SENTENCES.price_touched,
       '最低价是<price>，来自<store>。',
       'ราคา<headline>ครับ',
     ]);
