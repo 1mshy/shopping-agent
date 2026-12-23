@@ -95,15 +95,46 @@ describe('a confirmed create_watch', () => {
     });
   });
 
-  it('confirmed twice, answers the watch already there', async () => {
+  it('confirmed twice, answers the watch already there, which holds that target', async () => {
     const proposal = creating(await chat.found(), CAD(90_000));
     const first = await chat.apply(proposal);
     const lookup = vi.spyOn(chat.watches, 'runLookup');
     const again = await chat.apply(proposal);
     expect(lookup).not.toHaveBeenCalled();
-    expect(again).toMatchObject({ ok: true, created: false, targetPriceStored: false });
+    expect(again).toMatchObject({ ok: true, created: false, targetPriceStored: true });
     expect(again.ok && first.ok && again.watch.id === first.watch.id).toBe(true);
     expect(chat.watchRows()).toHaveLength(1);
+  });
+
+  it('says the target is stored only when the watch already there holds that very target', async () => {
+    const id = await chat.found();
+    const stored = async (price: ReturnType<typeof CAD> | null) => {
+      const applied = await chat.apply(creating(id, price));
+      return applied.ok && [applied.created, applied.targetPriceStored];
+    };
+    expect(await stored(CAD(80_000))).toEqual([true, true]);
+    expect(await stored(CAD(80_000))).toEqual([false, true]);
+    expect(await stored(CAD(80_001))).toEqual([false, false]);
+    expect(await stored(null)).toEqual([false, null]);
+    const [row] = chat.watchRows();
+    // The same figure in another currency is another target; and none held is none stored.
+    chat.watches.update(A, row?.id as number, {
+      targetPrice: { amountMinor: 80_000, currency: 'USD' },
+    });
+    expect(await stored(CAD(80_000))).toEqual([false, false]);
+    chat.watches.update(A, row?.id as number, { targetPrice: null });
+    expect(await stored(CAD(80_000))).toEqual([false, false]);
+  });
+
+  it('says so of what it wrote, though the person changes the target during the lookup', async () => {
+    const id = await chat.found();
+    const { runLookup } = chat.watches;
+    vi.spyOn(chat.watches, 'runLookup').mockImplementation(async (watchId, signal) => {
+      chat.watches.update(A, watchId, { targetPrice: CAD(70_000) });
+      return runLookup(watchId, signal);
+    });
+    const applied = await chat.apply(creating(id, CAD(80_000)));
+    expect(applied).toMatchObject({ created: true, targetPriceStored: true });
   });
 
   it('refuses once a watch at that address does not track the listing', async () => {

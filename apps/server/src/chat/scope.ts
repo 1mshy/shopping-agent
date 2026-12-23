@@ -57,5 +57,5 @@ export interface ChatServices extends Shared {
 
 /** What applying a confirmed proposal calls (apply.ts): the functions the UI's routes call. */
 export interface ApplyServices extends Shared {
-  readonly watches: ChatWatches & Pick<WatchService, 'create' | 'runLookup' | 'update'>;
+  readonly watches: ChatWatches & Pick<WatchService, 'create' | 'market' | 'runLookup' | 'update'>;
 }
