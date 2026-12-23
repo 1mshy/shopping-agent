@@ -2,6 +2,7 @@
 // result again, short, built by code from the run's record, with no price and no time in it.
 import { schema } from '@agentic-dasher/db';
 import type { Message, UserMessage } from '@agentic-dasher/llm';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CARRIED_MAX_BYTES,
@@ -51,6 +52,8 @@ const carried = (request: number) => {
     const result = messages[i + 1];
     if (result?.role !== 'tool_result') throw new Error('a carried call with no result');
     expect([result.callId, result.name, result.isError]).toEqual([call.id, call.name, false]);
+    // Some servers refuse a call whose argument text is empty, as the model may have sent it.
+    expect(call.rawArguments).toBe(JSON.stringify(call.arguments));
     return [{ name: call.name, args: call.arguments, result: JSON.parse(result.content) }];
   });
 };
@@ -413,6 +416,47 @@ describe('what is left out goes whole: an answer with its calls', () => {
     expect(kept[0]?.result).toMatchObject({ listings: [], left_out: 12 });
     expect(kept.slice(4).map((c) => c.result.listing_id)).toEqual(looks.map((_, i) => i + 1));
     expect(kept.slice(4).some((c) => 'title' in c.result)).toBe(false);
+  });
+
+  it('a watch list is carried with eight rows at most, and says how many there were', async () => {
+    for (let i = 0; i < 27; i++) t.watches.create(A, { input: urlOf(`shop-${i}`) });
+    await t.ask(id, 'what do I watch?', asks([['list_watches', {}]]), says('Those.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    const [first] = t.results(1);
+    // The tool itself had left two out.
+    expect([first.watches.length, first.left_out]).toEqual([25, 2]);
+    const kept = carried(2)[0]?.result;
+    const ids = (list: { watch_id: number }[]) => list.map((w) => w.watch_id);
+    expect(ids(kept.watches)).toEqual(ids(first.watches).slice(0, CARRIED_ROWS));
+    expect(kept.left_out).toBe(27 - CARRIED_ROWS);
+  });
+
+  it('counts the watches of a listing that its tool had left out', async () => {
+    const listing = await t.found();
+    await t.ask(id, 'that one?', asks([['get_listing', { listing_id: listing }]]), says('That.'));
+    const step = schema.runStep;
+    const row = t.db.orm.select().from(step).where(eq(step.toolName, 'get_listing')).get();
+    const payload = row?.payload as { content: string };
+    const content = JSON.stringify({ ...JSON.parse(payload.content), watches_left_out: 3 });
+    t.db.orm
+      .update(step)
+      .set({ payload: { ...payload, content } as never })
+      .where(eq(step.toolName, 'get_listing'))
+      .run();
+    await t.ask(id, 'and?', says('Ok.'));
+    expect(carried(2)[0]?.result).toMatchObject({ watches: [], watches_left_out: 3 });
+  });
+
+  it('one result alone is cut to 3 KiB, and says how many rows went', async () => {
+    const shops = Array.from({ length: 8 }, (_, i) => `shop-${i}`);
+    shelf('Acme Aurora', shops, `Acme Aurora ${'é'.repeat(190)}`);
+    await t.ask(id, 'Aurora', asks([search('Acme Aurora')]), says('Found.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    const kept = carried(2)[0]?.result;
+    expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThanOrEqual(CARRIED_RESULT_MAX_BYTES);
+    expect(kept.listings.length).toBeGreaterThan(0);
+    expect(kept.listings.length + kept.left_out).toBe(8);
+    expect(kept.left_out).toBeGreaterThan(0);
   });
 
   it('a search is carried with eight rows at most, in the order code ranked them', async () => {

@@ -88,6 +88,14 @@ describe('an answer that is sent back', () => {
       { reply: fakeReply('', { stop: { kind: 'refusal', category: null, explanation: null } }) },
     ],
     ['calls a tool', { reply: fakeReply([toolCall('f1', 'echo', '{"text":"x"}')]) }],
+    [
+      'calls a tool beside its words and says that it ended',
+      {
+        reply: fakeReply([{ type: 'text', text: 'good' }, toolCall('f1', 'echo', '{"text":"x"}')], {
+          stop: { kind: 'end_turn' },
+        }),
+      },
+    ],
     ['fails', { failure: wireFailure('bad_request', { status: 400 }) }],
   ] as const)('stands as it was written when the second one %s', async (_, step) => {
     const { fake, result, said } = await run([says('bad'), step, says('never sent')]);

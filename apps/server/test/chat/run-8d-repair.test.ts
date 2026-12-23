@@ -275,6 +275,20 @@ describe('the one repair', () => {
     expect(writings()).toEqual(['It is 9.', undefined]);
   });
 
+  it('is not made for what storing the reply takes out', async () => {
+    // Written so, the check of the raw text would see a brace that is no placeholder.
+    const text = 'I looked for {asked\0:1}.';
+    const view = await t.ask(
+      id,
+      'an Acme ZX100',
+      look('Acme ZX100'),
+      says(text),
+      says('never sent'),
+    );
+    expect(t.requests).toHaveLength(2);
+    expect(wordsOf(view)).toBe('I looked for <asked>.');
+  });
+
   it('leaves the first writing refused when the second call fails', async () => {
     const view = await t.ask(id, 'hm', says('It is 9.'), t.hangs);
     expect(wordsOf(view)).toBe(SENTENCES.figures);
