@@ -16,6 +16,7 @@ import {
   type UnitRecord,
 } from './live.ts';
 import type { WireCall } from './tap.ts';
+import { WRITTEN_NOTE, writtenLine } from './written.ts';
 
 const firstOf = (...broken: readonly (string | false | null)[]): string | null =>
   broken.find((b): b is string => typeof b === 'string') ?? null;
@@ -262,6 +263,10 @@ export function adapterNotes(units: readonly UnitRecord[]): string[] {
     );
     return [
       `  ${u.key}: ${own.length} of ${u.messages.length} replies are the model's own words, the others a fixed sentence`,
+      ...u.messages.flatMap((m, i) =>
+        m.written === undefined ? [] : [`    message ${i + 1}: ${writtenLine(m.written)}`],
+      ),
+      `    ${WRITTEN_NOTE}`,
       ...chatTurns(u).map(
         (t, i) =>
           `    call ${i + 1} (message ${t.message}): cache write ${t.cacheWrite}, cache read ${t.cacheRead}`,

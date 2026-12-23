@@ -4,6 +4,7 @@
 // it passes. The reply's words are not kept here. Each request is booked in the ledger before it
 // leaves. A drill can hear a request leave and its first bytes come back, which is what a cancel
 // trial is triggered by.
+import { BlockList, isIP, isIPv6 } from 'node:net';
 import { CARD, handCost, type Ledger, type WireUsage, worstCost } from './ledger.ts';
 
 export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -15,7 +16,7 @@ export interface WireCall {
   /** The unit of the drill it was sent in; `setup` is an endpoint's probe. */
   readonly unit: string;
   readonly asks: Asks;
-  /** Where it was sent: host and path. */
+  /** Where it was sent: host and path (`addressOf`). */
   readonly address: string;
   readonly body: unknown;
   readonly sentAt: string;
@@ -33,14 +34,52 @@ export interface WireCall {
   nanos: number;
 }
 
-/** An address without what may be secret in it: no credentials, no query, no fragment. */
+/** The paths of the Messages API and its base; any other may hold a token. */
+const KNOWN_PATHS = ['', '/v1', '/v1/messages'];
+/** An address without what may be secret in it: no credentials, query, fragment or unknown path. */
 export function addressOf(url: string | URL): string {
   const { host, pathname } = new URL(url);
-  return `${host}${pathname}`.replace(/\/+$/, '');
+  const path = pathname.replace(/\/+$/, '');
+  return KNOWN_PATHS.includes(path) ? `${host}${path}` : `${host} (path withheld)`;
 }
-/** Whether an address is this machine's own: no provider answers there. */
-export const isLoopback = (address: string): boolean =>
-  /^(?:localhost|127(?:\.[0-9]{1,3}){3}|0\.0\.0\.0|\[::1?\])(?::|\/|$)/i.test(address);
+/** The host, with its port, of what `addressOf` gives. */
+export const hostOf = (address: string): string => address.split(/[/ ]/)[0] ?? '';
+
+const listOf = (...ranges: readonly [string, number][]): BlockList => {
+  const list = new BlockList();
+  for (const [net, bits] of ranges) list.addSubnet(net, bits, isIPv6(net) ? 'ipv6' : 'ipv4');
+  return list;
+};
+const LOOPBACK = listOf(['127.0.0.0', 8], ['0.0.0.0', 8], ['::', 127]);
+const PRIVATE = listOf(
+  ['10.0.0.0', 8],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+  ['169.254.0.0', 16],
+  ['100.64.0.0', 10],
+  ['fc00::', 7],
+  ['fe80::', 10],
+);
+/**
+ * Where an address is, by its parsed host: no provider answers on this machine or a private network.
+ * A public name is not looked up, so one that this machine resolves to itself reads as public.
+ */
+export function networkOf(address: string): 'loopback' | 'private' | 'public' {
+  const name = new URL(`http://${hostOf(address)}`).hostname.replace(/^\[|\]$|\.$/g, '');
+  if (isIP(name) !== 0) {
+    // A list matches an IPv4 address written as IPv6 too.
+    const family = isIPv6(name) ? 'ipv6' : 'ipv4';
+    return LOOPBACK.check(name, family)
+      ? 'loopback'
+      : PRIVATE.check(name, family)
+        ? 'private'
+        : 'public';
+  }
+  if (/(?:^|\.)localhost$/.test(name)) return 'loopback';
+  return !name.includes('.') || /\.(?:local|internal|lan|home\.arpa)$/.test(name)
+    ? 'private'
+    : 'public';
+}
 
 export type Moment = 'left' | 'first_bytes';
 

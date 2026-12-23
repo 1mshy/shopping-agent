@@ -28,6 +28,7 @@ import { EXACT_URL, UNDECIDED_URL } from './outage.ts';
 import { createShops, startEngine } from './shops.ts';
 import { addressOf, createTap, type Fetch, type Moment, type Tap, type WireCall } from './tap.ts';
 import { type DrillRole, openWorld, type SearchShot, type World } from './world.ts';
+import { type ReadRun, readStoredRun, type Written, writtenOf } from './written.ts';
 
 const ROLES: readonly DrillRole[] = ['planner', 'judge', 'chat'];
 
@@ -94,6 +95,8 @@ export interface ChatUnit extends Base {
     /** The calls of `calls` sent while it was answered. */
     readonly firstCall: number;
     readonly callsEnd: number;
+    /** What the model wrote (written.ts); absent in a record made before it was kept. */
+    readonly written?: Written;
   }[];
 }
 /** Where a cancel is meant to land; what it did hit is read from the records. */
@@ -122,6 +125,8 @@ export interface CancelUnit extends Base {
   readonly search: SearchShot | null;
   readonly shopsRead: readonly string[];
   readonly reply: string | null;
+  /** Of a chat trial in which the model finished a reply, what it wrote; no check reads it. */
+  readonly written?: Written | null;
 }
 export type UnitRecord = SearchUnit | TruncationUnit | ChatUnit | CancelUnit;
 
@@ -147,6 +152,12 @@ export interface SessionOptions {
   readonly settleMs?: number;
   /** For the tests: the trials whose cancel the product answers with ok and does nothing about. */
   readonly deafTo?: (trial: string) => boolean;
+  /** For the tests: the trials whose model adapter is never told of the cancel. */
+  readonly untold?: (trial: string) => boolean;
+  /** For the tests: a search's deadline, in place of its 40 s. */
+  readonly searchDeadlineMs?: number;
+  /** For the tests: how a chat's stored run is read (written.ts). */
+  readonly readRun?: ReadRun;
 }
 
 export type Session = Awaited<ReturnType<typeof openSession>>;
@@ -167,19 +178,26 @@ export async function openSession(options: SessionOptions) {
     { url: UNDECIDED_URL, title: `Case for ${ASKED}` },
   ]);
   const settleMs = options.settleMs ?? 3_000;
+  const readRun = options.readRun ?? readStoredRun;
   const shops = () =>
     createShops({
       [EXACT_URL]: { title: ASKED, brand: 'Acme', mpn: 'ZX100', price: '250.00' },
       [UNDECIDED_URL]: { title: `Case for ${ASKED}`, brand: 'Acme', mpn: 'ZX100', price: '40.00' },
     });
   // The machine's own time: no offset.
-  const open = (from?: World) =>
+  const open = (from?: World, trial = '') =>
     openWorld({
       clock: createClock(0),
       shops: shops(),
       searxngUrl: engine.url,
       endpoint: { baseUrl: options.baseUrl, model: options.model, key: options.keyText },
       llm: { fetch: tap.fetch, prefill: options.prices === null },
+      broken: {
+        untold: options.untold?.(trial) === true,
+        ...(options.searchDeadlineMs === undefined
+          ? {}
+          : { searchDeadlineMs: options.searchDeadlineMs }),
+      },
       ...(from === undefined ? {} : { from }),
     });
   const template = await open();
@@ -208,7 +226,7 @@ export async function openSession(options: SessionOptions) {
     name: string,
     work: (world: World, sent: () => readonly WireCall[]) => Promise<T>,
   ): Promise<T & Base> {
-    const world = await open(template);
+    const world = await open(template, name);
     const from = tap.calls.length;
     const sent = () => tap.calls.slice(from);
     tap.unit = name;
@@ -326,6 +344,7 @@ export async function openSession(options: SessionOptions) {
               reply: await talk.lastReply(),
               firstCall,
               callsEnd: sent().length,
+              written: talk.written(readRun),
             });
           }
           return { kind: 'chat', messages };
@@ -382,6 +401,7 @@ export async function openSession(options: SessionOptions) {
           const landed = (await asked[0]) ?? null;
           await sleep(settleMs);
           const runs = world.db.orm.select().from(schema.run).all();
+          const written = talk?.written(readRun) ?? null;
           return {
             kind: 'cancel',
             plan,
@@ -391,6 +411,7 @@ export async function openSession(options: SessionOptions) {
             search,
             shopsRead: search === null ? [] : [...new Set(world.shopsAsked())],
             reply: talk === null ? null : await talk.lastReply(),
+            written: written?.noText === 'no_reply' ? null : written,
           };
         } finally {
           await talk?.close();
@@ -446,6 +467,9 @@ async function openTalk(world: World, deaf = false) {
       if (last?.author !== 'assistant') return null;
       return last.segments.map((s) => (s.kind === 'text' ? s.text : `<${s.kind}>`)).join('');
     },
+    /** What the model wrote for the last message. */
+    written: (read: ReadRun): Written =>
+      writtenOf(chat.messages(DEFAULT_PROFILE_ID, conversationId)?.at(-1), (id) => read(db, id)),
     async close(): Promise<void> {
       await runs.stop();
       runStore.close();
