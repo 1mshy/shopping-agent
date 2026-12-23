@@ -9,7 +9,7 @@
 // Nothing is carried of a call that was refused or failed, nor of a run whose payloads are gone: they
 // are trimmed 14 days after it (runs/trim.ts).
 import { type Database, schema } from '@agentic-dasher/db';
-import type { JsonObject, Message } from '@agentic-dasher/llm';
+import { type Message, type ToolCallPart, toolCall } from '@agentic-dasher/llm';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { StoredMessage } from './store.ts';
 
@@ -122,6 +122,15 @@ function parsed(text: unknown): Fields | null {
 }
 
 /**
+ * The call as the run read it: a call without arguments has no text at all from some models, which
+ * the seam reads as `{}`. What did not parse then is no call now.
+ */
+function again(id: string, name: string, raw: unknown): ToolCallPart | null {
+  const call = typeof raw === 'string' ? toolCall(id, name, raw) : null;
+  return call?.argumentsParsed ? { ...call, rawArguments: JSON.stringify(call.arguments) } : null;
+}
+
+/**
  * By the id of each answer among these messages, the calls its run made and what they gave, in the
  * order they were made. One that left nothing is absent.
  */
@@ -154,29 +163,24 @@ export function carriedBy(
     const made = steps.flatMap(({ name, payload, index, runId: of }) => {
       if (of !== runId || name === null || !isFields(payload) || payload.isError !== false)
         return [];
-      const [args, result] = [parsed(payload.arguments), parsed(payload.content)];
+      const call = again(`kept_${runId}_${index}`, name, payload.arguments);
+      const result = parsed(payload.content);
       const short = result && SHORT[name]?.(result, handles);
-      return args && short ? [{ name, callId: `kept_${runId}_${index}`, args, short }] : [];
+      return call && short ? [{ call, short }] : [];
     });
     if (made.length === 0) continue;
     const max = Math.min(CARRIED_RESULT_MAX_BYTES, ANSWER_RESULTS_MAX_BYTES / made.length);
     carried.set(
       id,
-      made.flatMap(({ name, callId, args, short }): Message[] => [
+      made.flatMap(({ call, short }): Message[] => [
+        { role: 'assistant', content: [call] },
         {
-          role: 'assistant',
-          content: [
-            {
-              type: 'tool_call',
-              id: callId,
-              name,
-              rawArguments: JSON.stringify(args),
-              argumentsParsed: true,
-              arguments: args as JsonObject,
-            },
-          ],
+          role: 'tool_result',
+          callId: call.id,
+          name: call.name,
+          content: fitted(short, max),
+          isError: false,
         },
-        { role: 'tool_result', callId, name, content: fitted(short, max), isError: false },
       ]),
     );
   }
