@@ -5,6 +5,7 @@
 //     [--dry-run]: the counts alone, nothing written
 //     the frozen rows, to sets/j1/rows.json with its sha256, and the label files beside them
 // The two sheets are written by label-sheet.ts from the candidates.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -23,6 +24,7 @@ const { values, positionals } = parseArgs({
     'dry-run': { type: 'boolean', default: false },
   },
 });
+const BIOME = join(import.meta.dirname, '..', '..', 'node_modules', '.bin', 'biome');
 const json = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8'));
 
 function counts(rows: readonly Row[]): string {
@@ -54,19 +56,23 @@ if (positionals[0] === 'candidates' && values.out !== undefined) {
   }
   const files = values.labels.map((f) => LabelFile.parse(json(f)));
   const frozen = freeze(Candidates.parse(json(values.from)), files);
-  const text = textOf(frozen);
   if (!dry) {
     mkdirSync(join(SET_DIR, 'labels'), { recursive: true });
     for (const f of files) {
       const file = join(SET_DIR, 'labels', `${f.labellerId}.json`);
       writeText(file, `${JSON.stringify(f, null, 1)}\n`);
     }
-    writeText(join(SET_DIR, 'rows.json'), text);
-    writeText(join(SET_DIR, 'rows.sha256'), `${sha256(text)}\n`);
+    const file = join(SET_DIR, 'rows.json');
+    writeText(file, textOf(frozen));
+    // In the repository's own format before the hash is taken, so that no later format changes the bytes.
+    execFileSync(BIOME, ['format', '--write', SET_DIR], { stdio: 'inherit' });
+    const sha = sha256(readFileSync(file, 'utf8'));
+    writeText(join(SET_DIR, 'rows.sha256'), `${sha}\n`);
+    console.info(`sha256 ${sha}`);
   }
   const decidable = frozen.rows.filter((r) => r.decidable);
   console.info(
-    `${counts(frozen.rows)}\nof them decidable:\n${counts(decidable)}\nstood of offered: ${JSON.stringify(frozen.thinned)}\nsha256 ${sha256(text)}${dry ? ' (nothing written)' : ''}`,
+    `${counts(frozen.rows)}\nof them decidable:\n${counts(decidable)}\nstood of offered: ${JSON.stringify(frozen.thinned)}${dry ? '\nnothing written' : ''}`,
   );
 } else {
   console.error(

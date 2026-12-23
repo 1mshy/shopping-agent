@@ -1,9 +1,17 @@
-import { existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { livePairs, shortField } from '../lib/candidates.ts';
 import { loadPlan, SET_DIR } from '../lib/files.ts';
-import { decide, intentOf, isOpened, isRulesOnlyExact, SHAPES, SIZES } from '../lib/rows.ts';
+import {
+  decide,
+  intentOf,
+  isOpened,
+  isRulesOnlyExact,
+  LabelFile,
+  SHAPES,
+  SIZES,
+} from '../lib/rows.ts';
 import { B, BUILT, CANDIDATES, DEV, LIVE } from './fixtures.ts';
 
 const count = <T>(items: readonly T[], key: (t: T) => string) => {
@@ -125,11 +133,31 @@ describe('set B', () => {
 });
 
 describe('the frozen rows', () => {
-  it.skipIf(!existsSync(join(SET_DIR, 'rows.json')))('are still opened, and of the sizes', () => {
-    const { frozen } = loadPlan();
-    const a = frozen.rows.filter((r) => r.set === 'A');
+  const { frozen } = loadPlan();
+  const a = frozen.rows.filter((r) => r.set === 'A');
+
+  it('are still opened, and of the sizes', () => {
     expect(a.filter((r) => !isOpened(decide(r.ask, r.listing)))).toEqual([]);
     expect(count(a, (r) => String(r.truth))).toEqual({ wrong: 120, right: 60 });
+    expect(frozen.wrongByShape).toEqual(Object.fromEntries(SHAPES.map((s) => [s, 20])));
     expect(frozen.rows.filter((r) => r.set === 'live')).toHaveLength(8);
+  });
+
+  it('hold what the three committed label files say, and stand by all three', () => {
+    const files = frozen.labellers.map(({ labellerId }) =>
+      LabelFile.parse(
+        JSON.parse(readFileSync(join(SET_DIR, 'labels', `${labellerId}.json`), 'utf8')),
+      ),
+    );
+    expect(files.map(({ labellerId, model }) => ({ labellerId, model }))).toEqual(frozen.labellers);
+    for (const r of frozen.rows) {
+      const labels = files.map((f) => f.labels.find((l) => l.sheetId === r.sheetId));
+      expect(r.labels, r.id).toEqual(labels.map((l) => l?.relation));
+      expect(r.decidable, r.id).toBe(labels.every((l) => l?.decidable === 'yes'));
+    }
+    const against = a.filter((r) =>
+      r.labels.some((l) => (l === 'exact') !== (r.truth === 'right')),
+    );
+    expect(against).toEqual([]);
   });
 });
