@@ -57,11 +57,15 @@ The gold labels are about the product with its must-haves. A gold `variant` may 
 
 ## Prompt `search-judge-2` (P2-J3a)
 
-Version 1 said nothing of condition, and the judge read it as a difference ("a used-condition variant"), most of all where the ask has no must-have. The gold labels and the ranking treat condition apart from identity: a used listing goes to the used group whatever its relation. Version 2 adds one rule and changes nothing else (`packages/agent/test/search-prompts.test.ts` holds the rest to version 1's digest):
+Version 1 said nothing of condition, and the judge read it as a difference ("a used-condition variant"), most of all where the ask has no must-have. The gold labels and the ranking treat condition apart from identity: a listing whose condition code can read as not new goes to the used group whatever its relation. Code reads it where the page states it, where a word the title signal knows stands in the title, or where an option states it (`docs/spec.md` §5.5 "Title signal"). Version 2 adds one rule and changes nothing else (`packages/agent/test/search-prompts.test.ts` holds the rest to version 1's digest):
 
 > 5. Condition (new, refurbished, renewed, open box, used) is not part of identity: a listing that differs only in condition is the same product, even under a barcode of its own. Code handles condition; do not judge by it.
 
 The barcode is named because rule 1 ("Exact means the two would share a barcode") would otherwise contradict it, and because the judge gave it as its reason ("Listed as Refurbished (Good) with its own GTIN, so it is a used-condition variant").
+
+**What rule 5 gives up.** "Code handles condition" is true only where code can read the condition, as said above. Version 1 took the `exact` from 26 of the 27 sent rows of the arm that carry a condition word, and so was a last guard, by accident, for a word that code does not know. **Since `search-judge-2` the judge no longer guards the misses listed in spec §5.5:** a refurbished offer that says so only in one of those ways can be confirmed and headline a search for new. The independent review of this change found two such holes, a condition stated only in an option and words such as "Newopenbox", "Grade A" and "CPO"; code reads them since, within the limits the spec gives. No row of these runs depends on it: the signal already caught the word in all 27. What either version answers for a word code misses has not been measured.
+
+**A seller can use it.** "Even under a barcode of its own" lets a title explain away the barcode or part number of another model by writing "Refurbished"; the four AirPods below show the effect without any intent. With a word code knows the row goes to the used group, so a search for new is safe from it, but a search that asks for refurbished could headline the wrong model. This is untested with a model.
 
 **The rule for merging it,** fixed by the orchestrator on 2026-12-23, before any call of this version. Trial 1 is the figure; dev rows, model labels, tuned-on split. It is merged only if all six hold on the new runs of both arms:
 
@@ -120,7 +124,7 @@ So version 2 brings right rows back and does not raise the precision, which stay
 
 ### The rows that became `exact`
 
-Read from the records by P2-J3's diagnosis agent; the orchestrator read the seven of trial 1 as well. **None is another product in another condition, so the added condition is met.** One is another product all the same.
+Read from the records by P2-J3's diagnosis agent, and all 17 (the 7 of trial 1, the 10 further ones of trials 2 and 3) by the orchestrator as well. **None is another product in another condition, so the added condition is met,** on the reading that a gold `variant` is not counted as another product: that is why the four refurbished AirPods, whose MPN and barcode are not those of the product meant, pass it. One row is another product all the same.
 
 **Trial 1: 7 rows that are not gold `exact` are newly `exact`,** all in the arm with no must-have:
 
@@ -130,7 +134,7 @@ Read from the records by P2-J3's diagnosis agent; the orchestrator read the seve
 
 **Trials 2 and 3: 10 further rows,** none with a condition word: 9 gold variants (5 by colour, 3 by capacity, 1 by edition) and one other product, an older generation of the Instant Pot Duo Plus that version 1 had accepted in two of three trials. The 3 capacity rows, all in one batch of trial 2, and one of the colour rows were never `exact` under version 1.
 
-**What is the rule and what is noise,** in the arm with no must-have: of the 27 rows with a condition word, 15 become `exact` in every trial (11 right rows and the 4 AirPods), and none changes between two trials of one prompt. The 180 rows without one move about as much between two trials of one prompt (7 to 10 rows under version 1, 12 to 18 under version 2) as between the prompts (11, 12 and 7).
+**What is the rule and what is noise,** in the arm with no must-have: of the 27 rows with a condition word, 15 become `exact` in every trial (11 right rows and the 4 AirPods), and none changes between `exact` and not from one trial of a prompt to another. The 180 rows without one move about as much between two trials of one prompt (7 to 10 rows under version 1, 12 to 18 under version 2) as between the prompts (11, 12 and 7).
 
 **What this does not test:** the frozen rows hold no listing where a condition word hides another model. The 9 rows of another model that carry a condition word all name that model in the title, and no trial of either prompt judged one `exact`. How version 2 treats a refurbished listing of another model that only an identifier gives away is not known; the four AirPods show that it can overlook such an identifier.
 

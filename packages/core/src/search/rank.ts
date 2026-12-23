@@ -45,7 +45,7 @@ export interface RankListing {
   readonly channel: ListingChannel;
   readonly condition: Condition;
   /**
-   * The class of condition word the title carries (`titleConditionOf`); absent or null: none. It
+   * The class of condition word its titles and options carry (`statedConditionOf`); null: none. It
    * never replaces `condition` and only restricts, see `activeSignal`.
    */
   readonly titleCondition?: TitleCondition | null;
@@ -123,7 +123,7 @@ export interface ResultRow {
   readonly channel: ListingChannel | null;
   /** `unknown` also for an invalid listing whose condition is outside the vocabulary. */
   readonly condition: Condition;
-  /** The listing's own, as given: what its title says, beside what its page states. */
+  /** The listing's own, as given: what its titles and options say, beside what its page states. */
   readonly titleCondition?: TitleCondition | null;
   /** Null only for an invalid listing whose trust tier is outside the vocabulary. */
   readonly trustTier: TrustTier | null;

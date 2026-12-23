@@ -36,6 +36,8 @@ interface Page {
   readonly brand?: string;
   readonly mpn?: string;
   readonly gtin?: string;
+  /** What the page states; `new` without it. */
+  readonly condition?: 'new' | 'unknown';
   readonly variant?: Record<string, string>;
 }
 const page = (title: string, price: number, more: Partial<Page> = {}): Page => ({
@@ -130,14 +132,15 @@ async function search(pages: readonly Page[], options: Options) {
   }
   const world = w as World;
   const urls = pages.map((_, i) => `https://${hostOf(i)}/products/x`);
-  for (const [i, { title, price, brand, mpn, gtin, variant = {} }] of pages.entries()) {
+  for (const [i, one] of pages.entries()) {
+    const { title, price, brand, mpn, gtin, variant = {}, condition = 'new' } = one;
     const identifiers = {
       ...{ brand: brand ?? (mpn === undefined ? null : 'Acme'), sku: null, externalId: null },
       ...{ mpn: mpn ?? null, gtin: gtin ?? null },
     };
     const delayMs = i === pages.length - 1 ? (options.lastReadMs ?? 0) : 0;
     world.reads.set(urls[i] as string, [
-      { delayMs, read: { title, identifiers, variant, sticker: price, condition: 'new' } },
+      { delayMs, read: { title, identifiers, variant, sticker: price, condition } },
     ]);
   }
   world.webAnswers.set(NAME, { outcome: { hits: hits('searxng:duckduckgo', ...urls) } });
@@ -842,4 +845,35 @@ describe('the clarifying question and the judge (S§5.4)', () => {
   ])('%s', async (_, judge, clarify) => {
     expect((await search(PAGES, { judge })).clarify).toMatchObject(clarify);
   });
+});
+
+// The judge is told that condition is no part of identity (search-judge-2), so its `exact` says
+// nothing of it: what keeps such a row out of a headline for new is the code's own signal.
+describe('a condition stated in an option or by a title word, and the judge calls the row exact', () => {
+  const odd = (title: string, condition: 'new' | 'unknown', variant: Record<string, string> = {}) =>
+    page(title, 5_000, { condition, variant });
+  const CONDITIONED: [string, Page][] = [
+    ['option Condition: Refurbished, page new', odd(EXACT, 'new', { Condition: 'Refurbished' })],
+    [
+      'option Condition: Refurbished, page unknown',
+      odd(EXACT, 'unknown', { Condition: 'Refurbished' }),
+    ],
+    ['title Newopenbox, page new', odd(`Newopenbox ${EXACT}`, 'new')],
+    ['title Grade A, page unknown', odd(`${EXACT} - Grade A`, 'unknown')],
+    ['title CPO, page unknown', odd(`${EXACT} CPO`, 'unknown')],
+  ];
+  const ANSWERS = ['no model', 'exact', 'variant'] as const;
+  it.each(CONDITIONED.flatMap(([name, one]) => ANSWERS.map((a) => [name, a, one] as const)))(
+    '%s, %s: the clean row headlines',
+    async (_, answer, one) => {
+      // The odd row is the cheaper, so it is asked about first.
+      const judge = answer === 'no model' ? null : [says(answer, 'exact')];
+      const s = await search([one, page(EXACT, 9_000)], { judge });
+      const relation = answer === 'no model' ? 'exact rules' : `${answer} model`;
+      expect([s.says(0), s.at(0)?.condition]).toEqual([relation, one.condition]);
+      expect(s.at(0)?.exclusions).toContain('condition_not_asked');
+      expect(s.at(0)?.group).toBe('used');
+      expect(s.headline).toBe(hostOf(1));
+    },
+  );
 });

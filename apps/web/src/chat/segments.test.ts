@@ -105,7 +105,7 @@ describe('what a search made of it (requirement 4)', () => {
     });
     expect(lines(f).slice(2)).toEqual([
       'In search #12: another model than that search looked for',
-      'In search #12: its title says it is for parts or repair',
+      'In search #12: its title or an option says it is for parts or repair',
       'In search #12: shown apart, because its price is far under what other stores ask',
       'Search #12 did not judge the read shown here.',
     ]);

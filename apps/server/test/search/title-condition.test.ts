@@ -1,5 +1,5 @@
-// The title signal at stage 6 (S§5.5 "Title signal"): the title this run read and the stored one
-// each can give the row its class; no text the search holds changes it; the stored
+// The title signal at stage 6 (S§5.5 "Title signal"): the title this run read, the stored one and
+// the options this run read each can give the row its class; no text the search holds changes it; the stored
 // result keeps it, and the listing row is stored as its page said.
 import { schema } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
@@ -109,6 +109,32 @@ describe('no text the search holds switches the signal off', () => {
   it('the title of a pasted page, which names the search', async () => {
     setUp();
     newHeadlines(await search(RENEWED, [NEW, NEW_2], {}, [REFURB]));
+  });
+});
+
+describe('the options the signal is read from', () => {
+  it.each([
+    ['a class word under any name', { Edition: 'Black / Open Box' }, NAME, 'open_box'],
+    ['a grade under a name that means condition', { Zustand: 'Sehr gut' }, NAME, 'used'],
+    [
+      'a grade under it beside a title that names the class',
+      { Condition: 'Good' },
+      TITLE,
+      'refurbished',
+    ],
+    ['a value that says new', { Condition: 'Brand New' }, NAME, null],
+    ['the same grade under another name', { Fit: 'Good' }, NAME, null],
+  ])('%s', async (_, variant, title, titleCondition) => {
+    w = new World();
+    w.reads.set(RENEWED, [{ read: { title, sticker: 44_999, condition: 'unknown', variant } }]);
+    w.reads.set(NEW, [page(NAME, 49_999, 'new')]);
+    const { result, row } = await search(NAME, [RENEWED, NEW]);
+    expect(row('shop-a.example.ca')).toMatchObject({
+      titleCondition,
+      group: titleCondition === null ? 'exact' : 'used',
+      exclusions: titleCondition === null ? [] : ['condition_not_asked'],
+    });
+    expect(result.headline?.price.amountMinor).toBe(titleCondition === null ? 44_999 : 49_999);
   });
 });
 
