@@ -117,8 +117,9 @@ it('says which of the stores compared with had only an offer in doubt', () => {
 // or say `some` for `all`, and it never tells of one that was not there.
 it('tells of no doubt that was not there, whatever condition the titles name', () => {
   const counts = notes(7, true);
-  const told = [...counts].filter(([key]) => key.startsWith('none: '));
-  expect(told.map(([key]) => key)).toEqual(['none: none']);
+  const right = ['all: all', 'none: none', 'one: one', 'some: some'];
+  const less = ['all: some', 'one: none', 'some: none'];
+  expect([...counts.keys()].sort()).toEqual([...right, ...less].sort());
   expect(counts.get('one: one')).toBeGreaterThan(100);
 });
 
