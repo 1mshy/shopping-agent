@@ -66,8 +66,9 @@
 //   Then: the outlier rule (assessOutlier over the confirmed listings of the same currency and
 //   condition, their latest priced observations, market = the user's country): an outlier needs the
 //   last good read before it (`readToConfirmAgainst` again, a failed read passed over) to be one
-//   that confirmOutlierRead confirms (within 1%, same path and rung). And an alert already on its way holds a repeat: while the watch's newest price event is
-//   awaiting delivery, a new one is recorded only for a price below it.
+//   that confirmOutlierRead confirms (within 1%, same path and rung). And an alert already on its
+//   way holds a repeat: while the watch's newest price event is awaiting delivery, a new one is
+//   recorded only for a price below it.
 //
 // evaluateRestock (restock.ts), when watch.restock_enabled_at is set:
 //   watch.currency, targetPrice   as above; restockRuleOnSince = watch.restock_enabled_at;
