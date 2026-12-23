@@ -38,7 +38,7 @@ const watchOn = (listingId: number, profileId = A): WatchProposal => ({
   kind: 'create_watch',
   profileId,
   listingId,
-  targetPrice: { amountMinor: 90_000, currency: 'CAD' },
+  targetPrice: 'ask',
 });
 const add = (listingId = 1, conversationId = talk, profileId = A) =>
   store.proposalsFor({ profileId, conversationId, runId: null }).add(watchOn(listingId, profileId));
@@ -57,6 +57,7 @@ const DONE: Applied = {
   ok: true,
   created: true,
   targetPriceStored: true,
+  targetPrice: { amountMinor: 90_000, currency: 'CAD' },
   watch: { id: 7 } as WatchView,
 };
 const REFUSED: Applied = {
@@ -311,20 +312,6 @@ describe('what the person wrote (S3)', () => {
     expect(Object.isFrozen(said)).toBe(true);
     expect(store.userMessagesOf(A, store.createConversation(A))).toEqual([]);
   });
-
-  it('lets a tool propose an amount the person wrote, and not one the assistant did', async () => {
-    const listing_id = await chat.found({ sticker: 95_000 });
-    store.appendUser(A, talk, 'watch the widget');
-    store.appendAssistant(A, talk, { text: 'Under 900?', runId: null, refs: NO_REFS });
-    const ask = () => {
-      const userMessages = store.userMessagesOf(A, talk) ?? undefined;
-      const args = { listing_id, target_price_minor: 90_000 };
-      return chat.call('create_watch', args, userMessages && { userMessages });
-    };
-    expect((await ask()).json.code).toBe('amount_not_stated');
-    store.appendUser(A, talk, 'yes, 900');
-    expect((await ask()).json.status).toBe('awaiting_confirmation');
-  });
 });
 
 describe('proposals (S4)', () => {
@@ -362,7 +349,12 @@ describe('proposals (S4)', () => {
     expect(store.proposal(A, id)).toMatchObject({
       state: 'applied',
       decidedAt: chat.world.clock.iso,
-      outcome: { watchId: 7, created: true, targetPriceStored: true },
+      outcome: {
+        watchId: 7,
+        created: true,
+        targetPriceStored: true,
+        target: { price: { amountMinor: 90_000, currency: 'CAD' } },
+      },
     });
   });
 
@@ -381,8 +373,9 @@ describe('proposals (S4)', () => {
       expect(store.finish(A, id, await chat.apply(claim.proposal))).toBe('applied');
       return store.proposal(A, id)?.outcome;
     };
-    expect(await confirm()).toEqual({ watchId: 1, created: true, targetPriceStored: null });
-    expect(await confirm()).toEqual({ watchId: 1, created: false, targetPriceStored: null });
+    const none = { targetPriceStored: null, target: { price: null } };
+    expect(await confirm()).toEqual({ watchId: 1, created: true, ...none });
+    expect(await confirm()).toEqual({ watchId: 1, created: false, ...none });
     expect(chat.watchRows()).toHaveLength(1);
   });
 
@@ -797,7 +790,7 @@ describe('the cap, through a tool', () => {
     const pause = (watch_id: number) =>
       chat.call(
         'update_watch',
-        { watch_id, status: 'pause', target_price: 'keep', target_price_minor: null },
+        { watch_id, status: 'pause', target_price: 'keep' },
         { services: { proposals }, counts },
       );
     const ids = Array.from({ length: 19 }, (_, i) => add(i + 1));

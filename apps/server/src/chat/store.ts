@@ -5,7 +5,9 @@
 //   conversation or proposal exactly as one that does not exist.
 // - A message is never changed. `appendUser` is the only writer of a `user` row, and
 //   `userMessagesOf`, which reads only those rows, is the only maker of `UserMessages`: the words
-//   that let a tool propose an amount (amount.ts) are the person's.
+//   that let a tool search for a host name or a barcode are the person's.
+// - No proposal is kept with the amount of a target price: `WatchProposal` drops it. The one the
+//   person typed is in the outcome, as the watch then held it.
 // - A proposal is claimed at most once. The confirm route claims it, applies it (apply.ts), and
 //   says how that ended. One left without an end is `interrupted`, since the change may have been
 //   made, and is never tried again.
@@ -16,7 +18,7 @@
 // RunStoreBusyError with nothing written, and the caller may try again. `proposal` and
 // `proposalsOf` write, and so may throw it, only when time has ended a proposal they read.
 import { type Database, schema } from '@agentic-dasher/db';
-import { CHAT_ENDINGS, type ChatEnding, Id } from '@agentic-dasher/shared';
+import { CHAT_ENDINGS, type ChatEnding, Id, Money } from '@agentic-dasher/shared';
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, type SQL, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { briefly } from '../runs/tx.ts';
@@ -79,8 +81,17 @@ type Appended = StoredMessage | 'not_found' | 'invalid_text';
 export type ProposalState = (typeof schema.chatProposal.$inferSelect)['state'];
 
 const ProposalOutcome = z.union([
-  /** As `Applied` has them: `created` is false when the watch was there already. */
-  z.strictObject({ watchId: Id, created: z.boolean(), targetPriceStored: z.boolean().nullable() }),
+  /**
+   * As `Applied` has them: `created` is false when the watch was there already. `target`: the target
+   * price the watch held once this was done, null in it for none; absent in one stored before that
+   * was recorded.
+   */
+  z.strictObject({
+    watchId: Id,
+    created: z.boolean(),
+    targetPriceStored: z.boolean().nullable(),
+    target: z.strictObject({ price: Money.nullable() }).optional(),
+  }),
   z.strictObject({ refusalCode: z.string() }),
 ]);
 export type ProposalOutcome = z.infer<typeof ProposalOutcome>;
@@ -557,6 +568,7 @@ export function createChatStore(deps: {
             watchId: applied.watch.id,
             created: applied.created,
             targetPriceStored: applied.targetPriceStored,
+            target: { price: applied.targetPrice },
           }
         : { refusalCode: applied.refusal.code };
       const became = briefly(db, () => {

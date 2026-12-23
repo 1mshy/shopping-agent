@@ -5,7 +5,7 @@
 import { Worker } from 'node:worker_threads';
 import { RunStoreBusyError } from '@agentic-dasher/agent';
 import { openDatabase, schema } from '@agentic-dasher/db';
-import { ChatProposalAnswer, ChatProposalCard } from '@agentic-dasher/shared';
+import { ChatProposalAnswer, ChatProposalCard, type Money } from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,7 +76,7 @@ const later = (ms: number) => {
 };
 const proposals = (profileId = A, conversationId = talk) =>
   store.proposalsFor({ profileId, conversationId, runId: null });
-const creating = (listingId: number, targetPrice: ReturnType<typeof CAD> | null = null) =>
+const creating = (listingId: number, targetPrice: 'ask' | null = null) =>
   proposals().add({ kind: 'create_watch', profileId: A, listingId, targetPrice });
 
 const said = async (res: Response) => {
@@ -94,12 +94,14 @@ const post = async (path: string, body: unknown = {}, profile = A) =>
 const get = async (id: number | string, profile = A) =>
   said(await app.request(`/chat/proposals/${id}`, { headers: { 'x-profile': String(profile) } }));
 /** An answer of confirm or dismiss, checked against the shared schema. */
-async function decided(verb: 'confirm' | 'dismiss', id: number) {
-  const { status, json } = await post(`${id}/${verb}`);
+async function decided(verb: 'confirm' | 'dismiss', id: number, body: object = {}) {
+  const { status, json } = await post(`${id}/${verb}`, body);
   expect(status, JSON.stringify(json)).toBe(200);
   return ChatProposalAnswer.parse(json);
 }
-const confirm = (id: number) => decided('confirm', id);
+/** `targetPrice`: what the person answers where a target price is asked for. */
+const confirm = (id: number, targetPrice?: Money | null) =>
+  decided('confirm', id, targetPrice === undefined ? {} : { targetPrice });
 async function card(id: number) {
   const { status, json } = await get(id);
   expect(status, JSON.stringify(json)).toBe(200);
@@ -124,19 +126,16 @@ async function watched(url = urlOf('shop')): Promise<{ id: number; listing: numb
 async function updating(
   watch_id: number,
   patch: Record<string, unknown> = { status: 'pause' },
-  userMessages: string[] = [],
 ): Promise<number> {
-  const none = { status: 'keep', target_price: 'keep', target_price_minor: null };
   const { json } = await chat.call(
     'update_watch',
-    { watch_id, ...none, ...patch },
-    { services: { proposals: proposals() }, userMessages },
+    { watch_id, status: 'keep', target_price: 'keep', ...patch },
+    { services: { proposals: proposals() } },
   );
   expect(json.status).toBe('awaiting_confirmation');
   return json.proposal_id;
 }
-const targeting = (id: number, minor = 80_000) =>
-  updating(id, { target_price: 'set', target_price_minor: minor }, [String(minor / 100)]);
+const targeting = (id: number) => updating(id, { target_price: 'ask' });
 const watchTables = () =>
   JSON.stringify([
     chat.watchRows(),
@@ -147,7 +146,7 @@ const watchTables = () =>
  * What a pending card says of confirming, against what confirming then answers: the code it would be
  * refused with, nothing to store, and a sentence that does not ask for a confirmation.
  */
-async function refusedAsShown(id: number, code: string) {
+async function refusedAsShown(id: number, code: string, answer?: Money | null) {
   const shown = await card(id);
   expect(shown, code).toMatchObject({
     state: 'pending',
@@ -155,11 +154,15 @@ async function refusedAsShown(id: number, code: string) {
     stale: code === 'watch_changed',
     refusalCode: null,
     message: cannotConfirmWords(code),
-    change: { wouldStore: null },
+    change: { wouldStore: null, asks: null },
   });
   expect(shown.message).not.toMatch(/confirm this or/);
   const before = watchTables();
-  expect(await confirm(id)).toMatchObject({ result: 'refused', refusalCode: code, applied: null });
+  expect(await confirm(id, answer)).toMatchObject({
+    result: 'refused',
+    refusalCode: code,
+    applied: null,
+  });
   expect(watchTables()).toBe(before);
   return shown;
 }
@@ -289,7 +292,7 @@ describe('who and what (R1)', () => {
     expect(store.proposal(A, id)?.state).toBe('pending');
   });
 
-  it('takes no body but {}', async () => {
+  it('takes no body but {} where nothing is asked', async () => {
     const id = creating(await chat.found());
     const count = writes();
     for (const verb of ['confirm', 'dismiss']) {
@@ -306,9 +309,9 @@ describe('who and what (R1)', () => {
 
 describe('only a claimed proposal is applied (R2)', () => {
   it('2a: two confirmations at once: one applies, the other is told it is being applied', async () => {
-    const id = creating(await chat.found(), CAD(90_000));
+    const id = creating(await chat.found(), 'ask');
     const create = vi.spyOn(chat.watches, 'create');
-    const both = await Promise.all([confirm(id), confirm(id)]);
+    const both = await Promise.all([confirm(id, CAD(90_000)), confirm(id, CAD(90_000))]);
     expect(both.map((r) => r.result).sort()).toEqual(['applied', 'applying']);
     expect(create).toHaveBeenCalledOnce();
     expect(chat.watchRows()).toHaveLength(1);
@@ -451,7 +454,7 @@ describe('the apply is bounded (R3)', () => {
   const goneListing = async () => {
     const listing = await chat.found();
     setListing(listing, { goneAt: chat.world.clock.iso });
-    return creating(listing, CAD(90_000));
+    return creating(listing, 'ask');
   };
 
   it('stops the new watch’s lookup 60 s after the claim: the watch is kept, its lookup due', async () => {
@@ -465,7 +468,7 @@ describe('the apply is bounded (R3)', () => {
       },
     });
     const id = await goneListing();
-    const answer = confirm(id);
+    const answer = confirm(id, CAD(90_000));
     await chat.world.advance(APPLY_MS - 1);
     expect(signal?.aborted).toBe(false);
     expect(store.proposal(A, id)?.state).toBe('applying');
@@ -656,9 +659,9 @@ describe('when the route cannot say what happened, it says so (R5)', () => {
     const variant = creating(elsewhere);
     chat.watches.update(A, watch, { dropBasisPoints: 900 });
     setListing(elsewhere, { urlCanonical: `${urlOf('b')}#variant=v2` });
-    const refused = async (id: number, code: string) => {
+    const refused = async (id: number, code: string, given?: null) => {
       const before = watchTables();
-      const answer = await confirm(id);
+      const answer = await confirm(id, given);
       expect(answer).toEqual({
         id,
         result: 'refused',
@@ -675,8 +678,8 @@ describe('when the route cannot say what happened, it says so (R5)', () => {
     await refused(paused, 'watch_changed');
     await refused(variant, 'listing_not_watchable');
     chat.watches.update(A, watch, { dropBasisPoints: 500 });
-    setListing(listing, { currency: 'USD' });
-    await refused(priced, 'currency_mismatch');
+    setListing(listing, { currency: 'unknown' });
+    await refused(priced, 'no_currency_yet', null);
     await refused(creating(NEVER), 'not_found');
     chat.watches.archive(A, watch);
     await refused(await updatingRaw(watch), 'archived');
@@ -764,7 +767,7 @@ describe('the card (R7)', () => {
     const listing = await chat.found();
     setListing(listing, { title });
     twoVariants(listing);
-    const [priced, plain] = [creating(listing, CAD(90_000)), creating(listing)];
+    const [priced, plain] = [creating(listing, 'ask'), creating(listing)];
     const shown = {
       listingId: listing,
       host: 'shop.example.ca',
@@ -785,23 +788,22 @@ describe('the card (R7)', () => {
       wouldRefuse: null,
       change: {
         kind: 'create_watch',
-        wouldStore: {
-          paused: false,
-          targetPrice: CAD(90_000),
-          dropBasisPoints: null,
-          restock: false,
-        },
-        targetPrice: CAD(90_000),
+        targetPrice: 'ask',
+        // With none given: the default rule the service would store.
+        wouldStore: { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false },
+        // With one: no drop alert beside it.
+        asks: { currency: 'CAD', holds: { paused: false, dropBasisPoints: null, restock: false } },
         listing: { ...shown, variant: 'Blue' },
         watchThere: null,
         followedBy: [],
       },
     });
-    // With no target, the default rule the service would store.
     expect((await card(plain)).change).toMatchObject({
+      targetPrice: 'none',
       wouldStore: { targetPrice: null, dropBasisPoints: 500 },
+      asks: null,
     });
-    const { applied } = await confirm(priced);
+    const { applied } = await confirm(priced, CAD(90_000));
     const watchId = applied?.watchId as number;
     expect((await card(plain)).change).toMatchObject({ followedBy: [watchId] });
     // A watch that no longer follows it is not named so, but it is still the one at the address.
@@ -814,27 +816,34 @@ describe('the card (R7)', () => {
   });
 
   /** What the card says a create would store, against what the watch confirming answers holds. */
-  async function asShown(id: number) {
+  async function asShown(id: number, given?: Money) {
     const { change } = await card(id);
     if (change?.kind !== 'create_watch') throw new Error('not a create');
-    const answer = await confirm(id);
+    const answer = await confirm(id, given);
     const { watch } = chat.watches.get(A, answer.applied?.watchId as number);
-    expect(change.wouldStore).toEqual({ ...watch.rules, paused: watch.status === 'paused' });
+    const said = given ? { ...change.asks?.holds, targetPrice: given } : change.wouldStore;
+    expect(said).toEqual({ ...watch.rules, paused: watch.status === 'paused' });
     return { change, answer };
   }
 
-  it('says that a watch already at the address stays as it is, and the target is not stored', async () => {
+  it('says that a watch already at the address stays as it is, and asks for no target', async () => {
     const listing = await chat.found();
-    const id = creating(listing, CAD(80_000));
+    const id = creating(listing, 'ask');
     const { id: watch } = await watched();
     chat.watches.update(A, watch, { targetPrice: CAD(65_000), restock: true, paused: true });
     const { change, answer } = await asShown(id);
     expect(change).toMatchObject({
-      targetPrice: CAD(80_000),
+      targetPrice: 'ask',
+      asks: null,
       wouldStore: { targetPrice: CAD(65_000), paused: true },
       watchThere: { watchId: watch, status: 'paused', tracksListing: true },
     });
-    expect(answer.applied).toEqual({ watchId: watch, created: false, targetPriceStored: false });
+    expect(answer.applied).toEqual({
+      watchId: watch,
+      created: false,
+      targetPriceStored: null,
+      target: { price: CAD(65_000) },
+    });
   });
 
   it('says that a name’s watch which tracks the listing leaves a second one to be made', async () => {
@@ -844,9 +853,9 @@ describe('the card (R7)', () => {
       .insert(schema.watchListing)
       .values({ profileId: A, watchId: name, listingId: listing, role: 'tracked', addedBy: 'user' })
       .run();
-    const { change, answer } = await asShown(creating(listing, CAD(80_000)));
+    const { change, answer } = await asShown(creating(listing, 'ask'), CAD(80_000));
     expect(change).toMatchObject({
-      wouldStore: { targetPrice: CAD(80_000) },
+      asks: { currency: 'CAD' },
       watchThere: null,
       followedBy: [name],
     });
@@ -887,18 +896,19 @@ describe('the card (R7)', () => {
   it('of a create shows the code confirming would give: another currency, none, no market', async () => {
     const listing = await chat.found();
     const [usd, unknown, unset, plain] = [
-      creating(listing, CAD(80_000)),
-      creating(listing, CAD(80_000)),
-      creating(listing, CAD(80_000)),
+      creating(listing, 'ask'),
+      creating(listing, 'ask'),
+      creating(listing, 'ask'),
       creating(listing),
     ];
+    // Its last search price is in CAD: which of the two the person would type in cannot be said.
     setListing(listing, { currency: 'USD' });
-    expect((await refusedAsShown(usd, 'currency_mismatch')).change).toMatchObject({
-      targetPrice: CAD(80_000),
+    expect((await refusedAsShown(usd, 'currency_mismatch', null)).change).toMatchObject({
+      targetPrice: 'ask',
       listing: { currency: 'USD' },
     });
     setListing(listing, { currency: 'unknown' });
-    await refusedAsShown(unknown, 'no_currency_yet');
+    await refusedAsShown(unknown, 'no_currency_yet', null);
     // With no target there is no currency to agree on.
     expect(await card(plain)).toMatchObject({
       wouldRefuse: null,
@@ -906,17 +916,13 @@ describe('the card (R7)', () => {
     });
     setListing(listing, { currency: 'CAD' });
     chat.market = null;
-    await refusedAsShown(unset, 'market_not_set');
+    await refusedAsShown(unset, 'market_not_set', CAD(80_000));
     await refusedAsShown(plain, 'market_not_set');
   });
 
-  it('of a create at an address already watched needs no market, as confirming needs none', async () => {
+  it('of a create at an address already watched needs no market and no currency, nor does confirming', async () => {
     const listing = await chat.found();
-    const [same, zero, usd] = [
-      creating(listing, CAD(80_000)),
-      creating(listing, CAD(0)),
-      creating(listing, CAD(1)),
-    ];
+    const [same, usd] = [creating(listing, 'ask'), creating(listing, 'ask')];
     const { id: watch } = await watched();
     chat.market = null;
     expect(await card(same)).toMatchObject({
@@ -924,38 +930,33 @@ describe('the card (R7)', () => {
       change: { watchThere: { watchId: watch }, wouldStore: { dropBasisPoints: 500 } },
     });
     expect((await confirm(same)).applied).toMatchObject({ watchId: watch, created: false });
-    // The amount and its currency are checked before the watch there is answered.
-    await refusedAsShown(zero, 'target_not_positive');
     setListing(listing, { currency: 'USD' });
-    await refusedAsShown(usd, 'currency_mismatch');
+    expect(await card(usd)).toMatchObject({ wouldRefuse: null, change: { asks: null } });
+    expect((await confirm(usd)).applied).toMatchObject({ watchId: watch, created: false });
   });
 
   it('of an update shows the code confirming would give, and still what was suggested', async () => {
     const { id: watch, listing } = await watched();
-    const set = { change: 'set', price: CAD(80_000) } as const;
-    const [usd, unknown, changed, gone, resume] = [
-      await targeting(watch),
+    const [unknown, changed, gone, resume] = [
       await targeting(watch),
       await targeting(watch),
       await targeting(watch),
       await updating(watch, { status: 'pause', target_price: 'clear' }),
     ];
-    setListing(listing, { currency: 'USD' });
-    await refusedAsShown(usd, 'currency_mismatch');
     setListing(listing, { currency: 'unknown' });
-    await refusedAsShown(unknown, 'no_currency_yet');
+    await refusedAsShown(unknown, 'no_currency_yet', null);
     setListing(listing, { currency: 'CAD' });
     chat.watches.update(A, watch, { restock: true });
-    expect((await refusedAsShown(changed, 'watch_changed')).change).toMatchObject({
-      suggested: { paused: null, targetPrice: set },
+    expect((await refusedAsShown(changed, 'watch_changed', null)).change).toMatchObject({
+      suggested: { paused: null, targetPrice: 'ask' },
     });
     chat.watches.archive(A, watch);
-    expect((await refusedAsShown(gone, 'archived')).change).toMatchObject({
-      suggested: { paused: null, targetPrice: set },
+    expect((await refusedAsShown(gone, 'archived', CAD(80_000))).change).toMatchObject({
+      suggested: { paused: null, targetPrice: 'ask' },
       now: { status: 'archived' },
     });
     expect((await refusedAsShown(resume, 'archived')).change).toMatchObject({
-      suggested: { paused: true, targetPrice: { change: 'clear' } },
+      suggested: { paused: true, targetPrice: 'clear' },
     });
     const never = proposals().add({
       kind: 'update_watch',
@@ -972,16 +973,15 @@ describe('the card (R7)', () => {
     const { id: watch } = await watched();
     const rules = { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false };
     const base = { kind: 'update_watch', profileId: A, watchId: watch, before: rules } as const;
-    const zero = proposals().add({
-      ...base,
-      paused: null,
-      targetPrice: { change: 'set', price: CAD(0) },
-    });
-    await refusedAsShown(zero, 'target_not_positive');
     // A cooldown the service would not take today, as an older row could hold.
     chat.db.orm.update(schema.watch).set({ cooldownS: 60 }).run();
     const clear = proposals().add({ ...base, paused: null, targetPrice: { change: 'clear' } });
     await refusedAsShown(clear, 'cooldown_too_short');
+    // Asked for a target, the card says one thing whichever the person chooses.
+    for (const answer of [CAD(80_000), null]) {
+      const ask = proposals().add({ ...base, paused: true, targetPrice: { change: 'ask' } });
+      await refusedAsShown(ask, 'cooldown_too_short', answer);
+    }
     const pause = proposals().add({ ...base, paused: true, targetPrice: { change: 'keep' } });
     expect(await card(pause)).toMatchObject({ wouldRefuse: null, change: { wouldStore: {} } });
     expect((await confirm(pause)).result).toBe('applied');
@@ -1004,13 +1004,13 @@ describe('the card (R7)', () => {
       [null, [true]],
       [null, [true]],
     ]);
-    expect((await confirm(update)).result).toBe('applied');
+    expect((await confirm(update, CAD(80_000))).result).toBe('applied');
   });
 
   it('of one no longer pending says nothing of a confirmation, which would store nothing', async () => {
     const { id: watch, listing } = await watched();
     const [done, no, made] = [await targeting(watch), await updating(watch), creating(listing)];
-    await confirm(done);
+    await confirm(done, CAD(80_000));
     await decided('dismiss', no);
     await confirm(made);
     const { message } = await card(made);
@@ -1023,11 +1023,11 @@ describe('the card (R7)', () => {
       expect(shown).toMatchObject({
         stale: false,
         wouldRefuse: null,
-        change: { wouldStore: null },
+        change: { wouldStore: null, asks: null },
       });
     }
     expect((await card(done)).change).toMatchObject({
-      suggested: { paused: null, targetPrice: { change: 'set', price: CAD(80_000) } },
+      suggested: { paused: null, targetPrice: 'ask' },
       now: { targetPrice: CAD(80_000) },
     });
   });
@@ -1055,8 +1055,9 @@ describe('the card (R7)', () => {
     const change = {
       kind: 'update_watch',
       watchId: watch,
-      suggested: { paused: null, targetPrice: { change: 'set', price: CAD(80_000) } },
-      wouldStore: { ...held, targetPrice: CAD(80_000) },
+      suggested: { paused: null, targetPrice: 'ask' },
+      wouldStore: held,
+      asks: { currency: 'CAD', holds: { paused: false, dropBasisPoints: 500, restock: false } },
       before: held,
       now: {
         ...held,
@@ -1083,6 +1084,7 @@ describe('the card (R7)', () => {
     expect(second.change).toEqual({
       ...change,
       wouldStore: null,
+      asks: null,
       now: { ...change.now, status: 'paused', paused: true, targetPrice: CAD(65_000) },
     });
     expect((await card(await updating(watch, { status: 'pause' }))).change).toMatchObject({
@@ -1128,7 +1130,7 @@ describe('the card (R7)', () => {
       stale: false,
       change: { now: { status: 'archived' } },
     });
-    expect((await confirm(left)).refusalCode).toBe('archived');
+    expect((await confirm(left, null)).refusalCode).toBe('archived');
     const never = proposals().add({
       kind: 'update_watch',
       profileId: A,
@@ -1145,12 +1147,6 @@ describe('the card (R7)', () => {
     expect((await app.request(`/chat/proposals/${never}`)).status).toBe(500);
   });
 
-  it('shows an amount the service would refuse as suggested, and as nothing to store', async () => {
-    const id = creating(await chat.found(), CAD(0));
-    const { change } = await refusedAsShown(id, 'target_not_positive');
-    expect(change).toMatchObject({ targetPrice: CAD(0) });
-  });
-
   it('7a: the second of two for one watch is stale once the first is confirmed', async () => {
     const { id: watch } = await watched();
     const [first, second] = [await updating(watch), await targeting(watch)];
@@ -1158,7 +1154,7 @@ describe('the card (R7)', () => {
     expect((await confirm(first)).result).toBe('applied');
     expect(await card(second)).toMatchObject({ state: 'pending', stale: true });
     const before = watchTables();
-    expect(await confirm(second)).toMatchObject({
+    expect(await confirm(second, CAD(80_000))).toMatchObject({
       result: 'refused',
       refusalCode: 'watch_changed',
     });
@@ -1221,10 +1217,14 @@ describe('which listings the watch followed (R8)', () => {
       change: { now: { listings: [{ listingId: next, variant: 'Red' }] } },
     });
     const before = watchTables();
-    expect(await confirm(id)).toMatchObject({ result: 'refused', refusalCode: 'watch_changed' });
+    // The question was about the other variant: not even the present target is confirmed as kept.
+    expect(await confirm(id, null)).toMatchObject({
+      result: 'refused',
+      refusalCode: 'watch_changed',
+    });
     expect(watchTables()).toBe(before);
     // One proposed since then holds.
-    expect((await confirm(await targeting(watch))).result).toBe('applied');
+    expect((await confirm(await targeting(watch), CAD(80_000))).result).toBe('applied');
   });
 
   it('8b: one stored before this was recorded confirms as it did', async () => {
@@ -1240,12 +1240,12 @@ describe('which listings the watch followed (R8)', () => {
       profileId: A,
       watchId: watch,
       paused: null,
-      targetPrice: { change: 'set', price: CAD(80_000) },
+      targetPrice: { change: 'ask' },
       before,
     });
     switched(watch, listing);
     expect((await card(old)).stale).toBe(false);
-    expect((await confirm(old)).result).toBe('applied');
+    expect((await confirm(old, CAD(80_000))).result).toBe('applied');
   });
 
   /** A watch on a name, whose lookup finds one page per title given, in that order of runs. */
@@ -1328,7 +1328,7 @@ describe('which listings the watch followed (R8)', () => {
       expect(await card(id)).toMatchObject({ stale: false, wouldRefuse: null });
     }
     switched(watch, listing);
-    await refusedAsShown(target, 'watch_changed');
+    await refusedAsShown(target, 'watch_changed', null);
     // A pause and a clear are not about a listing.
     for (const id of [clear, pause]) {
       expect((await card(id)).stale).toBe(false);
@@ -1342,7 +1342,7 @@ describe('which listings the watch followed (R8)', () => {
     chat.watches.setListingRole(A, watch, listing, 'exclude');
     const id = await targeting(watch);
     expect((await card(id)).stale).toBe(false);
-    expect((await confirm(id)).result).toBe('applied');
+    expect((await confirm(id, CAD(80_000))).result).toBe('applied');
   });
 
   it('a target on a name whose variant was switched is changed too', async () => {
@@ -1352,7 +1352,7 @@ describe('which listings the watch followed (R8)', () => {
     const id = await targeting(watch);
     switched(watch, listingId);
     expect((await card(id)).stale).toBe(true);
-    expect((await confirm(id)).refusalCode).toBe('watch_changed');
+    expect((await confirm(id, CAD(80_000))).refusalCode).toBe('watch_changed');
   });
 
   it('a target applies though one more store was linked since', async () => {
@@ -1362,7 +1362,7 @@ describe('which listings the watch followed (R8)', () => {
     const id = await targeting(watch);
     follow(watch, other);
     expect((await card(id)).stale).toBe(false);
-    expect((await confirm(id)).result).toBe('applied');
+    expect((await confirm(id, CAD(80_000))).result).toBe('applied');
     expect(chat.watches.get(A, watch).watch.rules.targetPrice).toEqual(CAD(80_000));
   });
 
@@ -1377,7 +1377,7 @@ describe('which listings the watch followed (R8)', () => {
       role: 'tracked',
     });
     expect((await card(id)).stale).toBe(true);
-    expect((await confirm(id)).refusalCode).toBe('watch_changed');
+    expect((await confirm(id, CAD(80_000))).refusalCode).toBe('watch_changed');
   });
 
   it('a target is refused when one of the listings is excluded, or demoted by a lookup', async () => {
@@ -1396,15 +1396,15 @@ describe('which listings the watch followed (R8)', () => {
       })
       .run();
     // A candidate is not followed: neither its coming nor its going is a change.
-    const beside = await targeting(watch, 70_000);
+    const beside = await targeting(watch);
     chat.watches.setListingRole(A, watch, other, 'exclude');
     expect((await card(beside)).stale).toBe(false);
     expect((await lookup()).role).toBe('candidate');
-    expect((await confirm(candidate)).refusalCode).toBe('watch_changed');
+    expect((await confirm(candidate, null)).refusalCode).toBe('watch_changed');
     chat.watches.setListingRole(A, watch, listingId, 'track');
     expect((await card(beside)).stale).toBe(false);
     chat.watches.setListingRole(A, watch, listingId, 'exclude');
-    expect((await confirm(beside)).refusalCode).toBe('watch_changed');
+    expect((await confirm(beside, null)).refusalCode).toBe('watch_changed');
   });
 
   it('the model is told no listing id by it', async () => {
@@ -1413,7 +1413,6 @@ describe('which listings the watch followed (R8)', () => {
       watch_id: watch,
       status: 'pause',
       target_price: 'keep',
-      target_price_minor: null,
     });
     expect(Object.keys(json.would_store).sort()).toEqual([
       'drop_basis_points',
@@ -1427,35 +1426,25 @@ describe('which listings the watch followed (R8)', () => {
 });
 
 describe('the words are the route’s own (R9)', () => {
-  it('says whether a watch was made, was there already, and kept its own target', async () => {
+  it('says whether a watch was made or was there already, and what target price it held', async () => {
     const listing = await chat.found();
-    const ids = [creating(listing, CAD(90_000)), creating(listing, CAD(80_000)), creating(listing)];
-    const answers = [];
-    for (const id of ids) answers.push(await confirm(id));
+    const ids = [creating(listing, 'ask'), creating(listing, 'ask'), creating(listing)];
+    const answers = [await confirm(ids[0] as number, CAD(90_000))];
+    for (const id of ids.slice(1)) answers.push(await confirm(id));
+    const target = { price: CAD(90_000) };
+    const THERE = 'You already watch this. It was left as it was.';
     expect(answers.map((a) => [a.applied, a.message])).toEqual([
-      [{ watchId: 1, created: true, targetPriceStored: true }, 'The watch was added.'],
-      [
-        { watchId: 1, created: false, targetPriceStored: false },
-        'You already watch this. Its settings were kept, and the target price was not stored.',
-      ],
-      [
-        { watchId: 1, created: false, targetPriceStored: null },
-        'You already watch this. It was left as it was.',
-      ],
+      [{ watchId: 1, created: true, targetPriceStored: true, target }, 'The watch was added.'],
+      [{ watchId: 1, created: false, targetPriceStored: null, target }, THERE],
+      [{ watchId: 1, created: false, targetPriceStored: null, target }, THERE],
     ]);
     expect(chat.watches.get(A, 1).watch.rules.targetPrice).toEqual(CAD(90_000));
-    // The same words when the card is opened again.
-    for (const [i, id] of ids.entries()) expect((await card(id)).message).toBe(answers[i]?.message);
-  });
-
-  it('says of two suggestions at one target that the second left the watch as it was', async () => {
-    const listing = await chat.found();
-    const [first, second] = [creating(listing, CAD(80_000)), creating(listing, CAD(80_000))];
-    expect((await confirm(first)).message).toBe('The watch was added.');
-    expect(await confirm(second)).toMatchObject({
-      applied: { watchId: 1, created: false, targetPriceStored: true },
-      message: 'You already watch this. It was left as it was.',
-    });
+    // The same words, and the target as it was then, when the card is opened again.
+    chat.watches.update(A, 1, { targetPrice: CAD(10_000) });
+    for (const [i, id] of ids.entries()) {
+      const { message, applied } = answers[i] as (typeof answers)[number];
+      expect(await card(id)).toMatchObject({ message, applied });
+    }
   });
 
   it('has one plain sentence per code for a card that cannot be confirmed', () => {
@@ -1499,18 +1488,16 @@ describe('the words are the route’s own (R9)', () => {
     const { id: watch } = await watched();
     chat.watches.update(A, watch, { paused: true, targetPrice: CAD(80_000) });
     const SAME = 'The watch was already set this way.';
-    for (const id of [
-      await updating(watch, { status: 'pause' }),
-      await targeting(watch),
-      await updating(watch, { status: 'pause', target_price: 'set', target_price_minor: 80_000 }, [
-        '800',
-      ]),
-    ]) {
-      expect(await confirm(id)).toMatchObject({ result: 'applied', message: SAME });
+    for (const [id, given] of [
+      [await updating(watch, { status: 'pause' }), undefined],
+      [await targeting(watch), CAD(80_000)],
+      [await updating(watch, { status: 'pause', target_price: 'ask' }), CAD(80_000)],
+    ] as const) {
+      expect(await confirm(id, given)).toMatchObject({ result: 'applied', message: SAME });
       expect((await card(id)).message).toBe(SAME);
     }
     const CHANGED = 'The watch was changed.';
-    expect((await confirm(await targeting(watch, 70_000))).message).toBe(CHANGED);
+    expect((await confirm(await targeting(watch), CAD(70_000))).message).toBe(CHANGED);
     expect((await confirm(await updating(watch, { status: 'resume' }))).message).toBe(CHANGED);
     // The last rule cleared: the default drop takes its place.
     chat.watches.update(A, watch, { dropBasisPoints: null });

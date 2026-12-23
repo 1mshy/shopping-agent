@@ -26,7 +26,8 @@ export const REFUSED_WORDS: Readonly<
     'The watch, or what it follows, changed after this was suggested, so nothing was done.',
   archived: 'This watch was deleted. Nothing was changed.',
   not_found: 'What this was about is no longer among your watches or searches.',
-  currency_mismatch: 'The target price was not in the currency used there. Nothing was changed.',
+  currency_mismatch:
+    'The prices there were not all in one currency, or the target price was in another. Nothing was changed.',
   no_currency_yet: 'It was not clear which currency its prices are in. Nothing was changed.',
   listing_not_watchable:
     'This exact listing could not be watched, so this suggestion is used up. If you already watch its page, open that watch to choose what it follows.',
@@ -59,7 +60,7 @@ export const CANNOT_CONFIRM_WORDS: Readonly<Record<keyof typeof REFUSED_WORDS, s
   not_found:
     'This can no longer be confirmed: what it was about is not among your watches or searches.',
   currency_mismatch:
-    'This can no longer be confirmed: the target price is not in the currency used there now.',
+    'This cannot be confirmed now: a price there was last seen in another currency, so it is not clear which one a target price would be in.',
   no_currency_yet:
     'This can no longer be confirmed: it is not clear which currency the prices there are in.',
   listing_not_watchable:
@@ -83,11 +84,16 @@ export function cannotConfirmWords(code: string): string {
 }
 
 type Done = Extract<ProposalOutcome, { watchId: number }>;
+const DONE = 'This was done.';
 
 function appliedWords(p: WatchProposal | null, done: Done | null) {
-  if (p === null || done === null) return 'This was done.';
+  if (p === null || done === null) return DONE;
   if (p.kind === 'update_watch') {
-    return changesWatch(p) ? 'The watch was changed.' : 'The watch was already set this way.';
+    // Asked for a target price by a version that did not record what the watch then held.
+    if (p.targetPrice.change === 'ask' && done.target === undefined) return DONE;
+    return changesWatch(p, done.target?.price ?? null)
+      ? 'The watch was changed.'
+      : 'The watch was already set this way.';
   }
   if (done.created) return 'The watch was added.';
   return done.targetPriceStored === false
@@ -119,11 +125,12 @@ export function saidOf(
   wouldRefuse: string | null = null,
 ): Omit<ChatProposalAnswer, 'result'> {
   const { id, state, outcome } = p;
-  const applied = outcome !== null && 'watchId' in outcome ? outcome : null;
+  const done = outcome !== null && 'watchId' in outcome ? outcome : null;
+  const applied = done && { ...done, target: done.target ?? null };
   const refusalCode = outcome !== null && 'refusalCode' in outcome ? outcome.refusalCode : null;
   const message =
     state === 'applied'
-      ? appliedWords(p.proposal, applied)
+      ? appliedWords(p.proposal, done)
       : state === 'refused'
         ? refusedWords(refusalCode)
         : inDoubt(p, held)
