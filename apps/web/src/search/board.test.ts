@@ -386,6 +386,34 @@ describe('unknowns are values', () => {
     },
   );
 
+  // Before P2-J2 no search sent a title-rules `exact` to the judge, though a model judged other rows.
+  it('reads true for a search stored before the judge confirmed anything', () => {
+    const headline = {
+      ...{ listingId: 1, basis: 'item', price: cad(39_999), delivered: null },
+      ...{ availability: 'in', qualifiedStores: 1, condition: 'new' },
+    };
+    const b = board({
+      run: run(
+        {
+          headline,
+          exact: [row(1, 39_999), row(2, 41_000, { decidedBy: 'model' })],
+          substitute: [
+            row(3, 38_000, { relation: 'unknown', decidedBy: 'model', group: 'substitute' }),
+            row(4, 38_500, { relation: 'unknown', group: 'substitute' }),
+          ],
+        },
+        { rulesOnly: false },
+      ),
+    });
+    expect(b.headline?.notes).toEqual(['exact match by title rules; no model confirmed it']);
+    expect(b.groups.flatMap((g) => g.rows.map((r) => r.identity?.text))).toEqual([
+      'Exact match by title rules; no model confirmed it',
+      'Exact match (judged by the model)',
+      'Unconfirmed: a model was asked and could not tell whether this is the product',
+      'Unconfirmed: the rules could not tell whether this is the product, and no model judged it',
+    ]);
+  });
+
   it('and says the same of a row the stream described, before the result is stored', () => {
     const found = (relation: string, decidedBy: string) =>
       board({

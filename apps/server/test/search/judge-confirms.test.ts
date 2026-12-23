@@ -432,6 +432,56 @@ describe('a batch that is cut (the ruling on the cut, P2-J2)', () => {
   });
 });
 
+describe('when the step is not started at all', () => {
+  /** A search whose judge only counts how often it is asked. */
+  async function asked(pages: readonly Page[], cancelAfterMs: number | null) {
+    const world = new World();
+    w = world;
+    const urls = pages.map((_, i) => `https://${hostOf(i)}/products/x`);
+    for (const [i, { title, price, mpn }] of pages.entries()) {
+      const identifiers = {
+        brand: 'Acme',
+        mpn: mpn ?? null,
+        gtin: null,
+        sku: null,
+        externalId: null,
+      };
+      const delayMs = i === pages.length - 1 && cancelAfterMs !== null ? 10 * SEC : 0;
+      world.reads.set(urls[i] as string, [
+        { delayMs, read: { title, identifiers, sticker: price } },
+      ]);
+    }
+    world.webAnswers.set(NAME, { outcome: { hits: hits('searxng:duckduckgo', ...urls) } });
+    let calls = 0;
+    const judge = async () => {
+      calls += 1;
+      return [];
+    };
+    const service = world.build({ models: { judge } });
+    const started = service.start({ input: NAME, origin: 'user' });
+    if (!started.ok) throw new Error(started.code);
+    if (cancelAfterMs !== null) {
+      await world.advance(cancelAfterMs);
+      service.cancel(started.searchRunId);
+    }
+    await world.finish(started.searchRunId);
+    const result = world.run(started.searchRunId)?.result as StoredResult;
+    if (result.kind !== 'ranked') throw new Error(result.kind);
+    return { calls, rows: rowsOf(result.result).map((r) => `${r.relation} ${r.decidedBy}`) };
+  }
+
+  it('a search cancelled during its reads asks nothing, and its exact row stands', async () => {
+    expect(await asked(THREE.slice(0, 2), 2 * SEC)).toEqual({ calls: 0, rows: ['exact rules'] });
+    // The same two pages with time to read them are asked about.
+    expect(await asked(THREE.slice(0, 2), null)).toMatchObject({ calls: 1 });
+  });
+
+  it('nor does one whose every row an identifier decides', async () => {
+    const one = page(EXACT, 9_000, { mpn: 'NV900' });
+    expect(await asked([one], null)).toEqual({ calls: 0, rows: ['exact identifier'] });
+  });
+});
+
 it('a row that stops being exact changes how another one stands', async () => {
   const pages = [
     page(EXACT, 2_000),
