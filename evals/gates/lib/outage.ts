@@ -141,7 +141,7 @@ export interface ArmRecord {
 }
 
 /** The two pages a search finds: the product itself, and one the rules leave undecided. */
-const EXACT_URL = 'https://www.north-audio.example/p/zx100';
+export const EXACT_URL = 'https://www.north-audio.example/p/zx100';
 export const UNDECIDED_URL = 'https://www.case-corner.example/p/zx100-case';
 /** The two watched pages; the first drops by 10% as the model goes down. */
 export const DROPPING_URL = 'https://www.steady-gear.example/p/lamp-l20';

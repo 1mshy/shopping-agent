@@ -8,9 +8,9 @@ broken. A gate with a check that is not measured is not measured.
 | --- | --- | --- | --- |
 | `corpus` | 4, zero critical regressions on the frozen corpus | none | nothing |
 | `outage` | 2, model outage drill | none (a scripted server) | nothing outside this machine |
-
-The live drills (the adapter against the real endpoint, the cancel trials) come with their own pull
-request.
+| `refusal` | the adapter gate's refusal clause | none (a scripted server) | nothing outside this machine |
+| `adapter` | the adapter gate's live clauses | **the real one** | the model provider; the public model price lists |
+| `cancel` | 3, cancelling a run during a model step | **the real one** | the same |
 
 ```bash
 node evals/gates/run.ts corpus
@@ -84,6 +84,70 @@ What it does not show:
 - **Delivery to a device.** Only the in-app channel is configured.
 - **A row already judged.** A model's verdict is cached, so a product searched before an outage can
   keep its judged label during it. Each arm searches for the first time after the server went down.
+
+## The live drills: `adapter` and `cancel`
+
+They cost money, and only the orchestrator runs them. No test and no CI job does.
+
+```bash
+node evals/gates/run.ts adapter --dry-run    # the plan: calls and projected cost; reads no key
+node --env-file=<.env> evals/gates/run.ts adapter --run <id> --model claude-haiku-5-5
+node --env-file=<.env> evals/gates/run.ts cancel --run <id> --model claude-haiku-5-5
+```
+
+The model is typed out and has no default. The key comes from `CLAUDE_API_KEY` and the address from
+`CLAUDE_API_URL` (the official one when unset). A changed tree is refused, with no flag around it.
+Give both drills the same run id: they then share one cap.
+
+**Money.** The cap is USD 0.50 for a run id, over every invocation (`lib/ledger.ts`); no flag raises
+it. A line is written to `spend.jsonl` before each request leaves, holding the most the request can
+cost, and a second when its reply was read whole, holding what it did cost. A request that was cut
+or failed stays booked at its most. A ledger that cannot be read stops the run.
+
+**Going on.** The same command again runs only what has no record yet. A unit with a record is done,
+whatever it shows. A run id is one commit and one model.
+
+**What is contacted.** Shops and the search engine are scripted; no real one is asked. Each
+invocation saves three endpoints, and the endpoint service's own probe sends about eight small model
+requests for each and reads the public model price lists.
+
+**What a folder holds**, `evals/out/gates/<run id>/`: `manifest.json` (commit, model, price card),
+`spend.jsonl`, and for each drill `<drill>.jsonl` and `<drill>-report.txt`. A unit's line holds every
+request body as sent, the usage the wire stated, and the steps the product recorded. No line that
+holds the key is written.
+
+### `adapter`
+
+Six searches, three calls given 16 output tokens, and one conversation of six messages.
+
+| Check | Shows |
+| --- | --- |
+| `searches_made_both_model_steps` | interpret and judge both answered in each search |
+| `a_later_chat_turn_reads_the_cache` | cached tokens read on a later call of the conversation |
+| `reasoning_tokens_are_recorded_where_a_call_thought` | the record's count is the wire's, and above zero |
+| `recorded_cost_equals_the_hand_calculation` | every whole reply, at least 10, on a card written in the drill |
+| `the_saved_prices_are_the_drills_card` | the endpoints were saved with that card |
+| `truncation_is_typed_and_not_retried` | `truncated` by the output cap, nothing sent after it |
+| `no_request_breaks_the_rules` | no sampling parameter, prefill or thinking budget in any body |
+
+The cached prefix is the chat's tools and system text, repeated on every turn. The messages of the
+conversation are not cached, and a search asks for no caching at all.
+
+### `cancel`
+
+Sixteen trials on the search (6 during interpret, 10 during the judge) and 2 on the chat, half before
+the response headers and half as the reply's first bytes come. The cancel goes through the product's
+route and is triggered by the request itself, not by a timer on the search. **A trial counts only if
+the step's last attempt ended `aborted`**; any other is listed as missed and is not replaced. A
+counted trial is placed where it landed. Records are read again three seconds after the run ended.
+
+It does not show that the provider stopped generating or billing. A cancel during interpret comes
+before any shop is read, so only the judge trials can show evidence returned.
+
+### `refusal`
+
+Each model step of a search is refused once **by a scripted server**. The stream has the documented
+shape; no refusal has been recorded.
 
 ## What is never a gate result
 

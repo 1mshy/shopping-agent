@@ -14,6 +14,9 @@ describe('a check', () => {
     expect(verdictOf(made(0))).toBe('not_measured');
     expect(verdictOf(made(3, ['one']))).toBe('fail');
     expect(verdictOf(made(0, ['one']))).toBe('fail');
+    // A clause that names its least n is not measured below it.
+    expect(verdictOf({ ...made(9), needs: 10 })).toBe('not_measured');
+    expect(verdictOf({ ...made(10), needs: 10 })).toBe('pass');
   });
 
   it('counts its items and names what broke', () => {

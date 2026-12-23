@@ -1,15 +1,20 @@
-// The Phase 2 gate drills (README.md beside it). `outage` and `corpus` ask no model and contact
-// nothing outside this machine.
+// The Phase 2 gate drills (README.md beside it). `corpus`, `outage` and `refusal` ask no model and
+// contact nothing outside this machine; `adapter` and `cancel` ask the model provider and cost money.
 //   node evals/gates/run.ts corpus [--run <id>] [--allow-dirty]
 //   node evals/gates/run.ts corpus --write-baseline --ruling "<why>"
 //   node evals/gates/run.ts outage [--run <id>] [--real-time] [--allow-dirty]
+//   node evals/gates/run.ts refusal [--run <id>] [--allow-dirty]
+//   node --env-file=<.env> evals/gates/run.ts adapter|cancel --run <id> --model <id> [--dry-run]
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { MESSAGES_BASE_URL } from '../../apps/server/src/llm/index.ts';
 import { commitOf } from '../search/lib/commit.ts';
-import { gateOf, verdictText } from './lib/checks.ts';
+import { keyFrom } from '../search/lib/secret.ts';
+import { refusalChecks } from './lib/adapter-checks.ts';
+import { checkLines, gateOf, verdictText } from './lib/checks.ts';
 import {
   BASELINE_FILE,
   BASELINE_VERSION,
@@ -20,12 +25,15 @@ import {
   readCorpus,
   readResults,
 } from './lib/corpus.ts';
+import { dryRunText, isLiveDrill, liveProblem, runLive } from './lib/live-run.ts';
 import { type ArmPlan, type ArmRecord, drillStart, PLANS, runArm } from './lib/outage.ts';
 import { judgeOutage, outageText, outageVerdict } from './lib/outage-checks.ts';
-import { openRun, writeRun } from './lib/record.ts';
+import { OUT_DIR, openRun, writeRun } from './lib/record.ts';
+import { runRefusals } from './lib/refusal.ts';
 
 const ROOT = join(import.meta.dirname, '../..');
-const USAGE = 'usage: node evals/gates/run.ts corpus | outage (evals/gates/README.md)';
+const USAGE =
+  'usage: node evals/gates/run.ts corpus | outage | refusal | adapter | cancel (evals/gates/README.md)';
 
 class UsageError extends Error {}
 
@@ -144,7 +152,73 @@ async function outage(options: Options): Promise<number> {
   return verdict === 'pass' ? 0 : 1;
 }
 
+async function refusal(options: Options): Promise<number> {
+  const startedAt = new Date().toISOString();
+  const runId = options.run ?? runIdFor('refusal');
+  const dir = openRun(runId);
+  const shots = await runRefusals();
+  const checks = refusalChecks(shots);
+  const verdict = gateOf(checks);
+  const text = [
+    `The refusal clause, on a SCRIPTED server (no provider was asked): ${verdictText(verdict)}`,
+    ...checkLines(checks),
+  ].join('\n');
+  writeRun(
+    dir,
+    {
+      drill: 'refusal',
+      runId,
+      startedAt,
+      endedAt: new Date().toISOString(),
+      commit: commitOf(),
+      node: process.version,
+      verdict: verdictText(verdict),
+      scripted: true,
+    },
+    shots,
+    text,
+  );
+  console.info(`${text}\nrecord: ${dir}`);
+  return verdict === 'pass' ? 0 : 1;
+}
+
+/** The two drills that cost money. Everything that may refuse one is asked before it is started. */
+async function live(drill: 'adapter' | 'cancel', options: Options): Promise<number> {
+  const commit = commitOf();
+  const key = keyFrom(process.env);
+  if (options.dryRun) {
+    console.info(dryRunText(drill, OUT_DIR, options.run ?? null));
+    return 0;
+  }
+  const { run, model } = options;
+  const problem = liveProblem({ run, model, key, commit, ci: process.env.CI });
+  if (problem !== null || run === undefined || model === undefined || key === null) {
+    throw new UsageError(problem ?? USAGE);
+  }
+  let stop = false;
+  process.on('SIGINT', () => {
+    console.info('stopping after what is running');
+    stop = true;
+  });
+  const { text, dir, verdict } = await runLive({
+    drill,
+    outDir: OUT_DIR,
+    runId: run,
+    commit: commit ?? '',
+    model,
+    keyText: key,
+    baseUrl: process.env.CLAUDE_API_URL?.trim().replace(/\/+$/, '') || MESSAGES_BASE_URL,
+    prices: null,
+    say: (line) => console.info(line),
+    stop: () => stop,
+  });
+  console.info(`${text}\nrecord: ${dir}`);
+  return verdict === 'pass' ? 0 : 1;
+}
+
 interface Options {
+  readonly model: string | undefined;
+  readonly dryRun: boolean;
   readonly run: string | undefined;
   readonly ruling: string | undefined;
   readonly writeBaseline: boolean;
@@ -161,22 +235,30 @@ async function main(argv: readonly string[]): Promise<number> {
       'write-baseline': { type: 'boolean', default: false },
       'real-time': { type: 'boolean', default: false },
       'allow-dirty': { type: 'boolean', default: false },
+      model: { type: 'string' },
+      'dry-run': { type: 'boolean', default: false },
     },
   });
   const [drill, ...rest] = positionals;
   if (rest.length > 0) throw new UsageError(USAGE);
-  // A record names the commit it ran on; a changed tree has none.
-  if (!values['allow-dirty'] && commitOf()?.endsWith('-dirty') !== false) {
-    throw new UsageError('the tree has uncommitted changes: commit them, or pass --allow-dirty');
-  }
   const options: Options = {
     run: values.run,
     ruling: values.ruling,
     writeBaseline: values['write-baseline'],
     realTime: values['real-time'],
+    model: values.model?.trim() || undefined,
+    dryRun: values['dry-run'],
   };
+  // A live drill has no --allow-dirty: its own check of the tree is in liveProblem.
+  if (isLiveDrill(drill)) return live(drill, options);
+  if (values.model !== undefined || values['dry-run']) throw new UsageError(USAGE);
+  // A record names the commit it ran on; a changed tree has none.
+  if (!values['allow-dirty'] && commitOf()?.endsWith('-dirty') !== false) {
+    throw new UsageError('the tree has uncommitted changes: commit them, or pass --allow-dirty');
+  }
   if (drill === 'corpus') return corpus(options);
   if (drill === 'outage') return outage(options);
+  if (drill === 'refusal') return refusal(options);
   throw new UsageError(USAGE);
 }
 
