@@ -7,7 +7,8 @@
 // enforced by the harness before every call: the search's own deadline; 20 s a call (retries
 // included); 6 turns (three steps, each with its one repair); 30,000 input tokens; USD 0.03 as
 // nano-units (where the endpoint's prices are in another currency or unknown, the harness enforces
-// no spend cap and records the cost as unknown). A search that makes no model call has no run.
+// no spend cap and records the cost as unknown). A search that makes no model call has no run. The
+// judge's batch is cut to what the tokens and the money left can pay for before it is sent.
 //
 // Roles: interpret and the summary on the `planner` role's endpoint, the judge on the `judge`
 // role's; a role with no endpoint leaves its steps out, as if not injected. Each step that fails
@@ -16,6 +17,7 @@
 // codes and ids only: never model text, page text, a URL or a key.
 import {
   type CallResult,
+  type CallSpec,
   type Clock,
   inputTokenBound,
   type Prompt,
@@ -37,6 +39,7 @@ import {
   askStructured,
   askStructuredBatch,
   type StructuredCall,
+  type StructuredCallRequest,
   type StructuredMiss,
 } from '@agentic-dasher/llm';
 import { PlannerOutput, type ReasoningEffort } from '@agentic-dasher/shared';
@@ -51,7 +54,14 @@ import {
   type SearchLogRecord,
   type SearchModelSteps,
 } from '../types.ts';
-import { JUDGE_ITEM, judgeValues, prepare, takeVerdicts, type Verdict } from './judge.ts';
+import {
+  JUDGE_ITEM,
+  judgeValues,
+  type Prepared,
+  prepare,
+  takeVerdicts,
+  type Verdict,
+} from './judge.ts';
 import { SUMMARY_REPLY, summaryFacts, toSegments } from './summary.ts';
 
 /** S§5.7 run-type table: a fast-search step has 20 s a call. */
@@ -287,26 +297,30 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
       return run;
     };
 
-    /** The ladder's call through the run, with the step's prompt version, effort and cap. */
+    type Limits = { readonly effort: ReasoningEffort; readonly maxOutputTokens: number };
+    /** The ladder's request as a call of the run: the step's prompt version, effort and cap. */
+    const callOf = (
+      endpoint: ModelEndpoint,
+      prompt: Prompt,
+      limits: Limits,
+      request: StructuredCallRequest,
+    ): CallSpec => ({
+      endpoint,
+      promptVersion: prompt.version,
+      system: request.system,
+      messages: request.messages,
+      tools: request.tools,
+      toolChoice: request.toolChoice,
+      output: request.output,
+      effort: limits.effort,
+      maxOutputTokens: limits.maxOutputTokens,
+    });
+
+    /** The ladder's call, through the run. */
     const callFor =
-      (
-        r: Run,
-        endpoint: ModelEndpoint,
-        prompt: Prompt,
-        limits: { readonly effort: ReasoningEffort; readonly maxOutputTokens: number },
-      ): StructuredCall<Reason> =>
+      (r: Run, endpoint: ModelEndpoint, prompt: Prompt, limits: Limits): StructuredCall<Reason> =>
       async (request) => {
-        const result = await r.call({
-          endpoint,
-          promptVersion: prompt.version,
-          system: request.system,
-          messages: request.messages,
-          tools: request.tools,
-          toolChoice: request.toolChoice,
-          output: request.output,
-          effort: limits.effort,
-          maxOutputTokens: limits.maxOutputTokens,
-        });
+        const result = await r.call(callOf(endpoint, prompt, limits, request));
         return result.kind === 'reply'
           ? { ok: true, reply: result.reply }
           : { ok: false, reason: reasonOf(result) };
@@ -442,34 +456,60 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                 // with nothing cached the step is absent (rules only).
                 const unanswered = () =>
                   verdicts.length === 0 ? null : { failed: true as const, cached: verdicts };
-                // The batch, cut from its end until one call's input bound fits what is left.
+                const render = (rows: Prepared['send']) =>
+                  renderPrompt(SEARCH_JUDGE_PROMPT, judgeValues(request.intent, rows));
+                const ask = (rows: Prepared['send'], call: StructuredCall<Reason>) => {
+                  const { system, messages } = render(rows);
+                  return askStructuredBatch({
+                    name: 'search_judge',
+                    wire: judgeEndpoint.adapter.wire,
+                    capabilities: judgeEndpoint.endpoint.capabilities,
+                    system,
+                    messages,
+                    batch: { item: JUDGE_ITEM, idKey: 'id', ids: rows.map((s) => s.id) },
+                    call,
+                  });
+                };
+                // The batch, cut from its end (where the rows opened for the judge are, S§5.4) until
+                // one call's input bound fits what is left of the input tokens…
                 let send = prepared.send;
                 const left =
                   FAST_SEARCH_MAX_INPUT_TOKENS - r.totals('completed').inputTokensCharged;
-                let rendered = renderPrompt(SEARCH_JUDGE_PROMPT, judgeValues(request.intent, send));
                 const bound = () =>
                   inputTokenBound(
-                    { ...rendered, tools: [], toolChoice: { type: 'auto' }, output: null },
+                    { ...render(send), tools: [], toolChoice: { type: 'auto' }, output: null },
                     null,
                   ) + LADDER_ALLOWANCE_TOKENS;
-                while (send.length > 0 && bound() > left) {
-                  send = send.slice(0, -1);
-                  rendered = renderPrompt(SEARCH_JUDGE_PROMPT, judgeValues(request.intent, send));
+                while (send.length > 0 && bound() > left) send = send.slice(0, -1);
+                // …and until the harness's money gate would let the call through. The gate is asked
+                // about the very request the ladder makes for these rows, which is not sent here.
+                const affordable = async (rows: Prepared['send']): Promise<boolean> => {
+                  let fits = true;
+                  await ask(rows, async (asked) => {
+                    fits = r.affords(
+                      callOf(judgeEndpoint, SEARCH_JUDGE_PROMPT, STEP_LIMITS.judge, asked),
+                    );
+                    return { ok: false, reason: 'not_sent' };
+                  });
+                  return fits;
+                };
+                // Where not even one row can be paid for, the batch stays as it is: the harness
+                // refuses it, and the run records the spend hit.
+                for (let n = send.length; n > 0; n--) {
+                  if (await affordable(send.slice(0, n))) {
+                    send = send.slice(0, n);
+                    break;
+                  }
                 }
                 if (send.length < prepared.send.length) {
                   log('judge_batch_cut', { asked: prepared.send.length, sent: send.length });
                 }
                 // Cut to nothing: nothing was sent.
                 if (send.length === 0) return unanswered();
-                const answer = await askStructuredBatch({
-                  name: 'search_judge',
-                  wire: judgeEndpoint.adapter.wire,
-                  capabilities: judgeEndpoint.endpoint.capabilities,
-                  system: rendered.system,
-                  messages: rendered.messages,
-                  batch: { item: JUDGE_ITEM, idKey: 'id', ids: send.map((s) => s.id) },
-                  call: callFor(r, judgeEndpoint, SEARCH_JUDGE_PROMPT, STEP_LIMITS.judge),
-                });
+                const answer = await ask(
+                  send,
+                  callFor(r, judgeEndpoint, SEARCH_JUDGE_PROMPT, STEP_LIMITS.judge),
+                );
                 const at = new Date(Math.floor(deps.now())).toISOString();
                 const judged = takeVerdicts(
                   deps.db,
