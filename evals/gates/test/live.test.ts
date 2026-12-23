@@ -911,21 +911,26 @@ describe('what the model wrote in a chat', () => {
     }
   }, 60_000);
 
-  it('is the last call of the run: not what stood beside a tool call', async () => {
+  it('is the last call of its own run: not what stood beside a tool call, nor another run’s', async () => {
     const said = await scripted((body) => {
       if (asksOf(body) !== 'chat') return { text: 'ready' };
+      if (lastAsked(body) === 'Thanks') return { text: 'You are welcome.' };
       return JSON.stringify(body).includes('tool_result')
         ? { text: 'You watch nothing yet.' }
         : { text: 'Let me look.', toolCall: { name: 'list_watches', input: {} } };
     });
     try {
-      await live('adapter', [talk(['What am I watching?'])], { runId: 'tool', ...said.endpoint });
-      const unit = read<ChatUnit>('tool/adapter.jsonl').find((l) => l.kind === 'chat');
-      expect(unit?.steps).toHaveLength(2);
-      expect(unit?.messages[0]?.written).toMatchObject({
-        text: 'You watch nothing yet.',
-        words: 'own',
+      await live('adapter', [talk(['What am I watching?', 'Thanks'])], {
+        runId: 'tool',
+        ...said.endpoint,
       });
+      const unit = read<ChatUnit>('tool/adapter.jsonl').find((l) => l.kind === 'chat');
+      expect(unit?.steps).toHaveLength(3);
+      // The second run is the shorter one, so its step's index is below the first run's last.
+      expect(unit?.messages.map((m) => m.written?.text)).toEqual([
+        'You watch nothing yet.',
+        'You are welcome.',
+      ]);
     } finally {
       await said.server.close();
     }
