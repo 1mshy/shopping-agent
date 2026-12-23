@@ -122,6 +122,28 @@ const run = (
   } as SearchRunResponse;
 };
 
+/** An offer a model was asked about and could not tell about. */
+const inDoubt = (listingId: number, amountMinor: number, over: Record<string, unknown> = {}) =>
+  row(listingId, amountMinor, {
+    ...{ relation: 'unknown', decidedBy: 'model', group: 'substitute', exclusions: ['relation'] },
+    ...over,
+  });
+/** An offer apart for its price, compared with this many other stores. */
+const cheap = (
+  poolStores: number,
+  over: Record<string, unknown> = {},
+  outlier: Record<string, unknown> = {},
+) =>
+  row(5, 4_999, {
+    ...{ group: null, section: null, apart: 'outlier', exclusions: ['outlier'] },
+    outlier: {
+      ...{ outlier: true, thresholdBp: poolStores < 3 ? 5000 : 6000, median: cad(14_375) },
+      ...{ threshold: cad(7_188), poolStores, above: poolStores, agree: 0, weak: false },
+      ...{ far: true, ...outlier },
+    },
+    ...over,
+  });
+
 const board = (input: Partial<BoardInput>) =>
   buildBoard({ live: EMPTY_LIVE, run: null, nowMs: NOW, time, ...input });
 
@@ -273,6 +295,137 @@ describe('the headline', () => {
   });
 });
 
+// Every state of the sentence that stands where no price leads, in the words a person reads.
+describe('why there is no lowest price', () => {
+  const NONE =
+    'None of the offers found qualifies as the lowest verified price: that needs an exact match in a condition you asked for, with a verified price in your currency, not out of stock, at a store neither blocked nor marked caution, within your budget.';
+  const said = (r: ResultShape) => board({ run: run(r) }).noHeadline;
+
+  it('no offer at all', () => {
+    const none = { text: 'No offer was found to compare.', code: null };
+    expect(said({ noHeadline: 'no_listings' })).toEqual(none);
+  });
+
+  it('offers, and each misses a condition', () => {
+    expect(said({ substitute: [inDoubt(1, 14_375)] })).toEqual({ text: NONE, code: null });
+  });
+
+  it('one offer has every condition and is apart for its price', () => {
+    expect(said({ substitute: [inDoubt(1, 14_375)], apart: [cheap(1)] })).toEqual({
+      text: `${NONE} One offer has all of that, but its price is far under what is asked elsewhere, so it is shown apart and not taken for the lowest.`,
+      code: null,
+    });
+  });
+
+  it('several are', () => {
+    const apart = [cheap(1), { ...cheap(1), listingId: 6, storeId: 106 }];
+    expect(said({ substitute: [inDoubt(1, 14_375)], apart })).toEqual({
+      text: `${NONE} 2 offers have all of that, but their prices are far under what is asked elsewhere, so they are shown apart and not taken for the lowest.`,
+      code: null,
+    });
+  });
+
+  it.each([
+    ['a store marked caution', ['outlier', 'caution_store']],
+    ['a match not confirmed', ['relation', 'outlier']],
+    ['another reason alone', ['caution_store']],
+    ['no reason', []],
+    ['reasons that were not stored', undefined],
+  ])('an offer that also misses a condition is not named: %s', (_, exclusions) => {
+    expect(said({ apart: [cheap(1, { exclusions })] })?.text).toBe(NONE);
+  });
+
+  it('another reason is not added to', () => {
+    const apart = [cheap(1)];
+    expect(said({ noHeadline: 'gremlins', apart })).toEqual({
+      text: 'There is no lowest price to show.',
+      code: 'gremlins',
+    });
+  });
+});
+
+// Every state of the note under a price that is apart, in the words a person reads.
+describe('what a price apart was compared with', () => {
+  const ONE = 'Under 50% of the price at 1 other store (CA$143.75).';
+  const THREE = 'Under 60% of the median of the prices at 3 other stores (median CA$143.75).';
+  const THAT = 'A model was asked about that offer and could not tell whether it is the product.';
+  const SOME =
+    'A model was asked about some of those offers and could not tell whether they are the product.';
+  const ALL =
+    'A model was asked about those offers and could not tell whether they are the product.';
+  const exact = (id: number, over = {}) => row(id, 14_375, over);
+  const doubt = (id: number, over = {}) => inDoubt(id, 14_375, over);
+  type Rows = ReturnType<typeof row>[];
+  const note = (own: ReturnType<typeof cheap>, exacts: Rows, doubts: Rows) =>
+    board({ run: run({ exact: exacts, substitute: doubts, apart: [own] }) }).apart[0]?.outlier;
+
+  it.each<[string, number, Rows, Rows, string]>([
+    ['one store', 1, [exact(1)], [], ONE],
+    ['one store, in doubt', 1, [], [doubt(1)], `${ONE} ${THAT}`],
+    ['several stores', 3, [exact(1), exact(2), exact(3)], [], THREE],
+    ['several, some in doubt', 3, [exact(1)], [doubt(2), doubt(3)], `${THREE} ${SOME}`],
+    ['several, one in doubt', 3, [exact(1), exact(2)], [doubt(3)], `${THREE} ${SOME}`],
+    ['several, all in doubt', 3, [], [doubt(1), doubt(2), doubt(3)], `${THREE} ${ALL}`],
+    // The server counted no doubt: a row in doubt elsewhere on the board is not told of here.
+    ['a doubt that was not counted', 1, [exact(1)], [doubt(2)], ONE],
+    [
+      'two offers of one store are one store',
+      3,
+      [exact(1), exact(2), exact(3, { storeId: 102 })],
+      [doubt(4)],
+      `${THREE} ${SOME}`,
+    ],
+  ])('%s', (_, stores, exacts, doubts, words) => {
+    expect(note(cheap(stores), exacts, doubts)).toBe(words);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['its own store', { storeId: 105 }],
+    ['a blocked store', { trustTier: 'blocked' }],
+    ['another currency', { price: usd(14_375) }],
+    ['no price', { price: null }],
+    ['out of stock, while others are not', { availability: 'out' }],
+    ['another condition', { condition: 'refurbished' }],
+    ['another variant', { relation: 'variant' }],
+  ])('an offer that was not compared does not hide the doubt: %s', (_, over) => {
+    expect(note(cheap(1), [exact(1, over)], [doubt(2)])).toBe(`${ONE} ${THAT}`);
+  });
+
+  it.each<[string, Record<string, unknown>, boolean, Record<string, unknown>]>([
+    ['a condition not stated is new', {}, false, { condition: 'unknown' }],
+    ['only offers out of stock were there', {}, true, { availability: 'out' }],
+    ['out of stock itself, compared with all', { availability: 'out' }, false, {}],
+    ['out of stock both', { availability: 'out' }, false, { availability: 'out' }],
+    ['the title names another condition', { titleCondition: 'refurbished' }, false, {}],
+    [
+      'its page names the condition, whatever its title does',
+      { titleCondition: 'refurbished' },
+      false,
+      { condition: 'refurbished', titleCondition: 'used' },
+    ],
+    [
+      'both titles name one the pages do not',
+      { titleCondition: 'refurbished', condition: 'unknown' },
+      false,
+      { condition: 'refurbished' },
+    ],
+  ])('an offer that was compared is no doubt: %s', (_, own, weak, over) => {
+    expect(note(cheap(1, own, { weak }), [exact(1, over)], [doubt(2)])).toBe(ONE);
+  });
+
+  it('a row that is no outlier has no note', () => {
+    const own = cheap(1, {}, { outlier: false });
+    expect(note(own, [exact(1)], [])).toBeNull();
+    expect(note(cheap(1, { outlier: null }), [exact(1)], [])).toBeNull();
+  });
+
+  it('a row in a group has its note too', () => {
+    const own = cheap(1, { group: 'substitute', apart: null, relation: 'unknown' });
+    const b = board({ run: run({ exact: [exact(1)], substitute: [own] }) });
+    expect(b.groups[1]?.rows[0]?.outlier).toBe(ONE);
+  });
+});
+
 describe('rows shown apart', () => {
   it('sets an outlier apart with its reason and the median the server computed', () => {
     const outlier = row(5, 9_999, {
@@ -291,14 +444,15 @@ describe('rows shown apart', () => {
         far: false,
       },
     });
-    const b = board({ run: run({ exact: [row(1, 39_999)], apart: [outlier] }) });
-    expect(b.groups[0]?.rows.map((r) => r.listingId)).toEqual([1]);
+    const others = [1, 2, 3, 4].map((id) => row(id, 39_999));
+    const b = board({ run: run({ exact: others, apart: [outlier] }) });
+    expect(b.groups[0]?.rows.map((r) => r.listingId)).toEqual([1, 2, 3, 4]);
     expect(b.apart.map((r) => r.listingId)).toEqual([5]);
     expect(b.apart[0]?.apart?.text).toBe(
-      'Shown apart: the price is far under what other stores ask; check it before you trust it.',
+      'Shown apart: the price is far under what is asked elsewhere; check it before you trust it.',
     );
     expect(b.apart[0]?.outlier).toBe(
-      "Under 60% of the median of 4 other stores' prices (median CA$399.99).",
+      'Under 60% of the median of the prices at 4 other stores (median CA$399.99).',
     );
   });
 
