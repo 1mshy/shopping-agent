@@ -242,7 +242,7 @@ interface HostState {
  * variant this run read each can give a class. An address standing in for a title is none.
  */
 function titleSignal(page: PageFacts, stored: string, url: string): TitleCondition | null {
-  const titles = [page.title, stored].filter((t) => t !== null && t.trim() !== url);
+  const titles = [page.title ?? '', stored].filter((t) => t.trim() !== url);
   return statedConditionOf(titles, page.variant);
 }
 
