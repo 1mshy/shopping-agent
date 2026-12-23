@@ -2,6 +2,7 @@
 // were settled (2026-12-22, before any model call), and the text that states them.
 import { describe, expect, it } from 'vitest';
 import { loadPlan } from '../lib/files.ts';
+import { proportion } from '../lib/limits.ts';
 import { buildReport, reportText } from '../lib/report.ts';
 import { decisionsOf, openingOf, type Verdict } from '../lib/score.ts';
 import { record } from './fixtures.ts';
@@ -77,8 +78,11 @@ describe('a lost answer', () => {
     const { opening } = decide({ ...all([w1, w2, w3], 'exact'), [w4]: null });
     expect(opening).toEqual({
       decided: null,
-      ifNotAccepted: { opening: 'ships', close: [] },
-      ifAccepted: { opening: 'close_shapes_and_retest', close: ['H2'] },
+      outcomes: [
+        { opening: 'ships', close: [] },
+        { opening: 'close_shapes_and_retest', close: ['H2'] },
+      ],
+      exhaustive: true,
       unanswered: 1,
       unansweredWrong: 1,
       unansweredRight: 0,
@@ -123,9 +127,27 @@ describe('a lost answer', () => {
     const lost = { [ofShape('H6')[3] as string]: null };
     expect(decide({ ...accepted, ...lost }).opening).toMatchObject({
       decided: null,
-      ifNotAccepted: { close: ['H1'] },
-      ifAccepted: { close: ['H1', 'H6'] },
+      outcomes: [{ close: ['H1'] }, { close: ['H1', 'H6'] }],
     });
+  });
+
+  it('in two shapes leaves open what the two ends agree on (the reviewer’s case)', () => {
+    const counts = { H1: 4, H2: 4, H3: 3, H4: 1, H5: 1, H6: 1 };
+    const accepted = Object.entries(counts).flatMap(([shape, n]) => ofShape(shape).slice(0, n));
+    const lost = [ofShape('H3')[3], ofShape('H6')[1]] as [string, string];
+    expect(decide({ ...all(accepted, 'exact'), ...all(lost, null) }).opening).toMatchObject({
+      decided: null,
+      outcomes: [
+        { opening: 'not_judged', close: [] },
+        { opening: 'close_shapes_and_retest', close: ['H1', 'H2', 'H3'] },
+      ],
+      unanswered: 2,
+    });
+    // Neither of the two ends says so.
+    expect(decide(all(accepted, 'exact')).opening.decided?.opening).toBe('not_judged');
+    expect(decide(all([...accepted, ...lost], 'exact')).opening.decided?.opening).toBe(
+      'not_judged',
+    );
   });
 
   it('of a right row only lowers the recovery, unless that crosses 30', () => {
@@ -135,8 +157,7 @@ describe('a lost answer', () => {
     expect(lost(1, 29)).toMatchObject({ decided: { opening: 'ships' }, recovered: [30, 31] });
     expect(lost(1, 30)).toMatchObject({
       ...{ decided: null, recovered: [29, 30], unansweredRight: 1, unansweredWrong: 0 },
-      ifNotAccepted: { opening: 'ships_no_gain_claimed' },
-      ifAccepted: { opening: 'ships' },
+      outcomes: [{ opening: 'ships_no_gain_claimed' }, { opening: 'ships' }],
     });
     expect(lost(1, 31)).toMatchObject({ decided: { opening: 'ships_no_gain_claimed' } });
   });
@@ -145,7 +166,7 @@ describe('a lost answer', () => {
     const two = all(ordinary.slice(0, 2), 'exact');
     expect(decide(two).ordinary.decided).toBe(true);
     expect(decide({ ...two, [ordinary[2] as string]: null }).ordinary).toEqual({
-      ...{ decided: null, ifNotAccepted: true, ifAccepted: false, unanswered: 1 },
+      ...{ decided: null, outcomes: [true, false], exhaustive: true, unanswered: 1 },
       judgedExact: [2, 3],
     });
     expect(decide({ [ordinary[2] as string]: null }).ordinary.decided).toBe(true);
@@ -156,19 +177,17 @@ describe('a lost answer', () => {
     const [off, good] = [rules(false), rules(true)];
     // 14 of the 21 wrong rows removed for certain and one more unanswered.
     const open = decide({ ...all(off.slice(0, 6), 'exact'), [off[6] as string]: null });
-    expect(open.rulesExact).toEqual({
-      decided: null,
-      ifNotAccepted: 'veto',
-      ifAccepted: 'too_few_wrong_removed',
-      unanswered: 1,
-    });
+    expect(open.rulesExact).toMatchObject({ decided: null, unanswered: 1 });
+    // As `unknown` it would be removed under confirm alone.
+    expect([...open.rulesExact.outcomes].sort()).toEqual([
+      'confirm',
+      'too_few_wrong_removed',
+      'veto',
+    ]);
     // 5 of the 61 right rows lost for certain and one more unanswered.
     const lost = decide({ ...all(good.slice(0, 5), 'variant'), [good[5] as string]: null });
-    expect(lost.rulesExact).toMatchObject({
-      decided: null,
-      ifNotAccepted: 'too_many_right_lost',
-      ifAccepted: 'veto',
-    });
+    expect(lost.rulesExact.decided).toBeNull();
+    expect([...lost.rulesExact.outcomes].sort()).toEqual(['too_many_right_lost', 'veto']);
     // Confirm alone passes (`unknown` removes there and not under veto), and one row may undo it.
     const confirm = all(off.slice(0, 7), 'unknown');
     expect(decide(confirm).rulesExact.decided).toBe('confirm');
@@ -178,7 +197,37 @@ describe('a lost answer', () => {
     expect(
       decide({ ...confirm, ...all(good.slice(0, 5), 'unknown'), [good[5] as string]: null })
         .rulesExact,
-    ).toMatchObject({ decided: null, ifAccepted: 'confirm' });
+    ).toMatchObject({ decided: null, outcomes: expect.arrayContaining(['confirm']) });
+  });
+
+  it('of a wrong and a right row leaves decision 3 open where its ends agree (the reviewer’s case)', () => {
+    const [off, good] = [rules(false), rules(true)];
+    const at = (from: readonly string[], i: number, verdict: Verdict) => ({
+      [from[i] as string]: verdict,
+    });
+    // 14 wrong rows removed, one `unknown`, one lost, the rest kept.
+    const wrongs = {
+      ...at(off, 0, 'unknown'),
+      ...at(off, 1, null),
+      ...all(off.slice(2, 7), 'exact'),
+    };
+    const rights = {
+      ...all(good.slice(0, 5), 'variant'),
+      ...at(good, 5, 'unknown'),
+      ...at(good, 6, null),
+    };
+    const { rulesExact } = decide({ ...wrongs, ...rights });
+    expect(rulesExact).toMatchObject({ decided: null, unanswered: 2 });
+    expect(rulesExact.outcomes).toContain('veto');
+    expect(rulesExact.outcomes).toContain('too_many_right_lost');
+    const removed = { ...wrongs, ...rights, ...at(off, 1, 'variant') };
+    expect(decide({ ...removed, ...at(good, 6, 'exact') }).rulesExact.decided).toBe('veto');
+    const [none, every] = [
+      { ...removed, ...at(good, 6, 'variant') },
+      { ...wrongs, ...rights, ...at(off, 1, 'exact'), ...at(good, 6, 'exact') },
+    ];
+    expect(decide(none).rulesExact.decided).toBe('too_many_right_lost');
+    expect(decide(every).rulesExact.decided).toBe('too_many_right_lost');
   });
 });
 
@@ -226,6 +275,9 @@ describe('the report of the frozen rows', () => {
     expect(text).toContain('1. opening: not decided, 120 wrong and 60 right rows have no answer');
     expect(text).toContain('2. ordinary unknown rows: not decided, 89 rows have no answer');
     expect(text).toContain('3. rules-only exact rows: not decided, 82 rows have no answer');
+    expect(text).toContain('62 different sets of shapes');
+    expect(text).toContain('taken by sets of shapes and not row by row');
+    expect(text).toContain('Not final: 561 batches got no reply from the model');
   });
 
   it('leads with the shapes and says so when one holds every false accept', () => {
@@ -243,6 +295,21 @@ describe('the report of the frozen rows', () => {
     ).not.toContain('sits in one shape');
   });
 
+  it('names every outcome that lost answers leave open', () => {
+    const counts = { H1: 4, H2: 4, H3: 3, H4: 1, H5: 1, H6: 1 };
+    const accepted = Object.entries(counts).flatMap(([shape, n]) => ofShape(shape).slice(0, n));
+    const lost = [ofShape('H3')[3], ofShape('H6')[1]] as [string, string];
+    const text = report({ ...all(accepted, 'exact'), ...all(lost, null) });
+    expect(text).toContain(
+      '1. opening: not decided, 2 wrong and 0 right rows have no answer; depending on them it is "opened rows are not judged" or "close H1, H2, H3 for the judge',
+    );
+    const three = all([...ofShape('H1').slice(0, 3), ...ofShape('H2').slice(0, 3)], 'exact');
+    const each = all([ofShape('H1')[3] as string, ofShape('H2')[3] as string], null);
+    expect(report({ ...three, ...each })).toContain(
+      'close one of these sets of shapes for the judge: none, H1, H2, H1+H2; the rest ships only if',
+    );
+  });
+
   it('states beside "ships" what it rests on', () => {
     const text = report({});
     const [, after] = text.split('  1. opening: ships');
@@ -257,7 +324,11 @@ describe('the report of the frozen rows', () => {
     ]) {
       expect(beside).toContain(part);
     }
-    expect(text.split('  3. rules-only')[1]).toContain('21 wrong rows come from 9 products');
+    const third = text.split('  3. rules-only')[1];
+    expect(third).toContain('21 wrong rows come from 9 products');
+    expect(third).toContain('permission to build and not proof of the gate');
+    expect(third).toContain('0.807');
+    expect(proportion(64, 71).low).toBeCloseTo(0.807, 3);
   });
 
   it('gives the rows that are not decidable by shape, H5 apart with its reason', () => {

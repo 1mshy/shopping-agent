@@ -1,6 +1,7 @@
 // The run itself: one batch at a time, each only if its worst case still fits the cap, each written
 // down before the next starts. What was spent before a resume counts against the same cap.
 import { SpendGuard } from '../../search/lib/options.ts';
+import { unreplied } from './attempts.ts';
 import { type Batch, projectedNanos } from './plan.ts';
 import { type BatchRecord, WORST_BATCH_NANOS } from './step.ts';
 
@@ -12,9 +13,13 @@ export const FAILED_IN_A_ROW = 3;
 
 export type Stopped = 'done' | 'limit' | 'cap' | 'over_projection' | 'failing';
 
-/** Whether the first batches cost over twice what was projected (an unknown cost counts at its worst). */
+/**
+ * Whether the first batches cost over twice what was projected (an unknown cost counts at its worst).
+ * A batch without a reply says nothing of that: what is booked for it is the harness's hold on the
+ * most it could have cost.
+ */
 export function overProjection(records: readonly BatchRecord[]): boolean {
-  const first = records.slice(0, SMOKE_BATCHES);
+  const first = records.filter((r) => !unreplied(r)).slice(0, SMOKE_BATCHES);
   if (first.length < SMOKE_BATCHES) return false;
   const spent = first.reduce((s, r) => s + (r.costNanos ?? WORST_BATCH_NANOS), 0);
   return spent > SMOKE_FACTOR * first.reduce((s, r) => s + projectedNanos(r.rows.length), 0);

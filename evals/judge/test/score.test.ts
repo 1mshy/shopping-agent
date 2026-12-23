@@ -232,8 +232,34 @@ describe('the report', () => {
     expect(text).toContain('69/125');
     expect(r.replies.reduce((sum, l) => sum + l.batches, 0)).toBe(planned.length);
     expect(text).toMatch(
-      / {2}15 rows: 6 batches; no verdict at all 0; a call failed 0; truncated 0;/,
+      / {2}15 rows: 6 batches; asked once more 0; no verdict at all 0; a call failed 0; truncated 0;/,
     );
+  });
+
+  it('reads the second attempt of a batch that got no reply, and counts both', () => {
+    const [first, second, ...rest] = records as [BatchRecord, BatchRecord, ...BatchRecord[]];
+    const lost = (r: BatchRecord): BatchRecord => ({
+      ...r,
+      ...{ status: 'failed', verdicts: {}, calls: [{ reply: null }], costNanos: 2_100_000 },
+    });
+    const once = buildReport(frozen, B, planned, [lost(first), lost(second), ...rest]);
+    expect(once).toMatchObject({ failedBatches: 2, reasked: 0, mayAskAgain: 2 });
+    expect(reportText(once)).toContain('Not final: 2 batches got no reply from the model');
+    const both = [lost(first), lost(second), ...rest];
+    const r = buildReport(frozen, B, planned, [
+      ...both,
+      { ...first, attempt: 2 },
+      { ...lost(second), attempt: 2 },
+    ]);
+    expect(r).toMatchObject({ failedBatches: 1, reasked: 2, mayAskAgain: 0 });
+    expect(r.batches).toEqual({ planned: planned.length, recorded: planned.length });
+    expect(r.spend.knownNanos).toBe((records.length - 1) * 400_000 + 3 * 2_100_000);
+    const text = reportText(r);
+    expect(text).toContain(
+      '2 batches got no reply and were asked once more: 1 answered, 1 did not',
+    );
+    expect(text).not.toContain('Not final');
+    expect(r.replies.reduce((n, l) => n + l.reasked, 0)).toBe(2);
   });
 
   it('reads no figure until trial 1 is whole, and no stability until all is', () => {
@@ -257,5 +283,7 @@ describe('the report', () => {
     expect(() => buildReport(frozen, B, planned, [stray])).toThrow('not a batch of these rows');
     const twice = records.slice(0, 1);
     expect(() => buildReport(frozen, B, planned, [...twice, ...twice])).toThrow('recorded twice');
+    const again = twice.map((r) => ({ ...r, attempt: 2 as const }));
+    expect(() => buildReport(frozen, B, planned, [...twice, ...again])).toThrow('recorded twice');
   });
 });

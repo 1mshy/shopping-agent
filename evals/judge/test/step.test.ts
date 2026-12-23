@@ -16,6 +16,7 @@ import {
 import type { JudgeRequest } from '../../../apps/server/src/search/types.ts';
 import { hits, SEC, World } from '../../../apps/server/test/search/harness.ts';
 import { KeyLeak } from '../../search/lib/secret.ts';
+import { unreplied } from '../lib/attempts.ts';
 import { appendLine } from '../lib/files.ts';
 import type { Batch } from '../lib/plan.ts';
 import { repliesBySize } from '../lib/report.ts';
@@ -174,7 +175,15 @@ describe('the replies of a run, by batch size', () => {
   const bad: FakeStep = { reply: fakeReply('I would rather not say.') };
   const lost: FakeStep = { failure: wireFailure('aborted') };
   const one: Batch = { ...BATCH, rows: BATCH.rows.slice(0, 1) };
-  const nothing = { failed: 0, callFailed: 0, truncated: 0, repaired: 0, partial: 0, missing: 0 };
+  const nothing = {
+    reasked: 0,
+    failed: 0,
+    callFailed: 0,
+    truncated: 0,
+    repaired: 0,
+    partial: 0,
+    missing: 0,
+  };
   const lineOf = async (batch: Batch, ...steps: FakeStep[]) =>
     repliesBySize([await (await lab(steps)).judge(batch)])[0];
 
@@ -210,6 +219,49 @@ describe('the replies of a run, by batch size', () => {
       { ...nothing, size: 1, batches: 1, rows: 1 },
       { ...nothing, size: 2, batches: 2, rows: 4, failed: 1, callFailed: 1, missing: 2 },
     ]);
+  });
+});
+
+describe('a batch that may be asked once more', () => {
+  const bad: FakeStep = { reply: fakeReply('I would rather not say.') };
+  const cut: FakeStep = {
+    reply: fakeReply('{"items":[{"id":"L1","rel', {
+      stop: { kind: 'truncated', limit: 'max_output_tokens' },
+    }),
+  };
+  const refused: FakeStep = {
+    reply: fakeReply('', { stop: { kind: 'refusal', category: null, explanation: null } }),
+  };
+  const fails = (kind: Parameters<typeof wireFailure>[0]): FakeStep => ({
+    failure: { ...wireFailure(kind), retryable: false },
+  });
+  it.each<[string, boolean, FakeStep[]]>([
+    ['a network failure', true, [fails('network')]],
+    ['a server error', true, [fails('server_error')]],
+    ['a rate limit', true, [fails('rate_limited')]],
+    ['a timeout', true, [fails('timeout')]],
+    ['two invalid replies', false, [bad, bad]],
+    ['an invalid reply whose repair failed', false, [bad, fails('network')]],
+    ['a reply cut before its first item', false, [cut]],
+    ['a refusal of the model', false, [refused]],
+    ['a row the reply missed twice', false, [says(item('L1')), says(item('L1'))]],
+  ])('%s: %s', async (_, again, steps) => {
+    const { judge } = await lab(steps);
+    expect(unreplied(await judge(BATCH))).toBe(again);
+  });
+
+  it('a call the harness did not make, since the breaker was open', async () => {
+    const fake = new FakeAdapter([], 'anthropic_messages');
+    const open = { isOpen: () => true, recordSuccess: () => {}, recordFailure: () => {} };
+    const opened = await openLab({
+      endpointFor: () => ({ ...endpoint(fake), breaker: open }),
+      model: 'fake-model',
+      clean: (text) => text,
+    });
+    labs.push(opened);
+    const r = await opened.judge(BATCH);
+    expect(fake.calls).toHaveLength(0);
+    expect(unreplied(r)).toBe(true);
   });
 });
 

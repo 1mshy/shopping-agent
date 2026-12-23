@@ -2,6 +2,7 @@
 // written down before it starts and again when it ends, so that what leaves no record (a probe that
 // fails, a batch that throws, a killed process) is booked at its worst case by the next invocation.
 import { PROBE_RESERVE_NANOS } from '../../search/lib/live.ts';
+import { mayAskAgain, standing } from './attempts.ts';
 import { appendLine, checkEndpoint, checkManifest, type Manifest, readRecords } from './files.ts';
 import { bookedBefore, type RunEnd, runBatches } from './loop.ts';
 import type { Batch } from './plan.ts';
@@ -22,9 +23,17 @@ export async function runSession(options: {
   const { capNanos } = options.manifest;
   checkManifest(dir, options.manifest, key);
   const { records, probes, open, probesStarted } = readRecords(dir);
-  const done = new Set(records.map((r) => r.key));
-  const todo = planned.filter((p) => !done.has(p.key));
-  say(`${planned.length} batches, ${done.size} recorded`);
+  const last = standing(records);
+  const again = new Set(last.filter(mayAskAgain).map((r) => r.key));
+  const done = new Set(last.map((r) => r.key));
+  // First the ones that got no reply, once more; then what was never recorded, in the plan's order.
+  const todo = [
+    ...planned.filter((p) => again.has(p.key)),
+    ...planned.filter((p) => !done.has(p.key)),
+  ];
+  say(
+    `${planned.length} batches, ${done.size} recorded, ${again.size} of them to be asked once more`,
+  );
   const spent = {
     before: records,
     openBatches: open.batches,
@@ -46,7 +55,10 @@ export async function runSession(options: {
     return await runBatches({
       ...{ todo, ...spent, capNanos, limit },
       probes: [...spent.probes, lab.probeNanos],
-      judge: lab.judge,
+      judge: async (batch) => ({
+        ...(await lab.judge(batch)),
+        attempt: again.has(batch.key) ? 2 : 1,
+      }),
       start: (batch) => appendLine(dir, { kind: 'started', key: batch.key }, key),
       write: (record) => {
         appendLine(dir, record, key);

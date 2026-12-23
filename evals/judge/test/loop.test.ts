@@ -101,6 +101,23 @@ describe('the run', () => {
     expect(overProjection(before)).toBe(true);
   });
 
+  it('does not take the hold on a call without a reply for a cost over the projection', async () => {
+    // What the harness books for a failed call: all the output it might have been billed.
+    const lost = (i: number) =>
+      record({
+        ...{ key: `A/z${i}#1`, rows: ['a', 'b'], status: 'failed', verdicts: {} },
+        costNanos: 2_100_000,
+      });
+    const before = [0, 1, 2].map(lost);
+    expect(overProjection(before)).toBe(false);
+    expect(await run(5, { before })).toMatchObject({ stopped: 'done', started: 5 });
+    // The first three that were answered are the smoke.
+    expect(await run(5, { before, cost: 842_001 })).toMatchObject({
+      stopped: 'over_projection',
+      started: 3,
+    });
+  });
+
   it('starts no more than the limit', async () => {
     expect(await run(5, { limit: 3 })).toMatchObject({ stopped: 'limit', started: 3 });
   });

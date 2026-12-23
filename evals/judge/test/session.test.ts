@@ -17,7 +17,13 @@ import { MODEL } from '../lib/args.ts';
 import { Manifest, readRecords } from '../lib/files.ts';
 import type { Batch } from '../lib/plan.ts';
 import { PROBE_RESERVE_NANOS, runSession } from '../lib/session.ts';
-import { type Endpoint, type Lab, openLiveLab, WORST_BATCH_NANOS } from '../lib/step.ts';
+import {
+  type BatchRecord,
+  type Endpoint,
+  type Lab,
+  openLiveLab,
+  WORST_BATCH_NANOS,
+} from '../lib/step.ts';
 import { record } from './fixtures.ts';
 
 let dir: string;
@@ -53,6 +59,14 @@ const PLANNED: Batch[] = ['a', 'b', 'c'].map((id) => ({
 }));
 const COST = 200_000;
 const PROBE = 500_000;
+/** What the harness books for a failed call: the output cap at its price, and the input's bound. */
+const HELD = 2_100_000;
+/** A batch whose call failed: no reply, so no verdict. */
+const lost = (batch: Batch): BatchRecord =>
+  record({
+    ...{ key: batch.key, rows: batch.rows.map((r) => r.id), status: 'failed', verdicts: {} },
+    ...{ costNanos: HELD, calls: [{ reply: null, attempts: [{ reply: null }] }] },
+  });
 
 function start(
   o: {
@@ -60,6 +74,7 @@ function start(
     readonly fails?: string;
     readonly capNanos?: number;
     readonly limit?: number;
+    readonly planned?: readonly Batch[];
   } = {},
 ) {
   const seen = { opened: 0, closed: 0, judged: [] as string[] };
@@ -78,7 +93,7 @@ function start(
   const end = runSession({
     dir,
     manifest: { ...MANIFEST, capNanos: o.capNanos ?? 500_000_000 },
-    planned: PLANNED,
+    planned: o.planned ?? PLANNED,
     limit: o.limit ?? Number.POSITIVE_INFINITY,
     key: null,
     openLab: async () => {
@@ -100,10 +115,13 @@ describe('an invocation', () => {
     expect(readRecords(dir)).toMatchObject({ open: { batches: 0, probes: 0 } });
   });
 
-  it('asks only for what has no record when it is started again, a failed batch not among it', async () => {
+  it('asks only for what has no record when it is started again, an invalid reply not among it', async () => {
     const failing: Partial<Lab> = {
-      judge: async (b) =>
-        record({ key: b.key, rows: ['a'], status: 'failed', verdicts: {}, costNanos: COST }),
+      judge: async (b) => ({
+        ...lost(b),
+        costNanos: COST,
+        calls: [{ reply: { stop: { kind: 'end_turn' } } }],
+      }),
     };
     expect(await start({ limit: 1, lab: failing }).end).toMatchObject({ stopped: 'limit' });
     const { seen, end } = start();
@@ -116,6 +134,104 @@ describe('an invocation', () => {
     const { seen, end } = start();
     expect(await end).toEqual({ stopped: 'done', started: 0, spentNanos: PROBE + 3 * COST });
     expect(seen.opened).toBe(0);
+  });
+});
+
+describe('a batch the model gave no reply for', () => {
+  const PLAN = PLANNED.concat(
+    ['d', 'e'].map((id) => ({
+      ...(PLANNED[0] as Batch),
+      key: `A/${id}#1`,
+      rows: [{ ...(PLANNED[0] as Batch).rows[0], id }] as Batch['rows'],
+    })),
+  );
+  /** A lab that fails the batches named, this time. */
+  const failing = (...keys: string[]) => {
+    const judged: string[] = [];
+    const judge: Lab['judge'] = async (b) => {
+      judged.push(b.key);
+      const ok = record({ key: b.key, rows: b.rows.map((r) => r.id), costNanos: COST });
+      return keys.includes(b.key) ? lost(b) : ok;
+    };
+    return { judged, judge };
+  };
+  const go = (lab: ReturnType<typeof failing>, more: { capNanos?: number; limit?: number } = {}) =>
+    start({ planned: PLAN, lab: { judge: lab.judge }, ...more }).end;
+  const attempts = () => readRecords(dir).records.map((r) => `${r.key}/${r.attempt}`);
+
+  it('is asked once more by the next invocation, before the rest', async () => {
+    const first = failing('A/a#1', 'A/b#1', 'A/c#1');
+    expect(await go(first)).toMatchObject({ stopped: 'failing', started: 3 });
+    const second = failing();
+    expect(await go(second)).toEqual({
+      ...{ stopped: 'done', started: 5 },
+      // Both attempts count against the one cap.
+      spentNanos: 2 * PROBE + 3 * HELD + 5 * COST,
+    });
+    expect(second.judged).toEqual(['A/a#1', 'A/b#1', 'A/c#1', 'A/d#1', 'A/e#1']);
+    expect(attempts()).toEqual([
+      ...['A/a#1/1', 'A/b#1/1', 'A/c#1/1'],
+      ...['A/a#1/2', 'A/b#1/2', 'A/c#1/2', 'A/d#1/1', 'A/e#1/1'],
+    ]);
+    const third = failing();
+    expect(await go(third)).toMatchObject({ stopped: 'done', started: 0 });
+  });
+
+  it('is not asked again by the invocation that lost it', async () => {
+    const lab = failing('A/b#1');
+    expect(await go(lab)).toMatchObject({ stopped: 'done', started: 5 });
+    expect(lab.judged).toEqual(PLAN.map((p) => p.key));
+  });
+
+  it('is not asked a third time', async () => {
+    await go(failing('A/b#1'));
+    const second = failing('A/b#1');
+    await go(second);
+    expect(second.judged).toEqual(['A/b#1']);
+    const third = failing();
+    expect(await go(third)).toMatchObject({ stopped: 'done', started: 0 });
+    expect(third.judged).toEqual([]);
+    expect(attempts().filter((x) => x.startsWith('A/b'))).toEqual(['A/b#1/1', 'A/b#1/2']);
+  });
+
+  it('keeps its second chance while the outage lasts: the first failure stops the resume', async () => {
+    await go(failing('A/a#1', 'A/b#1', 'A/c#1'));
+    const still = failing('A/a#1', 'A/b#1', 'A/c#1');
+    expect(await go(still)).toMatchObject({ stopped: 'failing', started: 1 });
+    const after = failing();
+    expect(await go(after)).toMatchObject({ stopped: 'done', started: 4 });
+    expect(after.judged).toEqual(['A/b#1', 'A/c#1', 'A/d#1', 'A/e#1']);
+  });
+
+  it('is not asked where the cap has no room for it', async () => {
+    await go(failing('A/e#1'));
+    const lab = failing();
+    const spent = PROBE + 4 * COST + HELD;
+    const capNanos = 500_000_000;
+    expect(readRecords(dir).records.reduce((n, r) => n + (r.costNanos ?? 0), PROBE)).toBe(spent);
+    expect(spent + WORST_BATCH_NANOS).toBeLessThan(capNanos);
+    expect(await go(lab)).toMatchObject({ started: 1, spentNanos: spent + PROBE + COST });
+  });
+
+  it.each([
+    ['truncated', [{ reply: { stop: { kind: 'truncated' } } }]],
+    [
+      'invalid, and its repair failed',
+      [{ reply: { stop: { kind: 'end_turn' } } }, { reply: null }],
+    ],
+  ])('is another thing than a reply that was %s: that stays as it is', async (_, calls) => {
+    const judge: Lab['judge'] = async (b) => ({ ...lost(b), costNanos: COST, calls });
+    await start({ planned: PLAN, limit: 1, lab: { judge } }).end;
+    const lab = failing();
+    await go(lab);
+    expect(lab.judged).toEqual(['A/b#1', 'A/c#1', 'A/d#1', 'A/e#1']);
+  });
+
+  it('is asked in the plan’s order with nothing before it when nothing failed', async () => {
+    const lab = failing();
+    await go(lab);
+    expect(lab.judged).toEqual(PLAN.map((p) => p.key));
+    expect(attempts()).toEqual(PLAN.map((p) => `${p.key}/1`));
   });
 });
 

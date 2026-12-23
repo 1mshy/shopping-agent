@@ -76,6 +76,7 @@ export const record = (
   kind: 'batch',
   part: 'A',
   trial: 1,
+  attempt: 1,
   status: 'answered',
   verdicts: Object.fromEntries(patch.rows.map((id) => [id, 'exact' as const])),
   differingAttrs: {},

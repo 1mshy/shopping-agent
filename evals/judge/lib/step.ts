@@ -47,6 +47,8 @@ export const BatchRecord = z.strictObject({
   key: z.string(),
   part: z.enum(['A', 'alone', 'B', 'live']),
   trial: z.int().min(1),
+  /** 2: asked once more, since no model reply came back the first time (attempts.ts). */
+  attempt: z.union([z.literal(1), z.literal(2)]),
   /** The rows sent, in the order sent. */
   rows: z.array(z.string()).min(1),
   /** `failed`: the step gave nothing. A row with no verdict is not accepted. */
@@ -211,6 +213,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
         key: batch.key,
         part: batch.part,
         trial: batch.trial,
+        attempt: 1,
         rows: batch.rows.map((r) => r.id),
         status: judged === 0 ? 'failed' : judged < batch.rows.length ? 'partial' : 'answered',
         verdicts,
