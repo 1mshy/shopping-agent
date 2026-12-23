@@ -190,6 +190,7 @@ describe('pacing through the fetcher', () => {
       reason: 'host_limit',
     });
     expect(result.closedUntil).toBe(T0 + GAP);
+    expect(result.closedBy).toBe('pacing');
     expect(s.net.lookups).toEqual(['shop.test']);
     expect(s.clock.pending).toBe(0);
   });
@@ -203,7 +204,8 @@ describe('pacing through the fetcher', () => {
     const second = s.fetcher.get(s.request('https://shop.test/b', { deadline: T0 + 4_000 }));
     await s.clock.runAll();
     expect((await first).outcome.kind).toBe('ok');
-    expect((await second).outcome).toMatchObject({ reason: 'host_limit' });
+    expect(await second).toMatchObject({ outcome: { reason: 'host_limit' }, closedBy: 'pacing' });
+    expect(await first).not.toHaveProperty('closedBy');
     expect(s.net.exchanges).toHaveLength(1);
   });
 
@@ -281,6 +283,7 @@ describe('the playbook through the fetcher', () => {
       reason: 'host_limit',
     });
     expect(refused.closedUntil).toBe(T0 + 5 * MIN);
+    expect(refused.closedBy).toBe('back_off');
     expect(s.net.exchanges).toHaveLength(1);
     // Another page kind, and the api rung, are not closed by it.
     const search = await s.get('https://shop.test/q', { pageKind: 'search' });
