@@ -197,8 +197,7 @@ export async function openLab(options: LabOptions): Promise<Lab> {
       const answer = await steps.judge(request);
       await steps.end?.('completed');
       const wallMs = performance.now() - t0;
-      // With no answer at all, what the cache held would still count; a new database holds nothing.
-      const given = answer !== null && 'failed' in answer ? answer.cached : (answer ?? []);
+      const given = answer ?? [];
       const verdicts = Object.fromEntries(
         given.map((v) => [rowOf.get(v.listingId) as string, v.relation]),
       );

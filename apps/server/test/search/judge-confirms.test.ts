@@ -2,7 +2,7 @@
 // it; with no answer, for whatever reason, the rules' `exact` stands and says so (S§5.4). Whole
 // searches through the real steps and the real harness, on a scripted model. No network.
 import type { RunEvent } from '@agentic-dasher/agent';
-import { decideMatch, type SearchResult } from '@agentic-dasher/core';
+import { decideMatch, MATCHER_VERSION, type SearchResult } from '@agentic-dasher/core';
 import { schema } from '@agentic-dasher/db';
 import { EndpointKey, wireFailure } from '@agentic-dasher/llm';
 import { FakeAdapter, type FakeStep, fakeReply } from '@agentic-dasher/llm/testing';
@@ -16,6 +16,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { createSqliteRunStore } from '../../src/runs/index.ts';
 import { createSearchModels, type ModelEndpoint } from '../../src/search/model/index.ts';
+import { specOf } from '../../src/search/model/judge.ts';
 import type { StoredResult } from '../../src/search/types.ts';
 import { verdictKeys } from '../../src/sweep/identity.ts';
 import { hits, SEC, World } from './harness.ts';
@@ -26,8 +27,10 @@ const EXACT = 'Acme NV900 SSD';
 const ORDINARY = 'Acme SSD';
 
 interface Page {
-  readonly title: string;
+  readonly title: string | null;
   readonly price: number;
+  /** `Acme` with an MPN, else none stated. */
+  readonly brand?: string;
   readonly mpn?: string;
   readonly gtin?: string;
   readonly variant?: Record<string, string>;
@@ -124,9 +127,9 @@ async function search(pages: readonly Page[], options: Options) {
   }
   const world = w as World;
   const urls = pages.map((_, i) => `https://${hostOf(i)}/products/x`);
-  for (const [i, { title, price, mpn, gtin, variant = {} }] of pages.entries()) {
+  for (const [i, { title, price, brand, mpn, gtin, variant = {} }] of pages.entries()) {
     const identifiers = {
-      ...{ brand: mpn === undefined ? null : 'Acme', sku: null, externalId: null },
+      ...{ brand: brand ?? (mpn === undefined ? null : 'Acme'), sku: null, externalId: null },
       ...{ mpn: mpn ?? null, gtin: gtin ?? null },
     };
     const delayMs = i === pages.length - 1 ? (options.lastReadMs ?? 0) : 0;
@@ -185,11 +188,18 @@ async function search(pages: readonly Page[], options: Options) {
   return {
     id: searchRunId,
     status: run?.status,
+    intent: world.intent(searchRunId),
     result,
     rulesOnly: stored.rulesOnly,
     calls: judge.calls.length,
     /** The titles of the first call's listings. */
     sent: titlesIn(judge.calls[0]?.request),
+    clarify: stored.clarify,
+    title: (i: number) => {
+      const listingId = at(i)?.listingId;
+      const all = world.db.orm.select().from(schema.listing).all();
+      return all.find((l) => l.id === listingId)?.title;
+    },
     at,
     says: (i: number) => `${at(i)?.relation} ${at(i)?.decidedBy}`,
     headline: rows.find((r) => r.listingId === result.headline?.listingId)?.host ?? null,
@@ -212,13 +222,39 @@ function titlesIn(request: FakeAdapter['calls'][number]['request'] | undefined):
     .join('');
   const data = /<data name="listings">(.*)<\/data>/.exec(text)?.[1];
   if (data === undefined) return [];
-  return (JSON.parse(data) as string).split('\n').map((l) => (JSON.parse(l) as Page).title);
+  return (JSON.parse(data) as string)
+    .split('\n')
+    .map((l) => (JSON.parse(l) as { title: string }).title);
 }
 /** What a person sees of a result: every row's verdict and place, and the headline. */
 const shown = (result: SearchResult) => ({
   rows: rowsOf(result).map((r) => [r.host, r.relation, r.decidedBy, r.group, r.apart, r.section]),
   headline: result.headline && [result.headline.price, result.headline.qualifiedStores],
 });
+
+/** A person's word on the one listing at a shop, for the product searched last. */
+function personSays(i: number, relation: MatchRelation, intent: SearchIntent) {
+  const { orm } = (w as World).db;
+  const listing = orm
+    .select()
+    .from(schema.listing)
+    .all()
+    .find((l) => l.urlCanonical.includes(hostOf(i)));
+  const store = orm
+    .select()
+    .from(schema.store)
+    .all()
+    .find((s) => s.id === listing?.storeId);
+  if (!listing || !store) throw new Error('nothing stored');
+  orm
+    .insert(schema.matchVerdict)
+    .values({
+      ...{ specFp: specOf(intent), listingFp: verdictKeys(listing, store).primary },
+      ...{ relation, differingAttrs: [], decidedBy: 'person', matcherVersion: MATCHER_VERSION },
+      ...{ promptVersion: null, modelId: null, decidedAt: new Date().toISOString() },
+    })
+    .run();
+}
 
 it('the titles are what their names say', () => {
   const of = (title: string) =>
@@ -371,20 +407,8 @@ describe('who is never asked about', () => {
   });
 
   it.each(['exact', 'other_model'] as const)('a row a person called %s', async (relation) => {
-    await search(THREE.slice(0, 1), { judge: [says('exact')] });
-    const world = w as World;
-    const [row] = world.db.orm.select().from(schema.matchVerdict).all();
-    const [listing] = world.db.orm.select().from(schema.listing).all();
-    const [store] = world.db.orm.select().from(schema.store).all();
-    if (!row || !listing || !store) throw new Error('nothing stored');
-    const { id: _, ...verdict } = row;
-    world.db.orm
-      .insert(schema.matchVerdict)
-      .values({
-        ...{ ...verdict, relation, decidedBy: 'person', promptVersion: null, modelId: null },
-        listingFp: verdictKeys(listing, store).primary,
-      })
-      .run();
+    const { intent } = await search(THREE.slice(0, 1), { judge: [says('exact')] });
+    personSays(0, relation, intent);
     const s = await search(THREE.slice(0, 1), { judge: [says('bundle')], again: true });
     expect([s.calls, s.says(0)]).toEqual([0, `${relation} person`]);
   });
@@ -482,19 +506,184 @@ describe('when the step is not started at all', () => {
   });
 });
 
-it('a row that stops being exact changes how another one stands', async () => {
-  const pages = [
-    page(EXACT, 2_000),
-    ...[10_000, 10_100, 10_200].map((price) => page(EXACT, price)),
+describe('a price three dearer shops contradict (S§5.5)', () => {
+  const PAGES = [2_000, 10_000, 10_100, 10_200].map((price) => page(EXACT, price));
+  // L1 is the cheap row; a row the first reply leaves out is asked for once more.
+  const twice = (...relations: (MatchRelation | null)[]) => [says(...relations), says()];
+  /** Whether the cheap row is apart as an outlier, then the headline's shop and its stores. */
+  type Stands = readonly [boolean, string | null, number | undefined];
+  const APART: Stands = [true, hostOf(1), 3];
+  const NOTHING: Stands = [true, null, undefined];
+  const stands = (s: Awaited<ReturnType<typeof search>>): Stands => [
+    s.at(0)?.apart === 'outlier',
+    s.headline,
+    s.result.headline?.qualifiedStores,
   ];
-  const all = await search(pages, { judge: [says('exact', 'exact', 'exact', 'exact')] });
-  // Three stores say the first price is too low to be true.
-  expect(all.at(0)).toMatchObject({ apart: 'outlier' });
-  expect(all.headline).toBe(hostOf(1));
-  expect(all.result.headline?.qualifiedStores).toBe(3);
-  const some = await search(pages, { judge: [says('exact', 'variant', 'variant', 'variant')] });
-  // They sell something else: they are no voices any more, and it headlines.
-  expect(some.at(0)).toMatchObject({ relation: 'exact', apart: null });
-  expect(some.headline).toBe(hostOf(0));
-  expect(some.result.headline?.qualifiedStores).toBe(1);
+  it.each<[string, FakeStep[] | null, Stands]>([
+    ['no model', null, APART],
+    ['all four exact', [says('exact', 'exact', 'exact', 'exact')], APART],
+    // Four offers and no headline: a model unsure of the others does not make a price plausible.
+    ['it exact, they unknown', [says('exact', 'unknown', 'unknown', 'unknown')], NOTHING],
+    ['it not answered, they unknown', twice(null, 'unknown', 'unknown', 'unknown'), NOTHING],
+    // They sell something else: they are no voices any more.
+    [
+      'it exact, they another variant',
+      [says('exact', 'variant', 'variant', 'variant')],
+      [false, hostOf(0), 1],
+    ],
+    [
+      'it exact, two of them unknown, one exact',
+      [says('exact', 'unknown', 'unknown', 'exact')],
+      [true, hostOf(3), 1],
+    ],
+    ['all four unknown', [says('unknown', 'unknown', 'unknown', 'unknown')], NOTHING],
+  ])('%s', async (_, judge, expected) => {
+    expect(stands(await search(PAGES, { judge }))).toEqual(expected);
+  });
+
+  it('a person confirmed it, they unknown: the word is on the product, not on the price', async () => {
+    const { intent } = await search(PAGES, { judge: null });
+    personSays(0, 'exact', intent);
+    const s = await search(PAGES, { judge: [says('unknown', 'unknown', 'unknown')], again: true });
+    expect([s.says(0), s.says(1)]).toEqual(['exact person', 'unknown model']);
+    expect(stands(s)).toEqual(NOTHING);
+  });
+
+  it('a row in doubt no longer vouches: 10.00 is apart though 20.00 was near it', async () => {
+    const pages = [1_000, 2_000, 3_000].map((price) => page(EXACT, price));
+    expect(stands(await search(pages, { judge: null }))).toEqual([false, hostOf(0), 3]);
+    const s = await search(pages, { judge: [says('exact', 'unknown', 'exact')] });
+    expect(stands(s)).toEqual([true, hostOf(2), 1]);
+  });
+});
+
+describe('the judge is shown what the page states now', () => {
+  const FIRST = page(EXACT, 9_000);
+  it.each([
+    ['a title that names more', EXACT, `${EXACT} with bracket kit`],
+    ['a title put right', `${EXACT} heatsink only`, EXACT],
+    ['another product’s title put right', 'Acme gift card', EXACT],
+  ])('%s: the stored title is not sent', async (_, before, now) => {
+    await search([page(before, 9_000)], { judge: null });
+    const s = await search([page(now, 9_000)], { judge: [says('exact')], again: true });
+    expect(s.title(0)).toBe(before);
+    expect(s.sent).toEqual([now]);
+    expect(s.says(0)).toBe('exact model');
+  });
+
+  it('a page that states no title now is sent with none', async () => {
+    await search([FIRST], { judge: null });
+    const s = await search([{ ...FIRST, title: null }], { judge: [says('unknown')], again: true });
+    expect([s.title(0), s.sent, s.says(0)]).toEqual([EXACT, [''], 'unknown model']);
+  });
+
+  it.each<[string, Page, number]>([
+    ['nothing else', { ...FIRST, price: 5_000 }, 0],
+    ['its title', { ...FIRST, title: `${EXACT} with bracket kit` }, 1],
+    ['a brand it states', { ...FIRST, brand: 'Acme' }, 1],
+    ['a part number it states', { ...FIRST, mpn: 'ZZ-1' }, 1],
+    ['a barcode it states', { ...FIRST, gtin: '04006381333931' }, 1],
+    ['its variant', { ...FIRST, variant: { Colour: 'Red' } }, 1],
+  ])('a confirmation is kept for a page that changed %s', async (_, now, calls) => {
+    await search([FIRST], { judge: [says('exact')] });
+    const s = await search([now], { judge: [says('bundle')], again: true });
+    expect([s.calls, s.says(0)]).toEqual([calls, calls === 0 ? 'exact model' : 'bundle model']);
+    // Both are held: the page as it was has its own answer still.
+    const back = await search([FIRST], { judge: [says('bundle')], again: true });
+    expect([back.calls, back.says(0)]).toEqual([0, 'exact model']);
+  });
+
+  it('a verdict is kept without a term', async () => {
+    await search([FIRST], { judge: [says('variant')] });
+    (w as World).clock.ms += 400 * 24 * 3_600 * SEC;
+    const s = await search([FIRST], { judge: [says('exact')], again: true });
+    expect([s.calls, s.says(0)]).toEqual([0, 'variant model']);
+  });
+});
+
+describe('a verdict this search holds counts, whatever becomes of the call', () => {
+  const TWO = THREE.slice(0, 2);
+  const cut = [{ step: 'judge', ended: 'cut' }];
+  const hangs: FakeStep = { ...says('exact'), delayMs: 600 * SEC };
+  /** The first shop's row was judged a variant in an earlier search. */
+  const heldRejection = () => search(TWO.slice(0, 1), { judge: [says('variant')] });
+
+  it('a first reply rejects a row and the repair runs into the deadline', async () => {
+    const judge = [says('other_line', null), hangs];
+    const s = await search(TWO, { judge, lastReadMs: 25 * SEC });
+    expect([s.calls, s.says(0), s.says(1)]).toEqual([2, 'other_line model', 'exact rules']);
+    expect(s).toMatchObject({ headline: hostOf(1), rulesOnly: false, modelSteps: cut });
+  });
+
+  it('a repair that contradicts the first reply leaves the row to the rules', async () => {
+    const s = await search(TWO, { judge: [says('other_line', null), says('exact', 'exact')] });
+    expect([s.calls, s.says(0), s.says(1)]).toEqual([2, 'exact rules', 'exact model']);
+    expect(s.modelSteps).toBeNull();
+  });
+
+  it('a held rejection, and the deadline cuts the call for another row', async () => {
+    await heldRejection();
+    const s = await search(TWO, { judge: [hangs], lastReadMs: 35 * SEC, again: true });
+    expect([s.sent, s.says(0), s.says(1)]).toEqual([[EXACT], 'variant model', 'exact rules']);
+    expect(s).toMatchObject({ headline: hostOf(1), rulesOnly: false, modelSteps: cut });
+  });
+
+  it('a held rejection, and a slow page reaches the deadline before the judge', async () => {
+    await heldRejection();
+    const s = await search(TWO, { judge: [says('exact')], lastReadMs: 60 * SEC, again: true });
+    expect([s.calls, s.says(0)]).toEqual([0, 'variant model']);
+    // Nothing was left to ask about: no step is lost.
+    expect(s).toMatchObject({ headline: null, rulesOnly: false, modelSteps: null });
+  });
+
+  it('a held rejection takes no place: sixteen exact rows are all judged', async () => {
+    const pages = Array.from({ length: 16 }, (_, i) => page(EXACT, 10_000 - i));
+    const alone = pages.map((p, i) => (i === 15 ? p : { ...p, title: 'Zentro QX1 Kettle' }));
+    expect((await search(alone, { judge: [says('variant')] })).sent).toEqual([EXACT]);
+    const judge = [says(...pages.slice(1).map(() => 'exact' as const))];
+    const s = await search(pages, { judge, again: true });
+    expect([s.sent.length, s.says(14), s.says(15)]).toEqual([15, 'exact model', 'variant model']);
+    expect(s.headline).toBe(hostOf(14));
+  });
+
+  it('beyond the fifteen places too: twenty held rejections, all of them stand', async () => {
+    const pages = Array.from({ length: 20 }, (_, i) => page(EXACT, 10_000 - i));
+    const judge = () => [says(...pages.slice(0, 15).map(() => 'variant' as const))];
+    await search(pages, { judge: judge() });
+    await search(pages, { judge: judge(), again: true });
+    const s = await search(pages, { judge: [], again: true });
+    expect([s.calls, new Set(pages.map((_, i) => s.says(i)))]).toEqual([
+      0,
+      new Set(['variant model']),
+    ]);
+  });
+
+  it('with no model configured the search is by the rules, whatever a model said before', async () => {
+    await heldRejection();
+    const s = await search(TWO, { judge: null, again: true });
+    expect([s.says(0), s.says(1)]).toEqual(['exact rules', 'exact rules']);
+    expect(s).toMatchObject({ headline: hostOf(0), rulesOnly: true, modelSteps: null });
+  });
+});
+
+describe('the clarifying question and the judge (S§5.4)', () => {
+  const PAGES = [9_000, 9_100, 14_000, 14_200].map((price, i) =>
+    page(EXACT, price, { variant: { Storage: i < 2 ? '1 TB' : '2 TB' } }),
+  );
+  it.each<[string, FakeStep[] | null, object]>([
+    ['no model: it is asked', null, { ask: true }],
+    [
+      'the dear pair is another variant: asked',
+      [says('exact', 'exact', 'variant', 'variant')],
+      { ask: true },
+    ],
+    // No row in doubt is a side of the question: one storage is left, and nothing to choose.
+    [
+      'the dear pair is unknown: not asked',
+      [says('exact', 'exact', 'unknown', 'unknown')],
+      { ask: false, reason: 'no_open_split' },
+    ],
+  ])('%s', async (_, judge, clarify) => {
+    expect((await search(PAGES, { judge })).clarify).toMatchObject(clarify);
+  });
 });

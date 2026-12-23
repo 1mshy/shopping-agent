@@ -41,6 +41,7 @@ import {
   type StructuredCall,
   type StructuredCallRequest,
   type StructuredMiss,
+  type WireReply,
 } from '@agentic-dasher/llm';
 import { PlannerOutput, type ReasoningEffort } from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
@@ -60,8 +61,11 @@ import {
   judgeValues,
   type Prepared,
   prepare,
+  recalled,
   takeVerdicts,
   type Verdict,
+  type Versions,
+  verdictsOf,
 } from './judge.ts';
 import { SUMMARY_REPLY, summaryFacts, toSegments } from './summary.ts';
 
@@ -197,6 +201,12 @@ export function typedFigures(plan: PlannerOutput, typed: string): PlannerOutput 
     },
   };
 }
+
+/** What a verdict of this endpoint is made under. */
+const versionsOf = ({ endpoint }: ModelEndpoint): Versions => ({
+  promptVersion: SEARCH_JUDGE_PROMPT.version,
+  modelId: endpoint.model,
+});
 
 export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
   const clock = deps.clock ?? (deps.timers ? clockOf(deps.now, deps.timers) : undefined);
@@ -350,6 +360,14 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
       }
     };
 
+    const notify = (v: Verdict, source: 'model' | 'cache' | 'person') => {
+      try {
+        deps.onVerdict?.(searchRunId, { ...v, source });
+      } catch {
+        // A listener never reaches the step.
+      }
+    };
+
     const steps: SearchModelSteps = {
       ...notBuilt,
       ...(planner === null
@@ -410,53 +428,30 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
       ...(judgeEndpoint === null
         ? {}
         : {
+            recall: ({ intent, listings }) => {
+              try {
+                return recalled(deps.db, intent, listings, versionsOf(judgeEndpoint)).map(
+                  ({ source, ...v }) => {
+                    notify(v, source);
+                    return v;
+                  },
+                );
+              } catch (error) {
+                log('verdicts_unread', { error: errorName(error) });
+                return [];
+              }
+            },
             judge: async (request) => {
               if (ended || search.cancelled.aborted) return null;
-              const versions = {
-                promptVersion: SEARCH_JUDGE_PROMPT.version,
-                modelId: judgeEndpoint.endpoint.model,
-              };
-              let prepared: ReturnType<typeof prepare>;
+              let prepared: Prepared;
               try {
-                prepared = prepare(deps.db, request.intent, request.listings, versions);
+                prepared = prepare(deps.db, request.intent, request.listings);
               } catch (error) {
                 log('model_step_failed', { step: 'judge', error: errorName(error) });
                 return null;
               }
-              // Every listing cached: no call, and no run for it.
-              if (prepared.send.length === 0) {
-                for (const c of prepared.cached) {
-                  try {
-                    deps.onVerdict?.(searchRunId, c);
-                  } catch {
-                    // A listener never reaches the step.
-                  }
-                }
-                return prepared.cached.length === 0
-                  ? null
-                  : prepared.cached.map(({ source: _, ...v }) => v);
-              }
+              if (prepared.send.length === 0) return null;
               return step('judge', async (r) => {
-                const notify = (v: Verdict, source: 'model' | 'cache' | 'person') => {
-                  try {
-                    deps.onVerdict?.(searchRunId, { ...v, source });
-                  } catch {
-                    // A listener never reaches the step.
-                  }
-                };
-                const verdicts: Verdict[] = [];
-                for (const c of prepared.cached) {
-                  verdicts.push({
-                    listingId: c.listingId,
-                    relation: c.relation,
-                    decidedBy: c.decidedBy,
-                  });
-                  notify(c, c.source);
-                }
-                // The model answered for none of its batch: what the cache held still counts, and
-                // with nothing cached the step is absent (rules only).
-                const unanswered = () =>
-                  verdicts.length === 0 ? null : { failed: true as const, cached: verdicts };
                 const render = (rows: Prepared['send']) =>
                   renderPrompt(SEARCH_JUDGE_PROMPT, judgeValues(request.intent, rows));
                 const ask = (rows: Prepared['send'], call: StructuredCall<Reason>) => {
@@ -509,24 +504,36 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                   log('judge_batch_cut', { asked: prepared.send.length, sent: send.length });
                 }
                 // Cut to nothing: nothing was sent.
-                if (send.length === 0) return unanswered();
-                const answer = await ask(
-                  send,
-                  callFor(r, judgeEndpoint, SEARCH_JUDGE_PROMPT, STEP_LIMITS.judge),
-                );
+                if (send.length === 0) return null;
+                const call = callFor(r, judgeEndpoint, SEARCH_JUDGE_PROMPT, STEP_LIMITS.judge);
+                // What a first reply settled is told before the repair is sent: the ladder reads that
+                // reply once more, with no call behind it.
+                const tellStanding = async (reply: WireReply) => {
+                  let given = false;
+                  const { items } = await ask(send, async () => {
+                    if (given) return { ok: false, reason: 'not_sent' };
+                    given = true;
+                    return { ok: true, reply };
+                  });
+                  request.onStanding?.(verdictsOf(send, items));
+                };
+                let first: WireReply | null = null;
+                const answer = await ask(send, async (asked) => {
+                  if (first !== null) await tellStanding(first);
+                  const result = await call(asked);
+                  if (result.ok) first = result.reply;
+                  return result;
+                });
                 const at = new Date(Math.floor(deps.now())).toISOString();
                 const judged = takeVerdicts(
                   deps.db,
                   { ...prepared, send },
                   answer.items,
-                  versions,
+                  versionsOf(judgeEndpoint),
                   at,
                   (error) => log('verdict_not_cached', { error: errorName(error) }),
                 );
-                for (const v of judged) {
-                  verdicts.push(v);
-                  notify(v, 'model');
-                }
+                for (const v of judged) notify(v, 'model');
                 if (answer.miss !== null) {
                   log(judged.length === 0 ? 'model_step_absent' : 'model_step_partial', {
                     step: 'judge',
@@ -535,7 +542,7 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
                     missing: answer.missingIds.length,
                   });
                 }
-                return judged.length === 0 ? unanswered() : verdicts;
+                return judged.length === 0 ? null : judged;
               });
             },
           }),

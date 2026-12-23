@@ -555,14 +555,16 @@ describe('the verdict cache', () => {
     expect(judge.calls).toHaveLength(0);
     expect(seen).toEqual(['cache:accessory_or_part']);
     expect(verdictOf(again.blocks, 'model')).toHaveLength(1);
-    // A person's word on the same key wins over the model's.
+    // A person's word on the same listing wins over the model's.
     const model = rows(w).verdicts.find((v) => v.decidedBy === 'model');
     if (model === undefined) throw new Error('no model verdict');
     const { id: _, ...row } = model;
+    const { listing, store: shop } = listingAt(w, B);
     w.db.orm
       .insert(schema.matchVerdict)
       .values({
         ...row,
+        listingFp: verdictKeys(listing, shop).primary,
         decidedBy: 'person',
         relation: 'exact',
         promptVersion: null,

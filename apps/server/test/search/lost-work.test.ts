@@ -53,7 +53,7 @@ function recordOf(id: number): CoverageRecord {
 }
 
 describe('a model step that gave no answer', () => {
-  const answering: Required<ModelSteps> = {
+  const answering: Required<Omit<ModelSteps, 'recall'>> = {
     interpret: async () => PLAN,
     judge: async ({ listings }) =>
       listings.map(({ listingId }) => ({ listingId, relation: 'accessory_or_part' })),

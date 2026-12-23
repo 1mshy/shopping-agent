@@ -54,8 +54,9 @@ export interface InterpretRequest {
 export type Interpret = (request: InterpretRequest) => Promise<PlannerOutput | null>;
 
 /**
- * One listing the judge (model call 2) is asked about, as it sees it: page text. The code tiers left
- * it `unknown`, or call it `exact` by the title rules alone (judged.ts).
+ * One listing the judge (model call 2) is asked about, as it sees it: what its page stated in this
+ * search, the same the code tiers read (an empty title where it stated none). They left it `unknown`,
+ * or call it `exact` by the title rules alone (judged.ts).
  */
 export interface JudgeListing {
   readonly listingId: number;
@@ -73,30 +74,33 @@ export interface JudgeRequest {
    * first to keep it first (P2-J2). Without it the batch is cut from its end.
    */
   readonly keep?: readonly number[];
+  /**
+   * Hears the valid answers of a first reply that is not complete, before the rest is asked for once
+   * more: they count where the search is cut while that call runs. What the judge returns holds them
+   * again, less those the second reply contradicts.
+   */
+  readonly onStanding?: (answers: readonly Judged[]) => void;
   readonly signal: AbortSignal;
   readonly deadline: number;
 }
 /**
  * A relation per listing id it judged; anything else it returns is ignored. Never a figure.
- * `decidedBy` (P2-6c): `person` for a person's override the verdict cache holds, which the judge
- * returns in place of a model verdict; `model` when absent. Null: the step is absent for this run
- * (nothing was judged; what tiers 1-2 left undecided stays unconfirmed, what they call `exact`
- * stands as theirs, and the result is rules only).
+ * Null: the model answered for none of the listings, or could not be asked (what tiers 1-2 left
+ * undecided stays unconfirmed, and what they call `exact` stands as theirs).
  */
-export type Judge = (request: JudgeRequest) => Promise<readonly Judged[] | JudgeFailed | null>;
+export type Judge = (request: JudgeRequest) => Promise<readonly Judged[] | null>;
+/** `decidedBy`: `person` for a person's override the verdict cache holds; `model` when absent. */
 export interface Judged {
   readonly listingId: number;
   readonly relation: MatchRelation;
   readonly decidedBy?: 'model' | 'person';
 }
 /**
- * P2-F7: the model answered for none of the listings it was sent (or none could be sent), and these
- * are the verdicts the cache held for others. They count; the step has still failed.
+ * The verdicts the cache holds for these listings (P2-J2), any number of them: a read in code, with no
+ * call. The pipeline asks it before the judge, whose places are then for the others, and asks it
+ * though the search was cut. Never throws.
  */
-export interface JudgeFailed {
-  readonly failed: true;
-  readonly cached: readonly Judged[];
-}
+export type Recall = (request: Pick<JudgeRequest, 'intent' | 'listings'>) => readonly Judged[];
 
 /** The summary step: model text segments, the values in them filled by code (S§5.6 step 7). */
 export interface SummariseRequest {
@@ -115,6 +119,8 @@ export type Summarise = (request: SummariseRequest) => Promise<readonly SummaryS
  */
 export interface ModelSteps {
   readonly interpret?: Interpret;
+  /** What earlier searches had judged; without it only the judge of this search answers. */
+  readonly recall?: Recall;
   readonly judge?: Judge;
   readonly summarise?: Summarise;
 }

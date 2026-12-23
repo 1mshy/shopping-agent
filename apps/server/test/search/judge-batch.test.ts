@@ -49,7 +49,6 @@ const PLAIN: Ask = {
   },
   rule: 'loosely_named',
 };
-const VERSIONS = { promptVersion: 'search-judge-x', modelId: 'm' };
 
 let w: World | undefined;
 afterEach(() => {
@@ -82,7 +81,7 @@ async function search(kinds: readonly Kind[], { name, titles }: Ask = SUFFIX) {
   const service = world.build({
     models: {
       judge: async ({ intent, listings }) => {
-        const { send } = prepare(world.db, intent, listings, VERSIONS);
+        const { send } = prepare(world.db, intent, listings);
         sent = send.map((s) => s.listing.listingId);
         wire = judgeValues(intent, send);
         return sent.map((listingId) => ({ listingId, relation: 'exact', decidedBy: 'model' }));

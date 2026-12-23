@@ -1,7 +1,13 @@
 // The two decisions of the judge's confirmation as pure functions (S§5.4, P2-J2): which rows are due
 // and in what order, and what an answer makes of a verdict. Five properties hold them over every
 // generated pair against a frozen copy of the matcher as it was before (main-t12.5/).
-import { decideMatch, type MatchDecision, type MatchInput } from '@agentic-dasher/core';
+import {
+  decideMatch,
+  type MatchDecision,
+  type MatchInput,
+  type RankListing,
+  rankResult,
+} from '@agentic-dasher/core';
 import { MATCH_RELATIONS, type MatchRelation } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import { decideMatch as mainDecides } from '../../../../packages/core/test/matching/main-t12.5/match.ts';
@@ -268,5 +274,62 @@ describe('over every generated pair, against the matcher as it was', () => {
     const byRules = (c: Case) => c.main.relation === 'exact' && c.main.decidedBy === 'rules';
     expect(first((c) => byRules(c) && !c.sent)).toBeNull();
     expect(first((c) => byRules(c) && after(c, null).decidedBy !== 'rules')).toBeNull();
+  });
+
+  it('6: `unknown` said of any of the rows releases no price main sets apart', () => {
+    const PRICES = [2_000, 10_000, 10_100, 10_200];
+    const known = new Map<string, readonly number[]>();
+    /** The places of the exact rows that are set apart as outliers. */
+    const apart = (rows: readonly Pick<RankListing, 'verdict' | 'codeRelation'>[]) => {
+      const key = JSON.stringify(rows);
+      const found = known.get(key);
+      if (found !== undefined) return found;
+      const ranked = rankResult({
+        intent: {
+          ...{ currency: 'CAD', location: { country: 'CA', postalCode: null }, budget: null },
+          ...{ conditions: ['new'], mustHave: [] },
+        },
+        listings: rows.map((row, i) => ({
+          ...{ listingId: i + 1, storeId: i + 1, host: `shop-${i}.example.ca`, channel: 'retail' },
+          ...{ condition: 'new', trustTier: 'known' },
+          ...row,
+          observation: {
+            ...{ id: i + 1, observedAt: '2026-12-08T10:00:00.000Z', currency: 'CAD' },
+            ...{ effective: PRICES[i] as number, landed: null, availability: 'in' },
+          },
+        })),
+      });
+      if (!ranked.ok) throw new Error(ranked.refusal.detail);
+      const places = ranked.value.apart.flatMap((r) =>
+        r.apart === 'outlier' ? [r.listingId - 1] : [],
+      );
+      known.set(key, places);
+      return places;
+    };
+    const rows = cases.filter((c) => c.sent || c.now.relation === 'exact');
+    let onMain = 0;
+    let vouchersLost = 0;
+    for (let at = 0; at + 4 <= rows.length; at++) {
+      const four = rows.slice(at, at + 4);
+      const main = apart(four.map((c) => ({ verdict: c.main })));
+      onMain += main.length;
+      for (let said = 0; said < 16; said++) {
+        const verdicts = four.map((c, i) => after(c, said & (1 << i) ? 'unknown' : null));
+        const now = apart(
+          four.map((c, i) => ({
+            verdict: verdicts[i] as RowVerdict,
+            codeRelation: c.now.relation,
+          })),
+        );
+        const released = main.filter((i) => !now.includes(i));
+        if (released.length > 0) {
+          throw new Error(
+            `${said} releases ${released}: ${JSON.stringify(four.map((c) => c.input))}`,
+          );
+        }
+        if (main.length > 0 && said >= 14) vouchersLost += 1;
+      }
+    }
+    expect(Math.min(onMain, vouchersLost)).toBeGreaterThan(100);
   });
 });

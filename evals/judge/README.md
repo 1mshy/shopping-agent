@@ -51,7 +51,7 @@ Three changes, all made on 2026-12-22 after the independent review and its secon
 
 `--arm no-must-haves` (`lib/no-must-haves.ts`) asks for the same dev products by name, brand and model alone, as most live searches did. Title rules then call 125 rows `exact`, 69 of them gold `exact`: 13 by an identifier (8 right), which are never sent, and 112 by the title alone (61 right), which a search now sends to the judge with the product's `unknown` and opened rows. The batches are the search's own choice (at most 15 rows a product; a row left out is counted and stands), three trials, trial 1 the figure. The report gives precision and recall of what the board would show as `exact`, for the rules alone and with the judge. A row with no verdict stands, as in the product.
 
-The gold labels are about the product with its must-haves. A gold `variant` may be what a person who typed no more would accept, so those rows are counted apart: what `exact` means for them is the owner's question. **No decision rule is fixed for this arm yet: fix one before its first call.** Its cap is USD 0.20 in code and cannot be raised by an argument. A run of one arm cannot be resumed as the other.
+The gold labels are about the product with its must-haves. A gold `variant` may be what a person who typed no more would accept, so those rows are counted apart: what `exact` means for them is the owner's question. **The rule for this arm,** fixed by the orchestrator on 2026-12-23, before any call: a measurement that builds nothing by itself; trial 1 is the figure; if the precision of `exact` after confirmation is below 0.90 there, a diagnosis of the wrongly confirmed rows is opened before the held-out run; recorded as dev rows, model labels, tuned-on split. Its cap is USD 0.20 in code and cannot be raised by an argument. A run of one arm cannot be resumed as the other.
 
 ## Limits
 
@@ -60,7 +60,7 @@ The gold labels are about the product with its must-haves. A gold `variant` may 
 - 20 rows can expose a bad shape and cannot clear one: 0 of 20 still allows 0.168.
 - Labellers and judge are all Claude models: an error they share is not seen.
 - The judge is not told that the rules rejected a row, or why. That is how the product runs it.
-- In a search the judge gets the listing's stored title while the rules read the page title of this run; here both are one title.
+- When P2-J1 ran, a search sent the judge the listing's stored title while the rules read the page title of that run; since P2-J2's fix round both are the page's title. Here they were one title all along.
 - Set B keeps the gold must-haves in the ask. A planner may write none: with must-haves and pack quantity dropped, 69 of 125 dev rows called `exact` are gold `exact`, and the search opens 6 dev rows, 2 of them gold `variant` (the second figure is from PR 97's second review). What `exact` means when nothing narrower was typed is for the owner.
 - One dev product's must-have (`kobra-3-max-v2-combo-de`, 73 characters) is longer than a planner may write, and is sent whole.
 - The read order of set B's batches is the snapshots' order. No batch is over 15, so the order cuts nothing.

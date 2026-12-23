@@ -2,10 +2,11 @@
 // search, the ones ../judged.ts says are due (what tiers 1-2 left `unknown` or call `exact` by the
 // title rules alone), in the pipeline's order. Each listing gets a short
 // ASCII id (L1…) that code maps back; the judge sees the asked product and each listing's title and
-// attributes only, as quoted data. The verdict cache comes first: a person's override wins and is
-// never sent; a model verdict made under this prompt version and model is reused; the rest are sent
-// once (no second batch) and what comes back is written to the cache with the prompt version and
-// model. A relation is all that leaves this module: no figure a reply holds goes anywhere.
+// attributes only, as quoted data. The verdict cache comes first (`recalled`): a person's override
+// wins and is never sent; a model verdict made under this prompt version and model, for the same title
+// and attributes, is reused; the rest are sent once (no second batch) and what comes back is written
+// to the cache with the prompt version and model. A relation is all that leaves this module: no
+// figure a reply holds goes anywhere.
 import { MATCHER_VERSION, specFingerprint } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import {
@@ -37,9 +38,16 @@ export const JUDGE_ITEM = JudgeVerdict;
 
 const cut = (text: string, max: number) => [...text].slice(0, max).join('');
 
+/** A verdict the cache holds, and whose it is. */
+export type Recalled = Verdict & { readonly source: 'person' | 'cache' };
+
+/** What a model verdict is made under. */
+export interface Versions {
+  readonly promptVersion: string;
+  readonly modelId: string;
+}
+
 export interface Prepared {
-  /** Verdicts the cache already holds (a person's, or a model's under this prompt and model). */
-  readonly cached: readonly (Verdict & { readonly source: 'person' | 'cache' })[];
   /** What is to be sent, in order, each with its id. */
   readonly send: readonly { readonly id: string; readonly listing: JudgeListing }[];
   readonly keys: ReadonlyMap<number, { readonly specFp: string; readonly listingFp: string }>;
@@ -88,43 +96,41 @@ export function personVerdict(
 }
 
 /**
- * The model verdict's listing fingerprint: from the fields the judge is shown (its title and the
- * variant as read), on the stored row's store and URL, so two variants of one URL are two entries.
+ * The model verdict's listing fingerprint, on the stored row's store and URL: from all that the judge
+ * is shown of it, as read in this search (its title, its variant and the identifiers it states). So two
+ * variants of one URL are two entries, and a page that changes any of it is judged anew. Each stated
+ * identifier joins the variant under a name no store writes an option by (as `PINNED_VARIANT` does).
  */
 function modelKeyOf(db: Database, listing: JudgeListing): string | null {
   const row = rowOf(db, listing.listingId);
   if (row === undefined) return null;
-  return verdictKeys(
-    { ...row.listing, title: listing.title, variant: { ...listing.variant } },
-    row.store,
-  ).primary;
+  const variant: Record<string, string> = { ...listing.variant };
+  for (const name of ['brand', 'mpn', 'gtin'] as const) {
+    const stated = listing[name];
+    if (stated !== null) variant[`#stated ${name}`] = stated;
+  }
+  return verdictKeys({ ...row.listing, title: listing.title, variant }, row.store).primary;
 }
 
-/** Splits the listings into cached verdicts and the ones to send (at most JUDGE_MAX in all). */
-export function prepare(
+/**
+ * What the cache holds for these listings: a person's verdict, or a model's made under these versions
+ * for what the listing states now. It has no term: a price or a date is no part of the key.
+ */
+export function recalled(
   db: Database,
   intent: SearchIntent,
   listings: readonly JudgeListing[],
-  versions: { readonly promptVersion: string; readonly modelId: string },
-): Prepared {
+  versions: Versions,
+): Recalled[] {
   const specFp = specOf(intent);
   const v = schema.matchVerdict;
-  const cached: (Verdict & { source: 'person' | 'cache' })[] = [];
-  const send: { id: string; listing: JudgeListing }[] = [];
-  const keys = new Map<number, { specFp: string; listingFp: string }>();
-  for (const listing of listings.slice(0, JUDGE_MAX)) {
+  return listings.flatMap((listing): Recalled[] => {
+    const { listingId } = listing;
     const listingFp = modelKeyOf(db, listing);
-    if (listingFp === null) continue;
-    keys.set(listing.listingId, { specFp, listingFp });
-    const person = personVerdict(db, specFp, listing.listingId);
+    if (listingFp === null) return [];
+    const person = personVerdict(db, specFp, listingId);
     if (person !== null) {
-      cached.push({
-        listingId: listing.listingId,
-        relation: person,
-        decidedBy: 'person',
-        source: 'person',
-      });
-      continue;
+      return [{ listingId, relation: person, decidedBy: 'person', source: 'person' }];
     }
     const model = db.orm
       .select()
@@ -141,18 +147,27 @@ export function prepare(
       )
       .orderBy(desc(v.decidedAt), desc(v.id))
       .get();
-    if (model !== undefined) {
-      cached.push({
-        listingId: listing.listingId,
-        relation: model.relation,
-        decidedBy: 'model',
-        source: 'cache',
-      });
-      continue;
-    }
+    if (model === undefined) return [];
+    return [{ listingId, relation: model.relation, decidedBy: 'model', source: 'cache' }];
+  });
+}
+
+/** The listings to send, at most JUDGE_MAX, each with its id and the key its verdict is kept under. */
+export function prepare(
+  db: Database,
+  intent: SearchIntent,
+  listings: readonly JudgeListing[],
+): Prepared {
+  const specFp = specOf(intent);
+  const send: { id: string; listing: JudgeListing }[] = [];
+  const keys = new Map<number, { specFp: string; listingFp: string }>();
+  for (const listing of listings.slice(0, JUDGE_MAX)) {
+    const listingFp = modelKeyOf(db, listing);
+    if (listingFp === null) continue;
+    keys.set(listing.listingId, { specFp, listingFp });
     send.push({ id: `L${send.length + 1}`, listing });
   }
-  return { cached, send, keys };
+  return { send, keys };
 }
 
 /** The user values of the judge prompt: the asked product and one JSON line per listing. */
@@ -185,16 +200,25 @@ export function judgeValues(
   return { asked: JSON.stringify(asked), listings: lines.join('\n') };
 }
 
+/** The verdicts of the items that stood, mapped back by id; an id not sent is ignored. */
+export function verdictsOf(send: Prepared['send'], items: readonly JudgeVerdict[]): Verdict[] {
+  const byId = new Map(send.map((s) => [s.id, s.listing.listingId]));
+  return items.flatMap(({ id, relation }) => {
+    const listingId = byId.get(id);
+    return listingId === undefined ? [] : [{ listingId, relation, decidedBy: 'model' }];
+  });
+}
+
 /**
- * The verdicts of the items that stood, mapped back by id (an id not sent is ignored), written to
- * the cache in one brief transaction (`briefly`: at most 250 ms for the lock, fix round 1). A write
- * that fails, a busy lock included, is one call of `onWriteError`; the verdicts still count.
+ * The verdicts of the items that stood (as `verdictsOf`), written to the cache in one brief
+ * transaction (`briefly`: at most 250 ms for the lock, fix round 1). A write that fails, a busy lock
+ * included, is one call of `onWriteError`; the verdicts still count.
  */
 export function takeVerdicts(
   db: Database,
   prepared: Prepared,
   items: readonly JudgeVerdict[],
-  versions: { readonly promptVersion: string; readonly modelId: string },
+  versions: Versions,
   at: string,
   onWriteError: (error: unknown) => void,
 ): Verdict[] {
