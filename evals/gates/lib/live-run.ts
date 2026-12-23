@@ -21,7 +21,7 @@ import {
   type UnitRecord,
 } from './live.ts';
 import { runIdProblem } from './record.ts';
-import { addressOf, isLoopback } from './tap.ts';
+import { addressOf, hostOf, networkOf } from './tap.ts';
 
 export type LiveDrill = 'adapter' | 'cancel';
 export const isLiveDrill = (drill: unknown): drill is LiveDrill =>
@@ -291,7 +291,6 @@ export function liveReport(
   const cancels = ofKind(records, 'cancel');
   const plans = units.flatMap((u) => (u.cancels === undefined ? [] : [u.cancels]));
   const calls = [...setups, ...records].flatMap((r) => r.calls);
-  const hostOf = (a: string) => a.split('/')[0];
   const asked: Check = check(
     'every_request_went_to_the_address',
     'model requests',
@@ -315,10 +314,16 @@ export function liveReport(
     drill === 'adapter' ? 'The native adapter' : 'Gate 3, cancelling a run during a model step';
   // From where the requests went, not from what was asked for.
   const went = [...new Set(calls.map((c) => c.address))];
-  const scripted = [address, ...went].some(isLoopback);
-  const title = scripted
-    ? `NOT LIVE, a server on this machine (${address}) answered. ${name}`
-    : `${name}, live clauses, asked at ${address}`;
+  const networks = [address, ...went].map(networkOf);
+  const near = networks.includes('loopback')
+    ? 'this machine'
+    : networks.includes('private')
+      ? 'a private network'
+      : null;
+  const title =
+    near === null
+      ? `${name}, live clauses, asked at ${address}`
+      : `NOT LIVE, a server on ${near} (${address}) answered. ${name}`;
   const models = [...new Set(calls.flatMap((c) => (c.replyModel === null ? [] : [c.replyModel])))];
   return {
     verdict,

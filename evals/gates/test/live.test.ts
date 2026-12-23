@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ADAPTER_GRACE_MS } from '../../../packages/agent/src/index.ts';
 import {
   adapterChecks,
   adapterNotes,
@@ -11,7 +12,13 @@ import {
   type RefusalShot,
   refusalChecks,
 } from '../lib/adapter-checks.ts';
-import { cancelChecks, cancelNotes, fateOf, leastOf } from '../lib/cancel-checks.ts';
+import {
+  ACTED_WITHIN_MS,
+  cancelChecks,
+  cancelNotes,
+  fateOf,
+  leastOf,
+} from '../lib/cancel-checks.ts';
 import { type Check, checkLines, gateOf, verdictOf } from '../lib/checks.ts';
 import {
   CARD_PRICES,
@@ -25,8 +32,9 @@ import {
 import { dryRunText, liveProblem, liveReport, runLive, UNITS, type Unit } from '../lib/live-run.ts';
 import { MODEL, SCRIPTED_KEY } from '../lib/model-server.ts';
 import { runRefusals } from '../lib/refusal.ts';
-import { addressOf, asksOf, isLoopback } from '../lib/tap.ts';
-import { scripted, soundModel } from './scripted.ts';
+import { addressOf, asksOf, networkOf } from '../lib/tap.ts';
+import { writtenOf } from '../lib/written.ts';
+import { lastAsked, scripted, soundModel } from './scripted.ts';
 
 const out = mkdtempSync(join(tmpdir(), 'dasher-gates-test-'));
 let server: Awaited<ReturnType<typeof scripted>>;
@@ -516,61 +524,185 @@ describe('the cancel drill', () => {
 
   /**
    * Every case of the rule, its result worked out by hand from the ruling before the checks were
-   * written: what the cancel did, how the step's last attempt ended, how many requests came after.
+   * written: what the cancel did, what ended the step, how many requests came after, and whether
+   * the run ended within the bound.
    */
   type Cancelled = 'before_headers' | 'mid_stream' | 'after_the_step' | 'not_acted_on';
-  type Last = 'aborted' | 'completed' | 'failed';
-  const QUIET: Record<Cancelled, Record<Last, string>> = {
-    before_headers: { aborted: 'counted', completed: 'FAIL', failed: 'failed_by_itself' },
-    mid_stream: { aborted: 'counted', completed: 'FAIL', failed: 'failed_by_itself' },
-    after_the_step: { aborted: 'missed', completed: 'missed', failed: 'missed' },
+  type By = 'the cancel' | 'itself' | 'a failure' | 'a deadline';
+  const own = 'failed_by_itself';
+  const HIT = { 'the cancel': 'counted', itself: 'FAIL', 'a failure': own, 'a deadline': own };
+  const IN_TIME: Record<Cancelled, Record<By, string>> = {
+    before_headers: HIT,
+    mid_stream: HIT,
+    after_the_step: {
+      'the cancel': 'missed',
+      itself: 'missed',
+      'a failure': 'missed',
+      'a deadline': 'missed',
+    },
     // An abort is the act, so the first is the record of a cancel that landed.
-    not_acted_on: { aborted: 'counted', completed: 'FAIL', failed: 'FAIL' },
+    not_acted_on: {
+      'the cancel': 'counted',
+      itself: 'FAIL',
+      'a failure': 'FAIL',
+      'a deadline': 'FAIL',
+    },
   };
+  const BYS = ['the cancel', 'itself', 'a failure', 'a deadline'] as const;
   const every = (['interpret', 'judge', 'chat'] as const).flatMap((step) =>
-    (Object.keys(QUIET) as Cancelled[]).flatMap((how) =>
-      (['aborted', 'completed', 'failed'] as const).flatMap((last) =>
-        [0, 1, 2].map((later) => ({
-          step,
-          how,
-          last,
-          later,
-          expected: later > 0 ? 'FAIL' : QUIET[how][last],
-        })),
+    (Object.keys(IN_TIME) as Cancelled[]).flatMap((how) =>
+      BYS.flatMap((by) =>
+        [0, 1, 2].flatMap((later) =>
+          [ACTED_WITHIN_MS, ACTED_WITHIN_MS + 1].map((ms) => ({
+            step,
+            how,
+            by,
+            later,
+            ms,
+            expected: later > 0 || ms > ACTED_WITHIN_MS ? 'FAIL' : IN_TIME[how][by],
+          })),
+        ),
       ),
     ),
   );
-  it.each(every)('$step, $how, last attempt $last, $later requests after: $expected', (c) => {
-    const { step, how, last, later, expected } = c;
+  /** What the trial comes to, its cell's violations first. */
+  const resultOf = (unit: CancelUnit): string => {
+    const is = fateOf(unit);
+    const when = is.fate === 'counted' ? is.when : unit.plan.when;
+    const cellOf = cancelChecks([unit], [unit.plan]).find(
+      (x) => x.name === `${cell}${unit.plan.step}_${when}`,
+    );
+    if (cellOf === undefined) throw new Error('no cell');
+    // Only a counted trial makes a cell pass.
+    if (verdictOf(cellOf) === 'pass') expect(is.fate).toBe('counted');
+    return cellOf.violations.length > 0 ? 'FAIL' : is.fate;
+  };
+  /** The last request of the cancelled step. */
+  const wireOf = (u: unknown) =>
+    loose(u).calls.findLast((c: { asks: string }) => c.asks === loose(u).plan.step);
+
+  it.each(every)('$step, $how, ended by $by after $ms ms, $later later: $expected', (c) => {
+    const { step, how, by, later, ms, expected } = c;
     const from = at(`cancel-${step}-${how === 'before_headers' ? how : 'mid_stream'}`);
     const unit = broken(from, (u) => {
       const w = loose(u);
       const mine = w.steps.at(-1);
-      if (last !== 'aborted') {
-        const ended = last === 'completed' ? 'end_turn' : 'overloaded';
-        Object.assign(mine.attempts.at(-1), { ended, replied: last === 'completed' });
+      w.cancel.endedAfterMs = ms;
+      if (by !== 'the cancel') {
+        const ended = { itself: 'end_turn', 'a failure': 'overloaded', 'a deadline': 'timeout' }[
+          by
+        ];
+        Object.assign(mine.attempts.at(-1), { ended, replied: by === 'itself' });
+        wireOf(w).ended = { itself: 'whole', 'a failure': 'failed', 'a deadline': 'cut' }[by];
       }
       if (how === 'after_the_step') {
         mine.endedAt = new Date(Date.parse(w.cancel.at) - 1).toISOString();
-        w.cancel.stepReply = last === 'completed' ? 'whole' : 'failed';
+        w.cancel.stepReply = wireOf(w).ended;
       }
-      if (how === 'not_acted_on' && last !== 'aborted') {
-        // What the product writes of a step no cancel cut.
-        const lost = last === 'failed' ? [{ step, ended: 'failed' }] : [];
-        if (w.search === null) w.runStatus = last;
-        else w.search.modelSteps = lost;
+      if (how === 'not_acted_on' && by !== 'the cancel') {
+        // What the product writes of a step no cancel cut: a deadline says "cut" as a cancel does.
+        const lost = { itself: [], 'a failure': ['failed'], 'a deadline': ['cut'] }[by];
+        if (w.search === null) w.runStatus = by === 'itself' ? 'completed' : 'failed';
+        else {
+          w.search.status = 'completed';
+          w.search.modelSteps = lost.map((ended) => ({ step, ended }));
+        }
       }
       for (let i = 0; i < later; i += 1) w.calls.push(clone(w.calls[0]));
     });
-    const is = fateOf(unit);
-    const when = is.fate === 'counted' ? is.when : unit.plan.when;
-    const cellOf = cancelChecks([unit], [unit.plan]).find(
-      (x) => x.name === `${cell}${step}_${when}`,
-    );
-    if (cellOf === undefined) throw new Error('no cell');
-    expect(cellOf.violations.length > 0 ? 'FAIL' : is.fate).toBe(expected);
-    // And only a counted trial makes a cell pass.
-    expect(verdictOf(cellOf) === 'pass').toBe(expected === 'counted');
+    expect(resultOf(unit)).toBe(expected);
+  });
+
+  const STEPS = ['interpret', 'judge', 'chat'] as const;
+  const changed = (step: (typeof STEPS)[number], change: (w: ReturnType<typeof loose>) => void) =>
+    resultOf(broken(at(`cancel-${step}-mid_stream`), (u) => change(loose(u))));
+
+  it.each(STEPS)('%s: counts a trial only when its request was cut on the wire', (step) => {
+    const wire = (ended: string) => changed(step, (w) => Object.assign(wireOf(w), { ended }));
+    expect(['cut', 'open', 'whole', 'failed'].map(wire)).toEqual([
+      'counted',
+      'FAIL',
+      'FAIL',
+      'FAIL',
+    ]);
+    // The whole reply was here first: the cancel came too late to cut anything.
+    const over = (ms: number) =>
+      changed(step, (w) => {
+        wireOf(w).ended = 'whole';
+        Object.assign(w.cancel, { stepReply: 'whole', endedAfterMs: ms });
+      });
+    expect([ACTED_WITHIN_MS, ACTED_WITHIN_MS + 1].map(over)).toEqual(['missed', 'FAIL']);
+  });
+
+  it('looks at the request the cancel met: not an earlier one, nor a later one', () => {
+    const fate = (change: (w: ReturnType<typeof loose>) => void) =>
+      fateOf(broken(at(JUDGE), (u) => change(loose(u)))).fate;
+    // A first attempt was answered 529, and its retry was cut.
+    const retried = fate((w) => {
+      w.calls.splice(-1, 0, { ...clone(wireOf(w)), ended: 'failed' });
+      w.cancel.callsBefore += 1;
+    });
+    const later = fate((w) => w.calls.push({ ...clone(wireOf(w)), ended: 'open' }));
+    // Only the search's status tells a deadline's "cut" from a cancel's.
+    const deadline = fate((w) => {
+      Object.assign(w.steps.at(-1).attempts.at(-1), { ended: 'timeout', replied: false });
+      w.search.status = 'completed';
+    });
+    expect([retried, later, deadline]).toEqual(['counted', 'counted', 'ignored']);
+  });
+
+  it('gives a cancel less time than the harness gives an adapter that does not stop', () => {
+    expect(ACTED_WITHIN_MS).toBeLessThan(ADAPTER_GRACE_MS);
+  });
+
+  it.each(STEPS)('%s: never counts a cancel that was refused', (step) => {
+    for (const answered of [{ ok: false }, { error: { code: 'not_found' } }, null]) {
+      expect(changed(step, (w) => Object.assign(w.cancel, { answered }))).toBe('FAIL');
+    }
+  });
+
+  it.each(STEPS)('%s: looks at the result of a trial it does not count', (step) => {
+    type Change = (w: ReturnType<typeof loose>) => void;
+    const missed = (ok: boolean, change: Change) =>
+      changed(step, (w) => {
+        w.steps.at(-1).endedAt = new Date(Date.parse(w.cancel.at) - 1).toISOString();
+        w.cancel.answered = { ok };
+        // As the product leaves a run that had ended before it was asked to stop.
+        if (!ok && w.search !== null) w.search.status = 'completed';
+        if (!ok && w.search === null) w.reply = 'You watch nothing.';
+        change(w);
+      });
+    const none: Change = () => {};
+    expect([missed(true, none), missed(false, none)]).toEqual(['missed', 'missed']);
+    // Refused, so nothing had to stop: how long the run then took is no matter.
+    const slow: Change = (w) => Object.assign(w.cancel, { endedAfterMs: 9_000 });
+    expect([missed(true, slow), missed(false, slow)]).toEqual(['FAIL', 'missed']);
+    // The same of an attempt that failed by itself.
+    const failed = (change: Change) =>
+      changed(step, (w) => {
+        Object.assign(w.steps.at(-1).attempts.at(-1), { ended: 'overloaded', replied: false });
+        change(w);
+      });
+    const spoilt: Change = (w) =>
+      step === 'chat' ? Object.assign(w, { reply: 'You watch nothing.' }) : w.search.rows.pop();
+    expect([failed(none), failed(spoilt)]).toEqual([
+      'failed_by_itself',
+      step === 'interpret' ? 'failed_by_itself' : 'FAIL',
+    ]);
+    const wrong: [boolean, Change][] =
+      step === 'chat'
+        ? [
+            [true, (w) => Object.assign(w, { reply: 'You watch nothing.' })],
+            [false, (w) => Object.assign(w, { reply: null })],
+            [false, (w) => Object.assign(w, { reply: at('cancel-chat-mid_stream').reply })],
+          ]
+        : [
+            [true, (w) => Object.assign(w.search, { status: 'completed' })],
+            [true, (w) => Object.assign(w.search, { status: 'failed' })],
+            [false, (w) => Object.assign(w.search, { status: 'failed' })],
+            ...(step === 'judge' ? [[true, (w) => w.search.rows.pop()] as [boolean, Change]] : []),
+          ];
+    expect(wrong.map(([ok, change]) => missed(ok, change))).toEqual(wrong.map(() => 'FAIL'));
   });
 
   it('is not measured with too few counted trials in a cell, and prints counted against planned', () => {
@@ -609,6 +741,9 @@ describe('the cancel drill', () => {
     });
     expect(fateOf(chatty)).toEqual({ fate: 'counted', when: 'mid_stream' });
     expect(names(cancelChecks([chatty], [chatty.plan]))).toEqual([`${cell}chat_mid_stream`]);
+    const said = cancelNotes([chatty], [chatty.plan]).join('\n');
+    expect(said).toContain(`${chatty.cancel?.endedAfterMs} ms at most over every trial`);
+    expect(said).toContain('not that the provider');
     // The record's clock says that the step ended after the cancel; the wire had its last event.
     const whole = broken(at(JUDGE), (u) => {
       Object.assign(loose(u).steps.at(-1).attempts.at(-1), { ended: 'end_turn', replied: true });
@@ -637,6 +772,48 @@ describe('the cancel drill', () => {
     // Not one of them is called a miss.
     expect(all.text).not.toContain('missed:');
     expect(some.text).toContain('NOT ACTED ON: cancel-interpret-mid_stream#2');
+  }, 120_000);
+
+  it('fails when only the search deadline ended a step whose cancel was ignored', async () => {
+    // The second review's C15: the coverage says "cut", and it was the deadline that cut it.
+    const sound = soundModel();
+    const silent = await scripted((body) =>
+      asksOf(body) === 'judge' ? { text: '', headersAfterMs: 5_000 } : sound(body),
+    );
+    const judge = CANCEL.filter((u) => u.key === 'cancel-judge-before_headers#1');
+    const run = { ...silent.endpoint, searchDeadlineMs: 2_500, deafTo: () => true };
+    try {
+      const r = await live('cancel', judge, { runId: 'deadline', ...run });
+      const [unit] = read<CancelUnit>('deadline/cancel.jsonl').filter((l) => l.kind === 'cancel');
+      expect(unit?.search?.modelSteps).toEqual([{ step: 'judge', ended: 'cut' }]);
+      expect(r.verdict, r.text).toBe('fail');
+      expect(r.text).toContain('NOT ACTED ON: cancel-judge-before_headers#1');
+    } finally {
+      await silent.server.close();
+    }
+  }, 120_000);
+
+  it('fails when the adapter is never told of a cancel, in the judge and the chat', async () => {
+    // The second review's C13: the harness gives the call up, and its request stays open.
+    const sound = soundModel();
+    const slow = await scripted((body) => ({
+      ...sound(body),
+      ...(asksOf(body) === 'other'
+        ? {}
+        : { restAfterMs: asksOf(body) === 'interpret' ? 0 : 5_000 }),
+    }));
+    const units = CANCEL.filter((u) => /judge|chat/.test(u.key));
+    try {
+      const run = { runId: 'untold', ...slow.endpoint, untold: () => true };
+      const r = await live('cancel', units, run);
+      expect(r.verdict, r.text).toBe('fail');
+      expect(r.text.match(/NOT ACTED ON: /g), r.text).toHaveLength(units.length);
+      for (const u of read<CancelUnit>('untold/cancel.jsonl')) {
+        if (u.kind === 'cancel') expect(u.steps.at(-1)?.attempts.at(-1)?.ended).toBe('aborted');
+      }
+    } finally {
+      await slow.server.close();
+    }
   }, 120_000);
 
   it('misses a step that ended first, and does not blame a cancel for a failure of its own', async () => {
@@ -674,6 +851,177 @@ describe('the cancel drill', () => {
     });
     expect(fateOf(early)).toEqual({ fate: 'counted', when: 'mid_stream' });
   });
+});
+
+describe('what the model wrote in a chat', () => {
+  /** What a scripted model answers to each message, and what the product makes of it. */
+  const SAID: readonly [string, string, object][] = [
+    ['plain', 'You watch nothing yet.', { words: 'own', ending: null, leftOut: null }],
+    ['digit', 'It is the ZX100.', { words: 'replaced', ending: 'figures', leftOut: 'number' }],
+    [
+      'word',
+      'I looked at two shops.',
+      { words: 'replaced', ending: 'figures', leftOut: 'number_word' },
+    ],
+    [
+      'unseen',
+      '\u200b\u200b',
+      { words: 'replaced', ending: 'no_answer', leftOut: 'nothing_visible' },
+    ],
+  ];
+  const model = () =>
+    scripted((body) => {
+      if (asksOf(body) !== 'chat') return { text: 'ready' };
+      const text = SAID.find(([asked]) => asked === lastAsked(body))?.[1];
+      return { text: text ?? 'Nobody scripted this.' };
+    });
+  const talk = (messages: readonly string[]): Unit => ({
+    key: 'chat#1',
+    calls: 1,
+    nanos: 1,
+    run: (s) => s.chat('chat#1', messages),
+  });
+
+  it('is recorded whole for each message, with the ending and the rule', async () => {
+    const said = await model();
+    try {
+      const run = { runId: 'said', ...said.endpoint };
+      const r = await live('adapter', [talk(SAID.map(([asked]) => asked))], run);
+      const unit = read<ChatUnit>('said/adapter.jsonl').find((l) => l.kind === 'chat');
+      expect(unit?.messages.map((m) => m.written)).toEqual(
+        SAID.map(([, text, made]) => ({
+          runId: expect.any(Number),
+          text,
+          noText: null,
+          ended: 'end_turn',
+          ...made,
+        })),
+      );
+      for (const line of [
+        'message 1: the model’s own words',
+        'message 2: replaced (figures), rule number',
+        'message 3: replaced (figures), rule number_word',
+        'message 4: replaced (no_answer), rule nothing_visible',
+        'a record only: no check reads it',
+      ]) {
+        expect(r.text).toContain(line);
+      }
+    } finally {
+      await said.server.close();
+    }
+  }, 60_000);
+
+  it('is the last call of its own run: not what stood beside a tool call, nor another run’s', async () => {
+    const said = await scripted((body) => {
+      if (asksOf(body) !== 'chat') return { text: 'ready' };
+      if (lastAsked(body) === 'Thanks') return { text: 'You are welcome.' };
+      return JSON.stringify(body).includes('tool_result')
+        ? { text: 'You watch nothing yet.' }
+        : { text: 'Let me look.', toolCall: { name: 'list_watches', input: {} } };
+    });
+    try {
+      await live('adapter', [talk(['What am I watching?', 'Thanks'])], {
+        runId: 'tool',
+        ...said.endpoint,
+      });
+      const unit = read<ChatUnit>('tool/adapter.jsonl').find((l) => l.kind === 'chat');
+      expect(unit?.steps).toHaveLength(3);
+      // The second run is the shorter one, so its step's index is below the first run's last.
+      expect(unit?.messages.map((m) => m.written?.text)).toEqual([
+        'You watch nothing yet.',
+        'You are welcome.',
+      ]);
+    } finally {
+      await said.server.close();
+    }
+  }, 60_000);
+
+  it('says when a run cannot be read, and changes no verdict by it', async () => {
+    const readRun = () => {
+      throw new Error('the database is gone');
+    };
+    const units = ADAPTER.filter((u) => u.key === 'chat#1');
+    const whole = await live('adapter', units, { runId: 'readable' });
+    const blind = await live('adapter', units, { runId: 'blind', readRun });
+    const checksOf = (text: string) => text.split('\nNotes\n')[0]?.split('\n').slice(1);
+    expect(checksOf(blind.text)).toEqual(checksOf(whole.text));
+    expect(blind.verdict).toBe(whole.verdict);
+    const unit = read<ChatUnit>('blind/adapter.jsonl').find((l) => l.kind === 'chat');
+    // The message itself still says whose words it holds.
+    expect(unit?.messages[0]?.written).toMatchObject({
+      text: null,
+      noText: 'unreadable',
+      words: 'own',
+    });
+    expect(blind.text).toContain('message 1: the model’s own words; its run could not be read');
+  }, 60_000);
+
+  const stored = (ending: 'figures' | null) =>
+    ({ author: 'assistant', runId: 7, ending }) as Parameters<typeof writtenOf>[0];
+  const reply = (text: string) => ({
+    attempts: [{ reply: { content: [{ type: 'text', text }], stop: { kind: 'end_turn' } } }],
+  });
+  it.each([
+    ['a trimmed payload', { detail: null, calls: [null] }],
+    ['a truncated payload', { detail: null, calls: [{ truncated: true, head: '{' }] }],
+    ['content of another shape', { detail: null, calls: [{ attempts: [{ reply: {} }] }] }],
+    ['no call at all', { detail: null, calls: [] }],
+    ['a run that lost steps', { detail: { steps_not_recorded: 1 }, calls: [reply('Hello.')] }],
+  ])('is not guessed from %s', (_what, run) => {
+    expect(writtenOf(stored(null), () => run)).toMatchObject({ text: null, noText: 'unreadable' });
+  });
+
+  it('tells no reply and no run from one that cannot be read', () => {
+    const failed = { attempts: [{ reply: null, failure: { kind: 'aborted' } }] };
+    const run = { detail: { reply_left_out: 'number' }, calls: [reply('It is 5.'), failed] };
+    expect(writtenOf(stored('figures'), () => run)).toEqual({
+      runId: 7,
+      text: null,
+      noText: 'no_reply',
+      ended: 'aborted',
+      words: 'replaced',
+      ending: 'figures',
+      leftOut: 'number',
+    });
+    const none = { runId: null, text: null, noText: 'no_run', words: 'none', ending: null };
+    expect(writtenOf(undefined, () => run)).toMatchObject(none);
+  });
+
+  it('is kept of a chat trial of the cancel drill only when a reply was finished', () => {
+    const chats = cancels.filter((c) => c.plan.step === 'chat');
+    expect(chats.map((c) => c.written)).toEqual([null, null]);
+    expect(cancels.find((c) => c.plan.step === 'judge')?.written).toBeNull();
+    const written = {
+      runId: 1,
+      text: 'You watch nothing yet.',
+      noText: null,
+      ended: 'end_turn',
+      words: 'replaced',
+      ending: 'cancelled',
+      leftOut: 'cancelled',
+    } as const;
+    const late = chats.map((c) => ({ ...c, written }));
+    const plans = chats.map((c) => c.plan);
+    expect(cancelChecks(late, plans)).toEqual(cancelChecks(chats, plans));
+    expect(cancelNotes(late, plans).join('\n')).toContain(
+      'cancel-chat-mid_stream#1: replaced (cancelled), rule cancelled',
+    );
+  });
+
+  it('records the reply of a chat trial whose cancel came after it', async () => {
+    // The whole reply is on the wire before the cancel is sent.
+    const plan = { step: 'chat', when: 'before_headers' } as const;
+    const late: Unit = {
+      key: 'late#1',
+      calls: 1,
+      nanos: 1,
+      cancels: plan,
+      run: (s) => s.cancel('late#1', plan, 1_000),
+    };
+    await live('cancel', [late], { runId: 'late-chat' });
+    const unit = read<CancelUnit>('late-chat/cancel.jsonl').find((l) => l.kind === 'cancel');
+    expect(unit?.written).toMatchObject({ text: 'You watch nothing yet.', words: 'own' });
+  }, 60_000);
 });
 
 describe('the refusal drill', () => {
@@ -812,11 +1160,61 @@ describe('a live run', () => {
 
   it('writes an address without what may be secret in it', () => {
     expect(addressOf('https://me:pass@api.example:8443/v1/?token=x#y')).toBe('api.example:8443/v1');
-    const here = ['127.0.0.1:80/v1', 'localhost/v1', '[::1]:9/v1', '127.9.9.9'];
-    expect(here.map(isLoopback)).toEqual([true, true, true, true]);
-    expect(['api.example/v1', '127.0.0.1.example/v1', 'localhost.example'].some(isLoopback)).toBe(
-      false,
-    );
+    expect(addressOf('https://api.example/v1/messages')).toBe('api.example/v1/messages');
+    expect(addressOf('https://api.example')).toBe('api.example');
+    for (const path of ['/sk-secret/v1', '/v1/sk-secret', '/sk-secret/v1/messages', '/V1']) {
+      expect(addressOf(`https://api.example:8443${path}`)).toBe('api.example:8443 (path withheld)');
+    }
+  });
+
+  it('writes a token in the path to no file', async () => {
+    // Nothing is served under that path, so the probe fails; the manifest is written before it.
+    const baseUrl = server.endpoint.baseUrl.replace('/v1', '/path-token-0123/v1');
+    await expect(live('adapter', ADAPTER, { runId: 'token', baseUrl })).rejects.toThrow('probe');
+    const files = readdirSync(join(out, 'token'));
+    expect(files).toContain('manifest.json');
+    for (const f of files) {
+      expect(readFileSync(join(out, 'token', f), 'utf8')).not.toContain('path-token');
+    }
+    expect(readFileSync(join(out, 'token/manifest.json'), 'utf8')).toContain('(path withheld)');
+  });
+
+  it.each([
+    ['loopback', 'http://127.0.0.1:80/v1'],
+    ['loopback', 'http://127.1/v1'],
+    ['loopback', 'http://2130706433/v1'],
+    ['loopback', 'http://localhost/v1'],
+    ['loopback', 'http://LOCALHOST.:8/v1'],
+    ['loopback', 'http://api.localhost/v1'],
+    ['loopback', 'http://0.0.0.0:3/v1'],
+    ['loopback', 'http://[::1]:9/v1'],
+    ['loopback', 'http://[0:0:0:0:0:0:0:1]/v1'],
+    ['loopback', 'http://[::]/v1'],
+    ['loopback', 'http://[::ffff:127.0.0.1]:1/v1'],
+    ['private', 'http://10.1.2.3/v1'],
+    ['private', 'http://172.31.0.1/v1'],
+    ['private', 'http://192.168.1.9/v1'],
+    ['private', 'http://169.254.1.1/v1'],
+    ['private', 'http://100.64.0.1/v1'],
+    ['private', 'http://[::ffff:192.168.1.9]/v1'],
+    ['private', 'http://[fd00::1]/v1'],
+    ['private', 'http://[fe80::1]/v1'],
+    ['private', 'http://nas:8080/v1'],
+    ['private', 'http://host.docker.internal/v1'],
+    ['private', 'http://printer.local./v1'],
+    ['public', 'https://api.example/v1'],
+    ['public', 'https://api.example:8443/token/v1'],
+    ['public', 'https://127.0.0.1.example/v1'],
+    ['public', 'https://localhost.example/v1'],
+    ['public', 'https://172.32.0.1/v1'],
+    ['public', 'https://[2606:4700::1]/v1'],
+  ])('knows a %s address: %s', (network, url) => {
+    expect(networkOf(addressOf(url))).toBe(network);
+  });
+
+  it('calls a server on a private network not live', () => {
+    const text = liveReport('adapter', ADAPTER, [], '192.168.1.9:8080/v1').text;
+    expect(text).toMatch(/^NOT LIVE, a server on a private network \(192\.168\.1\.9:8080\/v1\)/);
   });
 
   it('goes on after a stop and a half-written line, and is not measured until it is whole', async () => {

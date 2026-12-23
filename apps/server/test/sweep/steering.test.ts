@@ -331,8 +331,9 @@ describe('the sweep and a failed steer (re-review of PR 55, M-A and M-B)', () =>
     };
     const r2 = await sweep(shopDeps(store.fetcher), listingId);
     expect(r2.outcome.kind).toBe('failed');
+    // The steer's wait holds the listing, an hour at most (S§5.1 Pacing; P2-S3), not the 6 h stated.
     expect(checkRow(tmp.db, listingId)?.nextCheckAt).toBe(
-      new Date(clock.ms + 6 * 3_600_000).toISOString(),
+      new Date(clock.ms + 3_600_000).toISOString(),
     );
     // Within 24 h of the 429 steering is backed off (third review B2): a failed read, no request.
     store.options.steeredAnswer = undefined;

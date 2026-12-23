@@ -17,7 +17,7 @@ import {
   outageVerdict,
   requestCheck,
 } from '../lib/outage-checks.ts';
-import { control, delivery, judgedSearch, lostSearch, refused } from './synthetic.ts';
+import { control, delivery, judgedSearch, lostSearch, outageArms, refused } from './synthetic.ts';
 
 const failing = (checks: readonly Check[]) =>
   checks.filter((c) => verdictOf(c) !== 'pass').map((c) => `${c.name}: ${verdictOf(c)}`);
@@ -36,7 +36,7 @@ const firstIn = (r: ArmRecord, phase: string) => r.reads.findIndex((o) => o.phas
 describe('the outage checks', () => {
   it('pass on the records of a sound drill', () => {
     expect(failing(armChecks(control, refused))).toEqual([]);
-    expect(outageVerdict(judgeOutage([control, refused]))).toBe('pass');
+    expect(outageVerdict(judgeOutage([control, ...outageArms()]))).toBe('pass');
   });
 
   const cases: readonly [string, string, Partial<ArmRecord>][] = [
@@ -119,6 +119,11 @@ describe('the outage checks', () => {
       { deliveries: swap(refused.deliveries, 2, { acceptedAt: '2026-12-23T15:28:00.001Z' }) },
     ],
     [
+      'watches_are_no_later_than_with_the_model_up: fail',
+      'an alert that says accepted, and not when',
+      { deliveries: swap(refused.deliveries, 2, { acceptedAt: null }) },
+    ],
+    [
       'one_down_notice_per_endpoint: fail',
       'a notice at the last slot',
       { notices: swap(refused.notices, 0, { at: '2026-12-23T16:30:30.000Z' }) },
@@ -167,6 +172,33 @@ describe('the outage checks', () => {
   ];
   it.each(cases)('%s, on %s', (expected, _on, change) => {
     expect(failing(armChecks(control, { ...refused, ...change }))).toEqual([expected]);
+  });
+
+  it('do not pass with an arm of the outage missing', () => {
+    for (const missing of ['refused', 'refused_after_searches', 'hang']) {
+      const records = [control, ...outageArms().filter((a) => a.plan.arm !== missing)];
+      const report = judgeOutage(records);
+      expect(outageVerdict(report)).toBe('not_measured');
+      expect(outageText(records, report)).toContain('every_outage_arm_ran: not measured (n = 2 ');
+    }
+    // One arm twice is still one.
+    const twice = judgeOutage([control, refused, refused, refused]);
+    expect(outageVerdict(twice)).toBe('not_measured');
+  });
+
+  it('call the drill in real time one arm, and not the gate', () => {
+    const real = (r: ArmRecord): ArmRecord => ({ ...r, clock: { ...r.clock, mode: 'real' } });
+    const records = [control, refused].map(real);
+    const report = judgeOutage(records);
+    expect(outageVerdict(report)).toBe('pass');
+    expect(outageText(records, report)).toMatch(
+      /^Beside gate 2, the model outage drill in real time, one arm of three \(refused\): pass/,
+    );
+    const whole = [control, ...outageArms()];
+    expect(outageText(whole, judgeOutage(whole))).toMatch(/^Gate 2, the model outage drill: pass/);
+    // A real clock in the control alone makes no real-time drill, and nothing ran is no pass.
+    expect(outageVerdict(judgeOutage([real(control), refused]))).toBe('not_measured');
+    expect(outageVerdict(judgeOutage([real(control)]))).toBe('not_measured');
   });
 
   it('fail on a second down notice, a "back" during the outage, and none at all', () => {
@@ -273,9 +305,10 @@ describe('the outage checks', () => {
     expect(beside503(broken)).toMatchObject({ downs: 2, falseBacks: 1 });
     // Not even what its jobs asked for is a check of the gate.
     const asked = { phase: 'jobs', mode: 'error_503', request: 'POST /v1/messages', count: 1 };
-    const records = [control, refused, { ...broken, modelRequests: [asked] } as ArmRecord];
+    const arms = outageArms();
+    const records = [control, ...arms, { ...broken, modelRequests: [asked] } as ArmRecord];
     const report = judgeOutage(records);
-    expect(report.arms.map((a) => a.arm)).toEqual(['refused']);
+    expect(report.arms.map((a) => a.arm)).toEqual(arms.map((a) => a.plan.arm));
     expect(outageVerdict(report)).toBe('pass');
     expect(outageText(records, report)).toContain('2 "is down" and 1 "is back" notices');
   });
@@ -328,7 +361,10 @@ describe('the drill itself, short', () => {
     const startAt = drillStart();
     const records = await Promise.all(plans.map((p) => runArm(p, { startAt })));
     const report = judgeOutage(records);
-    expect(outageVerdict(report), outageText(records, report)).toBe('pass');
+    // One arm of the three: every check of it passes, and only the arms left out are missing.
+    const text = outageText(records, report);
+    expect(failing(report.arms.flatMap((a) => a.checks)), text).toEqual([]);
+    expect([verdictOf(report.requests), outageVerdict(report)]).toEqual(['pass', 'not_measured']);
     expect(records.map((r) => r.notices.length)).toEqual([0, 4]);
   }, 240_000);
 });
