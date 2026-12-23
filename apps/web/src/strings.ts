@@ -478,8 +478,10 @@ export const t = {
     unconfirmedYet: 'Not confirmed yet',
     unconfirmedRulesOnly:
       'Unconfirmed: the rules could not tell whether this is the product, and no model judged it',
-    unconfirmedJudged:
-      'Unconfirmed: neither the rules nor the model could tell whether this is the product',
+    unconfirmedByModel:
+      'Unconfirmed: a model was asked and could not tell whether this is the product',
+    exactByRules: 'Exact match by title rules; no model confirmed it',
+    headlineExactByRules: 'exact match by title rules; no model confirmed it',
     noPrice: 'no verified price',
     taxIncluded: 'tax included',
     taxBefore: 'before tax',

@@ -52,6 +52,11 @@ export interface RankListing {
   readonly trustTier: TrustTier;
   /** The matcher's verdict on what the listing's own page states; null when not judged. */
   readonly verdict: { readonly relation: MatchRelation; readonly decidedBy: DecidedBy } | null;
+  /**
+   * What the code tiers called it before a model's answer took the place of their verdict; absent:
+   * the verdict is theirs. Read by the outlier rule alone, see `outliers`.
+   */
+  readonly codeRelation?: MatchRelation;
   /** Null: found, no price read. */
   readonly observation: RankObservation | null;
   /** The variant options the page states ("Storage": "256 GB"), for the clarifying chip. */
@@ -399,6 +404,9 @@ function problemOf(l: RankListing): string | null {
       problems.push('verdict.decidedBy is outside its vocabulary');
     }
   }
+  if (l.codeRelation !== undefined && !MATCH_RELATIONS.includes(l.codeRelation)) {
+    problems.push('codeRelation is outside its vocabulary');
+  }
   const o = l.observation;
   if (o !== null && !isRecord(o)) {
     problems.push('observation is missing or not an object (null when no price was read)');
@@ -441,6 +449,12 @@ function problemOf(l: RankListing): string | null {
  * apart where the set of its page's condition, signals ignored, sets it apart. So a signal releases
  * no row, its own included.
  *
+ * The same holds for a model's doubt (P2-J2). A listing the code tiers called exact and a model
+ * `unknown` is no exact offer any more, and nothing says that it is another product: it vouches for
+ * no price, and it still contradicts one. So a listing is set apart where the exact listings set it
+ * apart, or where they do together with those in doubt. A model that names another relation says that
+ * the listing sells something else: it is no voice at all, and may release a price it contradicted.
+ *
  * A listing over the budget still sits in its set; one dearer store cannot set two cheaper ones
  * apart: budget 1000 and offers at 900, 950 and 5000 headline 900.
  */
@@ -448,11 +462,34 @@ function outliers(
   listings: readonly RankListing[],
   currency: MinorUnitCurrency,
 ): Map<number, SearchOutlier | null> {
-  const eligible = listings.filter((l) => {
-    const o = l.observation;
-    if (l.verdict?.relation !== 'exact' || l.trustTier === 'blocked' || o === null) return false;
-    return o.currency === currency && o.effective !== null;
-  });
+  const priced = listings.filter(
+    ({ observation: o, trustTier }) =>
+      trustTier !== 'blocked' && o !== null && o.currency === currency && o.effective !== null,
+  );
+  const exact = priced.filter((l) => l.verdict?.relation === 'exact');
+  const decisions = signalled(exact, currency);
+  if (!priced.some(inDoubt)) return decisions;
+  const together = signalled(
+    priced.filter((l) => l.verdict?.relation === 'exact' || inDoubt(l)),
+    currency,
+  );
+  for (const [id, d] of together) {
+    if (!decisions.has(id) || (d?.outlier && !decisions.get(id)?.outlier)) decisions.set(id, d);
+  }
+  return decisions;
+}
+
+/** Exact by the code tiers, and a model could not tell. */
+function inDoubt(l: RankListing): boolean {
+  const { verdict: v, codeRelation } = l;
+  return v?.relation === 'unknown' && v.decidedBy === 'model' && codeRelation === 'exact';
+}
+
+/** The decisions within these listings, by their title signals and by their pages' conditions. */
+function signalled(
+  eligible: readonly RankListing[],
+  currency: MinorUnitCurrency,
+): Map<number, SearchOutlier | null> {
   const byPage = (l: RankListing) => (l.condition === 'unknown' ? 'new' : l.condition);
   const decisions = judgedIn(eligible, currency, (l) => activeSignal(l) ?? byPage(l));
   if (eligible.every((l) => activeSignal(l) === null)) return decisions;

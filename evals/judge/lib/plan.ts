@@ -8,10 +8,14 @@ import type { Frozen } from './freeze.ts';
 import type { Ask, Listing } from './rows.ts';
 import type { Select } from './selection.ts';
 
-export const PARTS = ['A', 'alone', 'B', 'live'] as const;
+/** The last is the arm of its own (no-must-haves.ts). */
+export const PARTS = ['A', 'alone', 'B', 'live', 'no_must_haves'] as const;
 export type Part = (typeof PARTS)[number];
 /** Fixed before any call. */
-export const TRIALS: Readonly<Record<Part, number>> = { A: 3, alone: 1, B: 3, live: 3 };
+export const TRIALS: Readonly<Record<Part, number>> = {
+  ...{ A: 3, alone: 1, B: 3, live: 3 },
+  no_must_haves: 3,
+};
 
 export interface Batch {
   readonly key: string;
@@ -21,9 +25,9 @@ export interface Batch {
   readonly rows: readonly { readonly id: string; readonly listing: Listing }[];
 }
 
-type Group = Pick<Batch, 'part' | 'ask' | 'rows'> & { readonly name: string };
+export type Group = Pick<Batch, 'part' | 'ask' | 'rows'> & { readonly name: string };
 
-function grouped(
+export function grouped(
   part: Part,
   rows: readonly { id: string; askId: string; ask: Ask; listing: Listing }[],
 ): Group[] {
@@ -37,21 +41,23 @@ function grouped(
   return [...by.values()];
 }
 
-/**
- * A group's rows in the search's order. Set B's rules-only `exact` rows are sent by no search today:
- * they stand before the first opened row (ruled before any call), or last where there is none.
- */
-async function asSent(group: Group, parts: ReadonlyMap<string, BRow['part']>, select: Select) {
+/** A group's rows as the search sends them, and those it leaves out. */
+export async function asSent(group: Group, select: Select) {
   const sent = await select(group.ask, group.rows);
   const rows = new Map(group.rows.map((r) => [r.id, r]));
-  const apart = group.rows.map((r) => r.id).filter((id) => !sent.includes(id));
-  const lost = apart.find((id) => parts.get(id) !== 'rules_exact');
-  if (lost !== undefined) throw new Error(`${lost}: no search sends it to the judge`);
-  const first = sent.findIndex((id) => parts.get(id) === 'opened');
-  const at = first === -1 ? sent.length : first;
-  const ids = [...sent.slice(0, at), ...apart, ...sent.slice(at)];
-  return { ...group, rows: ids.flatMap((id) => rows.get(id) ?? []) };
+  return {
+    group: { ...group, rows: sent.flatMap((id) => rows.get(id) ?? []) },
+    left: group.rows.map((r) => r.id).filter((id) => !sent.includes(id)),
+  };
 }
+
+/** Every group in every trial of its part, trial 1 of all of them first. */
+export const inTrials = (groups: readonly Group[]): Batch[] =>
+  [1, 2, 3].flatMap((trial) =>
+    groups
+      .filter((g) => trial <= TRIALS[g.part])
+      .map(({ name, ...g }) => ({ ...g, key: `${g.part}/${name}#${trial}`, trial })),
+  );
 
 export async function planBatches(
   frozen: Frozen,
@@ -60,10 +66,13 @@ export async function planBatches(
 ): Promise<Batch[]> {
   const a = frozen.rows.filter((r) => r.set === 'A');
   const live = new Map(frozen.rows.filter((r) => r.set === 'live').map((r) => [r.id, r]));
-  const parts = new Map(b.map((r) => [r.id, r.part]));
   const inOrder = async (some: readonly Group[]) => {
     const out: Group[] = [];
-    for (const g of some) out.push(await asSent(g, parts, select));
+    for (const g of some) {
+      const { group, left } = await asSent(g, select);
+      if (left.length > 0) throw new Error(`${left[0]}: no search sends it to the judge`);
+      out.push(group);
+    }
     return out;
   };
   const groups: Group[] = [
@@ -96,19 +105,16 @@ export async function planBatches(
       }),
     )),
   ];
-  return [1, 2, 3].flatMap((trial) =>
-    groups
-      .filter((g) => trial <= TRIALS[g.part])
-      .map(({ name, ...g }) => ({ ...g, key: `${g.part}/${name}#${trial}`, trial })),
-  );
+  return inTrials(groups);
 }
 
 /**
- * What a batch of this size was measured to cost in spike D (medium effort, list price, nano-dollars),
- * by the nominal size it falls under. The prompt was another one: the first batches check it.
+ * What a batch of this size cost in P2-J1's own run (list price, nano-dollars): the highest of the
+ * medians of the sizes in its band. Before that run these were spike D's figures, of another prompt.
  */
 export function projectedNanos(size: number): number {
-  if (size === 1) return 258_000;
-  if (size <= 5) return 421_000;
-  return size <= 10 ? 502_000 : 512_000;
+  if (size === 1) return 300_000;
+  if (size <= 3) return 478_000;
+  if (size <= 5) return 761_000;
+  return size <= 10 ? 1_023_000 : 1_364_000;
 }

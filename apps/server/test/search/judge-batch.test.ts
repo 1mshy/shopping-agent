@@ -1,6 +1,8 @@
-// Who gets one of the judge's 15 places (S§5.4 "Two readings", P2-M1 fix round 2), through a search:
-// the rows main's matcher leaves `unknown` first, as main picks them; then an `exact` this matcher
-// takes back; then a rejection opened for the judge. What main says is asked of its frozen copy.
+// Who gets one of the judge's 15 places (S§5.4 "Two readings", P2-M1 fix round 2, P2-J2), through a
+// search: what the title rules alone call `exact` first; then the rows main's matcher leaves
+// `unknown`, as main picks them; then an `exact` this matcher takes back; then a rejection opened for
+// the judge. The prompt has them in another order: `unknown`, taken back, `exact`, opened. What main
+// says is asked of its frozen copy.
 import { decideMatch, type MatchInput, type MatchOptions } from '@agentic-dasher/core';
 import { schema } from '@agentic-dasher/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -47,7 +49,6 @@ const PLAIN: Ask = {
   },
   rule: 'loosely_named',
 };
-const VERSIONS = { promptVersion: 'search-judge-x', modelId: 'm' };
 
 let w: World | undefined;
 afterEach(() => {
@@ -80,7 +81,7 @@ async function search(kinds: readonly Kind[], { name, titles }: Ask = SUFFIX) {
   const service = world.build({
     models: {
       judge: async ({ intent, listings }) => {
-        const { send } = prepare(world.db, intent, listings, VERSIONS);
+        const { send } = prepare(world.db, intent, listings);
         sent = send.map((s) => s.listing.listingId);
         wire = judgeValues(intent, send);
         return sent.map((listingId) => ({ listingId, relation: 'exact', decidedBy: 'model' }));
@@ -177,22 +178,35 @@ describe("the judge's places", () => {
     },
   );
 
-  it("with no opened row, or with the option off, the batch is main's to the letter", async () => {
-    // Main's: the undecided rows, in read order, the first 15.
+  it('the rows exact by the title rules alone take their places first, and stand before the opened ones', async () => {
     const kinds = Array.from({ length: 24 }, (_, i): Kind => (i % 6 === 2 ? 'exact' : 'ordinary'));
+    const { sent, row } = await search(kinds);
+    const exact = placesOf(kinds, 'exact');
+    expect(sent).toEqual([...placesOf(kinds, 'ordinary').slice(0, JUDGE_MAX - 4), ...exact]);
+    for (const p of exact) expect(row(p)).toMatchObject({ relation: 'exact', decidedBy: 'model' });
+  });
+
+  it('of 16 rows exact by the title rules alone the last read has no place, and stands as it was', async () => {
+    const { sent, row } = await search([...many(3, 'ordinary'), ...many(16, 'exact')]);
+    expect(sent).toEqual(Array.from({ length: 15 }, (_, i) => i + 3));
+    expect(row(17)).toMatchObject({ relation: 'exact', decidedBy: 'model' });
+    expect(row(18)).toMatchObject({ relation: 'exact', decidedBy: 'rules' });
+    expect(row(0)).toMatchObject({ relation: 'unknown', decidedBy: 'rules' });
+  });
+
+  it("with no such row, and none opened or the option off, the batch is main's to the letter", async () => {
+    // Main's: the undecided rows, in read order, the first 15.
+    const kinds = Array.from({ length: 24 }, (_, i): Kind => (i % 6 === 2 ? 'opened' : 'ordinary'));
     const on = await search(kinds);
     expect(on.sent).toEqual(placesOf(kinds, 'ordinary').slice(0, JUDGE_MAX));
     option.open = false;
-    const same = await search(kinds);
-    expect([same.sent, same.wire]).toEqual([on.sent, on.wire]);
-    const mixed = kinds.map((k): Kind => (k === 'exact' ? 'opened' : k));
-    const off = await search(mixed);
+    const off = await search(kinds);
     expect([off.sent, off.wire]).toEqual([on.sent, on.wire]);
     expect(off.row(2)).toMatchObject({ relation: 'other_model', decidedBy: 'rules' });
   });
 
   it.each([1, 2, 3, 4])(
-    'in any read order the ordinary rows judged are the ones main picks, and the rest fill up (seed %i)',
+    'in any read order the places go by class, and the ordinary rows judged are the first main picks (seed %i)',
     async (seed) => {
       // A small generator with a fixed seed (mulberry32), so a failure can be repeated.
       let state = seed;
@@ -210,17 +224,20 @@ describe("the judge's places", () => {
           { length },
           () => bags[Math.floor(random() * bags.length)] as Kind,
         );
-        const [ordinary, takenBack, opened] = (['ordinary', 'takenBack', 'opened'] as const).map(
-          (k) => placesOf(kinds, k),
-        ) as [number[], number[], number[]];
+        const places = (n: number, kind: Kind) => placesOf(kinds, kind).slice(0, Math.max(0, n));
+        const exact = places(JUDGE_MAX, 'exact');
+        const ordinary = places(JUDGE_MAX - exact.length, 'ordinary');
+        const takenBack = places(JUDGE_MAX - exact.length - ordinary.length, 'takenBack');
+        const taken = exact.length + ordinary.length + takenBack.length;
+        const opened = places(JUDGE_MAX - taken, 'opened');
         const { sent, row } = await search(kinds);
         const label = `round ${round}: ${kinds.join(' ')}`;
         expect(
           sent.filter((p) => kinds[p] === 'ordinary'),
           label,
-        ).toEqual(ordinary.slice(0, JUDGE_MAX));
-        expect(sent, label).toEqual([...ordinary, ...takenBack, ...opened].slice(0, JUDGE_MAX));
-        const left = [...opened, ...takenBack].filter((p) => !sent.includes(p));
+        ).toEqual(ordinary);
+        expect(sent, label).toEqual([...ordinary, ...takenBack, ...exact, ...opened]);
+        const left = kinds.flatMap((k, p) => (k === 'exact' || sent.includes(p) ? [] : [p]));
         if (left.length > 0) contested += 1;
         for (const p of left) expect(row(p)?.relation, label).toBe('unknown');
       }

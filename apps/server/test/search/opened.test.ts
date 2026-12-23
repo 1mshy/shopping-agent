@@ -49,7 +49,7 @@ describe('a rejection only the lenient reading would lift', () => {
     expect(w.db.orm.select().from(schema.matchVerdict).all()).toEqual([]);
   });
 
-  it('is what the judge is sent, and nothing the rules decided is', async () => {
+  it('is what the judge is sent, after the exact it is to confirm; what the rules reject is not', async () => {
     const sent: JudgeListing[] = [];
     const { row } = await search(async ({ listings }) => {
       sent.push(...listings);
@@ -59,8 +59,9 @@ describe('a rejection only the lenient reading would lift', () => {
         decidedBy: 'model' as const,
       }));
     });
-    expect(sent.map((l) => l.title)).toEqual([TITLES[OPENED]]);
+    expect(sent.map((l) => l.title)).toEqual([TITLES[EXACT], TITLES[OPENED]]);
     expect(row(OPENED)).toMatchObject({ relation: 'exact', decidedBy: 'model' });
+    expect(row(OTHER)).toMatchObject({ relation: 'other_model', decidedBy: 'rules' });
   });
 
   it('a model verdict on it confirms nothing for a watch, which reads code verdicts', async () => {
