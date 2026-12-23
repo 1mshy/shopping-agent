@@ -49,6 +49,8 @@ describe('an answer that shows nothing', () => {
     [words('\u200b')],
     [words('\u3164')],
     [words('\u00ad\u2800')],
+    // A format character that Unicode does not call ignorable.
+    [words('\ufff9')],
   ];
 
   it('is the app saying so, never an empty box of the assistant’s', () => {
