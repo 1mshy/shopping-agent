@@ -13,7 +13,10 @@ import {
   SearchIntent,
   UNKNOWN_CAPABILITIES,
 } from '@agentic-dasher/shared';
+import { eq, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildBoard } from '../../../web/src/search/board.ts';
+import { EMPTY_LIVE } from '../../../web/src/search/live.ts';
 import { createSqliteRunStore } from '../../src/runs/index.ts';
 import { createSearchModels, type ModelEndpoint } from '../../src/search/model/index.ts';
 import { JUDGE_MAX, prepare, recalled, specOf, verdictsOf } from '../../src/search/model/judge.ts';
@@ -190,6 +193,12 @@ async function search(pages: readonly Page[], options: Options) {
     status: run?.status,
     intent: world.intent(searchRunId),
     result,
+    /** What the results board makes of it. */
+    board: () =>
+      buildBoard({
+        ...{ live: EMPTY_LIVE, nowMs: world.clock.ms, time: (iso: string) => iso },
+        run: { status: run?.status, result: stored } as never,
+      }),
     rulesOnly: stored.rulesOnly,
     calls: judge.calls.length,
     /** The titles of the first call's listings. */
@@ -454,6 +463,20 @@ describe('a batch that is cut (the ruling on the cut, P2-J2)', () => {
     }
     expect(orders).toEqual(['uue', 'ue', 'e', '']);
   });
+
+  it('what a first reply settled is the row it was sent for, not the row of that number before the cut', async () => {
+    const hangs: FakeStep = { ...says('exact'), delayMs: 600 * SEC };
+    const judge = [says(null, null, 'variant'), hangs];
+    const s = await search(PAGES, { judge, lastReadMs: 25 * SEC });
+    expect([kinds(s.sent), s.calls]).toEqual(['uue', 2]);
+    expect(s.modelSteps).toEqual([{ step: 'judge', ended: 'cut' }]);
+    expect([0, 1, 2, 3].map((i) => s.says(i))).toEqual([
+      'unknown rules',
+      'unknown rules',
+      'unknown rules',
+      'variant model',
+    ]);
+  });
 });
 
 describe('when the step is not started at all', () => {
@@ -539,6 +562,23 @@ describe('a price three dearer shops contradict (S§5.5)', () => {
     ['all four unknown', [says('unknown', 'unknown', 'unknown', 'unknown')], NOTHING],
   ])('%s', async (_, judge, expected) => {
     expect(stands(await search(PAGES, { judge }))).toEqual(expected);
+  });
+
+  // What a person reads of the first trial's case (49.99 beside 143.75, which a model doubted).
+  it('the board says that the price is why nothing leads, and whose price it was measured by', async () => {
+    const pages = [4_999, 14_375].map((price) => page(EXACT, price));
+    const s = await search(pages, { judge: [says('exact', 'unknown')] });
+    expect(s.result).toMatchObject({ headline: null, noHeadline: 'none_qualifies' });
+    const { noHeadline, apart } = s.board();
+    expect(noHeadline?.text).toMatch(
+      /within your budget\. One offer has all of that, but its price is far under what is asked elsewhere, so it is shown apart and not taken for the lowest\.$/,
+    );
+    expect(apart.map((r) => [r.host, r.outlier])).toEqual([
+      [
+        hostOf(0),
+        'Under 50% of the price at 1 other store (CA$143.75). A model was asked about that offer and could not tell whether it is the product.',
+      ],
+    ]);
   });
 
   it('a person confirmed it, they unknown: the word is on the product, not on the price', async () => {
@@ -628,6 +668,19 @@ describe('a verdict this search holds counts, whatever becomes of the call', () 
     expect(s.modelSteps).toBeNull();
   });
 
+  // The whole answer came and nothing in it stood: what the first reply alone said is not taken.
+  it('a repair that leaves no answer standing takes the first reply with it', async () => {
+    const item = (id: string, relation: MatchRelation) => ({
+      ...{ id, relation, differingAttrs: [], reason: 'as the title says' },
+    });
+    const items = [item('L1', 'exact'), item('L2', 'exact'), item('L2', 'variant')];
+    const repair: FakeStep = { reply: fakeReply(JSON.stringify({ items })) };
+    const s = await search(TWO, { judge: [says('other_line', null), repair] });
+    expect([s.calls, s.says(0), s.says(1)]).toEqual([2, 'exact rules', 'exact rules']);
+    const failed = [{ step: 'judge', ended: 'failed' }];
+    expect(s).toMatchObject({ headline: hostOf(0), rulesOnly: true, modelSteps: failed });
+  });
+
   it('a held rejection, and the deadline cuts the call for another row', async () => {
     await heldRejection();
     const s = await search(TWO, { judge: [hangs], lastReadMs: 35 * SEC, again: true });
@@ -699,6 +752,21 @@ describe('the cache and the batch, asked directly', () => {
     ]);
   });
 
+  it('a verdict of an older matcher, or for another product, is not held', async () => {
+    const { s, listing, db } = await one();
+    const v = schema.matchVerdict;
+    const { promptVersion, modelId } = db.orm.select().from(v).get() ?? {};
+    const versions = { promptVersion: promptVersion ?? '', modelId: modelId ?? '' };
+    const held = (intent: SearchIntent) => recalled(db, intent, [listing], versions).length;
+    expect(held(s.intent)).toBe(1);
+    expect(held({ ...s.intent, name: 'Acme NV901 SSD' })).toBe(0);
+    db.orm
+      .update(v)
+      .set({ matcherVersion: `${MATCHER_VERSION}-older` })
+      .run();
+    expect(held(s.intent)).toBe(0);
+  });
+
   it('a batch has at most fifteen listings, and an id that was not sent answers for none', async () => {
     const { s, listing, db } = await one();
     const many = Array.from({ length: JUDGE_MAX + 1 }, () => listing);
@@ -714,6 +782,24 @@ describe('the cache and the batch, asked directly', () => {
     const s = await search([page(EXACT, 9_000)], { judge: [says('exact')], again: true });
     expect([s.status, s.calls, s.says(0)]).toEqual(['completed', 1, 'exact model']);
     expect((w as World).logs.map((l) => l.event)).toContain('verdicts_unread');
+  });
+
+  it('one held verdict that cannot be read is one listing asked anew: the others stand', async () => {
+    await search(THREE, { judge: [says('other_line', 'variant', 'bundle')] });
+    const { orm } = (w as World).db;
+    const v = schema.matchVerdict;
+    // A damaged file: what is held for the first shop is no JSON any more.
+    orm.run('PRAGMA ignore_check_constraints = ON');
+    orm.update(v).set({ differingAttrs: sql`'{'` }).where(eq(v.relation, 'variant')).run();
+    const s = await search(THREE, { judge: [says('exact')], again: true });
+    expect([s.calls, s.sent]).toEqual([1, [EXACT]]);
+    expect([s.says(0), s.says(1), s.says(2)]).toEqual([
+      'exact model',
+      'bundle model',
+      'other_line model',
+    ]);
+    const unread = (w as World).logs.filter((l) => l.event === 'verdicts_unread');
+    expect(unread).toMatchObject([{ failed: 1, error: 'SyntaxError' }]);
   });
 });
 
