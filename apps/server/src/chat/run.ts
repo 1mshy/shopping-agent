@@ -33,7 +33,7 @@ import type { RunDetail } from '../runs/store.ts';
 import { briefly } from '../runs/tx.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
-import { carriedBy, watchesNote } from './carried.ts';
+import { carriedBy, resultsOf, watchesNote } from './carried.ts';
 import type { Carried, CarriedCut } from './carried-fit.ts';
 import { affordableTranscript, type ChatCall } from './first-call.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
@@ -47,6 +47,7 @@ import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
 import { newestOf } from './transcript.ts';
+import { untoldBy } from './untold.ts';
 import { showsNothing } from './visible.ts';
 
 /** S§5.7's run-type table. The searches a run starts have budgets of their own. */
@@ -70,7 +71,7 @@ export const SAVE_RETRIES = 30;
 export const STOP_WAIT_MS = 2_000;
 
 export interface ChatLogRecord {
-  readonly level: 'warn' | 'error';
+  readonly level: 'info' | 'warn' | 'error';
   readonly event: string;
   readonly conversationId: number;
   readonly [key: string]: unknown;
@@ -149,7 +150,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
   const { db, chat, search } = deps;
   const timers = deps.timers ?? nodeTimers;
   const log =
-    deps.log ?? ((record: ChatLogRecord) => console.warn(`chat: ${JSON.stringify(record)}`));
+    deps.log ??
+    ((record: ChatLogRecord) => {
+      const say = record.level === 'info' ? console.info : console.warn;
+      say(`chat: ${JSON.stringify(record)}`);
+    });
   const stored = storedReads(db);
   /** By profile. */
   const active = new Map<number, Active>();
@@ -234,7 +239,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
     note(run, 'reply_left_out', rule);
   }
 
-  /** Logs which earlier calls the model is given less of, or nothing: by run and step, no word of them. */
+  /**
+   * Logs which earlier calls the model is given less of, or nothing: by run and step, each once, no
+   * word of them. Less of them is the ordinary way of a long conversation; none of them is a warning.
+   */
   function noteCut(
     conversationId: number,
     { shortened, stubs, dropped }: CarriedCut,
@@ -246,9 +254,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const unpaid = all.flatMap((m) =>
       m.role === 'tool_result' && !here.has(m.callId) ? [m.callId.replace('kept_', '')] : [],
     );
-    const lost = { shortened, stubs, dropped, unpaid };
+    const paid = (ids: readonly string[]) => ids.filter((id) => !unpaid.includes(id));
+    const lost = { shortened: paid(shortened), stubs: paid(stubs), dropped, unpaid };
     if (Object.values(lost).every((ids) => ids.length === 0)) return;
-    log({ level: 'warn', event: 'carried_cut', conversationId, sent: kept.length, ...lost });
+    const level = dropped.length + unpaid.length > 0 ? 'warn' : 'info';
+    log({ level, event: 'carried_cut', conversationId, sent: kept.length, ...lost });
   }
 
   /** Runs the loop. */
@@ -336,14 +346,18 @@ export function createChatRuns(deps: ChatRunsDeps) {
       finisher: () => null,
     };
     // What the answers the model is given were written from, short.
-    const { calls: carried, cut } = carriedBy(db, newestOf(messages), (searchId) =>
-      searchHandles(search.get(searchId), userMessages),
+    const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
+    const untold = untoldBy(services, profileId, earlier);
+    const { calls: carried, cut } = carriedBy(
+      db,
+      newestOf(messages),
+      (searchId) => searchHandles(search.get(searchId), userMessages),
+      untold,
     );
     const changed = watchesNote(db, messages, () => services.watches.list(profileId));
-    const given = await affordableTranscript(call, messages, head, carried, changed);
-    const kept = given.flatMap((m) => (m.role === 'tool_result' ? [m] : []));
+    const given = await affordableTranscript(call, messages, head, carried, changed, untold);
+    const kept = resultsOf(given);
     noteCut(conversationId, cut, carried, kept);
-    const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
     /** Whether the search is one this conversation started, which `get_listing` need not name. */
     const isOurs = (id: number) => before.includes(id) || run.refs.searchRunIds.includes(id);

@@ -15,13 +15,13 @@
 // Nothing is carried of a call that was refused or failed, nor of a run whose payloads are gone: they
 // are trimmed 14 days after it (runs/trim.ts). What does not fit is cut in carried-fit.ts.
 import { type Database, schema } from '@agentic-dasher/db';
-import { type ToolCallPart, toolCall } from '@agentic-dasher/llm';
+import { type Message, type ToolCallPart, toolCall } from '@agentic-dasher/llm';
 import type { WatchView } from '@agentic-dasher/shared';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import {
+  CARRIED_MAX_BYTES,
   type Carried,
   type CarriedCut,
-  type Fields,
   fitCarried,
   type Made,
   type Short,
@@ -29,6 +29,8 @@ import {
 } from './carried-fit.ts';
 import type { StoredMessage } from './store.ts';
 import { shownWatch } from './tools/common.ts';
+import { noteBytes, type Untold } from './untold.ts';
+import { type Fields, unusual } from './unusual.ts';
 
 /**
  * Whether a watch held this figure then, and never which: a price with no amount is none. Its currency
@@ -73,6 +75,13 @@ const rowOf = (row: Fields): Fields =>
     ),
   );
 
+/** Of these fields those that are true. */
+const whereTrue = (from: Fields, names: readonly string[]): Fields =>
+  pick(
+    from,
+    names.filter((n) => from[n] === true),
+  );
+
 /** What goes along of each read tool's result; `handles`: the placeholders of a search as of now. */
 export const SHORT: Readonly<
   Record<string, (result: Fields, handles: (searchId: number) => object) => Short>
@@ -86,19 +95,26 @@ export const SHORT: Readonly<
     const named: Fields = typeof id === 'number' ? { ...handles(id) } : {};
     // In a stub the placeholder alone: the sentence around it stands in every full record.
     const asked = String(named.asked_for ?? '');
-    const first = (...more: string[]): Fields =>
-      isFields(headline)
-        ? { headline: pick(headline, ['listing_id', 'none_because', ...more]) }
-        : {};
+    const names = ['listing_id', 'none_because'];
+    const top = isFields(headline) ? headline : null;
+    // Where no row of the first offer goes along, its shop stands beside its id.
+    const alone = top && {
+      ...pick(top, ['store']),
+      ...unusual(
+        top,
+        rows.find((r) => r.listing_id === top.listing_id),
+      ),
+    };
     return {
       rows,
       with(kept) {
-        // The shop of the first offer stands in its row, or else beside its id.
-        const inRow = isFields(headline) && kept.some((r) => r.listing_id === headline.listing_id);
+        const inRow = top !== null && kept.some((r) => r.listing_id === top.listing_id);
         return {
           ...pick(result, ['search_id', 'status', 'partial', 'no_result', 'coverage']),
           ...pick(result, ['identity_checked_by_rules_only']),
-          ...first('qualified_stores', ...(inRow ? [] : ['store'])),
+          ...(top && {
+            headline: { ...pick(top, [...names, 'qualified_stores']), ...(inRow ? {} : alone) },
+          }),
           ...(lists.length === 0 ? {} : { listings: kept, left_out: out - kept.length }),
           ...named,
         };
@@ -106,7 +122,8 @@ export const SHORT: Readonly<
       stub: {
         ...STUB,
         ...pick(result, ['search_id', 'no_result']),
-        ...first('store'),
+        ...whereTrue(result, ['partial', 'identity_checked_by_rules_only']),
+        ...(top && { headline: { ...pick(top, names), ...alone } }),
         ...(asked === '' ? {} : { asked_for: /^\{asked:\d+\}/.exec(asked)?.[0] ?? asked }),
       },
     };
@@ -153,7 +170,11 @@ export const SHORT: Readonly<
         watches: kept,
         watches_left_out: all - kept.length,
       }),
-      stub: { ...STUB, ...pick(result, ['listing_id', 'store']) },
+      stub: {
+        ...STUB,
+        ...pick(result, ['listing_id', 'store']),
+        ...unusual(result, isFields(found) ? found : {}),
+      },
     };
   },
 };
@@ -181,6 +202,10 @@ const answersOf = (messages: readonly StoredMessage[]) =>
   messages.flatMap((m) =>
     m.author === 'assistant' && m.runId !== null ? [{ id: m.id, runId: m.runId }] : [],
   );
+
+/** The results among these messages. */
+export const resultsOf = (messages: readonly Message[]) =>
+  messages.flatMap((m) => (m.role === 'tool_result' ? [m] : []));
 
 /** The calls of read tools that the runs of these answers made. */
 function stepsOf(
@@ -242,13 +267,14 @@ export function watchesNote(
 
 /**
  * What goes along before each answer among these messages, by its id: the calls its run made and what
- * they gave, in the order they were made, cut to fit in 16 KiB. An answer whose run left nothing is
- * absent.
+ * they gave, in the order they were made, cut to fit in 16 KiB with what `untold` then says beside the
+ * new message. An answer whose run left nothing is absent.
  */
 export function carriedBy(
   db: Database,
   messages: readonly StoredMessage[],
   handles: (searchId: number) => object,
+  untold: Untold,
 ): { readonly calls: Carried; readonly cut: CarriedCut } {
   const answers = answersOf(messages);
   const steps = stepsOf(db, answers);
@@ -263,9 +289,19 @@ export function carriedBy(
       return call && short ? [{ id, call, short }] : [];
     }),
   );
-  const { sent, cut } = fitCarried(made);
-  const calls = new Map(
-    answers.flatMap(({ id }, i) => (sent[i]?.length ? [[id, sent[i]] as const] : [])),
-  );
-  return { calls, cut };
+  // The less goes along, the more is untold: a list that is bounded, so there is an end to it.
+  for (let room = CARRIED_MAX_BYTES; ; ) {
+    const { sent, cut } = fitCarried(made, room);
+    const all = sent.flat();
+    const list = noteBytes(untold(resultsOf(all)));
+    const over = Buffer.byteLength(JSON.stringify(all), 'utf8') + list - CARRIED_MAX_BYTES;
+    if (over > 0 && list > 0) {
+      room -= Math.max(over, 128);
+      continue;
+    }
+    const calls = new Map(
+      answers.flatMap(({ id }, i) => (sent[i]?.length ? [[id, sent[i]] as const] : [])),
+    );
+    return { calls, cut };
+  }
 }

@@ -46,21 +46,27 @@ export function newestOf(messages: readonly StoredMessage[]): readonly StoredMes
 
 /**
  * The newest messages, and before each answer the calls it carries. `head` (the prompt's own user
- * message) opens the first of them; `note` (code's, carried.ts) stands before the words of the newest.
+ * message) opens the first of them; `notes` (code's, carried.ts and untold.ts) stand before the words
+ * of the newest.
  */
 export function transcriptOf(
   messages: readonly StoredMessage[],
   head: UserMessage,
   carried: Carried,
-  note: string | null = null,
+  notes: readonly string[] = [],
 ): Message[] {
   const kept = newestOf(messages);
   const calls = fitting(kept, carried);
   return kept.flatMap((m, i): Message[] => {
     const said = { type: 'text', text: m.text } as const;
     if (i === 0) return [{ role: 'user', content: [...head.content, said] }];
-    if (note !== null && i === kept.length - 1) {
-      return [{ role: 'user', content: [{ type: 'text', text: note }, said] }];
+    if (notes.length > 0 && i === kept.length - 1) {
+      return [
+        {
+          role: 'user',
+          content: [...notes.map((text) => ({ type: 'text', text }) as const), said],
+        },
+      ];
     }
     return [...(calls.get(m.id) ?? []), { role: m.author, content: [said] }];
   });

@@ -9,9 +9,11 @@
 // "Endpoint service"), which a question about money must not use up.
 import { type AgentOptions, runAgent } from '@agentic-dasher/agent';
 import { type Message, type UserMessage, wireFailure } from '@agentic-dasher/llm';
-import type { Carried } from './carried-fit.ts';
+import { resultsOf } from './carried.ts';
+import { type Carried, sayOlder } from './carried-fit.ts';
 import type { StoredMessage } from './store.ts';
 import { transcriptOf } from './transcript.ts';
+import type { Untold } from './untold.ts';
 
 /** What the run and its rehearsals have in common: all that decides whether a call fits. */
 export type ChatCall = Omit<AgentOptions<null>, 'messages' | 'signal' | 'onEvent'>;
@@ -42,36 +44,53 @@ async function firstCallFits(call: ChatCall, messages: readonly Message[]): Prom
   return fits;
 }
 
-/** What the oldest answer among those sent that carries calls carries, taken off. */
+/**
+ * What the oldest answer among those sent that carries calls carries, taken off; the first record that
+ * is left says that the calls before it are not here.
+ */
 function lighter(sent: readonly Message[], messages: readonly StoredMessage[], carried: Carried) {
   const first = sent.find((m) => m.role === 'tool_result');
   if (first === undefined) return null;
   const oldest = messages.findIndex((m) => carried.get(m.id)?.includes(first));
   const newer = messages.slice(oldest + 1).map((m) => m.id);
-  return new Map([...carried].filter(([id]) => newer.includes(id)));
+  const left = [...carried].filter(([id]) => newer.includes(id));
+  return new Map(left.map(([id, calls], i) => [id, i === 0 ? sayOlder(calls) : calls]));
 }
 
 /**
  * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less what
- * the oldest answers carry, then less the oldest messages, beginning at one the person wrote: no word
- * of the conversation goes for a carried call. The message the run answers is always there, so when
- * that alone does not fit, the run itself finds it.
+ * the oldest answers carry, then less what `untold` says of the ids that leaves, then less the oldest
+ * messages, beginning at one the person wrote: no word of the conversation goes for a carried call.
+ * The message the run answers is always there, so when that alone does not fit, the run itself finds
+ * it.
  */
 export async function affordableTranscript(
   call: ChatCall,
   messages: readonly StoredMessage[],
   head: UserMessage,
   carried: Carried,
-  note: string | null = null,
+  note: string | null,
+  untold: Untold,
 ): Promise<Message[]> {
   let kept = messages;
   let calls: Carried = carried;
-  let sent = transcriptOf(kept, head, calls, note);
+  let list = untold(resultsOf([...calls.values()].flat()));
+  const transcript = () =>
+    transcriptOf(
+      kept,
+      head,
+      calls,
+      [note, list].filter((n) => n !== null),
+    );
+  let sent = transcript();
   while (sent.length > 1 && !(await firstCallFits(call, sent))) {
     const less = lighter(sent, kept, calls);
-    if (less === null) kept = kept.slice(1 - sent.length);
-    else calls = less;
-    sent = transcriptOf(kept, head, calls, note);
+    if (less !== null) {
+      calls = less;
+      list = untold(resultsOf([...calls.values()].flat()));
+    } else if (list !== null) list = null;
+    else kept = kept.slice(1 - sent.length);
+    sent = transcript();
   }
   return sent;
 }

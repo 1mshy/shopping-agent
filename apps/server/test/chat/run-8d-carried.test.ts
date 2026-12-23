@@ -484,10 +484,14 @@ describe('code says beside the new message that a watch has changed since it was
     await t.ask(id, 'what do I watch?', list, says('That.'));
     const look = asks([['get_listing', { listing_id: listing }]]);
     await t.ask(id, 'and that listing?', look, says('That one.'));
-    expect(await asked('and?')).toEqual(['and?']);
+    // The search that found it may be named by now, and no record says its first offer (untold.ts).
+    const untold = expect.stringMatching(
+      /^Note from code: these can still be named.*"search_id":1,/,
+    );
+    expect(await asked('and?')).toEqual([untold, 'and?']);
     t.watches.update(A, watch, { paused: true });
     await t.ask(id, 'and that listing?', look, says('That one.'));
-    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+    expect(await asked('and?')).toEqual([CHANGED, untold, 'and?']);
     expect(JSON.stringify(t.requests[0]?.messages).split(CHANGED)).toHaveLength(2);
   });
 
@@ -770,6 +774,13 @@ describe('what is left out: the oldest calls first, a call never without its res
       await t.ask(id, 'and?', says('Ok.'));
       const kept = carried(0).map((c) => (c.args as { query: string }).query);
       expect(kept).toEqual(queries.slice(3 - left));
+      // The first that is really sent says that those before it are not here.
+      const older = carried(0).map((c) => c.result.older_calls);
+      expect(older).toEqual(
+        kept.map((_, i) =>
+          i === 0 && left < 3 ? 'none of the calls made before this one is here' : undefined,
+        ),
+      );
       expect(messagesOf(0).filter((m) => m.role === 'user')).toHaveLength(4);
     },
   );
@@ -799,7 +810,7 @@ describe('what is left out: the oldest calls first, a call never without its res
     // Rows were left out to fit, and the result says how many; then a long title, not its listing.
     expect(kept[0]?.result).toMatchObject({ listings: [], left_out: 12 });
     // With no row it says so in words: "do not call these all" would be of nothing.
-    expect(kept[0]?.result.list_is_cut).toBe('none of its list is here');
+    expect(kept[0]?.result.list_is_cut).toBe('no row of its list is here');
     expect(kept.slice(4).map((c) => c.result.listing_id)).toEqual(looks.map((_, i) => i + 1));
     expect(kept.slice(4).some((c) => 'title' in c.result)).toBe(false);
   });
