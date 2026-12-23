@@ -580,8 +580,9 @@ export function createWatchService(deps: WatchServiceDeps) {
 
   /**
    * Recomputes a watch's reference from the listings it tracks now (the sweep's own
-   * `refreshReference`: no rule evaluated, no currency adopted), in the caller's transaction.
-   * Without a market set there is no reference to choose, and nothing changes.
+   * `refreshReference`: no rule evaluated, but a watch with no currency yet takes that of the
+   * reference it sets), in the caller's transaction. Without a market set there is no reference to
+   * choose, and nothing changes.
    */
   function refreshWatchReference(watchId: number): void {
     const market = deps.market();
@@ -1397,6 +1398,40 @@ export function createWatchService(deps: WatchServiceDeps) {
     runDueLookups,
 
     /**
+     * What stands between a watch and a check of its listings (S§5.8): paused, no market set, or the
+     * next checks of the listings it tracks, soonest first (empty when it tracks none). Read only.
+     */
+    checksOf(
+      profileId: number,
+      watchId: number,
+    ):
+      | { readonly kind: 'paused' | 'market_not_set' }
+      | { readonly kind: 'checked'; readonly nextCheckAts: readonly string[] } {
+      const w = row(profileId, watchId);
+      const status = statusOf(w);
+      if (status === 'archived') {
+        throw new WatchError('archived', 'an archived watch is not checked');
+      }
+      if (status === 'paused') return { kind: 'paused' };
+      if (deps.market() === null) return { kind: 'market_not_set' };
+      const nextCheckAts = o
+        .select({ at: listingCheck.nextCheckAt })
+        .from(watchListing)
+        .innerJoin(listingCheck, eq(listingCheck.listingId, watchListing.listingId))
+        .where(
+          and(
+            eq(watchListing.watchId, watchId),
+            eq(watchListing.role, 'tracked'),
+            isNotNull(listingCheck.nextCheckAt),
+          ),
+        )
+        .orderBy(asc(listingCheck.nextCheckAt))
+        .all()
+        .map((r) => r.at as string);
+      return { kind: 'checked', nextCheckAts };
+    },
+
+    /**
      * A person's action on one listing of a watch (S§5.12): `exclude` stops following it, `track`
      * follows it again (a person's word confirms it), `wrong_match` excludes it, writes a person's
      * verdict to the cache (it overrides rules and models, S§4.1) and appends a `wrong_match` event.
@@ -1461,6 +1496,10 @@ export function createWatchService(deps: WatchServiceDeps) {
             .run();
         }
         rescheduleListing(listingId, nowIso);
+        // The reference is made of the listings the watch tracks, which this changed. A watch with
+        // no currency has none, and must not be given a currency here: its first real read does
+        // that (S§5.8 Intake), and a target in another currency is never compared.
+        if (row(profileId, watchId).currency !== null) refreshWatchReference(watchId);
       });
       if (action === 'track') deps.onListingsDue?.();
       const r = o

@@ -7,9 +7,16 @@ import type {
   ListingCurrency,
   ListingPriceRead,
   WatchListingView,
+  WatchView,
 } from '@agentic-dasher/shared';
 import { formatMoney } from './money.ts';
 import { t, type Worded, worded } from './strings.ts';
+
+/** An amount in minor units with its currency, as the server's answers hold one. */
+interface Amount {
+  readonly amountMinor: number;
+  readonly currency: string;
+}
 
 /** Formats a timestamp for display (ui.tsx `formatTime` in the app; a fixed one in tests). */
 export type TimeText = (iso: string) => string;
@@ -112,6 +119,65 @@ export function otherCurrencyText(
     own,
   );
   return `${first} ${l.price === null ? t.otherCurrencyNoOwn(own) : t.otherCurrencyOwnBelow(own)}`;
+}
+
+/**
+ * Said beside a target price that the last price read already meets, so that its first alert is no
+ * surprise (S§5.8: a target fires when it is reached, moved or not). `target` is what is typed, in
+ * the currency it would be saved in. Only a price that an alert would compare with it counts: of a
+ * followed listing whose page is there, of a store that is not blocked, in that currency. It never
+ * says that an alert can follow: whether the listing is confirmed to be this product, without which
+ * none does (S§5.4), is not in the view. Null for nothing to say.
+ */
+export function atTargetText(
+  watch: Pick<WatchView, 'status'>,
+  listings: readonly Pick<
+    WatchListingView,
+    'role' | 'gone' | 'trustTier' | 'price' | 'otherCurrencyRead' | 'availability' | 'storeHost'
+  >[],
+  target: Amount | null,
+): string | null {
+  if (target === null || watch.status === 'archived') return null;
+  const met = listings
+    .flatMap((l) => {
+      const price = l.price?.effective ?? null;
+      const compared =
+        l.role === 'tracked' &&
+        l.gone === null &&
+        l.trustTier !== 'blocked' &&
+        l.otherCurrencyRead === null &&
+        price !== null &&
+        price.currency === target.currency &&
+        price.amountMinor > 0 &&
+        price.amountMinor <= target.amountMinor;
+      return compared ? [{ host: l.storeHost, price, inStock: l.availability === 'in' }] : [];
+    })
+    .sort(
+      (a, b) => Number(b.inStock) - Number(a.inStock) || a.price.amountMinor - b.price.amountMinor,
+    )[0];
+  if (met === undefined) return null;
+  return t.targetAlreadyMet(met.host, formatMoney(met.price.amountMinor, met.price.currency));
+}
+
+/**
+ * What "Check now" did for the watch it was pressed on, from the `watch` of the server's answer to
+ * `POST /api/refresh` (apps/server watches/routes.ts `WatchRefreshState`). Its time is the server's
+ * and is only shown, never compared with this browser's clock.
+ */
+export function checkNowText(watch: unknown, time: TimeText): string {
+  const { state, nextCheckAt } = (watch ?? {}) as { state?: unknown; nextCheckAt?: unknown };
+  if (state === 'not_due') {
+    return t.checkNotDue(typeof nextCheckAt === 'string' ? time(nextCheckAt) : null);
+  }
+  return typeof state === 'string' && Object.hasOwn(t.checkState, state)
+    ? (t.checkState[state] as string)
+    : t.checkAsked;
+}
+
+/** Whether the page is worth reading again shortly: a listing is due, or may be being read. */
+export function checkUnderWay(watch: unknown): boolean {
+  const { state } = (watch ?? {}) as { state?: unknown };
+  return state === 'due' || state === 'being_checked_or_soon';
 }
 
 /**
@@ -252,6 +318,50 @@ export function historyLine(
     otherCurrency: priced.length - line.length,
     latest: line.at(-1) ?? null,
   };
+}
+
+/**
+ * The lowest price a listing was read at, today's included, and what it is called. The deal verdict
+ * keeps today's price out of its `lowestRecorded` (it judges today against the past), so the lower
+ * of the two is shown. Neither is of a read that said out of stock, so the latest price beside it can
+ * be lower, when its read said so: the words say which reads count. It is called in stock where any
+ * read at that price said so. Null while there is no earlier price to compare: the latest price says
+ * it all.
+ */
+export function lowestShown(
+  verdict: {
+    readonly today: { readonly price: Amount } | null;
+    readonly lowestRecorded: { readonly price: Amount } | null;
+  } | null,
+  points: readonly Pick<HistoryPoint, 'effective' | 'currency' | 'availability'>[],
+): { readonly label: string; readonly price: Amount } | null {
+  const earlier = verdict?.lowestRecorded ?? null;
+  if (verdict === null || earlier === null) return null;
+  const { currency } = earlier.price;
+  const low = Math.min(
+    earlier.price.amountMinor,
+    verdict.today?.price.amountMinor ?? Number.POSITIVE_INFINITY,
+  );
+  const inStock = points.some(
+    (p) => p.effective === low && p.currency === currency && p.availability === 'in',
+  );
+  return {
+    label: inStock ? t.lowestInStock : t.lowestNotOut,
+    price: { amountMinor: low, currency },
+  };
+}
+
+/** The least room a chart leaves beside its line, and what the ticks take of it (CSS pixels). */
+const GUTTER_MIN = 50;
+const GUTTER_TICKS = 15;
+
+/** The room for a chart's price labels: as wide as the longest, so none is cut (S§2.2). */
+export function chartGutter(
+  labels: readonly string[] | null,
+  widthOf: (label: string) => number,
+): number {
+  const widest = Math.max(0, ...(labels ?? []).map(widthOf));
+  return Math.max(GUTTER_MIN, Math.ceil(widest) + GUTTER_TICKS);
 }
 
 /** A refused verdict in words: the server's own sentence when it gives one, else by its code. */

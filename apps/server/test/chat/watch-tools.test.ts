@@ -404,6 +404,24 @@ describe('list_watches', () => {
     ]);
   });
 
+  it('names a reference worked out from reads as that, never as a verified one', async () => {
+    const id = await watched();
+    const reference = async (kind: 'median_verified' | 'user_confirmed') => {
+      chat.db.orm
+        .update(schema.watch)
+        .set({ currency: 'CAD', referencePrice: 8_000, referenceKind: kind })
+        .where(eq(schema.watch.id, id))
+        .run();
+      return (await chat.call('list_watches', {})).json.watches[0].reference;
+    };
+    const price = { amount_minor: 8_000, currency: 'CAD' };
+    expect(await reference('median_verified')).toEqual({
+      price,
+      kind: 'worked_out_from_past_reads',
+    });
+    expect(await reference('user_confirmed')).toEqual({ price, kind: 'user_confirmed' });
+  });
+
   it('shows no listing the watch does not track', async () => {
     const first = await chat.found();
     const id = await watched();

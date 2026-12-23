@@ -5,17 +5,33 @@
 // event, which is passed through as plain text (its placeholder contract is Phase 2's, S§2.1).
 import { moneyToDecimal } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
-import type { Money, NotificationEvent, TrustTier } from '@agentic-dasher/shared';
+import {
+  currencyMark,
+  type Money,
+  type NotificationEvent,
+  type TrustTier,
+} from '@agentic-dasher/shared';
 import { and, eq } from 'drizzle-orm';
 import { sweepObservation } from '../sweep/rows.ts';
 import type { AlertFacts, MessageLabel, NotifyMessage } from './adapters/types.ts';
 
-/** Minor units and currency as text: `449.99 CAD`, `1500 JPY`. Display only; never converted. */
+/**
+ * Minor units and currency as text: `CA$449.99`, `JP¥1,500`, `HUF 1,240.50`. The currency is named
+ * as the web pages name it (`currencyMark`) and the digits are written in English, whatever the
+ * reader's language: a message has no locale. The exact decimal goes to Intl as a string, so no float
+ * rounding happens on the way. Display only; never converted.
+ */
 export function formatMoney(money: Money): string {
   const decimal = moneyToDecimal(money);
-  return decimal.ok
-    ? `${decimal.value} ${money.currency}`
-    : `${money.amountMinor} minor units of ${money.currency}`;
+  if (!decimal.ok) return `${money.amountMinor} (minor units, ${money.currency})`;
+  const negative = decimal.value.startsWith('-');
+  const amount = negative ? decimal.value.slice(1) : decimal.value;
+  const places = amount.split('.')[1]?.length ?? 0;
+  const digits = new Intl.NumberFormat('en', {
+    minimumFractionDigits: places,
+    maximumFractionDigits: places,
+  }).format(amount as Intl.StringNumericLiteral);
+  return `${negative ? '-' : ''}${currencyMark(money.currency)}${digits}`;
 }
 
 /** The listing link as a tap target: http(s) only, so a stored URL can never be a script link. */
@@ -104,8 +120,12 @@ function ageText(ms: number): string {
   return `${Math.floor(ms / 86_400_000)} days`;
 }
 
+/**
+ * The words before the listing's title. A `price_drop` event is any price alert (S§5.8): a target
+ * reached fires on a price that never moved, or that rose, so its title says no drop.
+ */
 const HEADLINE = {
-  price_drop: 'Price drop',
+  price_drop: 'Price alert',
   restock: 'Back in stock',
   new_listing: 'New listing',
 } as const;
@@ -114,8 +134,8 @@ const HEADLINE = {
  * The message for an event. `records` is required for a listing alert and ignored otherwise. `now`
  * (epoch ms, the injected clock) is when the message is sent: a listing alert whose observation is
  * older than STALE_READ_AFTER_MS then is worded as a past read, never as the current price. Without
- * `now` (a feed listing, read beside the event's own time) the price is worded as before, with the
- * read time beside it.
+ * `now` it is the feed's entry, read at any later time: it says what was read for the alert, never
+ * what is so now, and leaves the link to `url`, which the feed shows beside the body.
  */
 export function buildMessage(
   event: NotificationEvent,
@@ -136,6 +156,7 @@ export function buildMessage(
       const when = readTime(facts.observedAt);
       const ageMs = now === undefined ? null : now - Date.parse(facts.observedAt);
       const stale = ageMs !== null && ageMs > STALE_READ_AFTER_MS;
+      const feed = ageMs === null ? ' when read for this alert' : '';
       const past =
         ageMs === null
           ? ''
@@ -150,8 +171,8 @@ export function buildMessage(
         } else {
           lines.push(
             event.kind === 'restock'
-              ? `In stock at ${where}; no price was read.`
-              : `At ${where}; no price was read.`,
+              ? `In stock at ${where}${feed}; no price was read.`
+              : `At ${where}${feed}; no price was read.`,
           );
           lines.push(`Read at ${when}`);
         }
@@ -164,18 +185,18 @@ export function buildMessage(
         );
         if (facts.sticker !== null) lines.push(`Sticker price ${formatMoney(facts.sticker)}`);
       } else {
-        const verb = event.kind === 'restock' ? 'In stock at' : 'Now';
+        const price = formatMoney(facts.price);
         lines.push(
           event.kind === 'restock'
-            ? `${verb} ${where} for ${formatMoney(facts.price)}`
-            : `${verb} ${formatMoney(facts.price)} at ${where}`,
+            ? `In stock at ${where} for ${price}${feed}`
+            : `${ageMs === null ? '' : 'Now '}${price} at ${where}${feed}`,
         );
         if (facts.sticker !== null) lines.push(`Sticker price ${formatMoney(facts.sticker)}`);
         lines.push(`Read at ${when}`);
       }
       for (const label of facts.labels) lines.push(LABEL_TEXT[label](where));
       const link = httpLink(facts.listingUrl);
-      if (link !== null) lines.push(link);
+      if (link !== null && ageMs !== null) lines.push(link);
       return {
         ...base,
         title: `${HEADLINE[event.kind]}: ${clip(facts.listingTitle, 100)}`,
