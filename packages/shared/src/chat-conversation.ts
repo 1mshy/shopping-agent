@@ -202,7 +202,7 @@ export const CHAT_ENDINGS = [
   'model_failed',
   /** The model declined. */
   'refused',
-  /** Its reply was empty or cut short. */
+  /** It gave no usable reply: empty, cut short, or none after calls that could not be run. */
   'no_answer',
   /** These four: there was a reply, and the check left it out whole. */
   'figures',
@@ -266,9 +266,9 @@ export interface PostMessageResponse {
 
 /**
  * `ok`: the answer named was stopped, now or before: the message stored for it is the one that says
- * so, whatever the model still answered (none is stored when the conversation was deleted, or the
- * database stayed locked). False when its message is stored already, or no answer of this
- * conversation has that id; nothing was stopped.
+ * so, whatever the model still answered (none is stored when the conversation was deleted, the
+ * database stayed locked or failed, or the server stopped first). False when its message is stored
+ * already, or no answer of this conversation has that id; nothing was stopped.
  */
 export interface CancelAnswerResponse {
   readonly ok: boolean;

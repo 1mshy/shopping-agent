@@ -66,6 +66,13 @@ export interface RunDetail {
   readonly steps_not_recorded?: number;
   /** ...and the code of the first store error that stopped them. */
   readonly store_error?: string;
+  /** Why code ended a chat run before the model had replied once (chat/run.ts `CODE_STOPS`). */
+  readonly stopped?: string;
+  /**
+   * Why a chat run's finished reply is not in the message stored for it: the rule that refused it
+   * (chat/reply.ts), `nothing_visible`, `cancelled`, `deleted` (its conversation) or `not_stored`.
+   */
+  readonly reply_left_out?: string;
 }
 
 export interface SqliteRunStoreOptions {
@@ -229,8 +236,9 @@ const withNotRecorded = (r: RunRow) => {
 /** Why a run ended other than by the harness, from its detail. */
 export function endReasonOf(r: Pick<RunRow, 'status' | 'detail'>): string | null {
   if (r.status === 'running') return null;
-  const error = r.detail?.error;
-  return typeof error === 'string' ? error : null;
+  const { error, stopped } = (r.detail ?? {}) as RunDetail;
+  const why = error ?? stopped;
+  return typeof why === 'string' ? why : null;
 }
 
 export class SqliteRunStore implements RunStore, RunReader {

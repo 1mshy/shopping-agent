@@ -48,6 +48,8 @@ const MessageRefs = z.strictObject({
   proposalIds: z.array(Id).readonly(),
 });
 export type MessageRefs = z.infer<typeof MessageRefs>;
+/** As a row is read: a key this version does not know, a later one's, is passed over. */
+const StoredRefs = z.object(MessageRefs.shape);
 const StoredEnding = z.enum(CHAT_ENDINGS).nullable();
 
 interface Said {
@@ -155,16 +157,16 @@ function shownMessage(row: typeof schema.chatMessage.$inferSelect): StoredMessag
   const said = { id, seq, text, createdAt };
   if (row.author === 'user') return { ...said, author: 'user', runId: null, refs: null };
   // Each read apart, so that one of a later shape loses only itself.
-  const { pins, ending, ...ids } = (row.refs ?? {}) as Readonly<Record<string, unknown>>;
-  const known = StoredEnding.safeParse(ending);
-  const refs = MessageRefs.safeParse(ids).data ?? { searchRunIds: [], proposalIds: [] };
+  const kept = (row.refs ?? {}) as Readonly<Record<string, unknown>>;
+  const ending = StoredEnding.safeParse(kept.ending);
+  const refs = StoredRefs.safeParse(kept).data ?? { searchRunIds: [], proposalIds: [] };
   return {
     ...said,
     author: 'assistant',
     runId,
     refs,
-    pins: ReplyPins.safeParse(pins).data ?? null,
-    ending: known.success ? known.data : 'not_recorded',
+    pins: ReplyPins.safeParse(kept.pins).data ?? null,
+    ending: ending.success ? ending.data : 'not_recorded',
   };
 }
 
