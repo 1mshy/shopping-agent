@@ -4,19 +4,11 @@
 
 import type { Tool, ToolContext, ToolOutput } from '@agentic-dasher/agent';
 import { cutText, defineTool, quotedData, refusal, refusalContent } from '@agentic-dasher/agent';
-import { minorUnitExponent } from '@agentic-dasher/core';
 import { exportSchema } from '@agentic-dasher/llm';
-import type {
-  ListingCurrency,
-  MinorUnitCurrency,
-  Money,
-  Refusal,
-  WatchView,
-} from '@agentic-dasher/shared';
+import type { ListingCurrency, Money, Refusal, WatchView } from '@agentic-dasher/shared';
 import type { z } from 'zod';
 import { iso } from '../../scheduler/time.ts';
 import { WatchError } from '../../watches/service.ts';
-import { amountStated } from '../amount.ts';
 import type { Shown } from '../pins.ts';
 import type { ChatScope, ChatServices } from '../scope.ts';
 
@@ -186,27 +178,6 @@ export function fitted<T>(
     if (last === undefined) throw new Error('a tool result with no rows is over the size bound');
     last.pop();
   }
-}
-
-/**
- * The target price a model asked for: an amount the person wrote, in a currency code read from the
- * stored listing or watch (the ruling in S§5.7 "Chat tools").
- */
-export function statedTarget(
-  scope: ChatScope,
-  amountMinor: number,
-  currency: MinorUnitCurrency | null,
-): Money {
-  if (currency === null) throw noCurrencyYet();
-  const exponent = minorUnitExponent(currency);
-  if (!exponent.ok || !amountStated(amountMinor, exponent.value, scope.userMessages)) {
-    throw new ToolRefused(
-      'amount_not_stated',
-      `a target price in ${currency} that matches no number the person wrote`,
-      'Ask the person to write the amount in digits, then pass that amount in minor units.',
-    );
-  }
-  return { amountMinor, currency };
 }
 
 /** A watch as every watch tool shows it: what is stored, nothing worked out. */

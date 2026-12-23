@@ -18,15 +18,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-23 · "Is back" is said when a model call worked: the health probe (P2-H4, PR 115)
+### 2026-12-23 · The target price is typed by the person on the card (P2-8b2b-f3, PR 119, merged `ef3e94d`)
 
-- **Why:** the model-health job said "is back" whenever a run found nothing against an endpoint, so a server that answered 503 to everything gave down, back, down, back.
-- **What changed (S§5.7; the orchestrator's ruling, open to the owner):** an endpoint notified as down is back once a model call to it has worked, a person's or the job's own probe: one call of at most 16 output tokens, sent only after a "down" and when the free request was answered, at most 96 an endpoint in 24 hours. New run type `health_probe`; no migration.
-- **Deviation from the spec as it stood:** the job "sends no model call" and was a "deterministic probe". Finding "down" still is both; only "back" may take a call. S§2.4 holds: no sweep, alert or delivery waits for the job or reads its result.
-- **Measured on models of the rules** (one outage, 261,333 sequences of four slots): false "back" 41,580 before, 0 now; "back" missing though a run could see it 66 before, 66 now. The real job equals the rule on 29,907 sequences.
-- **The outage drill (gate 2)** now holds the 503 arm too, and what the jobs ask the model for.
-- **Known limits, in the spec:** a model slower than 30 s for a small call waits for a person's; an endpoint that answers the probe and fails real calls is said to be back and down again; failed probes are booked at their full reservation.
-- **Open:** one notice for one outage instead of one an endpoint (the next unit). No real provider has been probed by the job.
+- **Why:** the door accepted a target from the model when it equalled any number the person had typed anywhere in the conversation, in the listing's currency whatever currency was named. The real door run over 470 generated conversations with the model scripted to pass the wrong number: the wrong amount was offered with Confirm enabled in 323 of 327 traps and stored by one press in all 323 ("the 900 W model" gave a target of CA$900.00). That says what the door let through when the model errs, not how often a model errs. The owner's word: "investigate further and apply the best solution". No rule about the typed words reached zero in both directions.
+- **What was built:** the model's tools say only that a target is wanted (`none`, `ask`; `keep`, `ask`, `clear`); the card shows an empty field in the listing's currency and a "no target price" choice; what the person submits is what is stored, checked before the claim; a suggestion that still holds an old amount is read as "asked". No migration.
+- **A money fault found and mended on the way:** the web took a currency's decimals from the browser's `Intl`, the server from the ISO table; they differed for 16 currencies (HUF, IDR, COP, PKR and others; IQD by three places), so a typed HUF 1250 was stored as 12.50, and every price in those currencies was shown a hundred times too large. The web now reads the shared table; one test holds all 165 currencies. **A target saved earlier through the watch page in one of those currencies now shows as what the server has compared prices with all along, and may need correcting by the person.**
+- **Checked:** the independent reviewer found no number of the model's in any row, card or watch over 306 tool calls, and the amount stored equal to the amount typed in 165 of 165 currencies through the route; lint, typecheck, build and test exit 0 (10,616 tests); walked in a browser with a scripted assistant: button, sentence and database agreed in every confirm.
+- **Known and left:** "no target price" on a listing whose currency is not known uses the suggestion up; the second of two tabs is not told its amount was not used; no upper bound on the amount; a tab opened before the update keeps the old decimals until it is reloaded. Not measured: how often the model asks for a target when it should.
 
 ### 2026-12-23 · The sweep at a shop that answers 429 (P2-S3 and P2-S1, PRs 116 and 118, merged `71ce085` and `4be427c`)
 

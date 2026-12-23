@@ -60,8 +60,7 @@ describe('the tool list', () => {
         'search_id',
         'status',
         'target_price',
-        'target_price_minor',
-        'target_price_minor',
+        'target_price',
         'watch_id',
       ].sort(),
     );

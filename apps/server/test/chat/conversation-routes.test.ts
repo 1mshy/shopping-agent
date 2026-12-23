@@ -244,7 +244,7 @@ describe('the routes', () => {
 
   it('answer 503 when the database is locked: nothing saved, no run, no state guessed', async () => {
     const watch = t.watches.create(A, { input: 'Widget' }).watch.id;
-    const pause = { status: 'pause', target_price: 'keep', target_price_minor: null };
+    const pause = { status: 'pause', target_price: 'keep' };
     await t.ask(id, 'pause', asks([['update_watch', { watch_id: watch, ...pause }]]), says('Ok.'));
     const asked = t.requests.length;
     // A proposal past its 24 hours must be stored as expired before it can be shown as anything.
@@ -291,10 +291,7 @@ describe('the routes', () => {
         asks([
           ['get_listing', { listing_id: 999 }],
           ['search_products', { query: 'Widget Pro' }],
-          [
-            'update_watch',
-            { watch_id: watch, status: 'pause', target_price: 'keep', target_price_minor: null },
-          ],
+          ['update_watch', { watch_id: watch, status: 'pause', target_price: 'keep' }],
         ]),
         says('Secret words.'),
       );

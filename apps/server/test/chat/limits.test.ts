@@ -50,7 +50,7 @@ describe('one reply with many calls', () => {
         }).watch.id,
     );
     const before = JSON.stringify(chat.watchRows());
-    const args = { status: 'pause', target_price: 'clear', target_price_minor: null };
+    const args = { status: 'pause', target_price: 'clear' };
     const answers = await run(ids.map((watch_id) => ['update_watch', { watch_id, ...args }]));
     expect(answers.map((a) => (a.isError ? a.json.code : a.json.status))).toEqual([
       ...Array(MAX_PROPOSALS).fill('awaiting_confirmation'),
@@ -140,7 +140,7 @@ describe('the tools with a database that only reads, and no fetch', () => {
         get: () => finished,
       },
     };
-    const keep = { target_price: 'keep', target_price_minor: null };
+    const keep = { target_price: 'keep' };
     const cases: [name: string, args: Record<string, unknown>, code: string | null][] = [
       ['search_products', { query: 'Widget Pro' }, null],
       ['search_products', { query: 'site:evil.example' }, 'query_not_plain'],
@@ -148,11 +148,12 @@ describe('the tools with a database that only reads, and no fetch', () => {
       ['get_listing', { listing_id: watched }, null],
       ['get_listing', { listing_id: 999 }, 'not_found'],
       ['list_watches', {}, null],
-      ['create_watch', { listing_id: id, target_price_minor: 90_000 }, null],
-      ['create_watch', { listing_id: watched, target_price_minor: null }, null],
-      ['create_watch', { listing_id: id, target_price_minor: 1 }, 'amount_not_stated'],
-      ['create_watch', { listing_id: 999, target_price_minor: null }, 'not_found'],
+      ['create_watch', { listing_id: id, target_price: 'ask' }, null],
+      ['create_watch', { listing_id: watched, target_price: 'none' }, null],
+      ['create_watch', { listing_id: id, target_price_minor: 1 }, 'invalid_arguments'],
+      ['create_watch', { listing_id: 999, target_price: 'none' }, 'not_found'],
       ['update_watch', { watch_id: watch, status: 'pause', ...keep }, null],
+      ['update_watch', { watch_id: watch, status: 'keep', target_price: 'ask' }, 'no_currency_yet'],
       ['update_watch', { watch_id: archived, status: 'pause', ...keep }, 'archived'],
       ['update_watch', { watch_id: 999, status: 'pause', ...keep }, 'not_found'],
       ['dig_deeper', { search_id: 1 }, 'not_available'],

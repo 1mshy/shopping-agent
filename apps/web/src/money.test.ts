@@ -1,4 +1,7 @@
+import { MINOR_UNIT_CURRENCIES } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
+// The server's own functions, for this test only: what the web reads and shows must be what they mean.
+import { minorUnitExponent, moneyToDecimal } from '../../../packages/core/src/money.ts';
 import {
   basisPointsToPercent,
   currencyMark,
@@ -10,13 +13,36 @@ import {
 } from './money.ts';
 
 describe('exponentOf', () => {
-  it('reads the minor-unit exponent from Intl', () => {
-    expect(exponentOf('EUR')).toBe(2);
-    expect(exponentOf('JPY')).toBe(0);
-    expect(exponentOf('KWD')).toBe(3);
+  it('is the one the server stores by, for every currency an amount can have', () => {
+    expect(MINOR_UNIT_CURRENCIES.length).toBeGreaterThan(150);
+    for (const currency of MINOR_UNIT_CURRENCIES) {
+      expect([currency, { ok: true, value: exponentOf(currency) }]).toEqual([
+        currency,
+        minorUnitExponent(currency),
+      ]);
+    }
+    // Where a browser's Intl has none, ISO 4217 has two or three.
+    expect(['EUR', 'JPY', 'KWD', 'HUF', 'IQD'].map(exponentOf)).toEqual([2, 0, 3, 2, 3]);
   });
-  it('answers null for what is not a currency code', () => {
-    expect(exponentOf('unknown')).toBeNull();
+  it('answers null for what no amount can be in', () => {
+    // Gold has no minor unit, the last is no code but a name every object has.
+    for (const code of ['unknown', 'huf', '', 'XAU', 'toString']) {
+      expect([code, exponentOf(code)]).toEqual([code, null]);
+    }
+  });
+});
+
+describe('an amount in every currency the server stores', () => {
+  it('is shown as the decimal the server means, and read back as the same minor units', () => {
+    for (const currency of MINOR_UNIT_CURRENCIES) {
+      const decimal = moneyToDecimal({ amountMinor: 123_456, currency });
+      if (!decimal.ok) throw new Error(currency);
+      const shown = formatMoney(123_456, currency, 'en-US');
+      expect(shown.slice(currencyMark(currency).length).replaceAll(',', '')).toBe(decimal.value);
+      expect(parseAmount(decimal.value, exponentOf(currency) ?? -1), currency).toBe(123_456);
+    }
+    expect(formatMoney(125_000, 'HUF', 'en-US')).toBe('HUF\u00a01,250.00');
+    expect(formatMoney(1_250_000, 'IQD', 'en-US')).toBe('IQD\u00a01,250.000');
   });
 });
 

@@ -1,9 +1,10 @@
 // How the two watch tools record a proposal (../proposals.ts): at most MAX_PROPOSALS a run, counted
-// once kept, while the profile has room for one more to wait, and a result that says nothing was done and what would be stored if confirmed.
+// once kept, while the profile has room for one more to wait, and a result that says nothing was done
+// and what would be stored if confirmed.
 import { checkWatchRules } from '@agentic-dasher/core';
-import type { Money, WatchRules } from '@agentic-dasher/shared';
+import type { MinorUnitCurrency, Money, WatchRules } from '@agentic-dasher/shared';
 import { MAX_PROPOSALS, ProposalsFull, type WatchProposal } from '../proposals.ts';
-import { asOf, shownPrice, type ToolDeps, ToolRefused } from './common.ts';
+import { asOf, noCurrencyYet, shownPrice, type ToolDeps, ToolRefused } from './common.ts';
 
 /** The rules as the watch service would store them: with none left, its default drop. */
 export function rulesShown(targetPrice: Money | null, rest?: WatchRules) {
@@ -20,6 +21,19 @@ export function rulesShown(targetPrice: Money | null, rest?: WatchRules) {
     drop_basis_points: rules.dropBasisPoints,
     restock_alert: rules.restock,
   };
+}
+
+/**
+ * What a proposal that asks for a target price shows of the rules: that the person types the amount
+ * on screen, in which currency, and the rules that hold when they give none. Refused while no price
+ * was read, since then no currency can be named beside the field.
+ */
+export function targetAsked(
+  currency: MinorUnitCurrency | null,
+  without: ReturnType<typeof rulesShown>,
+) {
+  if (currency === null) throw noCurrencyYet();
+  return { target_price: { asked_on_screen: true, currency }, with_none_given: without };
 }
 
 const limit = (saw: string) =>

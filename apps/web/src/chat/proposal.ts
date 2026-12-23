@@ -1,17 +1,28 @@
 // One suggestion's card and the person's answer to it (S§5.7 "The confirmation door"). A confirm can
 // stay open for about 100 s and nothing here ends it sooner. Once one was answered, or its answer was
 // lost, no button is offered until the card was read again: what became of it is on the card. Only a
-// refusal that did nothing (busy, not valid) gives the buttons back at once.
+// refusal that did nothing (busy, not valid) gives the buttons back at once. What the person chose and
+// typed where a target price is asked for is held here, so that what the card shows and what is sent
+// are one thing.
 import type { ChatProposalAnswer, ChatProposalCard } from '@agentic-dasher/shared';
 import { t, type Worded } from '../strings.ts';
-import { canConfirm, cardMessage } from './card.ts';
+import {
+  asksTheSame,
+  canConfirm,
+  cardMessage,
+  confirmBody,
+  isAnswered,
+  NOTHING_CHOSEN,
+  storedTarget,
+  type TargetInput,
+} from './card.ts';
 import { type ChatDeps, chatError, fateOf, Held, refusedWith } from './deps.ts';
 
 const c = t.chat;
 
 export type Decision = 'confirm' | 'dismiss';
 
-export interface ProposalState {
+export interface ProposalState extends TargetInput {
   readonly card: ChatProposalCard | null;
   readonly loading: boolean;
   readonly loadError: Worded | null;
@@ -26,6 +37,7 @@ export interface ProposalState {
 }
 
 const INITIAL: ProposalState = {
+  ...NOTHING_CHOSEN,
   card: null,
   loading: false,
   loadError: null,
@@ -47,7 +59,16 @@ const UNANSWERED = {
 export function canDecide(state: ProposalState, what: Decision): boolean {
   const { card, acting, outdated, gone } = state;
   if (card === null || acting !== null || outdated || gone) return false;
-  return what === 'confirm' ? canConfirm(card) : card.state === 'pending';
+  return what === 'confirm'
+    ? canConfirm(card) && isAnswered(card, state)
+    : card.state === 'pending';
+}
+
+/** What target price the watch held once this was done, from the door's answer on; else null. */
+export function storedOf({ card, answer, gone }: ProposalState): string | null {
+  if (gone) return null;
+  if (answer !== null) return storedTarget(answer.applied);
+  return card === null ? null : storedTarget(card.applied);
 }
 
 /**
@@ -111,7 +132,18 @@ export class ProposalController {
     if (card !== null && acting === null && card.state !== state) void this.load();
   }
 
-  async load(): Promise<void> {
+  /** The person chooses to give an amount, or the other choice; what was typed stays. */
+  pickTarget(pick: 'amount' | 'none'): void {
+    if (this.state().acting === null) this.#held.set({ pick });
+  }
+
+  /** The person types the amount, which chooses it. */
+  typeTarget(text: string): void {
+    if (this.state().acting === null) this.#held.set({ pick: 'amount', text });
+  }
+
+  /** `saying`: what is to stay said beside the card once it is read. */
+  async load(saying: string | null = null): Promise<void> {
     this.#issued += 1;
     const n = this.#issued;
     this.#held.set({ loading: true });
@@ -124,12 +156,13 @@ export class ProposalController {
       const lost = outdated && answer === null;
       this.#held.set({
         card,
+        ...(was !== null && asksTheSame(was, card) ? {} : NOTHING_CHOSEN),
         answer: null,
         outdated: false,
         loadError: null,
         // What became of a lost answer is on the card. One still pending would alone read as if
         // nothing had been pressed.
-        actError: lost && card.state === 'pending' ? c.readAfterLost : null,
+        actError: lost && card.state === 'pending' ? c.readAfterLost : saying,
       });
       // Found out by reading: its confirm was lost or in doubt, or was pressed elsewhere.
       if (was !== null && was.state !== 'applied' && card.state === 'applied') this.#carriedOut();
@@ -144,13 +177,16 @@ export class ProposalController {
   }
 
   async decide(what: Decision): Promise<void> {
-    if (!canDecide(this.state(), what)) return;
+    const { card } = this.state();
+    if (card === null || !canDecide(this.state(), what)) return;
+    const body = what === 'confirm' ? confirmBody(card, this.state()) : {};
+    let saying: string | null = null;
     this.#held.set({ acting: what, actError: null });
     try {
       const answer = await this.#deps.request<ChatProposalAnswer>(
         'POST',
         `/chat/proposals/${this.id}/${what}`,
-        {},
+        body,
       );
       if (typeof answer?.message !== 'string') throw new TypeError('no answer in it');
       this.#held.set({ acting: null, answer, outdated: true });
@@ -161,17 +197,20 @@ export class ProposalController {
         return;
       }
       const fate = fateOf(err);
-      if (refusedWith(err, 'busy') || fate === 'refused') {
+      if (refusedWith(err, 'invalid')) {
+        // The card is not the one this answered: what it asks now is read, and nothing was done.
+        saying = c.refusedNothingDone;
+        this.#held.set({ acting: null, actError: saying });
+      } else if (refusedWith(err, 'busy') || fate === 'refused') {
         this.#held.set({
           acting: null,
           actError: fate === 'refused' ? c.refusedNothingDone : c.nothingDone,
         });
         return;
-      }
-      this.#held.set({ acting: null, outdated: true, actError: UNANSWERED[fate] });
+      } else this.#held.set({ acting: null, outdated: true, actError: UNANSWERED[fate] });
     }
     // A card read before the answer must not come after it.
     this.#applied = this.#issued;
-    await this.load();
+    await this.load(saying);
   }
 }

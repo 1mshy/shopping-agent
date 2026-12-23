@@ -6,11 +6,16 @@
 //   POST /chat/proposals/:id/confirm   applies it, once
 //   POST /chat/proposals/:id/dismiss   the person says no
 //
-// The profile is the session's; the request carries the proposal's id and nothing else (its body is
-// `{}`). Another profile's proposal and an id that never existed are the same 404. The shapes are
-// packages/shared's chat-api.ts, the sentences words.ts's.
+// The profile is the session's; the request carries the proposal's id and, for a confirmation of one
+// that asks for a target price, the person's answer: the amount they typed on the card, or null for
+// its other choice. Any other body is `{}`. Another profile's proposal and an id that never existed
+// are the same 404. The shapes are packages/shared's chat-api.ts, the sentences words.ts's.
 //
-// A confirmation claims the proposal in the store and, only if it got it, applies it in the same
+// Whether the answer is one to what is asked now is read before the claim, in its tick: one that is
+// not (none given, one given where nothing is asked, another currency) is a 400 that stores nothing
+// and leaves the proposal to be confirmed.
+//
+// A confirmation then claims the proposal in the store and, only if it got it, applies it in the same
 // tick (the watch is written before applyProposal's first await), so nothing in this process runs
 // between the two. The outcome is then recorded: that is tried again while the database is busy, the
 // claim and the apply never are. When the route cannot say what happened (the apply threw something
@@ -24,6 +29,7 @@ import {
   type ChatApiErrorCode,
   type ChatProposalAnswer,
   type ChatProposalCard,
+  ConfirmProposalBody,
   DecideProposalBody,
   EventCursor,
 } from '@agentic-dasher/shared';
@@ -32,7 +38,7 @@ import { jsonBody } from '../auth/http.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { type Applied, applyProposal } from './apply.ts';
 import { cardOf } from './card.ts';
-import type { WatchProposal } from './proposals.ts';
+import { type Answer, answers, askedNow, type WatchProposal } from './proposals.ts';
 import type { ApplyServices } from './scope.ts';
 import type { ChatStore, StoredProposal } from './store.ts';
 import { storedReads } from './stored.ts';
@@ -118,12 +124,14 @@ export function createChatRoutes(deps: ChatRoutesDeps) {
     profileId: number,
     id: number,
     proposal: WatchProposal,
+    answer: Answer,
   ): Promise<StoredProposal | null> {
     const claimedAt = monotonic();
     const stop = new AbortController();
     const bound = timers.setTimeout(() => stop.abort(), APPLY_MS);
     try {
-      const applied = await applyProposal(services, profileId, proposal, { signal: stop.signal });
+      const { signal } = stop;
+      const applied = await applyProposal(services, profileId, proposal, { signal, answer });
       const state = await record(profileId, id, applied, claimedAt);
       if (state !== 'applied' && state !== 'refused') throw new Error(`it is ${state}`);
       return chat.proposal(profileId, id);
@@ -147,12 +155,19 @@ export function createChatRoutes(deps: ChatRoutesDeps) {
       }),
     )
     .post('/chat/proposals/:id/confirm', async (c) => {
-      if (!DecideProposalBody.safeParse(await jsonBody(c)).success) return refuse(c, 'invalid');
+      const body = ConfirmProposalBody.safeParse(await jsonBody(c));
+      if (!body.success) return refuse(c, 'invalid');
+      const { targetPrice: given } = body.data;
       const [profileId, id] = [profileOf(c), idOf(c)];
       const taken = orBusy(c, () => {
+        // Only a pending one asks: of any other the person is told what it is, whatever they sent.
+        const waiting = chat.proposal(profileId, id);
+        if (waiting?.state === 'pending' && waiting.proposal !== null) {
+          if (!answers(askedNow(services, waiting.proposal), given)) return refuse(c, 'invalid');
+        }
         const claim = chat.claim(profileId, id);
         return claim.claimed
-          ? applyClaimed(profileId, id, claim.proposal)
+          ? applyClaimed(profileId, id, claim.proposal, given)
           : answer(c, chat.proposal(profileId, id));
       });
       if (!(taken instanceof Promise)) return taken;
