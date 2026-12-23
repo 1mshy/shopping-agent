@@ -15,14 +15,14 @@
 // it bears a number is asked before that too, which makes letters of "Ⅸ". Any other mark is part of
 // the word, so "-900", ".900" and "900+" are not "900". Beside a number, what would change it must
 // have been typed as well: a mark alone ("- 900"), a word with a sign on that side ("kettle- 900"),
-// and a word of the check's lists of scales, currencies and minus ("900 万").
+// a word of the check's lists of scales, currencies and minus ("900 万"), and beside one with no letter
+// in it a word of a short Latin list or a currency's code ("900 k", "minus 900", "CAD 900").
 //
 // What this cannot see: a number the person did type and the model put into the query ("Acme ZX100
-// under 900"), a word beside one that is on none of those lists, which hold no Latin letters ("900 k",
-// "minus 900", "CAD 900"), a number in the words of a language other than English, and typed words in
-// another order.
+// under 900"), a word beside one that is on none of those lists ("900 plus", "900 pounds"), a number in
+// the words of a language other than English, and typed words in another order.
 import type { SearchRunView } from '../search/types.ts';
-import { bearsNumber, bearsSign, changesNumber, seen } from './reply.ts';
+import { bearsNumber, bearsSign, changesBareNumber, changesNumber, seen } from './reply.ts';
 import { readableRows } from './stored.ts';
 
 /** What a reply calls a search whose name it may not show: true whoever chose the words. */
@@ -39,7 +39,7 @@ const MARKS = /^[^\p{L}\p{N}]+$/u;
  * keeps it.
  */
 function wordsOf(text: string, units: boolean): string[] {
-  const runs = text.normalize('NFKC').toLowerCase().match(/\S+/g) ?? [];
+  const runs = text.normalize('NFKC').match(/\S+/g) ?? [];
   return runs.map((run) => {
     const chars = [...run];
     const at = (i: number) => chars[i] ?? '';
@@ -51,20 +51,30 @@ function wordsOf(text: string, units: boolean): string[] {
     return chars
       .slice(from, to)
       .join('')
-      .replace(/(?<=.)['’]s$/u, '');
+      .replace(/(?<=.)['’]s$/iu, '');
   });
 }
 
 /**
  * The words of a text, each with whether it bears a number as it was written or as it is read. One that
  * does is told by its `key` from the word that only folding makes of it: "x" of "Ⅹ", "102" of "10²".
+ * It is `bare` with no letter beside its digits: "900" and "nine", not "ZX100".
  */
 const numberedWords = (text: string, units: boolean) =>
   (text.match(/\S+/g) ?? []).flatMap((run) => {
     const words = wordsOf(run, units);
     const numbered = bearsNumber(run) || words.some(bearsNumber);
     const folded = (run.match(/[\p{Nl}\p{No}]/gu) ?? []).join('');
-    return words.map((word) => ({ word, numbered, key: numbered ? `${word}\0${folded}` : word }));
+    return words.map((word) => {
+      const lower = word.toLowerCase();
+      const key = numbered ? `${lower}\0${folded}` : lower;
+      return {
+        word,
+        numbered,
+        bare: numbered && !(/\p{N}/u.test(word) && /\p{L}/u.test(word)),
+        key,
+      };
+    });
   });
 
 /** The search's query, when it may be shown to the person who typed these messages; else null. */
@@ -85,9 +95,12 @@ export function askedOf(
   const mayStand = (words: ReturnType<typeof numberedWords>) =>
     words.every(({ word, numbered, key }, i) => {
       if (typed.has(key)) return true;
-      const beside = (side: 'before' | 'after') =>
-        words[side === 'before' ? i + 1 : i - 1]?.numbered === true &&
-        (MARKS.test(word) || changesNumber(word, side));
+      const beside = (side: 'before' | 'after') => {
+        const number = words[side === 'before' ? i + 1 : i - 1];
+        if (!number?.numbered) return false;
+        if (number.bare && changesBareNumber(word, side)) return true;
+        return MARKS.test(word) || changesNumber(word, side);
+      };
       return !numbered && !beside('before') && !beside('after');
     });
   return both(query).every((q) => mayStand(numberedWords(q, true))) ? query : null;

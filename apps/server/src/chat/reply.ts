@@ -11,7 +11,11 @@
 // anywhere"). The prompt forbids them; code does not know them.
 //
 // Pure, and linear in the length of the text.
-import { CHAT_REFERENCE_KINDS, type ChatReferenceKind } from '@agentic-dasher/shared';
+import {
+  CHAT_REFERENCE_KINDS,
+  type ChatReferenceKind,
+  MINOR_UNIT_CURRENCIES,
+} from '@agentic-dasher/shared';
 import { ASSISTANT_TEXT_MAX } from './store.ts';
 
 export type ReplyPart =
@@ -161,6 +165,32 @@ export function changesNumber(word: string, side: 'before' | 'after'): boolean {
   return [bare(word), marked(word)].some(
     (w) => LISTED_APART.test(w) || (side === 'after' && LISTED_AFTER.test(` ${w}`)),
   );
+}
+/**
+ * Words in Latin letters that scale a number they stand beside, sign it or make it money, for the name
+ * of a search only: no reply is checked against them. A closed list, and so never whole. A name that
+ * holds one there is refused with it ("85 percent dark chocolate", a "100 yen coin"). In small letters
+ * only where a capital makes a name ("14 K gold", "Grand Caravan", "Bucks", "Euro 2024"). Not listed, for the names they are in: m, mil, pound, negative, plus
+ * ("iPhone 15 Plus"), dollar ("1967 dollar coin").
+ */
+const LATIN_AFTER = /^(?:k|bn|grand|euro|bucks|kr)$/u;
+const LATIN_AFTER_ANY_CASE =
+  /^(?:mille|mln|lakhs?|crores?|percent|pct|dollars|euros|cents|quid|yen|yuan|rupees|pesos|francs)$/iu;
+const LATIN_BEFORE = /^minus$/iu;
+const CODES: ReadonlySet<string> = new Set(MINOR_UNIT_CURRENCIES);
+/** Codes that are words too: in capitals only. */
+const CODE_AND_WORD = /^(?:ALL|BAM|BOB|COP|CUP|GEL|MAD|MOP|RON|RUB|SOS|TOP|TRY)$/;
+/** Codes that are a brand, a gauge or a set too on that side of a number: "AMD 7600", "12 AWG". */
+const NAME_BEFORE = /^(?:AED|AMD|AWG|CLP|CNY|CRC|GEL|INR|LBP|NAD|PEN|RSD)$/;
+const NAME_AFTER = /^(?:AWG|ETB|KGS|PEN)$/;
+/** Whether a word, its case kept, changes the bare number beside it: one of that list, or a currency's code. */
+export function changesBareNumber(word: string, side: 'before' | 'after'): boolean {
+  const before = side === 'before';
+  if (before ? LATIN_BEFORE.test(word) : LATIN_AFTER.test(word) || LATIN_AFTER_ANY_CASE.test(word))
+    return true;
+  const code = word.toUpperCase();
+  if (!CODES.has(code) || (before ? NAME_BEFORE : NAME_AFTER).test(code)) return false;
+  return word === code || !CODE_AND_WORD.test(code);
 }
 /** A mark at the start of the words would be drawn on the figure's last digit. */
 const MARK_FIRST = /^\p{M}/u;

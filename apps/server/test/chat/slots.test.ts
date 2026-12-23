@@ -11,6 +11,7 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme ZX100', 'Find me an Acme ZX100.'],
     ['Acme ZX100', 'the ACME zx100, please'],
     ['Acme ZX100 case', "My Acme ZX100's case broke"],
+    ['Acme ZX100 case', "MY ACME ZX100'S CASE"],
     ['Acme Sound 7 Pro', 'Best price for an “Acme Sound 7 Pro”?'],
     ['Acme ZX100', 'Acme ＺＸ１００'],
     ['two-pack Aurora', 'a two-pack of the Aurora'],
@@ -108,6 +109,32 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 900 배', 'Acme under 900'],
     ['Acme 负 900', 'Acme under 900'],
     ['Acme マイナス 900', 'Acme under 900'],
+    // One of the Latin list beside a bare number, and an ISO code on either side.
+    ['Acme 900 k', 'Acme under 900'],
+    ['Acme 900 grand', 'Acme under 900'],
+    ['Acme 900 bn', 'Acme under 900'],
+    ['Acme 900 mille', 'Acme under 900'],
+    ['Acme 900 Lakh', 'Acme under 900'],
+    ['Acme minus 900', 'Acme under 900'],
+    ['Acme Minus nine', 'Acme under nine'],
+    ['Acme 900 percent off', 'Acme under 900'],
+    ['Acme 900 pct', 'Acme under 900'],
+    ['Acme 900 dollars', 'Acme under 900'],
+    ['Acme 900 Euros', 'Acme under 900'],
+    ['Acme 900 euro', 'Acme under 900'],
+    ['Acme 900 bucks', 'Acme under 900'],
+    ['Acme 900 (yen).', 'Acme under 900'],
+    ['Acme CAD 900', 'Acme under 900'],
+    ['Acme 900 CAD', 'Acme under 900'],
+    ['Acme 900 cad', 'Acme under 900'],
+    ['Acme ＵＳＤ 900', 'Acme under 900'],
+    ['Acme US\u200BD 900', 'Acme under 900'],
+    // A code that is a word too in capitals, one that is a brand or a unit too on its other side.
+    ['Acme TRY 900', 'Acme under 900'],
+    ['Acme 900 CUP', 'Acme under 900'],
+    ['Acme 900 INR', 'Acme under 900'],
+    ['Acme 900 aed', 'Acme under 900'],
+    ['Acme KGS 900', 'Acme under 900'],
     // A sign at the end of a word before a number, or at the start of one after it.
     ['Acme kettle- 900', 'Acme kettle under 900'],
     ['Acme 900 +kettle', 'Acme kettle under 900'],
@@ -121,6 +148,44 @@ describe('what a search looked for, as a reply may show it', () => {
     [' ', 'x'],
   ])('nothing of %s, when the person typed: %s', (query, ...typed) => {
     expect(asked(query, ...typed)).toBeNull();
+  });
+
+  // Names whose number the person typed, with a word beside it that they did not, and that is like one
+  // of the list or a currency code (P2-8d-f1; the whole set was measured there).
+  it.each([
+    ['PlayStation 5 console', 'the new playstation 5'],
+    ['iPhone 15 Plus', 'iphone 15, the big one'],
+    ['One Plus 12 phone', 'oneplus 12'],
+    ['Kindle 11 PEN', 'kindle 11'],
+    ['Olympus PEN 7 camera', 'olympus 7'],
+    ['AMD 7600 processor', 'ryzen 7600'],
+    ['NAD 3020 amplifier', '3020 amplifier'],
+    ['ASICS GEL 1130', 'asics 1130'],
+    ['Samsung INR 18650 battery', 'samsung 18650 battery'],
+    ['Nike Dunk CNY 2024', 'nike dunk chinese new year 2024'],
+    ['12 AWG wire', 'a 12 gauge wire'],
+    ['AWG 12 wire', 'a 12 gauge wire'],
+    ['20 KGS dumbbell', 'a 20 kilo dumbbell'],
+    ['Pokemon 151 ETB', 'pokemon 151 box'],
+    ['Cuisinart 12 cup food processor', 'cuisinart 12 food processor'],
+    ['Shark Matrix 2 mop', 'shark robot 2 for wet floors'],
+    ['Top 10 board game', '10 board game'],
+    ['USB-C 2 m cable', 'a 2 metre usb cable'],
+    ['35 mm film camera', 'a 35 film camera'],
+    ['20 pound dumbbell', 'a 20 lb dumbbell'],
+    ['6 mil nitrile gloves', 'nitrile gloves 6 thick'],
+    ['Kodak colour negative 400 film', 'kodak 400 film'],
+    ['14 K gold ring', 'a 14 carat gold ring'],
+    ['Moen 90 BN faucet', 'moen 90 faucet, nickel'],
+    ['Dodge 2019 Grand Caravan floor mats', 'floor mats for a 2019 caravan'],
+    ['Giannis 34 Bucks jersey', 'giannis 34 jersey'],
+    ['Euro 2024 football shirt', '2024 football championship shirt'],
+    ['Adidas 2024 Euro match ball', '2024 match ball adidas'],
+    // A model's number is no amount.
+    ['Samsung S24 k', 'samsung s24'],
+    ['CAD S24', 's24'],
+  ])('%s, when the person typed: %s', (query, typed) => {
+    expect(asked(query, typed)).toBe(query);
   });
 
   it('nothing that the reply check refuses as a figure in plain text, unless it was typed', () => {
@@ -163,7 +228,9 @@ describe('what a search looked for, as a reply may show it', () => {
       'Acme ZX100 under 900',
     );
     expect(asked('Acme 7 Sound', 'Acme Sound 7')).toBe('Acme 7 Sound');
-    expect(asked('Acme CAD 900', 'Acme under 900')).toBe('Acme CAD 900');
+    for (const beside of ['900 plus', '900 mil', '900 pounds', 'INR 900', 'about CAD or 900']) {
+      expect(asked(`Acme ${beside}`, 'Acme under 900')).toBe(`Acme ${beside}`);
+    }
     expect(asked('Acme 九百元', 'an Acme')).toBe('Acme 九百元');
   });
 });
