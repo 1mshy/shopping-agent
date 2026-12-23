@@ -160,17 +160,6 @@ describe('confirmation and the read history', () => {
     );
   });
 
-  it('a failed read between the pair breaks the confirmation', () => {
-    const failed: AlertListingRead = {
-      kind: 'failed',
-      at: '2026-11-17T08:30:30.000Z',
-      rung: 'api',
-    };
-    expect(
-      silence({ ...base, watch: w, reads: [obs(201, 30, 9000), failed, obs(202, 31, 9000)] }),
-    ).toBe('awaiting_confirmation');
-  });
-
   it('an out-of-stock or foreign read before does not confirm', () => {
     const out = obs(201, 30, 9000, { availability: 'out' });
     const usd = obs(201, 30, 9000, { currency: 'USD' });
@@ -272,6 +261,117 @@ describe('confirmation and the read history', () => {
       price: money(9000),
       repeat: 'first',
     });
+  });
+});
+
+// P2-S5: a failed read says nothing of the price, so it no longer breaks a confirmation; across one
+// the two prices must agree within 1% of the earlier. Until 2026-12-23 a test here said "a failed
+// read between the pair breaks the confirmation".
+describe('a failed read between two low reads', () => {
+  const failed = (minute: number): AlertListingRead => ({
+    kind: 'failed',
+    at: `2026-11-17T08:${String(minute).padStart(2, '0')}:00.000Z`,
+    rung: 'http',
+  });
+  const w = watch({ referencePrice: money(10000), dropBasisPoints: 500 });
+  // Five reads at the reference first, so that the noise window's spread decides nothing here.
+  const flat = Array.from({ length: 5 }, (_, i) =>
+    obs(101 + i, 0, 10000, { observedAt: `2026-10-01T08:0${i}:00.000Z` }),
+  );
+  const of = (...reads: AlertListingRead[]): PriceAlertInput => ({
+    now: NOW,
+    watch: w,
+    reads: [...flat, ...reads],
+    lastAcceptedPriceAlert: null,
+  });
+  /** A low read, a failed one, and the read evaluated. */
+  const across = (first: number, second: number) =>
+    of(obs(201, 30, first), failed(31), obs(202, 32, second));
+
+  it('the same low price on both sides fires, resting on the later read', () => {
+    expect(evaluatePriceAlert(across(9000, 9000))).toEqual({
+      fire: true,
+      rules: ['drop'],
+      observationId: 202,
+      price: money(9000),
+      repeat: 'first',
+    });
+  });
+
+  it('however many reads failed between', () => {
+    expect(
+      fired(of(obs(201, 30, 9000), failed(31), failed(32), failed(33), obs(202, 34, 9000))),
+    ).toBe(true);
+  });
+
+  it('exactly 1% of the earlier price apart confirms, one minor unit more does not', () => {
+    expect(fired(across(9000, 9090))).toBe(true);
+    expect(silence(across(9000, 9091))).toBe('awaiting_confirmation');
+    // 1% of the later price (89.1) would refuse this one.
+    expect(fired(across(9000, 8910))).toBe(true);
+    expect(silence(across(9000, 8909))).toBe('awaiting_confirmation');
+  });
+
+  it('the 1% is never rounded (1% of 9050 is 90.5)', () => {
+    expect(fired(across(9050, 9140))).toBe(true);
+    expect(silence(across(9050, 9141))).toBe('awaiting_confirmation');
+  });
+
+  it('a different low price waits, and is confirmed by the next read that agrees with it', () => {
+    const waiting = [obs(201, 30, 9000), failed(31), obs(202, 32, 8000)];
+    expect(silence(of(...waiting))).toBe('awaiting_confirmation');
+    expect(fired(of(...waiting, failed(33), obs(203, 34, 8000)))).toBe(true);
+    expect(fired(of(...waiting, obs(203, 34, 8000)))).toBe(true);
+  });
+
+  it('with nothing failed between, two low reads need not agree', () => {
+    expect(fired(of(obs(201, 30, 9000), obs(202, 32, 8000)))).toBe(true);
+    // Nor does a failure before the pair ask it of them.
+    expect(fired(of(obs(200, 29, 10000), failed(30), obs(201, 31, 9000), obs(202, 32, 8000)))).toBe(
+      true,
+    );
+  });
+
+  it('each of the two must itself meet the rule, however close they are', () => {
+    // 9540 is 4.6% under the reference and within 1% of 9500.
+    expect(silence(across(9540, 9500))).toBe('awaiting_confirmation');
+    expect(silence(across(9500, 9540))).toBe('below_threshold');
+  });
+
+  it('a good read that says otherwise between them still breaks the pair', () => {
+    const between = [
+      obs(150, 32, 10000),
+      obs(150, 32, 9000, { availability: 'out' }),
+      obs(150, 32, 9000, { availability: 'unknown' }),
+      obs(150, 32, 9000, { currency: 'USD' }),
+      obs(150, 32, null),
+      obs(150, 32, 0),
+      obs(150, 32, 9000, { readPath: 'json_ld' }),
+      obs(150, 32, 9000, { rung: 'http' }),
+    ];
+    for (const read of between) {
+      expect(
+        silence(of(obs(201, 30, 9000), failed(31), read, failed(33), obs(202, 34, 9000))),
+      ).toBe('awaiting_confirmation');
+    }
+  });
+
+  it('a failed read alone confirms nothing', () => {
+    expect(silence(of(failed(31), obs(202, 32, 9000)))).toBe('awaiting_confirmation');
+    expect(silence(of(obs(100, 29, 10000), failed(31), obs(202, 32, 9000)))).toBe(
+      'awaiting_confirmation',
+    );
+  });
+
+  it('a failed read that is the one evaluated never fires, whatever stands before it', () => {
+    expect(silence(of(obs(201, 30, 9000), failed(31)))).toBe('failed_read');
+    expect(silence(of(obs(201, 30, 9000), obs(202, 31, 9000), failed(32)))).toBe('failed_read');
+  });
+
+  it('has no bound in time, as a pair with nothing failed between has none', () => {
+    const old = obs(201, 30, 9000, { observedAt: '2026-10-20T08:30:00.000Z' });
+    expect(fired(of(old, obs(202, 32, 9000)))).toBe(true);
+    expect(fired(of(old, failed(31), obs(202, 32, 9000)))).toBe(true);
   });
 });
 

@@ -92,7 +92,7 @@ export type AlertRepeat = 'first' | 'further_drop' | 'moved_after_cooldown';
  * - `no_reference` | `below_threshold` | `within_noise` | `awaiting_confirmation`: no rule is met.
  *   With a drop rule this says how the drop rule failed: no reference price yet; the drop is
  *   smaller than the user's threshold; the drop is not more than max(3 MAD, 1% of the reference);
- *   or the read before it, on the same read path, does not confirm it. Without a drop rule it is
+ *   or the last good read before it does not confirm it (rule (c)). Without a drop rule it is
  *   `below_threshold` (the target was not reached).
  * - `cooldown`: a rule is met, the last accepted alert is less than `cooldownSeconds` old and the
  *   price is not below its price.
@@ -135,11 +135,14 @@ export type PriceAlertDecision =
  *       on the same read path as the evaluated read (with an even count the median is the mean of
  *       the two middle values, rounded half up to the minor unit: settled by the orchestrator
  *       2026-11-23, the owner may overrule; no case's verdict depends on the rounding);
- *   (c) confirmation: the read immediately before the evaluated one is an observation on the same
+ *   (c) confirmation: the last good read before the evaluated one is an observation on the same
  *       read path, including the same rung (settled by the orchestrator 2026-11-23, the owner may
  *       overrule), and the evaluated read, the confirming one, itself meets (a) and (b): a smaller
  *       drop on the second read that does not meet the rule sends nothing, and the watch keeps
- *       watching (owner's ruling of 2026-11-23).
+ *       watching (owner's ruling of 2026-11-23). Failed reads between the two are passed over when
+ *       the later price is within 1% of the earlier (inclusive, exact); when it is not, the later
+ *       read waits for the next one (settled by the orchestrator 2026-12-23, the owner may
+ *       overrule; no case has a failed read between two low reads that meet the rule).
  *   Comparisons are exact (no rounding of B / 100).
  * - Repeat: with an accepted alert at price L, a price below L fires at once (`further_drop`);
  *   otherwise it fires only once `now − acceptedAt ≥ cooldownSeconds` and the price differs from L.
