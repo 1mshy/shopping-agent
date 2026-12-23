@@ -57,7 +57,7 @@ The gold labels are about the product with its must-haves. A gold `variant` may 
 
 ## Prompt `search-judge-2` (P2-J3a)
 
-Version 1 said nothing of condition, and the judge read it as a difference ("a used-condition variant"), most of all where the ask has no must-have. The gold labels and the ranking treat condition apart from identity: a listing whose condition code can read as not new goes to the used group whatever its relation. Code reads it where the page states it, where a word the title signal knows stands in the title, or where an option states it (`docs/spec.md` §5.5 "Title signal"). Version 2 adds one rule and changes nothing else (`packages/agent/test/search-prompts.test.ts` holds the rest to version 1's digest):
+Version 1 said nothing of condition, and the judge read it as a difference ("a used-condition variant"), most of all where the ask has no must-have. The gold labels and the ranking treat condition apart from identity: a listing whose condition code can read as not new goes to the used group whatever its relation. Code reads it where the page states it (not `UsedCondition`, §5.5), where a word the title signal knows stands in the title, or where an option states it (`docs/spec.md` §5.5 "Title signal"). Version 2 adds one rule and changes nothing else (`packages/agent/test/search-prompts.test.ts` holds the rest to version 1's digest):
 
 > 5. Condition (new, refurbished, renewed, open box, used) is not part of identity: a listing that differs only in condition is the same product, even under a barcode of its own. Code handles condition; do not judge by it.
 

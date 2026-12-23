@@ -4,6 +4,7 @@
 import {
   CONDITION_OPTION_NAMES,
   NEW_CONDITION,
+  NO_CONDITION,
   TITLE_CONDITION_PHRASES,
   TITLE_ENDINGS,
   TITLE_INFLECTED,
@@ -104,25 +105,33 @@ export const titleConditionOf = (title: string): TitleCondition | null => classO
 const { of, names } = CONDITION_OPTION_NAMES;
 /** An option name that is a condition's, or a piece of one that is ("Acme X1 (Condition)"). */
 const CONDITION_NAME_RE = new RegExp(
-  `(?:^|${STOP} ?| - )(?:(?:${of.join('|')}) )?(?:${names.join('|')}|zustands\\p{L}+)(?!${WORD})`,
+  `(?:^|${STOP} ?| - )(?:(?:${of.join('|')}) )?(?:${names.join('|')})(?!${WORD})`,
   'u',
 );
 const { before, words } = NEW_CONDITION;
+/** What may stand before a value's first word: "★ New", "1 - New", and no share ("90% new", "9/10 new"). */
+const LEAD = '^[^\\p{L}%/]*';
 const NEW_RE = new RegExp(
-  `^(?:(?:${before.join('|')})${JOIN})?${oneOf(words.map((w) => [w, 'graded']))}(?!${WORD})`,
+  `${LEAD}(?:(?:${before.join('|')})${JOIN})?${oneOf(words.map((w) => [w, 'graded']))}(?!${WORD})`,
   'u',
 );
+const NOTHING_RE = new RegExp(`${LEAD}(?:${NO_CONDITION.join('|')})[^\\p{L}]*$`, 'u');
 
 /**
  * What an option says: its value's condition words, as a title's. Under a name that means condition
- * any other value but one that begins with new says that the listing is not new ("Good",
- * "Hervorragender Zustand"): a shop names its options so because it sells more than new ones.
+ * any other value says that the listing is not new ("Good", "Hervorragender Zustand"), since a shop
+ * names its options so because it sells more than new ones; but for one that begins with new, and
+ * for the few that say nothing ("N/A").
  */
 function saidByOption(name: string, value: string): Set<Said> {
   const said = saidIn(value);
   const written = folded(value, '').trim();
-  const isCondition = CONDITION_NAME_RE.test(folded(name.replaceAll('_', ' '), '').trim());
-  if (isCondition && /\p{L}/u.test(written) && !NEW_RE.test(written)) said.add('graded');
+  // A hyphen between two words of a name joins them ("Item-Condition"); a dash with spaces stands.
+  const called = folded(name, '')
+    .replace(/_|(?<=\S)-(?=\S)/g, ' ')
+    .trim();
+  const none = !/\p{L}/u.test(written) || NEW_RE.test(written) || NOTHING_RE.test(written);
+  if (CONDITION_NAME_RE.test(called) && !none) said.add('graded');
   return said;
 }
 

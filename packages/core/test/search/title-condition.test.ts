@@ -296,6 +296,67 @@ describe('statedConditionOf: the options read of a listing', () => {
     }
   });
 
+  it.each([
+    ...['Neugerät', 'Neuartikel', 'Neuzustand', 'OVP', 'Original verpackt', 'Versiegelt', 'Nieuw'],
+    ...['À neuf', 'Produit neuf', 'Scellé', 'Not used', 'Unworn'],
+  ])('and "%s" says new', (value) => {
+    for (const name of ['Condition', 'Zustand', 'État'])
+      expect(option(name, value), name).toBeNull();
+  });
+
+  it.each(['(New)', '★ New', '1 - New', '[Neu]', '"Brand new"'])(
+    'new is read behind what is no letter: %s',
+    (value) => {
+      expect(option('Condition', value)).toBeNull();
+    },
+  );
+
+  it.each(['90% new', '9/10 New', '1 - Good', '★ Like New', '(Fair)'])(
+    'and behind it what is not new is not: %s',
+    (value) => {
+      expect(option('Condition', value)).toBe('used');
+    },
+  );
+
+  it.each(['N/A', 'None', 'Any', 'Default', 'Not specified', 'keine Angabe', '- none -'])(
+    '"%s" says nothing',
+    (value) => {
+      expect(option('Condition', value)).toBeNull();
+    },
+  );
+
+  // Known over-readings (S§5.5): any other value there counts as used, whatever it means.
+  it.each(['Original', 'Retail box', 'OEM', 'See description', 'Not refurbished', 'Any grade'])(
+    '"%s" counts as used',
+    (value) => {
+      expect(option('Condition', value)).toBe('used');
+    },
+  );
+
+  // Known misses (S§5.5): what begins with new is new, whatever follows but a class word.
+  it.each([
+    'New (other)',
+    'New with defects',
+    'Unused, damaged box',
+    'Neu, OVP beschädigt',
+    'OVP geöffnet',
+  ])('"%s" gives nothing', (value) => {
+    expect(option('Condition', value)).toBeNull();
+  });
+
+  it('reads a hyphen in a name as a space, and one with spaces around it as a dash', () => {
+    for (const name of ['Item-Condition', 'Condition-Level', 'Acme X100 - Condition']) {
+      expect(option(name, 'Good'), name).toBe('used');
+    }
+    expect(option('Skin-Condition', 'Good')).toBeNull();
+  });
+
+  it('takes no display or sensor of a state for a condition', () => {
+    expect(option('Zustandsanzeige', 'LED')).toBeNull();
+    expect(option('Zustandsüberwachung', 'Bluetooth')).toBeNull();
+    expect(option('Zustandsbeschreibung', 'Gebrauchsspuren')).toBe('used');
+  });
+
   it('takes no other name for a condition’s', () => {
     for (const name of [
       ...[

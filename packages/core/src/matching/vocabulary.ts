@@ -102,7 +102,7 @@ export const TITLE_CONDITION_PHRASES = {
   ],
 } as const;
 
-/** What an option is called whose values are conditions ("Condition Level", "Zustandsstufe"). */
+/** What an option is called whose values are conditions ("Condition Level", "Item-Condition"). */
 export const CONDITION_OPTION_NAMES = {
   /** Before the word, when any stands there: "Skin Condition" is none of a listing's. */
   of: ['item', 'product', 'device', 'phone', 'unit', 'machine', 'cosmetic', 'physical'],
@@ -112,6 +112,8 @@ export const CONDITION_OPTION_NAMES = {
     'artikelzustand',
     'produktzustand',
     'gerätezustand',
+    'zustandsstufe',
+    'zustandsbeschreibung',
     'état',
     'etat',
   ],
@@ -125,8 +127,21 @@ export const NEW_CONDITION = {
     ...['neu', 'neue', 'neuer', 'neues', 'neuware', 'nagelneu', 'brandneu', 'fabrikneu'],
     ...['originalverpackt', 'ungeöffnet', 'unbenutzt'],
     ...['neuf', 'neuve', 'nuovo', 'nuova', 'nuevo', 'nueva'],
+    // From here on by the review of PR 123, as no listing read holds one: each only takes a signal away.
+    ...['neugerät', 'neuartikel', 'neuzustand', 'ovp', 'original verpackt', 'versiegelt', 'nieuw'],
+    ...['à neuf', 'produit neuf', 'scellé', 'not used', 'unworn'],
   ],
 } as const;
+
+/** All that a condition option's value holds when it says nothing of the condition. */
+export const NO_CONDITION = [
+  'n/a',
+  'none',
+  'any',
+  'default',
+  'not specified',
+  'keine angabe',
+] as const;
 
 /** The German adjectives among the phrases, and the endings they take ("Generalüberholtes iPhone"). */
 export const TITLE_INFLECTED: ReadonlySet<string> = new Set([

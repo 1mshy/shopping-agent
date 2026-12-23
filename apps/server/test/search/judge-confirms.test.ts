@@ -875,6 +875,33 @@ describe('a condition stated in an option or by a title word, and the judge call
     },
   );
 
+  // The rule for an option called a condition must not cost a new product its place.
+  const NOT_USED: [string, string][] = [
+    ['Zustand', 'Neugerät'],
+    ['Condition', 'N/A'],
+    ['Condition', 'Not specified'],
+  ];
+  it.each(NOT_USED.flatMap(([name, value]) => ANSWERS.map((a) => [name, value, a] as const)))(
+    'option %s: %s, %s: takes no place from the row',
+    async (name, value, answer) => {
+      const judge = answer === 'no model' ? null : [says(answer, 'exact')];
+      const one = odd(EXACT, 'new', { [name]: value });
+      const s = await search([one, page(EXACT, 9_000)], { judge });
+      expect(s.at(0)?.titleCondition).toBeNull();
+      expect(s.at(0)?.exclusions).toEqual(answer === 'variant' ? ['not_exact'] : []);
+      expect(s.headline).toBe(hostOf(answer === 'variant' ? 1 : 0));
+    },
+  );
+
+  // A known over-reading (S§5.5), pinned: under such a name any other unknown value counts as used.
+  it.each(ANSWERS)('option Condition: Original, %s: the row loses the headline', async (answer) => {
+    const judge = answer === 'no model' ? null : [says(answer, 'exact')];
+    const one = odd(EXACT, 'new', { Condition: 'Original' });
+    const s = await search([one, page(EXACT, 9_000)], { judge });
+    expect(s.at(0)).toMatchObject({ titleCondition: 'used', group: 'used' });
+    expect(s.headline).toBe(hostOf(1));
+  });
+
   // Known misses (S§5.5), pinned: no real title was read with either word, and new products say
   // both ("Pure Maple Syrup - Grade A", a garment called a CPO). To push one of those out of the
   // headline is a wrong answer too, so such a row is not set apart, whatever it really is.
