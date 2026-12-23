@@ -1,6 +1,7 @@
 // The server's background runtime: the one fetcher of the process, the scheduler with its jobs
 // (S§5.8), and the search-run service (S§5.6). Built once at start-up and stopped at shutdown.
 // Nothing on the sweep, alert or delivery path calls a model (S§2 invariant 4): those are code only.
+// The model health job, a job of its own, may send one probe call to an endpoint it has said is down.
 // The search's model steps (P2-6c) are composed here, for the search-run service alone, when an
 // `endpointFor` is given; without one the search runs rules only.
 //
@@ -202,18 +203,16 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     else if (record.level === 'warn') console.warn(`search: ${JSON.stringify(record)}`);
   };
   // P2-6c: the model steps, composed here with the endpoint service's `forRole`, asked afresh for
-  // each search. Their runs are recorded through this process's run store.
+  // each search. Their runs, and the model health job's probes, are recorded through this process's
+  // run store.
   const endpointFor = options.search?.endpointFor;
-  const runStore =
-    endpointFor === undefined
-      ? null
-      : createSqliteRunStore({
-          db: options.db,
-          now,
-          onError: (error) => onError(error, 'run heartbeat'),
-        });
+  const runStore = createSqliteRunStore({
+    db: options.db,
+    now,
+    onError: (error) => onError(error, 'run heartbeat'),
+  });
   const modelsFor =
-    endpointFor === undefined || runStore === null
+    endpointFor === undefined
       ? undefined
       : createSearchModels({
           db: options.db,
@@ -259,7 +258,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   scheduler.register(backupJob({ db: options.db, dir: join(options.dataDir, 'backups'), now }));
   scheduler.register(runRecordsJob({ db: options.db, now }));
   scheduler.register(searchCachePurgeJob({ db: options.db, now }));
-  scheduler.register(llmHealthJob({ db: options.db, secrets: options.secrets, now }));
+  scheduler.register(
+    llmHealthJob({ db: options.db, secrets: options.secrets, now, runs: runStore }),
+  );
   for (const job of options.jobs?.({ fetcher }) ?? []) scheduler.register(job);
 
   return {
@@ -284,7 +285,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       // P2-H2: the pending ends stop retrying before the database closes (the server closes it
       // once this returns); their runs are closed by the repair at the next start.
       await step(() => (options.pendingEnds ?? PENDING_RUN_ENDS).stop());
-      await step(() => runStore?.close());
+      await step(() => runStore.close());
       await step(() => scheduler.stop());
       if (errors.length > 0) throw errors[0];
     },

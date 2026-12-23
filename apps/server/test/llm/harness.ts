@@ -1,12 +1,14 @@
 // The endpoint service's tests (P2-1e): the assembled app on a real temporary SQLite file, the
 // real SecretBox, a fake clock, and scripted endpoints. Nothing here talks to the network: every
 // request the service, the probe, the prefill or the health job sends goes to a routed fetch.
+import { HEALTH_PROBE_PROMPT } from '@agentic-dasher/agent';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { Context } from 'hono';
 import {
   type ChatServer,
   chatServer,
   json,
+  lastUserText,
   MODEL,
   messagesRoute,
   type Reply,
@@ -89,6 +91,12 @@ export function endpoints(options: { keyless?: boolean; key?: string; basePath?:
           first_id: MODEL,
           last_id: 'claude-other',
         });
+      }
+      // No recording holds the health probe's question: it gets the reply recorded at its output cap
+      // (16 tokens, cut short), the answer to a request of the same shape.
+      if (req.method === 'POST' && lastUserText(req.body) === HEALTH_PROBE_PROMPT.user) {
+        const messages = [{ role: 'user', content: 'Count to ten.' }];
+        return messagesRoute({ ...req, body: { ...req.body, messages } });
       }
       return messagesRoute(req);
     }

@@ -1,14 +1,14 @@
 // Sequences of health slots, for the job's "is down" and "is back" notices (S§5.7): what the server
 // is at a slot and what the person's searches did before it, the rule as a pure function, and a
-// player that takes a sequence through the real job and the real breaker.
+// player that takes a sequence through the real job, its probe and the real breaker.
 import { schema } from '@agentic-dasher/db';
 import type { ProbeFetch } from '@agentic-dasher/llm';
 import { desc, eq } from 'drizzle-orm';
-import { llmHealthJob, noConnectionFailures } from '../../src/llm/index.ts';
+import { llmHealthJob } from '../../src/llm/index.ts';
 import type { JobContext } from '../../src/scheduler/index.ts';
 import { endpoints, localEndpoint, type Rig, rig, signal } from './harness.ts';
 
-/** Whether a model call would get a reply, and what the job's free request is answered. */
+/** Whether a model call gets a reply, a person's or the probe, and what the free request is answered. */
 export const SERVERS = {
   /** Works. */
   W: { works: true, free: 200 },
@@ -71,55 +71,63 @@ export function* sequences(n: number): Generator<Slot[]> {
   else for (const head of sequences(n - 1)) for (const x of ALPHABET) yield [...head, x];
 }
 
+/** What a sequence comes to: the notice at each slot, and the slots (from 1) a probe is sent at. */
+export interface Played {
+  readonly words: Word[];
+  readonly probes: number[];
+}
+
 /**
- * The rule, written apart from the job, over the runs of an outage and the calls that failed since
- * the last one that worked. `restartAt` is the slot before which the process starts again: it
- * forgets the runs and how the calls failed, not how many did, nor the last word.
+ * The rule, written apart from the job: an outage ends when a model call has worked, a person's or
+ * the probe's, and the probe is sent only while the last word is "down", nothing is found against
+ * the endpoint, the free request is not answered 429 and no person's call has ended the outage.
+ * `restartAt` is the slot before which the process starts again: it forgets its runs, not how many
+ * calls failed since the last that worked, nor the last word.
  */
-export function wordsByRule(q: readonly Slot[], restartAt: number | null = null): Word[] {
-  let failed: (Failure | 'forgotten')[] = [];
-  let runs: { readonly good: boolean; readonly manyFailed: boolean }[] = [];
+export function playedByRule(q: readonly Slot[], restartAt: number | null = null): Played {
+  let failed = 0;
   let missed = false;
+  /** A run of this outage has seen as many failed calls as open the breaker. */
+  let seen = false;
   let down = false;
-  return q.map(({ server, calls }, i) => {
+  const probes: number[] = [];
+  const words = q.map(({ server, calls }, i): Word => {
     if (i === restartAt) {
-      failed = failed.map(() => 'forgotten');
-      runs = [];
       missed = false;
+      seen = false;
     }
     const three = FAILED[calls];
-    if (three !== undefined) failed = [...failed, three[0], three[0], three[0]];
-    else if (calls === 'f') failed = [...failed, 'answered'];
-    else if (calls === 'x') failed = ['answered'];
-    else if (calls !== '-') failed = [];
-    const { free } = SERVERS[server];
+    if (three !== undefined) failed += 3;
+    else if (calls === 'f') failed += 1;
+    else if (calls === 'x') failed = 1;
+    else if (calls !== '-') failed = 0;
+    const { free, works } = SERVERS[server];
     if (free === 'skipped') return null;
 
     const open = three?.[1] === 2;
-    const firstMiss = !open && free === null && !missed;
-    missed = !open && free === null;
-    const against = open || free === 401 || free === null;
-    const manyFailed = failed.length >= 3;
-    runs.push({ good: !against && free === 200, manyFailed });
-    if (firstMiss) return null;
-    if (against) {
+    const miss = !open && free === null;
+    const first = miss && !missed;
+    missed = miss;
+    if (failed >= 3) seen = true;
+    if (first) return null;
+    if (open || miss || free === 401) {
       if (down) return null;
       down = true;
-      runs = runs.slice(-1);
+      seen = failed >= 3;
       return 'down';
     }
-    const aCallWorked = runs.some((r) => r.manyFailed) && failed.length === 0;
-    const reached = !manyFailed && (free === 200 || free === 403);
-    const reachedAgain =
-      manyFailed &&
-      failed.every((f) => f === 'no_connection') &&
-      runs.slice(-2).filter((r) => r.good).length === 2;
-    if (down && !aCallWorked && !reached && !reachedAgain) return null;
+    if (down && !(seen && failed === 0)) {
+      if (free === 429) return null;
+      probes.push(i + 1);
+      if (!works) return null;
+      failed = 0;
+    }
+    seen = false;
     const word = down ? 'back' : null;
     down = false;
-    runs = [];
     return word;
   });
+  return { words, probes };
 }
 
 const MINUTE = 60_000;
@@ -169,8 +177,17 @@ export class SlotPlayer {
     this.#r.dispose();
   }
 
-  readonly #fetch: ProbeFetch = async () => {
-    const { free } = SERVERS[this.#server];
+  /** Model calls the job sent since the last look: only the job sends through this transport. */
+  #sent = 0;
+
+  readonly #fetch: ProbeFetch = async (input, init) => {
+    const { free, works } = SERVERS[this.#server];
+    if (init?.method === 'POST') {
+      this.#sent += 1;
+      if (works === null) throw new Error('a probe of an endpoint that answers 429');
+      if (works) return this.#r.fetch(input, init);
+      return new Response('{"error":{"message":"x"}}', { status: 503 });
+    }
     if (free === null || free === 'skipped') throw new TypeError('fetch failed');
     const body = free === 200 ? '{"object":"list","data":[]}' : '{"error":{"message":"x"}}';
     return new Response(body, { status: free, headers: { 'content-type': 'application/json' } });
@@ -186,9 +203,9 @@ export class SlotPlayer {
     if (breaker === undefined) throw new Error('no endpoint');
     const failure = FAILED[calls]?.[0] ?? 'answered';
     const report = {
-      answered: () => breaker.recordFailure('server_error', 500),
-      no_connection: () => breaker.recordFailure('network', null),
-      timeout: () => breaker.recordFailure('timeout', null),
+      answered: () => breaker.recordFailure('server_error'),
+      no_connection: () => breaker.recordFailure('network'),
+      timeout: () => breaker.recordFailure('timeout'),
     }[failure];
     const worked = calls === 's' || calls === 'q' || calls === 'x';
     // As the harness does: it asks the breaker, then reports the call once.
@@ -199,8 +216,8 @@ export class SlotPlayer {
     if (calls === 'x') await report();
   }
 
-  /** The notices of a sequence, one word for each slot. Each sequence is an endpoint of its own. */
-  async play(q: readonly Slot[], restartAt: number | null = null): Promise<Word[]> {
+  /** The notices and probes of a sequence. Each sequence is an endpoint of its own. */
+  async play(q: readonly Slot[], restartAt: number | null = null): Promise<Played> {
     if (this.#played === PER_DATABASE) {
       this.dispose();
       // Nothing above waits for more than a microtask. SQLite's finished statements are freed on the
@@ -231,11 +248,9 @@ export class SlotPlayer {
     let job = this.#job();
     let at = clock.now();
     const words: Word[] = [];
+    const probes: number[] = [];
     for (const [i, { server, calls }] of q.entries()) {
-      if (i === restartAt) {
-        job = this.#job();
-        noConnectionFailures(db).clear();
-      }
+      if (i === restartAt) job = this.#job();
       at += 15 * MINUTE;
       if (calls !== '-') {
         clock.t = at - (FAILED[calls]?.[1] ?? 8) * MINUTE;
@@ -247,13 +262,16 @@ export class SlotPlayer {
         continue;
       }
       this.#server = server;
+      this.#sent = 0;
       const { notices } = (await job.handler(this.#context)) as { notices: number };
+      if (this.#sent > 1) throw new Error('more than one probe at a slot');
+      if (this.#sent === 1) probes.push(i + 1);
       const last = db.orm.select({ key: E.key }).from(E).orderBy(desc(E.id)).limit(1).get();
       if (notices > 0 && !last?.key.startsWith(`llm-endpoint:${this.#id}:${born}:`)) {
         throw new Error('a notice of another endpoint');
       }
       words.push(notices === 0 ? null : last?.key.endsWith(':down') ? 'down' : 'back');
     }
-    return words;
+    return { words, probes };
   }
 }

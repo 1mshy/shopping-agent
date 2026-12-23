@@ -146,23 +146,6 @@ describe('retries', () => {
     ]);
   });
 
-  it('gives the breaker the status of the attempt it reports, null when no answer came', async () => {
-    for (const [failure, heard, delayMs = 0] of [
-      [wireFailure('network'), ['network', null]],
-      [wireFailure('network', { status: 200 }), ['network', 200]],
-      [wireFailure('server_error', { status: 500 }), ['server_error', 500]],
-      // It ends at the run's deadline: a timeout, of a server that had answered.
-      [wireFailure('network', { status: 200 }), ['timeout', 200], 48_000],
-    ] as const) {
-      const attempt = { failure, delayMs };
-      const endpoint = endpointFor(new FakeAdapter([attempt, attempt, attempt]));
-      const reports: unknown[] = [];
-      endpoint.breaker.recordFailure = (...report: unknown[]) => void reports.push(report);
-      await drive(runAgent(agentOptions(endpoint)));
-      expect(reports).toEqual([heard]);
-    }
-  });
-
   it('does not sleep past the deadline between attempts', async () => {
     const fake = new FakeAdapter([
       { failure: wireFailure('overloaded', { status: 529 }), delayMs: 9500 },

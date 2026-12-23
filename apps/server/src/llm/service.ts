@@ -46,7 +46,7 @@ import {
 import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 import { immediate } from '../notify/store.ts';
 import type { SecretBox } from '../secrets/index.ts';
-import { noConnectionFailures, persistedBreaker, type Trial } from './breaker.ts';
+import { persistedBreaker, type Trial } from './breaker.ts';
 import {
   adapterFor,
   BREAKER_RESET,
@@ -543,10 +543,8 @@ export function createLlmService(deps: LlmServiceDeps) {
       must(id);
       db.orm.delete(T).where(eq(T.id, id)).run();
       cache.delete(id);
-      // What is held of its connections: the key's first element is the row's id (connectionKey).
-      for (const held of [trials, noConnectionFailures(db)]) {
-        for (const k of held.keys()) if (JSON.parse(k)[0] === id) held.delete(k);
-      }
+      // Its connections' trials: the key's first element is the row's id (connectionKey).
+      for (const k of trials.keys()) if (JSON.parse(k)[0] === id) trials.delete(k);
     },
 
     enable(id: number, input: unknown): EndpointView {

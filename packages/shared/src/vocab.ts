@@ -271,6 +271,7 @@ export const RUN_TYPES = [
   'store_run',
   'deep_job',
   'recommendation_job',
+  'health_probe',
 ] as const;
 export const RunType = z.enum(RUN_TYPES);
 export type RunType = z.infer<typeof RunType>;

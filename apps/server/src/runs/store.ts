@@ -73,6 +73,16 @@ export interface RunDetail {
    * (chat/reply.ts), `nothing_visible`, `cancelled`, `deleted` (its conversation) or `not_stored`.
    */
   readonly reply_left_out?: string;
+  /**
+   * A health probe's endpoint, `<id>:<creation instant>` (llm/health-probe.ts), kept for the life of
+   * the row: the probe's daily count reads it.
+   */
+  readonly endpoint?: string;
+}
+
+/** The part of a run's detail that every write keeps. */
+export function endpointOf(detail: RunDetail | null): Pick<RunDetail, 'endpoint'> {
+  return typeof detail?.endpoint === 'string' ? { endpoint: detail.endpoint } : {};
 }
 
 export interface SqliteRunStoreOptions {
@@ -269,11 +279,12 @@ export class SqliteRunStore implements RunStore, RunReader {
     return this.#process;
   }
 
-  insertRun(record: NewRun): number {
+  insertRun(record: NewRun, about: Pick<RunDetail, 'endpoint'> = {}): number {
     if (record.status !== 'running' || record.endedAt !== null) {
       throw new Error('SqliteRunStore: a run is inserted as it starts, running');
     }
-    const detail: RunDetail = { instance: this.#process.id, heartbeatAt: iso(this.#now()) };
+    const heartbeatAt = iso(this.#now());
+    const detail: RunDetail = { ...endpointOf(about), instance: this.#process.id, heartbeatAt };
     const id = briefly(this.#db, () => {
       const row = this.#db.orm
         .insert(run)
@@ -322,10 +333,11 @@ export class SqliteRunStore implements RunStore, RunReader {
     briefly(this.#db, () => {
       const { row } = this.#writableRow(runId);
       // A run its process took back keeps the note of its interruption, and a run that did not
-      // store all its steps says how many and why; otherwise no detail.
+      // store all its steps says how many and why; a probe keeps its endpoint; otherwise no detail.
       const interrupted = (row.detail as RunDetail | null)?.interrupted;
       const lost = end.stepsNotRecorded;
       const detail: RunDetail = {
+        ...endpointOf(row.detail),
         ...(interrupted === undefined ? {} : { interrupted }),
         ...(lost === undefined ? {} : { steps_not_recorded: lost.count, store_error: lost.error }),
       };
@@ -457,6 +469,7 @@ export class SqliteRunStore implements RunStore, RunReader {
     ) {
       const at = iso(this.#now());
       const reopened: RunDetail = {
+        ...endpointOf(detail),
         instance: this.#process.id,
         heartbeatAt: at,
         interrupted: { closedAt: row.endedAt, reopenedAt: at },

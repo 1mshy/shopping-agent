@@ -96,16 +96,9 @@ export interface EndpointBreaker {
   recordSuccess(): void | Promise<void>;
   /**
    * A call failed and one of its attempts was evidence against the endpoint: once per call, with
-   * the kind of its last attempt that was (`Run`'s `#evidence`), and the HTTP status that attempt
-   * was answered with, null when no answer came. A cancel is never evidence.
+   * the kind of its last attempt that was (`Run`'s `#evidence`). A cancel is never evidence.
    */
-  recordFailure(kind: WireFailureKind, status?: number | null): void | Promise<void>;
-}
-
-/** What an attempt showed against an endpoint: how it failed, and the status it was answered with. */
-interface Evidence {
-  readonly kind: WireFailureKind;
-  readonly status: number | null;
+  recordFailure(kind: WireFailureKind): void | Promise<void>;
 }
 
 /**
@@ -418,8 +411,8 @@ export class Run {
     const { index, startedAt, callDeadline } = step;
     const attempts: AttemptRecord[] = [];
     let held = step.firstHold;
-    /** The last attempt that was evidence about the endpoint. */
-    let evidence: Evidence | null = null;
+    /** The kind of the last attempt that was evidence about the endpoint. */
+    let evidence: WireFailureKind | null = null;
     let result: CallResult;
     let last: WireResult;
     let waitedMs = 0;
@@ -518,15 +511,14 @@ export class Run {
     failure: WireFailure,
     attempt: AttemptRecord | undefined,
     callDeadline: number,
-  ): Evidence | null {
+  ): WireFailureKind | null {
     if (this.cancelled || attempt === undefined) return null;
     const floor = Math.min(BREAKER_TIMEOUT_MIN_MS, this.#perCallMs ?? BREAKER_TIMEOUT_MIN_MS);
     const ranLong = attempt.endedAt - attempt.startedAt >= floor;
-    const { kind, status } = failure;
-    if (attempt.endedAt >= callDeadline) return ranLong ? { kind: 'timeout', status } : null;
+    if (attempt.endedAt >= callDeadline) return ranLong ? 'timeout' : null;
     if (!failure.countsForBreaker) return null;
-    if (kind === 'timeout' && !ranLong) return null;
-    return { kind, status };
+    if (failure.kind === 'timeout' && !ranLong) return null;
+    return failure.kind;
   }
 
   /**
@@ -536,15 +528,13 @@ export class Run {
   async #report(
     endpoint: RunEndpoint,
     result: CallResult,
-    evidence: Evidence | null,
+    evidence: WireFailureKind | null,
   ): Promise<void> {
     const breaker = endpoint.breaker;
     if (result.kind === 'reply') {
       await this.#ask(endpoint, 'record_success', () => breaker.recordSuccess(), undefined);
     } else if (evidence !== null) {
-      const { kind, status } = evidence;
-      const record = () => breaker.recordFailure(kind, status);
-      await this.#ask(endpoint, 'record_failure', record, undefined);
+      await this.#ask(endpoint, 'record_failure', () => breaker.recordFailure(evidence), undefined);
     }
   }
 
