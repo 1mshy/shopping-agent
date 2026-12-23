@@ -1100,6 +1100,128 @@ describe('migration chat', () => {
   });
 });
 
+describe('migration restock_held_through', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_restock_held_through'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const T = '2026-12-23T09:00:00.000Z';
+  const ROLES = ['tracked', 'candidate', 'excluded'];
+  const BY = ['user', 'discovery'];
+
+  /** A database as 0016 leaves one: a link of every role and origin on each of five watches (by name
+   * and by address, active, paused, archived), with a restock told and covered. */
+  const level16 = () => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, at));
+    const states = ROLES.flatMap((role) => BY.map((by) => [role, by] as const));
+    for (const [i] of states.entries())
+      db.exec(`INSERT INTO listing (id, store_id, channel, url_canonical, seller_kind, condition,
+        currency, title, variant_json, trackable, first_seen_at, last_seen_at, consecutive_errors)
+        VALUES (${10 + i}, 1, 'retail', 'https://shop.example.ca/products/l${i}', 'first_party',
+          '${i % 2 === 0 ? 'refurbished' : 'new'}', 'CAD', 'L${i} Refurbished', '{}', 1, '${T}', '${T}', 0);
+        INSERT INTO price_observation (id, listing_id, observed_at, currency, sticker, effective,
+          shipping_status, missing_components_json, availability, read_path, rung,
+          raw_candidates_json, stated_condition)
+        VALUES (${100 + i}, ${10 + i}, '${T}', 'CAD', 1000, 1000, 'unknown', '["shipping","tax"]',
+          'in', 'json_ld', 'http', '[{"method":"json_ld","confidence":0.9,"value":"10.00"}]',
+          'refurbished')`);
+    for (const [n, [kind, paused, archived]] of [
+      ['query', false, false],
+      ['query', true, false],
+      ['query', false, true],
+      ['product', false, false],
+      ['product', true, false],
+    ].entries()) {
+      const time = (on: unknown) => (on ? `'${T}'` : 'NULL');
+      db.exec(`INSERT INTO watch (id, profile_id, kind, input, market, rules_json, cooldown_s,
+        created_at, dedupe_key, lookup_state, lookup_queued_at, lookup_attempts, restock_enabled_at,
+        paused_at, archived_at) VALUES (${10 + n}, 1, '${kind}', 'w${n}', 'CA', '{"restock":true}',
+        43200, '${T}', 'k:${n}', 'done', '${T}', 1, '${T}', ${time(paused)}, ${time(archived)})`);
+      for (const [i, [role, by]] of states.entries())
+        db.exec(`INSERT INTO watch_listing (profile_id, watch_id, listing_id, role, added_by,
+          tracked_since) VALUES (1, ${10 + n}, ${10 + i}, '${role}', '${by}',
+          ${role === 'tracked' ? `'${T}'` : 'NULL'})`);
+    }
+    db.exec(`INSERT INTO notification_event (id, profile_id, key, kind, created_at, watch_id,
+        listing_id, observation_id) VALUES (50, 1, 'restock:10:100', 'restock', '${T}', 10, 10, 100);
+      INSERT INTO restock_coverage (profile_id, event_id, listing_id, through_observation_id, source)
+        VALUES (1, 50, 10, 100, 'decision')`);
+    return db;
+  };
+  const objects = (db: Database) =>
+    db.orm.all<{ type: string; name: string; sql: string | null }>(
+      sql`select type, name, sql from sqlite_master order by type, name`,
+    );
+
+  it('takes a fresh database from level 0 to level 17', () => {
+    expect(at).toBe(16);
+    const db = openDatabase(':memory:');
+    try {
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: 17,
+        applied: Array.from({ length: 17 }, (_, i) => i + 1),
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('upgrades a level-16 database with links of every state: every value kept, nothing held', () => {
+    const db = level16();
+    const fresh = openDatabase(':memory:');
+    try {
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+      expect(before.get('watch_listing')).toHaveLength(1 + 5 * 6);
+      const was = objects(db);
+
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+
+      for (const t of tables)
+        if (t !== 'watch_listing') expect(rowsOf(t), t).toEqual(before.get(t));
+      const links = rowsOf('watch_listing');
+      expect(links.map(({ restock_held_through: _, ...row }) => row)).toEqual(
+        before.get('watch_listing'),
+      );
+      expect(new Set(links.map((r) => r.restock_held_through))).toEqual(new Set([null]));
+      // Nothing that was there changed but the one table's CREATE, and nothing came.
+      const now = objects(db);
+      expect(now.map((o) => o.name)).toEqual(was.map((o) => o.name));
+      expect(now.filter((o, i) => o.sql !== was[i]?.sql).map((o) => o.name)).toEqual([
+        'watch_listing',
+      ]);
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A second run is a no-op; a fresh database ends the same; the older build refuses it.
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
+
+      // An observation's id or nothing, whatever the link's state.
+      db.exec('UPDATE watch_listing SET restock_held_through = 100');
+      db.exec('UPDATE watch_listing SET restock_held_through = NULL');
+      for (const bad of ['0', '-1', '9007199254740992', "'x'"]) {
+        expect(
+          refusal(() => db.exec(`UPDATE watch_listing SET restock_held_through = ${bad}`)),
+          bad,
+        ).toMatch(/CHECK constraint failed|cannot store TEXT/);
+      }
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+});
+
 describe('MIGRATIONS', () => {
   // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
   // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.

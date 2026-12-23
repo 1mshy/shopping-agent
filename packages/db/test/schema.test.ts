@@ -479,8 +479,8 @@ const TRIGGERS = [
 // price_observation.origin; 0013 one, on llm_endpoint.record_meta_json; 0014 one, on
 // watch_listing.tracked_since. 0015 adds 21 (4 named): 2 on chat_conversation, 8 on chat_message,
 // 10 on chat_proposal and one on search_run.origin. 0016 adds 4 (one named): 2 on listing_title, 2 on
-// price_observation's new columns.
-const CHECK_COUNT = 274;
+// price_observation's new columns. 0017 adds one, on watch_listing.restock_held_through.
+const CHECK_COUNT = 275;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -572,7 +572,8 @@ describe('what only the SQL holds', () => {
         'lookup_generation',
       ],
       // 0014: when the watch began tracking the listing (S§5.2 "Currency steering").
-      watch_listing: ['tracked_since'],
+      // 0017: what the restock rule passed over while the listing was held (S§5.8).
+      watch_listing: ['tracked_since', 'restock_held_through'],
       job: ['retry_at'],
       job_run: ['reason', 'coalesced_slots', 'detail_json'],
       channel: ['name', 'created_at', 'disabled_at', 'removed_at'],

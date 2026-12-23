@@ -122,18 +122,38 @@ export function otherCurrencyText(
 }
 
 /**
+ * Why no alert comes of a followed listing that says it is not new, on a watch that does not ask for
+ * that (S§5.8); null for any other. The person can ask for its alerts too. Where its page states new
+ * or nothing, as the card's Condition line says, only its title or its version can have said so.
+ */
+export function heldText(l: Pick<WatchListingView, 'alerts' | 'condition'>): string | null {
+  const { alerts } = l;
+  if (!alerts || alerts.can || alerts.reason !== 'condition') return null;
+  const byPage = l.condition !== 'new' && l.condition !== 'unknown';
+  return t.conditionHeld(t.notNewLabel[alerts.says] ?? t.notNewUnknown, byPage);
+}
+
+/**
  * Said beside a target price that the last price read already meets, so that its first alert is no
  * surprise (S§5.8: a target fires when it is reached, moved or not). `target` is what is typed, in
  * the currency it would be saved in. Only a price that an alert would compare with it counts: of a
- * followed listing whose page is there, of a store that is not blocked, in that currency. It never
- * says that an alert can follow: whether the listing is confirmed to be this product, without which
- * none does (S§5.4), is not in the view. Null for nothing to say.
+ * followed listing whose page is there, of a store that is not blocked, not held because it is not
+ * new, in that currency. It does not say that an alert can follow: none does of a listing that is
+ * not confirmed to be this product (S§5.4). Null for nothing to say.
  */
 export function atTargetText(
   watch: Pick<WatchView, 'status'>,
   listings: readonly Pick<
     WatchListingView,
-    'role' | 'gone' | 'trustTier' | 'price' | 'otherCurrencyRead' | 'availability' | 'storeHost'
+    | 'role'
+    | 'gone'
+    | 'trustTier'
+    | 'alerts'
+    | 'condition'
+    | 'price'
+    | 'otherCurrencyRead'
+    | 'availability'
+    | 'storeHost'
   >[],
   target: Amount | null,
 ): string | null {
@@ -145,6 +165,7 @@ export function atTargetText(
         l.role === 'tracked' &&
         l.gone === null &&
         l.trustTier !== 'blocked' &&
+        heldText(l) === null &&
         l.otherCurrencyRead === null &&
         price !== null &&
         price.currency === target.currency &&

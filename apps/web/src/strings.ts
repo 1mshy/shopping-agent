@@ -174,6 +174,16 @@ export const t = {
   } as Record<string, string>,
   conditionUnknownCode: 'Not known',
   conditionUnknownFlag: 'condition not stated: left out of the reference price',
+  notNewLabel: {
+    open_box: 'open box',
+    refurbished: 'refurbished',
+    used: 'used',
+    for_parts: 'for parts or repair',
+  } as Record<string, string>,
+  notNewUnknown: 'not new',
+  conditionHeld: (what: string, byPage: boolean) =>
+    `${byPage ? 'This listing' : 'Its title or version'} reads as ${what}, and this watch does not ask for that, so no alert comes from it.`,
+  alertToo: 'Alert me for this one too',
   lastRead: 'Last read',
   nextCheck: 'Next check',
   errors: 'Failed reads in a row',
