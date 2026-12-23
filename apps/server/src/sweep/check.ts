@@ -120,6 +120,7 @@ import {
   GONE_RECHECK_MS,
   GONE_STOREWIDE_WINDOW_MS,
   iso,
+  RATE_LIMIT_PAUSE_MS,
   REDISCOVERY_AFTER_ERRORS,
   REDISCOVERY_ERROR_SPAN_MS,
   REDISCOVERY_MIN_GAP_MS,
@@ -524,6 +525,7 @@ async function runCheck(
     deadline: now() + (deps.checkDeadlineMs ?? CHECK_DEADLINE_MS),
     signal,
     budget: createRequestBudget(deps.checkRequestBudget ?? CHECK_REQUEST_BUDGET),
+    rateLimitPauseMs: RATE_LIMIT_PAUSE_MS,
   });
   // Treat a price as directory evidence only when its rung read from the listing's storefront.
   const directResponses = new Map<'api' | 'http', string | null>();

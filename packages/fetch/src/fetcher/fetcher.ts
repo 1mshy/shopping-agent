@@ -110,6 +110,12 @@ export interface FetcherRequest {
    * playbook, so a wall on it closes no rung for the host. Pacing and pauses still apply.
    */
   readonly optional?: true;
+  /**
+   * The least time, in milliseconds, for which a 429 to this request closes its host, whatever wait
+   * it states (S§5.1 Pacing). The sweep sets it: a 429 that states 0 s or 2 s had the same check ask
+   * the shop again at once (P2-S4). A search leaves it out and asks again when the shop said.
+   */
+  readonly rateLimitPauseMs?: number;
   readonly url: string;
   readonly rung: HttpRung;
   /** The playbook's page kind: `api` for a platform endpoint, `product` or `search` for a page. */
@@ -308,6 +314,7 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
     request: PageRequest,
     budget: RequestBudget | undefined,
     wireBudget: RequestBudget | undefined,
+    rateLimitPauseMs: number | undefined,
     jars: CookieJars = deps.jars,
   ): Promise<Paced> {
     const { rung } = request;
@@ -356,7 +363,8 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
       }
       if (exhausted) result = { outcome: refusal(rung, 'budget'), response: null };
       if (result.outcome.kind === 'rate_limited') {
-        slot.pause(result.outcome.retryAfterMs ?? RATE_LIMITED_DEFAULT_PAUSE_MS);
+        const stated = result.outcome.retryAfterMs ?? RATE_LIMITED_DEFAULT_PAUSE_MS;
+        slot.pause(Math.max(stated, rateLimitPauseMs ?? 0));
       }
       return { result, reached, closedUntil: null };
     } finally {
@@ -369,7 +377,7 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
     request: FetcherRequest,
     door: GlobalCatalogSnapshot | undefined,
   ): Promise<FetcherResult> {
-    const { rung, deadline, signal, budget, wireBudget } = request;
+    const { rung, deadline, signal, budget, wireBudget, rateLimitPauseMs } = request;
     if (rung !== 'api' && rung !== 'http')
       throw new RangeError(`not an HTTP rung: ${String(rung)}`);
     const pageKind = PageKind.parse(request.pageKind);
@@ -428,7 +436,7 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
         signal,
       });
       const { answer, cached } = await robotsCache.answer(robotsUrl, async () => {
-        return (await paced(host, robotsRequest, budget, wireBudget)).result;
+        return (await paced(host, robotsRequest, budget, wireBudget, rateLimitPauseMs)).result;
       });
       robots = {
         mode,
@@ -461,7 +469,14 @@ export function createFetcher(deps: FetcherDeps): Fetcher {
     // 3-5. Pacing, budget, fetchPage. A request's own session starts as a read-only copy of the
     // host's shared cookies.
     request.session?.seedFrom(deps.jars);
-    const result = await paced(host, pageRequest, budget, wireBudget, request.session);
+    const result = await paced(
+      host,
+      pageRequest,
+      budget,
+      wireBudget,
+      rateLimitPauseMs,
+      request.session,
+    );
 
     // 6. The playbook. An optional request (currency steering) writes nothing to it: a wall on
     // it must not close the rung for the host's other reads (pacing and pauses still apply).
@@ -547,6 +562,8 @@ export interface ReadBinding {
   readonly deadline: number;
   readonly signal: AbortSignal;
   readonly budget?: RequestBudget;
+  /** The least time a 429 to one of its requests closes the host (`FetcherRequest`). */
+  readonly rateLimitPauseMs?: number;
 }
 
 /**
@@ -569,5 +586,8 @@ export function bindReaderGet(
       ...(request.session !== undefined ? { session: request.session } : {}),
       ...(request.optional ? { optional: true as const } : {}),
       ...(binding.budget !== undefined ? { budget: binding.budget } : {}),
+      ...(binding.rateLimitPauseMs !== undefined
+        ? { rateLimitPauseMs: binding.rateLimitPauseMs }
+        : {}),
     });
 }

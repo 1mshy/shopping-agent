@@ -231,6 +231,78 @@ describe('pacing through the fetcher', () => {
     expect(s.net.exchanges[2]?.at).toBe(T0 + 30_000 + RATE_LIMITED_DEFAULT_PAUSE_MS);
   });
 
+  // P2-S4: the sweep's requests. A stated wait of 0 s or of seconds had one check ask twice.
+  it.each([
+    ['0', MIN],
+    ['2', MIN],
+    ['59', MIN],
+    ['61', 61_000],
+    ['7200', HOUR],
+    [undefined, MIN],
+  ])(
+    'with a least pause of a minute, a 429 that states %s s closes the host for it, an hour at most',
+    async (stated, pause) => {
+      const s = setup({
+        replies: {
+          'https://shop.test/a': {
+            status: 429,
+            ...(stated === undefined ? {} : { headers: [['retry-after', stated]] }),
+          },
+          'https://shop.test/b': ok(),
+        },
+      });
+      // Bound as a check binds its reads.
+      const get = async (url: string) => {
+        const pending = bindReaderGet(s.fetcher, {
+          pageKind: 'product',
+          deadline: T0 + 45_000,
+          signal: new AbortController().signal,
+          rateLimitPauseMs: MIN,
+        })({ url, rung: 'http' });
+        await s.clock.runAll();
+        return pending;
+      };
+      expect((await get('https://shop.test/a')).outcome).toEqual({
+        kind: 'rate_limited',
+        rung: 'http',
+        retryAfterMs: stated === undefined ? null : Number(stated) * 1_000,
+      });
+      expect(s.pacing.rows.get('shop.test')).toBe(T0 + pause);
+      // The next request cannot wait so long: refused, saying when the host opens.
+      expect(await get('https://shop.test/b')).toMatchObject({
+        outcome: { reason: 'host_limit' },
+        closedUntil: T0 + pause,
+      });
+      expect(s.net.exchanges).toHaveLength(1);
+      expect(s.playbook.entries.size).toBe(0);
+    },
+  );
+
+  it('with a least pause, robots.txt’s own 429 closes the host for it too', async () => {
+    const s = setup({
+      mode: 'report',
+      replies: {
+        'https://shop.test/robots.txt': { status: 429, headers: [['retry-after', '2']] },
+        'https://shop.test/a': ok(),
+      },
+    });
+    await s.get('https://shop.test/a', { deadline: T0 + 45_000, rateLimitPauseMs: MIN });
+    expect(s.net.exchanges).toHaveLength(1);
+    expect(s.pacing.rows.get('shop.test')).toBe(T0 + MIN);
+  });
+
+  it('without one, a 429 closes the host as long as it says, however short', async () => {
+    const s = setup({
+      replies: {
+        'https://shop.test/a': { status: 429, headers: [['retry-after', '5']] },
+        'https://shop.test/b': ok(),
+      },
+    });
+    await s.get('https://shop.test/a');
+    await s.get('https://shop.test/b');
+    expect(s.net.exchanges.map((e) => e.at - T0)).toEqual([0, 5_000]);
+  });
+
   it('after a restart on the same database, the first request waits for the stored next start', async () => {
     const temp = tempDatabase();
     temps.push(temp);

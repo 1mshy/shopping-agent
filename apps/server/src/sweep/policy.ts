@@ -73,6 +73,12 @@ export const HISTORY_MAX_READS = 500;
 
 /** One listing's check: the read and all its requests end by then. */
 export const CHECK_DEADLINE_MS = 45_000;
+/**
+ * The least time a store's 429 closes its host to the sweep (S§5.1 Pacing). Longer than
+ * CHECK_DEADLINE_MS, so a check asks the host nothing more after one, however short the wait it
+ * states (P2-S4).
+ */
+export const RATE_LIMIT_PAUSE_MS = MINUTE;
 /** Requests one check may make (a Shopify read takes up to three, the page one more). */
 export const CHECK_REQUEST_BUDGET = 8;
 /**

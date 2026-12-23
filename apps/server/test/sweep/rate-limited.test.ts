@@ -188,6 +188,9 @@ describe('a shop that answers 429', () => {
   it.each([
     ['none', undefined],
     ['garbage', 'soon'],
+    // The page was asked at once, or after the 5 s, by the same check (P2-S4): two requests a check.
+    ['0 seconds', '0'],
+    ['5 seconds', '5'],
     ['10 minutes', '600'],
   ])(
     'all day (Retry-After: %s), is asked on the failed-read schedule, not at each opening',
@@ -271,7 +274,8 @@ describe('a shop that answers 429', () => {
     await runSweep(deps, { concurrency: 1 });
     shop = { status: 429, retryAfter: '2', page: 404 };
     clock.advance(30 * MIN);
-    await runSweep(deps, { concurrency: 1 });
+    // A check's 429 closes the host for a minute at least (S§5.1), longer than its own deadline.
+    await runSweep({ ...deps, checkDeadlineMs: 2 * MIN }, { concurrency: 1 });
     expect(asked.slice(-2).map((r) => [r.path, r.status])).toEqual([
       ['/products/a.js', 429],
       ['/products/a', 404],
