@@ -17,6 +17,7 @@ import type { z } from 'zod';
 import { iso } from '../../scheduler/time.ts';
 import { WatchError } from '../../watches/service.ts';
 import { amountStated } from '../amount.ts';
+import type { Shown } from '../pins.ts';
 import type { ChatScope, ChatServices } from '../scope.ts';
 
 /** The most a tool result holds, in UTF-8 bytes; whole rows are left out to fit. */
@@ -91,7 +92,12 @@ export interface ChatToolSpec<S extends z.ZodObject> {
   readonly description: string;
   readonly schema: S;
   readonly sequential?: boolean;
-  execute(args: z.infer<S>, context: ToolContext): object | Promise<object>;
+  /** `show` notes which stored rows the result holds: those left in it, not those cut to fit. */
+  execute(
+    args: z.infer<S>,
+    context: ToolContext,
+    show: (rows: Partial<Shown>) => void,
+  ): object | Promise<object>;
 }
 
 /** The refusal an error stands for, or null when it is no refusal. */
@@ -126,7 +132,13 @@ export function chatTool<S extends z.ZodObject>(deps: ToolDeps, spec: ChatToolSp
             'Nothing was done. Do not call another tool.',
           );
         }
-        return JSON.stringify(await spec.execute(args, { ...context, signal }));
+        let shown: Shown = { rows: [], watched: [], headlines: [] };
+        const result = await spec.execute(args, { ...context, signal }, (rows) => {
+          shown = { ...shown, ...rows };
+        });
+        const content = JSON.stringify(result);
+        scope.shown.push({ ...shown, content });
+        return content;
       } catch (error) {
         const known = refusalOf(error);
         if (known !== null) return refused(known);

@@ -19,25 +19,26 @@ export function getListing(deps: ToolDeps) {
     description:
       'Shows what is stored about one listing found by a search or followed by a watch: store, title, condition, trust, and the last prices read with their times. It does not read the page again.',
     schema,
-    execute({ listing_id: id }) {
+    execute({ listing_id: id }, _context, show) {
       const own = services.stored.listing(scope.profileId, id);
       if (own === null) throw noSuchListing();
       const { listing, found, watchIds } = own;
-      const watches = watchIds.slice(0, WATCHES_SHOWN).flatMap((watchId) => {
-        const l = services.watches
-          .get(scope.profileId, watchId)
-          .listings.find((x) => x.listingId === id);
-        if (l === undefined) return [];
-        return [
-          {
-            watch_id: watchId,
-            role: l.role,
-            price: shownPrice(l.price?.effective ?? null),
-            price_read_at: l.price?.observedAt ?? null,
-            price_freshness: l.freshness,
-            availability: l.availability,
-          },
-        ];
+      const followed = watchIds.slice(0, WATCHES_SHOWN).flatMap((watchId) => {
+        const { listings } = services.watches.get(scope.profileId, watchId);
+        const l = listings.find((x) => x.listingId === id);
+        return l === undefined ? [] : [{ watchId, l }];
+      });
+      const watches = followed.map(({ watchId, l }) => ({
+        watch_id: watchId,
+        role: l.role,
+        price: shownPrice(l.price?.effective ?? null),
+        price_read_at: l.price?.observedAt ?? null,
+        price_freshness: l.freshness,
+        availability: l.availability,
+      }));
+      show({
+        rows: found === null ? [] : [found],
+        watched: followed.map(({ l }) => ({ listingId: id, price: l.price })),
       });
       return {
         listing_id: id,
