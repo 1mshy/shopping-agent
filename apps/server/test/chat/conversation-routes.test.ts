@@ -223,7 +223,7 @@ describe('the routes', () => {
     for (const where of [id, other]) {
       const res = await t.request('POST', `/${where}/messages`, { text: 'second' });
       expect(res.status).toBe(409);
-      expect(await res.json()).toMatchObject({ error: { code: 'busy' } });
+      expect(await res.json()).toMatchObject({ error: { code: 'answering', conversationId: id } });
     }
     expect(t.texts(id)).toEqual(['first']);
     expect(t.texts(other)).toEqual([]);
