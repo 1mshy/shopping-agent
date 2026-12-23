@@ -50,6 +50,8 @@ const OWNERSHIP: Record<string, 'user' | 'catalogue' | 'operational' | 'root' | 
   product: 'catalogue',
   listing: 'catalogue',
   price_observation: 'catalogue',
+  // Migration 0016: the titles its reads stated, once per listing.
+  listing_title: 'catalogue',
   match_verdict: 'catalogue',
   fx_rate: 'catalogue',
   deal_feed_item: 'catalogue',
@@ -383,6 +385,7 @@ const NAMED_CHECKS = [
   'price_observation_landed',
   'price_observation_not_a_failed_read',
   'price_observation_shipping_amount',
+  'price_observation_stated',
   'price_observation_sticker_has_candidates',
   'price_observation_unit_pair',
   'price_observation_unknown_currency_has_no_amount',
@@ -412,33 +415,50 @@ const NAMED_CHECKS = [
 
 const TRIGGERS = [
   'chat_conversation_fixed',
+  'chat_conversation_id_in_range',
   'chat_conversation_kept',
   'chat_conversation_no_replace',
   'chat_message_append_only',
+  'chat_message_id_in_range',
   'chat_message_in_sequence',
   'chat_message_kept',
   'chat_message_no_replace',
   'chat_proposal_fixed',
+  'chat_proposal_id_in_range',
   'chat_proposal_kept',
   'chat_proposal_no_replace',
   'chat_proposal_starts_pending',
   'chat_proposal_transition',
+  'delivery_id_in_range',
+  'delivery_id_not_minus_one',
   'delivery_identity_fixed',
   'delivery_kept',
   'delivery_no_replace',
   'event_append_only',
+  'event_id_not_minus_one',
   'event_no_replace',
+  'listing_title_append_only',
+  'listing_title_id_in_range',
+  'listing_title_kept',
+  'listing_title_no_replace',
   'llm_endpoint_complete',
   'notification_event_append_only',
+  'notification_event_id_in_range',
+  'notification_event_id_not_minus_one',
   'notification_event_kept',
   'notification_event_no_replace',
   'price_observation_append_only',
+  'price_observation_id_in_range',
+  'price_observation_id_not_minus_one',
   'price_observation_kept_forever',
   'price_observation_no_replace',
+  'price_observation_title_of_listing',
   'restock_coverage_append_only',
+  'restock_coverage_id_not_minus_one',
   'restock_coverage_kept',
   'restock_coverage_no_replace',
   'search_event_append_only',
+  'search_event_id_not_minus_one',
   'search_event_in_sequence',
   'search_event_kept',
   'search_event_no_replace',
@@ -458,8 +478,9 @@ const TRIGGERS = [
 // and 4 on search_engine_bucket. 0011 adds one, on run.detail_json; 0012 one, on
 // price_observation.origin; 0013 one, on llm_endpoint.record_meta_json; 0014 one, on
 // watch_listing.tracked_since. 0015 adds 21 (4 named): 2 on chat_conversation, 8 on chat_message,
-// 10 on chat_proposal and one on search_run.origin.
-const CHECK_COUNT = 270;
+// 10 on chat_proposal and one on search_run.origin. 0016 adds 4 (one named): 2 on listing_title, 2 on
+// price_observation's new columns.
+const CHECK_COUNT = 274;
 
 describe('what only the SQL holds', () => {
   let db: Database;
@@ -600,7 +621,8 @@ describe('what only the SQL holds', () => {
       // 0011: who is recording a harness run, and why one a dead process left was closed.
       run: ['detail_json'],
       // 0012: who made an observation (null: the sweep; `search`: a search run, S§5.6).
-      price_observation: ['origin'],
+      // 0016: what the read stated.
+      price_observation: ['origin', 'stated_condition', 'stated_title_id'],
     };
     for (const [table, columns] of Object.entries(added)) {
       const all = columnsOf(db, table);
