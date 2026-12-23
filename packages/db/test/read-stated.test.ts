@@ -228,7 +228,9 @@ describe('what a read stated', () => {
       db,
       'EXPLAIN QUERY PLAN SELECT id FROM price_observation WHERE stated_title_id = 1',
     );
-    expect(plan.map((p) => p.detail).join()).toContain('price_observation_stated_title_idx');
+    expect(plan.map((p) => p.detail).join()).toMatch(
+      /^SEARCH .* price_observation_stated_title_idx \(stated_title_id=\?\)$/,
+    );
   });
 });
 
