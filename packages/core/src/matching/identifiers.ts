@@ -11,6 +11,7 @@ import {
   sameMpn,
 } from './codes.ts';
 import { normaliseGtin } from './gtin.ts';
+import type { Reading } from './types.ts';
 
 /** Strip trademark signs before NFKC would turn them into letters ("™" becomes "TM"). */
 const brandText = (raw: string): string => raw.replace(/[®™©℠]/gu, '').normalize('NFKC');
@@ -21,24 +22,52 @@ export function normaliseBrand(raw: string | null | undefined): string {
 }
 
 /** Known names used in brand fields, independent of the product's title or part number. */
-function brandKey(raw: string): string {
+function fullName(raw: string): string {
   const key = normaliseBrand(raw);
   if (key === 'bambulabs') return 'bambulab';
   if (key === 'keurigk') return 'keurig';
   return key;
 }
 
-/** Compare complete names, allowing store tags such as "Laifen - US" and "beta-anker-de". */
-export function brandFieldMatches(askedBrand: string, listingBrand: string | null): boolean {
+/**
+ * A brand's own short names, by compact form. Only names read on real listings are here ("WD" and
+ * "WD_BLACK" for Western Digital: gold dev rows and live titles, P2-M1).
+ */
+const SHORT_NAMES: ReadonlyMap<string, string> = new Map([
+  ['wd', 'westerndigital'],
+  ['wdblack', 'westerndigital'],
+]);
+
+function brandKey(raw: string): string {
+  const key = fullName(raw);
+  return SHORT_NAMES.get(key) ?? key;
+}
+
+/** Every compact form a brand is known under: its full name and its short ones. */
+export function brandForms(raw: string): readonly string[] {
+  const key = brandKey(raw);
+  return [key, ...[...SHORT_NAMES].filter(([, full]) => full === key).map(([short]) => short)];
+}
+
+/**
+ * Compare complete names, allowing store tags such as "Laifen - US" and "beta-anker-de". Only the
+ * lenient reading takes a short name for the full one.
+ */
+export function brandFieldMatches(
+  askedBrand: string,
+  listingBrand: string | null,
+  reading: Reading = 'strict',
+): boolean {
   if (listingBrand === null) return false;
-  const asked = brandKey(askedBrand);
+  const nameOf = reading === 'lenient' ? brandKey : fullName;
+  const asked = nameOf(askedBrand);
   if (asked === '') return false;
-  if (asked === brandKey(listingBrand)) return true;
+  if (asked === nameOf(listingBrand)) return true;
   const undecorated = brandText(listingBrand)
     .trim()
     .replace(/^beta[\s_-]+/iu, '')
     .replace(/[\s_-]+(?:us|usa|ca|de|uk|canada|germany)$/iu, '');
-  return asked === brandKey(undecorated);
+  return asked === nameOf(undecorated);
 }
 
 export interface Tier1Input {

@@ -56,16 +56,23 @@ describe('a price says what the newest search’s row says of its listing (H1)',
     await searched({ a: { sticker: 90_000 } });
     const l = idOf('a');
     const before = priceIn(await replied(`The Widget Pro costs {price:${l}}.`, l));
-    expect(before).toMatchObject({ price: CAD(90_000), titleCondition: null, relation: 'exact' });
+    const judged = { searchId: 1, relation: 'exact', apart: null, sameRead: true };
+    expect(before).toMatchObject({
+      read: { price: CAD(90_000) },
+      judged: { ...judged, titleCondition: null },
+    });
     await searched({ a: { sticker: 20_000, title } });
     const now = {
       ...{ kind: 'price', listingId: l, title: 'Widget Pro', host: 'a.example.ca' },
-      ...{ condition: 'new', titleCondition, relation: 'exact', availability: 'in' },
-      ...{ apart: null, gone: false, price: CAD(20_000) },
-      readAt: expect.stringMatching(/Z$/),
+      ...{ kept: true, now: { gone: false } },
+      read: {
+        ...{ price: CAD(20_000), availability: 'in', condition: 'new' },
+        readAt: expect.stringMatching(/Z$/),
+      },
+      judged: { ...judged, searchId: 2, titleCondition },
     };
-    // The reply stored before, and a new one.
-    expect(priceIn(await again())).toEqual(now);
+    // The reply stored before keeps what it was written from; a new one has what is so now.
+    expect(priceIn(await again())).toEqual(before);
     expect(priceIn(await replied(`The Widget Pro costs {price:${l}}.`, l))).toEqual(now);
   });
 
@@ -81,7 +88,9 @@ describe('a price says what the newest search’s row says of its listing (H1)',
     await searched(pages);
     const ids = Object.keys(pages).map(idOf);
     const segments = await replied(ids.map((l) => `{price:${l}}`).join(' '), ...ids);
-    const shown = segments.flatMap((s) => (s.kind === 'price' ? [[s.relation, s.apart]] : []));
+    const shown = segments.flatMap((s) =>
+      s.kind === 'price' ? [[s.judged?.relation, s.judged?.apart]] : [],
+    );
     expect(shown).toEqual([
       ['exact', null],
       ['other_model', null],
@@ -97,9 +106,9 @@ describe('a price says what the newest search’s row says of its listing (H1)',
     await searched({ a: { sticker: 90_000 }, out: { sticker: 80_000, availability: 'out' } });
     const [a, out] = [idOf('a'), idOf('out')];
     expect(await replied(`{price:${out}} {price:${a}}`, a, out)).toMatchObject([
-      { availability: 'out', relation: 'exact', apart: null },
+      { read: { availability: 'out' }, judged: { relation: 'exact', apart: null } },
       { kind: 'text' },
-      { availability: 'in' },
+      { read: { availability: 'in' } },
     ]);
   });
 
@@ -112,41 +121,36 @@ describe('a price says what the newest search’s row says of its listing (H1)',
     expect(await replied(`{price:${l}}`, l)).toEqual([
       {
         ...{ kind: 'price', listingId: l, title, host: 'w.example.ca' },
-        ...{ condition: 'unknown', titleCondition: 'refurbished' },
-        ...{ relation: null, availability: null, apart: null, gone: false },
-        ...{ price: null, readAt: null },
+        ...{ kept: true, read: null, judged: null, now: { gone: false } },
       },
     ]);
   });
 
-  it('H1-e: a title no search had read yet gives its class once it is stored', async () => {
+  it('H1-e: a title no search had read yet is the listing’s, and no class is that search’s', async () => {
     await searched({ a: { sticker: 90_000, title: '' } });
     const l = idOf('a');
     const title = 'Widget Pro (Refurbished)';
     t.db.orm.update(schema.listing).set({ title }).where(eq(schema.listing.id, l)).run();
     expect(await replied(`{price:${l}}`, l)).toMatchObject([
-      { title, titleCondition: 'refurbished', relation: 'other_model' },
+      { title, judged: { titleCondition: null, relation: 'other_model' } },
     ]);
   });
 
-  it('is of that search: what it looked for, and also where a watch has read since', async () => {
+  it('says of which search it is, also where a watch has read since', async () => {
     await searched({ a: { sticker: 90_000 } });
     const l = idOf('a');
     await searched({ a: { sticker: 90_000 } }, 'Widget Max');
-    expect(await replied(`{price:${l}}`, l)).toMatchObject([{ relation: 'other_model' }]);
+    expect(await replied(`{price:${l}}`, l)).toMatchObject([
+      { judged: { searchId: 2, relation: 'other_model', sameRead: true } },
+    ]);
     t.watches.create(A, { input: urlOf('a') });
     await t.watches.runLookup(1);
-    const get = t.watches.get.bind(t.watches);
-    const observedAt = new Date(t.world.clock.ms).toISOString();
-    vi.spyOn(t.watches, 'get').mockImplementation((profileId, watchId) => {
-      const detail = get(profileId, watchId);
-      const read = { effective: CAD(80_000), sticker: null, observedAt, observationId: 1 };
-      const patch = { price: read, availability: 'out' };
-      const listings = detail.listings.map((x) => ({ ...x, ...patch }) as typeof x);
-      return { ...detail, listings };
-    });
-    expect(await again()).toMatchObject([
-      { price: CAD(80_000), readAt: observedAt, relation: 'other_model', availability: 'in' },
+    t.swept(l, { effective: 80_000, availability: 'out' });
+    expect(await replied(`{price:${l}}`, l)).toMatchObject([
+      {
+        read: { price: CAD(80_000), availability: 'out', condition: null },
+        judged: { searchId: 2, relation: 'other_model', sameRead: false },
+      },
     ]);
   });
 
@@ -155,13 +159,18 @@ describe('a price says what the newest search’s row says of its listing (H1)',
     const l = idOf('a');
     await searched({ a: { sticker: 20_000, title: 'Widget Pro for parts' } }, 'Widget Max');
     const offer = {
-      ...{ listingId: l, title: 'Widget Pro', host: 'a.example.ca', price: CAD(90_000) },
-      ...{ condition: 'new', titleCondition: null, relation: 'exact', availability: 'unknown' },
-      ...{ apart: null, gone: false, readAt: expect.stringMatching(/Z$/) },
+      ...{ listingId: l, title: 'Widget Pro', host: 'a.example.ca' },
+      ...{ kept: true, now: { gone: false } },
+      read: {
+        ...{ price: CAD(90_000), availability: 'unknown', condition: 'new' },
+        readAt: expect.stringMatching(/Z$/),
+      },
+      judged: {
+        ...{ searchId: first, relation: 'exact', apart: null },
+        ...{ titleCondition: null, sameRead: true },
+      },
     };
-    t.store.appendUser(A, id, 'and?');
-    const refs = { searchRunIds: [], proposalIds: [] };
-    t.store.appendAssistant(A, id, { text: `{headline:${first}}`, runId: null, refs });
+    t.answered(id, `{headline:${first}}`);
     expect(await again()).toEqual([
       { kind: 'headline', searchId: first, offer, noneBecause: null },
     ]);
@@ -189,6 +198,10 @@ describe('a stored ranked result that cannot be read whole', () => {
         'a row that is none',
         ({ result }) => ({ kind: 'ranked', result: { ...result, apart: [null] } }),
       ],
+      [
+        'an object that is no row',
+        ({ result }) => ({ kind: 'ranked', result: { ...result, apart: [{ listingId: 1 }] } }),
+      ],
     ];
 
   it.each(broken)('%s: it is passed over, and the others still answer', async (_, breaks) => {
@@ -204,14 +217,12 @@ describe('a stored ranked result that cannot be read whole', () => {
       .run();
     const segments = await replied(`{price:${l}} {listing:${l}}`, l);
     expect(segments).toMatchObject([
-      { kind: 'price', price: CAD(90_000), relation: 'exact' },
+      { kind: 'price', read: { price: CAD(90_000) }, judged: { relation: 'exact' } },
       { kind: 'text' },
       { kind: 'listing', title: 'Widget Pro' },
     ]);
     // Its own headline is no result, not an error of the whole conversation.
-    t.store.appendUser(A, id, 'and?');
-    const refs = { searchRunIds: [], proposalIds: [] };
-    t.store.appendAssistant(A, id, { text: `{headline:${newest}}`, runId: null, refs });
+    t.answered(id, `{headline:${newest}}`);
     expect(await again()).toEqual([
       { kind: 'headline', searchId: newest, offer: null, noneBecause: 'no_result' },
     ]);

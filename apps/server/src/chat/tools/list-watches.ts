@@ -1,6 +1,6 @@
 // `list_watches`: the profile's watches that are not deleted, newest first as the UI lists them,
 // each with the first listing it tracks. No price is compared to choose that listing.
-import type { WatchView } from '@agentic-dasher/shared';
+import type { WatchListingView, WatchView } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import {
   asOf,
@@ -17,10 +17,10 @@ export const WATCHES_SHOWN = 25;
 export function listWatches(deps: ToolDeps) {
   const { services, scope } = deps;
 
-  function withListing(w: WatchView) {
-    const first = services.watches
-      .get(scope.profileId, w.id)
-      .listings.find((l) => l.role === 'tracked');
+  const firstOf = (w: WatchView) =>
+    services.watches.get(scope.profileId, w.id).listings.find((l) => l.role === 'tracked');
+
+  function withListing(w: WatchView, first: WatchListingView | undefined) {
     return {
       ...shownWatch(w),
       first_tracked_listing:
@@ -46,13 +46,14 @@ export function listWatches(deps: ToolDeps) {
     description:
       'Lists the person’s price watches, newest first: status, target price, alert rules, and the first listing each one tracks with its last price. Prices are integers in minor units of the currency beside them.',
     schema: z.strictObject({}),
-    execute() {
+    execute(_args, _context, show) {
       const all = services.watches.list(scope.profileId);
-      return fitted([all.slice(0, WATCHES_SHOWN).map(withListing)], ([watches = []]) => ({
-        as_of: asOf(scope),
-        watches,
-        left_out: all.length - watches.length,
-      }));
+      const newest = all.slice(0, WATCHES_SHOWN);
+      const firsts = newest.map(firstOf);
+      return fitted([newest.map((w, i) => withListing(w, firsts[i]))], ([watches = []]) => {
+        show({ watched: firsts.slice(0, watches.length).flatMap((l) => l ?? []) });
+        return { as_of: asOf(scope), watches, left_out: all.length - watches.length };
+      });
     },
   });
 }

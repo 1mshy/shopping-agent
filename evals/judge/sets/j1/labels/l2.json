@@ -1,0 +1,1416 @@
+{
+  "labellerId": "l2",
+  "model": "claude-opus-5-6",
+  "labels": [
+    {
+      "sheetId": "p018",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "860 EVO 1TB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p229",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "UV500 960GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p224",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Gold, target is WD Black"
+    },
+    {
+      "sheetId": "p177",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Purple, target is WD Red"
+    },
+    {
+      "sheetId": "p089",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "RTX 4060 Ti, target is RTX 4060"
+    },
+    {
+      "sheetId": "p149",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "target drill plus a second drill GSR 18V-60 C"
+    },
+    {
+      "sheetId": "p014",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Purple, target is WD Blue"
+    },
+    {
+      "sheetId": "p101",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "StormBox 2, target is the first StormBox"
+    },
+    {
+      "sheetId": "p110",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "title names OtterBox and iPhone 15; any OtterBox case counts"
+    },
+    {
+      "sheetId": "p033",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "JBL Boombox with no generation number"
+    },
+    {
+      "sheetId": "p183",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "WD Black 6TB internal drive"
+    },
+    {
+      "sheetId": "p046",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "DCD793D1 plus a DCD801QQ2 kit"
+    },
+    {
+      "sheetId": "p012",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number WDS200T4B0E is the 2TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p023",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "P1S Combo named, same GTIN"
+    },
+    {
+      "sheetId": "p151",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "K380 plus M350 mouse"
+    },
+    {
+      "sheetId": "p100",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number WDS200T3X0E is the 2TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p075",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SN850X 2TB, no heatsink mentioned"
+    },
+    {
+      "sheetId": "p022",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "SA510 500GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p040",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "DCD793D1 plus a DCD777C2 kit"
+    },
+    {
+      "sheetId": "p025",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Amazfit Bip with no generation number"
+    },
+    {
+      "sheetId": "p079",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Tribit StormBox with no generation number"
+    },
+    {
+      "sheetId": "p084",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Red SA500 2TB 2.5-inch"
+    },
+    {
+      "sheetId": "p060",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "BES870XL named as the espresso machine itself; extra SP number does not name a part"
+    },
+    {
+      "sheetId": "p068",
+      "relation": "accessory_or_part",
+      "decidable": "yes",
+      "note": "trigger switch for the DCD771C2"
+    },
+    {
+      "sheetId": "p028",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "part number CT2000T700SSD3 is the 2TB without heatsink; capacity only in the number"
+    },
+    {
+      "sheetId": "p082",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "SN850X 2TB; WDBB9G0020BNC is the retail packaging code of the no-heatsink drive"
+    },
+    {
+      "sheetId": "p184",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Marshall Willen with no generation number"
+    },
+    {
+      "sheetId": "p218",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "WD Blue 2TB internal drive"
+    },
+    {
+      "sheetId": "p142",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "case by Caseology, target is Spigen"
+    },
+    {
+      "sheetId": "p059",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Google Pixel Watch 41mm with no generation number"
+    },
+    {
+      "sheetId": "p009",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Pixel Watch 3, target is the first"
+    },
+    {
+      "sheetId": "p124",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "title names ESR and iPad Air; any ESR case counts"
+    },
+    {
+      "sheetId": "p058",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "MX Master 3S black, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p050",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by PNY, target is Gigabyte"
+    },
+    {
+      "sheetId": "p094",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number WDS200T3B0E is the 2TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p197",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "XM5 plus XM6 headphones"
+    },
+    {
+      "sheetId": "p112",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by XFX, target is Sapphire"
+    },
+    {
+      "sheetId": "p162",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Purple, target is WD Blue"
+    },
+    {
+      "sheetId": "p013",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number WDS400T4B0E is the 4TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p231",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "Apple's own FineWoven case, brand Apple; target is OtterBox"
+    },
+    {
+      "sheetId": "p030",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Centauri Carbon 2, no Combo named, same GTIN"
+    },
+    {
+      "sheetId": "p088",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by PNY, target is ASUS"
+    },
+    {
+      "sheetId": "p202",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Bip 3, target is the first Bip"
+    },
+    {
+      "sheetId": "p133",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Gold, target is WD Purple"
+    },
+    {
+      "sheetId": "p044",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number LNM790X004T is the 4TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p117",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Space One in Nachtschwarz, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p052",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Prime 20K 220W, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p078",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "SN850X 2TB; WDBB9G0020BNC is the retail packaging code of the no-heatsink drive"
+    },
+    {
+      "sheetId": "p043",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "CPT-122 toaster plus a hand blender"
+    },
+    {
+      "sheetId": "p163",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Red, target is WD Blue"
+    },
+    {
+      "sheetId": "p120",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "GSR 18V-65 without battery or charger in a carton, same GTIN"
+    },
+    {
+      "sheetId": "p106",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Red, target is WD Purple"
+    },
+    {
+      "sheetId": "p201",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "SU650 240GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p092",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number WDS500G3B0E is the 500GB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p159",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Saturn 4 Ultra 16K, same GTIN, no extras named"
+    },
+    {
+      "sheetId": "p010",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number WDS500G4B0E is the 500GB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p175",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Samsung Galaxy Watch with no generation number"
+    },
+    {
+      "sheetId": "p099",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Move 2, target is the first Move"
+    },
+    {
+      "sheetId": "p189",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "same MPN and GTIN; colour is not stated, only the numbers settle it"
+    },
+    {
+      "sheetId": "p038",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "part number WDS100T4B0E is the 1TB; capacity only in the number"
+    },
+    {
+      "sheetId": "p051",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number LNM790X001T is the 1TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p169",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number CT4000T700SSD3 is the 4TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p057",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SA510 500GB 2.5-inch"
+    },
+    {
+      "sheetId": "p105",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "part number CT2000T705SSD3 is the 2TB without heatsink; capacity only in the number"
+    },
+    {
+      "sheetId": "p047",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "CPT-122 toaster plus a coffee maker"
+    },
+    {
+      "sheetId": "p186",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "DCD793D1 plus a DCK252QQ1D1 kit"
+    },
+    {
+      "sheetId": "p176",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Black, target is WD Red"
+    },
+    {
+      "sheetId": "p032",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "Sonicare 4100 plus a water flosser"
+    },
+    {
+      "sheetId": "p122",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "UD25 512GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p021",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "DCF850B plus a DCK268P2 kit"
+    },
+    {
+      "sheetId": "p072",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SN850X 2TB, no heatsink mentioned"
+    },
+    {
+      "sheetId": "p204",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by ZOTAC, target is MSI"
+    },
+    {
+      "sheetId": "p193",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "UV500 240GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p031",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "Sonicare 4100 plus a DiamondClean Smart 9400"
+    },
+    {
+      "sheetId": "p026",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "title names ASUS and RTX 4060"
+    },
+    {
+      "sheetId": "p017",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Red, target is WD Blue"
+    },
+    {
+      "sheetId": "p061",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Duo V5 7-in-1 6QT, refurbished unit with its own codes"
+    },
+    {
+      "sheetId": "p147",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Red SA500 1TB 2.5-inch"
+    },
+    {
+      "sheetId": "p148",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Laifen Swift in Matte Black, same GTIN"
+    },
+    {
+      "sheetId": "p008",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "Red SA500 1TB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p213",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "OneBlade 360 plus a OneBlade First Shave"
+    },
+    {
+      "sheetId": "p049",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "MX500 500GB 2.5-inch"
+    },
+    {
+      "sheetId": "p215",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "offers both, selected version is the printer without AMS lite"
+    },
+    {
+      "sheetId": "p235",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "selected version is the Combo with 4 colours, no filament"
+    },
+    {
+      "sheetId": "p039",
+      "relation": "accessory_or_part",
+      "decidable": "yes",
+      "note": "drip tray for the BES870XL"
+    },
+    {
+      "sheetId": "p157",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "SU650 480GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p154",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "MX500 1TB 2.5-inch"
+    },
+    {
+      "sheetId": "p128",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Red SA500 500GB 2.5-inch"
+    },
+    {
+      "sheetId": "p228",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "case by Spigen, target is OtterBox"
+    },
+    {
+      "sheetId": "p139",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Ulefone Armor with no generation number"
+    },
+    {
+      "sheetId": "p076",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number WDS200T2XHE is the heatsink version; not stated in words"
+    },
+    {
+      "sheetId": "p226",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "silicone case with brand Apple, target is OtterBox"
+    },
+    {
+      "sheetId": "p206",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "part number WDS100T3B0E is the 1TB; capacity only in the number"
+    },
+    {
+      "sheetId": "p227",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "case by ZUGU, target is ESR"
+    },
+    {
+      "sheetId": "p115",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Red, target is WD Gold"
+    },
+    {
+      "sheetId": "p130",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "SN850X 2TB plus an SN770 1TB"
+    },
+    {
+      "sheetId": "p053",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Space 2 in Jet Black, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p223",
+      "relation": "accessory_or_part",
+      "decidable": "yes",
+      "note": "pinion gear for the KSM150PS"
+    },
+    {
+      "sheetId": "p087",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by Gigabyte, target is ASUS"
+    },
+    {
+      "sheetId": "p055",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Kobra X Combo 7 colours, no filament, same GTIN"
+    },
+    {
+      "sheetId": "p137",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Blue, target is WD Red"
+    },
+    {
+      "sheetId": "p080",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "case by OtterBox, target is Spigen"
+    },
+    {
+      "sheetId": "p136",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "part number CT1000T500SSD8 is the 1TB without heatsink; capacity only in the number"
+    },
+    {
+      "sheetId": "p077",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "case by Bellroy, target is Spigen"
+    },
+    {
+      "sheetId": "p070",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "Red SA500 2TB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p123",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Armor 2, target is the first Armor"
+    },
+    {
+      "sheetId": "p200",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Bip 6, target is the first Bip"
+    },
+    {
+      "sheetId": "p111",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Blue, target is WD Purple"
+    },
+    {
+      "sheetId": "p067",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "AirPods Pro 2 with USB-C MagSafe case, same MPN, refurbished"
+    },
+    {
+      "sheetId": "p108",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by PowerColor, target is Sapphire"
+    },
+    {
+      "sheetId": "p001",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "StormBox Micro with no generation number"
+    },
+    {
+      "sheetId": "p190",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Elegoo Saturn 4 Ultra 12K printer"
+    },
+    {
+      "sheetId": "p015",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Black, target is WD Blue"
+    },
+    {
+      "sheetId": "p020",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Nexode 65W 3-port travel charger, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p234",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "case by Logitech, target is ESR"
+    },
+    {
+      "sheetId": "p153",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Sonos Move with no generation number"
+    },
+    {
+      "sheetId": "p037",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "WMF Lono kettle 1.6 l"
+    },
+    {
+      "sheetId": "p085",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "TurboBlaze 6.0-quart Dark Gray, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p119",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Purple, target is WD Gold"
+    },
+    {
+      "sheetId": "p011",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Pixel Watch 2, target is the first"
+    },
+    {
+      "sheetId": "p192",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "AirPods Pro 2 with USB-C MagSafe case, same MPN, refurbished"
+    },
+    {
+      "sheetId": "p166",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Flare 2, target is the first Flare"
+    },
+    {
+      "sheetId": "p069",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SN850X 2TB, target's part number in the title"
+    },
+    {
+      "sheetId": "p074",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Galaxy Watch 5, target is the first"
+    },
+    {
+      "sheetId": "p187",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "A400 120GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p048",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "U2723QE plus a P2422H monitor"
+    },
+    {
+      "sheetId": "p143",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "Samsung's Standing Grip Case, brand Samsung; target is Spigen"
+    },
+    {
+      "sheetId": "p097",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number WDS250G3X0E is the 250GB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p086",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SN850X 2 TB, no heatsink mentioned"
+    },
+    {
+      "sheetId": "p232",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "Apple's Smart Folio, brand Apple; target is ESR"
+    },
+    {
+      "sheetId": "p185",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "A400 240GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p146",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "KingKong 5, target is the first KingKong"
+    },
+    {
+      "sheetId": "p174",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "SU800 1TB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p173",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "SoundLink Flex 2, target is the first"
+    },
+    {
+      "sheetId": "p212",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number CT1000T705SSD3 is the 1TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p073",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "Google's own case in Hazel, brand Google; target is Spigen"
+    },
+    {
+      "sheetId": "p127",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Armor 6, target is the first Armor"
+    },
+    {
+      "sheetId": "p006",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Pixel Watch 4, target is the first"
+    },
+    {
+      "sheetId": "p198",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "title names MSI and RTX 4070"
+    },
+    {
+      "sheetId": "p131",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "MX500 500GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p161",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Green, target is WD Blue"
+    },
+    {
+      "sheetId": "p145",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "KingKong 7, target is the first KingKong"
+    },
+    {
+      "sheetId": "p138",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Gold, target is WD Red"
+    },
+    {
+      "sheetId": "p144",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "KingKong 3, target is the first KingKong"
+    },
+    {
+      "sheetId": "p203",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "StormBox Micro 2, target is the first Micro"
+    },
+    {
+      "sheetId": "p188",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "MX500 1TB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p016",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "MX500 250GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p199",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "OneBlade 360 Face/Body plus a second trimmer QP2724/22"
+    },
+    {
+      "sheetId": "p221",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Blue, target is WD Black"
+    },
+    {
+      "sheetId": "p116",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Space One in Nachtschwarz, refurbished code of the same MPN"
+    },
+    {
+      "sheetId": "p191",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Saturn 4 Ultra by name; 12K not stated, no 16K or extras named"
+    },
+    {
+      "sheetId": "p158",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "Red SA500 500GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p118",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Black, target is WD Gold"
+    },
+    {
+      "sheetId": "p071",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Galaxy Watch 6, target is the first"
+    },
+    {
+      "sheetId": "p164",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Bose SoundLink Flex with no generation number"
+    },
+    {
+      "sheetId": "p002",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "WD Purple 4TB drive"
+    },
+    {
+      "sheetId": "p081",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "XM5 black plus WH-CH530 headphones"
+    },
+    {
+      "sheetId": "p179",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Blue, target is WD Red"
+    },
+    {
+      "sheetId": "p181",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "UV500 480GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p135",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Red, target is WD Purple"
+    },
+    {
+      "sheetId": "p065",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Galaxy Watch 4, target is the first"
+    },
+    {
+      "sheetId": "p141",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Purple, target is WD Red"
+    },
+    {
+      "sheetId": "p219",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "title names Spigen and Galaxy S24; any Spigen case counts"
+    },
+    {
+      "sheetId": "p209",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "PolyLite PLA, black, 1.75mm, 1kg"
+    },
+    {
+      "sheetId": "p216",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "WD Blue 6TB drive"
+    },
+    {
+      "sheetId": "p107",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Gold, target is WD Purple"
+    },
+    {
+      "sheetId": "p220",
+      "relation": "accessory_or_part",
+      "decidable": "yes",
+      "note": "worm gear for the KSM150PS"
+    },
+    {
+      "sheetId": "p171",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "WD Red 8TB drive"
+    },
+    {
+      "sheetId": "p129",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "title names Gigabyte and RTX 4080 SUPER"
+    },
+    {
+      "sheetId": "p113",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "KSM150PS named as the stand mixer itself; extra W number does not name a part"
+    },
+    {
+      "sheetId": "p095",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "A400 480GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p152",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "K380 plus H390 headset"
+    },
+    {
+      "sheetId": "p102",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "DCD771C2 named as the drill driver kit itself; extra N number does not name a part"
+    },
+    {
+      "sheetId": "p121",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "title names Sapphire and RX 7800 XT"
+    },
+    {
+      "sheetId": "p155",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "target drill plus a GSR 12V-30"
+    },
+    {
+      "sheetId": "p034",
+      "relation": "accessory_or_part",
+      "decidable": "yes",
+      "note": "water tank for the BES870XL"
+    },
+    {
+      "sheetId": "p064",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SN850X 2 TB, target's part number in the title"
+    },
+    {
+      "sheetId": "p126",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "SA510 1TB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p091",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "OnePlus Watch 3, target is the first"
+    },
+    {
+      "sheetId": "p165",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "DCF850B plus a DCF885C1 kit"
+    },
+    {
+      "sheetId": "p066",
+      "relation": "accessory_or_part",
+      "decidable": "yes",
+      "note": "motor and gearbox for the DCD771C2"
+    },
+    {
+      "sheetId": "p168",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "DCF850B plus a DCF809D1 kit"
+    },
+    {
+      "sheetId": "p134",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "WD Red 4TB drive"
+    },
+    {
+      "sheetId": "p217",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "A1 Mini printer, no Combo named, same GTIN"
+    },
+    {
+      "sheetId": "p211",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "OneBlade 360 plus an Intimate Trimmer"
+    },
+    {
+      "sheetId": "p170",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Roam 2, target is the first Roam"
+    },
+    {
+      "sheetId": "p182",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Sonos Roam with no generation number"
+    },
+    {
+      "sheetId": "p194",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "SU800 512GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p056",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SN850X 2TB with the target's MPN; the GTIN differs"
+    },
+    {
+      "sheetId": "p109",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by ASRock, target is Sapphire"
+    },
+    {
+      "sheetId": "p205",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Bip 5, target is the first Bip"
+    },
+    {
+      "sheetId": "p104",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "OnePlus Watch with no generation number"
+    },
+    {
+      "sheetId": "p024",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Soundcore Flare with no generation number"
+    },
+    {
+      "sheetId": "p103",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number WDS500G3X0E is the 500GB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p042",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by MSI, target is Gigabyte"
+    },
+    {
+      "sheetId": "p210",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "SN850X 2TB plus an SN7100 500GB"
+    },
+    {
+      "sheetId": "p167",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number CT1000T700SSD3 is the 1TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p178",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "WD Purple 8TB drive"
+    },
+    {
+      "sheetId": "p230",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "part number WDS100T3X0E is the 1TB; capacity only in the number"
+    },
+    {
+      "sheetId": "p027",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SA510 1TB 2.5-inch"
+    },
+    {
+      "sheetId": "p156",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "K380 plus C920 webcam"
+    },
+    {
+      "sheetId": "p233",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Kobra 3 Max V2 Combo with 4 colours, no filament"
+    },
+    {
+      "sheetId": "p214",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number CT4000T705SSD3 is the 4TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p029",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Willen 2, target is the first Willen"
+    },
+    {
+      "sheetId": "p005",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "title names Spigen and Pixel 8; any Spigen case counts"
+    },
+    {
+      "sheetId": "p160",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "545s 512GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p019",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "P1S Combo in title and MPN, same GTIN"
+    },
+    {
+      "sheetId": "p093",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "OnePlus Watch 2, target is the first"
+    },
+    {
+      "sheetId": "p196",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "XM5 headphones plus WF-1000XM6 earbuds"
+    },
+    {
+      "sheetId": "p222",
+      "relation": "accessory_or_part",
+      "decidable": "yes",
+      "note": "motor brush for the KSM150PS"
+    },
+    {
+      "sheetId": "p062",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Duo Plus 6QT, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p207",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by Gigabyte, target is MSI"
+    },
+    {
+      "sheetId": "p114",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "SU800 256GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p195",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "OneBlade 360 Face/Body, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p041",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "DHP486Z listed together with a DTD172Z"
+    },
+    {
+      "sheetId": "p054",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Duo V5 7-in-1 6QT, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p090",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SN850X 2TB, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p036",
+      "relation": "accessory_or_part",
+      "decidable": "yes",
+      "note": "steam wand for the BES870XL"
+    },
+    {
+      "sheetId": "p003",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "WD Gold 10TB drive"
+    },
+    {
+      "sheetId": "p083",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Pocket Neo 2 in Grau, same GTIN"
+    },
+    {
+      "sheetId": "p180",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "SSD230S 512GB but M.2; the 2.5-inch form is only in the description"
+    },
+    {
+      "sheetId": "p125",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Armor 7, target is the first Armor"
+    },
+    {
+      "sheetId": "p007",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Sonicare 4100 black, same MPN and GTIN"
+    },
+    {
+      "sheetId": "p096",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number CT2000T500SSD8 is the 2TB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p098",
+      "relation": "variant",
+      "decidable": "no",
+      "note": "part number CT500T500SSD8 is the 500GB; capacity not stated in words"
+    },
+    {
+      "sheetId": "p132",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Black, target is WD Purple"
+    },
+    {
+      "sheetId": "p150",
+      "relation": "bundle",
+      "decidable": "yes",
+      "note": "target drill plus a GSR 18V-28 kit"
+    },
+    {
+      "sheetId": "p140",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "silicone case with brand Samsung, target is Spigen"
+    },
+    {
+      "sheetId": "p063",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "SN850X 2 TB, target's part number with a build suffix"
+    },
+    {
+      "sheetId": "p004",
+      "relation": "exact",
+      "decidable": "no",
+      "note": "part number LNM790X002T is the 2TB; capacity only in the number"
+    },
+    {
+      "sheetId": "p035",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "Boombox 2, target is the first Boombox"
+    },
+    {
+      "sheetId": "p172",
+      "relation": "exact",
+      "decidable": "yes",
+      "note": "Cubot KingKong with no generation number"
+    },
+    {
+      "sheetId": "p045",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "card by ZOTAC, target is Gigabyte"
+    },
+    {
+      "sheetId": "p225",
+      "relation": "other_line",
+      "decidable": "yes",
+      "note": "WD Red, target is WD Black"
+    },
+    {
+      "sheetId": "p208",
+      "relation": "other_model",
+      "decidable": "yes",
+      "note": "RTX 4070 SUPER, target is RTX 4070"
+    }
+  ]
+}

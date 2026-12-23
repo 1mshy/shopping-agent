@@ -22,6 +22,7 @@ import { z } from 'zod';
 import { briefly } from '../runs/tx.ts';
 import { iso } from '../scheduler/time.ts';
 import type { Applied } from './apply.ts';
+import { ReplyPins } from './pins.ts';
 import { type ProposalStore, ProposalsFull, WatchProposal } from './proposals.ts';
 
 /** How long a proposal can be confirmed. */
@@ -62,6 +63,8 @@ export type StoredMessage =
       /** Null when its run could not be stored (S§4.4). */
       readonly runId: number | null;
       readonly refs: MessageRefs;
+      /** What it was written from; null on one stored before that was kept, or not readable. */
+      readonly pins: ReplyPins | null;
     });
 type Appended = StoredMessage | 'not_found' | 'invalid_text';
 
@@ -145,9 +148,19 @@ function shownMessage(row: typeof schema.chatMessage.$inferSelect): StoredMessag
   const { id, seq, text, createdAt, runId } = row;
   const said = { id, seq, text, createdAt };
   if (row.author === 'user') return { ...said, author: 'user', runId: null, refs: null };
-  const refs = MessageRefs.safeParse(row.refs).data ?? { searchRunIds: [], proposalIds: [] };
-  return { ...said, author: 'assistant', runId, refs };
+  // Read apart, so that pins of a later shape lose only the pins.
+  const { pins, ...ids } = (row.refs ?? {}) as { readonly pins?: unknown };
+  const refs = MessageRefs.safeParse(ids).data ?? { searchRunIds: [], proposalIds: [] };
+  return {
+    ...said,
+    author: 'assistant',
+    runId,
+    refs,
+    pins: ReplyPins.safeParse(pins).data ?? null,
+  };
 }
+
+const WRONG_PIN = 'chat message pins: a row that is not what the pin says';
 
 /** SQLite's length() stops at a NUL, so the table refuses a text that holds one. */
 function fits(text: string, min: number, max: number): boolean {
@@ -231,6 +244,45 @@ export function createChatStore(deps: {
       proposals.length !== new Set(refs.proposalIds).size
     ) {
       throw new Error('chat message refs: a search or proposal that cannot be this run’s');
+    }
+  }
+
+  /**
+   * Throws unless every row the pins name is what they say: each search the profile's, and each
+   * observation a read of the listing it is pinned to.
+   */
+  function checkPins(profileId: number, { listings, headlines }: ReplyPins): void {
+    const all = [...listings, ...headlines.flatMap(({ offer }) => offer ?? [])];
+    const reads = new Map<number, number>();
+    for (const { listingId, observationId, judged } of all) {
+      for (const id of [observationId, judged?.observationId ?? null]) {
+        if (id === null) continue;
+        if ((reads.get(id) ?? listingId) !== listingId) throw new Error(WRONG_PIN);
+        reads.set(id, listingId);
+      }
+    }
+    const search = schema.searchRun;
+    const o = schema.priceObservation;
+    const searchIds = new Set([
+      ...headlines.map((h) => h.searchId),
+      ...all.flatMap(({ judged }) => judged?.searchId ?? []),
+    ]);
+    const searches = db.orm
+      .select({ id: search.id })
+      .from(search)
+      .where(and(inArray(search.id, [...searchIds]), eq(search.profileId, profileId)))
+      .all();
+    const stored = db.orm
+      .select({ id: o.id, listingId: o.listingId })
+      .from(o)
+      .where(inArray(o.id, [...reads.keys()]))
+      .all();
+    if (
+      searches.length !== searchIds.size ||
+      stored.length !== reads.size ||
+      stored.some((r) => reads.get(r.id) !== r.listingId)
+    ) {
+      throw new Error(WRONG_PIN);
     }
   }
 
@@ -328,21 +380,31 @@ export function createChatStore(deps: {
 
     /**
      * Keeps what a run answered, at most 16,384 characters, with the ids of what it started and
-     * proposed. Ids that cannot be the run's (`checkRefs`) are the caller's bug: throws, with
-     * nothing written.
+     * proposed and the rows it was written from. Ids that cannot be the run's (`checkRefs`), or rows
+     * that are not what a pin says (`checkPins`), are the caller's bug: throws, with nothing
+     * written.
      */
     appendAssistant(
       profileId: number,
       conversationId: number,
-      reply: { readonly text: string; readonly runId: number | null; readonly refs: MessageRefs },
+      reply: {
+        readonly text: string;
+        readonly runId: number | null;
+        readonly refs: MessageRefs;
+        /** Absent: what it was written from is not kept. */
+        readonly pins?: ReplyPins;
+      },
     ): Appended {
       const { text, runId } = reply;
       const refs = MessageRefs.parse(reply.refs);
+      const pins = reply.pins && ReplyPins.parse(reply.pins);
       return briefly(db, () => {
         if (!owns(profileId, conversationId)) return 'not_found';
         if (!fits(text, 0, ASSISTANT_TEXT_MAX)) return 'invalid_text';
         checkRefs(profileId, conversationId, runId, refs);
-        return append(profileId, conversationId, { author: 'assistant', text, runId, refs });
+        if (pins !== undefined) checkPins(profileId, pins);
+        const kept = pins === undefined ? refs : { ...refs, pins };
+        return append(profileId, conversationId, { author: 'assistant', text, runId, refs: kept });
       });
     },
 
