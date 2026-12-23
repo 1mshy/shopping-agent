@@ -417,7 +417,7 @@ describe('list_watches', () => {
     const price = { amount_minor: 8_000, currency: 'CAD' };
     expect(await reference('median_verified')).toEqual({
       price,
-      kind: 'worked_out_from_recent_prices',
+      kind: 'worked_out_from_past_reads',
     });
     expect(await reference('user_confirmed')).toEqual({ price, kind: 'user_confirmed' });
   });

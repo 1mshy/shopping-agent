@@ -348,17 +348,13 @@ describe('store trust (M5)', () => {
 
 describe('a target the last price read already meets', () => {
   const target = (amountMinor: number, currency = 'CAD') => ({ amountMinor, currency });
-  const watch = { status: 'active', lastAlerts: { price_drop: null, restock: null } } as const;
+  const watch = { status: 'active' } as const;
   const already =
-    'The last price read at shop.example.ca, CA$119.95, is already at or under this target';
+    'The last price read at shop.example.ca, CA$119.95, is already at or under this target.';
 
   it('is said before the target is saved: below and at the target, never above it', () => {
-    expect(atTargetText(watch, [base], target(12_000))).toBe(
-      `${already}, so the next check can send an alert.`,
-    );
-    expect(atTargetText(watch, [base], target(11_995))).toBe(
-      `${already}, so the next check can send an alert.`,
-    );
+    expect(atTargetText(watch, [base], target(12_000))).toBe(already);
+    expect(atTargetText(watch, [base], target(11_995))).toBe(already);
     expect(atTargetText(watch, [base], target(11_994))).toBeNull();
     // Nothing typed, or nothing that can be read as an amount.
     expect(atTargetText(watch, [base], null)).toBeNull();
@@ -380,13 +376,10 @@ describe('a target the last price read already meets', () => {
     }
   });
 
-  it('promises no alert where the next check could not send one', () => {
-    const only = `${already}.`;
-    const alerted = { price_drop: { eventId: 1 } as never, restock: null };
-    expect(atTargetText({ ...watch, lastAlerts: alerted }, [base], target(12_000))).toBe(only);
-    expect(atTargetText({ ...watch, status: 'paused' }, [base], target(12_000))).toBe(only);
+  it('says it of a paused watch and of a price not in stock, and not of an archived watch', () => {
+    expect(atTargetText({ ...watch, status: 'paused' }, [base], target(12_000))).toBe(already);
     for (const availability of ['out', 'unknown'] as const) {
-      expect(atTargetText(watch, [{ ...base, availability }], target(12_000))).toBe(only);
+      expect(atTargetText(watch, [{ ...base, availability }], target(12_000))).toBe(already);
     }
     expect(atTargetText({ ...watch, status: 'archived' }, [base], target(12_000))).toBeNull();
   });
@@ -402,19 +395,23 @@ describe('a target the last price read already meets', () => {
     expect(atTargetText(watch, listings, target(10_000))).toContain('at b.example, CA$80.00,');
     expect(
       atTargetText(watch, [...listings, at('c.example', 7_000, 'out')], target(10_000)),
-    ).toContain('at b.example, CA$80.00, is already at or under this target, so');
+    ).toContain('at b.example, CA$80.00,');
   });
 });
 
 describe('the lowest price of a history', () => {
-  const read = (observationId: number, availability: HistoryPoint['availability']) =>
-    ({ observationId, availability }) as HistoryPoint;
+  const read = (
+    observationId: number,
+    availability: HistoryPoint['availability'],
+    effective: number | null = null,
+    currency = 'HUF',
+  ) => ({ observationId, availability, effective, currency }) as HistoryPoint;
   const price = (amountMinor: number) => ({ amountMinor, currency: 'HUF' });
   const verdict = (today: number | null, before: number | null) => ({
     today: today === null ? null : { observationId: 2, price: price(today) },
     lowestRecorded: before === null ? null : { observationId: 1, price: price(before) },
   });
-  const both = [read(1, 'in'), read(2, 'in')];
+  const both = [read(1, 'in', 149_000), read(2, 'in', 124_050)];
 
   it('is today’s when that is the lower, and never above the latest price beside it', () => {
     expect(lowestShown(verdict(124_050, 149_000), both)?.price).toEqual(price(124_050));
@@ -428,10 +425,18 @@ describe('the lowest price of a history', () => {
     const label = (points: HistoryPoint[], today = 124_050) =>
       lowestShown(verdict(today, 149_000), points)?.label;
     expect(label(both)).toBe('Lowest price in stock');
-    expect(label([read(1, 'in'), read(2, 'unknown')])).toBe('Lowest price, stock not stated');
-    // The same price twice: the read that said in stock speaks for it.
-    expect(label([read(1, 'in'), read(2, 'unknown')], 149_000)).toBe('Lowest price in stock');
-    expect(label([])).toBe('Lowest price, stock not stated');
+    const unstated = 'Lowest price, out-of-stock reads left out';
+    const dearer = read(1, 'in', 149_000);
+    expect(label([dearer, read(2, 'unknown', 124_050)])).toBe(unstated);
+    // The same price at several reads: any that said in stock speaks for it, whichever was first.
+    expect(label([dearer, read(2, 'unknown', 124_050), read(3, 'in', 124_050)])).toBe(
+      'Lowest price in stock',
+    );
+    // The same figure in another currency is another price.
+    expect(label([dearer, read(2, 'unknown', 124_050), read(3, 'in', 124_050, 'EUR')])).toBe(
+      unstated,
+    );
+    expect(label([])).toBe(unstated);
   });
 });
 
@@ -447,13 +452,16 @@ describe('what "Check now" says', () => {
 it('the page is read again shortly only when a check is under way', () => {
   const states = [
     'due',
-    'being_checked',
+    'being_checked_or_soon',
     'not_due',
     'paused',
     'market_not_set',
     'nothing_followed',
   ];
-  expect(states.filter((state) => checkUnderWay({ state }))).toEqual(['due', 'being_checked']);
+  expect(states.filter((state) => checkUnderWay({ state }))).toEqual([
+    'due',
+    'being_checked_or_soon',
+  ]);
   expect(checkUnderWay(undefined)).toBe(false);
 });
 

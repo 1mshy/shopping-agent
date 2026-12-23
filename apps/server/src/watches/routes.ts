@@ -14,7 +14,7 @@
 //   GET    /listings/:id          one listing with its deal verdict (judgeDeal at now)
 //   GET    /listings/:id/history  observations oldest first, for the chart
 //   POST   /refresh               idempotent: the injected refresh (the scheduler's trigger);
-//                                 with { watchId }, also what that does for this watch
+//                                 with { watchId }, also when that watch is next checked
 //   GET    /notifications         the in-app feed, newest first, paged
 //   GET    /diagnostics/jobs      the scheduler's health and the recent job runs
 //   GET    /diagnostics/fetch     the host_access playbook and the available rungs
@@ -51,18 +51,42 @@ export interface RefreshResult {
 }
 
 /**
- * What a refresh does for one watch, as it stood when it was asked: `due`, a listing is due and is
- * read; `being_checked`, a listing is being read; `not_due`, nothing is due before `nextCheckAt`,
- * which a refresh does not bring forward (S§5.8); `paused` and `market_not_set`, nothing is checked
- * at all; `nothing_followed`, it follows no listing.
+ * What stands between one watch and its next check, as it was when a refresh was asked: `due`, a
+ * listing is due, and is read in the sweep now running or in a later one (a sweep takes its list when
+ * it starts, and waits for the network and for a store that is held back); `being_checked_or_soon`, a
+ * listing is being read, or is due by its own schedule within CLAIM_LEASE_MS: the rows do not tell
+ * which; `not_due`, nothing is due before `nextCheckAt`, which a refresh does not bring forward
+ * (S§5.8); `paused` and `market_not_set`, nothing is checked at all; `nothing_followed`, it follows
+ * no listing.
  */
 export type WatchRefreshState =
   | {
-      readonly state: 'due' | 'being_checked' | 'paused' | 'market_not_set' | 'nothing_followed';
+      readonly state:
+        | 'due'
+        | 'being_checked_or_soon'
+        | 'paused'
+        | 'market_not_set'
+        | 'nothing_followed';
     }
   | { readonly state: 'not_due'; readonly nextCheckAt: string };
 
-const RefreshBody = z.object({ watchId: z.int().positive().optional() });
+const RefreshWatch = z.object({ watchId: z.int().positive() });
+
+/** The watch a refresh is asked for: none unless the body is an object that names one. */
+function refreshWatchId(text: string): number | null {
+  let raw: unknown = null;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    // No body, or one that is not JSON, asks for a refresh as an empty one does.
+  }
+  if (typeof raw !== 'object' || raw === null || !Object.hasOwn(raw, 'watchId')) return null;
+  const parsed = RefreshWatch.safeParse(raw);
+  if (!parsed.success) {
+    throw new WatchError('invalid', 'watchId is not the id of a watch', fieldsOf(parsed.error));
+  }
+  return parsed.data.watchId;
+}
 
 /** The fetch rungs available in Phase 1 (S§5.1); the browser rung is an add-on. */
 export const AVAILABLE_RUNGS: readonly Rung[] = ['api', 'http'];
@@ -281,14 +305,14 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
   }
 
   /**
-   * What a refresh does for a watch, from its checks as they stood before it, the time then, and
-   * the sweep it started or joined. A check claims its listing by moving `next_check_at` to
-   * CLAIM_LEASE_MS after the claim and leaves no other mark, so a listing is taken as being read
-   * when its time is one that this sweep can have set: that long after the sweep's start at the
-   * soonest, that long from now at the latest (for a sweep just started, never). A listing whose
-   * own schedule falls between the two (as wide as the sweep is old) is taken so too: it is read
-   * within CLAIM_LEASE_MS and a tick of the sweep. A lease a dead process left is from before this
-   * sweep, and the listing is indeed next checked when it ends.
+   * What stands between a watch and its next check, from its checks as they stood before the refresh,
+   * the time then, and the sweep it started or joined. A check claims its listing by moving
+   * `next_check_at` to CLAIM_LEASE_MS after the claim and leaves no other mark, so a listing may be
+   * being read when its time is one that this sweep can have set: that long after the sweep's start
+   * at the soonest, that long from now at the latest (for a sweep just started, never). A listing
+   * whose own schedule falls between the two looks the same and is not being read, hence the state's
+   * name. A lease a dead process left is from before this sweep, and the listing is indeed next
+   * checked when it ends.
    */
   function refreshState(
     checks: ReturnType<WatchService['checksOf']>,
@@ -310,7 +334,9 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
       const claimedAt = Date.parse(at) - CLAIM_LEASE_MS;
       return claimedAt >= from && claimedAt <= nowMs;
     });
-    return claimed ? { state: 'being_checked' } : { state: 'not_due', nextCheckAt: soonest };
+    return claimed
+      ? { state: 'being_checked_or_soon' }
+      : { state: 'not_due', nextCheckAt: soonest };
   }
 
   function notifications(profileId: number, query: NotificationsQuery): NotificationsPage {
@@ -483,9 +509,8 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
     })
     .post('/refresh', async (c) => {
       try {
-        const text = await c.req.text();
-        const { watchId } = text === '' ? {} : await body(c, RefreshBody);
-        if (watchId === undefined) {
+        const watchId = refreshWatchId(await c.req.text());
+        if (watchId === null) {
           const { runId, joined } = deps.refresh();
           return c.json({ runId, joined }, 202);
         }

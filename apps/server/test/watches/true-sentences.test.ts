@@ -12,7 +12,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // The web app's own words and money, for these tests only: what it makes of what the server answers.
-import { checkNowText, lowestShown } from '../../../web/src/listing-view.ts';
+import { atTargetText, checkNowText, lowestShown } from '../../../web/src/listing-view.ts';
 import { formatMoney as webMoney } from '../../../web/src/money.ts';
 import { t } from '../../../web/src/strings.ts';
 import { createChannelService, formatMoney, runOutboxPass } from '../../src/notify/index.ts';
@@ -41,6 +41,7 @@ import {
   type Scripted,
   T0,
   TempDb,
+  watchRow,
 } from '../sweep/harness.ts';
 
 const HOUR = 60;
@@ -252,6 +253,120 @@ describe('an alert says that a price is there, never that it dropped', () => {
   });
 });
 
+describe('following a listing never costs an alert', () => {
+  /** A watch with no currency yet, and two listings suggested to it that another watch has read. */
+  async function suggested(paused: boolean) {
+    const [usd, own] = [listing('us.example.com'), listing('ca.example.ca')];
+    const other = insertWatch(tmp.db, clock, { rules: rules(cad(1)) });
+    const watch = insertWatch(tmp.db, clock, { rules: rules(cad(9_000)), paused });
+    const link = schema.watchListing;
+    for (const id of [usd, own]) {
+      follow(tmp.db, other, id);
+      follow(tmp.db, watch, id, 'discovery');
+    }
+    tmp.db.orm.update(link).set({ role: 'candidate' }).where(eq(link.watchId, watch)).run();
+    await read(usd, 1, { sticker: 7_000, currency: 'USD' });
+    await read(own, 1, { sticker: 8_000 });
+    const act = async (id: number, verb: string) => {
+      const path = `/watches/${watch}/listings/${id}/${verb}`;
+      expect((await app.request(path, { method: 'POST' })).status).toBe(200);
+    };
+    const patch = (body: unknown) =>
+      app.request(`/watches/${watch}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const now = async () => {
+      const { currency } = (await get<WatchDetail>(`/watches/${watch}`)).watch;
+      return { currency, alerts: eventsOf(tmp.db).map((e) => [e.kind, e.listingId]) };
+    };
+    return { usd, own, act, patch, now };
+  }
+
+  it('paused: the USD one followed first, then the CAD one, then resumed', async () => {
+    const w = await suggested(true);
+    await w.act(w.usd, 'track');
+    await w.act(w.own, 'track');
+    // The currency is adopted from the watch's own first read (S§5.8), so there is none yet.
+    expect(await w.now()).toEqual({ currency: null, alerts: [] });
+    expect((await w.patch({ paused: false })).status).toBe(200);
+    await read(w.own, 30, { sticker: 8_000 });
+    await read(w.usd, 1, { sticker: 7_000, currency: 'USD' });
+    expect(await w.now()).toEqual({ currency: 'CAD', alerts: [['price_drop', w.own]] });
+  });
+
+  it('active: both followed before the first read, which is of the CAD one', async () => {
+    const w = await suggested(false);
+    await w.act(w.usd, 'track');
+    await w.act(w.own, 'track');
+    await read(w.own, 1, { sticker: 8_000 });
+    await read(w.usd, 1, { sticker: 7_000, currency: 'USD' });
+    expect(await w.now()).toEqual({ currency: 'CAD', alerts: [['price_drop', w.own]] });
+  });
+
+  it('the USD one followed by mistake and excluded, then the CAD one', async () => {
+    const w = await suggested(false);
+    await w.act(w.usd, 'track');
+    await w.act(w.usd, 'exclude');
+    await w.act(w.own, 'track');
+    await read(w.own, 1, { sticker: 8_000 });
+    expect(await w.now()).toEqual({ currency: 'CAD', alerts: [['price_drop', w.own]] });
+    expect((await w.patch({ targetPrice: cad(8_500) })).status).toBe(200);
+  });
+});
+
+describe('a target already met promises no alert', () => {
+  const MET =
+    'The last price read at lights.example.ca, CA$80.00, is already at or under this target.';
+  async function said(watch: number) {
+    const detail = await get<WatchDetail>(`/watches/${watch}`);
+    const [shown] = detail.listings;
+    return { text: atTargetText(detail.watch, detail.listings, cad(9_000)), shown };
+  }
+  const save = (watch: number) =>
+    app.request(`/watches/${watch}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ targetPrice: cad(9_000) }),
+    });
+
+  it('a listing found by name whose identity is not decided is followed and sends none', async () => {
+    const id = listing('lights.example.ca');
+    const watch = insertWatch(tmp.db, clock, { rules: rules(cad(1)) });
+    follow(tmp.db, watch, id, 'discovery');
+    await read(id, 1, { sticker: 8_000 });
+    const { text, shown } = await said(watch);
+    expect(shown).toMatchObject({ role: 'tracked', availability: 'in' });
+    expect((await save(watch)).status).toBe(200);
+    await read(id, 30, { sticker: 8_000 });
+    expect(eventsOf(tmp.db)).toEqual([]);
+    expect(text).toBe(MET);
+  });
+
+  it('nor does one the person added, where they once said it is not the product', async () => {
+    // The same link again after its watch was archived: the person's word on a listing is kept by
+    // what was asked for (S§4.1), and no field of the view tells such a listing from any other.
+    const id = listing('lights.example.ca');
+    const before = insertWatch(tmp.db, clock);
+    follow(tmp.db, before, id);
+    await app.request(`/watches/${before}/listings/${id}/wrong-match`, { method: 'POST' });
+    await app.request(`/watches/${before}`, { method: 'DELETE' });
+    const watch = insertWatch(tmp.db, clock, { rules: rules(cad(1)) });
+    const w = schema.watch;
+    const input = watchRow(tmp.db, before)?.input as string;
+    tmp.db.orm.update(w).set({ input }).where(eq(w.id, watch)).run();
+    follow(tmp.db, watch, id);
+    await read(id, 1, { sticker: 8_000 });
+    const { text, shown } = await said(watch);
+    expect(shown).toMatchObject({ role: 'tracked', addedBy: 'user', availability: 'in' });
+    expect((await save(watch)).status).toBe(200);
+    await read(id, 30, { sticker: 8_000 });
+    expect(eventsOf(tmp.db)).toEqual([]);
+    expect(text).toBe(MET);
+  });
+});
+
 describe('the feed says what an alert read, not what the price is now', () => {
   it('ten days and one rise later, no price is called the one now', async () => {
     const id = listing('lights.example.ca');
@@ -284,6 +399,9 @@ describe('the feed says what an alert read, not what the price is now', () => {
     expect(buildMessage(event, unpriced).body).toBe(
       'In stock at lights.example.ca when read for this alert; no price was read.\nRead at 2026-11-20 09:31 UTC',
     );
+    expect(buildMessage({ ...event, kind: 'price_drop' }, unpriced).body).toBe(
+      'At lights.example.ca when read for this alert; no price was read.\nRead at 2026-11-20 09:31 UTC',
+    );
   });
 });
 
@@ -292,6 +410,7 @@ describe('the lowest price beside the latest one', () => {
   const high = huf(149_000);
   const low = huf(124_050);
   const IN = 'Lowest price in stock';
+  const NOT_OUT = 'Lowest price, out-of-stock reads left out';
   /** The six rows of the unit, and the one whose newest read is out of stock. */
   const rows: [string, readonly (readonly [number, Read])[], [string, number] | null][] = [
     [
@@ -344,9 +463,27 @@ describe('the lowest price beside the latest one', () => {
       [IN, 149_000],
     ],
     [
+      'the low was in stock at a later read than the one that found it',
+      [
+        [1, { ...low, availability: 'unknown' }],
+        [30, low],
+        [30, high],
+      ],
+      [IN, 124_050],
+    ],
+    [
+      'the newest read is lower and out of stock, and no read said in stock',
+      [
+        [1, { ...high, availability: 'unknown' }],
+        [30, { ...high, availability: 'unknown' }],
+        [30, { ...low, availability: 'out' }],
+      ],
+      [NOT_OUT, 149_000],
+    ],
+    [
       'a store that never states its stock',
       [high, high, low].map((r) => [30, { ...r, availability: 'unknown' }] as const),
-      ['Lowest price, stock not stated', 124_050],
+      [NOT_OUT, 124_050],
     ],
   ];
   it.each(rows)('%s', async (_name, steps, shown) => {
@@ -414,9 +551,10 @@ describe('the reference price and the words for how it came', () => {
     expect(shown.reference).toEqual(
       reference === null ? null : { price: cad(reference * 100), kind: 'median_verified' },
     );
-    // In five of the six no store is verified by anyone, or not all are, or there is one alone.
+    // In five of the six no store is verified by anyone, or not all are, or there is one alone; and
+    // on a paused watch no read need be recent.
     expect(t.referenceKind.median_verified).toBe(
-      'a middle price worked out from recent reads of this product',
+      'worked out from one or more past reads of this product',
     );
   });
 
@@ -462,12 +600,23 @@ describe('the reference price and the words for how it came', () => {
 
 describe('what "Check now" answers is so for that watch', () => {
   let rt: Runtime | undefined;
+  /** Ends the wait of the reads that `held()` keeps. */
+  let letGo = () => {};
+  const held = () =>
+    new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
   afterEach(async () => {
+    letGo();
     await rt?.stop();
     rt = undefined;
   });
   const lc = schema.listingCheck;
   const at = (iso: string) => `[${iso.slice(11, 19)}]`;
+  const DUE =
+    'This watch is due: it is read in the check that is running now, or in a later one. The page refreshes in a moment.';
+  const SOON =
+    'This watch is being checked now, or its next check is due within two minutes. The page refreshes in a moment.';
 
   /** A running scheduler over one followed listing, and `POST /refresh` for its watch. */
   async function running(options: {
@@ -477,6 +626,8 @@ describe('what "Check now" answers is so for that watch', () => {
     follows?: false;
     /** Holds every read until it is let go. */
     hold?: Promise<void>;
+    /** Whether the network answers. */
+    network?: () => boolean;
   }) {
     const fake = new FakeClock(new Date(T0).toISOString());
     const timers = new FakeTimers(fake);
@@ -500,7 +651,7 @@ describe('what "Check now" answers is so for that watch', () => {
           throw new Error('no network');
         },
       },
-      scheduler: { timers, probe: async () => true },
+      scheduler: { timers, probe: async () => options.network?.() ?? true },
       sweep: {
         readListing: async (request, readers, context) => {
           const result = await script.read(request, readers, context);
@@ -565,11 +716,11 @@ describe('what "Check now" answers is so for that watch', () => {
     expect(checkRow(tmp.db, live.id)?.nextCheckAt?.slice(11, 19)).toBe('09:30:00');
   });
 
-  it('due: the check started; after it nothing is due', async () => {
+  it('due: read in the check that the press started; after it nothing is due', async () => {
     const live = await running({ steps: [{ price: 8_000 }, { price: 8_100 }] });
     dueNow(live);
     const { said, reads } = await threePresses(live);
-    expect(said[0]).toBe('Check started; the page refreshes in a moment.');
+    expect(said[0]).toBe(DUE);
     expect(said[1]).toMatch(/^Nothing is due yet: the next check is at \[09:30:\d\d\]\.$/);
     expect(said[2]).toBe(said[1]);
     expect(reads).toBe(1);
@@ -605,28 +756,78 @@ describe('what "Check now" answers is so for that watch', () => {
     },
   );
 
-  it('being read now: says so, never the end of the lease as the next check', async () => {
-    let letGo = () => {};
-    const hold = new Promise<void>((resolve) => {
-      letGo = resolve;
-    });
-    const live = await running({ steps: [{ price: 8_000 }], hold });
+  it('paused, with no market set: that it is paused, which is the watch’s own', async () => {
+    const live = await running({ paused: true, market: null });
+    expect(await live.press()).toBe(
+      'This watch is paused: nothing is checked until you resume it.',
+    );
+  });
+
+  it('being read now: never the end of the lease as the next check', async () => {
+    const live = await running({ steps: [{ price: 8_000 }], hold: held() });
     // The claim moved the listing's next check to the end of its lease.
     expect(checkRow(tmp.db, live.id)?.nextCheckAt?.slice(11, 19)).toBe('09:01:45');
-    expect((await threePresses(live)).said).toEqual(
-      thrice('This watch is being checked now; the page refreshes in a moment.'),
-    );
+    expect((await threePresses(live)).said).toEqual(thrice(SOON));
     letGo();
     await flush();
     expect(await live.press()).toMatch(/^Nothing is due yet: the next check is at \[09:30:/);
   });
 
+  /** A sweep held by one slow store, and another watch whose listing is next checked at `next`. */
+  async function besideASlowStore(next: string) {
+    const live = await running({ steps: [{ price: 8_000 }], hold: held() });
+    const other = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
+    const watch = insertWatch(tmp.db, clock);
+    follow(tmp.db, watch, other);
+    tmp.db.orm.update(lc).set({ nextCheckAt: next }).where(eq(lc.listingId, other)).run();
+    const press = async () => {
+      const { json } = await live.post({ watchId: watch });
+      await advanceBy(live.fake, [live.timers], 4_000);
+      return { joined: json.joined, said: checkNowText(json.watch, at) };
+    };
+    const page = listingRow(tmp.db, other)?.urlCanonical as string;
+    live.script.push(page, { price: 8_000 });
+    const reads = () => live.script.calls.filter((url) => url === page).length;
+    return { live, press, reads };
+  }
+
+  it('due while a check is running that did not take it: no check is said to have started for it', async () => {
+    const slow = await besideASlowStore(new Date(T0).toISOString());
+    expect(await slow.press()).toEqual({ joined: true, said: DUE });
+    await advanceBy(slow.live.fake, [slow.live.timers], 26_000);
+    expect(slow.reads()).toBe(0);
+    expect(await slow.press()).toEqual({ joined: true, said: DUE });
+    // It is read in a later one, as the sentence says.
+    letGo();
+    await flush();
+    await advanceBy(slow.live.fake, [slow.live.timers], 61_000);
+    expect(slow.reads()).toBe(1);
+  });
+
+  it('due while the network does not answer: the check that runs reads nothing', async () => {
+    const live = await running({ steps: [{ price: 8_000 }], network: () => false });
+    const { said, reads } = await threePresses(live);
+    expect({ said, reads }).toEqual({ said: thrice(DUE), reads: 0 });
+  });
+
+  it('its own next check 85 seconds away, beside a check 40 seconds old: not said to be read', async () => {
+    const slow = await besideASlowStore(new Date(T0 + 125_000).toISOString());
+    await advanceBy(slow.live.fake, [slow.live.timers], 30_000);
+    expect(await slow.press()).toEqual({ joined: true, said: SOON });
+    expect(slow.reads()).toBe(0);
+  });
+
+  it('one of several being read is enough', async () => {
+    const live = await running({ steps: [{ price: 8_000 }], hold: held() });
+    const other = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
+    follow(tmp.db, live.watch, other);
+    const later = new Date(T0 + 1_800_000).toISOString();
+    tmp.db.orm.update(lc).set({ nextCheckAt: later }).where(eq(lc.listingId, other)).run();
+    expect(await live.press()).toBe(SOON);
+  });
+
   it('a listing of its own next check stays that, while another listing is being read', async () => {
-    let letGo = () => {};
-    const hold = new Promise<void>((resolve) => {
-      letGo = resolve;
-    });
-    const live = await running({ steps: [{ price: 8_000 }], hold });
+    const live = await running({ steps: [{ price: 8_000 }], hold: held() });
     const other = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
     const watch = insertWatch(tmp.db, clock);
     follow(tmp.db, watch, other);
@@ -635,8 +836,6 @@ describe('what "Check now" answers is so for that watch', () => {
     tmp.db.orm.update(lc).set({ nextCheckAt: next }).where(eq(lc.listingId, other)).run();
     const { json } = await live.post({ watchId: watch });
     expect(json).toMatchObject({ joined: true, watch: { state: 'not_due', nextCheckAt: next } });
-    letGo();
-    await flush();
   });
 
   it('a lease a dead process left is the next check: no sweep is running', async () => {
@@ -661,11 +860,13 @@ describe('what "Check now" answers is so for that watch', () => {
     expect(await live.press()).toBe('Nothing is due yet: the next check is at [09:20:00].');
   });
 
-  it('a watch that follows nothing has nothing to check', async () => {
+  it('a watch that follows nothing, or nothing any more, has nothing to check', async () => {
     const live = await running({ follows: false });
-    expect(await live.press()).toBe(
-      'This watch follows no listing yet, so there is nothing to check.',
-    );
+    const nothing = 'This watch follows no listing, so there is nothing to check.';
+    expect(await live.press()).toBe(nothing);
+    follow(tmp.db, live.watch, live.id);
+    await app.request(`/watches/${live.watch}/listings/${live.id}/exclude`, { method: 'POST' });
+    expect(await live.press()).toBe(nothing);
   });
 
   it('without a watch the answer is as it was; a watch that is not there, or archived, is refused', async () => {
@@ -674,12 +875,29 @@ describe('what "Check now" answers is so for that watch', () => {
     expect(Object.keys(plain.json).sort()).toEqual(['joined', 'runId']);
     const runs = runsOf(tmp.db, 'sweep').length;
     expect((await live.post({ watchId: 9_999 })).status).toBe(404);
-    expect((await live.post({ watchId: 'x' })).status).toBe(400);
+    for (const watchId of ['x', '1', 0, 1.5, null]) {
+      expect((await live.post({ watchId })).status).toBe(400);
+    }
     const archived = insertWatch(tmp.db, clock, { archived: true });
     expect((await live.post({ watchId: archived })).status).toBe(409);
     // A refused request starts nothing.
     expect(runsOf(tmp.db, 'sweep')).toHaveLength(runs);
   });
+});
+
+describe('a refresh asked without a watch', () => {
+  it.each([undefined, '', ' ', 'refresh please', 'null', '[]', '7', '{}', '{"all":true}'])(
+    'is taken whatever its body is: %j',
+    async (body) => {
+      const res = await app.request('/refresh', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body }),
+      });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ runId: 1, joined: false });
+    },
+  );
 });
 
 describe('an amount in an alert is written as the web app writes it', () => {
@@ -691,6 +909,10 @@ describe('an amount in an alert is written as the web app writes it', () => {
     }
     expect(formatMoney({ amountMinor: 124_050, currency: 'HUF' })).toBe('HUF\u00a01,240.50');
     expect(formatMoney({ amountMinor: 8_000, currency: 'CAD' })).toBe('CA$80.00');
+    // A currency no amount can be in, which only a row written by something else could hold.
+    expect(formatMoney({ amountMinor: 100, currency: 'XYZ' as never })).toBe(
+      webMoney(100, 'XYZ', 'en'),
+    );
   });
 
   it('a browser in another language groups the digits its own way: the difference that remains', () => {

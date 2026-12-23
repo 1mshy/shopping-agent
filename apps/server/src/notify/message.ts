@@ -23,7 +23,7 @@ import type { AlertFacts, MessageLabel, NotifyMessage } from './adapters/types.t
  */
 export function formatMoney(money: Money): string {
   const decimal = moneyToDecimal(money);
-  if (!decimal.ok) return `${money.amountMinor} minor units of ${money.currency}`;
+  if (!decimal.ok) return `${money.amountMinor} (minor units, ${money.currency})`;
   const negative = decimal.value.startsWith('-');
   const amount = negative ? decimal.value.slice(1) : decimal.value;
   const places = amount.split('.')[1]?.length ?? 0;

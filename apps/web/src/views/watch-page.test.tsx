@@ -37,7 +37,7 @@ const listing = {
   gone: null,
 } as unknown as WatchListingView;
 
-const WORDS = 'a middle price worked out from recent reads of this product';
+const WORDS = 'worked out from one or more past reads of this product';
 
 describe('the reference price', () => {
   it('has the same words for how it came on the list and on the watch’s own page', () => {
@@ -68,10 +68,13 @@ describe('the rules of a watch', () => {
     );
   it('say when the target typed is already met by the last price read', () => {
     expect(drawn()).toContain(
-      'The last price read at lights.example.ca, CA$80.00, is already at or under this target, so the next check can send an alert.',
+      'The last price read at lights.example.ca, CA$80.00, is already at or under this target.',
     );
     const under = { targetPrice: cad(7_999), dropBasisPoints: null, restock: false };
     expect(drawn({ rules: under })).not.toContain('already at or under');
+    // A target of zero is none.
+    const zero = { targetPrice: cad(0), dropBasisPoints: null, restock: false };
+    expect(drawn({ rules: zero })).not.toContain('already at or under');
   });
 });
 
@@ -91,6 +94,7 @@ describe('an alert in the feed', () => {
     const html = renderToStaticMarkup(<AlertCard item={item} />);
     expect(html).toContain('price alert');
     expect(html).not.toContain('price_drop');
+    expect(html).toContain('href="https://lights.example.ca/products/widget"');
     const other = renderToStaticMarkup(<AlertCard item={{ ...item, kind: 'odd' as never }} />);
     expect(other).toContain('another kind of notice');
     expect(other).toContain('(code: odd)');

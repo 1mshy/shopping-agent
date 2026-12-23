@@ -580,8 +580,9 @@ export function createWatchService(deps: WatchServiceDeps) {
 
   /**
    * Recomputes a watch's reference from the listings it tracks now (the sweep's own
-   * `refreshReference`: no rule evaluated, no currency adopted), in the caller's transaction.
-   * Without a market set there is no reference to choose, and nothing changes.
+   * `refreshReference`: no rule evaluated, but a watch with no currency yet takes that of the
+   * reference it sets), in the caller's transaction. Without a market set there is no reference to
+   * choose, and nothing changes.
    */
   function refreshWatchReference(watchId: number): void {
     const market = deps.market();
@@ -1495,8 +1496,10 @@ export function createWatchService(deps: WatchServiceDeps) {
             .run();
         }
         rescheduleListing(listingId, nowIso);
-        // The reference is made of the listings the watch tracks, which this changed.
-        refreshWatchReference(watchId);
+        // The reference is made of the listings the watch tracks, which this changed. A watch with
+        // no currency has none, and must not be given a currency here: its first real read does
+        // that (S§5.8 Intake), and a target in another currency is never compared.
+        if (row(profileId, watchId).currency !== null) refreshWatchReference(watchId);
       });
       if (action === 'track') deps.onListingsDue?.();
       const r = o

@@ -8,13 +8,9 @@ import { formatTime, Message, type MoneyLike, MoneyText, WordedText } from '../u
 /** The part of the deal judgement (packages/core prices/verdict.ts) this view shows. */
 interface Verdict {
   readonly label: string | null;
-  readonly today: {
-    readonly observationId: number;
-    readonly observedAt: string;
-    readonly price: MoneyLike;
-  } | null;
+  readonly today: { readonly observedAt: string; readonly price: MoneyLike } | null;
   readonly daysOfHistory: number;
-  readonly lowestRecorded: { readonly observationId: number; readonly price: MoneyLike } | null;
+  readonly lowestRecorded: { readonly price: MoneyLike } | null;
   readonly median90d: MoneyLike | null;
   readonly unjudged: readonly { readonly tier: string; readonly reason: string }[];
 }
