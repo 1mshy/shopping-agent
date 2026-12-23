@@ -147,6 +147,13 @@ const notice = (endpoint: number, word: 'down' | 'up', phase: 'outage' | 'recove
   at: phase === 'outage' ? '2026-12-23T15:00:21.000Z' : '2026-12-23T16:45:21.000Z',
 });
 
+/** The three arms of the gate, each as `refused` left its records. */
+export const outageArms = (): ArmRecord[] =>
+  (['refused', 'refused_after_searches', 'hang'] as const).map((arm) => ({
+    ...refused,
+    plan: { ...PLANS.refused, arm },
+  }));
+
 export const refused: ArmRecord = {
   ...control,
   plan: PLANS.refused,

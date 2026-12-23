@@ -75,6 +75,8 @@ export interface WorldOptions {
   readonly endpoint: { readonly baseUrl: string; readonly model: string; readonly key: string };
   /** The endpoints' transport, and whether their probe reads the public price lists (live.ts). */
   readonly llm?: { readonly fetch: NonNullable<LlmDeps['fetch']>; readonly prefill: boolean };
+  /** For the tests: breaks what a cancel or a deadline does to a search (live.ts). */
+  readonly broken?: { readonly untold: boolean; readonly searchDeadlineMs?: number };
   /** Starts from a copy of this install's database: its endpoints, and nothing learnt since. */
   readonly from?: Origin;
 }
@@ -120,7 +122,11 @@ export async function openWorld(options: WorldOptions) {
       adapter: {
         wire: adapter.wire,
         call: (...[to, request]: Parameters<typeof adapter.call>) =>
-          adapter.call(to, { ...request, deadlineAt: request.deadlineAt - clock.offsetMs() }),
+          adapter.call(to, {
+            ...request,
+            deadlineAt: request.deadlineAt - clock.offsetMs(),
+            ...(options.broken?.untold ? { signal: new AbortController().signal } : {}),
+          }),
       },
     };
   }
@@ -135,7 +141,14 @@ export async function openWorld(options: WorldOptions) {
     // The default probe looks a public name up; the drill contacts nothing outside this machine.
     scheduler: { probe: async () => true },
     sweep: { logger: () => {} },
-    search: { searxngUrl, catalog: false, endpointFor: (role) => onMachineTime(llm.forRole(role)) },
+    search: {
+      searxngUrl,
+      catalog: false,
+      endpointFor: (role) => onMachineTime(llm.forRole(role)),
+      ...(options.broken?.searchDeadlineMs === undefined
+        ? {}
+        : { limits: { deadlineMs: options.broken.searchDeadlineMs } }),
+    },
     onError: (error, context) =>
       errors.push(`${context}: ${error instanceof Error ? error.message : String(error)}`),
   });

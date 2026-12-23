@@ -132,13 +132,15 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
         myTimes[what].flatMap((mineAt, i) => {
           const theirsAt = theirTimes[what][i];
           // One that is missing on either side is the check's above.
-          if (theirsAt === undefined || theirsAt === null || mineAt === null) return [];
+          if (theirsAt === undefined) return [];
+          const where = `${what} no. ${i + 1}`;
+          if (theirsAt === null || mineAt === null) {
+            const whose = mineAt === null ? 'it' : "the control's";
+            return [{ where, broke: `${whose} has no accepted time to compare` }];
+          }
           const late = Date.parse(mineAt) - Date.parse(theirsAt);
           return [
-            {
-              where: `${what} no. ${i + 1}`,
-              broke: late > LATE_MS ? `${late} ms later than with the model up` : null,
-            },
+            { where, broke: late > LATE_MS ? `${late} ms later than with the model up` : null },
           ];
         }),
       ),
@@ -278,6 +280,9 @@ export function beside503(arm: ArmRecord): Beside503 {
 export interface OutageReport {
   readonly arms: readonly { readonly arm: ArmName; readonly checks: readonly Check[] }[];
   readonly requests: Check;
+  /** Which arms there are: all of the gate's, or the one that is waited out in real time. */
+  readonly ran: Check;
+  readonly realTime: boolean;
   readonly beside: Beside503 | null;
 }
 
@@ -285,7 +290,18 @@ export function judgeOutage(records: readonly ArmRecord[]): OutageReport {
   const control = records.find((r) => r.plan.arm === 'control');
   if (control === undefined) throw new Error('the outage drill has no control arm');
   const broken = records.find((r) => r.plan.arm === 'error_503');
+  const realTime = records.every((r) => r.clock.mode === 'real');
+  const ran = new Set(records.map((r) => r.plan.arm).filter((a) => GATE_ARMS.has(a)));
+  const needs = realTime ? 1 : GATE_ARMS.size;
   return {
+    ran: {
+      name: 'every_outage_arm_ran',
+      of: `of ${GATE_ARMS.size} outage arms, ${needs} needed: ${[...ran].join(', ') || 'none'}`,
+      n: ran.size,
+      needs,
+      violations: [],
+    },
+    realTime,
     arms: records
       .filter((r) => GATE_ARMS.has(r.plan.arm))
       .map((r) => ({ arm: r.plan.arm, checks: armChecks(control, r) })),
@@ -295,15 +311,18 @@ export function judgeOutage(records: readonly ArmRecord[]): OutageReport {
 }
 
 export const outageVerdict = (r: OutageReport) =>
-  r.arms.length === 0 ? 'not_measured' : gateOf([...r.arms.flatMap((a) => a.checks), r.requests]);
+  gateOf([r.ran, ...r.arms.flatMap((a) => a.checks), r.requests]);
 
 export function outageText(records: readonly ArmRecord[], r: OutageReport): string {
   const clockOf = (a: ArmRecord) =>
     a.clock.mode === 'real'
       ? `the machine's clock plus a constant ${a.clock.offsetMsAtDown} ms from the outage on`
       : `the machine's clock plus an offset moved from ${a.clock.offsetMsAtDown} to ${a.clock.offsetMsAtEnd} ms during the outage`;
+  const title = r.realTime
+    ? `Beside gate 2, the model outage drill in real time, one arm of three (${r.arms.map((a) => a.arm).join(', ')})`
+    : 'Gate 2, the model outage drill';
   return [
-    `Gate 2, the model outage drill: ${verdictText(outageVerdict(r))}`,
+    `${title}: ${verdictText(outageVerdict(r))}`,
     ...records.map(
       (a) =>
         `  ${a.plan.arm}: server ${a.plan.down}, ${a.plan.slots} health slots; ${clockOf(a)}; ${of(a.searches, 'outage').length} searches in the outage (${of(
@@ -313,6 +332,8 @@ export function outageText(records: readonly ArmRecord[], r: OutageReport): stri
           .map((s) => `${s.wallMs} ms`)
           .join(', ')}); ${of(a.notices, 'outage').length} notices in the outage`,
     ),
+    'Checks, the arms',
+    ...checkLines([r.ran]),
     ...r.arms.flatMap((a) => [`Checks, ${a.arm}`, ...checkLines(a.checks)]),
     'Checks, who asks the model',
     ...checkLines([r.requests]),
