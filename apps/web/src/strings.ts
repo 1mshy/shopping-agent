@@ -86,18 +86,18 @@ export const t = {
   lookupGaveUp: (attempts: number) =>
     `It stopped after ${attempts} attempt${attempts === 1 ? '' : 's'}.`,
   noDiscoverySource:
-    'Watching by name needs the store directory, which is not built yet. Paste a product link instead.',
+    'Stores could not be searched by name when this was last tried. You can paste a product link instead.',
   counts: (tracked: number, candidate: number, excluded: number) =>
     `${tracked} followed · ${candidate} suggested · ${excluded} no longer followed`,
   statusUnknown: 'state not known',
   reference: 'Reference price',
   referenceNone: 'none yet',
   referenceKind: {
-    median_verified: 'the middle price of the verified stores',
+    median_verified: 'a middle price worked out from recent reads of this product',
     user_confirmed: 'set by you',
   } as Record<string, string>,
   referenceKindUnknown: 'how it was set is not known',
-  lastDropAlert: 'Last price-drop alert',
+  lastDropAlert: 'Last price alert',
   lastRestockAlert: 'Last restock alert',
   delivery: {
     accepted: 'delivered',
@@ -109,7 +109,17 @@ export const t = {
   // Watch detail
   checkNow: 'Check now',
   checking: 'Checking…',
-  checkQueued: 'Check started; the page refreshes in a moment.',
+  /** What "Check now" did, by the state the server answers (listing-view.ts `checkNowText`). */
+  checkState: {
+    due: 'Check started; the page refreshes in a moment.',
+    being_checked: 'This watch is being checked now; the page refreshes in a moment.',
+    paused: 'This watch is paused: nothing is checked until you resume it.',
+    market_not_set: 'Set your country in Settings first: nothing can be checked without it.',
+    nothing_followed: 'This watch follows no listing yet, so there is nothing to check.',
+  } as Record<string, string>,
+  checkNotDue: (when: string | null) =>
+    when === null ? 'Nothing is due yet.' : `Nothing is due yet: the next check is at ${when}.`,
+  checkAsked: 'The check was asked for.',
   pause: 'Pause',
   resume: 'Resume',
   archive: 'Archive',
@@ -125,6 +135,8 @@ export const t = {
       : `The target is an amount of ${currency} with at most ${digits} decimals, like 19.99.`,
   targetMismatch:
     'The target is in a different currency from the prices read; it is never compared.',
+  targetAlreadyMet: (host: string, price: string, canSend: boolean) =>
+    `The last price read at ${host}, ${price}, is already at or under this target${canSend ? ', so the next check can send an alert' : ''}.`,
   restockLabel: 'Alert when back in stock',
   rulesSaved: 'Rules saved.',
   listingsTitle: 'Listings',
@@ -271,7 +283,8 @@ export const t = {
   verdictNone: 'not judged yet',
   unjudgedUnknown: 'another reason',
   median90d: '90-day median',
-  lowestRecorded: 'Lowest recorded',
+  lowestInStock: 'Lowest price in stock',
+  lowestStockUnknown: 'Lowest price, stock not stated',
   daysOfHistory: (n: number) => `${n} day${n === 1 ? '' : 's'} of history`,
   unjudgedReason: {
     no_current_price: 'no current price',
@@ -302,6 +315,15 @@ export const t = {
   // Alerts
   alertsTitle: 'Alerts',
   noAlerts: 'No alerts yet.',
+  alertKind: {
+    price_drop: 'price alert',
+    restock: 'back in stock',
+    new_listing: 'new listing',
+    recommendation: 'suggestion',
+    agent: 'message from your assistant',
+    system: 'notice from this app',
+  } as Record<string, string>,
+  alertKindUnknown: 'another kind of notice',
   loadMore: 'Load more',
   inApp: {
     pending: 'pending',

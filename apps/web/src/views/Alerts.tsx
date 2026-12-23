@@ -2,8 +2,28 @@
 import type { NotificationItem, NotificationsPage } from '@agentic-dasher/shared';
 import { useCallback, useEffect, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
-import { t } from '../strings.ts';
-import { ExternalLink, formatTime, isHttpUrl, Message } from '../ui.tsx';
+import { t, worded } from '../strings.ts';
+import { ExternalLink, formatTime, isHttpUrl, Message, WordedText } from '../ui.tsx';
+
+/** One notification: what it said, the link it is about, and in small type its kind and delivery. */
+export function AlertCard({ item: n }: { item: NotificationItem }) {
+  return (
+    <article className="card">
+      <h3>{n.title}</h3>
+      <p style={{ whiteSpace: 'pre-wrap' }}>{n.body}</p>
+      {n.url !== null && isHttpUrl(n.url) && (
+        <p>
+          <ExternalLink href={n.url} />
+        </p>
+      )}
+      <p className="muted">
+        {formatTime(n.createdAt)} ·{' '}
+        <WordedText value={worded(t.alertKind, n.kind, t.alertKindUnknown)} /> ·{' '}
+        {n.inApp === null ? t.inAppNone : (t.inApp[n.inApp] ?? n.inApp)}
+      </p>
+    </article>
+  );
+}
 
 export function AlertsView() {
   const [items, setItems] = useState<readonly NotificationItem[] | null>(null);
@@ -34,19 +54,7 @@ export function AlertsView() {
       {items === null && error === null && <p className="muted">{t.loading}</p>}
       {items !== null && items.length === 0 && <p className="muted">{t.noAlerts}</p>}
       {items?.map((n) => (
-        <article className="card" key={n.eventId}>
-          <h3>{n.title}</h3>
-          <p style={{ whiteSpace: 'pre-wrap' }}>{n.body}</p>
-          {n.url !== null && isHttpUrl(n.url) && (
-            <p>
-              <ExternalLink href={n.url} />
-            </p>
-          )}
-          <p className="muted">
-            {formatTime(n.createdAt)} · {n.kind} ·{' '}
-            {n.inApp === null ? t.inAppNone : (t.inApp[n.inApp] ?? n.inApp)}
-          </p>
-        </article>
+        <AlertCard key={n.eventId} item={n} />
       ))}
       {next !== null && (
         <button type="button" onClick={() => load(next)}>

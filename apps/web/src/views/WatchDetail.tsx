@@ -8,7 +8,10 @@ import type {
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
 import {
+  atTargetText,
   availabilityText,
+  checkNowText,
+  checkUnderWay,
   goneRunText,
   listingHeading,
   otherCurrencyText,
@@ -31,12 +34,14 @@ import { LookupLine } from './Watches.tsx';
 
 const REFETCH_AFTER_MS = 4000;
 
-function Rules({
+export function Rules({
   watch,
+  listings,
   marketCurrency,
   onSaved,
 }: {
   watch: WatchView;
+  listings: readonly WatchListingView[];
   marketCurrency: string | null;
   onSaved: () => void;
 }) {
@@ -55,6 +60,13 @@ function Rules({
   const [restock, setRestock] = useState(watch.rules.restock);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // What is typed, before it is saved: null for nothing, or for what is no amount above zero.
+  const typed = exponent === null ? null : parseAmount(targetText, exponent);
+  const alreadyMet =
+    currency === null || typed === null || typed <= 0
+      ? null
+      : atTargetText(watch, listings, { amountMinor: typed, currency });
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -105,6 +117,7 @@ function Rules({
         onChange={(e) => setTargetText(e.target.value)}
       />
       {watch.targetCurrencyMismatch && <p className="msg warn">{t.targetMismatch}</p>}
+      {alreadyMet !== null && <p className="muted">{alreadyMet}</p>}
       <label className="inline">
         <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.target.checked)} />
         {t.restockLabel}
@@ -116,6 +129,22 @@ function Rules({
         </button>
       </div>
     </form>
+  );
+}
+
+/** The watch's reference price and how it came, in the words of the list of watches. */
+export function ReferenceLine({ watch }: { watch: WatchView }) {
+  const reference = watch.reference;
+  return (
+    <p>
+      {t.reference}: <MoneyText value={reference?.price ?? null} empty={t.referenceNone} />
+      {reference !== null && (
+        <span className="muted">
+          {' '}
+          (<WordedText value={worded(t.referenceKind, reference.kind, t.referenceKindUnknown)} />)
+        </span>
+      )}
+    </p>
   );
 }
 
@@ -467,8 +496,13 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
     setError(null);
     setBusy(true);
     try {
-      await request('POST', '/refresh', {});
-      setNotice(t.checkQueued);
+      const answer = await request<{ watch?: unknown }>('POST', '/refresh', { watchId: id });
+      setNotice(checkNowText(answer?.watch, formatTime));
+      if (!checkUnderWay(answer?.watch)) {
+        await load();
+        setBusy(false);
+        return;
+      }
       setTimeout(() => {
         void load();
         setBusy(false);
@@ -505,9 +539,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         </span>
         <LookupLine watch={watch} />
       </div>
-      <p>
-        {t.reference}: <MoneyText value={watch.reference?.price ?? null} empty={t.referenceNone} />
-      </p>
+      <ReferenceLine watch={watch} />
       <p className="muted">
         {t.counts(watch.counts.tracked, watch.counts.candidate, watch.counts.excluded)}
       </p>
@@ -552,6 +584,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
       <Rules
         key={version}
         watch={watch}
+        listings={listings}
         marketCurrency={marketCurrency}
         onSaved={() => {
           setNotice(t.rulesSaved);

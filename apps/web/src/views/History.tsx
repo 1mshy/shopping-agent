@@ -1,16 +1,20 @@
 import type { ListingCurrency, ListingHistory } from '@agentic-dasher/shared';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { describeFailure, request } from '../http.ts';
-import { historyLine, verdictRefusalText } from '../listing-view.ts';
+import { historyLine, lowestShown, verdictRefusalText } from '../listing-view.ts';
 import { t, worded } from '../strings.ts';
 import { formatTime, Message, type MoneyLike, MoneyText, WordedText } from '../ui.tsx';
 
 /** The part of the deal judgement (packages/core prices/verdict.ts) this view shows. */
 interface Verdict {
   readonly label: string | null;
-  readonly today: { readonly observedAt: string; readonly price: MoneyLike } | null;
+  readonly today: {
+    readonly observationId: number;
+    readonly observedAt: string;
+    readonly price: MoneyLike;
+  } | null;
   readonly daysOfHistory: number;
-  readonly lowestRecorded: { readonly price: MoneyLike } | null;
+  readonly lowestRecorded: { readonly observationId: number; readonly price: MoneyLike } | null;
   readonly median90d: MoneyLike | null;
   readonly unjudged: readonly { readonly tier: string; readonly reason: string }[];
 }
@@ -63,6 +67,7 @@ export function HistoryPanel({
     history.currency ?? listingCurrency,
   );
   const verdict = detail?.verdict ?? null;
+  const lowest = lowestShown(verdict, history.points);
 
   return (
     <div>
@@ -112,11 +117,11 @@ export function HistoryPanel({
             </dd>
           </>
         )}
-        {verdict?.lowestRecorded && (
+        {lowest !== null && (
           <>
-            <dt>{t.lowestRecorded}</dt>
+            <dt>{lowest.label}</dt>
             <dd>
-              <MoneyText value={verdict.lowestRecorded.price} />
+              <MoneyText value={lowest.price} />
             </dd>
           </>
         )}
