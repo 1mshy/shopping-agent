@@ -174,7 +174,8 @@ export const t = {
     empty: 'the store answered with an empty page.',
     server_error: "the store's server had an error.",
     network_error: 'the store could not be reached.',
-    refused_by_policy: 'this app does not read that address (one of its safety rules).',
+    refused_by_policy:
+      'this app stopped it: by one of its safety rules, by the store’s robots.txt, or to hold back for a while after the store refused an earlier request.',
     no_price: 'the page was read but showed no price for this product.',
     multiple_prices: 'the page showed several prices for this product, so none was taken.',
     fetch_failed: 'the page could not be fetched.',
