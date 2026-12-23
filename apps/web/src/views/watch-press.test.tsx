@@ -310,6 +310,59 @@ describe('"Check now"', () => {
   });
 });
 
+describe('the card of a listing held because it is not new', () => {
+  const HELD =
+    'This listing reads as refurbished, and this watch does not ask for that, so no alert comes from it.';
+  const listing = (alerts: WatchListingView['alerts'], role = 'tracked') =>
+    ({
+      ...{ listingId: 3, role, addedBy: 'discovery', url: 'https://shop.example.ca/products/w' },
+      ...{ title: 'Widget', storeHost: 'shop.example.ca', trustTier: 'known', trustReasons: [] },
+      ...{ condition: 'refurbished', conditionUnknown: false, alerts, currency: 'CAD' },
+      price: { effective: cad(9_000), sticker: cad(9_000), observedAt: NEXT, observationId: 1 },
+      ...{ freshness: 'current', otherCurrencyRead: null, availability: 'in' },
+      ...{ availabilityAt: NEXT, lastObservedAt: NEXT, lastReadAt: NEXT, consecutiveErrors: 0 },
+      ...{ lastError: null, nextCheckAt: null, variant: null, gone: null, goneRun: null },
+      blocked: false,
+    }) as WatchListingView;
+  const held = { can: false, reason: 'condition', says: 'refurbished' } as const;
+
+  it('gives the reason, and asks for its alerts when the person does', async () => {
+    listings = [listing(held)];
+    const page = await open();
+    expect(page.text()).toContain(HELD);
+    expect(page.all('button').map((b) => b.text)).not.toContain('Follow');
+    listings = [listing({ can: true })];
+    await page.press('Alert me for this one too');
+    expect(asked.filter((a) => a.method === 'POST').map((a) => a.path)).toEqual([
+      '/watches/7/listings/3/track',
+    ]);
+    expect(page.text()).not.toContain(HELD);
+    expect(page.text()).not.toContain('Alert me for this one too');
+  });
+
+  it('keeps the reason and the button when the press fails', async () => {
+    listings = [listing(held)];
+    const page = await open();
+    vi.stubGlobal('fetch', async () => Response.json({}, { status: 503 }));
+    await page.press('Alert me for this one too');
+    expect(page.text()).toContain('HTTP 503');
+    expect(page.text()).toContain(HELD);
+    expect(page.text()).toContain('Alert me for this one too');
+  });
+
+  it.each([
+    ['one that can alert', listing({ can: true })],
+    ['one not confirmed', listing({ can: false, reason: 'unconfirmed' })],
+    ['one no longer followed', listing(null, 'excluded')],
+  ])('shows neither for %s', async (_name, given) => {
+    listings = [given];
+    const page = await open();
+    expect(page.text()).toContain('Widget');
+    expect(page.text()).not.toContain('no alert comes from it');
+    expect(page.text()).not.toContain('Alert me for this one too');
+  });
+});
+
 describe('a listing’s history', () => {
   const point = (observationId: number, effective: number, availability: string) => ({
     observationId,

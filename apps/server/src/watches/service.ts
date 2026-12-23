@@ -34,9 +34,9 @@ import {
 import { type Database, schema, writeVerdict } from '@agentic-dasher/db';
 import {
   type Availability,
-  type Condition,
   GONE_REASONS,
   type GoneReason,
+  type ListingAlerts,
   type ListingGoneRun,
   type MinorUnitCurrency,
   type Money,
@@ -66,12 +66,14 @@ import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { deliveryStatus, gatingDeliveries, lastAcceptedAlert } from '../notify/gating.ts';
 import { storeWideGone } from '../sweep/check.ts';
+import { conditionHoldOf, statedConditionAsOf } from '../sweep/condition.ts';
 import { refreshReference } from '../sweep/evaluate.ts';
 import { pageUrlOf } from '../sweep/gone.ts';
 import {
   askedOf,
   CODE_ONLY_VERSIONS,
   cachedVerdict,
+  identityOf,
   linkWatchAskedOf,
   saveCodeDecision,
   verdictKeys,
@@ -80,6 +82,7 @@ import { errorSummary, type SweepLogger, stderrLogger } from '../sweep/log.ts';
 import { GONE_RECHECK_MS } from '../sweep/policy.ts';
 import {
   immediate,
+  type ListingRow,
   pinOf,
   type StoreRow,
   sweepObservation,
@@ -459,7 +462,6 @@ export function createWatchService(deps: WatchServiceDeps) {
       .select({
         url: listing.urlCanonical,
         title: listing.title,
-        condition: listing.condition,
         consecutiveErrors: listing.consecutiveErrors,
         storeHost: store.host,
         trustTier: store.trustTier,
@@ -474,6 +476,7 @@ export function createWatchService(deps: WatchServiceDeps) {
         goneSince: listingCheck.goneSince,
         goneReads: listingCheck.goneReads,
         currency: listing.currency,
+        listing,
         store,
       })
       .from(listing)
@@ -545,6 +548,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       observedAt: row.observedAt,
       observationId: row.id,
     });
+    const condition = statedConditionAsOf(db, l.listing, null);
     return {
       listingId: r.listingId,
       role: r.role,
@@ -558,8 +562,9 @@ export function createWatchService(deps: WatchServiceDeps) {
       trustReasons: Array.isArray(l.trustReasons)
         ? l.trustReasons.filter((reason): reason is string => typeof reason === 'string')
         : [],
-      condition: l.condition as Condition,
-      conditionUnknown: l.condition === 'unknown',
+      condition,
+      conditionUnknown: condition === 'unknown',
+      alerts: r.role === 'tracked' ? alertsOf(watchId, l.listing, l.store) : null,
       currency: l.currency,
       price: priced === undefined ? null : priceRead(priced),
       freshness,
@@ -576,6 +581,25 @@ export function createWatchService(deps: WatchServiceDeps) {
       goneRun: goneRunOf(r.listingId, l),
       blocked: blockedListing(watchId, r.listingId),
     };
+  }
+
+  /** Whether the sweep's alert rules can send an alert of a followed listing, by their own checks. */
+  function alertsOf(watchId: number, l: ListingRow, s: StoreRow): ListingAlerts | null {
+    const w = o.select().from(watch).where(eq(watch.id, watchId)).get();
+    const linkRow = o
+      .select()
+      .from(watchListing)
+      .where(and(eq(watchListing.watchId, watchId), eq(watchListing.listingId, l.id)))
+      .get();
+    if (w === undefined || linkRow === undefined) return null;
+    const member = { watch: w, link: linkRow, listing: l, store: s };
+    const identity = identityOf(db, { ...member, versions: CODE_ONLY_VERSIONS });
+    if (identity.markedWrong) return { can: false, reason: 'marked_wrong' };
+    if (!identity.confirmed) return { can: false, reason: 'unconfirmed' };
+    if (l.goneAt !== null) return { can: false, reason: 'gone' };
+    if (s.trustTier === 'blocked') return { can: false, reason: 'store_blocked' };
+    const says = conditionHoldOf(db, { ...member, identity }, null);
+    return says === null ? { can: true } : { can: false, reason: 'condition', says };
   }
 
   /**

@@ -1,0 +1,104 @@
+// Goods that are not new, for a watch (S§5.8 "Alert rules", P2-C2). A watch by name means new ones
+// only, unless its name says otherwise: a listing the lookup found that says it is not new is held.
+// It is followed, read and shown, and the price and restock rules send no alert of it, until the
+// person asks for its alerts (`track`) or it no longer says so. Whether it is held is worked out from
+// its rows as of a read, never stored. What the hold kept back is not told late: the restock rule
+// notes on the link how far it passed over a held listing (`restock_held_through`, evaluate.ts), and
+// the price rules judge the next read as they judge any.
+import { askedConditionOf, statedConditionOf } from '@agentic-dasher/core';
+import { type Database, schema } from '@agentic-dasher/db';
+import type { Condition, NotNew } from '@agentic-dasher/shared';
+import { and, eq } from 'drizzle-orm';
+import { pageUrlOf } from './gone.ts';
+import { askedOf, type ListingIdentityVerdict, readTitleOf } from './identity.ts';
+import {
+  type ListingRow,
+  newestStatedCondition,
+  newestStatedTitle,
+  pinOf,
+  type ReadPoint,
+  type WatchListingRow,
+  type WatchRow,
+} from './rows.ts';
+
+const PAGE_SAYS: Readonly<Record<Condition, NotNew | null>> = {
+  ...{ new: null, unknown: null, open_box: 'open_box', refurbished: 'refurbished' },
+  ...{ used_like_new: 'used', used_good: 'used', used_fair: 'used', for_parts: 'for_parts' },
+};
+
+/**
+ * The condition a listing's page stated last, a read that stated none passed over. The listing's own
+ * column, which keeps the first one stated, stands in only where no read's statement is kept (those
+ * from before migration 0016). As of the read `upTo` when one is given.
+ */
+export function statedConditionAsOf(
+  db: Database,
+  listing: ListingRow,
+  upTo: ReadPoint | null,
+): Condition {
+  // The first read that states a condition gives it to the column: `unknown` there, none has.
+  if (listing.condition === 'unknown') return 'unknown';
+  const stated = newestStatedCondition(db, listing.id, upTo);
+  if (stated !== null) return stated;
+  const later = upTo !== null && newestStatedCondition(db, listing.id, null) !== null;
+  return later ? 'unknown' : listing.condition;
+}
+
+/**
+ * What a listing says it is when it is not new, or null: by the condition its page stated last, else
+ * by the words of its stored title, of the newest title a read gave and of its variant's options
+ * (S§5.5 "Title signal"), which count beside a page that states new. As of the read `upTo` when one
+ * is given.
+ */
+export function notNewOf(db: Database, listing: ListingRow, upTo: ReadPoint | null): NotNew | null {
+  const page = PAGE_SAYS[statedConditionAsOf(db, listing, upTo)];
+  if (page !== null) return page;
+  const titles = [readTitleOf(listing), newestStatedTitle(db, listing.id, upTo)];
+  const pin = pinOf(listing);
+  // A pin whose options did not fit its schema still has the store's name for the variant.
+  const options =
+    pin === null ? listing.variant : (pin.options ?? { ...listing.variant, variant: pin.label });
+  return statedConditionOf(
+    titles.filter((title) => title !== null),
+    options,
+  );
+}
+
+/**
+ * Whether the watch asks for goods that are not new: its name has a word for them, or, for a link
+ * watch (it has no name), the person's own page, which its replacements stand in for, was not new.
+ * That page is the listing of it that they follow, and where they follow none any more (its page is
+ * dead) those they did: a variant they left for another does not speak for the one they chose.
+ */
+function asksForNotNew(db: Database, watch: WatchRow): boolean {
+  if (watch.kind !== 'product') return askedConditionOf(askedOf(watch).name ?? '') !== null;
+  const { listing, watchListing: link } = schema;
+  const page = pageUrlOf(watch.input);
+  const own = db.orm
+    .select({ listing, role: link.role })
+    .from(link)
+    .innerJoin(listing, eq(listing.id, link.listingId))
+    .where(and(eq(link.watchId, watch.id), eq(link.addedBy, 'user')))
+    .all()
+    .filter((r) => pageUrlOf(r.listing.urlCanonical) === page);
+  const followed = own.filter((r) => r.role === 'tracked');
+  return (followed.length > 0 ? followed : own).some((r) => notNewOf(db, r.listing, null) !== null);
+}
+
+export interface HoldInput {
+  readonly watch: WatchRow;
+  readonly link: Pick<WatchListingRow, 'addedBy'>;
+  readonly listing: ListingRow;
+  readonly identity: ListingIdentityVerdict;
+}
+
+/** What a listing says it is, when that holds its alerts for the watch; null when nothing does. */
+export function conditionHoldOf(
+  db: Database,
+  { watch, link, listing, identity }: HoldInput,
+  upTo: ReadPoint | null,
+): NotNew | null {
+  if (link.addedBy !== 'discovery' || identity.by === 'person') return null;
+  const says = notNewOf(db, listing, upTo);
+  return says === null || asksForNotNew(db, watch) ? null : says;
+}

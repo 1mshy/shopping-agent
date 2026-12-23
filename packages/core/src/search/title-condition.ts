@@ -3,6 +3,7 @@
 // rank.ts lets it only restrict. Pure, and one pass over the text whatever it holds.
 import {
   CONDITION_OPTION_NAMES,
+  NAME_NEGATIONS,
   NEW_CONDITION,
   NO_CONDITION,
   TITLE_CONDITION_PHRASES,
@@ -44,13 +45,18 @@ const oneOf = (phrases: readonly (readonly [string, Said])[]) =>
  * leaves it whole ("Used-Like New"). Every part has a bounded length, so a match attempt costs the
  * same wherever it starts.
  */
-const PHRASE_RE = new RegExp(
-  `(?<!${WORD})` +
-    `((?:${TITLE_NEGATIONS.join('|')})${JOIN}|un-` +
-    `|(?:re-|(?:${TITLE_USED_AS_VERB.join('|')})${JOIN})(?=used))?` +
-    `(${oneOf(PHRASES)})(?!${WORD})`,
-  'gu',
-);
+const phraseRe = (negations: readonly string[]) =>
+  new RegExp(
+    `(?<!${WORD})` +
+      `((?:${negations.join('|')})${JOIN}|un-` +
+      `|(?:re-|(?:${TITLE_USED_AS_VERB.join('|')})${JOIN})(?=used))?` +
+      `(${oneOf(PHRASES)})(?!${WORD})`,
+    'gu',
+  );
+const PHRASE_RE = phraseRe(TITLE_NEGATIONS);
+const NAME_RE = phraseRe([...TITLE_NEGATIONS, ...NAME_NEGATIONS]);
+/** Between two phrases of a name, where a denial of the first is one of the second: "or", "and", a comma. */
+const CARRIES_RE = /^(?: ?,(?: ?(?:or|and) )?| (?:or|and) ) ?$/;
 
 /**
  * A title as the phrases are written: `unseen` for each character that shows nothing (a soft hyphen,
@@ -74,13 +80,20 @@ function folded(title: string, unseen: '' | ' '): string {
 }
 
 /** What the condition words of a text say, one a negation denies left out. */
-function saidIn(text: string): Set<Said> {
+function saidIn(text: string, isName = false): Set<Said> {
   const said = new Set<Said>();
   // One text, read once, when it holds no character that shows nothing.
   for (const reading of new Set([folded(text, ''), folded(text, ' ')])) {
-    for (const [, unmade, written = ''] of reading.matchAll(PHRASE_RE)) {
+    // Where the last denied phrase of a name ended, which may deny the next one too.
+    let denied: number | null = null;
+    for (const match of reading.matchAll(isName ? NAME_RE : PHRASE_RE)) {
+      const [whole, unmade, written = ''] = match;
+      const carried: boolean =
+        denied !== null && CARRIES_RE.test(reading.slice(denied, match.index)) && !unmade;
       const says = SAYS.get(written.replace(/[\u2013-]/g, ' '));
-      if (unmade === undefined && says !== undefined) said.add(says);
+      if (unmade === undefined && !carried && says !== undefined) said.add(says);
+      const denies: boolean = carried || (unmade !== undefined && !/^(?:un-|re-|be)/.test(unmade));
+      denied = isName && denies ? match.index + whole.length : null;
     }
   }
   return said;
@@ -101,6 +114,15 @@ function classOf(said: ReadonlySet<Said>): TitleCondition | null {
  * such text may switch the signal off. Who wants a refurbished one asks by the intent's conditions.
  */
 export const titleConditionOf = (title: string): TitleCondition | null => classOf(saidIn(title));
+
+/**
+ * The class of condition word that the name of a watch asks for, or null. A person wrote it, so what
+ * it refuses is read further than in a shop's title: "without" and "except" deny as well, and a
+ * denial goes on over "or", "and" and a comma ("not used or refurbished"). Any other word between
+ * ends it ("not used but refurbished" asks), and one after the word denies nothing.
+ */
+export const askedConditionOf = (name: string): TitleCondition | null =>
+  classOf(saidIn(name, true));
 
 const { of, names } = CONDITION_OPTION_NAMES;
 /** An option name that is a condition's, or a piece of one that is ("Acme X1 (Condition)"). */
@@ -144,7 +166,7 @@ export function statedConditionOf(
   options: Readonly<Record<string, string>>,
 ): TitleCondition | null {
   const said = [
-    ...titles.map(saidIn),
+    ...titles.map((title) => saidIn(title)),
     ...Object.entries(options).map(([name, value]) => saidByOption(name, value)),
   ];
   return classOf(new Set(said.flatMap((s) => [...s])));

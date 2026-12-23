@@ -13,6 +13,7 @@ import {
   checkNowText,
   checkUnderWay,
   goneRunText,
+  heldText,
   listingHeading,
   otherCurrencyText,
   priceShown,
@@ -338,6 +339,7 @@ function ListingCard({
   const [notice, setNotice] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [busy, setBusy] = useState(false);
+  const held = heldText(listing);
 
   async function act(action: 'exclude' | 'track' | 'wrong-match' | 'unblock') {
     setError(null);
@@ -351,9 +353,9 @@ function ListingCard({
       );
       if (action === 'unblock') {
         setNotice(answer?.changed === false ? t.unblockedNothing : t.unblocked);
-        // The button goes away with the gone state: keep focus on this listing.
-        headingRef.current?.focus();
       }
+      // The button goes away with what it ended: keep focus on this listing.
+      if (action === 'unblock' || held !== null) headingRef.current?.focus();
       onChanged();
     } catch (err) {
       setError(describeFailure(err));
@@ -396,6 +398,7 @@ function ListingCard({
       )}
       {goneRun !== null && <p className="msg warn">{goneRun}</p>}
       {listing.blocked && <p className="muted">{t.blockedLine}</p>}
+      {held !== null && <p className="msg warn">{held}</p>}
       <TrustPointsList reasons={listing.trustReasons ?? []} />
       <VariantLine watchId={watchId} listing={listing} onChanged={onChanged} archived={archived} />
       <p>
@@ -449,9 +452,9 @@ function ListingCard({
             {t.exclude}
           </button>
         )}
-        {listing.role !== 'tracked' && (
+        {(listing.role !== 'tracked' || held !== null) && (
           <button type="button" disabled={busy || archived} onClick={() => act('track')}>
-            {t.track}
+            {held === null ? t.track : t.alertToo}
           </button>
         )}
         <button type="button" disabled={busy || archived} onClick={() => act('wrong-match')}>

@@ -3,15 +3,17 @@
 // decimal by code (no conversion, S§2.2); the store is the listing's store host; the link is the
 // listing's canonical URL. Plain text only. No model text, except the stored text of an `agent`
 // event, which is passed through as plain text (its placeholder contract is Phase 2's, S§2.1).
-import { moneyToDecimal } from '@agentic-dasher/core';
+import { moneyToDecimal, titleConditionOf } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import {
   currencyMark,
   type Money,
   type NotificationEvent,
+  type NotNew,
   type TrustTier,
 } from '@agentic-dasher/shared';
 import { and, eq } from 'drizzle-orm';
+import { notNewOf } from '../sweep/condition.ts';
 import { sweepObservation } from '../sweep/rows.ts';
 import type { AlertFacts, MessageLabel, NotifyMessage } from './adapters/types.ts';
 
@@ -65,6 +67,8 @@ export interface AlertRecords {
   readonly sticker: number | null;
   /** The observation's time. */
   readonly observedAt: string;
+  /** What the listing said it was as of the observation, when not new (S§5.8). */
+  readonly notNew: NotNew | null;
 }
 
 function money(amount: number | null, currency: string): Money | null {
@@ -129,6 +133,19 @@ const HEADLINE = {
   restock: 'Back in stock',
   new_listing: 'New listing',
 } as const;
+
+const NOT_NEW: Readonly<Record<NotNew, string>> = {
+  ...{ open_box: 'open box', refurbished: 'refurbished' },
+  ...{ used: 'used', for_parts: 'for parts or repair' },
+};
+
+/** The title of a listing alert. It names a condition other than new that the listing's own title,
+ * as the message shows it, does not (S§5.8), whoever chose the listing. */
+function alertTitle(kind: keyof typeof HEADLINE, { listingTitle, notNew }: AlertRecords): string {
+  const shown = clip(listingTitle, 100);
+  const named = notNew === null || titleConditionOf(shown) === notNew;
+  return `${HEADLINE[kind]}${named ? '' : ` (${NOT_NEW[notNew]})`}: ${shown}`;
+}
 
 /**
  * The message for an event. `records` is required for a listing alert and ignored otherwise. `now`
@@ -199,7 +216,7 @@ export function buildMessage(
       if (link !== null && ageMs !== null) lines.push(link);
       return {
         ...base,
-        title: `${HEADLINE[event.kind]}: ${clip(facts.listingTitle, 100)}`,
+        title: alertTitle(event.kind, records),
         body: lines.join('\n'),
         url: link,
         urgent: true,
@@ -266,6 +283,7 @@ export function loadAlertRecords(
       effective: priceObservation.effective,
       sticker: priceObservation.sticker,
       observedAt: priceObservation.observedAt,
+      listing,
     })
     .from(priceObservation)
     .innerJoin(listing, eq(listing.id, priceObservation.listingId))
@@ -273,5 +291,7 @@ export function loadAlertRecords(
     .where(and(eq(priceObservation.id, event.observationId), sweepObservation()))
     .get();
   if (row === undefined) throw new Error(`event ${event.id}: its observation is missing`);
-  return row;
+  const { listing: of, ...records } = row;
+  const read = { id: event.observationId, observedAt: row.observedAt };
+  return { ...records, notNew: notNewOf(db, of, read) };
 }
