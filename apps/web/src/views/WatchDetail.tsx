@@ -76,8 +76,11 @@ export function Rules({
 
   // What is typed, before it is saved: null for nothing, or for what is no amount above zero.
   const typed = exponent === null ? null : parseAmount(targetText, exponent);
+  // A saved target in another currency than the watch's is never compared, so it is not met either;
+  // an amount typed since is one of the watch's currency.
+  const neverCompared = watch.targetCurrencyMismatch && changed.target === undefined;
   const alreadyMet =
-    currency === null || typed === null || typed <= 0
+    currency === null || typed === null || typed <= 0 || neverCompared
       ? null
       : atTargetText(watch, listings, { amountMinor: typed, currency });
 

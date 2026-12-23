@@ -80,7 +80,7 @@ export function HistoryPanel({
       {otherCurrency > 0 && currency !== null && (
         <p className="muted">{t.otherCurrencyPoints(otherCurrency, currency)}</p>
       )}
-      <dl className="facts">
+      <dl className="facts history">
         <dt>{t.latestPrice}</dt>
         <dd>
           {latest !== null && currency !== null ? (

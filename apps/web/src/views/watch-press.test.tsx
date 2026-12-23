@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HistoryPanel } from './History.tsx';
 import { draw } from './hands.ts';
 import PriceChart from './PriceChart.tsx';
-import { WatchDetailView } from './WatchDetail.tsx';
+import { Rules, WatchDetailView } from './WatchDetail.tsx';
 
 vi.mock('react', async (original) => ({
   ...(await original<object>()),
@@ -194,6 +194,66 @@ describe('what is typed and not saved', () => {
   });
 });
 
+describe('the rules form', () => {
+  it('sends a cleared target as cleared, and a changed restock tick', async () => {
+    watch = { ...watch, rules: { ...watch.rules, targetPrice: cad(9_000) } };
+    const page = await open();
+    await page.type('target', '');
+    await page.tick(true);
+    await page.submit();
+    expect(asked.find((a) => a.method === 'PATCH')?.body).toEqual({
+      restock: true,
+      dropBasisPoints: 500,
+      targetPrice: null,
+    });
+  });
+
+  it('keeps what was typed when the save fails', async () => {
+    const page = await open();
+    await page.type('target', '90');
+    vi.stubGlobal('fetch', async () => Response.json({}, { status: 503 }));
+    await page.submit();
+    expect(page.text()).toContain('HTTP 503');
+    expect(page.text()).not.toContain('Rules saved.');
+    expect(page.field('target')).toBe('90');
+  });
+
+  it('says of a target in another currency that it is never compared, not that it is met', async () => {
+    // CA$60 was saved before the first read, which then was US$50.
+    watch = {
+      ...watch,
+      currency: 'USD',
+      rules: { ...watch.rules, targetPrice: cad(6_000) },
+      targetCurrencyMismatch: true,
+    };
+    const read = {
+      role: 'tracked',
+      storeHost: 'us.example.com',
+      trustTier: 'known',
+      price: {
+        effective: { amountMinor: 5_000, currency: 'USD' },
+        sticker: null,
+        observedAt: NEXT,
+      },
+      availability: 'in',
+      otherCurrencyRead: null,
+      gone: null,
+    } as unknown as WatchListingView;
+    const page = await draw(
+      () => <Rules watch={watch} listings={[read]} marketCurrency="CAD" onSaved={() => {}} />,
+      pass,
+    );
+    expect(page.text()).toContain('it is never compared.');
+    await page.type('drop', '7');
+    expect(page.text()).not.toContain('already at or under this target');
+    // A new amount is one of US dollars, and is compared once it is saved.
+    await page.type('target', '55');
+    expect(page.text()).toContain(
+      'The last price read at us.example.com, US$50.00, is already at or under this target.',
+    );
+  });
+});
+
 describe('"Check now"', () => {
   it('asks about this watch, by its id', async () => {
     const page = await open();
@@ -225,6 +285,18 @@ describe('"Check now"', () => {
     await page.after(4_000);
     expect(reads()).toBe(before + 1);
     expect(page.text()).not.toContain('The page refreshes in a moment.');
+  });
+
+  it.each([
+    ['nothing is due', { state: 'not_due', nextCheckAt: NEXT }],
+    ['a listing is due', { state: 'due' }],
+  ])('can be pressed again once the page is read: %s', async (_name, answer) => {
+    state = answer;
+    const page = await open();
+    await page.press('Check now');
+    await page.after(4_000);
+    await page.press('Check now');
+    expect(asked.filter((a) => a.path === '/refresh')).toHaveLength(2);
   });
 
   it('a notice given meanwhile is not taken away with it', async () => {
@@ -277,6 +349,13 @@ describe('a listing’s history', () => {
     const unstated = await shown([point(1, 1_000, 'unknown'), point(2, 800, 'out')], 0, 1);
     expect(unstated).toMatchObject({ 'Lowest price, out-of-stock reads left out': 'CA$10.00' });
     expect(unstated).not.toHaveProperty('Lowest price in stock');
+  });
+
+  it('is the list whose labels wrap at half the width (styles.css, dl.facts.history)', async () => {
+    // Its class only: there is no layout here, and vitest reads a stylesheet as empty.
+    answers['/listings/3/history'] = { listingId: 3, currency: 'CAD', points: [] };
+    const page = await draw(() => <HistoryPanel listingId={3} />, pass);
+    expect(page.all('dl').map((e) => e.props.className)).toEqual(['facts history']);
   });
 
   it('its chart leaves the room its longest price needs', async () => {
