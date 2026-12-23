@@ -1,0 +1,393 @@
+// P2-8d: what a later turn is given of the tools an earlier answer called: each read tool's call and
+// result again, short, built by code from the run's record, with no price and no time in it.
+import { schema } from '@agentic-dasher/db';
+import type { Message, UserMessage } from '@agentic-dasher/llm';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  CARRIED_MAX_BYTES,
+  CARRIED_RESULT_MAX_BYTES,
+  CARRIED_ROWS,
+} from '../../src/chat/carried.ts';
+import { SENTENCES } from '../../src/chat/sentences.ts';
+import type { StoredMessage } from '../../src/chat/store.ts';
+import {
+  TRANSCRIPT_MAX_BYTES,
+  TRANSCRIPT_MESSAGES,
+  transcriptOf,
+} from '../../src/chat/transcript.ts';
+import { PAYLOAD_RETENTION_MS, trimPayloads } from '../../src/runs/trim.ts';
+import { A, urlOf } from './harness.ts';
+import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
+
+const search = (query: string): Call => ['search_products', { query }];
+const NOTE = 'left out of an earlier result: name them by id';
+
+let t: Talk;
+let id: number;
+beforeEach(async () => {
+  t = new Talk();
+  id = await t.open();
+});
+afterEach(() => t.dispose());
+
+/** Scripts what a search of `query` finds: a page a shop, each with this title and price. */
+function shelf(query: string, shops: readonly string[], title = query, sticker = 12_345): void {
+  const pages = shops.map((s) => [urlOf(s), { read: { title, sticker } }] as const);
+  t.script(query, Object.fromEntries(pages));
+}
+const messagesOf = (request: number) => t.requests[request]?.messages ?? [];
+const roles = (request: number) => messagesOf(request).map((m) => m.role);
+/** The carried calls of a request, each with its arguments and its result. */
+const carried = (request: number) => {
+  const messages = messagesOf(request);
+  return messages.flatMap((m, i) => {
+    const call = m.role === 'assistant' ? m.content[0] : undefined;
+    if (call?.type !== 'tool_call' || !call.id.startsWith('kept_')) return [];
+    const result = messages[i + 1];
+    if (result?.role !== 'tool_result') throw new Error('a carried call with no result');
+    expect([result.callId, result.name, result.isError]).toEqual([call.id, call.name, false]);
+    return [{ name: call.name, args: call.arguments, result: JSON.parse(result.content) }];
+  });
+};
+/** Every key of a value, at any depth. */
+const keysOf = (value: unknown): string[] =>
+  typeof value !== 'object' || value === null
+    ? []
+    : Object.entries(value).flatMap(([k, v]) => [
+        ...(Array.isArray(value) ? [] : [k]),
+        ...keysOf(v),
+      ]);
+
+describe('a later turn is given the calls of the earlier ones', () => {
+  it('a search: its ids, what it checked and what it made of each listing', async () => {
+    shelf('Acme ZX100', ['shop', 'mart']);
+    await t.ask(id, 'an Acme ZX100?', asks([search('Acme ZX100')]), says('Here: {headline:1}.'));
+    await t.ask(id, 'and where?', says('There.'));
+    const [first] = t.results(1);
+    expect(roles(2)).toEqual(['user', 'assistant', 'tool_result', 'assistant', 'user']);
+    expect(carried(2)).toEqual([
+      {
+        name: 'search_products',
+        args: { query: 'Acme ZX100' },
+        result: {
+          ...{ search_id: 1, status: 'completed', partial: false, coverage: first.coverage },
+          headline: { listing_id: first.headline.listing_id, qualified_stores: 2 },
+          listings: first.exact.rows.map((r: Record<string, unknown>) => ({
+            ...{ listing_id: r.listing_id, store: r.store, title: r.title },
+            ...{ condition: r.condition, title_condition: null, availability: r.availability },
+            ...{ trust: r.trust, match: 'exact', section: r.section, set_apart_because: null },
+          })),
+          ...{ left_out: 0, asked_for: first.asked_for, counts: first.counts },
+          prices_and_times: NOTE,
+        },
+      },
+    ]);
+    expect(first.exact.rows).toHaveLength(2);
+    // The answer stands after its calls, its placeholders unfilled.
+    expect(messagesOf(2)[3]).toEqual({
+      ...{ role: 'assistant', content: [{ type: 'text', text: 'Here: {headline:1}.' }] },
+    });
+  });
+
+  it('a listing and a watch list; not a change that was proposed, nor a call that was refused', async () => {
+    const listing = await t.found({ sticker: 98_765 });
+    const rules = { targetPrice: { amountMinor: 43_210, currency: 'CAD' } };
+    const watch = t.watches.create(A, { input: urlOf('shop'), rules } as never).watch.id;
+    await t.watches.runLookup(watch);
+    const pause: Call = [
+      'update_watch',
+      { watch_id: watch, status: 'pause', target_price: 'keep', target_price_minor: null },
+    ];
+    const calls: Call[] = [
+      ['get_listing', { listing_id: listing }],
+      ['get_listing', { listing_id: 999 }],
+      ['list_watches', {}],
+      pause,
+    ];
+    await t.ask(id, 'what have I got?', asks(calls), says('That.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    const [own, refused, list] = t.results(1);
+    expect(refused.code).toBe('not_found');
+    const { last_search: found } = own;
+    const [held] = list.watches;
+    const first = held.first_tracked_listing;
+    expect(carried(2)).toEqual([
+      {
+        name: 'get_listing',
+        args: { listing_id: listing },
+        result: {
+          ...{ listing_id: listing, store: own.store, title: own.title },
+          ...{ condition: own.condition, trust: own.trust, page_gone: false },
+          last_search: {
+            ...{ search_id: 1, group: 'exact', condition: found.condition, title_condition: null },
+            ...{ availability: found.availability, trust: found.trust, match: found.match },
+            ...{ section: found.section, set_apart_because: null },
+          },
+          watches: [{ watch_id: watch, role: 'tracked', availability: expect.any(String) }],
+          ...{ watches_left_out: 0, prices_and_times: NOTE },
+        },
+      },
+      {
+        name: 'list_watches',
+        args: {},
+        result: {
+          watches: [
+            {
+              ...{ watch_id: watch, status: held.status, name: null, restock_alert: false },
+              tracked_listings: 1,
+              first_tracked_listing: {
+                ...{ listing_id: listing, store: first.store, title: first.title },
+                ...{ condition: first.condition, availability: first.availability },
+                ...{ trust: first.trust, page_gone: false },
+              },
+            },
+          ],
+          ...{ left_out: 0, prices_and_times: NOTE },
+        },
+      },
+    ]);
+  });
+
+  it('with no price, no time and no page text beyond what the first turn was shown', async () => {
+    const listing = await t.found({ sticker: 98_765 });
+    t.watches.create(A, { input: urlOf('shop') });
+    shelf('Acme ZX100', ['shop', 'mart']);
+    const calls: Call[] = [
+      search('Acme ZX100'),
+      ['get_listing', { listing_id: listing }],
+      ['list_watches', {}],
+    ];
+    await t.ask(id, 'an Acme ZX100?', asks(calls), says('Ok.'));
+    // What a page is called today is not what the first turn was told.
+    t.db.orm.update(schema.listing).set({ title: 'Renamed since' }).run();
+    await t.ask(id, 'and?', says('Ok.'));
+    const results = carried(2).map((c) => c.result);
+    expect(results).toHaveLength(3);
+    // The note itself, and a count of listings in the coverage.
+    const said = ['prices_and_times', 'listings_without_verified_price'];
+    const keys = keysOf(results).filter((k) => !said.includes(k));
+    expect(
+      keys.filter((k) => /price|target|minor|currency|_at$|as_of|reference|drop/.test(k)),
+    ).toEqual([]);
+    const text = JSON.stringify(results);
+    expect(text).not.toMatch(/12345|98765|\d{4}-\d\d-\d\d|Renamed since/);
+    const shown = JSON.stringify(t.results(1));
+    for (const quoted of text.match(/<data [^>]*>.*?<\/data>/g) ?? []) {
+      expect(shown).toContain(quoted);
+    }
+    expect(text.match(/<data /g)?.length).toBeGreaterThan(5);
+  });
+
+  it('also where the answer was refused, so that the next turn still holds what it rests on', async () => {
+    shelf('Acme ZX100', ['shop']);
+    await t.ask(id, 'an Acme ZX100?', asks([search('Acme ZX100')]), says('Found.'));
+    const look = asks([['get_listing', { listing_id: 1 }]]);
+    const refused = await t.ask(id, 'more?', look, says('It is 9.'), says('It is 9.'));
+    expect(wordsOf(refused)).toBe(SENTENCES.figures);
+    t.requests.length = 0;
+    const view = await t.ask(id, 'and now?', says('{listing:1}, of {asked:1}, at {shops:1}.'));
+    expect(carried(0).map((c) => c.name)).toEqual(['search_products', 'get_listing']);
+    expect(roles(0)).toEqual([
+      ...['user', 'assistant', 'tool_result', 'assistant'],
+      ...['user', 'assistant', 'tool_result', 'assistant', 'user'],
+    ]);
+    // And its ids may be named, though no earlier answer named one.
+    expect(wordsOf(view)).toBe('<listing>, of <asked>, at <count>.');
+  });
+
+  it('a search that was cut: what it had, and that it is partial', async () => {
+    t.world.webAnswers.set('Acme ZX100', { hang: true, outcome: {} });
+    await t.ask(id, 'an Acme ZX100?', asks([search('Acme ZX100')]), says('Cut short.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    expect(carried(2)[0]?.result).toMatchObject({ search_id: 1, partial: true });
+  });
+
+  it('nothing of a run whose payloads were trimmed after 14 days, and the answer is still made', async () => {
+    shelf('Acme ZX100', ['shop']);
+    await t.ask(id, 'an Acme ZX100?', asks([search('Acme ZX100')]), says('It is {listing:1}.'));
+    const now = () => t.world.clock.ms + PAYLOAD_RETENTION_MS + 60_000;
+    expect((await trimPayloads({ db: t.db, now })).trimmedSteps).toBeGreaterThan(0);
+    const view = await t.ask(id, 'and?', says('{listing:1}, still.'));
+    expect(roles(2)).toEqual(['user', 'assistant', 'user']);
+    // What the answer itself named may still be named; the search it does not name may not.
+    expect(wordsOf(view)).toBe('<listing>, still.');
+    expect(wordsOf(await t.ask(id, 'and?', says('{asked:1}')))).toBe(SENTENCES.figures);
+  });
+
+  it('nothing of a step whose stored payload cannot be read', async () => {
+    shelf('Acme ZX100', ['shop']);
+    const step = schema.runStep;
+    for (const payload of [
+      { truncated: true, bytes: 9, limit: 1, head: '{"na' },
+      { name: 'search_products', arguments: '{"query":', content: '{}', isError: false },
+      { name: 'search_products', arguments: '{"query":"x"}', content: '{"se', isError: false },
+      { name: 'search_products', arguments: '[]', content: '7', isError: false },
+      'text',
+    ]) {
+      const talk = await t.open();
+      const from = t.requests.length;
+      await t.ask(talk, 'an Acme ZX100?', asks([search('Acme ZX100')]), says('Ok.'));
+      t.db.orm
+        .update(step)
+        .set({ payload: payload as never })
+        .run();
+      expect(wordsOf(await t.ask(talk, 'and?', says('Fine.')))).toBe('Fine.');
+      expect(roles(from + 2)).toEqual(['user', 'assistant', 'user']);
+    }
+  });
+});
+
+describe('what is left out goes whole: an answer with its calls', () => {
+  const HEAD: UserMessage = { role: 'user', content: [{ type: 'text', text: 'head' }] };
+  const user = (n: number, text = `question ${n}`): StoredMessage => ({
+    ...{ id: n, seq: n, text, createdAt: '', author: 'user', runId: null, refs: null },
+  });
+  const reply = (n: number, text = `answer ${n}`): StoredMessage => ({
+    ...{ id: n, seq: n, text, createdAt: '', author: 'assistant', runId: n, ending: null },
+    ...{ refs: { searchRunIds: [], proposalIds: [] }, pins: null },
+  });
+  /** One call of `size` bytes and its result. */
+  const calls = (n: number, size = 40): Message[] => {
+    const callId = `kept_${n}`;
+    const part = {
+      type: 'tool_call',
+      id: callId,
+      name: 'list_watches',
+      rawArguments: '{}',
+    } as const;
+    return [
+      { role: 'assistant', content: [{ ...part, argumentsParsed: true, arguments: {} }] },
+      {
+        ...{ role: 'tool_result', callId, name: 'list_watches' },
+        content: 'x'.repeat(size),
+        isError: false,
+      },
+    ];
+  };
+  /** Whether every carried call stands with its result directly before its own answer. */
+  const whole = (messages: readonly Message[]) =>
+    messages.every((m, i) => {
+      if (m.role !== 'tool_result') return true;
+      const n = m.callId.slice('kept_'.length);
+      const [before, after] = [messages[i - 1], messages[i + 1]];
+      return (
+        before?.role === 'assistant' &&
+        JSON.stringify(before.content).includes(`"${m.callId}"`) &&
+        JSON.stringify(after?.content).includes(`answer ${n}`)
+      );
+    });
+  const talk = (turns: number, text?: string) =>
+    Array.from({ length: turns }, (_, i) => [user(2 * i + 1), reply(2 * i + 2, text)]).flat();
+
+  it('at 20 stored messages, whatever they carry', () => {
+    const messages = [...talk(15), user(31)];
+    const all = new Map(messages.map((m) => [m.id, m.author === 'user' ? [] : calls(m.id)]));
+    const sent = transcriptOf(messages, HEAD, all);
+    const stored = sent.filter((m) => m.role !== 'tool_result').length - 9;
+    // Of the newest 20 the first is an answer, which goes with its call.
+    expect([stored, sent.filter((m) => m.role === 'tool_result').length]).toEqual([
+      TRANSCRIPT_MESSAGES - 1,
+      9,
+    ]);
+    expect(sent[0]?.role).toBe('user');
+    expect(whole(sent)).toBe(true);
+  });
+
+  it('at 12 KiB of text, which what they carry does not count in', () => {
+    const long = `answer ${'a'.repeat(TRANSCRIPT_MAX_BYTES / 4)}`;
+    const messages = [...talk(5, long), user(11)];
+    const none = transcriptOf(messages, HEAD, new Map());
+    const all = new Map(messages.map((m) => [m.id, m.author === 'user' ? [] : calls(m.id)]));
+    const sent = transcriptOf(messages, HEAD, all);
+    expect(sent.filter((m) => m.role === 'tool_result')).toHaveLength(3);
+    expect(sent.length).toBe(none.length + 6);
+  });
+
+  it('at 16 KiB of carried calls and results, counted as they are sent', () => {
+    const messages = [...talk(6), user(13)];
+    const size = JSON.stringify(calls(2, 0)).length;
+    const quarter = CARRIED_MAX_BYTES / 4 - size;
+    const of = (bytes: number) =>
+      new Map(
+        messages.flatMap((m) =>
+          m.author === 'user' ? [] : [[m.id, calls(m.id, bytes - (m.id > 9 ? 2 : 0))]],
+        ),
+      );
+    const sent = transcriptOf(messages, HEAD, of(quarter));
+    expect(sent.filter((m) => m.role === 'tool_result')).toHaveLength(4);
+    expect(whole(sent)).toBe(true);
+    expect(sent.filter((m) => m.role === 'user')).toHaveLength(5);
+    const more = transcriptOf(messages, HEAD, of(quarter + 2));
+    expect(more.filter((m) => m.role === 'tool_result')).toHaveLength(3);
+    expect(whole(more)).toBe(true);
+  });
+
+  it('when the first call does not fit the money: the oldest answer goes with its call', async () => {
+    for (const query of ['Acme Aurora', 'Acme Borealis', 'Acme Corona']) {
+      shelf(query, ['shop', 'mart', 'depot']);
+      await t.ask(id, query, asks([search(query)]), says(`Of ${query}.`));
+    }
+    const nanos = 1_000_000_000;
+    const standard = {
+      ...PRICES.standard,
+      inputNanosPerMTok: nanos,
+      outputNanosPerMTok: 5 * nanos,
+    };
+    t.prices = { ...PRICES, standard: { ...standard, cacheWriteNanosPerMTok: 1.25 * nanos } };
+    t.requests.length = 0;
+    expect(wordsOf(await t.ask(id, 'and?', says('Ok.')))).toBe('Ok.');
+    const sent = messagesOf(0);
+    const queries = carried(0).map((c) => (c.args as { query: string }).query);
+    expect(queries.length).toBeLessThan(3);
+    const answers = sent.flatMap((m) =>
+      m.role === 'assistant' && m.content[0]?.type === 'text' ? m.content[0].text : [],
+    );
+    expect(answers).toEqual(queries.map((q) => `Of ${q}.`));
+    expect(sent[0]?.role).toBe('user');
+  });
+
+  it('one answer alone never carries more than the limit, so the newest is never lost to it', async () => {
+    const shops = Array.from({ length: 12 }, (_, i) => `shop-${'s'.repeat(30)}-${i}`);
+    const wide = 'é'.repeat(190);
+    for (const query of ['Acme Aurora', 'Acme Borealis', 'Acme Corona']) {
+      shelf(query, shops, `${query} ${wide}`);
+    }
+    const looks = Array.from(
+      { length: 12 },
+      (_, i): Call => ['get_listing', { listing_id: i + 1 }],
+    );
+    await t.ask(
+      id,
+      'all of them',
+      asks(['Acme Aurora', 'Acme Borealis', 'Acme Corona'].map(search)),
+      asks([['list_watches', {}], ...looks]),
+      says('Found.'),
+    );
+    await t.ask(id, 'and?', says('Ok.'));
+    const kept = carried(3);
+    expect(kept).toHaveLength(16);
+    const calls = messagesOf(3).slice(1, -2);
+    expect(Buffer.byteLength(JSON.stringify(calls))).toBeLessThanOrEqual(CARRIED_MAX_BYTES);
+    // Rows were left out to fit, and the result says how many; then a long title, not its listing.
+    expect(kept[0]?.result).toMatchObject({ listings: [], left_out: 12 });
+    expect(kept.slice(4).map((c) => c.result.listing_id)).toEqual(looks.map((_, i) => i + 1));
+    expect(kept.slice(4).some((c) => 'title' in c.result)).toBe(false);
+  });
+
+  it('a search is carried with eight rows at most, in the order code ranked them', async () => {
+    const shops = Array.from({ length: 10 }, (_, i) => `shop-${i}`);
+    shelf('Acme Aurora', shops);
+    await t.ask(id, 'Aurora', asks([search('Acme Aurora')]), says('Found.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    const [first] = t.results(1);
+    const [kept] = carried(2);
+    const ids = first.exact.rows.map((r: { listing_id: number }) => r.listing_id);
+    const listed = kept?.result.listings.map((r: { listing_id: number }) => r.listing_id);
+    expect(listed).toEqual(ids.slice(0, listed.length));
+    expect(listed.length).toBeLessThanOrEqual(CARRIED_ROWS);
+    expect(listed.length + kept?.result.left_out).toBe(10);
+    expect(Buffer.byteLength(JSON.stringify(kept?.result))).toBeLessThanOrEqual(
+      CARRIED_RESULT_MAX_BYTES,
+    );
+  });
+});

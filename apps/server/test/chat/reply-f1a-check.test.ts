@@ -10,6 +10,8 @@ const ALL: KnownIds = {
   search: new Set([12]),
   watch: new Set([3]),
   proposal: new Set([8]),
+  asked: new Set([12]),
+  counted: new Set([12]),
 };
 const faults = (texts: readonly string[]) =>
   Object.fromEntries(texts.map((text) => [text, replyFault(text, ALL)]));

@@ -89,6 +89,29 @@ describe('a reply on screen', () => {
     );
   });
 
+  it('shows what a search looked for apart from the words, and a count with its noun (P2-8d)', async () => {
+    const html = await shown(
+      conversation([
+        answered(2, {
+          segments: [
+            words('For'),
+            { kind: 'asked', searchId: 700, name: '<b>Acme</b> ZX100' },
+            words('it read'),
+            { kind: 'count', searchId: 700, of: 'shops', count: 5 },
+            words(' shops.'),
+            { kind: 'missing', of: 'found', id: 700 },
+          ],
+        }),
+      ]),
+    );
+    expect(textOf(html).replace(/ +/g, ' ')).toContain(
+      `For <b>Acme</b> ZX100 it read 5 shops . ${c.figureLabel}: ${c.missing.found}`,
+    );
+    expect(html).toContain('<span class="ref"><bdi>&lt;b&gt;Acme&lt;/b&gt; ZX100</bdi></span>');
+    expect(html).toContain('<span class="ref">5 shops</span>');
+    expect(html).not.toContain('700');
+  });
+
   it('keeps the words around a price out of its block (a scale word cannot join it)', async () => {
     const html = await shown(
       conversation([answered(2, { segments: [words('It costs'), price(), words('lakh, 万')] })]),

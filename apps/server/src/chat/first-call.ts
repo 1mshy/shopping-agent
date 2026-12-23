@@ -41,6 +41,11 @@ async function firstCallFits(call: ChatCall, messages: readonly Message[]): Prom
   return fits;
 }
 
+/** How many of these messages are the conversation's own; the others are what its answers carry. */
+const storedIn = (sent: readonly Message[]) =>
+  sent.filter((m) => m.role !== 'tool_result').length -
+  sent.filter((m) => m.role === 'tool_result').length;
+
 /**
  * The transcript to send: `transcriptOf`'s, less the oldest messages while the first call does not
  * fit, beginning at one the person wrote. The message the run answers is always there, so when that
@@ -50,10 +55,14 @@ export async function affordableTranscript(
   call: ChatCall,
   messages: readonly StoredMessage[],
   head: UserMessage,
+  carried: ReadonlyMap<number, readonly Message[]>,
 ): Promise<Message[]> {
-  let sent = transcriptOf(messages, head);
+  let kept = messages;
+  let sent = transcriptOf(kept, head, carried);
   while (sent.length > 1 && !(await firstCallFits(call, sent))) {
-    sent = transcriptOf(messages.slice(1 - sent.length), head);
+    // By stored messages, so that an answer never goes without the calls it carries, nor they alone.
+    kept = kept.slice(1 - storedIn(sent));
+    sent = transcriptOf(kept, head, carried);
   }
   return sent;
 }

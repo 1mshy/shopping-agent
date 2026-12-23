@@ -1,0 +1,188 @@
+// What an earlier answer rests on, for the turns after it (S§5.7 "Chat run"): each read tool's call
+// and result again, short, built by code from the run's record. Without it a later turn holds the
+// words of an answer and no sign that a tool ran for them, and the model takes true things back.
+//
+// The fields are listed here and no other goes along, so none a tool gains later does by itself. No
+// price and no time is among them: a price is named by its id, and code fills it. What a store or
+// the person wrote is the text the first turn was shown, quoted as it was then.
+//
+// Nothing is carried of a call that was refused or failed, nor of a run whose payloads are gone: they
+// are trimmed 14 days after it (runs/trim.ts).
+import { type Database, schema } from '@agentic-dasher/db';
+import type { JsonObject, Message } from '@agentic-dasher/llm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import type { StoredMessage } from './store.ts';
+
+/** Rows of a search or of a watch list that go along, the first as code ranked them. */
+export const CARRIED_ROWS = 8;
+/** One result, in UTF-8 bytes; rows are left out to fit. */
+export const CARRIED_RESULT_MAX_BYTES = 3 * 1024;
+/** What a transcript carries of calls and results at most, beside its text (transcript.ts). */
+export const CARRIED_MAX_BYTES = 16 * 1024;
+/** What the results of one answer share, so that with their calls they stay within that. */
+const ANSWER_RESULTS_MAX_BYTES = 12 * 1024;
+
+const NOTE = 'left out of an earlier result: name them by id';
+
+type Fields = Readonly<Record<string, unknown>>;
+const isFields = (value: unknown): value is Fields =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const listOf = (value: unknown): Fields[] => (Array.isArray(value) ? value.filter(isFields) : []);
+const pick = (from: Fields, names: readonly string[]): Fields =>
+  Object.fromEntries(names.filter((n) => Object.hasOwn(from, n)).map((n) => [n, from[n]]));
+
+const ROW = [
+  ...['listing_id', 'store', 'title', 'condition', 'title_condition', 'availability', 'trust'],
+  ...['match', 'section', 'set_apart_because'],
+];
+
+/** A result with its rows still to be cut to fit. */
+interface Short {
+  readonly rows: readonly Fields[];
+  readonly with: (rows: readonly Fields[]) => Fields;
+}
+
+/** What goes along of each read tool's result; `handles`: the placeholders of a search as of now. */
+const SHORT: Readonly<
+  Record<string, (result: Fields, handles: (searchId: number) => object) => Short>
+> = {
+  search_products(result, handles) {
+    const { headline, search_id: id } = result;
+    const groups = ['exact', 'substitute', 'used', 'set_apart'].map((g) => result[g]);
+    const lists = groups.filter(isFields);
+    const rows = lists.flatMap((g) => listOf(g.rows)).map((r) => pick(r, ROW));
+    const out = lists.reduce((n, g) => n + (Number(g.left_out) || 0), rows.length);
+    return {
+      rows,
+      with: (kept) => ({
+        ...pick(result, ['search_id', 'status', 'partial', 'no_result', 'coverage']),
+        ...(isFields(headline)
+          ? { headline: pick(headline, ['listing_id', 'none_because', 'qualified_stores']) }
+          : {}),
+        ...(lists.length === 0 ? {} : { listings: kept, left_out: out - kept.length }),
+        ...(typeof id === 'number' ? handles(id) : {}),
+      }),
+    };
+  },
+  list_watches(result) {
+    const rows = listOf(result.watches).map((w) => ({
+      ...pick(w, ['watch_id', 'status', 'name', 'restock_alert', 'tracked_listings']),
+      first_tracked_listing: isFields(w.first_tracked_listing)
+        ? pick(w.first_tracked_listing, [...ROW, 'page_gone'])
+        : null,
+    }));
+    const all = rows.length + (Number(result.left_out) || 0);
+    return { rows, with: (kept) => ({ watches: kept, left_out: all - kept.length }) };
+  },
+  get_listing(result) {
+    const rows = listOf(result.watches).map((w) => pick(w, ['watch_id', 'role', 'availability']));
+    const all = rows.length + (Number(result.watches_left_out) || 0);
+    const { last_search: found } = result;
+    return {
+      rows,
+      with: (kept) => ({
+        ...pick(result, ['listing_id', 'store', 'title', 'condition', 'trust', 'page_gone']),
+        // The listing is named above; what is kept is what that search made of it.
+        last_search: isFields(found)
+          ? pick(found, [
+              'search_id',
+              'group',
+              'condition',
+              ...ROW.slice(ROW.indexOf('title_condition')),
+            ])
+          : null,
+        watches: kept,
+        watches_left_out: all - kept.length,
+      }),
+    };
+  },
+};
+
+/**
+ * The result as JSON of at most `max` bytes: rows taken off its end, then the title of a listing that
+ * is still too long, whose id names it. Its other fields are short and always stand.
+ */
+function fitted(short: Short, max: number): string {
+  for (let n = Math.min(short.rows.length, CARRIED_ROWS); ; n--) {
+    const value = { ...short.with(short.rows.slice(0, n)), prices_and_times: NOTE };
+    const text = JSON.stringify(value);
+    if (Buffer.byteLength(text, 'utf8') <= max) return text;
+    if (n === 0) return JSON.stringify({ ...value, title: undefined });
+  }
+}
+
+function parsed(text: unknown): Fields | null {
+  if (typeof text !== 'string') return null;
+  try {
+    const value: unknown = JSON.parse(text);
+    return isFields(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * By the id of each answer among these messages, the calls its run made and what they gave, in the
+ * order they were made. One that left nothing is absent.
+ */
+export function carriedBy(
+  db: Database,
+  messages: readonly StoredMessage[],
+  handles: (searchId: number) => object,
+): ReadonlyMap<number, readonly Message[]> {
+  const step = schema.runStep;
+  const answers = messages.flatMap((m) =>
+    m.author === 'assistant' && m.runId !== null ? [{ id: m.id, runId: m.runId }] : [],
+  );
+  const steps = db.orm
+    .select({ runId: step.runId, index: step.index, name: step.toolName, payload: step.payload })
+    .from(step)
+    .where(
+      and(
+        inArray(
+          step.runId,
+          answers.map((a) => a.runId),
+        ),
+        eq(step.operationName, 'execute_tool'),
+        inArray(step.toolName, Object.keys(SHORT)),
+      ),
+    )
+    .orderBy(asc(step.index))
+    .all();
+  const carried = new Map<number, readonly Message[]>();
+  for (const { id, runId } of answers) {
+    const made = steps.flatMap(({ name, payload, index, runId: of }) => {
+      if (of !== runId || name === null || !isFields(payload) || payload.isError !== false)
+        return [];
+      const [args, result] = [parsed(payload.arguments), parsed(payload.content)];
+      const short = result && SHORT[name]?.(result, handles);
+      return args && short ? [{ name, callId: `kept_${runId}_${index}`, args, short }] : [];
+    });
+    if (made.length === 0) continue;
+    const max = Math.min(CARRIED_RESULT_MAX_BYTES, ANSWER_RESULTS_MAX_BYTES / made.length);
+    carried.set(
+      id,
+      made.flatMap(({ name, callId, args, short }): Message[] => [
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_call',
+              id: callId,
+              name,
+              rawArguments: JSON.stringify(args),
+              argumentsParsed: true,
+              arguments: args as JsonObject,
+            },
+          ],
+        },
+        { role: 'tool_result', callId, name, content: fitted(short, max), isError: false },
+      ]),
+    );
+  }
+  return carried;
+}
+
+/** The results among carried messages, as the check of a reply reads the ids of this run's own. */
+export const resultsIn = (carried: ReadonlyMap<number, readonly Message[]>) =>
+  [...carried.values()].flat().flatMap((m) => (m.role === 'tool_result' ? [m] : []));

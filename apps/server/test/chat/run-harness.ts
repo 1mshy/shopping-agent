@@ -247,11 +247,11 @@ export class Talk extends Chat {
     return this.db.orm.select().from(schema.searchRun).orderBy(asc(schema.searchRun.id)).all();
   }
 
-  /** The tool results a request carries, parsed. */
+  /** The results of the run's own calls in a request, parsed: not those carried from earlier turns. */
   // biome-ignore lint/suspicious/noExplicitAny: parsed tool results, read freely by the tests
   results(request: number): any[] {
     return (this.requests[request]?.messages ?? []).flatMap((m) =>
-      m.role === 'tool_result' ? [JSON.parse(m.content)] : [],
+      m.role === 'tool_result' && !m.callId.startsWith('kept_') ? [JSON.parse(m.content)] : [],
     );
   }
 

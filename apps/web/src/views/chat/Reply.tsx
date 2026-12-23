@@ -96,6 +96,14 @@ function Segment({
           <Theirs text={segment.host} />
         </span>
       );
+    case 'asked':
+      return (
+        <span className="ref">
+          <Theirs text={segment.name} />
+        </span>
+      );
+    case 'count':
+      return <span className="ref">{segment.text}</span>;
     case 'watch':
       return (
         <span className="ref">

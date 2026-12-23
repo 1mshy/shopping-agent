@@ -7,6 +7,7 @@
 // call, money for a final call on the transcript so far. The finisher runs alone when the run was
 // cancelled, the endpoint's breaker is open (the run then fails, as when the breaker refuses a
 // normal call), or the transcript grew past what the money left covers. Hitting a budget is not a failure: the run completes with its hits listed.
+// A caller may send an answer back, once (`sendBack`): the model writes it again with no tool.
 import {
   type JsonObject,
   type Message,
@@ -132,6 +133,12 @@ export interface AgentOptions<F> extends RunOptions {
    * ever rewritten.
    */
   readonly transformContext?: (messages: readonly Message[]) => readonly Message[];
+  /**
+   * Asked of an answer before it is taken, once a run: words to send it back with, or null to take
+   * it. The model then writes it once more (`#again`). Not asked of an answer that holds no text or
+   * was cut, nor of a forced finish's, whose call is the run's last.
+   */
+  readonly sendBack?: (reply: WireReply, toolCalls: readonly ToolCallRecord[]) => string | null;
 }
 
 export interface AgentResult<F> extends RunTotals {
@@ -314,8 +321,11 @@ class Loop<F> {
           if (policy === 'forced_finish') return this.#forcedFinish({ kind: 'truncated' });
           return this.#finish({ kind: 'truncated' }, 'not_attempted');
         }
-        case 'end_turn':
-          return this.#answerOrEmpty(reply, calls);
+        case 'end_turn': {
+          const text = calls.length === 0 && textOf(reply.content).trim() !== '';
+          const words = text ? this.#options.sendBack?.(reply, this.#toolCalls) : null;
+          return words ? this.#again(reply, words) : this.#answerOrEmpty(reply, calls);
+        }
         case 'tool_use': {
           if (calls.length === 0) return this.#answerOrEmpty(reply, calls);
           const stop = await this.#runTools(calls);
@@ -440,6 +450,23 @@ class Loop<F> {
       return this.#finish({ kind: 'empty_reply' }, 'not_attempted');
     }
     return this.#answer(reply, false);
+  }
+
+  /**
+   * One more writing of an answer that was sent back: a call with no tool, under every budget of the
+   * run, up to its own deadline (the time and the turn kept for a final call are free: there is none
+   * after an answer). What comes of it is the answer when it is whole and holds text; when no budget
+   * is left for it, or it fails or comes back as anything else, the first writing stands and the
+   * caller, who knows what is wrong with it, has it.
+   */
+  async #again(first: WireReply, words: string): Promise<AgentResult<F>> {
+    this.#transcript.push({ role: 'user', content: [{ type: 'text', text: words }] });
+    const result = await this.#run.callModel(this.#spec(true), { final: false });
+    if (result.kind === 'cancelled') return this.#finish({ kind: 'cancelled' }, 'not_attempted');
+    if (result.kind !== 'reply') return this.#answer(first, false);
+    const { stop, content } = this.#take(result.reply);
+    const whole = stop.kind === 'end_turn' && toolCallsOf(content).length === 0;
+    return this.#answer(whole && textOf(content).trim() !== '' ? result.reply : first, false);
   }
 
   #refusal(category: string | null, explanation: string | null): AgentResult<F> {
