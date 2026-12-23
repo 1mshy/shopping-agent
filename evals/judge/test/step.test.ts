@@ -18,7 +18,9 @@ import { hits, SEC, World } from '../../../apps/server/test/search/harness.ts';
 import { KeyLeak } from '../../search/lib/secret.ts';
 import { appendLine } from '../lib/files.ts';
 import type { Batch } from '../lib/plan.ts';
-import { type Ask, decide, intentOf, type Listing } from '../lib/rows.ts';
+import { repliesBySize } from '../lib/report.ts';
+import { type Ask, intentOf, type Listing } from '../lib/rows.ts';
+import { openSelection } from '../lib/selection.ts';
 import { baseUrlFrom, type Lab, openLab, WORST_BATCH_NANOS } from '../lib/step.ts';
 
 const SECRET = 'sk-test-secret-key-0123456789';
@@ -163,6 +165,54 @@ describe('a batch through the judge step', () => {
   });
 });
 
+describe('the replies of a run, by batch size', () => {
+  const cut: FakeStep = {
+    reply: fakeReply(`{"items":[${JSON.stringify(item('L1'))},{"id":"L2","rel`, {
+      stop: { kind: 'truncated', limit: 'max_output_tokens' },
+    }),
+  };
+  const bad: FakeStep = { reply: fakeReply('I would rather not say.') };
+  const lost: FakeStep = { failure: wireFailure('aborted') };
+  const one: Batch = { ...BATCH, rows: BATCH.rows.slice(0, 1) };
+  const nothing = { failed: 0, callFailed: 0, truncated: 0, repaired: 0, partial: 0, missing: 0 };
+  const lineOf = async (batch: Batch, ...steps: FakeStep[]) =>
+    repliesBySize([await (await lab(steps)).judge(batch)])[0];
+
+  it('counts a whole reply as nothing lost', async () => {
+    expect(await lineOf(BATCH, says(item('L1'), item('L2')))).toEqual({
+      ...{ size: 2, batches: 1, rows: 2 },
+      ...nothing,
+    });
+  });
+
+  it('counts a repair that filled the gap, and one that did not', async () => {
+    const filled = await lineOf(BATCH, says(item('L1')), says(item('L2')));
+    expect(filled).toMatchObject({ ...nothing, repaired: 1 });
+    const left = await lineOf(BATCH, says(item('L1')), says(item('L1')));
+    expect(left).toMatchObject({ ...nothing, repaired: 1, partial: 1, missing: 1 });
+  });
+
+  it('counts a truncated reply, whose cut rows no second call asks for', async () => {
+    const line = await lineOf(BATCH, cut);
+    expect(line).toMatchObject({ ...nothing, truncated: 1, partial: 1, missing: 1 });
+  });
+
+  it('counts a batch without any verdict, and tells a failed call from an invalid reply', async () => {
+    const all = { failed: 1, missing: 2 };
+    expect(await lineOf(BATCH, bad, bad)).toMatchObject({ ...nothing, ...all, repaired: 1 });
+    expect(await lineOf(BATCH, lost)).toMatchObject({ ...nothing, ...all, callFailed: 1 });
+  });
+
+  it('keeps the sizes apart, the smallest first', async () => {
+    const { judge } = await lab([lost, says(item('L1')), says(item('L1'), item('L2'))]);
+    const records = [await judge(BATCH), await judge(one), await judge(BATCH)];
+    expect(repliesBySize(records)).toEqual([
+      { ...nothing, size: 1, batches: 1, rows: 1 },
+      { ...nothing, size: 2, batches: 2, rows: 4, failed: 1, callFailed: 1, missing: 2 },
+    ]);
+  });
+});
+
 describe('what the pipeline sends for the same rows', () => {
   const sentOf = ({ signal: _, deadlineAt: __, ...request }: WireRequest) => request;
 
@@ -218,13 +268,11 @@ describe('what the pipeline sends for the same rows', () => {
       await w.finish(started.searchRunId);
 
       const own = await lab([reply]);
-      // The runner's rows are the ones the matcher leaves unknown, in read order.
-      const left = rows.filter((r) => decide(ASK, r.listing).relation === 'unknown');
-      expect(left.map((r) => decide(ASK, r.listing).rule === 'lenient_only')).toEqual([
-        true,
-        true,
-        false,
-      ]);
+      // The runner's rows, as its plan takes them: chosen and put in order by the search itself.
+      const search = openSelection();
+      const ids = await search.select(ASK, rows).finally(() => search.close());
+      expect([...ids].sort()).toEqual(['four', 'one', 'two']);
+      const left = ids.flatMap((id) => rows.filter((r) => r.id === id));
       await own.judge({ ...BATCH, rows: left });
 
       expect(asked).toHaveLength(1);

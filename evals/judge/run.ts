@@ -3,15 +3,14 @@
 // starts it; no test and no CI job does. README.md in this folder says how.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseArgs } from 'node:util';
 import { SEARCH_JUDGE_PROMPT } from '@agentic-dasher/agent';
 import { MATCHER_VERSION } from '@agentic-dasher/core';
 import { STEP_LIMITS } from '../../apps/server/src/search/model/index.ts';
-import { GoldId } from '../gold/lib/formats.ts';
 import { commitOf } from '../search/lib/commit.ts';
 import { PROBE_RESERVE_NANOS } from '../search/lib/live.ts';
 import { treeProblem, UsageError } from '../search/lib/options.ts';
 import { keyFrom } from '../search/lib/secret.ts';
+import { MODEL, planText, runOptions } from './lib/args.ts';
 import {
   appendLine,
   checkManifest,
@@ -24,49 +23,18 @@ import { runBatches } from './lib/loop.ts';
 import { buildReport, reportText } from './lib/report.ts';
 import { baseUrlFrom, openLiveLab } from './lib/step.ts';
 
-const USAGE = `usage: node --env-file=<.env> evals/judge/run.ts --run <id> --model <id> [--cap-usd 0.50] [--limit <n>]
-       node evals/judge/run.ts --run <id> --model <id> --dry-run
+const USAGE = `usage: node --env-file=<.env> evals/judge/run.ts --run <id> --model ${MODEL} [--cap-usd 0.50] [--limit <n>]
+       node evals/judge/run.ts --run <id> --model ${MODEL} --dry-run
   --limit <n>   start at most n batches in this invocation (the smoke is the first 3)
 environment: CLAUDE_API_KEY, CLAUDE_API_URL`;
-/** The most a run may spend, over all its invocations (the brief's cap). */
-const MAX_CAP_USD = 0.5;
-
-function options() {
-  try {
-    const { values } = parseArgs({
-      options: {
-        run: { type: 'string' },
-        model: { type: 'string' },
-        'cap-usd': { type: 'string', default: String(MAX_CAP_USD) },
-        limit: { type: 'string' },
-        'dry-run': { type: 'boolean', default: false },
-      },
-    });
-    const run = GoldId.safeParse(values.run);
-    if (!run.success) throw new UsageError('--run <id> is a lower-case slug');
-    const model = values.model?.trim();
-    if (!model) throw new UsageError('--model <id> is needed');
-    const cap = Number(values['cap-usd']);
-    if (!(cap > 0 && cap <= MAX_CAP_USD)) {
-      throw new UsageError(`--cap-usd is above 0 and at most ${MAX_CAP_USD}`);
-    }
-    const limit = values.limit === undefined ? Number.POSITIVE_INFINITY : Number(values.limit);
-    if (values.limit !== undefined && !(Number.isSafeInteger(limit) && limit > 0)) {
-      throw new UsageError('--limit is a whole number above 0');
-    }
-    return { run: run.data, model, capNanos: Math.floor(cap * 1e9), limit, dry: values['dry-run'] };
-  } catch (error) {
-    if (error instanceof UsageError) throw error;
-    throw new UsageError(error instanceof Error ? error.message : 'arguments');
-  }
-}
 
 async function main(): Promise<void> {
-  const o = options();
-  const { frozen, sha, b, planned } = loadPlan();
+  const o = runOptions(process.argv.slice(2));
+  const { frozen, sha, b, planned } = await loadPlan();
   const dir = join(OUT_DIR, o.run);
   if (o.dry) {
     for (const p of planned) console.info(`${p.key}\t${p.rows.length}`);
+    console.info(`rows ${sha}, model ${o.model}\n${planText(planned, o.capNanos)}`);
     return;
   }
   if (process.env.CI) throw new UsageError('a run that spends is never part of CI');

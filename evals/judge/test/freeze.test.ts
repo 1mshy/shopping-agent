@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { planFor } from '../lib/files.ts';
 import { type Frozen, freeze, openFrozen, sha256, textOf } from '../lib/freeze.ts';
-import { planBatches, projectedNanos } from '../lib/plan.ts';
+import { projectedNanos } from '../lib/plan.ts';
 import { Candidates, SHAPES } from '../lib/rows.ts';
 import { B, CANDIDATES, labeller, three } from './fixtures.ts';
 
 const of = (f: Frozen, truth: 'right' | 'wrong') => f.rows.filter((r) => r.truth === truth);
+const PLAN = await planFor(freeze(CANDIDATES, three()), B);
 const byKind = (f: Frozen, kind: string) => f.rows.filter((r) => r.kind === kind).length;
 
 describe('freezing', () => {
@@ -127,7 +129,7 @@ describe('freezing', () => {
   });
 
   describe('the plan', () => {
-    const plan = planBatches(frozen, B);
+    const plan = PLAN;
     const some = (part: string, trial: number) =>
       plan.filter((p) => p.part === part && p.trial === trial);
 

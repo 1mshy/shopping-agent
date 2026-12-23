@@ -110,13 +110,9 @@ export const isRulesOnlyExact = (d: MatchDecision) =>
 /** The longest must-have value a planner may write (`PlannerIntent`). */
 const VALUE_MAX = 64;
 
-/**
- * The stored intent a search would hold for this ask. The market plays no part in the judge. One dev
- * product (`kobra-3-max-v2-combo-de`) has a must-have of 73 characters, more than a planner may write:
- * it is checked cut and sent whole, since the gold labels hold the listing to all of it.
- */
-export const intentOf = (ask: Ask): SearchIntent => ({
-  ...SearchIntent.parse({
+/** The stored intent a search would hold for this ask, every value cut to what a planner may write. */
+export const storedIntentOf = (ask: Ask): SearchIntent =>
+  SearchIntent.parse({
     kind: 'exact',
     ...ask,
     mustHave: ask.mustHave.map((m) => ({ ...m, value: m.value.slice(0, VALUE_MAX).trim() })),
@@ -129,7 +125,15 @@ export const intentOf = (ask: Ask): SearchIntent => ({
     currency: 'CAD',
     location: { country: 'CA', postalCode: null },
     budget: null,
-  }),
+  });
+
+/**
+ * The intent the judge is asked with. The market plays no part in it. One dev product
+ * (`kobra-3-max-v2-combo-de`) has a must-have of 73 characters, more than a planner may write: it is
+ * checked cut and sent whole, since the gold labels hold the listing to all of it.
+ */
+export const intentOf = (ask: Ask): SearchIntent => ({
+  ...storedIntentOf(ask),
   mustHave: ask.mustHave.map((m) => ({ ...m })),
 });
 

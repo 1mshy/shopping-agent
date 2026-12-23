@@ -6,9 +6,10 @@ import { z } from 'zod';
 import { loadSide } from '../../gold/lib/side.ts';
 import { UsageError } from '../../search/lib/options.ts';
 import { appendChecked, writeChecked } from '../../search/lib/secret.ts';
-import { buildB } from './candidates.ts';
+import { type BRow, buildB } from './candidates.ts';
 import { type Frozen, openFrozen } from './freeze.ts';
-import { planBatches } from './plan.ts';
+import { type Batch, planBatches } from './plan.ts';
+import { openSelection } from './selection.ts';
 import { BatchRecord } from './step.ts';
 
 const root = join(import.meta.dirname, '..');
@@ -25,10 +26,20 @@ export function loadFrozen(dir = SET_DIR): { readonly frozen: Frozen; readonly s
   return { frozen: openFrozen(readFileSync(file, 'utf8'), sha), sha };
 }
 
-export function loadPlan(dir = SET_DIR) {
+/** The batches of these rows, each as the server's own search would send it. */
+export async function planFor(frozen: Frozen, b: readonly BRow[]): Promise<Batch[]> {
+  const search = openSelection();
+  try {
+    return await planBatches(frozen, b, search.select);
+  } finally {
+    await search.close();
+  }
+}
+
+export async function loadPlan(dir = SET_DIR) {
   const { frozen, sha } = loadFrozen(dir);
   const b = buildB(loadDev());
-  return { frozen, sha, b, planned: planBatches(frozen, b) };
+  return { frozen, sha, b, planned: await planFor(frozen, b) };
 }
 
 export const Manifest = z.strictObject({

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { livePairs, shortField } from '../lib/candidates.ts';
-import { loadPlan, SET_DIR } from '../lib/files.ts';
+import { loadFrozen, SET_DIR } from '../lib/files.ts';
 import {
   decide,
   intentOf,
@@ -133,7 +133,7 @@ describe('set B', () => {
 });
 
 describe('the frozen rows', () => {
-  const { frozen } = loadPlan();
+  const { frozen } = loadFrozen();
   const a = frozen.rows.filter((r) => r.set === 'A');
 
   it('are still opened, and of the sizes', () => {

@@ -20,10 +20,56 @@ import {
 } from './score.ts';
 import type { BatchRecord } from './step.ts';
 
+/**
+ * What became of the batches of one size, over all parts and trials. A reply that is lost costs every
+ * row of its batch its verdict, so this is where a larger batch would show its price.
+ */
+export interface ReplyLine {
+  readonly size: number;
+  readonly batches: number;
+  readonly rows: number;
+  /** Batches with no verdict at all. */
+  readonly failed: number;
+  /** Batches with a model call that ended without a reply (a failure on the wire, a timeout). */
+  readonly callFailed: number;
+  /** Batches with a reply cut off at a token limit: it is not asked again, so what was cut is lost. */
+  readonly truncated: number;
+  /** Batches asked a second time, since the first reply was invalid or left rows out. */
+  readonly repaired: number;
+  /** Batches with some verdicts and not all. */
+  readonly partial: number;
+  /** Rows without a verdict. */
+  readonly missing: number;
+}
+
+/** The parts of a harness `model_call` event that are read here. */
+type Call = { readonly reply: { readonly stop: { readonly kind: string } } | null };
+
+export function repliesBySize(records: readonly BatchRecord[]): ReplyLine[] {
+  const sizes = [...new Set(records.map((r) => r.rows.length))].sort((a, b) => a - b);
+  return sizes.map((size) => {
+    const some = records.filter((r) => r.rows.length === size);
+    const withCalls = (is: (calls: readonly Call[]) => boolean) =>
+      some.filter((r) => is(r.calls as readonly Call[])).length;
+    return {
+      size,
+      batches: some.length,
+      rows: size * some.length,
+      failed: some.filter((r) => r.status === 'failed').length,
+      callFailed: withCalls((calls) => calls.some((c) => c.reply === null)),
+      truncated: withCalls((calls) => calls.some((c) => c.reply?.stop.kind === 'truncated')),
+      repaired: withCalls((calls) => calls.slice(0, -1).some((c) => c.reply !== null)),
+      partial: some.filter((r) => r.status === 'partial').length,
+      missing: some.reduce((n, r) => n + r.rows.filter((id) => !(id in r.verdicts)).length, 0),
+    };
+  });
+}
+
 export interface Report {
   readonly batches: { readonly planned: number; readonly recorded: number };
   readonly failedBatches: number;
   readonly partialBatches: number;
+  readonly replies: readonly ReplyLine[];
   /** Null until every trial-1 batch is recorded: no figure is read from a part of a run. */
   readonly figures: {
     readonly batched: AScore;
@@ -80,6 +126,7 @@ export function buildReport(
     batches: { planned: planned.length, recorded: records.length },
     failedBatches: records.filter((r) => r.status === 'failed').length,
     partialBatches: records.filter((r) => r.status === 'partial').length,
+    replies: repliesBySize(records),
     figures: whole(planned.filter((p) => p.trial === 1)) ? figures() : null,
     stability: whole(planned)
       ? {
@@ -131,6 +178,13 @@ export function reportText(r: Report): string {
     `Labels of set A: ${r.labellers.map((l) => `${l.labellerId} (${l.model})`).join(', ')}; ${new Set(r.labellers.map((l) => l.model)).size} models`,
     `Spend: USD ${(r.spend.knownNanos / 1e9).toFixed(6)} known, ${r.spend.unknownCosts} batches of unknown cost; ${r.spend.inputTokens} input and ${r.spend.outputTokens} output tokens`,
   ];
+  out.push(
+    'Replies by batch size (all parts and trials):',
+    ...r.replies.map(
+      (l) =>
+        `  ${l.size} rows: ${l.batches} batches; no verdict at all ${l.failed}; a call failed ${l.callFailed}; truncated ${l.truncated}; repaired ${l.repaired}; partial ${l.partial}; rows without a verdict ${l.missing} of ${l.rows}`,
+    ),
+  );
   if (r.figures === null)
     return [...out, 'Trial 1 is not whole: no figure is read.', ''].join('\n');
   const { batched, alone, b, decisions: d, live } = r.figures;

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { BRow } from '../lib/candidates.ts';
+import { planFor } from '../lib/files.ts';
 import { type FrozenRow, freeze } from '../lib/freeze.ts';
 import { proportion } from '../lib/limits.ts';
-import { planBatches } from '../lib/plan.ts';
 import { buildReport, reportText } from '../lib/report.ts';
 import {
   type BReading,
@@ -234,13 +234,12 @@ describe('trials', () => {
   });
 });
 
+const frozen = freeze(
+  CANDIDATES,
+  three().map((f, i) => ({ ...f, model: i < 2 ? 'model-a' : 'model-b' })),
+);
+const planned = await planFor(frozen, B);
 describe('the report', () => {
-  const [l1, l2, l3] = three();
-  const frozen = freeze(
-    CANDIDATES,
-    [l1, l2, l3].flatMap((f, i) => (f ? [{ ...f, model: i < 2 ? 'model-a' : 'model-b' }] : [])),
-  );
-  const planned = planBatches(frozen, B);
   const truth = new Map<string, boolean>([
     ...frozen.rows.map((r) => [r.id, r.truth === 'right'] as const),
     ...B.map((r) => [r.id, r.gold === 'exact'] as const),
@@ -276,6 +275,10 @@ describe('the report', () => {
     expect(text).toContain('l1 (model-a), l2 (model-a), l3 (model-b); 2 models');
     expect(text).toContain('opened, not the product: 0/120 = 0.000 [0.000, 0.030]');
     expect(text).toContain('69/125');
+    expect(r.replies.reduce((sum, l) => sum + l.batches, 0)).toBe(planned.length);
+    expect(text).toMatch(
+      / {2}15 rows: 6 batches; no verdict at all 0; a call failed 0; truncated 0;/,
+    );
   });
 
   it('reads no figure until trial 1 is whole, and no stability until all is', () => {
@@ -283,6 +286,7 @@ describe('the report', () => {
     const early = buildReport(frozen, B, planned, some);
     expect(early.figures).toBeNull();
     expect(reportText(early)).toContain('no figure is read');
+    expect(reportText(early)).toContain('Replies by batch size');
     const first = buildReport(
       frozen,
       B,
