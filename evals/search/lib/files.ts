@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { type Figure, grade } from './graders.ts';
 import { type HeldOutMarker, plan, UsageError } from './options.ts';
 import { PAGE_KEY_VERSION } from './page.ts';
+import { priceReads } from './pages.ts';
 import { type Entries, type Entry, parseEntries, RECORD_VERSION, Unrecordable } from './record.ts';
 import { formatReport } from './report.ts';
 import {
@@ -23,6 +24,8 @@ import {
   SearchReviewFile,
   sampleOf,
   sizesOf,
+  UNREAD_VERSION,
+  withoutReads,
 } from './review.ts';
 import { appendChecked, holdsKey, writeChecked } from './secret.ts';
 import { loadSearchSet } from './set.ts';
@@ -185,12 +188,12 @@ export function readReview(file: string): SearchReviewFile {
     throw new UsageError('the review file cannot be read as JSON');
   }
   const version = (raw as { formatVersion?: unknown } | null)?.formatVersion;
-  if (version !== undefined && version !== REVIEW_VERSION) {
+  if (version !== undefined && version !== REVIEW_VERSION && version !== UNREAD_VERSION) {
     throw new UsageError(
       `the review file is of format version ${version}, not ${REVIEW_VERSION}: its labels are of other units`,
     );
   }
-  const parsed = SearchReviewFile.safeParse(raw);
+  const parsed = SearchReviewFile.safeParse(version === UNREAD_VERSION ? withoutReads(raw) : raw);
   if (parsed.success) return parsed.data;
   const issue = parsed.error.issues[0];
   throw new UsageError(`the review file is not valid: ${issue?.path.join('.')}: ${issue?.message}`);
@@ -240,7 +243,7 @@ function currentReview(
     if (!there) break;
   }
   if (free === null) throw new Error('no free review file');
-  writeChecked(free, pretty(buildReview(sample)), key);
+  writeChecked(free, pretty(buildReview(sample, priceReads(dir))), key);
   return { file: free, labelled: false };
 }
 

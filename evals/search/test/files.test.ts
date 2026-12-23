@@ -19,11 +19,13 @@ import {
 } from '../lib/files.ts';
 import { heldOutProblem } from '../lib/options.ts';
 import { PAGE_KEY_VERSION } from '../lib/page.ts';
+import { KeptPages, pagesFile, writePages } from '../lib/pages.ts';
 import { runFromRows, storeReads, toEntry } from '../lib/record.ts';
 import { REVIEW_VERSION } from '../lib/review.ts';
 import { appendChecked, holdsKey, KeyLeak, keyFrom, writeChecked } from '../lib/secret.ts';
 import { loadSearchSet } from '../lib/set.ts';
-import { modelRun, record, row } from './synthetic.ts';
+import { pageOf } from './shops.ts';
+import { at, modelRun, record, row } from './synthetic.ts';
 
 const KEY = 'sk-fake-0123456789-abcdefgh?>?>';
 const set = loadSearchSet();
@@ -173,9 +175,9 @@ describe('the report', () => {
     kept('other.json', { ...file, id: 'r2' }, 'is of run r2, not r1', other);
     const nobody = { ...file, review: { ...file.review, reviewerId: null } };
     kept('review.json', nobody, 'a labelled file says who reviewed it');
-    kept('review.json', { ...file, formatVersion: 3 }, 'is of format version 3, not 5');
+    kept('review.json', { ...file, formatVersion: 3 }, 'is of format version 3, not 6');
     // The version before the page key and the state changed.
-    kept('review.json', { ...file, formatVersion: 4 }, 'is of format version 4, not 5');
+    kept('review.json', { ...file, formatVersion: 4 }, 'is of format version 4, not 6');
     expect(writeReport(dir).text).toContain(`is in ${path('review-current.json')}: label it`);
     kept('review.json', 7, 'review.json');
     writeFileSync(path('review.json'), '{');
@@ -319,7 +321,7 @@ describe('the report', () => {
     const first = writeReport(dir);
     expect(first.refused).toBe(true);
     expect(first.text).toContain('wall_p50: 10000 ms');
-    expect(first.text).toContain('is of format version 3, not 5');
+    expect(first.text).toContain('is of format version 3, not 6');
     expect(first.text).toContain(`The current sample is in ${path('review-current.json')}`);
     expect(JSON.parse(text('review.json'))).toEqual(old);
     label('review-current.json');
@@ -355,6 +357,159 @@ describe('the report', () => {
     const words = 'not checked for the model key';
     expect(report({}, 1)).toContain(words);
     expect(writeReport(dir, { key: KEY }).text).not.toContain(words);
+  });
+});
+
+describe('what the stores answered, in the review file', () => {
+  const HOST = 'a.example';
+  /** Trial `n`'s kept answers: its page at this price, another shop's, and one that came later. */
+  const keep = (n: number, price: string, over: Record<string, unknown> = {}) => {
+    const answer = (url: string, ms: number, text: string) => ({
+      ...{ url, finalUrl: url, status: 200, contentType: 'text/html', at: at(ms) },
+      ...{ cartCurrency: null, bytes: text.length, text, omitted: null },
+    });
+    const read = {
+      ...{ listingId: 1, observationId: 1, url: `https://${HOST}/p/1`, reproduced: true },
+      ...{ from: [1], variant: '2TB', ids: [], figures: [price] },
+    };
+    const pages = KeptPages.parse({
+      ...{ formatVersion: 1, kind: 'search_pages', runId: 'r1', key: `a1-mini.ca#${n}` },
+      answers: [
+        answer('https://b.example/p/1', 1_000, pageOf('77.00')),
+        answer(`https://${HOST}/p/1`, 2_000, pageOf(price)),
+        answer(`https://www.${HOST}/p/2`, 3_000, pageOf('88.00')),
+        answer(`https://${HOST}/p/1`, 9_000, pageOf('99.00')),
+      ],
+      reads: [{ ...read, ...over }],
+    });
+    writePages(dir, pages, null);
+  };
+  const run = (...prices: number[]) => {
+    write('manifest.json', manifest({ trials: prices.length }));
+    prices.forEach((price, i) => {
+      const rows = [row(1, HOST, price)];
+      appendEntry(dir, { ...record({ query: 'a1-mini', trial: i + 1, rows }), runId: 'r1' }, null);
+    });
+    return writeReport(dir);
+  };
+  const product = () => {
+    const found = readReview(path('review.json')).products[0];
+    if (found === undefined) throw new Error('no product');
+    return found;
+  };
+  const offers = () => product().listings.flatMap((l) => l.offers);
+
+  it('stand beside each price and the headline, with where they lie whole', () => {
+    keep(1, '149.50');
+    run(14_950);
+    const read = offers()[0]?.read;
+    expect(product().headline?.read).toEqual(read);
+    if (!read?.kept) throw new Error('not kept');
+    expect(read).toMatchObject({
+      file: pagesFile('a1-mini.ca#1'),
+      reproduced: true,
+      variant: '2TB',
+      answers: [{ place: 1, url: `https://${HOST}/p/1`, status: 200, at: at(2_000) }],
+      inVisibleText: true,
+    });
+    const said = read.excerpts.map((e) => e.text).join('\n');
+    expect(said).toContain('"price":"149.50"');
+    expect(said).toContain('Our price C$149.50');
+    for (const other of ['77.00', '88.00', '99.00']) expect(said).not.toContain(other);
+  });
+  it('are those of the trial that showed the price', () => {
+    keep(1, '149.50');
+    keep(2, '151.00');
+    run(14_950, 15_100);
+    const said = offers().map(({ price, read }) => [
+      price.decimal,
+      read.kept && read.file,
+      read.kept && read.inVisibleText,
+    ]);
+    expect(said.sort()).toEqual([
+      ['149.50', pagesFile('a1-mini.ca#1'), true],
+      ['151.00', pagesFile('a1-mini.ca#2'), true],
+    ]);
+  });
+  it('are all its shop gave until then when the price was not read again, and say so', () => {
+    keep(1, '149.50', { reproduced: false, from: [] });
+    run(14_950);
+    const read = offers()[0]?.read;
+    if (!read?.kept) throw new Error('not kept');
+    expect([read.reproduced, read.answers.map((a) => a.place)]).toEqual([false, [1, 2]]);
+  });
+  it('are missing with a reason, and the run is graded all the same', () => {
+    expect(run(14_950).text).toContain('wall_p50: 10000 ms');
+    expect(offers()[0]?.read).toEqual({
+      kept: false,
+      why: 'the run has no answers of this search',
+    });
+    keep(1, '149.50', { observationId: 9 });
+    writeReport(dir);
+    expect(offers()[0]?.read).toEqual({
+      kept: false,
+      why: 'no answers were kept for this price',
+    });
+    writeFileSync(path(pagesFile('a1-mini.ca#1')), 'cut');
+    expect(writeReport(dir).text).toContain('wall_p50: 10000 ms');
+    expect(offers()[0]?.read.kept).toBe(false);
+  });
+  it('change no unit, no fingerprint and no figure', () => {
+    const labelled = () => {
+      const file = readReview(path('review.json'));
+      file.review = { ...file.review, reviewerId: 'l1', reviewedAt: at(0) };
+      for (const o of offers()) {
+        for (const l of file.products.flatMap((p) => p.listings)) {
+          for (const mine of l.offers) if (mine.id === o.id) mine.label.priceCorrect = 'no';
+        }
+      }
+      return file;
+    };
+    run(14_950);
+    const before = labelled();
+    keep(1, '149.50');
+    writeReport(dir);
+    const after = labelled();
+    expect(after).not.toEqual(before);
+    expect([after.state, after.fingerprint]).toEqual([before.state, before.fingerprint]);
+    const figures = [before, after].map((file) => {
+      write('review.json', file);
+      return writeReport(dir).text;
+    });
+    expect(figures[0]).toContain('price_correctness: 0 plain share');
+    expect(figures[1]).toBe(figures[0]);
+  });
+  it('are not in a file of version 5, whose labels still count and which is left as it is', () => {
+    run(14_950);
+    /** The file as version 5 wrote it. */
+    const old = (labels: boolean) => {
+      const file = JSON.parse(text('review.json'));
+      const [p] = file.products;
+      delete p.headline.read;
+      delete p.listings[0].offers[0].read;
+      if (labels) {
+        p.listings[0].offers[0].label.priceCorrect = 'yes';
+        file.review = { ...file.review, reviewerId: 'l1', reviewedAt: at(0) };
+      }
+      return { ...file, formatVersion: 5 };
+    };
+    const [blank, labelled] = [old(false), old(true)];
+    write('review.json', labelled);
+    const bytes = text('review.json');
+    const report = writeReport(dir);
+    expect(report.refused).toBe(false);
+    expect(report.text).toContain('price_correctness: 1 plain share (n = 1 ');
+    expect(text('review.json')).toBe(bytes);
+    expect(offers()[0]?.read).toEqual({
+      kept: false,
+      why: 'the review file was made before answers were kept',
+    });
+    // One without labels is made again, with what was kept.
+    keep(1, '149.50');
+    write('review.json', blank);
+    writeReport(dir);
+    expect(JSON.parse(text('review.json')).formatVersion).toBe(REVIEW_VERSION);
+    expect(offers()[0]?.read.kept).toBe(true);
   });
 });
 

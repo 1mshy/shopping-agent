@@ -10,6 +10,9 @@
 // Nothing is taken from the file but its labels and the sizes of its samples: the rest is made again
 // from the run's records, and a file made from an earlier state of the run (`fingerprint`) is
 // refused.
+//
+// A price is labelled hours after it was read, so each comes with what the store answered then
+// (`read`). That is there for the reviewer alone: no figure, unit or fingerprint depends on it.
 import { createHash } from 'node:crypto';
 import { moneyToDecimal } from '@agentic-dasher/core';
 import {
@@ -24,6 +27,7 @@ import {
 import { z } from 'zod';
 import { GoldId, LabellerId, ProductIdentity, SPLIT_SIDES } from '../../gold/lib/formats.ts';
 import { ReviewPrice, StoreKey } from '../../review/lib/format.ts';
+import { EXCERPT_KINDS } from './excerpt.ts';
 import { assertDistinct, byQuery, completed, type Figure } from './graders.ts';
 import { pageKey } from './page.ts';
 import {
@@ -38,7 +42,9 @@ import { SearchMarket, type SearchQuery } from './set.ts';
 import { lowerLimit } from './stats.ts';
 
 /** Bumped when the shape, the units or the state change: labels of another version are refused. */
-export const REVIEW_VERSION = 5;
+export const REVIEW_VERSION = 6;
+/** The version without `read`: its units and labels are the same, so it is still read. */
+export const UNREAD_VERSION = 5;
 
 /** How many units a gate's sample takes, or every one the run showed. */
 export const SampleSize = z.union([z.int().min(1), z.literal('all')]);
@@ -55,16 +61,66 @@ export const REVIEW_RULE = [
   'says it (S§5.4: a combo, an edition or a heatsink the asked name does not mention is a variant).',
   'Condition is not part of the relation.',
   'priceCorrect, for each of its offers: yes when the price is the page item price for the variant',
-  'shown, in the currency the store bills in; unclear when the page has changed, is gone or cannot be',
-  'read. An unclear price and a relation of unknown count as not correct, so review soon after the run.',
+  'shown, in the currency the store bills in, as the store stated it when it was read. Judge that by',
+  'read, what the store answered then: yes when it shows this price for this variant, although the page',
+  'says another today; no when it shows another item price, or the figure is something else (another',
+  'variant, a struck-out price, a price per unit or a month). Where read was not kept or does not settle',
+  'it, judge by the page of today: unclear when the page has changed, is gone or cannot be read.',
+  'An unclear price and a relation of unknown count as not correct, so review soon after the run.',
   'bestOffer: the lowest item price of the product, new and in stock, in the market currency, that you',
   'can find by any means, this run included; found: false when nobody sells it there.',
-  'headlineRight: yes when the headline is the product (as relation: exact) at its page price;',
+  'headlineRight: yes when the headline is the product (as relation: exact) at its page price, judged',
+  'by its read as above;',
   'an unclear headline counts as not found.',
   'A gate is computed only when every label it needs is filled in.',
 ].join(' ');
 
 export const PRICE_VERDICTS = ['yes', 'no', 'unclear'] as const;
+
+/** What the store answered when a price was read, for the reviewer; or why there is none. */
+export const PriceRead = z.discriminatedUnion('kept', [
+  z.strictObject({
+    kept: z.literal(true),
+    /** The file with every answer whole, in the run's folder. */
+    file: z.string().min(1),
+    /**
+     * Whether the product's readers, run again over the answers, gave this very price. When they
+     * did not, `answers` are all the shop gave until then, and the price may have come from any.
+     */
+    reproduced: z.boolean(),
+    /** The variant priced, as the store names it; null when it names none. */
+    variant: z.string().nullable(),
+    answers: z.array(
+      z.strictObject({
+        /** Its place in the file's `answers`. */
+        place: z.int().nonnegative(),
+        url: z.string(),
+        status: z.int(),
+        contentType: z.string().nullable(),
+        at: Timestamp,
+        /** The currency the shop's cart was in, where the answer said so. */
+        cartCurrency: z.string().nullable(),
+      }),
+    ),
+    /** Pieces of the answers as they came: a shop's text, to be drawn as plain text only. */
+    excerpts: z.array(
+      z.strictObject({
+        /** Which of `answers` above. */
+        answer: z.int().nonnegative(),
+        kind: z.enum(EXCERPT_KINDS),
+        text: z.string(),
+      }),
+    ),
+    /** Whether the page's visible text holds the price; null when no page was read for it. */
+    inVisibleText: z.boolean().nullable(),
+  }),
+  z.strictObject({ kept: z.literal(false), why: z.string().min(1) }),
+]);
+export type PriceRead = z.infer<typeof PriceRead>;
+const notKept = (why: string): PriceRead => ({ kept: false, why });
+
+/** Finds what was kept of one shown price: `row` of `record`, whose price has this decimal. */
+export type ReadOf = (record: SearchRecord, row: ShownRow, decimal: string) => PriceRead;
 
 export const SearchReviewListing = z.strictObject({
   id: GoldId,
@@ -91,6 +147,7 @@ export const SearchReviewListing = z.strictObject({
       id: GoldId,
       price: ReviewPrice,
       observedAt: Timestamp.nullable(),
+      read: PriceRead,
       label: z.strictObject({ priceCorrect: z.enum(PRICE_VERDICTS).nullable() }),
     }),
   ),
@@ -108,7 +165,12 @@ export const SearchReviewProduct = z.strictObject({
   firstTrialCompleted: z.boolean(),
   /** The headline of the pair's trial 1; null when it had none. */
   headline: z
-    .strictObject({ store: StoreKey, url: z.string().min(1), price: ReviewPrice })
+    .strictObject({
+      store: StoreKey,
+      url: z.string().min(1),
+      price: ReviewPrice,
+      read: PriceRead,
+    })
     .nullable(),
   listings: z.array(SearchReviewListing),
   /** Written by the reviewer; null is unreviewed. */
@@ -196,6 +258,24 @@ export function labelCount(file: unknown): number | null {
     .filter((value) => value !== null).length;
 }
 
+/** A file of `UNREAD_VERSION` as one of this version: nothing was kept for its prices. */
+export function withoutReads(file: unknown): unknown {
+  const read = notKept('the review file was made before answers were kept');
+  const add = (of: unknown) => ({ ...(of as object), read });
+  return {
+    ...(file as object),
+    formatVersion: REVIEW_VERSION,
+    products: itemsOf(file, 'products').map((p) => ({
+      ...(p as object),
+      headline: partOf(p, 'headline') == null ? null : add(partOf(p, 'headline')),
+      listings: itemsOf(p, 'listings').map((l) => ({
+        ...(l as object),
+        offers: itemsOf(l, 'offers').map(add),
+      })),
+    })),
+  };
+}
+
 /** The sizes of the samples a file says it was drawn with, whatever else it holds; null for none. */
 export function sizesOf(file: unknown): SampleSizes | null {
   return SampleSizes.safeParse(partOf(file, 'samples')).data ?? null;
@@ -239,6 +319,9 @@ interface Offer {
   readonly listing: Listing;
   readonly price: NonNullable<ShownRow['price']>;
   readonly observedAt: string | null;
+  /** The earliest trial that showed it at this price, and its row there. */
+  readonly record: SearchRecord;
+  readonly row: ShownRow;
   readonly seen: Pick<ShownRow, 'decidedBy'>[];
 }
 /** The units of a gate: how many the run showed, and those drawn for a label. */
@@ -249,7 +332,12 @@ interface Drawn<T> {
 interface Pair {
   readonly query: SearchQuery;
   readonly firstTrialCompleted: boolean;
-  readonly headline: z.infer<typeof SearchReviewProduct>['headline'];
+  readonly headline: Omit<
+    NonNullable<z.infer<typeof SearchReviewProduct>['headline']>,
+    'read'
+  > | null;
+  /** The headline's own row; null with it. */
+  readonly shown: { readonly record: SearchRecord; readonly row: ShownRow } | null;
 }
 /** What a run gives a reviewer to label, and what the labels are counted over. */
 export interface Sample {
@@ -292,7 +380,9 @@ function unitsOf(records: readonly SearchRecord[]) {
       const { price, observedAt } = row;
       if (price === null) continue;
       const at = `${key} ${price.amountMinor} ${price.currency}`;
-      const offer = offers.get(at) ?? { id: id(at), key: at, listing, price, observedAt, seen: [] };
+      const offer = offers.get(at) ?? {
+        ...{ id: id(at), key: at, listing, price, observedAt, record, row, seen: [] },
+      };
       offers.set(at, offer);
       offer.seen.push(row);
     }
@@ -341,14 +431,14 @@ export function sampleOf(
       const h = first === undefined ? null : headlineOf(first);
       const row = first && shownRows(first).find((r) => r.listingId === h?.listingId);
       if (first === undefined || h === null || row === undefined) {
-        return { query, firstTrialCompleted, headline: null };
+        return { query, firstTrialCompleted, headline: null, shown: null };
       }
       const headline = {
         store: store(row.host),
         url: pageOf(first, row),
         price: reviewPrice(h.price),
       };
-      return { query, firstTrialCompleted, headline };
+      return { query, firstTrialCompleted, headline, shown: { record: first, row } };
     });
   const keys = [...searches, ...unrecordable].map((r) => r.key).sort();
   const units = [listings, offers, exact].map((all) => all.map((unit) => unit.key).sort());
@@ -372,8 +462,11 @@ export function sampleOf(
   };
 }
 
-/** The unlabelled review file of a sample. */
-export function buildReview(sample: Sample): SearchReviewFile {
+/** The unlabelled review file of a sample; `readOf` finds what was kept of each price in it. */
+export function buildReview(
+  sample: Sample,
+  readOf: ReadOf = () => notKept('no answers were looked for'),
+): SearchReviewFile {
   const asked = new Set<Listing>([
     ...sample.identity.chosen,
     ...sample.price.chosen.map((o) => o.listing),
@@ -397,7 +490,7 @@ export function buildReview(sample: Sample): SearchReviewFile {
       rule: REVIEW_RULE,
       unlistedStores: 'unreviewed',
     },
-    products: sample.pairs.map(({ query, firstTrialCompleted, headline }) => ({
+    products: sample.pairs.map(({ query, firstTrialCompleted, headline, shown }) => ({
       id: query.id,
       category: query.category,
       query: query.query,
@@ -405,7 +498,13 @@ export function buildReview(sample: Sample): SearchReviewFile {
       identity: query.identity,
       leftOpen: query.leftOpen,
       firstTrialCompleted,
-      headline,
+      headline:
+        headline === null || shown === null
+          ? null
+          : {
+              ...headline,
+              read: readOf(shown.record, shown.row, headline.price.decimal),
+            },
       listings: [...asked]
         .filter((l) => l.queryId === query.id)
         .map((l) => {
@@ -422,12 +521,16 @@ export function buildReview(sample: Sample): SearchReviewFile {
             label: { relation: null, note: null },
             offers: sample.price.chosen
               .filter((o) => o.listing === l)
-              .map((o) => ({
-                id: o.id,
-                price: reviewPrice(o.price),
-                observedAt: o.observedAt,
-                label: { priceCorrect: null },
-              })),
+              .map((o) => {
+                const price = reviewPrice(o.price);
+                return {
+                  id: o.id,
+                  price,
+                  observedAt: o.observedAt,
+                  read: readOf(o.record, o.row, price.decimal),
+                  label: { priceCorrect: null },
+                };
+              }),
           };
         }),
       label: { headlineRight: null, bestOffer: null, note: null },

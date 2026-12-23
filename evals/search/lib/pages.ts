@@ -36,6 +36,8 @@ import {
 } from '@agentic-dasher/sources';
 import { z } from 'zod';
 import { GoldId } from '../../gold/lib/formats.ts';
+import { excerptsOf } from './excerpt.ts';
+import type { PriceRead, ReadOf } from './review.ts';
 import { holdsKey, KeyLeak } from './secret.ts';
 
 export const PAGES_VERSION = 1;
@@ -373,3 +375,57 @@ export function readPages(dir: string, runId: string, key: string): KeptPages | 
     return null;
   }
 }
+
+/**
+ * What a run's folder kept of a shown price: excerpts of the answers it was read from, and where
+ * they lie whole. When the readers did not give the price again, every answer its shop had given by
+ * then stands in.
+ */
+export function priceReads(dir: string): ReadOf {
+  // A review asks search by search, and one search's answers are megabytes: only the last is held.
+  let last: { readonly key: string; readonly pages: KeptPages | null } | null = null;
+  return ({ runId, key }, row, decimal): PriceRead => {
+    if (last?.key !== key) last = { key, pages: readPages(dir, runId, key) };
+    const { pages } = last;
+    if (pages === null) return { kept: false, why: 'the run has no answers of this search' };
+    const read = pages.reads.find((r) => r.observationId === row.observationId);
+    if (read === undefined) return { kept: false, why: 'no answers were kept for this price' };
+    const host = (url: string) => URL.parse(url)?.host.replace(/^www\./, '');
+    const by = row.observedAt === null ? Number.POSITIVE_INFINITY : Date.parse(row.observedAt);
+    const places = read.reproduced
+      ? read.from
+      : [...pages.answers.keys()].filter((i) => {
+          const answer = pages.answers[i];
+          return host(answer?.url ?? '') === host(read.url) && Date.parse(answer?.at ?? '') <= by;
+        });
+    const answers = places.flatMap((place) => {
+      const answer = pages.answers[place];
+      return answer === undefined ? [] : [{ place, answer }];
+    });
+    const { ids, figures, reproduced, variant } = read;
+    return {
+      kept: true,
+      file: pagesFile(key),
+      reproduced,
+      variant,
+      answers: answers.map(({ place, answer }) => ({
+        place,
+        url: answer.finalUrl,
+        status: answer.status,
+        contentType: answer.contentType,
+        at: answer.at,
+        cartCurrency: answer.cartCurrency,
+      })),
+      ...copy(
+        excerptsOf(
+          answers.map(({ answer }) => answer),
+          { decimal, ids, figures },
+        ),
+      ),
+    };
+  };
+}
+const copy = ({ excerpts, inVisibleText }: ReturnType<typeof excerptsOf>) => ({
+  excerpts: [...excerpts],
+  inVisibleText,
+});
