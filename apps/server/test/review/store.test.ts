@@ -351,7 +351,11 @@ describe('an answer', () => {
     put(id, 'headline', 'x', 'unclear');
     put(id, 'listing_note', 'x', 'of the listing');
     put(id, 'pair_note', 'x', 'of the pair');
-    const [p] = exported(id).products;
+    const { products, review } = exported(id);
+    // Who answered, and the time of the last answer: the sixth, after the import.
+    const reviewedAt = new Date(T0 + 6_000).toISOString();
+    expect(review).toEqual({ ...reviewFile().review, reviewerId: 'l1', reviewedAt });
+    const [p] = products;
     expect(p?.label).toEqual({
       headlineRight: 'unclear',
       bestOffer: { found: false },
@@ -443,14 +447,17 @@ describe('the log', () => {
     put(id, 'pair_note', 'p1', 'né');
     const whole = readFileSync(store.log(id));
     const next = Buffer.from(
-      `${JSON.stringify({ seq: 2, at: '2026-12-02T11:00:00.000Z', question: 'pair_note', id: 'p1', value: 'ü' })}\n`,
+      `${JSON.stringify({ seq: 2, at: '2026-12-02T11:00:00.000Z', question: 'pair_note', id: 'p1', value: 'ü'.repeat(9) })}\n`,
     );
     // Cut anywhere, also inside the two bytes of a letter, and before the newline alone.
     for (let cut = 1; cut < next.length; cut++) {
       writeFileSync(store.log(id), Buffer.concat([whole, next.subarray(0, cut)]));
       expect(exported(id).products[0]?.label.note, `cut ${cut}`).toBe('né');
+      // Each save waits for the disk, so not after every cut.
+      if (cut % 12 !== 1 && cut !== next.length - 1) continue;
       expect(code(put(id, 'pair_note', 'p2', 'x'))).toBe('ok');
       expect(lines(id)).toHaveLength(2);
+      expect(readFileSync(store.log(id), 'utf8').endsWith('\n'), `cut ${cut}`).toBe(true);
       expect(exported(id).products.map((p) => p.label.note)).toEqual(['né', 'x']);
     }
   });
