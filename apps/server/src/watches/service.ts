@@ -1657,6 +1657,11 @@ export function createWatchService(deps: WatchServiceDeps) {
       return { changed: true, listing: listingView(watchId, linkRow) };
     },
 
+    /** The user's market as `create` reads it at this moment; null: `create` makes no new watch. */
+    market(): UserMarketSetting | null {
+      return deps.market();
+    },
+
     list(profileId: number, options: { includeArchived?: boolean } = {}): WatchView[] {
       return o
         .select()

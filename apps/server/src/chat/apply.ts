@@ -1,32 +1,22 @@
 // Applies a watch proposal a person confirmed (S§5.7 "Chat tools"): for the confirm route, never for a
 // tool. It writes through the functions the UI's routes call, and checks again at this moment what
-// may have changed since the proposal: whose rows they are, that the watch would follow this
-// listing or still holds what it held, and the currency of the amount. The amount itself is not checked against the
-// conversation again: the person confirmed the amount shown.
-import {
-  CreateWatchBody,
-  type MinorUnitCurrency,
-  type Money,
-  UpdateWatchBody,
-  type WatchView,
-} from '@agentic-dasher/shared';
+// may have changed since the proposal (`checkCreate` and `checkUpdate` in proposals.ts, which the
+// card asks too): whose rows they are, that the watch would follow this listing or still holds what
+// it held, the currency of the amount, and what the watch service itself would refuse. The amount
+// itself is not checked against the conversation again: the person confirmed the amount shown.
+import { CreateWatchBody, UpdateWatchBody, type WatchView } from '@agentic-dasher/shared';
 import { WatchError } from '../watches/service.ts';
 import {
-  changedSince,
-  listingCurrency,
+  checkCreate,
+  checkUpdate,
+  createRows,
+  sameMoney,
+  type WatchCreate,
   WatchProposal,
-  watchable,
-  watchCurrency,
-  watchOf,
+  type WatchUpdate,
 } from './proposals.ts';
 import type { ApplyServices } from './scope.ts';
-import {
-  noCurrencyYet,
-  noSuchListing,
-  noSuchWatch,
-  refusalOf,
-  ToolRefused,
-} from './tools/common.ts';
+import { noSuchListing, noSuchWatch, refusalOf, type ToolRefused } from './tools/common.ts';
 
 export type Applied =
   | {
@@ -34,25 +24,13 @@ export type Applied =
       /** False when the listing was already watched (that watch is unchanged), and for an update. */
       readonly created: boolean;
       /**
-       * Whether the proposal's target price is what was stored; false when the listing was already
-       * watched. Null when the proposal set none.
+       * Whether the watch, as it was written or left, holds the proposal's target price: false when
+       * the listing was already watched with another target or none. Null when the proposal set none.
        */
       readonly targetPriceStored: boolean | null;
       readonly watch: WatchView;
     }
   | { readonly ok: false; readonly refusal: ToolRefused['refusal'] };
-
-function sameCurrency(price: Money, now: MinorUnitCurrency | null): Money {
-  if (now === null) throw noCurrencyYet();
-  if (now !== price.currency) {
-    throw new ToolRefused(
-      'currency_mismatch',
-      `a target price in ${price.currency} where prices are now in ${now}`,
-      'Ask the person for a target price in the currency the store uses now.',
-    );
-  }
-  return price;
-}
 
 interface Written {
   readonly created: boolean;
@@ -73,15 +51,11 @@ function written<T>(write: () => T): T {
   }
 }
 
-function create(
-  { stored, watches }: ApplyServices,
-  { profileId, listingId, targetPrice }: Extract<WatchProposal, { kind: 'create_watch' }>,
-): Written {
-  const own = watchable(stored.listing(profileId, listingId));
-  watchOf(watches, profileId, own.listing);
-  if (targetPrice !== null) sameCurrency(targetPrice, listingCurrency(own));
-  const input = CreateWatchBody.parse({ input: own.listing.url, targetPrice });
-  return written(() => watches.create(profileId, input));
+function create(services: ApplyServices, p: WatchCreate): Written {
+  const { watches } = services;
+  const { url } = checkCreate(p, createRows(services, p), watches);
+  const input = CreateWatchBody.parse({ input: url, targetPrice: p.targetPrice });
+  return written(() => watches.create(p.profileId, input));
 }
 
 /** The new watch's lookup, and the watch after it. */
@@ -100,23 +74,9 @@ async function lookedUp(
   return watches.get(profileId, watchId).watch;
 }
 
-function update(
-  { watches }: ApplyServices,
-  proposal: Extract<WatchProposal, { kind: 'update_watch' }>,
-): Written {
+function update({ watches }: ApplyServices, proposal: WatchUpdate): Written {
   const { profileId, watchId, paused, targetPrice: target } = proposal;
-  const now = watches.get(profileId, watchId);
-  // An archived watch is the service's to refuse, whatever else changed.
-  if (now.watch.status !== 'archived') {
-    if (changedSince(proposal, now)) {
-      throw new ToolRefused(
-        'watch_changed',
-        'a watch that was changed after this was proposed; nothing was stored',
-        'Show the person the watch as it is now, and ask whether they still want the change.',
-      );
-    }
-    if (target.change === 'set') sameCurrency(target.price, watchCurrency(now));
-  }
+  checkUpdate(proposal, watches.get(profileId, watchId));
   const input = UpdateWatchBody.parse({
     ...(paused === null ? {} : { paused }),
     ...(target.change === 'clear' ? { targetPrice: null } : {}),
@@ -125,10 +85,15 @@ function update(
   return { created: false, watch: written(() => watches.update(profileId, watchId, input)) };
 }
 
-/** Whether the proposal's target price is what the watch holds; null when it set none. */
-function targetStored(p: WatchProposal, created: boolean): boolean | null {
-  if (p.kind === 'update_watch') return p.targetPrice.change === 'set' ? true : null;
-  return p.targetPrice === null ? null : created;
+/** Whether the watch, as the write left it, holds the proposal's target; null when it set none. */
+function targetStored(p: WatchProposal, { rules }: WatchView): boolean | null {
+  const asked =
+    p.kind === 'create_watch'
+      ? p.targetPrice
+      : p.targetPrice.change === 'set'
+        ? p.targetPrice.price
+        : null;
+  return asked === null ? null : sameMoney(asked, rules.targetPrice);
 }
 
 /**
@@ -157,5 +122,5 @@ export async function applyProposal(
   }
   const { created } = saved;
   const watch = created ? await lookedUp(services, profileId, saved.watch.id, signal) : saved.watch;
-  return { ok: true, created, targetPriceStored: targetStored(p, created), watch };
+  return { ok: true, created, targetPriceStored: targetStored(p, saved.watch), watch };
 }

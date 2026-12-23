@@ -35,7 +35,8 @@ const said = {
   /**
    * Set once applied (null too when the record of it is no longer readable). `created`: this
    * proposal made the watch; false for an update, and for a listing already watched.
-   * `targetPriceStored`: whether its target price is what the watch holds; null when it set none.
+   * `targetPriceStored`: whether the watch held its target price once this was done, stored by it
+   * or there already; null when it set none.
    */
   applied: z
     .strictObject({ watchId: Id, created: z.boolean(), targetPriceStored: z.boolean().nullable() })
@@ -71,6 +72,8 @@ const CardListing = z.strictObject({
   /** The variant followed, as the store names it; null when none is known. */
   variant: z.string().nullable(),
   currency: ListingCurrency,
+  /** Its page was confirmed gone. It still counts as followed. */
+  gone: z.boolean(),
 });
 export type ChatCardListing = z.infer<typeof CardListing>;
 
@@ -84,9 +87,17 @@ export const ChatProposalCard = z.strictObject({
   createdAt: Timestamp,
   expiresAt: Timestamp,
   decidedAt: Timestamp.nullable(),
-  /** Pending, and a confirmation now would be refused: the watch was changed since. */
+  /**
+   * Pending, and a confirmation now would be refused with this code; `message` says why. Null when
+   * it would be applied, and once it is not pending. Another moment can give another answer.
+   */
+  wouldRefuse: z.string().nullable(),
+  /** `wouldRefuse` is `watch_changed`: the watch was changed since. */
   stale: z.boolean(),
-  /** What would be stored, beside the rows as they are now; null when that is no longer readable. */
+  /**
+   * What was suggested and what would be stored, beside the rows as they are now; null when the
+   * proposal is no longer readable. `wouldStore` is set exactly while a confirmation would apply.
+   */
   change: z
     .discriminatedUnion('kind', [
       z.strictObject({
@@ -95,8 +106,7 @@ export const ChatProposalCard = z.strictObject({
         targetPrice: Money.nullable(),
         /**
          * What the watch would hold once this is confirmed now: a watch that already follows the
-         * listing at its address stays as it is. Null when confirming would be refused for the
-         * listing or for the watch there.
+         * listing at its address stays as it is. Null when it is not pending or would be refused.
          */
         wouldStore: Held.nullable(),
         /** Null when it is no longer a listing of this person's searches or watches. */
@@ -119,7 +129,21 @@ export const ChatProposalCard = z.strictObject({
       z.strictObject({
         kind: z.literal('update_watch'),
         watchId: Id,
-        wouldStore: Held,
+        /** What was suggested, whether or not it can be stored now. */
+        suggested: z.strictObject({
+          /** True to pause, false to resume, null to leave it. */
+          paused: z.boolean().nullable(),
+          targetPrice: z.discriminatedUnion('change', [
+            z.strictObject({ change: z.literal('keep') }),
+            z.strictObject({ change: z.literal('clear') }),
+            z.strictObject({ change: z.literal('set'), price: Money }),
+          ]),
+        }),
+        /**
+         * What the watch would hold once this is confirmed now. Null when it is not pending or
+         * would be refused.
+         */
+        wouldStore: Held.nullable(),
         /** What the watch held when this was proposed. */
         before: Held,
         /** The watch now; null when there is none. */

@@ -58,7 +58,11 @@ afterEach(() => {
 
 const many = (n: number, kind: Kind): Kind[] => Array.from({ length: n }, () => kind);
 
-/** A search that reads one listing a shop, in this order, with a judge that says `exact` to all. */
+/**
+ * A search that finds one listing a shop, in this order, with a judge that says `exact` to all. The
+ * prices do not follow that order, nor does the order the reads finish in, which is the order the
+ * listings get their ids in: so a tie broken by either shows.
+ */
 async function search(kinds: readonly Kind[], { name, titles }: Ask = SUFFIX) {
   w?.dispose();
   const world = new World();
@@ -66,7 +70,9 @@ async function search(kinds: readonly Kind[], { name, titles }: Ask = SUFFIX) {
   const urls = kinds.map((_, i) => `https://shop-${i}.example.ca/products/x`);
   for (const [i, url] of urls.entries()) {
     const title = titles[kinds[i] as Kind];
-    world.reads.set(url, [{ read: { title, sticker: 20_000 + i, condition: 'new' } }]);
+    const sticker = 20_000 + ((i * 7_919 + 13) % 997);
+    const delayMs = 100 * (1 + ((i * 5 + 3) % 7));
+    world.reads.set(url, [{ read: { title, sticker, condition: 'new' }, delayMs }]);
   }
   world.webAnswers.set(name, { outcome: { hits: hits('searxng:duckduckgo', ...urls) } });
   let sent: number[] = [];
@@ -97,6 +103,10 @@ async function search(kinds: readonly Kind[], { name, titles }: Ask = SUFFIX) {
       .map((l) => [l.id, l.urlCanonical]),
   );
   const at = (id: number) => urls.indexOf(urlOf.get(id) ?? '');
+  if (kinds.length > 6) {
+    const places = [...urlOf.keys()].sort((a, b) => a - b).map(at);
+    expect(places, 'the ids do not follow the read order').not.toEqual(urls.map((_, i) => i));
+  }
   return {
     /** The places in the read order of the rows that were sent, in the order they were sent. */
     sent: sent.map(at),
