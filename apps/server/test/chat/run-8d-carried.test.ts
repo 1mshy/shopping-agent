@@ -26,6 +26,7 @@ const NOTE =
   'given to your answer below, which was right by it. A _then field may have changed since: for now, call list_watches or get_listing. Prices and times are left out: name a price by its id.';
 /** A figure a watch had: that there was one, and not which. */
 const LEFT = 'set, left out here';
+const AMOUNT = 'in CAD, amount left out here';
 
 let t: Talk;
 let id: number;
@@ -170,13 +171,13 @@ describe('a later turn is given the calls of the earlier ones', () => {
               ...{ watch_id: watch, status_then: 'active', name: null, restock_alert_then: false },
               ...{
                 tracked_listings_then: 1,
-                target_price_then: LEFT,
+                target_price_then: AMOUNT,
                 drop_basis_points_then: LEFT,
               },
               first_tracked_listing: {
                 ...{ listing_id: listing, store: first.store, title: first.title },
                 ...{ condition: first.condition, availability_then: 'in' },
-                ...{ trust: first.trust, page_gone_then: false, price_then: LEFT },
+                ...{ trust: first.trust, page_gone_then: false, price_then: AMOUNT },
               },
             },
           ],
@@ -237,7 +238,8 @@ describe('a later turn is given the calls of the earlier ones', () => {
       /"(?:target_price|drop_basis_points|price)_then":(?:"[^"]*"|[^,}]+)/g,
     );
     expect(told).toHaveLength(figures.length);
-    for (const one of told ?? []) expect(one).toMatch(/:(?:null|"set, left out here")$/);
+    for (const one of told ?? [])
+      expect(one).toMatch(/:(?:null|"set, left out here"|"in CAD, amount left out here")$/);
     const text = JSON.stringify(results);
     expect(text).not.toMatch(/12345|98765|43210|87654|"?500\b|\d{4}-\d\d-\d\d|Renamed since/);
     const shown = JSON.stringify(t.results(1));

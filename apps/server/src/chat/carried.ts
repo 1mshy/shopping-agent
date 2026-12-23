@@ -32,9 +32,15 @@ const ANSWER_RESULTS_MAX_BYTES = 12 * 1024;
 
 const NOTE =
   'given to your answer below, which was right by it. A _then field may have changed since: for now, call list_watches or get_listing. Prices and times are left out: name a price by its id.';
-/** Whether a watch held this figure then, and never what: a price with no amount is none. */
-const held = (value: unknown) =>
-  value == null || (isFields(value) && value.amount_minor === null) ? null : 'set, left out here';
+/**
+ * Whether a watch held this figure then, and never which: a price with no amount is none. Its currency
+ * is said, or a model takes back that it named the right one (live, P2-8d).
+ */
+function held(value: unknown): string | null {
+  if (value == null) return null;
+  if (!isFields(value)) return 'set, left out here';
+  return value.amount_minor === null ? null : `in ${value.currency}, amount left out here`;
+}
 
 type Fields = Readonly<Record<string, unknown>>;
 const isFields = (value: unknown): value is Fields =>

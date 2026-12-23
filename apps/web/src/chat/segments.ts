@@ -1,8 +1,9 @@
 // What a reply's segments show (S§5.7 "Chat run"), as plain functions of what the server sent. The
 // model's words stay words; every figure is a stored row's, and none is given without what it is a
 // price of, when it was read and what is known of it (S§2 invariant 1). A null is "not recorded" or
-// nothing, never a good sign. A count is a stored search's and stands with what it counts. A read's `availability` is left out on purpose: it can be of an older
-// read than the newest one the assistant was shown.
+// nothing, never a good sign. A count is a stored search's and stands with what it counts. A read's
+// `availability` is left out on purpose: it can be of an older read than the newest one the assistant
+// was shown.
 import type { ChatListingName, ChatPriced, ChatSegment } from '@agentic-dasher/shared';
 import type { TimeText } from '../listing-view.ts';
 import { formatMoney } from '../money.ts';
