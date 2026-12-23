@@ -46,6 +46,8 @@ describe('every fault of a reply', () => {
     ['It is {price:9}K.', ['price_touched', 'unknown_id'], []],
     // A placeholder inside a word hides it from a reading part by part.
     ['There are t{listing:1}wo.', ['number_word'], ['two']],
+    // Folded, and only before the placeholder is taken out: after that it reads "twos".
+    ['There are \uFF54\uFF57\uFF4F{listing:1}s.', ['number_word'], ['two']],
     ['Two, twelve and TWO dozens.', ['number_word'], ['two', 'twelve', 'dozens']],
     ['{listing:1}'.repeat(65), ['too_many_references'], []],
     [`${'{listing:1} '.repeat(65)}nine`, ['number_word', 'too_many_references'], ['nine']],
@@ -370,6 +372,12 @@ describe('the last writing, where it names a search whose name may not be shown'
     const view = await t.ask(id, 'What was it?', says('It was {asked:1}.', { usage }));
     expect(t.requests).toHaveLength(1);
     expect(wordsOf(view)).toBe(`It was ${UNNAMED}.`);
+  });
+
+  it('is found also where only storing makes a placeholder of it', async () => {
+    await begun(CONSOLE);
+    const said = says('It was {asked:\u00001}.');
+    expect(wordsOf(await t.ask(id, 'What was it?', said, said))).toBe(`It was ${UNNAMED}.`);
   });
 
   it('is still refused for any other fault, which the words neither hide nor mend', async () => {

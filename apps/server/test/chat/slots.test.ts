@@ -168,6 +168,8 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 900 k\u0301', 'Acme under 900'],
     ['Acme 900 ye\u20DDn/', 'Acme under 900'],
     ['Acme CA\u0301D 900', 'Acme under 900'],
+    // Folding joins the loose mark to a letter here too: "ゼント" for "セント", cents.
+    ['Acme 900 セ\u3099ント', 'Acme under 900'],
     // A code that is a name too on the side where it is refused, and in capitals (A4).
     ['MGA 1959', 'a 1959 convertible model'],
     ['PHP 8 book', 'a book on version 8'],
@@ -176,6 +178,7 @@ describe('what a search looked for, as a reply may show it', () => {
     ['MAD 1 comic', 'comic 1'],
     // The price of reading a word up to its first mark.
     ['Acme 10 ALL-IN-ONE', 'Acme 10'],
+    ['Acme 5 k-cup holder', 'Acme 5'],
     // A sign at the end of a word before a number, or at the start of one after it.
     ['Acme kettle- 900', 'Acme kettle under 900'],
     ['Acme 900 +kettle', 'Acme kettle under 900'],

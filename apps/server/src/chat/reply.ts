@@ -165,7 +165,8 @@ const LISTED_AFTER = new RegExp(
 const LISTED_APART = new RegExp(`^(?:${SCALE}|${CURRENCY}|${MINUS}|배)+\\p{M}*$`, 'u');
 /**
  * A word as it is, and its letters up to its first mark on the side of the number: "k" of "k/" and of
- * "/k", "CAD" of "CAD/unit". A mark takes no word off a list.
+ * "/k", "CAD" of "CAD/unit". A mark takes no word off a list. The whole word stays beside its letters so
+ * that this can only add to what is refused.
  */
 function besideNumber(word: string, side: 'before' | 'after'): string[] {
   const letters = word.match(/[\p{L}\p{M}]+/gu) ?? [];
