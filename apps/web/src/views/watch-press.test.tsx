@@ -67,15 +67,24 @@ beforeEach(() => {
   asked = [];
   answers = {};
   slow = null;
+  /** The watch as the server gives it: a target in another currency than its own is flagged. */
+  const served = (): WatchView => {
+    const target = watch.rules.targetPrice;
+    const targetCurrencyMismatch =
+      target !== null && watch.currency !== null && target.currency !== watch.currency;
+    return { ...watch, targetCurrencyMismatch };
+  };
   const answer = (url: string, init: { method: string; body?: string }) => {
     const path = url.replace('/api', '');
     const body = init.body === undefined ? undefined : JSON.parse(init.body);
     asked.push({ method: init.method, path, body });
     if (init.method === 'PATCH') {
       watch = { ...watch, rules: { ...watch.rules, ...body } };
-      return Response.json({ watch });
+      return Response.json({ watch: served() });
     }
-    if (path === '/watches/7') return Response.json({ watch, listings } satisfies WatchDetail);
+    if (path === '/watches/7') {
+      return Response.json({ watch: served(), listings } satisfies WatchDetail);
+    }
     if (path === '/refresh') return Response.json({ runId: 1, joined: false, watch: state });
     return Response.json(answers[path] ?? { settings: [] });
   };
@@ -170,6 +179,49 @@ describe('what is typed and not saved', () => {
     expect(page.field('target')).toBe('95');
   });
 
+  it.each([
+    ['', 'the target was none'],
+    ['80.00', 'the target was CA$80'],
+  ])('put back to "%s" during a save, is not lost to it: %s', async (old) => {
+    const targetPrice = old === '' ? null : cad(8_000);
+    watch = { ...watch, rules: { targetPrice, dropBasisPoints: 500, restock: false } };
+    const page = await open();
+    await page.type('target', '90');
+    await page.type('drop', '6');
+    await page.tick(true);
+    const letGo = slowly('PATCH');
+    await page.submit();
+    await page.type('target', old);
+    await page.type('drop', '5');
+    await page.tick(false);
+    letGo();
+    await page.after(0);
+    expect(page.text()).toContain('Rules saved.');
+    expect([page.field('target'), page.field('drop'), page.ticked()]).toEqual([old, '5', false]);
+    // And it is what the next save sends.
+    await page.submit();
+    expect(watch.rules).toEqual({ targetPrice, dropBasisPoints: 500, restock: false });
+  });
+
+  it('put back during a save that fails, follows what is saved again', async () => {
+    const page = await open();
+    await page.type('drop', '6');
+    const letGo = slowly('PATCH');
+    const answering = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init: { method: string }) => {
+      const given = await answering(url, init);
+      return init.method === 'PATCH' ? Response.json({}, { status: 503 }) : given;
+    });
+    await page.submit();
+    await page.type('drop', '5');
+    letGo();
+    await page.after(0);
+    expect(page.text()).toContain('HTTP 503');
+    watch = { ...watch, rules: { ...watch.rules, dropBasisPoints: 700 } };
+    await page.press('Check now');
+    expect(page.field('drop')).toBe('7');
+  });
+
   it('once saved is shown at once, before the page is read again', async () => {
     const page = await open();
     await page.type('target', '90');
@@ -245,12 +297,117 @@ describe('the rules form', () => {
     );
     expect(page.text()).toContain('it is never compared.');
     await page.type('drop', '7');
+    expect(page.text()).toContain('it is never compared.');
     expect(page.text()).not.toContain('already at or under this target');
     // A new amount is one of US dollars, and is compared once it is saved.
     await page.type('target', '55');
     expect(page.text()).toContain(
       'The last price read at us.example.com, US$50.00, is already at or under this target.',
     );
+    expect(page.text()).not.toContain('it is never compared.');
+    // No price is at or under this one.
+    await page.type('target', '40');
+    expect(page.text()).not.toContain('already at or under this target');
+    expect(page.text()).not.toContain('it is never compared.');
+  });
+
+  describe('of a target saved in CA$ before the first read, which then was in US$', () => {
+    const NEVER = 'it is never compared.';
+    const label = (page: Awaited<ReturnType<typeof open>>) =>
+      page.all('label').find((e) => e.props.htmlFor === 'target')?.text;
+    async function readInUsd() {
+      watch = { ...watch, currency: null };
+      answers['/settings'] = { settings: [{ key: 'market.currency', value: 'CAD' }] };
+      const page = await open();
+      expect(label(page)).toBe('Target price (CAD)');
+      await page.type('target', '60');
+      await page.submit();
+      expect(watch.rules.targetPrice).toEqual(cad(6_000));
+      watch = { ...watch, currency: 'USD' };
+      await page.press('Check now');
+      asked = [];
+      return page;
+    }
+    const sent = () => asked.filter((a) => a.method === 'PATCH').map((a) => a.body);
+
+    it('names the currency of what stands in the field', async () => {
+      const page = await readInUsd();
+      expect([label(page), page.field('target')]).toEqual(['Target price (CAD)', '60.00']);
+      expect(page.text()).toContain(NEVER);
+      // A new amount is one of the watch's currency, and so is an empty field's next one.
+      for (const typed of ['55', '60', '']) {
+        await page.type('target', typed);
+        expect(label(page)).toBe('Target price (USD)');
+        expect(page.text()).not.toContain(NEVER);
+      }
+      // Typed back as it stood, it is the saved target again.
+      await page.type('target', '60.00');
+      expect(label(page)).toBe('Target price (CAD)');
+      expect(page.text()).toContain(NEVER);
+    });
+
+    it.each([
+      ['the drop', { dropBasisPoints: 700, restock: false }],
+      ['the restock tick', { dropBasisPoints: 500, restock: true }],
+    ])('keeps it when only %s is changed and saved', async (_name, rules) => {
+      const page = await readInUsd();
+      if (rules.restock) await page.tick(true);
+      else await page.type('drop', '7');
+      await page.submit();
+      expect(watch.rules).toEqual({ ...rules, targetPrice: cad(6_000) });
+      expect(sent()).toEqual([rules]);
+      expect(page.text()).toContain('Rules saved.');
+      expect(page.text()).toContain(NEVER);
+      expect([label(page), page.field('target')]).toEqual(['Target price (CAD)', '60.00']);
+    });
+
+    it('sends a new amount in the currency the label names, and clears it when emptied', async () => {
+      const page = await readInUsd();
+      await page.type('target', '55');
+      await page.submit();
+      expect(watch.rules.targetPrice).toEqual({ amountMinor: 5_500, currency: 'USD' });
+      expect([label(page), page.field('target')]).toEqual(['Target price (USD)', '55.00']);
+      expect(page.text()).not.toContain(NEVER);
+      await page.type('target', '');
+      await page.submit();
+      expect(watch.rules.targetPrice).toBeNull();
+    });
+  });
+
+  it('leaves out a target nobody touched, so one saved elsewhere stands', async () => {
+    watch = { ...watch, rules: { ...watch.rules, targetPrice: cad(9_000) } };
+    const page = await open();
+    watch = { ...watch, rules: { ...watch.rules, targetPrice: cad(8_000) } };
+    await page.type('drop', '7');
+    await page.submit();
+    expect(watch.rules).toEqual({
+      targetPrice: cad(8_000),
+      dropBasisPoints: 700,
+      restock: false,
+    });
+  });
+
+  it('an error about a field goes when that field is put right, and not before', async () => {
+    const DROP = 'The drop is a percent above 0';
+    const TARGET = 'The target is an amount of CAD';
+    const page = await open();
+    await page.type('drop', '0');
+    await page.type('target', '1.999');
+    await page.submit();
+    expect(page.text()).toContain(DROP);
+    await page.type('target', '2');
+    expect(page.text()).toContain(DROP);
+    await page.type('drop', '6');
+    expect(page.text()).not.toContain(DROP);
+    await page.type('target', '1.999');
+    expect(page.text()).not.toContain(TARGET);
+    await page.submit();
+    expect(page.text()).toContain(TARGET);
+    await page.type('drop', '7');
+    expect(page.text()).toContain(TARGET);
+    await page.type('target', '1.99');
+    expect(page.text()).not.toContain(TARGET);
+    expect(asked.some((a) => a.method === 'PATCH')).toBe(false);
   });
 });
 

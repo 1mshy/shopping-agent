@@ -491,6 +491,34 @@ describe('PATCH /watches/:id', () => {
     expect(service.get(1, w.id).watch.targetCurrencyMismatch).toBe(true);
   });
 
+  it('keeps a target in another currency when none is sent; an amount sent is a new target', async () => {
+    const r = await post('/watches', {
+      input: LINK,
+      targetPrice: { amountMinor: 6000, currency: 'CAD' },
+    });
+    const { id } = r.json.watch as WatchView;
+    db.orm.update(schema.watch).set({ currency: 'USD' }).run();
+    const save = (body: object) => patch(`/watches/${id}`, body);
+    const kept = {
+      rules: { targetPrice: { amountMinor: 6000, currency: 'CAD' }, dropBasisPoints: 700 },
+      targetCurrencyMismatch: true,
+    };
+    expect((await save({ dropBasisPoints: 700, restock: false })).json.watch).toMatchObject(kept);
+    // Not even the stored target can be sent back: the page leaves out one nobody changed.
+    const same = await save({ targetPrice: { amountMinor: 6000, currency: 'CAD' } });
+    expect([same.status, same.json]).toMatchObject([409, { error: { code: 'currency_mismatch' } }]);
+    expect(service.get(1, id).watch).toMatchObject(kept);
+    // The same amount in the watch's currency is another target, and is taken as one.
+    const other = await save({ targetPrice: { amountMinor: 6000, currency: 'USD' } });
+    expect([other.status, other.json.watch]).toMatchObject([
+      200,
+      {
+        rules: { targetPrice: { amountMinor: 6000, currency: 'USD' }, dropBasisPoints: 700 },
+        targetCurrencyMismatch: false,
+      },
+    ]);
+  });
+
   it('pause stops the listing being due; resume makes it due now; archive stops it', async () => {
     const w = await createLink();
     await patch(`/watches/${w.id}`, { paused: true });
