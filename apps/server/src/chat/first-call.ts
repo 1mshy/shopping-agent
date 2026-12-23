@@ -9,8 +9,9 @@
 // "Endpoint service"), which a question about money must not use up.
 import { type AgentOptions, runAgent } from '@agentic-dasher/agent';
 import { type Message, type UserMessage, wireFailure } from '@agentic-dasher/llm';
+import type { Carried } from './carried-fit.ts';
 import type { StoredMessage } from './store.ts';
-import { type Carried, transcriptOf } from './transcript.ts';
+import { transcriptOf } from './transcript.ts';
 
 /** What the run and its rehearsals have in common: all that decides whether a call fits. */
 export type ChatCall = Omit<AgentOptions<null>, 'messages' | 'signal' | 'onEvent'>;

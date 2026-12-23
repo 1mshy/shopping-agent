@@ -8,7 +8,7 @@ import {
   CARRIED_MAX_BYTES,
   CARRIED_RESULT_MAX_BYTES,
   CARRIED_ROWS,
-} from '../../src/chat/carried.ts';
+} from '../../src/chat/carried-fit.ts';
 import { createChatRoutes } from '../../src/chat/routes.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
 import type { StoredMessage } from '../../src/chat/store.ts';
@@ -690,25 +690,28 @@ describe('what is left out: the oldest calls first, a call never without its res
     }
     const last = t.requests.length - perTurn - 1;
     const kept = carried(last);
-    // The newest calls are there, as many as fit, each with its result (`carried` sees to that)...
-    expect(kept.length).toBeGreaterThanOrEqual(perTurn);
+    // Every call is there, each with its result (`carried` sees to that)...
+    expect(kept).toHaveLength(5 * perTurn);
     expect(messagesOf(last).filter((m) => m.role === 'tool_result')).toHaveLength(kept.length);
-    // ...and not all of them, or this would show nothing.
-    expect(kept.length).toBeLessThan(5 * perTurn);
+    // ...and some as stubs, or this would show nothing.
+    expect(kept.filter((c) => 'cut_to_fit' in c.result).length).toBeGreaterThan(0);
   });
 
   it('an answer whose calls went stands as one whose payloads were trimmed: its ids go too', async () => {
     const shops = Array.from({ length: 8 }, (_, i) => `shop-${i}`);
-    const typed = 'Acme Thing a and Acme Thing b, c, d, e, f, g';
-    for (const k of 'abcdefg') {
-      shelf(`Acme Thing ${k}`, shops, `Acme Thing ${k} ${'é'.repeat(90)}`);
-      await t.ask(id, typed, asks([search(`Acme Thing ${k}`)]), says('Done.'));
+    // Three searches a turn with queries this long do not fit even as stubs.
+    const queries = [...'abcdefg'].map((k) =>
+      [...'xyz'].map((n) => `Acme Thing ${k} ${n} ${'of steel '.repeat(20)}`.trim()),
+    );
+    for (const three of queries) {
+      for (const query of three) shelf(query, shops, 'Acme Thing');
+      await t.ask(id, 'Acme Things', asks(three.map(search)), says('Done.'));
     }
     t.requests.length = 0;
-    const view = await t.ask(id, 'and?', says('{asked:1}'), says('{asked:7}'));
+    const view = await t.ask(id, 'and?', says('{asked:1}'), says('{asked:21}'));
     const given = carried(0).map((c) => c.result.search_id);
     expect(given).not.toContain(1);
-    expect(given.at(-1)).toBe(7);
+    expect(given.at(-1)).toBe(21);
     expect(t.requests).toHaveLength(2);
     expect(wordsOf(view)).toBe('<asked>');
   });
@@ -771,7 +774,7 @@ describe('what is left out: the oldest calls first, a call never without its res
     },
   );
 
-  it('sixteen calls of one answer go along where every title is too long to be kept', async () => {
+  it('sixteen calls of one answer go along in 16 KiB where every title is too long to be kept', async () => {
     const shops = Array.from({ length: 12 }, (_, i) => `shop-${'s'.repeat(30)}-${i}`);
     const wide = 'é'.repeat(190);
     for (const query of ['Acme Aurora', 'Acme Borealis', 'Acme Corona']) {
@@ -795,8 +798,8 @@ describe('what is left out: the oldest calls first, a call never without its res
     expect(Buffer.byteLength(JSON.stringify(calls))).toBeLessThanOrEqual(CARRIED_MAX_BYTES);
     // Rows were left out to fit, and the result says how many; then a long title, not its listing.
     expect(kept[0]?.result).toMatchObject({ listings: [], left_out: 12 });
-    // With no row there is no list to call all.
-    expect(kept[0]?.result).not.toHaveProperty('list_is_cut');
+    // With no row it says so in words: "do not call these all" would be of nothing.
+    expect(kept[0]?.result.list_is_cut).toBe('none of its list is here');
     expect(kept.slice(4).map((c) => c.result.listing_id)).toEqual(looks.map((_, i) => i + 1));
     expect(kept.slice(4).some((c) => 'title' in c.result)).toBe(false);
   });
