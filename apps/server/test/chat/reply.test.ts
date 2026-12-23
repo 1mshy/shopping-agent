@@ -174,7 +174,7 @@ describe('the fixed sentences', () => {
       ['number', 'figures'],
       ['currency_or_percent', 'figures'],
       ['number_word', 'figures'],
-      ['price_touched', 'figures'],
+      ['price_touched', 'price_touched'],
       ['unknown_id', 'figures'],
       ['too_many_references', 'too_many'],
     ]);

@@ -30,14 +30,14 @@ import { and, eq, ne, sql } from 'drizzle-orm';
 import { briefly } from '../runs/tx.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
+import { affordableTranscript, type ChatCall } from './first-call.ts';
 import { RunProgress } from './progress.ts';
 import { knownIds, type ReplyFault, replyFault, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { type Ending, endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
-import type { ChatStore, MessageRefs, StoredMessage } from './store.ts';
+import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
-import { transcriptOf } from './transcript.ts';
 
 /** S§5.7's run-type table. The searches a run starts have budgets of their own. */
 export const CHAT_BUDGET = {
@@ -82,6 +82,21 @@ export interface ChatRunsDeps {
   readonly log?: (record: ChatLogRecord) => void;
 }
 
+/**
+ * Why code ends a run whose money does not cover a call with the tools before the model has replied
+ * once: that call was not made, or it was and failed. What the harness would do is ask without the
+ * tools, and be answered from nothing.
+ */
+type CodeStop = 'too_dear' | 'model_failed';
+/**
+ * How such a run is recorded: the status of a run that hit a budget (packages/shared vocab.ts), or of
+ * one whose model failed, and `stopped` in its detail, which tells it from the others.
+ */
+const CODE_STOPS = {
+  too_dear: { status: 'completed', stopped: 'too_dear_to_ask' },
+  model_failed: { status: 'failed', stopped: 'first_call_failed' },
+} as const satisfies Record<CodeStop, object>;
+
 interface Active {
   readonly profileId: number;
   readonly conversationId: number;
@@ -89,8 +104,12 @@ interface Active {
   readonly answers: number;
   readonly progress: RunProgress;
   readonly cancel: AbortController;
-  /** Who cancelled it, or what: `too_dear`, this service itself (see `answered`). */
-  cancelled: 'cancelled' | 'server_stopped' | 'too_dear';
+  /** What the signal's firing says when the person did not ask for it: a shutdown, or code (below). */
+  stoppedAs: 'cancelled' | 'server_stopped' | CodeStop;
+  /** The person asked it to stop while its message was not stored: `keep` then stores that. */
+  stoppedByPerson: boolean;
+  /** The model's reply passed the check and was still to be stored. */
+  replied: boolean;
   readonly refs: { readonly searchRunIds: number[]; readonly proposalIds: number[] };
   /** Its record; null when the model was never to be asked. */
   recorder: RunRecorder | null;
@@ -159,11 +178,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
     };
   }
 
-  /** The run's record says that its reply was left out, and why, beside what the harness wrote. */
-  function noteLeftOut(run: Active, rule: ReplyFault): void {
+  /** Adds a word to the ended run's record, beside what the harness wrote. */
+  function note(run: Active, what: 'reply_left_out' | 'stopped', why: string): void {
     const { conversationId } = run;
     const runId = runIdOf(run);
-    log({ level: 'warn', event: 'reply_left_out', conversationId, runId, rule });
     if (runId === null) return;
     const row = schema.run;
     let noted = 0;
@@ -172,22 +190,29 @@ export function createChatRuns(deps: ChatRunsDeps) {
         db.orm
           .update(row)
           .set({
-            detail: sql`json_set(coalesce(${row.detail}, '{}'), '$.reply_left_out', ${rule})`,
+            detail: sql`json_set(coalesce(${row.detail}, '{}'), ${`$.${what}`}, ${why})`,
           })
           .where(and(eq(row.id, runId), ne(row.status, 'running')))
           .run(),
       ).changes;
     } catch {
-      // Best effort: the log record above says it.
+      // Best effort: the log record below says that it is missing.
     }
     if (noted === 0) log({ level: 'warn', event: 'run_not_noted', conversationId, runId });
+  }
+
+  /** The run's record says that its reply was left out, and why. */
+  function noteLeftOut(run: Active, rule: ReplyFault): void {
+    const { conversationId } = run;
+    log({ level: 'warn', event: 'reply_left_out', conversationId, runId: runIdOf(run), rule });
+    note(run, 'reply_left_out', rule);
   }
 
   /** Runs the loop; the text to store. */
   async function answered(run: Active): Promise<string> {
     const { profileId, conversationId, progress, cancel } = run;
     const ended = (ending: Ending) =>
-      sentenceFor(ending === 'cancelled' ? run.cancelled : ending, run.refs);
+      sentenceFor(ending === 'cancelled' ? run.stoppedAs : ending, run.refs);
     const endpoint = deps.endpointFor();
     if (endpoint === null) return ended('no_endpoint');
     if (endpoint === 'key_unreadable') return ended(endpoint);
@@ -244,29 +269,14 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const [head] = prompt.messages;
     if (head === undefined) throw new Error('the chat prompt has no user message');
     let calls = 0;
-    let asked = false;
-    const onEvent = (event: RunEvent) => {
-      recorder.onEvent(event);
-      if (event.type === 'step_started') asked = true;
-      // The run's money does not cover its first call with the tools. What the harness would do is
-      // answer without them, from nothing: stopped instead, before that call, with a sentence.
-      const { type } = event;
-      if (type !== 'forced_finish' || asked || cancel.signal.aborted) return;
-      if (event.reason.kind !== 'budget' || event.reason.budget !== 'spend') return;
-      run.cancelled = 'too_dear';
-      cancel.abort();
-    };
-    const { outcome, toolCalls } = await runAgent<null>({
+    const call: ChatCall = {
       type: 'chat',
       budget: CHAT_BUDGET,
       perCallMs: CHAT_PER_CALL_MS,
-      signal: cancel.signal,
       ...(deps.clock ? { clock: deps.clock } : {}),
-      onEvent,
       endpoint,
       promptVersion: prompt.promptVersion,
       system: prompt.system,
-      messages: transcriptOf(messages, head),
       tools,
       ...CHAT_CALL,
       cachePrefix: true,
@@ -277,34 +287,70 @@ export function createChatRuns(deps: ChatRunsDeps) {
         return refusal('tool_call_limit', saw, 'Answer from the results you have.');
       },
       finisher: () => null,
+    };
+    let sent = false;
+    let heard = false;
+    let stop = null as CodeStop | null;
+    const onEvent = (event: RunEvent) => {
+      // The harness knows of the signal only, so its end would say `cancelled`: nobody did.
+      recorder.onEvent(
+        event.type === 'run_ended' && stop !== null
+          ? { ...event, status: CODE_STOPS[stop].status }
+          : event,
+      );
+      if (event.type === 'step_started') sent = true;
+      if (event.type === 'model_call' && event.reply !== null) heard = true;
+      // No call without the tools for want of money before the model has replied once (`CodeStop`).
+      if (event.type !== 'forced_finish' || heard || cancel.signal.aborted) return;
+      if (event.reason.kind !== 'budget' || event.reason.budget !== 'spend') return;
+      stop = sent ? 'model_failed' : 'too_dear';
+      run.stoppedAs = stop;
+      cancel.abort();
+    };
+    const { outcome, toolCalls } = await runAgent<null>({
+      ...call,
+      messages: await affordableTranscript(call, messages, head),
+      signal: cancel.signal,
+      onEvent,
     });
+    if (stop !== null) note(run, 'stopped', CODE_STOPS[stop].stopped);
     if (outcome.kind === 'refusal') return ended('refused');
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
     // Checked as it is stored: storing takes characters out, which may be what hid a number.
     const reply = storable(textOf(outcome.reply.content));
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     const fault = replyFault(reply, knownIds(toolCalls, earlier));
-    if (fault === null) return reply;
+    if (fault === null) {
+      run.replied = true;
+      return reply;
+    }
     noteLeftOut(run, fault);
     return ended(leftOutEnding(fault));
   }
 
-  /** Stores the reply: its message's id, or null when there is nowhere to keep it. */
-  async function keep(run: Active, answer: string): Promise<number | null> {
-    const { profileId, conversationId } = run;
-    let reply: Parameters<ChatStore['appendAssistant']>[2] = {
-      text: answer,
-      runId: runIdOf(run),
-      refs: run.refs,
+  /**
+   * Stores the message the run ends in and ends the run, in one tick. This is the one place that
+   * decides between the answer and a cancel: whichever came first. One taken before the write, also
+   * while the write waits for the database, has its own sentence stored in the answer's place; after
+   * it there is no run left to stop (`cancel`).
+   */
+  async function keep(run: Active, answer: string): Promise<void> {
+    const { profileId, conversationId, refs } = run;
+    const end = (messageId: number | null) => {
+      active.delete(profileId);
+      run.progress.end(messageId);
     };
     let plain = false;
     for (let tries = 0; ; tries++) {
+      // Whatever was wrong with the first, the person is still told that there is no answer.
+      const reply = plain
+        ? { runId: null, refs: { searchRunIds: [], proposalIds: [] } }
+        : { runId: runIdOf(run), refs };
+      const ending = run.stoppedByPerson ? 'cancelled' : plain ? 'crashed' : null;
+      const text = ending === null ? answer : sentenceFor(ending, reply.refs);
+      let kept: ReturnType<ChatStore['appendAssistant']>;
       try {
-        const kept = chat.appendAssistant(profileId, conversationId, reply);
-        if (typeof kept !== 'string') return kept.id;
-        // Deleted while the run went on.
-        log({ level: 'warn', event: 'reply_not_kept', conversationId, code: kept });
-        return null;
+        kept = chat.appendAssistant(profileId, conversationId, { ...reply, text });
       } catch (error) {
         const busy = error instanceof RunStoreBusyError;
         if (busy && tries < SAVE_RETRIES) {
@@ -312,12 +358,18 @@ export function createChatRuns(deps: ChatRunsDeps) {
           continue;
         }
         log({ level: 'error', event: 'reply_not_stored', conversationId, error: errorName(error) });
-        if (busy || plain) return null;
-        // Whatever was wrong with it, the person is still told that there is no answer.
+        if (busy || plain) return end(null);
         plain = true;
-        const refs: MessageRefs = { searchRunIds: [], proposalIds: [] };
-        reply = { text: sentenceFor('crashed', refs), runId: null, refs };
+        continue;
       }
+      if (typeof kept === 'string') {
+        // Deleted while the run went on.
+        log({ level: 'warn', event: 'reply_not_kept', conversationId, code: kept });
+        return end(null);
+      }
+      end(kept.id);
+      if (run.stoppedByPerson && run.replied) note(run, 'reply_left_out', 'cancelled');
+      return;
     }
   }
 
@@ -330,9 +382,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
       log({ level: 'error', event: 'run_crashed', conversationId, error: errorName(error) });
       answer = sentenceFor('crashed', run.refs);
     }
-    const messageId = await keep(run, answer);
-    active.delete(run.profileId);
-    run.progress.end(messageId);
+    await keep(run, answer);
   }
 
   return {
@@ -354,7 +404,9 @@ export function createChatRuns(deps: ChatRunsDeps) {
         answers: message.id,
         progress: new RunProgress(message.id),
         cancel: new AbortController(),
-        cancelled: 'cancelled',
+        stoppedAs: 'cancelled',
+        stoppedByPerson: false,
+        replied: false,
         refs: { searchRunIds: [], proposalIds: [] },
         recorder: null,
         done: Promise.resolve(),
@@ -371,12 +423,15 @@ export function createChatRuns(deps: ChatRunsDeps) {
     },
 
     /**
-     * Asks the run that answers this message to stop; false when it is not in progress there, so a
-     * cancel that comes late stops no later answer. Asking twice is asking once.
+     * Stops the run that answers this message: true says that the message stored for it will be the
+     * cancelled one (`keep`), whatever the model still answers. False when it is not in progress
+     * there, its message stored included, so a cancel that comes late stops no later answer. Asking
+     * twice is asking once.
      */
     cancel(profileId: number, conversationId: number, answers: number): boolean {
       const run = active.get(profileId);
       if (run?.conversationId !== conversationId || run.answers !== answers) return false;
+      run.stoppedByPerson = true;
       run.cancel.abort();
       return true;
     },
@@ -389,7 +444,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
       stopping = true;
       const runs = [...active.values()];
       for (const run of runs) {
-        if (!run.cancel.signal.aborted) run.cancelled = 'server_stopped';
+        if (!run.cancel.signal.aborted) run.stoppedAs = 'server_stopped';
         run.cancel.abort();
       }
       await Promise.race([Promise.all(runs.map((r) => r.done)), pause(STOP_WAIT_MS)]);
