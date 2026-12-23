@@ -1,11 +1,71 @@
 // The reading rule of titleConditionOf, one block per clause (S§5.5 "Title signal"). The titles a
 // store would write are the corpus area evals/corpus/areas/title-condition.
 import { describe, expect, it } from 'vitest';
-import { statedConditionOf, TITLE_CONDITIONS, titleConditionOf } from '../../src/index.ts';
-import { TITLE_CONDITION_PHRASES } from '../../src/matching/vocabulary.ts';
+import {
+  askedConditionOf,
+  statedConditionOf,
+  TITLE_CONDITIONS,
+  titleConditionOf,
+} from '../../src/index.ts';
+import { TITLE_CONDITION_PHRASES, TITLE_NEGATIONS } from '../../src/matching/vocabulary.ts';
 
 const NAME = 'Acme X100';
 const read = (title: string) => titleConditionOf(title);
+
+describe('askedConditionOf: what the name of a watch asks for', () => {
+  const JOINERS = [' or ', ' and ', ', ', ',', ' , ', ', or ', ', and '];
+  const DENIALS = [...TITLE_NEGATIONS, 'without', 'except'];
+
+  it('asks by every phrase of the title’s lists', () => {
+    for (const c of TITLE_CONDITIONS) {
+      for (const phrase of TITLE_CONDITION_PHRASES[c]) {
+        expect(askedConditionOf(`${NAME} ${phrase}`), phrase).toBe(c);
+        for (const no of DENIALS) {
+          expect(askedConditionOf(`${NAME} ${no} ${phrase}`), `${no} ${phrase}`).toBeNull();
+        }
+      }
+    }
+    expect(askedConditionOf(NAME)).toBeNull();
+  });
+
+  it('a denial goes on over "or", "and" and a comma, however many', () => {
+    for (const no of DENIALS) {
+      for (const j of JOINERS) {
+        for (const name of [
+          `${NAME} ${no} used${j}refurbished`,
+          `${NAME} ${no} scratch and dent${j}open box${j}for parts`,
+          `${no} used${j}refurbished ${NAME}`,
+        ]) {
+          expect(askedConditionOf(name), name).toBeNull();
+          // In a shop's title it does not, and what stands there still counts.
+          expect(titleConditionOf(name), name).not.toBeNull();
+        }
+      }
+    }
+  });
+
+  it.each([
+    ['refurbished, not used', 'refurbished'],
+    ['refurbished or open box, not used or for parts', 'refurbished'],
+    ['not used but refurbished', 'refurbished'],
+    ['not used refurbished', 'refurbished'],
+    ['not used Brand Y9 or refurbished', 'refurbished'],
+    ['used not', 'used'],
+    ['not used, new or refurbished', 'refurbished'],
+    ['unused or refurbished', 'refurbished'],
+    ['to be used or refurbished', 'refurbished'],
+  ])('and nothing else is refused: %s', (words, asks) => {
+    expect(askedConditionOf(`${NAME} ${words}`)).toBe(asks);
+  });
+
+  it('is for names only: each title of a listing is read as a shop’s, wherever it stands', () => {
+    for (const title of [`${NAME} without refurbished`, `${NAME} not used or refurbished`]) {
+      expect(statedConditionOf([title, NAME, NAME], {}), title).toBe('refurbished');
+      expect(statedConditionOf([NAME, title, NAME], {}), title).toBe('refurbished');
+      expect(statedConditionOf([NAME], { Edition: title }), title).toBe('refurbished');
+    }
+  });
+});
 
 describe('titleConditionOf: the words (T1, T2)', () => {
   it('reads every phrase of every class, in any case, with a hyphen or a space', () => {

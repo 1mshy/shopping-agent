@@ -10,9 +10,21 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { atTargetText } from '../../../web/src/listing-view.ts';
 import { buildMessage, loadAlertRecords } from '../../src/notify/message.ts';
 import { eventFromRow } from '../../src/notify/store.ts';
-import { checkListing } from '../../src/sweep/index.ts';
+import { pageUrlOf } from '../../src/sweep/gone.ts';
+import { CODE_ONLY_VERSIONS, checkListing, evaluateObservation } from '../../src/sweep/index.ts';
 import { type Candidate, createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
-import { CA, Clock, depsOf, eventsOf, MIN, readOf, TempDb } from '../sweep/harness.ts';
+import {
+  CA,
+  Clock,
+  depsOf,
+  eventsOf,
+  listingRow,
+  MIN,
+  observationsOf,
+  PROFILE,
+  readOf,
+  TempDb,
+} from '../sweep/harness.ts';
 
 const NAME = 'Acme ZX100';
 const PAGE = 'https://shop.example.ca/products/acme-zx100';
@@ -101,6 +113,50 @@ async function relookup(watch: number) {
     .where(eq(schema.watch.id, watch))
     .run();
   await service.runLookup(watch);
+}
+
+/** Its page is confirmed gone and blocked for the watch, as the sweep leaves it. */
+function gone(watch: number, id: number) {
+  const { listing: l, watchBlockedUrl } = schema;
+  tmp.db.orm.update(l).set({ goneAt: clock.iso() }).where(eq(l.id, id)).run();
+  const urlCanonical = pageUrlOf(listingRow(tmp.db, id)?.urlCanonical as string);
+  const block = { profileId: PROFILE, watchId: watch, listingId: id, urlCanonical };
+  const why = { reason: 'not_found' as const, blockedAt: clock.iso() };
+  tmp.db.orm
+    .insert(watchBlockedUrl)
+    .values({ ...block, ...why })
+    .run();
+}
+const act = (w: { watch: number; id: number }, action: string, body: object = {}) =>
+  post(`/watches/${w.watch}/listings/${w.id}/${action}`, body);
+/** What is read while the watch is paused, for another watch on the same page: it judges none of it. */
+async function unjudged(watch: number, reads: () => Promise<unknown>) {
+  await post('/watches', { input: PAGE });
+  const w = schema.watch;
+  const pause = (pausedAt: string | null) =>
+    tmp.db.orm.update(w).set({ pausedAt }).where(eq(w.id, watch)).run();
+  pause(clock.iso());
+  await reads();
+  pause(null);
+}
+/** The listing's newest observation. */
+const newest = (id: number) => observationsOf(tmp.db, id).at(-1)?.id as number;
+/** Judges a read now that was stored earlier, as a check that died before that is resumed. */
+const resume = (listingId: number, observationId: number) =>
+  evaluateObservation(
+    { db: tmp.db, now: clock.now, market: CA, versions: CODE_ONLY_VERSIONS, log: () => {} },
+    { listingId, observationId, failedBeforeAt: null },
+  )[0];
+/** A link watch whose page read this and is gone, and the listing its lookup then found. */
+async function replaced(rules: object, own: Parameters<typeof readOf>[0], title: string) {
+  const w = await watching(PAGE, rules);
+  await read(w.id, { sticker: 20_000, ...own });
+  gone(w.watch, w.id);
+  found = [candidate(title, 'other.example.ca')];
+  await relookup(w.watch);
+  const next = (await detail(w.watch)).listings.find((x) => x.listingId !== w.id);
+  expect(next).toMatchObject({ role: 'tracked', addedBy: 'discovery' });
+  return { ...w, next: next?.listingId as number };
 }
 
 describe('found by name and not new: followed and read, and no alert', () => {
@@ -244,6 +300,78 @@ describe('what the page says over time', () => {
   });
 });
 
+describe('a grade is held as a word is', () => {
+  it.each([
+    ['for_parts', 'for_parts'],
+    ['used_like_new', 'used'],
+    ['used_fair', 'used'],
+    ['open_box', 'open_box'],
+  ] as const)('a page that says %s', async (condition, says) => {
+    const w = await watching(NAME, TARGET, NAME);
+    expect((await read(w.id, { condition }))?.price).toMatchObject(HELD);
+    expect((await w.view()).alerts).toEqual({ can: false, reason: 'condition', says });
+  });
+});
+
+describe('which listing speaks for a link watch', () => {
+  const USED = `${NAME} Refurbished`;
+  const SEEN = { title: USED, condition: 'refurbished' } as const;
+
+  it('the person’s own page that was not new, still after they stop following it', async () => {
+    const w = await replaced(TARGET, SEEN, USED);
+    await act(w, 'exclude');
+    const view = (await detail(w.watch)).listings.find((l) => l.listingId === w.next);
+    expect(view?.alerts).toEqual({ can: true });
+    await read(w.next, SEEN);
+    expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'price_drop', listingId: w.next }]);
+  });
+
+  it('and not a variant of it that they left for the new one', async () => {
+    const variant = (sku: string, label: string) => ({
+      key: `sku:${sku}`,
+      label,
+      selector: { sku },
+      options: { Condition: label },
+      named: true,
+    });
+    const seen = [variant('N', 'New'), variant('R', 'Refurbished')];
+    const of = (n: 0 | 1, byDefault = false) =>
+      ({
+        ...{ condition: 'unknown', variant: { Condition: seen[n]?.label }, sticker: 20_000 },
+        variants: { seen, chosen: seen[n], byDefault },
+      }) as Parameters<typeof readOf>[0];
+    const w = await watching(PAGE, TARGET);
+    await read(w.id, of(1, true));
+    await act(w, 'variant', { key: 'sku:N' });
+    const mine = (await detail(w.watch)).listings.find((l) => l.role === 'tracked');
+    await read(mine?.listingId as number, of(0));
+    gone(w.watch, mine?.listingId as number);
+    found = [candidate(USED, 'other.example.ca')];
+    await relookup(w.watch);
+    const next = (await detail(w.watch)).listings.find((l) => l.storeHost === 'other.example.ca');
+    expect(next).toMatchObject({ role: 'tracked', addedBy: 'discovery' });
+    expect((await read(next?.listingId as number, SEEN))?.price).toMatchObject(HELD);
+  });
+
+  it('nor another shop’s listing that they asked alerts of', async () => {
+    const w = await replaced(TARGET, {}, USED);
+    found = [...found, candidate(USED, 'third.example.ca')];
+    await relookup(w.watch);
+    const third = (await detail(w.watch)).listings.find((l) => l.storeHost === 'third.example.ca');
+    await act({ ...w, id: w.next }, 'track');
+    expect((await read(third?.listingId as number, SEEN))?.price).toMatchObject(HELD);
+  });
+
+  it('nor one the lookup found at the same address', async () => {
+    const w = await replaced(TARGET, {}, USED);
+    const l = schema.listing;
+    const own = tmp.db.orm.select().from(l).where(eq(l.id, w.id)).get();
+    const at = { storeId: own?.storeId as number, urlCanonical: `${PAGE}#variant=sku:R` };
+    tmp.db.orm.update(l).set(at).where(eq(l.id, w.next)).run();
+    expect((await read(w.next, SEEN))?.price).toMatchObject(HELD);
+  });
+});
+
 describe('who wants it', () => {
   it.each([`Refurbished ${NAME}`, `${NAME} open box`, `used ${NAME}`])(
     'the name says so: %s',
@@ -256,10 +384,22 @@ describe('who wants it', () => {
     },
   );
 
-  it('a name that refuses it does not', async () => {
+  it.each([
+    'not refurbished',
+    'not used or refurbished',
+    'no refurbished or used',
+    'without refurbished',
+    'except refurbished',
+    'no refurb, no open box',
+  ])('a name that refuses it does not: %s', async (words) => {
     const title = `${NAME} Refurbished`;
-    const w = await watching(`${NAME} not refurbished`, TARGET, title);
+    const w = await watching(`${NAME} ${words}`, TARGET, title);
     expect((await read(w.id, { title, condition: 'refurbished' }))?.price).toMatchObject(HELD);
+    expect((await w.view()).alerts).toEqual({
+      can: false,
+      reason: 'condition',
+      says: 'refurbished',
+    });
   });
 
   it('a pasted address is the person’s choice', async () => {
@@ -381,6 +521,218 @@ describe('"Alert me for this one too"', () => {
   });
 });
 
+describe('a return to stock the hold kept back is not told late, whatever changes after it', () => {
+  const SEEN = { condition: 'refurbished' } as const;
+  const DAYS = 24 * 60 * MIN;
+  /** Sold out and back while held, which sends nothing. */
+  async function returned(seen: Parameters<typeof readOf>[0], ...titles: string[]) {
+    const w = await watching(NAME, RESTOCK, ...titles);
+    await read(w.id, { ...seen, availability: 'out' });
+    await read(w.id, seen);
+    expect(kinds()).toEqual([]);
+    return w;
+  }
+  /** The next return is told: nothing here silences the listing for good. */
+  async function nextIsTold(id: number, seen: Parameters<typeof readOf>[0]) {
+    expect(kinds()).toEqual([]);
+    await read(id, { ...seen, availability: 'out' });
+    await read(id, seen);
+    expect(kinds()).toEqual(['restock']);
+  }
+
+  it('the button, and weeks later a lookup that stores another title', async () => {
+    const w = await returned(SEEN, NAME);
+    await w.track();
+    await read(w.id, SEEN);
+    clock.advance(14 * DAYS);
+    found = [candidate(`${NAME} Coffee Maker`)];
+    await relookup(w.watch);
+    await read(w.id, SEEN);
+    await nextIsTold(w.id, SEEN);
+  });
+
+  it('the button, and right after it a lookup that stores another title', async () => {
+    const w = await returned(SEEN, `${NAME} Refurbished`);
+    await w.track();
+    found = [candidate(`${NAME} (Refurbished)`)];
+    await relookup(w.watch);
+    await read(w.id, SEEN);
+    await nextIsTold(w.id, SEEN);
+  });
+
+  it('another variant chosen on the card, and this one again', async () => {
+    const variant = (sku: string, label: string) => ({
+      key: `sku:${sku}`,
+      label,
+      selector: { sku },
+      options: { Condition: label },
+      named: true,
+    });
+    const seen = [variant('N', 'New'), variant('R', 'Refurbished')];
+    const of = (n: 0 | 1, byDefault = false) =>
+      ({
+        ...{ condition: 'unknown', variant: { Condition: seen[n]?.label } },
+        variants: { seen, chosen: seen[n], byDefault },
+      }) as Parameters<typeof readOf>[0];
+    const w = await watching(NAME, RESTOCK, NAME);
+    await read(w.id, { ...of(1, true), availability: 'out' });
+    await read(w.id, of(1));
+    expect((await w.view()).alerts).toMatchObject({ says: 'refurbished' });
+    await act(w, 'variant', { key: 'sku:N' });
+    const other = (await detail(w.watch)).listings.find((l) => l.listingId !== w.id);
+    const now = { ...w, id: other?.listingId as number };
+    await read(now.id, of(0));
+    clock.advance(14 * DAYS);
+    await act(now, 'variant', { key: 'sku:R' });
+    expect((await w.view()).alerts).toEqual({ can: true });
+    await read(w.id, of(1));
+    await nextIsTold(w.id, of(1));
+  });
+
+  it('no word of the person: a lookup stores a title without the word', async () => {
+    const seen = { condition: 'unknown', title: null } as const;
+    const w = await returned(seen, `${NAME} Refurbished`);
+    clock.advance(7 * DAYS);
+    found = [candidate(NAME)];
+    await relookup(w.watch);
+    expect((await w.view()).alerts).toEqual({ can: true });
+    await read(w.id, seen);
+    await nextIsTold(w.id, seen);
+  });
+
+  it('nor here: a link watch’s own page is back and now says refurbished itself', async () => {
+    const w = await replaced(RESTOCK, {}, NAME);
+    await read(w.next, { ...SEEN, availability: 'out' });
+    await read(w.next, SEEN);
+    clock.advance(7 * DAYS);
+    await act(w, 'unblock');
+    await read(w.id, { ...SEEN, sticker: 20_000 });
+    await read(w.next, SEEN);
+    expect(kinds()).toEqual([]);
+  });
+
+  it('read while the page said new, in another currency, and held at the first read to compare', async () => {
+    const w = await watching(NAME, RESTOCK, NAME);
+    await read(w.id, { condition: 'new' });
+    await read(w.id, { condition: 'new', availability: 'out' });
+    await read(w.id, { condition: 'new', currency: 'USD' });
+    expect((await read(w.id, { condition: 'used_good' }))?.restock).toMatchObject({ fired: false });
+    clock.advance(7 * DAYS);
+    await read(w.id, { condition: 'new' });
+    await nextIsTold(w.id, { condition: 'new' });
+  });
+
+  it('nor after an older read is judged again', async () => {
+    const w = await returned(SEEN, NAME);
+    const first = observationsOf(tmp.db, w.id)[0]?.id as number;
+    expect(resume(w.id, first)?.restock?.fired).toBe(false);
+    await w.track();
+    await read(w.id, SEEN);
+    await nextIsTold(w.id, SEEN);
+  });
+
+  it('a held listing found back at another listing’s read, before its own was judged', async () => {
+    found = [candidate(NAME), candidate(NAME, 'other.example.ca')];
+    const w = await watching(NAME, RESTOCK);
+    const other = (await detail(w.watch)).listings.find((l) => l.listingId !== w.id);
+    await read(w.id, { ...SEEN, availability: 'out' });
+    await unjudged(w.watch, () => read(w.id, SEEN));
+    await read(other?.listingId as number, {});
+    await w.track();
+    await read(w.id, SEEN);
+    await nextIsTold(w.id, SEEN);
+  });
+});
+
+describe('a return the hold did not keep back is still owed', () => {
+  const SEEN = { condition: 'refurbished' } as const;
+  /** Followed by the person, sold out, and back in a currency that cannot be compared. */
+  async function owed() {
+    const w = await watching(NAME, RESTOCK, NAME);
+    await w.track();
+    await read(w.id, SEEN);
+    await read(w.id, { ...SEEN, availability: 'out' });
+    await read(w.id, { ...SEEN, currency: 'USD' });
+    expect(kinds()).toEqual([]);
+    return w;
+  }
+
+  it('the button’s call again takes nothing', async () => {
+    const w = await owed();
+    await w.track();
+    await read(w.id, SEEN);
+    expect(kinds()).toEqual(['restock']);
+  });
+
+  it('nor does to stop following and to follow again', async () => {
+    const w = await owed();
+    await act(w, 'exclude');
+    clock.advance(MIN);
+    await w.track();
+    await read(w.id, SEEN);
+    expect(kinds()).toEqual(['restock']);
+  });
+
+  it('nor another watch’s hold on the same listing', async () => {
+    const w = await owed();
+    const held = await watching(`${NAME} not used`, RESTOCK);
+    await read(w.id, { ...SEEN, currency: 'USD' });
+    expect((await held.view()).alerts).toMatchObject({ reason: 'condition' });
+    await read(w.id, SEEN);
+    expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'restock', watchId: w.watch }]);
+  });
+
+  it('nor a title stored after it, which says used', async () => {
+    const w = await watching(NAME, RESTOCK, NAME);
+    const seen = { condition: 'unknown', title: null } as const;
+    await read(w.id, seen);
+    await read(w.id, { ...seen, availability: 'out' });
+    await read(w.id, { ...seen, currency: 'USD' });
+    found = [candidate(`${NAME} Used`)];
+    await relookup(w.watch);
+    await w.track();
+    await read(w.id, seen);
+    expect(kinds()).toEqual(['restock']);
+  });
+});
+
+describe('the hold is judged as of the read', () => {
+  it.each([
+    ['price', TARGET],
+    ['restock', RESTOCK],
+  ] as const)('%s: held then, and new since', async (rule, rules) => {
+    const w = await watching(NAME, rules, NAME);
+    await read(w.id, { condition: 'refurbished', availability: 'out' });
+    let then = 0;
+    await unjudged(w.watch, async () => {
+      await read(w.id, { condition: 'refurbished' });
+      then = newest(w.id);
+      await read(w.id, { condition: 'new', availability: 'out' });
+    });
+    expect(resume(w.id, then)?.[rule]?.fired).toBe(false);
+    expect(kinds()).toEqual([]);
+  });
+
+  it.each([
+    ['price', 'page', { condition: 'refurbished' }],
+    ['restock', 'page', { condition: 'refurbished' }],
+    ['price', 'title', { title: `${NAME} Refurbished` }],
+    ['restock', 'title', { title: `${NAME} Refurbished` }],
+  ] as const)('%s: new then, and its %s says refurbished since', async (rule, _by, later) => {
+    const rules = rule === 'price' ? TARGET : RESTOCK;
+    const w = await watching(NAME, rules, NAME);
+    await read(w.id, { condition: 'new', availability: 'out' });
+    let then = 0;
+    await unjudged(w.watch, async () => {
+      await read(w.id, { condition: 'new' });
+      then = newest(w.id);
+      await read(w.id, { condition: 'new', ...later });
+    });
+    expect(resume(w.id, then)?.[rule]?.fired).toBe(true);
+    expect(sentTitle()).not.toContain('refurbished');
+  });
+});
+
 describe('what is said of it', () => {
   it('an alert names the condition the title does not, whoever chose the listing', async () => {
     const chosen = await watching(PAGE, TARGET);
@@ -399,6 +751,34 @@ describe('what is said of it', () => {
     const third = await watching('https://third.example.ca/products/zx100', TARGET);
     await read(third.id, { condition: 'unknown' });
     expect(sentTitle()).toBe(`Price alert: ${NAME}`);
+  });
+
+  it('it is what the listing said at the read the alert is of, by the title as it is shown', async () => {
+    const chosen = await watching(PAGE, TARGET);
+    await read(chosen.id, { condition: 'used_good' });
+    await read(chosen.id, { condition: 'new' });
+    expect(kinds()).toEqual(['price_drop']);
+    expect(sentTitle()).toBe(`Price alert (used): ${NAME}`);
+    // Another word than the condition's own does not say it.
+    const both = await watching('https://both.example.ca/products/zx100', TARGET);
+    const title = `${NAME} Open Box`;
+    await read(both.id, { title, condition: 'for_parts' });
+    expect(sentTitle()).toBe(`Price alert (for parts or repair): ${title}`);
+    // Nor does one past the end of the title as the message shows it.
+    const long = await watching('https://long.example.ca/products/zx100', TARGET);
+    await read(long.id, { title: `${NAME} ${'x'.repeat(100)} Refurbished`, condition: 'unknown' });
+    expect(sentTitle()).toMatch(/^Price alert \(refurbished\): Acme ZX100 x+…$/);
+  });
+
+  it('a gone listing’s return is not told at another listing’s read', async () => {
+    found = [candidate(NAME), candidate(NAME, 'other.example.ca')];
+    const w = await watching(NAME, RESTOCK);
+    const other = (await detail(w.watch)).listings.find((l) => l.listingId !== w.id);
+    await read(w.id, { availability: 'out' });
+    await unjudged(w.watch, () => read(w.id, {}));
+    gone(w.watch, w.id);
+    await read(other?.listingId as number, {});
+    expect(kinds()).toEqual([]);
   });
 
   it('a target already met by it alone is not said to be met', async () => {

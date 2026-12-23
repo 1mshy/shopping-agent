@@ -403,8 +403,11 @@ describe('a target the last price read already meets', () => {
 });
 
 describe('a listing held because it is not new', () => {
-  const held = (says: string) =>
-    heldText({ alerts: { can: false, reason: 'condition', says } as WatchListingView['alerts'] });
+  const held = (says: string, condition: WatchListingView['condition'] = 'refurbished') =>
+    heldText({
+      alerts: { can: false, reason: 'condition', says } as WatchListingView['alerts'],
+      condition,
+    });
 
   it('says what it reads as, and that no alert comes from it', () => {
     const line = (what: string) =>
@@ -417,12 +420,21 @@ describe('a listing held because it is not new', () => {
     expect(held('graded')).toBe(line('not new'));
   });
 
-  it('is said for no other reason, nor of a listing that can alert or is not followed', () => {
-    for (const reason of ['marked_wrong', 'unconfirmed', 'gone', 'store_blocked'] as const) {
-      expect(heldText({ alerts: { can: false, reason } }), reason).toBeNull();
+  it('says whose word it is where the condition beside it is new or not stated', () => {
+    for (const condition of ['new', 'unknown'] as const) {
+      expect(held('refurbished', condition), condition).toBe(
+        'Its title or version reads as refurbished, and this watch does not ask for that, so no alert comes from it.',
+      );
     }
-    expect(heldText({ alerts: { can: true } })).toBeNull();
-    expect(heldText({ alerts: null })).toBeNull();
+  });
+
+  it('is said for no other reason, nor of a listing that can alert or is not followed', () => {
+    const condition = 'refurbished';
+    for (const reason of ['marked_wrong', 'unconfirmed', 'gone', 'store_blocked'] as const) {
+      expect(heldText({ alerts: { can: false, reason }, condition }), reason).toBeNull();
+    }
+    expect(heldText({ alerts: { can: true }, condition })).toBeNull();
+    expect(heldText({ alerts: null, condition })).toBeNull();
     // An older server sends no such field.
     expect(heldText({} as WatchListingView)).toBeNull();
   });

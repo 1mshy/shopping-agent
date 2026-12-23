@@ -181,8 +181,8 @@ export const t = {
     for_parts: 'for parts or repair',
   } as Record<string, string>,
   notNewUnknown: 'not new',
-  conditionHeld: (what: string) =>
-    `This listing reads as ${what}, and this watch does not ask for that, so no alert comes from it.`,
+  conditionHeld: (what: string, byPage: boolean) =>
+    `${byPage ? 'This listing' : 'Its title or version'} reads as ${what}, and this watch does not ask for that, so no alert comes from it.`,
   alertToo: 'Alert me for this one too',
   lastRead: 'Last read',
   nextCheck: 'Next check',

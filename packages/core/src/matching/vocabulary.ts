@@ -166,6 +166,9 @@ export const TITLE_NEGATIONS = [
   'keiner',
 ] as const;
 
+/** What denies one in the name of a watch besides, where a person writes what they do not want. */
+export const NAME_NEGATIONS = ['without', 'except'] as const;
+
 /** Words that, directly before "used", make it the verb ("can be used indoors"). */
 export const TITLE_USED_AS_VERB = ['be', 'been', 'being'] as const;
 

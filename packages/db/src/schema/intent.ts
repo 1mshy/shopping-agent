@@ -92,6 +92,12 @@ export const watchListing = sqliteTable(
      * steering"); a write that keeps it tracked leaves it, and null on a row never tracked.
      */
     trackedSince: text('tracked_since'),
+    /**
+     * Migration 0017: the newest observation the restock rule passed over while the listing was
+     * held for its condition (S§5.8 "Goods that are not new"); a return up to it is not told. Null
+     * where nothing was held. It only rises.
+     */
+    restockHeldThrough: integer('restock_held_through'),
   },
   (t) => [
     unique().on(t.watchId, t.listingId),

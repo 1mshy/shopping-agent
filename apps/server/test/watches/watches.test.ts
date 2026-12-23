@@ -223,6 +223,8 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         addedBy: 'user',
         // Migration 0014: tracked from the instant its listing was created (P2-F4).
         trackedSince: T0_ISO,
+        // Migration 0017: the restock rule has passed over nothing of it yet (P2-C2).
+        restockHeldThrough: null,
       },
     ]);
     expect(db.orm.select().from(schema.listingCheck).all()).toEqual([

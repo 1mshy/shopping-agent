@@ -123,12 +123,14 @@ export function otherCurrencyText(
 
 /**
  * Why no alert comes of a followed listing that says it is not new, on a watch that does not ask for
- * that (S§5.8); null for any other. The person can ask for its alerts too.
+ * that (S§5.8); null for any other. The person can ask for its alerts too. Where its page states new
+ * or nothing, as the card's Condition line says, only its title or its version can have said so.
  */
-export function heldText(l: Pick<WatchListingView, 'alerts'>): string | null {
+export function heldText(l: Pick<WatchListingView, 'alerts' | 'condition'>): string | null {
   const { alerts } = l;
   if (!alerts || alerts.can || alerts.reason !== 'condition') return null;
-  return t.conditionHeld(t.notNewLabel[alerts.says] ?? t.notNewUnknown);
+  const byPage = l.condition !== 'new' && l.condition !== 'unknown';
+  return t.conditionHeld(t.notNewLabel[alerts.says] ?? t.notNewUnknown, byPage);
 }
 
 /**
@@ -147,6 +149,7 @@ export function atTargetText(
     | 'gone'
     | 'trustTier'
     | 'alerts'
+    | 'condition'
     | 'price'
     | 'otherCurrencyRead'
     | 'availability'

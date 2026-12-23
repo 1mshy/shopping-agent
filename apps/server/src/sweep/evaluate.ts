@@ -69,8 +69,9 @@
 // evaluateRestock (restock.ts), when watch.restock_enabled_at is set:
 //   watch.currency, targetPrice   as above; restockRuleOnSince = watch.restock_enabled_at;
 //   coverage                 the highest transition observation id covered for each listing,
-//                            including the bounded legacy watermark at upgrade; a transition read
-//                            while the listing was held for its condition counts as covered.
+//                            including the bounded legacy watermark at upgrade; or, when higher,
+//                            what the rule passed over while the listing was held for its condition
+//                            (watch_listing.restock_held_through, written here).
 //   listings                 the latest read of each confirmed listing of an unblocked store that
 //                            is not gone, including a failed latest attempt. For a priced in-stock listing,
 //                            its previous out and first following in establish its transition,
@@ -105,7 +106,7 @@ import {
   lastAcceptedAlert,
   recordEventInTransaction,
 } from '../notify/index.ts';
-import { conditionHoldOf, heldAtRead } from './condition.ts';
+import { conditionHoldOf } from './condition.ts';
 import { identityOf, type ListingIdentityVerdict, type VerdictVersions } from './identity.ts';
 import type { SweepLogger } from './log.ts';
 import { HISTORY_MAX_READS, HISTORY_WINDOW_MS, iso, readWatchRules } from './policy.ts';
@@ -674,6 +675,27 @@ function outlierCheck(
   return confirmed.ok && confirmed.value.confirmed ? null : 'outlier_unconfirmed';
 }
 
+/**
+ * Whether the restock rule passes over a listing because it is held for its condition: as of the
+ * read being judged, or for another listing of the watch (`read` null) as it stands now. How far it
+ * was passed over is stored on the link in the caller's transaction, so a return up to there is
+ * never told once the hold ends, whatever title, variant or person's word changes by then.
+ */
+function passedOver(
+  db: Database,
+  watch: WatchRow,
+  m: Judged,
+  read: ObservationRow | null,
+): boolean {
+  if (conditionHoldOf(db, { ...m, watch }, read) === null) return false;
+  const through = (read ?? latestObservation(db, m.listing.id))?.id ?? 0;
+  if (through > (m.link.restockHeldThrough ?? 0)) {
+    const link = schema.watchListing;
+    db.orm.update(link).set({ restockHeldThrough: through }).where(eq(link.id, m.link.id)).run();
+  }
+  return true;
+}
+
 function evaluateRestockRule(
   ctx: EvaluationContext,
   watch: WatchRow,
@@ -693,9 +715,8 @@ function evaluateRestockRule(
   const covered = new Map(bounds.map((b) => [b.listingId, b.throughId]));
   const listings: RestockListing[] = members
     .filter((m) => {
-      if (!m.mayAlert) return false;
-      const upTo = m.listing.id === target.listingId ? evaluated : null;
-      return conditionHoldOf(db, { ...m, watch }, upTo) === null;
+      const read = m.listing.id === target.listingId ? evaluated : null;
+      return m.mayAlert && !passedOver(db, watch, m, read);
     })
     .map((m) => {
       const isSelf = m.listing.id === target.listingId;
@@ -705,7 +726,7 @@ function evaluateRestockRule(
         : check?.lastError != null
           ? check.lastReadAt
           : null;
-      let through = covered.get(m.listing.id);
+      const through = Math.max(covered.get(m.listing.id) ?? 0, m.link.restockHeldThrough ?? 0);
       const latest = readsOf(db, m.listing.id, {
         sinceIso,
         limit: 1,
@@ -722,18 +743,13 @@ function evaluateRestockRule(
           latest.currency === watch.currency
         ) {
           const newest = { id: latest.observationId, observedAt: latest.observedAt };
-          const prior = stockTransitionBefore(db, m.listing.id, newest);
-          reads.push(...prior.map(observedRead));
-          // The transition is the first in after the last out.
-          const back = prior[1] ?? newest;
-          if (prior.length > 0 && heldAtRead(db, { ...m, watch }, back))
-            through = Math.max(through ?? 0, back.id);
+          reads.push(...stockTransitionBefore(db, m.listing.id, newest).map(observedRead));
         }
         reads.push(latest);
       }
       return {
         listingId: m.listing.id,
-        ...(through === undefined ? {} : { coveredThroughObservationId: through }),
+        ...(through === 0 ? {} : { coveredThroughObservationId: through }),
         reads,
       };
     });

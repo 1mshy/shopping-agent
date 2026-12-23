@@ -50,8 +50,6 @@ export interface ListingIdentityVerdict {
   readonly by: 'user' | DecidedBy | null;
   /** A person's verdict other than `exact`. */
   readonly markedWrong: boolean;
-  /** When a person's verdict was given; null where none was. */
-  readonly personAt: string | null;
 }
 
 type StoredListing = Pick<ListingRow, 'sku' | 'urlCanonical' | 'title' | 'variant'> &
@@ -300,22 +298,18 @@ export function identityOf(
   );
   if (verdict !== null && verdict.decidedBy === 'person') {
     const exact = verdict.relation === 'exact';
-    return {
-      ...{ confirmed: exact, relation: verdict.relation, by: 'person', markedWrong: !exact },
-      personAt: verdict.decidedAt,
-    };
+    return { confirmed: exact, relation: verdict.relation, by: 'person', markedWrong: !exact };
   }
-  const none = { markedWrong: false, personAt: null };
   if (input.link.addedBy === 'user') {
-    return { confirmed: true, relation: 'exact', by: 'user', ...none };
+    return { confirmed: true, relation: 'exact', by: 'user', markedWrong: false };
   }
   if (verdict !== null && verdict.relation === 'exact') {
-    return { confirmed: true, relation: 'exact', by: verdict.decidedBy, ...none };
+    return { confirmed: true, relation: 'exact', by: verdict.decidedBy, markedWrong: false };
   }
   return {
     confirmed: false,
     relation: verdict?.relation ?? 'unknown',
     by: verdict?.decidedBy ?? null,
-    ...none,
+    markedWrong: false,
   };
 }

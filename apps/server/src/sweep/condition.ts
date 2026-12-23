@@ -1,10 +1,11 @@
 // Goods that are not new, for a watch (S§5.8 "Alert rules", P2-C2). A watch by name means new ones
 // only, unless its name says otherwise: a listing the lookup found that says it is not new is held.
 // It is followed, read and shown, and the price and restock rules send no alert of it, until the
-// person asks for its alerts (`track`) or it no longer says so. Nothing is stamped for a held alert:
-// whether a listing is held, or was at an earlier read, is worked out from the stored rows, so what
-// the hold kept back is not told late, and what comes after it is judged afresh.
-import { statedConditionOf, titleConditionOf } from '@agentic-dasher/core';
+// person asks for its alerts (`track`) or it no longer says so. Whether it is held is worked out from
+// its rows as of a read, never stored. What the hold kept back is not told late: the restock rule
+// notes on the link how far it passed over a held listing (`restock_held_through`, evaluate.ts), and
+// the price rules judge the next read as they judge any.
+import { askedConditionOf, statedConditionOf } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { Condition, NotNew } from '@agentic-dasher/shared';
 import { and, eq } from 'drizzle-orm';
@@ -66,18 +67,22 @@ export function notNewOf(db: Database, listing: ListingRow, upTo: ReadPoint | nu
 /**
  * Whether the watch asks for goods that are not new: its name has a word for them, or, for a link
  * watch (it has no name), the person's own page, which its replacements stand in for, was not new.
+ * That page is the listing of it that they follow, and where they follow none any more (its page is
+ * dead) those they did: a variant they left for another does not speak for the one they chose.
  */
 function asksForNotNew(db: Database, watch: WatchRow): boolean {
-  if (watch.kind !== 'product') return titleConditionOf(askedOf(watch).name ?? '') !== null;
+  if (watch.kind !== 'product') return askedConditionOf(askedOf(watch).name ?? '') !== null;
   const { listing, watchListing: link } = schema;
   const page = pageUrlOf(watch.input);
-  return db.orm
-    .select({ listing })
+  const own = db.orm
+    .select({ listing, role: link.role })
     .from(link)
     .innerJoin(listing, eq(listing.id, link.listingId))
-    .where(and(eq(link.watchId, watch.id), eq(link.addedBy, 'user'), eq(link.role, 'tracked')))
+    .where(and(eq(link.watchId, watch.id), eq(link.addedBy, 'user')))
     .all()
-    .some((r) => pageUrlOf(r.listing.urlCanonical) === page && notNewOf(db, r.listing, null));
+    .filter((r) => pageUrlOf(r.listing.urlCanonical) === page);
+  const followed = own.filter((r) => r.role === 'tracked');
+  return (followed.length > 0 ? followed : own).some((r) => notNewOf(db, r.listing, null) !== null);
 }
 
 export interface HoldInput {
@@ -96,21 +101,4 @@ export function conditionHoldOf(
   if (link.addedBy !== 'discovery' || identity.by === 'person') return null;
   const says = notNewOf(db, listing, upTo);
   return says === null || asksForNotNew(db, watch) ? null : says;
-}
-
-/**
- * Whether the hold kept back what this earlier read of the listing showed: it said so then that it is
- * not new, and the person had not yet asked for its alerts. A return to stock from then is not news
- * once the hold ends, as one from before the restock rule was switched on is not.
- */
-export function heldAtRead(
-  db: Database,
-  { watch, link, listing, identity }: HoldInput,
-  read: ReadPoint,
-): boolean {
-  const before =
-    identity.personAt === null
-      ? link.addedBy === 'discovery'
-      : read.observedAt <= identity.personAt && pinOf(listing)?.by !== 'person';
-  return before && notNewOf(db, listing, read) !== null && !asksForNotNew(db, watch);
 }
