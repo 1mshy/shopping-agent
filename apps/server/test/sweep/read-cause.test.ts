@@ -15,6 +15,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runSweep, type SweepDeps } from '../../src/sweep/index.ts';
 import type { SweepLogRecord } from '../../src/sweep/log.ts';
+import { failureCause } from '../../src/sweep/policy.ts';
 import { listingState } from '../../src/sweep/state.ts';
 import {
   CA,
@@ -40,7 +41,7 @@ let logs: SweepLogRecord[];
 /** The requests that reached the shop since the last sweep began, without the origin. */
 let asked: string[];
 /** What a request for the price in CAD is answered; every other request is answered 200. */
-let steered: 200 | 403 | 429;
+let steered: 200 | 403 | 429 | 'not the product';
 /** What every request is answered instead, when set. */
 let all: 403 | null;
 let deps: SweepDeps;
@@ -61,10 +62,11 @@ beforeEach(() => {
         const url = new URL(address);
         asked.push(`${url.pathname}${url.search}`);
         const currency = url.searchParams.get('currency') ?? 'USD';
-        const status = all ?? (currency === 'CAD' ? steered : 200);
+        const cad = currency === 'CAD' ? steered : 200;
+        const status = all ?? (cad === 'not the product' ? 200 : cad);
         const variants = [{ id: 1, title: 'Default Title', price: 20_000, available: true }];
         const body =
-          status === 200
+          status === 200 && cad !== 'not the product'
             ? JSON.stringify({ title: 'Widget', variants })
             : `<html><body><p>${'The shop does not answer this request. '.repeat(10)}</p></body></html>`;
         const headers: [string, string][] =
@@ -211,4 +213,28 @@ it('a shop that walls every request: the read’s own wall is its cause', async 
   expect((await sweep(a)).counted).toEqual({ wall: 1 });
   expect(asked).toEqual(['/products/a.js', '/products/a']);
   expect(checkRow(tmp.db, a)?.lastError).toBe('wall');
+});
+
+it('a request for CAD answered 200 with something else stays `empty`, as S§5.2 asks', async () => {
+  const a = tracked('a');
+  steered = 'not the product';
+  expect((await sweep(a)).counted).toEqual({ empty: 1 });
+  expect(asked).toEqual(['/products/a.js', '/products/a.js?currency=CAD']);
+});
+
+it('failureCause tells a read’s own answer from an equal one of another read', () => {
+  const wall = () => ({ kind: 'wall', rung: 'api', vendor: null, mode: 'access_denied' }) as const;
+  const failed = (fetch: ReturnType<typeof wall> | null) =>
+    ({
+      kind: 'failed',
+      reason: 'fetch_failed',
+      detail: '',
+      fetch,
+      methods: [],
+      candidates: [],
+    }) as const;
+  const own = wall();
+  expect(failureCause(failed(own), [{ kind: 'ok', rung: 'api' }, own])).toBe('wall');
+  expect(failureCause(failed(own), [wall()])).toBe('refused_by_policy');
+  expect(failureCause(failed(null), [])).toBe('network_error');
 });
