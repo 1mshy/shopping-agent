@@ -398,6 +398,12 @@ describe('what a price apart was compared with', () => {
     ['out of stock both', { availability: 'out' }, false, { availability: 'out' }],
     ['the title names another condition', { titleCondition: 'refurbished' }, false, {}],
     [
+      'its page names the condition, whatever its title does',
+      { titleCondition: 'refurbished' },
+      false,
+      { condition: 'refurbished', titleCondition: 'used' },
+    ],
+    [
       'both titles name one the pages do not',
       { titleCondition: 'refurbished', condition: 'unknown' },
       false,
