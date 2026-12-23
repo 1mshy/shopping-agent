@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ADAPTER_GRACE_MS } from '../../../packages/agent/src/index.ts';
 import {
   adapterChecks,
   adapterNotes,
@@ -632,6 +633,27 @@ describe('the cancel drill', () => {
     expect([ACTED_WITHIN_MS, ACTED_WITHIN_MS + 1].map(over)).toEqual(['missed', 'FAIL']);
   });
 
+  it('looks at the request the cancel met: not an earlier one, nor a later one', () => {
+    const fate = (change: (w: ReturnType<typeof loose>) => void) =>
+      fateOf(broken(at(JUDGE), (u) => change(loose(u)))).fate;
+    // A first attempt was answered 529, and its retry was cut.
+    const retried = fate((w) => {
+      w.calls.splice(-1, 0, { ...clone(wireOf(w)), ended: 'failed' });
+      w.cancel.callsBefore += 1;
+    });
+    const later = fate((w) => w.calls.push({ ...clone(wireOf(w)), ended: 'open' }));
+    // Only the search's status tells a deadline's "cut" from a cancel's.
+    const deadline = fate((w) => {
+      Object.assign(w.steps.at(-1).attempts.at(-1), { ended: 'timeout', replied: false });
+      w.search.status = 'completed';
+    });
+    expect([retried, later, deadline]).toEqual(['counted', 'counted', 'ignored']);
+  });
+
+  it('gives a cancel less time than the harness gives an adapter that does not stop', () => {
+    expect(ACTED_WITHIN_MS).toBeLessThan(ADAPTER_GRACE_MS);
+  });
+
   it.each(STEPS)('%s: never counts a cancel that was refused', (step) => {
     for (const answered of [{ ok: false }, { error: { code: 'not_found' } }, null]) {
       expect(changed(step, (w) => Object.assign(w.cancel, { answered }))).toBe('FAIL');
@@ -651,11 +673,27 @@ describe('the cancel drill', () => {
       });
     const none: Change = () => {};
     expect([missed(true, none), missed(false, none)]).toEqual(['missed', 'missed']);
+    // Refused, so nothing had to stop: how long the run then took is no matter.
+    const slow: Change = (w) => Object.assign(w.cancel, { endedAfterMs: 9_000 });
+    expect([missed(true, slow), missed(false, slow)]).toEqual(['FAIL', 'missed']);
+    // The same of an attempt that failed by itself.
+    const failed = (change: Change) =>
+      changed(step, (w) => {
+        Object.assign(w.steps.at(-1).attempts.at(-1), { ended: 'overloaded', replied: false });
+        change(w);
+      });
+    const spoilt: Change = (w) =>
+      step === 'chat' ? Object.assign(w, { reply: 'You watch nothing.' }) : w.search.rows.pop();
+    expect([failed(none), failed(spoilt)]).toEqual([
+      'failed_by_itself',
+      step === 'interpret' ? 'failed_by_itself' : 'FAIL',
+    ]);
     const wrong: [boolean, Change][] =
       step === 'chat'
         ? [
             [true, (w) => Object.assign(w, { reply: 'You watch nothing.' })],
             [false, (w) => Object.assign(w, { reply: null })],
+            [false, (w) => Object.assign(w, { reply: at('cancel-chat-mid_stream').reply })],
           ]
         : [
             [true, (w) => Object.assign(w.search, { status: 'completed' })],
