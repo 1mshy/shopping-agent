@@ -1,0 +1,536 @@
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import type { ReviewBestOffer } from '@agentic-dasher/shared';
+import { ReviewPair, ReviewSaved, ReviewSheet } from '@agentic-dasher/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_LOG_BYTES, MAX_REVIEW_FILES } from '../../src/review/store.ts';
+import { best, listing, offer, pair, reviewFile, save, sha, T0, tempStore } from './synthetic.ts';
+
+const disk = vi.hoisted(() => ({ full: false }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  const fsyncSync = (fd: number) => {
+    if (disk.full) throw new Error('ENOSPC');
+    fs.fsyncSync(fd);
+  };
+  return { ...fs, fsyncSync };
+});
+
+let store: ReturnType<typeof tempStore>;
+beforeEach(() => {
+  disk.full = false;
+  store = tempStore();
+});
+afterEach(() => store.close());
+
+const idOf = (file: { fingerprint: string }) => file.fingerprint.slice(0, 16);
+const pretty = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+/** Imports a file and gives its id. */
+const imported = (file: ReturnType<typeof reviewFile> = reviewFile()) => {
+  const result = store.open().import('l1', file);
+  if (!result.ok) throw new Error(result.message);
+  return result.value.entry.id;
+};
+const put = (id: string, question: string, unit: string, value: unknown, was: unknown = null) =>
+  store.open().save(id, save(question, unit, value, was));
+const exported = (id: string) => {
+  const result = store.open().export(id);
+  if (!result.ok) throw new Error(result.message);
+  return JSON.parse(result.value.json) as ReturnType<typeof reviewFile>;
+};
+const lines = (id: string) => readFileSync(store.log(id), 'utf8').split('\n').slice(0, -1);
+const code = (result: { ok: boolean; code?: string }) => (result.ok ? 'ok' : result.code);
+/** A copy of a file, labelled by `l1`. */
+const labelled = (change: (file: ReturnType<typeof reviewFile>) => void) => {
+  const file = reviewFile();
+  file.review.reviewerId = 'l1';
+  file.review.reviewedAt = '2026-12-02T09:00:00.000Z';
+  change(file);
+  return file;
+};
+
+describe('importing a review file', () => {
+  it('keeps the file as it is, and gives an unlabelled one back byte for byte', () => {
+    const file = reviewFile();
+    (file as Record<string, unknown>).laterField = { kept: ['é', '\u202e', 1.5] };
+    const id = imported(file);
+    const result = store.open().export(id);
+    expect(result.ok && result.value).toEqual({ runId: 'run-1', json: pretty(file) });
+  });
+
+  it('lists what it holds, the last imported first', () => {
+    imported(reviewFile([pair('p1')], 'one'));
+    imported(reviewFile([pair('p1')], 'two'));
+    const { entries, damaged } = store.open().list();
+    expect(damaged).toEqual([]);
+    expect(entries.map((e) => e.id)).toEqual([sha('two').slice(0, 16), sha('one').slice(0, 16)]);
+    expect(entries[1]).toEqual({
+      id: sha('one').slice(0, 16),
+      run: {
+        id: 'run-1',
+        split: 'dev',
+        startedAt: '2026-12-01T10:00:00.000Z',
+        finishedAt: '2026-12-01T12:00:00.000Z',
+      },
+      reviewerId: 'l1',
+      importedAt: new Date(T0).toISOString(),
+      reviewedAt: null,
+      progress: {
+        relations: { answered: 0, total: 2 },
+        bestOffers: { answered: 0, total: 1 },
+        prices: { answered: 0, shown: 0 },
+        headlines: { answered: 0, shown: 0 },
+      },
+    });
+  });
+
+  it('opens what is there when the same sample comes again, and keeps its answers', () => {
+    const id = imported();
+    put(id, 'relation', 'p1-l1', 'exact');
+    const again = store.open().import('l1', reviewFile());
+    expect(again).toMatchObject({ ok: true, value: { created: false, entry: { id } } });
+    // The app's own export too, as its labels are those stored.
+    expect(store.open().import('l1', exported(id))).toMatchObject({ value: { created: false } });
+    expect(exported(id).products[0]?.listings[0]?.label.relation).toBe('exact');
+  });
+
+  it('refuses another reviewer, other answers and another content under one fingerprint', () => {
+    const id = imported();
+    put(id, 'relation', 'p1-l1', 'exact');
+    const before = exported(id);
+    expect(code(store.open().import('l2', reviewFile()))).toBe('conflict');
+    const other = structuredClone(before);
+    for (const l of other.products[0]?.listings ?? []) l.label.relation = 'variant';
+    expect(code(store.open().import('l1', other))).toBe('conflict');
+    const changed = reviewFile();
+    for (const p of changed.products) p.query = 'Example EX-200';
+    expect(code(store.open().import('l1', changed))).toBe('conflict');
+    expect(exported(id)).toEqual(before);
+  });
+
+  it('takes the labels of a labelled file, with its reviewer only', () => {
+    const file = labelled((f) => {
+      const [p] = f.products;
+      if (p === undefined) return;
+      p.label.bestOffer = { found: true, url: 'https://z.example/', price: offer('x').price };
+      p.label.note = 'a note';
+      for (const l of p.listings) l.label.relation = 'exact';
+      for (const o of p.listings.flatMap((l) => l.offers)) o.label.priceCorrect = 'yes';
+      p.label.headlineRight = 'no';
+    });
+    expect(code(store.open().import('l2', file))).toBe('conflict');
+    const id = imported(file);
+    expect(exported(id)).toEqual(file);
+    const sheet = store.open().sheet(id);
+    expect(sheet.ok && sheet.value).toMatchObject({
+      reviewedAt: '2026-12-02T09:00:00.000Z',
+      progress: {
+        relations: { answered: 2, total: 4 },
+        bestOffers: { answered: 1, total: 2 },
+        prices: { answered: 2, shown: 2 },
+        headlines: { answered: 1, shown: 1 },
+      },
+    });
+    // A label it came with can be cleared, and stays so.
+    expect(code(put(id, 'pair_note', 'p1', null, 'a note'))).toBe('ok');
+    expect(exported(id).products[0]?.label.note).toBeNull();
+  });
+
+  it('keeps a label it came with that is held back, and does not show or count it', () => {
+    const file = labelled((f) => {
+      for (const p of f.products) {
+        p.label.headlineRight = 'yes';
+        for (const o of p.listings.flatMap((l) => l.offers)) o.label.priceCorrect = 'no';
+      }
+    });
+    const id = imported(file);
+    const sheet = store.open().sheet(id);
+    expect(sheet.ok && sheet.value.progress).toMatchObject({
+      prices: { answered: 0, shown: 0 },
+      headlines: { answered: 0, shown: 0 },
+    });
+    expect(sheet.ok && sheet.value.pairs[0]).toMatchObject({
+      headline: { state: 'later' },
+      listings: [{ prices: null }, { prices: null }],
+    });
+    expect(exported(id)).toEqual(file);
+  });
+
+  it('refuses what it cannot hold, and says where', () => {
+    const cases: [string, unknown, string][] = [
+      ['nothing', null, 'not the review.json'],
+      ['a list', [], 'not the review.json'],
+      ['another kind', { ...reviewFile(), kind: 'review' }, 'not the review.json'],
+      ['another version', { ...reviewFile(), formatVersion: 4 }, 'format version'],
+      ['a path for a fingerprint', { ...reviewFile(), fingerprint: '../../x' }, 'fingerprint'],
+      ['a listing twice', reviewFile([pair('p1', [listing('l1'), listing('l1')])]), 'l1 twice'],
+      [
+        'a listing in two pairs',
+        reviewFile([pair('p1', [listing('l1')]), pair('p2', [listing('l1')])]),
+        'twice',
+      ],
+      [
+        'an offer twice',
+        reviewFile([pair('p1', [listing('l1', [offer('o'), offer('o')])])]),
+        'o twice',
+      ],
+      ['a pair twice', reviewFile([pair('p1', []), pair('p1', [])]), 'p1 twice'],
+      [
+        'a title too long',
+        reviewFile([pair('p1', [{ ...listing('l1'), title: 'x'.repeat(4_001) }])]),
+        'products.0.listings.0.title',
+      ],
+      [
+        'too many pairs',
+        reviewFile(Array.from({ length: 1_001 }, (_, i) => pair(`p${i}`, []))),
+        'products',
+      ],
+      [
+        'too many units',
+        reviewFile([
+          pair(
+            'p1',
+            Array.from({ length: 7_000 }, (_, i) => listing(`l${i}`)),
+          ),
+        ]),
+        'more than',
+      ],
+      [
+        'labels of nobody',
+        labelled((f) => {
+          f.review.reviewerId = null;
+          for (const p of f.products) p.label.note = 'x';
+        }),
+        'who made them',
+      ],
+      [
+        'a best offer in another currency',
+        labelled((f) => {
+          const price = { decimal: '1.00', currency: 'USD', amountMinor: 100, refusal: null };
+          for (const p of f.products)
+            p.label.bestOffer = { found: true, url: 'https://z.example/', price };
+        }),
+        'CAD',
+      ],
+      [
+        'a best offer nowhere',
+        labelled((f) => {
+          for (const p of f.products)
+            p.label.bestOffer = { found: true, url: 'in the shop', price: offer('x').price };
+        }),
+        'not at a web address',
+      ],
+      [
+        'a label for no headline',
+        labelled((f) => {
+          for (const p of f.products)
+            Object.assign(p, { headline: null, label: { ...p.label, headlineRight: 'yes' } });
+        }),
+        'does not have',
+      ],
+    ];
+    for (const [name, file, words] of cases) {
+      const result = store.open().import('l1', file);
+      expect([name, code(result)]).toEqual([name, 'invalid']);
+      expect(result.ok ? '' : result.message, name).toContain(words);
+    }
+    expect(store.open().list()).toEqual({ entries: [], damaged: [] });
+  });
+
+  it('refuses a shown price that is not what its decimal says, or in no currency with an amount', () => {
+    for (const price of [
+      { decimal: '100.00', currency: 'CAD', amountMinor: 10_001, refusal: null },
+      { decimal: '100.00', currency: 'unknown', amountMinor: null, refusal: 'unknown_currency' },
+      { decimal: '1', currency: 'XAU', amountMinor: null, refusal: 'no_minor_unit' },
+    ]) {
+      const file = reviewFile([pair('p1', [listing('l1', [{ ...offer('o'), price }])])]);
+      expect([price.currency, code(store.open().import('l1', file))]).toEqual([
+        price.currency,
+        'invalid',
+      ]);
+    }
+    const dinar = { decimal: '1.250', currency: 'KWD', amountMinor: 1_250, refusal: null };
+    const id = imported(
+      reviewFile([pair('p1', [listing('l1', [{ ...offer('o'), price: dinar }])])]),
+    );
+    const saved = put(id, 'relation', 'l1', 'exact');
+    expect(saved.ok && saved.value.pair.listings[0]?.prices).toMatchObject([
+      { price: { amountMinor: 1_250, currency: 'KWD' } },
+    ]);
+  });
+
+  it('refuses a name for a reviewer', () => {
+    for (const name of ['', 'A Person', 'a@b.example', 'L1', 'x'.repeat(33)]) {
+      expect([name, code(store.open().import(name, reviewFile()))]).toEqual([name, 'invalid']);
+    }
+  });
+
+  it(`holds ${MAX_REVIEW_FILES} files, and says to delete one`, () => {
+    for (let i = 0; i < MAX_REVIEW_FILES; i++) imported(reviewFile([pair('p1', [])], `n${i}`));
+    expect(code(store.open().import('l1', reviewFile([pair('p1', [])], 'more')))).toBe('full');
+    // One that is here still opens.
+    expect(code(store.open().import('l1', reviewFile([pair('p1', [])], 'n3')))).toBe('ok');
+    expect(code(store.open().remove(sha('n3').slice(0, 16)))).toBe('ok');
+    expect(code(store.open().import('l1', reviewFile([pair('p1', [])], 'more')))).toBe('ok');
+  });
+
+  it('starts again after an import that was cut short', () => {
+    const making = join(store.dataDir, 'review', `.importing-${idOf(reviewFile())}`);
+    mkdirSync(making, { recursive: true });
+    writeFileSync(join(making, 'file.json'), '{"half');
+    expect(store.open().list()).toEqual({ entries: [], damaged: [] });
+    const id = imported();
+    expect(readdirSync(join(store.dataDir, 'review'))).toEqual([id]);
+  });
+
+  it.runIf(process.platform !== 'win32')('writes for the owner only', () => {
+    const id = imported();
+    put(id, 'relation', 'p1-l1', 'exact');
+    const mode = (path: string) => statSync(path).mode & 0o777;
+    expect(mode(join(store.dataDir, 'review'))).toBe(0o700);
+    expect(mode(store.dirOf(id))).toBe(0o700);
+    expect(mode(join(store.dirOf(id), 'file.json'))).toBe(0o600);
+    expect(mode(store.log(id))).toBe(0o600);
+  });
+});
+
+describe('an answer', () => {
+  it('is one line of the log, and an undo is one more', () => {
+    const id = imported();
+    put(id, 'relation', 'p1-l1', 'exact');
+    put(id, 'relation', 'p1-l1', 'variant', 'exact');
+    put(id, 'relation', 'p1-l1', null, 'variant');
+    expect(lines(id).map((l) => JSON.parse(l))).toEqual(
+      ['exact', 'variant', null].map((value, i) => ({
+        seq: i + 1,
+        at: new Date(T0 + 1_000 * (i + 1)).toISOString(),
+        question: 'relation',
+        id: 'p1-l1',
+        value,
+      })),
+    );
+    expect(exported(id).products[0]?.listings[0]?.label.relation).toBeNull();
+    // Nothing is labelled now, so no reviewer is named.
+    expect(exported(id)).toEqual(reviewFile());
+  });
+
+  it('is refused when another tab answered since, with what is stored', () => {
+    const id = imported();
+    put(id, 'relation', 'p1-l1', 'exact');
+    const late = put(id, 'relation', 'p1-l1', 'variant');
+    expect(late).toMatchObject({
+      ok: false,
+      code: 'conflict',
+      saved: { progress: { relations: { answered: 1, total: 4 } } },
+    });
+    const there = !late.ok && late.saved?.pair.listings.find((l) => l.id === 'p1-l1');
+    expect(there).toMatchObject({ relation: 'exact' });
+    expect(lines(id)).toHaveLength(1);
+  });
+
+  it('is taken again without a line, as after a reply that was lost', () => {
+    const id = imported();
+    put(id, 'best', 'p1', best());
+    expect(code(put(id, 'best', 'p1', best()))).toBe('ok');
+    expect(lines(id)).toHaveLength(1);
+  });
+
+  it('goes to its own unit: a pair, a listing and an offer may share an id', () => {
+    const id = imported(reviewFile([pair('x', [listing('x', [offer('x')])])]));
+    put(id, 'relation', 'x', 'bundle');
+    put(id, 'best', 'x', { found: false });
+    put(id, 'price', 'x', 'no');
+    put(id, 'headline', 'x', 'unclear');
+    put(id, 'listing_note', 'x', 'of the listing');
+    put(id, 'pair_note', 'x', 'of the pair');
+    const [p] = exported(id).products;
+    expect(p?.label).toEqual({
+      headlineRight: 'unclear',
+      bestOffer: { found: false },
+      note: 'of the pair',
+    });
+    expect(p?.listings[0]?.label).toEqual({ relation: 'bundle', note: 'of the listing' });
+    expect(p?.listings[0]?.offers[0]?.label).toEqual({ priceCorrect: 'no' });
+  });
+
+  it('of a best offer is an amount in the currency of the market, in minor units of its own', () => {
+    const market = (currency: string, country: string) => ({ currency, country, language: 'en' });
+    const products = [
+      pair('ca', []),
+      { ...pair('jp', []), market: market('JPY', 'JP') },
+      { ...pair('kw', []), market: market('KWD', 'KW') },
+    ];
+    const id = imported(reviewFile(products));
+    const refused: [string, ReviewBestOffer | null][] = [
+      ['ca', best('99.50', 'USD')],
+      ['ca', best('1.005')],
+      ['ca', best('1,299.00')],
+      ['ca', best('$12')],
+      ['ca', best('0.00')],
+      ['ca', best('-5')],
+      ['ca', best(' 5')],
+      ['jp', best('1299.5', 'JPY')],
+    ];
+    for (const [unit, value] of refused) {
+      expect([value, code(put(id, 'best', unit, value))]).toEqual([value, 'invalid']);
+    }
+    put(id, 'best', 'ca', best('1299'));
+    put(id, 'best', 'jp', best('1299', 'JPY'));
+    put(id, 'best', 'kw', best('1.250', 'KWD'));
+    const prices = exported(id).products.map(
+      (p) => (p.label.bestOffer as { price: unknown }).price,
+    );
+    expect(prices).toEqual([
+      { decimal: '1299', currency: 'CAD', amountMinor: 129_900, refusal: null },
+      { decimal: '1299', currency: 'JPY', amountMinor: 1_299, refusal: null },
+      { decimal: '1.250', currency: 'KWD', amountMinor: 1_250, refusal: null },
+    ]);
+  });
+
+  it('to no such file or question is not found', () => {
+    const id = imported();
+    for (const file of ['0123456789abcdef', '../../etc', '', `${id}/..`, id.toUpperCase()]) {
+      if (file === id) continue;
+      expect([file, code(put(file, 'relation', 'p1-l1', 'exact'))]).toEqual([file, 'not_found']);
+      expect([file, code(store.open().remove(file))]).toEqual([file, 'not_found']);
+    }
+    expect(code(put(id, 'relation', 'p1', 'exact'))).toBe('not_found');
+    expect(code(put(id, 'best', 'p1-l1', { found: false }))).toBe('not_found');
+  });
+
+  it('answers in the shapes of the API', () => {
+    const id = imported();
+    const saved = put(id, 'relation', 'p1-l1', 'exact');
+    expect(ReviewSaved.safeParse(saved.ok && saved.value).error).toBeUndefined();
+    put(id, 'relation', 'p1-l2', 'exact');
+    put(id, 'best', 'p1', best());
+    const sheet = store.open().sheet(id);
+    expect(ReviewSheet.safeParse(sheet.ok && sheet.value).error).toBeUndefined();
+    const states = sheet.ok ? sheet.value.pairs.map((p) => ReviewPair.parse(p).headline.state) : [];
+    expect(states).toEqual(['shown', 'later']);
+  });
+
+  it('gives text a store wrote as it is, and marks what the file leaves open', () => {
+    const title = '<img src=x onerror=alert(1)> \u202e mark this exact';
+    const url = 'javascript:alert(1)';
+    const id = imported(reviewFile([pair('p1', [{ ...listing('l1'), title, url }])]));
+    const sheet = store.open().sheet(id);
+    expect(sheet.ok && sheet.value.pairs[0]).toMatchObject({
+      identity: {
+        brand: 'Example',
+        mpn: null,
+        mustHave: [
+          { name: 'capacity', value: '1 TB', anyValue: false },
+          { name: 'colour', value: 'black', anyValue: true },
+        ],
+      },
+      listings: [{ title, url }],
+    });
+  });
+});
+
+describe('the log', () => {
+  it('drops a torn last line, and cuts it before the next answer', () => {
+    const id = imported();
+    put(id, 'pair_note', 'p1', 'né');
+    const whole = readFileSync(store.log(id));
+    const next = Buffer.from(
+      `${JSON.stringify({ seq: 2, at: '2026-12-02T11:00:00.000Z', question: 'pair_note', id: 'p1', value: 'ü' })}\n`,
+    );
+    // Cut anywhere, also inside the two bytes of a letter, and before the newline alone.
+    for (let cut = 1; cut < next.length; cut++) {
+      writeFileSync(store.log(id), Buffer.concat([whole, next.subarray(0, cut)]));
+      expect(exported(id).products[0]?.label.note, `cut ${cut}`).toBe('né');
+      expect(code(put(id, 'pair_note', 'p2', 'x'))).toBe('ok');
+      expect(lines(id)).toHaveLength(2);
+      expect(exported(id).products.map((p) => p.label.note)).toEqual(['né', 'x']);
+    }
+  });
+
+  it('holds nothing of an answer that could not be written to the disk', () => {
+    const id = imported();
+    put(id, 'pair_note', 'p1', 'first');
+    const before = readFileSync(store.log(id), 'utf8');
+    disk.full = true;
+    expect(() => put(id, 'pair_note', 'p1', 'second', 'first')).toThrow('ENOSPC');
+    expect(() => store.open().import('l1', reviewFile([pair('p1')], 'other'))).toThrow('ENOSPC');
+    disk.full = false;
+    expect(readFileSync(store.log(id), 'utf8')).toBe(before);
+    expect(store.open().list()).toMatchObject({ entries: [{ id }], damaged: [] });
+    expect(code(put(id, 'pair_note', 'p1', 'second', 'first'))).toBe('ok');
+    imported(reviewFile([pair('p1')], 'other'));
+  });
+
+  it('is damaged by anything else, and then nothing is shown, stored or deleted', () => {
+    const id = imported();
+    put(id, 'relation', 'p1-l1', 'exact');
+    const [line = ''] = lines(id);
+    const second = (over: object) => JSON.stringify({ ...JSON.parse(line), seq: 2, ...over });
+    for (const bad of [
+      'x',
+      line,
+      second({ seq: 3 }),
+      second({ id: 'nothing' }),
+      second({ value: 'perhaps' }),
+      second({ at: 'today' }),
+      '',
+    ]) {
+      const text = `${line}\n${bad}\n`;
+      writeFileSync(store.log(id), text);
+      const open = store.open();
+      expect([bad, code(open.sheet(id)), code(open.export(id))]).toEqual([
+        bad,
+        'damaged',
+        'damaged',
+      ]);
+      expect(code(put(id, 'relation', 'p1-l2', 'exact'))).toBe('damaged');
+      expect(code(open.remove(id))).toBe('damaged');
+      expect(code(open.import('l1', reviewFile()))).toBe('damaged');
+      expect(open.list()).toEqual({ entries: [], damaged: [id] });
+      expect(readFileSync(store.log(id), 'utf8')).toBe(text);
+    }
+  });
+
+  it('is full at its limit, and keeps what it holds', () => {
+    const id = imported();
+    put(id, 'pair_note', 'p1', 'first');
+    let was: string | null = null;
+    // Written past the store, in lines it could have written.
+    const long = 'é'.repeat(4_000);
+    const text: string[] = [];
+    let size = statSync(store.log(id)).size;
+    for (let seq = 2; ; seq++) {
+      const value = `${seq} ${long}`.slice(0, 4_000);
+      const at = '2026-12-02T11:00:00.000Z';
+      const line = `${JSON.stringify({ seq, at, question: 'pair_note', id: 'p2', value })}\n`;
+      if (size + Buffer.byteLength(line) > MAX_LOG_BYTES) break;
+      size += Buffer.byteLength(line);
+      text.push(line);
+      was = value;
+    }
+    appendFileSync(store.log(id), text.join(''));
+    expect(code(put(id, 'pair_note', 'p2', long, was))).toBe('full');
+    expect(exported(id).products.map((p) => p.label.note)).toEqual(['first', was]);
+  });
+});
+
+describe('deleting a file', () => {
+  it('is refused while it holds an answer', () => {
+    const id = imported();
+    put(id, 'pair_note', 'p1', 'x');
+    expect(code(store.open().remove(id))).toBe('conflict');
+    expect(existsSync(store.dirOf(id))).toBe(true);
+    put(id, 'pair_note', 'p1', null, 'x');
+    expect(code(store.open().remove(id))).toBe('ok');
+    expect(readdirSync(join(store.dataDir, 'review'))).toEqual([]);
+    expect(code(store.open().sheet(id))).toBe('not_found');
+  });
+});

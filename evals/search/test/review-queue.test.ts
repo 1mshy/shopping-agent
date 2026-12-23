@@ -1,0 +1,270 @@
+// The contract between this eval's review file and the app's review queue (apps/server/src/review).
+// The server cannot import the eval's schema, because its image holds no evals, so a change of the
+// format has to fail here and not after a person's hours of work.
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { SaveReviewAnswer } from '@agentic-dasher/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REVIEW_FILE_VERSION } from '../../../apps/server/src/review/file.ts';
+import { ReviewStore } from '../../../apps/server/src/review/store.ts';
+import { seededRandom } from '../../gold/lib/seeded.ts';
+import { readReview } from '../lib/files.ts';
+import type { ShownRow } from '../lib/record.ts';
+import {
+  buildReview,
+  REVIEW_VERSION,
+  rescoreReview,
+  type SampleSizes,
+  type SearchReviewFile,
+  sampleOf,
+} from '../lib/review.ts';
+import type { SearchQuery } from '../lib/set.ts';
+import { record, row } from './synthetic.ts';
+
+// These walks save thousands of answers, and waiting for the disk is most of their time.
+// apps/server/test/review/store.test.ts runs with the real one.
+vi.mock('node:fs', async (original) => ({
+  ...(await original<typeof import('node:fs')>()),
+  fsyncSync: () => {},
+}));
+
+const PRODUCTS = ['example-p001', 'example-p002', 'example-p003'];
+const queries: SearchQuery[] = PRODUCTS.map((productId) => ({
+  id: `${productId}.ca`,
+  productId,
+  identityFrom: productId,
+  category: 'example',
+  split: 'dev',
+  market: { country: 'CA', currency: 'CAD', language: 'en' },
+  home: true,
+  query: 'Example EX-100',
+  identity: {
+    brand: 'Example',
+    model: 'EX-100',
+    mustHave: { colour: 'black' },
+    condition: 'new',
+    packQuantity: 1,
+  },
+  leftOpen: ['colour'],
+}));
+
+let dir = '';
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'review-queue-test-'));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+let ticks = 0;
+const now = () => Date.parse('2026-12-02T10:00:00.000Z') + 1_000 * ticks++;
+const open = (dataDir = dir) => new ReviewStore({ dataDir, now });
+
+/** A run of three pairs; `exact` says which rows the engine calls exact, `priced` which have a price. */
+function runOf(
+  exact: (product: number, listing: number) => boolean,
+  sizes?: SampleSizes,
+  priced: (product: number, listing: number) => boolean = () => true,
+) {
+  const other = { relation: 'other_model', group: 'substitute' } as const;
+  const searches = PRODUCTS.map((query, p) =>
+    record({
+      query,
+      headline: p === 2 ? null : 1,
+      rows: Array.from({ length: 5 }, (_, l) =>
+        row(l + 1, `s${l}.example`, priced(p, l) ? 10_000 + l : null, {
+          ...(exact(p, l) ? {} : other),
+          ...(priced(p, l) ? {} : { section: 'unpriced' }),
+        } as Partial<ShownRow>),
+      ),
+    }),
+  );
+  const sample = sampleOf({ searches, unrecordable: [] }, queries, sizes);
+  if (sample === null) throw new Error('no sample');
+  return { sample, file: buildReview(sample) };
+}
+
+const value = <T>(result: { ok: true; value: T } | { ok: false; message: string }): T => {
+  if (!result.ok) throw new Error(result.message);
+  return result.value;
+};
+/** What the eval reads of the app's download. */
+const readBack = (id: string): SearchReviewFile => {
+  const path = join(dir, 'review.json');
+  writeFileSync(path, value(open().export(id)).json);
+  return readReview(path);
+};
+/** Every label of a file, by the question the app asks for it. */
+const labelsOf = (file: SearchReviewFile) =>
+  new Map<string, unknown>(
+    file.products.flatMap((p) => [
+      [`best ${p.id}`, p.label.bestOffer] as const,
+      [`headline ${p.id}`, p.label.headlineRight] as const,
+      [`pair_note ${p.id}`, p.label.note] as const,
+      ...p.listings.flatMap((l) => [
+        [`relation ${l.id}`, l.label.relation] as const,
+        [`listing_note ${l.id}`, l.label.note] as const,
+        ...l.offers.map((o) => [`price ${o.id}`, o.label.priceCorrect] as const),
+      ]),
+    ]),
+  );
+const VALUES: Record<string, readonly unknown[]> = {
+  relation: [
+    'exact',
+    'variant',
+    'bundle',
+    'accessory_or_part',
+    'other_model',
+    'other_line',
+    'unknown',
+  ],
+  price: ['yes', 'no', 'unclear'],
+  headline: ['yes', 'no', 'unclear'],
+  best: [
+    { found: false },
+    { found: true, url: 'https://z.example/p', decimal: '99.5', currency: 'CAD' },
+    { found: true, url: 'https://z.example/q', decimal: '120', currency: 'CAD' },
+  ],
+  listing_note: ['a note', ''],
+  pair_note: ['a "note"\nof two lines \u2028 é'],
+};
+/** An answer as the file writes it. */
+const inFile = (answer: unknown) => {
+  if (typeof answer !== 'object' || answer === null || !('decimal' in answer)) return answer;
+  const { url, decimal, currency } = answer as { url: string; decimal: string; currency: string };
+  const amountMinor = decimal === '120' ? 12_000 : 9_950;
+  return { found: true, url, price: { decimal, currency, amountMinor, refusal: null } };
+};
+const saveOf = (key: string, answer: unknown, was: unknown) => {
+  const [question, id] = key.split(' ');
+  return { question, id, value: answer, was } as SaveReviewAnswer;
+};
+const GATES = ['price_correctness', 'identity_precision', 'best_offer_recall'];
+
+describe('the review queue', () => {
+  it('knows the format version this eval writes', () => {
+    expect(REVIEW_FILE_VERSION).toBe(REVIEW_VERSION);
+  });
+
+  it('gives each unit the last answer a person gave it, whatever happened between', {
+    timeout: 60_000,
+  }, () => {
+    const seen = { torn: 0, late: 0, undone: 0, heldBack: 0, labelled: 0 };
+    for (let seed = 0; seed < 30; seed++) {
+      rmSync(join(dir, 'review'), { recursive: true, force: true });
+      const random = seededRandom(`queue ${seed}`);
+      const pick = <T>(items: readonly T[]) => items[Math.floor(random() * items.length)] as T;
+      const sizes = { identity: pick([3, 7, 'all'] as const), price: pick([4, 'all'] as const) };
+      const { file, sample } = runOf(
+        (p, l) => (p + l + seed) % 2 === 0,
+        sizes,
+        (p, l) => l === 0 || (p * 3 + l + seed) % 4 !== 0,
+      );
+      const { id } = value(open().import('l1', JSON.parse(JSON.stringify(file)))).entry;
+      const keys = [...labelsOf(file).keys()];
+      /** What the person last gave, and each answer before it. */
+      const given = new Map<string, unknown[]>();
+      const last = (key: string) => given.get(key)?.at(-1) ?? null;
+      let tab = open();
+      for (let step = 0; step < 80; step++) {
+        const key = pick(keys);
+        const history = given.get(key) ?? [];
+        const event = random();
+        if (event < 0.1) {
+          // The process died inside a write: what a person was told is stored is before it.
+          const line = JSON.stringify({ seq: 1, at: 'x', ...saveOf(key, 'exact', null) });
+          appendFileSync(join(dir, 'review', id, 'labels.jsonl'), line.slice(0, 1 + step));
+          tab = open();
+          seen.torn += 1;
+        } else if (event < 0.2) {
+          // A second tab that has not seen the last answer.
+          const stale = history.at(-2) ?? null;
+          const answer = pick(VALUES[key.split(' ')[0] as string] as unknown[]);
+          if (stale === last(key) || answer === last(key)) continue;
+          expect(open().save(id, saveOf(key, answer, stale)).ok).toBe(false);
+          seen.late += 1;
+        } else {
+          const undo = event < 0.35 && history.length > 0;
+          const answer = undo
+            ? (history.at(-2) ?? null)
+            : pick(VALUES[key.split(' ')[0] as string] as unknown[]);
+          const result = tab.save(id, saveOf(key, answer, last(key)));
+          if (!result.ok) {
+            expect(result.code).toBe('not_found');
+            seen.heldBack += 1;
+            continue;
+          }
+          if (undo) seen.undone += 1;
+          given.set(key, [...history, answer]);
+        }
+      }
+      const back = readBack(id);
+      const want = new Map(keys.map((key) => [key, inFile(last(key))]));
+      expect(labelsOf(back), `seed ${seed}`).toEqual(want);
+      seen.labelled += [...want.values()].filter((v) => v !== null).length;
+      // Nothing but the labels and who made them has changed.
+      const cleared = structuredClone(back);
+      Object.assign(cleared.review, { reviewerId: null, reviewedAt: null });
+      for (const p of cleared.products) {
+        p.label = { headlineRight: null, bestOffer: null, note: null };
+        for (const l of p.listings) {
+          l.label = { relation: null, note: null };
+          for (const o of l.offers) o.label.priceCorrect = null;
+        }
+      }
+      expect(cleared).toEqual(file);
+      expect(rescoreReview(back, sample).map((f) => f.name)).toEqual(GATES);
+    }
+    for (const [what, times] of Object.entries(seen)) {
+      expect([what, times > 20]).toEqual([what, true]);
+    }
+  });
+
+  it('labels a file to its end by the sheet alone, and every gate is computed', () => {
+    const { file, sample } = runOf((p, l) => l < 2 + p, { identity: 4, price: 6 });
+    const { id } = value(open().import('l1', file)).entry;
+    const answer = (key: string, given: unknown) =>
+      value(open().save(id, saveOf(key, given, null)));
+    for (const { id: pair } of value(open().sheet(id)).pairs) {
+      const p = () => value(open().sheet(id)).pairs.find((x) => x.id === pair);
+      for (const l of p()?.listings ?? []) {
+        answer(`relation ${l.id}`, l.store === 's0.example' ? 'exact' : 'variant');
+        const now = p()?.listings.find((x) => x.id === l.id);
+        for (const o of now?.prices ?? []) answer(`price ${o.id}`, 'yes');
+      }
+      answer(`best ${pair}`, {
+        found: true,
+        url: 'https://z.example/',
+        decimal: '100',
+        currency: 'CAD',
+      });
+      if (p()?.headline.state === 'shown') answer(`headline ${pair}`, 'yes');
+    }
+    const { progress } = value(open().sheet(id));
+    for (const { answered, ...of } of Object.values(progress)) {
+      expect(answered).toBe(Object.values(of)[0]);
+    }
+    const figures = rescoreReview(readBack(id), sample);
+    expect(figures.map((f) => [f.name, f.why])).toEqual(GATES.map((name) => [name, undefined]));
+    expect(figures.map((f) => f.value ?? f.estimate?.share)).toEqual([
+      1,
+      sample.identity.chosen.filter((l) => l.row.host === 's0.example').length / 4,
+      2 / 3,
+    ]);
+  });
+
+  it('shows the same sheet of two runs that differ in which listings are exact', () => {
+    const first = (l: number) => l < 1;
+    const later = (l: number) => l > 1;
+    const sheets = [first, later].map((exact, i) => {
+      const { file } = runOf((_, l) => exact(l), { identity: 'all', price: 'all' });
+      ticks = 0;
+      const store = open(join(dir, String(i)));
+      const { id } = value(store.import('l1', file)).entry;
+      // The fingerprint is a hash of the run's whole state: another one, and nothing to read in it.
+      const text = JSON.stringify(value(store.sheet(id))).replaceAll(id, 'the id');
+      return { order: file.products.map((p) => p.listings.map((l) => l.id)), text };
+    });
+    expect(sheets[0]?.order).not.toEqual(sheets[1]?.order);
+    expect(sheets[0]?.text).toBe(sheets[1]?.text);
+  });
+});
