@@ -1717,6 +1717,20 @@ Every clock time in this section was read from the clock (`date`) when the entry
 - **My four checks on PR 121's head merged with main started in a second check worktree** (11:27; the first is held clean by the judge measurement). Four agents are running: P2-V1's build, PR 115's two last looks, P2-S4's build.
 - **My four checks on PR 121's head merged with main `0c34db5`** (trial merge `2bb09a8`, tree `af8add4`, in the second check worktree; 11:27:06 to 11:28:10, Node 26.2.0, load average 13 to 39, the checkout clean at the end): install, lint, typecheck, build and test each exit 0 (**10,965 tests, 463 files**).
 - **PR 121 merged** (11:28; two green CI checks on `3fdf423`; squash `13282f3`, its tree the one the checks ran on). It had: a diagnosis with live measurement, a second measurement of a structural arm against the first, two looks by one independent reviewer over one round, the last on the head that merged, and my four checks. **Not seen in a browser with a model answering; the first live chat on real shops is still to be walked, after P2-8d-f1.**
+- **P2-V1 is built: [PR 124](https://github.com/1mshy/shopping-agent/pull/124)** (11:42; head `4d29bc2`, one commit on main `9642a06`, 23 files; lint, typecheck and build exit 0 on the head; the whole test run exit 0 before its rebase, 10,860 tests; 41 of 41 mutants killed before the rebase; two green CI checks; no alert rule changed, `packages/core` and the sweep untouched). The sentences: "Price alert" on every channel and "Last price alert"; on the Rules form "The last price read at {host}, CA$80.00, is already at or under this target, so the next check can send an alert."; "Lowest price in stock" (or "stock not stated"); the reference as "a middle price worked out from recent reads of this product" (its departure from my wording, since "the middle of the recent prices" is false where a blocked store is left out or the two newest reads are); "Check now" saying what is so in six sentences; money in alerts as in the app; the feed's "CA$80.00 at X when read for this alert"; the kinds in words. **Sent to the agent that walked PR 119, as its independent reviewer and its browser walk in one** (11:43): main and the head over the same scripted reads compared field by field apart from the text; each new sentence against each state; the refresh route's answer; the recompute of the reference; mutants; then the screens.
+- **The whole of P2-J1's plan on PR 123's head is done** (run `j3a-j1`, prompt `search-judge-2`, 11:16 to 11:42, exit 0, 561 of 561 batches, 0 failed, **USD 0.243602**; with the other arm **USD 0.329922** for the measurement; the records are in `lab/out/session-10/j3a-j1/` and `j3a-nmh/`). **Every line of the rule fixed before the calls holds in trial 1:**
+
+  | Line | At most | `search-judge-1` | `search-judge-2` |
+  |---|---|---|---|
+  | Set A, wrong opened rows judged `exact` (batched; alone) | 3 of 120 | 0; 0 | 0; 0 |
+  | Ordinary `unknown` rows judged `exact` | 2 of 89 | 0 | 0 |
+  | With must-haves, wrong title-only rows kept | 5 of 21 | 3 | 2 |
+  | By name alone, rows neither `exact` nor `variant` kept | 5 of 17 | 3 | 3 |
+  | By name alone, right rows losing their `exact` | 17 of 61 | 23 | **13** |
+  | With must-haves, right rows losing their `exact` | 16 of 61 | 14 | **12** |
+
+  Beside the rule: opened right rows recovered 50 of 60 in batches (43 before); with must-haves the board's `exact` rows right 57 of 60 (55 of 59), recall 0.740 (0.714); by name alone 57 of 80 (47 of 66), recall 0.740 (0.610), gold variants shown 18 (15). No row without an answer in either run. Dev rows, model labels, the tuned-on split: a decision aid, not a gate figure.
+- **Not merged yet: the reading I added to the rule is still owed** (every row that is not gold `exact` and became `exact` under the new prompt, read; another product in another condition among them means no merge). It goes to P2-J3's diagnosis agent, whose scripts join the runs, when a place frees. **Model spend today: USD 1.02** (the live drills 0.052, P2-8d 0.544, the three judge runs 0.416).
 
 ### Phase 2 exit gates
 
