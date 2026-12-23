@@ -18,6 +18,12 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-22 · The confirmation door's follow-ups (P2-8b2b-f1, PR 102, merged `5af82ef`)
+
+- **What changed:** the card and the confirm route now decide through one shared check for each kind of proposal, so the card cannot promise what a confirmation would refuse. The card carries `wouldRefuse` (the code a confirmation would give now, or null); `wouldStore` is set exactly while a confirmation would apply; an update card says what was `suggested` either way; each listing shown says whether it is `gone`. A target is also refused (`watch_changed`) when the watch tracked nothing at the proposal and tracks something now. A second proposal for a listing already watched at the same target answers that the target is stored. Spec S§5.7.
+- **Checked:** one independent review of the whole PR on the head that merged. Its own comparison, 12,818 confirmations over 1,000 random states, each run through main's code and the branch's on clones of one database: 0 differences outside the one state the PR means to change, nothing applied that main refused, nothing written by a refusal or by a second confirmation. 9,041 tests on the head.
+- **Open, low (unit P2-8b2b-f2):** three fixed sentences are untrue in some states ("your country is not set" when only the currency is missing; "can no longer be confirmed" of states that can pass again); one spec sentence on `wouldStore` is wrong for a listing already watched; no test holds the order of the refusals.
+
 ### 2026-12-22 · The seventh and eighth sessions' merges, entered late (PRs 93, 94, 95, 96, 98, 99)
 
 Written in the ninth session from the ledger: the two sessions merged six pull requests and wrote no entry here. Each was reviewed independently on the head that merged, with the four checks exit 0 on it and CI green. The findings, counts and rulings are in `docs/orchestration.md` (the seventh and eighth sessions' logs and handoffs). Tests on main after the last of them (`56ce9ca`): 9,029 in 393 files.
