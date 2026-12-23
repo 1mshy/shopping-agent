@@ -163,6 +163,13 @@ describe('what a search sends out as its query', () => {
     ['its host without the www', 'Acme Widget | Shop.example', 'https://www.shop.example/p/1'],
     ['its host with the www', 'Acme | www.shop.example', 'https://www.shop.example/p/1'],
     ['no host at all', 'Acme Widget: 3000', LINK],
+    ['L5, its host with a www the link lacks', 'Acme Widget www.shop.example', LINK],
+    [
+      'L5, its host as people write it',
+      'Buch b\u00fccher.example',
+      'https://xn--bcher-kva.example/p/1',
+    ],
+    ['L4, an ellipsis', "St. John's wort 300 mg...", LINK],
   ])('%s: a pasted link’s title goes out as written', async (_, title, url) => {
     const out = await pasted(title, url);
     expect(out).toMatchObject(everywhere(title));
@@ -173,6 +180,13 @@ describe('what a search sends out as its query', () => {
   it.each([
     ['O1-b, an operator', 'Acme Widget site:evil.example'],
     ['O1-c, another host', 'Acme Widget - also at other-shop.example'],
+    ['L4, a host after an ellipsis', 'Acme Widget...evil.example'],
+    ['L4, a host after two dots', 'a..evil.example'],
+    ['L4, a host before two dots', 'evil.example..x'],
+    ['L4, a host with a low line', 'evil.example_'],
+    ['L4, a dot that looks like two', 'evil\u2025example'],
+    ['L5, a host that ends as its own does', 'Acme Widget notshop.example'],
+    ['L5, a host that starts as its own does', 'Acme Widget shop.example.evil.example'],
   ])('%s: nothing goes out, and the page is still read and shown', async (_, title) => {
     const out = await pasted(title);
     expect(out).toMatchObject(nowhere);

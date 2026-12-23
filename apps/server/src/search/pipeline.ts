@@ -102,6 +102,7 @@ import {
   type ListingRead,
   type ListingReadResult,
   type Market,
+  type ReaderOutcome,
   type SteeringMemory,
   type WebSearch,
 } from '@agentic-dasher/sources';
@@ -229,7 +230,10 @@ interface Entry {
   /** Its `store_read` block, while that block may still be patched to `cut`. */
   blockId: number | null;
   page: PageFacts | null;
-  /** Its page, or the shop's own data for it, was read and gave no usable price. */
+  /**
+   * Its page was read, or an answer of the shop held the product, and no usable price came of it.
+   * Kept as it becomes known, so it stands for a read the deadline cut (P2-F7-f2).
+   */
   noPrice: boolean;
   saved: SavedRead | null;
   done: Promise<void>;
@@ -269,48 +273,73 @@ interface Answer {
   readonly closedBy?: FetcherResult['closedBy'];
 }
 
+/** Whether an outcome is what a request of this read was answered, not one an earlier read met. */
+const isOwn = (fetch: FetchOutcome, answers: readonly Answer[]) =>
+  answers.some((a) => a.outcome === fetch);
+
 /**
  * Why a read gave no page, from the fetch behind it (null: the reader itself threw) and what the
  * read's requests had been answered. The fetcher has no kind for some answers and gives them as a
  * network error with a code of their own; here they are what they are, an HTTP answer.
  *
  * `rate_limited` is a 429 this read was answered (P2-F7-f1): the reader can also give one an earlier
- * read met, for a request it then did not make (packages/sources read/steer.ts), and that is our
- * refusal.
+ * read met, or a wall (P2-F7-f2), for a request it then did not make (packages/sources
+ * read/steer.ts), and that is our refusal. A wall of the read's own is no failure but `walled`.
  */
 function failureOf(
-  fetch: Exclude<FetchOutcome, { kind: 'wall' }> | null,
+  fetch: FetchOutcome | null,
   answers: readonly Answer[],
   deadline: number,
+  /** The failed request asked for the price in the currency the read needs (`forCurrency`). */
+  currency: boolean,
 ): StoreReadFailure {
   if (fetch === null) return 'reader_error';
+  if (fetch.kind === 'wall') return 'refused_by_policy';
+  // The shop had answered with the product: it does not say that there is no such page, nor was
+  // there nothing to read in its answers. Every other end is as true of this request as of a page's.
+  if (currency && (fetch.kind === 'not_found' || fetch.kind === 'empty')) {
+    return 'currency_not_given';
+  }
   if (fetch.kind === 'network_error') {
     if (fetch.code === TIMEOUT_CODE) return 'timed_out';
+    // No answer and no lack of one: asking threw, in this app (packages/sources platform/common.ts).
+    if (fetch.code === 'READER_GET_THREW') return 'reader_error';
     const answered = fetch.code.startsWith('HTTP_') || fetch.code === TOO_MANY_REDIRECTS;
     return answered ? 'http_error' : 'network_error';
   }
-  // When our pause for each 429 this read was answered ends.
-  const pauses = answers.flatMap(({ outcome, at }) =>
-    outcome.kind === 'rate_limited'
-      ? [at + (outcome.retryAfterMs ?? RATE_LIMITED_DEFAULT_PAUSE_MS)]
-      : [],
-  );
-  if (fetch.kind === 'rate_limited')
-    return pauses.length > 0 ? 'rate_limited' : 'refused_by_policy';
-  // Pacing refused this request, and such a pause is enough for that: it lasts past the deadline.
-  // Not a back-off after a wall, nor another read's pause after a short one of this read's.
-  const refused = answers.find((a) => a.outcome === fetch);
-  if (refused?.closedBy === 'pacing' && pauses.some((end) => end >= deadline)) {
-    return 'rate_limited';
+  if (fetch.kind === 'rate_limited') {
+    return isOwn(fetch, answers) ? 'rate_limited' : 'refused_by_policy';
   }
+  if (ownPause(fetch, answers, deadline)) return 'rate_limited';
   // Answered, with nothing in it to read.
   return fetch.kind === 'ok' ? 'empty' : fetch.kind;
 }
 
-/** An end that running out of time gives: a timeout, or no turn at the host before the deadline. */
-function ranOut(fetch: FetchOutcome): boolean {
+/**
+ * Whether pacing refused this request, and our pause for a 429 this read was answered is enough for
+ * that: it lasts past the deadline. Not a back-off after a wall, nor another read's pause after a
+ * short one of this read's.
+ */
+function ownPause(fetch: FetchOutcome, answers: readonly Answer[], deadline: number): boolean {
+  return (
+    answers.some((a) => a.outcome === fetch && a.closedBy === 'pacing') &&
+    answers.some(
+      ({ outcome, at }) =>
+        outcome.kind === 'rate_limited' &&
+        at + (outcome.retryAfterMs ?? RATE_LIMITED_DEFAULT_PAUSE_MS) >= deadline,
+    )
+  );
+}
+
+/**
+ * An end that running out of time gives: a timeout, or no turn at the host before the deadline. Not
+ * a back-off, nor the pause of the read's own 429 (P2-F7-f2): those refused it, not the time.
+ */
+function ranOut(fetch: FetchOutcome, answers: readonly Answer[], deadline: number): boolean {
   if (fetch.kind === 'network_error') return fetch.code === TIMEOUT_CODE;
-  return fetch.kind === 'refused_by_policy' && fetch.reason === 'host_limit';
+  if (fetch.kind !== 'refused_by_policy' || fetch.reason !== 'host_limit') return false;
+  const backOff = answers.some((a) => a.outcome === fetch && a.closedBy === 'back_off');
+  return !backOff && !ownPause(fetch, answers, deadline);
 }
 
 function pageOfRead(read: ListingRead): PageFacts {
@@ -325,14 +354,45 @@ function pageOfRead(read: ListingRead): PageFacts {
   };
 }
 
+/** The refusal of a read whose price came in another currency and whose request for its own failed. */
+const forCurrency = (o: ReaderOutcome) => o.kind === 'no_read' && o.final === true;
+
 /**
- * Whether what was read gave no usable price. Not the block's state: a read is also `no_price` when
- * its price was not saved, and `failed` when its page was read but the price there not taken, the
- * platform's own currency request having failed (packages/sources read/ladder.ts).
+ * The reader, saying when an answer to it held the product (P2-F7-f2). A reader refuses for a reason
+ * other than a failed request only on such an answer, and makes a second request (for a currency, a
+ * variation) only after one: known at once, so it holds for a read the deadline then cuts.
  */
-function gaveNoPrice(result: ListingReadResult): boolean {
+function noting(reader: EndpointReader, held: () => void): EndpointReader {
+  return {
+    method: reader.method,
+    applies: (request) => reader.applies(request),
+    read: async (request, context) => {
+      let asked = 0;
+      const outcome = await reader.read(request, {
+        ...context,
+        get: (r) => {
+          asked += 1;
+          if (asked > 1) held();
+          return context.get(r);
+        },
+      });
+      if (outcome.kind === 'no_read' && (outcome.reason !== 'fetch_failed' || forCurrency(outcome)))
+        held();
+      return outcome;
+    },
+  };
+}
+
+/**
+ * Whether a read that ended gave no usable price; `held`: an answer of the shop held the product. Not
+ * the block's state: a read is also `no_price` when its price was not saved, and `failed` when its
+ * page was read but the price there not taken, the platform's own currency request having failed
+ * (packages/sources read/ladder.ts).
+ */
+function gaveNoPrice(result: ListingReadResult | null, held: boolean): boolean {
   // A read in a currency that is not known has no sticker either (the reader contract).
-  if (result.kind === 'read') return result.read.sticker === null;
+  if (result?.kind === 'read') return result.read.sticker === null;
+  if (held || result === null) return held;
   // In a failed read, a method on the `http` rung is a reader that was given the page.
   return result.fetch === null || result.methods.some((m) => m.rung === 'http');
 }
@@ -369,9 +429,14 @@ function regional(url: string, market: Market): string {
   return moved.kind === 'rewritten' ? moved.url : url;
 }
 
+/**
+ * A link to read, or null. A host's trailing dot is dropped (`shop.example.` is the same name): no
+ * block or coverage entry can hold it, so such a read left no record (P2-F7-f2).
+ */
 function link(raw: string): string | null {
   const n = normaliseWatchInput(raw);
-  return n.ok && n.kind === 'product' ? n.value : null;
+  if (!n.ok || n.kind !== 'product') return null;
+  return n.value.replace(/^(https?:\/\/[^/:]+)\.(?=[/:])/, '$1');
 }
 
 /** A small FIFO limiter: at most `limit` tasks at once; none starts once the run is cut. */
@@ -526,10 +591,15 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       steering: deps.steering,
     };
     const { storeId: _, ...request } = hints;
+    const readers = deps.endpointReaders.map((reader) =>
+      noting(reader, () => {
+        e.noPrice = true;
+      }),
+    );
     let result: ListingReadResult | typeof CUT | null;
     try {
       result = await deadline.race(
-        deps.readListing({ url: e.link, market, ...request }, deps.endpointReaders, context),
+        deps.readListing({ url: e.link, market, ...request }, readers, context),
       );
     } catch (error) {
       log({ level: 'warn', event: 'reader_error', searchRunId, error: errorName(error) });
@@ -542,7 +612,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       result !== CUT &&
       result?.kind === 'failed' &&
       result.fetch !== null &&
-      ranOut(result.fetch) &&
+      ranOut(result.fetch, answers, deadline.at) &&
       deadline.at - now() <= TIMER_SLACK_MS
     ) {
       result = await deadline.race(new Promise<never>(() => {}));
@@ -553,7 +623,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       return;
     }
     h.inFlight -= 1;
-    e.noPrice = result !== null && gaveNoPrice(result);
+    e.noPrice = gaveNoPrice(result, e.noPrice);
     let saved: SavedRead | null = null;
     if (result?.kind === 'read') {
       e.page = pageOfRead(result.read);
@@ -570,11 +640,17 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     const answered = result !== null && (result.kind === 'read' || result.fetch === null);
     if (answered) h.answered = true;
     else h.failed = true;
-    const wall = fetchFailure?.kind === 'wall' ? fetchFailure : null;
+    const wall =
+      fetchFailure?.kind === 'wall' && isOwn(fetchFailure, answers) ? fetchFailure : null;
     const failure =
-      answered || fetchFailure?.kind === 'wall'
+      answered || wall !== null
         ? null
-        : failureOf(fetchFailure, answers, deadline.at);
+        : failureOf(
+            fetchFailure,
+            answers,
+            deadline.at,
+            result?.kind === 'failed' && result.methods.some((m) => forCurrency(m.outcome)),
+          );
     if (failure !== null) h.failures.add(failure);
     if (h.storeId === null && saved !== null) h.storeId = saved.storeId;
     const at = sourceOf(e.host);
@@ -723,7 +799,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
      */
     const sentForPage = (title: string, link: string): string | null => {
       const { host } = storefrontOf(link);
-      const name = plainName(title, [host, host.replace(/^www\./, '')]);
+      const name = plainName(title, [host]);
       if (name === null) log({ level: 'warn', event: 'page_title_not_plain', searchRunId });
       return name;
     };

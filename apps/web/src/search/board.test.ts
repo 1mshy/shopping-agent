@@ -550,7 +550,10 @@ describe('P2-F7-f1: why a read failed', () => {
 
   it.each([
     ['timed_out', 'failed: the store’s answer did not arrive in time'],
-    ['network_error', 'failed: the connection broke before the store’s whole answer arrived'],
+    [
+      'network_error',
+      'failed: the store could not be reached, or the connection broke before its whole answer arrived',
+    ],
     ['not_found', 'failed: the store says there is no such page'],
     ['server_error', 'failed: the store answered with an error of its own'],
     ['http_error', 'failed: the store answered, but not with the page'],
@@ -558,6 +561,7 @@ describe('P2-F7-f1: why a read failed', () => {
     ['login_required', 'failed: the store asks for a login first'],
     ['payment_required', 'failed: the store asks for a payment first'],
     ['empty', 'failed: there was nothing to read in the store’s answer'],
+    ['currency_not_given', 'failed: the store gave no price in the currency it was asked for'],
     [
       'refused_by_policy',
       'failed: stopped by a safety rule or a request limit of this app, or by the store’s robots.txt',
@@ -578,6 +582,55 @@ describe('P2-F7-f1: why a read failed', () => {
     expect(stateOf({ ...reading('a.example.ca'), state: 'no_price' })?.text).toBe(
       'no price on the page',
     );
+  });
+});
+
+// P2-F7-f2 L1: beside "The page you pasted could not be read", "Store pages read (1)" was false.
+describe('how many pages were read', () => {
+  const at = (state: string, extra: object = {}) => ({
+    ...reading('a.example.ca'),
+    state,
+    ...extra,
+  });
+  const priced = at('priced', { observationId: 9, price: cad(1_000) });
+  const failed = at('failed', { failure: 'not_found' });
+  const heads = (...blocks: object[]) => {
+    const { readsTitle, progress } = board({ live: live(blocks, null) });
+    return [readsTitle, progress];
+  };
+
+  it('counts those that were, and says how many were tried when that is more', () => {
+    expect(heads(priced, at('no_price'))).toEqual([
+      'Store pages read (2)',
+      'Searching: 0 pages being read, 2 read so far.',
+    ]);
+    expect(heads(priced, at('no_price'), failed)).toEqual([
+      'Store pages read (2 of 3 tried)',
+      'Searching: 0 pages being read, 2 read so far, of 3 tried.',
+    ]);
+  });
+
+  it.each([
+    ['failed', failed],
+    ['refused', at('failed', { failure: 'refused_by_policy' })],
+    ['walled', at('walled')],
+    ['cut', at('cut')],
+  ])('does not count one that was %s', (_, block) => {
+    expect(heads(block)).toEqual([
+      'Store pages read (0 of 1 tried)',
+      'Searching: 0 pages being read, 0 read so far, of 1 tried.',
+    ]);
+  });
+
+  it('nor one still being read, which has not been tried yet', () => {
+    expect(heads(priced, at('reading'))).toEqual([
+      'Store pages read (1)',
+      'Searching: 1 page being read, 1 read so far.',
+    ]);
+    expect(heads(priced, failed, at('reading'))).toEqual([
+      'Store pages read (1 of 2 tried)',
+      'Searching: 1 page being read, 1 read so far, of 2 tried.',
+    ]);
   });
 });
 
@@ -629,10 +682,7 @@ describe('a pasted link that no other store was asked about', () => {
       'page_gave_no_price',
       'This app found no price it could use for the page you pasted. No other store was asked.',
     ],
-    [
-      'page_not_read',
-      'The page you pasted was not read, so there was no product name to search for. No other store was asked.',
-    ],
+    ['page_not_read', 'The page you pasted could not be read. No other store was asked.'],
   ])('%s has a sentence of its own', (onlyPasted, text) => {
     expect(notes({ queries: [], onlyPasted })).toEqual([text]);
   });

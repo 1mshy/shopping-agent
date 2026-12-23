@@ -461,6 +461,30 @@ describe('a search that is refused', () => {
     expect((await search({ query: 'node.js book' }, said)).json.status).toBe('completed');
   });
 
+  // P2-F7-f2: the search's own check of a pasted page's title, with the person's messages.
+  it.each([
+    'Acme Widget...evil.example',
+    'a..evil.example',
+    'evil.example..x',
+    'evil.example_',
+    'evil\u2025example',
+    'Widget notshop.example',
+  ])('finds the site name in %s', async (query) => {
+    const said = { userMessages: ['is it on shop.example?'] };
+    expect((await search({ query }, said)).json).toMatchObject({ code: 'query_not_plain' });
+    expect(runs()).toEqual([]);
+  });
+
+  it.each([
+    'Widget www.shop.example',
+    'Widget b\u00fccher.example',
+    "St. John's wort 300 mg...",
+    'U.S. Polo Assn. shirt',
+  ])('takes %s from a person who wrote shop.example and xn--bcher-kva.example', async (query) => {
+    const said = { userMessages: ['is it on shop.example or xn--bcher-kva.example?'] };
+    expect((await search({ query }, said)).json.status).toBe('completed');
+  });
+
   it('takes a barcode only from the person', async () => {
     const query = '4006381333931';
     expect((await search({ query })).json).toMatchObject({ code: 'barcode_not_stated' });
