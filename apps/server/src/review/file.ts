@@ -36,6 +36,9 @@ const MAX_UNITS = 20_000;
  */
 const MAX_LEVELS = 100;
 
+/** Must-haves of a pair, and those left open: each is looked up among the others for the sheet. */
+const MAX_ATTRIBUTES = 100;
+
 const Text = z.string().max(4_000);
 const Price = z
   .object({ decimal: Text, currency: MinorUnitCurrency, amountMinor: z.int() })
@@ -68,11 +71,13 @@ const FilePair = z.object({
     model: Text.optional(),
     mpn: Text.optional(),
     gtin: Text.optional(),
-    mustHave: z.record(z.string(), Text),
+    mustHave: z
+      .record(z.string(), Text)
+      .refine((m) => Object.keys(m).length <= MAX_ATTRIBUTES, `more than ${MAX_ATTRIBUTES}`),
     condition: Condition,
     packQuantity: z.int().positive(),
   }),
-  leftOpen: z.array(Text),
+  leftOpen: z.array(Text).max(MAX_ATTRIBUTES),
   headline: z.object({ store: Text, url: Text, price: Price }).nullable(),
   listings: z.array(FileListing),
   label: z.object({
@@ -301,7 +306,12 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
   };
 }
 
-export function progressOf({ shape }: ReviewFile, answers: Answers): ReviewProgress {
+/** `changed`: the listings given another relation after their first. */
+export function progressOf(
+  { shape }: ReviewFile,
+  answers: Answers,
+  changed: number,
+): ReviewProgress {
   const pairs = shape.products;
   const listings = pairs.flatMap((p) => p.listings);
   const prices = listings.filter((l) => pricesShown(answers, l)).flatMap((l) => l.offers);
@@ -309,7 +319,7 @@ export function progressOf({ shape }: ReviewFile, answers: Answers): ReviewProgr
   const answered = (question: Question, units: readonly { readonly id: string }[]) =>
     units.filter((u) => answers.has(answerKey(question, u.id))).length;
   return {
-    relations: { answered: answered('relation', listings), total: listings.length },
+    relations: { answered: answered('relation', listings), total: listings.length, changed },
     bestOffers: { answered: answered('best', pairs), total: pairs.length },
     prices: { answered: answered('price', prices), shown: prices.length },
     headlines: { answered: answered('headline', headlines), shown: headlines.length },

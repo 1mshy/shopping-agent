@@ -12,6 +12,7 @@ import {
   type ImportReviewResponse,
   type ReviewApiError,
   type ReviewFileList,
+  type ReviewSetAside,
   SaveReviewAnswer,
 } from '@agentic-dasher/shared';
 import { type Context, Hono } from 'hono';
@@ -20,7 +21,7 @@ import type { ReviewRefusal, ReviewStore } from './store.ts';
 
 export interface ReviewRoutesDeps {
   readonly store: ReviewStore;
-  /** Told of a failure behind a 500 `not_saved`, for the log. */
+  /** Told of what was thrown behind a 500 `not_saved` or `failed`, for the log. */
   readonly onError: (error: unknown, context: string) => void;
 }
 
@@ -42,9 +43,13 @@ const INVALID = { code: 'invalid', message: 'The request is not valid.' } as con
 export function createReviewRoutes({ store, onError }: ReviewRoutesDeps) {
   return new Hono()
     .onError((error, c) => {
+      // The request is not logged: it holds a person's answers.
       onError(error, `review ${c.req.method}`);
-      const message = 'The server could not finish this. Take nothing as saved, and try again.';
-      return c.json({ error: { code: 'not_saved', message } } satisfies ReviewApiError, 500);
+      const saving = c.req.method === 'POST' || c.req.method === 'PUT';
+      const refusal = saving
+        ? { code: 'not_saved' as const, message: 'This was not saved. Try again.' }
+        : { code: 'failed' as const, message: 'The server could not do this. Try again.' };
+      return c.json({ error: refusal } satisfies ReviewApiError, 500);
     })
     .post('/review/files', async (c) => {
       const body = ImportReviewBody.safeParse(await jsonBody(c));
@@ -79,7 +84,10 @@ export function createReviewRoutes({ store, onError }: ReviewRoutesDeps) {
     })
     .delete('/review/files/:id', (c) => {
       const result = store.remove(c.req.param('id'));
-      return result.ok ? c.body(null, 204) : refuse(c, result);
+      if (!result.ok) return refuse(c, result);
+      const { setAside } = result.value;
+      if (setAside === null) return c.body(null, 204);
+      return c.json({ setAside } satisfies ReviewSetAside);
     });
 }
 

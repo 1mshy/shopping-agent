@@ -32,7 +32,7 @@ import {
   ReviewFileId,
   type ReviewSaved,
   type ReviewSheet,
-  type SaveReviewAnswer,
+  SaveReviewAnswer,
   Timestamp,
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
@@ -82,6 +82,8 @@ interface Held {
   readonly reviewerId: string;
   readonly importedAt: string;
   readonly answers: Answers;
+  /** The listings given another relation after their first. */
+  readonly changed: number;
   readonly reviewedAt: string | null;
   /** The lines of the log, and the bytes they take: a torn line is after those. */
   readonly lines: number;
@@ -96,10 +98,11 @@ const refuse = (code: ReviewRefusalCode, message: string): ReviewRefusal => ({
   message,
 });
 const MISSING = refuse('not_found', 'There is no such review file.');
-const DAMAGED = refuse(
-  'damaged',
-  'The stored files of this review cannot be read. They were left as they are.',
-);
+const damaged = (id: string) =>
+  refuse(
+    'damaged',
+    `The stored files of this review, in review/${id} of the data directory, cannot be read. They were left as they are.`,
+  );
 
 /** Writes all of `text` at `position` and waits until it is on the disk. */
 function writeAll(fd: number, text: string, position: number): void {
@@ -224,18 +227,22 @@ export class ReviewStore {
    * without a line, so a save whose reply was lost can be repeated. Throws when it cannot be written:
    * then it is not stored.
    */
-  save(id: string, { was, ...body }: SaveReviewAnswer): ReviewResult<ReviewSaved> {
+  save(id: string, body: SaveReviewAnswer): ReviewResult<ReviewSaved> {
+    // Checked here too: a line that is no answer would make the whole file unreadable.
+    const checked = SaveReviewAnswer.safeParse(body);
+    if (!checked.success) return refuse('invalid', 'This is not an answer the queue can take.');
+    const { was, ...rest } = checked.data;
+    const answer: ReviewAnswer = rest;
     const held = this.#read(id);
     if (!held.ok) return held;
     const { file, answers, lines, bytes } = held.value;
-    const answer: ReviewAnswer = body;
     const pair = shownQuestion(file, answers, answer);
     if (pair === null) return refuse('not_found', 'This question is not asked now.');
     const problem = answerProblem(pair, answer);
     if (problem !== null) return refuse('invalid', problem);
     const saved = (from: Held): ReviewSaved => ({
       pair: pairView(file, from.answers, pair),
-      progress: progressOf(file, from.answers),
+      progress: progressOf(file, from.answers, from.changed),
       reviewedAt: from.reviewedAt,
     });
     const stored = answers.get(answerKey(answer.question, answer.id)) ?? null;
@@ -264,9 +271,18 @@ export class ReviewStore {
     return ok({ runId: file.shape.id, json });
   }
 
-  /** Deletes a file that holds no answer. */
-  remove(id: string): ReviewResult<null> {
+  /**
+   * Deletes a file that holds no answer. A damaged one may hold some: it is set aside whole, under a
+   * name that is no file's, and `setAside` is that folder in the data directory.
+   */
+  remove(id: string): ReviewResult<{ readonly setAside: string | null }> {
     const held = this.#read(id);
+    if (!held.ok && held.code === 'damaged') {
+      const aside = `.damaged-${id}-${this.#time().replaceAll(':', '-')}`;
+      renameSync(this.#dir(id), join(this.#root, aside));
+      syncDir(this.#root);
+      return ok({ setAside: `review/${aside}` });
+    }
     if (!held.ok) return held;
     if (held.value.answers.size > 0) {
       return refuse('conflict', 'This file holds answers, so it is not deleted.');
@@ -276,7 +292,7 @@ export class ReviewStore {
     renameSync(this.#dir(id), removing);
     syncDir(this.#root);
     rmSync(removing, { recursive: true, force: true });
-    return ok(null);
+    return ok({ setAside: null });
   }
 
   #time(): string {
@@ -314,13 +330,15 @@ export class ReviewStore {
     try {
       const envelope = Envelope.parse(json(readFileSync(join(this.#dir(id), 'file.json'), 'utf8')));
       const read = readReviewFile(envelope.file);
-      if (!read.ok || read.file.id !== id) return DAMAGED;
+      if (!read.ok || read.file.id !== id) return damaged(id);
       const { file } = read;
       const log = readFileSync(join(this.#dir(id), 'labels.jsonl'));
       const bytes = log.lastIndexOf(NEWLINE) + 1;
       const text = log.toString('utf8', 0, bytes);
       const lines = text === '' ? [] : text.slice(0, -1).split('\n');
       const answers = new Map(file.labels);
+      const first = new Map(file.labels);
+      const changed = new Set<string>();
       let { reviewedAt } = file.shape.review;
       lines.forEach((line, i) => {
         const { seq, at, ...rest } = json(line) as Record<string, unknown>;
@@ -330,18 +348,31 @@ export class ReviewStore {
         reviewedAt = Timestamp.parse(at);
         if (answer.value === null) answers.delete(key);
         else answers.set(key, answer.value);
+        if (answer.question !== 'relation' || answer.value === null) return;
+        if (!first.has(key)) first.set(key, answer.value);
+        else if (first.get(key) !== answer.value) changed.add(key);
       });
       const { reviewerId, importedAt } = envelope;
-      return ok({ file, reviewerId, importedAt, answers, reviewedAt, lines: lines.length, bytes });
+      return ok({
+        file,
+        reviewerId,
+        importedAt,
+        answers,
+        changed: changed.size,
+        reviewedAt,
+        lines: lines.length,
+        bytes,
+      });
     } catch {
-      return DAMAGED;
+      return damaged(id);
     }
   }
 }
 
 const json = (text: string): unknown => JSON.parse(text);
 
-function entryOf({ file, reviewerId, importedAt, reviewedAt, answers }: Held): ReviewEntry {
+function entryOf(held: Held): ReviewEntry {
+  const { file, reviewerId, importedAt, reviewedAt, answers, changed } = held;
   const { id, run } = file.shape;
   const { split, startedAt, finishedAt } = run;
   return {
@@ -350,6 +381,6 @@ function entryOf({ file, reviewerId, importedAt, reviewedAt, answers }: Held): R
     reviewerId,
     importedAt,
     reviewedAt,
-    progress: progressOf(file, answers),
+    progress: progressOf(file, answers, changed),
   };
 }

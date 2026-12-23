@@ -5,10 +5,11 @@ import {
   ReviewApiError,
   ReviewFileList,
   ReviewSaved,
+  ReviewSetAside,
   ReviewSheet,
 } from '@agentic-dasher/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_REVIEW_FILES } from '../../src/review/store.ts';
+import { MAX_REVIEW_FILES, ReviewStore } from '../../src/review/store.ts';
 import {
   type CallOptions,
   call,
@@ -88,7 +89,7 @@ describe('the review routes', () => {
     const saved = await put('relation', 'p1-l1', 'variant');
     expect(saved.status).toBe(200);
     const { progress } = ReviewSaved.parse(await saved.json());
-    expect(progress.relations).toEqual({ answered: 1, total: 4 });
+    expect(progress.relations).toEqual({ answered: 1, total: 4, changed: 0 });
     const { review, ...rest } = await exported();
     const label = { relation: 'variant', note: null };
     const labelled = pair('p1', [{ ...listing('p1-l1'), label }, listing('p1-l2')]);
@@ -155,12 +156,72 @@ describe('the review routes', () => {
       ['GET', ''],
       ['GET', '/export'],
       ['PUT', '/labels', save('relation', 'p1-l1', 'exact')],
-      ['DELETE', ''],
     ] as const) {
       expect(await refusal(await ask(method, `/${ID}${path}`, body))).toEqual([500, 'damaged']);
     }
-    const list = ReviewFileList.parse(await (await ask('GET')).json());
-    expect([list.entries.length, list.damaged]).toEqual([MAX_REVIEW_FILES - 1, [ID]]);
+    expect(await refusal(await bring())).toEqual([500, 'damaged']);
+    const list = async () => ReviewFileList.parse(await (await ask('GET')).json());
+    const { entries, damaged } = await list();
+    expect([entries.length, damaged]).toEqual([MAX_REVIEW_FILES - 1, [ID]]);
+    // The way out: it is set aside, which the answer says, and its place is free.
+    const aside = await ask('DELETE', `/${ID}`);
+    expect(aside.status).toBe(200);
+    const { setAside } = ReviewSetAside.parse(await aside.json());
+    expect(existsSync(join(store.dataDir, setAside, 'labels.jsonl'))).toBe(true);
+    expect((await list()).damaged).toEqual([]);
+    expect((await bring(reviewFile([], 'one more'))).status).toBe(201);
+  });
+
+  it('tell a question held back from a missing one in nothing', async () => {
+    const said = (['log', 'info', 'warn', 'error'] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation(() => {}),
+    );
+    await bring();
+    const answers = async (question: string, unit: string) => {
+      const res = await put(question, unit, 'yes');
+      return [res.status, [...res.headers], await res.text()];
+    };
+    for (const [question, unit] of [
+      ['price', 'p1-l1-o'],
+      ['headline', 'p1'],
+    ] as const) {
+      const held = await answers(question, unit);
+      expect(held[0]).toBe(404);
+      expect(held).toEqual(await answers(question, 'nothing'));
+    }
+    expect(failed).not.toHaveBeenCalled();
+    for (const spy of said) {
+      expect(spy).not.toHaveBeenCalled();
+      spy.mockRestore();
+    }
+  });
+
+  it('answer in words when the store throws, and never as if it had been done', async () => {
+    await bring();
+    const throwing = (name: 'list' | 'sheet' | 'export' | 'save' | 'import' | 'remove') =>
+      vi.spyOn(ReviewStore.prototype, name).mockImplementationOnce(() => {
+        throw new RangeError('too deep');
+      });
+    for (const [name, method, code, run] of [
+      ['list', 'GET', 'failed', () => ask('GET')],
+      ['sheet', 'GET', 'failed', () => ask('GET', `/${ID}`)],
+      ['export', 'GET', 'failed', () => ask('GET', `/${ID}/export`)],
+      ['save', 'PUT', 'not_saved', () => put('relation', 'p1-l1', 'exact')],
+      ['import', 'POST', 'not_saved', () => bring()],
+      ['remove', 'DELETE', 'failed', () => ask('DELETE', `/${ID}`)],
+    ] as const) {
+      const spy = throwing(name);
+      failed.mockClear();
+      const res = await run();
+      expect(res.headers.get('content-disposition')).toBeNull();
+      expect([name, ...(await refusal(res))]).toEqual([name, 500, code]);
+      // The log is told what failed, and nothing of what was sent.
+      expect(failed).toHaveBeenCalledExactlyOnceWith(
+        new RangeError('too deep'),
+        `review ${method}`,
+      );
+      spy.mockRestore();
+    }
   });
 });
 

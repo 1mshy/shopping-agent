@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -57,6 +58,19 @@ const labelled = (change: (file: ReturnType<typeof reviewFile>) => void) => {
   return file;
 };
 
+/** A pair without listings, with so many must-haves and so many of them named as left open. */
+const attributes = (mustHaves: number, leftOpen: number) => {
+  const names = Array.from({ length: Math.max(mustHaves, leftOpen) }, (_, i) => `a${i}`);
+  const p = pair('p1', []);
+  const mustHave = Object.fromEntries(names.slice(0, mustHaves).map((name) => [name, 'x']));
+  return { ...p, identity: { ...p.identity, mustHave }, leftOpen: names.slice(0, leftOpen) };
+};
+const sheetOf = (id: string) => {
+  const sheet = store.open().sheet(id);
+  if (!sheet.ok) throw new Error(sheet.message);
+  return sheet.value;
+};
+
 describe('importing a review file', () => {
   it('keeps the file as it is, and gives an unlabelled one back byte for byte', () => {
     const file = reviewFile();
@@ -84,7 +98,7 @@ describe('importing a review file', () => {
       importedAt: new Date(T0).toISOString(),
       reviewedAt: null,
       progress: {
-        relations: { answered: 0, total: 2 },
+        relations: { answered: 0, total: 2, changed: 0 },
         bestOffers: { answered: 0, total: 1 },
         prices: { answered: 0, shown: 0 },
         headlines: { answered: 0, shown: 0 },
@@ -183,6 +197,8 @@ describe('importing a review file', () => {
         'o twice',
       ],
       ['a pair twice', reviewFile([pair('p1', []), pair('p1', [])]), 'p1 twice'],
+      ['too many must-haves', reviewFile([attributes(101, 1)]), 'identity.mustHave'],
+      ['too many left open', reviewFile([attributes(1, 101)]), 'leftOpen'],
       [
         'a title too long',
         reviewFile([pair('p1', [{ ...listing('l1'), title: 'x'.repeat(4_001) }])]),
@@ -336,6 +352,91 @@ describe('an answer', () => {
     expect(lines(id)).toHaveLength(1);
   });
 
+  it('is checked before it is written, whoever calls', () => {
+    const id = imported();
+    for (const bad of [
+      save('relation', 'p1-l1', 'perhaps'),
+      save('relation', 'p1-l1', undefined),
+      save('best', 'p1', { found: true }),
+      save('pair_note', 'p1', 'x'.repeat(4_001)),
+      { ...save('relation', 'p1-l1', 'exact'), more: 1 },
+      save('shown', 'p1-l1', 'yes'),
+    ]) {
+      expect([bad, code(store.open().save(id, bad))]).toEqual([bad, 'invalid']);
+    }
+    expect(lines(id)).toEqual([]);
+    expect(sheetOf(id).progress.relations.answered).toBe(0);
+  });
+
+  it('is counted in what its save answers, and its time is the review time, an undo too', () => {
+    const id = imported();
+    const saved = (...answer: Parameters<typeof put>) => {
+      const result = put(...answer);
+      if (!result.ok) throw new Error(result.message);
+      return [result.value.progress.relations.answered, result.value.reviewedAt];
+    };
+    const at = (tick: number) => new Date(T0 + 1_000 * tick).toISOString();
+    expect(saved(id, 'relation', 'p1-l1', 'exact')).toEqual([1, at(1)]);
+    expect(saved(id, 'relation', 'p1-l2', 'exact')).toEqual([2, at(2)]);
+    expect(saved(id, 'relation', 'p1-l2', null, 'exact')).toEqual([1, at(3)]);
+    expect(sheetOf(id).reviewedAt).toBe(at(3));
+    expect(exported(id).review.reviewedAt).toBe(at(3));
+  });
+
+  it('that changes a relation given before is counted, by listing', () => {
+    // A listing the file came labelled with was answered before too.
+    const id = imported(
+      labelled((f) => {
+        for (const l of f.products[1]?.listings ?? []) l.label.relation = 'exact';
+      }),
+    );
+    const changed = () => {
+      const { relations } = sheetOf(id).progress;
+      expect(store.open().list().entries[0]?.progress.relations).toEqual(relations);
+      return relations.changed;
+    };
+    const steps: [unit: string, value: string | null, was: string | null, changed: number][] = [
+      ['p1-l1', 'variant', null, 0],
+      // Cleared, and the same again: nothing else was said.
+      ['p1-l1', null, 'variant', 0],
+      ['p1-l1', 'variant', null, 0],
+      ['p1-l1', 'exact', 'variant', 1],
+      // One listing, however often, and also when the first answer comes back.
+      ['p1-l1', 'bundle', 'exact', 1],
+      ['p1-l1', 'variant', 'bundle', 1],
+      // By way of a blank.
+      ['p1-l2', 'variant', null, 1],
+      ['p1-l2', null, 'variant', 1],
+      ['p1-l2', 'exact', null, 2],
+      ['p2-l1', 'other_model', 'exact', 3],
+    ];
+    expect(changed()).toBe(0);
+    for (const [unit, value, was, count] of steps) {
+      const result = put(id, 'relation', unit, value, was);
+      expect(result.ok && result.value.progress.relations.changed).toBe(count);
+      expect([unit, value, changed()]).toEqual([unit, value, count]);
+    }
+    // Other answers are not relations.
+    put(id, 'pair_note', 'p1', 'one');
+    put(id, 'pair_note', 'p1', 'two', 'one');
+    expect(changed()).toBe(3);
+  });
+
+  it('about a price is given beside when it was read, and in its own currency', () => {
+    const usd = { ...offer('x').price, currency: 'USD' };
+    const p = pair('p1', [listing('l1', [{ ...offer('o1'), observedAt: null }, offer('o2')])]);
+    const headline = { ...p.headline, price: usd } as typeof p.headline;
+    const id = imported(reviewFile([{ ...p, headline }]));
+    put(id, 'relation', 'l1', 'exact');
+    put(id, 'best', 'p1', { found: false });
+    const [shown] = sheetOf(id).pairs;
+    expect(shown?.listings[0]?.prices?.map((o) => [o.id, o.observedAt])).toEqual([
+      ['o1', null],
+      ['o2', '2026-12-01T10:00:05.000Z'],
+    ]);
+    expect(shown?.headline).toMatchObject({ price: { amountMinor: 10_000, currency: 'USD' } });
+  });
+
   it('is taken again without a line, as after a reply that was lost', () => {
     const id = imported();
     put(id, 'best', 'p1', best());
@@ -476,7 +577,7 @@ describe('the log', () => {
     imported(reviewFile([pair('p1')], 'other'));
   });
 
-  it('is damaged by anything else, and then nothing is shown, stored or deleted', () => {
+  it('is damaged by anything else, and then nothing is shown or stored', () => {
     const id = imported();
     put(id, 'relation', 'p1-l1', 'exact');
     const [line = ''] = lines(id);
@@ -499,7 +600,6 @@ describe('the log', () => {
         'damaged',
       ]);
       expect(code(put(id, 'relation', 'p1-l2', 'exact'))).toBe('damaged');
-      expect(code(open.remove(id))).toBe('damaged');
       expect(code(open.import('l1', reviewFile()))).toBe('damaged');
       expect(open.list()).toEqual({ entries: [], damaged: [id] });
       expect(readFileSync(store.log(id), 'utf8')).toBe(text);
@@ -539,5 +639,41 @@ describe('deleting a file', () => {
     expect(code(store.open().remove(id))).toBe('ok');
     expect(readdirSync(join(store.dataDir, 'review'))).toEqual([]);
     expect(code(store.open().sheet(id))).toBe('not_found');
+  });
+
+  it('sets a damaged one aside with all it holds, and frees its place', () => {
+    const root = join(store.dataDir, 'review');
+    for (let i = 1; i < MAX_REVIEW_FILES; i++) imported(reviewFile([], `n${i}`));
+    const id = imported();
+    put(id, 'relation', 'p1-l1', 'exact');
+    appendFileSync(store.log(id), 'x\n');
+    const held = ['file.json', 'labels.jsonl'].map((name) =>
+      readFileSync(join(store.dirOf(id), name), 'utf8'),
+    );
+    const refused = store.open().sheet(id);
+    expect(refused.ok ? '' : refused.message).toContain(`review/${id}`);
+    expect(code(store.open().import('l1', reviewFile([], 'more')))).toBe('full');
+
+    const removed = store.open().remove(id);
+    const setAside = removed.ok ? removed.value.setAside : null;
+    expect(setAside).toMatch(new RegExp(`^review/\\.damaged-${id}-[0-9TZ.-]+$`));
+    const kept = ['file.json', 'labels.jsonl'].map((name) =>
+      readFileSync(join(store.dataDir, setAside ?? '', name), 'utf8'),
+    );
+    expect(kept).toEqual(held);
+    expect(store.open().list()).toMatchObject({ damaged: [] });
+    // The same file can come in again, beside the one set aside, and be damaged again.
+    expect(imported()).toBe(id);
+    appendFileSync(store.log(id), 'x\n');
+    expect(code(store.open().remove(id))).toBe('ok');
+    expect(readdirSync(root).filter((name) => name.startsWith('.damaged-'))).toHaveLength(2);
+    expect(code(store.open().import('l1', reviewFile([], 'more')))).toBe('ok');
+  });
+
+  it('is of the file its folder is named for: another one in there is damaged', () => {
+    const [id, other] = [imported(), imported(reviewFile([pair('p1')], 'other'))];
+    cpSync(join(store.dirOf(other), 'file.json'), join(store.dirOf(id), 'file.json'));
+    expect(store.open().list()).toMatchObject({ entries: [{ id: other }], damaged: [id] });
+    expect(code(store.open().export(id))).toBe('damaged');
   });
 });

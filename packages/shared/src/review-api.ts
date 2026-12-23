@@ -1,11 +1,14 @@
 // The in-app review queue (S§5.16): a person labels the hand-review file an eval run wrote
 // (evals/search/lib/review.ts) and takes the same file back with its labels filled in.
 //
-// The sheet is blind. It never says which listings the engine called exact, and what would give that
-// away is held back until it no longer can: a listing's prices until its relation is answered (a
-// listing without a price question is only in the file because it was called exact), and a pair's
-// headline, whether there is one included, until every relation of the pair and its best offer are
+// The sheet is blind to an answer not given yet: it never says which listings the engine called
+// exact, and holds back what would give that away. A listing's prices come once its relation is
+// answered (a listing without a price question is only in the file because it was called exact), and
+// a pair's headline, or that it has none, once every relation of the pair and its best offer are
 // answered. The progress counts only what is shown.
+//
+// What is then shown does tell, and an answer can still be changed after it. So the relations that
+// were changed are counted (`changed` below), for whoever reads the labels.
 //
 // A title, a store and an address are text a store wrote, to be shown as text.
 import { z } from 'zod';
@@ -90,7 +93,15 @@ const Count = z.int().nonnegative();
  * many are still to come is not said, because it would tell which listings have none.
  */
 export const ReviewProgress = z.strictObject({
-  relations: z.strictObject({ answered: Count, total: Count }),
+  relations: z.strictObject({
+    answered: Count,
+    total: Count,
+    /**
+     * The listings that were given another relation after their first, whatever they have now. Counted
+     * from this file's log here: what was changed before a labelled file was imported is not known.
+     */
+    changed: Count,
+  }),
   bestOffers: z.strictObject({ answered: Count, total: Count }),
   prices: z.strictObject({ answered: Count, shown: Count }),
   headlines: z.strictObject({ answered: Count, shown: Count }),
@@ -196,7 +207,8 @@ export type ReviewSaved = z.infer<typeof ReviewSaved>;
 //                                    not what is stored
 //   GET    /review/files/:id/export  the imported file with its labels, as a download. Not blind: it
 //                                    holds all the import held, at any time
-//   DELETE /review/files/:id         204; 409 when it holds answers
+//   DELETE /review/files/:id         204; 409 when it holds answers; 200 with ReviewSetAside when its
+//                                    stored files cannot be read
 //
 // A refusal is a ReviewApiError. The guard and the body limits answer before these, with an ApiError.
 
@@ -215,10 +227,20 @@ export const ReviewFileList = z.strictObject({
 });
 export type ReviewFileList = z.infer<typeof ReviewFileList>;
 
+/**
+ * A damaged file is not deleted, since it may hold answers: it is moved to this folder of the data
+ * directory, out of the list, and the same file can be imported again.
+ */
+export const ReviewSetAside = z.strictObject({ setAside: z.string() });
+export type ReviewSetAside = z.infer<typeof ReviewSetAside>;
+
 export const ReviewApiError = z.strictObject({
   error: z.strictObject({
-    /** `not_saved`: the server failed to write; nothing is taken as saved. */
-    code: z.enum(['invalid', 'not_found', 'conflict', 'full', 'damaged', 'not_saved']),
+    /**
+     * `not_saved`: the server failed at an import or a save, and nothing is taken as saved.
+     * `failed`: it failed at anything else.
+     */
+    code: z.enum(['invalid', 'not_found', 'conflict', 'full', 'damaged', 'not_saved', 'failed']),
     /** A sentence to show. */
     message: z.string(),
   }),
