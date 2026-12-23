@@ -1,8 +1,8 @@
-// The words the review of PR 123 found missing (P2-J3a's fix round), since the judge no longer guards
-// them. Only `newopenbox` was read on a real listing. For each other word a new product's title was
-// looked for that holds it (`placed-new-`, all written for this list), and the word counts only where
-// none was found: directly after a storage size, in a title that sells no storage itself. The price
-// is the offers that say it elsewhere (`placed-miss-`), which can headline a search for new.
+// The words the review of PR 123 found missing (P2-J3a's fix rounds), since the judge no longer guards
+// them. Only `newopenbox` was read on a real listing, and it alone is a word of the list. For every
+// other one a new product's title was found that holds it (`placed-new-`, all written for this list):
+// the bar for whoever adds one later. The price is the offers that say it and are not new
+// (`placed-miss-`), which can headline a search for new until real titles show how shops write them.
 import type { TitleConditionCase } from '../contract.ts';
 
 const hits: readonly TitleConditionCase[] = [
@@ -16,33 +16,6 @@ const hits: readonly TitleConditionCase[] = [
     id: 'placed-certified-pre-owned',
     title: 'Rolex Datejust 36 Certified Pre-Owned',
     expected: 'used',
-  },
-  { id: 'placed-size-grade-a', title: 'Galaxy S21 128GB Grade A', expected: 'used' },
-  { id: 'placed-size-grade-b-dash', title: 'iPhone 12 64GB - Grade B, Black', expected: 'used' },
-  { id: 'placed-size-grade-c-bracket', title: 'iPhone 12 64 GB (Grade C)', expected: 'used' },
-  { id: 'placed-size-excellent', title: 'Galaxy S21 128GB (Excellent)', expected: 'used' },
-  { id: 'placed-size-as-is', title: 'iPhone 11 64GB (As-Is)', expected: 'for_parts' },
-  { id: 'placed-size-occasion', title: 'iPhone 12 128 Go Occasion', expected: 'used' },
-  { id: 'placed-size-usata', title: 'Console PS4 500GB Usata', expected: 'used' },
-  { id: 'placed-size-neuwertig', title: 'iPhone 12 64GB neuwertig', expected: 'used' },
-  { id: 'placed-size-rfb', title: 'HP EliteBook 840 G5 256GB RFB', expected: 'refurbished' },
-  { id: 'placed-size-aufbereitet', title: 'iPhone 12 64GB, aufbereitet', expected: 'refurbished' },
-  {
-    id: 'placed-size-ricondizionato',
-    title: 'iPhone 12 64GB Ricondizionato',
-    expected: 'refurbished',
-  },
-  {
-    id: 'placed-size-reacondicionado',
-    title: 'iPhone 12 128GB Reacondicionado',
-    expected: 'refurbished',
-  },
-  { id: 'placed-size-customer-return', title: 'iPad 9 64GB Customer Return', expected: 'open_box' },
-  { id: 'placed-size-kundenretoure', title: 'iPad 9 64GB Kundenretoure', expected: 'open_box' },
-  {
-    id: 'placed-class-over-grade',
-    title: 'Refurbished iPhone 12 64GB (Good)',
-    expected: 'refurbished',
   },
 ];
 
@@ -91,21 +64,21 @@ const misses: readonly TitleConditionCase[] = [
     'placed-miss-grade-bare',
     'ThinkPad T480 - Grade A',
     'refurbished',
-    'as on a new syrup: no size',
+    'left out: also said of a new syrup',
   ),
   missed(
     'placed-miss-grade-ram',
     'Galaxy S21 8GB RAM 128GB Grade A',
     'refurbished',
-    'a word of memory',
+    'left out, as a grade is anywhere',
   ),
   missed(
     'placed-miss-colour',
     'Galaxy S21 128GB Gray (Excellent)',
     'used',
-    'a colour after the size',
+    'left out: also on a new sticker',
   ),
-  missed('placed-miss-cpo-size', 'iPhone 13 128GB CPO', 'used', 'CPO is left out as a title word'),
+  missed('placed-miss-cpo-size', 'iPhone 13 128GB CPO', 'used', 'left out: also a garment'),
   missed('placed-miss-fair', 'Galaxy S21 128GB (Fair)', 'used', 'left out: also a shade'),
   missed(
     'placed-miss-restored',

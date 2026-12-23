@@ -2,11 +2,7 @@
 // store would write are the corpus area evals/corpus/areas/title-condition.
 import { describe, expect, it } from 'vitest';
 import { statedConditionOf, TITLE_CONDITIONS, titleConditionOf } from '../../src/index.ts';
-import {
-  TITLE_CONDITION_AFTER_SIZE,
-  TITLE_CONDITION_PHRASES,
-  TITLE_GRADES,
-} from '../../src/matching/vocabulary.ts';
+import { TITLE_CONDITION_PHRASES } from '../../src/matching/vocabulary.ts';
 
 const NAME = 'Acme X100';
 const read = (title: string) => titleConditionOf(title);
@@ -237,71 +233,7 @@ describe('titleConditionOf: several classes (T6)', () => {
   });
 });
 
-describe('titleConditionOf: words that count directly after a storage size', () => {
-  const WORDS: [string, string][] = [
-    ...Object.entries(TITLE_CONDITION_AFTER_SIZE).flatMap(([c, ws]) =>
-      ws.map((w): [string, string] => [w, c]),
-    ),
-    ...TITLE_GRADES.written.map((w): [string, string] => [w, 'used']),
-  ];
-
-  it.each(WORDS)('%s is %s there, with nothing of the name after it', (w, c) => {
-    for (const title of [
-      ...[`${NAME} 64GB ${w}`, `${NAME} 1 TB ${w.toUpperCase()}`, `${NAME} 128 Go ${w}, Black`],
-      ...[`${NAME} 64GB (${w})`, `${NAME} 64GB [${w}] Black`, `${NAME} 64GB - ${w} - Black`],
-      ...[`${NAME} 64GB, ${w}`, `${NAME} 64GB | ${w} | Black`, `${NAME} 64GB – ${w}.`],
-    ]) {
-      expect(read(title), title).toBe(c);
-    }
-  });
-
-  it.each(WORDS)('%s says nothing anywhere else', (w) => {
-    for (const title of [
-      ...[w, `${NAME} ${w}`, `${NAME} - ${w}`, `${NAME} (${w})`, `${w} ${NAME} 64GB`],
-      ...[
-        `${NAME} 64GB ${w} syrup`,
-        `${NAME} 64GB Black ${w}`,
-        `${NAME} 64GB not ${w}`,
-        `${NAME} 64GB${w}`,
-      ],
-      // Not a phone's storage: megabytes, one digit of them, the pun on "to go".
-      ...[`${NAME} 64MB ${w}`, `${NAME} 8GB ${w}`, `Coffee 2 Go ${w}`],
-    ]) {
-      expect(read(title), title).toBeNull();
-    }
-  });
-
-  it('a bare grade counts there as all that a bracket holds', () => {
-    for (const w of TITLE_GRADES.bracketed) {
-      for (const title of [`${NAME} 64GB (${w})`, `${NAME} 1TB [${w.toUpperCase()}] Black`]) {
-        expect(read(title), title).toBe('used');
-      }
-      for (const title of [
-        ...[`${NAME} (${w})`, `${NAME} 64GB ${w}`, `${NAME} 64GB - ${w}`],
-        ...[`${NAME} 64GB (${w} sound)`, `${NAME} 64GB (feel ${w})`, `${NAME} 64GB (${w}`],
-      ]) {
-        expect(read(title), title).toBeNull();
-      }
-    }
-  });
-
-  it('nothing counts there in a title that sells storage or memory', () => {
-    for (const s of ['USB Stick', 'microSD', 'Memory Card', 'NVMe SSD', 'DDR4', 'Clé USB']) {
-      for (const title of [`Acme ${s} 64GB Grade A`, `Acme 64GB (Excellent) ${s}`]) {
-        expect(read(title), title).toBeNull();
-      }
-      // A word that counts anywhere still does.
-      expect(read(`Acme ${s} 64GB Refurbished`), s).toBe('refurbished');
-    }
-    // As whole words: a name that only holds one sells no storage.
-    expect(read('Acme Wildcard Ramp 64GB Grade A')).toBe('used');
-  });
-
-  it('a grade gives way to a word that says what the listing is', () => {
-    expect(read('Refurbished Acme X100 64GB (Good)')).toBe('refurbished');
-    expect(read('Acme X100 64GB Grade A - Open Box')).toBe('open_box');
-  });
-
+describe('titleConditionOf: a word left out', () => {
   it('CPO is no word, and written out it is read by "pre-owned"', () => {
     for (const title of ['Acme X100 CPO', 'Acme X100 64GB CPO', 'Heavyweight Wool CPO']) {
       expect(read(title), title).toBeNull();
@@ -422,14 +354,7 @@ describe('titleConditionOf: cost', () => {
       'spares or ',
       'İ',
       '(',
-      '( good ',
-      '64gb ',
       ' - ',
-      'grade a',
-      '- grade a ',
-      '64gb grade a x ',
-      '64gb (good ',
-      '64gb - ',
     ]) {
       const title = `${fill(s)}; refurbished`;
       const t0 = Date.now();

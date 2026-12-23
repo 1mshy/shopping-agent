@@ -276,14 +276,14 @@ const disagreements: readonly TitleConditionCase[] = [
   {
     id: 'miss-grade-a',
     title: 'iPhone 12 64GB Grade A',
-    expected: 'used',
-    shopper: { answer: 'refurbished', why: 'read after a size since P2-J3a, and as not new only' },
+    expected: null,
+    shopper: { answer: 'refurbished', why: 'left out on purpose' },
   },
   {
     id: 'miss-grade-b',
     title: 'iPhone 12 64GB Grade B',
-    expected: 'used',
-    shopper: { answer: 'refurbished', why: 'read after a size since P2-J3a, and as not new only' },
+    expected: null,
+    shopper: { answer: 'refurbished', why: 'left out on purpose' },
   },
   {
     id: 'miss-cpo',

@@ -4,11 +4,8 @@
 import {
   CONDITION_OPTION_NAMES,
   NEW_CONDITION,
-  STORAGE_PRODUCT_WORDS,
-  TITLE_CONDITION_AFTER_SIZE,
   TITLE_CONDITION_PHRASES,
   TITLE_ENDINGS,
-  TITLE_GRADES,
   TITLE_INFLECTED,
   TITLE_NEGATIONS,
   TITLE_USED_AS_VERB,
@@ -19,23 +16,16 @@ export const TITLE_CONDITIONS = ['for_parts', 'used', 'refurbished', 'open_box']
 /** Not a `Condition`: `used` has no grade, since a title states none that can be relied on. */
 export type TitleCondition = (typeof TITLE_CONDITIONS)[number];
 
-/** What a word says: a class, or for a grade only that the listing is not new. */
+/** What a text says: a class, or for a grade in an option only that the listing is not new. */
 type Said = TitleCondition | 'graded';
 
-/** Every written form of every phrase that counts wherever it stands, its words one space apart. */
+/** Every written form of every phrase, its words one space apart, and its class. */
 const PHRASES = TITLE_CONDITIONS.flatMap((c) =>
   TITLE_CONDITION_PHRASES[c].flatMap((p) =>
     ['', ...(TITLE_INFLECTED.has(p) ? TITLE_ENDINGS : [])].map((e) => [p + e, c] as const),
   ),
 );
-/** Those that count directly after a storage size alone. */
-const SIZED: readonly (readonly [string, Said])[] = [
-  ...TITLE_CONDITIONS.flatMap((c) => TITLE_CONDITION_AFTER_SIZE[c].map((p) => [p, c] as const)),
-  ...TITLE_GRADES.written.map((p) => [p, 'graded'] as const),
-];
-const BRACKETED = TITLE_GRADES.bracketed.map((p) => [p, 'graded'] as const);
-
-const SAYS: ReadonlyMap<string, Said> = new Map([...PHRASES, ...SIZED, ...BRACKETED]);
+const SAYS: ReadonlyMap<string, Said> = new Map(PHRASES);
 
 /** A character of a word: a combining mark belongs to the letter before it. */
 const WORD = '[\\p{L}\\p{N}\\p{M}]';
@@ -45,11 +35,6 @@ const GAP = '[ \u2013-]';
 const JOIN = '[ -]';
 /** What ends a piece of a text: a stop, a bracket, a dash. */
 const STOP = '[|:;\u00b7\u2022()\\[\\]\u3010\u3011\u2013]';
-/** A phone's size of storage, then at most a sign or a bracket: "64GB ", "1 TB - ", "128 Go (". */
-const SIZE = '(?:\\d{2} ?(?:gb|go)|\\d ?tb)[ ,|:;\u00b7\u2022\u2013-]{0,3}';
-const OPENS = '[(\\[\u3010] ?';
-/** Nothing of the name follows. */
-const ENDS = `(?= ?(?:$|${STOP}|[,/.!])| - )`;
 const oneOf = (phrases: readonly (readonly [string, Said])[]) =>
   `(?:${phrases.map(([p]) => p.replaceAll(' ', GAP)).join('|')})`;
 /**
@@ -65,13 +50,6 @@ const PHRASE_RE = new RegExp(
     `(${oneOf(PHRASES)})(?!${WORD})`,
   'gu',
 );
-/** The words that count after a size, read only in a title that sells no storage itself. */
-const SIZED_RE = new RegExp(
-  `${SIZE}(?:(?:${OPENS})?(?<!${WORD})(${oneOf(SIZED)})(?!${WORD})${ENDS}` +
-    `|${OPENS}(${oneOf(BRACKETED)}) ?[)\\]\u3011])`,
-  'gu',
-);
-const STORAGE_RE = new RegExp(`(?<!${WORD})(?:${STORAGE_PRODUCT_WORDS.join('|')})(?!${WORD})`, 'u');
 
 /**
  * A title as the phrases are written: `unseen` for each character that shows nothing (a soft hyphen,
@@ -98,16 +76,11 @@ function folded(title: string, unseen: '' | ' '): string {
 function saidIn(text: string): Set<Said> {
   const said = new Set<Said>();
   // One text, read once, when it holds no character that shows nothing.
-  const add = (written: string) => {
-    const says = SAYS.get(written.replace(/[\u2013-]/g, ' '));
-    if (says !== undefined) said.add(says);
-  };
   for (const reading of new Set([folded(text, ''), folded(text, ' ')])) {
     for (const [, unmade, written = ''] of reading.matchAll(PHRASE_RE)) {
-      if (unmade === undefined) add(written);
+      const says = SAYS.get(written.replace(/[\u2013-]/g, ' '));
+      if (unmade === undefined && says !== undefined) said.add(says);
     }
-    if (STORAGE_RE.test(reading)) continue;
-    for (const [, word, grade] of reading.matchAll(SIZED_RE)) add(word ?? grade ?? '');
   }
   return said;
 }
@@ -119,7 +92,7 @@ function classOf(said: ReadonlySet<Said>): TitleCondition | null {
 
 /**
  * The class of condition word in `title`, or null. `new` is never read, nor a word a negation
- * denies. Where most words stand does not matter, so one that describes another thing counts as
+ * denies. Where a word stands does not matter, so one that describes another thing counts as
  * well ("Battery for refurbished MacBook"): the error keeps a row out of the headline, the safe
  * side. For the same reason a character that shows nothing is read both as nothing
  * ("Refur\u00adbished") and as a space ("XM5\u200bRefurbished"), and a word in either reading
