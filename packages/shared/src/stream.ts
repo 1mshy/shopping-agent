@@ -31,9 +31,10 @@ const BasisPoints = z.int().min(0).max(10_000);
 /**
  * Why a search of a pasted link, with nothing typed, asked no other store (P2-F7-f1), set by code
  * from how the page's read ended. `page_title_not_plain`: its title may not be sent as a search;
- * `page_has_no_title`: it gave a listing without one; `page_gave_no_price`: it was read, the shop's
- * own product data included, and gave no usable price (nothing is said of a title: such a read
- * does not carry one); `page_not_read`: any other end.
+ * `page_has_no_title`: it gave a listing without one; `page_gave_no_price`: the page was read, or an
+ * answer of the shop held the product (its own product data, whatever came of a later request:
+ * P2-F7-f2), and no usable price came of it (nothing is said of a title: such a read does not carry
+ * one); `page_not_read`: any other end.
  */
 export const ONLY_PASTED_REASONS = [
   'page_title_not_plain',

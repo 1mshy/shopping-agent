@@ -9,12 +9,18 @@
 // (`normaliseQuery`, which makes an invisible character a space), so nothing can look joined here
 // and reach an engine apart.
 //
+// A run of dots ends one name and starts another (P2-F7-f2), so a host is found wherever it stands
+// beside one ("Widget...evil.example"). A sign that shows two dots is read both as that run and as one
+// dot, which is how an engine could take it.
+//
 // Let through: the operators that are no word and colon, `-word` and quotes, which can narrow a
 // search but name no host.
 //
 // Accepted false refusals: a name with a colon inside it ("re:Zero figure") reads as an operator, and
 // a dotted name ("St.Ives", "will.i.am", "Vol.II", "node.js", "Amazon.com gift card") as a host until
-// the person has written it. The model is told to ask, or to leave the word out.
+// the person has written it, as do two words with a two-dot sign between them ("total‥recall"), which
+// some Japanese titles use for an ellipsis. The model is told to ask, or to leave the word out.
+import { domainToASCII } from 'node:url';
 import { normaliseQuery } from '@agentic-dasher/sources';
 
 /** Every maximal run of name characters and dots: linear, however long the text is. */
@@ -27,7 +33,18 @@ const DOTTED = /[\p{L}\p{M}\p{N}_.-]+/gu;
 const folded = (text: string) =>
   text.normalize('NFKC').toLowerCase().normalize('NFKC').replaceAll('。', '.');
 
+/** The signs that show two dots (NFKC makes each of them two full stops). */
+const TWO_DOTS = /[\u2025\ufe30]/gu;
+
+/** The longest host name there is; anything longer is compared as written. */
+const MAX_HOST = 253;
+
+/** One form of a host name: punycode, without a leading `www.`. */
+const hostForm = (name: string) =>
+  ((name.length <= MAX_HOST && domainToASCII(name)) || name).replace(/^www\./, '');
+
 interface Dotted {
+  /** In one form (`hostForm`), without a trailing dot. */
   readonly name: string;
   /** Joined to a path: always refused. */
   readonly path: boolean;
@@ -36,21 +53,34 @@ interface Dotted {
 /** The addresses in a folded text: host names, and IPv4 addresses that a path follows. */
 function addressesOf(text: string): Dotted[] {
   return [...text.matchAll(DOTTED)].flatMap((m) => {
-    const name = m[0].replace(/^[.-]+|[.-]+$/g, '');
-    const labels = name.split('.');
-    if (labels.length < 2 || labels.includes('')) return [];
     const end = m.index + m[0].length;
-    const path = /^(?::[0-9]{1,5})?\//.test(text.slice(end, end + 7));
-    const last = labels.at(-1) ?? '';
-    // A last label of two or more letters, or a punycode one.
-    if (/^[\p{L}\p{M}]{2,}$/u.test(last) || last.startsWith('xn--')) return [{ name, path }];
-    const ipv4 = labels.length === 4 && labels.every((l) => /^[0-9]{1,3}$/.test(l) && +l <= 255);
-    return ipv4 && path ? [{ name, path }] : [];
+    const joined = /^(?::[0-9]{1,5})?\//.test(text.slice(end, end + 7));
+    const names = m[0]
+      .split(/\.{2,}/)
+      .map((part) => part.replace(/^[.-]+|[._-]+$/g, ''))
+      .filter((name) => name !== '');
+    return names.flatMap((name, i) => {
+      const labels = name.split('.');
+      if (labels.length < 2) return [];
+      const path = joined && i === names.length - 1;
+      const last = labels.at(-1) ?? '';
+      // A last label of two or more letters, or a punycode one.
+      if (/^[\p{L}\p{M}]{2,}$/u.test(last) || last.startsWith('xn--')) {
+        return [{ name: hostForm(name), path }];
+      }
+      const ipv4 = labels.length === 4 && labels.every((l) => /^[0-9]{1,3}$/.test(l) && +l <= 255);
+      return ipv4 && path ? [{ name, path }] : [];
+    });
   });
 }
 
 /** Whether the query is a product's words; `messages` holds only what the person wrote. */
 export function isPlainQuery(query: string, messages: readonly string[]): boolean {
+  const oneDot = query.replace(TWO_DOTS, '.');
+  return isPlain(query, messages) && (oneDot === query || isPlain(oneDot, messages));
+}
+
+function isPlain(query: string, messages: readonly string[]): boolean {
   const sent = normaliseQuery(query);
   // Nothing in it that a search could send.
   if (sent === null) return false;

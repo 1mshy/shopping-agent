@@ -84,6 +84,73 @@ describe('isPlainQuery', () => {
     expect(isPlainQuery('shop.xn--p1ai', ['shop.xn--p1acf'])).toBe(false);
   });
 
+  // P2-F7-f2 L4: a run of dots ends one name and starts another, and what shows two dots in one
+  // sign may be read as one dot.
+  const HIDDEN = [
+    'Acme Widget...evil.example',
+    'Acme Widget\u2026evil.example',
+    'a..evil.example',
+    'evil.example..x',
+    'evil.example_',
+    'evil\u2025example',
+    'evil\ufe30example',
+    'evil.example\u2025x',
+  ];
+  it.each(HIDDEN)('L4: finds the host in %s, whatever dots stand around it', (query) => {
+    expect(isPlainQuery(query, ['a widget please'])).toBe(false);
+    expect(isPlainQuery(query, ['shop.example'])).toBe(false);
+  });
+
+  it('L4: and takes it when the person wrote that host', () => {
+    for (const query of HIDDEN) {
+      expect(isPlainQuery(query, ['is evil.example any good?']), query).toBe(true);
+    }
+    // A path belongs to the name it follows.
+    expect(isPlainQuery('evil.example../x', ['evil.example'])).toBe(false);
+    expect(isPlainQuery('widget..evil.example/x', ['evil.example'])).toBe(false);
+  });
+
+  it.each([
+    'Acme Widget 3000',
+    'Dr. Martens 1460',
+    'U.S. Polo Assn. shirt',
+    'v2.0 kit',
+    'St. John\u2019s wort 300 mg...',
+    "St. John's wort 300 mg\u2026",
+    '3.5 mm jack',
+    'big drive\u2026cheap',
+    'USB_C cable_',
+    'firmware 1.2.3...4',
+  ])('L4: still takes %s', (query) => {
+    expect(isPlainQuery(query, [])).toBe(true);
+  });
+
+  // P2-F7-f2 L5: one form of a host on both sides.
+  it.each([
+    ['b\u00fccher.example', 'xn--bcher-kva.example'],
+    ['B\u00dcCHER.example', 'xn--bcher-kva.example'],
+    ['xn--bcher-kva.example', 'b\u00fccher.example'],
+    ['www.shop.example', 'shop.example'],
+    ['shop.example', 'www.shop.example'],
+    ['shop.example', 'shop.example.'],
+    ['www.b\u00fccher.example', 'xn--bcher-kva.example.'],
+  ])('L5: %s is the host %s', (named, written) => {
+    expect(isPlainQuery(`Buch ${named}`, [written])).toBe(true);
+  });
+
+  it.each([
+    'evil.example',
+    'notshop.example',
+    'shop.example.evil.example',
+    'm.shop.example',
+    'www.www.shop.example',
+    'wwwshop.example',
+    'shop.example.com',
+    'sh\u00f6p.example',
+  ])('L5: %s is not the host shop.example', (named) => {
+    expect(isPlainQuery(`Acme Widget ${named}`, ['shop.example'])).toBe(false);
+  });
+
   it('refuses an address with a path even when the person wrote it', () => {
     expect(isPlainQuery('1.2.3.4/x', ['1.2.3.4/x'])).toBe(false);
   });

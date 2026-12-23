@@ -1,7 +1,8 @@
 // Shared by the search tests: a real temporary SQLite file, a fake clock and timers, and fakes for
 // every source the pipeline reaches (the fetcher, the web search, the Catalog's door, the
 // directory) and for the reader ladder. Nothing here reaches a network. The scripted reads make one
-// request through the context's `get`, so the run's guarded fetcher sees every read.
+// request through the context's `get`, so the run's guarded fetcher sees every read; a scripted wall
+// is what that request was answered, as the run calls a read walled only for an answer of its own.
 import { DEFAULT_PROFILE_ID, schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherRequest, FetcherResult } from '@agentic-dasher/fetch';
 import { TIMEOUT_CODE } from '@agentic-dasher/fetch';
@@ -65,6 +66,13 @@ export interface RequestSeen {
   readonly deadline: number;
 }
 
+const WALL = {
+  kind: 'wall',
+  rung: 'http',
+  vendor: 'cloudflare',
+  mode: 'challenge',
+} as const;
+
 export class World {
   readonly tmp = new TempDb();
   readonly clock = new FakeClock(T0);
@@ -118,8 +126,12 @@ export class World {
   readonly fetcher: Fetcher = {
     get: async (request: FetcherRequest): Promise<FetcherResult> => {
       this.record(request.url, request.signal, request.deadline);
+      const next = this.reads.get(request.url)?.[0];
       return {
-        outcome: { kind: 'ok', rung: request.rung },
+        outcome:
+          next !== undefined && 'fail' in next && next.fail === 'wall'
+            ? WALL
+            : { kind: 'ok', rung: request.rung },
         response: null,
         robots: null,
         closedUntil: null,
@@ -325,7 +337,7 @@ function resultOf(step: ReadStep, url: string): ListingReadResult {
   if ('fail' in step) {
     const fetch =
       step.fail === 'wall'
-        ? ({ kind: 'wall', rung: 'http', vendor: 'cloudflare', mode: 'challenge' } as const)
+        ? WALL
         : step.fail === 'network'
           ? ({ kind: 'network_error', rung: 'http', code: 'ECONNRESET' } as const)
           : step.fail === 'timeout'
