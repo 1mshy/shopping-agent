@@ -10,6 +10,7 @@ import type { ProposalOutcome, StoredProposal } from './store.ts';
 export const MAYBE_MADE = 'This may have been made. Check your watches.';
 
 const NOT_DONE = 'This could not be done. Nothing was changed.';
+const CANNOT_CONFIRM = 'This can no longer be confirmed.';
 
 /**
  * Every code `applyProposal` refuses with: the watch service's, and those of the chat's checks. A
@@ -47,6 +48,40 @@ export function refusedWords(code: string | null): string {
     : NOT_DONE;
 }
 
+/**
+ * What the card of a pending suggestion says while confirming it could only be refused, for the same
+ * codes: why, in the present, since nothing was tried yet.
+ */
+export const CANNOT_CONFIRM_WORDS: Readonly<Record<keyof typeof REFUSED_WORDS, string>> = {
+  watch_changed:
+    'This can no longer be confirmed: the watch, or what it follows, changed after this was suggested.',
+  archived: 'This can no longer be confirmed: the watch was deleted.',
+  not_found:
+    'This can no longer be confirmed: what it was about is not among your watches or searches.',
+  currency_mismatch:
+    'This can no longer be confirmed: the target price is not in the currency used there now.',
+  no_currency_yet:
+    'This can no longer be confirmed: it is not clear which currency the prices there are in.',
+  listing_not_watchable:
+    'This can no longer be confirmed: this exact listing cannot be watched from here. If you already watch its page, open that watch to choose what it follows.',
+  watch_lookup_pending:
+    'This cannot be confirmed yet: a watch on this is still being set up. Look again once that watch is ready.',
+  market_not_set:
+    'This cannot be confirmed yet: your country is not set. Set it in Settings first.',
+  target_not_positive: 'This cannot be confirmed: a target price must be greater than zero.',
+  drop_out_of_range: CANNOT_CONFIRM,
+  cooldown_too_short: CANNOT_CONFIRM,
+  not_one_link_or_name: CANNOT_CONFIRM,
+  not_an_http_link: CANNOT_CONFIRM,
+  invalid: CANNOT_CONFIRM,
+};
+
+export function cannotConfirmWords(code: string): string {
+  return Object.hasOwn(CANNOT_CONFIRM_WORDS, code)
+    ? CANNOT_CONFIRM_WORDS[code as keyof typeof CANNOT_CONFIRM_WORDS]
+    : CANNOT_CONFIRM;
+}
+
 type Done = Extract<ProposalOutcome, { watchId: number }>;
 
 function appliedWords(p: WatchProposal | null, done: Done | null) {
@@ -74,8 +109,15 @@ const STATE_WORDS = {
  */
 const inDoubt = (p: StoredProposal, held: boolean) => p.state === 'applying' && !held;
 
-/** What a stored proposal's state means to the person; `held`: this process is applying it. */
-export function saidOf(p: StoredProposal, held: boolean): Omit<ChatProposalAnswer, 'result'> {
+/**
+ * What a stored proposal's state means to the person; `held`: this process is applying it.
+ * `wouldRefuse`: for a pending one only, the code a confirmation would be refused with now.
+ */
+export function saidOf(
+  p: StoredProposal,
+  held: boolean,
+  wouldRefuse: string | null = null,
+): Omit<ChatProposalAnswer, 'result'> {
   const { id, state, outcome } = p;
   const applied = outcome !== null && 'watchId' in outcome ? outcome : null;
   const refusalCode = outcome !== null && 'refusalCode' in outcome ? outcome.refusalCode : null;
@@ -86,7 +128,9 @@ export function saidOf(p: StoredProposal, held: boolean): Omit<ChatProposalAnswe
         ? refusedWords(refusalCode)
         : inDoubt(p, held)
           ? MAYBE_MADE
-          : STATE_WORDS[state];
+          : wouldRefuse !== null
+            ? cannotConfirmWords(wouldRefuse)
+            : STATE_WORDS[state];
   return { id, message, applied, refusalCode };
 }
 

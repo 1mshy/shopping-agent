@@ -23,7 +23,13 @@ import {
   createChatStore,
   PROPOSAL_TTL_MS,
 } from '../../src/chat/store.ts';
-import { MAYBE_MADE, REFUSED_WORDS, refusedWords } from '../../src/chat/words.ts';
+import {
+  CANNOT_CONFIRM_WORDS,
+  cannotConfirmWords,
+  MAYBE_MADE,
+  REFUSED_WORDS,
+  refusedWords,
+} from '../../src/chat/words.ts';
 import { createChannelService, createNotifyRoutes } from '../../src/notify/index.ts';
 import { createSearchRoutes } from '../../src/search/routes.ts';
 import { createSecretBox } from '../../src/secrets/index.ts';
@@ -137,6 +143,26 @@ const watchTables = () =>
     chat.db.orm.select().from(schema.watchListing).all(),
     chat.db.orm.select().from(schema.listingCheck).all(),
   ]);
+/**
+ * What a pending card says of confirming, against what confirming then answers: the code it would be
+ * refused with, nothing to store, and a sentence that does not ask for a confirmation.
+ */
+async function refusedAsShown(id: number, code: string) {
+  const shown = await card(id);
+  expect(shown, code).toMatchObject({
+    state: 'pending',
+    wouldRefuse: code,
+    stale: code === 'watch_changed',
+    refusalCode: null,
+    message: cannotConfirmWords(code),
+    change: { wouldStore: null },
+  });
+  expect(shown.message).not.toMatch(/confirm this or/);
+  const before = watchTables();
+  expect(await confirm(id)).toMatchObject({ result: 'refused', refusalCode: code, applied: null });
+  expect(watchTables()).toBe(before);
+  return shown;
+}
 /** Counts what is asked of the watch service's writers from here on. */
 function writes() {
   const spies = (['create', 'update', 'runLookup'] as const).map((f) => vi.spyOn(chat.watches, f));
@@ -739,7 +765,13 @@ describe('the card (R7)', () => {
     setListing(listing, { title });
     twoVariants(listing);
     const [priced, plain] = [creating(listing, CAD(90_000)), creating(listing)];
-    const shown = { listingId: listing, host: 'shop.example.ca', title, currency: 'CAD' };
+    const shown = {
+      listingId: listing,
+      host: 'shop.example.ca',
+      title,
+      currency: 'CAD',
+      gone: false,
+    };
     expect(await card(priced)).toEqual({
       id: priced,
       state: 'pending',
@@ -750,6 +782,7 @@ describe('the card (R7)', () => {
       expiresAt: new Date(chat.world.clock.ms + PROPOSAL_TTL_MS).toISOString(),
       decidedAt: null,
       stale: false,
+      wouldRefuse: null,
       change: {
         kind: 'create_watch',
         wouldStore: {
@@ -836,17 +869,167 @@ describe('the card (R7)', () => {
     }
     // A read that failed is not such a refusal.
     const listed = creating(await chat.found({}, { url: urlOf('c') }));
-    const { list } = chat.watches;
-    for (const failing of [1, 2]) {
-      let calls = 0;
-      vi.spyOn(chat.watches, 'list').mockImplementation((...args) => {
-        calls += 1;
-        if (calls === failing) throw new Error('disk');
-        return list(...args);
+    const list = vi.spyOn(chat.watches, 'list');
+    await card(listed);
+    // Every watch is listed once a card.
+    expect(list).toHaveBeenCalledOnce();
+    list.mockImplementation(() => {
+      throw new Error('disk');
+    });
+    expect((await app.request(`/chat/proposals/${listed}`)).status).toBe(500);
+    list.mockRestore();
+    vi.spyOn(chat.watches, 'market').mockImplementation(() => {
+      throw new Error('disk');
+    });
+    expect((await app.request(`/chat/proposals/${listed}`)).status).toBe(500);
+  });
+
+  it('of a create shows the code confirming would give: another currency, none, no market', async () => {
+    const listing = await chat.found();
+    const [usd, unknown, unset, plain] = [
+      creating(listing, CAD(80_000)),
+      creating(listing, CAD(80_000)),
+      creating(listing, CAD(80_000)),
+      creating(listing),
+    ];
+    setListing(listing, { currency: 'USD' });
+    expect((await refusedAsShown(usd, 'currency_mismatch')).change).toMatchObject({
+      targetPrice: CAD(80_000),
+      listing: { currency: 'USD' },
+    });
+    setListing(listing, { currency: 'unknown' });
+    await refusedAsShown(unknown, 'no_currency_yet');
+    // With no target there is no currency to agree on.
+    expect(await card(plain)).toMatchObject({
+      wouldRefuse: null,
+      change: { wouldStore: { targetPrice: null } },
+    });
+    setListing(listing, { currency: 'CAD' });
+    chat.market = null;
+    await refusedAsShown(unset, 'market_not_set');
+    await refusedAsShown(plain, 'market_not_set');
+  });
+
+  it('of a create at an address already watched needs no market, as confirming needs none', async () => {
+    const listing = await chat.found();
+    const [same, zero, usd] = [
+      creating(listing, CAD(80_000)),
+      creating(listing, CAD(0)),
+      creating(listing, CAD(1)),
+    ];
+    const { id: watch } = await watched();
+    chat.market = null;
+    expect(await card(same)).toMatchObject({
+      wouldRefuse: null,
+      change: { watchThere: { watchId: watch }, wouldStore: { dropBasisPoints: 500 } },
+    });
+    expect((await confirm(same)).applied).toMatchObject({ watchId: watch, created: false });
+    // The amount and its currency are checked before the watch there is answered.
+    await refusedAsShown(zero, 'target_not_positive');
+    setListing(listing, { currency: 'USD' });
+    await refusedAsShown(usd, 'currency_mismatch');
+  });
+
+  it('of an update shows the code confirming would give, and still what was suggested', async () => {
+    const { id: watch, listing } = await watched();
+    const set = { change: 'set', price: CAD(80_000) } as const;
+    const [usd, unknown, changed, gone, resume] = [
+      await targeting(watch),
+      await targeting(watch),
+      await targeting(watch),
+      await targeting(watch),
+      await updating(watch, { status: 'pause', target_price: 'clear' }),
+    ];
+    setListing(listing, { currency: 'USD' });
+    await refusedAsShown(usd, 'currency_mismatch');
+    setListing(listing, { currency: 'unknown' });
+    await refusedAsShown(unknown, 'no_currency_yet');
+    setListing(listing, { currency: 'CAD' });
+    chat.watches.update(A, watch, { restock: true });
+    expect((await refusedAsShown(changed, 'watch_changed')).change).toMatchObject({
+      suggested: { paused: null, targetPrice: set },
+    });
+    chat.watches.archive(A, watch);
+    expect((await refusedAsShown(gone, 'archived')).change).toMatchObject({
+      suggested: { paused: null, targetPrice: set },
+      now: { status: 'archived' },
+    });
+    expect((await refusedAsShown(resume, 'archived')).change).toMatchObject({
+      suggested: { paused: true, targetPrice: { change: 'clear' } },
+    });
+    const never = proposals().add({
+      kind: 'update_watch',
+      profileId: A,
+      watchId: NEVER,
+      paused: false,
+      targetPrice: { change: 'keep' },
+      before: { paused: true, targetPrice: null, dropBasisPoints: 500, restock: false },
+    });
+    expect((await refusedAsShown(never, 'not_found')).change).toMatchObject({ now: null });
+  });
+
+  it('of an update checks the rules as the service does, and only when it touches them', async () => {
+    const { id: watch } = await watched();
+    const rules = { paused: false, targetPrice: null, dropBasisPoints: 500, restock: false };
+    const base = { kind: 'update_watch', profileId: A, watchId: watch, before: rules } as const;
+    const zero = proposals().add({
+      ...base,
+      paused: null,
+      targetPrice: { change: 'set', price: CAD(0) },
+    });
+    await refusedAsShown(zero, 'target_not_positive');
+    // A cooldown the service would not take today, as an older row could hold.
+    chat.db.orm.update(schema.watch).set({ cooldownS: 60 }).run();
+    const clear = proposals().add({ ...base, paused: null, targetPrice: { change: 'clear' } });
+    await refusedAsShown(clear, 'cooldown_too_short');
+    const pause = proposals().add({ ...base, paused: true, targetPrice: { change: 'keep' } });
+    expect(await card(pause)).toMatchObject({ wouldRefuse: null, change: { wouldStore: {} } });
+    expect((await confirm(pause)).result).toBe('applied');
+  });
+
+  it('says which listings are gone, which still count as followed', async () => {
+    const { id: watch, listing } = await watched();
+    const [made, update] = [creating(listing), await targeting(watch)];
+    const at = async (id: number) => {
+      const { change, wouldRefuse } = await card(id);
+      const listings = change?.kind === 'update_watch' ? change.now?.listings : [change?.listing];
+      return [wouldRefuse, listings?.map((l) => l?.gone)];
+    };
+    expect([await at(made), await at(update)]).toEqual([
+      [null, [false]],
+      [null, [false]],
+    ]);
+    setListing(listing, { goneAt: chat.world.clock.iso });
+    expect([await at(made), await at(update)]).toEqual([
+      [null, [true]],
+      [null, [true]],
+    ]);
+    expect((await confirm(update)).result).toBe('applied');
+  });
+
+  it('of one no longer pending says nothing of a confirmation, which would store nothing', async () => {
+    const { id: watch, listing } = await watched();
+    const [done, no, made] = [await targeting(watch), await updating(watch), creating(listing)];
+    await confirm(done);
+    await decided('dismiss', no);
+    await confirm(made);
+    const { message } = await card(made);
+    // Confirming any of them would be refused now, were it still pending.
+    chat.market = null;
+    setListing(listing, { urlCanonical: `${urlOf('shop')}#variant=v2` });
+    expect((await card(made)).message).toBe(message);
+    for (const id of [done, no, made]) {
+      const shown = await card(id);
+      expect(shown).toMatchObject({
+        stale: false,
+        wouldRefuse: null,
+        change: { wouldStore: null },
       });
-      const { status } = await app.request(`/chat/proposals/${listed}`);
-      expect(status, String(failing)).toBe(500);
     }
+    expect((await card(done)).change).toMatchObject({
+      suggested: { paused: null, targetPrice: { change: 'set', price: CAD(80_000) } },
+      now: { targetPrice: CAD(80_000) },
+    });
   });
 
   it('names a variant by its pin, and no variant or title where none was read', async () => {
@@ -872,6 +1055,7 @@ describe('the card (R7)', () => {
     const change = {
       kind: 'update_watch',
       watchId: watch,
+      suggested: { paused: null, targetPrice: { change: 'set', price: CAD(80_000) } },
       wouldStore: { ...held, targetPrice: CAD(80_000) },
       before: held,
       now: {
@@ -885,18 +1069,20 @@ describe('the card (R7)', () => {
             title: 'Widget Pro',
             variant: 'Blue',
             currency: 'CAD',
+            gone: false,
           },
         ],
       },
     };
     const first = await card(id);
-    expect(first).toMatchObject({ stale: false, applied: null });
+    expect(first).toMatchObject({ stale: false, wouldRefuse: null, applied: null });
     expect(first.change).toEqual(change);
     chat.watches.update(A, watch, { paused: true, targetPrice: CAD(65_000) });
     const second = await card(id);
-    expect(second.stale).toBe(true);
+    expect(second).toMatchObject({ stale: true, wouldRefuse: 'watch_changed' });
     expect(second.change).toEqual({
       ...change,
+      wouldStore: null,
       now: { ...change.now, status: 'paused', paused: true, targetPrice: CAD(65_000) },
     });
     expect((await card(await updating(watch, { status: 'pause' }))).change).toMatchObject({
@@ -959,10 +1145,10 @@ describe('the card (R7)', () => {
     expect((await app.request(`/chat/proposals/${never}`)).status).toBe(500);
   });
 
-  it('shows an amount the service would refuse as it is, and does not throw', async () => {
+  it('shows an amount the service would refuse as suggested, and as nothing to store', async () => {
     const id = creating(await chat.found(), CAD(0));
-    expect((await card(id)).change).toMatchObject({ wouldStore: { targetPrice: CAD(0) } });
-    expect((await confirm(id)).refusalCode).toBe('target_not_positive');
+    const { change } = await refusedAsShown(id, 'target_not_positive');
+    expect(change).toMatchObject({ targetPrice: CAD(0) });
   });
 
   it('7a: the second of two for one watch is stale once the first is confirmed', async () => {
@@ -1125,6 +1311,40 @@ describe('which listings the watch followed (R8)', () => {
     }
   });
 
+  it('a target proposed while nothing was followed is refused once something is', async () => {
+    const { id: watch, listing } = await watched();
+    twoVariants(listing);
+    // The watch has its currency from an earlier read, so a target can be proposed on it.
+    chat.db.orm.update(schema.watch).set({ currency: 'CAD' }).run();
+    chat.watches.setListingRole(A, watch, listing, 'exclude');
+    const ids = [
+      await targeting(watch),
+      await updating(watch, { status: 'pause' }),
+      await updating(watch, { target_price: 'clear' }),
+    ] as const;
+    const [target, pause, clear] = ids;
+    for (const id of ids) {
+      expect(store.proposal(A, id)?.proposal).toMatchObject({ before: { listingIds: [] } });
+      expect(await card(id)).toMatchObject({ stale: false, wouldRefuse: null });
+    }
+    switched(watch, listing);
+    await refusedAsShown(target, 'watch_changed');
+    // A pause and a clear are not about a listing.
+    for (const id of [clear, pause]) {
+      expect((await card(id)).stale).toBe(false);
+      expect((await confirm(id)).result).toBe('applied');
+    }
+  });
+
+  it('a target proposed while nothing was followed applies while nothing is', async () => {
+    const { id: watch, listing } = await watched();
+    chat.db.orm.update(schema.watch).set({ currency: 'CAD' }).run();
+    chat.watches.setListingRole(A, watch, listing, 'exclude');
+    const id = await targeting(watch);
+    expect((await card(id)).stale).toBe(false);
+    expect((await confirm(id)).result).toBe('applied');
+  });
+
   it('a target on a name whose variant was switched is changed too', async () => {
     const { id: watch, lookup } = named();
     const { listingId } = await lookup();
@@ -1226,6 +1446,28 @@ describe('the words are the route’s own (R9)', () => {
     expect(chat.watches.get(A, 1).watch.rules.targetPrice).toEqual(CAD(90_000));
     // The same words when the card is opened again.
     for (const [i, id] of ids.entries()) expect((await card(id)).message).toBe(answers[i]?.message);
+  });
+
+  it('says of two suggestions at one target that the second left the watch as it was', async () => {
+    const listing = await chat.found();
+    const [first, second] = [creating(listing, CAD(80_000)), creating(listing, CAD(80_000))];
+    expect((await confirm(first)).message).toBe('The watch was added.');
+    expect(await confirm(second)).toMatchObject({
+      applied: { watchId: 1, created: false, targetPriceStored: true },
+      message: 'You already watch this. It was left as it was.',
+    });
+  });
+
+  it('has one plain sentence per code for a card that cannot be confirmed', () => {
+    expect(Object.keys(CANNOT_CONFIRM_WORDS).sort()).toEqual(Object.keys(REFUSED_WORDS).sort());
+    for (const [code, words] of Object.entries(CANNOT_CONFIRM_WORDS)) {
+      expect(words, code).toMatch(/^This (can no longer|cannot) be confirmed[^<>_]{0,140}\.$/);
+      expect(words, code).not.toMatch(/the person|used up|was changed\./i);
+      expect(cannotConfirmWords(code)).toBe(words);
+    }
+    for (const code of ['a_later_code', 'constructor']) {
+      expect(cannotConfirmWords(code)).toBe('This can no longer be confirmed.');
+    }
   });
 
   it('says a decided one whose record is no longer read in words that are still true', async () => {

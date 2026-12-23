@@ -1,7 +1,9 @@
 // Watch proposals (S§5.7 "Chat tools"): what `create_watch` and `update_watch` record in place of a
 // write. A model's request is not a person's decision: one reply can hold forty calls, and results
 // carry titles stores wrote. So the tools check a request and propose it, a person confirms it on
-// screen, and only then does apply.ts write it. The checks both sides make are here.
+// screen, and only then does apply.ts write it. The checks both sides make are here, and so is what a
+// confirmation is refused for (`checkCreate`, `checkUpdate`): apply.ts asks it before it writes,
+// card.ts to say beforehand what confirming would answer.
 import { checkWatchRules, normaliseWatchInput } from '@agentic-dasher/core';
 import {
   DropBasisPoints,
@@ -12,9 +14,10 @@ import {
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { storefrontOf } from '../search/store.ts';
+import { WatchError, type WatchService } from '../watches/service.ts';
 import type { ChatWatches } from './scope.ts';
-import type { OwnListing, StoredListing } from './stored.ts';
-import { noSuchListing, ToolRefused } from './tools/common.ts';
+import type { OwnListing, StoredListing, StoredReads } from './stored.ts';
+import { marketNotSet, noCurrencyYet, noSuchListing, ToolRefused } from './tools/common.ts';
 
 /** A stored proposal is parsed with this before it is applied. `profileId` is the run's own. */
 export const WatchProposal = z.discriminatedUnion('kind', [
@@ -51,6 +54,7 @@ export const WatchProposal = z.discriminatedUnion('kind', [
   }),
 ]);
 export type WatchProposal = z.infer<typeof WatchProposal>;
+export type WatchCreate = Extract<WatchProposal, { kind: 'create_watch' }>;
 export type WatchUpdate = Extract<WatchProposal, { kind: 'update_watch' }>;
 export type WatchBefore = WatchUpdate['before'];
 /** What a watch holds that a proposal can change or its card shows. */
@@ -74,11 +78,13 @@ export function heldBy({ watch: { status, rules }, listings }: WatchDetail) {
   } satisfies WatchBefore;
 }
 
+export const sameMoney = (a: Money | null, b: Money | null): boolean =>
+  a?.amountMinor === b?.amountMinor && a?.currency === b?.currency;
+
 function sameHeld(a: WatchHeld, b: WatchHeld): boolean {
   return (
     a.paused === b.paused &&
-    a.targetPrice?.amountMinor === b.targetPrice?.amountMinor &&
-    a.targetPrice?.currency === b.targetPrice?.currency &&
+    sameMoney(a.targetPrice, b.targetPrice) &&
     a.dropBasisPoints === b.dropBasisPoints &&
     a.restock === b.restock
   );
@@ -86,18 +92,24 @@ function sameHeld(a: WatchHeld, b: WatchHeld): boolean {
 
 /**
  * Whether the watch changed since the update was proposed: it holds other values or, for a proposal
- * that sets a target price, a listing it tracked then is no longer tracked. One added since is no
- * change: the target applies to it as any target on the watch does.
+ * that sets a target price, a listing it tracked then is no longer tracked, or it tracked none then
+ * and tracks one now. One added beside others is no change: the target applies to it as any target
+ * on the watch does.
  */
 export function changedSince({ before, targetPrice }: WatchUpdate, watch: WatchDetail): boolean {
   const now = heldBy(watch);
-  const lost = before.listingIds?.some((id) => !now.listingIds.includes(id)) ?? false;
-  return !sameHeld(now, before) || (targetPrice.change === 'set' && lost);
+  const { listingIds: then } = before;
+  const others =
+    then !== undefined &&
+    (then.length === 0
+      ? now.listingIds.length > 0
+      : then.some((id) => !now.listingIds.includes(id)));
+  return !sameHeld(now, before) || (targetPrice.change === 'set' && others);
 }
 
 /**
  * What a watch asked to hold these would hold: with no rule left, the service's default drop. Rules
- * the service would refuse are answered as they are; confirming answers its refusal.
+ * the service would refuse are answered as they are: `checkCreate` and `checkUpdate` refuse them.
  */
 export function asStored(asked: WatchHeld): WatchHeld {
   const { paused, targetPrice, dropBasisPoints, restock } = asked;
@@ -167,8 +179,10 @@ export function watchable(own: OwnListing | null): OwnListing {
 }
 
 /** The profile's watch at an address, whatever it tracks: the one `create` answers with there. */
-export const watchAt = (watches: ChatWatches, profileId: number, url: string) =>
-  watches.list(profileId).find((w) => w.kind === 'product' && w.input === url);
+function watchAt(watches: ChatWatches, profileId: number, url: string): WatchDetail | null {
+  const there = watches.list(profileId).find((w) => w.kind === 'product' && w.input === url);
+  return there === undefined ? null : watches.get(profileId, there.id);
+}
 
 /**
  * The profile's watch at the listing's address, when it tracks the listing; null when there is no
@@ -179,14 +193,18 @@ export const watchAt = (watches: ChatWatches, profileId: number, url: string) =>
 export function watchOf(
   watches: ChatWatches,
   profileId: number,
-  { id, url }: StoredListing,
+  listing: StoredListing,
 ): WatchDetail | null {
-  const there = watchAt(watches, profileId, url);
-  if (there === undefined) return null;
-  const detail = watches.get(profileId, there.id);
-  const tracked = detail.listings.filter((l) => l.role === 'tracked');
-  if (tracked.some((l) => l.listingId === id)) return detail;
-  if (there.lookup?.state === 'queued' && !detail.listings.some((l) => l.listingId === id)) {
+  const there = watchAt(watches, profileId, listing.url);
+  if (there !== null) mustTrack(there, listing);
+  return there;
+}
+
+/** Refuses a watch at the listing's address that does not track the listing. */
+function mustTrack({ watch, listings }: WatchDetail, { id }: StoredListing): void {
+  const tracked = listings.filter((l) => l.role === 'tracked');
+  if (tracked.some((l) => l.listingId === id)) return;
+  if (watch.lookup?.state === 'queued' && !listings.some((l) => l.listingId === id)) {
     throw new ToolRefused(
       'watch_lookup_pending',
       'a watch already saved at this address, whose listing has not been looked up yet',
@@ -221,4 +239,72 @@ export function watchCurrency({ watch, listings }: WatchDetail): MinorUnitCurren
   return first === undefined || first === 'unknown' || tracked.some((c) => c !== first)
     ? null
     : first;
+}
+
+function sameCurrency(price: Money, now: MinorUnitCurrency | null): void {
+  if (now === null) throw noCurrencyYet();
+  if (now !== price.currency) {
+    throw new ToolRefused(
+      'currency_mismatch',
+      `a target price in ${price.currency} where prices are now in ${now}`,
+      'Ask the person for a target price in the currency the store uses now.',
+    );
+  }
+}
+
+/** The watch service's own validation of the rules it would be asked to store. */
+function validRules(rules: Parameters<typeof checkWatchRules>[0]): void {
+  const checked = checkWatchRules(rules);
+  if (!checked.ok) throw new WatchError(checked.refusal, 'rules the watch service does not take');
+}
+
+/** What a create is decided on: the listing, and the watch at its address, whatever that tracks. */
+export interface CreateRows {
+  readonly own: OwnListing | null;
+  readonly there: WatchDetail | null;
+}
+
+export function createRows(
+  { stored, watches }: { readonly stored: StoredReads; readonly watches: ChatWatches },
+  { profileId, listingId }: WatchCreate,
+): CreateRows {
+  const own = stored.listing(profileId, listingId);
+  return { own, there: own && watchAt(watches, profileId, own.listing.url) };
+}
+
+/**
+ * Throws the refusal confirming the create would answer now, and writes nothing. The listing it
+ * would watch otherwise. The order is the watch service's own: a watch already there is answered
+ * before the market is asked for.
+ */
+export function checkCreate(
+  { targetPrice }: WatchCreate,
+  { own: found, there }: CreateRows,
+  { market }: Pick<WatchService, 'market'>,
+): StoredListing {
+  const own = watchable(found);
+  if (there !== null) mustTrack(there, own.listing);
+  if (targetPrice !== null) sameCurrency(targetPrice, listingCurrency(own));
+  validRules({ targetPrice, dropBasisPoints: null, restock: false, cooldownSeconds: null });
+  if (there === null && market() === null) throw marketNotSet();
+  return own.listing;
+}
+
+/** Throws the refusal confirming the update would answer with the watch as it is now. */
+export function checkUpdate(p: WatchUpdate, now: WatchDetail): void {
+  const { rules, status, cooldownSeconds } = now.watch;
+  // A deleted watch is refused as deleted, whatever else changed.
+  if (status === 'archived') throw new WatchError('archived', 'an archived watch cannot change');
+  if (changedSince(p, now)) {
+    throw new ToolRefused(
+      'watch_changed',
+      'a watch that was changed after this was proposed; nothing was stored',
+      'Show the person the watch as it is now, and ask whether they still want the change.',
+    );
+  }
+  const { targetPrice: target } = p;
+  if (target.change === 'keep') return;
+  if (target.change === 'set') sameCurrency(target.price, watchCurrency(now));
+  const targetPrice = target.change === 'set' ? target.price : null;
+  validRules({ ...rules, targetPrice, cooldownSeconds });
 }
