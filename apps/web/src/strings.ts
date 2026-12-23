@@ -733,8 +733,18 @@ export const t = {
       headline: 'a search’s first offer that cannot be shown here',
       watch: 'a watch that cannot be shown here',
       proposal: 'a suggestion that cannot be shown here',
+      asked: 'what a search looked for, which cannot be shown here',
+      shops: 'a number of shops that cannot be shown here',
+      qualified: 'a number of shops that qualified, which cannot be shown here',
+      found: 'a number of listings that cannot be shown here',
     } as Record<string, string>,
     missingUnknown: 'something that cannot be shown here',
+    /** A search's counts, each with its noun. */
+    counted: {
+      shops: (n: number) => (n === 1 ? '1 shop' : `${n} shops`),
+      qualified: (n: number) => (n === 1 ? '1 shop' : `${n} shops`),
+      found: (n: number) => (n === 1 ? '1 listing' : `${n} listings`),
+    } as Record<string, (n: number) => string>,
     // The card of a suggestion
     looseProposals: 'Other suggestions made in this conversation',
     /** By its letter in the conversation: a letter cannot be read as an amount. */

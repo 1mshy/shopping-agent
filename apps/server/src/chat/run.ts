@@ -3,7 +3,8 @@
 //
 // - The person's message is stored before anything else happens (S§2.9), and every run ends by
 //   storing one assistant message: the model's reply once it passes the check (reply.ts), else a
-//   fixed sentence (sentences.ts). The caller is answered at once and waits for neither.
+//   fixed sentence (sentences.ts). A reply that does not pass is written once more, told by which
+//   rule (repair.ts). The caller is answered at once and waits for none of it.
 // - One run at a time per profile, held in this process. No client cancels one by leaving.
 // - Scope comes from code: the profile, its market, the person's own messages, the clock, the
 //   run's signal and its counts. What the run started and proposed is noted as the search service
@@ -22,6 +23,7 @@ import {
   renderPrompt,
   runAgent,
   type Tool,
+  type ToolCallRecord,
 } from '@agentic-dasher/agent';
 import { type Database, schema } from '@agentic-dasher/db';
 import { textOf } from '@agentic-dasher/llm';
@@ -31,15 +33,19 @@ import type { RunDetail } from '../runs/store.ts';
 import { briefly } from '../runs/tx.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
+import { carriedBy, watchesNote } from './carried.ts';
 import { affordableTranscript, type ChatCall } from './first-call.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
+import { sendBackWords } from './repair.ts';
 import { knownIds, partsOf, type ReplyFault, replyFault, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
+import { askedOf, countsOf, searchHandles } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
+import { TRANSCRIPT_MESSAGES } from './transcript.ts';
 import { showsNothing } from './visible.ts';
 
 /** S§5.7's run-type table. The searches a run starts have budgets of their own. */
@@ -311,6 +317,26 @@ export function createChatRuns(deps: ChatRunsDeps) {
       },
       finisher: () => null,
     };
+    // What the answers the model is given were written from, short.
+    const newest = messages.slice(-TRANSCRIPT_MESSAGES);
+    const carried = carriedBy(db, newest, (searchId) =>
+      searchHandles(search.get(searchId), userMessages),
+    );
+    const changed = watchesNote(db, newest, () => services.watches.list(profileId));
+    const given = await affordableTranscript(call, messages, head, carried, changed);
+    const kept = given.flatMap((m) => (m.role === 'tool_result' ? [m] : []));
+    const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
+    const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
+    /** Whether the search is one this conversation started, which `get_listing` need not name. */
+    const isOurs = (id: number) => before.includes(id) || run.refs.searchRunIds.includes(id);
+    const faultOf = (text: string, results: readonly ToolCallRecord[]) =>
+      replyFault(
+        text,
+        knownIds([...kept, ...results], earlier, {
+          asked: (id) => isOurs(id) && askedOf(search.get(id), userMessages) !== null,
+          counted: (id) => isOurs(id) && countsOf(search.get(id)) !== null,
+        }),
+      );
     let sent = false;
     let heard = false;
     let stop = null as CodeStop | null;
@@ -333,7 +359,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
     };
     const { outcome, toolCalls } = await runAgent<null>({
       ...call,
-      messages: await affordableTranscript(call, messages, head),
+      messages: given,
+      sendBack(written, results) {
+        const fault = faultOf(storable(textOf(written.content)), results);
+        return fault === null ? null : sendBackWords(fault);
+      },
       signal: cancel.signal,
       onEvent,
     });
@@ -342,12 +372,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
     // Checked as it is stored: storing takes characters out, which may be what hid a number.
     const reply = storable(textOf(outcome.reply.content));
-    const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     if (showsNothing(reply)) {
       noteLeftOut(run, 'nothing_visible');
       return ended('no_answer');
     }
-    const fault = replyFault(reply, knownIds(toolCalls, earlier));
+    const fault = faultOf(reply, toolCalls);
     if (fault === null) {
       const pins = messages.map((m) => (m.author === 'assistant' ? m.pins : null));
       const seen = shownTo(shown, toolCalls);

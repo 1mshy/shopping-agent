@@ -3,7 +3,8 @@
 // (pins.ts), so they stay what they were when it was checked; what is so today stands apart, under
 // `now`. A price is never bare: with it go the title and shop of its own listing, and what the
 // search that placed that listing says of it, with that search's id. A watch, a proposal and a
-// listing's name are shown as they are now.
+// listing's name are shown as they are now. What a search looked for, and its counts, are read from
+// its own row, which is not written again once the search has ended.
 import type {
   ChatPriced,
   ChatRead,
@@ -16,6 +17,7 @@ import { WatchError } from '../watches/service.ts';
 import { type ListingPin, namedIn, type ReplyPins } from './pins.ts';
 import { partsOf, type ReplyPart } from './reply.ts';
 import type { ChatWatches } from './scope.ts';
+import { countsOf } from './slots.ts';
 import type { StoredProposal } from './store.ts';
 import { readableRows, type StoredListing, type StoredReads } from './stored.ts';
 
@@ -70,6 +72,8 @@ export function segmentsOf(
     };
   }
   const rowsOfSearch = once((id) => readableRows(search.get(id)?.result) ?? []);
+  const ownSearch = once((id) => (stored.ownsSearch(profileId, id) ? search.get(id) : null));
+  const countsOfSearch = once((id) => countsOf(ownSearch(id)));
 
   /** As the search that made this read has it: an observation's own row does not say. */
   function conditionOf({ listingId, observationId, judged }: ListingPin): Condition | null {
@@ -147,6 +151,14 @@ export function segmentsOf(
     if (ref === 'headline') return headline(id, pins);
     if (ref === 'watch') return watch(id);
     if (ref === 'proposal') return proposal(id);
+    if (ref === 'asked') {
+      const name = ownSearch(id)?.input ?? null;
+      return name === null ? null : { kind: 'asked', searchId: id, name };
+    }
+    if (ref === 'shops' || ref === 'qualified' || ref === 'found') {
+      const counts = countsOfSearch(id);
+      return counts === null ? null : { kind: 'count', of: ref, searchId: id, count: counts[ref] };
+    }
     const pin = pins?.listings.find((p) => p.listingId === id);
     const listing = pins === null ? unpinned.get(id) : pin && listings.get(id);
     if (listing === undefined) return null;

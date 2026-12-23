@@ -101,7 +101,7 @@ describe('an answered message', () => {
     });
     expect(t.store.messages(A, id)?.at(-1)).toMatchObject({ runId: run?.id });
     const [step] = t.db.orm.select().from(schema.runStep).all();
-    expect(step).toMatchObject({ role: 'chat', promptVersion: 'chat-1', requestModel: 'scripted' });
+    expect(step).toMatchObject({ role: 'chat', promptVersion: 'chat-2', requestModel: 'scripted' });
     expect(t.breaker.told).toEqual(['success']);
   });
 
@@ -182,13 +182,21 @@ describe('an answered message', () => {
 });
 
 describe('the transcript (D3)', () => {
-  it('holds the stored texts, placeholders unfilled, and never a tool result', async () => {
+  it('holds the stored texts, placeholders unfilled, and of the tools only what is carried', async () => {
     const listing = await t.found();
     const look = asks([['get_listing', { listing_id: listing }]]);
     await t.ask(id, 'what is it?', look, says(`That is {listing:${listing}}.`));
     const view = await t.ask(id, 'and now?', says(`{listing:${listing}} at {store:${listing}}.`));
     expect(sent(2)).toEqual([
       ['user', expect.stringMatching(/^The person's market.*CAD[^|]*\|what is it\?$/s)],
+      // The short call and result of run-8d-carried.test.ts, with no price in them.
+      ['assistant', '[tool_call]'],
+      [
+        'tool_result',
+        expect.stringMatching(
+          /^\{"what_this_is":"[^"]*","listing_id":1,(?!.*(?:amount_minor|read_at))/,
+        ),
+      ],
       ['assistant', `That is {listing:${listing}}.`],
       ['user', 'and now?'],
     ]);

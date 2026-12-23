@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sendBackWords } from '../../../apps/server/src/chat/repair.ts';
 import { ADAPTER_GRACE_MS } from '../../../packages/agent/src/index.ts';
 import {
   adapterChecks,
@@ -869,12 +870,24 @@ describe('what the model wrote in a chat', () => {
       { words: 'replaced', ending: 'no_answer', leftOut: 'nothing_visible' },
     ],
   ];
-  const model = () =>
-    scripted((body) => {
+  /**
+   * Answers each message with its text. A reply the product sends back, in the words of the rule that
+   * refused it, is written again as `rewrite` has it: the same text, unless a test says otherwise.
+   */
+  const model = (
+    said: readonly (readonly [string, string])[],
+    rewrite = (text: string) => text,
+  ) => {
+    let last: string | undefined;
+    return scripted((body) => {
       if (asksOf(body) !== 'chat') return { text: 'ready' };
-      const text = SAID.find(([asked]) => asked === lastAsked(body))?.[1];
-      return { text: text ?? 'Nobody scripted this.' };
+      const words = lastAsked(body);
+      const sentBack = words === sendBackWords('number') || words === sendBackWords('number_word');
+      if (sentBack && last !== undefined) return { text: rewrite(last) };
+      last = said.find(([asked]) => asked === words)?.[1];
+      return { text: last ?? 'Nobody scripted this.' };
     });
+  };
   const talk = (messages: readonly string[]): Unit => ({
     key: 'chat#1',
     calls: 1,
@@ -883,7 +896,7 @@ describe('what the model wrote in a chat', () => {
   });
 
   it('is recorded whole for each message, with the ending and the rule', async () => {
-    const said = await model();
+    const said = await model(SAID.map(([asked, text]) => [asked, text]));
     try {
       const run = { runId: 'said', ...said.endpoint };
       const r = await live('adapter', [talk(SAID.map(([asked]) => asked))], run);
@@ -897,6 +910,8 @@ describe('what the model wrote in a chat', () => {
           ...made,
         })),
       );
+      // The two that broke a rule were written twice, and refused twice.
+      expect(unit?.steps).toHaveLength(6);
       for (const line of [
         'message 1: the model’s own words',
         'message 2: replaced (figures), rule number',
@@ -906,6 +921,31 @@ describe('what the model wrote in a chat', () => {
       ]) {
         expect(r.text).toContain(line);
       }
+    } finally {
+      await said.server.close();
+    }
+  }, 60_000);
+
+  // The record cannot yet tell a reply that was mended from one that passed at once: it reads the last
+  // call only, so the first writing and the rule that refused it are not in it. To be told apart in
+  // the drill's own unit.
+  it('is the second writing of a reply that was sent back and mended', async () => {
+    const said = await model([['digit', 'It is the ZX100.']], () => 'It is the one you named.');
+    try {
+      await live('adapter', [talk(['digit'])], { runId: 'mended', ...said.endpoint });
+      const unit = read<ChatUnit>('mended/adapter.jsonl').find((l) => l.kind === 'chat');
+      expect(unit?.steps).toHaveLength(2);
+      expect(unit?.messages.map((m) => m.written)).toEqual([
+        {
+          runId: expect.any(Number),
+          text: 'It is the one you named.',
+          noText: null,
+          ended: 'end_turn',
+          words: 'own',
+          ending: null,
+          leftOut: null,
+        },
+      ]);
     } finally {
       await said.server.close();
     }
