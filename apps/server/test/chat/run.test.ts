@@ -191,7 +191,12 @@ describe('the transcript (D3)', () => {
       ['user', expect.stringMatching(/^The person's market.*CAD[^|]*\|what is it\?$/s)],
       // The short call and result of run-8d-carried.test.ts, with no price in them.
       ['assistant', '[tool_call]'],
-      ['tool_result', expect.stringMatching(/^\{"listing_id":1,(?!.*(?:amount_minor|read_at))/)],
+      [
+        'tool_result',
+        expect.stringMatching(
+          /^\{"what_this_is":"[^"]*","listing_id":1,(?!.*(?:amount_minor|read_at))/,
+        ),
+      ],
       ['assistant', `That is {listing:${listing}}.`],
       ['user', 'and now?'],
     ]);

@@ -3,8 +3,13 @@
 // words of an answer and no sign that a tool ran for them, and the model takes true things back.
 //
 // The fields are listed here and no other goes along, so none a tool gains later does by itself. No
-// price and no time is among them: a price is named by its id, and code fills it. What a store or
-// the person wrote is the text the first turn was shown, quoted as it was then.
+// price field and no time is among them: a price is named by its id, and code fills it. What a store
+// or the person wrote is the text the first turn was shown, quoted as it was then, a figure a store
+// put in a title included.
+//
+// What can change without the chat is not given as what is so now: of a watch's status and of a
+// listing's availability only that there was one, and each record says that it is what the answer
+// after it was given.
 //
 // Nothing is carried of a call that was refused or failed, nor of a run whose payloads are gone: they
 // are trimmed 14 days after it (runs/trim.ts).
@@ -17,19 +22,18 @@ import type { StoredMessage } from './store.ts';
 export const CARRIED_ROWS = 8;
 /** One result, in UTF-8 bytes; rows are left out to fit. */
 export const CARRIED_RESULT_MAX_BYTES = 3 * 1024;
-/** What a transcript carries of calls and results at most, beside its text (transcript.ts). */
+/** What a transcript carries of calls and results at most; the oldest go first (transcript.ts). */
 export const CARRIED_MAX_BYTES = 16 * 1024;
 /** What the results of one answer share, so that with their calls they stay within that. */
 const ANSWER_RESULTS_MAX_BYTES = 12 * 1024;
 
-// The notes say that the figures were there: a model that could not see it took back what it had said
-// of them (live, P2-8d). A watch list also says of each figure whether there was one, since "none has
-// a target price" is said of a list of three.
-const NOTE =
-  'this result also held its prices and times when you answered from it; code leaves them out here. Name a price by its id.';
+// The notes say that what is left out was there: a model that could not see it took back what it had
+// said of it (live, P2-8d). A watch list also says of each figure whether there was one, since "none
+// has a target price" is said of a list of three.
 const LEFT = 'left out';
-const LIST_NOTE = `"${LEFT}" stands for a figure this result held when you answered from it, null for none. Name a price by its id.`;
-/** Whether a result held this figure, and never which: a price with no amount is none. */
+const NOTE = `given to your answer below, not how things are now: for a watch or stock call list_watches or get_listing. Code left out its prices, times and stock. Name a price by its id.`;
+const LIST_NOTE = `given to your answer below, not how things are now: call list_watches for that. "${LEFT}" stands for what it held then, null for none. Name a price by its id.`;
+/** Whether a result held this, and never what: a price with no amount is none. */
 const held = (value: unknown) =>
   value == null || (isFields(value) && value.amount_minor === null) ? null : LEFT;
 
@@ -40,9 +44,18 @@ const listOf = (value: unknown): Fields[] => (Array.isArray(value) ? value.filte
 const pick = (from: Fields, names: readonly string[]): Fields =>
   Object.fromEntries(names.filter((n) => Object.hasOwn(from, n)).map((n) => [n, from[n]]));
 
+/** The same of a listing or a watch, whose state can change on a page or on screen. */
+const pickThen = (from: Fields, names: readonly string[]): Fields =>
+  Object.fromEntries(
+    Object.entries(pick(from, names)).map(([n, value]) => [
+      n,
+      n === 'status' || n === 'availability' ? held(value) : value,
+    ]),
+  );
+
 const ROW = [
   ...['listing_id', 'store', 'title', 'condition', 'title_condition', 'availability', 'trust'],
-  ...['match', 'section', 'set_apart_because'],
+  ...['match', 'match_decided_by', 'section', 'set_apart_because'],
 ];
 
 /** A result with its rows still to be cut to fit. */
@@ -60,7 +73,7 @@ const SHORT: Readonly<
     const { headline, search_id: id } = result;
     const groups = ['exact', 'substitute', 'used', 'set_apart'].map((g) => result[g]);
     const lists = groups.filter(isFields);
-    const rows = lists.flatMap((g) => listOf(g.rows)).map((r) => pick(r, ROW));
+    const rows = lists.flatMap((g) => listOf(g.rows)).map((r) => pickThen(r, ROW));
     const out = lists.reduce((n, g) => n + (Number(g.left_out) || 0), rows.length);
     return {
       rows,
@@ -77,11 +90,11 @@ const SHORT: Readonly<
   },
   list_watches(result) {
     const rows = listOf(result.watches).map((w) => ({
-      ...pick(w, ['watch_id', 'status', 'name', 'restock_alert', 'tracked_listings']),
+      ...pickThen(w, ['watch_id', 'status', 'name', 'restock_alert', 'tracked_listings']),
       ...{ target_price: held(w.target_price), drop_basis_points: held(w.drop_basis_points) },
       first_tracked_listing: isFields(w.first_tracked_listing)
         ? {
-            ...pick(w.first_tracked_listing, [...ROW, 'page_gone']),
+            ...pickThen(w.first_tracked_listing, [...ROW, 'page_gone']),
             price: held(w.first_tracked_listing.price),
           }
         : null,
@@ -94,7 +107,9 @@ const SHORT: Readonly<
     };
   },
   get_listing(result) {
-    const rows = listOf(result.watches).map((w) => pick(w, ['watch_id', 'role', 'availability']));
+    const rows = listOf(result.watches).map((w) =>
+      pickThen(w, ['watch_id', 'role', 'availability']),
+    );
     const all = rows.length + (Number(result.watches_left_out) || 0);
     const { last_search: found } = result;
     return {
@@ -103,7 +118,7 @@ const SHORT: Readonly<
         ...pick(result, ['listing_id', 'store', 'title', 'condition', 'trust', 'page_gone']),
         // The listing is named above; what is kept is what that search made of it.
         last_search: isFields(found)
-          ? pick(found, [
+          ? pickThen(found, [
               'search_id',
               'group',
               'condition',
@@ -123,7 +138,7 @@ const SHORT: Readonly<
  */
 function fitted(short: Short, max: number): string {
   for (let n = Math.min(short.rows.length, CARRIED_ROWS); ; n--) {
-    const value = { ...short.with(short.rows.slice(0, n)), prices_and_times: short.note ?? NOTE };
+    const value = { what_this_is: short.note ?? NOTE, ...short.with(short.rows.slice(0, n)) };
     const text = JSON.stringify(value);
     if (Buffer.byteLength(text, 'utf8') <= max) return text;
     if (n === 0) return JSON.stringify({ ...value, title: undefined });
@@ -205,7 +220,3 @@ export function carriedBy(
   }
   return carried;
 }
-
-/** The results among carried messages, as the check of a reply reads the ids of this run's own. */
-export const resultsIn = (carried: ReadonlyMap<number, readonly Message[]>) =>
-  [...carried.values()].flat().flatMap((m) => (m.role === 'tool_result' ? [m] : []));

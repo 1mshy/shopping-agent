@@ -19,7 +19,7 @@ describe('the chat prompt', () => {
   it('has its text pinned to its version', () => {
     expect([CHAT_PROMPT.version, promptDigest(CHAT_PROMPT)]).toEqual([
       'chat-2',
-      'd316392d248d35123ee7cd754f8254fabc74230662cc488682f2f1ba9aa7815b',
+      'db61ecfd4bc5eab2938bf6732823ebdf830924dadf52d6d052d9bc19e8373b80',
     ]);
   });
 
@@ -28,6 +28,17 @@ describe('the chat prompt', () => {
     // Each where it is explained, in the order of the list; a rule may name one again.
     expect([...new Set(taught)]).toEqual([...CHAT_REFERENCE_KINDS]);
     expect(CHAT_PROMPT.system.replace(/\{[a-z]+:[0-9]+\}/g, '')).not.toMatch(/[{}]/);
+  });
+
+  it('says of what is kept that it is of then, and to ask a tool for what is so now', () => {
+    const [kept, ...more] = CHAT_PROMPT.system
+      .split('\n')
+      .filter((l) => l.includes('kept') || l.includes('keeps'));
+    expect(more).toEqual([]);
+    expect(kept).toMatch(/most earlier answers were given, as of then/);
+    expect(kept).toMatch(/For a watch or stock as it is now, call a tool again\.$/);
+    // Its way out where a search offers no placeholder for its name (apps/server chat/slots.ts).
+    expect(CHAT_PROMPT.system).toContain('only as {asked:12}, or as asked_for says.');
   });
 
   it('calls no price the lowest but a headline’s', () => {

@@ -115,14 +115,20 @@ describe('an answer that is sent back', () => {
     expect(result).toMatchObject({ status: 'completed', budgetHits: [hit] });
   });
 
-  it('takes the turn and the time kept for a final call, and no more', async () => {
+  it('takes the turn kept for a final call', async () => {
     const turns = await run([{ reply: callEcho('c1', 'a') }, says('bad'), says('good')], {
       budget: budget({ maxTurns: 3 }),
     });
     expect(turns.said).toBe('good');
-    // The first writing comes at 45 s of 60: a normal call may not start by then, this one may.
-    const slow = await run([{ ...says('bad'), delayMs: 47_900 }, says('good')]);
-    expect(slow.said).toBe('good');
+  });
+
+  it('takes the time kept for a final call, and no more', async () => {
+    // Of 60 s the last 12 are kept: a normal call is cut at 48, and this one ends at 52.
+    const slow = await run([
+      { ...says('bad'), delayMs: 47_000 },
+      { ...says('good'), delayMs: 5_000 },
+    ]);
+    expect([slow.said, slow.result.budgetHits]).toEqual(['good', []]);
     const late = await run([says('bad'), { ...says('good'), delayMs: 70_000 }]);
     expect([late.said, late.result.budgetHits]).toEqual(['bad', ['deadline']]);
   });

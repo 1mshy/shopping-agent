@@ -5,31 +5,43 @@
 //   {qualified:12}  stores with an offer that qualified for its headline
 //   {found:12}      listings in its result, those set apart too
 //
-// The model wrote the query, so it is shown only when each word in it that holds a digit, or is a
-// number word, is a word the person typed in this conversation, and it holds no currency or percent
-// sign and no brace. Otherwise nothing of it is shown, and `{asked:12}` is refused as an id no tool
-// gave. A word is a run with no white space, less the marks at its ends and a closing 's; two are the
-// same after compatibility forms are undone, in lower case.
+// The model wrote the query, so it is shown only when each word in it is a word the person typed in
+// this conversation, and it holds no currency or percent sign and no brace. Otherwise nothing of it
+// is shown, since a part of it would name another search ("Acme Aurora" of "Acme Aurora Plus"), and
+// `{asked:12}` is refused as an id no tool gave. A word is a run with no white space, less the
+// quotes, brackets and closing punctuation at its ends and a closing 's; two are the same after
+// compatibility forms are undone, in lower case. Any other mark is part of the word, so "-900",
+// ".900" and "900+" are not "900".
 //
-// What this cannot see: a figure the person did type and the model put into the query ("Acme ZX100
+// What this cannot see: words the person did type and the model put into the query ("Acme ZX100
 // under 900"), and typed words in another order.
 import type { SearchRunView } from '../search/types.ts';
-import { bearsNumber, bearsSign } from './reply.ts';
+import { bearsSign } from './reply.ts';
 import { readableRows } from './stored.ts';
 
-const NOT_WORD = /[^\p{L}\p{N}]/u;
+const QUOTE = /^[\p{Pi}\p{Pf}"']$/u;
+const OPENING = /^[\p{Ps}¿¡]$/u;
+const CLOSING = /^[\p{Pe}.,;:!?。、]$/u;
+const DIGIT = /^\p{N}$/u;
 
-function wordsOf(text: string): string[] {
-  return (text.match(/\S+/g) ?? []).flatMap((run) => {
+/**
+ * The words of a text. A quote right after a digit can be the mark of inches or feet, so `units`
+ * keeps it.
+ */
+function wordsOf(text: string, units: boolean): string[] {
+  const runs = text.normalize('NFKC').toLowerCase().match(/\S+/g) ?? [];
+  return runs.map((run) => {
     const chars = [...run];
-    const from = chars.findIndex((c) => !NOT_WORD.test(c));
-    if (from < 0) return [];
-    const to = chars.findLastIndex((c) => !NOT_WORD.test(c)) + 1;
-    const word = chars
+    const at = (i: number) => chars[i] ?? '';
+    let [from, to] = [0, chars.length];
+    while (to - from > 1 && (OPENING.test(at(from)) || QUOTE.test(at(from)))) from += 1;
+    const closes = (i: number) =>
+      CLOSING.test(at(i)) || (QUOTE.test(at(i)) && !(units && DIGIT.test(at(i - 1))));
+    while (to - from > 1 && closes(to - 1)) to -= 1;
+    return chars
       .slice(from, to)
       .join('')
       .replace(/(?<=.)['’]s$/u, '');
-    return word.normalize('NFKC').toLowerCase();
   });
 }
 
@@ -40,8 +52,8 @@ export function askedOf(
 ): string | null {
   const query = view?.input ?? null;
   if (query === null || query.trim() === '' || bearsSign(query)) return null;
-  const typed = new Set(messages.flatMap(wordsOf));
-  return wordsOf(query).every((word) => !bearsNumber(word) || typed.has(word)) ? query : null;
+  const typed = new Set(messages.flatMap((m) => [...wordsOf(m, true), ...wordsOf(m, false)]));
+  return wordsOf(query, true).every((word) => typed.has(word)) ? query : null;
 }
 
 export interface SearchCounts {
@@ -64,21 +76,25 @@ export function countsOf(
   };
 }
 
-/** What stands beside a search's result: the placeholders that a reply may name it by. */
+/**
+ * What stands beside a search's result: the placeholders that a reply may name it by, or what to say
+ * for its name. That of its listings says what it counts: other products are among them.
+ */
 export function searchHandles(view: SearchRunView | null, messages: readonly string[]): object {
   if (view === null) return {};
   const { id } = view;
   return {
-    ...(askedOf(view, messages) === null
-      ? {}
-      : { asked_for: `{asked:${id}} is the only way to name what this search looked for` }),
+    asked_for:
+      askedOf(view, messages) === null
+        ? 'no placeholder for this search: say "the one you named"'
+        : `{asked:${id}} is the only way to name what this search looked for`,
     ...(countsOf(view) === null
       ? {}
       : {
           counts: {
             shops_read: `{shops:${id}}`,
             shops_that_qualified: `{qualified:${id}}`,
-            listings_found: `{found:${id}}`,
+            listings_found_other_products_included: `{found:${id}}`,
           },
         }),
   };

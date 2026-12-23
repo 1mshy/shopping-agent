@@ -238,10 +238,18 @@ describe('the other segments (requirement 1)', () => {
       ['0 listings', ''],
     ]);
     // The noun the assistant wrote too goes, whole and right after the count only.
-    expect(count('shops', 1, ' stores were read.')).toEqual(['1 shop', ' were read.']);
-    expect(count('qualified', 3, ' Shops, and')).toEqual(['3 shops', ', and']);
-    expect(count('found', 2, ' results')).toEqual(['2 listings', '']);
+    expect(count('shops', 1, ' shops were read.')).toEqual(['1 shop', ' were read.']);
+    expect(count('shops', 5, '  shop')).toEqual(['5 shops', '']);
+    expect(count('qualified', 3, '\u00a0shops, and')).toEqual(['3 shops', ', and']);
+    expect(count('found', 2, ' listing')).toEqual(['2 listings', '']);
+    // Another word can be a verb there, and a capital begins something else.
+    for (const kept of [' offer free shipping.', ' results', ' list', ' Listings']) {
+      expect(count('found', 3, kept)).toEqual(['3 listings', kept]);
+    }
     for (const kept of [
+      ' store credit',
+      ' stores',
+      ' Shops that qualified: ',
       ' shopkeepers',
       ' shop-worn',
       ' qualifying shops',
@@ -256,6 +264,28 @@ describe('the other segments (requirement 1)', () => {
       kind: 'words',
       text: ' shops',
     });
+  });
+
+  it.each([
+    ['Shops read: ', 'shops', 3, '\nShops that qualified: ', 'qualified', 1],
+    ['I checked ', 'shops', 3, '\n\nStores that qualified: ', 'qualified', 1],
+    ['Listings found: ', 'found', 3, '\nOffers that qualified: ', 'qualified', 1],
+    ['read: ', 'shops', 3, ' \nshops that qualified: ', 'qualified', 1],
+    ['read: ', 'shops', 3, ' \r\n shops that qualified: ', 'qualified', 1],
+    ['found: ', 'found', 3, '\u2028listings that qualified: ', 'qualified', 1],
+  ] as const)('nothing goes past a line break: %s{%s}, %i, %j', (lead, of, n, label, next, m) => {
+    const shown = segmentViews(
+      [
+        words(lead),
+        { kind: 'count', searchId: 1, of, count: n },
+        words(label),
+        { kind: 'count', searchId: 1, of: next, count: m },
+      ],
+      asGiven,
+    );
+    expect(shown.map((v) => ('text' in v ? v.text : v.kind))).toEqual([
+      ...[lead, of === 'found' ? '3 listings' : '3 shops', label, '1 shop'],
+    ]);
   });
 
   it('a name none of which can be seen, and a count of a newer kind, are said to be missing', () => {

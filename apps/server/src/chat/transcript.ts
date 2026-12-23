@@ -8,35 +8,53 @@ import type { StoredMessage } from './store.ts';
 export const TRANSCRIPT_MESSAGES = 20;
 export const TRANSCRIPT_MAX_BYTES = 12 * 1024;
 
+/** By the id of an answer, the calls and results it carries (carried.ts). */
+export type Carried = ReadonlyMap<number, readonly Message[]>;
+
 const bytesOf = (text: string) => Buffer.byteLength(text, 'utf8');
 
 /**
- * The newest messages, whole: at most 20 of them, 12 KiB of text and 16 KiB of what they carry, the
- * oldest left out first, and beginning at one the person wrote. An answer and its carried calls are
- * left out together. The newest message, which the run answers, is always there. `head` (the prompt's
- * own user message) opens the first of them.
+ * The calls that go along, of these messages: the newest answers' that fit in 16 KiB. The oldest go
+ * first, an answer's all together, and never a word of the answer or of the person's for them: it
+ * then stands as one whose run's payloads were trimmed.
+ */
+function fitting(messages: readonly StoredMessage[], carried: Carried): Carried {
+  const fit = new Map<number, readonly Message[]>();
+  let bytes = 0;
+  for (const { id } of [...messages].reverse()) {
+    const calls = carried.get(id);
+    if (calls === undefined) continue;
+    bytes += bytesOf(JSON.stringify(calls));
+    if (bytes > CARRIED_MAX_BYTES) break;
+    fit.set(id, calls);
+  }
+  return fit;
+}
+
+/**
+ * The newest messages, whole: at most 20 of them and 12 KiB of text, the oldest left out first, and
+ * beginning at one the person wrote; before each answer the calls it carries, as far as they fit. The
+ * newest message, which the run answers, is always there. `head` (the prompt's own user message)
+ * opens the first of them.
  */
 export function transcriptOf(
   messages: readonly StoredMessage[],
   head: UserMessage,
-  carried: ReadonlyMap<number, readonly Message[]>,
+  carried: Carried,
 ): Message[] {
   let from = messages.length - 1;
   let text = bytesOf(messages.at(-1)?.text ?? '');
-  let calls = 0;
   while (from > 0 && messages.length - from < TRANSCRIPT_MESSAGES) {
-    const next = messages[from - 1];
-    const with_ = next && carried.get(next.id);
-    text += bytesOf(next?.text ?? '');
-    calls += with_ === undefined ? 0 : bytesOf(JSON.stringify(with_));
-    if (text > TRANSCRIPT_MAX_BYTES || calls > CARRIED_MAX_BYTES) break;
+    text += bytesOf(messages[from - 1]?.text ?? '');
+    if (text > TRANSCRIPT_MAX_BYTES) break;
     from -= 1;
   }
-  const kept = messages.slice(from);
-  const first = kept.findIndex((m) => m.author === 'user');
-  return kept.slice(first).flatMap((m, i): Message[] => {
+  const newest = messages.slice(from);
+  const kept = newest.slice(newest.findIndex((m) => m.author === 'user'));
+  const calls = fitting(kept, carried);
+  return kept.flatMap((m, i): Message[] => {
     const said = { type: 'text', text: m.text } as const;
     if (i === 0) return [{ role: 'user', content: [...head.content, said] }];
-    return [...(carried.get(m.id) ?? []), { role: m.author, content: [said] }];
+    return [...(calls.get(m.id) ?? []), { role: m.author, content: [said] }];
   });
 }

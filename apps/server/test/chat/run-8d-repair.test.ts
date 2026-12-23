@@ -108,7 +108,9 @@ describe('the name of what was asked for', () => {
       ...([id, 'Find me an Acme ZX100.'] as const),
       ...[look('Acme ZX200'), says('I looked for {asked:1}.'), says('I found {listing:1}.')],
     );
-    expect(t.results(1)[0].asked_for).toBeUndefined();
+    expect(t.results(1)[0].asked_for).toBe(
+      'no placeholder for this search: say "the one you named"',
+    );
     expect(user(2)).toBe(sendBackWords('unknown_id'));
     expect(wordsOf(view)).toBe('I found <listing>.');
     // Written the same way again, the person reads the fixed sentence.
@@ -119,6 +121,21 @@ describe('the name of what was asked for', () => {
     // Once the person has typed it, it is the person's.
     const typed = await t.ask(id, 'did you look for a ZX200?', says('Yes: {asked:1}.'));
     expect(segments(typed)[1]).toEqual({ kind: 'asked', searchId: 1, name: 'Acme ZX200' });
+  });
+
+  it.each([
+    ['an Acme kettle under 900', 'Acme kettle -900'],
+    ['an Acme kettle under 900', 'Acme kettle .900'],
+    ['an Acme kettle under 900', 'Acme kettle ≤900'],
+    ['an Acme kettle under 900', 'Acme kettle CAD 900'],
+    ['an Acme kettle under 900', 'Acme kettle 900 in stock today'],
+    ['an Acme ZX100', 'Acme ZX100 cheapest anywhere verified genuine'],
+    ['an Acme ZX100', 'Acme ZX100 neunhundert Euro'],
+  ])('is not what the model added: typed "%s", searched "%s"', async (typed, query) => {
+    const said = 'I looked for {asked:1}.';
+    const view = await t.ask(id, typed, look(query), says(said), says(said));
+    expect(t.searchRows()[0]?.input).toBe(query);
+    expect(wordsOf(view)).toBe(SENTENCES.figures + LEFT);
   });
 });
 
@@ -147,7 +164,7 @@ describe('the counts of a search', () => {
   });
 
   it('two searches in one conversation: the count of the one beside the name of the other', async () => {
-    await t.ask(id, 'Aurora?', look('Acme Aurora', ['shop', 'mart']), says('Found.'));
+    await t.ask(id, 'Acme Aurora?', look('Acme Aurora', ['shop', 'mart']), says('Found.'));
     const view = await t.ask(
       ...([id, 'And Borealis?'] as const),
       ...[look('Acme Borealis', ['depot']), says('For {asked:1} I read {shops:2}.')],
@@ -172,7 +189,7 @@ describe('the counts of a search', () => {
     // Cut by the time it had: it stored what it found, and its counts are of that.
     t.world.webAnswers.set('Acme Corona', { hang: true, outcome: {} });
     const short = asks([search('Acme Corona')]);
-    const part = await t.ask(id, 'Corona?', short, says('{found:1} of {asked:1} so far.'));
+    const part = await t.ask(id, 'Acme Corona?', short, says('{found:1} of {asked:1} so far.'));
     expect(t.results(t.requests.length - 1).at(-1)).toMatchObject({ partial: true });
     expect(segments(part)[0]).toEqual({ kind: 'count', of: 'found', searchId: 1, count: 0 });
 
@@ -203,7 +220,7 @@ describe('the counts of a search', () => {
 
   it('a stored reply says what is missing once its search is gone', async () => {
     const text = '{asked:1} {shops:1} {qualified:1} {found:1}';
-    await t.ask(id, 'Aurora?', look('Acme Aurora'), says(text));
+    await t.ask(id, 'Acme Aurora?', look('Acme Aurora'), says(text));
     const get = t.search.get.bind(t.search);
     t.search.get = (n) => (n === 1 ? null : get(n));
     const missing = segments(await t.read(id)).filter((s) => s.kind !== 'text');

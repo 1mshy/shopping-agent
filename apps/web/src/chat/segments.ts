@@ -136,12 +136,15 @@ function priceFigure(p: ChatPriced, newest: ReadonlyMap<number, string>, time: T
 
 /**
  * The noun of a count where the assistant wrote it too, right after the placeholder: the count brings
- * its own, in the number that agrees with it.
+ * its own, in the number that agrees with it. Only that noun, on that line and in small letters:
+ * another word there can be a verb ("offer") or begin the next label ("Shops that qualified: ").
  */
+const nounAfter = (noun: string) =>
+  new RegExp(`^[^\\S\\n\\r\\v\\f\\u2028\\u2029]+${noun}s?(?![\\p{L}\\p{M}\\p{N}'’-])`, 'u');
 const NOUN_AFTER = {
-  shops: /^\s+(?:shops?|stores?)(?![\p{L}\p{M}\p{N}'’-])/iu,
-  qualified: /^\s+(?:shops?|stores?)(?![\p{L}\p{M}\p{N}'’-])/iu,
-  found: /^\s+(?:listings?|offers?|results?)(?![\p{L}\p{M}\p{N}'’-])/iu,
+  shops: nounAfter('shop'),
+  qualified: nounAfter('shop'),
+  found: nounAfter('listing'),
 } as const;
 
 /** Each segment as shown, one for one and in order: none is ever left out. */

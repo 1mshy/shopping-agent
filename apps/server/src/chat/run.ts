@@ -33,7 +33,7 @@ import type { RunDetail } from '../runs/store.ts';
 import { briefly } from '../runs/tx.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
-import { carriedBy, resultsIn } from './carried.ts';
+import { carriedBy } from './carried.ts';
 import { affordableTranscript, type ChatCall } from './first-call.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
@@ -321,6 +321,8 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const carried = carriedBy(db, messages.slice(-TRANSCRIPT_MESSAGES), (searchId) =>
       searchHandles(search.get(searchId), userMessages),
     );
+    const given = await affordableTranscript(call, messages, head, carried);
+    const kept = given.flatMap((m) => (m.role === 'tool_result' ? [m] : []));
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
     /** Whether the search is one this conversation started, which `get_listing` need not name. */
@@ -328,7 +330,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const faultOf = (text: string, results: readonly ToolCallRecord[]) =>
       replyFault(
         text,
-        knownIds([...resultsIn(carried), ...results], earlier, {
+        knownIds([...kept, ...results], earlier, {
           asked: (id) => isOurs(id) && askedOf(search.get(id), userMessages) !== null,
           counted: (id) => isOurs(id) && countsOf(search.get(id)) !== null,
         }),
@@ -355,7 +357,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
     };
     const { outcome, toolCalls } = await runAgent<null>({
       ...call,
-      messages: await affordableTranscript(call, messages, head, carried),
+      messages: given,
       sendBack(written, results) {
         const fault = faultOf(storable(textOf(written.content)), results);
         return fault === null ? null : sendBackWords(fault);

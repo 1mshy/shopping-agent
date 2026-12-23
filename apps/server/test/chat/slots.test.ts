@@ -9,17 +9,50 @@ describe('what a search looked for, as a reply may show it', () => {
   it.each([
     ['Acme ZX100', 'Find me an Acme ZX100.'],
     ['Acme ZX100', 'the ACME zx100, please'],
-    ['Acme ZX100 case', "My ZX100's case broke"],
+    ['Acme ZX100 case', "My Acme ZX100's case broke"],
     ['Acme Sound 7 Pro', 'Best price for an “Acme Sound 7 Pro”?'],
     ['Acme ZX100', 'Acme ＺＸ１００'],
-    ['Acme Aurora', 'anything'],
-    ['two-pack Aurora', 'a two-pack of it'],
+    ['two-pack Aurora', 'a two-pack of the Aurora'],
     ['iPhone 15', 'no digit here', 'then iPhone 15'],
+    // The marks around a word are not of it, typed or searched for.
+    ['Acme ZX100', 'Acme ZX100?'],
+    ['Acme ZX100', 'the Acme (ZX100), or what'],
+    ['Acme ZX100', "Acme's ZX100's lid"],
+    ['Acme ZX100', "'Acme ZX100'... «Acme»!"],
+    ['Acme (ZX100)', 'Acme ZX100'],
+    ["Acme ZX100's", 'Acme ZX100'],
+    ['"Acme" ZX100.', 'Acme ZX100'],
+    // A mark that touches a number, typed so.
+    ['Acme 27" monitor', 'an Acme 27" monitor'],
+    ['Acme 27 monitor', 'an Acme 27" monitor'],
+    ['Acme Aurora C++', 'Acme Aurora C++'],
+    ['Black & Decker', 'a black & decker'],
   ])('%s, when the person typed: %s %s', (query, ...typed) => {
     expect(asked(query, ...typed)).toBe(query);
   });
 
   it.each([
+    // A word nobody typed: a claim, another product, a correction.
+    ['Acme Aurora', 'anything'],
+    ['Acme Aurora', 'the Aurora'],
+    ['Acme Aurora Plus', 'Acme Aurora'],
+    ['Acme ZX100 verified genuine', 'an Acme ZX100'],
+    ['Acme 九百元', 'an Acme'],
+    // A sign, a point or a unit against a number, which nobody typed so.
+    ['Acme -900', 'Acme under 900'],
+    ['Acme .900', 'Acme under 900'],
+    ['Acme ,900', 'Acme under 900'],
+    ['Acme ≤900', 'Acme under 900'],
+    ['Acme ~900', 'Acme under 900'],
+    ['Acme 900+', 'Acme under 900'],
+    ['Acme 900″', 'Acme under 900'],
+    ['Acme 900"', 'Acme under 900'],
+    ['Acme 6’', 'Acme with 6 feet'],
+    ['Acme 900k', 'Acme under 900'],
+    ['Acme - 900', 'Acme under 900'],
+    ['Acme CAD 900', 'Acme under 900'],
+    ['Acme .5', 'an Acme with 5 stars'],
+    ['Acme 900', 'an Acme under $900'],
     // A digit nobody typed, or typed as another word.
     ['Acme ZX200', 'Find me an Acme ZX100.'],
     ['Acme ZX100', 'Find me the thing we spoke of.'],
@@ -36,6 +69,8 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme ZX100 $499', 'an Acme ZX100 $499'],
     ['Acme ZX100 499€', 'an Acme ZX100 499€'],
     ['Acme 20%', 'Acme 20%'],
+    ['Acme 20﹪', 'Acme 20﹪'],
+    ['Acme 20\u00AD％', 'Acme 20\u00AD％'],
     ['Acme {price:1}', 'Acme {price:1}'],
     [' ', 'x'],
   ])('nothing of %s, when the person typed: %s', (query, ...typed) => {
@@ -45,6 +80,12 @@ describe('what a search looked for, as a reply may show it', () => {
   it('nothing of a search that is gone, or holds no query', () => {
     expect(askedOf(null, ['x'])).toBeNull();
     expect(asked(null, 'x')).toBeNull();
+  });
+
+  it('is read in one pass, however long the marks are', () => {
+    const from = performance.now();
+    expect(asked('Acme', `${')'.repeat(200_000)}a Acme ${'"'.repeat(200_000)}`)).toBe('Acme');
+    expect(performance.now() - from).toBeLessThan(2_000);
   });
 
   it('states what it cannot see: a figure the person did type, and the order of the words', () => {
@@ -99,16 +140,33 @@ describe('the counts of a search', () => {
     }
   });
 
+  it('are none for a ranked result this version cannot read whole', () => {
+    const whole = view().result as unknown as { result: { groups: object } };
+    for (const groups of [
+      { ...whole.result.groups, used: [{ listingId: 'x' }] },
+      { ...whole.result.groups, used: undefined },
+    ]) {
+      const result = { ...whole, result: { ...whole.result, groups } };
+      expect(countsOf(view({ result }))).toBeNull();
+      expect(searchHandles(view({ result }), [])).not.toHaveProperty('counts');
+    }
+  });
+
   it('are offered beside its result, by its id, and only what may be named', () => {
     const counts = {
       shops_read: '{shops:12}',
       shops_that_qualified: '{qualified:12}',
-      listings_found: '{found:12}',
+      // The model is told that this counts what was set apart too, other products among it.
+      listings_found_other_products_included: '{found:12}',
     };
     const only = 'is the only way to name what this search looked for';
-    expect(searchHandles(view(), [])).toEqual({ asked_for: `{asked:12} ${only}`, counts });
-    expect(searchHandles(view({ input: 'Acme 5' }), ['Acme'])).toEqual({ counts });
-    expect(searchHandles(view({ result: null }), [])).toEqual({
+    const typed = ['an acme aurora'];
+    expect(searchHandles(view(), typed)).toEqual({ asked_for: `{asked:12} ${only}`, counts });
+    expect(searchHandles(view({ input: 'Acme 5' }), typed)).toEqual({
+      asked_for: 'no placeholder for this search: say "the one you named"',
+      counts,
+    });
+    expect(searchHandles(view({ result: null }), typed)).toEqual({
       asked_for: `{asked:12} ${only}`,
     });
     expect(searchHandles(null, [])).toEqual({});
