@@ -289,28 +289,39 @@ function failureOf(
     const answered = fetch.code.startsWith('HTTP_') || fetch.code === TOO_MANY_REDIRECTS;
     return answered ? 'http_error' : 'network_error';
   }
-  // When our pause for each 429 this read was answered ends.
-  const pauses = answers.flatMap(({ outcome, at }) =>
-    outcome.kind === 'rate_limited'
-      ? [at + (outcome.retryAfterMs ?? RATE_LIMITED_DEFAULT_PAUSE_MS)]
-      : [],
-  );
-  if (fetch.kind === 'rate_limited')
-    return pauses.length > 0 ? 'rate_limited' : 'refused_by_policy';
-  // Pacing refused this request, and such a pause is enough for that: it lasts past the deadline.
-  // Not a back-off after a wall, nor another read's pause after a short one of this read's.
-  const refused = answers.find((a) => a.outcome === fetch);
-  if (refused?.closedBy === 'pacing' && pauses.some((end) => end >= deadline)) {
-    return 'rate_limited';
+  if (fetch.kind === 'rate_limited') {
+    return isOwn(fetch, answers) ? 'rate_limited' : 'refused_by_policy';
   }
+  if (ownPause(fetch, answers, deadline)) return 'rate_limited';
   // Answered, with nothing in it to read.
   return fetch.kind === 'ok' ? 'empty' : fetch.kind;
 }
 
-/** An end that running out of time gives: a timeout, or no turn at the host before the deadline. */
-function ranOut(fetch: FetchOutcome): boolean {
+/**
+ * Whether pacing refused this request, and our pause for a 429 this read was answered is enough for
+ * that: it lasts past the deadline. Not a back-off after a wall, nor another read's pause after a
+ * short one of this read's.
+ */
+function ownPause(fetch: FetchOutcome, answers: readonly Answer[], deadline: number): boolean {
+  return (
+    answers.some((a) => a.outcome === fetch && a.closedBy === 'pacing') &&
+    answers.some(
+      ({ outcome, at }) =>
+        outcome.kind === 'rate_limited' &&
+        at + (outcome.retryAfterMs ?? RATE_LIMITED_DEFAULT_PAUSE_MS) >= deadline,
+    )
+  );
+}
+
+/**
+ * An end that running out of time gives: a timeout, or no turn at the host before the deadline. Not
+ * a back-off, nor the pause of the read's own 429 (P2-F7-f2): those refused it, not the time.
+ */
+function ranOut(fetch: FetchOutcome, answers: readonly Answer[], deadline: number): boolean {
   if (fetch.kind === 'network_error') return fetch.code === TIMEOUT_CODE;
-  return fetch.kind === 'refused_by_policy' && fetch.reason === 'host_limit';
+  if (fetch.kind !== 'refused_by_policy' || fetch.reason !== 'host_limit') return false;
+  const backOff = answers.some((a) => a.outcome === fetch && a.closedBy === 'back_off');
+  return !backOff && !ownPause(fetch, answers, deadline);
 }
 
 function pageOfRead(read: ListingRead): PageFacts {
@@ -578,7 +589,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       result !== CUT &&
       result?.kind === 'failed' &&
       result.fetch !== null &&
-      ranOut(result.fetch) &&
+      ranOut(result.fetch, answers, deadline.at) &&
       deadline.at - now() <= TIMER_SLACK_MS
     ) {
       result = await deadline.race(new Promise<never>(() => {}));
