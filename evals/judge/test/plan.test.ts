@@ -84,6 +84,11 @@ describe('the search’s own selection', () => {
     expect(await search.select(ask, rows)).toEqual(first);
   });
 
+  it('refuses a batch larger than a search reads', async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => row(`r${i}`, 'Acme Blender'));
+    await expect(search.select(ask, rows)).rejects.toThrow('did not read the rows');
+  });
+
   it('takes the ask whose must-have is longer than a planner writes', async () => {
     const long = B.filter((r) => r.askId === 'kobra-3-max-v2-combo-de');
     const sent = await search.select((long[0] as BRow).ask, long);
@@ -93,22 +98,31 @@ describe('the search’s own selection', () => {
 });
 
 describe('the plan of the frozen rows', () => {
-  it('holds every row it should, each batch in the search’s order', async () => {
+  it('holds every row it should, set B and the live batches in the search’s order', async () => {
     const { frozen, b, planned } = await loadPlan();
-    const search = openSelection();
-    try {
-      const opened = new Set(b.filter((r) => r.part === 'rules_exact').map((r) => r.id));
-      for (const p of planned.filter((x) => x.trial === 1)) {
-        const sent = p.rows.map((r) => r.id).filter((id) => !opened.has(id));
-        // Asked again with the batch as it is planned: its order is one the search leaves alone.
-        expect(await search.select(p.ask, p.rows), p.key).toEqual(sent);
-      }
-    } finally {
-      await search.close();
-    }
     const count = (part: string) =>
       planned.filter((p) => p.part === part && p.trial === 1).flatMap((p) => p.rows).length;
     expect([count('A'), count('alone'), count('B')]).toEqual([180, 180, 175]);
     expect(count('live')).toBe(frozen.liveBatches.flatMap((l) => l.pairs).length);
+
+    const ours = new Set(b.filter((r) => r.part === 'rules_exact').map((r) => r.id));
+    const live = new Map(frozen.rows.map((r) => [r.id, r]));
+    const search = openSelection();
+    try {
+      for (const p of planned.filter((x) => x.trial === 1 && ['B', 'live'].includes(x.part))) {
+        // The rows in read order: the snapshots' for set B, the recorded one for a live batch.
+        const read =
+          p.part === 'B'
+            ? b.filter((r) => `B/${r.askId}#1` === p.key)
+            : (frozen.liveBatches.find((l) => `live/${l.key}#1` === p.key)?.pairs ?? []).flatMap(
+                (id) => live.get(id) ?? [],
+              );
+        expect(read, p.key).toHaveLength(p.rows.length);
+        const sent = p.rows.map((r) => r.id).filter((id) => !ours.has(id));
+        expect(await search.select(p.ask, read), p.key).toEqual(sent);
+      }
+    } finally {
+      await search.close();
+    }
   });
 });
