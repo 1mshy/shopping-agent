@@ -177,8 +177,8 @@ export interface CorpusReport {
   readonly fingerprint: string;
   readonly baseline: Pick<Baseline, 'commit' | 'ruling' | 'fingerprint'>;
   readonly counts: readonly { category: Category; cases: number; passed: number }[];
-  /** Cases the baseline does not hold: they pass or fail in the suite, and are not counted here. */
-  readonly added: readonly string[];
+  /** Cases the baseline does not hold: not counted, and one that does not pass fails the drill. */
+  readonly added: readonly { readonly where: string; readonly broke: string | null }[];
   readonly checks: readonly Check[];
   readonly gaps: readonly string[];
 }
@@ -187,25 +187,32 @@ export function compareCorpus(
   baseline: Baseline,
   now: CorpusPrint,
   results: ReturnType<typeof readResults>,
+  statuses: Readonly<Record<string, AreaStatus>>,
 ): CorpusReport {
   const split = (print: string) => {
     const [category, hash] = print.split(':') as [Category, string];
     return { category, hash };
   };
+  /** What the runner says of a case that is there; nothing of a pending area has passed. */
+  const ranAs = (area: string, id: string): string | null => {
+    if (statuses[area] === 'pending') return 'its area is pending, so nothing implements it';
+    const status = results.cases.get(area)?.get(id);
+    return status === undefined ? 'did not run' : status === 'passed' ? null : `ended ${status}`;
+  };
+  const added = Object.entries(now.areas).flatMap(([area, { cases: held }]) =>
+    Object.keys(held)
+      .filter((id) => baseline.areas[area]?.cases[id] === undefined)
+      .map((id) => ({ where: `${area} ${id}`, broke: ranAs(area, id) })),
+  );
   const cases = Object.entries(baseline.areas).flatMap(([area, was]) =>
     Object.entries(was.cases).map(([id, print]) => {
       const current = now.areas[area]?.cases[id];
-      const status = results.cases.get(area)?.get(id);
       const broke =
         current === undefined
           ? 'is missing from the corpus'
           : current !== print
             ? 'was edited since the baseline'
-            : status === undefined
-              ? 'did not run'
-              : status === 'passed'
-                ? null
-                : `ended ${status}`;
+            : ranAs(area, id);
       return { where: `${area} ${id}`, category: split(print).category, broke };
     }),
   );
@@ -223,11 +230,7 @@ export function compareCorpus(
       cases: of(category).length,
       passed: of(category).filter((c) => c.broke === null).length,
     })),
-    added: Object.entries(now.areas).flatMap(([area, { cases: held }]) =>
-      Object.keys(held)
-        .filter((id) => baseline.areas[area]?.cases[id] === undefined)
-        .map((id) => `${area} ${id}`),
-    ),
+    added,
     checks: [
       ...CATEGORIES.map((category) =>
         check(
@@ -259,6 +262,18 @@ export function compareCorpus(
           broke: status === 'passed' ? null : `ended ${status}`,
         })),
       ),
+      // With none there is no clause, rather than one that is not measured.
+      ...(added.length === 0
+        ? []
+        : [check('cases_outside_the_baseline_hold', 'cases the baseline does not hold', added)]),
+      check(
+        'no_area_is_pending',
+        'areas',
+        Object.entries(statuses).map(([where, status]) => ({
+          where,
+          broke: status === 'pending' ? 'is pending: its subject is not implemented' : null,
+        })),
+      ),
       check('the_baseline_is_whole', 'baseline files', [
         {
           where: 'baseline.json',
@@ -284,7 +299,9 @@ export function corpusText(r: CorpusReport): string {
     `  baseline fingerprint ${r.baseline.fingerprint}, taken at ${r.baseline.commit} (${r.baseline.ruling})`,
     ...(r.added.length === 0
       ? []
-      : [`  ${r.added.length} cases are not in the baseline and not counted`]),
+      : [
+          `  ${r.added.length} cases are not in the baseline and not counted; of them ${r.added.filter((a) => a.broke !== null).length} do not pass`,
+        ]),
     'What the count does not hold',
     ...r.gaps.map((g) => `  - ${g}`),
     'Checks',

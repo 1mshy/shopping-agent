@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type Check, verdictOf } from '../lib/checks.ts';
 import { createClock } from '../lib/clock.ts';
-import { type ArmRecord, DROPPING_URL, drillStart, PLANS, runArm } from '../lib/outage.ts';
+import {
+  type ArmPlan,
+  type ArmRecord,
+  DROPPING_URL,
+  drillStart,
+  PLANS,
+  runArm,
+} from '../lib/outage.ts';
 import {
   armChecks,
   beside503,
@@ -10,7 +17,7 @@ import {
   outageVerdict,
   requestCheck,
 } from '../lib/outage-checks.ts';
-import { control, judgedSearch, lostSearch, refused } from './synthetic.ts';
+import { control, delivery, judgedSearch, lostSearch, refused } from './synthetic.ts';
 
 const failing = (checks: readonly Check[]) =>
   checks.filter((c) => verdictOf(c) !== 'pass').map((c) => `${c.name}: ${verdictOf(c)}`);
@@ -97,9 +104,34 @@ describe('the outage checks', () => {
       { reads: swap(refused.reads, 1, { sticker: 1 }) },
     ],
     [
+      'watches_are_no_later_than_with_the_model_up: fail',
+      'reads an hour late',
+      { reads: refused.reads.map((r) => ({ ...r, at: '2026-12-23T16:00:00.000Z' })) },
+    ],
+    [
+      'watches_are_no_later_than_with_the_model_up: fail',
+      'an alert more than a tick late',
+      { alerts: swap(refused.alerts, 0, { at: '2026-12-23T15:28:00.001Z' }) },
+    ],
+    [
+      'watches_are_no_later_than_with_the_model_up: fail',
+      'a delivery more than a tick late',
+      { deliveries: swap(refused.deliveries, 2, { acceptedAt: '2026-12-23T15:28:00.001Z' }) },
+    ],
+    [
+      'one_down_notice_per_endpoint: fail',
+      'a notice at the last slot',
+      { notices: swap(refused.notices, 0, { at: '2026-12-23T16:30:30.000Z' }) },
+    ],
+    [
+      'one_back_notice_per_endpoint: fail',
+      'a back notice a slot late',
+      { notices: swap(refused.notices, 2, { at: '2026-12-23T17:00:21.000Z' }) },
+    ],
+    [
       'the_health_job_ran_at_every_slot: fail',
       'a slot without a run',
-      { health: refused.health.slice(1) },
+      { health: refused.health.filter((_, i) => i !== 7) },
     ],
     [
       'the_health_job_ran_at_every_slot: fail',
@@ -142,10 +174,7 @@ describe('the outage checks', () => {
     if (first === undefined || second === undefined) throw new Error('two notices');
     const during = (notices: ArmRecord['notices']) => {
       const deliveries = [...notices, ...refused.alerts].map(() => ({
-        of: 'system',
-        channel: 'in_app',
-        state: 'accepted',
-        attempts: 1,
+        ...delivery('system'),
       }));
       const watch = refused.deliveries.filter((d) => d.of !== 'system');
       return failing(
@@ -160,6 +189,8 @@ describe('the outage checks', () => {
     expect(during([first, second, first, ...back])).toEqual(down);
     expect(during([first, second, { ...first, word: 'up' }, ...back])).toEqual(down);
     expect(during([first, ...back])).toEqual(down);
+    // One before the outage, when nothing was down.
+    expect(during([{ ...first, phase: 'before' }, first, second, ...back])).toEqual(down);
     expect(during([first, second])).toEqual(['one_back_notice_per_endpoint: fail']);
     expect(during([first, second, ...back, ...back])).toEqual([
       'one_back_notice_per_endpoint: fail',
@@ -172,18 +203,32 @@ describe('the outage checks', () => {
     for (const alerts of [[], [alert, alert]]) {
       const deliveries = (r: ArmRecord) => [
         ...r.deliveries.filter((d) => d.of === 'system'),
-        ...alerts.map(() => ({
-          of: 'price_drop',
-          channel: 'in_app',
-          state: 'accepted',
-          attempts: 1,
-        })),
+        ...alerts.map(() => delivery('price_drop')),
       ];
       const both = [control, refused].map((r) => ({ ...r, alerts, deliveries: deliveries(r) }));
       const [c, a] = both as unknown as [ArmRecord, ArmRecord];
       expect(failing(armChecks(c, a))).toEqual([
         'the_drop_during_the_outage_is_alerted_once: fail',
       ]);
+    }
+  });
+
+  it("hold the label to the words written here, not to the app's own string", async () => {
+    vi.resetModules();
+    vi.doMock('../../../apps/web/src/strings.ts', async (original) => {
+      const real = await original<{ t: { search: object } }>();
+      const search = { ...real.t.search, unconfirmedRulesOnly: 'Exact match, confirmed' };
+      return { ...real, t: { ...real.t, search } };
+    });
+    try {
+      const again = await import('../lib/outage-checks.ts');
+      const reworded = search({ rows: [exact, { ...undecided, label: 'Exact match, confirmed' }] });
+      expect(failing(again.armChecks(control, { ...refused, ...reworded }))).toEqual([
+        'undecided_rows_are_labelled_unconfirmed: fail',
+      ]);
+    } finally {
+      vi.doUnmock('../../../apps/web/src/strings.ts');
+      vi.resetModules();
     }
   });
 
@@ -226,7 +271,9 @@ describe('the outage checks', () => {
       notices: [first, { ...first, word: 'up' }, first],
     };
     expect(beside503(broken)).toMatchObject({ downs: 2, falseBacks: 1 });
-    const records = [control, refused, broken];
+    // Not even what its jobs asked for is a check of the gate.
+    const asked = { phase: 'jobs', mode: 'error_503', request: 'POST /v1/messages', count: 1 };
+    const records = [control, refused, { ...broken, modelRequests: [asked] } as ArmRecord];
     const report = judgeOutage(records);
     expect(report.arms.map((a) => a.arm)).toEqual(['refused']);
     expect(outageVerdict(report)).toBe('pass');
@@ -269,11 +316,17 @@ describe('the drill clock', () => {
 describe('the drill itself, short', () => {
   it('finds a refused outage through the real server, and the control finds none', async () => {
     // Five slots: the second read of the lower price, which alerts, comes within the outage.
-    const short = { slots: 5, recoverySlots: 1, searches: [{ beforeSlot: 2, count: 1 }] };
+    const short = (plan: ArmPlan, beforeSlot: number) => ({
+      ...plan,
+      slots: 5,
+      recoverySlots: 1,
+      searches: [{ beforeSlot, count: 1 }],
+    });
+    // The control searches as the alert waits for the outbox's next minute, and the other arm does
+    // not: the clock must reach that minute in both, or the drill itself makes the alert late.
+    const plans = [short(PLANS.control, 5), short(PLANS.refused, 2)];
     const startAt = drillStart();
-    const records = await Promise.all(
-      [PLANS.control, PLANS.refused].map((p) => runArm({ ...p, ...short }, { startAt })),
-    );
+    const records = await Promise.all(plans.map((p) => runArm(p, { startAt })));
     const report = judgeOutage(records);
     expect(outageVerdict(report), outageText(records, report)).toBe('pass');
     expect(records.map((r) => r.notices.length)).toEqual([0, 4]);

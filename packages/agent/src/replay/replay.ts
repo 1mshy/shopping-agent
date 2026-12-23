@@ -59,8 +59,8 @@ export interface ReplayOptions {
 
 /**
  * A stored run that cannot be replayed, refused before anything is replayed: still running, ended
- * by someone other than the harness (interrupted), with a step missing, or with a step's payload
- * trimmed or truncated.
+ * by someone other than the harness (interrupted, or stopped by its caller's code), with a step
+ * missing, or with a step's payload trimmed or truncated.
  */
 export class ReplayUnavailableError extends Error {
   override name = 'ReplayUnavailableError';

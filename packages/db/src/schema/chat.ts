@@ -31,7 +31,11 @@ export const chatMessage = sqliteTable(
     createdAt: timestamp('created_at').notNull(),
     /** The run that wrote an assistant text; null for a user text, and when no run was stored. */
     runId: integer('run_id'),
-    /** The searches and proposals that run produced; null exactly for a user text. */
+    /**
+     * What the store keeps beside an assistant text (chat/store.ts): the searches and proposals that
+     * run produced, the rows its prices were written from (`pins`), and whose words it is
+     * (`ending`). Null exactly for a user text.
+     */
     refs: text('refs_json', { mode: 'json' }),
   },
   (t) => [

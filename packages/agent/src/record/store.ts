@@ -85,7 +85,8 @@ export interface StoredRun {
   readonly steps: readonly RunStep[];
   /**
    * Why the run was ended by someone other than the harness (a run a dead process left running,
-   * closed `failed`); null when the harness ended it, or while it runs.
+   * closed `failed`; a chat run its own code stopped before the model had replied); null when the
+   * harness ended it, or while it runs.
    */
   readonly endReason: string | null;
   /** Present when the run ended with steps that were not stored: its steps are incomplete. */
