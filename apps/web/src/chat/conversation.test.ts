@@ -547,6 +547,9 @@ describe('the cards of its suggestions', () => {
       'GET /chat/proposals/9',
       'GET /chat/proposals/8',
     ]);
+    // Its own card, read after that, does not tell them a second time.
+    await server.last().answer(card({ state: 'applied' }));
+    expect(server.calls).toHaveLength(from + 3);
   });
 
   it('and once one is found to have been, by a read: a lost confirm, or one in doubt', async () => {
