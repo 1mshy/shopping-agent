@@ -39,8 +39,11 @@
 //   Currency: when the reference sets none, the first real read (a price in a known currency) of a
 //   confirmed listing adopts watch.currency (S§5.8 Intake), so a target can be compared.
 //
-// evaluatePriceAlert (price-rules.ts), for the listing just read, when it is confirmed, not gone
-// and its store is not blocked:
+// Both alert rules leave out a listing held for its condition (condition.ts): one the lookup found
+// that says it is not new, on a watch that does not ask for that. The reference still counts it.
+//
+// evaluatePriceAlert (price-rules.ts), for the listing just read, when it is confirmed, not gone,
+// its store is not blocked and it is not held for its condition:
 //   now                      the clock (never before the evaluated observation).
 //   watch.currency           watch.currency after adoption.
 //   watch.referencePrice     the owner-confirmed price, or the recent in-stock prices of this listing.
@@ -66,7 +69,8 @@
 // evaluateRestock (restock.ts), when watch.restock_enabled_at is set:
 //   watch.currency, targetPrice   as above; restockRuleOnSince = watch.restock_enabled_at;
 //   coverage                 the highest transition observation id covered for each listing,
-//                            including the bounded legacy watermark at upgrade.
+//                            including the bounded legacy watermark at upgrade; a transition read
+//                            while the listing was held for its condition counts as covered.
 //   listings                 the latest read of each confirmed listing of an unblocked store that
 //                            is not gone, including a failed latest attempt. For a priced in-stock listing,
 //                            its previous out and first following in establish its transition,
@@ -101,6 +105,7 @@ import {
   lastAcceptedAlert,
   recordEventInTransaction,
 } from '../notify/index.ts';
+import { conditionHoldOf, heldAtRead } from './condition.ts';
 import { identityOf, type ListingIdentityVerdict, type VerdictVersions } from './identity.ts';
 import type { SweepLogger } from './log.ts';
 import { HISTORY_MAX_READS, HISTORY_WINDOW_MS, iso, readWatchRules } from './policy.ts';
@@ -147,6 +152,7 @@ export type HeldReason =
   | 'unconfirmed_listing'
   | 'listing_gone'
   | 'store_blocked'
+  | 'condition_not_asked'
   | 'outlier_unconfirmed'
   | 'outlier_not_judged'
   | 'awaiting_delivery'
@@ -565,6 +571,8 @@ function evaluatePrice(
   if (self.gone) return held('listing_gone');
   if (self.blocked) return held('store_blocked');
   const { db } = ctx;
+  if (conditionHoldOf(db, { ...self, watch }, evaluated) !== null)
+    return held('condition_not_asked');
 
   const reads = readsOf(db, self.listing.id, {
     sinceIso,
@@ -684,7 +692,11 @@ function evaluateRestockRule(
     group by c.listing_id`);
   const covered = new Map(bounds.map((b) => [b.listingId, b.throughId]));
   const listings: RestockListing[] = members
-    .filter((m) => m.mayAlert)
+    .filter((m) => {
+      if (!m.mayAlert) return false;
+      const upTo = m.listing.id === target.listingId ? evaluated : null;
+      return conditionHoldOf(db, { ...m, watch }, upTo) === null;
+    })
     .map((m) => {
       const isSelf = m.listing.id === target.listingId;
       const check = m.check;
@@ -693,7 +705,7 @@ function evaluateRestockRule(
         : check?.lastError != null
           ? check.lastReadAt
           : null;
-      const through = covered.get(m.listing.id);
+      let through = covered.get(m.listing.id);
       const latest = readsOf(db, m.listing.id, {
         sinceIso,
         limit: 1,
@@ -709,11 +721,13 @@ function evaluateRestockRule(
           latest.price !== null &&
           latest.currency === watch.currency
         ) {
-          const prior = stockTransitionBefore(db, m.listing.id, {
-            id: latest.observationId,
-            observedAt: latest.observedAt,
-          });
+          const newest = { id: latest.observationId, observedAt: latest.observedAt };
+          const prior = stockTransitionBefore(db, m.listing.id, newest);
           reads.push(...prior.map(observedRead));
+          // The transition is the first in after the last out.
+          const back = prior[1] ?? newest;
+          if (prior.length > 0 && heldAtRead(db, { ...m, watch }, back))
+            through = Math.max(through ?? 0, back.id);
         }
         reads.push(latest);
       }

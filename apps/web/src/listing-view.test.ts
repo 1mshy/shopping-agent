@@ -10,6 +10,7 @@ import {
   checkNowText,
   checkUnderWay,
   goneRunText,
+  heldText,
   historyLine,
   listingHeading,
   lowestShown,
@@ -35,6 +36,7 @@ const base: WatchListingView = {
   trustReasons: [],
   condition: 'new',
   conditionUnknown: false,
+  alerts: { can: true },
   currency: 'CAD',
   price: {
     effective: { amountMinor: 11_995, currency: 'CAD' },
@@ -370,6 +372,7 @@ describe('a target the last price read already meets', () => {
       ['no longer followed', { role: 'excluded' }],
       ['only suggested', { role: 'candidate' }],
       ['a price of zero', { price: { ...base.price, effective: target(0) } as never }],
+      ['held because it is not new', { alerts: { can: false, reason: 'condition', says: 'used' } }],
     ];
     for (const [name, change] of cases) {
       expect(atTargetText(watch, [{ ...base, ...change }], target(12_000)), name).toBeNull();
@@ -396,6 +399,32 @@ describe('a target the last price read already meets', () => {
     expect(
       atTargetText(watch, [...listings, at('c.example', 7_000, 'out')], target(10_000)),
     ).toContain('at b.example, CA$80.00,');
+  });
+});
+
+describe('a listing held because it is not new', () => {
+  const held = (says: string) =>
+    heldText({ alerts: { can: false, reason: 'condition', says } as WatchListingView['alerts'] });
+
+  it('says what it reads as, and that no alert comes from it', () => {
+    const line = (what: string) =>
+      `This listing reads as ${what}, and this watch does not ask for that, so no alert comes from it.`;
+    expect(held('open_box')).toBe(line('open box'));
+    expect(held('refurbished')).toBe(line('refurbished'));
+    expect(held('used')).toBe(line('used'));
+    expect(held('for_parts')).toBe(line('for parts or repair'));
+    // A word of a newer server's.
+    expect(held('graded')).toBe(line('not new'));
+  });
+
+  it('is said for no other reason, nor of a listing that can alert or is not followed', () => {
+    for (const reason of ['marked_wrong', 'unconfirmed', 'gone', 'store_blocked'] as const) {
+      expect(heldText({ alerts: { can: false, reason } }), reason).toBeNull();
+    }
+    expect(heldText({ alerts: { can: true } })).toBeNull();
+    expect(heldText({ alerts: null })).toBeNull();
+    // An older server sends no such field.
+    expect(heldText({} as WatchListingView)).toBeNull();
   });
 });
 

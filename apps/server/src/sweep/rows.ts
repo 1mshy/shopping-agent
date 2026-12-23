@@ -24,6 +24,8 @@ export type CheckRow = typeof schema.listingCheck.$inferSelect;
 export type WatchRow = typeof schema.watch.$inferSelect;
 export type WatchListingRow = typeof schema.watchListing.$inferSelect;
 export type ObservationRow = typeof schema.priceObservation.$inferSelect;
+/** Where an observation stands among its listing's: by time, then id. */
+export type ReadPoint = Pick<ObservationRow, 'id' | 'observedAt'>;
 
 /**
  * Runs `fn` in a `BEGIN IMMEDIATE` transaction: the write lock is taken before the first read, so
@@ -228,6 +230,16 @@ export function trackedMembers(db: Database, watchId: number): Member[] {
     }));
 }
 
+/** Up to and including the observation `upTo` (by time, then id); every one without it. */
+function until(upTo: ReadPoint | null): SQL | undefined {
+  const o = schema.priceObservation;
+  if (upTo === null) return undefined;
+  return or(
+    sql`${o.observedAt} < ${upTo.observedAt}`,
+    and(eq(o.observedAt, upTo.observedAt), lte(o.id, upTo.id)),
+  );
+}
+
 /**
  * A listing's observations from `sinceIso` up to and including `upTo` (by time, then id), the
  * `limit` most recent, returned oldest first.
@@ -242,14 +254,6 @@ export function historyOf(
   },
 ): ObservationRow[] {
   const o = schema.priceObservation;
-  const { upTo } = options;
-  const until =
-    upTo === null
-      ? undefined
-      : or(
-          sql`${o.observedAt} < ${upTo.observedAt}`,
-          and(eq(o.observedAt, upTo.observedAt), lte(o.id, upTo.id)),
-        );
   return db.orm
     .select()
     .from(o)
@@ -257,7 +261,7 @@ export function historyOf(
       and(
         eq(o.listingId, listingId),
         gte(o.observedAt, options.sinceIso),
-        until,
+        until(options.upTo),
         sweepObservation(),
       ),
     )
@@ -272,7 +276,7 @@ export function historyOf(
 export function stockTransitionBefore(
   db: Database,
   listingId: number,
-  latest: { id: number; observedAt: string },
+  latest: ReadPoint,
 ): ObservationRow[] {
   const o = schema.priceObservation;
   // Both ranges must seek within the selected availability, including when it occurs rarely.
@@ -319,6 +323,49 @@ export function latestObservation(db: Database, listingId: number): ObservationR
     .orderBy(desc(o.observedAt), desc(o.id))
     .limit(1)
     .get();
+}
+
+/** The newest condition a read of the listing up to `upTo` stated (migration 0016), or null. */
+export function newestStatedCondition(
+  db: Database,
+  listingId: number,
+  upTo: ReadPoint | null,
+): Condition | null {
+  const o = schema.priceObservation;
+  const row = db.orm
+    .select({ stated: o.statedCondition })
+    .from(o)
+    .where(
+      and(
+        eq(o.listingId, listingId),
+        sql`${o.statedCondition} <> 'unknown'`,
+        until(upTo),
+        sweepObservation(),
+      ),
+    )
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(1)
+    .get();
+  return row?.stated ?? null;
+}
+
+/** The newest title a read of the listing up to `upTo` gave (migration 0016), or null. */
+export function newestStatedTitle(
+  db: Database,
+  listingId: number,
+  upTo: ReadPoint | null,
+): string | null {
+  const o = schema.priceObservation;
+  const t = schema.listingTitle;
+  const row = db.orm
+    .select({ title: t.title })
+    .from(o)
+    .innerJoin(t, eq(t.id, o.statedTitleId))
+    .where(and(eq(o.listingId, listingId), until(upTo), sweepObservation()))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(1)
+    .get();
+  return row?.title ?? null;
 }
 
 /** The latest observation of the listing that has an effective price in `currency`. */

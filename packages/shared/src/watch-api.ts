@@ -215,6 +215,25 @@ export interface UnblockResponse {
   readonly listing: WatchListingView;
 }
 
+/** What a listing that says it is not new says it is; `used` whatever the grade. */
+export type NotNew = 'open_box' | 'refurbished' | 'used' | 'for_parts';
+
+/**
+ * Whether a watch's alert rules can send an alert of a listing it follows, and if not, the first
+ * reason they find (S§5.8): `marked_wrong`, a person said it is another product; `unconfirmed`,
+ * nothing has confirmed that it is this one (S§5.4); `gone`, its page is; `store_blocked`; and
+ * `condition`, it says it is not new (`says`) and the watch does not ask for that, which the person
+ * ends for this listing by `track`. It speaks of the listing only: a paused watch, a target in
+ * another currency, a price that meets no rule or a cooldown can each still mean no alert.
+ */
+export type ListingAlerts =
+  | { readonly can: true }
+  | {
+      readonly can: false;
+      readonly reason: 'marked_wrong' | 'unconfirmed' | 'gone' | 'store_blocked';
+    }
+  | { readonly can: false; readonly reason: 'condition'; readonly says: NotNew };
+
 export interface WatchListingView {
   readonly listingId: number;
   readonly role: WatchListingRole;
@@ -225,9 +244,12 @@ export interface WatchListingView {
   readonly storeHost: string;
   readonly trustTier: TrustTier;
   readonly trustReasons: readonly string[];
+  /** The newest condition its page stated: a later read that states none does not take it back. */
   readonly condition: Condition;
-  /** Shown with a flag; left out of the reference and of new-item alerts (S§5.8). */
+  /** No read has stated one. Shown with a flag; left out of the reference (S§5.8). */
   readonly conditionUnknown: boolean;
+  /** Whether alerts can come of it, and if not, why; null for a listing the watch does not follow. */
+  readonly alerts: ListingAlerts | null;
   /**
    * The listing's own currency (S§2.2: currency belongs to the listing), recorded by its first
    * priced read; `unknown` until then. `price` is only ever in this currency once it is known.
