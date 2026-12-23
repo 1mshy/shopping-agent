@@ -98,6 +98,26 @@ describe('a lost answer', () => {
     expect(both.opening).toMatchObject({ decided: null, unanswered: 1 });
   });
 
+  it('counts when only the batched reading lost it', () => {
+    const s = said(all([w1, w2, w3], 'exact'));
+    const batched = new Map(s.batched).set(w4, null);
+    const { opening } = decisionsOf(a, b, { ...s, batched });
+    expect(opening).toMatchObject({ decided: null, unanswered: 1, unansweredWrong: 1 });
+  });
+
+  it('or none: the recovery is the lower of the two readings, whichever that is', () => {
+    const fewer = said(all(right.slice(0, 31), 'variant')).batched;
+    for (const s of [
+      { ...said(), batched: fewer },
+      { ...said(), alone: fewer },
+    ]) {
+      expect(decisionsOf(a, b, s).opening).toMatchObject({
+        decided: { opening: 'ships_no_gain_claimed' },
+        recovered: [29, 29],
+      });
+    }
+  });
+
   it('that could only close another shape leaves it open too', () => {
     const accepted = all([...ofShape('H1').slice(0, 4), ...ofShape('H6').slice(0, 3)], 'exact');
     const lost = { [ofShape('H6')[3] as string]: null };
