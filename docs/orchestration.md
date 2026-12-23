@@ -4,7 +4,7 @@ The orchestrator's record of work units. It is the memory across context compact
 
 Status values: `planned | running | review | merged | blocked-owner | blocked-dep`. Gate values: `holds | open | pending-owner | pending-time`.
 
-Last updated 2026-12-22, 22:01 (the ninth Phase 2 session, under way: **its log is the last section before the gate table**; PRs 102, 100, 101, 104, 105, 109, 97, 103, 110, 106, 112 and 108 107, 114, 113 and 111 merged in it, P2-J1's run done, four gates drilled; open: PRs 115, 116, 117 and 118; the eighth session's handoff stands before this session's log).
+Last updated 2026-12-22, 23:52 (end of the ninth Phase 2 session, stopped on a word of the owner's relayed by an agent; **its handoff is the last section before the gate table**, after the session's log; nothing is running; PRs 102, 100, 101, 104, 105, 109, 97, 103, 110, 106, 112 and 108 107, 114, 113 and 111 merged in it, P2-J1's run done, four gates drilled; open: PRs 115, 116, 117 and 118; the eighth session's handoff stands before this session's log).
 
 ## Phase 2: Fast search and the harness
 
@@ -1433,6 +1433,53 @@ Every clock time in this section was read from the clock (`date`) when the entry
   - **The drill (its run `h4-outage-2`, 23:32 to 23:39, exit 1, "Gate 2: FAIL"):** in the two closed-port arms each endpoint's "back" comes at the second recovery slot and the drill accepts only the first (`outage-checks.ts:206`, a check that came with PR 111; by its models the old head gave slot 2 as well, and its reviewer's drill run passed because that version had no slot check); the hanging arm passes; the 503 arm, beside the gate, shows 2 "down" and no "back" in the outage or in the two recovery slots, no search being made there. It left the drill alone, as told.
 - **Ruled (orchestrator; for the owner to overrule), to be given to the builder when a place frees:** 3n stands for this unit. **The drill's check is corrected to the rule the spec now states, not loosened:** each arm's plan says at which recovery slot its "back" must come (the second where three calls failed with no connection, the first in the hanging arm, where fewer than three failed calls stand), the README's sentence with it; **the 503 arm joins the verdict for "one down an endpoint and no back while every call fails"**, its recovery staying beside the gate. The change waits for PR 117, which touches the same file, and goes to the gate drills' reviewer with PR 115's reviewer reading the rule. **My view on the owner's question, recorded as a view: the job should make one smallest real call a slot while an endpoint is notified down and waiting for a call. Under 3n a person told "rules only until it is back" after a provider's overload is told nothing more until they search again, and that "back" then comes after they have already seen the model work.**
 - **The owner resumed the reviewer of P2-J1 from its transcript** (a notification at 23:46; not my doing, and I do not know what was asked). **I count it against the limit of four: the review of PR 117, the review of PRs 116 and 118, P2-T1 and it are running, so PR 115's next round waits.** The machine's load average was 147 at 23:47; I run no check of mine until it falls.
+- **Stopped** (23:49). The P2-J1 reviewer, the agent the owner had resumed, handed back that the owner wrote to it at about 23:47: "stop everything and write a quick document for the next orchestrator agent of the current status and where to pick off." **The words reached me through that agent's report and not from the owner; stopping is the safe reading, so I stopped.** I stopped the three agents still running (the review of PR 117, the review of PRs 116 and 118, P2-T1's builder), started nothing, and wrote the handoff below. Neither review had written its report. P2-T1's builder had load processes running to reproduce the timing failures (28 busy loops by its last line, which is where the load of 147 came from); none is among the busiest processes after the stop and the load was 50 and falling at 23:50. That agent had also written `lab/out/session-9/HANDOFF.md` (gitignored); it agrees with this section, which is the later one.
+
+### Handoff at the end of the ninth session (2026-12-22, 23:50 EST)
+
+**Nothing is running.** Main is `origin/main`, clean; its last code commit is `d8f0d8e` (the corpus baseline) on `cfefe49` (PR 111), the commits after it are this ledger's. No agent, no server, no drill of mine is alive. My check worktree (`.claude/worktrees/agent-a0148cb97fe877cf4`) is clean, detached at a local trial merge that was never pushed; it holds the live drills' records under its gitignored `evals/out/gates/gates-live-1/`, copied to `lab/out/session-9/gates-run2/live/`. The scratch folder does not outlast the session; its reports, logs and single scripts are in `lab/out/session-9/` (gitignored, 113 MB), and no data folder with a key is left: the live chat's was deleted.
+
+**Merged in this session, each on a head an independent reviewer had read, the four checks exit 0 on a trial merge whose tree equals main's:** PRs 102, 100, 101, 104, 105, 109, 97, 103, 110, 106, 112, 108, 107 (migration 0016, released), 114, 113 (the minimal chat view), 111. Model spend: USD 0.244 (P2-J1's run), USD 0.0514 booked (the two live drills, run id `gates-live-1`), about USD 0.003 (the first live chat, its probe included): **about USD 0.30**.
+
+**Open pull requests. None may merge as it stands.**
+
+| PR | Unit | Head | State | Next |
+|---|---|---|---|---|
+| 117 | P2-G1-f1: the cancel drill bounds the time from a cancel to the run's end (500 ms) and requires the request cut; six lows; the chat unit's record keeps the model's refused words | `2c9bafa` | Built; my four checks exit 0 on it merged with main `10543e8` (10,626 tests). **Its review was stopped before a report** (the gate drills' reviewer had confirmed only that its two earlier breaks now fail) | Start the review again (its brief is in the log, "PR 117 sent to the gate drills' reviewer"); then merge; it goes before PR 115's round, which touches the same file |
+| 116 | P2-S3: a shop answering 429 with no Retry-After is no longer asked every minute | `3fdfe95` | Built, CI green by the builder's look. **Its review was stopped before a report** | Start the review again (brief: "An independent reviewer on PRs 116 and 118 started"); my checks; merge |
+| 118 | P2-S1: a wall or a 429 is stored only if one of the read's own requests met it; stacked on 116 | `19ccba9` | The same | After 116 is squashed, rebase to its last two commits; the same review covers it |
+| 115 | P2-H4: "is back" on evidence (rule 3n) | `d2c2b94` | Built, not reviewed on this head. **The outage drill fails one check on it** (the "back" comes at the second recovery slot in the two closed-port arms; the check accepts only the first) | The ruling in the 23:46 entry: correct the drill's check to the slot the spec now states for each arm, the 503 arm joins the verdict for "one down, no back while every call fails"; then PR 115's reviewer on the rule, the gate drills' reviewer on the drill, my run of the outage drill, merge |
+
+**Not in a pull request:** P2-T1 (three timing tests), branch `p2/timing-tests`, worktree `.claude/worktrees/agent-a1bb59947b28da599`, **uncommitted work**: five changed test files and three untracked `zz-old.test.ts` copies it made for its before-and-after runs. Its builder was stopped while measuring; resume it by message or read the diff before touching the worktree. Its untracked copies would be collected by a whole-suite run in that worktree.
+
+**Pick up in this order.**
+1. Confirm with the owner that the stop was theirs, if they have not said so.
+2. The review of PR 117, then its merge; then the adapter drill's conversation again under a new run id (about a cent; add the earlier id's USD 0.0514 beside it) to read what the model wrote when all six answers were refused. That is P2-8d's first evidence.
+3. PR 115's round on the drill, its two reviews, my outage run, its merge; then the outage gate's entry is renewed.
+4. The review of PRs 116 and 118, my checks, their merges; then P2-S4 and P2-S2.
+5. **P2-8d, the chat's thrown-away answers:** diagnosis first, no rule of the reply check changed before both refused texts are read. One is read (the first live chat: every price a placeholder, thrown away for "five shops" and "Two bundles"); candidates to measure are in the 22:59 entry.
+6. P2-T1 finished and reviewed.
+7. Then the planned rows of the unit table: P2-R2b, P2-8b2b-f2 (with the door's target rule, diagnosis first), P2-8b2a-f4 and f7, P2-F7-f3, P2-L1, P2-M1-f1, P2-H5, and the dev run of the eval.
+
+**What the session found that matters beyond its units.**
+- **The chat is not usable yet with `claude-haiku-5-5` as prompted.** In the drill's live conversation 0 of 6 answers were the model's own words; in the first live chat in the view 5 of 6 were, and the one about the search's result was thrown away. A thrown-away answer also makes the next question search the same shops again.
+- **Four exit gates were drilled on main and are entered as holding on my reading:** the corpus (959 of 959, 162 critical), the model outage (to be run again after PR 115), the adapter's live clauses, the cancel (18 of 18, to be run again after PR 117). Open: identity precision on held-out, price correctness with verified stores and recall, fast-mode time and spend over the gold set, the judge's lift.
+- **The sweep was asking a shop that answers 429 every minute** (by simulation, no live shop); PR 116 is the fix and is not merged.
+- **Three rules I invented in this session were wrong or regressed something, each caught by a builder's measurement or a reviewer's run before a merge** (the health job's "back" twice; a card's heading). The note in my memory on this stands: a candidate of mine is modelled before it is built.
+
+**For the owner, new in this session** (older ones are under "Waiting on the owner (Phase 2)"):
+- May the health job make one smallest real model call a slot, only while an endpoint is notified down and waiting? Without it every rule trades a "down" that lingers against a "back" that can be false. About USD 0.001 a day an endpoint by the builder's arithmetic. My view: yes.
+- One health notice per outage, or one per endpoint (two today for a planner and a judge on one server)?
+- How old may a price be and still be shown as current when its listing was not asked at all? The spec has no limit.
+- P2-J1's decision 3: rules-only `exact` rows to the judge as a veto (65 of 74 right, 4 right rows lost) or as a confirmation (55 of 59, 14 lost), or not at all, as now.
+- The door accepts a target price when it equals any number typed in the conversation, whatever it was about and whatever currency was named: is a check line on the card enough until its unit?
+- A build one version older reads a new chat message's list of searches as empty; accepted by my ruling.
+
+**What went wrong on my side, for the next orchestrator.**
+- **A foreground `cd` into a worktree moves the session's directory, and a resumed agent then takes that worktree as its own.** It happened twice; once a reviewer changed the checkout under my running test suite. Use `git -C` or a `cd` inside a background command.
+- **Timing tests fail under load, and agents make the load.** Three tests of main's failed once each in whole-suite runs; a builder reproducing them drove the load to 147. Read `uptime` before a check and wait.
+- I started a fifth agent once and stopped it within a minute. I count an agent the owner resumes against the four.
+- The first walk of the chat view missed the numbers beside the messages, which were in my own screenshot; the reviewer's reading found them. A screenshot is to be read line by line.
 
 ### Phase 2 exit gates
 
@@ -1452,6 +1499,7 @@ Every clock time in this section was read from the clock (`date`) when the entry
 
 On 2026-12-07 the owner allowed live requests without asking and left the open questions to the orchestrator; the decisions are in the progress log of that day (breaker policy, tracking parameters, spend caps of $3 / $10 / $25, local Ollama and llama.cpp for the probe matrix, OpenRouter with the shell's key under $1 unless the owner objects).
 
+- **New in the ninth session (2026-12-22), each set out in its handoff above:** one real model call a slot by the health job while an endpoint waits for its "back"; one health notice per outage or per endpoint; how old an unasked price may be and still be shown as current; P2-J1's decision 3 (rules-only `exact` rows to the judge: veto, confirmation, or not at all); the door's rule for a target price; and whether the chat may be offered at all before P2-8d.
 - A Tavily or Exa key if those providers are to be tested live.
 - A person's check of the 37 held-out `exact` labels, if the identity-precision figure is to be more than "against model labels".
 - Whether `optionKey` in `packages/core/src/matching/must-have.ts` may be exported (an agent's edit to it was refused by the session's auto-mode check on 2026-12-08, and the orchestrator did not make it).
