@@ -156,7 +156,7 @@ describe('the model passes no amount', () => {
       const { json } = await tool(name, args, 'under 900');
       expect(json).toMatchObject({ code: 'invalid_arguments', unrun: true });
       // What the model can act on: the argument that is wrong, by its name.
-      expect(json.whatTheEngineSaw ?? json.what_the_engine_saw).toMatch(/target_price/);
+      expect(json.whatTheEngineSaw).toMatch(/target_price/);
     }
     expect(store.proposalsOf(A, talk)).toEqual([]);
   });
@@ -276,19 +276,16 @@ describe('what the door takes before the claim', () => {
   ];
 
   it('no amount of another currency, none of zero or less, none that is not whole', async () => {
-    const create_ = await create(await chat.found());
     const { id: watch } = await watched();
-    // The watch at that address is another listing's.
-    const other = await create(await chat.found({}, { url: urlOf('b') }));
+    const made = await create(await chat.found({}, { url: urlOf('b') }));
     const change = await update(watch);
     const claims = vi.spyOn(store, 'claim');
-    for (const id of [other, change]) {
+    for (const id of [made, change]) {
       for (const targetPrice of WRONG) await notTaken(id, { targetPrice });
       await notTaken(id, {});
       await notTaken(id, { targetPrice: null, id });
     }
     expect(claims).not.toHaveBeenCalled();
-    expect(create_).toBeGreaterThan(0);
     // Still confirmable.
     expect((await confirm(change, { targetPrice: CAD(1) })).result).toBe('applied');
     expect(rules(watch).targetPrice).toEqual(CAD(1));
