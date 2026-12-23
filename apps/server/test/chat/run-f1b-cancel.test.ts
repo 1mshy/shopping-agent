@@ -121,21 +121,34 @@ it('a reply that waits for a locked database can still be stopped, twice', async
   expect(await (await t.cancel(id, run.answers)).json()).toEqual({ ok: false });
 });
 
-it('so can one that code had ended itself, and one that could not be stored as it was', async () => {
-  // Too dear to ask, its sentence waiting for the database.
+it('so can the sentence of a run too dear to ask; its row still says why code ended it', async () => {
   const standard = { ...PRICES.standard, inputNanosPerMTok: 5_000_000_000 };
   t.prices = { ...PRICES, standard };
-  await t.ask(id, 'hi');
-  expect(t.texts(id)).toEqual(['hi', SENTENCES.too_dear]);
+  let free = () => {};
+  const append = t.store.appendAssistant;
+  vi.spyOn(t.store, 'appendAssistant').mockImplementationOnce((...args) => {
+    free = lock();
+    return append(...args);
+  });
+  const { run } = await t.post(id, 'hi');
+  await t.world.advance(2 * SEC);
+  expect(t.texts(id)).toEqual(['hi']);
+  expect(await (await t.cancel(id, run.answers)).json()).toEqual({ ok: true });
+  free();
+  await t.settle();
+  expect(t.requests).toEqual([]);
+  expect(t.texts(id)).toEqual(['hi', SENTENCES.cancelled]);
+  expect(row()).toMatchObject({ status: 'completed', detail: { stopped: 'too_dear_to_ask' } });
+});
+
+it('a cancel wins over the server’s own error as the message is stored', async () => {
   const broken = vi.spyOn(t.store, 'appendAssistant').mockImplementationOnce(() => {
-    // Any error of the server's own, with the cancel in the same tick.
     expect(stop()).toBe(true);
     throw new Error('broken');
   });
-  t.prices = PRICES;
-  await t.ask(id, 'again', says('Answer.'));
+  await t.ask(id, 'hi', says('Answer.'));
   expect(broken).toHaveBeenCalledTimes(2);
-  expect(t.texts(id).slice(2)).toEqual(['again', SENTENCES.cancelled]);
+  expect(t.texts(id)).toEqual(['hi', SENTENCES.cancelled]);
 });
 
 it('a cancel after a shutdown began is the person’s, and what is stored says so', async () => {
