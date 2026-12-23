@@ -50,6 +50,12 @@ Do not run `sqlite3`, a database browser or a copy command against `agentic-dash
 
 When the restored app looks right, delete `agentic-dasher.db.before-restore`.
 
+## When a table takes no more rows
+
+Rows added to the database by hand can stop a table for good: one with the id -1, or one whose id is close to the largest there is. The app never writes such an id, and since schema level 16 the database refuses most of them. An upgrade does not repair a table that is already stopped: it succeeds, `/api/health` says `ok`, and every new row of that table is refused, with SQLite's error "… is never replaced" (price observations, alerts, deliveries), or "CHECK constraint failed" or "database or disk is full" (the chat). The same goes for a database whose `sqlite_sequence` table was edited.
+
+Restore the newest backup from before the row was added. A backup made after it holds it too.
+
 ## What a restore does not bring back
 
 Anything that happened after the backup was made: price observations, alerts and settings changed since then. Pending notifications that were already sent before the backup will not be sent again; ones recorded but not yet accepted by a channel at backup time will be retried.

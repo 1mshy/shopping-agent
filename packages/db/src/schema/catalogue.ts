@@ -190,7 +190,8 @@ export const priceObservation = sqliteTable(
     // search run (S§5.6). The watch path reads origin-null rows only (apps/server sweep/rows.ts).
     origin: text('origin').$type<ObservationOrigin>(),
     // Migration 0016: what this read stated, where `listing` holds what the listing adopted. A null
-    // condition is "not recorded" (every row before 0016); `unknown` is a page that stated none.
+    // condition is "not recorded" (every row before 0016). `unknown` is a read that gave none of the
+    // others: the page stated none, or one the readers do not grade (a bare "used", "damaged").
     statedCondition: text('stated_condition').$type<Condition>(),
     statedTitleId: integer('stated_title_id').references(() => listingTitle.id, {
       onDelete: 'restrict',

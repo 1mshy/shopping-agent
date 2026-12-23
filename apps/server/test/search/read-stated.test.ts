@@ -84,6 +84,15 @@ describe('what a search read stated', () => {
     expect([observations(), titles()]).toEqual([[], []]);
   });
 
+  it('is not kept of a refused read of a listing that is there, prices and titles with it', async () => {
+    await search({ title: 'Widget Pro' });
+    const before = [observations(), titles(), listings()];
+    const variants = { byDefault: true, chosen: null, seen: [] } as ListingRead['variants'];
+    await search({ title: 'Widget Pro for parts', variants });
+    await search({ title: 'Widget Pro for parts', referenceClaimed: -5 });
+    expect([observations(), titles(), listings()]).toEqual(before);
+  });
+
   it('is not kept when the observation cannot be written', async () => {
     w.exec(`CREATE TEMP TRIGGER full BEFORE INSERT ON main.price_observation
       BEGIN SELECT RAISE(ABORT, 'no room'); END`);

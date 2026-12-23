@@ -187,7 +187,8 @@ const fields = z.strictObject({
   origin: ObservationOrigin.nullable().optional(),
   /**
    * What this read stated (migration 0016), where the listing has what it adopted: the condition
-   * (null or absent: not recorded; `unknown`: the page stated none) and its `listing_title` row.
+   * (null or absent: not recorded; `unknown`: the read gave none of the others, since the page stated
+   * none or one the readers do not grade, such as a bare "used") and its `listing_title` row.
    */
   statedCondition: Condition.nullable().optional(),
   statedTitleId: Id.nullable().optional(),

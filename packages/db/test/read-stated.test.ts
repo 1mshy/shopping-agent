@@ -10,6 +10,7 @@ import { refusal, tableNames } from './fixtures.ts';
 const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_read_stated'));
 const version = MIGRATIONS[at]?.version ?? 0;
 const T = '2026-12-07T10:00:00.000Z';
+/** The largest rowid there is. */
 const BIG = '9223372036854775807';
 
 const open: Database[] = [];
@@ -59,7 +60,10 @@ function level15(): Database {
     INSERT INTO watch (id, profile_id, kind, input, market, rules_json, cooldown_s, created_at,
       dedupe_key, lookup_state, lookup_queued_at, lookup_attempts)
       VALUES (1, 1, 'product', 'x', 'CA', '{}', 43200, '${T}', 'query:x', 'done', '${T}', 1);
-    INSERT INTO channel (id, profile_id, type, config_json) VALUES (1, 1, 'in_app', '{}');
+    INSERT INTO channel (id, profile_id, type, config_json) VALUES (1, 1, 'in_app', '{}'),
+      (2, 1, 'in_app', '{}'), (3, 1, 'in_app', '{}'), (4, 1, 'in_app', '{}');
+    INSERT INTO search_run (id, profile_id, mode, budget_json, status, input, country, currency,
+      language, created_at) VALUES (1, 1, 'fast', '{}', 'running', 'x', 'CA', 'CAD', 'en', '${T}');
     INSERT INTO ${conversation('1')};
     INSERT INTO ${proposal('1')};
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
@@ -222,6 +226,34 @@ describe('what a read stated', () => {
     }
   });
 
+  it('leaves room for the page’s own term: a later column and a new value need no rebuild', () => {
+    const db = level16();
+    const roots = () =>
+      all(
+        db,
+        `SELECT name, rootpage FROM sqlite_schema
+          WHERE tbl_name = 'price_observation' AND rootpage > 0 ORDER BY name`,
+      );
+    const [before, rows] = [roots(), all(db, 'SELECT * FROM price_observation')];
+    const term = {
+      version: version + 1,
+      name: '0017_example',
+      sql: `ALTER TABLE price_observation ADD COLUMN stated_term TEXT
+        CHECK (stated_term IS NULL OR (stated_term <> '' AND length(stated_term) <= 100));`,
+    };
+    migrate(db, [...MIGRATIONS.slice(0, at + 1), term]);
+    expect(roots()).toEqual(before);
+    expect(all(db, 'SELECT * FROM price_observation')).toEqual(
+      rows.map((r) => ({ ...r, stated_term: null })),
+    );
+    // `used`, which no reader gives today, beside the term it came from.
+    const used = { ...stated(`'used'`, 'NULL'), stated_term: `'UsedCondition'` };
+    db.exec(`INSERT INTO ${observation(null, 1, used)}`);
+    expect(refusal(() => db.exec('UPDATE price_observation SET stated_term = NULL'))).toMatch(
+      /append-only/,
+    );
+  });
+
   it('finds the observations of a title by the index', () => {
     const db = level16();
     const plan = all(
@@ -234,51 +266,147 @@ describe('what a read stated', () => {
   });
 });
 
-describe('the repaired triggers: broken at level 15, closed at level 16', () => {
-  it('an observation with the id -1 no longer stops every later insert', () => {
+/** The largest id a statement may give (0016): as many are left for the rows after it. */
+const GIVEN_MAX = 2 ** 52;
+const SAFE_MAX = String(Number.MAX_SAFE_INTEGER);
+
+describe('an id that would stop a table: broken at level 15, closed at level 16', () => {
+  /** A valid row of each table; `n` tells two rows apart (and is a search event's place). */
+  const ROW: Record<string, (id: string, n?: number) => string> = {
+    price_observation: (id) => observation(id),
+    notification_event: (id, n = 1) => `notification_event (id, profile_id, key, kind, created_at,
+      watch_id, listing_id, observation_id)
+      VALUES (${id}, 1, 'new ${n}', 'price_drop', '${T}', 1, 1, 2)`,
+    delivery: (id, n = 1) => `delivery (id, profile_id, event_id, channel_id, state, attempts,
+      next_attempt_at) VALUES (${id}, 1, 1, ${n + 1}, 'pending', 0, '${T}')`,
+    event: (id) => `event (id, profile_id, kind, created_at) VALUES (${id}, 1, 'dismiss', '${T}')`,
+    restock_coverage: (id, n = 1) => `restock_coverage (id, profile_id, event_id, listing_id,
+      through_observation_id, source) VALUES (${id}, 1, ${n}, 1, 2, 'decision')`,
+    search_event: (id, n = 1) => `search_event (id, search_run_id, profile_id, seq, event,
+      payload_json, created_at) VALUES (${id}, 1, 1, ${n}, 'block', '{}', '${T}')`,
+    listing_title: (id, n = 1) =>
+      `listing_title (id, listing_id, title) VALUES (${id}, 1, 'Title ${n}')`,
+    chat_conversation: (id) => conversation(id),
+    chat_message: (id, n = 1) => `chat_message (id, profile_id, conversation_id, seq, author, text,
+      created_at) VALUES (${id}, 1, 1, ${n}, 'user', 'x', '${T}')`,
+    chat_proposal: (id) => proposal(id),
+  };
+  const row = (table: string, id: string, n = 1) => (ROW[table] as (typeof ROW)[string])(id, n);
+  const VERBS = ['INSERT', 'INSERT OR IGNORE', 'INSERT OR REPLACE'];
+  const largest = (db: Database, table: string) =>
+    all(db, `SELECT max(id) AS id FROM ${table}`)[0]?.id;
+
+  it.each([
+    'price_observation',
+    'notification_event',
+    'delivery',
+    'event',
+    'restock_coverage',
+    'search_event',
+  ])('-1 no longer stops every later insert into %s', (table) => {
     const old = level15();
-    old.exec(`INSERT INTO ${observation(-1)}`);
-    expect(refusal(() => old.exec(`INSERT INTO ${observation(null)}`))).toMatch(/never replaced/);
+    old.exec(`INSERT INTO ${row(table, '-1')}`);
+    expect(refusal(() => old.exec(`INSERT INTO ${row(table, 'NULL', 2)}`))).toMatch(/replaced/);
 
     const db = level16();
-    for (const verb of ['INSERT', 'INSERT OR IGNORE', 'INSERT OR REPLACE']) {
-      for (const id of ['-1', '0', '-9', '9007199254740992', BIG]) {
-        expect(
-          refusal(() => db.exec(`${verb} INTO ${observation(id)}`)),
-          `${verb} ${id}`,
-        ).toMatch(/from 1 to 2\^53 - 1/);
-      }
+    const before = count(db, table);
+    for (const verb of VERBS) {
+      expect(
+        refusal(() => db.exec(`${verb} INTO ${row(table, '-1')}`)),
+        verb,
+      ).toMatch(/never -1/);
     }
-    expect(count(db, 'price_observation')).toBe(3000);
-    db.exec(`INSERT INTO ${observation(null)}`);
-    expect(all(db, 'SELECT max(id) AS id FROM price_observation')).toEqual([{ id: 3001 }]);
+    expect(count(db, table)).toBe(before);
+    db.exec(`INSERT INTO ${row(table, 'NULL')}`);
+    expect(count(db, table)).toBe(before + 1);
   });
 
-  for (const [table, row] of [
-    ['chat_conversation', conversation],
-    ['chat_proposal', proposal],
-  ] as const) {
-    it(`an ignored insert no longer ends ${table}'s ids`, () => {
-      const next = `INSERT INTO ${row('NULL')}`;
-      const old = level15();
-      old.exec(`INSERT OR IGNORE INTO ${row(BIG)}`);
-      expect(count(old, table)).toBe(1);
-      expect(refusal(() => old.exec(next))).toMatch(/full/);
-
-      const db = level16();
-      for (const id of [BIG, '9007199254740992']) {
-        for (const verb of ['INSERT', 'INSERT OR IGNORE', 'INSERT OR REPLACE']) {
-          expect(
-            refusal(() => db.exec(`${verb} INTO ${row(id)}`)),
-            `${verb} ${id}`,
-          ).toMatch(/at most 2\^53 - 1/);
-        }
+  const BOUNDED = [
+    'price_observation',
+    'notification_event',
+    'delivery',
+    'listing_title',
+    'chat_conversation',
+    'chat_message',
+    'chat_proposal',
+  ];
+  it.each(BOUNDED)('%s takes a given id up to 2^52, and rows after it', (table) => {
+    const db = level16();
+    for (const id of [String(GIVEN_MAX + 1), SAFE_MAX, '9007199254740992', BIG]) {
+      for (const verb of VERBS) {
+        expect(
+          refusal(() => db.exec(`${verb} INTO ${row(table, id)}`)),
+          `${verb} ${id}`,
+        ).toMatch(/at most 2\^52/);
       }
-      db.exec(next);
-      expect(all(db, `SELECT id FROM ${table} ORDER BY id`)).toEqual([{ id: 1 }, { id: 2 }]);
-    });
-  }
+    }
+    const next = Number(largest(db, table) ?? 0) + 1;
+    db.exec(`INSERT INTO ${row(table, 'NULL', 1)}`);
+    expect(largest(db, table)).toBe(next);
+    db.exec(`INSERT INTO ${row(table, String(GIVEN_MAX), 2)}`);
+    db.exec(`INSERT INTO ${row(table, 'NULL', 3)}`);
+    expect(largest(db, table)).toBe(GIVEN_MAX + 1);
+  });
 
+  it.each(['price_observation', 'notification_event', 'delivery'])(
+    '%s takes no given id below 1',
+    (table) => {
+      const db = level16();
+      for (const id of ['0', '-2', `-${SAFE_MAX}`]) {
+        expect(
+          refusal(() => db.exec(`INSERT INTO ${row(table, id)}`)),
+          id,
+        ).toMatch(/from 1/);
+      }
+    },
+  );
+
+  // Whatever a database already holds, a table that took rows at level 15 takes them at level 16.
+  it.each(
+    BOUNDED.filter((t) => t !== 'listing_title').flatMap((table) =>
+      (table.startsWith('chat_')
+        ? [String(GIVEN_MAX + 1), '9007199254740000']
+        : [String(GIVEN_MAX + 1), SAFE_MAX, '9007199254740992', BIG]
+      ).map((id) => [table, id] as const),
+    ),
+  )('%s goes on after the upgrade beside a row with the id %s', (table, id) => {
+    const db = level15();
+    db.exec(`INSERT INTO ${row(table, id)}`);
+    db.exec(`INSERT INTO ${row(table, 'NULL', 2)}`);
+    migrate(db, MIGRATIONS.slice(0, at + 1));
+    const before = count(db, table);
+    db.exec(`INSERT INTO ${row(table, 'NULL', 3)}`);
+    expect(count(db, table)).toBe(before + 1);
+  });
+
+  it.each(['chat_conversation', 'chat_proposal'])(
+    "an ignored insert no longer ends %s's ids, whatever refuses it",
+    (table) => {
+      const bad = (id: string) => row(table, id).replace(`'${T}'`, "'yesterday'");
+      const next = `INSERT INTO ${row(table, 'NULL')}`;
+      // The id refused by its CHECK, and the largest one it takes beside another bad column.
+      for (const insert of [row(table, BIG), bad(SAFE_MAX)]) {
+        const old = level15();
+        old.exec(`INSERT OR IGNORE INTO ${insert}`);
+        expect(count(old, table)).toBe(1);
+        expect(refusal(() => old.exec(next))).toMatch(/full|CHECK/);
+
+        const db = level16();
+        expect(refusal(() => db.exec(`INSERT OR IGNORE INTO ${insert}`))).toMatch(/at most 2\^52/);
+        db.exec(next);
+        expect(all(db, `SELECT id FROM ${table} ORDER BY id`)).toEqual([{ id: 1 }, { id: 2 }]);
+      }
+      // At the bound the counter does move, and there is room after it.
+      const db = level16();
+      db.exec(`INSERT OR IGNORE INTO ${bad(String(GIVEN_MAX))}`);
+      expect(count(db, table)).toBe(1);
+      db.exec(next);
+      expect(largest(db, table)).toBe(GIVEN_MAX + 1);
+    },
+  );
+});
+
+describe('the delivery that keeps its identity', () => {
   it('a delivery is not moved onto another by its rowid, which would drop the proof of an alert', () => {
     const move = 'UPDATE OR REPLACE delivery SET rowid = 2 WHERE id = 1';
     const old = level15();
