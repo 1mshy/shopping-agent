@@ -305,6 +305,11 @@ export class Script {
   };
 }
 
+/**
+ * The dependencies of a check with scripted reads. A scripted read that ends in a fetch outcome has
+ * asked its page and been answered so (unless `extra` brings a fetcher of its own): the sweep takes
+ * a wall or a 429 for this read's only when one of its requests met it (policy.ts `failureCause`).
+ */
 export function depsOf(
   tmp: TempDb,
   clock: Clock,
@@ -312,12 +317,29 @@ export function depsOf(
   logs: SweepLogRecord[] = [],
   extra: Partial<SweepDeps> = {},
 ): SweepDeps {
+  const pages = new Map<string, FetchOutcome>();
+  const fetcher: Fetcher = {
+    get: async (request) => {
+      const outcome = pages.get(request.url);
+      if (outcome === undefined) return noNetwork.get(request);
+      return { outcome, response: null, robots: null, closedUntil: null };
+    },
+  };
+  const answered: ReadListingFn = async (request, readers, context) => {
+    const result = await read(request, readers, context);
+    if (result.kind === 'failed' && result.fetch !== null) {
+      pages.set(request.url, result.fetch);
+      await context.get({ url: request.url, rung: 'http' });
+      pages.delete(request.url);
+    }
+    return result;
+  };
   return {
     db: tmp.db,
-    fetcher: noNetwork,
+    fetcher,
     now: clock.now,
     market: () => CA,
-    readListing: read,
+    readListing: extra.fetcher === undefined ? answered : read,
     endpointReaders: [],
     logger: (r) => logs.push(r),
     ...extra,

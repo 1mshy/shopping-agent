@@ -1017,6 +1017,7 @@ async function runCheck(
     resumed,
     refusedSeen,
     gone,
+    answers,
   );
 }
 
@@ -1037,11 +1038,13 @@ function failed(
   seen: VariantsSeen | null = null,
   /** What the read said of the page (gone.ts); only a read the ladder itself failed has one. */
   signal: GoneSignal = NO_GONE_SIGNAL,
+  /** What the read's own requests were answered (policy.ts `failureCause`). */
+  answers: readonly FetchOutcome[] = [],
 ): CheckResult {
   const { db } = deps;
   const log = deps.logger ?? stderrLogger;
   const listingId = claim.listing.id;
-  const cause = failureCause(result);
+  const cause = failureCause(result, answers);
   const outcome = immediate(db, () => {
     const fresh = listingById(db, listingId) as ListingRow;
     const current = checkOf(db, listingId);
