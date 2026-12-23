@@ -67,7 +67,7 @@ health slots pass, and it comes back for two more.
 | `refused` | port closed; the health job finds it | 4, before slot 5 |
 | `refused_after_searches` | port closed; the searches open the breakers first | 4, before slot 1 |
 | `hang` | accepts and never answers | 2, before slot 5 |
-| `error_503` | answers every request with 503 | 4 before slot 1, 4 before slot 5 |
+| `error_503` | answers its model record as ever, and every model call with 503 | 4 before slot 1, 4 before slot 5 |
 
 What it shows: a search during the outage ends ranked, with prices, inside its deadline; both its
 model steps are recorded as lost; the row only a model could decide reads "Unconfirmed: the rules
@@ -79,11 +79,22 @@ itself (one run that cannot reach an endpoint is not evidence yet), and the firs
 opened the breakers before it.
 
 The server's jobs ask the model for its free record, and for one small call an endpoint and slot once
-that endpoint is notified as down (the health probe, S§5.7), which is what says "is back". So
+that endpoint is notified as down (the health probe, S§5.7). Here that call is what says "is back",
+since nobody searches between the recovery and the notice: `every_back_notice_follows_a_probe` fails
+on a "back" at a slot with no probe of that endpoint recorded, or with one that the server did not
+hear. In `error_503` the free record tells nothing apart: it is answered in the outage as after it.
+
 `jobs_ask_the_model_only_for_its_record_and_a_probe_after_a_down` fails on any such call in the control
 arm or during `hang`, on one before the "down" or after the "back", on a second for an endpoint at one
-slot, and on one that no run row holds. In `error_503` the probes fail at every slot, and the arm shows
-that none of them brings a "back" before the server answers again.
+slot, on one that no run row holds, and on one to an endpoint whose breaker is open. It reads each
+call as the server heard it: the stored key and model, no tools, thinking off, at most 16 output
+tokens. And it fails when a breaker has counted a failure over a slot, when nobody searches: a probe
+that fails is not to be counted. In `error_503` a probe is sent and fails at every slot after the
+"down" but slot 5, where the second searches have just opened the breakers, and the arm shows that
+none of them brings a "back" before the server answers again.
+
+While it answers, the scripted server refuses a key that is not the stored one (401) and a model it
+does not have (404).
 
 The gate needs its four outage arms: with one missing it is not measured. `--real-time` runs one of
 them, so its report is titled "Beside gate 2 ... one arm of four" and is never the gate's.
@@ -99,6 +110,8 @@ What it does not show:
   instead (control and `refused`, five slots and one of recovery), after a jumped baseline.
 - **One notice per outage.** "Fires once" is read per endpoint: with a planner and a judge on one
   server, one outage gives two notices. The record holds both numbers.
+- **Whose probe was heard.** Both endpoints have one server, key and model, so the server's side gives
+  how many calls came at a slot, and the run rows give whose they were.
 - **Who asked a closed port.** It hears nothing. A probe sent to one would still be in the run rows,
   which the check reads too; a request of any other kind would not be seen. A request a job makes
   while a search runs is recorded as the search's, so the check covers the time between searches.

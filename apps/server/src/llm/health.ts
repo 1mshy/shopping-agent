@@ -12,11 +12,14 @@
 //
 // Nor is it taken as back: a model that is gone still has a model list. An endpoint notified as down
 // is back once a model call to it has worked, and nothing else says so:
-// - a person's: calls had failed, as many in a row as open the breaker, and none has since the last
-//   that worked; or
+// - a person's: a run saw as many failed calls in a row as open the breaker, one has worked since,
+//   and after it neither has a call failed nor a run found anything against the endpoint; or
 // - the job's own probe (health-probe.ts), sent when nothing is found against the endpoint and its
 //   free request was not answered 429. This is the job's only model call: an endpoint that is not
 //   notified as down is never sent one.
+//
+// A run that is cut (its deadline, a shutdown) records the endpoints it had an answer about, as it is
+// cut, and nothing of the others.
 //
 // One system notification when an endpoint goes from up to down, none while it stays down, and
 // one "back" notice when it recovers. The once-only state is the outbox's own audit trail: each
@@ -36,7 +39,7 @@ import { recordEvent } from '../notify/record.ts';
 import { createSqliteRunStore, type SqliteRunStore } from '../runs/index.ts';
 import type { JobDefinition } from '../scheduler/index.ts';
 import type { SecretBox } from '../secrets/index.ts';
-import { BREAKER_FAILURES } from './breaker.ts';
+import { BREAKER_FAILURES, persistedBreaker } from './breaker.ts';
 import { healthProbe } from './health-probe.ts';
 import {
   capabilitiesOf,
@@ -93,16 +96,18 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
   const misses = options.misses ?? new Map<string, number>();
 
   /**
-   * The connections some run of the current outage saw with as many failed calls in a row as open the
-   * breaker. In memory: after a restart the probe answers.
+   * The connections that a run saw with as many failed calls in a row as open the breaker, until a
+   * run with fewer finds something against them, or they are up. In memory: after a restart the probe
+   * answers.
    */
   const sawFailed = new Set<string>();
+  const log = options.log ?? (() => {});
   const probe = healthProbe({
     db,
     now,
     runs: options.runs ?? createSqliteRunStore({ db, now }),
     fetch: options.fetch,
-    log: options.log ?? (() => {}),
+    log,
     probeMs: options.probeMs,
   });
 
@@ -127,7 +132,8 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
     if (r.ok) return 'answered';
     const { kind, status } = r.failure;
     if (kind === 'auth' && status === 401) return 'refused';
-    // With a status the server was reached, whatever happened to the body after it.
+    // A connection that broke after a status had reached the server; a timeout has shown nothing, a
+    // status before it or not.
     if ((kind === 'network' && status === null) || kind === 'timeout') return 'unreachable';
     return status === 429 ? 'limited' : 'answered';
   }
@@ -145,12 +151,36 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
     return { prefix, down: keys[0]?.key.endsWith(':down') ?? false, count: keys.length };
   }
 
+  /** What a run finds out about one endpoint: its breaker first, then its server, then its model. */
+  async function look(row: Row, signal: AbortSignal) {
+    const id = connectionKey(row);
+    const trial = { startedAt: null };
+    const open = persistedBreaker({
+      db,
+      endpointId: row.id,
+      connection: row,
+      trial,
+      now,
+      log,
+    }).windowOpen();
+    const failures = row.consecutiveFailures ?? 0;
+    if (failures >= BREAKER_FAILURES) sawFailed.add(id);
+    const last = notified(row);
+    const key = readKey(secrets, row);
+    const answer = open || key === 'unreadable' ? null : await ask(row, key, signal);
+    let worked = failures === 0 && sawFailed.has(id);
+    if (last.down && !worked && key !== 'unreadable' && answer === 'answered') {
+      worked = await probe(row, key, signal);
+    }
+    return { id, open, failures, last, key, answer, worked };
+  }
+
   return {
     name: LLM_HEALTH_JOB_NAME,
     cron: options.cron ?? '*/15 * * * *',
     deadlineMs: 3 * 60_000,
     networkGate: true,
-    handler: async (context) => {
+    handler: async ({ signal }) => {
       const rows = db.orm.select().from(T).where(isNull(T.disabledAt)).orderBy(asc(T.id)).all();
       // A connection no longer read (moved, switched off, deleted) loses what is held of it.
       const read = new Set(rows.map(connectionKey));
@@ -161,24 +191,26 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
       let notices = 0;
       // The breakers as the run begins, and every endpoint at once: one that hangs holds up the run by
       // its own limits, not by one limit for each. Then judged and recorded in a fixed order.
-      const asked = await Promise.all(
+      const found = new Map<Row, Awaited<ReturnType<typeof look>>>();
+      const looking = Promise.all(
         rows.map(async (row) => {
-          const id = connectionKey(row);
-          const open = row.breakerOpenUntil !== null && Date.parse(row.breakerOpenUntil) > now();
-          const failures = row.consecutiveFailures ?? 0;
-          if (failures >= BREAKER_FAILURES) sawFailed.add(id);
-          const last = notified(row);
-          const key = readKey(secrets, row);
-          const answer = open || key === 'unreadable' ? null : await ask(row, key, context.signal);
-          let worked = failures === 0 && sawFailed.has(id);
-          if (last.down && !worked && key !== 'unreadable' && answer === 'answered') {
-            worked = await probe(row, key, context.signal);
-          }
-          return { row, id, open, failures, last, key, answer, worked };
+          const seen = await look(row, signal);
+          // What ends after the cut was ended by it, and shows nothing.
+          if (!signal.aborted) found.set(row, seen);
         }),
       );
-      for (const { row, id, open, failures, last, key, answer, worked } of asked) {
-        if (context.signal.aborted) break;
+      let atCut = () => {};
+      const cut = new Promise<void>((resolve) => {
+        atCut = resolve;
+      });
+      signal.addEventListener('abort', atCut, { once: true });
+      // At once when it is cut: the job's next run may begin before the last request has let go.
+      await Promise.race([looking, cut]);
+      signal.removeEventListener('abort', atCut);
+      for (const row of rows) {
+        const seen = found.get(row);
+        if (seen === undefined) continue;
+        const { id, open, failures, last, key, answer, worked } = seen;
         // Switched off, deleted or pointed elsewhere while it was asked: the answer is not about it.
         const current = rowById(db, row.id);
         if (current === undefined || current.disabledAt !== null) continue;
@@ -189,6 +221,9 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
         else if (answer === 'refused') reason = 'key_refused';
         else if (answer === 'unreachable') reason = 'unreachable';
 
+        // What earlier runs saw is no sign once this one has found something, or once it is up: a call
+        // that worked before either says nothing of what comes after.
+        if (failures < BREAKER_FAILURES && (reason !== null || !last.down)) sawFailed.delete(id);
         const missed = reason === 'unreachable' ? (misses.get(id) ?? 0) + 1 : 0;
         misses.set(id, missed);
         // One run that could not reach it is not evidence yet, of an outage or of a recovery.
@@ -196,8 +231,6 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
         // Nothing found against an endpoint notified as down is not yet a recovery.
         const isDown = reason !== null || (last.down && !worked);
         if (isDown) down.push(row.id);
-        // Each outage starts afresh: a call that worked before it was found is no sign of its end.
-        if (!last.down && failures < BREAKER_FAILURES) sawFailed.delete(id);
         if (isDown === last.down) continue;
         const name = [...(row.name ?? `endpoint ${row.id}`).replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')]
           .slice(0, 100)
@@ -214,9 +247,11 @@ export function llmHealthJob(options: LlmHealthJobOptions): JobDefinition {
           now,
         });
         notices += 1;
-        options.log?.(`llm: health_${reason === null ? 'up' : 'down'} endpoint=${row.id}`);
+        log(`llm: health_${reason === null ? 'up' : 'down'} endpoint=${row.id}`);
       }
-      return { checked: rows.length, down, notices };
+      // One still out ends with the signal, and the record of its probe with it.
+      await looking;
+      return { checked: found.size, down, notices };
     },
   };
 }

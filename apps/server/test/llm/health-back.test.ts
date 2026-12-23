@@ -21,6 +21,7 @@ import {
   type Reply,
   type Rig,
   rig,
+  rowOf,
   type Seen,
   signal,
   unreachable,
@@ -28,8 +29,11 @@ import {
 import {
   ALPHABET,
   context,
+  drawn,
+  falseBacks,
   type Played,
   playedByRule,
+  SHORTER,
   type Slot,
   SlotPlayer,
   sequences,
@@ -235,6 +239,13 @@ describe('sequences of slots through the job and the breaker', () => {
     ],
     ['a call that worked, then one that failed', 'So Sx S-', 'down . .', '2 3'],
     ['a call worked before the outage was found', 'Rh Rq E-', '. down back', '3'],
+    // A call that worked is a sign until the next run that finds something: not for the runs after it.
+    ['a call worked, then the key is refused, then only the list', 'So Kq S-', 'down . .', '3'],
+    ['the same, then it works', 'So Kq W-', 'down . back', '3'],
+    ['the same, refused many times', 'So Kq K- K- K- K- M- M-', 'down . . . . . . .', '7 8'],
+    ['a call worked, then one run cannot reach it', 'So Rq S-', 'down . .', '3'],
+    ['a call worked, then no run can', 'So Rq R- R- S-', 'down . . . .', '5'],
+    ['a call worked, calls failed behind a 401, one works', 'So Kq Kh Es', 'down . . back', ''],
     // A restart in the middle: "down" is read from the outbox.
     ['refused, a restart', 'R- R- R- W- W-', '. down . back .', '4', 3],
     ['refused, a restart at the first good slot', 'R- R- W- W-', '. down back .', '3', 3],
@@ -255,6 +266,10 @@ describe('sequences of slots through the job and the breaker', () => {
       'down back .',
       '',
     ],
+    ['limit: the same, the run between skipped', 'So Xq S-', 'down . back', ''],
+    ['limit: a false "back", the probe answered alone', 'K- P- P- Po', 'down back . down', '2'],
+    ['limit: too slow for the probe, a person’s call works', 'So Z- Zs Z-', 'down . back .', '2'],
+    ['limit: too slow, and no run saw calls fail', 'K- Z- Zs Zs', 'down . . .', '2 3 4'],
     ['limit: calls that failed long before the slot', 'Sh S- Sh S-', '. . . .', ''],
     [
       'limit: down while it works, calls failed just before the slot',
@@ -277,22 +292,29 @@ describe('sequences of slots through the job and the breaker', () => {
 
   for (const restartAt of [null, 1, 3]) {
     const when = restartAt === null ? 'no restart' : `a restart before slot ${restartAt + 1}`;
-    it(`agree with the rule on every pair of slots and 6,000 longer sequences, ${when}`, async () => {
-      expect(ALPHABET).toHaveLength(63);
+    it(`agree with the rule on pairs of slots and 6,000 longer sequences, ${when}`, async () => {
+      expect([ALPHABET.length, SHORTER.length]).toEqual([120, 72]);
       const differs: string[] = [];
+      const unnamed: string[] = [];
+      const limits = { call: 0, probe: 0 };
       const compare = async (q: readonly Slot[]) => {
-        const said = JSON.stringify(await player.play(q, restartAt));
-        if (said !== JSON.stringify(playedByRule(q, restartAt))) differs.push(show(q));
+        const played = await player.play(q, restartAt);
+        const [said, ruled] = [played, playedByRule(q, restartAt)].map((p) => JSON.stringify(p));
+        if (said !== ruled) differs.push(show(q));
+        for (const { limit } of falseBacks(q, played)) {
+          if (limit === null) unnamed.push(show(q));
+          else limits[limit] += 1;
+        }
       };
-      for (const q of sequences(2)) await compare(q);
-      // A fixed sequence of numbers, so a failure is the same on every run.
-      let seed = 115 + (restartAt ?? 0);
-      const any = () => {
-        seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
-        return ALPHABET[Math.floor((seed / 2 ** 31) * ALPHABET.length)] as Slot;
-      };
-      for (let i = 0; i < 6000; i += 1) await compare(Array.from({ length: 6 }, any));
+      // In a pair the restart before slot 4 does not come.
+      if (restartAt !== 3) for (const q of sequences(2, SHORTER)) await compare(q);
+      const longer = [...drawn(6000, 6, 115 + (restartAt ?? 0))];
+      expect(new Set(longer.map(show)).size).toBe(6000);
+      for (const q of longer) await compare(q);
       expect(differs).toEqual([]);
+      // Every "back" of an endpoint whose calls fail is one of the two that S§5.7 states.
+      expect(unnamed).toEqual([]);
+      expect(Math.min(limits.call, limits.probe)).toBeGreaterThan(0);
     }, 240_000);
   }
 });
@@ -633,21 +655,92 @@ describe('a run with several endpoints', () => {
     ]);
   });
 
-  it('ends with the run’s signal, and records nothing after it', async () => {
+  it('that is cut keeps the verdicts it had reached, and gives none of the one still out', async () => {
     await everyRoleHangs();
     const health = job(100);
+    // Each is missed once: one more such run, and it is told down.
     await health.handler(context());
-    // One has answered, and refused the key, by the time the others are cut.
+    // All but one have refused the key by the time the last is cut.
     let asked = 0;
     r.route = () => {
       asked += 1;
-      return asked === 1 ? error(401)() : { hang: true };
+      return asked < LLM_ENDPOINT_ROLES.length ? error(401)() : { hang: true };
     };
+    const told = LLM_ENDPOINT_ROLES.slice(0, -1);
     const stop = new AbortController();
     const running = health.handler(context({ signal: stop.signal }));
-    setTimeout(() => stop.abort(), 20);
-    expect(await running).toMatchObject({ notices: 0 });
-    expect(notices()).toHaveLength(0);
+    setTimeout(() => stop.abort(), 30);
+    expect(await running).toMatchObject({ checked: told.length, notices: told.length });
+    expect(
+      notices().map((n) => /^The (\w+) model .* is down: (.*?)\./.exec(n.text ?? '')?.slice(1)),
+    ).toEqual(told.map((role) => [role, 'it refused the stored key']));
+  });
+
+  it('that is cut records at once, whatever is still held by a transport that ignores it', async () => {
+    r = rig();
+    await r.service.create(localEndpoint({ name: 'Deaf', model: 'deaf' }), signal());
+    r.route = error(401);
+    const { db, secrets, clock } = r;
+    const deaf: ProbeFetch = (input, init) =>
+      init?.method === 'POST' ? new Promise(() => {}) : r.fetch(input, init);
+    const health = llmHealthJob({ db, secrets, now: clock.now, fetch: deaf });
+    await health.handler(context());
+    r.route = endpoints();
+    await r.service.create(localEndpoint({ role: 'judge', name: 'Other' }), signal());
+    r.route = (q) =>
+      (q.method === 'GET' && notices().length === 1 ? answers.shift() : null) ?? error(401)();
+    const answers: (Reply | undefined)[] = [json({ object: 'list', data: [] })];
+    const stop = new AbortController();
+    let ended = false;
+    const running = health.handler(context({ signal: stop.signal })).finally(() => {
+      ended = true;
+    });
+    // The probe of the first is out; the second refused its key long ago.
+    await vi.waitFor(() => expect(r.db.orm.select().from(schema.run).all()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(notices()).toHaveLength(1);
+    stop.abort();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ended).toBe(false);
+    expect(notices().map((n) => n.key.split(':')[1])).toEqual(['1', '2']);
+    expect(await running).toMatchObject({ checked: 1, notices: 1, down: [2] });
+  });
+});
+
+describe('a clock set back while the breaker is open', () => {
+  for (const hours of [1, 24]) {
+    it(`by ${hours} h: the window counts as 300 s, and "back" comes at the next slot but one`, async () => {
+      r = rig();
+      const { endpoint } = await r.service.create(localEndpoint(), signal());
+      const health = job();
+      const breaker = r.service.forRole('planner')?.breaker;
+      for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error');
+      await health.handler(context());
+      expect(notices()).toHaveLength(1);
+      r.clock.advance(15 * MINUTE - hours * 60 * MINUTE);
+      const sent = posts();
+      await health.handler(context());
+      expect([notices().length, posts() - sent]).toEqual([1, 0]);
+      const until = Date.parse(rowOf(r.db, endpoint.id)?.breakerOpenUntil ?? '');
+      expect(until - r.clock.now()).toBe(300_000);
+      r.clock.advance(15 * MINUTE);
+      await health.handler(context());
+      expect(posts() - sent).toBe(1);
+      expect(notices()).toHaveLength(2);
+      expect(notices()[1]?.text).toMatch(/is back\.$/);
+    });
+  }
+
+  it('is read without taking the trial call: a person’s call after the window is let through', async () => {
+    r = rig();
+    await r.service.create(localEndpoint(), signal());
+    const breaker = r.service.forRole('planner')?.breaker;
+    for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error');
+    r.clock.advance(15 * MINUTE);
+    r.route = error(503);
+    await job().handler(context());
+    expect(await breaker?.isOpen()).toBe(false);
+    expect(await breaker?.isOpen()).toBe(true);
   });
 });
 
@@ -670,4 +763,30 @@ it('an endpoint switched off while it is down is asked nothing, and is back once
   expect(await slot()).toEqual([2, 'GET', 'POST']);
   expect(notices().at(-1)?.text).toMatch(/is back\.$/);
   expect(await slot()).toEqual([2, 'GET']);
+});
+
+it('an endpoint switched off during its outage and on again: a call that worked before is no sign', async () => {
+  r = rig();
+  const { endpoint } = await r.service.create(localEndpoint(), signal());
+  const health = job();
+  const breaker = r.service.forRole('planner')?.breaker;
+  for (let i = 0; i < 3; i += 1) await breaker?.recordFailure('server_error');
+  const slot = async () => {
+    await health.handler(context());
+    r.clock.advance(15 * MINUTE);
+  };
+  await slot();
+  await breaker?.recordSuccess();
+  // Its record and last probe stay: only the switch is turned, so nothing resets what is held.
+  const T = schema.llmEndpoint;
+  const turn = (disabledAt: string | null) =>
+    r.db.orm.update(T).set({ disabledAt }).where(eq(T.id, endpoint.id)).run();
+  turn(new Date(r.clock.now()).toISOString());
+  await slot();
+  turn(null);
+  r.route = onlyCalls(error(503));
+  const sent = posts();
+  await slot();
+  expect(posts() - sent).toBe(1);
+  expect(notices().map((n) => n.key.split(':').at(-1))).toEqual(['down']);
 });

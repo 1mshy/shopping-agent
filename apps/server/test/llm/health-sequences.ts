@@ -8,25 +8,32 @@ import { llmHealthJob } from '../../src/llm/index.ts';
 import type { JobContext } from '../../src/scheduler/index.ts';
 import { endpoints, localEndpoint, type Rig, rig, signal } from './harness.ts';
 
-/** Whether a model call gets a reply, a person's or the probe, and what the free request is answered. */
+/**
+ * What a slot's server is: whether the probe gets a reply (`works`), whether a person's call does
+ * (`person`, the truth a "back" is held to), and what the free request is answered.
+ */
 export const SERVERS = {
   /** Works. */
-  W: { works: true, free: 200 },
+  W: { works: true, person: true, free: 200 },
   /** Works, its model list is refused. */
-  D: { works: true, free: 403 },
+  D: { works: true, person: true, free: 403 },
   /** Works, its model list is broken. */
-  E: { works: true, free: 500 },
+  E: { works: true, person: true, free: 500 },
+  /** Works, too slowly for the probe. */
+  Z: { works: false, person: true, free: 200 },
+  /** Answers the probe, and fails every call of a person. */
+  P: { works: true, person: false, free: 200 },
   /** The model is gone or the account is empty: only the model list answers. */
-  M: { works: false, free: 200 },
-  S: { works: false, free: 503 },
+  M: { works: false, person: false, free: 200 },
+  S: { works: false, person: false, free: 503 },
   /** The connection is refused. */
-  R: { works: false, free: null },
-  K: { works: false, free: 401 },
-  G: { works: false, free: 403 },
+  R: { works: false, person: false, free: null },
+  K: { works: false, person: false, free: 401 },
+  G: { works: false, person: false, free: 403 },
   /** Rate limited: neither working nor broken. */
-  L: { works: null, free: 429 },
+  L: { works: null, person: false, free: 429 },
   /** No DNS: the network gate skips the run. */
-  X: { works: false, free: 'skipped' },
+  X: { works: false, person: false, free: 'skipped' },
 } as const;
 export type Server = keyof typeof SERVERS;
 
@@ -35,9 +42,9 @@ type Failure = 'answered' | 'no_connection' | 'timeout';
 /**
  * The calls before a slot: `-` none; `s` one that worked. Three that failed, 2 minutes before (the
  * breaker is open at the slot) or 8 minutes before (its window has passed): `o` and `h` answered,
- * `u` and `v` with no connection, `t` and `w` timed out. Beside the alphabet: `f` one answered
- * failure 8 minutes before; `q` one that worked 8 minutes before, on an endpoint broken at the
- * slot; `x` as `q`, and one answered failure right after it.
+ * `u` and `v` with no connection, `t` and `w` timed out. `f` one answered failure 8 minutes before;
+ * `q` one that worked 8 minutes before, on an endpoint that is broken by the slot; `x` one that
+ * worked 8 minutes before, and one answered failure right after it.
  */
 export type Calls = '-' | 's' | 'o' | 'h' | 'u' | 'v' | 't' | 'w' | 'f' | 'q' | 'x';
 const FAILED: Partial<Record<Calls, readonly [Failure, minutesBefore: number]>> = {
@@ -54,21 +61,36 @@ export interface Slot {
 }
 export type Word = 'down' | 'back' | null;
 
-export const ALPHABET: readonly Slot[] = (Object.keys(SERVERS) as Server[]).flatMap((server) => {
-  const calls =
-    server === 'L' ? '-' : server === 'X' ? '-vw' : SERVERS[server].works ? '-souhvtw' : '-ouhvtw';
-  return ([...calls] as Calls[]).map((c) => ({ server, calls: c }));
-});
+/** Every server with every kind of call before it: one that worked is `s` or `q` by the server. */
+export const ALPHABET: readonly Slot[] = (Object.keys(SERVERS) as Server[]).flatMap((server) =>
+  ([...(SERVERS[server].person ? '-souhvtwfx' : '-qouhvtwfx')] as Calls[]).map((calls) => ({
+    server,
+    calls,
+  })),
+);
+
+/** The alphabet with one way to fail for the four that the breaker counts alike. */
+export const SHORTER: readonly Slot[] = ALPHABET.filter(({ calls }) => !'uvtw'.includes(calls));
 
 /** `So S- W-`: a letter for the server and one for the calls, a slot each. */
 export const slots = (text: string): Slot[] =>
   text.split(' ').map((t) => ({ server: t[0] as Server, calls: t[1] as Calls }));
 export const show = (q: readonly Slot[]) => q.map((x) => x.server + x.calls).join(' ');
 
-/** Every sequence of `n` slots of the alphabet. */
-export function* sequences(n: number): Generator<Slot[]> {
+/** Every sequence of `n` slots of an alphabet. */
+export function* sequences(n: number, alphabet = ALPHABET): Generator<Slot[]> {
   if (n === 0) yield [];
-  else for (const head of sequences(n - 1)) for (const x of ALPHABET) yield [...head, x];
+  else for (const head of sequences(n - 1, alphabet)) for (const x of alphabet) yield [...head, x];
+}
+
+/** `count` sequences of `n` slots drawn from the alphabet, the same for the same seed. */
+export function* drawn(count: number, n: number, seed: number): Generator<Slot[]> {
+  let state = seed;
+  const any = () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return ALPHABET[Math.floor((state / 2 ** 32) * ALPHABET.length)] as Slot;
+  };
+  for (let i = 0; i < count; i += 1) yield Array.from({ length: n }, any);
 }
 
 /** What a sequence comes to: the notice at each slot, and the slots (from 1) a probe is sent at. */
@@ -80,7 +102,9 @@ export interface Played {
 /**
  * The rule, written apart from the job: an outage ends when a model call has worked, a person's or
  * the probe's, and the probe is sent only while the last word is "down", nothing is found against
- * the endpoint, the free request is not answered 429 and no person's call has ended the outage.
+ * the endpoint, the free request is not answered 429 and no person's call has ended the outage. A
+ * person's call counts from one run to the next: a run that finds something against the endpoint
+ * while fewer than three failed calls stand sets aside what earlier runs saw.
  * `restartAt` is the slot before which the process starts again: it forgets its runs, not how many
  * calls failed since the last that worked, nor the last word.
  */
@@ -108,12 +132,12 @@ export function playedByRule(q: readonly Slot[], restartAt: number | null = null
     const miss = !open && free === null;
     const first = miss && !missed;
     missed = miss;
-    if (failed >= 3) seen = true;
+    const found = open || miss || free === 401;
+    if (found || failed >= 3) seen = failed >= 3;
     if (first) return null;
-    if (open || miss || free === 401) {
+    if (found) {
       if (down) return null;
       down = true;
-      seen = failed >= 3;
       return 'down';
     }
     if (down && !(seen && failed === 0)) {
@@ -128,6 +152,26 @@ export function playedByRule(q: readonly Slot[], restartAt: number | null = null
     return word;
   });
   return { words, probes };
+}
+
+/**
+ * The slots (from 1) at which a played sequence says "back" of an endpoint whose calls fail then, and
+ * which of the limits S§5.7 states each falls under: `call`, a person's call worked since the last run
+ * (a slot the network gate skips has none); `probe`, the probe was answered and a person's call is
+ * not; null, neither, which must not be.
+ */
+export function falseBacks(
+  q: readonly Slot[],
+  { words, probes }: Played,
+): { slot: number; limit: 'call' | 'probe' | null }[] {
+  return q.flatMap(({ server }, i) => {
+    if (words[i] !== 'back' || SERVERS[server].person) return [];
+    let from = i;
+    while (q[from - 1]?.server === 'X') from -= 1;
+    const worked = q.slice(from, i + 1).some(({ calls }) => calls === 's' || calls === 'q');
+    const probed = server === 'P' && probes.includes(i + 1);
+    return [{ slot: i + 1, limit: probed ? 'probe' : worked ? 'call' : null }];
+  });
 }
 
 const MINUTE = 60_000;

@@ -3,6 +3,7 @@
 // drill"): searches return rules-ranked results labelled "unconfirmed", watches unaffected, the
 // system notification fires once.
 import { type Check, check, checkLines, gateOf, verdictText } from './checks.ts';
+import { MODEL } from './model-server.ts';
 import { type ArmName, type ArmRecord, DROPPING_URL, type Phase, UNDECIDED_URL } from './outage.ts';
 
 /**
@@ -216,6 +217,25 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
         };
       }),
     ),
+    check(
+      'every_back_notice_follows_a_probe',
+      '"is back" notices',
+      arm.notices
+        .filter((n) => n.word === 'up')
+        .map((n) => {
+          const slot = slotOf(arm, n);
+          const calls = arm.jobCalls.find((c) => c.phase === n.phase && c.slot === slot);
+          return {
+            where: `endpoint ${n.endpoint}, ${n.phase} slot ${slot}`,
+            broke: firstOf(
+              !calls?.probed.includes(n.endpoint) && 'no probe of it is recorded at that slot',
+              calls?.heard.length !== calls?.probed.length &&
+                'the server did not hear each probe that is recorded there',
+            ),
+          };
+        }),
+      'nobody searches between the recovery and the notice, so nothing but a probe can have worked',
+    ),
     check('every_notice_and_alert_is_accepted_in_app_only', 'deliveries', [
       ...arm.deliveries.map((d, i) => ({
         where: `delivery ${i + 1} (${d.of})`,
@@ -247,11 +267,30 @@ export function armChecks(control: ArmRecord, arm: ArmRecord): Check[] {
   ];
 }
 
+/** What is wrong with a call of the jobs as a health probe (S§5.7), as the server heard it, or null. */
+function badProbe({ keyed, body }: ArmRecord['jobCalls'][number]['heard'][number]): string | null {
+  const b = body as {
+    model?: unknown;
+    tools?: unknown;
+    thinking?: { type?: unknown };
+    max_tokens?: unknown;
+  } | null;
+  return firstOf(
+    !keyed && 'a call without the stored key',
+    b?.model !== MODEL && `a call to the model ${JSON.stringify(b?.model)}`,
+    b?.tools !== undefined && 'a call with tools',
+    b?.thinking?.type !== 'disabled' && 'a call that may think',
+    !(typeof b?.max_tokens === 'number' && b.max_tokens <= 16) &&
+      `a call given ${JSON.stringify(b?.max_tokens)} output tokens`,
+  );
+}
+
 /**
  * What the server's jobs ask the model for (S§5.7 "The health probe"): its record, which is free, and
  * one small call at most for an endpoint at a health slot, only once that endpoint is notified as
- * down. None with the model up, and none to a server that does not answer. Every arm is read; a
- * closed port hears nothing, and a probe sent to one is still in the run rows.
+ * down and while its breaker is not open. None with the model up, and none to a server that does not
+ * answer. No breaker counts a probe that fails. Every arm is read; a closed port hears nothing, and a
+ * probe sent to one is still in the run rows.
  */
 export function requestCheck(arms: readonly ArmRecord[]): Check {
   const kinds = arms.flatMap((a) =>
@@ -267,7 +306,7 @@ export function requestCheck(arms: readonly ArmRecord[]): Check {
   );
   const calls = arms.flatMap((a) =>
     a.jobCalls
-      .filter((c) => c.heard > 0 || c.probed.length > 0)
+      .filter((c) => c.heard.length > 0 || c.probed.length > 0 || c.failed.length > 0)
       .map((c) => {
         /** The word an endpoint was last told by before this slot. */
         const wordAt = (endpoint: number) =>
@@ -280,6 +319,7 @@ export function requestCheck(arms: readonly ArmRecord[]): Check {
             )
             .at(-1)?.word;
         const early = c.probed.find((id) => wordAt(id) !== 'down');
+        const shut = c.probed.find((id) => c.open.includes(id));
         return {
           where: `${a.plan.arm}, ${c.phase} slot ${c.slot}`,
           broke: firstOf(
@@ -287,10 +327,14 @@ export function requestCheck(arms: readonly ArmRecord[]): Check {
             a.plan.down === 'hang' &&
               c.phase === 'outage' &&
               'a model call to a server that does not answer',
-            c.heard !== c.probed.length &&
-              `${c.heard} model calls heard, and ${c.probed.length} probes recorded`,
+            c.heard.length !== c.probed.length &&
+              `${c.heard.length} model calls heard, and ${c.probed.length} probes recorded`,
             new Set(c.probed).size !== c.probed.length && 'an endpoint probed twice',
             early !== undefined && `endpoint ${early} probed, and not notified as down`,
+            shut !== undefined && `endpoint ${shut} probed while its breaker was open`,
+            c.failed.length > 0 &&
+              `the breaker of endpoint ${c.failed.join(', ')} counted a call that no person made`,
+            ...c.heard.map(badProbe),
           ),
         };
       }),

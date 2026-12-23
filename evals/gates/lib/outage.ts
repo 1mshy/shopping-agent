@@ -80,7 +80,10 @@ export const PLANS: Readonly<Record<ArmName, ArmPlan>> = {
     searches: [{ beforeSlot: 5, count: 2 }],
     noticeAtSlot: 2,
   },
-  /** A server that is reached and answers 503: only the health job's probes can find it back. */
+  /**
+   * A server that answers its model record as ever, and every model call 503: only a call that works
+   * can tell its recovery from its outage. The second searches open the breakers again before slot 5.
+   */
   error_503: {
     arm: 'error_503',
     down: 'error_503',
@@ -156,10 +159,14 @@ export interface ArmRecord {
   readonly jobCalls: readonly {
     readonly phase: Phase;
     readonly slot: number;
-    /** Calls that reached the scripted server. */
-    readonly heard: number;
+    /** The calls that reached the scripted server: whether with the stored key, and the body. */
+    readonly heard: readonly { readonly keyed: boolean; readonly body: unknown }[];
     /** The endpoints whose probe was recorded, one entry a probe. */
     readonly probed: readonly number[];
+    /** The endpoints whose breaker was open as the slot began. */
+    readonly open: readonly number[];
+    /** The endpoints whose breaker counted a failed call from then on: nobody searches meanwhile. */
+    readonly failed: readonly number[];
   }[];
 }
 
@@ -232,11 +239,22 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
 
     const jobCalls: ArmRecord['jobCalls'][number][] = [];
     let [heard, probed] = [0, 0];
-    const noteJobCalls = (phase: Phase, slot: number) => {
-      const calls = model.requests.filter((r) => r.phase === 'jobs' && r.method === 'POST').length;
+    let breakers = world.breakers();
+    const noteJobCalls = (phase: Phase, slot: number, startsAt: number) => {
+      const calls = model.requests.filter((r) => r.phase === 'jobs' && r.method === 'POST');
       const probes = world.probes();
-      jobCalls.push({ phase, slot, heard: calls - heard, probed: probes.slice(probed) });
-      [heard, probed] = [calls, probes.length];
+      const failures = new Map(world.breakers().map((b) => [b.endpoint, b.failures]));
+      jobCalls.push({
+        phase,
+        slot,
+        heard: calls.slice(heard).map(({ keyed, body }) => ({ keyed, body })),
+        probed: probes.slice(probed),
+        open: breakers.filter((b) => b.openUntil > startsAt).map((b) => b.endpoint),
+        failed: breakers
+          .filter((b) => (failures.get(b.endpoint) ?? 0) > b.failures)
+          .map((b) => b.endpoint),
+      });
+      [heard, probed] = [calls.length, probes.length];
     };
 
     world.start();
@@ -253,7 +271,7 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
     // A little later each time, so that a listing read every 30 minutes is due by the same step.
     const late = (k: number) => k * 10_000;
     await reach(slot(1) - 3 * MINUTE);
-    noteJobCalls('before', 0);
+    noteJobCalls('before', 0, clock.now());
     await model.set(plan.down);
     const drop = shops.pages.get(DROPPING_URL);
     if (drop !== undefined) drop.price = '90.00';
@@ -276,10 +294,12 @@ export async function runArm(plan: ArmPlan, options: ArmOptions): Promise<ArmRec
       // The outbox runs each minute. A search takes the clock through the next one by itself; an arm
       // without a search here must not jump over it, or its alert would be late by the drill's doing.
       await reach((Math.floor(before / MINUTE) + 1) * MINUTE);
-      await reach(slot(k) + 1_000 + late(k));
+      breakers = world.breakers();
+      const startsAt = slot(k) + 1_000 + late(k);
+      await reach(startsAt);
       await reach(slot(k) + 2 * MINUTE + late(k));
-      if (k <= plan.slots) noteJobCalls('outage', k);
-      else noteJobCalls('recovered', k - plan.slots);
+      if (k <= plan.slots) noteJobCalls('outage', k, startsAt);
+      else noteJobCalls('recovered', k - plan.slots, startsAt);
     }
     await search('recovered', 'after the last slot');
 

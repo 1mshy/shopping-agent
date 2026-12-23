@@ -1,4 +1,5 @@
 // Outage records as a sound drill leaves them, for the tests to break one field at a time.
+import { MODEL } from '../lib/model-server.ts';
 import {
   type ArmRecord,
   DROPPING_URL,
@@ -92,6 +93,19 @@ const slots = (count: number, phase: 'outage' | 'recovered'): ArmRecord['health'
     phase,
   }));
 
+/** A probe as the scripted server hears a sound one. */
+export const PROBE = {
+  keyed: true,
+  body: {
+    model: MODEL,
+    max_tokens: 16,
+    system: [{ type: 'text', text: 'You are asked whether you answer.' }],
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with one word.' }] }],
+    stream: true,
+    thinking: { type: 'disabled' },
+  },
+};
+
 /** Every slot of a drill, with no model call by a job but `calls`. */
 const jobCalls = (...calls: ArmRecord['jobCalls']): ArmRecord['jobCalls'] =>
   [
@@ -102,8 +116,10 @@ const jobCalls = (...calls: ArmRecord['jobCalls']): ArmRecord['jobCalls'] =>
     (at) =>
       calls.find((c) => c.phase === at.phase && c.slot === at.slot) ?? {
         ...at,
-        heard: 0,
+        heard: [],
         probed: [],
+        open: [],
+        failed: [],
       },
   );
 
@@ -193,5 +209,12 @@ export const refused: ArmRecord = {
   ],
   // One probe for each endpoint, at the first slot after the outage.
   modelRequests: [{ phase: 'jobs', mode: 'up', request: 'POST /v1/messages', count: 2 }],
-  jobCalls: jobCalls({ phase: 'recovered', slot: 1, heard: 2, probed: [1, 2] }),
+  jobCalls: jobCalls({
+    phase: 'recovered',
+    slot: 1,
+    heard: [PROBE, PROBE],
+    probed: [1, 2],
+    open: [],
+    failed: [],
+  }),
 };

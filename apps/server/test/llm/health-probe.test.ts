@@ -11,9 +11,9 @@ import { asc, eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LLM_HEALTH_PROBE_MS, LLM_HEALTH_PROBES_PER_DAY } from '../../src/llm/health-probe.ts';
 import { LLM_HEALTH_REQUEST_MS, llmHealthJob } from '../../src/llm/index.ts';
-import { keyContext, metaOf, priceColumns } from '../../src/llm/store.ts';
+import { capabilitiesOf, keyContext, metaOf, priceColumns } from '../../src/llm/store.ts';
 import { outboxJob } from '../../src/notify/index.ts';
-import { closeAbandonedRuns } from '../../src/runs/index.ts';
+import { closeAbandonedRuns, createSqliteRunStore } from '../../src/runs/index.ts';
 import { createScheduler } from '../../src/scheduler/index.ts';
 import { createSecretBox } from '../../src/secrets/index.ts';
 import { sweepJob } from '../../src/sweep/index.ts';
@@ -363,6 +363,38 @@ describe('its record', () => {
     });
   }
 
+  it('is of the endpoint as it was probed on save, and of its role', async () => {
+    const id = await downEndpoint(localEndpoint({ role: 'chat' }));
+    const row = rowOf(r.db, id);
+    if (row === undefined) throw new Error('no row');
+    // What a model needs that takes its output cap in the other field.
+    const capabilities = {
+      ...capabilitiesOf(row),
+      maxTokensField: 'max_completion_tokens' as const,
+    };
+    r.db.orm.update(T).set({ capabilities }).where(eq(T.id, id)).run();
+    await job().handler(context());
+    const [sent] = posts();
+    expect([sent?.body.max_completion_tokens, sent?.body.max_tokens]).toEqual([16, undefined]);
+    expect(
+      r.db.orm
+        .select()
+        .from(schema.runStep)
+        .all()
+        .map((s) => s.role),
+    ).toEqual(['chat']);
+  });
+
+  it('goes to the store the job is given', async () => {
+    await downEndpoint();
+    const { db, secrets, clock, fetch } = r;
+    const store = createSqliteRunStore({ db, now: clock.now });
+    const inserted = vi.spyOn(store, 'insertRun');
+    await llmHealthJob({ db, secrets, now: clock.now, fetch, runs: store }).handler(context());
+    expect(inserted).toHaveBeenCalledTimes(1);
+    expect(probeRuns()).toHaveLength(1);
+  });
+
   it('keeps its endpoint when it failed', async () => {
     const id = await downEndpoint();
     r.route = calls(error(500));
@@ -442,23 +474,28 @@ describe('at most 96 probes of an endpoint in any 24 hours', () => {
     expect(posts()).toHaveLength(2);
   });
 
-  it('a row far ahead (a clock that was set back) does not hold the probes', async () => {
-    await downEndpoint();
-    r.route = calls(error(503));
-    await job().handler(context());
-    const [row] = probeRuns();
-    if (row === undefined) throw new Error('no run');
-    const { id: _, ...copy } = row;
-    const startedAt = new Date(Date.now() + 25 * 60 * MINUTE).toISOString();
-    for (let i = 0; i < 96; i += 1) {
-      r.db.orm
-        .insert(schema.run)
-        .values({ ...copy, startedAt, endedAt: startedAt })
-        .run();
-    }
-    await job().handler(context());
-    expect(posts()).toHaveLength(2);
-  });
+  for (const [hours, sent] of [
+    [25, 2],
+    [23, 1],
+  ] as const) {
+    it(`after a clock set back by ${hours} h, the rows ahead ${sent === 1 ? 'still count' : 'do not hold the probes'}`, async () => {
+      await downEndpoint();
+      r.route = calls(error(503));
+      await job().handler(context());
+      const [row] = probeRuns();
+      if (row === undefined) throw new Error('no run');
+      const { id: _, ...copy } = row;
+      const startedAt = new Date(Date.now() + hours * 60 * MINUTE).toISOString();
+      for (let i = 0; i < 96; i += 1) {
+        r.db.orm
+          .insert(schema.run)
+          .values({ ...copy, startedAt, endedAt: startedAt })
+          .run();
+      }
+      await job().handler(context());
+      expect(posts()).toHaveLength(sent);
+    });
+  }
 });
 
 /** A transport that never answers, and ignores the signal it is given. */
@@ -663,8 +700,8 @@ describe('an endpoint that answers its model list and hangs on the call', () => 
   });
 });
 
-it('a key changed while the probe is out: the reply is not about the new key', async () => {
-  const id = await downEndpoint();
+/** A run of the job whose probe is out, and is answered once `release` is called. */
+async function probeOut() {
   let release = () => {};
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -673,8 +710,51 @@ it('a key changed while the probe is out: the reply is not about the new key', a
     if (init?.method === 'POST') await held;
     return r.fetch(input, init);
   };
-  const running = job({ fetch }).handler(context());
+  const health = job({ fetch });
+  const running = health.handler(context());
   await vi.waitFor(() => expect(probeRuns()).toHaveLength(1));
+  return { health, running, release };
+}
+
+describe('a person’s calls that fail while the probe is out', () => {
+  // Clean, or after an earlier window that has passed: one more failure then opens the next.
+  for (const [before, during] of [
+    [0, 3],
+    [3, 1],
+  ] as const) {
+    it(`open the breaker (${before} before, ${during} during): its reply neither closes it nor says "back"`, async () => {
+      const id = await downEndpoint();
+      await failCalls(before);
+      r.clock.advance(15 * MINUTE);
+      const { health, running, release } = await probeOut();
+      await failCalls(during);
+      const opened = breakerColumns(id);
+      expect(opened[2]).not.toBeNull();
+      release();
+      expect(await running).toMatchObject({ notices: 0, down: [id] });
+      expect(words()).toEqual(['down']);
+      expect(breakerColumns(id)).toEqual(opened);
+      expect(await r.service.forRole('planner')?.breaker.isOpen()).toBe(true);
+      // The window past, a probe that works ends the outage as ever.
+      r.clock.advance(15 * MINUTE);
+      expect(await health.handler(context())).toMatchObject({ notices: 1, down: [] });
+      expect(words()).toEqual(['down', 'up']);
+    });
+  }
+
+  it('and are too few to open it: its reply counts, as any call that works', async () => {
+    const id = await downEndpoint();
+    const { running, release } = await probeOut();
+    await failCalls(2);
+    release();
+    expect(await running).toMatchObject({ notices: 1, down: [] });
+    expect(breakerColumns(id)[0]).toBe(0);
+  });
+});
+
+it('a key changed while the probe is out: the reply is not about the new key', async () => {
+  const id = await downEndpoint();
+  const { running, release } = await probeOut();
   const row = rowOf(r.db, id);
   if (row === undefined) throw new Error('no row');
   const authEnc = r.secrets.encrypt(OTHER_KEY, keyContext(row));

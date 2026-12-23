@@ -8,13 +8,14 @@
 // - Any reply is a success, one cut at its output cap too. What the reply says is never read.
 // - The breaker hears of a probe that worked, as of any call that did. It does not hear of one that
 //   failed: a job must not open an endpoint's breaker against a person, nor hold its trial call.
+// - A probe whose reply comes after a person's calls have opened the breaker is older evidence than
+//   they are: it neither closes the breaker nor counts as working.
 // - At most LLM_HEALTH_PROBES_PER_DAY for an endpoint in any 24 hours, counted from the run rows,
 //   which are written before the call is sent: a restart or a crash does not start the count again,
 //   and a probe whose row cannot be written is not sent.
 //
 // The run's start and the count read the machine's clock, as the adapters read a call's deadline.
 import {
-  type EndpointBreaker,
   HEALTH_PROBE_PROMPT,
   type RunStore,
   recordRun,
@@ -83,26 +84,15 @@ export function healthProbe(options: HealthProbeOptions): HealthProbe {
     return row?.n ?? 0;
   }
 
-  /** The endpoint's breaker as a probe uses it: told of a success, never asked, told of no failure. */
-  function breakerOf(row: Row): EndpointBreaker {
-    const trial = { startedAt: null };
-    const real = persistedBreaker({ db, endpointId: row.id, connection: row, trial, now, log });
-    return {
-      isOpen: () => false,
-      recordSuccess: () => real.recordSuccess(),
-      recordFailure: () => {},
-    };
-  }
-
   async function send(row: Row, key: EndpointKey | null, signal: AbortSignal): Promise<boolean> {
     // The free request came between: the endpoint may have been moved or switched off since, and a
     // person's calls may have opened its breaker.
     const current = rowById(db, row.id);
     if (signal.aborted || current === undefined || current.disabledAt !== null) return false;
     if (!sameConnection(current, row)) return false;
-    if (current.breakerOpenUntil !== null && Date.parse(current.breakerOpenUntil) > now()) {
-      return false;
-    }
+    const trial = { startedAt: null };
+    const breaker = persistedBreaker({ db, endpointId: row.id, connection: row, trial, now, log });
+    if (breaker.windowOpen()) return false;
     const endpoint = `${row.id}:${row.createdAt}`;
     if (sentToday(endpoint) >= LLM_HEALTH_PROBES_PER_DAY) {
       log(`llm: health_probe_limit endpoint=${row.id}`);
@@ -128,6 +118,8 @@ export function healthProbe(options: HealthProbeOptions): HealthProbe {
       onEvent: recorder.onEvent,
     });
     let status: 'completed' | 'failed' = 'failed';
+    /** Whether a window opened while the probe was out: the one it was sent after has passed. */
+    let overtaken = false;
     try {
       if (recorder.runId === null) {
         log(`llm: health_probe_not_recorded endpoint=${row.id}`);
@@ -145,14 +137,22 @@ export function healthProbe(options: HealthProbeOptions): HealthProbe {
           },
           role: row.role,
           prices: meta === null || meta.prices.incomplete ? null : pricesOf(row),
-          breaker: breakerOf(row),
+          // Told of a success, never asked, told of no failure.
+          breaker: {
+            isOpen: () => false,
+            recordSuccess: () => {
+              overtaken = breaker.windowOpen();
+              if (!overtaken) breaker.recordSuccess();
+            },
+            recordFailure: () => {},
+          },
         },
         ...renderPrompt(HEALTH_PROBE_PROMPT),
         effort: 'off',
         maxOutputTokens: MAX_OUTPUT_TOKENS,
       });
       if (result.kind !== 'failed') status = 'completed';
-      return result.kind === 'reply';
+      return result.kind === 'reply' && !overtaken;
     } finally {
       run.end(status);
     }

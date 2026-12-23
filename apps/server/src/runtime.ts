@@ -259,7 +259,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   scheduler.register(runRecordsJob({ db: options.db, now }));
   scheduler.register(searchCachePurgeJob({ db: options.db, now }));
   scheduler.register(
-    llmHealthJob({ db: options.db, secrets: options.secrets, now, runs: runStore }),
+    llmHealthJob({
+      db: options.db,
+      secrets: options.secrets,
+      now,
+      runs: runStore,
+      // Codes and ids only: why an endpoint is not shown back is read here.
+      log: (line) => console.warn(line),
+    }),
   );
   for (const job of options.jobs?.({ fetcher }) ?? []) scheduler.register(job);
 
