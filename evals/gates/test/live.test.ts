@@ -870,6 +870,11 @@ describe('what the model wrote in a chat', () => {
       { words: 'replaced', ending: 'no_answer', leftOut: 'nothing_visible' },
     ],
   ];
+  /** What the two of them that break a rule are sent back with: no search was made here to name. */
+  const SENT_BACK = [
+    sendBackWords({ faults: ['number'], numberWords: [], asked: [] }),
+    sendBackWords({ faults: ['number_word'], numberWords: ['two'], asked: [] }),
+  ];
   /**
    * Answers each message with its text. A reply the product sends back, in the words of the rule that
    * refused it, is written again as `rewrite` has it: the same text, unless a test says otherwise.
@@ -882,8 +887,7 @@ describe('what the model wrote in a chat', () => {
     return scripted((body) => {
       if (asksOf(body) !== 'chat') return { text: 'ready' };
       const words = lastAsked(body);
-      const sentBack = words === sendBackWords('number') || words === sendBackWords('number_word');
-      if (sentBack && last !== undefined) return { text: rewrite(last) };
+      if (SENT_BACK.includes(words) && last !== undefined) return { text: rewrite(last) };
       last = said.find(([asked]) => asked === words)?.[1];
       return { text: last ?? 'Nobody scripted this.' };
     });
