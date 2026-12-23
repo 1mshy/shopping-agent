@@ -86,7 +86,10 @@ export const armOf = (dir: string): Arm => readManifest(dir).arm ?? 'j1';
 const writeManifest = (dir: string, manifest: Manifest, key: string | null) =>
   writeChecked(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 1)}\n`, key);
 
-/** The run's manifest: written once, and a later invocation must be of the same run in every field. */
+/**
+ * The run's manifest: written once, and a later invocation must be of the same run in every field.
+ * A folder that holds lines and no manifest is refused: nothing says what they were made under.
+ */
 export function checkManifest(
   dir: string,
   manifest: Omit<Manifest, 'endpoint'>,
@@ -94,6 +97,11 @@ export function checkManifest(
 ): void {
   const file = join(dir, 'manifest.json');
   if (!existsSync(file)) {
+    if (existsSync(join(dir, 'batches.jsonl'))) {
+      throw new UsageError(
+        `run ${manifest.runId} has records and no manifest.json: take a new run id`,
+      );
+    }
     mkdirSync(dir, { recursive: true });
     writeManifest(dir, { ...manifest, endpoint: null }, key);
     return;

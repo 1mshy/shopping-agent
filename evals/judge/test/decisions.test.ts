@@ -338,3 +338,17 @@ describe('the report of the frozen rows', () => {
     expect(text).toMatch(/not decidable, the other shapes: 0\/20 /);
   });
 });
+
+it('a report names the prompt its records were made under, whole or not', () => {
+  const all = planned.map((p) =>
+    record({
+      ...{ key: p.key, part: p.part, trial: p.trial, rows: p.rows.map((r) => r.id) },
+      promptVersions: ['search-judge-2'],
+    }),
+  );
+  const second = (records: typeof all) =>
+    reportText(buildReport(frozen, b, planned, records)).split('\n')[1];
+  expect(second(all)).toBe('Judge prompt: search-judge-2');
+  expect(second(all.slice(0, 1))).toBe('Judge prompt: search-judge-2');
+  expect(second([])).toBe('Judge prompt: none recorded');
+});
