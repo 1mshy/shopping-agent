@@ -411,9 +411,14 @@ function regional(url: string, market: Market): string {
   return moved.kind === 'rewritten' ? moved.url : url;
 }
 
+/**
+ * A link to read, or null. A host's trailing dot is dropped (`shop.example.` is the same name): no
+ * block or coverage entry can hold it, so such a read left no record (P2-F7-f2).
+ */
 function link(raw: string): string | null {
   const n = normaliseWatchInput(raw);
-  return n.ok && n.kind === 'product' ? n.value : null;
+  if (!n.ok || n.kind !== 'product') return null;
+  return n.value.replace(/^(https?:\/\/[^/:]+)\.(?=[/:])/, '$1');
 }
 
 /** A small FIFO limiter: at most `limit` tasks at once; none starts once the run is cut. */

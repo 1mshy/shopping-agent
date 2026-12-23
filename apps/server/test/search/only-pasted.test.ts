@@ -441,6 +441,20 @@ describe('the page was read and gave a listing', () => {
     expect(got.sentTo).toEqual({ web: 2, catalog: 1, shops: 1 });
   });
 
+  // P2-F7-f2: the absolute form of a host. No block, coverage entry or store row holds it.
+  it('a link whose host has a trailing dot is read and recorded as the host without it', async () => {
+    const got = await paste('https://shop.example./p/1', {
+      [LINK]: page(ld({ name: `${TITLE} | shop.example`, offers: offer('10.00') })),
+    });
+    expect(got.read).toEqual(['priced', null]);
+    expect(got.notes).toEqual([]);
+    expect(got.sentTo).toEqual({ web: 2, catalog: 1, shops: 1 });
+    expect(w.logs).toEqual([]);
+    expect(w.coverage(1)).toContainEqual(
+      expect.objectContaining({ host: 'shop.example', completed: true, verified: 1 }),
+    );
+  });
+
   /** The page's read as given, by the scripted reader. */
   const scripted = (step: ReadStep, before: () => void = () => {}) =>
     paste(
