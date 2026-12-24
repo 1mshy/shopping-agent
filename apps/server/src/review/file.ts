@@ -26,7 +26,7 @@ import {
   Timestamp,
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
-import { readView } from './read.ts';
+import { canShow, readView } from './read.ts';
 
 /**
  * evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read`, `inPriceSample` and the queue's counts.
@@ -277,13 +277,13 @@ interface VersionParts {
 }
 /** The queue's own counts. Version 6 may leave them out. */
 const COUNTS = ['relationsChanged', 'bestOffersChanged', 'relationsAfterExport'];
-const isRead = (value: unknown) =>
-  typeof value === 'object' && value !== null && typeof (value as Fields).kept === 'boolean';
+const isCount = z.int().nonnegative().nullable().optional();
 
 /**
  * Why a file is not of the version it names, null when it is. The eval refuses the labels of such a
- * file, which would be told after the hours of labelling. Asked of an import alone: one that is
- * stored already may hold answers, and is still opened and exported.
+ * file, which would be told after the hours of labelling; and a price whose `read` the page could not
+ * show could not be judged. Asked of an import alone: one that is stored already may hold answers, and
+ * is still opened and exported.
  */
 export function versionProblem({ raw, shape }: ReviewFile): string | null {
   const { formatVersion } = shape;
@@ -298,20 +298,20 @@ export function versionProblem({ raw, shape }: ReviewFile): string | null {
     return Object.hasOwn(of, name) ? say(`${where} has ${name}, which came with version 6`) : null;
   };
   for (const name of COUNTS) {
-    const problem = wrong('its review', review, name, true);
+    const problem = wrong('its review', review, name, isCount.safeParse(review[name]).success);
     if (problem !== null) return problem;
   }
   for (const [i, { headline, listings }] of products.entries()) {
     const pair = shape.products[i] as FilePair;
     if (headline !== null) {
-      const problem = wrong(`the headline of ${pair.id}`, headline, 'read', isRead(headline.read));
+      const problem = wrong(`the headline of ${pair.id}`, headline, 'read', canShow(headline.read));
       if (problem !== null) return problem;
     }
     for (const offer of listings.flatMap((l) => l.offers)) {
       const where = `the price ${offer.id}`;
       const problem =
         wrong(where, offer, 'inPriceSample', typeof offer.inPriceSample === 'boolean') ??
-        wrong(where, offer, 'read', isRead(offer.read));
+        wrong(where, offer, 'read', canShow(offer.read));
       if (problem !== null) return problem;
     }
   }

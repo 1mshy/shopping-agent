@@ -8,11 +8,15 @@ import type { SaveReviewAnswer } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REVIEW_FILE_VERSIONS } from '../../../apps/server/src/review/file.ts';
 import { ReviewStore } from '../../../apps/server/src/review/store.ts';
+import { call, harness, setUp } from '../../../apps/server/test/auth/harness.ts';
+import { reviewApp } from '../../../apps/server/test/review/http.ts';
 import { seededRandom } from '../../gold/lib/seeded.ts';
+import { EXCERPT_KINDS, PRICE_FROM } from '../lib/excerpt.ts';
 import { readReview } from '../lib/files.ts';
 import type { ShownRow } from '../lib/record.ts';
 import {
   buildReview,
+  type PriceRead,
   REVIEW_RULE,
   REVIEW_VERSION,
   rescoreReview,
@@ -22,6 +26,7 @@ import {
   UNREAD_VERSION,
 } from '../lib/review.ts';
 import type { SearchQuery } from '../lib/set.ts';
+import { keptRun } from './kept-run.ts';
 import { RULE_5 } from './rule-5.ts';
 import { record, row } from './synthetic.ts';
 
@@ -157,7 +162,209 @@ const saveOf = (key: string, answer: unknown, was: unknown) => {
   const [question, id] = key.split(' ');
   return { question, id, value: answer, was } as SaveReviewAnswer;
 };
+/** What the app shows of a price's `read`: all of it but when an answer came and its type. */
+const shownOf = (read: PriceRead) => {
+  if (!read.kept) return { state: 'not_kept', why: read.why };
+  const { kept: _, answers, ...rest } = read;
+  const seen = answers.map(({ at: _at, contentType: _type, ...answer }) => answer);
+  return { state: 'kept', ...rest, answers: seen };
+};
+const offersOf = (file: SearchReviewFile) =>
+  file.products.flatMap((p) => p.listings.flatMap((l) => l.offers));
+
 const GATES = ['price_correctness', 'identity_precision', 'best_offer_recall'];
+
+describe('what a price was read from', () => {
+  it('is taken in every shape this eval writes, and shown as the file says it', {
+    timeout: 60_000,
+  }, async () => {
+    const { made } = await keptRun(dir);
+    const seen = new Set<string>();
+    for (const sizes of [
+      { identity: 1, price: 1 },
+      { identity: 3, price: 5 },
+      { identity: 'all', price: 'all' },
+    ] as const) {
+      const file = made(sizes);
+      rmSync(join(dir, 'review'), { recursive: true, force: true });
+      const { id } = value(open().import('l1', JSON.parse(JSON.stringify(file)))).entry;
+      const put = (key: string, answer: unknown) =>
+        value(open().save(id, saveOf(key, answer, null)));
+      for (const p of file.products) {
+        put(`best ${p.id}`, { found: false });
+        for (const l of p.listings) put(`relation ${l.id}`, 'exact');
+      }
+      const { pairs } = value(open().sheet(id));
+      const shown = new Map<string, unknown>(
+        pairs.flatMap((p) => [
+          [p.id, p.headline.state === 'shown' ? p.headline.read : p.headline.state] as const,
+          ...p.listings.flatMap((l) => (l.prices ?? []).map((o) => [o.id, o.read] as const)),
+        ]),
+      );
+      const reads = [
+        ...file.products.map((p) => [p.id, p.headline?.read] as const),
+        ...offersOf(file).map((o) => [o.id, o.read] as const),
+      ];
+      expect(shown).toEqual(
+        new Map(reads.map(([unit, read]) => [unit, read === undefined ? 'none' : shownOf(read)])),
+      );
+      // The file goes back as it came, but for its labels.
+      const back = readBack(id);
+      expect(offersOf(back).map((o) => o.read)).toEqual(offersOf(file).map((o) => o.read));
+      expect(back.products.map((p) => p.headline)).toEqual(file.products.map((p) => p.headline));
+
+      for (const o of offersOf(file)) if (!o.inPriceSample) seen.add('a price never drawn');
+      for (const { headline } of file.products)
+        if (headline) seen.add(`headline ${headline.read.kept}`);
+      for (const { read } of offersOf(file)) {
+        if (!read.kept) {
+          seen.add(read.why);
+          continue;
+        }
+        seen.add(read.priceFrom).add(`visible ${read.inVisibleText}`);
+        seen.add(`reproduced ${read.reproduced}`).add(`variant ${read.variant !== null}`);
+        seen.add(`${Math.min(read.answers.length, 2)} answers`);
+        for (const a of read.answers) seen.add(`status ${a.status}`).add(`cart ${a.cartCurrency}`);
+        for (const e of read.excerpts) seen.add(e.kind);
+      }
+    }
+    // Not vacuous: the shapes are all there. That each comes of its cause is kept-run.ts's to say.
+    expect([...seen].sort()).toEqual(
+      [
+        ...['a price never drawn', 'headline true', 'headline false'],
+        ...['the run has no answers of this search', 'no answers were kept for this price'],
+        ...[...PRICE_FROM, ...EXCERPT_KINDS],
+        ...['visible true', 'visible false', 'visible null'],
+        ...['reproduced true', 'reproduced false', 'variant true', 'variant false'],
+        ...['0 answers', '1 answers', '2 answers', 'status 200', 'status 404'],
+        ...['cart CAD', 'cart null'],
+      ].sort(),
+    );
+  });
+
+  it('is refused at the import when the app could not show it, by the name of its price', async () => {
+    const { made } = await keptRun(dir);
+    const whole = made({ identity: 'all', price: 'all' });
+    const first = whole.products.find((p) => p.headline?.read.kept);
+    const one = offersOf(whole).find(({ read }) => read.kept && read.excerpts.length > 1);
+    if (first === undefined || one === undefined) throw new Error('nothing kept');
+    type Loose = Record<string, unknown>;
+    const bad: [string, (read: Loose) => unknown][] = [
+      ['null', () => null],
+      ['a text', () => 'a page'],
+      ['kept, and nothing of it', () => ({ kept: true })],
+      ['not kept, without a reason', () => ({ kept: false })],
+      ['another place of the price', (r) => ({ ...r, priceFrom: 'elsewhere' })],
+      ['another kind of piece', (r) => ({ ...r, excerpts: [{ answer: 0, kind: 'a', text: '' }] })],
+      ['a word for whether it was seen', (r) => ({ ...r, inVisibleText: 'no' })],
+      [
+        'a place that is none',
+        (r) => ({ ...r, answers: [{ ...(r.answers as Loose[])[0], place: -1 }] }),
+      ],
+      ...['file', 'reproduced', 'variant', 'priceFrom', 'answers', 'excerpts', 'inVisibleText'].map(
+        (name): [string, (read: Loose) => unknown] => [
+          `without ${name}`,
+          (r) => Object.fromEntries(Object.entries(r).filter(([key]) => key !== name)),
+        ],
+      ),
+    ];
+    const path = join(dir, 'made.json');
+    for (const [name, change] of bad) {
+      for (const where of ['headline', 'price'] as const) {
+        const file = structuredClone(whole);
+        const of =
+          where === 'headline'
+            ? file.products.find((p) => p.id === first.id)?.headline
+            : offersOf(file).find((o) => o.id === one.id);
+        if (!of) throw new Error('not there');
+        Object.assign(of, { read: change(of.read as Loose) });
+        const got = open().import('l1', JSON.parse(JSON.stringify(file)));
+        expect([name, where, got.ok ? 'taken' : got.code]).toEqual([name, where, 'invalid']);
+        expect(got.ok ? '' : got.message, name).toContain(
+          `${where === 'headline' ? `the headline of ${first.id}` : `the price ${one.id}`} is without a valid read`,
+        );
+        // This eval would refuse its labels too.
+        writeFileSync(path, JSON.stringify(file));
+        expect(() => readReview(path), name).toThrow('not valid');
+      }
+    }
+    // Which answer a piece is from is not the eval's to check, and the page could not say.
+    const astray = structuredClone(whole);
+    for (const { read } of offersOf(astray))
+      if (read.kept) for (const e of read.excerpts) e.answer = 99;
+    expect(open().import('l1', astray).ok).toBe(false);
+    for (const count of [-1, 1.5, 'one']) {
+      const file = { ...whole, review: { ...whole.review, relationsChanged: count } };
+      writeFileSync(path, JSON.stringify(file));
+      expect(() => readReview(path)).toThrow('not valid');
+      const got = open().import('l1', file);
+      expect(got.ok ? 'taken' : got.message).toContain('without a valid relationsChanged');
+    }
+    expect(open().list()).toEqual({ entries: [], damaged: [], unreadable: [] });
+  });
+
+  it('tells nothing of the engine: every reply is the same for two runs that decided otherwise', {
+    timeout: 120_000,
+  }, async () => {
+    const h = harness();
+    try {
+      const cookie = await setUp(h);
+      // The second run calls exact what the first does not, and the other way round.
+      const side = async (odd: number) => {
+        const folder = join(dir, String(odd));
+        const { made } = await keptRun(folder, (i) => i % 2 === odd);
+        const file = made({ identity: 'all', price: 'all' });
+        let tick = 0;
+        const now = () => Date.parse('2026-12-02T10:00:00.000Z') + 1_000 * tick++;
+        const app = reviewApp(h, new ReviewStore({ dataDir: folder, now }));
+        return { file, app, id: file.fingerprint.slice(0, 16) };
+      };
+      const [one, two] = [await side(0), await side(1)];
+      const order = (file: SearchReviewFile) =>
+        file.products.map((p) => p.listings.map((l) => l.id));
+      expect(order(two.file)).not.toEqual(order(one.file));
+      const same = async (
+        method: string,
+        path: string,
+        body: (file: SearchReviewFile) => unknown = () => undefined,
+      ) => {
+        const said = [];
+        for (const { app, id, file } of [one, two]) {
+          const url = `/api/review/files${path.replace('ID', id)}`;
+          const res = await call(app, url, { method, body: body(file), cookie });
+          // The fingerprint is a hash of the run's whole state, and so is another one.
+          const text = (await res.text()).replaceAll(id, 'the id');
+          said.push({ status: res.status, headers: [...res.headers].sort(), text });
+        }
+        expect(said[1], `${method} ${path}`).toEqual(said[0]);
+        return said[0]?.text ?? '';
+      };
+      await same('POST', '', (file) => ({ reviewerId: 'l1', file }));
+      const reads = async () => (await same('GET', '/ID')).split('"state":"kept"').length - 1;
+      expect(await reads()).toBe(0);
+      const kept = (file: SearchReviewFile) => offersOf(file).filter((o) => o.read.kept).length;
+      for (const p of one.file.products) {
+        const asks: [string, unknown][] = [
+          ...p.listings.map((l): [string, unknown] => [`relation ${l.id}`, 'exact']),
+          [`best ${p.id}`, { found: false }],
+          ...p.listings.flatMap((l) =>
+            l.offers.map((o): [string, unknown] => [`price ${o.id}`, 'yes']),
+          ),
+          [`headline ${p.id}`, 'yes'],
+        ];
+        for (const [key, answer] of asks) {
+          await same('PUT', '/ID/labels', () => saveOf(key, answer, null));
+          await reads();
+          await same('GET', '');
+        }
+      }
+      // Every one was shown in the end, and that of the one headline that has it.
+      expect(await reads()).toBe(kept(one.file) + 1);
+    } finally {
+      h.dispose();
+    }
+  });
+});
 
 describe('the review queue', () => {
   it('knows the format versions this eval grades, the one it writes among them', () => {

@@ -12,7 +12,7 @@ const FileRead = z.discriminatedUnion('kept', [
   z
     .object({
       kept: z.literal(true),
-      file: z.string(),
+      file: z.string().min(1),
       reproduced: z.boolean(),
       variant: z.string().nullable(),
       priceFrom: ReviewPriceFrom,
@@ -32,8 +32,10 @@ const FileRead = z.discriminatedUnion('kept', [
       inVisibleText: z.boolean().nullable(),
     })
     .refine((r) => r.excerpts.every((e) => e.answer < r.answers.length), 'a piece of no answer'),
-  z.object({ kept: z.literal(false), why: z.string() }),
+  z.object({ kept: z.literal(false), why: z.string().min(1) }),
 ]);
+
+export const canShow = (read: unknown): boolean => FileRead.safeParse(read).success;
 
 /** A file stored before this was read may hold one of another shape: it stays whole and open. */
 export function readView(read: unknown): ReviewRead {
