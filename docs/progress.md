@@ -18,7 +18,9 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · The chat reads a stored search's text once, not at every question (P2-8d-f9)
+### 2026-12-24 · The chat reads a stored search's text once, not at every question (P2-8d-f9, PR 160, `f42d79d`)
+
+- Reviewed independently on the head that merged: no difference from before over 186,712 questions of the reviewer's own generator (ended searches rewritten, deleted and their ids given again between questions), over the stored live run's 3,067 requests and over 240 generated chats; no profile's answer reaches another's question; nothing is evicted, what does not fit is read each time. A whole turn with two looks and five prices at 2,000 stored searches: 146 to 167 ms before, 85 ms the first turn after a start and 31 ms later. The four checks exit 0 on the merged code (12,350 tests). Known: an ended search's row overwritten by hand on a running server with the same lengths is not noticed; past some 100,000 searches one question is slower than before.
 
 - Since P2-8d-f5 and P2-8d-f3 a chat turn went through the text of every stored search of the profile four times and more: for the list beside the message, at each `get_listing` and for the prices of the reply. The server does nothing else meanwhile. One turn with two looks and five prices took 0.34 to 0.62 s over 2,000 stored searches and 3.3 to 6.0 s over 20,000 (one laptop, searches of 15.6 KB; the range is over which searches hold the listings).
 - What an ended search said of its listings is now kept in the process (`apps/server/src/chat/searched.ts`), and every question asks the database first which searches there are and whether each stands as it did. The same turn takes 19 to 57 ms over 2,000 and 0.11 to 0.30 s over 20,000. 20,000 searches take 19 MB; the bound is 32 MiB, past which searches are read each time.
