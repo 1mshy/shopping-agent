@@ -66,6 +66,8 @@ async function open(pairs: ReviewPair[] = [pair('p1')], behind: Behind = {}) {
     cardText: () => text(card()),
     page: () => renderToStaticMarkup(page()),
     pageText: () => text(page()),
+    /** What is drawn of the card, to be used as a person would. */
+    drawn: () => elements(card()),
     /** Presses the one button of the card whose words hold these. */
     press: (words: string) => {
       click(elements(card()), (said) => said.includes(words));
@@ -213,6 +215,84 @@ describe('the best offer', () => {
     const yen = { country: 'JP', currency: 'JPY', language: 'ja' } as const;
     const s = await open([{ ...only(), market: yen }]);
     expect(s.cardText()).toContain(w.offerForm('1299'));
+  });
+});
+
+describe('a note', () => {
+  type Open = Awaited<ReturnType<typeof open>>;
+  const the = (s: Open, type: string) => {
+    const [found, ...others] = s.drawn().filter((e) => e.type === type);
+    if (found === undefined || others.length > 0) throw new Error(`not one ${type}`);
+    return found.props;
+  };
+  const isOpen = (s: Open) => the(s, 'details').open;
+  const type = (s: Open, value: string) =>
+    (the(s, 'textarea').onChange as (e: object) => void)({ target: { value } });
+  /** Clicks its title, as Enter and the space bar do too: whether its field was drawn at each focus. */
+  const clickTitle = (s: Open): unknown[] => {
+    const focused: unknown[] = [];
+    const field = { focus: () => focused.push(isOpen(s)) };
+    (the(s, 'summary').onClick as (e: object) => void)({
+      preventDefault: () => {},
+      currentTarget: { nextElementSibling: field },
+    });
+    return focused;
+  };
+
+  // Closed, it would give the focus back to the page, where the next letters are answers.
+  for (const words of ['x', 'wrong words']) {
+    it(`stays open when "${words}" was typed in it and taken out again`, async () => {
+      const s = await open();
+      expect(isOpen(s)).toBe(false);
+      clickTitle(s);
+      expect(isOpen(s)).toBe(true);
+      type(s, words);
+      type(s, '');
+      expect(isOpen(s)).toBe(true);
+      type(s, '2 TB one, no box');
+      expect(isOpen(s)).toBe(true);
+      expect(s.card()).toContain('>2 TB one, no box</textarea>');
+      expect(s.server.calls).toHaveLength(1);
+    });
+  }
+
+  it('stays open so too when it was opened by what it held', async () => {
+    const s = await open([one({ note: 'the 2 GB one' })]);
+    expect(isOpen(s)).toBe(true);
+    expect(s.card()).toContain('>the 2 GB one</textarea>');
+    type(s, '');
+    void s.sitting.saveNote('listing_note', 'a');
+    await s.stored();
+    expect(isOpen(s)).toBe(true);
+  });
+
+  it('has the focus once it is opened, and not when it is closed', async () => {
+    const s = await open();
+    expect(clickTitle(s)).toEqual([true]);
+    expect(clickTitle(s)).toEqual([]);
+    expect(isOpen(s)).toBe(false);
+  });
+
+  it('is closed by the person with words in it too, which are kept', async () => {
+    const s = await open();
+    clickTitle(s);
+    type(s, 'half');
+    clickTitle(s);
+    expect(isOpen(s)).toBe(false);
+    expect(s.pageText()).toContain(w.notesUnsaved(1));
+    clickTitle(s);
+    expect(s.card()).toContain('>half</textarea>');
+  });
+
+  it('stays open at the prices of its listing, and is closed at the next one', async () => {
+    const s = await open([pair('p1')], { prices: { 'p1-a': ['o1'] } });
+    clickTitle(s);
+    s.press(w.relation.exact.name);
+    await s.stored();
+    expect([s.sitting.state().at?.id, isOpen(s)]).toEqual(['o1', true]);
+    s.press(w.verdict.yes);
+    await s.stored();
+    expect([s.sitting.state().at?.id, isOpen(s)]).toEqual(['p1-b', false]);
   });
 });
 

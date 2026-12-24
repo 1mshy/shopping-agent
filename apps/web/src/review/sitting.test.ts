@@ -421,6 +421,30 @@ describe('undo', () => {
     expect(s.state()).toMatchObject({ unlocked: false, undoing: false });
   });
 
+  // Pressed twice at once, the second press is no answer to a warning nobody has read.
+  for (const [name, before] of [
+    ['from the next question', () => {}],
+    ['from the answered question itself', (s: Sitting) => s.sitting.back()],
+  ] as const) {
+    it(`takes no second press in the first moment of the warning, ${name}`, async () => {
+      const s = await open();
+      await give(s, 'variant');
+      before(s);
+      s.clock.nowMs += 1_000;
+      s.clock.stepMs = 0;
+      void s.sitting.undo();
+      void s.sitting.undo();
+      expect([s.at(), s.puts().length]).toEqual(['relation p1-a', 1]);
+      expect(s.state()).toMatchObject({ unlocked: true, undoing: true });
+      s.clock.nowMs += 299;
+      void s.sitting.undo();
+      expect(s.puts()).toHaveLength(1);
+      s.clock.nowMs += 1;
+      void s.sitting.undo();
+      expect(s.sent()).toMatchObject({ question: 'relation', value: null, was: 'variant' });
+    });
+  }
+
   it('steps back through the answers of this sitting, the last one first', async () => {
     const a = listing('a', { relation: 'exact', prices: [price('a1'), price('a2')] });
     const s = await open([pair('p1', { listings: [a, listing('b')] })]);
