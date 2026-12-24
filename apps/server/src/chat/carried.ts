@@ -326,6 +326,12 @@ const answersOf = (messages: readonly StoredMessage[]) =>
     m.author === 'assistant' && m.runId !== null ? [{ id: m.id, runId: m.runId }] : [],
   );
 
+/**
+ * A condition as of then. As long as `condition`, so that what is carried is cut as it would be without
+ * the renaming: five bytes more on each cost rows and records that were sent before (PR 154's review).
+ */
+const CONDITION_THEN = 'cond_then';
+
 /** The listings that stand in this value. */
 function listingsIn(value: unknown): number[] {
   if (Array.isArray(value)) return value.flatMap(listingsIn);
@@ -346,7 +352,7 @@ function conditionsThen<T>(value: T, last: ReadonlyMap<unknown, unknown>, of?: u
   return Object.fromEntries(
     Object.entries(value).map(([name, v]) =>
       name === 'condition' && v !== null && last.has(id) && last.get(id) !== v
-        ? ['condition_then', v]
+        ? [CONDITION_THEN, v]
         : [name, conditionsThen(v, last, id)],
     ),
   ) as T;

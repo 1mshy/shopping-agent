@@ -4,9 +4,10 @@
 import { schema } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { carriedBy } from '../../src/chat/carried.ts';
 import { CARRIED_MAX_BYTES, CARRIED_MORE_BYTES } from '../../src/chat/carried-fit.ts';
 import { knownIds } from '../../src/chat/reply.ts';
-import type { Judgement } from '../../src/chat/stored.ts';
+import { type Judgement, SEARCHES_PER_PAGE, storedReads } from '../../src/chat/stored.ts';
 import { noteBytes, UNTOLD_MAX_BYTES, untoldBy } from '../../src/chat/untold.ts';
 import { A_MATCH_IS } from '../../src/chat/verdicts.ts';
 import { A, B, urlOf } from './harness.ts';
@@ -18,6 +19,8 @@ interface Fields {
 }
 const DAY = 24 * 3_600_000;
 const NOTE = 'Note from code: these ids stand above';
+const NO_ROOM =
+  'Of some listings that a reply above named, what the searches made of them is left out for want of room: get_listing gives it. ';
 const search = (query: string): Call => ['search_products', { query }];
 const look = (listing: number): Call => ['get_listing', { listing_id: listing }];
 const quoted = (name: string, text: string) =>
@@ -154,6 +157,11 @@ describe('what every search made of a listing that a reply named', () => {
     expect(JSON.stringify(entry).split('partial')).toHaveLength(2);
   });
 
+  it('is not given of one that a reply named only as a search\u2019s first offer (a known gap)', () => {
+    const { plain, note } = listOf([['{headline:7}']], { 1: [its(7, 'ZX100', other)] });
+    expect(note).toBe(plain);
+  });
+
   it('has the sentence of the tool beside it, and the list without it the one it had', () => {
     const { plain, note } = listOf([['{listing:1}']], { 1: [its(7, 'ZX100', other)] });
     expect(plain).toContain(`${NOTE}, and no record says at which shop they are. `);
@@ -215,10 +223,54 @@ describe('what every search made of a listing that a reply named', () => {
       const calls = Buffer.byteLength(JSON.stringify(given));
       expect(calls + noteBytes(note)).toBeLessThanOrEqual(Math.max(most, calls + noteBytes(plain)));
       const count = listIn(note).reduce((n, e) => n + (e.searches?.length ?? 0), 0);
-      if (count === 0) expect(note).toBe(plain);
+      if (count === 0) expect(note?.replace(NO_ROOM, '')).toBe(plain);
       seen.add(count);
     }
     expect(seen.has(8) && seen.has(0) && seen.size > 3).toBe(true);
+  });
+
+  it('says that it is left out of some, only where it is, and where that has room', () => {
+    const seen = { said: 0, alone: 0, noRoom: 0, whole: 0 };
+    const at = (n: number, size: number, shops: readonly number[] = []) => {
+      const told = shops.map((id) => ({ listing_id: id, store: 's' }));
+      const { plain, note, given } = named(n, [{ x: 'x'.repeat(size) }, ...told]);
+      const calls = Buffer.byteLength(JSON.stringify(given));
+      const most = Math.min(UNTOLD_MAX_BYTES, CARRIED_MAX_BYTES + CARRIED_MORE_BYTES - calls);
+      const silent = note?.includes(NO_ROOM.trim()) ?? false;
+      const list = note?.includes('[{') ? listIn(note) : [];
+      const count = list.filter((e) => e.searches).length;
+      if (count === n) {
+        expect(silent).toBe(false);
+        seen.whole += 1;
+      } else if (silent) {
+        expect(noteBytes(note)).toBeLessThanOrEqual(most);
+        seen.said += 1;
+        seen.alone += plain === null && count === 0 ? 1 : 0;
+      } else {
+        // Its words, or all of the note where there is no list, had no place.
+        expect(noteBytes(note) + 200).toBeGreaterThan(most);
+        seen.noRoom += 1;
+      }
+    };
+    for (let size = 15_000; size < 20_200; size += 40) {
+      at(2, size);
+      at(2, size, [1, 2]);
+    }
+    for (let n = 1; n <= 60; n++) at(n, 1);
+    expect(Math.min(...Object.values(seen)), JSON.stringify(seen)).toBeGreaterThan(0);
+  });
+
+  it('where the searches of one do not fit, a shorter one named before it still has its own', () => {
+    const verdicts = { 1: [its(8, 'ZX', other)], 2: [its(9, words(1), other)] };
+    const shops = [1, 2].map((n) => ({ listing_id: n, store: 's' }));
+    const of = (size: number) => {
+      const x = [{ x: 'x'.repeat(size) }, ...shops];
+      const { note } = listOf([['{listing:1} {listing:2}']], verdicts, x);
+      const ids = note?.includes('[{') ? listIn(note).map((e) => e.listing_id) : [];
+      return `${ids}${note?.includes(NO_ROOM.trim()) ? ' said' : ''}`;
+    };
+    const seen = new Set(Array.from({ length: 200 }, (_, i) => of(18_000 + 10 * i)));
+    expect([...seen]).toEqual(expect.arrayContaining(['2,1', '2 said', '1', '1 said', ' said']));
   });
 
   it('makes nothing nameable: a search\u2019s id in it is no id to write', () => {
@@ -276,12 +328,12 @@ describe('in a conversation', () => {
       await t.ask(id, 'and?', says('It is {listing:1}.'));
       // While no read says another thing the record has it as it was.
       expect(sent().records).toMatchObject([{ listing_id: 1, condition: was }]);
-      expect(sent().records[0]).not.toHaveProperty('condition_then');
+      expect(sent().records[0]).not.toHaveProperty('cond_then');
       await t.world.advance(DAY);
       t.swept(1, { effective: 5_000, statedCondition: now as never });
       await t.ask(id, 'and now?', says('Ok.'));
       const { records, list } = sent();
-      expect(records).toMatchObject([{ listing_id: 1, condition_then: was }]);
+      expect(records).toMatchObject([{ listing_id: 1, cond_then: was }]);
       expect(records[0]).not.toHaveProperty('condition');
       const first = list.find((e) => e.search_id === 1)?.headline;
       // Refurbished when it was searched, it was no first offer, and the list says of it what it said.
@@ -290,7 +342,7 @@ describe('in a conversation', () => {
       // Beside a look of now there is one condition as of now, and it is that one.
       await t.ask(id, 'look again', asks([look(1)]), says('Ok.'));
       expect(sent().own).toMatchObject([{ condition_when_read: now }]);
-      expect(sent().records[0]).toMatchObject({ condition_then: was });
+      expect(sent().records[0]).toMatchObject({ cond_then: was });
     },
   );
 
@@ -304,9 +356,137 @@ describe('in a conversation', () => {
     t.swept(1, { effective: 5_000, statedCondition: 'refurbished' });
     await t.ask(id, 'and?', says('Ok.'));
     const [found, watches] = sent().records;
-    expect(found?.listings).toMatchObject([{ listing_id: 1, condition_then: 'new' }]);
-    expect(watches?.watches[0].first_tracked_listing).toMatchObject({ condition_then: 'new' });
+    expect(found?.listings).toMatchObject([{ listing_id: 1, cond_then: 'new' }]);
+    expect(watches?.watches[0].first_tracked_listing).toMatchObject({ cond_then: 'new' });
     expect(JSON.stringify(sent().records)).not.toContain('"condition":');
+  });
+
+  /** Three answers of three searches each, after which what stands before them is cut to stubs. */
+  async function shelves() {
+    for (const three of ['abc', 'def', 'ghi']) {
+      for (const k of three) {
+        const pages = [...'01234567'].map((s) => [
+          urlOf(`shop-${s}-${k}`),
+          { read: { title: `Acme ${k}` } },
+        ]);
+        t.script(`Acme ${k}`, Object.fromEntries(pages));
+      }
+      const steps = [...three].map((k) => asks([search(`Acme ${k}`)]));
+      await t.ask(id, 'find', ...steps, says('Found.'));
+    }
+  }
+
+  it('so does the stub of a look, and so do the offers in the stub of a search', async () => {
+    t.script('Acme ZX100', {
+      ...page('refurbished'),
+      [urlOf('two')]: { read: { title: 'Acme ZX100', condition: 'new' } },
+    });
+    await t.ask(id, 'find it', asks([search('Acme ZX100')]), says('Found.'));
+    const used = t.listing(url).id;
+    await t.ask(id, 'look at it', asks([look(used)]), says(`It is {listing:${used}}.`));
+    await shelves();
+    const stubs = async () => {
+      await t.ask(id, 'and?', says('Ok.'));
+      const { records } = sent();
+      const stub = records.find((r) => r.listing_id === used);
+      const found = records.find((r) => r.search_id === 1);
+      for (const r of [stub, found]) expect(r).toHaveProperty('cut_to_fit');
+      return [stub, found?.other_offers.find((o: Fields) => o.listing_id === used)];
+    };
+    for (const of of await stubs()) expect(of).toMatchObject({ condition: 'refurbished' });
+    await t.world.advance(DAY);
+    t.swept(used, { effective: 5_000, statedCondition: 'new' });
+    for (const of of await stubs()) {
+      expect(of).toMatchObject({ cond_then: 'refurbished' });
+      expect(of).not.toHaveProperty('condition');
+    }
+  });
+
+  it('so does what the newest search read of a listing, in a look stored before P2-8d-f5', async () => {
+    t.script('Acme ZX100', page('refurbished'));
+    await searchPage();
+    await t.ask(id, 'look at it', asks([look(1)]), says('That.'));
+    const step = schema.runStep;
+    const [stored] = t.db.orm.select().from(step).where(eq(step.toolName, 'get_listing')).all();
+    const payload = stored?.payload as { content: string };
+    const { searches: _, ...now } = JSON.parse(payload.content);
+    // Such a look gave the first condition of its own, and the search's row what that had read.
+    const last_search = { ...now.last_search, condition: 'refurbished', match: 'exact' };
+    const content = JSON.stringify({ ...now, condition_when_read: 'open_box', last_search });
+    t.db.orm
+      .update(step)
+      .set({ payload: { ...payload, content } })
+      .where(eq(step.id, stored?.id ?? 0))
+      .run();
+    await t.world.advance(DAY);
+    t.swept(1, { effective: 5_000, statedCondition: 'new' });
+    const record = async () => {
+      await t.ask(id, 'and?', says('Ok.'));
+      return sent().records.find((r) => r.listing_id === 1);
+    };
+    const then = { cond_then: 'open_box', last_search: { cond_then: 'refurbished' } };
+    const whole = await record();
+    expect(whole).toMatchObject(then);
+    expect(whole).not.toHaveProperty('cut_to_fit');
+    await shelves();
+    const stub = await record();
+    expect(stub).toMatchObject({ cut_to_fit: expect.any(String), ...then });
+    expect(JSON.stringify([whole, stub])).not.toContain('"condition":');
+  });
+
+  it('and nothing that was sent before is cut for it: each record is as long as it was', async () => {
+    const titles = [...'01234567'].map((s) => [
+      urlOf(`shop-${s}`),
+      { read: { title: `Acme ${s} `.padEnd(68, 'x') } },
+    ]);
+    t.script('Acme', Object.fromEntries(titles));
+    await t.ask(id, 'find', asks([search('Acme')]), says('Found.'));
+    /** What is carried, cut to fit, of titles this much longer: their text is the stored result's. */
+    const step = schema.runStep;
+    const [stored] = t.db.orm.select().from(step).where(eq(step.toolName, 'search_products')).all();
+    const payload = stored?.payload as { content: string };
+    const carried = (longer: number) => {
+      const content = payload.content.replaceAll('xx"', `xx${'x'.repeat(longer)}"`);
+      const changed = {
+        ...payload,
+        content: content.replaceAll('xx\\"', `xx${'x'.repeat(longer)}\\"`),
+      };
+      t.db.orm
+        .update(step)
+        .set({ payload: changed })
+        .where(eq(step.id, stored?.id ?? 0))
+        .run();
+      const none = Object.assign(() => null, { withSearches: () => null });
+      const { calls } = carriedBy(t.db, t.store.messages(A, id) ?? [], () => ({}), none);
+      const result = [...calls.values()].flat().find((m) => m.role === 'tool_result');
+      return result?.role === 'tool_result' ? result.content : '';
+    };
+    const sizes = Array.from({ length: 60 }, (_, i) => i);
+    const before = sizes.map(carried);
+    for (const n of [1, 2, 3]) t.swept(n, { effective: 5_000, statedCondition: 'refurbished' });
+    const after = sizes.map(carried);
+    expect(after.map((r) => r.replaceAll('"cond_then"', '"condition"'))).toEqual(before);
+    expect(after.every((r) => r.split('"cond_then"').length === 4)).toBe(true);
+    // Rows were cut in some of them, or this would show nothing.
+    expect(new Set(before.map((r) => JSON.parse(r).listings.length)).size).toBeGreaterThan(1);
+  });
+
+  it('every stored search is looked through, however many are newer', async () => {
+    t.script('Acme ZX100', page('new'));
+    await searchPage();
+    const run = schema.searchRun;
+    const [first] = t.db.orm.select().from(run).all();
+    if (first === undefined) throw new Error('no search');
+    const { id: _, ...copy } = first;
+    // As many newer ones that hold it too as are read at a time, each for another product.
+    const more = Array.from({ length: SEARCHES_PER_PAGE }, (_, i) => ({
+      ...copy,
+      input: `ZX${i}`,
+    }));
+    t.db.orm.insert(run).values(more).run();
+    const all = storedReads(t.db).judged(A, [1]).get(1) ?? [];
+    expect(all).toHaveLength(SEARCHES_PER_PAGE + 1);
+    expect(all.at(-1)).toMatchObject({ searchId: first.id, input: 'Acme ZX100' });
   });
 
   it('a watch\u2019s first listing has the condition that a look at it has, also where a search read it last', async () => {

@@ -42,6 +42,9 @@ const SEARCHES = `searches is given of a listing that a reply above named. A mat
 const SAYS =
   'Beside one may stand what is out of the ordinary: condition, title_condition, page_gone, match, set_apart_because. The last two are what the search whose id is given with them (by_search or search_id) made of it; another search may have looked for another product.';
 const NOT_ALL = 'There are more of which nothing is said here.';
+/** Where the searches of a listing had no room, if this has. */
+const NO_ROOM =
+  'Of some listings that a reply above named, what the searches made of them is left out for want of room: get_listing gives it.';
 
 type ListFor = (messages: readonly StoredMessage[], calls: Carried) => string | null;
 /** The list's words for these messages, sent with these calls; null where every id's shop is told. */
@@ -142,11 +145,12 @@ function judgedIn(messages: readonly StoredMessage[], calls: Carried): ReadonlyS
 }
 
 /** The list as it is sent. */
-function textOf(all: readonly Fields[], isCut: boolean): string | null {
-  if (all.length === 0) return null;
+function textOf(all: readonly Fields[], isCut: boolean, noRoom = false): string | null {
+  if (all.length === 0) return noRoom ? `Note from code: ${NO_ROOM}` : null;
   const more = all.some((e) => 'searches' in e);
   const says = more ? [NO_SHOP_OR_SEARCHES, SAYS, SEARCHES] : [NO_SHOP, SAYS];
-  return [...says, ...(isCut ? [NOT_ALL] : []), JSON.stringify(all)].join(' ');
+  const cuts = [...(isCut ? [NOT_ALL] : []), ...(noRoom ? [NO_ROOM] : [])];
+  return [...says, ...cuts, JSON.stringify(all)].join(' ');
 }
 
 /** An entry with these searches, without a match of its own that one of them says. */
@@ -265,7 +269,8 @@ export function untoldBy(
    * The list above is fixed first. Then, of each listing that a reply names, the one named last first:
    * what the searches made of it, where one made something out of the ordinary of it and the records do
    * not say all of it. Fewer of them, or none, where they do not fit in the list's bound, or in what
-   * the calls with their room and this list may take together.
+   * the calls with their room and this list may take together. That there are none of one is said last,
+   * where that still fits, so that it costs none of them their place.
    */
   const withSearches: ListFor = (messages, calls) => {
     const { entries, isCut } = entriesFor(messages, calls);
@@ -276,21 +281,24 @@ export function untoldBy(
     readJudged(ids);
     const said = judgedIn(messages, calls);
     let all = entries;
+    let silent = false;
     for (const id of ids) {
       const { kept = [], leftOut = 0 } = judged.get(id) ?? {};
       const searches = kept.map(shownVerdict).map(({ match_decided_by: _, ...its }) => its);
       if (!searches.some(isOdd) || kept.every((v) => said.has(`${id} ${v.searchId}`))) continue;
       const at = all.findIndex((e) => e.listing_id === id);
-      for (const some of fewer(searches)) {
-        const less = leftOut + searches.length - some.length;
-        const entry = withThese(all[at] ?? { listing_id: id }, some, less);
-        const next = at < 0 ? [...all, entry] : all.with(at, entry);
-        if (noteBytes(textOf(next, isCut)) > room) continue;
-        all = next;
-        break;
-      }
+      const fits = fewer(searches)
+        .map((some) => {
+          const less = leftOut + searches.length - some.length;
+          const entry = withThese(all[at] ?? { listing_id: id }, some, less);
+          return at < 0 ? [...all, entry] : all.with(at, entry);
+        })
+        .find((next) => noteBytes(textOf(next, isCut)) <= room);
+      if (fits === undefined) silent = true;
+      else all = fits;
     }
-    return textOf(all, isCut);
+    const full = textOf(all, isCut, silent);
+    return noteBytes(full) <= room ? full : textOf(all, isCut);
   };
   return Object.assign(list, { withSearches });
 }
