@@ -1,5 +1,5 @@
-// Invented review files in the shape evals/search/lib/review.ts writes (format version 5), and a
-// seeded generator. That the two shapes agree is evals/search/test/review-queue.test.ts's to hold.
+// Invented review files in the shapes evals/search/lib/review.ts reads (format version 5, and 6 by
+// `asVersion6`), and a seeded generator. That the two shapes agree is evals/search/test/review-queue.test.ts's to hold.
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -109,6 +109,37 @@ export const reviewFile = (products = [pair('p1'), pair('p2')], seed = 'run-1') 
   products,
 });
 export type SyntheticFile = ReturnType<typeof reviewFile>;
+
+/** What version 6 says beside a price: a shop's own text, and whose place among them the price has. */
+export const readFrom = (words: string) => ({
+  kept: true,
+  file: `pages/${words}.json.gz`,
+  reproduced: true,
+  variant: `variant ${words}`,
+  answers: [{ place: 0, url: `https://a.example/${words}`, status: 200 }],
+  excerpts: [{ answer: 0, kind: 'source', text: `"price":"100.00" ${words}` }],
+});
+/**
+ * The file as version 6 writes it, changed in place: each price says whether it was drawn for the
+ * price sample, and it and the headline say what they were read from.
+ */
+export function asVersion6(
+  file: SyntheticFile,
+  drawn: (id: string) => boolean,
+  words: (id: string) => string = (id) => id,
+): SyntheticFile {
+  file.formatVersion = 6;
+  // Counts of an earlier labelling: 777 stands nowhere else in a file.
+  const counts = { relationsChanged: 777, bestOffersChanged: null, relationsAfterExport: 777 };
+  Object.assign(file.review, counts);
+  for (const p of file.products) {
+    if (p.headline !== null) Object.assign(p.headline, { read: readFrom(words(p.id)) });
+    for (const o of p.listings.flatMap((l) => l.offers)) {
+      Object.assign(o, { inPriceSample: drawn(o.id), read: readFrom(words(o.id)) });
+    }
+  }
+  return file;
+}
 
 export const best = (decimal = '99.50', currency = 'CAD') =>
   ({ found: true, url: 'https://z.example/p', decimal, currency }) as Extract<

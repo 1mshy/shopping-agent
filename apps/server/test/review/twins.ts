@@ -5,8 +5,10 @@
 // `inIdentitySample`, the order of the listings, whether a listing has a price question (one
 // without is there because it was called exact) and what the headline is, if there is one. The last
 // two are shown in the end, so the walk leaves open, in every pair where they differ, an answer that
-// they wait for.
+// they wait for. The twins of every second seed are of format version 6: which prices were drawn for
+// the price sample differs, and what each was read from does too, since no answer says either.
 import {
+  asVersion6,
   best,
   cad,
   listing,
@@ -27,7 +29,7 @@ const NOTES = ['a note', 'another', null];
 type Ask = { question: string; id: string; values: readonly unknown[] };
 
 /** Two files, and the questions a walk must leave open. */
-function twins(random: Random) {
+function twins(random: Random, version: 5 | 6) {
   const products = Array.from({ length: 1 + random.int(4) }, (_, p) =>
     pair(
       `p${p}`,
@@ -71,6 +73,15 @@ function twins(random: Random) {
       side.listings = random.shuffle(side.listings).sort((a, b) => first(a) - first(b));
     }
   }
+  if (version === 6) {
+    for (const [side, name] of [one, two].map((file, i) => [file, `twin${i}`] as const)) {
+      asVersion6(
+        side,
+        () => random.chance(0.5),
+        (id) => `${name} ${id}`,
+      );
+    }
+  }
   return { one, two, open };
 }
 
@@ -89,7 +100,7 @@ const asksOf = (file: SyntheticFile): Ask[] =>
 /** The twins of a seed and the next save of their walk; null when every question is left open. */
 export function walkOf(seed: number) {
   const random = seeded(seed);
-  const { one, two, open } = twins(random);
+  const { one, two, open } = twins(random, seed % 2 === 0 ? 5 : 6);
   const known = [...asksOf(one), ...asksOf(two)].map((x): [string, Ask] => [
     `${x.question} ${x.id}`,
     x,
