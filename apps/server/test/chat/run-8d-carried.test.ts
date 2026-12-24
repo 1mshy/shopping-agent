@@ -178,11 +178,11 @@ describe('a later turn is given the calls of the earlier ones', () => {
         args: { listing_id: listing },
         result: {
           ...{ listing_id: listing, store: own.store, title: own.title },
-          ...{ condition: own.condition, trust: own.trust, page_gone_then: false },
+          ...{ condition: own.condition_when_read, trust: own.trust, page_gone_then: false },
           last_search: {
-            ...{ search_id: 1, group: 'exact', condition: found.condition, title_condition: null },
-            ...{ availability_then: 'in', trust: found.trust, match: found.match },
-            ...{ match_decided_by: found.match_decided_by, section: found.section },
+            ...{ search_id: 1, group: 'exact', condition: 'new', title_condition: null },
+            ...{ availability_then: 'in', trust: found.trust, match: 'exact' },
+            ...{ match_decided_by: 'rules', section: 'ranked' },
             ...{ set_apart_because: null },
           },
           watches: [{ watch_id: watch, role: 'tracked', availability_then: 'in' }],
@@ -367,7 +367,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
     }
   });
 
-  it('a listing as an older build stored it, whose fields had the names of what is so now', async () => {
+  it('a listing as older builds stored it, as they gave it, to the byte', async () => {
     const listing = await t.found({ sticker: 98_765 });
     await priced(listing);
     await t.ask(id, 'that one?', asks([['get_listing', { listing_id: listing }]]), says('That.'));
@@ -377,22 +377,46 @@ describe('a later turn is given the calls of the earlier ones', () => {
       ...{ page_gone_then: false, last_search: { availability_then: 'in' } },
       watches: [{ availability_then: 'in' }],
     });
-    // Stored before P2-8d-f2: kept for 14 days.
+    // What the builds before this one stored of the same call, which is kept for 14 days.
     const step = schema.runStep;
     const where = eq(step.toolName, 'get_listing');
     const payload = t.db.orm.select().from(step).where(where).get()?.payload as { content: string };
-    const { no_page_was_read: _, ...fields } = JSON.parse(payload.content);
-    const content = JSON.stringify({ as_of: '2026-12-01T00:00:00.000Z', ...fields })
+    const { store, title, trust, watches, last_search: read } = JSON.parse(payload.content);
+    const its = { listing_id: listing, store, title };
+    const f2 = {
+      ...{ no_page_was_read: 'This call read no page.', ...its, condition: 'new', trust },
+      ...{ currency: 'CAD', page_confirmed_gone: false },
+      last_search: {
+        ...{ search_id: 1, group: 'exact', ...its, price: read.price, condition: 'new' },
+        ...{ title_condition: null, trust, match: 'exact', match_decided_by: 'rules' },
+        ...{ section: 'ranked', set_apart_because: null, price_read_at: read.price_read_at },
+        ...{ availability_when_read: 'in', availability_read_at: read.availability_read_at },
+      },
+      ...{ watches, watches_left_out: 0 },
+    };
+    const before = JSON.stringify({ as_of: '2026-12-01T00:00:00.000Z', ...f2 })
       .replaceAll('availability_when_read', 'availability')
       .replaceAll('page_confirmed_gone', 'page_gone');
-    expect(content).toContain('"page_gone":false');
-    t.db.orm
-      .update(step)
-      .set({ payload: { ...payload, content } as never })
-      .where(where)
-      .run();
-    await t.ask(id, 'and?', says('Ok.'));
-    expect(carried(3)[0]?.result).toEqual(now);
+    expect(before).toContain('"page_gone":false');
+    for (const [i, content] of [JSON.stringify(f2), before].entries()) {
+      const values = { payload: { ...payload, content } as never };
+      t.db.orm.update(step).set(values).where(where).run();
+      await t.ask(id, 'and?', says('Ok.'));
+      // Byte for byte what those builds gave of it: the newest search's verdict, where it always stood.
+      const sent = messagesOf(3 + i).flatMap((m) => (m.role === 'tool_result' ? [m.content] : []));
+      expect(sent).toEqual([
+        JSON.stringify({
+          ...{ what_this_is: NOTE, ...its, condition: 'new', trust, page_gone_then: false },
+          last_search: {
+            ...{ search_id: 1, group: 'exact', condition: 'new', title_condition: null },
+            ...{ availability_then: 'in', trust, match: 'exact', match_decided_by: 'rules' },
+            ...{ section: 'ranked', set_apart_because: null },
+          },
+          watches: [{ watch_id: watches[0].watch_id, role: 'tracked', availability_then: 'in' }],
+          watches_left_out: 0,
+        }),
+      ]);
+    }
   });
 
   it('a search that was cut: what it had, and that it is partial', async () => {

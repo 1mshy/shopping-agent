@@ -64,11 +64,18 @@ const pickThen = (from: Fields, names: readonly string[]): Fields =>
 
 /**
  * A part of what `get_listing` gave, by the names the other tools have for the same: since P2-8d-f2 its
- * own say no more than a read of the page did. A result stored before that has these already.
+ * own say no more than a read of the page did. A result stored before that has these already. The time
+ * of the condition (P2-8d-f5) is not among what goes along, as no other is.
  */
-function plain({ availability_when_read: stock, page_confirmed_gone: gone, ...rest }: Fields) {
+function plain({
+  availability_when_read: stock,
+  page_confirmed_gone: gone,
+  condition_when_read: condition,
+  ...rest
+}: Fields) {
   return {
     ...rest,
+    ...(condition === undefined ? {} : { condition }),
     ...(stock === undefined ? {} : { availability: stock }),
     ...(gone === undefined ? {} : { page_gone: gone }),
   } as Fields;
@@ -93,6 +100,22 @@ const whereTrue = (from: Fields, names: readonly string[]): Fields =>
     from,
     names.filter((n) => from[n] === true),
   );
+
+/**
+ * What the newest search made of a listing, as `get_listing` said it in `last_search` before P2-8d-f5:
+ * so a look goes along as it did.
+ */
+function madeByNewest(found: Fields | null, condition: unknown, searches: readonly Fields[]) {
+  const its = searches.find((s) => s.search_id === found?.search_id);
+  if (found === null || its === undefined) return found;
+  const { match, match_decided_by, set_apart_because: apart = null, group, section } = its;
+  return {
+    ...found,
+    ...{ condition, match, match_decided_by, set_apart_because: apart },
+    group: apart ? 'set_apart' : (group ?? (match === 'exact' ? 'exact' : 'substitute')),
+    section: apart ? null : (section ?? 'ranked'),
+  } as Fields;
+}
 
 /** What goes along of each read tool's result; `handles`: the placeholders of a search as of now. */
 export const SHORT: Readonly<
@@ -166,7 +189,10 @@ export const SHORT: Readonly<
       pickThen(plain(w), ['watch_id', 'role', 'availability']),
     );
     const all = rows.length + (Number(result.watches_left_out) || 0);
-    const found = isFields(result.last_search) ? plain(result.last_search) : null;
+    // A result from before P2-8d-f5 has none, and what its newest search made of it in `last_search`.
+    const searches = listOf(result.searches);
+    const read = isFields(result.last_search) ? plain(result.last_search) : null;
+    const found = madeByNewest(read, result.condition, searches);
     const { condition, ...other } = unusual(found ?? {});
     const made = {
       ...(condition === undefined || condition === result.condition ? {} : { condition }),
