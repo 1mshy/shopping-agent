@@ -4,7 +4,7 @@
 // read as part of the amount. A sentence of the app's inside a message says that it is the app's.
 import { Fragment, type ReactNode } from 'react';
 import type { MessageView } from '../../chat/messages.ts';
-import type { FigureView, NameView, SegmentView } from '../../chat/segments.ts';
+import type { FigureLine, FigureView, NameView, SegmentView } from '../../chat/segments.ts';
 import { drawable } from '../../chat/visible.ts';
 import { t } from '../../strings.ts';
 import { WordedText } from '../../ui.tsx';
@@ -41,6 +41,17 @@ interface Labels {
 export const AS_TITLE: Labels = { label: c.storeTitle, untitled: c.titleUnknown };
 const AS_LISTING: Labels = { label: c.listingRef, untitled: c.listingUntitled };
 
+/** A sentence that names a search by its number, the name a link to that search's own page. */
+function SearchNamed({ id, parts: [before, name, after] }: NonNullable<FigureLine['search']>) {
+  return (
+    <>
+      {before}
+      <a href={`#/search/${id}`}>{name}</a>
+      {after}
+    </>
+  );
+}
+
 function Figure({ figure }: { figure: FigureView }) {
   return (
     <div className="figure">
@@ -60,7 +71,7 @@ function Figure({ figure }: { figure: FigureView }) {
       <ul className="plain">
         {figure.lines.map((line) => (
           <li key={line.text} className={line.warn ? 'warn-line' : undefined}>
-            {line.text}
+            {line.search === undefined ? line.text : <SearchNamed {...line.search} />}
           </li>
         ))}
       </ul>
