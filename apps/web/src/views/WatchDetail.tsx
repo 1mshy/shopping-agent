@@ -208,7 +208,8 @@ export function Rules({
       const refused = err instanceof ApiFailure && err.status === 409 ? err.code : null;
       if (refused !== null) await onStale();
       if (refused === 'currency_mismatch') setStopped('target');
-      setError(describeFailure(err));
+      const said = describeFailure(err);
+      setError(refused === 'currency_mismatch' ? t.nothingSaved(said) : said);
     } finally {
       setBusy(false);
     }

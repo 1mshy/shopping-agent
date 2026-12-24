@@ -140,6 +140,8 @@ export const t = {
     `This amount is in ${typed}, but this watch’s prices are in ${prices}. To set a target, empty the field, then type the amount in ${prices}.`,
   targetNotSaved: (typed: string, prices: string) =>
     `Nothing was saved: the target in the field is in ${typed}, and this watch’s prices are in ${prices}.`,
+  /** Before the server's own sentence, which does not say what became of the Save. */
+  nothingSaved: (why: string) => `Nothing was saved. ${why}`,
   targetIn: (currency: string) =>
     `This watch’s prices are in ${currency}, so a target typed here is in ${currency}.`,
   targetAlreadyMet: (host: string, price: string) =>
