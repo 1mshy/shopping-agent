@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · A search's number beside a chat price leads to that search (P2-8d-f10, PR 159, `da49ab3`)
+
+- Reviewed independently with a browser on the head that merged: the box with four other searches is as tall as before, another profile's search and a number that is not there both show "No such search." and nothing else, and the link is built from the number the server sent. The four checks exit 0 on the merged code (12,330 tests). Left: a conversation built to disagree has many links to tab through (71 where there was 1), "Back" does not return to the same place in a long conversation (so before too), and a long pasted link as a page's heading scrolls sideways on a phone (so before too).
+
+- A price in a reply can stand with several searches' judgements that say opposite things, told apart by the search's number alone, and the number was plain text that no page repeated. In each such line "search #2" is now a link to that search's own page, in old replies too, and that page is headed "Search #2: " and what was searched for. The words of the lines are what they were; only the web app changed.
+- Looked at in a browser on a seeded database, at 1280 px and 390 px, in both themes: the links are underlined, reached by Tab with a visible ring and opened by Enter, no line wraps otherwise than without them, and the number of a search that is not there or is another profile's opens "No such search." Ten single breaks, each caught by a test.
+- Not changed: the number in "The offer that search #2 put first" and in the sentences that a search has no offer to show is still plain text; the search's page does not say when it was made.
+
 ### 2026-12-24 · The chat's list beside a message says what every search made of a named listing (P2-8d-f5 part three, PR 154, `30086be`)
 
 - Beside the person's message code sends the chat's model a list of ids. For a listing that a reply named it now gives what every search made of it, each with what that search looked for, where some search made something out of the ordinary of it and the records sent do not already say all of it (`apps/server/src/chat/untold.ts`, `stored.ts`). In the last live run the model had read one search's verdict there as a verdict on its own answer and taken true answers back.

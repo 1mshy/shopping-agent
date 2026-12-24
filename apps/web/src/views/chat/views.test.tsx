@@ -180,6 +180,39 @@ describe('a reply on screen', () => {
     );
   });
 
+  it('makes the name of each search beside a price a link to its page, and nothing else (P2-8d-f10)', async () => {
+    const own = {
+      searchId: 12,
+      relation: 'other_model',
+      apart: null,
+      titleCondition: null,
+    } as const;
+    const html = await shown(
+      conversation([
+        answered(2, {
+          segments: [
+            price({
+              title: 'In search #9: a widget',
+              judged: { ...own, sameRead: true },
+              alsoJudged: [{ ...own, searchId: 1, relation: 'exact', sameRead: false }],
+            }),
+          ],
+        }),
+      ]),
+    );
+    // The words of each line are as they were; the name says where the link goes.
+    for (const line of [
+      '<li>In <a href="#/search/12">search #12</a>: another model than that search looked for</li>',
+      '<li>In <a href="#/search/1">search #1</a>: taken for the product that search looked for</li>',
+      '<li class="warn-line"><a href="#/search/1">Search #1</a> did not judge the read shown here.</li>',
+    ]) {
+      expect(html).toContain(line);
+    }
+    // A store's title that reads like one of them is no link.
+    const links = [...html.matchAll(/<a href="([^"]*)"/g)].map((m) => viewFromHash(m[1] ?? ''));
+    expect(links).toEqual([12, 1, 1].map((id) => ({ name: 'search_run', id })));
+  });
+
   it('says that a title is the store’s, and shows no database number of a reference', async () => {
     const listing = { listingId: 700, title: '900', host: 'shop.example' };
     const html = await shown(

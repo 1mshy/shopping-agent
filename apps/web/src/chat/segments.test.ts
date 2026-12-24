@@ -35,7 +35,14 @@ describe('a price and what it is a price of (requirement 3)', () => {
       lines: [
         { text: `Read on ${TEN}`, warn: false },
         { text: 'Condition a read stated: New', warn: false },
-        { text: 'In search #3: taken for the product that search looked for', warn: false },
+        {
+          text: 'In search #3: taken for the product that search looked for',
+          warn: false,
+          search: {
+            id: 3,
+            parts: ['In ', 'search #3', ': taken for the product that search looked for'],
+          },
+        },
       ],
     });
   });
@@ -151,8 +158,36 @@ describe('what a search made of it (requirement 4)', () => {
 
   it('speaks of the read shown only where one is', () => {
     const other = { ...(priced().judged as NonNullable<ChatPriced['judged']>), sameRead: false };
-    expect(lines(figure({ judged: other }))).toContain(c.otherRead(3));
-    expect(lines(figure({ judged: other, read: null }))).not.toContain(c.otherRead(3));
+    const said = 'Search #3 did not judge the read shown here.';
+    expect(lines(figure({ judged: other }))).toContain(said);
+    expect(lines(figure({ judged: other, read: null }))).not.toContain(said);
+  });
+
+  it('holds the name of the search apart in each line that has one, and in no other (P2-8d-f10)', () => {
+    const own = priced().judged as NonNullable<ChatPriced['judged']>;
+    const all = {
+      relation: 'other_model',
+      apart: 'outlier',
+      titleCondition: 'for_parts',
+      sameRead: false,
+    } as const;
+    const f = figure({
+      judged: { ...own, ...all, searchId: 12 },
+      alsoJudged: [{ ...own, ...all, searchId: 1 }],
+      now: { gone: true },
+    });
+    const named = f.lines.filter((l) => l.text.includes('#'));
+    expect(named.map((l) => [l.search?.id, l.search?.parts[1]])).toEqual([
+      ...[12, 12, 12].map((id) => [id, `search #${id}`]),
+      [12, 'Search #12'],
+      ...[1, 1, 1].map((id) => [id, `search #${id}`]),
+      [1, 'Search #1'],
+    ]);
+    // The parts are the line, whole, and it warns as it did.
+    for (const l of named) expect(l.search?.parts.join('')).toBe(l.text);
+    const warns = [false, true, true, true];
+    expect(named.map((l) => l.warn)).toEqual([...warns, ...warns]);
+    expect(f.lines.filter((l) => l.search !== undefined)).toEqual(named);
   });
 
   it('gives no "exact match" badge', () => {

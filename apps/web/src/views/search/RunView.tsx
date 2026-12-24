@@ -279,7 +279,7 @@ export function RunView({
   return (
     <section>
       {back}
-      <h1>{run?.input ?? s.title}</h1>
+      <h1>{s.runTitle(id, run?.input ?? null)}</h1>
       {board.status !== null && (
         <p className="muted">
           <WordedText value={board.status} />

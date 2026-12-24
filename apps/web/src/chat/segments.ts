@@ -7,7 +7,7 @@
 import type { ChatJudged, ChatListingName, ChatPriced, ChatSegment } from '@agentic-dasher/shared';
 import type { TimeText } from '../listing-view.ts';
 import { formatMoney } from '../money.ts';
-import { t, type Worded, worded } from '../strings.ts';
+import { type NamesSearch, t, type Worded, worded } from '../strings.ts';
 import { showsSomething } from './visible.ts';
 
 const c = t.chat;
@@ -15,6 +15,8 @@ const c = t.chat;
 export interface FigureLine {
   readonly text: string;
   readonly warn: boolean;
+  /** The search a line names, and `text` in its parts: the name between them leads to its page. */
+  readonly search?: { readonly id: number; readonly parts: NamesSearch };
 }
 
 /** One figure with all that must stand beside it, for one block. */
@@ -91,13 +93,18 @@ function judgedLines(judged: ChatJudged, read: ChatPriced['read']): FigureLine[]
   const { searchId, relation, apart, titleCondition, sameRead } = judged;
   const says = (words: Readonly<Record<string, string>>, code: string, fallback: string) =>
     c.judged(searchId, worded(words, code, fallback).text);
-  const lines = [{ text: says(c.relation, relation, c.relationUnknown), warn: false }];
+  const line = (parts: NamesSearch, warn: boolean): FigureLine => ({
+    text: parts.join(''),
+    warn,
+    search: { id: searchId, parts },
+  });
+  const lines = [line(says(c.relation, relation, c.relationUnknown), false)];
   if (titleCondition !== null) {
-    lines.push({ text: says(c.titleClass, titleCondition, c.titleClassUnknown), warn: true });
+    lines.push(line(says(c.titleClass, titleCondition, c.titleClassUnknown), true));
   }
-  if (apart !== null) lines.push({ text: says(c.apart, apart, c.apartUnknown), warn: true });
+  if (apart !== null) lines.push(line(says(c.apart, apart, c.apartUnknown), true));
   // It may have judged another read, or none: which is not said.
-  if (!sameRead && read !== null) lines.push({ text: c.otherRead(searchId), warn: true });
+  if (!sameRead && read !== null) lines.push(line(c.otherRead(searchId), true));
   return lines;
 }
 
