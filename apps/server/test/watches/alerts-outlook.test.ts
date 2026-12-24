@@ -15,7 +15,12 @@ import type { ListingRead } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { watchAlertsText } from '../../../web/src/views/watch-alerts.ts';
-import { checkListing } from '../../src/sweep/index.ts';
+import {
+  CODE_ONLY_VERSIONS,
+  checkListing,
+  evaluateObservation,
+  type HeldReason,
+} from '../../src/sweep/index.ts';
 import { type Candidate, createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
 import { A, Chat, NO_CURRENCY, urlOf } from '../chat/harness.ts';
 import {
@@ -29,6 +34,7 @@ import {
   insertWatch,
   listingRow,
   MIN,
+  observationsOf,
   readOf,
   resultOf,
   TempDb,
@@ -537,6 +543,109 @@ describe('"archive this watch and add its link again": it ends the state, or it 
     await says(watch, readIn('CAD', 'USD'), readIn('CAD', 'USD'));
     expect(await page(watch)).not.toContain('archive');
   });
+});
+
+describe('the view’s five checks of a listing are the sweep’s own', () => {
+  type Told = Exclude<ListingAlerts, { can: true }>['reason'];
+  /** Every hold of the sweep, and what the view says of it; a new one is decided on here first. */
+  const TOLD: Readonly<Record<HeldReason, readonly Told[]>> = {
+    unconfirmed_listing: ['unconfirmed', 'marked_wrong'],
+    listing_gone: ['gone'],
+    store_blocked: ['store_blocked'],
+    condition_not_asked: ['condition'],
+    // These judge one read or the alert before it, and end by themselves: the view tells none.
+    ...{ outlier_unconfirmed: [], outlier_not_judged: [] },
+    ...{ awaiting_delivery: [], undelivered_recently: [] },
+  };
+  const tier = (trustTier: 'caution' | 'blocked') => () => {
+    tmp.db.orm.update(schema.store).set({ trustTier }).run();
+  };
+  const act = async (watch: number, id: number, action: string) => {
+    await done('POST', `/watches/${watch}/listings/${id}/${action}`, {});
+  };
+  const used = { statedCondition: 'used_good' as const };
+
+  /**
+   * A listing a lookup found, read at 100.00 three times and then out of stock. Something becomes so
+   * of it, and two reads at 10.00 in stock are judged by the sweep's rules as they are.
+   */
+  async function judgedAfter(
+    becomes: (watch: number, id: number) => unknown,
+    seen: Partial<typeof schema.priceObservation.$inferInsert> = {},
+  ) {
+    found = [candidate('shop.example.com')];
+    const { watch, id } = await make(NAME);
+    await save(watch, { restock: true, dropBasisPoints: 500 });
+    for (const availability of ['in', 'in', 'in', 'out'] as const) {
+      await read(here(), id, { availability });
+    }
+    await becomes(watch, id);
+    const { id: _id, ...last } = observationsOf(tmp.db, id).at(-1) as { id: number };
+    const o = schema.priceObservation;
+    const ctx = { db: tmp.db, now: clock.now, market: CA, versions: CODE_ONLY_VERSIONS };
+    const rules = [1, 2].flatMap(() => {
+      clock.advance(HOUR);
+      const at = { observedAt: clock.iso(), availability: 'in' as const };
+      const cheap = { ...last, ...at, sticker: 1_000, effective: 1_000, ...seen };
+      const row = cheap as typeof o.$inferInsert;
+      const observationId = tmp.db.orm.insert(o).values(row).returning().get().id;
+      const target = { listingId: id, observationId, failedBeforeAt: null };
+      return evaluateObservation({ ...ctx, log: () => undefined }, target);
+    });
+    expect(rules.map((r) => r.skipped)).toEqual([false, false]);
+    return { watch, rules };
+  }
+
+  it.each<[string, (watch: number, id: number) => unknown, object?]>([
+    ['nothing is so of it', () => undefined],
+    ['its store is one to be careful with', tier('caution')],
+    ['it is not new, and the person asked for its alerts', (w, id) => act(w, id, 'track'), used],
+  ])('both rules alert of it, and the view says it can: %s', async (_name, becomes, seen) => {
+    const { watch, rules } = await judgedAfter(becomes, seen);
+    expect(rules.some((r) => r.price?.fired)).toBe(true);
+    expect(rules.some((r) => r.restock?.fired)).toBe(true);
+    await says(watch, CAN, CAN);
+  });
+
+  it.each<
+    [HeldReason, ListingAlerts & { can: false }, (watch: number, id: number) => unknown, object?]
+  >([
+    [
+      'unconfirmed_listing',
+      { can: false, reason: 'marked_wrong' },
+      async (watch, id) => {
+        await act(watch, id, 'wrong-match');
+        tmp.db.orm.update(schema.watchListing).set({ role: 'tracked' }).run();
+      },
+    ],
+    [
+      'unconfirmed_listing',
+      { can: false, reason: 'unconfirmed' },
+      () => tmp.db.orm.delete(schema.matchVerdict).run(),
+    ],
+    [
+      'listing_gone',
+      { can: false, reason: 'gone' },
+      () => tmp.db.orm.update(schema.listing).set({ goneAt: clock.iso() }).run(),
+    ],
+    ['store_blocked', { can: false, reason: 'store_blocked' }, tier('blocked')],
+    [
+      'condition_not_asked',
+      { can: false, reason: 'condition', says: 'used' },
+      () => undefined,
+      used,
+    ],
+  ])(
+    'neither rule alerts of it (%s), and the view says why: %o',
+    async (hold, told, becomes, seen) => {
+      const { watch, rules } = await judgedAfter(becomes, seen);
+      expect(rules.map((r) => r.price?.silence)).toEqual([hold, hold]);
+      expect(rules.map((r) => r.restock?.fired)).toEqual([false, false]);
+      expect(sent(here(), watch)).toBe(0);
+      expect(TOLD[hold]).toContain(told.reason);
+      await says(watch, told, told);
+    },
+  );
 });
 
 describe('the rest', () => {
