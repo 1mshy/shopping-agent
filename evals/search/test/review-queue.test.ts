@@ -90,7 +90,7 @@ const value = <T>(result: { ok: true; value: T } | { ok: false; message: string 
 /** What the eval reads of the app's download. */
 const readBack = (id: string): SearchReviewFile => {
   const path = join(dir, 'review.json');
-  writeFileSync(path, value(open().export(id)).json);
+  writeFileSync(path, value(open().export(id, { unfinished: true })).json);
   return readReview(path);
 };
 /** Every label of a file, by the question the app asks for it. */
@@ -124,7 +124,7 @@ const VALUES: Record<string, readonly unknown[]> = {
     { found: true, url: 'https://z.example/p', decimal: '99.5', currency: 'CAD' },
     { found: true, url: 'https://z.example/q', decimal: '120', currency: 'CAD' },
   ],
-  listing_note: ['a note', ''],
+  listing_note: ['a note', 'another'],
   pair_note: ['a "note"\nof two lines \u2028 é'],
 };
 /** An answer as the file writes it. */

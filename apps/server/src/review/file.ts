@@ -29,6 +29,8 @@ import { z } from 'zod';
 export const REVIEW_FILE_VERSION = 5;
 /** The full search set has 174 pairs; a run of it shows a few thousand listings. */
 const MAX_PAIRS = 1_000;
+const MAX_LISTINGS = 500;
+const MAX_OFFERS = 50;
 const MAX_UNITS = 20_000;
 /**
  * The format nests eight levels. JSON.parse takes any depth, but the export is written by a function
@@ -53,14 +55,16 @@ const FileListing = z.object({
   url: Text,
   title: Text,
   label: z.object({ relation: MatchRelation.nullable(), note: ReviewNote.nullable() }),
-  offers: z.array(
-    z.object({
-      id: ReviewUnitId,
-      price: Price,
-      observedAt: Timestamp.nullable(),
-      label: z.object({ priceCorrect: ReviewVerdict.nullable() }),
-    }),
-  ),
+  offers: z
+    .array(
+      z.object({
+        id: ReviewUnitId,
+        price: Price,
+        observedAt: Timestamp.nullable(),
+        label: z.object({ priceCorrect: ReviewVerdict.nullable() }),
+      }),
+    )
+    .max(MAX_OFFERS),
 });
 const FilePair = z.object({
   id: ReviewUnitId,
@@ -71,15 +75,20 @@ const FilePair = z.object({
     model: Text.optional(),
     mpn: Text.optional(),
     gtin: Text.optional(),
+    // Counted first: a record has no `max`, which for an array is looked at before its items.
     mustHave: z
-      .record(z.string(), Text)
-      .refine((m) => Object.keys(m).length <= MAX_ATTRIBUTES, `more than ${MAX_ATTRIBUTES}`),
+      .unknown()
+      .refine(
+        (m) => typeof m !== 'object' || m === null || Object.keys(m).length <= MAX_ATTRIBUTES,
+        `more than ${MAX_ATTRIBUTES}`,
+      )
+      .pipe(z.record(z.string(), Text)),
     condition: Condition,
     packQuantity: z.int().positive(),
   }),
   leftOpen: z.array(Text).max(MAX_ATTRIBUTES),
   headline: z.object({ store: Text, url: Text, price: Price }).nullable(),
-  listings: z.array(FileListing),
+  listings: z.array(FileListing).max(MAX_LISTINGS),
   label: z.object({
     headlineRight: ReviewVerdict.nullable(),
     bestOffer: z
@@ -104,9 +113,9 @@ const FileShape = z.object({
     split: z.enum(['dev', 'held_out']),
   }),
   review: z.object({ reviewerId: ReviewerId.nullable(), reviewedAt: Timestamp.nullable() }),
-  products: z.array(FilePair).max(MAX_PAIRS),
+  products: z.array(z.unknown()).max(MAX_PAIRS),
 });
-type FileShape = z.infer<typeof FileShape>;
+type FileShape = Omit<z.infer<typeof FileShape>, 'products'> & { readonly products: FilePair[] };
 
 export type Question = ReviewAnswer['question'];
 type Value = ReviewAnswer['value'];
@@ -149,7 +158,17 @@ export function answerProblem(pair: FilePair, answer: ReviewAnswer): string | nu
   return amount > 0 ? null : 'The price of an offer is more than zero.';
 }
 
-const failed = (message: string): FileResult => ({ ok: false, message });
+const failed = (message: string) => ({ ok: false, message }) as const;
+
+/** The first issue. Its path can hold a name out of the file, of any length. */
+function unreadable({ issues: [issue] }: z.ZodError, inside = '') {
+  const path = `${inside}${issue?.path.join('.')}`;
+  return failed(`This file cannot be read at ${path.slice(0, 200)}: ${issue?.message}.`);
+}
+
+/** An answer, or null for a note of nothing but blanks. */
+export const unblank = (value: Value): Value =>
+  typeof value === 'string' && value.trim() === '' ? null : value;
 
 const deeperThan = (levels: number, value: unknown): boolean =>
   typeof value === 'object' &&
@@ -167,11 +186,15 @@ export function readReviewFile(raw: unknown): FileResult {
   }
   if (deeperThan(MAX_LEVELS, raw)) return failed('This file is nested too deep.');
   const parsed = FileShape.safeParse(raw);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    return failed(`This file cannot be read at ${issue?.path.join('.')}: ${issue?.message}.`);
+  if (!parsed.success) return unreadable(parsed.error);
+  const products: FilePair[] = [];
+  // Up to the first wrong one: every item of a file of junk would be an issue to hold.
+  for (const [i, product] of parsed.data.products.entries()) {
+    const pair = FilePair.safeParse(product);
+    if (!pair.success) return unreadable(pair.error, `products.${i}.`);
+    products.push(pair.data);
   }
-  const shape = parsed.data;
+  const shape: FileShape = { ...parsed.data, products };
   const questions = new Map<string, FilePair>();
   const labels = new Map<string, NonNullable<Value>>();
   let problem: string | null = null;
@@ -179,10 +202,11 @@ export function readReviewFile(raw: unknown): FileResult {
     const key = answerKey(answer.question, answer.id);
     if (questions.has(key)) problem ??= `This file holds ${answer.id} twice.`;
     questions.set(key, pair);
-    if (answer.value === null) return;
+    const value = unblank(answer.value);
+    if (value === null) return;
     const wrong = answerProblem(pair, answer);
     if (wrong !== null) problem ??= `A label of ${answer.id} cannot be read. ${wrong}`;
-    labels.set(key, answer.value);
+    labels.set(key, value);
   };
   for (const pair of shape.products) {
     const { bestOffer, headlineRight, note } = pair.label;
@@ -235,7 +259,7 @@ const noteOf = (a: Answers, question: 'listing_note' | 'pair_note', id: string) 
 
 const pricesShown = (a: Answers, listing: FileListing) => relationOf(a, listing.id) !== null;
 /** The headline is one of the listings, most often one called exact: every one is judged first. */
-const headlineShown = (a: Answers, pair: FilePair) =>
+export const headlineShown = (a: Answers, pair: FilePair) =>
   bestOfferOf(a, pair.id) !== null && pair.listings.every((l) => relationOf(a, l.id) !== null);
 
 /** The pair of a question the sheet shows; null for one held back, and for one the file lacks. */
@@ -306,11 +330,11 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
   };
 }
 
-/** `changed`: the listings given another relation after their first. */
+/** `changed`: how many answers were changed after what they open was shown (review-api.ts). */
 export function progressOf(
   { shape }: ReviewFile,
   answers: Answers,
-  changed: number,
+  changed: { readonly relations: number; readonly bestOffers: number },
 ): ReviewProgress {
   const pairs = shape.products;
   const listings = pairs.flatMap((p) => p.listings);
@@ -318,9 +342,10 @@ export function progressOf(
   const headlines = pairs.filter((p) => p.headline !== null && headlineShown(answers, p));
   const answered = (question: Question, units: readonly { readonly id: string }[]) =>
     units.filter((u) => answers.has(answerKey(question, u.id))).length;
+  const [relations, bestOffers] = [answered('relation', listings), answered('best', pairs)];
   return {
-    relations: { answered: answered('relation', listings), total: listings.length, changed },
-    bestOffers: { answered: answered('best', pairs), total: pairs.length },
+    relations: { answered: relations, total: listings.length, changed: changed.relations },
+    bestOffers: { answered: bestOffers, total: pairs.length, changed: changed.bestOffers },
     prices: { answered: answered('price', prices), shown: prices.length },
     headlines: { answered: answered('headline', headlines), shown: headlines.length },
   };

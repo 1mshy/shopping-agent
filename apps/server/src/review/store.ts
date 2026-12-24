@@ -2,7 +2,8 @@
 //
 //   DATA_DIR/review/<first 16 hex digits of the fingerprint>/
 //     file.json      { reviewerId, importedAt, file }: the imported file, never changed
-//     labels.jsonl   one line per answer, only ever added to: { seq, at, question, id, value }
+//     labels.jsonl   one line per answer, only ever added to: { seq, at, question, id, value }, and
+//                    one at the first export of the unfinished file: { seq, at, event }
 //
 // The last line of a question is its answer, over the label the file came with; an undo is one more
 // line. A line counts once its newline is there: a torn last one was never acknowledged, and is cut
@@ -30,6 +31,7 @@ import {
   type ReviewEntry,
   ReviewerId,
   ReviewFileId,
+  type ReviewProgress,
   type ReviewSaved,
   type ReviewSheet,
   SaveReviewAnswer,
@@ -41,11 +43,13 @@ import {
   type Answers,
   answerKey,
   answerProblem,
+  headlineShown,
   pairView,
   progressOf,
   type ReviewFile,
   readReviewFile,
   shownQuestion,
+  unblank,
   unlabelled,
   withAnswers,
 } from './file.ts';
@@ -58,10 +62,17 @@ export const MAX_LOG_BYTES = 4 * 1024 * 1024;
 /**
  * `invalid`: the file or the answer cannot be taken. `not_found`: no such file, or no such question
  * now; one that is held back is not told from one that does not exist. `conflict`: what is stored is
- * not what the caller saw or brings. `full`: a limit of this store. `damaged`: its files cannot be
- * read, and are left as they are.
+ * not what the caller saw or brings. `full`: a limit of this store. `damaged`: what its files hold
+ * is not what this store writes; they are left as they are. `unfinished`: an export before the last
+ * answer. A file the disk does not give is none of these: its error is thrown.
  */
-export type ReviewRefusalCode = 'invalid' | 'not_found' | 'conflict' | 'full' | 'damaged';
+export type ReviewRefusalCode =
+  | 'invalid'
+  | 'not_found'
+  | 'conflict'
+  | 'full'
+  | 'damaged'
+  | 'unfinished';
 export interface ReviewRefusal {
   readonly ok: false;
   readonly code: ReviewRefusalCode;
@@ -71,20 +82,32 @@ export interface ReviewRefusal {
 }
 export type ReviewResult<T> = { readonly ok: true; readonly value: T } | ReviewRefusal;
 
+/** An import or a save failed after its write began, and what was written may have stayed. */
+export class MaybeSavedError extends Error {
+  constructor(...errors: readonly unknown[]) {
+    super(errors.map((e) => (e instanceof Error ? e.message : String(e))).join('; then '));
+  }
+}
+
+/** The stored files hold something this store does not write. */
+class DamageError extends Error {}
+
 const Envelope = z.strictObject({
   reviewerId: ReviewerId,
   importedAt: Timestamp,
   file: z.unknown(),
 });
+const Line = z.looseObject({ seq: z.int(), at: Timestamp });
+const EVENT = 'unfinished_export';
 
 interface Held {
   readonly file: ReviewFile;
   readonly reviewerId: string;
   readonly importedAt: string;
   readonly answers: Answers;
-  /** The listings given another relation after their first. */
-  readonly changed: number;
+  readonly changed: { readonly relations: number; readonly bestOffers: number };
   readonly reviewedAt: string | null;
+  readonly unfinishedExportAt: string | null;
   /** The lines of the log, and the bytes they take: a torn line is after those. */
   readonly lines: number;
   readonly bytes: number;
@@ -191,7 +214,7 @@ export class ReviewStore {
     createFile(join(making, 'labels.jsonl'), '');
     renameSync(making, this.#dir(file.id));
     syncDir(this.#root);
-    const held = this.#read(file.id);
+    const held = this.#readBack(file.id);
     return held.ok ? ok({ created: true, entry: entryOf(held.value) }) : held;
   }
 
@@ -225,14 +248,15 @@ export class ReviewStore {
   /**
    * Stores one answer, and returns once it is on the disk. The answer already stored is taken again
    * without a line, so a save whose reply was lost can be repeated. Throws when it cannot be written:
-   * then it is not stored.
+   * then it is not stored, unless a `MaybeSavedError` says that it may be.
    */
   save(id: string, body: SaveReviewAnswer): ReviewResult<ReviewSaved> {
     // Checked here too: a line that is no answer would make the whole file unreadable.
     const checked = SaveReviewAnswer.safeParse(body);
     if (!checked.success) return refuse('invalid', 'This is not an answer the queue can take.');
-    const { was, ...rest } = checked.data;
-    const answer: ReviewAnswer = rest;
+    const { question, id: unit } = checked.data;
+    const [value, was] = [unblank(checked.data.value), unblank(checked.data.was)];
+    const answer = { question, id: unit, value } as ReviewAnswer;
     const held = this.#read(id);
     if (!held.ok) return held;
     const { file, answers, lines, bytes } = held.value;
@@ -245,29 +269,44 @@ export class ReviewStore {
       progress: progressOf(file, from.answers, from.changed),
       reviewedAt: from.reviewedAt,
     });
-    const stored = answers.get(answerKey(answer.question, answer.id)) ?? null;
-    if (isDeepStrictEqual(stored, answer.value)) return ok(saved(held.value));
+    const stored = answers.get(answerKey(question, unit)) ?? null;
+    if (isDeepStrictEqual(stored, value)) return ok(saved(held.value));
     if (!isDeepStrictEqual(stored, was)) {
       const message = 'This was answered somewhere else since. Nothing was changed.';
       return { ...refuse('conflict', message), saved: saved(held.value) };
     }
-    const { question, id: unit, value } = answer;
     const line = { seq: lines + 1, at: this.#time(), question, id: unit, value };
     const text = `${JSON.stringify(line)}\n`;
     if (bytes + Buffer.byteLength(text) > MAX_LOG_BYTES) {
       return refuse('full', 'This review holds as many answers as it can.');
     }
     this.#append(id, text, bytes);
-    const now = this.#read(id);
+    const now = this.#readBack(id);
     return now.ok ? ok(saved(now.value)) : now;
   }
 
-  /** The imported file with its labels filled in, as the eval writes its own files. */
-  export(id: string): ReviewResult<{ readonly runId: string; readonly json: string }> {
+  /**
+   * The imported file with its labels filled in, as the eval writes its own files. It holds what the
+   * engine decided, so a file with an open question is given only as `unfinished`, and the first time
+   * is put in the log before it is given.
+   */
+  export(
+    id: string,
+    { unfinished }: { readonly unfinished: boolean },
+  ): ReviewResult<{ readonly runId: string; readonly json: string }> {
     const held = this.#read(id);
     if (!held.ok) return held;
-    const { file, answers, reviewerId, reviewedAt } = held.value;
+    const { file, answers, changed, reviewerId, reviewedAt } = held.value;
+    const finished = isFinished(progressOf(file, answers, changed));
+    if (!finished && !unfinished) {
+      return refuse('unfinished', 'Not every question is answered yet.');
+    }
     const json = `${JSON.stringify(withAnswers(file, answers, { reviewerId, reviewedAt }), null, 2)}\n`;
+    if (!finished && held.value.unfinishedExportAt === null) {
+      const line = { seq: held.value.lines + 1, at: this.#time(), event: EVENT };
+      // One line a file, so it may go over the limit: a full log can still be exported.
+      this.#append(id, `${JSON.stringify(line)}\n`, held.value.bytes);
+    }
     return ok({ runId: file.shape.id, json });
   }
 
@@ -278,7 +317,9 @@ export class ReviewStore {
   remove(id: string): ReviewResult<{ readonly setAside: string | null }> {
     const held = this.#read(id);
     if (!held.ok && held.code === 'damaged') {
-      const aside = `.damaged-${id}-${this.#time().replaceAll(':', '-')}`;
+      const name = `.damaged-${id}-${this.#time().replaceAll(':', '-')}`;
+      let aside = name;
+      for (let n = 2; existsSync(join(this.#root, aside)); n++) aside = `${name}-${n}`;
       renameSync(this.#dir(id), join(this.#root, aside));
       syncDir(this.#root);
       return ok({ setAside: `review/${aside}` });
@@ -317,7 +358,11 @@ export class ReviewStore {
         writeAll(fd, text, bytes);
       } catch (error) {
         // The caller is told it was not stored, so no whole line may stay.
-        ftruncateSync(fd, bytes);
+        try {
+          ftruncateSync(fd, bytes);
+        } catch (uncut) {
+          throw new MaybeSavedError(error, uncut);
+        }
         throw error;
       }
     } finally {
@@ -325,54 +370,116 @@ export class ReviewStore {
     }
   }
 
+  /** Reads what was just written. */
+  #readBack(id: string): ReviewResult<Held> {
+    try {
+      return this.#read(id);
+    } catch (error) {
+      throw new MaybeSavedError(error);
+    }
+  }
+
+  /** Throws what the disk throws: a file that cannot be read now may be a good one. */
   #read(id: string): ReviewResult<Held> {
     if (!ReviewFileId.safeParse(id).success || !existsSync(this.#dir(id))) return MISSING;
     try {
-      const envelope = Envelope.parse(json(readFileSync(join(this.#dir(id), 'file.json'), 'utf8')));
-      const read = readReviewFile(envelope.file);
-      if (!read.ok || read.file.id !== id) return damaged(id);
-      const { file } = read;
-      const log = readFileSync(join(this.#dir(id), 'labels.jsonl'));
-      const bytes = log.lastIndexOf(NEWLINE) + 1;
-      const text = log.toString('utf8', 0, bytes);
-      const lines = text === '' ? [] : text.slice(0, -1).split('\n');
-      const answers = new Map(file.labels);
-      const first = new Map(file.labels);
-      const changed = new Set<string>();
-      let { reviewedAt } = file.shape.review;
-      lines.forEach((line, i) => {
-        const { seq, at, ...rest } = json(line) as Record<string, unknown>;
-        const answer = ReviewAnswer.parse(rest);
-        const key = answerKey(answer.question, answer.id);
-        if (seq !== i + 1 || !file.questions.has(key)) throw new Error('not a line of this log');
-        reviewedAt = Timestamp.parse(at);
-        if (answer.value === null) answers.delete(key);
-        else answers.set(key, answer.value);
-        if (answer.question !== 'relation' || answer.value === null) return;
-        if (!first.has(key)) first.set(key, answer.value);
-        else if (first.get(key) !== answer.value) changed.add(key);
-      });
-      const { reviewerId, importedAt } = envelope;
-      return ok({
-        file,
-        reviewerId,
-        importedAt,
-        answers,
-        changed: changed.size,
-        reviewedAt,
-        lines: lines.length,
-        bytes,
-      });
-    } catch {
-      return damaged(id);
+      const file = this.#stored(id, 'file.json');
+      return ok(heldOf(id, file.toString('utf8'), this.#stored(id, 'labels.jsonl')));
+    } catch (error) {
+      if (error instanceof DamageError || error instanceof z.ZodError) return damaged(id);
+      throw error;
+    }
+  }
+
+  #stored(id: string, name: 'file.json' | 'labels.jsonl'): Buffer {
+    try {
+      return readFileSync(join(this.#dir(id), name));
+    } catch (error) {
+      // Both are there before the folder has its name, so one that is not was taken away.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new DamageError(name);
+      throw error;
     }
   }
 }
 
-const json = (text: string): unknown => JSON.parse(text);
+/** What the two files of a review hold. Throws a `DamageError` or a `ZodError` when it is not that. */
+function heldOf(id: string, text: string, log: Buffer): Held {
+  const { reviewerId, importedAt, file: raw } = Envelope.parse(json(text));
+  const read = readReviewFile(raw);
+  if (!read.ok || read.file.id !== id) throw new DamageError('not the file of this folder');
+  const { file } = read;
+  const bytes = log.lastIndexOf(NEWLINE) + 1;
+  const lines = bytes === 0 ? [] : log.toString('utf8', 0, bytes - 1).split('\n');
+  const answers = new Map(file.labels);
+  let { reviewedAt } = file.shape.review;
+  let unfinishedExportAt: string | null = null;
+  // The first relation of each listing, and the best offer each pair had when its headline was shown.
+  const relations = new Map(file.labels);
+  const bestOffers = new Map<string, unknown>();
+  const changed = { relations: new Set<string>(), bestOffers: new Set<string>() };
+  const seeHeadline = (pair: ReviewFile['shape']['products'][number]) => {
+    const key = answerKey('best', pair.id);
+    if (!bestOffers.has(key) && headlineShown(answers, pair)) bestOffers.set(key, answers.get(key));
+  };
+  file.shape.products.forEach(seeHeadline);
+  lines.forEach((line, i) => {
+    const { seq, at, ...rest } = Line.parse(json(line));
+    if (seq !== i + 1) throw new DamageError('not the next line');
+    if (rest.event === EVENT) {
+      unfinishedExportAt ??= at;
+      return;
+    }
+    const { question, id: unit, value: given } = ReviewAnswer.parse(rest);
+    const value = unblank(given);
+    const key = answerKey(question, unit);
+    const pair = file.questions.get(key);
+    if (pair === undefined) throw new DamageError('not a question of this file');
+    reviewedAt = at;
+    if (value === null) {
+      answers.delete(key);
+      return;
+    }
+    answers.set(key, value);
+    if (question === 'relation') {
+      if (!relations.has(key)) relations.set(key, value);
+      else if (relations.get(key) !== value) changed.relations.add(key);
+    } else if (question === 'best' && bestOffers.has(key)) {
+      if (!isDeepStrictEqual(bestOffers.get(key), value)) changed.bestOffers.add(key);
+    }
+    if (question === 'relation' || question === 'best') seeHeadline(pair);
+  });
+  return {
+    file,
+    reviewerId,
+    importedAt,
+    answers,
+    changed: { relations: changed.relations.size, bestOffers: changed.bestOffers.size },
+    reviewedAt,
+    unfinishedExportAt,
+    lines: lines.length,
+    bytes,
+  };
+}
+
+function json(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    // Not another error, such as of a process short of memory.
+    if (error instanceof SyntaxError) throw new DamageError('not JSON');
+    throw error;
+  }
+}
+
+/** Nothing is held back once every relation and best offer is answered. */
+const isFinished = ({ relations, bestOffers, prices, headlines }: ReviewProgress) =>
+  relations.answered === relations.total &&
+  bestOffers.answered === bestOffers.total &&
+  prices.answered === prices.shown &&
+  headlines.answered === headlines.shown;
 
 function entryOf(held: Held): ReviewEntry {
-  const { file, reviewerId, importedAt, reviewedAt, answers, changed } = held;
+  const { file, reviewerId, importedAt, reviewedAt, unfinishedExportAt, answers, changed } = held;
   const { id, run } = file.shape;
   const { split, startedAt, finishedAt } = run;
   return {
@@ -381,6 +488,7 @@ function entryOf(held: Held): ReviewEntry {
     reviewerId,
     importedAt,
     reviewedAt,
+    unfinishedExportAt,
     progress: progressOf(file, answers, changed),
   };
 }
