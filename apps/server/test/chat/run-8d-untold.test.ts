@@ -190,18 +190,41 @@ describe('in a conversation', () => {
     expect(listIn(note)).toEqual([its]);
   });
 
-  it('of an offer pinned to a search of the chat that is in view: what that one made of it, with its id', async () => {
+  it('of an offer pinned to a search of which only the id is in view: nothing that search made of it', async () => {
+    const its = await namedAfterBoth('on the search page');
+    await filled('AB');
+    const other = t.listing(urlOf('shop-5-a')).id;
+    await t.ask(id, 'and the other?', asks([look(other)]), says(`It is {listing:${other}}.`));
+    const { note, calls, results } = await next();
+    // The look says that search 2 found it, and nothing says what search 2 looked for.
+    const records = results.map((m) => JSON.parse(m.content));
+    expect(records.at(-1)).toMatchObject({ listing_id: other, last_search: { search_id: 2 } });
+    expect(records.map((r) => r.search_id)).not.toContain(2);
+    expect(JSON.stringify(calls)).not.toContain('XM5');
+    expect(listIn(note)).toEqual([
+      { search_id: 2, headline: { store: expect.stringContaining('"shop-0-b.example.ca"') } },
+      its,
+    ]);
+  });
+
+  it('of an offer pinned to a search of the chat whose record is sent: what that one made of it, with its id', async () => {
     const its = await namedAfterBoth('in the chat');
     await filled('AB');
-    const { note, results } = await next();
+    const { note, calls, results } = await next();
     // Both searches are there, each with what it looked for, so the id says which one speaks.
+    expect(calls.slice(0, 4)).toMatchObject([
+      { content: [{ arguments: { query: 'Sonex XM4' } }] },
+      {},
+      { content: [{ arguments: { query: 'Sonex XM5' } }] },
+      {},
+    ]);
     expect(results.map((m) => JSON.parse(m.content)).slice(0, 2)).toMatchObject([
       { search_id: 1, asked_for: '{asked:1}' },
       { search_id: 2, asked_for: '{asked:2}' },
     ]);
     expect(listIn(note)).toEqual([{ ...its, by_search: 2, match: 'other_model' }]);
     expect(note).not.toContain('named from');
-    // Once that search is no longer in view, nothing of what it made of the offer is.
+    // Once that record is no longer sent, nothing of what the search made of the offer is said.
     await filled('CDEFG');
     const later = await next();
     expect(later.results.map((m) => JSON.parse(m.content).search_id)).not.toContain(2);
@@ -423,15 +446,26 @@ describe('the list', () => {
     expect(said(['{listing:2}', other], ['{listing:2}', other])).toMatchObject([
       { by_search: 7, match: 'other_model' },
     ]);
+    // The same match and another reason it was set apart are not the same.
+    const apart = pin(2, 'other_model', 'outlier');
+    expect(said(['{listing:2}', other], ['{listing:2}', apart])).toEqual([{ listing_id: 2 }]);
+    // Where another search made the same of it, the id is that of the pin of the oldest reply.
+    const later = {
+      ...other,
+      judged: { ...(other.judged as object), searchId: 8 },
+    } as typeof other;
+    const both = [SEVEN, { ...SEVEN, search_id: 8 }];
+    const replies = [['{listing:2}', other] as const, ['{listing:2}', later] as const];
+    expect(facts(listOf(replies, both).note)).toMatchObject([{ by_search: 7 }]);
+    expect(facts(listOf(replies.toReversed(), both).note)).toMatchObject([{ by_search: 8 }]);
   });
 
-  it('states no match and no set-apart reason but with the id of a search in view whose row says it', () => {
+  it('states no match and no set-apart reason of a listing but with the id of a search whose own record is sent and whose row says it', () => {
     let seed = 128;
     const r = (n: number) => {
       seed = (seed * 1_664_525 + 1_013_904_223) >>> 0;
       return Math.floor((seed / 2 ** 32) * n);
     };
-    const never = { asked: () => false, counted: () => false };
     /** What search `s` made of listing `n`: each search another thing. */
     const made = (s: number, n: number) => ({
       relation: ['exact', 'other_model', 'accessory_or_part'][(s + n) % 3] as string,
@@ -447,9 +481,12 @@ describe('the list', () => {
         return [words, { ...pin(n, null), judged }] as never;
       }) as Parameters<typeof listOf>[0];
       const records = Array.from({ length: r(3) }, () => ({ ...SEVEN, search_id: 1 + r(5) }));
-      const { note, given } = listOf(replies, records);
-      const words = replies.map((reply) => String(reply[0]));
-      const view = knownIds(given, words, never).search;
+      // A look at another listing holds a search's id too, and so do the words of a reply.
+      const looks = Array.from({ length: r(3) }, () => ({
+        ...{ listing_id: 90, store: 's', last_search: { search_id: 1 + r(5) } },
+      }));
+      const { note } = listOf(replies, [...records, ...looks]);
+      const sent = records.map((x) => x.search_id);
       for (const { listing_id: n, by_search: s, match, set_apart_because: apart } of listIn(
         note ?? undefined,
       )) {
@@ -459,7 +496,7 @@ describe('the list', () => {
           seen.withheld++;
           continue;
         }
-        expect(view).toContain(s);
+        expect(sent).toContain(s);
         const { relation, apart: why } = made(Number(s), n);
         expect([match ?? 'exact', apart ?? null]).toEqual([relation, why]);
         seen.stated++;

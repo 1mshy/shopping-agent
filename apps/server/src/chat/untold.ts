@@ -6,8 +6,9 @@
 // Which ids a text or a record makes nameable is asked of the check itself (`knownIds`). An id that is
 // in no message sent is in no list, though the check would accept it: the list brings nothing back.
 //
-// What a search made of an offer (its match, why it was set apart) is said only with the id of that
-// search, and only where that id stands in what is sent. A reply's pin names the search, and that need
+// What a search made of a listing (its match, why it was set apart) is said only with the id of that
+// search, and only where the search's own record or stub is sent, with what it looked for: its id alone
+// can stand in a look at another listing or in a reply. A reply's pin names the search, and that need
 // not be the one the reply was written from: a listing that no tool of its run showed and no earlier
 // reply named is pinned to the newest search that holds it, which may have looked for another product.
 // Told only that the XM4 it had rightly named was "another model", because a search for the XM5 found
@@ -150,7 +151,7 @@ export function untoldBy(
           ...(listing.gone ? { page_gone: true } : {}),
         };
   }
-  /** `searches`: the ids of those that stand in what is sent. */
+  /** `searches`: the ids of those whose own record or stub is sent. */
   function entryOf(
     { kind, id }: Named,
     pinned: (listingId: number) => Judged,
@@ -158,8 +159,8 @@ export function untoldBy(
   ): Fields | null {
     if (kind === 'listing') {
       const pin = pinned(id);
-      const inSight = pin !== null && searches.has(pin.searchId);
-      const its = offerOf(id, inSight ? madeOf(pin) : { title_condition: pin?.titleCondition });
+      const told = pin !== null && searches.has(pin.searchId);
+      const its = offerOf(id, told ? madeOf(pin) : { title_condition: pin?.titleCondition });
       const judged = its !== null && ('match' in its || 'set_apart_because' in its);
       return its && { listing_id: id, ...its, ...(judged ? { by_search: pin?.searchId } : {}) };
     }
@@ -176,9 +177,10 @@ export function untoldBy(
 
   return (messages, calls) => {
     const told = toldIn(messages, calls);
-    const view = inView(messages, calls);
-    const searches = new Set(view.flatMap(({ kind, id }) => (kind === 'search' ? [id] : [])));
-    const named = view.filter((one) => !told(one));
+    const searches = new Set<number>(
+      messages.flatMap((m) => resultsOf(calls, m)).map((m) => JSON.parse(m.content).search_id),
+    );
+    const named = inView(messages, calls).filter((one) => !told(one));
     for (const { kind, id } of named) if (kind === 'search') readFirst(id);
     readListings(
       named.flatMap(({ kind, id }) =>
