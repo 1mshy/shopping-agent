@@ -1,5 +1,7 @@
 // P2-8d-f2: no id stands in what a turn is sent without its shop (untold.ts): what no record says is
 // said once, in a list of code's beside the person's new message.
+import { schema } from '@agentic-dasher/db';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CARRIED_MAX_BYTES } from '../../src/chat/carried-fit.ts';
 import { knownIds } from '../../src/chat/reply.ts';
@@ -569,4 +571,33 @@ describe('the list', () => {
     ]);
     expect(again.at(-1)?.listing_id).toBeGreaterThan(100);
   });
+});
+
+describe('a stored search result that this version cannot read', () => {
+  let t: Talk;
+  beforeEach(() => {
+    t = new Talk();
+  });
+  afterEach(() => t.dispose());
+
+  it.each([{ kind: 'ranked' }, { kind: 'ranked', result: null }])(
+    'ends no answer that meets the search: %j',
+    async (result) => {
+      t.script('Acme Aurora', { [urlOf('shop')]: { read: { title: 'Acme Aurora' } } });
+      await t.ask(await t.open(), 'Aurora?', asks([search('Acme Aurora')]), says('Found.'));
+      // Named in a conversation where no record says at which shop its first offer is.
+      const other = await t.open();
+      t.answered(other, 'It was {headline:1}.');
+      const run = schema.searchRun;
+      t.db.orm
+        .update(run)
+        .set({ result: result as never })
+        .where(eq(run.id, 1))
+        .run();
+      const view = await t.ask(other, 'and?', says('Ok.'));
+      expect(wordsOf(view)).toBe('Ok.');
+      expect(t.runRows().at(-1)).toMatchObject({ status: 'completed' });
+      expect(t.logs.filter((l) => l.level === 'error')).toEqual([]);
+    },
+  );
 });
