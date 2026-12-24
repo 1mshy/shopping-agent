@@ -124,10 +124,17 @@ export function Rules({
   /**
    * An amount keeps its currency however it is edited, a saved one too, and also when the watch
    * takes another one meanwhile. A new one begins once nothing of it is left: the field was empty,
-   * or this edit put in all that stands there now.
+   * or this edit put in all that stands there now. The saved digits brought back by an undo are no
+   * new amount: they are the saved target.
    */
   function typeTarget(text: string, edit: InputEvent) {
     if (text.trim() === '') return change({ target: { text, currency: null } });
+    if (
+      (edit.inputType === 'historyUndo' || edit.inputType === 'historyRedo') &&
+      text === saved.target.text
+    ) {
+      return change({ target: saved.target });
+    }
     const begun = PUTS_IN.has(edit.inputType) && edit.data === text ? null : inField.currency;
     change({ target: { text, currency: begun ?? newCurrency } });
   }
