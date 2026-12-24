@@ -18,7 +18,9 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · A search's number beside a chat price leads to that search (P2-8d-f10)
+### 2026-12-24 · A search's number beside a chat price leads to that search (P2-8d-f10, PR 159, `da49ab3`)
+
+- Reviewed independently with a browser on the head that merged: the box with four other searches is as tall as before, another profile's search and a number that is not there both show "No such search." and nothing else, and the link is built from the number the server sent. The four checks exit 0 on the merged code (12,330 tests). Left: a conversation built to disagree has many links to tab through (71 where there was 1), "Back" does not return to the same place in a long conversation (so before too), and a long pasted link as a page's heading scrolls sideways on a phone (so before too).
 
 - A price in a reply can stand with several searches' judgements that say opposite things, told apart by the search's number alone, and the number was plain text that no page repeated. In each such line "search #2" is now a link to that search's own page, in old replies too, and that page is headed "Search #2: " and what was searched for. The words of the lines are what they were; only the web app changed.
 - Looked at in a browser on a seeded database, at 1280 px and 390 px, in both themes: the links are underlined, reached by Tab with a visible ring and opened by Enter, no line wraps otherwise than without them, and the number of a search that is not there or is another profile's opens "No such search." Ten single breaks, each caught by a test.
