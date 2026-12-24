@@ -186,9 +186,30 @@ describe('a price', () => {
     expect(s.server.last().body).toMatchObject({ question: 'price', value: 'unclear' });
   });
 
+  it('says beside the answers what it is judged by, in either format of the file', async () => {
+    const s = await open([one({ relation: 'exact', prices: [price('a1')] })]);
+    const { six, fivePrice, unsure } = w.judgedBy;
+    for (const words of [w.priceHint, six, fivePrice, unsure]) {
+      expect(s.cardText()).toContain(words);
+    }
+  });
+
   it('says when its age is not known', async () => {
     const s = await open([one({ relation: 'exact', prices: [price('a1', { observedAt: null })] })]);
     expect(s.cardText()).toContain(w.readUnknown);
+  });
+});
+
+describe('a first offer', () => {
+  it('says beside the answers what it is judged by, in either format of the file', async () => {
+    const s = await open([pair('p1', { listings: [] })], { headlines: { p1: true } });
+    s.press(w.offerNone);
+    await s.stored();
+    expect(s.cardText()).toContain(w.headlineAsk);
+    const { six, fiveHeadline, unsure } = w.judgedBy;
+    for (const words of [w.headlineHint, six, fiveHeadline, unsure]) {
+      expect(s.cardText()).toContain(words);
+    }
   });
 });
 
