@@ -18,7 +18,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · Back to the same place in a conversation, one link a search, and a long heading that wraps (P2-8d-f11, PR NNN)
+### 2026-12-24 · Back to the same place in a conversation, one link a search, and a long heading that wraps (P2-8d-f11, PR 162)
 
 - Back from a search's page to a long conversation ended near its top: the browser puts the window back as the address changes, and the conversation is only read then. The place is now kept by the visit (one entry of the tab's history) while the tab lives, and put back once the conversation is on the page. In Chrome on a seeded database: 3,220 px came back as 0 and 2,051 as 141; now 3,220, 1,982 and 783 each come back as they were, also with three suggestion cards above that are read later. Opened anew, a conversation begins at its top. A reload forgets the place, and the keyboard's focus is not put back on the link (so before too).
 - A search page's heading that is one long pasted link breaks over lines, whole: 427 px wide on a 390 px phone before, 390 now.
