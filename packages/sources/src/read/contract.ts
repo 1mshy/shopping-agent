@@ -193,11 +193,6 @@ export interface ReadRequest {
   readonly store: StoreHints | null;
   readonly variant: VariantSelector | null;
   /**
-   * The platform's id of the variant an earlier read of the listing priced (`listing.external_id`).
-   * It selects nothing: it tells the listing's own product, renamed, from another one.
-   */
-  readonly knownVariantId?: string;
-  /**
    * The currency the listing has adopted (S§5.8 Intake), when it has one. Currency belongs to the
    * listing (S§2.2): a read is steered to it, and only a listing with none yet is steered to the
    * desired currency (read/steer.ts `targetCurrency`). Absent or `unknown`: none yet.
