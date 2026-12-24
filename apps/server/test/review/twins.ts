@@ -6,7 +6,8 @@
 // without is there because it was called exact) and what the headline is, if there is one. The last
 // two are shown in the end, so the walk leaves open, in every pair where they differ, an answer that
 // they wait for. The twins of every second seed are of format version 6: which prices were drawn for
-// the price sample differs, and what each was read from does too, since no answer says either.
+// the price sample differs, which no answer says. What a price was read from is the same in both, as
+// the run keeps it of every price before anything is judged; blind.test.ts holds when it is shown.
 import {
   asVersion6,
   best,
@@ -74,13 +75,7 @@ function twins(random: Random, version: 5 | 6) {
     }
   }
   if (version === 6) {
-    for (const [side, name] of [one, two].map((file, i) => [file, `twin${i}`] as const)) {
-      asVersion6(
-        side,
-        () => random.chance(0.5),
-        (id) => `${name} ${id}`,
-      );
-    }
+    for (const side of [one, two]) asVersion6(side, () => random.chance(0.5));
   }
   return { one, two, open };
 }

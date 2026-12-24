@@ -26,8 +26,9 @@ import {
   Timestamp,
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
+import { readView } from './read.ts';
 
-/** evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read` and `inPriceSample`, unread here. */
+/** evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read`, and `inPriceSample`, unread here. */
 export const REVIEW_FILE_VERSIONS: readonly unknown[] = [5, 6];
 /**
  * The SHA-256 of the rule of each version that apps/web/src/review/words.ts puts in words. Change a
@@ -72,6 +73,8 @@ const FileListing = z.object({
         id: ReviewUnitId,
         price: Price,
         observedAt: Timestamp.nullable(),
+        // Not looked at here, so that a stored file stays open whatever it is: read.ts.
+        read: z.unknown().optional(),
         label: z.object({ priceCorrect: ReviewVerdict.nullable() }),
       }),
     )
@@ -98,7 +101,9 @@ const FilePair = z.object({
     packQuantity: z.int().positive(),
   }),
   leftOpen: z.array(Text).max(MAX_ATTRIBUTES),
-  headline: z.object({ store: Text, url: Text, price: Price }).nullable(),
+  headline: z
+    .object({ store: Text, url: Text, price: Price, read: z.unknown().optional() })
+    .nullable(),
   listings: z.array(FileListing).max(MAX_LISTINGS),
   label: z.object({
     headlineRight: ReviewVerdict.nullable(),
@@ -313,6 +318,8 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
     value,
     anyValue: pair.leftOpen.includes(name),
   }));
+  const readOf = (of: { readonly read?: unknown }) =>
+    file.shape.formatVersion === 5 ? null : readView(of.read);
   const listing = (l: FileListing): ReviewListing => ({
     id: l.id,
     store: l.store,
@@ -325,6 +332,7 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
           id: o.id,
           price: money(o.price),
           observedAt: o.observedAt,
+          read: readOf(o),
           answer: verdictOf(answers, 'price', o.id),
         }))
       : null,
@@ -350,6 +358,7 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
             store: headline.store,
             url: headline.url,
             price: money(headline.price),
+            read: readOf(headline),
             answer: verdictOf(answers, 'headline', id),
           },
   };

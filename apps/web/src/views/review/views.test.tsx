@@ -15,6 +15,7 @@ import {
   price,
   Queue,
   READ_AT,
+  read,
   sheet,
 } from '../../review/fixtures.ts';
 import { SittingController } from '../../review/sitting.ts';
@@ -406,6 +407,7 @@ describe('the end', () => {
       store: 'h.example',
       url: 'https://h.example/',
       price: { amountMinor: 100, currency: 'CAD' },
+      read: read(),
       answer: 'yes',
     },
   });

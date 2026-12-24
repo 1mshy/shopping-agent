@@ -2,6 +2,7 @@
 import type {
   ReviewListing,
   ReviewPair,
+  ReviewRead,
   ReviewSaved,
   ReviewSheet,
   SaveReviewAnswer,
@@ -12,11 +13,29 @@ import type { ReviewDeps } from './deps.ts';
 export const FILE = '0123456789abcdef';
 export const READ_AT = '2026-12-22T10:00:00.000Z';
 
+type Read = Extract<ReviewRead, { state: 'kept' }>;
+/** A page of the shop that states its price once, where a buyer sees it too. */
+export const read = (over: Partial<Read> = {}): Read => ({
+  state: 'kept',
+  file: 'pages/example-p001.ca.1.json.gz',
+  reproduced: true,
+  variant: '256 GB / Black',
+  priceFrom: 'shown',
+  answers: [{ place: 0, url: 'https://a.example/p', status: 200, cartCurrency: null }],
+  excerpts: [
+    { answer: 0, kind: 'source', text: '"sku":"C-1","price":"1299.00"' },
+    { answer: 0, kind: 'currency', text: '"priceCurrency":"CAD"' },
+    { answer: 0, kind: 'visible', text: 'Example C-1 $1,299.00 In stock' },
+  ],
+  inVisibleText: true,
+  ...over,
+});
 type Price = NonNullable<ReviewListing['prices']>[number];
 export const price = (id: string, over: Partial<Price> = {}): Price => ({
   id,
   price: { amountMinor: 129_900, currency: 'CAD' },
   observedAt: READ_AT,
+  read: read(),
   answer: null,
   ...over,
 });
@@ -133,6 +152,7 @@ export class Queue {
               store: 'head.example',
               url: 'https://head.example/p',
               price: { amountMinor: 99_900, currency: 'CAD' },
+              read: read(),
               answer: null,
             }
           : { state: 'none' };

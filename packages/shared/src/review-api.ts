@@ -5,14 +5,15 @@
 // exact, and holds back what would give that away. A listing's prices come once its relation is
 // answered (a listing without a price question is only in the file because it was called exact), and
 // a pair's headline, or that it has none, once every relation of the pair and its best offer are
-// answered. The progress counts only what is shown.
+// answered. The progress counts only what is shown. What a price was read from (`read`) comes with
+// that price: the shop's text names the product, as the engine read it.
 //
 // What is then shown does tell, and an answer can still be changed after it. So the relations and the
 // best offers that were changed are counted (`changed` below), for whoever reads the labels. The
 // export tells everything at once: it is given before the last answer only when asked for as
 // unfinished, and that it was is kept too (`unfinishedExportAt`).
 //
-// A title, a store and an address are text a store wrote, to be shown as text.
+// A title, a store, an address and every text of a `read` are text a store wrote, to be shown as text.
 import { z } from 'zod';
 import { Timestamp } from './common.ts';
 import { MinorUnitCurrency } from './currency.ts';
@@ -123,6 +124,47 @@ export const ReviewProgress = z.strictObject({
 });
 export type ReviewProgress = z.infer<typeof ReviewProgress>;
 
+/** As evals' `EXCERPT_KINDS` and `PRICE_FROM` (evals/search/lib/excerpt.ts), which say what each is. */
+export const ReviewExcerptKind = z.enum(['source', 'currency', 'visible', 'visible_other']);
+export type ReviewExcerptKind = z.infer<typeof ReviewExcerptKind>;
+export const ReviewPriceFrom = z.enum(['shown', 'cut', 'likely', 'not_found']);
+export type ReviewPriceFrom = z.infer<typeof ReviewPriceFrom>;
+
+/**
+ * What the shop answered when a price was read. `not_kept`: the run has no answer of it.
+ * `unreadable`: the file says it in a shape this app does not know.
+ */
+export const ReviewRead = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('kept'),
+    /** Where the whole answers are, in the folder of the run on the machine that ran it. */
+    file: z.string(),
+    /** False: the answers are what the shop had given by then; the price may be from any of them. */
+    reproduced: z.boolean(),
+    /** The version priced, as the shop names it. */
+    variant: z.string().nullable(),
+    priceFrom: ReviewPriceFrom,
+    answers: z.array(
+      z.strictObject({
+        /** Its place in `file`. */
+        place: Count,
+        url: z.string(),
+        status: z.int(),
+        cartCurrency: z.string().nullable(),
+      }),
+    ),
+    /** Pieces of the answers; `answer` is a place in `answers` above. */
+    excerpts: z.array(z.strictObject({ answer: Count, kind: ReviewExcerptKind, text: z.string() })),
+    /** Whether the page's visible text held the price; null when none was read. */
+    inVisibleText: z.boolean().nullable(),
+  }),
+  z.strictObject({ state: z.literal('not_kept'), why: z.string() }),
+  z.strictObject({ state: z.literal('unreadable') }),
+]);
+export type ReviewRead = z.infer<typeof ReviewRead>;
+/** Null in a file of format 5, which has none. */
+const Read = ReviewRead.nullable();
+
 export const ReviewListing = z.strictObject({
   id: ReviewUnitId,
   store: z.string(),
@@ -138,6 +180,7 @@ export const ReviewListing = z.strictObject({
         id: ReviewUnitId,
         price: Money,
         observedAt: Timestamp.nullable(),
+        read: Read,
         answer: ReviewVerdict.nullable(),
       }),
     )
@@ -179,6 +222,7 @@ export const ReviewPair = z.strictObject({
       store: z.string(),
       url: z.string(),
       price: Money,
+      read: Read,
       answer: ReviewVerdict.nullable(),
     }),
   ]),
