@@ -18,7 +18,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · A misread price needs its second read where a page changed its condition (P2-C3-f2)
+### 2026-12-24 · A misread price needs its second read where a page changed its condition (P2-C3-f2, PR 157)
 
 - An alert's price is compared with the watch's other listings of the same condition, and one far below them needs a second read. Only the first condition each page ever stated was used, so a listing that went from refurbished to new, or stood beside one that did, was compared with nothing and one misread price was sent. It is now compared twice, by the first condition and by the last one stated, and odd in either needs the second read (`apps/server/src/sweep/evaluate.ts`).
 - **The trade**, over the builder's 1,134 crossed histories: 117 have fewer false alerts and none has more; 74 true alerts come one read later, and 11 are lost where the drop lasted one read. That is the delay the check already gives every listing whose peers' condition never changed. On 620 further histories, written before the code: 20 with fewer false alerts, none with more; 10 true alerts later, 13 lost.
