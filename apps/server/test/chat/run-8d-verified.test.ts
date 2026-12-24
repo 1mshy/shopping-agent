@@ -1,12 +1,13 @@
-// P2-8d-f4 through the routes, with a scripted model: a typed name and a count that code can verify
-// stand in a reply, each held against the stored rows of this conversation; and a stored search result
-// that cannot be read ends no later answer. The rule itself is tested in verified.test.ts.
+// P2-8d-f4 through the routes, with a scripted model: a typed name is stored as its placeholder, and a
+// count that code can verify stands or is stored as one, each held against the stored rows of this
+// conversation; and a stored search result that cannot be read ends no later answer. The rule itself is tested in verified.test.ts.
 import { schema } from '@agentic-dasher/db';
 import type { ChatSegment, ConversationResponse } from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sendBackWords } from '../../src/chat/repair.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
+import { UNNAMED } from '../../src/chat/slots.ts';
 import { A, urlOf } from './harness.ts';
 import { asks, type Call, lastReply, says, Talk, wordsOf } from './run-harness.ts';
 
@@ -32,12 +33,15 @@ const user = () => {
   return last?.role === 'user' ? last.content.map((p) => ('text' in p ? p.text : '')).join() : null;
 };
 const detail = () => t.runRows().at(-1)?.detail ?? null;
-/** Whether a reply is shown as written; one that is not is sent back, and is written so again. */
-async function stands(text: string, conversation = id): Promise<boolean> {
+/**
+ * Whether a reply is shown: stored as written, or as `stored` where code puts placeholders in. One that is
+ * not is sent back, and is written so again.
+ */
+async function stands(text: string, conversation = id, stored = text): Promise<boolean> {
   const view = await t.ask(conversation, 'and?', says(text), says(text));
   const unused = t.steps.splice(0).length;
   if (lastReply(view).ending === null) {
-    expect(t.texts(conversation).at(-1)).toBe(text);
+    expect(t.texts(conversation).at(-1)).toBe(stored);
     expect(unused).toBe(1);
     return true;
   }
@@ -47,19 +51,53 @@ async function stands(text: string, conversation = id): Promise<boolean> {
 }
 
 describe('a name the person typed', () => {
-  it('with a model number stands as it was typed, with no repair', async () => {
-    const said = 'The ZX100 is there: {listing:1}.';
-    const run = look('Acme ZX100', ['shop'], 'ACME zx100 (2026) - 20% OFF');
-    const view = await t.ask(id, 'Find me an Acme ZX100.', run, says(said));
+  it('with a model number is shown by the placeholder of its search, with no repair', async () => {
+    const said = says("The ZX100, the ZX100's box and the Acme ZX100: {listing:1}.");
+    const run = look('Acme ZX100', ['shop'], 'ACME ZX100 (2026) - 20% OFF');
+    const view = await t.ask(id, 'Find me an Acme ZX100.', run, said);
     expect(t.requests).toHaveLength(2);
-    expect(segments(view)[0]).toEqual({ kind: 'text', text: 'The ZX100 is there: ' });
-    expect(t.texts(id).at(-1)).toBe(said);
+    expect(t.texts(id).at(-1)).toBe(
+      "The {asked:1}, the {asked:1}'s box and the {asked:1}: {listing:1}.",
+    );
+    expect(segments(view).slice(0, 3)).toEqual([
+      { kind: 'text', text: 'The ' },
+      { kind: 'asked', searchId: 1, name: 'Acme ZX100' },
+      { kind: 'text', text: ', the ' },
+    ]);
     expect([detail(), t.logs]).toEqual([null, []]);
-    // Also in a later turn; and not with other digits, or beside a price.
-    expect(await stands('It was the ZX100.')).toBe(true);
-    for (const other of ['It was the ZX200.', 'It was the zx100.', 'The ZX100, {price:1}.']) {
+    // Also in a later turn; and not with other digits, beside a price or against a placeholder.
+    expect(await stands('It was the ZX100.', id, 'It was the {asked:1}.')).toBe(true);
+    for (const other of [
+      ...['It was the ZX200.', 'It was the zx100.', 'The ZX100, {price:1}.'],
+      ...['The ZX100{listing:1} is there.', 'The {listing:1}ZX100 is there.'],
+    ]) {
       expect(await stands(other), other).toBe(false);
     }
+  });
+
+  it('is shown only where the stored title of a listing this conversation found holds it', async () => {
+    const kettle = look('Acme ZX100', ['shop'], 'Acme kettle, black');
+    await t.ask(id, 'Find me an Acme ZX100.', kettle, says('Found.'));
+    expect(await stands('It was the ZX100.')).toBe(false);
+    // Another conversation's search found one with it in its title: that says nothing here.
+    const other = await t.open();
+    await t.ask(other, 'ZX100?', look('Acme ZX100', ['mart']), says('Found.'));
+    expect(await stands('It was the ZX100.', other, 'It was the {asked:2}.')).toBe(true);
+    expect(await stands('It was the ZX100.')).toBe(false);
+    // This run's own search counts as well.
+    const said = says('It was the ZX100.');
+    await t.ask(id, 'again?', look('Acme ZX100', ['depot']), said);
+    expect(t.texts(id).at(-1)).toBe('It was the {asked:3}.');
+  });
+
+  it('stands beside a search that cannot be named, whose own number does not', async () => {
+    await t.ask(id, 'Find me an Acme ZX100.', look('Acme ZX100'), says('Found.'));
+    await t.ask(id, 'something like it?', look('Acme QX77', ['mart']), says('Found.'));
+    expect(await stands('The QX77 is there.')).toBe(false);
+    const said = says('The ZX100 and {asked:2}.');
+    const view = await t.ask(id, 'and?', said, said);
+    expect(t.texts(id).at(-1)).toBe(`The {asked:1} and ${UNNAMED}.`);
+    expect(wordsOf(view)).toBe(`The <asked> and ${UNNAMED}.`);
   });
 
   it('with a bare number is shown by the placeholder of its search, as it was typed', async () => {
@@ -86,10 +124,10 @@ describe('a name the person typed', () => {
     const other = await t.open();
     await t.ask(other, 'something like it', look('Acme ZX100'), says('Found.'));
     expect(await stands('The ZX100 is there.', other)).toBe(false);
-    expect(await stands('The ZX100 is there.')).toBe(true);
+    expect(await stands('The ZX100 is there.', id, 'The {asked:1} is there.')).toBe(true);
     // Typed there too, it is that conversation's as well.
     await t.ask(other, 'the ZX100?', says('Yes.'));
-    expect(await stands('The ZX100 is there.', other)).toBe(true);
+    expect(await stands('The ZX100 is there.', other, 'The {asked:2} is there.')).toBe(true);
   });
 
   it('is not what the reply is sent back for, where something else is wrong with it', async () => {
@@ -127,10 +165,12 @@ describe('a count', () => {
   it('of the shops is that of every search, and none where they differ', async () => {
     const said = 'It came from two shops.';
     await t.ask(id, 'Aurora?', look('Acme Aurora', ['shop', 'mart']), says('Found.'));
-    expect(await stands(said)).toBe(true);
+    expect(await stands(said, id, 'It came from {shops:1}.')).toBe(true);
+    const count = { kind: 'count', of: 'shops', searchId: 1, count: 2 };
+    expect(segments(await t.read(id))[1]).toEqual(count);
     expect(await stands('It came from three shops.')).toBe(false);
     await t.ask(id, 'Borealis?', look('Acme Borealis', ['mart', 'shop']), says('Found.'));
-    expect(await stands(said)).toBe(true);
+    expect(await stands(said, id, 'It came from {shops:2}.')).toBe(true);
     // As many, and others: all three searches together have three shops.
     await t.ask(id, 'Corona?', look('Acme Corona', ['shop', 'depot']), says('Found.'));
     expect(await stands(said)).toBe(false);
@@ -143,7 +183,7 @@ describe('a count', () => {
     const row = t.searchRows()[0];
     const change = (values: Partial<typeof run.$inferInsert>) =>
       t.db.orm.update(run).set(values).where(eq(run.id, 1)).run();
-    expect(await stands(said)).toBe(true);
+    expect(await stands(said, id, 'It came from {shops:1}.')).toBe(true);
     const coverage = structuredClone(row?.coverage) as { sources: object[] };
     coverage.sources.push({ ...coverage.sources.at(-1), kind: 'store', completed: true });
     change({ coverage: coverage as never });
@@ -151,7 +191,7 @@ describe('a count', () => {
     change({ coverage: row?.coverage });
     // One read as many, and lists only one of them.
     await t.ask(id, 'Borealis?', look('Acme Borealis', ['shop', 'mart']), says('Found.'));
-    expect(await stands(said)).toBe(true);
+    expect(await stands(said, id, 'It came from {shops:2}.')).toBe(true);
     const result = structuredClone(row?.result) as unknown as {
       result: { groups: { exact: { host: string }[] } };
     };
@@ -185,8 +225,21 @@ describe('a count', () => {
     ]) {
       expect(await stands(text), text).toBe(false);
     }
-    // What was typed is stored all the same.
-    expect(await stands('It was the ZX100.')).toBe(true);
+    // What was typed is verified all the same.
+    expect(await stands('It was the ZX100.', id, 'It was the {asked:1}.')).toBe(true);
+  });
+
+  it('is none where an earlier answer was stored before its ending was kept', async () => {
+    await t.ask(id, 'Aurora?', look('Acme Aurora'), says('Found.'));
+    await t.ask(id, 'Borealis?', look('Acme Borealis'), says('Found.'));
+    const said = 'I ran two searches.';
+    expect(await stands(said)).toBe(true);
+    // As a build before that wrote it: it reads as `not_recorded`.
+    t.store.appendUser(A, id, 'hi');
+    const refs = { searchRunIds: [], proposalIds: [] };
+    t.store.appendAssistant(A, id, { text: 'Hi.', runId: null, refs });
+    expect(lastReply(await t.read(id)).ending).toBe('not_recorded');
+    expect(await stands(said)).toBe(false);
   });
 });
 

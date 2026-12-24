@@ -196,6 +196,15 @@ export function shopsOf(
   return same && all > 0 ? all : null;
 }
 
+/** The stored titles of the listings these searches found. */
+export function titlesOf(
+  views: readonly (SearchRunView | null)[],
+  listings: StoredReads['listings'],
+): string[] {
+  const ids = views.flatMap((view) => readableRows(view?.result) ?? []).map((r) => r.listingId);
+  return [...listings([...new Set(ids)]).values()].flatMap(({ title }) => title ?? []);
+}
+
 /**
  * What stands beside a search's result: the placeholders that a reply may name it by, or what to say
  * for its name. That of its listings says what it counts: other products are among them.

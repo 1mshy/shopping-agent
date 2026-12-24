@@ -16,6 +16,7 @@ import {
 import { leftOutEnding, SENTENCES } from '../../src/chat/sentences.ts';
 import { lastWriting, UNNAMED } from '../../src/chat/slots.ts';
 import { ASSISTANT_TEXT_MAX } from '../../src/chat/store.ts';
+import type { Behind } from '../../src/chat/verified.ts';
 import { urlOf } from './harness.ts';
 import {
   asks,
@@ -498,7 +499,10 @@ describe('the last writing, over many generated ones', () => {
   };
   const isOurs = (searchId: number) => searchId < 3;
   // Nothing here was typed or counted, so nothing is verified: that is verified.test.ts.
-  const nothing = { typed: [], names: new Map(), searches: null, shops: () => null };
+  const nothing: Behind = {
+    ...{ typed: [], names: new Map(), searches: null, shops: () => null },
+    ...{ counted: null, titles: () => [] },
+  };
   const last = (text: string) => lastWriting(text, known, isOurs, nothing);
 
   let seed = 1;
@@ -560,7 +564,8 @@ describe('the last writing, over many generated ones', () => {
     const { against, ...most } = count;
     expect(against).toBeGreaterThan(100);
     for (const n of Object.values(most)) expect(n).toBeGreaterThan(5_000);
-  });
+    // Two seconds alone; the default five is too near to that on a busy machine.
+  }, 60_000);
 
   it('refuses more names than a reply may hold placeholders, as of a search that can be named', () => {
     const names = (n: number, id: number) => last(`{asked:${id}} `.repeat(n)).fault;

@@ -2,9 +2,9 @@
 // with the seven tools (tools/index.ts), recorded as the search's model steps are.
 //
 // - The person's message is stored before anything else happens (S§2.9), and every run ends by
-//   storing one assistant message: the model's reply once it passes the check (reply.ts), less the
-//   typed names and the counts that code has verified (verified.ts), else a fixed sentence
-//   (sentences.ts). A reply that does not pass is written once more, told by which rules (repair.ts).
+//   storing one assistant message: the model's reply once it passes the check (reply.ts), with
+//   placeholders for typed names and less the count words that code has verified (verified.ts), else a
+//   fixed sentence (sentences.ts). A reply that does not pass is written once more, told by which rules (repair.ts).
 //   The caller is answered at once and waits for none of it.
 // - One run at a time per profile, held in this process. No client cancels one by leaving.
 // - Scope comes from code: the profile, its market, the person's own messages, the clock, the
@@ -51,7 +51,7 @@ import {
 } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
-import { askedOf, countsOf, lastWriting, searchHandles, shopsOf } from './slots.ts';
+import { askedOf, countsOf, lastWriting, searchHandles, shopsOf, titlesOf } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
@@ -388,13 +388,15 @@ export function createChatRuns(deps: ChatRunsDeps) {
       });
     const counted = startsAreKnown(messages);
     /** What a writing's own words are held against, with the searches this run has made by now. */
-    const behind = ({ asked }: KnownIds): Behind => {
+    const behind = ({ asked, counted: withCounts }: KnownIds): Behind => {
       const views = [...before, ...run.refs.searchRunIds].map((id) => search.get(id));
       return {
         typed: userMessages,
         names: new Map([...asked].map((id) => [id, search.get(id)?.input ?? ''])),
         searches: counted ? views.map((view) => view?.input ?? null) : null,
         shops: () => (counted ? shopsOf(views, stored.listings) : null),
+        counted: [...withCounts].at(-1) ?? null,
+        titles: () => titlesOf(views, stored.listings),
       };
     };
     let sent = false;

@@ -1,21 +1,28 @@
-// What a writing may say in its own words that the check (reply.ts) would refuse (S§5.7 "Chat run"): a
-// model number the person typed, and a small count that code has counted itself. A live run lost 32 of
-// 356 replies over such names and counts, most of them as typed or right (P2-8d-f2).
+// What a writing may hold that the check (reply.ts) would refuse (S§5.7 "Chat run"): a product's name with
+// a number in it, and a small count that code has counted itself. A live run lost 32 of 356 replies over
+// such names and counts, most of them as typed or right (P2-8d-f2).
 //
-// Nothing is relaxed in the check. Code verifies a token against stored rows, and asks the check about
-// the text with letters in that token's place (`checked`), each as long as it was. The person reads the
-// text itself (`reply`), so what stands there is what they typed, to the character, or a count of code's.
+// Nothing is relaxed in the check, and no digit of the model's ever stands. What code does is either
 //
-//   a model number   "ZX100": a word the person typed in this conversation, that is also a word of the
-//                    query of a search `{asked:ID}` may name, and is built as a model number.
-//   a whole name     "Acme Sound 7 Pro": a bare number is never let stand. Where the reply holds the whole
-//                    query of such a search, typed by the person in one run, `{asked:ID}` is put there. Not
-//                    for "iPhone 15": a number at its end is read with what follows ("iPhone 15 left").
-//   a count          of the searches of this conversation; of its shops, where every search has as many;
-//                    of what the paragraph has named by placeholder so far ("those two").
+//   put a placeholder where the model could have written it:
+//     a model number   "ZX100", "Acme ZX100": `{asked:ID}`, where these are the last words of the query of a
+//                      search it may name, the number is the query's only one, the person typed it, and the
+//                      stored title of a listing that this conversation's searches found holds it.
+//     a whole name     "Acme Sound 7 Pro": `{asked:ID}`, where this is the whole query of such a search and
+//                      the person typed it in one run. Not "iPhone 15": a number at the end of a name is
+//                      read with what follows ("iPhone 15 left").
+//     a count of shops "from two shops,": `{shops:ID}`, where every search has as many;
 //
-// None is verified beside a price, a currency or a scale, against a placeholder, or in a text that holds
-// anything unseen. A right count can still stand in a wrong sentence, as `{shops:12}` can.
+//   or ask the check about the text with letters in the place of a number word (`checked`), as long as it
+//   was, where that word is right:
+//     all searches     "I ran two searches.", "I searched for two things.": a few whole sentences, closed. In
+//                      any other the number can be of what is left, of one product, or a rate.
+//     what was named   "those two", "these two": as many as the paragraph has named by placeholder so far.
+//                      Not "the first two", which can be a quantity ("The first two are free").
+//
+// A right name or count can still stand in a wrong sentence, as a placeholder of the model's can: "It costs
+// ZX100 francs" becomes "It costs {asked:12} francs", and the view shows a search's name there. The lists of
+// amounts and units below keep some of these out. No figure depends on them.
 import { type ChatReferenceKind, MINOR_UNIT_CURRENCIES } from '@agentic-dasher/shared';
 import {
   bearsNumber,
@@ -36,12 +43,16 @@ export interface Behind {
   readonly searches: readonly (string | null)[] | null;
   /** How many shops each of those searches has, where it is the same of every one and of all together. */
   readonly shops: () => number | null;
+  /** One of those searches whose counts a reply may show; which one is all the same where `shops` is a number. */
+  readonly counted: number | null;
+  /** The stored titles of the listings that those searches found. */
+  readonly titles: () => readonly string[];
 }
 
 export interface Verified {
   /** The text to store. */
   readonly reply: string;
-  /** What the check is asked about: as long, with letters for what was verified. */
+  /** What the check is asked about: as long, with letters for each count word that is right. */
   readonly checked: string;
 }
 
@@ -77,40 +88,25 @@ const CLOSES = new RegExp(`^(?:['’]s)?${CLOSING}$`);
 
 /** Capitals, then a digit, then capitals, digits and hyphens. */
 const MODEL = new RegExp(
-  `^(${OPENING})([A-Z]{1,4}-?[0-9](?:[A-Z0-9-]*[A-Z0-9])?)(?:['’]s)?${CLOSING}$`,
+  `^${OPENING}([A-Z]{1,4}-?[0-9](?:[A-Z0-9-]*[A-Z0-9])?)(?:['’]s)?${CLOSING}$`,
 );
 const CODES: ReadonlySet<string> = new Set(MINOR_UNIT_CURRENCIES);
-/**
- * Capitals that make an amount of the digits after them, a limit, a date or a count, and no model: "R900"
- * is a price in rand. So "K380" and "P30" are left to the check too, which has the reply name its search.
- */
-const NO_MODEL: ReadonlySet<string> = new Set(
-  [
-    'X B D E F G K L N P Q R BS BTC CENT BUCK DH EURO FR FT GS KC KM KR LE MK NIS QR RF RM RP RS SR TK TL TT USDT ZK',
-    'AU CA HK MX NT NZ SG US AT BY COST FOR FROM IN JUST LESS MAX MIN NO NOW OFF ON ONLY OVER PAY SAVE TO TOP UP WAS',
-    'AM PM H FY DAY WEEK YEAR YR AGE NR PCS PCT QTY MON TUE WED THU FRI SAT SUN',
-    'JAN FEB MAR APR MAY JUN JUNE JUL JULY AUG SEP SEPT OCT NOV DEC',
-  ].flatMap((words) => words.split(' ')),
-);
 
-/** The model number a word is, with where it begins in it. */
-function modelIn(word: string): { readonly model: string; readonly at: number } | null {
-  const [, before = '', model = ''] = MODEL.exec(word) ?? [];
+/** The model number a word is. With a currency's code at either end it is an amount ("CAD900"). */
+function modelIn(word: string): string | null {
+  const model = MODEL.exec(word)?.[1] ?? '';
   const head = /^[A-Z]*/.exec(model)?.[0] ?? '';
   const tail = /[A-Z]*$/.exec(model)?.[0] ?? '';
-  if (model === '' || CODES.has(head) || NO_MODEL.has(head) || CODES.has(tail)) return null;
-  return { model, at: before.length };
+  return model === '' || CODES.has(head) || CODES.has(tail) ? null : model;
 }
-const modelsOf = (text: string) =>
-  new Set((text.match(/\S+/g) ?? []).flatMap((word) => modelIn(word)?.model ?? []));
+const modelsOf = (texts: readonly string[]) =>
+  new Set(texts.flatMap((text) => text.match(/\S+/g) ?? []).flatMap((word) => modelIn(word) ?? []));
 
 /** Words that make an amount of what they stand beside, with those of the check's lists. */
 const AMOUNT =
   /^(?:dollars?|pounds?|euros?|cents?|pence|quid|bucks?|us|canadian|american|australian|grand|per|percent|pct|k|m|mil|mio|minus|negative|times|x|off)$/i;
 const UNIT =
   /^(?:mm|cm|m|km|ft|inch(?:es)?|g|kg|mg|lbs?|oz|ml|l|lit(?:er|re)s?|w|kw|watts?|v|volts?|hz|khz|mhz|ghz|mah|wh|kb|mb|gb|tb|seconds?|minutes?|hours?|days?|weeks?|months?|years?|stars?|points?)$/i;
-/** Words that make a rate or a time of a count before them ("three searches a day"). */
-const RATE = /^(?:an?|each|every|daily|weekly|ago|apiece)$/i;
 /** The letters of a word nearest to what it stands beside. */
 const near = (word: string, step: number) =>
   (word.match(/\p{L}+/gu) ?? []).at(step > 0 ? 0 : -1) ?? '';
@@ -155,7 +151,6 @@ function reading(text: string) {
         if (!LETTER_OR_NUMBER.test(next.text)) continue;
         if (isAmount(next.text, step)) return false;
         if (unit && step > 0 && UNIT.test(near(next.text, step))) return false;
-        if (!unit && !mark && step > 0 && RATE.test(near(next.text, step))) return false;
         break;
       }
     }
@@ -189,21 +184,44 @@ function holdsNumbers(name: string): boolean {
   });
 }
 
-/** The text with `{asked:ID}` for each whole name that holds a bare number. */
-function withNames(text: string, { typed, names }: Behind): string {
-  let out = text;
-  const whole = [...names]
+/** Words that `{asked:ID}` may stand for, wherever a reply holds them as one run. */
+interface Name {
+  readonly id: number;
+  readonly words: string;
+}
+
+/** Whole names with a bare number in them, the longest first. */
+function wholeNames({ typed, names }: Behind): Name[] {
+  return [...names]
     .filter(([, name]) => name.split(' ').some((w) => bearsNumber(w) && modelIn(w) === null))
     .filter(([, name]) => holdsNumbers(name))
     .filter(([, name]) => typed.some((m) => runsOf(m, tokensOf(m), name).length > 0))
-    .sort(([, a], [, b]) => b.length - a.length);
-  for (const [id, name] of whole) {
-    const { tokens, clear } = reading(out);
-    for (const { i, last, at, end } of runsOf(out, tokens, name).reverse()) {
-      if (clear(i, last, true)) out = `${out.slice(0, at)}{asked:${id}}${out.slice(end)}`;
-    }
-  }
-  return storable(out) === out ? out : text;
+    .sort(([, a], [, b]) => b.length - a.length)
+    .map(([id, words]) => ({ id, words }));
+}
+
+/**
+ * The last words of each name that ends in its one number or in words after it, from every word up to that
+ * number. The longest come first; of two searches with the same, the one with the shorter name, then the newer.
+ */
+function modelNames(text: string, { typed, names, titles }: Behind): Name[] {
+  const asked = modelsOf(typed);
+  const own = [...names].flatMap(([id, name]) => {
+    const words = name.split(' ');
+    const [at, ...more] = words.flatMap((w, i) => (bearsNumber(w) ? [i] : []));
+    const model = words[at ?? -1] ?? '';
+    const one = at !== undefined && more.length === 0 && modelIn(model) === model;
+    return one && asked.has(model) && text.includes(model) ? [{ id, words, at, model }] : [];
+  });
+  if (own.length === 0) return [];
+  const found = modelsOf(titles());
+  return own
+    .filter(({ model }) => found.has(model))
+    .flatMap(({ id, words, at }) =>
+      words.slice(0, at + 1).map((_, from) => ({ id, from, many: words.length - from, words })),
+    )
+    .sort((a, b) => b.many - a.many || a.from - b.from || b.id - a.id)
+    .map(({ id, from, words }) => ({ id, words: words.slice(from).join(' ') }));
 }
 
 const SMALL = [
@@ -213,10 +231,59 @@ const SMALL = [
 const VALUE = new Map(
   SMALL.flatMap((w, i) => [w, `${w[0]?.toUpperCase()}${w.slice(1)}`].map((s) => [s, i + 2])),
 );
-/** What may stand before the number of all searches: with "more" or "another" it is not that number. */
-const BEFORE_ALL = /^(?:run|ran|made|did|done|the|these|those|my|all|of|in)$/i;
+/** Without one of these there is nothing to verify. */
+const HOLDS_NUMBER = new RegExp(`[0-9]|${SMALL.join('|')}`, 'i');
+
+/** The text with `{shops:ID}` for "two shops" after "from" or "each of" and before a mark. */
+function withShops(text: string, { shops, counted }: Behind): string {
+  if (counted === null) return text;
+  const { tokens, clear, parted } = reading(text);
+  const word = (i: number) => (tokens[i]?.ref === null ? tokens[i].text : '');
+  let out = text;
+  for (let i = tokens.length - 2; i > 0; i--) {
+    const [n, noun] = [tokens[i], tokens[i + 1]];
+    const count = VALUE.get(word(i));
+    if (count === undefined || n === undefined || noun === undefined) continue;
+    if (!/^shops[.,;:!?)]+$/.test(word(i + 1)) || parted(i - 1) || parted(i)) continue;
+    const each = /^of$/i.test(word(i - 1)) && !parted(i - 2) && /^each$/i.test(word(i - 2));
+    if (!each && !/^from$/i.test(word(i - 1))) continue;
+    if (!clear(i - 1, i + 1, false) || shops() !== count) continue;
+    out = `${out.slice(0, n.at)}{shops:${counted}}${out.slice(noun.at + 'shops'.length)}`;
+  }
+  return out;
+}
+
+/** The text with placeholders for the names and the counts of shops that code has verified. */
+function withPlaceholders(text: string, behind: Behind): string {
+  let out = text;
+  for (const { id, words } of [...wholeNames(behind), ...modelNames(text, behind)]) {
+    if (!out.includes(words)) continue;
+    const { tokens, clear } = reading(out);
+    for (const { i, last, at, end } of runsOf(out, tokens, words).reverse()) {
+      if (clear(i, last, true)) out = `${out.slice(0, at)}{asked:${id}}${out.slice(end)}`;
+    }
+  }
+  out = withShops(out, behind);
+  // A placeholder can be longer than what it stands for: none is put in where the store would cut the text.
+  return storable(out) === out ? out : text;
+}
+
+/**
+ * The sentences in which a number is that of all searches, from their first word to the mark after them.
+ * Closed: what a sentence of any other form says ("I ran two searches for {asked:12}.") code cannot tell.
+ */
+const [SO_FAR, I_HAVE] = [
+  '(?:(?:So far|In this (?:chat|conversation)|In all|Altogether),? )?',
+  "I(?:['’]ve| have)?(?: now| so far)? ",
+];
+const IN_ALL = '(?: so far| in this (?:chat|conversation)| in all';
+const RAN = new RegExp(
+  `^(${SO_FAR}${I_HAVE}(?:run|ran|made|did|done) )([a-z]+) searches${IN_ALL}| for you)?[.:;!](?=\\s|$)`,
+);
+const SEARCHED_FOR = new RegExp(
+  `^(${SO_FAR}${I_HAVE}(?:run searches|ran searches|searched) for )([a-z]+) (?:ideas|things)${IN_ALL})?[.:;!](?=\\s|$)`,
+);
 const VERB = /^(?:are|were|have|had|do|did|came|gave|found|returned|showed)$/;
-const STARTS_AFTER = /[:;]$/;
 
 const KIND_OF = {
   ...{
@@ -230,14 +297,14 @@ const KIND_OF = {
 } as const satisfies Record<ChatReferenceKind, string>;
 
 export function verified(text: string, behind: Behind): Verified {
+  const { typed, searches } = behind;
+  const asWritten = { reply: text, checked: text };
+  if (typed.length === 0 || !HOLDS_NUMBER.test(text)) return asWritten;
   // What does not show could stand between a number and its price, or turn how it is read.
-  if (unmarked(text) !== text) return { reply: text, checked: text };
-  const reply = withNames(text, behind);
+  if (unmarked(text) !== text) return asWritten;
+  const reply = withPlaceholders(text, behind);
   const { tokens, parted, clear } = reading(reply);
-  const { typed, names, searches } = behind;
   const word = (i: number) => (tokens[i]?.ref === null ? tokens[i].text : '');
-  const queried = new Set([...names.values()].flatMap((q) => [...modelsOf(q)]));
-  const models = new Set(typed.flatMap((m) => [...modelsOf(m)]).filter((m) => queried.has(m)));
 
   /** Whether the paragraph named just so many different things before this, of each kind it named. */
   function namedBefore(i: number, count: number): boolean {
@@ -251,45 +318,38 @@ export function verified(text: string, behind: Behind): Verified {
     return ids.size > 0 && [...ids.values()].every((of) => of.size === count);
   }
 
+  /** Whether the sentence this word stands in is of that form, with the number in this place. */
+  function isIn(form: RegExp, i: number): boolean {
+    let first = i;
+    while (!parted(first - 1)) first -= 1;
+    const from = tokens[first]?.at ?? 0;
+    const [, before = '', number = ''] = form.exec(reply.slice(from)) ?? [];
+    return number !== '' && from + before.length === tokens[i]?.at;
+  }
+
+  /** Whether this word is a number, and right. */
   function isCount(i: number): boolean {
     const [, said = '', closed = ''] = /^([A-Za-z]+)([.,;:!?)]*)$/.exec(word(i)) ?? [];
     const count = VALUE.get(said);
     if (count === undefined) return false;
-    // The words of one line and sentence: none is read on over its end.
-    const before = parted(i - 1) ? '' : word(i - 1).toLowerCase();
-    const second = parted(i - 2) ? '' : word(i - 2).toLowerCase();
-    const starts = before === '' ? parted(i - 1) : STARTS_AFTER.test(before);
-    if (closed === '') {
-      if (parted(i)) return false;
-      const [, noun = '', stop = ''] = /^([a-z]+)([.,;:!?)]*)$/.exec(word(i + 1)) ?? [];
-      const all = count === searches?.length;
-      if (noun === 'searches' && all && (starts || BEFORE_ALL.test(before))) {
+    if (count === searches?.length && closed === '') {
+      const noun = word(i + 1);
+      if (/^searches/.test(noun) && isIn(RAN, i)) return clear(i, i + 1, false);
+      const each = new Set(searches.map((q) => q?.trim().toLowerCase())).size === count;
+      if (/^(?:ideas|things)/.test(noun) && each && isIn(SEARCHED_FOR, i)) {
         return clear(i, i + 1, false);
       }
-      if (/^(?:ideas|things)$/.test(noun) && all && before === 'for') {
-        const each = new Set(searches?.map((q) => q?.trim().toLowerCase())).size === count;
-        return each && /^search(?:es|ed)$/.test(second) && clear(i - 2, i + 1, false);
-      }
-      if (noun === 'shops' && stop !== '' && /^(?:from|at|of)$/.test(before)) {
-        return clear(i - 1, i + 1, false) && behind.shops() === count;
-      }
-      if (!VERB.test(noun)) return false;
     }
-    const first = before === 'first' && second === 'the' ? i - 2 : i - 1;
-    if (first === i - 1 && !/^(?:those|these|the)$/.test(before)) return false;
-    return clear(first, i, false) && namedBefore(first, count);
+    if (parted(i - 1) || !/^(?:those|these)$/i.test(word(i - 1))) return false;
+    const verb = !parted(i) && VERB.test(word(i + 1).replace(/[.,;:!?)]*$/, ''));
+    return (closed !== '' || verb) && clear(i - 1, i, false) && namedBefore(i - 1, count);
   }
 
   let checked = reply;
-  const cover = (at: number, length: number) => {
+  for (const [i, { at }] of tokens.entries()) {
+    if (!isCount(i)) continue;
+    const { length } = /^[A-Za-z]+/.exec(word(i))?.[0] ?? '';
     checked = checked.slice(0, at) + 'n'.repeat(length) + checked.slice(at + length);
-  };
-  for (const [i, { at, ref, text: run }] of tokens.entries()) {
-    if (ref !== null) continue;
-    const found = modelIn(run);
-    if (found !== null && models.has(found.model)) {
-      if (clear(i, i, true)) cover(at + found.at, found.model.length);
-    } else if (isCount(i)) cover(at, /^[A-Za-z]+/.exec(run)?.[0].length ?? 0);
   }
   return { reply, checked };
 }
