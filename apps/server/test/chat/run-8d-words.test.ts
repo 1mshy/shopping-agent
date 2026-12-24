@@ -16,6 +16,7 @@ import {
 import { leftOutEnding, SENTENCES } from '../../src/chat/sentences.ts';
 import { lastWriting, UNNAMED } from '../../src/chat/slots.ts';
 import { ASSISTANT_TEXT_MAX } from '../../src/chat/store.ts';
+import type { Behind } from '../../src/chat/verified.ts';
 import { urlOf } from './harness.ts';
 import {
   asks,
@@ -285,7 +286,7 @@ describe('a refused reply, sent back', () => {
     const view = await t.ask(
       ...([id, 'Find me an Acme ZX100.'] as const),
       look('Acme ZX100'),
-      says('Two shops have the ZX100, with a two year warranty. See {listing:9}.'),
+      says('Two shops have the ZX200, with a two year warranty. See {listing:9}.'),
       says('{qualified:1} have {asked:1}.'),
     );
     expect(sentBack(2)).toBe(
@@ -497,7 +498,12 @@ describe('the last writing, over many generated ones', () => {
     ...{ asked: of(1), counted: of(1, 2) },
   };
   const isOurs = (searchId: number) => searchId < 3;
-  const last = (text: string) => lastWriting(text, known, isOurs);
+  // Nothing here was typed or counted, so nothing is verified: that is verified.test.ts.
+  const nothing: Behind = {
+    ...{ typed: [], names: new Map(), searches: null, shops: () => null },
+    ...{ counted: null, titles: () => [] },
+  };
+  const last = (text: string) => lastWriting(text, known, isOurs, nothing);
 
   let seed = 1;
   const random = (n: number) => {
@@ -558,7 +564,8 @@ describe('the last writing, over many generated ones', () => {
     const { against, ...most } = count;
     expect(against).toBeGreaterThan(100);
     for (const n of Object.values(most)) expect(n).toBeGreaterThan(5_000);
-  });
+    // Two seconds alone; the default five is too near to that on a busy machine.
+  }, 60_000);
 
   it('refuses more names than a reply may hold placeholders, as of a search that can be named', () => {
     const names = (n: number, id: number) => last(`{asked:${id}} `.repeat(n)).fault;

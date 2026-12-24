@@ -132,7 +132,8 @@ export function untoldBy(
   function readFirst(id: number): void {
     if (firsts.has(id)) return;
     const result = search.get(id)?.result ?? null;
-    const top = result?.kind === 'ranked' ? result.result.headline : null;
+    // A stored result may be one this version cannot read, as `headlinePin` has it.
+    const top = result?.kind === 'ranked' ? result.result?.headline : null;
     const own = stored.ownsSearch(profileId, id);
     firsts.set(id, own ? { ...headlinePin(id, result), condition: top?.condition ?? 'new' } : null);
   }

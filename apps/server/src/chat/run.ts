@@ -2,7 +2,8 @@
 // with the seven tools (tools/index.ts), recorded as the search's model steps are.
 //
 // - The person's message is stored before anything else happens (S§2.9), and every run ends by
-//   storing one assistant message: the model's reply once it passes the check (reply.ts), else a
+//   storing one assistant message: the model's reply once it passes the check (reply.ts), with
+//   placeholders for typed names and less the count words that code has verified (verified.ts), else a
 //   fixed sentence (sentences.ts). A reply that does not pass is written once more, told by which
 //   rules (repair.ts). The caller is answered at once and waits for none of it.
 // - One run at a time per profile, held in this process. No client cancels one by leaving.
@@ -39,15 +40,24 @@ import { affordableTranscript, type ChatCall } from './first-call.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
 import { sendBackWords } from './repair.ts';
-import { knownIds, partsOf, type ReplyFault, replyFault, replyFaults, storable } from './reply.ts';
+import {
+  type KnownIds,
+  knownIds,
+  partsOf,
+  type ReplyFault,
+  replyFault,
+  replyFaults,
+  storable,
+} from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
-import { askedOf, countsOf, lastWriting, searchHandles } from './slots.ts';
+import { askedOf, countsOf, lastWriting, searchHandles, shopsOf, titlesOf } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
 import { newestOf } from './transcript.ts';
 import { untoldBy } from './untold.ts';
+import { type Behind, verified } from './verified.ts';
 import { showsNothing } from './visible.ts';
 
 /** S§5.7's run-type table. The searches a run starts have budgets of their own. */
@@ -145,6 +155,16 @@ function stopOf(budget: BudgetKind, sent: boolean): CodeStop {
   if (budget === 'spend') return sent ? 'model_failed' : 'too_dear';
   return budget === 'deadline' ? 'deadline' : 'budget';
 }
+
+/**
+ * Whether the messages say of every earlier run which searches it started: not where one has no answer,
+ * or one stored without them (`keep`), or before its ending was kept.
+ */
+const startsAreKnown = (messages: readonly StoredMessage[]): boolean =>
+  messages.every((m, i) => {
+    if (m.author === 'assistant') return m.ending !== 'crashed' && m.ending !== 'not_recorded';
+    return i === messages.length - 1 || messages[i + 1]?.author === 'assistant';
+  });
 
 export function createChatRuns(deps: ChatRunsDeps) {
   const { db, chat, search } = deps;
@@ -366,6 +386,19 @@ export function createChatRuns(deps: ChatRunsDeps) {
         asked: (id) => isOurs(id) && askedOf(search.get(id), userMessages) !== null,
         counted: (id) => isOurs(id) && countsOf(search.get(id)) !== null,
       });
+    const counted = startsAreKnown(messages);
+    /** What a writing's own words are held against, with the searches this run has made by now. */
+    const behind = ({ asked, counted: withCounts }: KnownIds): Behind => {
+      const views = [...before, ...run.refs.searchRunIds].map((id) => search.get(id));
+      return {
+        typed: userMessages,
+        names: new Map([...asked].map((id) => [id, search.get(id)?.input ?? ''])),
+        searches: counted ? views.map((view) => view?.input ?? null) : null,
+        shops: () => (counted ? shopsOf(views, stored.listings) : null),
+        counted: [...withCounts].at(-1) ?? null,
+        titles: () => titlesOf(views, stored.listings),
+      };
+    };
     let sent = false;
     let heard = false;
     let stop = null as CodeStop | null;
@@ -390,10 +423,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
       ...call,
       messages: given,
       sendBack(written, results) {
-        const text = storable(textOf(written.content));
         const known = knownBy(results);
-        if (replyFault(text, known) === null) return null;
-        return sendBackWords({ ...replyFaults(text, known), asked: [...known.asked] });
+        const { checked } = verified(storable(textOf(written.content)), behind(known));
+        if (replyFault(checked, known) === null) return null;
+        return sendBackWords({ ...replyFaults(checked, known), asked: [...known.asked] });
       },
       signal: cancel.signal,
       onEvent,
@@ -402,7 +435,9 @@ export function createChatRuns(deps: ChatRunsDeps) {
     if (outcome.kind === 'refusal') return ended('refused');
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
     // No other writing follows, so a search that may not be named gets fixed words here.
-    const { reply, fault } = lastWriting(textOf(outcome.reply.content), knownBy(toolCalls), isOurs);
+    const known = knownBy(toolCalls);
+    const said = textOf(outcome.reply.content);
+    const { reply, fault } = lastWriting(said, known, isOurs, behind(known));
     if (showsNothing(reply)) {
       noteLeftOut(run, 'nothing_visible');
       return ended('no_answer');
