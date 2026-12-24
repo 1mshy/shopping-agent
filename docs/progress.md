@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · A misread price needs its second read where a page changed its condition (P2-C3-f2, PR 157)
+
+- An alert's price is compared with the watch's other listings of the same condition, and one far below them needs a second read. Only the first condition each page ever stated was used, so a listing that went from refurbished to new, or stood beside one that did, was compared with nothing and one misread price was sent. It is now compared twice, by the first condition and by the last one stated, and odd in either needs the second read (`apps/server/src/sweep/evaluate.ts`).
+- **The trade**, in made-up histories (how common each kind is at real shops, nobody has measured). The builder's 1,134: false alerts 418 to 301; 74 true alerts later, 11 lost. The independent reviewer's 2,112: false alerts 632 to 319; 250 true alerts one read later, 181 later still, 170 lost; in the 320 where no condition changed every alert is as before. With the default drop rule alone the gain is small (76 false alerts to 61).
+- A true price that is odd now waits until it has stood within 1% for two reads, so one that keeps moving is told late or never. That is what the check always did to listings whose condition never changed.
+- **It misses its bar** on lines 3, 4 and 5 in named histories (the pull request lists them), so the merge is for the owner to decide.
+- Known limits, in S§5.8: what a watch is told next follows from what it was told last, so the change also reaches ordinary prices and the watch's other listings (a true price not told again, an alert of another shop lost), and in a few histories a misread that stays is told where it was not before. A drop after a page turned from refurbished to new still waits for the drop baseline, which goes by no condition (the owner's ruling of 2026-11-29).
+
 ### 2026-12-24 · The chat's list beside a message says what every search made of a named listing (P2-8d-f5 part three, PR 154, `30086be`)
 
 - Beside the person's message code sends the chat's model a list of ids. For a listing that a reply named it now gives what every search made of it, each with what that search looked for, where some search made something out of the ordinary of it and the records sent do not already say all of it (`apps/server/src/chat/untold.ts`, `stored.ts`). In the last live run the model had read one search's verdict there as a verdict on its own answer and taken true answers back.

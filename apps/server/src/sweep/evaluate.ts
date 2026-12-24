@@ -61,7 +61,8 @@
 //                            still there when a crashed evaluation is resumed).
 //   lastAcceptedPriceAlert   notify `lastAcceptedAlert(kind price_drop)`: price and acceptedAt.
 //   Then: the outlier rule (assessOutlier over the confirmed listings of the same currency and
-//   condition, their latest priced observations, market = the user's country): an outlier needs the
+//   condition, their latest priced observations, market = the user's country), asked twice: with the
+//   condition each listing adopted, and with the one each stated last. An outlier in either needs the
 //   read before it to be an observation that confirmOutlierRead confirms (within 1%, same path and
 //   rung). And an alert already on its way holds a repeat: while the watch's newest price event is
 //   awaiting delivery, a new one is recorded only for a price below it.
@@ -93,6 +94,7 @@ import {
 } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import {
+  type Condition,
   type MinorUnitCurrency,
   MinorUnitCurrency as MinorUnitCurrencySchema,
   type Money,
@@ -106,7 +108,7 @@ import {
   lastAcceptedAlert,
   recordEventInTransaction,
 } from '../notify/index.ts';
-import { conditionHoldOf } from './condition.ts';
+import { conditionHoldOf, statedConditionAsOf } from './condition.ts';
 import { identityOf, type ListingIdentityVerdict, type VerdictVersions } from './identity.ts';
 import type { SweepLogger } from './log.ts';
 import { HISTORY_MAX_READS, HISTORY_WINDOW_MS, iso, readWatchRules } from './policy.ts';
@@ -615,7 +617,56 @@ function evaluatePrice(
   });
 }
 
-/** Null when the read may alert; otherwise why it is held. */
+/**
+ * Whether the read's price is an outlier among the watch's other listings of one condition, as
+ * `conditionOf` gives it for each; null when that cannot be judged. With nothing to compare with, or
+ * an unknown condition (never compared, S§5.5; flagged instead), it is none.
+ */
+function oddAmong(
+  db: Database,
+  members: readonly Judged[],
+  self: Judged,
+  evaluated: ObservationRow & { readonly effective: number },
+  market: string,
+  conditionOf: (m: Judged) => Condition,
+): boolean | null {
+  const condition = conditionOf(self);
+  if (condition === 'unknown') return false;
+  const set: ExactListingPrice[] = [
+    {
+      listingId: self.listing.id,
+      observationId: evaluated.id,
+      effective: evaluated.effective,
+      currency: evaluated.currency,
+      condition,
+      market,
+    },
+  ];
+  for (const m of members) {
+    if (!m.mayAlert || m === self || conditionOf(m) !== condition) continue;
+    const latest = latestPricedIn(db, m.listing.id, evaluated.currency);
+    if (latest === undefined || latest.effective === null) continue;
+    set.push({
+      listingId: m.listing.id,
+      observationId: latest.id,
+      effective: latest.effective,
+      currency: latest.currency,
+      condition,
+      market,
+    });
+  }
+  if (set.length === 1) return false;
+  const judged = assessOutlier(set, self.listing.id);
+  return judged.ok ? judged.value.outlier : null;
+}
+
+/**
+ * Null when the read may alert; otherwise why it is held. The price is compared twice, and one that
+ * is odd in either comparison needs its second read (P2-C3-f2): among the goods of the condition the
+ * listing adopted, and among those of the condition it stated last. A page that went from refurbished
+ * to new is compared with the new ones only by the second; a shop whose page went the other way
+ * leaves that comparison, and only the first keeps it.
+ */
 function outlierCheck(
   db: Database,
   members: readonly Judged[],
@@ -624,37 +675,14 @@ function outlierCheck(
   reads: readonly AlertListingRead[],
   market: string,
 ): HeldReason | null {
-  const condition = self.listing.condition;
-  const currency = evaluated.currency;
-  if (evaluated.effective === null) return null;
-  const peers: ExactListingPrice[] = [];
-  for (const m of members) {
-    if (!m.mayAlert || m.listing.id === self.listing.id) continue;
-    if (m.listing.condition !== condition || condition === 'unknown') continue;
-    const latest = latestPricedIn(db, m.listing.id, currency);
-    if (latest === undefined || latest.effective === null) continue;
-    peers.push({
-      listingId: m.listing.id,
-      observationId: latest.id,
-      effective: latest.effective,
-      currency: latest.currency,
-      condition: m.listing.condition,
-      market,
-    });
-  }
-  if (peers.length === 0) return null; // One exact listing: nothing to compare with.
-  if (condition === 'unknown') return null; // Never compared (S§5.5); flagged instead.
-  const candidate: ExactListingPrice = {
-    listingId: self.listing.id,
-    observationId: evaluated.id,
-    effective: evaluated.effective,
-    currency,
-    condition,
-    market,
-  };
-  const judged = assessOutlier([candidate, ...peers], self.listing.id);
-  if (!judged.ok) return 'outlier_not_judged';
-  if (!judged.value.outlier) return null;
+  const { effective } = evaluated;
+  if (effective === null) return null;
+  const odd = [
+    (m: Judged) => m.listing.condition,
+    (m: Judged) => statedConditionAsOf(db, m.listing, m === self ? evaluated : null),
+  ].map((of) => oddAmong(db, members, self, { ...evaluated, effective }, market, of));
+  if (odd.includes(null)) return 'outlier_not_judged';
+  if (!odd.includes(true)) return null;
 
   const before = reads[reads.length - 2];
   if (before === undefined || before.kind !== 'observation') return 'outlier_unconfirmed';
