@@ -157,6 +157,25 @@ describe('a price that is left blank', () => {
     expect(put(id, 'best', 'p1', 'left', best())).toMatch(/^invalid/);
   });
 
+  it('is of the answers alone: a note that says just that goes out as it is', () => {
+    const id = ready();
+    put(id, 'listing_note', 'p1-l1', 'left');
+    put(id, 'pair_note', 'p1', 'left');
+    put(id, 'price', 'p1-l1-o', 'left');
+    expect(exported(id)).toMatchObject({
+      products: [
+        {
+          label: { note: 'left' },
+          listings: [
+            { label: { note: 'left' }, offers: [{ label: { priceCorrect: null } }, {}] },
+            {},
+          ],
+        },
+      ],
+    });
+    expect(store.open().import('l1', exported(id))).toMatchObject({ ok: true });
+  });
+
   it('lets the labeller’s own unfinished file in again, as the file that is here', () => {
     const id = ready();
     put(id, 'listing_note', 'p1-l1', 'why');

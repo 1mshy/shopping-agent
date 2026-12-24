@@ -222,9 +222,11 @@ export function leftProblem(
     : null;
 }
 
-/** The answers that the labels of a file can say. */
-export const withoutLeft = (answers: Answers): Answers =>
-  new Map([...answers].filter(([, value]) => value !== 'left'));
+/** The answers that the labels of a file can say. A note may be the word `left`, and stays. */
+export const withoutLeft = (answers: Answers): Answers => {
+  const isVerdict = (key: string) => /^(?:price|headline) /.test(key);
+  return new Map([...answers].filter(([key, value]) => !(value === 'left' && isVerdict(key))));
+};
 
 const failed = (message: string) => ({ ok: false, message }) as const;
 
