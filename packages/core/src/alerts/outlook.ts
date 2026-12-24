@@ -128,8 +128,9 @@ export function watchOutlook(input: WatchOutlookInput): WatchAlerts {
   if (status === 'archived') return { can: false, reason: 'archived' };
   const own = rulesOutlook(input.rules);
   if (own.can !== true) return own;
-  const all = ofListings(listings, input.looking);
-  return status === 'paused' && all.can !== false ? { can: false, reason: 'paused' } : all;
+  // Nothing is read for a paused watch, so nothing its listings say ends by itself.
+  if (status === 'paused') return { can: false, reason: 'paused' };
+  return ofListings(listings, input.looking);
 }
 
 function ofListings(listings: readonly ListingAlerts[], looking: boolean): WatchAlerts {

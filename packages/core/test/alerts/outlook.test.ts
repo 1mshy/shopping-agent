@@ -169,7 +169,18 @@ describe('a watch, by its rules and what is so of each listing it follows', () =
       input([notYet], { status: 'paused' }),
       { can: false, reason: 'paused' },
     ],
-    ['paused, and resuming would not help', input([inCad], { status: 'paused' }), OTHER],
+    // Nothing is read for a paused watch, so what a read would end does not end by itself.
+    ...[inCad, gone, used].map((l): [string, WatchOutlookInput, unknown] => [
+      `paused, its listing ${l.can === false ? l.reason : ''}`,
+      input([l], { status: 'paused' }),
+      { can: false, reason: 'paused' },
+    ]),
+    [
+      'paused, each listing for its own',
+      input([gone, inCad], { status: 'paused' }),
+      { can: false, reason: 'paused' },
+    ],
+    ['paused, nothing followed', input([], { status: 'paused' }), { can: false, reason: 'paused' }],
     ['paused with rules that cannot', input([can], { status: 'paused', rules: dead }), TARGET],
     ['archived', input([can], { status: 'archived' }), { can: false, reason: 'archived' }],
     [

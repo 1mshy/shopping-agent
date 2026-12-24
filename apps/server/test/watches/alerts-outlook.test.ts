@@ -472,17 +472,38 @@ describe('the rest', () => {
     tmp.db.orm.insert(o).values(searched).run();
     await says(watch, readIn('CAD', 'USD'), readIn('CAD', 'USD'));
   });
-  it('paused and archived, and a paused watch that resuming would not mend', async () => {
+  it('paused and archived: said as such, whatever is so of the listing', async () => {
+    const paused: WatchAlerts = { can: false, reason: 'paused' };
     const { watch, id } = await make(US);
     await read(here(), id, { currency: 'USD' });
     await save(watch, { paused: true });
-    await says(watch, { can: false, reason: 'paused' }, CAN);
+    await says(watch, paused, CAN);
     await save(watch, { paused: false });
     await read(here(), id, { currency: 'CAD' });
     await save(watch, { paused: true });
+    await says(watch, paused, readIn('CAD', 'USD'));
+    // The shop is back in USD, and nothing of it ends by itself.
+    clock.advance(9 * 24 * HOUR);
+    await says(watch, paused, readIn('CAD', 'USD'));
+    expect((await detail(watch)).listings[0]?.nextCheckAt).toBeNull();
+    await save(watch, { paused: false });
     await says(watch, readIn('CAD', 'USD'), readIn('CAD', 'USD'));
+    await goes(id);
+    await save(watch, { paused: true });
+    await says(watch, paused, { can: false, reason: 'gone' });
     await done('DELETE', `/watches/${watch}`);
-    await says(watch, { can: false, reason: 'archived' }, readIn('CAD', 'USD'));
+    await says(watch, { can: false, reason: 'archived' }, { can: false, reason: 'gone' });
+  });
+  it('paused with rules that cannot: the rules, and once they are mended that it is paused', async () => {
+    const { watch, id } = await make(US);
+    await save(watch, { ...NO_DROP, targetPrice: cad(6_000) });
+    await read(here(), id, { currency: 'USD' });
+    await save(watch, { paused: true });
+    await says(watch, CAD_TARGET, CAD_TARGET);
+    await save(watch, { ...NO_DROP, targetPrice: usd(6_000) });
+    await says(watch, { can: false, reason: 'paused' }, CAN);
+    await save(watch, { paused: false });
+    await says(watch, CAN, CAN);
   });
   it('a listing held because it is not new, and a blocked store', async () => {
     found = [candidate('shop.example.com')];

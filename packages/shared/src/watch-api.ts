@@ -263,8 +263,9 @@ export type ListingAlerts =
 
 /**
  * The same of the whole watch: it can when one listing can. A reason of `ListingAlerts` holds for
- * every listing it follows; `each_listing`: none can, and not all for one reason. `paused` is said
- * only when nothing else stands in the way.
+ * every listing it follows; `each_listing`: none can, and not all for one reason. An archived watch
+ * says so whatever else is so; a paused one says so unless its own rules (`RulesAlerts`) cannot,
+ * which resuming would not mend.
  */
 export type WatchAlerts =
   | ListingAlerts
