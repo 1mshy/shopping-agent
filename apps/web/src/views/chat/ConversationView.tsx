@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -16,6 +17,7 @@ import {
   stateLine,
 } from '../../chat/conversation.ts';
 import { messageViews, suggestionLetters, unanswered } from '../../chat/messages.ts';
+import { keepPlace } from '../../chat/place.ts';
 import { t } from '../../strings.ts';
 import { formatTime, WordedText } from '../../ui.tsx';
 import { focusCard, ProposalCard } from './ProposalCard.tsx';
@@ -73,6 +75,10 @@ export function ConversationView({
     controller.start();
     return () => controller.dispose();
   }, [controller]);
+
+  // A way back to this conversation ends where it was left, once there is a page to move in.
+  const read = state.conversation !== null;
+  useLayoutEffect(() => (read ? keepPlace() : undefined), [read]);
 
   // The Stop button goes with its answer: focus that was on it goes to the box, not to nowhere.
   const wasAnswering = useRef(false);

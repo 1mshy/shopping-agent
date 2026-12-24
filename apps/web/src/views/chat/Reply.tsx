@@ -4,10 +4,10 @@
 // read as part of the amount. A sentence of the app's inside a message says that it is the app's.
 import { Fragment, type ReactNode } from 'react';
 import type { MessageView } from '../../chat/messages.ts';
-import type { FigureLine, FigureView, NameView, SegmentView } from '../../chat/segments.ts';
+import type { FigureView, NameView, SearchName, SegmentView } from '../../chat/segments.ts';
 import { drawable } from '../../chat/visible.ts';
 import { t } from '../../strings.ts';
-import { WordedText } from '../../ui.tsx';
+import { SearchNamed, WordedText } from '../../ui.tsx';
 
 const c = t.chat;
 
@@ -41,22 +41,15 @@ interface Labels {
 export const AS_TITLE: Labels = { label: c.storeTitle, untitled: c.titleUnknown };
 const AS_LISTING: Labels = { label: c.listingRef, untitled: c.listingUntitled };
 
-/** A sentence that names a search by its number, the name a link to that search's own page. */
-function SearchNamed({ id, parts: [before, name, after] }: NonNullable<FigureLine['search']>) {
-  return (
-    <>
-      {before}
-      <a href={`#/search/${id}`}>{name}</a>
-      {after}
-    </>
-  );
-}
+/** A sentence of the app's, with the link to the search it names where it has one. */
+const sentence = (text: string, search: SearchName | undefined): ReactNode =>
+  search === undefined ? text : <SearchNamed {...search} />;
 
 function Figure({ figure }: { figure: FigureView }) {
   return (
     <div className="figure">
       <p className="muted">
-        {c.figureLabel}: {figure.lead}
+        {c.figureLabel}: {sentence(figure.lead, figure.leadSearch)}
       </p>
       <p>
         {figure.amount === null ? (
@@ -71,7 +64,7 @@ function Figure({ figure }: { figure: FigureView }) {
       <ul className="plain">
         {figure.lines.map((line) => (
           <li key={line.text} className={line.warn ? 'warn-line' : undefined}>
-            {line.search === undefined ? line.text : <SearchNamed {...line.search} />}
+            {sentence(line.text, line.search)}
           </li>
         ))}
       </ul>
@@ -144,7 +137,7 @@ function Segment({
     case 'note':
       return (
         <div className="figure note">
-          <span className="muted">{c.figureLabel}:</span> {segment.text}
+          <span className="muted">{c.figureLabel}:</span> {sentence(segment.text, segment.search)}
         </div>
       );
   }
