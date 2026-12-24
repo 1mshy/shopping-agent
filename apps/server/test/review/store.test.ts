@@ -187,7 +187,7 @@ describe('importing a review file', () => {
       Object.assign(file.products[1]?.listings[1]?.offers[0] ?? {}, bad);
       expect([bad, code(store.open().import('l1', file))]).toEqual([bad, 'invalid']);
     }
-    expect(store.open().list()).toEqual({ entries: [], damaged: [] });
+    expect(store.open().list()).toEqual({ entries: [], damaged: [], unreadable: [] });
   });
 
   it('still opens such a file when it was taken before that was asked, with its answers', () => {
