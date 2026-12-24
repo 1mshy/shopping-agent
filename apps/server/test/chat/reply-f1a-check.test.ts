@@ -163,5 +163,7 @@ describe('through a run and the read route', () => {
       null,
       null,
     ]);
-  });
+    // The work: a search and six chat runs of two model steps each, on a scripted model that answers
+    // at once. 5.5 s was seen on a starved machine, past vitest's own 5 s.
+  }, 60_000);
 });
