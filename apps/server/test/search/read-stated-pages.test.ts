@@ -141,10 +141,12 @@ const PLATFORMS: readonly (readonly [StorePlatform, string, string, unknown])[] 
 
 let w: World;
 let asked: string[];
+// Migrates a database from nothing. A hook has a limit of its own, 10 s, which the tests' `LIMIT`
+// below does not raise; a starved machine has gone past it.
 beforeEach(() => {
   w = new World();
   asked = [];
-});
+}, 120_000);
 afterEach(() => w.dispose());
 
 /** Serves `page` to a page request; to an endpoint request `answer` when it is `endpoint`, or a 404. */
