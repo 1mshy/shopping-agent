@@ -295,7 +295,7 @@ describe('a price left blank', () => {
     const s = await at();
     expect(s.cardText()).toContain(`B ${w.leaveBlank.name} ${w.leaveBlank.hint}`);
     s.press(w.leaveBlank.name);
-    expect(s.cardText()).toContain('1299.00 CAD left blank: only product data was read.');
+    expect(s.cardText()).toContain('1299.00 CAD left blank: no visible text of a page was read.');
     expect(s.server.calls).toHaveLength(1);
     // One button, that does both.
     expect(s.cardText()).toContain(w.leaveSave);

@@ -355,7 +355,7 @@ describe('a note', () => {
     await type('b');
     expect([details().open, active()]).toEqual([true, note()]);
     await type(' Yes, no.');
-    const words = '1299.00 CAD left blank: only product data was read. Yes, no.';
+    const words = '1299.00 CAD left blank: no visible text of a page was read. Yes, no.';
     expect(note().value).toBe(words);
     expect(s.puts()).toEqual([]);
     await click(byText('button', w.leaveSave));

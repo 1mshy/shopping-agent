@@ -593,7 +593,7 @@ describe('leaving a price blank', () => {
   const two = [price('a1', { read: data }), price('a2', { read: data })];
   const at = (over: Parameters<typeof listing>[1] = {}) =>
     open([pair('p1', { listings: [listing('a', { relation: 'exact', prices: two, ...over })] })]);
-  const DRAFT = '1299.00 CAD left blank: only product data was read.';
+  const DRAFT = '1299.00 CAD left blank: no visible text of a page was read.';
 
   it('opens the note with a draft first, and stores nothing yet', async () => {
     const s = await at();
@@ -635,14 +635,17 @@ describe('leaving a price blank', () => {
     expect(s.sent()).toMatchObject({ value: 'the page asked 5.00', was: 'old' });
   });
 
-  it('says why as far as the page knows, and asks for the rest', async () => {
+  it('says why as far as the file tells, and asks for the rest', async () => {
     const reasons = [
-      [read({ inVisibleText: false }), 'the visible text of its page did not hold this price.'],
+      // Also when a page was there, too large or too deep to parse, or its text was not kept.
+      [data, 'no visible text of a page was read.'],
+      // Of several pages, or of another one of the shop's when the listing's own was not there.
+      [read({ inVisibleText: false }), 'the visible text that was read did not hold this price.'],
       [{ state: 'unreadable' }, 'what the shop answered cannot be shown.'],
       [read(), ''],
       [{ state: 'not_kept', why: 'lost' }, ''],
-      // Without a piece of an answer nothing says that it was product data.
       [read({ inVisibleText: null, excerpts: [] }), ''],
+      [read({ inVisibleText: false, excerpts: [] }), ''],
     ] as const;
     for (const [shop, why] of reasons) {
       const s = await at({ prices: [price('a1', { read: shop })] });

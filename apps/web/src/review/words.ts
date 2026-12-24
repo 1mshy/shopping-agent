@@ -258,9 +258,10 @@ export const w = {
   leaveBlank: { name: 'Leave it blank', hint: 'where the rule says so; it asks for a note' },
   leftBlank: 'left blank by the rule',
   leftDraft: (amount: string, why: string) => `${amount} left blank: ${why}`,
+  /** Each holds for all that the file's words can mean (evals/search/lib/excerpt.ts, pages.ts). */
   leftWhy: {
-    dataAlone: 'only product data was read.',
-    notVisible: 'the visible text of its page did not hold this price.',
+    noText: 'no visible text of a page was read.',
+    notInText: 'the visible text that was read did not hold this price.',
     unreadable: 'what the shop answered cannot be shown.',
   },
   leaveSave: 'Save the note and leave it blank',

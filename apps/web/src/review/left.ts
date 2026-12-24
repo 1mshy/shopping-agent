@@ -21,8 +21,9 @@ function reasonOf(read: ReviewRead | null): string {
   if (read?.state === 'unreadable') return w.leftWhy.unreadable;
   // Without a piece of an answer, that no visible text held the price says nothing of the shop.
   if (read?.state !== 'kept' || read.excerpts.length === 0) return '';
-  if (read.inVisibleText === null) return w.leftWhy.dataAlone;
-  return read.inVisibleText ? '' : w.leftWhy.notVisible;
+  // Not "only product data": a page may have been there, too large to parse or not kept.
+  if (read.inVisibleText === null) return w.leftWhy.noText;
+  return read.inVisibleText ? '' : w.leftWhy.notInText;
 }
 
 type Asked = Pick<NonNullable<ReviewListing['prices']>[number], 'price' | 'read'>;
