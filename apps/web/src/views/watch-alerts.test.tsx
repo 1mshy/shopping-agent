@@ -61,7 +61,10 @@ describe('every reason that no alert can come', () => {
   it('a watch that can is not spoken of; one not known is, and is not marked', () => {
     expect([page(CAN), noAlertMark(CAN)]).toEqual([null, null]);
     expect(page(NOT_YET)?.kind).toBe('muted');
-    expect(page(NOT_YET)?.text).toContain('not known yet');
+    // True whether or not a price stands beside it: another watch may have had one read.
+    expect(page(NOT_YET)?.text).toBe(
+      'It is not known yet whether an alert can come from this watch: that depends on the next price read.',
+    );
     expect(noAlertMark(NOT_YET)).toBeNull();
   });
 });

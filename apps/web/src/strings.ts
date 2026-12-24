@@ -225,7 +225,7 @@ export const t = {
   noAlertNothingFollowed: (suggested: boolean) =>
     `No alert can come from this watch while it follows no listing. ${suggested ? 'Press “Follow” on a listing below if it is this product.' : 'Paste a link to the product on the Watches page to watch that page.'}`,
   alertsNotKnown:
-    'No price to compare has been read yet, so it is not known yet whether an alert can come from this watch.',
+    'It is not known yet whether an alert can come from this watch: that depends on the next price read.',
   noAlertHereCurrency: (read: string, own: string) =>
     `The newest price here was read in ${read}, and this watch compares only prices in ${own}: no alert comes from this listing until a price in ${own} is read.`,
   noAlertHere: {
