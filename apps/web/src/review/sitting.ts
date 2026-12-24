@@ -550,10 +550,24 @@ export class SittingController {
         // this question was blanked elsewhere, or the file is gone or could not be looked up.
         await this.#lookUp(sent);
       } else {
-        const text = w.refused(errorText(err));
-        this.#held.set({ saving: false, said: { kind: 'error', text } });
+        const said = { kind: 'error', text: w.refused(errorText(err)) } as const;
+        // It would be refused again at every press, and no answer before it could be undone.
+        if (sent.kind === 'undo' && refusedWith(err, 'invalid')) this.#given.pop();
+        if (value === 'left') await this.#unleft(said);
+        else this.#held.set({ saving: false, said });
       }
     }
+  }
+
+  /**
+   * A blank was refused. Its note may have been emptied in another tab, so what is stored is read: else
+   * the page would go on showing the very note that the refusal asks for.
+   */
+  async #unleft(said: Said): Promise<void> {
+    const read = await this.#read().catch(() => null);
+    if (read !== null) this.#held.set({ sheet: read });
+    const { sheet, at } = this.state();
+    if (sheet !== null) this.#show(placeIn(sheet, at), { saving: false, said });
   }
 
   /** The pair as the server says it now is. */

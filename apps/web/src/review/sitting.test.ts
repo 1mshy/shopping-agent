@@ -794,11 +794,45 @@ describe('leaving a price blank', () => {
     void s.sitting.saveAndLeave();
     await s.stored();
     await s.server.last().refuse(refusal(400, 'invalid'));
+    // What is stored cannot be read either: the question is open again all the same.
+    await s.server.last().refuse(lost());
     expect(s.at()).toBe('price a1');
-    expect(s.state()).toMatchObject({ leaving: null, said: { kind: 'error' } });
+    expect(s.state()).toMatchObject({ leaving: null, saving: false, said: { kind: 'error' } });
     expect(s.state().notes).toEqual({});
     void s.sitting.leaveBlank();
     expect(s.sent()).toMatchObject({ question: 'price', value: 'left' });
+  });
+
+  it('is refused when the note was emptied in another tab: that is read, and it can go on', async () => {
+    const s = await at({ note: DRAFT });
+    s.queue.store({ question: 'listing_note', id: 'a', value: null, was: DRAFT });
+    void s.sitting.leaveBlank();
+    await s.server.last().refuse(refusal(400, 'invalid'));
+    expect([s.server.last().line, s.state().saving]).toEqual([GET, true]);
+    await s.server.last().answer(s.queue.sheet());
+    expect([s.at(), s.state().saving]).toEqual(['price a1', false]);
+    expect(s.state().said).toEqual({ kind: 'error', text: w.refused('invalid') });
+    // The very words that were there can be saved again.
+    void s.sitting.leaveBlank();
+    void s.sitting.saveAndLeave();
+    expect(s.sent()).toEqual({ question: 'listing_note', id: 'a', value: DRAFT, was: null });
+  });
+
+  it('cannot come back by an undo without its note, and is not in the way of the undo before', async () => {
+    const s = await at({ note: SECOND });
+    await give(s, 'unclear');
+    void s.sitting.leaveBlank();
+    await s.stored();
+    s.sitting.toLeft();
+    await give(s, 'yes');
+    s.queue.store({ question: 'listing_note', id: 'a', value: null, was: SECOND });
+    void s.sitting.undo();
+    expect(s.sent()).toEqual({ question: 'price', id: 'a2', value: 'left', was: 'yes' });
+    await s.server.last().refuse(refusal(400, 'invalid'));
+    await s.server.last().answer(s.queue.sheet());
+    expect(s.state().said?.text).toBe(w.refused('invalid'));
+    void s.sitting.undo();
+    expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: null, was: 'unclear' });
   });
 
   it('goes on after a note that was stored after all, and stays when it was not', async () => {
