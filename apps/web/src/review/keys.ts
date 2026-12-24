@@ -50,8 +50,10 @@ function takesKeys(target: unknown): boolean {
 
 /** What a key does at this question (null: no question is up); null for nothing. */
 export function actionOf(e: KeyPress, question: Step['question'] | null): Action | null {
-  // With Shift the arrows mark text, as in the box of what a shop answered.
-  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return null;
+  if (e.ctrlKey || e.metaKey || e.altKey) return null;
+  // A key acts by the sign it gives: on some keyboards a digit needs Shift. A key with a name gives
+  // none, and with Shift the arrows mark text, as in the box of what a shop answered.
+  if (e.shiftKey && e.key.length > 1) return null;
   if (e.repeat || e.isComposing || e.defaultPrevented || takesKeys(e.target)) return null;
   const key = e.key.toLowerCase();
   if (question === 'relation' && /^[1-7]$/.test(key)) {

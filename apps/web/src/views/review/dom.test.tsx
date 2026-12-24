@@ -64,12 +64,12 @@ const click = (at: HTMLElement) =>
     at.click();
   });
 /** Presses keys one by one, each where the focus then is: into the note, or as a key of the page. */
-async function type(keys: Iterable<string>): Promise<void> {
+async function type(keys: Iterable<string>, held: KeyboardEventInit = {}): Promise<void> {
   for (const key of keys) {
     await act(async () => {
       const at = active();
       const heard = at.dispatchEvent(
-        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...held }),
       );
       if (!heard || !(at instanceof HTMLTextAreaElement)) return;
       at.setRangeText(key, at.selectionStart, at.selectionEnd, 'end');
@@ -122,6 +122,17 @@ describe('the keys', () => {
     await click(box);
     await type('1');
     expect(s.puts()).toHaveLength(1);
+  });
+
+  it('act by the sign they give: a French digit with Shift, and Shift alone moves nothing', async () => {
+    const s = await open();
+    await type(['ArrowRight', 'ArrowLeft', 'Tab', 'Shift'], { shiftKey: true });
+    await type('&é"\'(-è');
+    await type('1zo', { ctrlKey: true, altKey: true });
+    await type('1zo', { metaKey: true });
+    expect([s.at(), s.puts(), s.opened]).toEqual(['p1-a', [], []]);
+    await type('2', { shiftKey: true });
+    expect(s.puts()).toEqual([['relation', 'variant']]);
   });
 });
 
