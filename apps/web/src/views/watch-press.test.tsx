@@ -524,6 +524,76 @@ describe('the rules form', () => {
       },
     );
 
+    describe('brought back by an undo', () => {
+      const SAVED = ['Target price (CAD)', '60.00'];
+      const undo = (page: Page, value: string) => page.turn('target', value, 'historyUndo');
+      const redo = (page: Page, value: string) => page.turn('target', value, 'historyRedo');
+      async function readInUsd() {
+        const page = await unread();
+        await readInUsdWhile(page, async () => {});
+        return page;
+      }
+
+      it.each<[string, (page: Page) => Promise<unknown>]>([
+        ['select all and Backspace', (page) => page.edit('target', '')],
+        ['Tab and a stray key', (page) => page.type('target', '4')],
+        [
+          'five Backspaces',
+          async (page) => {
+            for (const left of ['60.0', '60.', '60', '6', '']) await page.edit('target', left);
+          },
+        ],
+        ['a cut', (page) => page.turn('target', '', 'deleteByCut')],
+        ['a paste over it', (page) => page.type('target', '45', 'insertFromPaste')],
+      ])('after %s, the saved target is kept as saved', async (_name, lose) => {
+        const page = await readInUsd();
+        await lose(page);
+        expect(stands(page)).not.toEqual(SAVED);
+        await undo(page, '60.00');
+        expect(stands(page)).toEqual(SAVED);
+        expect(note(page)).toContain(NEVER);
+        await page.type('drop', '7');
+        await page.submit();
+        expect(sent()).toEqual([{ restock: false, dropBasisPoints: 700 }]);
+        expect(watch.rules.targetPrice).toEqual(cad(6_000));
+        expect(stands(page)).toEqual(SAVED);
+        expect(note(page)).toContain(NEVER);
+      });
+
+      it('another amount keeps the currency that stood there before the undo', async () => {
+        const page = await readInUsd();
+        await page.type('target', '5');
+        await page.edit('target', '50', '0');
+        await undo(page, '5');
+        expect(stands(page)).toEqual(['Target price (USD)', '5']);
+        await page.submit();
+        expect(watch.rules.targetPrice).toEqual(usd(500));
+      });
+
+      it('and a US$ amount by the redo after it, is one of CA$ and is refused', async () => {
+        const page = await readInUsd();
+        await page.type('target', '4');
+        await undo(page, '60.00');
+        await redo(page, '4');
+        expect(stands(page)).toEqual(['Target price (CAD)', '4']);
+        expect(note(page)).toContain(TYPED);
+        await page.submit();
+        expect(page.text()).toContain(NOTHING);
+        expect(sent()).toEqual([]);
+      });
+
+      it('or by a redo, the saved digits are the saved target', async () => {
+        const page = await readInUsd();
+        await page.edit('target', '');
+        await page.type('target', '60.00', 'insertFromPaste');
+        await undo(page, '');
+        expect(label(page)).toBe('Target price (USD)');
+        await redo(page, '60.00');
+        expect(stands(page)).toEqual(SAVED);
+        expect(note(page)).toContain(NEVER);
+      });
+    });
+
     it('emptied and typed again in its own currency, is the saved target', async () => {
       const page = await unread();
       watch = { ...watch, currency: 'CAD' };
@@ -748,7 +818,9 @@ describe('the rules form', () => {
         letGo();
         await page.after(0);
         expect(watch.rules).toMatchObject({ dropBasisPoints: 500, targetPrice: cad(6_000) });
-        expect(page.text()).toContain('The server refused a target in CAD.');
+        expect(page.all('p').find((e) => e.props.className === 'msg error')?.text).toBe(
+          'Nothing was saved. The server refused a target in CAD.',
+        );
         expect(page.field('drop')).toBe('9');
         await page.submit();
         expect(watch.rules).toMatchObject({ dropBasisPoints: 900, targetPrice: by });
@@ -865,7 +937,9 @@ describe('the rules form', () => {
           init.method === 'PATCH' ? Response.json({}, { status: 503 }) : answering(url, init),
         );
         await page.submit();
+        // Nor does it say that nothing was saved, which it cannot know then.
         expect(page.text()).toContain('HTTP 503');
+        expect(page.text()).not.toContain('Nothing was saved');
         expect(reads()).toBe(before);
       });
     });
