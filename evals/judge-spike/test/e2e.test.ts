@@ -33,12 +33,24 @@ afterAll(async () => {
   await rm(out, { recursive: true, force: true });
 });
 
+/**
+ * A child is a `node` process that loads the spike from its sources and, for a run, judges the whole
+ * data set over HTTP: under a second on a quiet machine, more than 5 s on a starved one. A child that
+ * hangs is killed at its own limit, before the test's: the test then fails on its exit code, and no
+ * child is still writing when `afterAll` removes the folder.
+ */
+const CHILD_LIMIT_MS = 90_000;
+/** The most a test waits for is three children, one after the other. */
+const LIMIT = { timeout: 3 * CHILD_LIMIT_MS + 30_000 };
+
 type Exec = { code: number; stdout: string; stderr: string };
 async function node(args: string[], extraEnv: Record<string, string> = {}): Promise<Exec> {
   try {
     const { stdout, stderr } = await promisify(execFile)(process.execPath, args, {
       env: { PATH: process.env.PATH ?? '', ...extraEnv },
       maxBuffer: 64 * 1024 * 1024,
+      timeout: CHILD_LIMIT_MS,
+      killSignal: 'SIGKILL',
     });
     return { code: 0, stdout, stderr };
   } catch (err) {
@@ -52,12 +64,15 @@ async function allFiles(dir: string): Promise<string[]> {
   return names.filter((d) => d.isFile()).map((d) => join(d.parentPath, d.name));
 }
 
-describe('the CLI end to end against a scripted server', () => {
-  let runDir = '';
-  let run: Exec;
-
-  it('runs the plan, repairs once, and keeps the key out of every file and output', async () => {
-    run = await node(
+describe('the CLI end to end against a scripted server', LIMIT, () => {
+  /** The one run that both tests read, made by the first that asks: neither needs the other. */
+  let made: Promise<{ run: Exec; dirs: string[] }> | undefined;
+  const theRun = () => {
+    made ??= startRun().then(async (run) => ({ run, dirs: await readdir(out) }));
+    return made;
+  };
+  const startRun = () =>
+    node(
       [
         RUN_TS,
         ...['--base-url', `${server.origin}/v1`, '--model', 'scripted/judge', '--label', 'e2e'],
@@ -70,6 +85,9 @@ describe('the CLI end to end against a scripted server', () => {
       ],
       { [KEY_VAR]: KEY },
     );
+
+  it('runs the plan, repairs once, and keeps the key out of every file and output', async () => {
+    const { run, dirs } = await theRun();
     expect(run.code, run.stderr).toBe(0);
     expect(secretsIn(`${run.stdout}${run.stderr}`, [KEY])).toBe(false);
     // The key went to the server, and only there.
@@ -77,9 +95,8 @@ describe('the CLI end to end against a scripted server', () => {
     const planned = composeBatches(DATASET, { batchSizes: [5, 15], trials: 2, seed: 7 }).length;
     expect(server.calls).toHaveLength(planned + 1);
 
-    const dirs = await readdir(out);
     expect(dirs).toHaveLength(1);
-    runDir = join(out, dirs[0] as string);
+    const runDir = join(out, dirs[0] as string);
     for (const f of await allFiles(out)) {
       expect(secretsIn(await readFile(f, 'utf8'), [KEY]), f).toBe(false);
     }
@@ -92,6 +109,9 @@ describe('the CLI end to end against a scripted server', () => {
   });
 
   it('feeds the report generator, which labels the run synthetic and refuses a draft from it', async () => {
+    const { run, dirs } = await theRun();
+    expect(run.code, run.stderr).toBe(0);
+    const runDir = join(out, dirs[0] as string);
     const report = await node([REPORT_TS, runDir]);
     expect(report.code, report.stderr).toBe(0);
     expect(report.stdout).toMatch(/SYNTHETIC/);
@@ -108,7 +128,7 @@ describe('the CLI end to end against a scripted server', () => {
   });
 });
 
-describe('the CLI end to end on the native Messages path (--api anthropic)', () => {
+describe('the CLI end to end on the native Messages path (--api anthropic)', LIMIT, () => {
   let aOut = '';
   let aServer: Awaited<ReturnType<typeof startScriptedJudge>>;
   beforeAll(async () => {

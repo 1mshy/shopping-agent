@@ -146,7 +146,10 @@ describe('item 2: a run nobody holds and nobody has written for idleMs', () => {
     log.blocks(1);
     const app = routes(w, svc);
     const { reader } = await connect(app, log.id);
-    await readAll(reader, (ms) => w.advance(ms), { rounds: 100 });
+    // A heartbeat at a time: `readAll` waits 30 ms of real time before each step, and a second at a
+    // time the idle close is some hundred steps away. Every timer still fires when it comes due.
+    const stepMs = STREAM_LIMITS.heartbeatMs;
+    await readAll(reader, (ms) => w.advance(ms), { rounds: 100, stepMs });
     expect(reader.comments().at(-1)).toMatch(/not running/);
     expect((await connect(app, log.id, 1)).res.status).toBe(204);
   });

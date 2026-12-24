@@ -80,13 +80,19 @@ export async function runCase<T>(
   return 'passed';
 }
 
+/**
+ * A case is a call of milliseconds and asserts no speed. The limit only ends one that hangs: a
+ * starved process has stood still for 26 s in the middle of a case (at a load of 335).
+ */
+const CASE_LIMIT = { timeout: 120_000 };
+
 /** Registers one test per case. `verify` asserts with `expect`; it is not run while pending. */
 export function corpusTests<C extends { readonly id: string }, T>(
   area: Area<C>,
   run: (c: C) => T | Promise<T>,
   verify: (c: C, actual: T) => void | Promise<void>,
 ): void {
-  describe(`corpus: ${area.id} (${area.status})`, () => {
+  describe(`corpus: ${area.id} (${area.status})`, CASE_LIMIT, () => {
     for (const c of area.cases) {
       test(c.id, async () => {
         const outcome = await runCase(

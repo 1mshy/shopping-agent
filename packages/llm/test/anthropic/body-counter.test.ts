@@ -22,6 +22,7 @@ import {
   type WireRequest,
   type WireResult,
 } from '../../src/index.ts';
+import { cpuClock, cpuMs } from '../thread-cpu.ts';
 
 const MiB = 1024 * 1024;
 const STREAM = { total: MAX_STREAM_BODY_BYTES, line: MAX_STREAM_LINE_BYTES };
@@ -135,11 +136,12 @@ function sizes(): () => number {
   };
 }
 
+/** The call, and the processor time this thread used for it (the server's part of it included). */
 async function timedCall(body: Buffer): Promise<{ ms: number; r: WireResult }> {
   const port = await serve((res) => void pump(res, body, sizes()));
-  const started = performance.now();
+  const spent = cpuClock();
   const r = await new MessagesAdapter().call(endpoint(port), request(60_000));
-  const ms = performance.now() - started;
+  const ms = spent();
   server?.closeAllConnections();
   server?.close();
   return { ms, r };
@@ -152,11 +154,10 @@ describe('the byte counter, alone', () => {
       ['CR', Buffer.alloc(MiB, 0x0d)],
       ['CR LF', Buffer.from('\r\n'.repeat(MiB / 2))],
     ];
-    for (const [, flood] of floods) {
+    for (const [name, flood] of floods) {
       const count = bodyCounter(STREAM);
-      const started = performance.now();
-      expect(count(new Uint8Array(flood))).toBeNull();
-      expect(performance.now() - started).toBeLessThan(100);
+      const ms = cpuMs(() => expect(count(new Uint8Array(flood))).toBeNull(), 1);
+      expect(ms, name).toBeLessThan(100);
     }
   });
 
@@ -235,29 +236,48 @@ describe('the byte counter on a real socket', () => {
     }
   }, 60_000);
 
-  /** A newline flood that never ends: 1 MiB of LFs every 50 ms, under the 64 MiB bound for 3 s. */
-  const flood = () =>
-    serve((res) => {
+  /**
+   * A newline flood that never ends: 1 MiB of LFs every 50 ms, under the 64 MiB bound for 3 s. How
+   * long a call lasts is told in the flood's own ticks and in this thread's processor time, not by
+   * the clock on the wall, which runs on while a busy machine gives the test no turn. The two leave
+   * nothing out: a call that is slow to end lets the flood tick on, and one that holds the event loop,
+   * so that no tick comes, spends the processor doing it.
+   */
+  const TICK_MS = 50;
+  const flood = async (onTick: (ticks: number) => void = () => {}) => {
+    let ticks = 0;
+    const port = await serve((res) => {
       const lfs = Buffer.alloc(MiB, 0x0a);
-      const t = setInterval(() => (res.destroyed ? clearInterval(t) : res.write(lfs)), 50);
+      const t = setInterval(() => {
+        if (res.destroyed) return clearInterval(t);
+        res.write(lfs);
+        ticks += 1;
+        onTick(ticks);
+      }, TICK_MS);
       res.on('close', () => clearInterval(t));
     });
+    return { port, ticks: () => ticks };
+  };
 
   it('ends a newline flood at the deadline', async () => {
-    const port = await flood();
-    const started = performance.now();
+    const { port, ticks } = await flood();
+    const spent = cpuClock();
     const r = await new MessagesAdapter().call(endpoint(port), request(1500));
     expect(r.ok ? null : r.failure.kind).toBe('timeout');
-    expect(performance.now() - started).toBeLessThan(2500);
-  }, 20_000);
+    // Within a second of the deadline.
+    expect(ticks()).toBeLessThan(2500 / TICK_MS);
+    expect(spent()).toBeLessThan(2500);
+  }, 60_000);
 
   it("ends a newline flood at the caller's abort", async () => {
-    const port = await flood();
     const cancel = new AbortController();
-    setTimeout(() => cancel.abort(), 500);
-    const started = performance.now();
-    const r = await new MessagesAdapter().call(endpoint(port), request(30_000, cancel.signal));
+    const abortAt = 500 / TICK_MS;
+    const { port, ticks } = await flood((n) => n === abortAt && cancel.abort());
+    const spent = cpuClock();
+    const r = await new MessagesAdapter().call(endpoint(port), request(50_000, cancel.signal));
     expect(r.ok ? null : r.failure.kind).toBe('aborted');
-    expect(performance.now() - started).toBeLessThan(1500);
-  }, 20_000);
+    // Within a second of the abort.
+    expect(ticks()).toBeLessThan(1500 / TICK_MS);
+    expect(spent()).toBeLessThan(1500);
+  }, 60_000);
 });

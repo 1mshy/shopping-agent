@@ -3,6 +3,7 @@
 // miss. No candidate is ever taken from inside or beside another, and nothing is "first".
 import { describe, expect, it } from 'vitest';
 import { EXTRACT_LIMITS, extractJson } from '../../src/index.ts';
+import { cpuMs } from '../thread-cpu.ts';
 
 const value = (text: string) => {
   const out = extractJson(text);
@@ -171,29 +172,43 @@ describe('the reviewer reproductions (round 2), each a miss or the one value', (
 });
 
 describe('extractJson, time', () => {
+  // Counted in this thread's processor time, which a busy machine does not add to. Eight times the
+  // text costs eight times the work when it is read in linear time (4 to 8.3 times was measured, on a
+  // quiet machine and on a starved one) and 64 times when the cost is quadratic: 24 is between them.
+  // Under a millisecond the clock's own grain counts, so a small text is never taken for less.
+  const GROWTH = 8;
+  const ROOM = 3;
+  const GRAIN_MS = 1;
+  /** And no input costs more than this in all; at most 8 ms was measured, 18 on a starved machine. */
+  const MOST_MS = 250;
+
   it('stays fast on large adversarial inputs', () => {
     const N = EXTRACT_LIMITS.maxChars;
-    const inputs = [
-      '{'.repeat(N - 1),
-      `x${'{'.repeat(N - 1)}`,
-      `x${'["'.repeat(N / 2 - 1)}`,
-      '[" '.repeat(Math.floor(N / 3) - 1),
-      `x${'['.repeat(N / 2 - 1)}${']'.repeat(N / 2 - 1)}`,
-      `${F}\n${'{'.repeat(N - 10)}\n${F}`,
-      `x{"${'a'.repeat(N - 3)}`,
-      `x${'{"a":['.repeat(Math.floor(N / 7))}`,
-      '{"a":1} x '.repeat(Math.floor(N / 10)),
-      `[${'1,'.repeat(Math.floor(N / 2) - 2)}1]`,
-      `${'{'.repeat(64)}${'x'.repeat(200_000)}`,
-      '[{"a":1}'.repeat(30_000),
-      `{"a":"${'\\"'.repeat(100_000)}`,
-      `${'\n```\n'.repeat(Math.floor(N / 5))}`,
+    const inputs: readonly ((n: number) => string)[] = [
+      (n) => '{'.repeat(n - 1),
+      (n) => `x${'{'.repeat(n - 1)}`,
+      (n) => `x${'["'.repeat(n / 2 - 1)}`,
+      (n) => '[" '.repeat(Math.floor(n / 3) - 1),
+      (n) => `x${'['.repeat(n / 2 - 1)}${']'.repeat(n / 2 - 1)}`,
+      (n) => `${F}\n${'{'.repeat(n - 10)}\n${F}`,
+      (n) => `x{"${'a'.repeat(n - 3)}`,
+      (n) => `x${'{"a":['.repeat(Math.floor(n / 7))}`,
+      (n) => '{"a":1} x '.repeat(Math.floor(n / 10)),
+      (n) => `[${'1,'.repeat(Math.floor(n / 2) - 2)}1]`,
+      (n) => `${'{'.repeat(64)}${'x'.repeat(Math.floor(n * 0.77))}`,
+      (n) => '[{"a":1}'.repeat(Math.floor(n / 8)),
+      (n) => `{"a":"${'\\"'.repeat(Math.floor(n * 0.39))}`,
+      (n) => `${'\n```\n'.repeat(Math.floor(n / 5))}`,
     ];
-    for (const [i, input] of inputs.entries()) {
-      expect(input.length).toBeLessThanOrEqual(N);
-      const started = performance.now();
-      extractJson(input);
-      expect({ i, fast: performance.now() - started < 250 }).toEqual({ i, fast: true });
+    for (const [i, make] of inputs.entries()) {
+      const [small, large] = [make(N / GROWTH), make(N)];
+      expect(large.length).toBeLessThanOrEqual(N);
+      const before = cpuMs(() => extractJson(small));
+      const cost = cpuMs(() => extractJson(large));
+      expect(cost, `input ${i}: ${before} ms for an eighth of it`).toBeLessThan(
+        ROOM * GROWTH * Math.max(before, GRAIN_MS),
+      );
+      expect(cost, `input ${i}`).toBeLessThan(MOST_MS);
     }
-  });
+  }, 60_000);
 });

@@ -826,9 +826,23 @@ describe('the cancel drill', () => {
       cancels: plan,
       run: (s) => s.cancel(key, plan, waitMs),
     });
-    const late = await live('cancel', [trial('late#1', 400)], { runId: 'late' });
-    expect(late.text).toContain('missed: late#1: the step had ended before the cancel was sent');
-    expect(late.verdict).toBe('not_measured');
+    // The step must be over when the cancel comes, and the drill can only wait a time, not for the
+    // step (lib/live.ts `cancel`). So this model answers at once, and the wait is 2 s for a step of
+    // milliseconds: at the drill's own 300 ms a step, 400 ms were too few on a starved machine.
+    const prompt = soundModel();
+    const quick = await scripted((body) => ({
+      ...prompt(body),
+      headersAfterMs: 0,
+      restAfterMs: 0,
+    }));
+    try {
+      const run = { runId: 'late', ...quick.endpoint };
+      const late = await live('cancel', [trial('late#1', 2_000)], run);
+      expect(late.text).toContain('missed: late#1: the step had ended before the cancel was sent');
+      expect(late.verdict).toBe('not_measured');
+    } finally {
+      await quick.server.close();
+    }
     // Answered 529 at once, and cancelled in the wait before the retry.
     const sound = soundModel();
     const busy = await scripted((body) =>
