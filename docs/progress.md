@@ -18,10 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · A price in the chat says what every search made of its listing (P2-8d-f3)
+### 2026-12-24 · A price in the chat says what every search made of its listing (P2-8d-f3, PR 158)
 
 - A price in a reply stood with one search's judgement, the pinned one's, which can have looked for another product: a person who searched for the ZX100, then for the ZX200, and asked again about the first page read "another model" beside its price and no word that the first search had found it exact. The price now also shows what the profile's other searches had said otherwise by then, each with its search's number (`alsoJudged` in the pin, `apps/server/src/chat/pins.ts`). The price, the read and the first judgement are what they were, and the model is told nothing new.
-- In the stored live run (967 kept replies) 12 of 186 replies with a price stood so, 11 of them after a tool had run, so the cause was not only the run that calls none. Over 6,000 generated conversations against main 14,358 of 26,391 replies differ, each only by true judgements added; no reply was lost and every request to the model is the same.
+- In the stored live run (967 kept replies) 12 of 186 replies with a price stood so, 11 of them after a tool had run, so the cause was not only the run that calls none. Over 3,000 generated conversations against main with PR 154, 7,195 of 13,134 replies differ, each only by true judgements added; no reply was lost, every request to the model is the same, and what it was told a search made of a listing is what the screen says of that search (6,000 conversations against main before PR 154: the same outcome).
 - Known limits, in S§5.7: what each search looked for is not shown, only its number; replies stored before have none added; the view was not looked at in a browser.
 
 ### 2026-12-24 · A search's row has the condition its own read stated (P2-C3, PR 155, `6fca70e`)
