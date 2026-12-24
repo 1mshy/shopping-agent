@@ -95,6 +95,20 @@ describe('the excerpts of a price', () => {
     expect(first).toContain('"price":"159.99","sku":"C-1"');
     expect(second).toContain('"id":44000000000100');
   });
+  it('shows the answer the price was read from first, so that no other takes its room', () => {
+    // Both name what was priced beside its price, and there is not room for the two entries.
+    const entry = (word: string) => `{"sku":"C-1","text":"${word.repeat(700)}","price":"159.99"}`;
+    const both = [entry('left '), entry('right')];
+    for (const answer of [0, 1]) {
+      const place = { ...placeIn(both[answer] as string, '159.99'), answer };
+      const { excerpts, priceFrom } = cut(both.map(api), '159.99', {
+        ids: ids({ sku: 'C-1' }),
+        place,
+      });
+      expect([answer, priceFrom, excerpts[0]?.answer]).toEqual([answer, 'shown', answer]);
+      expect(excerpts[0]).toMatchObject({ kind: 'source', text: both[answer] });
+    }
+  });
   it('says when the figure stands nowhere, and shows none of the others', () => {
     const { excerpts, priceFrom } = cut([api('{"low":"11.00","high":"77.00"}')], '44.00');
     expect([priceFrom, excerpts]).toEqual(['not_found', []]);

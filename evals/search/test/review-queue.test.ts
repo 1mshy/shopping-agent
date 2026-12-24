@@ -183,6 +183,92 @@ describe('the review queue', () => {
     }
   });
 
+  it('takes a file when this eval grades it: both formats as written, and no mix of the two', () => {
+    type Loose = Record<string, unknown>;
+    const counts = ['relationsChanged', 'bestOffersChanged', 'relationsAfterExport'];
+    const v6 = () => JSON.parse(JSON.stringify(runOf(() => true).file));
+    const headlines = (f: { products: { headline: Loose | null }[] }) =>
+      f.products.flatMap((p) => (p.headline === null ? [] : [p.headline]));
+    const offers = (f: { products: { listings: { offers: Loose[] }[] }[] }) =>
+      f.products.flatMap((p) => p.listings).flatMap((l) => l.offers);
+    const without = (all: Loose[], ...names: string[]) => {
+      for (const one of all) for (const name of names) delete one[name];
+    };
+    const change = (file: ReturnType<typeof v6>, how: (file: ReturnType<typeof v6>) => void) => {
+      how(file);
+      return file;
+    };
+    const v5 = () =>
+      change({ ...v6(), formatVersion: UNREAD_VERSION }, (f) => {
+        without([f.review], ...counts);
+        without(headlines(f), 'read');
+        without(offers(f), 'read', 'inPriceSample');
+      });
+    /** Each with what the refusal names; null for one that is taken. */
+    const cases: [string, unknown, RegExp | null][] = [
+      ['5 as written', v5(), null],
+      ['6 as written', v6(), null],
+      ['6 without the counts', change(v6(), (f) => without([f.review], ...counts)), null],
+      ['6 called 5', { ...v6(), formatVersion: 5 }, /version 5, but .* has /],
+      ['5 called 6', { ...v5(), formatVersion: 6 }, /version 6, but .* without /],
+      [
+        '5 with inPriceSample alone',
+        change(v5(), (f) => {
+          for (const o of offers(f)) o.inPriceSample = false;
+        }),
+        /version 5, but the price l\w+ has inPriceSample/,
+      ],
+      [
+        '6 without read',
+        change(v6(), (f) => without(offers(f), 'read')),
+        /version 6, but the price l\w+ is without a valid read/,
+      ],
+      [
+        '6 without inPriceSample',
+        change(v6(), (f) => without(offers(f), 'inPriceSample')),
+        /version 6, but the price l\w+ is without a valid inPriceSample/,
+      ],
+      // One place alone: the last price, a headline, the counts.
+      [
+        '6 without inPriceSample on one price',
+        change(v6(), (f) => without(offers(f).slice(-1), 'inPriceSample')),
+        /without a valid inPriceSample/,
+      ],
+      [
+        '6 with a headline without read',
+        change(v6(), (f) => without(headlines(f), 'read')),
+        /version 6, but the headline of \S+ is without a valid read/,
+      ],
+      [
+        '5 with a headline with read',
+        change(v5(), (f) => {
+          for (const h of headlines(f)) h.read = { kept: false, why: 'x' };
+        }),
+        /version 5, but the headline of \S+ has read/,
+      ],
+      [
+        '5 with a count of the queue',
+        change(v5(), (f) => Object.assign(f.review, { relationsChanged: 1 })),
+        /version 5, but its review has relationsChanged/,
+      ],
+    ];
+    for (const [name, file, words] of cases) {
+      rmSync(join(dir, 'review'), { recursive: true, force: true });
+      const path = join(dir, 'made.json');
+      writeFileSync(path, JSON.stringify(file));
+      let graded = true;
+      try {
+        readReview(path);
+      } catch {
+        graded = false;
+      }
+      const got = open().import('l1', file);
+      expect([name, got.ok, graded]).toEqual([name, words === null, words === null]);
+      if (words !== null) expect(got.ok ? '' : got.message, name).toMatch(words);
+      if (got.ok) expect(readBack(got.value.entry.id).id).toBe((file as { id: string }).id);
+    }
+  });
+
   it('gives each unit the last answer a person gave it, whatever happened between', {
     timeout: 60_000,
   }, () => {
