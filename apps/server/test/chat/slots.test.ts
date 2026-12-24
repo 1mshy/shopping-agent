@@ -282,6 +282,54 @@ describe('what a search looked for, as a reply may show it', () => {
     expect(performance.now() - from).toBeLessThan(2_000);
   });
 
+  // P2-8d-f8: read again for every search, 200 long messages held the server for half a minute.
+  describe('the messages of a conversation, which its store freezes', () => {
+    /** The messages, and how often the first of them was read. */
+    function counted(...typed: string[]) {
+      const reads = { first: 0 };
+      const messages = new Proxy(Object.freeze(typed), {
+        get(of, key) {
+          if (key === '0') reads.first += 1;
+          return Reflect.get(of, key);
+        },
+      });
+      return { messages, reads };
+    }
+
+    it('are read once, however many searches are asked about', () => {
+      const { messages, reads } = counted('an Acme ZX100', 'or the Acme ZX200');
+      const names = Array.from({ length: 50 }, (_, i) => `Acme ZX${100 * (i + 1)}`);
+      const shown = names.filter((input) => askedOf({ input }, messages) !== null);
+      expect(shown).toEqual(['Acme ZX100', 'Acme ZX200']);
+      expect(reads.first).toBe(1);
+    });
+
+    it('are not read for a query that nothing typed could let through', () => {
+      const { messages, reads } = counted('Acme 20% off');
+      for (const input of [null, ' ', 'Acme 20%']) expect(askedOf({ input }, messages)).toBeNull();
+      expect(reads.first).toBe(0);
+    });
+
+    it('speak for that conversation alone, and for its next turn only as they are then', () => {
+      const [first, other] = [Object.freeze(['an Acme ZX100']), Object.freeze(['an Acme ZX200'])];
+      const next = Object.freeze([...first, 'or the ZX300']);
+      const named = (messages: readonly string[]) =>
+        ['ZX100', 'ZX200', 'ZX300'].filter((input) => askedOf({ input }, messages) !== null);
+      expect([first, other, next, first].map(named)).toEqual([
+        ...[['ZX100'], ['ZX200'], ['ZX100', 'ZX300'], ['ZX100']],
+      ]);
+    });
+
+    it('are read again where they could have changed', () => {
+      const typed = ['an Acme ZX100'];
+      expect(askedOf({ input: 'ZX300' }, typed)).toBeNull();
+      typed.push('or the ZX300');
+      expect(askedOf({ input: 'ZX300' }, typed)).toBe('ZX300');
+      typed.length = 1;
+      expect(askedOf({ input: 'ZX300' }, typed)).toBeNull();
+    });
+  });
+
   it('states what it cannot see: a typed figure, words beside one, other languages, the order', () => {
     expect(asked('Acme ZX100 under 900', 'an Acme ZX100 under 900 dollars')).toBe(
       'Acme ZX100 under 900',

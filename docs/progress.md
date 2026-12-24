@@ -18,6 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · A very long chat no longer holds the server while its searches are named (P2-8d-f8)
+
+- The words the person typed are read once for each run, not again for every search it may name (`apps/server/src/chat/slots.ts`): over 200 searches and 200 messages of about 1,000 characters one pass took 33.3 s before and 0.2 s after (one run each, on a loaded machine), and what may be named is unchanged.
+
 ### 2026-12-24 · The chat's repair says which search is which product, and asks for no total of searches (P2-8d-f6, PR 153, `bad27c9`)
 
 - **Why:** three rounds of trying to mend a refused reply in code after the fact (PR 148, not merged) showed that code cannot know what a word of the model's refers to; only a placeholder the model itself writes says so. A diagnosis of the live run's stored records then showed why the one repair fails: it listed bare ids with no name beside them (where the search had dropped out of the request a listed id mended 0 of 14 names), it cut to the newest 20 searches (leaving out the product asked about in 18 replies), and the number of searches, which has no placeholder, was repeated in 10 of 21 rewrites.

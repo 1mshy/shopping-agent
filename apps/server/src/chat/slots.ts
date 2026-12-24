@@ -123,6 +123,28 @@ const numberedWords = (text: string, units: boolean) =>
     });
   });
 
+/** Unseen characters can stand in a word and part or join two: each text is read with and without. */
+const both = (text: string) => [text, seen(text)];
+
+/** The words of messages that cannot change, by the list that holds them, for as long as it is held. */
+const READ = new WeakMap<readonly string[], ReadonlySet<string>>();
+/**
+ * The words typed, by their `key`. Reading them is the slow part, and a run asks about every search of
+ * its conversation more than once: a list that is frozen, as the store's is, is read once.
+ */
+function typedIn(messages: readonly string[]): ReadonlySet<string> {
+  const read = READ.get(messages);
+  if (read !== undefined) return read;
+  const typed = new Set(
+    messages
+      .flatMap(both)
+      .flatMap((m) => [...numberedWords(m, true), ...numberedWords(m, false)])
+      .map((w) => w.key),
+  );
+  if (Object.isFrozen(messages)) READ.set(messages, typed);
+  return typed;
+}
+
 /** The search's query, when it may be shown to the person who typed these messages; else null. */
 export function askedOf(
   view: Pick<SearchRunView, 'input'> | null,
@@ -130,14 +152,7 @@ export function askedOf(
 ): string | null {
   const query = view?.input ?? null;
   if (query === null || query.trim() === '' || bearsSign(query)) return null;
-  // Unseen characters can stand in a word and part or join two: each text is read with and without.
-  const both = (text: string) => [text, seen(text)];
-  const typed = new Set(
-    messages
-      .flatMap(both)
-      .flatMap((m) => [...numberedWords(m, true), ...numberedWords(m, false)])
-      .map((w) => w.key),
-  );
+  const typed = typedIn(messages);
   const mayStand = (words: ReturnType<typeof numberedWords>) =>
     words.every(({ word, forms, numbered, key }, i) => {
       if (typed.has(key)) return true;
