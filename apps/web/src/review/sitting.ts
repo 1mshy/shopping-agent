@@ -72,6 +72,8 @@ export interface SittingState {
   readonly said: Said | null;
   /** What is typed and not saved, by the id of the listing or the pair. */
   readonly notes: Readonly<Record<string, string>>;
+  /** Whether the person opened or closed the note beside the question; null when they did neither. */
+  readonly noteOpen: boolean | null;
   readonly offers: Readonly<Record<string, OfferDraft>>;
   readonly offerProblem: OfferProblem | null;
   readonly keys: boolean;
@@ -96,6 +98,7 @@ const INITIAL: SittingState = {
   undoing: false,
   said: null,
   notes: {},
+  noteOpen: null,
   offers: {},
   offerProblem: null,
   keys: true,
@@ -139,6 +142,19 @@ const isGuarded = (state: SittingState, step: Step): boolean =>
 /** Whether the question that is up takes no answer until the person asks to change it. */
 export const isLocked = (state: SittingState): boolean =>
   state.at !== null && !state.unlocked && isGuarded(state, state.at);
+
+/**
+ * Whether the note beside the question is open: as the person left it, else when it holds something.
+ * It never closes under their typing: the focus would go to the page, where a letter is an answer.
+ */
+export const isNoteOpen = (
+  { noteOpen, notes }: SittingState,
+  id: string,
+  saved: string | null,
+): boolean => noteOpen ?? (notes[id] !== undefined || saved !== null);
+
+/** What a note beside this question is on: the listing, or the pair. */
+const noted = (at: Step | null): string | null => at && (at.listingId ?? at.pairId);
 
 /** The best offer of a pair as it stands in the form: as typed, else as saved. */
 export function offerIn({ sheet, offers }: SittingState, pairId: string): OfferDraft {
@@ -203,8 +219,20 @@ export class SittingController {
 
   /** Puts a question up, closed to a change again. */
   #show(at: Step | null, more: Partial<SittingState> = {}): void {
-    if (!sameStep(at, this.state().at)) this.#shownAt = this.#deps.now();
-    this.#held.set({ at, unlocked: false, undoing: false, offerProblem: null, ...more });
+    const { at: before, noteOpen } = this.state();
+    if (!sameStep(at, before)) this.#shownAt = this.#deps.now();
+    this.#held.set({
+      at,
+      unlocked: false,
+      undoing: false,
+      offerProblem: null,
+      noteOpen: noted(at) === noted(before) ? noteOpen : null,
+      ...more,
+    });
+  }
+  /** Whether what is up came only now: a press was meant for what was there before it. */
+  #isFirstMoment(): boolean {
+    return Math.abs(this.#deps.now() - this.#shownAt) < FIRST_MOMENT_MS;
   }
 
   // Moving
@@ -278,7 +306,7 @@ export class SittingController {
     const state = this.state();
     const { sheet, at } = state;
     if (sheet === null || at === null || !isFree(state)) return;
-    if (Math.abs(this.#deps.now() - this.#shownAt) < FIRST_MOMENT_MS) return;
+    if (this.#isFirstMoment()) return;
     if (isLocked(state)) {
       this.#held.set({ said: { kind: 'warn', text: w.pressChange } });
       return;
@@ -313,10 +341,15 @@ export class SittingController {
     await this.answer({ found: true, url, decimal, currency });
   }
 
+  /** The person opens or closes the note beside the question. */
+  showNote(noteOpen: boolean): void {
+    this.#held.set({ noteOpen });
+  }
   typeNote(id: string, text: string): void {
     const { notes } = this.state();
     const same = noteValue(text) === (this.#noteOf(id) ?? null);
-    this.#held.set({ notes: same ? without(notes, id) : { ...notes, [id]: text } });
+    const typed = same ? without(notes, id) : { ...notes, [id]: text };
+    this.#held.set({ notes: typed, noteOpen: true });
   }
   #noteOf(id: string): string | null | undefined {
     const units = this.state().sheet?.pairs.flatMap((p) => [p, ...p.listings]);
@@ -332,7 +365,8 @@ export class SittingController {
 
   /**
    * Puts back the answer before the last one of this sitting. One that has opened something is put up
-   * with the warning first, and the next undo carries it out.
+   * with the warning first, and the next undo carries it out, but not one pressed in the first moment
+   * of the warning.
    */
   async undo(): Promise<void> {
     const { sheet, at, undoing } = this.state();
@@ -349,9 +383,14 @@ export class SittingController {
       return;
     }
     const { step, from, to } = last;
-    if (isGuarded(this.state(), step) && !(undoing && sameStep(at, step))) {
-      this.#show(step, { unlocked: true, undoing: true, said: null });
-      return;
+    if (isGuarded(this.state(), step)) {
+      if (!undoing || !sameStep(at, step)) {
+        this.#show(step, { unlocked: true, undoing: true, said: null });
+        // The warning is new also where its question was up already.
+        this.#shownAt = this.#deps.now();
+        return;
+      }
+      if (this.#isFirstMoment()) return;
     }
     await this.#save({
       kind: 'undo',

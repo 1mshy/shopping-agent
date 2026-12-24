@@ -4,12 +4,14 @@
 //
 // Nothing here says that a listing has no price question, or that a price or a first offer is to come.
 import type { MatchRelation, ReviewListing, ReviewPair, ReviewSheet } from '@agentic-dasher/shared';
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { exponentOf } from '../../money.ts';
 import { RELATIONS, VERDICT_KEYS, VERDICTS } from '../../review/keys.ts';
 import {
   isFree,
   isLocked,
+  isNoteOpen,
   mayBeTaken,
   offerIn,
   type SittingController,
@@ -98,9 +100,20 @@ function Note({
   saved,
 }: Of & { question: 'listing_note' | 'pair_note'; id: string; saved: string | null }) {
   const typed = state.notes[id];
+  const open = isNoteOpen(state, id, saved);
+  // Opened, it takes the focus at once: until it has it, what is typed is an answer to the question.
+  const toggle = (e: MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    const field = e.currentTarget.nextElementSibling as HTMLElement | null;
+    flushSync(() => controller.showNote(!open));
+    if (!open) field?.focus();
+  };
   return (
-    <details className="review-note" open={typed !== undefined || saved !== null}>
-      <summary>{question === 'pair_note' ? w.noteOfPair : w.noteOfListing}</summary>
+    <details className="review-note" open={open}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: a summary is a control of its own. */}
+      <summary onClick={toggle}>
+        {question === 'pair_note' ? w.noteOfPair : w.noteOfListing}
+      </summary>
       <textarea
         aria-label={w.noteTitle}
         rows={2}
