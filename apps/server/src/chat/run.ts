@@ -361,7 +361,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
     /** Whether the search is one this conversation started, which `get_listing` need not name. */
     const isOurs = (id: number) => before.includes(id) || run.refs.searchRunIds.includes(id);
-    /** The queries of those that can be named, kept as they are judged: that reads every message. */
+    /** The queries of those that can be named, kept as they are judged. */
     const queries = new Map<number, string>();
     const knownBy = (results: readonly ToolCallRecord[]) =>
       knownIds([...kept, ...results], earlier, {
