@@ -112,8 +112,9 @@ const numberedWords = (text: string, units: boolean) =>
       const key = numbered ? `${lower}\0${folded}` : lower;
       return {
         word,
-        // As it is, and without the loose marks that folding joins to a letter ("mi\u0301lle").
-        forms: [word, plain[i] ?? word],
+        // As it is, and without its loose marks: those that folding joins to a letter ("mi\u0301lle"),
+        // taken out before it, and those it makes of a mark that stands alone ("´mille").
+        forms: [word, unmarked(plain[i] ?? word)],
         numbered,
         bare: numbered && !(/\p{N}/u.test(word) && /\p{L}/u.test(word)),
         key,

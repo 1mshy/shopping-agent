@@ -44,6 +44,9 @@ describe('every fault of a reply', () => {
     ['The ZX100 is {listing:9}.', ['number', 'unknown_id'], []],
     ['{listing:9} has a two year warranty.', ['number_word', 'unknown_id'], ['two']],
     ['It is -{price:1} or $5 {x}.', [...REPLY_FAULTS.slice(0, 3), 'price_touched'], []],
+    ['It is fine}.', ['brace'], []],
+    // A full-width percent sign, which only folding makes one.
+    ['It is a few \uFF05 off.', ['currency_or_percent'], []],
     // An id no tool gave and a letter against it: both are to be mended.
     ['It is {price:9}K.', ['price_touched', 'unknown_id'], []],
     // A placeholder inside a word hides it from a reading part by part.
@@ -221,11 +224,23 @@ describe('what a refused reply is sent back with', () => {
       const offered = sendBackWords(broken({ faults: [fault], asked: [1, 4] }));
       expect(offered).toContain('only as {asked:1}, {asked:4}');
       expect(offered).toContain('say "my search", or what kind of product it was for');
+      // Told of `{asked:ID}` as a way to name one, a model used it where there is none (P2-8d-f1).
       const nothing = sendBackWords(broken({ faults: [fault] }));
-      expect(nothing).not.toMatch(/\{asked:\d/);
-      expect(nothing).toContain('say "my search", or what kind of product it was for');
+      expect(nothing).toContain(
+        'No search here can be named as {asked:ID}: say "my search", or what kind of product it was for, with no number.',
+      );
+      expect(nothing.split('{asked:')).toHaveLength(2);
     }
-    expect(sendBackWords(broken({ faults: ['brace'], asked: [1] }))).not.toMatch(/\{asked:\d/);
+  });
+
+  it('lists the searches for a digit and an unknown id only, and offers no name where there is none', () => {
+    for (const fault of REPLY_FAULTS) {
+      const listed = sendBackWords(broken({ faults: [fault], asked: [1] })).includes('{asked:1}');
+      expect(listed, fault).toBe(fault === 'number' || fault === 'unknown_id');
+    }
+    const brace = (asked: number[]) => sendBackWords(broken({ faults: ['brace'], asked }));
+    expect(brace([1])).toContain('{proposal:ID}, {asked:ID}, {shops:ID}');
+    expect(brace([])).toContain('{proposal:ID}, {shops:ID}');
   });
 
   it('names twenty searches at most, the newest', () => {

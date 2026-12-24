@@ -168,6 +168,9 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 900 k\u0301', 'Acme under 900'],
     ['Acme 900 ye\u20DDn/', 'Acme under 900'],
     ['Acme CA\u0301D 900', 'Acme under 900'],
+    // A mark that folding parts into a space and a loose one, which then stands on the word.
+    ['Acme 900 \u00B4mille', 'Acme under 900'],
+    ['Acme 900 \u203ECAD', 'Acme under 900'],
     // Folding joins the loose mark to a letter here too: "ゼント" for "セント", cents.
     ['Acme 900 セ\u3099ント', 'Acme under 900'],
     // A code that is a name too on the side where it is refused, and in capitals (A4).
@@ -235,6 +238,8 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Brother 3 all-in-one printer', 'brother 3 printer'],
     ['Acme 900 cafe\u0301', 'acme 900'],
     ['Samsung S24 k/', 'samsung s24'],
+    // Folding makes two words of the first: only the one beside the number counts.
+    ['CAD\u203Efoo 900', 'a foo 900'],
     // A model's number is no amount.
     ['Samsung S24 k', 'samsung s24'],
     ['CAD S24', 's24'],

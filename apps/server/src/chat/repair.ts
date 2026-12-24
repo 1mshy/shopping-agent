@@ -16,8 +16,8 @@ export interface Broken extends ReplyFaults {
 const ASKED_SHOWN = 20;
 
 const RULES: Record<ReplyFault, (broken: Broken) => string> = {
-  brace: () =>
-    'It holds a curly brace that is no placeholder. Use only {listing:ID}, {store:ID}, {price:ID}, {headline:ID}, {watch:ID}, {proposal:ID}, {asked:ID}, {shops:ID}, {qualified:ID} and {found:ID}, each with an id you were given.',
+  brace: ({ asked }) =>
+    `It holds a curly brace that is no placeholder. Use only {listing:ID}, {store:ID}, {price:ID}, {headline:ID}, {watch:ID}, {proposal:ID}, ${asked.length === 0 ? '' : '{asked:ID}, '}{shops:ID}, {qualified:ID} and {found:ID}, each with an id you were given.`,
   number: () =>
     "It holds a digit outside a placeholder: often one in a product's name or model, or the number of a search. Take every one out. Name a listing as {listing:ID}, a price as {price:ID}, and give no search a number.",
   currency_or_percent: () =>
