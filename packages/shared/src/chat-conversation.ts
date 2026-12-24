@@ -92,7 +92,7 @@ export interface ChatRead {
   /**
    * As the search that made the read stored it: what this read stated, or, where it stated none, what
    * a read of the page had stated last by then, `unknown` when none had (in a result stored before
-   * P2-C3, the first any had stated). Null when it is not recorded, as for a watch's own read.
+   * P2-C3, the first the listing had adopted). Null when it is not recorded, as for a watch's own read.
    */
   readonly condition: Condition | null;
 }

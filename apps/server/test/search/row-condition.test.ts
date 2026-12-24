@@ -127,7 +127,11 @@ function watched() {
 }
 
 /** One more read of the page, as its newest one but for what is given: written last, dated `ms`. */
-function written(ms: number, statedCondition: Condition | null) {
+function written(
+  ms: number,
+  statedCondition: Condition | null,
+  extra: Partial<typeof schema.priceObservation.$inferInsert> = {},
+) {
   const last = observationsOf(w.db, listing().id).at(-1);
   if (last === undefined) throw new Error('no read to copy');
   const { id: _, ...row } = last;
@@ -136,7 +140,7 @@ function written(ms: number, statedCondition: Condition | null) {
   const observedAt = new Date(ms).toISOString();
   w.db.orm
     .insert(schema.priceObservation)
-    .values({ ...row, observedAt, statedCondition, statedTitleId })
+    .values({ ...row, observedAt, statedCondition, statedTitleId, ...extra })
     .run();
 }
 const column = (condition: Condition) =>
@@ -232,10 +236,38 @@ describe('a row whose read stated none has the condition a read stated last', ()
     expect(await search('unknown')).toMatchObject({ row: 'refurbished' });
   });
 
+  it('a read that found the page out of stock counts as any other', async () => {
+    await search('new');
+    written(w.clock.ms + 1, 'refurbished', { availability: 'out' });
+    expect(await search('unknown')).toMatchObject({ row: 'refurbished' });
+  });
+
+  it('however many silent reads came after it', async () => {
+    await search('new');
+    await search('refurbished');
+    for (let i = 1; i <= 250; i++) written(w.clock.ms + i, 'unknown');
+    expect(await search('unknown')).toMatchObject({ row: 'refurbished' });
+    expect(listing().condition).toBe('new');
+  });
+
   // A known limit (S§5.6): the readers give `unknown` for a page that states "used".
   it('new, then nothing, stays new, also where the page has turned to used', async () => {
     await search('new');
     expect(await search('unknown')).toMatchObject({ row: 'new', headline: ['it', 'new'] });
+  });
+
+  // Known limits (S§5.6), both wrong and both for want of a reader that states "used": the goods are
+  // used now and the read says nothing. A reader that states it must change these two on purpose.
+  it('refurbished, new, then a silent read of used goods: they headline as new', async () => {
+    for (const condition of ['refurbished', 'new'] as const) await search(condition);
+    expect(await search('unknown')).toMatchObject({ row: 'new', headline: ['it', 'new'] });
+    expect(listing().condition).toBe('refurbished');
+  });
+  it('on a followed listing, new, then a silent read of used goods: new, not unstated', async () => {
+    watched();
+    await search('new');
+    expect(await search('unknown')).toMatchObject({ row: 'new', headline: ['it', 'new'] });
+    expect(listing().condition).toBe('unknown');
   });
 
   // A known limit (S§5.6): nothing the reads kept says that the page is new again.
