@@ -8,6 +8,7 @@ import { w } from '../../review/words.ts';
 import { Message } from '../../ui.tsx';
 import { Card, HEADING } from './Card.tsx';
 import { FILE_HEADING, FileBox } from './FileBox.tsx';
+import { showQuestion } from './look.ts';
 import { Product } from './Product.tsx';
 import { Progress } from './parts.tsx';
 
@@ -89,9 +90,13 @@ export function Sitting({
   // button that is gone with what it did, as the one that asks for a change is.
   const closed = [state.doubt !== null, state.conflict !== null, state.unlocked].join();
   const up = sheet && `${at?.question} ${at?.id} ${closed}`;
+  const product = at?.pairId ?? null;
+  const shown = useRef<string | null>(null);
   useEffect(() => {
-    if (up !== null) document.getElementById(HEADING)?.focus();
-  }, [up]);
+    if (up === null) return;
+    showQuestion(document.getElementById(HEADING), product !== null && product !== shown.current);
+    shown.current = product;
+  }, [up, product]);
   const { askUnfinished } = state;
   const asked = useRef(false);
   useEffect(() => {
@@ -104,14 +109,14 @@ export function Sitting({
       {w.back}
     </button>
   );
-  if (state.notFound || sheet === null) {
+  if (sheet === null) {
     return (
       <section className="review">
         {back}
         <h1>{w.title}</h1>
-        <Message kind="error" text={state.notFound ? w.notFound : state.loadError} />
+        <Message kind="error" text={state.loadError} />
         {state.loading && <p className="muted">{w.loading}</p>}
-        {!state.notFound && state.loadError !== null && (
+        {state.loadError !== null && (
           <button type="button" onClick={() => void controller.load()}>
             {w.readAgain}
           </button>

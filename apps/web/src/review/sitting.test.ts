@@ -71,7 +71,11 @@ describe('opening', () => {
     expect(sitting.state().loadError).toBe(w.unread);
     void sitting.load();
     await server.last().refuse(refusal(404, 'not_found'));
-    expect(sitting.state().notFound).toBe(true);
+    expect(sitting.state().loadError).toBe(w.notFound);
+    // Not found once is no proof that it is gone.
+    void sitting.load();
+    await server.last().answer(new Queue([pair('p1')]).sheet());
+    expect(sitting.state()).toMatchObject({ loadError: null, at: { id: 'p1-a' } });
   });
 });
 
@@ -142,6 +146,8 @@ describe('an answer that may or may not be stored', () => {
     'the server says not_saved': () => refusal(500, 'not_saved'),
     'no reply came': lost,
     'someone on the way gave up': () => refusal(504, 'http_504'),
+    'the server says failed, which can be wrong': () => refusal(500, 'failed'),
+    'the server says there is no such thing, which can be wrong': () => refusal(404, 'http_404'),
   };
   for (const [name, failure] of Object.entries(failures)) {
     it(`is looked up before the question is open again: ${name}`, async () => {
@@ -193,6 +199,18 @@ describe('an answer that may or may not be stored', () => {
     s.clock.nowMs += 1_000;
     void s.sitting.answer('exact');
     expect(s.puts()).toHaveLength(2);
+  });
+
+  it('stays closed and at hand when the file is not found either', async () => {
+    const s = await open();
+    void s.sitting.answer('exact');
+    s.queue.store(s.sent());
+    await s.server.last().refuse(refusal(404, 'not_found'));
+    await s.server.last().refuse(refusal(404, 'not_found'));
+    expect(s.state()).toMatchObject({ doubt: { looking: false, failed: w.notFound } });
+    void s.sitting.lookAgain();
+    await s.server.last().answer(s.queue.sheet());
+    expect([s.at(), s.state().said?.text]).toEqual(['relation p1-b', w.savedAfterAll]);
   });
 
   it('is a third answer that is stored: both are shown and the person is asked', async () => {
@@ -259,7 +277,7 @@ describe('an answer that another tab gave meanwhile', () => {
     expect(s.server.last().line).toBe(GET);
     await s.server.last().answer(s.queue.sheet());
     expect([s.at(), s.state().said?.text]).toEqual(['relation a', w.heldBackNow]);
-    expect(s.state()).toMatchObject({ doubt: null, conflict: null, notFound: false });
+    expect(s.state()).toMatchObject({ doubt: null, conflict: null });
   });
 });
 
@@ -316,6 +334,66 @@ describe('changing an answer after what it opened was shown', () => {
     s.sitting.back();
     void s.sitting.answer('yes');
     expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: 'yes', was: 'no' });
+  });
+});
+
+describe('changing an answer after the file may have been taken', () => {
+  const a = listing('a', {
+    relation: 'exact',
+    prices: [price('a1', { answer: 'no' }), price('a2', { answer: 'no' })],
+  });
+  const early = { unfinishedExportAt: '2026-12-23T01:00:00.000Z' };
+  /** Presses another answer at the price, twice: before and after asking to change it. */
+  const atPrice = async (s: Sitting) => {
+    while (s.at() !== 'price a1') s.sitting.back();
+    void s.sitting.answer('yes');
+    expect([s.puts().length, s.state().said?.text]).toEqual([0, w.pressChange]);
+    s.sitting.change();
+    void s.sitting.answer('yes');
+    expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: 'yes', was: 'no' });
+  };
+
+  it('is a step of its own for a price too, once it was taken in this sitting', async () => {
+    const s = await open([pair('p1', { listings: [a, listing('b')] })]);
+    void s.sitting.download(true);
+    await s.server.last().answer({ kind: 'search_review' });
+    await s.server.last().refuse(lost());
+    await atPrice(s);
+  });
+
+  it('is one when the server says that it was taken early', async () => {
+    const s = await open([pair('p1', { listings: [a, listing('b')] })]);
+    void s.sitting.load();
+    await s.server.last().answer(s.queue.sheet(early));
+    await atPrice(s);
+  });
+
+  it('is one when every question is answered: nothing says whether it was taken then', async () => {
+    const done = { bestOffer: { found: false }, headline: { state: 'none' } } as const;
+    await atPrice(await open([pair('p1', { listings: [a], ...done })]));
+  });
+
+  it('is none for the first answer to a question that was open', async () => {
+    const s = await open();
+    void s.sitting.load();
+    await s.server.last().answer(s.queue.sheet(early));
+    void s.sitting.answer('exact');
+    expect(s.puts()).toHaveLength(1);
+  });
+
+  it('is asked of an undo as well', async () => {
+    const s = await open([
+      pair('p1', {
+        listings: [listing('a', { relation: 'exact', prices: [price('a1')] }), listing('b')],
+      }),
+    ]);
+    void s.sitting.load();
+    await s.server.last().answer(s.queue.sheet(early));
+    await give(s, 'yes');
+    await s.sitting.undo();
+    expect([s.at(), s.puts().length, s.state().undoing]).toEqual(['price a1', 1, true]);
+    void s.sitting.undo();
+    expect(s.sent()).toMatchObject({ value: null, was: 'yes' });
   });
 });
 
@@ -532,6 +610,16 @@ describe('the file with the answers', () => {
     expect(s.server.last().line).toBe(GET);
     await s.server.last().answer(s.queue.sheet({ unfinishedExportAt: '2026-12-23T01:00:00.000Z' }));
     expect(s.state().sheet?.unfinishedExportAt).toBe('2026-12-23T01:00:00.000Z');
+  });
+
+  it('may be recorded as taken though it did not come: what the server keeps is shown', async () => {
+    const s = await open();
+    void s.sitting.download(true);
+    await s.server.last().refuse(lost());
+    expect(s.server.last().line).toBe(GET);
+    await s.server.last().answer(s.queue.sheet({ unfinishedExportAt: '2026-12-23T01:00:00.000Z' }));
+    expect(s.state().sheet?.unfinishedExportAt).toBe('2026-12-23T01:00:00.000Z');
+    expect(s.state().fileSaid?.kind).toBe('error');
   });
 
   it('was open in another tab: the warning comes then', async () => {

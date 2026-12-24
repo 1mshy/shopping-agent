@@ -10,11 +10,19 @@ import { RELATIONS, VERDICT_KEYS, VERDICTS } from '../../review/keys.ts';
 import {
   isFree,
   isLocked,
+  mayBeTaken,
   offerIn,
   type SittingController,
   type SittingState,
 } from '../../review/sitting.ts';
-import { contradicts, isFinished, pairOf, type Step, valueAt } from '../../review/steps.ts';
+import {
+  contradicts,
+  isFinished,
+  isSettled,
+  pairOf,
+  type Step,
+  valueAt,
+} from '../../review/steps.ts';
 import { w } from '../../review/words.ts';
 import { formatTime, MoneyText } from '../../ui.tsx';
 import { AnswerText, PageLink, Theirs, Title } from './parts.tsx';
@@ -114,9 +122,9 @@ function Note({
   );
 }
 
-/** What stands between an answer that has opened something and a change of it. */
+/** What stands between an answer that has opened something, or that a copy may hold, and a change. */
 function Settled({ state, controller }: Of) {
-  const { unlocked, undoing, at } = state;
+  const { sheet, unlocked, undoing, at } = state;
   if (at !== null && isLocked(state)) {
     return (
       <p className="actions">
@@ -127,10 +135,11 @@ function Settled({ state, controller }: Of) {
       </p>
     );
   }
-  if (at === null || !unlocked) return null;
+  if (sheet === null || at === null || !unlocked) return null;
   return (
     <div className="msg warn">
-      <p>{w.changeWarn}</p>
+      {isSettled(sheet, at) && <p>{w.changeWarn}</p>}
+      {mayBeTaken(state) && <p>{w.changeTaken}</p>}
       <div className="actions">
         {undoing && (
           <button type="button" onClick={() => void controller.undo()}>
@@ -267,6 +276,7 @@ function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: S
           </p>
         </div>
         <p className="muted">{w.headlineHint}</p>
+        <Settled {...of} />
         <Choices {...of} choices={VERDICT_CHOICES} />
       </>
     );
@@ -298,6 +308,7 @@ function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: S
       </p>
       <PriceAge readAt={offer.observedAt} now={controller.now()} />
       <p className="muted">{w.priceHint}</p>
+      <Settled {...of} />
       <Choices {...of} choices={VERDICT_CHOICES} />
       {note}
     </>

@@ -171,6 +171,8 @@ export const w = {
   change: 'Change this answer',
   changeWarn:
     'More was shown because of this answer, and it may tell what the app decided. Change the answer only to put a mistake right. The file counts how many were changed.',
+  changeTaken:
+    'If you have downloaded the file already, that copy no longer matches after a change: download it again then.',
   leave: 'Leave it as it is',
   pressChange: 'This is answered already. Use “Change this answer” first.',
   /** Before the answer itself. */
@@ -186,7 +188,7 @@ export const w = {
   saved: 'Saved.',
   lookingUp: 'It is not known whether your answer was saved. Looking at what is stored…',
   stillUnknown:
-    'It is not known whether your answer was saved, and what is stored could not be read. The question stays closed until it was.',
+    'It is not known whether your answer was saved, and what is stored could not be read. The question stays closed until it has been read.',
   lookAgain: 'Look at what is stored',
   savedAfterAll: 'Your answer was saved.',
   notSaved: 'Your answer was not saved. Give it again.',
@@ -229,7 +231,7 @@ export const w = {
   downloading: 'Asking for the file…',
   downloaded: 'The file was handed to the browser as review.json.',
   unfinishedWarn:
-    'Questions are still open. The file says what the app decided about every listing, so do not look into it before you have answered them. When it was first taken early is kept with it and shown here.',
+    'Questions are still open. The file says what the app decided about every listing, so do not look into it before you have answered them. That it was taken early is recorded, and shown here.',
   downloadUnfinished: 'Download it unfinished',
   notNow: 'Not now',
   takenEarly: (when: string) => `First downloaded with questions open: ${when}`,
@@ -238,5 +240,6 @@ export const w = {
 
   // Failures
   unread: 'The answer that came was not one this app reads.',
-  notFound: 'There is no such file here. It may have been deleted.',
+  notFound:
+    'This file was not found just now. That does not prove that it is gone: read it again before you do anything else about it.',
 } as const;

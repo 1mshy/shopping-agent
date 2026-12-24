@@ -32,8 +32,17 @@
   font-size: 1.1rem;
 }
 
+.review .card > :first-child {
+  margin-top: 0;
+}
+
 .review-card h2 {
   margin-top: 0.25rem;
+}
+
+/* A little of what is above stays in sight when the window is moved to one of them. */
+.review-card h2,
+.review-desk {
   scroll-margin-top: 0.5rem;
 }
 

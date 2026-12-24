@@ -59,7 +59,6 @@ export interface SittingState {
   readonly sheet: ReviewSheet | null;
   readonly loading: boolean;
   readonly loadError: string | null;
-  readonly notFound: boolean;
   /** The question that is up; null at the end of them. */
   readonly at: Step | null;
   readonly saving: boolean;
@@ -78,6 +77,8 @@ export interface SittingState {
   readonly keys: boolean;
   /** The file is on its way. */
   readonly taking: boolean;
+  /** It came, in this sitting. */
+  readonly taken: boolean;
   /** It was asked for with a question open: the person is warned first. */
   readonly askUnfinished: boolean;
   readonly fileSaid: Said | null;
@@ -87,7 +88,6 @@ const INITIAL: SittingState = {
   sheet: null,
   loading: false,
   loadError: null,
-  notFound: false,
   at: null,
   saving: false,
   doubt: null,
@@ -100,6 +100,7 @@ const INITIAL: SittingState = {
   offerProblem: null,
   keys: true,
   taking: false,
+  taken: false,
   askUnfinished: false,
   fileSaid: null,
 };
@@ -122,9 +123,22 @@ const noteValue = (text: string): string | null => (text.trim() === '' ? null : 
 export const isFree = ({ sheet, saving, doubt, conflict }: SittingState): boolean =>
   sheet !== null && !saving && doubt === null && conflict === null;
 
+/**
+ * Whether the person may hold a copy of the file by now. The server keeps the first one taken early
+ * and none taken later, so a file with every question answered may have been taken as well.
+ */
+export const mayBeTaken = ({ sheet, taken }: SittingState): boolean =>
+  taken || (sheet !== null && (sheet.unfinishedExportAt !== null || isFinished(sheet.progress)));
+
+/** Whether this question's answer is changed only on purpose: it opened something, or a copy has it. */
+const isGuarded = (state: SittingState, step: Step): boolean =>
+  state.sheet !== null &&
+  (isSettled(state.sheet, step) ||
+    (mayBeTaken(state) && (valueAt(state.sheet, step) ?? null) !== null));
+
 /** Whether the question that is up takes no answer until the person asks to change it. */
-export const isLocked = ({ sheet, at, unlocked }: SittingState): boolean =>
-  sheet !== null && at !== null && !unlocked && isSettled(sheet, at);
+export const isLocked = (state: SittingState): boolean =>
+  state.at !== null && !state.unlocked && isGuarded(state, state.at);
 
 /** The best offer of a pair as it stands in the form: as typed, else as saved. */
 export function offerIn({ sheet, offers }: SittingState, pairId: string): OfferDraft {
@@ -135,8 +149,12 @@ export function offerIn({ sheet, offers }: SittingState, pairId: string): OfferD
   );
 }
 
-const errorText = (err: unknown): string =>
-  err instanceof ApiFailure ? describeFailure(err) : w.unread;
+const isMissing = (err: unknown): boolean => err instanceof ApiFailure && err.status === 404;
+/** What went wrong. A file that is not found is not said to be gone: the server can be wrong there. */
+const errorText = (err: unknown): string => {
+  if (!(err instanceof ApiFailure)) return w.unread;
+  return isMissing(err) ? w.notFound : describeFailure(err);
+};
 
 export class SittingController {
   readonly id: string;
@@ -179,8 +197,7 @@ export class SittingController {
       this.#show(first ? nextOpen(sheet, null) : placeIn(sheet, this.state().at));
     } catch (err) {
       if (turn !== this.#turn) return;
-      if (refusedWith(err, 'not_found')) this.#held.set({ loading: false, notFound: true });
-      else this.#held.set({ loading: false, loadError: errorText(err) });
+      this.#held.set({ loading: false, loadError: errorText(err) });
     }
   }
 
@@ -332,7 +349,7 @@ export class SittingController {
       return;
     }
     const { step, from, to } = last;
-    if (isSettled(sheet, step) && !(undoing && sameStep(at, step))) {
+    if (isGuarded(this.state(), step) && !(undoing && sameStep(at, step))) {
       this.#show(step, { unlocked: true, undoing: true, said: null });
       return;
     }
@@ -372,8 +389,9 @@ export class SittingController {
       if (isSaved(stored)) {
         this.#take(stored);
         this.#meet(sent, answerIn(stored.pair, question, id));
-      } else if (fateOf(err) !== 'refused' || refusedWith(err, 'not_found')) {
-        // Not found: the file is gone, or an answer before this question was blanked elsewhere.
+      } else if (fateOf(err) !== 'refused' || isMissing(err)) {
+        // Whatever a failure says of itself, the answer may be stored. Not found: an answer before
+        // this question was blanked elsewhere, or the file is gone or could not be looked up.
         await this.#lookUp(sent);
       } else {
         const text = w.refused(errorText(err));
@@ -430,8 +448,7 @@ export class SittingController {
     try {
       sheet = await this.#read();
     } catch (err) {
-      if (refusedWith(err, 'not_found')) this.#held.set({ doubt: null, notFound: true });
-      else this.#held.set({ doubt: { ...sent, looking: false, failed: errorText(err) } });
+      this.#held.set({ doubt: { ...sent, looking: false, failed: errorText(err) } });
       return;
     }
     this.#held.set({ sheet, loadError: null });
@@ -490,12 +507,14 @@ export class SittingController {
       if (typeof file !== 'object' || file === null) throw new TypeError('no file in it');
       // As the server writes it: JSON read and written again in the same way is the same text.
       this.#deps.saveFile('review.json', `${JSON.stringify(file, null, 2)}\n`);
-      this.#held.set({ taking: false, fileSaid: { kind: 'ok', text: w.downloaded } });
-      if (unfinished) await this.#noteEarly();
+      const fileSaid = { kind: 'ok', text: w.downloaded } as const;
+      this.#held.set({ taking: false, taken: true, fileSaid });
     } catch (err) {
       if (refusedWith(err, 'unfinished')) this.#held.set({ taking: false, askUnfinished: true });
       else this.#held.set({ taking: false, fileSaid: { kind: 'error', text: errorText(err) } });
     }
+    // Also when it did not come: the server writes down that it was asked for before it gives it.
+    if (unfinished) await this.#noteEarly();
   }
 
   /** When the file was first taken early, as the server keeps it. Nothing else of this read is used. */

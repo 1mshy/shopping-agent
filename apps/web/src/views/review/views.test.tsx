@@ -265,6 +265,37 @@ describe('the keys', () => {
   });
 });
 
+describe('an answer given, when the file may have been taken', () => {
+  it('says before a change of a price that the copy will not match', async () => {
+    const a = listing('a', { relation: 'exact', prices: [price('a1', { answer: 'yes' })] });
+    const s = await open([
+      pair('p1', { listings: [a], bestOffer: { found: false }, headline: { state: 'none' } }),
+    ]);
+    while (s.sitting.state().at?.id !== 'a1') s.sitting.back();
+    expect(s.cardText()).toContain(w.settled);
+    s.press(w.change);
+    expect(s.cardText()).toContain(w.changeTaken);
+    // A price opened nothing.
+    expect(s.cardText()).not.toContain(w.changeWarn);
+    s.sitting.back();
+    s.press(w.change);
+    expect(s.cardText()).toContain(w.changeWarn);
+    expect(s.cardText()).toContain(w.changeTaken);
+  });
+});
+
+describe('a file that is not found', () => {
+  it('is not said to be gone, and can be read again', async () => {
+    const { server, deps } = fakeDeps();
+    const sitting = new SittingController(FILE, deps);
+    sitting.open();
+    await server.last().refuse(refusal(404, 'not_found'));
+    const page = text(<Sitting controller={sitting} onBack={() => {}} />);
+    expect(page).toContain(w.notFound);
+    expect(page).toContain(w.readAgain);
+  });
+});
+
 describe('the end', () => {
   const wrong = pair('p1', {
     listings: [],
