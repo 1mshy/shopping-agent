@@ -235,7 +235,7 @@ describe('what a refused reply is sent back with', () => {
   });
 
   it('says which searches can be named, or that none can, and what to write for another', () => {
-    for (const fault of ['number', 'unknown_id'] as const) {
+    for (const fault of ['number', 'number_word', 'unknown_id'] as const) {
       const offered = sendBackWords(broken({ faults: [fault], asked: plain(1, 4) }));
       expect(offered).toContain(
         `only as its placeholder, in a closing too: ${named(1, 'burr grinder')}, ${named(4, 'burr grinder')}; for any other`,
@@ -250,12 +250,12 @@ describe('what a refused reply is sent back with', () => {
     }
   });
 
-  it('lists the searches for a digit and an unknown id only, and offers no name where there is none', () => {
+  it('lists the searches for a number and an unknown id only, and offers no name where there is none', () => {
     for (const fault of REPLY_FAULTS) {
       const listed = sendBackWords(broken({ faults: [fault], asked: plain(1) })).includes(
         '{asked:1}',
       );
-      expect(listed, fault).toBe(fault === 'number' || fault === 'unknown_id');
+      expect(listed, fault).toBe(['number', 'number_word', 'unknown_id'].includes(fault));
     }
     const brace = (asked: number[]) =>
       sendBackWords(broken({ faults: ['brace'], asked: plain(...asked) }));

@@ -19,7 +19,8 @@ const repairOf = (reply: string, asked: readonly Nameable[]) => {
   const text = storable(reply);
   return sendBackWords({ ...replyFaults(text, knownOf(asked)), text, asked });
 };
-const NAMED = /\{asked:(\d+)\} for (<data name="query">"(?:[^"\\]|\\.)*"<\/data>)/g;
+const NAMED =
+  /\{asked:(\d+)\} for ((?:what begins with )?<data name="query">"(?:[^"\\]|\\.)*"<\/data>)/g;
 const listed = (words: string) => [...words.matchAll(NAMED)].map((m) => Number(m[1]));
 const models = ['ZX100', 'QT350', 'BK720', 'MV810', 'DR640', 'HS275', 'LT230', 'PW415', 'GN560'];
 /** Twenty-five searches, the last sixteen for things whose names hold no number. */
@@ -53,6 +54,7 @@ describe('the searches a refused reply can name', () => {
     ['The ZX\uFF11\uFF10\uFF10 is there.', 'Acme ZX100'],
     ['The ZX1\u200B00 is there.', 'Acme ZX100'],
     ['\u5C0F\u7C7314\u5F88\u597D\u3002', '\u5C0F\u7C73 14 \u624B\u673A'],
+    ['The 128 GB one is there.', 'Acme Fold 15 128 GB'],
     ['The model \u0661\u0660\u0660.', '\u0645\u0648\u062F\u064A\u0644 \u0661\u0660\u0660'],
     // Its number is a word, and so the reply's only fault is one.
     ['The Nine Lives feeder is there.', 'Nine Lives feeder'],
@@ -60,6 +62,14 @@ describe('the searches a refused reply can name', () => {
     const asked = [{ id: 1, query }, ...MANY.slice(9).map((s) => ({ ...s, id: s.id + 20 }))];
     const more = Array.from({ length: 9 }, (_, i) => ({ id: 60 + i, query: 'burr grinder' }));
     expect(listed(repairOf(reply, [...asked, ...more]))[0]).toBe(1);
+  });
+
+  it('are asked for by name, and a digit is looked for in a list too', () => {
+    const words = repairOf('1. The first.', MANY.slice(0, 1));
+    expect(words).toContain(
+      'the number of a search, or the number of a list item. Take every one out.',
+    );
+    expect(words).toContain('Where you name exactly what a search was for, write it only as');
   });
 
   it('are not found by the id of a placeholder', () => {
@@ -71,12 +81,37 @@ describe('the searches a refused reply can name', () => {
     expect(listed(repairOf('The ZX100.', twice))).toEqual([1, 8]);
   });
 
-  it('are not listed for a number word alone, unless a name holds it', () => {
-    expect(listed(repairOf('I ran two searches.', MANY))).toEqual([]);
-    expect(repairOf('I ran two searches.', MANY)).not.toContain('for any other search');
+  it('are listed for a number word alone too, with what to say of one that cannot be named', () => {
+    const words = repairOf('I ran two searches.', MANY);
+    expect(listed(words)).toEqual(Array.from({ length: 20 }, (_, i) => i + 6));
+    expect(words).toContain(`; for any other search say ${NO_NAME}.`);
+    const none = repairOf('I ran two searches.', []);
+    expect(none).toContain(`No search here can be named as {asked:ID}: say ${NO_NAME}.`);
   });
 
-  it('are twenty at most also where more of their names stand in it', () => {
+  it('are cut after a whole word, and said to be cut', () => {
+    const steel = `Acme ${'steel '.repeat(12)}`;
+    const of = (query: string) => repairOf('The 7.', [{ id: 1, query }]);
+    const begins = `{asked:1} for what begins with <data name="query">"${steel.trim()}"</data>;`;
+    // Seventy-seven characters, then a model that the eightieth would cut in two.
+    expect(of(`${steel}ZX12345`)).toContain(begins);
+    expect(of(`${steel}\u5C0F12345`)).toContain(begins);
+    // Exactly eighty, and the same with one more word: only the latter is cut.
+    expect(of(`${steel}ZX1`)).toContain(`{asked:1} for <data name="query">"${steel}ZX1"</data>;`);
+    expect(of(`${steel}ZX1 b`)).toContain(
+      `{asked:1} for what begins with <data name="query">"${steel}ZX1"</data>;`,
+    );
+  });
+
+  it('are not listed where not one whole word fits', () => {
+    const long = { id: 1, query: `${'x'.repeat(81)} 7` };
+    expect(listed(repairOf('The 7.', [long, { id: 2, query: 'Acme 7' }]))).toEqual([2]);
+    const words = repairOf('The 7 {', [long]);
+    expect(words).toContain('No search here can be named as {asked:ID}');
+    expect(words).not.toMatch(/xxx|\{headline:ID\}, .*\{asked:ID\}, \{shops:ID\}/);
+  });
+
+  it('are twenty at most also where more of their names stand in it, the newest', () => {
     const phones = Array.from({ length: 30 }, (_, i) => ({
       id: i + 1,
       query: `phone 15 ${'x'.repeat(i + 1)}`,
@@ -92,17 +127,41 @@ describe('what the repair says of a count', () => {
 
   it('is told apart: the number of searches, and any other', () => {
     expect(words).toContain(
-      'Do not say how many searches you made: name them one after another, with no total.',
+      'Do not say how many searches you made: where you did, name them one after another, each as what kind of product it was for, with no number and no total.',
+    );
+    expect(repairOf('I ran two searches.', MANY.slice(0, 1))).toContain(
+      'name them one after another, each as its {asked:ID}, or as what kind of product it was for where it has none, with no number and no total.',
     );
     expect(words).toContain(
       'Say "those" with no number after it, and "other shops" with no number before it.',
     );
   });
 
+  it('is not told to leave out the sentence on its searches that it is told to mend', () => {
+    const left = (besides: string) =>
+      `Leave out the sentence that gives a count of anything ${besides},`;
+    expect(words).toContain(left('but these and your searches'));
+    expect(repairOf('It is 7.', [])).toContain(left('else'));
+  });
+
+  it('can be obeyed: each search has its name in the list, or words that pass', () => {
+    // A review's case: told to name them and given no names, the model writes "Hario V60", and is refused.
+    const searches = ['burr grinder', 'Hario V60 dripper set', 'Acme ZX100'];
+    const typed = ['a gift, and an Acme ZX100'];
+    const all = searches.map((query, i) => ({ id: i + 1, query }));
+    const asked = all.filter((s) => askedOf({ input: s.query }, typed) !== null);
+    const said = repairOf("I've run three searches so far.", asked);
+    expect(listed(said)).toEqual([1, 3]);
+    expect(said).not.toContain('V60');
+    const known = { ...knownOf(all), asked: new Set(listed(said)) };
+    const ofKind = 'I searched for {asked:1}, for a dripper set, and for {asked:3}.';
+    expect(replyFaults(ofKind, known).faults).toEqual([]);
+  });
+
   it('stands only where a number word was found', () => {
     for (const fault of REPLY_FAULTS) {
       const said = sendBackWords({ faults: [fault], numberWords: [], text: '', asked: [] });
-      expect(said.includes('how many searches you made: name'), fault).toBe(
+      expect(said.includes('how many searches you made: where'), fault).toBe(
         fault === 'number_word',
       );
       expect(said.includes('Say "those"'), fault).toBe(fault === 'number_word');
@@ -152,8 +211,21 @@ describe('what the repair may hold, over many generated conversations', () => {
       random(3) === 0 ? pick(HOSTILE) : pick(ATOMS),
     ).join(pick(['', ' ', ' ']));
 
-  it('is its own fixed words and the first eighty characters of queries that may be shown', () => {
-    const seen = { withQuery: 0, cut: 0, refused: 0, escaped: 0, first: 0 };
+  /** The query as it may stand there, whole or its first whole words, written another way than the code's. */
+  const mayRead = (query: string): string | null => {
+    const quoted = (text: string) => quotedData('query', text.toWellFormed());
+    const whole = query.trim();
+    if ([...whole].length <= 80) return quoted(whole);
+    let fits: string | null = null;
+    for (const space of whole.matchAll(/\s+/g)) {
+      const start = whole.slice(0, space.index);
+      if ([...start].length <= 80) fits = `what begins with ${quoted(start)}`;
+    }
+    return fits;
+  };
+
+  it('is its own fixed words and queries that may be shown, whole or their first whole words', () => {
+    const seen = { withQuery: 0, cut: 0, unlisted: 0, refused: 0, escaped: 0, first: 0 };
     for (let i = 0; i < 3_000; i++) {
       const queries = Array.from({ length: 1 + random(pick([4, 4, 26])) }, (_, n) => ({
         id: n + 1,
@@ -166,12 +238,10 @@ describe('what the repair may hold, over many generated conversations', () => {
       const secret = `reply${i}secret`;
       const reply = `${secret} ${pick(queries).query} ${some(4)} 7 two ${secret}`;
       const words = repairOf(reply, asked);
-      const allowed = new Map(
-        asked.map(({ id, query }) => [
-          id,
-          quotedData('query', [...query.trim()].slice(0, 80).join('').toWellFormed()),
-        ]),
-      );
+      const allowed = new Map(asked.map(({ id, query }) => [id, mayRead(query)]));
+      const readable = [...allowed.values()].filter((shown) => shown !== null).length;
+      expect(listed(words).length).toBe(Math.min(20, readable));
+      seen.unlisted += asked.length - readable;
       let rest = words;
       for (const m of words.matchAll(NAMED)) {
         const query = queries[Number(m[1]) - 1]?.query ?? '';
@@ -188,7 +258,7 @@ describe('what the repair may hold, over many generated conversations', () => {
         faults,
         numberWords,
         text: '',
-        asked: asked.length === 0 ? [] : [{ id: 1, query: 'q' }],
+        asked: readable === 0 ? [] : [{ id: 1, query: 'q' }],
       });
       expect(rest.replace(/closing too: [, ]*;/, 'closing too: ;')).toBe(
         none.replace('{asked:1} for <data name="query">"q"</data>', ''),
@@ -208,8 +278,8 @@ describe('in a conversation', () => {
     id = await t.open();
   });
   afterEach(() => t.dispose());
-  const look = (query: string) => {
-    t.script(query, { [urlOf('shop')]: { read: { title: query } } });
+  const look = (query: string, store = 'shop') => {
+    t.script(query, { [urlOf(store)]: { read: { title: query } } });
     return asks([['search_products', { query }]]);
   };
   const last = (messages: readonly Message[] | undefined) => {
@@ -219,12 +289,20 @@ describe('in a conversation', () => {
 
   it('a search of an earlier turn is named with its query, one made elsewhere or with an untyped number is not', async () => {
     const other = await t.open();
-    await t.ask(other, 'an Acme MV810?', look('Acme MV810'), says('Found.'));
+    await t.ask(other, 'an Acme MV810?', look('Acme MV810', 'elsewhere'), says('Found.'));
     await t.ask(id, 'an Acme ZX100?', look('Acme ZX100'), says('Found.'));
     await t.ask(id, 'something like it?', look('Acme QT350'), says('Found.'));
     const see = asks([['get_listing', { listing_id: 1 }]]);
     const said = 'The ZX100, not the QT350 or the MV810.';
-    const view = await t.ask(id, 'which one?', see, says(said), says('The {asked:2}.'));
+    // Typed here too, so only where it was made keeps the first search out.
+    const view = await t.ask(
+      id,
+      'which one, or an Acme MV810?',
+      see,
+      says(said),
+      says('The {asked:2}.'),
+    );
+    expect(t.results(t.requests.length - 1)[0].last_search.search_id).toBe(1);
     const words = last(t.requests.at(-1)?.messages);
     expect(words).toBe(repairOf(said, [{ id: 2, query: 'Acme ZX100' }]));
     expect(words).not.toMatch(/QT350|MV810/);
@@ -235,6 +313,14 @@ describe('in a conversation', () => {
     await t.ask(id, 'an Acme ZX100?', look('Acme ZX100'), says('Found.'));
     await t.ask(id, 'or an Acme QT350?', look('Acme QT350'), says('Found.'));
     await t.ask(id, 'and?', says('The QT350.'), says('That one.'));
+    expect(listed(last(t.requests.at(-1)?.messages))).toEqual([2, 1]);
+  });
+
+  it('what a reply says past the length that is stored puts no search first', async () => {
+    await t.ask(id, 'an Acme QT350?', look('Acme QT350'), says('Found.'));
+    await t.ask(id, 'or an Acme ZX100?', look('Acme ZX100'), says('Found.'));
+    const said = `The ZX100. ${'so '.repeat(6_000)}The QT350.`;
+    await t.ask(id, 'and?', says(said), says('That one.'));
     expect(listed(last(t.requests.at(-1)?.messages))).toEqual([2, 1]);
   });
 
@@ -258,7 +344,7 @@ describe('in a conversation', () => {
       await t.ask(
         id,
         two.join(' or '),
-        ...two.map(look),
+        ...two.map((q) => look(q)),
         says(`{asked:${2 * turn + 1}} and {asked:${2 * turn + 2}}.`),
       );
     }
