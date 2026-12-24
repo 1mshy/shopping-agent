@@ -4,7 +4,7 @@
 // nothing, never a good sign. A count is a stored search's and stands with what it counts. A read's
 // `availability` is left out on purpose: it can be of an older read than the newest one the assistant
 // was shown.
-import type { ChatListingName, ChatPriced, ChatSegment } from '@agentic-dasher/shared';
+import type { ChatJudged, ChatListingName, ChatPriced, ChatSegment } from '@agentic-dasher/shared';
 import type { TimeText } from '../listing-view.ts';
 import { formatMoney } from '../money.ts';
 import { t, type Worded, worded } from '../strings.ts';
@@ -87,8 +87,7 @@ function conditionLine(condition: string | null): string {
 }
 
 /** What the search named made of the listing; a null of its says nothing. */
-function judgedLines({ judged, read }: ChatPriced): FigureLine[] {
-  if (judged === null) return [];
+function judgedLines(judged: ChatJudged, read: ChatPriced['read']): FigureLine[] {
   const { searchId, relation, apart, titleCondition, sameRead } = judged;
   const says = (words: Readonly<Record<string, string>>, code: string, fallback: string) =>
     c.judged(searchId, worded(words, code, fallback).text);
@@ -124,7 +123,10 @@ function figureOf(
       ...(older ? [{ text: c.olderRead, warn: true }] : []),
       ...goneLine(price === null ? c.gone : c.goneWithPrice),
       ...(read === null ? [] : [{ text: conditionLine(read.condition), warn: false }]),
-      ...judgedLines(p),
+      // Then the searches that said otherwise: which one the words speak of is not known.
+      ...[...(p.judged === null ? [] : [p.judged]), ...(p.alsoJudged ?? [])].flatMap((judged) =>
+        judgedLines(judged, read),
+      ),
     ],
   };
 }

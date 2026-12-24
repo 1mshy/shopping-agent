@@ -9,7 +9,7 @@
 // Pure: the rows are read in stored.ts.
 import { type ResultRow, searchInputPath } from '@agentic-dasher/core';
 import { quotedText } from './tools/common.ts';
-import type { Fields } from './unusual.ts';
+import { type Fields, unusual } from './unusual.ts';
 
 /** Searches said of one listing at most. */
 export const VERDICTS_MAX = 4;
@@ -27,12 +27,17 @@ export interface Verdict {
   readonly searchId: number;
   /** The search's own text; null in a row that has none. */
   readonly input: string | null;
+  /** It was cancelled, and ranked what it had by then. */
+  readonly partial?: boolean;
   readonly match: ResultRow['relation'];
   readonly decidedBy: ResultRow['decidedBy'];
   readonly apart: ResultRow['apart'];
   readonly group: ResultRow['group'];
   readonly section: ResultRow['section'];
 }
+
+/** An address in a longer text: it says nothing, and can hold what is nobody's to read. */
+const LINK = /\b(?:https?:\/\/|www\.)\S+/giu;
 
 /** What a search looked for, as quoted data; an address says nothing and is named as what it is. */
 export function lookedFor(input: string | null): string {
@@ -41,7 +46,7 @@ export function lookedFor(input: string | null): string {
   if (path.ok && path.path === 'deterministic' && path.input.kind === 'url') {
     return 'a link the person pasted';
   }
-  const characters = [...input.trim()].slice(0, LOOKED_FOR_MAX);
+  const characters = [...input.replace(LINK, '[a link]').trim()].slice(0, LOOKED_FOR_MAX);
   for (;;) {
     const text = quotedText('query', characters.join('')) ?? '';
     if (Buffer.byteLength(JSON.stringify(text), 'utf8') <= LOOKED_FOR_MAX_BYTES) return text;
@@ -56,6 +61,37 @@ function textOf({ input, searchId }: Verdict): string {
   return path.ok ? path.key : `text:${input}`;
 }
 
+/** Of these, newest first, the newest search for each text. */
+function newestByText<T extends Verdict>(all: readonly T[]): T[] {
+  const texts = new Set<string>();
+  return all.filter((v) => !texts.has(textOf(v)) && texts.add(textOf(v)));
+}
+
+/** What a price is shown with of what a search made of its listing. */
+export interface Made extends Pick<Verdict, 'match' | 'apart'> {
+  readonly titleCondition: ResultRow['titleCondition'] | null;
+}
+const saidBy = ({ match, apart, titleCondition }: Made): string[] => [
+  `match ${match}`,
+  ...(apart === null ? [] : [`apart ${apart}`]),
+  ...(titleCondition ? [`title ${titleCondition}`] : []),
+];
+
+/**
+ * Of these, newest first, the searches that say what `own`, and those before them here, do not: a match,
+ * a reason it was set apart, a class of its title. So all that the newest search for each text said of
+ * the listing is said by `own` or by one of them, each thing by the newest that said it; that a search
+ * gave no reason or no class is nothing said. Not four at most: there are so few things to say.
+ */
+export function otherwise<T extends Verdict & Made>(all: readonly T[], own: Made | null): T[] {
+  const said = new Set(own === null ? [] : saidBy(own));
+  return newestByText(all).filter((v) => {
+    const more = saidBy(v).filter((one) => !said.has(one));
+    for (const one of more) said.add(one);
+    return more.length > 0;
+  });
+}
+
 /**
  * Of these, newest first, the newest search for each text, `VERDICTS_MAX` at most. Where they are more,
  * the newest that found it exact is always among them, so that no number of searches for other products
@@ -66,8 +102,7 @@ export function newestOfEach(all: readonly Verdict[]): {
   readonly kept: readonly Verdict[];
   readonly leftOut: number;
 } {
-  const texts = new Set<string>();
-  const each = all.filter((v) => !texts.has(textOf(v)) && texts.add(textOf(v)));
+  const each = newestByText(all);
   const kinds = new Set<string>();
   const first = each.filter((v) => !kinds.has(v.match) && kinds.add(v.match));
   const exact = first.filter((v) => v.match === 'exact');
@@ -86,12 +121,17 @@ export const A_MATCH_IS =
 export const shownVerdict = (v: Verdict) => ({
   by_search: v.searchId,
   looked_for: lookedFor(v.input),
+  ...(v.partial ? { partial: true } : {}),
   match: v.match,
   match_decided_by: v.decidedBy,
   ...(v.apart === null ? {} : { set_apart_because: v.apart }),
   ...(v.group === 'used' ? { group: v.group } : {}),
   ...(v.section === null || v.section === 'ranked' ? {} : { section: v.section }),
 });
+
+/** Whether one of these says more than that it was found exact, and in its ordinary place. */
+export const isOdd = (s: Fields): boolean =>
+  Object.keys(unusual(s)).length > 0 || 'group' in s || 'section' in s;
 
 /**
  * These with one less each time: the oldest whose match another has too, else the oldest. The newest
