@@ -126,7 +126,8 @@ describe('the keys', () => {
 
   it('act by the sign they give: a French digit with Shift, and Shift alone moves nothing', async () => {
     const s = await open();
-    await type(['ArrowRight', 'ArrowLeft', 'Tab', 'Shift'], { shiftKey: true });
+    // One arrow alone: the other one would take the move back.
+    await type(['Tab', 'Shift', 'ArrowRight'], { shiftKey: true });
     await type('&é"\'(-è');
     await type('1zo', { ctrlKey: true, altKey: true });
     await type('1zo', { metaKey: true });
