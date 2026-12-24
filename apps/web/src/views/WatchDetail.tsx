@@ -46,6 +46,12 @@ interface Fields {
   readonly restock: boolean;
 }
 
+/**
+ * The edits whose `data` is just what they put in. A keyboard that composes a word gives the whole
+ * word again at each key, so its `data` does not say that the rest was replaced.
+ */
+const PUTS_IN: ReadonlySet<string> = new Set(['insertText', 'insertFromPaste']);
+
 const sameTarget = (a: TargetField, b: TargetField) =>
   a.text === b.text && a.currency === b.currency;
 
@@ -63,16 +69,19 @@ export function Rules({
   watch,
   listings,
   marketCurrency,
+  onSave,
   onSaved,
   onStale,
 }: {
   watch: WatchView;
   listings: readonly WatchListingView[];
   marketCurrency: string | null;
+  /** Save was pressed: what the page said of the one before no longer holds. */
+  onSave: () => void;
   /** The watch as the server saved it. */
   onSaved: (watch: WatchView) => void;
-  /** The server refused what this page still offered: reads the watch again, and says if it could. */
-  onStale: () => Promise<boolean>;
+  /** The server refused what this page still offered: reads the watch again. */
+  onStale: () => Promise<void>;
 }) {
   const target = watch.rules.targetPrice;
   const saved: Fields = {
@@ -92,6 +101,8 @@ export function Rules({
   const [changed, setChanged] = useState<Partial<Fields>>({});
   const { drop, target: inField, restock } = { ...saved, ...changed };
   const [busy, setBusy] = useState(false);
+  /** How often Save was pressed: a refusal that is the same again is announced again. */
+  const [saves, setSaves] = useState(0);
   // During a save, what will be saved is not known yet: a field put back to its old value is kept
   // as typed until the answer comes.
   const change = (field: Partial<Fields>) =>
@@ -111,13 +122,20 @@ export function Rules({
   const exponent = currency === null ? null : exponentOf(currency);
 
   /**
-   * An amount keeps the currency it was begun under, also when the watch takes another one while it
-   * is typed. A new one begins where the field was empty or held the saved target as it stands.
+   * An amount keeps its currency however it is edited, a saved one too, and also when the watch
+   * takes another one meanwhile. A new one begins once nothing of it is left: the field was empty,
+   * or this edit put in all that stands there now. The saved digits brought back by an undo are no
+   * new amount: they are the saved target.
    */
-  function typeTarget(text: string) {
+  function typeTarget(text: string, edit: InputEvent) {
     if (text.trim() === '') return change({ target: { text, currency: null } });
-    if (text === saved.target.text) return change({ target: saved.target });
-    const begun = targetChanged ? inField.currency : null;
+    if (
+      (edit.inputType === 'historyUndo' || edit.inputType === 'historyRedo') &&
+      text === saved.target.text
+    ) {
+      return change({ target: saved.target });
+    }
+    const begun = PUTS_IN.has(edit.inputType) && edit.data === text ? null : inField.currency;
     change({ target: { text, currency: begun ?? newCurrency } });
   }
 
@@ -158,9 +176,18 @@ export function Rules({
           ? t.targetInvalid(currency, exponent)
           : null,
   };
+  // What the server said of a refused save stands, whatever is in the fields by then, until the
+  // form's own "Nothing was saved" says it better: then for good.
+  const unsaved = stopped === 'target' && clash !== null ? wrong.target : null;
+  useEffect(() => {
+    if (unsaved !== null && error !== null) setError(null);
+  }, [unsaved, error]);
+  const failure = unsaved ?? error ?? (stopped === null ? null : wrong[stopped]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    onSave();
+    setSaves((n) => n + 1);
     setError(null);
     const at = wrong.drop !== null ? 'drop' : wrong.target !== null ? 'target' : null;
     setStopped(at);
@@ -179,10 +206,10 @@ export function Rules({
       setChanged((now) => differing(now, saved));
       // A 409 is about the watch as it is now, which this page does not show yet.
       const refused = err instanceof ApiFailure && err.status === 409 ? err.code : null;
-      const read = refused !== null && (await onStale());
-      // Once read, the form itself says what is wrong with a target in another currency.
-      if (read && refused === 'currency_mismatch') setStopped('target');
-      else setError(describeFailure(err));
+      if (refused !== null) await onStale();
+      if (refused === 'currency_mismatch') setStopped('target');
+      const said = describeFailure(err);
+      setError(refused === 'currency_mismatch' ? t.nothingSaved(said) : said);
     } finally {
       setBusy(false);
     }
@@ -205,10 +232,11 @@ export function Rules({
         value={inField.text}
         disabled={newCurrency === null || exponentOf(newCurrency) === null}
         aria-describedby="target-note"
-        onChange={(e) => typeTarget(e.target.value)}
+        // Not onChange: React does not call that when the same digits are typed over themselves.
+        onInput={(e) => typeTarget(e.currentTarget.value, e.nativeEvent as InputEvent)}
       />
       <div id="target-note">
-        <Message kind="warn" text={note} />
+        <Message kind={clash === null ? 'muted' : 'warn'} text={note} />
       </div>
       {alreadyMet !== null && <p className="muted">{alreadyMet}</p>}
       <label className="inline">
@@ -219,7 +247,7 @@ export function Rules({
         />
         {t.restockLabel}
       </label>
-      <Message kind="error" text={stopped === null ? error : wrong[stopped]} />
+      <Message kind="error" text={failure} nth={saves} />
       <div className="actions">
         <button type="submit" className="primary" disabled={busy || watch.status === 'archived'}>
           {busy ? t.saving : t.save}
@@ -551,18 +579,14 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
   /** Counts the reads of the page: an answer that a later read overtook is not shown. */
   const newest = useRef(0);
 
-  /** Reads the page again; whether what it read is shown now. */
-  const load = useCallback(async (): Promise<boolean> => {
+  const load = useCallback(async () => {
     newest.current += 1;
     const mine = newest.current;
     try {
       const read = await request<WatchDetail>('GET', `/watches/${id}`);
-      if (mine !== newest.current) return false;
-      setDetail(read);
-      return true;
+      if (mine === newest.current) setDetail(read);
     } catch (err) {
       if (mine === newest.current) setError(describeFailure(err));
-      return false;
     }
   }, [id]);
 
@@ -695,6 +719,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         watch={watch}
         listings={listings}
         marketCurrency={marketCurrency}
+        onSave={() => setNotice((now) => (now === t.rulesSaved ? null : now))}
         onSaved={(saved) => {
           setNotice(t.rulesSaved);
           setDetail((now) => (now === null ? now : { ...now, watch: saved }));
