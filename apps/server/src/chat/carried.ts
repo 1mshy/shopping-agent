@@ -10,7 +10,8 @@
 // What can change without the chat (a watch's status and what it holds, a listing's stock) is never
 // given as what is so now: its field is named as of then, `status_then`, and each record says that such
 // a field may have changed since. It is not left out: a model that could not see it took back what it
-// had truly said of it (live, P2-8d).
+// had truly said of it (live, P2-8d). A condition is said of now only while it is the one a read of the
+// listing stated last, and else as of then too.
 //
 // Nothing is carried of a call that was refused or failed, nor of a run whose payloads are gone: they
 // are trimmed 14 days after it (runs/trim.ts). What does not fit is cut in carried-fit.ts.
@@ -30,10 +31,11 @@ import {
 import { withMore } from './carried-more.ts';
 import { knownIds } from './reply.ts';
 import type { StoredMessage } from './store.ts';
+import { storedReads } from './stored.ts';
 import { shownWatch } from './tools/common.ts';
 import { noteBytes, type Untold } from './untold.ts';
 import { type Fields, unusual } from './unusual.ts';
-import { fewer } from './verdicts.ts';
+import { fewer, isOdd } from './verdicts.ts';
 
 /**
  * Whether a watch held this figure then, and never which: a price with no amount is none. Its currency
@@ -109,7 +111,7 @@ const whereTrue = (from: Fields, names: readonly string[]): Fields =>
 
 /** What a search made of a listing, as `get_listing` says it since P2-8d-f5. */
 const VERDICT = [
-  ...['by_search', 'looked_for', 'match', 'match_decided_by', 'set_apart_because'],
+  ...['by_search', 'looked_for', 'partial', 'match', 'match_decided_by', 'set_apart_because'],
   ...['group', 'section'],
 ];
 
@@ -131,7 +133,8 @@ function madeByNewest(found: Fields | null, condition: unknown, searches: readon
 
 /**
  * Further offers of a search for its stub: each listing that a reply named, with its match, and the
- * next that ranks, exact, at another shop than the first offer's and not at one to be careful with.
+ * next that ranks, exact, at another shop than the first offer's and not at one to be careful with; none
+ * where the search has no first offer, since what no offer qualified for is not said of the next.
  * With its first offer alone in view a model that was asked for another shop said there was none, or
  * named the one it had been told to leave out (live, P2-8d-f2).
  */
@@ -139,6 +142,7 @@ function furtherOffers(rows: readonly Fields[], top: Fields | null, named: Reado
   const others = rows.filter((r) => r.listing_id !== top?.listing_id);
   const next = others.find(
     (r) =>
+      top?.listing_id != null &&
       !named.has(r.listing_id) &&
       r.match === 'exact' &&
       r.section === 'ranked' &&
@@ -243,9 +247,7 @@ export const SHORT: Readonly<
       ...other,
     };
     const out = Number(result.searches_left_out) || 0;
-    const odd = searches.some(
-      (s) => Object.keys(unusual(s)).length > 0 || 'group' in s || 'section' in s,
-    );
+    const odd = searches.some(isOdd);
     return {
       rows,
       with: (kept) => ({
@@ -323,6 +325,51 @@ const answersOf = (messages: readonly StoredMessage[]) =>
   messages.flatMap((m) =>
     m.author === 'assistant' && m.runId !== null ? [{ id: m.id, runId: m.runId }] : [],
   );
+
+/** The listings that stand in this value. */
+function listingsIn(value: unknown): number[] {
+  if (Array.isArray(value)) return value.flatMap(listingsIn);
+  if (!isFields(value)) return [];
+  const id = value.listing_id;
+  return [...(typeof id === 'number' ? [id] : []), ...Object.values(value).flatMap(listingsIn)];
+}
+
+/**
+ * This value, with a condition that is no longer the one a read of its listing stated last (`last`)
+ * named as of then: beside a look or a list that gives the newer one, the older read as said of now.
+ * One that is not there (null) states nothing.
+ */
+function conditionsThen<T>(value: T, last: ReadonlyMap<unknown, unknown>, of?: unknown): T {
+  if (Array.isArray(value)) return value.map((v) => conditionsThen(v, last, of)) as T;
+  if (!isFields(value)) return value;
+  const id = value.listing_id ?? of;
+  return Object.fromEntries(
+    Object.entries(value).map(([name, v]) =>
+      name === 'condition' && v !== null && last.has(id) && last.get(id) !== v
+        ? ['condition_then', v]
+        : [name, conditionsThen(v, last, id)],
+    ),
+  ) as T;
+}
+
+/** The same of all that can go along of a result, without a next offer whose page is `gone` by now. */
+function asOfNow(
+  short: Short,
+  last: ReadonlyMap<unknown, unknown>,
+  gone: ReadonlySet<unknown>,
+): Short {
+  const of = <T>(value: T) => conditionsThen(value, last);
+  const { rows, with: build, stub, searches, offers } = short;
+  return {
+    rows,
+    with: (kept) => of(build(kept)),
+    stub: of(stub),
+    ...(searches && { searches: (sent) => of(searches(sent)) }),
+    ...(offers && {
+      offers: of({ ...offers, next: offers.next.filter((o) => !gone.has(o.listing_id)) }),
+    }),
+  };
+}
 
 /** The results among these messages. */
 export const resultsOf = (messages: readonly Message[]) =>
@@ -402,15 +449,22 @@ export function carriedBy(
   const steps = stepsOf(db, answers);
   const texts = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
   const named = knownIds([], texts, { asked: () => false, counted: () => false }).listing;
+  const given = steps.flatMap(({ name, payload, index, runId }) => {
+    if (name === null || !isFields(payload) || payload.isError !== false) return [];
+    const result = parsed(payload.content);
+    return result ? [{ runId, name, index, arguments: payload.arguments, result }] : [];
+  });
+  const stored = storedReads(db);
+  const ids = [...new Set(given.flatMap((g) => listingsIn(g.result)))];
+  const last = new Map([...stored.lastStated(ids)].map(([id, s]) => [id, s.condition]));
+  const gone = new Set([...stored.listings(ids)].flatMap(([id, l]) => (l.gone ? [id] : [])));
   const made = answers.map(({ runId }) =>
-    steps.flatMap(({ name, payload, index, runId: of }): Made[] => {
-      if (of !== runId || name === null || !isFields(payload) || payload.isError !== false)
-        return [];
+    given.flatMap(({ name, index, result, ...step }): Made[] => {
+      if (step.runId !== runId) return [];
       const id = `${runId}_${index}`;
-      const call = again(`kept_${id}`, name, payload.arguments);
-      const result = parsed(payload.content);
-      const short = result && SHORT[name]?.(result, handles, named);
-      return call && short ? [{ id, call, short }] : [];
+      const call = again(`kept_${id}`, name, step.arguments);
+      const short = SHORT[name]?.(result, handles, named);
+      return call && short ? [{ id, call, short: asOfNow(short, last, gone) }] : [];
     }),
   );
   // The less goes along, the more is untold: a list that is bounded, so there is an end to it.
