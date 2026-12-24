@@ -216,7 +216,8 @@ export const SearchReviewProduct = z.strictObject({
 
 /**
  * What the app's review queue counted while the file was labelled in it, shown beside the gates and
- * used by none. Null in a file no queue has labelled, and for a count its queue does not make.
+ * used by none. Null in a file no queue has labelled, and for a count its queue does not make. No
+ * queue fills them yet, and what is best counted after an export is not settled.
  */
 const Count = z.int().nonnegative().nullable().default(null);
 const LabellingCounts = z.strictObject({

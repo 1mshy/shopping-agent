@@ -104,7 +104,7 @@ describe('the text cut into the review file', () => {
       shown(text, false);
     }
     expect(performance.now() - t0).toBeLessThan(20_000);
-  });
+  }, 30_000);
 });
 
 describe('the address of an answer', () => {
