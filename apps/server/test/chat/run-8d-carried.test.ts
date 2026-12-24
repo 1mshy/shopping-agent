@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CARRIED_MAX_BYTES,
+  CARRIED_MORE_BYTES,
   CARRIED_RESULT_MAX_BYTES,
   CARRIED_ROWS,
 } from '../../src/chat/carried-fit.ts';
@@ -179,12 +180,16 @@ describe('a later turn is given the calls of the earlier ones', () => {
         result: {
           ...{ listing_id: listing, store: own.store, title: own.title },
           ...{ condition: own.condition_when_read, trust: own.trust, page_gone_then: false },
+          // What that search read; what each search made of it stands by that search's own words.
           last_search: {
-            ...{ search_id: 1, group: 'exact', condition: 'new', title_condition: null },
-            ...{ availability_then: 'in', trust: found.trust, match: 'exact' },
-            ...{ match_decided_by: 'rules', section: 'ranked' },
-            ...{ set_apart_because: null },
+            ...{ search_id: 1, title_condition: null, availability_then: 'in', trust: found.trust },
           },
+          searches: [
+            {
+              ...{ search_id: 1, looked_for: '<data name="query">"Widget Pro"</data>' },
+              ...{ match: 'exact', match_decided_by: 'rules' },
+            },
+          ],
           watches: [{ watch_id: watch, role: 'tracked', availability_then: 'in' }],
           ...{ watches_left_out: 0, what_this_is: NOTE },
         },
@@ -211,6 +216,10 @@ describe('a later turn is given the calls of the earlier ones', () => {
           ...{ left_out: 0, what_this_is: NOTE },
         },
       },
+    ]);
+    expect([own.condition_when_read, own.searches]).toEqual([
+      'new',
+      carried(2)[0]?.result.searches,
     ]);
     expect([held.status, first.availability, own.watches[0].availability_when_read]).toEqual([
       ...['active', 'in', 'in'],
@@ -691,10 +700,11 @@ describe('what is left out: the oldest calls first, a call never without its res
     expect(sent.length).toBe(none.length + 6);
   });
 
-  it('at 16 KiB of carried calls and results, counted as they are sent, and no word with them', () => {
+  it('at 20 KiB of carried calls and results, counted as they are sent, and no word with them', () => {
     const messages = [...talk(6), user(13)];
     const size = JSON.stringify(calls(2, 0)).length;
-    const quarter = CARRIED_MAX_BYTES / 4 - size;
+    // The sixteen of the records and stubs, and the four that are spent after them.
+    const quarter = (CARRIED_MAX_BYTES + CARRIED_MORE_BYTES) / 4 - size;
     const of = (bytes: number) =>
       new Map(
         messages.flatMap((m) =>
@@ -719,7 +729,7 @@ describe('what is left out: the oldest calls first, a call never without its res
     const messages = [...talk(3), user(7)];
     const all = new Map([
       [2, calls(2)],
-      [4, calls(4, CARRIED_MAX_BYTES)],
+      [4, calls(4, CARRIED_MAX_BYTES + CARRIED_MORE_BYTES)],
       [6, calls(6)],
     ]);
     const sent = transcriptOf(messages, HEAD, all);

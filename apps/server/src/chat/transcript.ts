@@ -2,7 +2,7 @@
 // person's as typed and the assistant's with their placeholders unfilled, so a later turn holds the
 // ids but no old price; and before each answer the read tools' calls it rests on, short (carried.ts).
 import type { Message, UserMessage } from '@agentic-dasher/llm';
-import { CARRIED_MAX_BYTES, type Carried } from './carried-fit.ts';
+import { CARRIED_MAX_BYTES, CARRIED_MORE_BYTES, type Carried } from './carried-fit.ts';
 import type { StoredMessage } from './store.ts';
 
 export const TRANSCRIPT_MESSAGES = 20;
@@ -11,7 +11,7 @@ export const TRANSCRIPT_MAX_BYTES = 12 * 1024;
 const bytesOf = (text: string) => Buffer.byteLength(text, 'utf8');
 
 /**
- * The calls that go along, of these messages: never more than 16 KiB, which `carriedBy` has cut them
+ * The calls that go along, of these messages: never more than 20 KiB, which `carriedBy` has cut them
  * to already. Were they more, the oldest would go first, an answer's all together, and never a word
  * of the answer or of the person's for them: it then stands as one whose run's payloads were trimmed.
  */
@@ -22,7 +22,7 @@ function fitting(messages: readonly StoredMessage[], carried: Carried): Carried 
     const calls = carried.get(id);
     if (calls === undefined) continue;
     bytes += bytesOf(JSON.stringify(calls));
-    if (bytes > CARRIED_MAX_BYTES) break;
+    if (bytes > CARRIED_MAX_BYTES + CARRIED_MORE_BYTES) break;
     fit.set(id, calls);
   }
   return fit;

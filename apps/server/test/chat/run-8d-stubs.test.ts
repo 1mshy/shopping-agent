@@ -3,7 +3,12 @@
 import { toolCall } from '@agentic-dasher/llm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SHORT } from '../../src/chat/carried.ts';
-import { CARRIED_MAX_BYTES, fitCarried, type Made } from '../../src/chat/carried-fit.ts';
+import {
+  CARRIED_MAX_BYTES,
+  CARRIED_MORE_BYTES,
+  fitCarried,
+  type Made,
+} from '../../src/chat/carried-fit.ts';
 import { quotedText } from '../../src/chat/tools/common.ts';
 import { urlOf } from './harness.ts';
 import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
@@ -11,6 +16,8 @@ import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 const search = (query: string): Call => ['search_products', { query }];
 const look = (listing: number): Call => ['get_listing', { listing_id: listing }];
 const STUB = 'less than this tool gave you';
+/** What a request carries at most: the records and stubs, and what is given after them (carried-more.ts). */
+const MOST_BYTES = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES;
 const shops = Array.from({ length: 8 }, (_, i) => `shop-${i}`);
 
 let t: Talk;
@@ -79,7 +86,7 @@ describe('no call goes missing where its stub fits', () => {
     );
     const { records, bytes } = await next();
     expect(records).toHaveLength(1 + s + g);
-    expect(bytes).toBeLessThanOrEqual(CARRIED_MAX_BYTES);
+    expect(bytes).toBeLessThanOrEqual(MOST_BYTES);
     // The newest answer has records of its own, not stubs alone.
     expect(records.slice(1).some((r) => !('cut_to_fit' in r))).toBe(true);
     expect(records.slice(0, 1 + s).every(saysShop)).toBe(true);
@@ -87,7 +94,8 @@ describe('no call goes missing where its stub fits', () => {
 
   it.each([
     [1, 9],
-    [3, 20],
+    // Twenty of them fit in 16 KiB; the seven before come back in the room that is spent after it.
+    [3, 27],
   ])(
     'nine answers of %i searches: the newest %i calls, each first offer with its shop',
     async (each, here) => {
@@ -96,7 +104,7 @@ describe('no call goes missing where its stub fits', () => {
       expect(records.map((r) => r.search_id)).toEqual(
         Array.from({ length: here }, (_, i) => 9 * each - here + i + 1),
       );
-      expect(bytes).toBeLessThanOrEqual(CARRIED_MAX_BYTES);
+      expect(bytes).toBeLessThanOrEqual(MOST_BYTES);
       expect(records.every(saysShop)).toBe(true);
       // The newest answer's are no stubs, and what is a stub is older than what is not.
       const stubs = records.map((r) => 'cut_to_fit' in r);
@@ -143,7 +151,9 @@ describe('what a stub says', () => {
       search_id: 1,
       // No judge is there in these tests, and it is said here as in the whole record.
       identity_checked_by_rules_only: true,
-      headline: { listing_id: 1, store: expect.stringContaining('shop-') },
+      headline: { listing_id: 1, store: expect.stringContaining('"shop-0-aaa.') },
+      // The next offer, at another shop: with one alone a model said there was no other (live, P2-8d-f2).
+      other_offers: [{ listing_id: 2, store: expect.stringContaining('"shop-1-aaa.') }],
       // The words of its query are typed by nobody here, and hold no number.
       asked_for: '{asked:1}',
     });
@@ -188,6 +198,13 @@ describe('what a stub says', () => {
       listing_id: 1,
       store,
       condition: 'refurbished',
+      // The search placed it among the used ones, which a look at it says too.
+      searches: [
+        {
+          ...{ search_id: 1, looked_for: '<data name="query">"Acme Zed"</data>' },
+          ...{ match: 'exact', group: 'used' },
+        },
+      ],
     });
     expect(records[0]?.headline ?? {}).toMatchObject(
       records[0]?.headline?.listing_id ? { condition: 'refurbished' } : { listing_id: null },
@@ -348,11 +365,21 @@ describe('what is cut is told, to the model and to the log', () => {
   });
 
   it('a warning where a call did not go at all, and no call in it twice', async () => {
+    // Seven more than fit in 16 KiB, which the room after it brings back: nothing to warn of.
     await nine(3);
     t.logs.length = 0;
     await next();
-    expect(t.logs).toMatchObject([{ level: 'warn', sent: 20, unpaid: [] }]);
-    expect(t.logs[0]?.dropped).toHaveLength(7);
+    expect(t.logs).toMatchObject([{ level: 'info', sent: 27, dropped: [], unpaid: [] }]);
+    // With queries this long that room does not hold them all either.
+    id = await t.open();
+    const long = 'of steel '.repeat(20).trim();
+    for (const k of 'abcdefghi') await answer(THREE.map((name) => `${name} ${k} ${long}`));
+    t.logs.length = 0;
+    const { records: some } = await next();
+    expect(t.logs).toMatchObject([{ level: 'warn', sent: some.length, unpaid: [] }]);
+    expect(t.logs[0]?.dropped).toHaveLength(27 - some.length);
+    expect(some.length).toBeLessThan(27);
+    expect(some[0]).toHaveProperty('older_calls');
     // The same with less money: what was made short for its size and then not paid is unpaid only.
     const nanos = 700_000_000;
     const dear = { inputNanosPerMTok: nanos, outputNanosPerMTok: 5 * nanos };
