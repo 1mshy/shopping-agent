@@ -32,6 +32,7 @@ import { t, worded } from '../strings.ts';
 import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } from '../ui.tsx';
 import { HistoryPanel } from './History.tsx';
 import { LookupLine } from './Watches.tsx';
+import { noAlertHere, watchAlertsText } from './watch-alerts.ts';
 
 const REFETCH_AFTER_MS = 4000;
 
@@ -421,16 +422,17 @@ function VariantLine({
 }
 
 function ListingCard({
-  watchId,
+  watch,
   listing,
   onChanged,
   archived,
 }: {
-  watchId: number;
+  watch: WatchView;
   listing: WatchListingView;
   onChanged: () => void;
   archived: boolean;
 }) {
+  const watchId = watch.id;
   const [showHistory, setShowHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -465,6 +467,7 @@ function ListingCard({
   const observed = showsCondition(listing);
   const otherCurrency = otherCurrencyText(listing, formatTime);
   const goneRun = goneRunText(listing, formatTime);
+  const noAlert = noAlertHere(listing, watch.alerts);
   return (
     <article className={listing.role === 'excluded' ? 'card past' : 'card'}>
       <h3 ref={headingRef} tabIndex={-1}>
@@ -496,6 +499,7 @@ function ListingCard({
       {goneRun !== null && <p className="msg warn">{goneRun}</p>}
       {listing.blocked && <p className="muted">{t.blockedLine}</p>}
       {held !== null && <p className="msg warn">{held}</p>}
+      {noAlert !== null && <p className="msg warn">{noAlert}</p>}
       <TrustPointsList reasons={listing.trustReasons ?? []} />
       <VariantLine watchId={watchId} listing={listing} onChanged={onChanged} archived={archived} />
       <p>
@@ -660,6 +664,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
 
   const { watch, listings } = detail;
   const archived = watch.status === 'archived';
+  const alerts = watchAlertsText(watch, listings);
   return (
     <section>
       <button type="button" onClick={onBack}>
@@ -672,6 +677,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         </span>
         <LookupLine watch={watch} />
       </div>
+      <Message kind={alerts?.kind ?? 'muted'} text={alerts?.text ?? null} />
       <ReferenceLine watch={watch} />
       <p className="muted">
         {t.counts(watch.counts.tracked, watch.counts.candidate, watch.counts.excluded)}
@@ -732,7 +738,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
       {sortListings(listings).map((l) => (
         <ListingCard
           key={l.listingId}
-          watchId={watch.id}
+          watch={watch}
           listing={l}
           onChanged={load}
           archived={archived}

@@ -364,7 +364,9 @@ describe('the rules form', () => {
       for (const part of ['60.0', '65.0']) {
         await page.edit('target', part);
         expect([label(page), page.field('target')]).toEqual(['Target price (CAD)', part]);
-        expect(page.text()).toContain('This amount is in CAD, but this watch’s prices are in USD.');
+        expect(page.text()).toContain(
+          'This amount is in CAD, but this watch compares only prices in USD.',
+        );
       }
       await page.submit();
       expect(page.text()).toContain('Nothing was saved');
@@ -406,9 +408,9 @@ describe('the rules form', () => {
 
   describe('of an amount typed before the watch took its currency (P2-V1-f2)', () => {
     type Page = Awaited<ReturnType<typeof open>>;
-    const TYPED = 'This amount is in CAD, but this watch’s prices are in USD.';
+    const TYPED = 'This amount is in CAD, but this watch compares only prices in USD.';
     const NOTHING = 'Nothing was saved: the target in the field is in CAD';
-    const IN_USD = 'This watch’s prices are in USD, so a target typed here is in USD.';
+    const IN_USD = 'This watch compares only prices in USD, so a target typed here is in USD.';
     const NEVER = 'it is never compared.';
     const label = (page: Page) => page.all('label').find((e) => e.props.htmlFor === 'target')?.text;
     /** What stands in the live region the field is described by. */
@@ -513,7 +515,7 @@ describe('the rules form', () => {
         await page.press('Check now');
         await page.after(4_000);
         expect(stands(page)).toEqual([`Target price (${was})`, digits]);
-        const inIts = `This watch’s prices are in ${is}, so a target typed here is in ${is}.`;
+        const inIts = `This watch compares only prices in ${is}, so a target typed here is in ${is}.`;
         if (how !== 'typed over') {
           await page.edit('target', how === 'emptied' ? '' : '  ');
           expect([label(page), note(page)]).toEqual([`Target price (${is})`, inIts]);
@@ -713,7 +715,7 @@ describe('the rules form', () => {
       expect(region()).toMatchObject({ role: 'status', 'aria-live': 'polite' });
       await readInUsdWhile(page, async () => {});
       expect(note(page)).toContain('The saved target is in CAD');
-      expect(note(page)).toContain('prices are in USD');
+      expect(note(page)).toContain('compares only prices in USD');
       await page.type('target', '5');
       expect(note(page)).toBe(IN_USD);
       expect(region()).toMatchObject({ role: 'status', 'aria-live': 'polite' });
@@ -980,6 +982,53 @@ describe('the rules form', () => {
     await page.type('target', '1.99');
     expect(page.text()).not.toContain(TARGET);
     expect(asked.some((a) => a.method === 'PATCH')).toBe(false);
+  });
+});
+
+describe('what the page says of a watch no alert can come from (P2-V1-f4)', () => {
+  const NONE = /no alert can come from this watch/i;
+  /** The live region that says it: always on the page, so that a change is announced. */
+  const region = (page: Awaited<ReturnType<typeof open>>) => {
+    const before = page.all('div').findIndex((e) => e.props.className === 'chips');
+    return page.all('div')[before + 1];
+  };
+  it('says it, and no longer once a price is read in the watch’s currency', async () => {
+    watch = {
+      ...watch,
+      currency: 'USD',
+      alerts: { can: false, reason: 'other_currency', watch: 'USD', read: 'CAD' },
+    };
+    const page = await open();
+    expect(region(page)?.text).toMatch(NONE);
+    expect(region(page)?.props).toMatchObject({ role: 'status', 'aria-live': 'polite' });
+    watch = { ...watch, alerts: { can: true } };
+    await page.press('Check now');
+    expect(page.text()).not.toMatch(NONE);
+    expect(region(page)?.text).toBe('');
+    expect(region(page)?.props).toMatchObject({ role: 'status', 'aria-live': 'polite' });
+  });
+  it('says it as soon as a Save leaves no rule that can alert, and not after the next', async () => {
+    const page = await open();
+    expect(page.text()).not.toMatch(NONE);
+    watch = {
+      ...watch,
+      alerts: { can: false, reason: 'target_currency', target: 'CAD', watch: 'USD' },
+    };
+    const letGo = slowly('GET');
+    await page.type('drop', '');
+    await page.submit();
+    expect(region(page)?.text).toMatch(NONE);
+    letGo();
+    await page.after(0);
+    watch = { ...watch, alerts: { can: true } };
+    await page.type('drop', '5');
+    await page.submit();
+    expect(page.text()).not.toMatch(NONE);
+  });
+  it('says nothing of a watch that can', async () => {
+    const page = await open();
+    expect(region(page)?.text).toBe('');
+    expect(page.text()).not.toMatch(/no alert/i);
   });
 });
 
