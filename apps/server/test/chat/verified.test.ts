@@ -343,7 +343,7 @@ const ADVERSARIAL: Readonly<Record<string, readonly string[]>> = {
       'from four shops',
     ],
     ...['It came from four shops nearby.', 'It came from the four shops.', 'It has four offers.'],
-    ...['It came from four stores.', 'Four of the shops, yes.'],
+    ...['It came from four stores.', 'Four of the shops, yes.', 'It is the best of four shops.'],
   ],
   'the right number, as a part of another or written another way': [
     ...[
@@ -405,6 +405,8 @@ const ADVERSARIAL: Readonly<Record<string, readonly string[]>> = {
     '{asked:1} and {asked:2} gave {listing:1}. Those two are new.',
     '{asked:1} gave {listing:1} and {listing:2}. Those two are new.',
     'Those two are new: {listing:1} and {listing:2}.',
+    '{listing:1} and {listing:2}. Those two shops are new.',
+    '{listing:1} and {listing:2}. I like those two best.',
     '{listing:1} and {listing:2}.\nThose two are new.',
     '{listing:1} and {listing:2}.\n\nThe first two came back.',
     ...['three', 'four', 'five', 'ten', 'twelve', 'twenty'].flatMap((n) => [

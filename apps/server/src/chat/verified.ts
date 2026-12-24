@@ -21,8 +21,8 @@
 //                      Not "the first two", which can be a quantity ("The first two are free").
 //
 // A right name or count can still stand in a wrong sentence, as a placeholder of the model's can: "It costs
-// ZX100 francs" becomes "It costs {asked:12} francs", and the view shows a search's name there. The lists of
-// amounts and units below keep some of these out. No figure depends on them.
+// ZX100 Swiss francs" becomes "It costs {asked:12} Swiss francs", and the view shows a search's name there.
+// The lists of amounts and units below keep some of these out ("ZX100 francs"). No figure depends on them.
 import { type ChatReferenceKind, MINOR_UNIT_CURRENCIES } from '@agentic-dasher/shared';
 import {
   bearsNumber,

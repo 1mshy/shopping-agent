@@ -4,8 +4,8 @@
 // - The person's message is stored before anything else happens (S§2.9), and every run ends by
 //   storing one assistant message: the model's reply once it passes the check (reply.ts), with
 //   placeholders for typed names and less the count words that code has verified (verified.ts), else a
-//   fixed sentence (sentences.ts). A reply that does not pass is written once more, told by which rules (repair.ts).
-//   The caller is answered at once and waits for none of it.
+//   fixed sentence (sentences.ts). A reply that does not pass is written once more, told by which
+//   rules (repair.ts). The caller is answered at once and waits for none of it.
 // - One run at a time per profile, held in this process. No client cancels one by leaving.
 // - Scope comes from code: the profile, its market, the person's own messages, the clock, the
 //   run's signal and its counts. What the run started and proposed is noted as the search service
