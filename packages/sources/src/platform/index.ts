@@ -14,7 +14,12 @@ export {
   magentoRequestUrl,
   parseMagentoProductUrl,
 } from './magento.ts';
-export { parseShopifyProductUrl, type ShopifyProductUrl, shopifyReader } from './shopify.ts';
+export {
+  answersForProduct,
+  parseShopifyProductUrl,
+  type ShopifyProductUrl,
+  shopifyReader,
+} from './shopify.ts';
 export { parseWooProductUrl, WOO_STORE_API, type WooProductUrl, wooReader } from './woo.ts';
 
 /**

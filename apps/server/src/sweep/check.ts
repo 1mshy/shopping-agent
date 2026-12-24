@@ -69,6 +69,7 @@ import {
   type VariantsSeen,
 } from '@agentic-dasher/shared';
 import {
+  answersForProduct,
   createSteeringMemory,
   type EndpointReader,
   type ListingReadResult,
@@ -559,7 +560,12 @@ async function runCheck(
         const answered =
           result.outcome.kind === 'ok' &&
           result.response !== null &&
-          productEndpointOf(claim.listing.urlCanonical, result.response.finalUrl);
+          productEndpointOf(claim.listing.urlCanonical, result.response.finalUrl) &&
+          // Its body is the product's own data: not an HTML page, `{}` or another product.
+          answersForProduct(result.response, claim.listing.urlCanonical, [
+            claim.listing.externalId,
+            selectorOf(claim.listing)?.variantId,
+          ]);
         if (answered) productEndpoint = 'ok';
         else if (
           // A 404 counts only at the endpoint asked: one after a redirect (another market's)
@@ -609,6 +615,7 @@ async function runCheck(
       locale: null,
     },
     variant: selectorOf(listing),
+    ...(listing.externalId === null ? {} : { knownVariantId: listing.externalId }),
     // Currency belongs to the listing (S§2.2): a read is steered to the currency it adopted.
     listingCurrency: listingCurrency.success ? listingCurrency.data : 'unknown',
     // A listing with no currency yet gives up currency steering after repeated failed checks.

@@ -65,7 +65,7 @@
 // option-named parameter) or a competing variant's price does not read: `variant_not_found`, as
 // before. The read names the variant priced and every variant by its id, so the caller can pin it.
 import { marketResultUrl, minorUnitExponent } from '@agentic-dasher/core';
-import { CookieJars } from '@agentic-dasher/fetch';
+import { CookieJars, type PageResponse } from '@agentic-dasher/fetch';
 import type { FetchOutcome, MinorUnitCurrency, RawCandidate } from '@agentic-dasher/shared';
 import type {
   CurrencySteering,
@@ -187,6 +187,47 @@ export function parseShopifyProductUrl(raw: string): ShopifyProductUrl | null {
     // Several different ?variant= values select nothing: the joined text matches no id.
     urlVariant: variants.length === 0 ? null : variants.join(','),
   };
+}
+
+/**
+ * What a product endpoint's body is, for a listing: `own` its product's data; `other` another
+ * product's (it states a handle that is not the listing's, and holds no variant the listing is
+ * known by, so a renamed product is still its own); `none` no product at all (an HTML page, `{}`).
+ * Shopify always states the handle; a body that states none is not called another product's.
+ */
+export function shopifyProductFor(
+  body: JsonValue | undefined,
+  listing: { readonly handle: string; readonly variantIds: readonly (string | null | undefined)[] },
+): 'own' | 'other' | 'none' {
+  const root = asObject(body);
+  // The `.json` view holds the product under `product`; the `.js` is the product.
+  const product = asObject(getField(root, 'product')) ?? root;
+  const variants = (asArray(getField(product, 'variants')) ?? [])
+    .map(asObject)
+    .filter((v): v is JsonObject => v !== null);
+  if (variants.length === 0) return 'none';
+  const handle = cleanText(asString(getField(product, 'handle')), 255);
+  if (handle === null || sameText(handle, listing.handle)) return 'own';
+  const known = new Set(listing.variantIds.map((id) => id?.trim() || null));
+  const holds = variants.some((v) => {
+    const id = idText(getField(v, 'id'));
+    return id !== null && known.has(id);
+  });
+  return holds ? 'own' : 'other';
+}
+
+/** Whether a product endpoint's response is the listing's own product (`shopifyProductFor`). */
+export function answersForProduct(
+  response: PageResponse,
+  listingUrl: string,
+  knownVariantIds: readonly (string | null | undefined)[],
+): boolean {
+  const listing = parseShopifyProductUrl(listingUrl);
+  if (listing === null) return false;
+  const json = readJson(response);
+  if (!json.ok) return false;
+  const variantIds = [...knownVariantIds, listing.urlVariant];
+  return shopifyProductFor(json.value, { handle: listing.handle, variantIds }) === 'own';
 }
 
 interface Endpoints {
@@ -724,6 +765,13 @@ async function readFrom(
       `shopify: the .js answered from ${marketLabel(answer.response.finalUrl)}, not the market asked (${marketLabel(urls.product)})`,
       variantCandidates(variants),
     );
+  }
+
+  // Another product's data is nothing of this listing's, whatever address it came from: as with an
+  // HTML page, the endpoint has nothing here and the page is asked.
+  const variantIds = [request.variant?.variantId, parsed.urlVariant, request.knownVariantId];
+  if (shopifyProductFor(json.value, { handle: parsed.handle, variantIds }) === 'other') {
+    return notApplicable();
   }
 
   const names = optionNames(product);
