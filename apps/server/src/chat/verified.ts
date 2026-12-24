@@ -1,6 +1,6 @@
 // What a writing may say in its own words that the check (reply.ts) would refuse (S§5.7 "Chat run"): a
 // model number the person typed, and a small count that code has counted itself. A live run lost 32 of
-// 356 replies to these two, though each had a placeholder or was right (P2-8d-f2).
+// 356 replies over such names and counts, most of them as typed or right (P2-8d-f2).
 //
 // Nothing is relaxed in the check. Code verifies a token against stored rows, and asks the check about
 // the text with letters in that token's place (`checked`), each as long as it was. The person reads the
