@@ -305,9 +305,50 @@ describe('which answers a price was read from', () => {
     ]) {
       expect(await readOf({ ...row, ...other }, asked)).toEqual({
         ...{ listingId: 1, observationId: 1, url: LINKS.page, reproduced: false },
-        ...{ from: [], variant: null, ids: [], figures: [] },
+        ...{ from: [], variant: null, identifiers: null, figures: [] },
+        ...{ currency: other.currency ?? 'CAD', place: null },
       });
     }
+  });
+
+  it('names the ids of what was priced, and the place where another figure gives another price', async () => {
+    const two = (body: string, offers: unknown) => ({
+      [LINKS.page]: html(
+        `<html lang="en-CA"><body>${body}<p>${'A drive for desks and bags. '.repeat(40)}</p><script type="application/ld+json">${JSON.stringify(
+          { '@type': 'Product', name: 'Drive', brand: 'Acme', sku: 'DRV-2T', offers },
+        )}</script></body></html>`,
+      ),
+    });
+    const offer = (price: string, over: object = {}) => ({
+      ...{ '@type': 'Offer', price, priceCurrency: 'CAD' },
+      ...{ availability: 'https://schema.org/InStock', ...over },
+    });
+    /** The text of the answer from the place the price was read from. */
+    const from = async (routes: Readonly<Record<string, Reply>>) => {
+      const row = await stored(routes, LINKS.page, T0 + 500);
+      const { answers, reads } = await keepPages(
+        ...([SEARCH, [row], await kept(routes, [LINKS.page])] as const),
+      );
+      const { place = null, identifiers } = reads[0] ?? {};
+      const text = place === null ? null : answers[place.answer]?.text?.slice(place.from - 9);
+      return { place, text, identifiers };
+    };
+    // Tiles of the brand at the same price stand before the product data.
+    const tile = '<p data-price="49.99">Acme cable $49.99</p>'.repeat(4);
+    const tiled = await from(two(tile, offer('49.99')));
+    expect(tiled.text).toMatch(/^"price":"49\.99","priceCurrency"/);
+    expect(tiled.identifiers).toEqual({
+      ...{ brand: 'Acme', sku: 'DRV-2T', gtin: null, mpn: null, externalId: null },
+    });
+    // The cheapest of seven, the last of them, with nothing to name it by but its name.
+    const names = [77, 66, 55, 44, 33, 22, 11].map((n) =>
+      offer(`${n}.00`, { itemOffered: { '@type': 'Product', name: `Drive ${n}`, color: `C${n}` } }),
+    );
+    expect((await from(two('<h1>Drive</h1>', names))).text).toMatch(/^"price":"11\.00"/);
+    // Stated twice, and refused when the two do not agree: neither place alone can be shown to be it.
+    const both = [offer('20.00', { sku: 'S' }), offer('20.00', { sku: 'S' })];
+    const said = await from(two('<h1>Drive</h1>', both));
+    if (said.place !== null) expect(said.text).toMatch(/^"price":"20\.00"/);
   });
 
   it('is the last answer that had come when the price was stored', async () => {

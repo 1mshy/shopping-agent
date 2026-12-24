@@ -253,6 +253,29 @@ describe('the review queue', () => {
     ]);
   });
 
+  it('asks the price of every listing that has one, so that asking says nothing of the engine', () => {
+    // As P2-9b's review found: listings in the file for their relation alone are all exact.
+    const { file, sample } = runOf(
+      (_, l) => l < 3,
+      { identity: 9, price: 4 },
+      (p, l) => p !== 1 || l !== 1,
+    );
+    const alone = sample.identity.chosen.filter(
+      (l) => !sample.price.chosen.some((o) => o.listing === l),
+    );
+    expect(alone.length).toBeGreaterThan(2);
+    const { id } = value(open().import('l1', file)).entry;
+    for (const l of file.products.flatMap((p) => p.listings)) {
+      value(open().save(id, saveOf(`relation ${l.id}`, 'exact', null)));
+    }
+    const asked = value(open().sheet(id)).pairs.flatMap((p) =>
+      p.listings.map((l) => [l.store, l.prices?.length]),
+    );
+    // The one page without a price is all that is told.
+    expect(asked.filter(([, prices]) => prices === 0)).toEqual([['s1.example', 0]]);
+    expect(asked.filter(([, prices]) => prices === 1)).toHaveLength(asked.length - 1);
+  });
+
   it('shows the same sheet of two runs that differ in which listings are exact', () => {
     const first = (l: number) => l < 1;
     const later = (l: number) => l > 1;

@@ -83,7 +83,15 @@ describe('a recorded search', () => {
     expect(pages.answers).toHaveLength(3);
     const shopify = pages.reads.find((r) => r.url === LINKS.shopify);
     expect(shopify).toMatchObject({ variant: '2TB / No' });
-    expect(shopify?.ids).toContain('44000000000002');
+    expect(shopify?.identifiers?.externalId).toBe('44000000000002');
+    // Each at its own place: with another figure there the readers price otherwise.
+    const at = pages.reads.map(({ place, url }) => {
+      const text = place === null ? '' : pages.answers[place.answer]?.text;
+      return [url, text?.slice(place?.from, place?.to)];
+    });
+    expect(Object.fromEntries(at)).toEqual({
+      ...{ [LINKS.shopify]: '15999', [LINKS.page]: '149.50', [LINKS.moved]: '151.25' },
+    });
     const text = JSON.stringify(pages);
     expect(text).not.toContain(CATALOG_MARK);
     expect(text).not.toContain(SESSION);

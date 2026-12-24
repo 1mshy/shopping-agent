@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { buildObservationRecord } from '@agentic-dasher/core';
+import { buildObservationRecord, moneyToDecimal } from '@agentic-dasher/core';
 import {
   CookieJars,
   classifyResponse,
@@ -35,7 +35,8 @@ import {
 } from '@agentic-dasher/sources';
 import { z } from 'zod';
 import { GoldId } from '../../gold/lib/formats.ts';
-import { excerptsOf } from './excerpt.ts';
+import { excerptsOf, sightings } from './excerpt.ts';
+import { publicUrl } from './private.ts';
 import type { PriceRead, ReadOf } from './review.ts';
 import { holdsKey, KeyLeak } from './secret.ts';
 
@@ -69,10 +70,32 @@ const Read = z.strictObject({
   from: z.array(z.int().nonnegative()),
   /** How the store names the variant priced; null when it has one only or does not say. */
   variant: z.string().nullable(),
-  /** The store's own ids of what was priced: they lead to its place in the text. */
-  ids: z.array(z.string()),
+  /** What the store calls what was priced, by the name of each id; null when not reproduced. */
+  identifiers: z
+    .strictObject({
+      brand: z.string().nullable(),
+      gtin: z.string().nullable(),
+      mpn: z.string().nullable(),
+      sku: z.string().nullable(),
+      /** The platform's own id of the variant. */
+      externalId: z.string().nullable(),
+    })
+    .nullable(),
+  /** Of the stored price; null when the store stated none. */
+  currency: z.string().nullable(),
   /** Each figure the reader saw, as text. */
   figures: z.array(z.string()),
+  /**
+   * Where the price stands in the text of an answer: with another figure at this place the readers
+   * priced otherwise. Null when no place could be shown to be it.
+   */
+  place: z
+    .strictObject({
+      answer: z.int().nonnegative(),
+      from: z.int().nonnegative(),
+      to: z.int().nonnegative(),
+    })
+    .nullable(),
 });
 
 export const KeptPages = z.strictObject({
@@ -246,34 +269,105 @@ function gives(read: ListingRead, row: Observed): boolean {
   return isDeepStrictEqual(facts(record.value), facts(row));
 }
 
+/** An answer's text with another figure put into it. */
+interface Changed {
+  readonly answer: number;
+  readonly text: string;
+}
+interface Again {
+  readonly read: ListingRead;
+  readonly used: readonly number[];
+  /** The same read over the same answers but for one text; null when that gives none. */
+  readonly change: (changed: Changed) => Promise<ListingRead | null>;
+}
+
 /** Runs the readers again for one observation over what had arrived when it was stored. */
 async function readAgain(
   row: Observed,
   market: Market,
   asked: readonly Asked[],
-): Promise<{ readonly read: ListingRead; readonly used: readonly Asked[] } | null> {
+): Promise<Again | null> {
   const at = Date.parse(row.observedAt);
-  // A search starts with an empty database, so all it knows of a store is the market prefix in the
-  // link itself: no store hint changes a read. Only that the store's currency switch was held is not
-  // recorded, so both are tried; only a match counts.
-  for (const steering of [undefined, HELD]) {
-    const used: Asked[] = [];
-    const network = replayed(
-      (url) => asked.findLast((r) => r.hops[0]?.url === url && Math.floor(r.at) <= at),
-      used,
-    );
+  // One answer is read many times over: it is decoded once.
+  const decoded = new Map<string, Awaited<ReturnType<typeof page>>>();
+  const run = async (steering: SteeringMemory | undefined, changed: Changed | null) => {
+    const used: number[] = [];
     const context: ReaderContext = {
       now: () => at,
-      get: ({ url, rung }) => page({ url, rung }, network, at),
+      get: async ({ url, rung }) => {
+        const i = asked.findLastIndex((r) => r.hops[0]?.url === url && Math.floor(r.at) <= at);
+        const request = asked[i];
+        if (request !== undefined && !used.includes(i)) used.push(i);
+        const name = `${rung} ${url}`;
+        const was =
+          decoded.get(name) ??
+          (await page(
+            { url, rung },
+            replayed(() => request),
+            at,
+          ));
+        decoded.set(name, was);
+        if (changed?.answer !== i || was.response === null) return was;
+        return { ...was, response: { ...was.response, text: changed.text } };
+      },
       ...(steering === undefined ? {} : { steering }),
     };
     try {
       const request = { url: row.url, market, store: null, variant: null };
       const result = await readListing(request, PLATFORM_READERS, context);
-      if (result.kind === 'read' && gives(result.read, row)) return { read: result.read, used };
+      return result.kind === 'read' ? { read: result.read, used } : null;
     } catch {
       // A reader that throws here gave no observation there either.
+      return null;
     }
+  };
+  // A search starts with an empty database, so all it knows of a store is the market prefix in the
+  // link itself: no store hint changes a read. Only that the store's currency switch was held is not
+  // recorded, so both are tried; only a match counts.
+  for (const steering of [undefined, HELD]) {
+    const again = await run(steering, null);
+    if (again !== null && gives(again.read, row)) {
+      const change = async (changed: Changed) => (await run(steering, changed))?.read ?? null;
+      return { ...again, change };
+    }
+  }
+  return null;
+}
+
+/** Places tried for one price: each is a whole read. */
+const MAX_TRIED = 8;
+
+/**
+ * Where a price was read from. The likeliest places of its figure are tried in turn: the readers
+ * read again with a digit put before it, and the first place where they then price another amount,
+ * or another variant, is it. Where they read nothing at all, it is no proof: a page that states its
+ * price twice is refused when the two differ, whichever of them was changed.
+ */
+async function placeOf(
+  row: Observed,
+  { read, used, change }: Again,
+  answers: KeptPages['answers'],
+): Promise<KeptPages['reads'][number]['place']> {
+  if (row.effective === null) return null;
+  const { currency } = read;
+  if (currency === 'unknown') return null;
+  const decimal = moneyToDecimal({ amountMinor: row.effective, currency });
+  if (!decimal.ok) return null;
+  const priced = ({ sticker, identifiers, variant, variants }: ListingRead) => [
+    ...[sticker, identifiers, variant, variants?.chosen ?? null],
+  ];
+  const places = used
+    .flatMap((answer) => {
+      const text = answers[answer]?.text ?? null;
+      if (text === null) return [];
+      return sightings(text, decimal.value, read.identifiers).map((s) => ({ ...s, answer, text }));
+    })
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, MAX_TRIED);
+  for (const { answer, text, from, to } of places) {
+    const other = await change({ answer, text: `${text.slice(0, from)}1${text.slice(from)}` });
+    if (other === null || other.method !== read.method) continue;
+    if (!isDeepStrictEqual(priced(other), priced(read))) return { answer, from, to };
   }
   return null;
 }
@@ -320,25 +414,26 @@ export async function keepPages(
   rows: readonly Observed[],
   asked: readonly Asked[],
 ): Promise<KeptPages> {
+  const answers: KeptPages['answers'] = [];
+  for (const request of asked) answers.push(await answerOf(request));
   const reads: KeptPages['reads'] = [];
   for (const row of rows) {
     const again = await readAgain(row, search.market, asked);
     const { listingId, observationId, url } = row;
     const options = Object.entries(again?.read.variant ?? {}).map(([k, v]) => `${k}: ${v}`);
-    const ids = again === null ? [] : Object.values(again.read.identifiers);
     reads.push({
       listingId,
       observationId,
       url,
       reproduced: again !== null,
-      from: again?.used.map((r) => asked.indexOf(r)) ?? [],
+      from: again === null ? [] : [...again.used],
       variant: again?.read.variants?.chosen?.label ?? (options.join(', ') || null),
-      ids: ids.filter((id): id is string => id !== null),
+      identifiers: again === null ? null : { ...again.read.identifiers },
+      currency: row.currency === 'unknown' ? null : row.currency,
       figures: again?.read.candidates.map((c) => c.value) ?? [],
+      place: again === null ? null : await placeOf(row, again, answers),
     });
   }
-  const answers: KeptPages['answers'] = [];
-  for (const request of asked) answers.push(await answerOf(request));
   const { runId, key } = search;
   return KeptPages.parse({
     formatVersion: PAGES_VERSION,
@@ -387,41 +482,47 @@ export function priceReads(dir: string): ReadOf {
     const read = pages.reads.find((r) => r.observationId === row.observationId);
     if (read === undefined) return { kept: false, why: 'no answers were kept for this price' };
     const host = (url: string) => URL.parse(url)?.host.replace(/^www\./, '');
+    // A platform's endpoint is the listing's own address with an ending.
+    const path = (url: string) => URL.parse(url)?.pathname.replace(/\/$|\.js(?:on)?$/, '');
     const by = row.observedAt === null ? Number.POSITIVE_INFINITY : Date.parse(row.observedAt);
-    const places = read.reproduced
-      ? read.from
-      : [...pages.answers.keys()].filter((i) => {
-          const answer = pages.answers[i];
-          return host(answer?.url ?? '') === host(read.url) && Date.parse(answer?.at ?? '') <= by;
-        });
-    const answers = places.flatMap((place) => {
-      const answer = pages.answers[place];
-      return answer === undefined ? [] : [{ place, answer }];
-    });
-    const { ids, figures, reproduced, variant } = read;
+    const all = pages.answers.map((answer, place) => ({ place, answer }));
+    const shops = all.filter(
+      ({ answer }) => host(answer.url) === host(read.url) && Date.parse(answer.at) <= by,
+    );
+    const own = shops.filter(({ answer }) => path(answer.url) === path(read.url));
+    const answers = read.reproduced
+      ? read.from.flatMap((i) => all[i] ?? [])
+      : [...own, ...shops.filter((one) => !own.includes(one))];
+    const { reproduced, variant, currency, place } = read;
+    // Of a price that was not read again, the listing's address may still say which variant it is.
+    const asked = URL.parse(read.url)?.searchParams.get('variant') ?? null;
+    const ids = read.identifiers ?? { gtin: null, mpn: null, sku: null, externalId: asked };
+    const found = excerptsOf(
+      answers.map(({ answer }) => answer),
+      {
+        ...{ decimal, currency, ids },
+        place:
+          place === null
+            ? null
+            : { ...place, answer: answers.findIndex((one) => one.place === place.answer) },
+      },
+    );
     return {
       kept: true,
       file: pagesFile(key),
       reproduced,
       variant,
+      priceFrom: found.priceFrom,
       answers: answers.map(({ place, answer }) => ({
         place,
-        url: answer.finalUrl,
+        url: publicUrl(answer.finalUrl, read.url),
         status: answer.status,
         contentType: answer.contentType,
         at: answer.at,
         cartCurrency: answer.cartCurrency,
       })),
-      ...copy(
-        excerptsOf(
-          answers.map(({ answer }) => answer),
-          { decimal, ids, figures },
-        ),
-      ),
+      excerpts: [...found.excerpts],
+      inVisibleText: found.inVisibleText,
     };
   };
 }
-const copy = ({ excerpts, inVisibleText }: ReturnType<typeof excerptsOf>) => ({
-  excerpts: [...excerpts],
-  inVisibleText,
-});

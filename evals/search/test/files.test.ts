@@ -370,7 +370,8 @@ describe('what the stores answered, in the review file', () => {
     });
     const read = {
       ...{ listingId: 1, observationId: 1, url: `https://${HOST}/p/1`, reproduced: true },
-      ...{ from: [1], variant: '2TB', ids: [], figures: [price] },
+      ...{ from: [1], variant: '2TB', identifiers: null, currency: 'CAD', figures: [price] },
+      place: null,
     };
     const pages = KeptPages.parse({
       ...{ formatVersion: 1, kind: 'search_pages', runId: 'r1', key: `a1-mini.ca#${n}` },
@@ -487,6 +488,7 @@ describe('what the stores answered, in the review file', () => {
       const [p] = file.products;
       delete p.headline.read;
       delete p.listings[0].offers[0].read;
+      delete p.listings[0].offers[0].inPriceSample;
       if (labels) {
         p.listings[0].offers[0].label.priceCorrect = 'yes';
         file.review = { ...file.review, reviewerId: 'l1', reviewedAt: at(0) };
@@ -504,6 +506,23 @@ describe('what the stores answered, in the review file', () => {
       kept: false,
       why: 'the review file was made before answers were kept',
     });
+    // One that is not whole is refused as it was in version 5, and nobody's labels are written over.
+    const [p] = labelled.products;
+    for (const broken of [
+      { ...labelled, products: [{ ...p, headline: undefined }] },
+      { ...labelled, products: [{ ...p, listings: [{ ...p.listings[0], offers: undefined }] }] },
+      { ...labelled, products: [{ ...p, listings: [{ ...p.listings[0], offers: [null] }] }] },
+      { ...labelled, products: [{ ...p, headline: { ...p.headline, read: { kept: false } } }] },
+      { ...labelled, products: undefined },
+    ]) {
+      write('review.json', broken);
+      const was = text('review.json');
+      const after = writeReport(dir);
+      expect(after.refused).toBe(true);
+      expect(after.text).toContain('the review file is not valid');
+      expect(text('review.json')).toBe(was);
+      rmSync(path('review-current.json'));
+    }
     // One without labels is made again, with what was kept.
     keep(1, '149.50');
     write('review.json', blank);

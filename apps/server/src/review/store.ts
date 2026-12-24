@@ -202,6 +202,14 @@ export class ReviewStore {
     if (here.reviewerId !== reviewerId) {
       return refuse('conflict', `This file is here already, for the reviewer ${here.reviewerId}.`);
     }
+    // The fingerprint is of the run and its samples, so in another version it is the same sample.
+    const { formatVersion } = here.file.shape;
+    if (formatVersion !== file.shape.formatVersion) {
+      return refuse(
+        'conflict',
+        `This sample is here already, as a file of format version ${formatVersion}. That file and its answers were kept.`,
+      );
+    }
     if (!isDeepStrictEqual(unlabelled(file), unlabelled(here.file))) {
       return refuse('conflict', 'This file is here already, with other listings or prices in it.');
     }

@@ -85,6 +85,7 @@ type FilePair = z.infer<typeof FilePair>;
 type FileListing = z.infer<typeof FileListing>;
 
 const FileShape = z.object({
+  formatVersion: z.int(),
   kind: z.literal('search_review'),
   id: ReviewUnitId,
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
@@ -148,7 +149,9 @@ export function readReviewFile(raw: unknown): FileResult {
     return failed('This is not the review.json of a search eval run.');
   }
   if (!REVIEW_FILE_VERSIONS.includes(version)) {
-    return failed(`This file has another format version than ${REVIEW_FILE_VERSIONS.join(' or ')}.`);
+    return failed(
+      `This file has another format version than ${REVIEW_FILE_VERSIONS.join(' or ')}.`,
+    );
   }
   const parsed = FileShape.safeParse(raw);
   if (!parsed.success) {
@@ -346,11 +349,14 @@ export function withAnswers(
   return out;
 }
 
-/** The file with no label and no reviewer: what two imports of one sample have in common. */
+/**
+ * The file with no label, no reviewer and nothing its prices were `read` from, which goes when a
+ * run's kept answers are deleted: what two imports of one sample have in common.
+ */
 export function unlabelled(file: ReviewFile): unknown {
   const out = withAnswers(file, new Map(), { reviewerId: '', reviewedAt: null }) as RawFile;
   Object.assign(out.review, { reviewerId: null, reviewedAt: null });
-  return out;
+  return JSON.parse(JSON.stringify(out, (key, value) => (key === 'read' ? undefined : value)));
 }
 
 function bestLabel(best: ReviewBestOffer | null) {

@@ -25,6 +25,7 @@ import {
   sampleOf,
   sizesOf,
   UNREAD_VERSION,
+  UnreadReviewFile,
   withoutReads,
 } from './review.ts';
 import { appendChecked, holdsKey, writeChecked } from './secret.ts';
@@ -193,7 +194,10 @@ export function readReview(file: string): SearchReviewFile {
       `the review file is of format version ${version}, not ${REVIEW_VERSION}: its labels are of other units`,
     );
   }
-  const parsed = SearchReviewFile.safeParse(version === UNREAD_VERSION ? withoutReads(raw) : raw);
+  // A version 5 file is checked as one before it is given the fields it lacks.
+  const old = version === UNREAD_VERSION ? UnreadReviewFile.safeParse(raw) : null;
+  if (old?.success) return withoutReads(old.data);
+  const parsed = old ?? SearchReviewFile.safeParse(raw);
   if (parsed.success) return parsed.data;
   const issue = parsed.error.issues[0];
   throw new UsageError(`the review file is not valid: ${issue?.path.join('.')}: ${issue?.message}`);
