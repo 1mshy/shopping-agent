@@ -140,6 +140,14 @@ describe('a price that is left blank', () => {
     expect(put(id, 'listing_note', 'p1-l1', null, 'another why')).toBe('ok');
   });
 
+  it('keeps it for the second price of the listing as for the first', () => {
+    const id = ready();
+    put(id, 'listing_note', 'p1-l1', 'why');
+    put(id, 'price', 'p1-l1-o', 'yes');
+    put(id, 'price', 'p1-l1-o2', 'left');
+    expect(put(id, 'listing_note', 'p1-l1', null, 'why')).toMatch(/^invalid: A price here is left/);
+  });
+
   it('is no answer in a file of format 5, whose rule leaves none blank', () => {
     const id = ready(false);
     put(id, 'listing_note', 'p1-l1', 'why');
@@ -191,6 +199,30 @@ describe('a price that is left blank', () => {
       for (const o of l.offers) o.label.priceCorrect = 'yes';
     }
     expect(store.open().import('l1', other)).toMatchObject({ ok: false, code: 'conflict' });
+  });
+});
+
+describe('a question that is not asked yet', () => {
+  it('is answered as one that does not exist when it is left blank, with a note and without', () => {
+    // Asked for a note first, the labeller would learn which listing has a price question.
+    const id = imported(asVersion6(reviewFile([pair('p1')]), () => true));
+    const left = (question: string, unit: string) => put(id, question, unit, 'left');
+    const early = () => [
+      left('price', 'p1-l1-o'),
+      left('price', 'p1-l2-o'),
+      left('headline', 'p1'),
+    ];
+    const none = left('price', 'no-such-price');
+    expect(none).toMatch(/^not_found/);
+    expect(left('headline', 'no-such-pair')).toBe(none);
+    expect(early()).toEqual([none, none, none]);
+    for (const l of ['p1-l1', 'p1-l2']) put(id, 'listing_note', l, 'why');
+    put(id, 'pair_note', 'p1', 'why');
+    expect(early()).toEqual([none, none, none]);
+    // They are there: each is asked once what comes before it is answered.
+    for (const l of ['p1-l1', 'p1-l2']) put(id, 'relation', l, 'exact');
+    put(id, 'best', 'p1', best());
+    expect(early()).toEqual(['ok', 'ok', 'ok']);
   });
 });
 
