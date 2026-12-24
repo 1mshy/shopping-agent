@@ -93,6 +93,12 @@ const RULED = { text: 'Yes when <b>the owner</b> says so.', known: false };
 /** The whole rule, there to be opened. */
 const ruleFolded = new RegExp(`<details[^>]*><summary>${w.ruleWhole}</summary>`);
 const one = (over: Parameters<typeof listing>[1]) => pair('p1', { listings: [listing('a', over)] });
+/** The words in the order they are drawn in. */
+const inOrder = (page: string, words: readonly string[]) => {
+  const places = words.map((said) => page.indexOf(said));
+  expect(places).not.toContain(-1);
+  expect(places).toEqual([...places].sort((a, b) => a - b));
+};
 
 describe('what a shop wrote', () => {
   it('is drawn as text, with no way to turn what stands beside it', async () => {
@@ -206,7 +212,10 @@ describe('a price', () => {
     const pairs = [one({ relation: 'exact', prices: [price('a1', { read: null })] })];
     for (const [mine, other] of BOTH) {
       const s = await open(pairs, {}, { formatVersion: mine });
-      expect(s.cardText()).toContain(w.priceRule[mine].join(' '));
+      const rule = w.priceRule[mine].join(' ');
+      expect(s.cardText()).toContain(rule);
+      // The answers come first: they are used at every price, and the rule is read once.
+      expect(s.cardText().indexOf(rule)).toBeGreaterThan(s.cardText().indexOf('U Unclear'));
       for (const words of w.priceRule[other]) expect(s.cardText()).not.toContain(words);
       expect(s.cardText()).not.toMatch(/[Ff]ormat/);
       expect(s.card()).toMatch(ruleFolded);
@@ -221,8 +230,8 @@ describe('a price', () => {
     for (const words of [...w.priceRule[5], ...w.priceRule[6], w.unclearHint]) {
       expect(s.cardText()).not.toContain(words);
     }
-    // It stands before the answers it is about.
-    expect(s.cardText().indexOf(w.ruleOther)).toBeLessThan(s.cardText().indexOf('Y Yes'));
+    // Below the answers, as every rule: but that it is another one is said before them.
+    inOrder(s.cardText(), [w.ruleOtherBelow, 'Y Yes', 'U Unclear', w.ruleOther]);
   });
 
   it('says when its age is not known', async () => {
@@ -254,7 +263,8 @@ describe('a first offer', () => {
   it('says beside the answers what it is judged by, in the format of the file alone', async () => {
     for (const [mine, other] of BOTH) {
       const s = await shown({ formatVersion: mine });
-      expect(s.cardText()).toContain(w.headlineRule[mine].join(' '));
+      inOrder(s.cardText(), ['U Unclear', w.headlineRule[mine].join(' ')]);
+      expect(s.cardText()).not.toContain(w.ruleOtherBelow);
       expect(s.cardText()).not.toContain(w.headlineRule[other][0]);
       expect(s.cardText()).not.toMatch(/[Ff]ormat/);
     }
@@ -262,7 +272,7 @@ describe('a first offer', () => {
 
   it('is judged by the rule of the file itself when the page has no words for it', async () => {
     const s = await shown({ rule: RULED });
-    expect(s.cardText()).toContain(w.ruleOther);
+    inOrder(s.cardText(), [w.ruleOtherBelow, 'Y Yes', 'U Unclear', w.ruleOther]);
     expect(s.card()).toContain('Yes when &lt;b&gt;the owner&lt;/b&gt; says so.');
     for (const words of [...w.headlineRule[5], ...w.headlineRule[6], w.unclearHint]) {
       expect(s.cardText()).not.toContain(words);
@@ -413,12 +423,6 @@ describe('what the shop answered when a price was read', () => {
     open([one({ relation: 'exact', prices: [price('a1', over)] })], {}, sheetOver);
   const answer = (over: object) => ({ ...read().answers[0], ...over }) as Kept['answers'][number];
   const piece = (over: object) => ({ ...read().excerpts[0], ...over }) as Kept['excerpts'][number];
-  /** The words in the order they are drawn in. */
-  const inOrder = (page: string, words: readonly string[]) => {
-    const places = words.map((said) => page.indexOf(said));
-    expect(places).not.toContain(-1);
-    expect(places).toEqual([...places].sort((a, b) => a - b));
-  };
 
   it('stands between the price and the answers, each piece under its kind, in the file’s order', async () => {
     const page = (await at({})).cardText();
@@ -437,8 +441,8 @@ describe('what the shop answered when a price was read', () => {
       '"priceCurrency":"CAD"',
       from.kind.visible,
       'Example C-1 $1,299.00 In stock',
-      w.priceRule[6][0],
       'Y Yes',
+      w.priceRule[6][0],
     ]);
     // One answer, read again to the same price, with nothing to say of its status or a cart.
     for (const said of [from.notReproduced, from.ofAnswer(1), from.hundredths, from.hidden]) {
@@ -535,7 +539,7 @@ describe('what the shop answered when a price was read', () => {
         answer({ place: 3, cartCurrency: 'USD' }),
         answer({ place: 7, url: 'https://a.example/products/c-1.js?country=CA', status: 503 }),
       ],
-      excerpts: [piece({ text: 'one' }), piece({ answer: 1, text: '129900 [hidden]' })],
+      excerpts: [piece({ text: 'piece 1' }), piece({ answer: 1, text: '129900 [hidden]' })],
     });
     inOrder(s.cardText(), [
       'https://a.example/p',
@@ -546,7 +550,7 @@ describe('what the shop answered when a price was read', () => {
       from.hundredths,
       from.hidden,
       `${from.kind.source}, ${from.ofAnswer(1)}`,
-      'one',
+      'piece 1',
       `${from.kind.source}, ${from.ofAnswer(2)}`,
       '129900 [hidden]',
       from.where,
@@ -554,6 +558,32 @@ describe('what the shop answered when a price was read', () => {
       'answers[3]',
       'answers[7]',
     ]);
+  });
+
+  it('says hundredths of a product’s data alone, whatever else has “.js” in its address', async () => {
+    const ends = [
+      ['/products/c-1.js', true],
+      ['/products/c-1.js?country=CA#x', true],
+      ['/products/c-1.json', false],
+      ['/products/c-1.js/reviews', false],
+      ['/p?from=/products/c-1.js', false],
+      ['/p#c-1.js', false],
+    ] as const;
+    for (const [end, isData] of ends) {
+      const page = (await at({ answers: [answer({ url: `https://a.example${end}` })] })).cardText();
+      expect([end, page.includes(from.hundredths)]).toEqual([end, isData]);
+    }
+  });
+
+  it('says that the run left something out wherever that stands: a version, an address, a piece', async () => {
+    const places: Partial<Kept>[] = [
+      { variant: '256 GB / [hidden]' },
+      { answers: [answer({ url: 'https://a.example/p?key=[hidden]' })] },
+      { excerpts: [piece({ text: '"price":"1299.00","key":"[hidden]"' })] },
+    ];
+    for (const over of places) {
+      expect((await at(over)).cardText()).toContain(from.hidden);
+    }
   });
 
   it('has a box of its own, for the keys too, which starts anew at the next price', async () => {

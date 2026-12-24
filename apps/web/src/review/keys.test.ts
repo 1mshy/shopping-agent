@@ -8,6 +8,7 @@ const press = (key: string, over: Partial<KeyPress> = {}): KeyPress => ({
   ctrlKey: false,
   metaKey: false,
   altKey: false,
+  shiftKey: false,
   isComposing: false,
   defaultPrevented: false,
   target: on('BODY'),
@@ -25,7 +26,7 @@ it('answers a relation with 1 to 7 and nothing else', () => {
   }
 });
 
-it('answers a price and a headline with y, n and u, a capital too', () => {
+it('answers a price and a headline with y, n and u, a capital of the caps lock too', () => {
   for (const question of ['price', 'headline'] as const) {
     expect(['y', 'N', 'u'].map((k) => actionOf(press(k), question))).toEqual(
       ['yes', 'no', 'unclear'].map((value) => ({ do: 'answer', value })),
@@ -66,11 +67,12 @@ it('does nothing while something is typed, with a modifier, or for a key held do
     { ctrlKey: true },
     { metaKey: true },
     { altKey: true },
+    { shiftKey: true },
     { repeat: true },
     { isComposing: true },
     { defaultPrevented: true },
   ]) {
-    for (const k of ['1', 'z', 'ArrowLeft']) {
+    for (const k of ['1', 'z', 'ArrowLeft', 'ArrowRight']) {
       expect(actionOf(press(k, over), 'relation'), JSON.stringify([k, over])).toBeNull();
     }
   }

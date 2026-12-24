@@ -346,6 +346,36 @@ function RuledBy({ rule, words }: { rule: ReviewSheet['rule']; words: readonly s
   );
 }
 
+/**
+ * The answers to a price or a first offer, right below what they are judged from, and the rule below
+ * them: it is read once, and the answers are used at every price.
+ */
+function Verdicts({
+  state,
+  controller,
+  choices,
+  sheet: { rule },
+  words,
+  children,
+}: Of & {
+  choices: readonly Choice[];
+  sheet: ReviewSheet;
+  words: readonly string[];
+  children: ReactNode;
+}) {
+  const of = { state, controller };
+  return (
+    <>
+      {!rule.known && <p className="msg warn">{w.ruleOtherBelow}</p>}
+      <Settled {...of} />
+      <Choices {...of} choices={choices} />
+      <Given {...of} />
+      {children}
+      <RuledBy rule={rule} words={words} />
+    </>
+  );
+}
+
 interface Asked extends Of {
   readonly sheet: ReviewSheet;
   readonly pair: ReviewPair;
@@ -354,7 +384,7 @@ interface Asked extends Of {
 function AskedOf({ state, controller, sheet, pair, at }: Asked) {
   const of = { state, controller };
   const { rule, formatVersion } = sheet;
-  const verdicts = verdictsOf(sheet, at);
+  const verdicts = { sheet, choices: verdictsOf(sheet, at) };
   if (at.question === 'best') return <BestOffer {...of} pair={pair} rule={rule} />;
   if (at.question === 'headline') {
     if (pair.headline.state !== 'shown') return null;
@@ -371,11 +401,9 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
           </p>
         </div>
         <Read key={at.id} read={read} rule={rule} />
-        <RuledBy rule={rule} words={w.headlineRule[formatVersion]} />
-        <Settled {...of} />
-        <Choices {...of} choices={verdicts} />
-        <Given {...of} />
-        <PairNote {...of} pair={pair} />
+        <Verdicts {...of} {...verdicts} words={w.headlineRule[formatVersion]}>
+          <PairNote {...of} pair={pair} />
+        </Verdicts>
       </>
     );
   }
@@ -407,11 +435,9 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
       </p>
       <PriceAge readAt={offer.observedAt} now={controller.now()} />
       <Read key={offer.id} read={offer.read} rule={rule} />
-      <RuledBy rule={rule} words={w.priceRule[formatVersion]} />
-      <Settled {...of} />
-      <Choices {...of} choices={verdicts} />
-      <Given {...of} />
-      {note}
+      <Verdicts {...of} {...verdicts} words={w.priceRule[formatVersion]}>
+        {note}
+      </Verdicts>
     </>
   );
 }

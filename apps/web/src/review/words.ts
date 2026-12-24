@@ -188,6 +188,9 @@ export const w = {
     ],
   } as const satisfies Record<ReviewFormat, readonly string[]>,
   ruleWhole: 'The rule of this file, whole',
+  /** Before the answers, where the rule itself is below them. */
+  ruleOtherBelow:
+    'What an answer means here is said by a rule of this file’s own, which stands below the answers. Read it first.',
   ruleOther:
     'This file has a rule of its own that this page has no words for. Judge by the rule itself, also where a word beside an answer says something else:',
   /** What a price was `read` from, as evals/search/README.md says what each field means. */
@@ -227,7 +230,7 @@ export const w = {
     hidden:
       '“[hidden]” is not the shop’s: the run left something out there for privacy, at times a part of a product’s own text. Read the whole answer before you judge a price beside it.',
     pieces: (n: number) =>
-      `${count(n, 'piece', 'pieces')} of it, in a box that scrolls. A sign that cannot be seen is shown by its code, as [U+202E].`,
+      `${count(n, 'piece', 'pieces')} of it, in a box that scrolls. A sign that cannot be seen is shown by its code, as [U+202E], but for one that joins or varies the sign beside it.`,
     box: 'Pieces of what the shop answered',
     kind: {
       source: 'Around the price, as the shop sent it',

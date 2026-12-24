@@ -1,6 +1,7 @@
 // A sign of a shop's text that cannot be seen is drawn as its code, and every other stays as it is.
 import { describe, expect, it } from 'vitest';
 import { marked } from './marked.ts';
+import { w } from './words.ts';
 
 const code = (n: number) => `[U+${n.toString(16).toUpperCase().padStart(4, '0')}]`;
 const range = (from: number, to: number) =>
@@ -28,6 +29,17 @@ describe('a sign that cannot be seen', () => {
       }
     });
   }
+
+  it('is shown by its code whichever it is, but for those the page and its papers name', () => {
+    const unseen = /[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
+    const left = range(0, 0x10ffff).filter((n) => {
+      const sign = String.fromCodePoint(n);
+      return unseen.test(sign) && marked(sign) === sign;
+    });
+    // A tab, a line’s end, the two joiners, and what chooses a variant of the sign before it.
+    expect(left).toEqual([0x09, 0x0a, 0x200c, 0x200d, ...range(0xfe00, 0xfe0f)]);
+    expect(w.readFrom.pieces(2)).toContain('but for one that joins or varies the sign beside it');
+  });
 
   it('is shown each time it stands there', () => {
     expect(marked('\u202e1\u202e\u202c')).toBe('[U+202E]1[U+202E][U+202C]');

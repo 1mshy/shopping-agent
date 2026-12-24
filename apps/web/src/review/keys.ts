@@ -9,6 +9,7 @@ export interface KeyPress {
   readonly ctrlKey: boolean;
   readonly metaKey: boolean;
   readonly altKey: boolean;
+  readonly shiftKey: boolean;
   readonly isComposing: boolean;
   readonly defaultPrevented: boolean;
   readonly target: unknown;
@@ -49,10 +50,9 @@ function takesKeys(target: unknown): boolean {
 
 /** What a key does at this question (null: no question is up); null for nothing. */
 export function actionOf(e: KeyPress, question: Step['question'] | null): Action | null {
-  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.defaultPrevented) {
-    return null;
-  }
-  if (takesKeys(e.target)) return null;
+  // With Shift the arrows mark text, as in the box of what a shop answered.
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return null;
+  if (e.repeat || e.isComposing || e.defaultPrevented || takesKeys(e.target)) return null;
   const key = e.key.toLowerCase();
   if (question === 'relation' && /^[1-7]$/.test(key)) {
     return { do: 'answer', value: RELATIONS[Number(key) - 1] as MatchRelation };
