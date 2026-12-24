@@ -270,4 +270,28 @@ describe('which searches are said', () => {
     expect(of(verdict(2, 'a', 'variant'), verdict(1, 'b', 'bundle'))).toEqual([[2, 1], [2]]);
     expect(fewer([])).toEqual([[]]);
   });
+
+  it('less a match that stands twice before an older one that stands once, and of those the oldest', () => {
+    const of = (...matches: string[]) =>
+      fewer(matches.map((match, i) => shownVerdict(verdict(9 - i, `t${i}`, match)))).map((left) =>
+        left.map((s) => s.by_search),
+      );
+    expect(of('variant', 'variant', 'bundle', 'exact')).toEqual([
+      [9, 8, 7, 6],
+      [9, 7, 6],
+      [9, 6],
+      [9],
+    ]);
+    expect(of('bundle', 'variant', 'variant', 'exact')).toEqual([
+      [9, 8, 7, 6],
+      [9, 8, 6],
+      [9, 6],
+      [9],
+    ]);
+  });
+
+  it('beside a sentence that says what a match is, and that by_search is no id to write', () => {
+    expect(A_MATCH_IS).toMatch(/^to what that search looked for, and to nothing else\. /);
+    expect(A_MATCH_IS).toMatch(/ by_search tells them apart and is no id to write\.$/);
+  });
 });
