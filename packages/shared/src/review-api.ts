@@ -25,6 +25,10 @@ export const ReviewerId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/, 'an opa
 /** The name of an imported file: the first 16 hex digits of its fingerprint. */
 export const ReviewFileId = z.string().regex(/^[0-9a-f]{16}$/);
 
+/** The format of an imported file: 6 says what each price was read from, 5 does not. */
+export const ReviewFormat = z.union([z.literal(5), z.literal(6)]);
+export type ReviewFormat = z.infer<typeof ReviewFormat>;
+
 /** The id of a pair, a listing or an offer in the file. As evals' `GoldId`. */
 export const ReviewUnitId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
 
@@ -183,6 +187,7 @@ export type ReviewPair = z.infer<typeof ReviewPair>;
 
 export const ReviewEntry = z.strictObject({
   id: ReviewFileId,
+  formatVersion: ReviewFormat,
   run: z.strictObject({
     id: ReviewUnitId,
     split: z.enum(['dev', 'held_out']),
@@ -199,7 +204,16 @@ export const ReviewEntry = z.strictObject({
 });
 export type ReviewEntry = z.infer<typeof ReviewEntry>;
 
-export const ReviewSheet = z.strictObject({ ...ReviewEntry.shape, pairs: z.array(ReviewPair) });
+export const ReviewSheet = z.strictObject({
+  ...ReviewEntry.shape,
+  /**
+   * What the file says an answer means. `known`: it is the very rule of this format that the page
+   * says in its own words; the owner may change a rule, and an older file keeps the one it was made
+   * with, so for any other the page shows `text`.
+   */
+  rule: z.strictObject({ text: z.string(), known: z.boolean() }),
+  pairs: z.array(ReviewPair),
+});
 export type ReviewSheet = z.infer<typeof ReviewSheet>;
 
 /** What a save answers, and a conflict too: the pair as it now is. */

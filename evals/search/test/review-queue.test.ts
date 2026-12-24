@@ -13,6 +13,7 @@ import { readReview } from '../lib/files.ts';
 import type { ShownRow } from '../lib/record.ts';
 import {
   buildReview,
+  REVIEW_RULE,
   REVIEW_VERSION,
   rescoreReview,
   type SampleSizes,
@@ -21,6 +22,7 @@ import {
   UNREAD_VERSION,
 } from '../lib/review.ts';
 import type { SearchQuery } from '../lib/set.ts';
+import { RULE_5 } from './rule-5.ts';
 import { record, row } from './synthetic.ts';
 
 // These walks save thousands of answers, and waiting for the disk is most of their time.
@@ -84,6 +86,22 @@ function runOf(
   return { sample, file: buildReview(sample) };
 }
 
+/** The file as the eval wrote it in version 5: without what 6 added, and with the rule of then. */
+function asUnread(file: SearchReviewFile, rule: string): unknown {
+  const old = JSON.parse(JSON.stringify(file));
+  Object.assign(old, { formatVersion: UNREAD_VERSION });
+  const { reviewerId, reviewedAt, unlistedStores } = file.review;
+  old.review = { reviewerId, reviewedAt, rule, unlistedStores };
+  for (const p of old.products) {
+    if (p.headline !== null) delete p.headline.read;
+    for (const o of p.listings.flatMap((l: { offers: object[] }) => l.offers)) {
+      delete o.read;
+      delete o.inPriceSample;
+    }
+  }
+  return old;
+}
+
 const value = <T>(result: { ok: true; value: T } | { ok: false; message: string }): T => {
   if (!result.ok) throw new Error(result.message);
   return result.value;
@@ -144,6 +162,25 @@ const GATES = ['price_correctness', 'identity_precision', 'best_offer_recall'];
 describe('the review queue', () => {
   it('knows the format versions this eval grades, the one it writes among them', () => {
     expect(REVIEW_FILE_VERSIONS).toEqual([UNREAD_VERSION, REVIEW_VERSION]);
+  });
+
+  it('has words for the rule of each format', () => {
+    // When this fails for the rule in force, the owner or an agent changed it: read the words of
+    // apps/web/src/review/words.ts against it first, and only then set the new hash in file.ts.
+    const { file } = runOf(() => true);
+    const ruleOf = (made: unknown) => {
+      rmSync(join(dir, 'review'), { recursive: true, force: true });
+      const { id, formatVersion } = value(open().import('l1', made)).entry;
+      return [formatVersion, value(open().sheet(id)).rule];
+    };
+    expect(ruleOf(file)).toEqual([REVIEW_VERSION, { text: REVIEW_RULE, known: true }]);
+    expect(ruleOf(asUnread(file, RULE_5))).toEqual([UNREAD_VERSION, { text: RULE_5, known: true }]);
+    const changed = REVIEW_RULE.replace('no when', 'unclear when');
+    expect(changed).not.toBe(REVIEW_RULE);
+    for (const text of [changed, `${REVIEW_RULE} `, RULE_5]) {
+      const other = { ...file, review: { ...file.review, rule: text } };
+      expect(ruleOf(other)).toEqual([REVIEW_VERSION, { text, known: false }]);
+    }
   });
 
   it('gives each unit the last answer a person gave it, whatever happened between', {

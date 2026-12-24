@@ -76,12 +76,14 @@ export const sheet = (
   over: Partial<ReviewSheet> = {},
 ): ReviewSheet => ({
   id: FILE,
+  formatVersion: 6,
   run: { id: 'dev-1', split: 'dev', startedAt: READ_AT, finishedAt: READ_AT },
   reviewerId: 'l1',
   importedAt: READ_AT,
   reviewedAt: null,
   unfinishedExportAt: null,
   progress: progressOf(pairs),
+  rule: { text: 'Open the page.', known: true },
   pairs: [...pairs],
   ...over,
 });

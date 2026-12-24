@@ -111,13 +111,16 @@ describe('the blind view', () => {
         'readMethod',
         'firstTrialCompleted',
         'samples',
-        'rule',
         '777',
         'jsonld',
         file.state,
       ]) {
         expect(text).not.toContain(word);
       }
+      // The rule is the file's, the same for every listing: said once, with the sheet.
+      const { rule, pairs, ...entry } = sheetOf(store.open(), id);
+      expect(rule).toEqual({ text: file.review.rule, known: false });
+      expect(JSON.stringify([entry, pairs, store.open().list()])).not.toContain('rule');
     } finally {
       store.close();
     }

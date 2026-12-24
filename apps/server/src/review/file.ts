@@ -15,10 +15,12 @@ import {
   type ReviewAnswer,
   ReviewBestOffer,
   ReviewerId,
+  ReviewFormat,
   type ReviewListing,
   ReviewNote,
   type ReviewPair,
   type ReviewProgress,
+  type ReviewSheet,
   ReviewUnitId,
   ReviewVerdict,
   Timestamp,
@@ -27,6 +29,15 @@ import { z } from 'zod';
 
 /** evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read` and `inPriceSample`, unread here. */
 export const REVIEW_FILE_VERSIONS: readonly unknown[] = [5, 6];
+/**
+ * The SHA-256 of the rule of each version that apps/web/src/review/words.ts puts in words. Change a
+ * hash only after those words were read against the new rule: a file with another rule is shown that
+ * rule itself.
+ */
+const RULES: Readonly<Record<ReviewFormat, string>> = {
+  5: '28107f4985dc5bc0700f5b8b9eccb8395fa3cf43998dc20c1e7ffbfef9326c1f',
+  6: 'be919e18f2bdf0e27a8b96c1caacc3012afb90bba6de15d1c7bd670ac99ad687',
+};
 /** The full search set has 174 pairs; a run of it shows a few thousand listings. */
 const MAX_PAIRS = 1_000;
 const MAX_LISTINGS = 500;
@@ -104,7 +115,7 @@ type FilePair = z.infer<typeof FilePair>;
 type FileListing = z.infer<typeof FileListing>;
 
 const FileShape = z.object({
-  formatVersion: z.int(),
+  formatVersion: ReviewFormat,
   kind: z.literal('search_review'),
   id: ReviewUnitId,
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
@@ -113,7 +124,11 @@ const FileShape = z.object({
     finishedAt: Timestamp,
     split: z.enum(['dev', 'held_out']),
   }),
-  review: z.object({ reviewerId: ReviewerId.nullable(), reviewedAt: Timestamp.nullable() }),
+  review: z.object({
+    reviewerId: ReviewerId.nullable(),
+    reviewedAt: Timestamp.nullable(),
+    rule: z.string().min(1),
+  }),
   products: z.array(z.unknown()).max(MAX_PAIRS),
 });
 type FileShape = Omit<z.infer<typeof FileShape>, 'products'> & { readonly products: FilePair[] };
@@ -277,6 +292,13 @@ export function shownQuestion(
   if (question !== 'price') return pair;
   const listing = pair.listings.find((l) => l.offers.some((o) => o.id === id));
   return listing !== undefined && pricesShown(answers, listing) ? pair : null;
+}
+
+/** The rule of a file, and whether it is the one the page has words for. */
+export function ruleOf({ shape }: ReviewFile): ReviewSheet['rule'] {
+  const { rule: text } = shape.review;
+  const hash = createHash('sha256').update(text).digest('hex');
+  return { text, known: hash === RULES[shape.formatVersion] };
 }
 
 const money = ({ amountMinor, currency }: z.infer<typeof Price>) => ({ amountMinor, currency });

@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import type { ReviewBestOffer } from '@agentic-dasher/shared';
 import { ReviewPair, ReviewSaved, ReviewSheet } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RULE_5 } from '../../../../evals/search/test/rule-5.ts';
 import {
   MAX_LOG_BYTES,
   MAX_REVIEW_FILES,
@@ -198,6 +199,7 @@ describe('importing a review file', () => {
     expect(entries.map((e) => e.id)).toEqual([sha('two').slice(0, 16), sha('one').slice(0, 16)]);
     expect(entries[1]).toEqual({
       id: sha('one').slice(0, 16),
+      formatVersion: 5,
       run: {
         id: 'run-1',
         split: 'dev',
@@ -214,6 +216,35 @@ describe('importing a review file', () => {
         prices: { answered: 0, shown: 0 },
         headlines: { answered: 0, shown: 0 },
       },
+    });
+  });
+
+  it('says which format a file is of, and its rule, whether or not the page has words for it', () => {
+    const six = asVersion6(reviewFile([pair('p1')], 'six'), () => true);
+    const [five, id] = [imported(), imported(six)];
+    expect(
+      store
+        .open()
+        .list()
+        .entries.map((e) => [e.id, e.formatVersion]),
+    ).toEqual([
+      [id, 6],
+      [five, 5],
+    ]);
+    expect(sheetOf(id)).toMatchObject({
+      formatVersion: 6,
+      rule: { text: 'Open the page.', known: false },
+    });
+    // The rule of version 5 is known in a file of version 5 only: the page's words go by the version.
+    const known = ([file, seed]: [ReturnType<typeof reviewFile>, string]) => {
+      file.review.rule = RULE_5;
+      file.fingerprint = sha(seed);
+      return sheetOf(imported(file)).rule;
+    };
+    expect(known([reviewFile(), 'five'])).toEqual({ text: RULE_5, known: true });
+    expect(known([asVersion6(reviewFile(), () => true), 'mixed'])).toEqual({
+      text: RULE_5,
+      known: false,
     });
   });
 
