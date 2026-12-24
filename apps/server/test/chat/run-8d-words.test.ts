@@ -17,7 +17,16 @@ import { leftOutEnding, SENTENCES } from '../../src/chat/sentences.ts';
 import { lastWriting, UNNAMED } from '../../src/chat/slots.ts';
 import { ASSISTANT_TEXT_MAX } from '../../src/chat/store.ts';
 import { urlOf } from './harness.ts';
-import { asks, type Call, fails, lastReply, type Step, says, Talk, wordsOf } from './run-harness.ts';
+import {
+  asks,
+  type Call,
+  fails,
+  lastReply,
+  type Step,
+  says,
+  Talk,
+  wordsOf,
+} from './run-harness.ts';
 
 const LEFT = ' What was searched or proposed before that is kept with this message.';
 const search = (query: string): Call => ['search_products', { query }];
@@ -403,7 +412,7 @@ describe('the last writing, where it names a search whose name may not be shown'
       'is declined',
       () => says('No.', { stop: { kind: 'refusal', category: null, explanation: null } as never }),
     ],
-    ['fails', () => fails('invalid_request')],
+    ['fails', () => fails('bad_request')],
     ['never comes', (talk) => talk.hangs],
   ])('is filled in the first writing where the rewrite %s', async (_, second) => {
     await begun(CONSOLE);
