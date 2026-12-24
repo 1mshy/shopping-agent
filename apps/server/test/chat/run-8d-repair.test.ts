@@ -5,7 +5,7 @@ import { schema } from '@agentic-dasher/db';
 import type { ChatSegment, ConversationResponse } from '@agentic-dasher/shared';
 import { asc } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { sendBackWords } from '../../src/chat/repair.ts';
+import { type Nameable, sendBackWords } from '../../src/chat/repair.ts';
 import type { ReplyFault } from '../../src/chat/reply.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
 import { UNNAMED } from '../../src/chat/slots.ts';
@@ -13,9 +13,9 @@ import { SEC } from '../search/harness.ts';
 import { A, urlOf } from './harness.ts';
 import { asks, type Call, lastReply, says, Talk, wordsOf } from './run-harness.ts';
 
-/** The words for one fault of a reply that holds no number word. */
-const sentFor = (fault: ReplyFault, ...asked: number[]) =>
-  sendBackWords({ faults: [fault], numberWords: [], asked });
+/** The words for one fault of this reply, which holds no number word. */
+const sentFor = (fault: ReplyFault, text: string, ...asked: Nameable[]) =>
+  sendBackWords({ faults: [fault], numberWords: [], text, asked });
 const LEFT = ' What was searched or proposed before that is kept with this message.';
 const search = (query: string): Call => ['search_products', { query }];
 
@@ -81,12 +81,14 @@ describe('the name of what was asked for', () => {
     expect(wordsOf(view)).toBe('The <asked> is there.');
     expect(lastReply(view)).toMatchObject({ ending: null, refs: { searchRunIds: [1] } });
     expect(t.requests).toHaveLength(3);
-    // No tool, what it wrote, and the fixed words of the rule: neither its figure nor the person's.
+    // No tool, what it wrote, and the words of the rule, with the search it can name and its query.
     expect(t.requests[2]?.tools).toEqual([]);
     expect(t.requests[2]?.messages.at(-2)).toMatchObject({
       ...{ role: 'assistant', content: [{ type: 'text', text: 'The ZX100 is there.' }] },
     });
-    expect(user(2)).toBe(sentFor('number', 1));
+    const asked = { id: 1, query: 'Acme ZX100' };
+    expect(user(2)).toBe(sentFor('number', 'The ZX100 is there.', asked));
+    expect(user(2)).toContain('{asked:1} for <data name="query">"Acme ZX100"</data>');
     // Both writings are in the run's record; what is stored is the second, and nothing was left out.
     expect(writings()).toEqual(['', 'The ZX100 is there.', 'The {asked:1} is there.']);
     expect(t.texts(id).at(-1)).toBe('The {asked:1} is there.');
@@ -115,7 +117,8 @@ describe('the name of what was asked for', () => {
     expect(t.results(1)[0].asked_for).toBe(
       'no placeholder for this search: say "my search", or what kind of product it was for, with no number',
     );
-    expect(user(2)).toBe(sentFor('unknown_id'));
+    expect(user(2)).toBe(sentFor('unknown_id', 'I looked for {asked:1}.'));
+    expect(user(2)).not.toContain('ZX200');
     expect(wordsOf(view)).toBe('I found <listing>.');
     // Written the same way again, the person reads fixed words in its place (P2-8d-f2).
     const again = [says('It was {asked:1}.'), says('It was {asked:1}.')];
@@ -225,7 +228,8 @@ describe('the counts of a search', () => {
     const run = look('Acme Aurora');
     const cut = await t.ask(id, 'Aurora?', run, says('{found:2}'), says('{asked:2} was cut.'));
     expect(t.results(t.requests.length - 1).at(-1)).toMatchObject({ no_result: true });
-    expect(user(t.requests.length - 1)).toBe(sentFor('unknown_id', 1, 2));
+    const both = ['Acme Corona', 'Acme Aurora'].map((query, i) => ({ id: i + 1, query }));
+    expect(user(t.requests.length - 1)).toBe(sentFor('unknown_id', '{found:2}', ...both));
     expect(wordsOf(cut)).toBe('<asked> was cut.');
 
     // One that stopped on an error of its own: the tool gives the model no id of it.
@@ -264,7 +268,7 @@ describe('the counts of a search', () => {
 describe('the one repair', () => {
   it('mends a reply first refused for an id that no tool gave', async () => {
     const view = await t.ask(id, 'hm', says('{listing:9}'), says('Which one do you mean?'));
-    expect(user(1)).toBe(sentFor('unknown_id'));
+    expect(user(1)).toBe(sentFor('unknown_id', '{listing:9}'));
     expect(wordsOf(view)).toBe('Which one do you mean?');
     expect(writings()).toEqual(['{listing:9}', 'Which one do you mean?']);
   });
