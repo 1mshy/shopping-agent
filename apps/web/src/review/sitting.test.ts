@@ -755,6 +755,31 @@ describe('leaving a price blank', () => {
     }
   });
 
+  it('names an amount with the decimals of its currency', async () => {
+    for (const [currency, amount] of [
+      ['JPY', '129900 JPY'],
+      ['KWD', '129.900 KWD'],
+    ] as const) {
+      const s = await at({ prices: [price('a1', { price: { amountMinor: 129_900, currency } })] });
+      void s.sitting.leaveBlank();
+      expect(s.state().notes.a).toBe(`${amount} left blank: `);
+    }
+  });
+
+  it('keeps what is typed on while the note is being saved', async () => {
+    const s = await at();
+    void s.sitting.leaveBlank();
+    void s.sitting.saveAndLeave();
+    s.sitting.typeNote('a', `${DRAFT} No box.`);
+    await s.stored();
+    await s.stored();
+    expect(s.queue.pairs[0]?.listings[0]).toMatchObject({
+      note: DRAFT,
+      prices: [{ answer: 'left' }, { answer: null }],
+    });
+    expect(s.state().notes).toEqual({ a: `${DRAFT} No box.` });
+  });
+
   it('does nothing more at a second press, nor in the first moment of a question', async () => {
     const s = await at();
     void s.sitting.leaveBlank();

@@ -212,6 +212,9 @@ describe('a price or a first offer left blank', () => {
     expect(of(with_(null, 'yes'))).toEqual([false, false, 1]);
     expect(of(with_('yes', null))).toEqual([false, false, 1]);
     expect(of(pair('p1'))).toEqual([false, false, 0]);
+    // Finished, with none left blank: there is nothing to go through.
+    const done = { listings: [], bestOffer: { found: false }, headline: headline('no') } as const;
+    expect(of(pair('p1', { ...done, listings: [] }))).toEqual([true, false, 0]);
   });
 });
 
