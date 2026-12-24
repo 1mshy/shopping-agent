@@ -240,6 +240,17 @@ describe('a first offer', () => {
     return s;
   };
 
+  it('has the note of its product, which the rule asks for where it leaves a label open', async () => {
+    const s = await shown({});
+    expect(s.drawn().filter((e) => e.type === 'textarea')).toHaveLength(1);
+    s.sitting.typeNote('p1', 'product data alone');
+    s.press(w.noteSave);
+    expect(s.server.last().body).toMatchObject({ question: 'pair_note', id: 'p1' });
+    await s.stored();
+    expect(s.cardText()).toContain(w.headlineAsk);
+    expect(s.card()).toContain('>product data alone</textarea>');
+  });
+
   it('says beside the answers what it is judged by, in the format of the file alone', async () => {
     for (const [mine, other] of BOTH) {
       const s = await shown({ formatVersion: mine });

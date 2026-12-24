@@ -203,7 +203,7 @@ export const w = {
       likely:
         'No single place could be shown to be the one this price was read from: the pieces are the best found.',
       not_found:
-        'This price was found nowhere in the answers kept, or only in hundredths and not named as a price.',
+        'This price was found nowhere in what was kept of the answers, or only in hundredths and not named as a price.',
     } as const satisfies Record<ReviewPriceFrom, string>,
     notReproduced:
       'Read once more, these answers did not give this price again. They are what the shop had answered by then: the price may be from any of them, or from one that only the kept file holds.',

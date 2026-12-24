@@ -139,6 +139,10 @@ function Note({
   );
 }
 
+const PairNote = ({ pair, ...of }: Of & { pair: ReviewPair }) => (
+  <Note {...of} question="pair_note" id={pair.id} saved={pair.note} />
+);
+
 /** What stands between an answer that has opened something, or that a copy may hold, and a change. */
 function Settled({ state, controller }: Of) {
   const { sheet, unlocked, undoing, at } = state;
@@ -248,13 +252,7 @@ function BestOffer({
           </button>
         </div>
       </form>
-      <Note
-        state={state}
-        controller={controller}
-        question="pair_note"
-        id={pair.id}
-        saved={pair.note}
-      />
+      <PairNote state={state} controller={controller} pair={pair} />
     </>
   );
 }
@@ -327,6 +325,7 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
         <RuledBy rule={rule} words={w.headlineRule[formatVersion]} />
         <Settled {...of} />
         <Choices {...of} choices={verdicts} />
+        <PairNote {...of} pair={pair} />
       </>
     );
   }
