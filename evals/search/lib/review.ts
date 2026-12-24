@@ -45,7 +45,7 @@ import { lowerLimit } from './stats.ts';
 
 /** Bumped when the shape, the units or the state change: labels of another version are refused. */
 export const REVIEW_VERSION = 6;
-/** The version without `read` and `inPriceSample`: its units are the same, so its labels count. */
+/** Without `read`, `inPriceSample` and the counts: its units are the same, so its labels count. */
 export const UNREAD_VERSION = 5;
 
 /** How many units a gate's sample takes, or every one the run showed. */
@@ -214,6 +214,32 @@ export const SearchReviewProduct = z.strictObject({
   }),
 });
 
+/**
+ * What the app's review queue counted while the file was labelled in it, shown beside the gates and
+ * used by none. Null in a file no queue has labelled, and for a count its queue does not make.
+ */
+const Count = z.int().nonnegative().nullable().default(null);
+const LabellingCounts = z.strictObject({
+  /** Listings given another relation after their first. */
+  relationsChanged: Count,
+  /** Pairs given another best offer than they had when their headline, or its lack, was first shown. */
+  bestOffersChanged: Count,
+  /** Listings whose first relation came after the first export of the file unfinished. */
+  relationsAfterExport: Count,
+});
+export type LabellingCounts = z.infer<typeof LabellingCounts>;
+const NO_COUNTS = LabellingCounts.parse({});
+export const countsOf = ({ review }: Pick<SearchReviewFile, 'review'>): LabellingCounts => {
+  const { relationsChanged, bestOffersChanged, relationsAfterExport } = review;
+  return { relationsChanged, bestOffersChanged, relationsAfterExport };
+};
+
+const Review = z.strictObject({
+  reviewerId: LabellerId.nullable(),
+  reviewedAt: Timestamp.nullable(),
+  rule: z.string().min(1),
+  unlistedStores: z.literal('unreviewed'),
+});
 const FileFields = z.strictObject({
   formatVersion: z.literal(REVIEW_VERSION),
   kind: z.literal('search_review'),
@@ -232,17 +258,12 @@ const FileFields = z.strictObject({
     split: z.enum(SPLIT_SIDES),
     productList: z.string().min(1),
   }),
-  review: z.strictObject({
-    reviewerId: LabellerId.nullable(),
-    reviewedAt: Timestamp.nullable(),
-    rule: z.string().min(1),
-    unlistedStores: z.literal('unreviewed'),
-  }),
+  review: Review.extend(LabellingCounts.shape),
   products: z.array(SearchReviewProduct),
 });
 /** What the schema cannot say of a file's labels, in either version. */
 function checkLabels(
-  f: Labelled & Pick<z.infer<typeof FileFields>, 'review'>,
+  f: Labelled & { readonly review: z.infer<typeof Review> },
   ctx: z.RefinementCtx,
 ): void {
   if (hasLabels(f) && (f.review.reviewerId === null || f.review.reviewedAt === null)) {
@@ -270,6 +291,7 @@ export type SearchReviewFile = z.infer<typeof SearchReviewFile>;
  */
 export const UnreadReviewFile = FileFields.extend({
   formatVersion: z.literal(UNREAD_VERSION),
+  review: Review,
   products: z.array(
     SearchReviewProduct.extend({
       headline: Headline.omit({ read: true }).nullable(),
@@ -311,12 +333,13 @@ export function labelCount(file: unknown): number | null {
     .filter((value) => value !== null).length;
 }
 
-/** A file of `UNREAD_VERSION` as one of this version: nothing was kept for its prices. */
+/** A file of `UNREAD_VERSION` as one of this version: nothing was kept or counted for it. */
 export function withoutReads(file: z.infer<typeof UnreadReviewFile>): SearchReviewFile {
   const read = notKept('the review file was made before answers were kept');
   return {
     ...file,
     formatVersion: REVIEW_VERSION,
+    review: { ...file.review, ...NO_COUNTS },
     products: file.products.map((p) => ({
       ...p,
       headline: p.headline === null ? null : { ...p.headline, read },

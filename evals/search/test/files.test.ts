@@ -15,6 +15,7 @@ import {
   appendEntry,
   changedSetup,
   checkSetup,
+  importBytes,
   MANIFEST_VERSION,
   type Manifest,
   markHeldOut,
@@ -363,6 +364,35 @@ describe('the report', () => {
     const all = writeReport(dir, { labels: path('review-current.json') }).text;
     expect(all).toContain('identity_precision: 1 plain share (n = 9');
   });
+  it('prints what the review queue counted beside the gates, and grades nothing by it', () => {
+    const blank = report({}, 1);
+    const none = { relationsChanged: null, bestOffersChanged: null, relationsAfterExport: null };
+    expect(JSON.parse(text('review.json')).review).toMatchObject(none);
+    expect(blank).not.toContain('review queue counted');
+    const file = label('review.json');
+    const plain = writeReport(dir).text;
+    const line = (review: Record<string, unknown>) => {
+      write('review.json', { ...file, review: { ...file.review, ...review } });
+      const lines = writeReport(dir).text.split('\n');
+      const at = lines.findIndex((l) => l.includes('review queue counted'));
+      const [said] = at < 0 ? [''] : lines.splice(at, 1);
+      expect(lines.join('\n')).toBe(plain);
+      return said?.trim();
+    };
+    expect(line({ relationsChanged: 3, bestOffersChanged: 0, relationsAfterExport: 2 })).toBe(
+      'the review queue counted (no gate): 3 listings given another relation after their first, 0 pairs given another best offer after their headline was shown, 2 listings first given a relation after an unfinished export',
+    );
+    expect(line({ relationsChanged: 0, bestOffersChanged: 1 })).toBe(
+      'the review queue counted (no gate): 0 listings given another relation after their first, 1 pairs given another best offer after their headline was shown',
+    );
+    // One labelled by hand holds none, and may not name them.
+    expect(line({})).toBe('');
+    expect(line(Object.fromEntries(Object.keys(none).map((name) => [name, undefined])))).toBe('');
+    for (const bad of [-1, 1.5, '3']) {
+      write('review.json', { ...file, review: { ...file.review, relationsChanged: bad } });
+      expect(writeReport(dir).text).toContain('is not valid: review.relationsChanged');
+    }
+  });
   it('says when it could not look for the key', () => {
     const words = 'not checked for the model key';
     expect(report({}, 1)).toContain(words);
@@ -581,9 +611,10 @@ describe('what the stores answered, in the review file', () => {
     write('manifest.json', manifest({ trials: 2 }));
     appendEntry(dir, { ...titled, listings }, null);
     const { text: all } = writeReport(dir, { samples: { identity: 'all', price: 'all' } });
-    const { size } = statSync(path('review.json'));
+    const size = importBytes(JSON.parse(text('review.json')));
     expect(size).toBeGreaterThan(QUEUE_LIMIT_BYTES);
-    expect(all).toContain(`review.json is ${size} bytes, and the app's review queue takes`);
+    expect(size).toBeLessThan(statSync(path('review.json')).size);
+    expect(all).toContain(`review.json is ${size} bytes as it is sent to the app's review queue`);
   });
   it('are not in a file of version 5, whose labels still count and which is left as it is', () => {
     run(14_950);
@@ -594,6 +625,8 @@ describe('what the stores answered, in the review file', () => {
       delete p.headline.read;
       delete p.listings[0].offers[0].read;
       delete p.listings[0].offers[0].inPriceSample;
+      const { reviewerId, reviewedAt, rule, unlistedStores } = file.review;
+      file.review = { reviewerId, reviewedAt, rule, unlistedStores };
       if (labels) {
         p.listings[0].offers[0].label.priceCorrect = 'yes';
         file.review = { ...file.review, reviewerId: 'l1', reviewedAt: at(0) };
@@ -621,6 +654,7 @@ describe('what the stores answered, in the review file', () => {
       { ...labelled, products: [{ ...p, listings: [{ ...p.listings[0], offers: [null] }] }] },
       { ...labelled, products: [{ ...p, headline: { ...p.headline, read: { kept: false } } }] },
       { ...labelled, products: undefined },
+      { ...labelled, review: { ...labelled.review, relationsChanged: 1 } },
     ]) {
       write('review.json', broken);
       const was = text('review.json');

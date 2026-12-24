@@ -1,7 +1,7 @@
 // A run's folder, evals/out/search/<run id>/ (gitignored): manifest.json, searches.jsonl, and what
 // is derived from them, report.json, report.txt and the review files. Every write is checked for
 // the model key first (secret.ts).
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -13,8 +13,10 @@ import { type Entries, type Entry, parseEntries, RECORD_VERSION, Unrecordable } 
 import { formatReport } from './report.ts';
 import {
   buildReview,
+  countsOf,
   DEFAULT_SAMPLES,
   hasLabels,
+  type LabellingCounts,
   labelCount,
   REVIEW_VERSION,
   refusal,
@@ -268,8 +270,11 @@ function heldIn(file: string): Pick<ReviewFileLine, 'version' | 'labels' | 'samp
   }
 }
 
-/** The largest file the app's review queue takes in (apps/server/src/app.ts). */
+/** The largest import the app's review queue takes (apps/server/src/app.ts). */
 export const QUEUE_LIMIT_BYTES = 4 * 1024 * 1024;
+/** The size of a file's import: its JSON without the spaces it is written with, and who labels. */
+export const importBytes = (file: unknown): number =>
+  Buffer.byteLength(JSON.stringify({ reviewerId: 'x'.repeat(100), file }));
 
 /** What the report says of one review file of the run. */
 export interface ReviewFileLine {
@@ -279,6 +284,8 @@ export interface ReviewFileLine {
   readonly version: number | null;
   readonly labels: number | null;
   readonly samples: SampleSizes | null;
+  /** What the review queue counted while it was labelled; null for a file that is not valid. */
+  readonly counted: LabellingCounts | null;
   readonly figures: readonly Figure[];
   readonly problem: string | null;
 }
@@ -336,6 +343,7 @@ export function writeReport(
       file: path,
       graded: path === file,
       ...heldIn(path),
+      counted: review === null ? null : countsOf(review),
       figures: rescoreReview(review, its, problem),
       problem: problem ?? (review === null || its === null ? null : refusal(review, its)),
     };
@@ -351,11 +359,11 @@ export function writeReport(
     sampledPrices: sample?.price.chosen ?? [],
     headlines: sample?.pairs.flatMap((p) => p.shown ?? []) ?? [],
   });
-  const bytes = current === null || current.labelled ? 0 : statSync(current.file).size;
+  const bytes = current === null || current.labelled ? 0 : importBytes(json(current.file));
   const remarks = [
     ...(bytes > QUEUE_LIMIT_BYTES
       ? [
-          `${current?.file} is ${bytes} bytes, and the app's review queue takes ${QUEUE_LIMIT_BYTES}: draw smaller samples, or label the file itself`,
+          `${current?.file} is ${bytes} bytes as it is sent to the app's review queue, which takes ${QUEUE_LIMIT_BYTES}: draw smaller samples, or label the file itself`,
         ]
       : []),
     ...(mine?.problem != null ? [`${file} could not be graded: ${mine.problem}.`] : []),

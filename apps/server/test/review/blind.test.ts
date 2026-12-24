@@ -112,6 +112,7 @@ describe('the blind view', () => {
         'firstTrialCompleted',
         'samples',
         'rule',
+        '777',
         'jsonld',
         file.state,
       ]) {

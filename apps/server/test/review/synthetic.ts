@@ -129,6 +129,9 @@ export function asVersion6(
   words: (id: string) => string = (id) => id,
 ): SyntheticFile {
   file.formatVersion = 6;
+  // Counts of an earlier labelling: 777 stands nowhere else in a file.
+  const counts = { relationsChanged: 777, bestOffersChanged: null, relationsAfterExport: 777 };
+  Object.assign(file.review, counts);
   for (const p of file.products) {
     if (p.headline !== null) Object.assign(p.headline, { read: readFrom(words(p.id)) });
     for (const o of p.listings.flatMap((l) => l.offers)) {

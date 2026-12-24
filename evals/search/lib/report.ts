@@ -2,7 +2,7 @@
 import type { Grader, Manifest, ReviewFileLine } from './files.ts';
 import type { Assertion, Figure, Grades } from './graders.ts';
 import type { Evidence, KeptPrices } from './pages.ts';
-import { REVIEW_VERSION } from './review.ts';
+import { type LabellingCounts, REVIEW_VERSION } from './review.ts';
 
 const number = (value: number) => String(Number(value.toPrecision(6)));
 
@@ -64,6 +64,19 @@ function describeEvidence({ searches, sampledPrices, headlines, overCap }: Evide
   ];
 }
 
+/** How the labelling went, as the review queue counted it; nothing when it counted nothing. */
+function describeCounts(counted: LabellingCounts | null | undefined): string[] {
+  if (counted == null) return [];
+  const { relationsChanged, bestOffersChanged, relationsAfterExport } = counted;
+  const said = [
+    [relationsChanged, 'listings given another relation after their first'],
+    [bestOffersChanged, 'pairs given another best offer after their headline was shown'],
+    [relationsAfterExport, 'listings first given a relation after an unfinished export'],
+  ].filter(([n]) => n !== null);
+  if (said.length === 0) return [];
+  return [`  the review queue counted (no gate): ${said.map((s) => s.join(' ')).join(', ')}`];
+}
+
 function describeReviewFile(r: ReviewFileLine): string {
   const name = `${r.file}${!r.graded ? '' : r.problem === null ? ' (the one graded above)' : ' (the one to be graded)'}`;
   const sizes =
@@ -108,7 +121,8 @@ export function formatReport(
   remarks: readonly string[] = [],
 ): string {
   const recorded = Number(grades.counts.searches) + Number(grades.counts.unrecordable);
-  const labels = reviewFiles.find((f) => f.graded && f.problem === null)?.version ?? null;
+  const graded = reviewFiles.find((f) => f.graded && f.problem === null);
+  const labels = graded?.version ?? null;
   const older =
     labels === null || labels === grader.reviewVersion
       ? ''
@@ -128,6 +142,7 @@ export function formatReport(
     ...grades.assertions.map((a) => `  ${describeAssertion(a)}`),
     'Gates that need labels',
     ...labelled.map((f) => `  ${describeFigure(f)}`),
+    ...describeCounts(graded?.counted),
     'What the stores answered, kept for the reviewer',
     ...describeEvidence(evidence),
     'Review files of the run, whichever is graded (one deleted, renamed or moved cannot be listed)',
