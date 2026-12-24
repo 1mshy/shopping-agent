@@ -5,7 +5,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { NOTE_FIELD } from '../../review/deps.ts';
 import { type Action, actionOf } from '../../review/keys.ts';
 import { isFree, type SittingController } from '../../review/sitting.ts';
-import { pairOf } from '../../review/steps.ts';
+import { pairOf, valueAt } from '../../review/steps.ts';
 import { w } from '../../review/words.ts';
 import { Message } from '../../ui.tsx';
 import { Card, HEADING } from './Card.tsx';
@@ -101,10 +101,11 @@ export function Sitting({
   }, [controller]);
 
   // Another question, or something in its place, is up: the focus goes to its heading, also from a
-  // button that is gone with what it did, as the one that asks for a change is. A note that is to be
-  // written now has it in its place.
+  // button that is gone with what it did, as the ones that ask for a change and take an answer back
+  // are. A note that is to be written now has it in its place.
   const { doubt, conflict, unlocked, leaving } = state;
-  const closed = [doubt !== null, conflict !== null, unlocked, leaving !== null].join();
+  const isGiven = sheet !== null && at !== null && (valueAt(sheet, at) ?? null) !== null;
+  const closed = [doubt !== null, conflict !== null, unlocked, leaving !== null, isGiven].join();
   const up = sheet && `${at?.question} ${at?.id} ${closed}`;
   const product = at?.pairId ?? null;
   const shown = useRef<string | null>(null);

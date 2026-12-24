@@ -1,0 +1,182 @@
+// @vitest-environment jsdom
+// What the other tests of the page cannot see, for they have no document: where the focus is, which
+// keys are heard, and where typed letters go. This file alone has one. It has no layout: what is in
+// sight at a width is not shown here, nor that a closed note takes no focus, as a browser has it.
+import type { SaveReviewAnswer } from '@agentic-dasher/shared';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NOTE_FIELD } from '../../review/deps.ts';
+import {
+  type Behind,
+  FILE,
+  fakeDeps,
+  listing,
+  pair,
+  price,
+  Queue,
+  read,
+} from '../../review/fixtures.ts';
+import { SittingController } from '../../review/sitting.ts';
+import { w } from '../../review/words.ts';
+import { HEADING } from './Card.tsx';
+import { Sitting } from './Sitting.tsx';
+
+let root: Root;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const place = document.createElement('div');
+  document.body.replaceChildren(place);
+  root = createRoot(place);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const active = () => document.activeElement as HTMLElement;
+const note = () => document.getElementById(NOTE_FIELD) as HTMLTextAreaElement;
+const details = () => note().closest('details') as HTMLDetailsElement;
+const byText = <E extends HTMLElement>(tag: string, words: string): E => {
+  const [found, ...others] = [...document.querySelectorAll<E>(tag)].filter((e) =>
+    e.textContent.includes(words),
+  );
+  if (found === undefined || others.length > 0) throw new Error(`not one ${tag} "${words}"`);
+  return found;
+};
+
+/** A click as a browser does it: the focus goes there first. */
+const click = (at: HTMLElement) =>
+  act(async () => {
+    at.focus();
+    at.click();
+  });
+/** Presses keys one by one, each where the focus then is: into the note, or as a key of the page. */
+async function type(keys: Iterable<string>): Promise<void> {
+  for (const key of keys) {
+    await act(async () => {
+      const at = active();
+      const heard = at.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+      if (!heard || !(at instanceof HTMLTextAreaElement)) return;
+      at.setRangeText(key, at.selectionStart, at.selectionEnd, 'end');
+      at.dispatchEvent(new InputEvent('input', { bubbles: true, data: key }));
+    });
+  }
+}
+
+async function open(pairs = [pair('p1')], behind: Behind = {}) {
+  const queue = new Queue(pairs, behind);
+  const fake = fakeDeps();
+  const { server } = fake;
+  const sitting = new SittingController(FILE, fake.deps);
+  await act(async () => root.render(<Sitting controller={sitting} onBack={() => {}} />));
+  await act(async () => server.last().answer(queue.sheet()));
+  return {
+    ...fake,
+    queue,
+    sitting,
+    at: () => sitting.state().at?.id ?? null,
+    puts: () =>
+      server.calls
+        .filter((c) => c.line.startsWith('PUT'))
+        .map((c) => c.body as SaveReviewAnswer)
+        .map(({ question, value }) => [question, value]),
+    /** The server stores what was sent last and says so. */
+    stored: () =>
+      act(async () => server.last().answer(queue.store(server.last().body as SaveReviewAnswer))),
+  };
+}
+
+describe('the keys', () => {
+  it('are heard while the page is up, each once, and not after it', async () => {
+    const s = await open();
+    await type('1');
+    expect(s.puts()).toEqual([['relation', 'exact']]);
+    await s.stored();
+    await act(async () => root.unmount());
+    await type('1');
+    expect(s.puts()).toHaveLength(1);
+  });
+
+  it('do nothing once they are switched off, until they are on again', async () => {
+    const s = await open();
+    const box = document.querySelector<HTMLInputElement>('.review-keys input');
+    if (box === null) throw new Error('no box to tick');
+    await click(box);
+    await type(['1', 'ArrowRight']);
+    expect([s.puts(), s.at()]).toEqual([[], 'p1-a']);
+    await click(box);
+    await type('1');
+    expect(s.puts()).toHaveLength(1);
+  });
+});
+
+describe('the focus', () => {
+  it('goes to the heading of the next question once the answer is stored', async () => {
+    const s = await open();
+    expect(active().id).toBe(HEADING);
+    const button = byText('.review-choices button', w.relation.exact.name);
+    await click(button);
+    expect(active()).toBe(button);
+    await s.stored();
+    expect([s.at(), active().id]).toEqual(['p1-b', HEADING]);
+  });
+
+  it('goes to the heading when the answer it was on is taken back, and its button with it', async () => {
+    const a = listing('a', { relation: 'exact', prices: [price('a1', { answer: 'yes' })] });
+    const s = await open([pair('p1', { listings: [a, listing('b')] })]);
+    await type(['ArrowLeft']);
+    await click(byText('button', w.takeBack));
+    await s.stored();
+    expect([s.at(), active().id]).toEqual(['a1', HEADING]);
+  });
+});
+
+describe('a note', () => {
+  it('has the focus once its title is clicked, and what is typed then is in it', async () => {
+    const s = await open();
+    const wasOpen: unknown[] = [];
+    const { focus } = HTMLTextAreaElement.prototype;
+    vi.spyOn(HTMLTextAreaElement.prototype, 'focus').mockImplementation(function (
+      this: HTMLTextAreaElement,
+    ) {
+      // A browser gives no focus to what a closed note holds.
+      wasOpen.push(details().open);
+      focus.call(this);
+    });
+    const clicks: boolean[] = [];
+    const seen = (e: Event) => clicks.push(e.defaultPrevented);
+    document.addEventListener('click', seen);
+    await click(byText('summary', w.noteOfListing));
+    document.removeEventListener('click', seen);
+    // Left to the browser too, the click would close what the page has just opened.
+    expect(clicks).toEqual([true]);
+    expect(wasOpen).toEqual([true]);
+    expect([details().open, active()]).toEqual([true, note()]);
+    await type('1 of 2, no box');
+    expect(note().value).toBe('1 of 2, no box');
+    expect(s.puts()).toEqual([]);
+  });
+
+  it('takes the focus behind its draft when a price is left blank, and gives it back after', async () => {
+    const prices = [price('a1', { read: read({ inVisibleText: null }) }), price('a2')];
+    const s = await open([pair('p1', { listings: [listing('a', { relation: 'exact', prices })] })]);
+    await type('b');
+    expect([details().open, active()]).toEqual([true, note()]);
+    await type(' Yes, no.');
+    const words = '1299.00 CAD left blank: only product data was read. Yes, no.';
+    expect(note().value).toBe(words);
+    expect(s.puts()).toEqual([]);
+    await click(byText('button', w.leaveSave));
+    await s.stored();
+    await s.stored();
+    expect(s.puts()).toEqual([
+      ['listing_note', words],
+      ['price', 'left'],
+    ]);
+    expect([s.at(), active().id]).toEqual(['a2', HEADING]);
+  });
+});
