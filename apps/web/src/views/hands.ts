@@ -5,9 +5,13 @@
 import type { ReactElement, ReactNode } from 'react';
 
 type Props = Record<string, unknown> & { children?: ReactNode };
-/** An element of the page as it stands now: its tag, its attributes and handlers, and its text. */
+/**
+ * An element of the page as it stands now: its tag, its attributes and handlers, and its text. One
+ * drawn with another `key` than before is another element: the browser takes the old one out.
+ */
 export interface Drawn {
   readonly tag: string;
+  readonly key: string | null;
   readonly props: Props;
   readonly text: string;
 }
@@ -102,9 +106,10 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
         const at = page.length;
         const ref = props.ref as { current: unknown } | undefined;
         if (ref !== undefined) ref.current = { clientWidth: 600, focus() {} };
-        page.push({ tag: type, props, text: '' });
+        const { key } = node;
+        page.push({ tag: type, key, props, text: '' });
         const text = walk(props.children, `${here}/${type}`);
-        page[at] = { tag: type, props, text };
+        page[at] = { tag: type, key, props, text };
         return text;
       }
       // A fragment's children, and what is shown once a lazy part has come; the part itself is not.
@@ -143,12 +148,32 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
     void (handler as (e: unknown) => unknown)(event);
     await settle();
   };
+  /**
+   * One edit of a field, as the browser tells it: what it then holds, and what the edit put in.
+   * React calls `onChange` only when the text is another than before, `onInput` at every edit.
+   */
+  async function edited(id: string, value: string, inputType: string, data: string | null) {
+    const { props } = one('input', (e) => e.props.id === id);
+    const field = { value };
+    const event = { target: field, currentTarget: field, nativeEvent: { inputType, data } };
+    if (props.onInput !== undefined) await act(props.onInput, event);
+    else if (props.value !== value) await act(props.onChange, event);
+  }
   return {
     all,
     text: () => page[0]?.text ?? '',
     field: (id: string) => one('input', (e) => e.props.id === id).props.value,
-    type: (id: string, value: string) =>
-      act(one('input', (e) => e.props.id === id).props.onChange, { target: { value } }),
+    /** Types or pastes `value` over all that stood in the field. */
+    type: (id: string, value: string, inputType = 'insertText') =>
+      edited(id, value, inputType, value),
+    /** Types `put` into what stands in the field, which makes it `value`; or, without it, deletes. */
+    edit: (id: string, value: string, put?: string) =>
+      put === undefined
+        ? edited(id, value, 'deleteContentBackward', null)
+        : edited(id, value, 'insertText', put),
+    /** An edit that puts nothing of its own in: a cut, an undo or a redo that makes it `value`. */
+    turn: (id: string, value: string, by: 'deleteByCut' | 'historyUndo' | 'historyRedo') =>
+      edited(id, value, by, null),
     /** The one checkbox of the page. */
     ticked: () => one('input', (e) => e.props.type === 'checkbox').props.checked,
     tick: (checked: boolean) =>

@@ -304,8 +304,9 @@ describe('the rules form', () => {
           watch={watch}
           listings={[read]}
           marketCurrency="CAD"
+          onSave={() => {}}
           onSaved={() => {}}
-          onStale={async () => true}
+          onStale={async () => {}}
         />
       ),
       pass,
@@ -355,10 +356,23 @@ describe('the rules form', () => {
         expect(label(page)).toBe('Target price (USD)');
         expect(page.text()).not.toContain(NEVER);
       }
-      // Typed back as it stood, it is the saved target again.
-      await page.type('target', '60.00');
-      expect(label(page)).toBe('Target price (CAD)');
+    });
+
+    it('edited in part keeps its currency, and edited back is the saved target again', async () => {
+      const page = await readInUsd();
+      for (const part of ['60.0', '65.0']) {
+        await page.edit('target', part);
+        expect([label(page), page.field('target')]).toEqual(['Target price (CAD)', part]);
+        expect(page.text()).toContain('This amount is in CAD, but this watch’s prices are in USD.');
+      }
+      await page.submit();
+      expect(page.text()).toContain('Nothing was saved');
+      await page.edit('target', '60.00');
       expect(page.text()).toContain(NEVER);
+      await page.type('drop', '7');
+      await page.submit();
+      expect(sent()).toEqual([{ dropBasisPoints: 700, restock: false }]);
+      expect(watch.rules.targetPrice).toEqual(cad(6_000));
     });
 
     it.each([
@@ -391,8 +405,8 @@ describe('the rules form', () => {
 
   describe('of an amount typed before the watch took its currency (P2-V1-f2)', () => {
     type Page = Awaited<ReturnType<typeof open>>;
-    const TYPED = 'You typed this amount in CAD, but this watch’s prices are in USD.';
-    const NOTHING = 'Nothing was saved: the target you typed is in CAD';
+    const TYPED = 'This amount is in CAD, but this watch’s prices are in USD.';
+    const NOTHING = 'Nothing was saved: the target in the field is in CAD';
     const IN_USD = 'This watch’s prices are in USD, so a target typed here is in USD.';
     const NEVER = 'it is never compared.';
     const label = (page: Page) => page.all('label').find((e) => e.props.htmlFor === 'target')?.text;
@@ -450,11 +464,145 @@ describe('the rules form', () => {
     it('keeps it when the page is read again in the middle of typing', async () => {
       const page = await unread();
       await readInUsdWhile(page, () => page.type('target', '4'));
-      await page.type('target', '45');
+      // The browser's word on that second digit: "5" was put in, and "45" stands there.
+      await page.edit('target', '45', '5');
       expect(stands(page)).toEqual(['Target price (CAD)', '45']);
       expect(note(page)).toContain(TYPED);
       await page.submit();
       expect(sent()).toEqual([]);
+      // Nor does a keyboard that composes, and so gives the whole word at each key, begin another.
+      await page.type('target', '456', 'insertCompositionText');
+      expect(stands(page)).toEqual(['Target price (CAD)', '456']);
+    });
+
+    it.each([
+      ['typed', 'insertText'],
+      ['pasted', 'insertFromPaste'],
+    ])('%s over, all of it, is a new amount in the watch’s currency', async (_name, how) => {
+      const page = await unread();
+      await readInUsdWhile(page, () => page.type('target', '45'));
+      await page.submit();
+      expect(page.text()).toContain(NOTHING);
+      // The same digits too: a browser tells of that edit though the text stays as it was.
+      await page.type('target', '45', how);
+      expect(stands(page)).toEqual(['Target price (USD)', '45']);
+      expect(note(page)).toBe(IN_USD);
+      expect(page.text()).not.toContain(NOTHING);
+      await page.edit('target', '455');
+      await page.submit();
+      expect(sent()).toEqual([{ restock: false, dropBasisPoints: 500, targetPrice: usd(45_500) }]);
+    });
+
+    it.each([
+      ['emptied', 'CAD', 'USD', '60.00', 6_000],
+      ['emptied', 'JPY', 'KRW', '9000', 9_000],
+      ['left with spaces', 'CAD', 'USD', '60.00', 6_000],
+      ['typed over', 'CAD', 'USD', '60.00', 6_000],
+    ] as const)(
+      '%s, takes the digits saved in %s as %s',
+      async (how, was, is, digits, amountMinor) => {
+        watch = {
+          ...watch,
+          rules: { ...watch.rules, targetPrice: { amountMinor, currency: was } },
+        };
+        watch = { ...watch, currency: null };
+        const page = await open();
+        state = { state: 'due' };
+        watch = { ...watch, currency: is };
+        await page.press('Check now');
+        await page.after(4_000);
+        expect(stands(page)).toEqual([`Target price (${was})`, digits]);
+        const inIts = `This watch’s prices are in ${is}, so a target typed here is in ${is}.`;
+        if (how !== 'typed over') {
+          await page.edit('target', how === 'emptied' ? '' : '  ');
+          expect([label(page), note(page)]).toEqual([`Target price (${is})`, inIts]);
+        }
+        await page.type('target', digits);
+        expect([...stands(page), note(page)]).toEqual([`Target price (${is})`, digits, inIts]);
+        await page.submit();
+        expect(watch.rules.targetPrice).toEqual({ amountMinor, currency: is });
+      },
+    );
+
+    describe('brought back by an undo', () => {
+      const SAVED = ['Target price (CAD)', '60.00'];
+      const undo = (page: Page, value: string) => page.turn('target', value, 'historyUndo');
+      const redo = (page: Page, value: string) => page.turn('target', value, 'historyRedo');
+      async function readInUsd() {
+        const page = await unread();
+        await readInUsdWhile(page, async () => {});
+        return page;
+      }
+
+      it.each<[string, (page: Page) => Promise<unknown>]>([
+        ['select all and Backspace', (page) => page.edit('target', '')],
+        ['Tab and a stray key', (page) => page.type('target', '4')],
+        [
+          'five Backspaces',
+          async (page) => {
+            for (const left of ['60.0', '60.', '60', '6', '']) await page.edit('target', left);
+          },
+        ],
+        ['a cut', (page) => page.turn('target', '', 'deleteByCut')],
+        ['a paste over it', (page) => page.type('target', '45', 'insertFromPaste')],
+      ])('after %s, the saved target is kept as saved', async (_name, lose) => {
+        const page = await readInUsd();
+        await lose(page);
+        expect(stands(page)).not.toEqual(SAVED);
+        await undo(page, '60.00');
+        expect(stands(page)).toEqual(SAVED);
+        expect(note(page)).toContain(NEVER);
+        await page.type('drop', '7');
+        await page.submit();
+        expect(sent()).toEqual([{ restock: false, dropBasisPoints: 700 }]);
+        expect(watch.rules.targetPrice).toEqual(cad(6_000));
+        expect(stands(page)).toEqual(SAVED);
+        expect(note(page)).toContain(NEVER);
+      });
+
+      it('another amount keeps the currency that stood there before the undo', async () => {
+        const page = await readInUsd();
+        await page.type('target', '5');
+        await page.edit('target', '50', '0');
+        await undo(page, '5');
+        expect(stands(page)).toEqual(['Target price (USD)', '5']);
+        await page.submit();
+        expect(watch.rules.targetPrice).toEqual(usd(500));
+      });
+
+      it('and a US$ amount by the redo after it, is one of CA$ and is refused', async () => {
+        const page = await readInUsd();
+        await page.type('target', '4');
+        await undo(page, '60.00');
+        await redo(page, '4');
+        expect(stands(page)).toEqual(['Target price (CAD)', '4']);
+        expect(note(page)).toContain(TYPED);
+        await page.submit();
+        expect(page.text()).toContain(NOTHING);
+        expect(sent()).toEqual([]);
+      });
+
+      it('or by a redo, the saved digits are the saved target', async () => {
+        const page = await readInUsd();
+        await page.edit('target', '');
+        await page.type('target', '60.00', 'insertFromPaste');
+        await undo(page, '');
+        expect(label(page)).toBe('Target price (USD)');
+        await redo(page, '60.00');
+        expect(stands(page)).toEqual(SAVED);
+        expect(note(page)).toContain(NEVER);
+      });
+    });
+
+    it('emptied and typed again in its own currency, is the saved target', async () => {
+      const page = await unread();
+      watch = { ...watch, currency: 'CAD' };
+      await page.press('Check now');
+      await page.after(4_000);
+      await page.type('target', '');
+      await page.type('target', '60.00');
+      await page.submit();
+      expect(sent()).toEqual([{ restock: false, dropBasisPoints: 500 }]);
     });
 
     it('sends it when the watch took that very currency, or none yet', async () => {
@@ -480,7 +628,7 @@ describe('the rules form', () => {
       });
       await page.submit();
       expect(sent()).toEqual([]);
-      await page.type('target', '60.00');
+      await page.edit('target', '60.00');
       expect(label(page)).toBe('Target price (CAD)');
       expect(note(page)).toContain(NEVER);
       await page.submit();
@@ -488,23 +636,20 @@ describe('the rules form', () => {
       expect(watch.rules.targetPrice).toEqual(cad(6_000));
     });
 
-    it.each(['55', '60'])('put back while %s in US$ is saved, stays in CA$', async (typed) => {
+    it('the CA$ digits typed while US$55 is saved are US$ from the first to the Save', async () => {
       const page = await unread();
       await readInUsdWhile(page, async () => {});
-      await page.type('target', typed);
-      expect(label(page)).toBe('Target price (USD)');
+      await page.type('target', '55');
       const letGo = slowly('PATCH');
       await page.submit();
       await page.type('target', '60.00');
-      expect(label(page)).toBe('Target price (CAD)');
+      expect([...stands(page), note(page)]).toEqual(['Target price (USD)', '60.00', IN_USD]);
       letGo();
       await page.after(0);
-      expect(watch.rules.targetPrice).toEqual(usd(Number(typed) * 100));
-      expect(stands(page)).toEqual(['Target price (CAD)', '60.00']);
-      expect(note(page)).toContain(TYPED);
+      expect(watch.rules.targetPrice).toEqual(usd(5_500));
+      expect(stands(page)).toEqual(['Target price (USD)', '60.00']);
       await page.submit();
-      expect(sent()).toHaveLength(1);
-      expect(watch.rules.targetPrice).toEqual(usd(Number(typed) * 100));
+      expect(watch.rules.targetPrice).toEqual(usd(6_000));
     });
 
     it('before the first read is one of the saved target’s currency, not the market’s', async () => {
@@ -541,8 +686,9 @@ describe('the rules form', () => {
             watch={watch}
             listings={[read]}
             marketCurrency="CAD"
+            onSave={() => {}}
             onSaved={() => {}}
-            onStale={async () => true}
+            onStale={async () => {}}
           />
         ),
         pass,
@@ -570,8 +716,57 @@ describe('the rules form', () => {
       await page.type('target', '5');
       expect(note(page)).toBe(IN_USD);
       expect(region()).toMatchObject({ role: 'status', 'aria-live': 'polite' });
-      await page.type('target', '60.00');
-      expect(note(page)).toContain('The saved target is in CAD');
+    });
+
+    it('tells what is no problem in the muted style, and what is one as a warning', async () => {
+      const page = await unread();
+      const styled = () => {
+        const all = page.all('p');
+        return all.find((e) => e.text !== '' && e.text === note(page))?.props.className;
+      };
+      await readInUsdWhile(page, async () => {});
+      expect(styled()).toBe('msg warn');
+      await page.type('target', '');
+      expect(note(page)).toBe(IN_USD);
+      expect(styled()).toBe('muted');
+    });
+
+    it('does not say "Rules saved." of a Save that saved nothing, nor of one under way', async () => {
+      const page = await unread();
+      await page.type('target', '50');
+      await page.submit();
+      expect(page.text()).toContain('Rules saved.');
+      watch = { ...watch, currency: 'USD' };
+      await page.type('target', '45');
+      const letGo = slowly('PATCH');
+      await page.submit();
+      expect(page.text()).not.toContain('Rules saved.');
+      letGo();
+      await page.after(0);
+      expect(page.text()).toContain(NOTHING);
+      expect(page.text()).not.toContain('Rules saved.');
+    });
+
+    it('leaves another notice of the page when a Save begins', async () => {
+      const page = await unread();
+      await page.press('Check now');
+      await page.type('drop', '0');
+      await page.submit();
+      expect(page.text()).toContain('The page refreshes in a moment.');
+    });
+
+    it('puts its refusal in again at each Save, so that it is announced again', async () => {
+      const page = await unread();
+      await readInUsdWhile(page, () => page.type('target', '45'));
+      const said = () => page.all('p').find((e) => e.text.includes(NOTHING))?.key;
+      await page.submit();
+      const first = said();
+      expect(first).toBeDefined();
+      await page.type('drop', '7');
+      expect(said()).toBe(first);
+      await page.submit();
+      expect(said()).toBeDefined();
+      expect(said()).not.toBe(first);
     });
 
     it('tells it of an empty field too, and nothing where the currency is the expected one', async () => {
@@ -607,6 +802,89 @@ describe('the rules form', () => {
         await page.submit();
         expect(watch.rules.targetPrice).toEqual(usd(5_500));
         expect(page.text()).toContain('Rules saved.');
+      });
+
+      it.each([
+        ['emptied', '', null],
+        ['put back', '60.00', cad(6_000)],
+      ])('says so of every rule when the field was %s meanwhile', async (_n, typed, by) => {
+        const page = await unread();
+        await page.type('target', '55');
+        await page.type('drop', '9');
+        watch = { ...watch, currency: 'USD' };
+        const letGo = slowly('PATCH');
+        await page.submit();
+        await page.type('target', typed);
+        letGo();
+        await page.after(0);
+        expect(watch.rules).toMatchObject({ dropBasisPoints: 500, targetPrice: cad(6_000) });
+        expect(page.all('p').find((e) => e.props.className === 'msg error')?.text).toBe(
+          'Nothing was saved. The server refused a target in CAD.',
+        );
+        expect(page.field('drop')).toBe('9');
+        await page.submit();
+        expect(watch.rules).toMatchObject({ dropBasisPoints: 900, targetPrice: by });
+        expect(page.text()).not.toContain('The server refused');
+      });
+
+      it('says so when another tab saved the very same target', async () => {
+        const page = await unread();
+        await page.type('target', '45.00');
+        await page.type('drop', '9');
+        watch = { ...watch, currency: 'USD', rules: { ...watch.rules, targetPrice: cad(4_500) } };
+        await page.submit();
+        expect(watch.rules.dropBasisPoints).toBe(500);
+        expect(page.text()).toContain('The server refused a target in CAD.');
+      });
+
+      it('says so when what stands in the field by then is no amount', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        watch = { ...watch, currency: 'USD' };
+        const letGo = slowly('PATCH');
+        await page.submit();
+        await page.type('target', '');
+        const reading = slowly('GET');
+        letGo();
+        await page.after(0);
+        reading();
+        await page.after(0);
+        await page.type('target', '1.999');
+        expect(page.text()).toContain('The server refused a target in CAD.');
+      });
+
+      it('says it once: its own words take the place of the server’s for good', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        watch = { ...watch, currency: 'USD' };
+        const answering = globalThis.fetch;
+        vi.stubGlobal('fetch', async (url: string, init: { method: string }) =>
+          init.method === 'GET' ? Response.json({}, { status: 503 }) : answering(url, init),
+        );
+        await page.submit();
+        expect(page.text()).toContain('The server refused a target in CAD.');
+        vi.stubGlobal('fetch', answering);
+        await page.press('Check now');
+        await page.after(4_000);
+        expect(page.text()).toContain(NOTHING);
+        expect(page.text()).not.toContain('The server refused');
+        await page.type('target', '');
+        expect(page.text()).not.toContain(NOTHING);
+        expect(page.text()).not.toContain('The server refused');
+      });
+
+      it('takes no other Save until the watch is read again', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        watch = { ...watch, currency: 'USD' };
+        const letGo = slowly('GET');
+        const save = () => page.all('button').find((b) => b.props.type === 'submit')?.props;
+        await page.submit();
+        expect(sent()).toHaveLength(1);
+        expect(save()?.disabled).toBe(true);
+        letGo();
+        await page.after(0);
+        expect(save()?.disabled).toBe(false);
       });
 
       it('says what the server said when the page cannot be read', async () => {
@@ -659,7 +937,9 @@ describe('the rules form', () => {
           init.method === 'PATCH' ? Response.json({}, { status: 503 }) : answering(url, init),
         );
         await page.submit();
+        // Nor does it say that nothing was saved, which it cannot know then.
         expect(page.text()).toContain('HTTP 503');
+        expect(page.text()).not.toContain('Nothing was saved');
         expect(reads()).toBe(before);
       });
     });
