@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ImportReviewResponse,
@@ -21,9 +21,13 @@ import {
 import { reviewApp } from './http.ts';
 import { best, listing, offer, pair, reviewFile, save, tempStore } from './synthetic.ts';
 
-/** `reads` and `cuts`: how many reads of a file, and cuts of one, still work. */
+/**
+ * `reads` and `cuts`: how many reads of a file, and cuts of one, still work. `bad`: no file under a
+ * folder of this name can be read.
+ */
 const disk = vi.hoisted(() => {
-  const well = { full: false, reads: Number.POSITIVE_INFINITY, cuts: Number.POSITIVE_INFINITY };
+  const endless = Number.POSITIVE_INFINITY;
+  const well = { full: false, reads: endless, cuts: endless, bad: null as string | null };
   return {
     ...well,
     mend() {
@@ -39,6 +43,7 @@ vi.mock('node:fs', async (original) => {
   };
   const readFileSync = (...args: Parameters<typeof fs.readFileSync>) => {
     if (disk.reads-- <= 0) throw new Error('EMFILE');
+    if (disk.bad !== null && String(args[0]).includes(disk.bad)) throw new Error('EIO');
     return fs.readFileSync(...args);
   };
   const ftruncateSync = (fd: number, length: number) => {
@@ -100,7 +105,8 @@ describe('the review routes', () => {
 
     const list = await ask('GET');
     expect(list.status).toBe(200);
-    expect(ReviewFileList.parse(await list.json())).toEqual({ entries: [entry], damaged: [] });
+    const others = { damaged: [], unreadable: [] };
+    expect(ReviewFileList.parse(await list.json())).toEqual({ entries: [entry], ...others });
     const sheet = await ask('GET', `/${ID}`);
     expect(sheet.status).toBe(200);
     expect(ReviewSheet.parse(await sheet.json()).pairs.map((p) => p.id)).toEqual(['p1', 'p2']);
@@ -338,7 +344,7 @@ describe('a write the disk refuses', () => {
     disk.full = true;
     expect(await refusal(await bring())).toEqual([500, 'not_saved']);
     expect(failed).toHaveBeenCalledExactlyOnceWith(new Error('ENOSPC'), 'review POST');
-    expect(await (await ask('GET')).json()).toEqual({ entries: [], damaged: [] });
+    expect(await (await ask('GET')).json()).toEqual({ entries: [], damaged: [], unreadable: [] });
     expect((await ask('GET', `/${ID}`)).status).toBe(404);
     disk.full = false;
     expect((await bring()).status).toBe(201);
@@ -367,7 +373,6 @@ describe('a disk that fails for a moment', () => {
     await put('relation', 'p1-l1', 'exact');
     const before = log();
     for (const [method, path, code, body] of [
-      ['GET', '', 'failed'],
       ['GET', `/${ID}`, 'failed'],
       ['GET', `/${ID}/export?unfinished=true`, 'failed'],
       ['DELETE', `/${ID}`, 'failed'],
@@ -383,6 +388,42 @@ describe('a disk that fails for a moment', () => {
     expect(readdirSync(join(store.dataDir, 'review'))).toEqual([ID]);
     expect(log()).toBe(before);
     expect(await refusal(await ask('DELETE', `/${ID}`))).toEqual([409, 'conflict']);
+  });
+
+  it('leaves the list as it is without the file it does not give, and names that one', async () => {
+    const other = reviewFile([pair('q1')], 'other');
+    await bring(other);
+    const list = async () => {
+      const res = await ask('GET');
+      expect(res.status).toBe(200);
+      return ReviewFileList.parse(await res.json());
+    };
+    const alone = await list();
+    expect(alone).toMatchObject({ entries: [{ id: other.fingerprint.slice(0, 16) }] });
+    expect(alone.unreadable).toEqual([]);
+
+    // Files that have nothing in common but their name: what is said of each is the same.
+    const labelled = reviewFile([pair('p1', [listing('l1', [], false)])]);
+    labelled.review = {
+      ...labelled.review,
+      reviewerId: 'l1',
+      reviewedAt: '2026-12-02T09:00:00.000Z',
+    };
+    for (const p of labelled.products) p.label.note = 'a note';
+    for (const file of [reviewFile(), labelled]) {
+      await bring(file);
+      const before = log();
+      failed.mockClear();
+      disk.bad = ID;
+      expect(await list()).toEqual({
+        ...alone,
+        unreadable: [{ id: ID, message: 'This file could not be read just now. Try again.' }],
+      });
+      disk.mend();
+      expect(failed).toHaveBeenCalledExactlyOnceWith(new Error('EIO'), 'review GET');
+      expect([(await list()).entries.length, log()]).toEqual([2, before]);
+      rmSync(store.dirOf(ID), { recursive: true });
+    }
   });
 
   it('may leave an answer it could not take back, and the reply does not deny it', async () => {
