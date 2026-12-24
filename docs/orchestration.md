@@ -2141,6 +2141,18 @@ Every merge is one plain call: `rtk gh pr merge N --squash --match-head-commit <
 - **Agents' slips, each reported by the agent itself:** `sed`, `git grep` or a script on a repository file or on their own new files (five agents, once or a few times each); code written before its tests in one PR; a builder's rerun writing into a reviewer's evidence file (cut back by it); thirteen simulations at once. **One to act on: a reviewer listing environment variable names printed the local Headroom session token into its transcript** (in no file, sent nowhere by it); the owner is told.
 - **One command of mine was refused by the session's check** (a script that picked one line out of a log by a pattern); I read the file with Read instead.
 
+### Resumed 2026-12-23, twelfth session (owner: "Continue Implementing. Use a max of 4 agents at once.")
+
+The owner's message carried the eleventh session's closing summary back with its questions unanswered. **Read as: no ruling on any of them.** So PR 135 and PR 115 still wait on the owner's word, and the currency and labelling questions stay under "Waiting on the owner". **At most four agents at a time, reviewers included.**
+
+- **State found at the start** (22:38 EST, load 13.8): main `f157a3e`, clean, equal to `origin/main`; PRs 115, 128, 132, 133, 135, 138, 139 and 140 open at the heads the handoff names, CI green on each but 115; the local branch `p2/timing-tests-2` at `4d5565c`, not pushed. No agent of the eleventh session can be resumed.
+- **Four agents started (22:42), each in a worktree of its own, none told my opinion of the work it reads:**
+  - **Independent review of P2-T1** (`4d5565c`): every hunk against "no test may assert less", the deliberate breaks finished, what the builder's starved runs show.
+  - **Independent review of PR 139** (`f45a887`) with a browser: its table of states row by row, edits and refusals of its own, real keys at 390 and 1280 px.
+  - **Independent last look at PR 132** (`f895ee9`): each finding of the first review on the head, the round's own diff, breaks of its own.
+  - **A builder for the chat's live run (P2-8d-f2), no model call:** the plan's third version with my three rulings of 19:40 written in (the reviewer's five lines for a claim of a fresh read; the filling turns of K, J1, J2 and G planted and in no count; at least 18 and 27 replies that arrived), told to check each ruling first and stop on a counter-example; the harness for the plan's part 6 with both arms, the cap and the stop in code, a pilot mode, the real endpoint only behind a flag it never passes; a dry run with a scripted model at the planned numbers. An independent check of the harness comes before the pilot, which is mine.
+- **Next, as a place frees:** a reader for PR 138; a review with a browser for PR 140 (after PR 132, on the merge with main).
+
 ### Phase 2 exit gates
 
 | Gate (plan P2 exit criteria) | Value | Status | What closes it |
