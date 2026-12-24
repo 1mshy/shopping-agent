@@ -250,7 +250,7 @@ function BestOffer({ state, controller, pair }: Of & { pair: ReviewPair }) {
   );
 }
 
-/** The listing a question is about. An old page's text, once a run keeps it, has its place here. */
+/** The listing a question is about. What a price was `read` from, once the sheet holds it, goes here. */
 function Listing({ listing }: { listing: ReviewListing }) {
   return (
     <div className="review-listing">
@@ -271,6 +271,20 @@ function PriceAge({ readAt, now }: { readAt: string | null; now: number }) {
   return <p>{w.readAt(formatTime(readAt), w.ago(minutes))}</p>;
 }
 
+/** What an answer about a price means. Which format the file is of is not known here. */
+function JudgedBy({ hint, five }: { hint: string; five: string }) {
+  return (
+    <div className="muted">
+      <p>{hint}</p>
+      <ul>
+        <li>{w.judgedBy.six}</li>
+        <li>{five}</li>
+      </ul>
+      <p>{w.judgedBy.unsure}</p>
+    </div>
+  );
+}
+
 function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: Step }) {
   const of = { state, controller };
   if (at.question === 'best') return <BestOffer {...of} pair={pair} />;
@@ -288,7 +302,7 @@ function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: S
             {w.store}: <Theirs text={store} /> · <PageLink url={url} />
           </p>
         </div>
-        <p className="muted">{w.headlineHint}</p>
+        <JudgedBy hint={w.headlineHint} five={w.judgedBy.fiveHeadline} />
         <Settled {...of} />
         <Choices {...of} choices={VERDICT_CHOICES} />
       </>
@@ -320,7 +334,7 @@ function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: S
         <MoneyText value={offer.price} />
       </p>
       <PriceAge readAt={offer.observedAt} now={controller.now()} />
-      <p className="muted">{w.priceHint}</p>
+      <JudgedBy hint={w.priceHint} five={w.judgedBy.fivePrice} />
       <Settled {...of} />
       <Choices {...of} choices={VERDICT_CHOICES} />
       {note}

@@ -1,6 +1,7 @@
 // Every word of the review queue (S§5.16), loaded with its route and not with the app. What an answer
 // means is the rule of the file itself (evals/search/lib/review.ts `REVIEW_RULE`), in words for the
-// screen.
+// screen; words.test.ts holds the two together. The sheet does not say which format a file is of, and
+// the rule for a price is another one in each, so the page says both.
 //
 // Nothing here may say what is still to come: which listing has no price question tells which one the
 // engine called exact.
@@ -124,7 +125,15 @@ export const w = {
     'Between “another model” and “another line” the border is loose, and no gate turns on it.',
   priceAsk: 'Was this the item price on the page?',
   priceHint:
-    'For the version shown, in the currency the shop bills in. “Unclear” when the page has changed since, is gone or cannot be read.',
+    'For the version shown, in the currency the shop bills in. What the price is judged by depends on the format of the file:',
+  /** What a price, and that of a first offer, is judged by. */
+  judgedBy: {
+    six: 'Format 6, which the eval writes now: by what the shop answered when the price was read, also when its page shows another price today. This page does not show that answer yet, nor whether it was kept. So leave this question open and go on with “On”.',
+    fivePrice:
+      'Format 5, from before: by the page as it is now. “Unclear” when the page has changed since, is gone or cannot be read.',
+    fiveHeadline: 'Format 5, from before: by its page as it is now.',
+    unsure: 'If you do not know the format, leave the question open too.',
+  },
   bestAsk: 'What is the best offer you can find?',
   bestHint: (currency: string) =>
     `The lowest item price of the product, new and in stock, in ${currency}, found by any means, the listings here included.`,
@@ -147,7 +156,7 @@ export const w = {
   offerNone: 'Nobody sells it there',
   headlineAsk: 'Is this first offer right?',
   headlineHint:
-    'The run put this offer first. “Yes” when it is the product asked for, at the item price on its page. “Unclear” counts as not found.',
+    'The run put this offer first. “Yes” when it is the product asked for, at the item price on its page; “Unclear” counts as not found. What the price is judged by depends on the format of the file:',
   verdict: { yes: 'Yes', no: 'No', unclear: 'Unclear' } as const satisfies Record<
     ReviewVerdict,
     string

@@ -113,7 +113,9 @@ describe('the words of the page for an answer', () => {
   }
 
   it('name the formats as the eval does, and which one it writes', () => {
-    expect(judgedBy.six).toMatch(new RegExp(`^Format ${REVIEW_VERSION}, which the eval writes now`));
+    expect(judgedBy.six).toMatch(
+      new RegExp(`^Format ${REVIEW_VERSION}, which the eval writes now`),
+    );
     for (const five of [judgedBy.fivePrice, judgedBy.fiveHeadline]) {
       expect(five).toMatch(new RegExp(`^Format ${UNREAD_VERSION}, `));
     }
