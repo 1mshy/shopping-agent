@@ -18,9 +18,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · A very long chat no longer holds the server while its searches are named (P2-8d-f8)
+### 2026-12-24 · A very long chat no longer holds the server while its searches are named (P2-8d-f8, PR 156, `81cfca2`)
 
 - The words the person typed are read once for each run, not again for every search it may name (`apps/server/src/chat/slots.ts`): over 200 searches and 200 messages of about 1,000 characters one pass took 33.3 s before and 0.2 s after (one run each, on a loaded machine), and what may be named is unchanged.
+- Reviewed independently on the head that merged: no difference from before over 13,000 conversations of the reviewer's own generator and over the 3,067 requests of the stored live run; only a list that cannot change is kept, and none is held after its conversation is gone. The four checks exit 0 on the merged code (12,260 tests). Left: one reading of all messages for each run (1.3 s at 200 messages of 7,900 characters).
 
 ### 2026-12-24 · The chat's repair says which search is which product, and asks for no total of searches (P2-8d-f6, PR 153, `bad27c9`)
 
