@@ -29,7 +29,7 @@ import {
   VariantPin,
 } from '@agentic-dasher/shared';
 import type { ListingRead, Market, ReadRequest } from '@agentic-dasher/sources';
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { briefly } from '../runs/tx.ts';
@@ -287,11 +287,30 @@ export function readHints(
   };
 }
 
+/**
+ * The condition of a listing whose read states none (S§5.6): the last one any of its reads stated, a
+ * search's or the sweep's, the newest read first; where none stated one (or every read is older than
+ * migration 0016, which left them NULL), the listing row's. The row's alone would not do: it is the
+ * first condition adopted and keeps it, and on a followed listing a search adopts nothing. Reads only.
+ */
+function knownCondition(db: Database, l: ListingRow): Condition {
+  const o = schema.priceObservation;
+  const last = db.orm
+    .select({ stated: o.statedCondition })
+    .from(o)
+    .where(and(eq(o.listingId, l.id), ne(o.statedCondition, 'unknown')))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(1)
+    .get();
+  return last?.stated ?? l.condition;
+}
+
 export interface SavedRead {
   readonly listingId: number;
   readonly storeId: number;
   readonly host: string;
   readonly trustTier: TrustTier;
+  /** What this read stated; where it stated none, `knownCondition`. Not the listing row's. */
   readonly condition: Condition;
   readonly title: string;
   readonly observation: RankObservation & {
@@ -470,7 +489,7 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
         storeId: s.id,
         host: s.host,
         trustTier: s.trustTier,
-        condition: adopt.condition ?? l.condition,
+        condition: read.condition === 'unknown' ? knownCondition(db, l) : read.condition,
         title: adopt.title ?? l.title,
         observation: {
           id: observationId,

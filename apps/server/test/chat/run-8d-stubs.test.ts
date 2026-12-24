@@ -394,7 +394,8 @@ describe('what is cut is told, to the model and to the log', () => {
     expect(records[0]).toHaveProperty('older_calls');
     expect(ids).toHaveLength(new Set(ids).size);
     expect(told?.level).toBe('warn');
-  });
+    // Up to three seconds alone; the default five is too near to that on a busy machine.
+  }, 60_000);
 });
 
 describe('whose rows give way: the newest answer\u2019s first rows, the older stubs, then the rest', () => {
