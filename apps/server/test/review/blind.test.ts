@@ -1,30 +1,20 @@
 // The reason the queue exists: a person who labels must not be able to tell which listings the engine
-// called exact. Held as one property over two files that differ in nothing else: whatever is asked of
-// the store, in whatever order, both give the same text back, byte for byte.
-//
-// What differs between the twins is all the format says of the engine's decision: `shown`,
-// `inIdentitySample`, the order of the listings, whether a listing has a price question (one
-// without is there because it was called exact) and what the headline is, if there is one. The last
-// two are shown in the end, so the walk leaves open, in every pair where they differ, an answer that
-// they wait for. Every second pair of twins is of format version 6: which prices were drawn for the
-// price sample differs, and what each was read from does too, since the sheet shows neither.
+// called exact. Held as one property over two files that differ in nothing else (twins.ts says in
+// what): whatever is asked of the store, in whatever order, both give the same text back, byte for
+// byte. blind-http.test.ts holds the same of what the routes answer.
 import { describe, expect, it, vi } from 'vitest';
 import type { ReviewStore } from '../../src/review/store.ts';
 import {
   asVersion6,
   best,
-  cad,
   listing,
-  offer,
   pair,
-  type Random,
   reviewFile,
   type SyntheticFile,
   save,
-  seeded,
-  shown,
   tempStore,
 } from './synthetic.ts';
+import { walkOf } from './twins.ts';
 
 // These walks save thousands of answers, and waiting for the disk is most of their time.
 // apps/server/test/review/store.test.ts runs with the real one.
@@ -32,81 +22,6 @@ vi.mock('node:fs', async (original) => ({
   ...(await original<typeof import('node:fs')>()),
   fsyncSync: () => {},
 }));
-
-const RELATIONS = ['exact', 'variant', 'other_model', 'unknown', null];
-const VERDICTS = ['yes', 'no', 'unclear', null];
-const NOTES = ['a note', 'another', null];
-
-type Ask = { question: string; id: string; values: readonly unknown[] };
-
-/** Two files, the questions a walk may answer, and those it must leave open. */
-function twins(random: Random, version: 5 | 6) {
-  const products = Array.from({ length: 1 + random.int(4) }, (_, p) =>
-    pair(
-      `p${p}`,
-      Array.from({ length: random.int(6) }, (_, l) =>
-        listing(
-          `p${p}-l${l}`,
-          Array.from({ length: random.int(3) }, (_, o) => offer(`p${p}-l${l}-o${o}`, 10_000 + o)),
-        ),
-      ),
-    ),
-  );
-  const one = reviewFile(products);
-  const two = structuredClone(one);
-  const open = new Set<string>();
-  for (const [i, p] of one.products.entries()) {
-    const other = two.products[i] as (typeof two.products)[number];
-    if (random.chance(0.6)) {
-      // Something shown later differs: which listings have a price question, and the headline.
-      const keep = random.pick([`best ${p.id}`, ...p.listings.map((l) => `relation ${l.id}`)]);
-      open.add(keep);
-      for (const [j, l] of p.listings.entries()) {
-        if (`relation ${l.id}` !== keep && random.chance(0.6)) continue;
-        open.add(`relation ${l.id}`);
-        const twin = other.listings[j] as (typeof other.listings)[number];
-        const side = random.pick([l, twin]);
-        side.offers = side.offers.length > 0 ? [] : [offer(`${l.id}-new`, 12_345)];
-      }
-      const heads = [null, { store: 'b.example', url: 'https://b.example/', price: cad(5) }];
-      if (random.chance(0.7)) random.pick([p, other]).headline = random.pick(heads);
-    } else if (random.chance(0.3)) {
-      p.headline = null;
-      other.headline = null;
-    }
-    for (const side of [p, other]) {
-      for (const l of side.listings) {
-        const exact = random.chance(0.5);
-        l.shown = shown(exact);
-        l.inIdentitySample = exact;
-      }
-      const first = (l: { inIdentitySample: boolean }) => (l.inIdentitySample ? 0 : 1);
-      side.listings = random.shuffle(side.listings).sort((a, b) => first(a) - first(b));
-    }
-  }
-  if (version === 6) {
-    for (const [side, name] of [one, two].map((file, i) => [file, `twin${i}`] as const)) {
-      asVersion6(
-        side,
-        () => random.chance(0.5),
-        (id) => `${name} ${id}`,
-      );
-    }
-  }
-  return { one, two, open };
-}
-
-const asksOf = (file: SyntheticFile): Ask[] =>
-  file.products.flatMap((p) => [
-    { question: 'best', id: p.id, values: [best(), best('80.00'), { found: false }, null] },
-    { question: 'headline', id: p.id, values: VERDICTS },
-    { question: 'pair_note', id: p.id, values: NOTES },
-    ...p.listings.flatMap((l) => [
-      { question: 'relation', id: l.id, values: RELATIONS },
-      { question: 'listing_note', id: l.id, values: NOTES },
-      ...l.offers.map((o) => ({ question: 'price', id: o.id, values: VERDICTS })),
-    ]),
-  ]);
 
 const sheetOf = (store: ReviewStore, id: string) => {
   const sheet = store.sheet(id);
@@ -120,8 +35,7 @@ describe('the blind view', () => {
   }, () => {
     const seen = { differed: 0, prices: 0, headlines: 0, refused: 0, reads: 0 };
     for (let seed = 0; seed < 120; seed++) {
-      const random = seeded(seed);
-      const { one, two, open } = twins(random, seed % 2 === 0 ? 5 : 6);
+      const { one, two, differs, next } = walkOf(seed);
       const [a, b] = [tempStore(), tempStore()];
       try {
         const id = one.fingerprint.slice(0, 16);
@@ -133,26 +47,17 @@ describe('the blind view', () => {
         expect(same('import', (s, file) => s.import('l1', file)).ok).toBe(true);
         same('list', (s) => s.list());
         same('sheet', (s) => s.sheet(id));
-        const known = [...asksOf(one), ...asksOf(two)].map((x) => [`${x.question} ${x.id}`, x]);
-        const all = [...new Map(known as [string, Ask][]).entries()];
-        const allowed = all.filter(([key]) => !open.has(key)).map(([, ask]) => ask);
-        const held = new Map<string, unknown>();
         for (let step = 0; step < 40; step++) {
-          if (allowed.length === 0) break;
-          const { question, id: unit, values } = random.pick(allowed);
-          // Mostly an answer, so that a walk gets to what is shown last.
-          const value = random.chance(0.8) ? values[0] : random.pick(values);
-          const key = `${question} ${unit}`;
-          const was = random.chance(0.9) ? (held.get(key) ?? null) : random.pick(values);
-          const body = save(question, unit, value, was);
-          const after = same(`${key} at step ${step}`, (s) => s.save(id, body));
-          if (after.ok) held.set(key, value);
+          const asked = next();
+          if (asked === null) break;
+          const after = same(`${asked.key} at step ${step}`, (s) => s.save(id, asked.body));
+          if (after.ok) asked.taken();
           else seen.refused += 1;
           if (step % 8 === 0) same('sheet', (s) => s.sheet(id));
         }
         same('list', (s) => s.list());
         same('sheet', (s) => s.sheet(id));
-        if (open.size > 0) seen.differed += 1;
+        if (differs) seen.differed += 1;
         const { prices, headlines } = sheetOf(a.open(), id).progress;
         seen.prices += prices.shown;
         seen.headlines += headlines.shown;
