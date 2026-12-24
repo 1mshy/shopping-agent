@@ -460,6 +460,13 @@ export function unlabelled(file: ReviewFile): unknown {
   return JSON.parse(JSON.stringify(out, (key, value) => (key === 'read' ? undefined : value)));
 }
 
+/** What `unlabelled` gives, without the text of the rule. */
+export function unruled(file: ReviewFile): unknown {
+  const out = unlabelled(file) as { review: { rule?: unknown } };
+  delete out.review.rule;
+  return out;
+}
+
 function bestLabel(best: ReviewBestOffer | null) {
   if (best === null || !best.found) return best;
   const { url, decimal, currency } = best;

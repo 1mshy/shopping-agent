@@ -285,6 +285,40 @@ describe('importing a review file', () => {
     expect(exported(id)).toEqual(before);
   });
 
+  it('says that it is the rule when nothing else of the file here differs, and keeps that file', () => {
+    const file = (rule: string, words: string) => {
+      const made = asVersion6(
+        reviewFile(),
+        () => true,
+        () => words,
+      );
+      made.review.rule = rule;
+      return made;
+    };
+    const id = imported(file('Open the page.', 'then'));
+    const again = (changed: ReturnType<typeof reviewFile>) => {
+      const result = store.open().import('l1', changed);
+      return [code(result), result.ok ? '' : result.message];
+    };
+    const ruled =
+      'This file is here already, with the same listings and prices but another text of its rule (review.rule). The one here was kept, and its answers. Export those; or, while it has none, delete it and import this one once the rule is final.';
+    const other = 'This file is here already, with other listings or prices in it.';
+    // Before an answer and after one, and whatever the prices were read from.
+    expect(again(file('Open the page. The owner ruled.', 'then'))).toEqual(['conflict', ruled]);
+    put(id, 'relation', 'p1-l1', 'exact');
+    const before = exported(id);
+    expect(again(file('Open the page. The owner ruled.', 'now'))).toEqual(['conflict', ruled]);
+    // The rule and something else: then it is not the rule alone.
+    const both = file('Another rule.', 'then');
+    for (const p of both.products) p.query = 'Example EX-200';
+    expect(again(both)).toEqual(['conflict', other]);
+    const unruled = file('Open the page.', 'then');
+    for (const p of unruled.products) p.query = 'Example EX-200';
+    expect(again(unruled)).toEqual(['conflict', other]);
+    expect(exported(id)).toEqual(before);
+    expect(before.review.rule).toBe('Open the page.');
+  });
+
   it('takes the labels of a labelled file, with its reviewer only', () => {
     const file = labelled((f) => {
       const [p] = f.products;
