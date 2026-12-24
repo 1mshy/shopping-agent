@@ -134,8 +134,14 @@ export const t = {
     digits === 0
       ? `The target is a whole amount of ${currency}, without decimals.`
       : `The target is an amount of ${currency} with at most ${digits} decimals, like 19.99.`,
-  targetMismatch:
-    'The target is in a different currency from the prices read; it is never compared.',
+  targetMismatch: (target: string, prices: string) =>
+    `The saved target is in ${target}, but this watch’s prices are in ${prices}: it is never compared.`,
+  targetTypedIn: (typed: string, prices: string) =>
+    `You typed this amount in ${typed}, but this watch’s prices are in ${prices}. To set a target, empty the field, then type the amount in ${prices}.`,
+  targetNotSaved: (typed: string, prices: string) =>
+    `Nothing was saved: the target you typed is in ${typed}, and this watch’s prices are in ${prices}.`,
+  targetIn: (currency: string) =>
+    `This watch’s prices are in ${currency}, so a target typed here is in ${currency}.`,
   targetAlreadyMet: (host: string, price: string) =>
     `The last price read at ${host}, ${price}, is already at or under this target.`,
   restockLabel: 'Alert when back in stock',
