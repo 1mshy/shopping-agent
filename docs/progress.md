@@ -18,6 +18,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · The chat's repair says which search is which product, and asks for no total of searches (P2-8d-f6, PR 153, `bad27c9`)
+
+- **Why:** three rounds of trying to mend a refused reply in code after the fact (PR 148, not merged) showed that code cannot know what a word of the model's refers to; only a placeholder the model itself writes says so. A diagnosis of the live run's stored records then showed why the one repair fails: it listed bare ids with no name beside them (where the search had dropped out of the request a listed id mended 0 of 14 names), it cut to the newest 20 searches (leaving out the product asked about in 18 replies), and the number of searches, which has no placeholder, was repeated in 10 of 21 rewrites.
+- **What changed:** only what the model is told when a reply is sent back (`apps/server/src/chat/repair.ts`, and what `run.ts` hands it). Each search that may be named stands with its query beside its id, as quoted data, the searches whose numbers the refused reply holds first; the model is told not to say how many searches it made but to name them one after another, each by its placeholder; and to say "those" with no number after it. The prompt, the reply check and every other request are unchanged.
+- **How it was checked:** by an independent reviewer over two rounds: the 247 stored live conversations asked again through both versions of the real run (3,067 requests): all 2,727 that are no repair identical, all 340 repairs differing only in the repair's own message; no page text, no text of the refused reply and no search that may not be named reaches the repair; for the 72 stored replies refused for a number word alone, rewrites that do exactly as the repair says pass the check (288 of 288, written by the reviewer, not by a model).
+- **Not verified: whether any of it changes what a model writes.** That is the next live run's, where each line is a comparison between this build and main in the same run.
+- **Found on main, not mended here:** naming a search reads every message again for every search, so a conversation of 200 searches over 200 long messages holds the server's one thread about 30 s.
+- **Checks on the merge with main (mine, by exit code):** all 0; 12,255 tests in 501 files.
+
 ### 2026-12-24 · The chat's model is given every search's verdict on a listing, and later turns keep more of earlier calls (P2-8d-f5, parts 1 and 2, PR 151, `6d4b4ce`)
 
 - **Why:** in the live run the chat took a true answer back in 10 of 16 doubted replies where the only verdict on a listing it could reach was another search's "another model"; a summary named a shop the person had left out, because a shortened search kept only its first offer; and "is that still so?" was answered "Yes" of a condition the tool gave with no time.
