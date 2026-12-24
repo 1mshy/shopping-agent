@@ -28,6 +28,7 @@ import {
 import { w } from '../../review/words.ts';
 import { formatTime, MoneyText } from '../../ui.tsx';
 import { AnswerText, PageLink, Theirs, Title } from './parts.tsx';
+import { Read } from './Read.tsx';
 
 interface Of {
   readonly state: SittingState;
@@ -310,7 +311,7 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
   if (at.question === 'best') return <BestOffer {...of} pair={pair} rule={rule} />;
   if (at.question === 'headline') {
     if (pair.headline.state !== 'shown') return null;
-    const { store, url, price } = pair.headline;
+    const { store, url, price, read } = pair.headline;
     return (
       <>
         <Heading>{w.headlineAsk}</Heading>
@@ -322,6 +323,7 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
             {w.store}: <Theirs text={store} /> · <PageLink url={url} />
           </p>
         </div>
+        <Read key={at.id} read={read} rule={rule} />
         <RuledBy rule={rule} words={w.headlineRule[formatVersion]} />
         <Settled {...of} />
         <Choices {...of} choices={verdicts} />
@@ -354,6 +356,7 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
         <MoneyText value={offer.price} />
       </p>
       <PriceAge readAt={offer.observedAt} now={controller.now()} />
+      <Read key={offer.id} read={offer.read} rule={rule} />
       <RuledBy rule={rule} words={w.priceRule[formatVersion]} />
       <Settled {...of} />
       <Choices {...of} choices={verdicts} />

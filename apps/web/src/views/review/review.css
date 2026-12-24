@@ -32,6 +32,46 @@
   font-size: 1.1rem;
 }
 
+/* What the shop answered: apart from the page's own words, and never wider than the card. */
+.review-read {
+  margin: 0.75rem 0;
+  padding: 0.25rem 0.75rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.review-read h3 {
+  font-size: 1rem;
+  margin: 0.5rem 0;
+}
+
+.review-read p,
+.review-answers {
+  margin: 0.4rem 0;
+}
+
+/* Low enough that the answers come soon after it, on a telephone too. */
+.review-pieces {
+  max-height: min(22rem, 45vh);
+  overflow: auto;
+  padding: 0 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.review-pieces h4 {
+  font-size: 0.92rem;
+  margin: 0.6rem 0 0.25rem;
+}
+
+.review-pieces pre {
+  margin: 0 0 0.6rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+
 .review .card > :first-child {
   margin-top: 0;
 }

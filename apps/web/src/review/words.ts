@@ -5,7 +5,13 @@
 //
 // Nothing here may say what is still to come: which listing has no price question tells which one the
 // engine called exact.
-import type { MatchRelation, ReviewFormat, ReviewVerdict } from '@agentic-dasher/shared';
+import type {
+  MatchRelation,
+  ReviewExcerptKind,
+  ReviewFormat,
+  ReviewPriceFrom,
+  ReviewVerdict,
+} from '@agentic-dasher/shared';
 import type { OfferProblem } from './steps.ts';
 
 /** Of a price and of a first offer alike, in format 6. */
@@ -179,6 +185,56 @@ export const w = {
   ruleWhole: 'The rule of this file, whole',
   ruleOther:
     'This file has a rule of its own that this page has no words for. Judge by the rule itself, also where a word beside an answer says something else:',
+  /** What a price was `read` from, as evals/search/README.md says what each field means. */
+  readFrom: {
+    title: 'What the shop answered when this price was read',
+    notKept: 'The shop’s answer was not kept.',
+    why: 'Why, as the run says:',
+    judgeNow:
+      'Judge by the page as it is now: “Unclear” when it has changed, is gone or cannot be read.',
+    unreadable:
+      'What the shop answered cannot be shown here: the file says it in a way that this app does not know.',
+    leaveUnreadable: 'Leave the question open and go on with “On”.',
+    variant: 'Version priced, as the shop names it:',
+    noVariant: 'The shop names no version.',
+    priceFrom: {
+      shown: 'The price was read at the place that the first piece shows.',
+      cut: 'The first piece shows the place of the price, but not whose price it is: the shop’s number of what it prices stands too far from it.',
+      likely:
+        'No single place could be shown to be the one this price was read from: the pieces are the best found.',
+      not_found:
+        'This price was found nowhere in the answers kept, or only in hundredths and not named as a price.',
+    } as const satisfies Record<ReviewPriceFrom, string>,
+    notReproduced:
+      'Read once more, these answers did not give this price again. They are what the shop had answered by then: the price may be from any of them, or from one that only the kept file holds.',
+    visible: {
+      yes: 'The visible text of the page held this price.',
+      no: 'The visible text of the page did not hold this price.',
+      none: 'No visible text was read: only the shop’s product data, or a page too large to read whole.',
+    },
+    leaveData:
+      'Until the owner of the project has ruled on it, the rule leaves such a price open, with a note.',
+    noPieces: 'There is no piece of an answer to show.',
+    status: (code: number) => `answered with the code ${code}, not 200`,
+    cart: 'the shop’s cart was in',
+    hundredths:
+      'At an address that ends in “.js” prices are in hundredths, whatever the currency: 15999 is 159.99, and 2288000 is ¥22,880.',
+    hidden:
+      '“[hidden]” is not the shop’s: the run left something out there for privacy, at times a part of a product’s own text. Read the whole answer before you judge a price beside it.',
+    pieces: (n: number) =>
+      `${count(n, 'piece', 'pieces')} of it, in a box that scrolls. A sign that cannot be seen is shown by its code, as [U+202E].`,
+    box: 'Pieces of what the shop answered',
+    kind: {
+      source: 'Around the price, as the shop sent it',
+      currency: 'Where the shop states its currency',
+      visible: 'What a buyer saw around the price',
+      visible_other: 'Other prices that a buyer saw',
+    } as const satisfies Record<ReviewExcerptKind, string>,
+    ofAnswer: (n: number) => `answer ${n}`,
+    where: 'Where the whole answer is kept',
+    whereHow:
+      'In the folder of the run, on the machine that ran it. “Output” in evals/search/README.md says how to read it.',
+  },
   verdict: { yes: 'Yes', no: 'No', unclear: 'Unclear' } as const satisfies Record<
     ReviewVerdict,
     string

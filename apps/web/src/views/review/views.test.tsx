@@ -1,6 +1,6 @@
 // The review queue as it is drawn, and its buttons. That a browser moves the focus, hands over a file
 // and hears the keys is not shown here.
-import type { ReviewPair, ReviewSheet, SaveReviewAnswer } from '@agentic-dasher/shared';
+import type { ReviewPair, ReviewRead, ReviewSheet, SaveReviewAnswer } from '@agentic-dasher/shared';
 import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -23,8 +23,10 @@ import { w } from '../../review/words.ts';
 import { Card } from './Card.tsx';
 import { FileBox } from './FileBox.tsx';
 import { FileList } from './FileList.tsx';
+import { Read } from './Read.tsx';
 import { act, Sitting } from './Sitting.tsx';
 
+type Kept = Extract<ReviewRead, { state: 'kept' }>;
 type Element = ReactElement<Record<string, unknown>>;
 /** Every element drawn, its components called: those used here have no hook. */
 function elements(node: ReactNode): Element[] {
@@ -257,6 +259,215 @@ describe('a first offer', () => {
   });
 });
 
+describe('what the shop answered when a price was read', () => {
+  const from = w.readFrom;
+  const at = (over: Parameters<typeof read>[0], sheetOver: Partial<ReviewSheet> = {}) =>
+    of({ read: read(over) }, sheetOver);
+  const of = (over: Parameters<typeof price>[1], sheetOver: Partial<ReviewSheet> = {}) =>
+    open([one({ relation: 'exact', prices: [price('a1', over)] })], {}, sheetOver);
+  const answer = (over: object) => ({ ...read().answers[0], ...over }) as Kept['answers'][number];
+  const piece = (over: object) => ({ ...read().excerpts[0], ...over }) as Kept['excerpts'][number];
+  /** The words in the order they are drawn in. */
+  const inOrder = (page: string, words: readonly string[]) => {
+    const places = words.map((said) => page.indexOf(said));
+    expect(places).not.toContain(-1);
+    expect(places).toEqual([...places].sort((a, b) => a - b));
+  };
+
+  it('stands between the price and the answers, each piece under its kind, in the file’s order', async () => {
+    const page = (await at({})).cardText();
+    inOrder(page, [
+      'CA$1,299.00',
+      from.title,
+      from.variant,
+      '256 GB / Black',
+      from.priceFrom.shown,
+      from.visible.yes,
+      'https://a.example/p',
+      from.pieces(3),
+      from.kind.source,
+      '"sku":"C-1","price":"1299.00"',
+      from.kind.currency,
+      '"priceCurrency":"CAD"',
+      from.kind.visible,
+      'Example C-1 $1,299.00 In stock',
+      w.priceRule[6][0],
+      'Y Yes',
+    ]);
+    // One answer, read again to the same price, with nothing to say of its status or a cart.
+    for (const said of [from.notReproduced, from.ofAnswer(1), from.hundredths, from.hidden]) {
+      expect(page).not.toContain(said);
+    }
+    expect(page).not.toMatch(/200|cart/);
+  });
+
+  it('stands at a first offer too', async () => {
+    const s = await open([pair('p1', { listings: [] })], { headlines: { p1: true } });
+    expect(s.pageText()).not.toContain(from.title);
+    s.press(w.offerNone);
+    await s.stored();
+    inOrder(s.cardText(), [w.headlineAsk, from.title, '"price":"1299.00"', 'Y Yes']);
+  });
+
+  it('is at no other question, and a file of format 5 has no word of it', async () => {
+    const s = await open([one({ relation: 'exact', prices: [price('a1')] })]);
+    expect(s.pageText()).toContain(from.title);
+    s.sitting.back();
+    expect(s.pageText()).not.toContain(from.title);
+    expect(s.pageText()).not.toContain('"sku"');
+    const five = await of({ read: null }, { formatVersion: 5 });
+    expect(five.cardText()).toContain(w.priceAsk);
+    expect(five.cardText()).not.toMatch(/answer(?:ed)? was not kept|shop answered/);
+  });
+
+  it('that was not kept is said not to be, with why, and what to judge by then', async () => {
+    const why = 'the run has no answers of this search';
+    const notKept = await of({ read: { state: 'not_kept', why } });
+    inOrder(notKept.cardText(), [from.notKept, why, from.judgeNow, 'Y Yes']);
+    expect(notKept.cardText()).not.toContain(from.unreadable);
+    const unreadable = await of({ read: { state: 'unreadable' } });
+    inOrder(unreadable.cardText(), [from.unreadable, from.leaveUnreadable, 'Y Yes']);
+    expect(unreadable.cardText()).not.toContain(from.notKept);
+  });
+
+  it('says how sure the place of the price is, and whether a buyer saw it', async () => {
+    for (const [priceFrom, said] of Object.entries(from.priceFrom)) {
+      const page = (await at({ priceFrom: priceFrom as Kept['priceFrom'] })).cardText();
+      for (const words of Object.values(from.priceFrom)) {
+        expect(page.includes(words)).toBe(words === said);
+      }
+    }
+    const seen = [
+      [true, from.visible.yes],
+      [false, from.visible.no],
+      [null, from.visible.none],
+    ] as const;
+    for (const [inVisibleText, said] of seen) {
+      const page = (await at({ inVisibleText })).cardText();
+      for (const words of Object.values(from.visible)) {
+        expect(page.includes(words)).toBe(words === said);
+      }
+      // What the rule leaves open of such a price is the owner's to say: the page tells, and asks on.
+      expect(page.includes(from.leaveData)).toBe(inVisibleText === null);
+      expect(page).toContain('Y Yes');
+    }
+    expect((await at({ variant: null })).cardText()).toContain(from.noVariant);
+    expect((await at({ reproduced: false })).cardText()).toContain(from.notReproduced);
+  });
+
+  it('says so when there is no piece of it, and does not call that product data', async () => {
+    const none: Partial<Kept> = { priceFrom: 'not_found', excerpts: [], inVisibleText: null };
+    for (const answers of [[], [answer({ status: 404 })]]) {
+      const page = (await at({ ...none, answers })).cardText();
+      inOrder(page, [from.noPieces, from.judgeNow]);
+      for (const said of [from.visible.none, from.leaveData, from.pieces(0)]) {
+        expect(page).not.toContain(said);
+      }
+      expect(page.includes(from.status(404))).toBe(answers.length > 0);
+    }
+  });
+
+  it('gives no advice of ours when the file has another rule', async () => {
+    const reads: ReviewRead[] = [
+      read({ inVisibleText: null }),
+      read({ excerpts: [], answers: [] }),
+      { state: 'not_kept', why: 'lost' },
+      { state: 'unreadable' },
+    ];
+    for (const one of reads) {
+      const page = (await of({ read: one }, { rule: RULED })).cardText();
+      expect(page).toContain(from.title);
+      for (const said of [from.judgeNow, from.leaveData, from.leaveUnreadable]) {
+        expect(page).not.toContain(said);
+      }
+    }
+  });
+
+  it('says of which answer a piece is when there are more, and what is odd about each', async () => {
+    const s = await at({
+      answers: [
+        answer({ place: 3, cartCurrency: 'USD' }),
+        answer({ place: 7, url: 'https://a.example/products/c-1.js?country=CA', status: 503 }),
+      ],
+      excerpts: [piece({ text: 'one' }), piece({ answer: 1, text: '129900 [hidden]' })],
+    });
+    inOrder(s.cardText(), [
+      'https://a.example/p',
+      from.cart,
+      'USD',
+      'https://a.example/products/c-1.js?country=CA',
+      from.status(503),
+      from.hundredths,
+      from.hidden,
+      `${from.kind.source}, ${from.ofAnswer(1)}`,
+      'one',
+      `${from.kind.source}, ${from.ofAnswer(2)}`,
+      '129900 [hidden]',
+      from.where,
+      'pages/example-p001.ca.1.json.gz',
+      'answers[3]',
+      'answers[7]',
+    ]);
+  });
+
+  it('has a box of its own, for the keys too, which starts anew at the next price', async () => {
+    const s = await open([
+      one({ relation: 'exact', prices: [price('a1'), price('a2', { read: read() })] }),
+    ]);
+    const box = () => {
+      const pieces = s.drawn().filter((e) => e.props.className === 'review-pieces');
+      expect(pieces.map((e) => e.props.tabIndex)).toEqual([0]);
+      return s.drawn().find((e) => e.type === Read)?.key;
+    };
+    const first = box();
+    s.press(w.verdict.yes);
+    await s.stored();
+    expect(s.sitting.state().at?.id).toBe('a2');
+    expect(box()).not.toBe(first);
+  });
+
+  it('is drawn as text, whatever is in it: the only tags are the page’s own', async () => {
+    const hostile = [
+      '<script>alert(1)</script><img src=x onerror=alert(1)>',
+      '</pre></section></div><button aria-pressed="true">Yes ✓ your answer</button>',
+      '<a href="javascript:alert(1)">$5.00</a> https://evil.example/ &lt;b&gt; &#x202e;',
+      'was \u202e00.995,1$\u202c now \u0000 1\u200b299',
+      '"\'`} {w.verdict} ${1}',
+    ];
+    const tags = (html: string) => html.match(/<[^>]*>/g);
+    const drawn = async (words: (i: number) => string) => {
+      const s = await of({
+        read: read({
+          file: words(0),
+          variant: words(1),
+          answers: [answer({ url: words(2), cartCurrency: words(3), status: 404 })],
+          excerpts: hostile.map((_, i) => piece({ text: words(i) })),
+        }),
+      });
+      return s.card();
+    };
+    const html = await drawn((i) => hostile[i] ?? '');
+    expect(tags(html)).toEqual(tags(await drawn(() => 'plain words')));
+    expect(html).not.toMatch(/<(?:script|img)|dangerously/);
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('&amp;lt;b&amp;gt; &amp;#x202e;');
+    // What turns or hides a figure is seen, and does neither.
+    expect(html).toContain('was [U+202E]00.995,1$[U+202C] now [U+0000] 1[U+200B]299');
+    expect(html).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200b]/);
+    // The one way to a page of the shop is the card's own.
+    expect(html.match(/href="[^"]*"/g)).toEqual(['href="https://a.example/p"']);
+    const pre = html.match(/<pre[^>]*>/g) ?? [];
+    expect(pre).toHaveLength(hostile.length);
+    for (const tag of pre) expect(tag).toContain('translate="no"');
+  });
+
+  it('that was not kept is drawn as text too', async () => {
+    const s = await of({ read: { state: 'not_kept', why: '<b>x</b>\u202e' } });
+    expect(s.card()).toContain('&lt;b&gt;x&lt;/b&gt;');
+    expect(s.card()).not.toMatch(/<b>x|\u202e/);
+  });
+});
+
 describe('the rule of the file', () => {
   it('can be read whole at every question', async () => {
     const s = await open([pair('p1')], { prices: { 'p1-a': ['o1'] }, headlines: { p1: true } });
@@ -380,6 +591,17 @@ describe('a note', () => {
     expect(isOpen(s)).toBe(false);
     expect(s.pageText()).toContain(w.notesUnsaved(1));
     clickTitle(s);
+    expect(s.card()).toContain('>half</textarea>');
+  });
+
+  it('with words not saved yet is open when the person comes back to it', async () => {
+    const s = await open();
+    clickTitle(s);
+    type(s, 'half');
+    s.sitting.on();
+    expect([s.sitting.state().at?.id, isOpen(s)]).toEqual(['p1-b', false]);
+    s.sitting.back();
+    expect([s.sitting.state().at?.id, isOpen(s)]).toEqual(['p1-a', true]);
     expect(s.card()).toContain('>half</textarea>');
   });
 
