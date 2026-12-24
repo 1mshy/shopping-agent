@@ -393,7 +393,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
         const text = storable(textOf(written.content));
         const known = knownBy(results);
         if (replyFault(text, known) === null) return null;
-        return sendBackWords({ ...replyFaults(text, known), asked: [...known.asked] });
+        const asked = [...known.asked].flatMap((id) => {
+          const query = askedOf(search.get(id), userMessages);
+          return query === null ? [] : [{ id, query }];
+        });
+        return sendBackWords({ ...replyFaults(text, known), text, asked });
       },
       signal: cancel.signal,
       onEvent,
