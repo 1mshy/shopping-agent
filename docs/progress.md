@@ -18,6 +18,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · The chat's list beside a message says what every search made of a named listing (P2-8d-f5 part three, PR 154, `30086be`)
+
+- Beside the person's message code sends the chat's model a list of ids. For a listing that a reply named it now gives what every search made of it, each with what that search looked for, where some search made something out of the ordinary of it and the records sent do not already say all of it (`apps/server/src/chat/untold.ts`, `stored.ts`). In the last live run the model had read one search's verdict there as a verdict on its own answer and taken true answers back.
+- One condition as of now: the list, `get_listing`, `list_watches` and a search's row give the condition a read stated last, and an older record that says otherwise gives it as of then (`cond_then`). The time of that read is given only where the read was the profile's own.
+- Reviewed independently over two looks, the last on the head that merged: the 356 stored turns of the last live run come out as before; no first request in 2,100 generated conversations states two conditions as of now; nothing in the list is nameable. The four checks exit 0 on the merged code (12,311 tests).
+- Known costs, in S§5.7: where the calls leave too little room a listing's searches are left out, with a sentence saying so where that fits; building a request grows with the stored searches (about 0.5 s at 2,000 in the worst shape; P2-8d-f9). Not yet measured with a model.
+
 ### 2026-12-24 · A price in the chat says what every search made of its listing (P2-8d-f3, PR 158)
 
 - A price in a reply stood with one search's judgement, the pinned one's, which can have looked for another product: a person who searched for the ZX100, then for the ZX200, and asked again about the first page read "another model" beside its price and no word that the first search had found it exact. The price now also shows what the profile's other searches had said otherwise by then, each with its search's number (`alsoJudged` in the pin, `apps/server/src/chat/pins.ts`). The price, the read and the first judgement are what they were, and the model is told nothing new.
