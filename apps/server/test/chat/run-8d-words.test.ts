@@ -558,7 +558,8 @@ describe('the last writing, over many generated ones', () => {
     const { against, ...most } = count;
     expect(against).toBeGreaterThan(100);
     for (const n of Object.values(most)) expect(n).toBeGreaterThan(5_000);
-  });
+    // Two seconds alone; the default five is too near to that on a busy machine.
+  }, 60_000);
 
   it('refuses more names than a reply may hold placeholders, as of a search that can be named', () => {
     const names = (n: number, id: number) => last(`{asked:${id}} `.repeat(n)).fault;
