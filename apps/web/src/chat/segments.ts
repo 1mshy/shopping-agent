@@ -12,17 +12,28 @@ import { showsSomething } from './visible.ts';
 
 const c = t.chat;
 
+/** The search a sentence names, and the sentence in its parts: the name between them leads there. */
+export interface SearchName {
+  readonly id: number;
+  readonly parts: NamesSearch;
+}
+
 export interface FigureLine {
   readonly text: string;
   readonly warn: boolean;
-  /** The search a line names, and `text` in its parts: the name between them leads to its page. */
-  readonly search?: { readonly id: number; readonly parts: NamesSearch };
+  /**
+   * The search the line names, where the block names it for the first time. Up to four lines in a row
+   * name one search: a link in each would be that many stops for a keyboard, all to one page.
+   */
+  readonly search?: SearchName;
 }
 
 /** One figure with all that must stand beside it, for one block. */
 export interface FigureView {
   /** What was picked: a price that was read, or a search's first offer. */
   readonly lead: string;
+  /** The search the lead names, if it names one. */
+  readonly leadSearch?: SearchName;
   /** The amount with its currency; null when there is none, and `none` says why. */
   readonly amount: string | null;
   readonly none: string | null;
@@ -55,8 +66,8 @@ export type SegmentView =
   | { readonly kind: 'asked'; readonly name: string }
   /** A search's count with its noun, in the app's words. */
   | { readonly kind: 'count'; readonly text: string }
-  /** A sentence of the app's in the place of something it cannot show. */
-  | { readonly kind: 'note'; readonly text: string };
+  /** A sentence of the app's in the place of something it cannot show, and the search it names. */
+  | { readonly kind: 'note'; readonly text: string; readonly search?: SearchName };
 
 /** A store's title, or null when there is none or nothing of it can be seen. */
 export const seenTitle = (title: string | null): string | null =>
@@ -108,19 +119,31 @@ function judgedLines(judged: ChatJudged, read: ChatPriced['read']): FigureLine[]
   return lines;
 }
 
+/** The lines, each search's name leading to its page only where the block has it first. */
+function namedOnce(lines: readonly FigureLine[], lead: SearchName | undefined): FigureLine[] {
+  const named = new Set(lead === undefined ? [] : [lead.id]);
+  return lines.map((line) => {
+    if (line.search === undefined) return line;
+    if (named.has(line.search.id)) return { text: line.text, warn: line.warn };
+    named.add(line.search.id);
+    return line;
+  });
+}
+
 function figureOf(
   p: ChatPriced,
-  lead: string,
+  head: Pick<FigureView, 'lead' | 'leadSearch'>,
   newest: ReadonlyMap<number, string>,
   time: TimeText,
 ): FigureView {
-  const base = { lead, ...nameOf(p) };
+  const base = { ...head, ...nameOf(p) };
   const goneLine = (text: string): FigureLine[] => (p.now.gone ? [{ text, warn: true }] : []);
   // `kept` first: on a reply from before it was kept, a null `read` does not mean "no price".
   if (!p.kept) return { ...base, amount: null, none: c.notKept, lines: goneLine(c.gone) };
   const { read } = p;
   const price = read?.price ?? null;
   const older = read !== null && read.readAt < (newest.get(p.listingId) ?? read.readAt);
+  const judged = [...(p.judged === null ? [] : [p.judged]), ...(p.alsoJudged ?? [])];
   return {
     ...base,
     amount: price === null ? null : formatMoney(price.amountMinor, price.currency),
@@ -131,8 +154,9 @@ function figureOf(
       ...goneLine(price === null ? c.gone : c.goneWithPrice),
       ...(read === null ? [] : [{ text: conditionLine(read.condition), warn: false }]),
       // Then the searches that said otherwise: which one the words speak of is not known.
-      ...[...(p.judged === null ? [] : [p.judged]), ...(p.alsoJudged ?? [])].flatMap((judged) =>
-        judgedLines(judged, read),
+      ...namedOnce(
+        judged.flatMap((j) => judgedLines(j, read)),
+        head.leadSearch,
       ),
     ],
   };
@@ -140,7 +164,7 @@ function figureOf(
 
 /** A `{price}`: headed as a price only where there is one. */
 function priceFigure(p: ChatPriced, newest: ReadonlyMap<number, string>, time: TimeText) {
-  const figure = figureOf(p, c.priceLead, newest, time);
+  const figure = figureOf(p, { lead: c.priceLead }, newest, time);
   return figure.amount === null ? { ...figure, lead: c.noPriceLead } : figure;
 }
 
@@ -176,14 +200,14 @@ export function segmentViews(segments: readonly ChatSegment[], time: TimeText): 
       case 'headline': {
         const { searchId, offer, noneBecause } = segment;
         if (offer !== null) {
-          return {
-            kind: 'figure',
-            figure: figureOf(offer, c.headlineLead(searchId), newest, time),
-          };
+          const parts = c.headlineLead(searchId);
+          const head = { lead: parts.join(''), leadSearch: { id: searchId, parts } };
+          return { kind: 'figure', figure: figureOf(offer, head, newest, time) };
         }
         const why = noneBecause ?? '';
         const words = Object.hasOwn(c.noOffer, why) ? c.noOffer[why] : undefined;
-        return { kind: 'note', text: (words ?? c.noOfferUnknown)(searchId) };
+        const parts = (words ?? c.noOfferUnknown)(searchId);
+        return { kind: 'note', text: parts.join(''), search: { id: searchId, parts } };
       }
       case 'watch': {
         const { watchId, name, listing, status } = segment;

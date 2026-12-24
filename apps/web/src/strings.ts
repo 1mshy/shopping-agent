@@ -695,7 +695,7 @@ export const t = {
     /** The heading of a search's own page; its text is null until it is read, or where none was kept. */
     runTitle: (id: number, input: string | null) =>
       input === null ? `Search #${id}` : `Search #${id}: ${input}`,
-    refines: (id: number) => `Narrowed from search #${id}`,
+    refines: (id: number): NamesSearch => ['Narrowed from ', `search #${id}`, ''],
     recentHeadline: (price: string, host: string) => `${price} at ${host}`,
     error: {
       invalid: 'The request was not valid.',
@@ -782,7 +782,11 @@ export const t = {
     figureLabel: 'From this app’s records',
     priceLead: 'A price that was read',
     noPriceLead: 'A listing this answer refers to',
-    headlineLead: (search: number) => `The offer that search #${search} put first`,
+    headlineLead: (search: number): NamesSearch => [
+      'The offer that ',
+      `search #${search}`,
+      ' put first',
+    ],
     notKept: 'price not kept with this answer',
     noPriceRead: 'no price read',
     titleUnknown: 'title unknown',
@@ -836,14 +840,24 @@ export const t = {
     } as Record<string, string>,
     apartUnknown: 'shown apart, for a reason this screen cannot name',
     noOffer: {
-      no_listings: (search: number) => `Search #${search} found no offer to compare.`,
-      none_qualifies: (search: number) =>
-        `No offer of search #${search} qualified as the lowest verified price.`,
-      no_result: (search: number) => `Search #${search} had stored no ranked result.`,
-      not_kept: (search: number) =>
-        `What search #${search} put first was not kept with this answer.`,
-    } as Record<string, (search: number) => string>,
-    noOfferUnknown: (search: number) => `Search #${search} has no offer to show here.`,
+      no_listings: (search) => ['', `Search #${search}`, ' found no offer to compare.'],
+      none_qualifies: (search) => [
+        'No offer of ',
+        `search #${search}`,
+        ' qualified as the lowest verified price.',
+      ],
+      no_result: (search) => ['', `Search #${search}`, ' had stored no ranked result.'],
+      not_kept: (search) => [
+        'What ',
+        `search #${search}`,
+        ' put first was not kept with this answer.',
+      ],
+    } as Record<string, (search: number) => NamesSearch>,
+    noOfferUnknown: (search: number): NamesSearch => [
+      '',
+      `Search #${search}`,
+      ' has no offer to show here.',
+    ],
     watchRef: 'your watch',
     watchFollowsNone: 'that follows no listing now',
     missing: {
