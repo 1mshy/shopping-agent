@@ -10,8 +10,8 @@ import type {
 } from '@agentic-dasher/shared';
 import { t } from '../strings.ts';
 
-type Followed = Pick<WatchListingView, 'role' | 'url' | 'variant' | 'currency' | 'alerts'>;
-type Watch = Pick<WatchView, 'alerts' | 'status' | 'kind' | 'input' | 'counts'>;
+type Followed = Pick<WatchListingView, 'url' | 'variant' | 'currency' | 'alerts'>;
+type Watch = Pick<WatchView, 'alerts' | 'status' | 'input' | 'counts'>;
 
 const notNew = (says: string) => t.notNewLabel[says] ?? t.notNewUnknown;
 
@@ -21,12 +21,11 @@ const notNew = (says: string) => t.notNewLabel[says] ?? t.notNewUnknown;
  * its first read named, so it is no help for any other listing: another page, a version the person
  * chose, or what a name found. Where that page was first priced in another currency than it is read
  * in now, a new watch could take that one again from the reads of the last 30 days. Null where the
- * link's own page is not followed or is not so.
+ * link's own page is not so, or is not followed: such a listing has no `alerts`.
  */
 function newWatch(watch: Watch, listings: readonly Followed[]): string | null {
-  if (watch.kind !== 'product') return null;
-  for (const { role, url, variant, currency, alerts } of listings) {
-    if (role !== 'tracked' || url !== watch.input || variant?.chosenBy === 'person') continue;
+  for (const { url, variant, currency, alerts } of listings) {
+    if (url !== watch.input || variant?.chosenBy === 'person') continue;
     if (alerts?.can !== false || alerts.reason !== 'other_currency') continue;
     return currency === alerts.read
       ? t.noAlertNewWatch(alerts.read)
