@@ -502,6 +502,18 @@ describe('the address was given to another product', () => {
     expect(prices(id)).toEqual([10_000]);
   });
 
+  it('keeps no id its column does not take, and reads the price all the same', async () => {
+    const id = listingAt();
+    const withId = (token: string) => ({ body: OWN.body?.replace('"id":900', `"id":${token}`) });
+    for (const token of ['7'.repeat(65), '"\\u00007"', '"7 7"']) {
+      expect((await read(id, { js: withId(token) })).kind, token).toBe('read');
+      expect(keptId(id), token).toBeNull();
+    }
+    await read(id, { js: withId('7'.repeat(64)) });
+    expect(keptId(id)).toBe('7'.repeat(64));
+    expect(prices(id)).toEqual([10_000, 10_000, 10_000, 10_000]);
+  });
+
   it('never refuses by a SKU, a title or a variant id', async () => {
     const id = listingAt();
     await read(id);

@@ -693,6 +693,9 @@ async function steer(
   return kept('failed', steeredUrls.product, why);
 }
 
+/** A product id as Shopify writes one: a whole number, no longer than its column takes. */
+const PRODUCT_ID = /^[0-9]{1,64}$/;
+
 /** The product a `.js` answer states: its ids and SKUs, at the address the answer came from. */
 function statedProduct(
   product: JsonObject,
@@ -705,8 +708,9 @@ function statedProduct(
     cleanText(asString(getField(product, 'handle')), 256) ??
     parseShopifyProductUrl(finalUrl)?.handle ??
     parsed.handle;
+  const id = idText(getField(product, 'id'));
   return {
-    id: idText(getField(product, 'id')),
+    id: id !== null && PRODUCT_ID.test(id) ? id : null,
     variantIds: variants.map((v) => idText(getField(v, 'id'))).filter((id) => id !== null),
     skus: variants
       .map((v) => cleanText(asString(getField(v, 'sku')), 256))
