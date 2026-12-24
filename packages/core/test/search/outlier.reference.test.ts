@@ -268,5 +268,7 @@ describe('the search result’s outlier rule against a brute-force reference (PR
     floor('sixty', 80_000);
     floor('huge', 1_700);
     floor('sharedStore', 10_000);
-  });
+    // The work: some 370,000 offers, each judged twice, the second time in BigInt. A second or so
+    // on a quiet machine and 15 s on a starved one, so vitest's own 5 s is no sign of a fault here.
+  }, 120_000);
 });

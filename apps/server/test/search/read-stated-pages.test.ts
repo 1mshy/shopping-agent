@@ -141,10 +141,12 @@ const PLATFORMS: readonly (readonly [StorePlatform, string, string, unknown])[] 
 
 let w: World;
 let asked: string[];
+// Migrates a database from nothing. A hook has a limit of its own, 10 s, which the tests' `LIMIT`
+// below does not raise; a starved machine has gone past it.
 beforeEach(() => {
   w = new World();
   asked = [];
-});
+}, 120_000);
 afterEach(() => w.dispose());
 
 /** Serves `page` to a page request; to an endpoint request `answer` when it is `endpoint`, or a 404. */
@@ -225,7 +227,14 @@ async function both(url: string, fetcher: Fetcher, platform?: StorePlatform) {
   return [bySearch, stored()[0]];
 }
 
-describe('a page read by the real readers', () => {
+/**
+ * The work: a search and a sweep of each page, each on a database of its own, migrated from nothing;
+ * a platform's test has six. All of it on a fake clock, so nothing is waited for. Under
+ * half a second a test on a quiet machine; 8 s was seen on a starved one, past vitest's own 5 s.
+ */
+const LIMIT = { timeout: 120_000 };
+
+describe('a page read by the real readers', LIMIT, () => {
   it.each(PAGES)('%s, through a search and through the sweep', async (_, page, condition) => {
     const row = { sticker: 10_000, rung: 'http', condition, title: TITLE };
     expect(await both(URL_W, serving(page))).toEqual([

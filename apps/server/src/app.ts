@@ -11,7 +11,7 @@
 //   4. the protected sub-apps: settings, then `deps.routes` (notify's channels, the watches). A
 //      further sub-app adds its own field to ProtectedRoutes and one `.route` line below.
 import type { CookieSecureMode, HealthJob, HealthResponse, Rung } from '@agentic-dasher/shared';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { clientAddress } from './auth/client.ts';
 import { createGuard } from './auth/guard.ts';
@@ -23,13 +23,16 @@ import type { ChatRoutes } from './chat/routes.ts';
 import type { LlmRoutes } from './llm/routes.ts';
 import type { LlmHealth } from './llm/service.ts';
 import type { NotifyRoutes } from './notify/routes.ts';
+import type { ReviewRoutes } from './review/routes.ts';
 import type { SearchRoutes } from './search/routes.ts';
 import { createSettingsRoutes, createSetupRoutes } from './settings/routes.ts';
 import type { SettingsService } from './settings/service.ts';
 import type { WatchRoutes } from './watches/routes.ts';
 
-/** The largest request body any /api route reads. */
+/** The largest request body any /api route reads, but for the one below. */
 export const API_BODY_LIMIT_BYTES = 64 * 1024;
+/** The largest body of an import into the review queue, which holds a whole eval's review file. */
+export const REVIEW_IMPORT_LIMIT_BYTES = 4 * 1024 * 1024;
 /** The largest body of an auth route (a password is at most 256 characters). */
 export const AUTH_BODY_LIMIT_BYTES = 4 * 1024;
 
@@ -55,6 +58,8 @@ export interface ProtectedRoutes {
   readonly conversations?: ConversationRoutes;
   /** The chat's proposals: /api/chat/… (chat/routes.ts, createChatRoutes). Absent: those are 404. */
   readonly chat?: ChatRoutes;
+  /** The review queue: /api/review/files… (review/routes.ts). Absent: those paths are 404. */
+  readonly review?: ReviewRoutes;
 }
 
 export interface AppDeps {
@@ -85,21 +90,23 @@ export function createApp(deps: AppDeps) {
   const { auth, settings } = deps;
   const trustProxy = () => settings.get('auth.trustProxy');
   const cookieSecure = (): CookieSecureMode => settings.get('auth.cookieSecure');
-  const tooLarge = bodyLimit({
-    maxSize: API_BODY_LIMIT_BYTES,
-    onError: (c) => c.json(apiError('payload_too_large', 'the request body is too large'), 413),
-  });
-  const authTooLarge = bodyLimit({
-    maxSize: AUTH_BODY_LIMIT_BYTES,
-    onError: (c) => c.json(apiError('payload_too_large', 'the request body is too large'), 413),
-  });
+  const limit = (maxSize: number) =>
+    bodyLimit({
+      maxSize,
+      onError: (c) => c.json(apiError('payload_too_large', 'the request body is too large'), 413),
+    });
+  const [tooLarge, importTooLarge] = [
+    limit(API_BODY_LIMIT_BYTES),
+    limit(REVIEW_IMPORT_LIMIT_BYTES),
+  ];
+  const isImport = (c: Context) => c.req.method === 'POST' && c.req.path === '/api/review/files';
 
   return (
     new Hono<AppEnv>()
       .basePath('/api')
       .use('*', createGuard({ auth, trustProxy, allowedHosts: deps.allowedHosts ?? [] }))
-      .use('*', tooLarge)
-      .use('/auth/*', authTooLarge)
+      .use('*', (c, next) => (isImport(c) ? importTooLarge : tooLarge)(c, next))
+      .use('/auth/*', limit(AUTH_BODY_LIMIT_BYTES))
       .get('/health', (c) => {
         const db = deps.dbOk() ? 'ok' : 'error';
         const body: HealthResponse = {
@@ -156,6 +163,7 @@ export function createApp(deps: AppDeps) {
         deps.routes.conversations ?? (new Hono<AppEnv>() as unknown as ConversationRoutes),
       )
       .route('/', deps.routes.chat ?? (new Hono<AppEnv>() as unknown as ChatRoutes))
+      .route('/', deps.routes.review ?? (new Hono<AppEnv>() as unknown as ReviewRoutes))
   );
 }
 

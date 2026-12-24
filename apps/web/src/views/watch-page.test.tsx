@@ -18,6 +18,7 @@ const watch: WatchView = {
   targetCurrencyMismatch: false,
   cooldownSeconds: 43_200,
   status: 'active',
+  alerts: { can: true },
   createdAt: '2026-11-20T09:00:00.000Z',
   pausedAt: null,
   archivedAt: null,
@@ -63,7 +64,9 @@ describe('the rules of a watch', () => {
         watch={{ ...watch, ...over }}
         listings={[listing]}
         marketCurrency="CAD"
+        onSave={() => {}}
         onSaved={() => {}}
+        onStale={async () => {}}
       />,
     );
   it('say when the target typed is already met by the last price read', () => {

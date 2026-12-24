@@ -11,7 +11,7 @@
 //
 // Nothing in the server is changed or patched. Two of its own injection points are used: the
 // endpoint service's `fetch`, to keep a copy of each model request body (never a header), and the
-// runtime's `network`, to count the exchanges with stores.
+// runtime's `network`, to count the exchanges with stores and to keep what they answered (pages.ts).
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,6 +37,7 @@ import {
   SEARXNG_DEFAULT_ENGINES,
 } from '../../../packages/sources/src/index.ts';
 import { enforcesCap, type Planned, UsageError } from './options.ts';
+import { type KeptPages, keepPages, type Observed, recordAnswers } from './pages.ts';
 import { type Entry, RECORD_VERSION, runFromRows, storeReads, toEntry } from './record.ts';
 import { writeChecked } from './secret.ts';
 
@@ -69,6 +70,14 @@ export interface LiveOptions {
   /** Kept across runs: the buckets are this machine's, not one run's. */
   readonly politenessFile: string;
   readonly say: (line: string) => void;
+  /** For tests: a scripted network in place of the real one. */
+  readonly network?: HttpNetwork;
+}
+
+/** A search's line for searches.jsonl, and what the stores answered; null when that was not kept. */
+export interface Searched {
+  readonly entry: Entry;
+  readonly pages: KeptPages | null;
 }
 
 export interface Live {
@@ -80,7 +89,7 @@ export interface Live {
    */
   engineWaitMs(): number;
   /** Never rejects for what a search did: one with no valid record gives an `unrecordable` entry. */
-  search(planned: Planned): Promise<Entry>;
+  search(planned: Planned): Promise<Searched>;
   /** Deletes the temporary folder, the endpoints' encrypted key and its box key with it. */
   close(): void;
 }
@@ -185,8 +194,37 @@ export async function openLive(options: LiveOptions): Promise<Live> {
     writeChecked(options.politenessFile, `${JSON.stringify(polite)}\n`, options.guardKey);
   }
 
+  /** What the stores answered, with every stored price tied to its answers. Never rejects. */
+  async function pagesOf(
+    { key: recordKey, query }: Planned,
+    db: Database,
+    asked: Parameters<typeof keepPages>[2],
+  ): Promise<KeptPages | null> {
+    try {
+      const listings = db.orm.select().from(schema.listing).all();
+      const rows = db.orm
+        .select()
+        .from(schema.priceObservation)
+        .all()
+        .map(
+          (o): Observed => ({
+            ...o,
+            observationId: o.id,
+            url: listings.find((l) => l.id === o.listingId)?.urlCanonical ?? '',
+          }),
+        );
+      const search = { runId: options.runId, key: recordKey, market: query.market };
+      return await keepPages(search, rows, asked);
+    } catch (error) {
+      say(
+        `${recordKey}: its pages were not kept: ${error instanceof Error ? error.name : 'error'}`,
+      );
+      return null;
+    }
+  }
+
   let n = 0;
-  async function search(planned: Planned): Promise<Entry> {
+  async function search(planned: Planned): Promise<Searched> {
     const { key: recordKey, query, trial } = planned;
     let wallMs: number | null = null;
     let raw: Record<string, unknown> = {};
@@ -201,10 +239,13 @@ export async function openLive(options: LiveOptions): Promise<Live> {
     n += 1;
     const file = join(dir, `search-${n}.db`);
     const requests = { store: 0, catalog: 0, hosts: new Set<string>() };
-    const real = createHttpNetwork({ now: Date.now });
+    const recorder = recordAnswers(
+      options.network ?? createHttpNetwork({ now: Date.now }),
+      Date.now,
+    );
     const network: HttpNetwork = {
       open(context) {
-        const net = real.open(context);
+        const net = recorder.network.open(context);
         return {
           lookup: (host) => net.lookup(host),
           exchange(address, port, url) {
@@ -346,9 +387,10 @@ export async function openLive(options: LiveOptions): Promise<Live> {
           catalog: requests.catalog,
         },
       };
-      return entry();
+      return { entry: entry(), pages: await pagesOf(planned, db, recorder.asked) };
     } catch (error) {
-      return entry(error instanceof Error ? `${error.name}: ${error.message}` : 'unknown error');
+      const failure = error instanceof Error ? `${error.name}: ${error.message}` : 'unknown error';
+      return { entry: entry(failure), pages: null };
     } finally {
       // The entry stands whatever the clean-up does; `carryOut` keeps the pacing in memory first.
       const step = async (name: string, work: () => unknown) => {

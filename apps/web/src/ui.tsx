@@ -56,16 +56,29 @@ export function WordedText({ value }: { value: Worded }) {
 
 /**
  * A message in a live region that stays mounted while empty, so a screen reader announces the
- * text when it is put in (a region inserted already filled may not be announced).
+ * text when it is put in (a region inserted already filled may not be announced). The same text is
+ * put in again, and so announced again, when `nth` is another.
  */
-export function Message({ kind, text }: { kind: 'error' | 'warn' | 'ok'; text: string | null }) {
+export function Message({
+  kind,
+  text,
+  nth,
+}: {
+  kind: 'error' | 'warn' | 'ok' | 'muted';
+  text: string | null;
+  nth?: number;
+}) {
   const shown = text !== null && text !== '';
   return (
     <div
       role={kind === 'error' ? 'alert' : 'status'}
       aria-live={kind === 'error' ? 'assertive' : 'polite'}
     >
-      {shown && <p className={`msg ${kind}`}>{text}</p>}
+      {shown && (
+        <p key={nth} className={kind === 'muted' ? 'muted' : `msg ${kind}`}>
+          {text}
+        </p>
+      )}
     </div>
   );
 }

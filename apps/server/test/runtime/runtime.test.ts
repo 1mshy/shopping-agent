@@ -165,8 +165,12 @@ describe('createRuntime', () => {
     const rt = build(script);
     rt.start();
 
-    // The default interval is 30 minutes: nine reads need a little over four hours.
-    await advanceBy(clock, [timers], 9 * 31 * MIN);
+    // The default interval is 30 minutes: nine reads need a little over four hours. Every wake of
+    // them fires when it comes due. The first two minutes hold the boot's backup, which writes a
+    // file; after it only promises stand between one wake and the next, so one turn of the event loop
+    // is enough for each.
+    await advanceBy(clock, [timers], 2 * MIN);
+    await advanceBy(clock, [timers], 9 * 31 * MIN - 2 * MIN, 1);
 
     const observations = observationsOf(tmp.db, listingId);
     expect(observations.map((o) => o.sticker)).toEqual([
@@ -189,7 +193,9 @@ describe('createRuntime', () => {
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]).toMatchObject({ eventId: events[0]?.id, state: 'accepted' });
     expect(deliveries[0]?.acceptedAt).not.toBeNull();
-  });
+    // Over four hours of the scheduler's wakes, each with its writes: vitest's own 5 s were not enough
+    // on a starved machine.
+  }, 60_000);
 
   it('reads nothing while no market is set, and refresh joins a sweep that is running', async () => {
     const { listingId, url } = watchedListing();

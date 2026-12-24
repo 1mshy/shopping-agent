@@ -134,8 +134,16 @@ export const t = {
     digits === 0
       ? `The target is a whole amount of ${currency}, without decimals.`
       : `The target is an amount of ${currency} with at most ${digits} decimals, like 19.99.`,
-  targetMismatch:
-    'The target is in a different currency from the prices read; it is never compared.',
+  targetMismatch: (target: string, prices: string) =>
+    `The saved target is in ${target}, but this watch compares only prices in ${prices}: it is never compared.`,
+  targetTypedIn: (typed: string, prices: string) =>
+    `This amount is in ${typed}, but this watch compares only prices in ${prices}. To set a target, empty the field, then type the amount in ${prices}.`,
+  targetNotSaved: (typed: string, prices: string) =>
+    `Nothing was saved: the target in the field is in ${typed}, and this watch compares only prices in ${prices}.`,
+  /** Before the server's own sentence, which does not say what became of the Save. */
+  nothingSaved: (why: string) => `Nothing was saved. ${why}`,
+  targetIn: (currency: string) =>
+    `This watch compares only prices in ${currency}, so a target typed here is in ${currency}.`,
   targetAlreadyMet: (host: string, price: string) =>
     `The last price read at ${host}, ${price}, is already at or under this target.`,
   restockLabel: 'Alert when back in stock',
@@ -184,6 +192,67 @@ export const t = {
   conditionHeld: (what: string, byPage: boolean) =>
     `${byPage ? 'This listing' : 'Its title or version'} reads as ${what}, and this watch does not ask for that, so no alert comes from it.`,
   alertToo: 'Alert me for this one too',
+
+  // When no alert can come, and why (views/watch-alerts.ts). A watch is spoken of as it was last
+  // read, so each sentence says what it rests on, and never that no alert will ever come.
+  noAlert: {
+    marked_wrong:
+      'No alert can come from this watch while what it follows is marked as another product. If it is the right one after all, press “Stop following” on it, then “Follow”.',
+    unconfirmed:
+      'No alert can come from this watch while nothing confirms that what it follows is this product. If it is, press “Stop following” on it, then “Follow”.',
+    gone: 'No alert can come from this watch while the page of what it follows is gone. The listing below says how it is looked for again.',
+    store_blocked:
+      'No alert can come from this watch while the store of what it follows is blocked. To get alerts, watch this product at another store.',
+    restock_not_on:
+      'No alert can come from this watch while its restock alert is ticked but was never switched on. Under Rules, untick “Alert when back in stock” and save, then tick it and save again.',
+    out_of_reach:
+      'No alert can come from this watch while no price could meet its rules. Under Rules, set a drop or a target price and save.',
+    paused: 'This watch is paused: it checks nothing and sends no alert until you resume it.',
+    archived: 'While this watch is archived, it checks nothing and sends no alert.',
+    each_listing:
+      'As last read, no alert can come from this watch: none of the listings it follows can give one. Each one below says why.',
+  },
+  noAlertCondition: (what: string) =>
+    `No alert can come from this watch while what it follows reads as ${what}, which it does not ask for. If you want its alerts, press “Alert me for this one too” on the listing below.`,
+  noAlertTargetCurrency: (target: string, own: string) =>
+    `No alert can come from this watch while its only rule is a target in ${target}: it compares only prices in ${own}. Under Rules, empty the target, type it in ${own} and save, or set a drop.`,
+  noAlertOtherCurrency: (read: string, own: string) =>
+    `As last read, no alert can come from this watch: the newest price was read in ${read}, and it compares only prices in ${own}. It compares again by itself once a price in ${own} is read.`,
+  noAlertNewWatch: (read: string) =>
+    `If the shop stays with ${read}, you can archive this watch and add its link again: the new watch takes its currency from what is read then.`,
+  noAlertNewWatchLater: (read: string, first: string) =>
+    `If the shop stays with ${read}, you can archive this watch and add its link again more than 30 days after the last price in ${first}; sooner, the new watch could compare only ${first}.`,
+  noAlertWait: (own: string) =>
+    `Until then, an alert can come only from another listing followed here with prices in ${own}.`,
+  noAlertNothingFollowed: (suggested: boolean) =>
+    `No alert can come from this watch while it follows no listing. ${suggested ? 'Press “Follow” on a listing below if it is this product.' : 'Paste a link to the product on the Watches page to watch that page.'}`,
+  alertsNotKnown:
+    'It is not known yet whether an alert can come from this watch: that depends on the next price read.',
+  noAlertHereCurrency: (read: string, own: string) =>
+    `The newest price here was read in ${read}, and this watch compares only prices in ${own}: no alert comes from this listing until a price in ${own} is read.`,
+  noAlertHere: {
+    marked_wrong:
+      'No alert comes from this listing while it is marked as another product. If it is the right one after all, press “Stop following”, then “Follow”.',
+    unconfirmed:
+      'No alert comes from this listing while nothing confirms that it is this product. If it is, press “Stop following”, then “Follow”.',
+  },
+  /** On the list of watches. */
+  noAlertMark: {
+    marked_wrong: 'no alert while what it follows is marked as another product',
+    unconfirmed: 'no alert while what it follows is not confirmed as this product',
+    gone: 'no alert while the page is gone',
+    store_blocked: 'no alert while the store is blocked',
+    restock_not_on: 'no alert while restock is ticked but not switched on',
+    out_of_reach: 'no alert while no price could meet its rules',
+    nothing_followed: 'no alert while it follows no listing',
+    each_listing: 'no alert as last read: open it to see why',
+  },
+  noAlertMarkCondition: (what: string) => `no alert while it reads as ${what}`,
+  noAlertMarkTargetCurrency: (target: string, own: string) =>
+    `no alert while its only rule is a target in ${target}: it compares only ${own}`,
+  noAlertMarkOtherCurrency: (read: string, own: string) =>
+    `no alert while prices are read in ${read}: it compares only ${own}`,
+
   lastRead: 'Last read',
   nextCheck: 'Next check',
   errors: 'Failed reads in a row',
@@ -397,6 +466,9 @@ export const t = {
   startedColumn: 'Started',
   runsTitle: 'Recent runs',
   noRuns: 'No runs yet.',
+  // The review queue (S§5.16) has its other words in review/words.ts, which is not in the first load.
+  reviewLink: 'Label an eval run by hand',
+  reviewLoadFailed: 'This page could not be loaded. The app may have been updated meanwhile.',
 
   // Search (S§5.12 results board)
   search: {

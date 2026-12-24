@@ -1,5 +1,5 @@
-// The app's first load does not hold the chat (S§5.12): its code is reached from main.tsx only through
-// the `import()` of its route. Read from the sources' own import statements, as the bundler follows
+// The app's first load holds neither the chat (S§5.12) nor the review queue (S§5.16): the code of each
+// is reached from main.tsx only through the `import()` of its route. Read from the sources' own import statements, as the bundler follows
 // them; type-only imports are gone before it looks.
 import { expect, it } from 'vitest';
 
@@ -25,6 +25,8 @@ function reached(from: string): Set<string> {
   return seen;
 }
 const ofChat = (file: string) => file.startsWith('./chat/') || file.startsWith('./views/chat/');
+const ofReview = (file: string) =>
+  file.startsWith('./review/') || file.startsWith('./views/review/');
 
 it('reaches no file of the chat from main.tsx but by the import() of its route', () => {
   const first = reached('./main.tsx');
@@ -37,4 +39,13 @@ it('reaches no file of the chat from main.tsx but by the import() of its route',
     './views/chat/ChatView.tsx',
   ]);
   expect(reached('./views/chat/ChatView.tsx')).toContain('./chat/conversation.ts');
+});
+
+it('reaches no file of the review queue from main.tsx but by the import() of its route', () => {
+  const first = reached('./main.tsx');
+  expect([...first].filter(ofReview)).toEqual([]);
+  expect([...first].flatMap((file) => imports(file, LAZY)).filter(ofReview)).toEqual([
+    './views/review/ReviewView.tsx',
+  ]);
+  expect(reached('./views/review/ReviewView.tsx')).toContain('./review/words.ts');
 });

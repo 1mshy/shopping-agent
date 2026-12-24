@@ -1,14 +1,25 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { REVIEW_IMPORT_LIMIT_BYTES } from '../../../apps/server/src/app.ts';
 import {
   appendEntry,
   changedSetup,
   checkSetup,
+  importBytes,
   MANIFEST_VERSION,
   type Manifest,
   markHeldOut,
+  QUEUE_LIMIT_BYTES,
   readEntries,
   readHeldOut,
   readManifest,
@@ -19,11 +30,13 @@ import {
 } from '../lib/files.ts';
 import { heldOutProblem } from '../lib/options.ts';
 import { PAGE_KEY_VERSION } from '../lib/page.ts';
+import { KeptPages, pagesFile, writePages } from '../lib/pages.ts';
 import { runFromRows, storeReads, toEntry } from '../lib/record.ts';
 import { REVIEW_VERSION } from '../lib/review.ts';
 import { appendChecked, holdsKey, KeyLeak, keyFrom, writeChecked } from '../lib/secret.ts';
 import { loadSearchSet } from '../lib/set.ts';
-import { modelRun, record, row } from './synthetic.ts';
+import { pageOf } from './shops.ts';
+import { at, modelRun, record, row } from './synthetic.ts';
 
 const KEY = 'sk-fake-0123456789-abcdefgh?>?>';
 const set = loadSearchSet();
@@ -173,9 +186,9 @@ describe('the report', () => {
     kept('other.json', { ...file, id: 'r2' }, 'is of run r2, not r1', other);
     const nobody = { ...file, review: { ...file.review, reviewerId: null } };
     kept('review.json', nobody, 'a labelled file says who reviewed it');
-    kept('review.json', { ...file, formatVersion: 3 }, 'is of format version 3, not 5');
+    kept('review.json', { ...file, formatVersion: 3 }, 'is of format version 3, not 6');
     // The version before the page key and the state changed.
-    kept('review.json', { ...file, formatVersion: 4 }, 'is of format version 4, not 5');
+    kept('review.json', { ...file, formatVersion: 4 }, 'is of format version 4, not 6');
     expect(writeReport(dir).text).toContain(`is in ${path('review-current.json')}: label it`);
     kept('review.json', 7, 'review.json');
     writeFileSync(path('review.json'), '{');
@@ -257,7 +270,7 @@ describe('the report', () => {
       'cannot be used: the review file is not valid: review: a labelled file says who reviewed it (an opaque handle) and when',
     ]);
     expect(line('old.json')).toEqual([
-      `old.json: ${held}`,
+      `old.json: format 3; ${held}`,
       expect.stringContaining('cannot be used: the review file is of format version 3'),
     ]);
     expect(line('other.json')).toEqual([
@@ -319,7 +332,7 @@ describe('the report', () => {
     const first = writeReport(dir);
     expect(first.refused).toBe(true);
     expect(first.text).toContain('wall_p50: 10000 ms');
-    expect(first.text).toContain('is of format version 3, not 5');
+    expect(first.text).toContain('is of format version 3, not 6');
     expect(first.text).toContain(`The current sample is in ${path('review-current.json')}`);
     expect(JSON.parse(text('review.json'))).toEqual(old);
     label('review-current.json');
@@ -351,10 +364,373 @@ describe('the report', () => {
     const all = writeReport(dir, { labels: path('review-current.json') }).text;
     expect(all).toContain('identity_precision: 1 plain share (n = 9');
   });
+  it('prints what the review queue counted beside the gates, and grades nothing by it', () => {
+    const blank = report({}, 1);
+    const none = { relationsChanged: null, bestOffersChanged: null, relationsAfterExport: null };
+    expect(JSON.parse(text('review.json')).review).toMatchObject(none);
+    expect(blank).not.toContain('review queue counted');
+    const file = label('review.json');
+    const plain = writeReport(dir).text;
+    const line = (review: Record<string, unknown>) => {
+      write('review.json', { ...file, review: { ...file.review, ...review } });
+      const lines = writeReport(dir).text.split('\n');
+      const at = lines.findIndex((l) => l.includes('review queue counted'));
+      const [said] = at < 0 ? [''] : lines.splice(at, 1);
+      expect(lines.join('\n')).toBe(plain);
+      return said?.trim();
+    };
+    expect(line({ relationsChanged: 3, bestOffersChanged: 0, relationsAfterExport: 2 })).toBe(
+      'the review queue counted (no gate): 3 listings given another relation after their first, 0 pairs given another best offer after their headline was shown, 2 listings first given a relation after an unfinished export',
+    );
+    expect(line({ relationsChanged: 0, bestOffersChanged: 1 })).toBe(
+      'the review queue counted (no gate): 0 listings given another relation after their first, 1 pairs given another best offer after their headline was shown',
+    );
+    // One labelled by hand holds none, and may not name them.
+    expect(line({})).toBe('');
+    expect(line(Object.fromEntries(Object.keys(none).map((name) => [name, undefined])))).toBe('');
+    for (const bad of [-1, 1.5, '3']) {
+      write('review.json', { ...file, review: { ...file.review, relationsChanged: bad } });
+      expect(writeReport(dir).text).toContain('is not valid: review.relationsChanged');
+    }
+  });
   it('says when it could not look for the key', () => {
     const words = 'not checked for the model key';
     expect(report({}, 1)).toContain(words);
     expect(writeReport(dir, { key: KEY }).text).not.toContain(words);
+  });
+});
+
+describe('what the stores answered, in the review file', () => {
+  const HOST = 'a.example';
+  /** Trial `n`'s kept answers: its page at this price, another shop's, and one that came later. */
+  const keep = (n: number, price: string, over: Record<string, unknown> = {}) => {
+    const answer = (url: string, ms: number, text: string) => ({
+      ...{ url, finalUrl: url, status: 200, contentType: 'text/html', at: at(ms) },
+      ...{ cartCurrency: null, bytes: text.length, text, omitted: null },
+    });
+    const read = {
+      ...{ listingId: 1, observationId: 1, url: `https://${HOST}/p/1`, reproduced: true },
+      ...{ from: [1], variant: '2TB', identifiers: null, currency: 'CAD', figures: [price] },
+      place: null,
+    };
+    const pages = KeptPages.parse({
+      ...{ formatVersion: 1, kind: 'search_pages', runId: 'r1', key: `a1-mini.ca#${n}` },
+      answers: [
+        answer('https://b.example/p/1', 1_000, pageOf('77.00')),
+        answer(`https://${HOST}/p/1`, 2_000, pageOf(price)),
+        answer(`https://www.${HOST}/p/2`, 3_000, pageOf('88.00')),
+        answer(`https://${HOST}/p/1`, 9_000, pageOf('99.00')),
+      ],
+      reads: [{ ...read, ...over }],
+    });
+    writePages(dir, pages, null);
+  };
+  const run = (...prices: number[]) => {
+    write('manifest.json', manifest({ trials: prices.length }));
+    prices.forEach((price, i) => {
+      const rows = [row(1, HOST, price)];
+      appendEntry(dir, { ...record({ query: 'a1-mini', trial: i + 1, rows }), runId: 'r1' }, null);
+    });
+    return writeReport(dir);
+  };
+  const product = () => {
+    const found = readReview(path('review.json')).products[0];
+    if (found === undefined) throw new Error('no product');
+    return found;
+  };
+  const offers = () => product().listings.flatMap((l) => l.offers);
+
+  it('stand beside each price and the headline, with where they lie whole', () => {
+    keep(1, '149.50');
+    run(14_950);
+    const read = offers()[0]?.read;
+    expect(product().headline?.read).toEqual(read);
+    if (!read?.kept) throw new Error('not kept');
+    expect(read).toMatchObject({
+      file: pagesFile('a1-mini.ca#1'),
+      reproduced: true,
+      variant: '2TB',
+      answers: [{ place: 1, url: `https://${HOST}/p/1`, status: 200, at: at(2_000) }],
+      inVisibleText: true,
+    });
+    const said = read.excerpts.map((e) => e.text).join('\n');
+    expect(said).toContain('"price":"149.50"');
+    expect(said).toContain('Our price C$149.50');
+    for (const other of ['77.00', '88.00', '99.00']) expect(said).not.toContain(other);
+  });
+  it('are of its own page for a headline, whichever row of the search it is', () => {
+    const shown = [
+      { id: 1, host: 'b.example', price: '77.25' },
+      { id: 2, host: HOST, price: '149.50' },
+      { id: 3, host: 'c.example', price: '88.75' },
+    ];
+    const pages = KeptPages.parse({
+      ...{ formatVersion: 1, kind: 'search_pages', runId: 'r1', key: 'a1-mini.ca#1' },
+      answers: shown.map(({ id, host, price }) => ({
+        ...{ url: `https://${host}/p/${id}`, finalUrl: `https://${host}/p/${id}`, status: 200 },
+        ...{ contentType: 'text/html', at: at(2_000), cartCurrency: null, omitted: null },
+        ...{ bytes: 1, text: pageOf(price) },
+      })),
+      reads: shown.map(({ id, host, price }, i) => ({
+        ...{ listingId: id, observationId: id, url: `https://${host}/p/${id}`, reproduced: true },
+        ...{ from: [i], variant: null, identifiers: null, currency: 'CAD', figures: [price] },
+        place: null,
+      })),
+    });
+    const rows = shown.map(({ id, host, price }) => row(id, host, Number(price) * 100));
+    for (const { id, host, price } of shown) {
+      rmSync(path('searches.jsonl'), { force: true });
+      write('manifest.json', manifest({ trials: 1 }));
+      writePages(dir, pages, null);
+      appendEntry(dir, { ...record({ query: 'a1-mini', rows, headline: id }), runId: 'r1' }, null);
+      writeReport(dir);
+      const { headline, listings } = product();
+      expect(headline).toMatchObject({ store: host, price: { decimal: price } });
+      if (!headline?.read.kept) throw new Error('not kept');
+      expect(headline.read.answers.map((a) => a.url)).toEqual([`https://${host}/p/${id}`]);
+      const said = headline.read.excerpts.map((e) => e.text).join('\n');
+      expect(said).toContain(`"price":"${price}"`);
+      for (const other of shown.filter((o) => o.id !== id)) expect(said).not.toContain(other.price);
+      expect(headline.read).toEqual(listings.find((l) => l.store === host)?.offers[0]?.read);
+    }
+  });
+  it('name the address that answered without what it added for a visitor, and reach to the id of what was priced', () => {
+    const listing = `https://${HOST}/p/1`;
+    const text = `{"variants":[{"id":440001,"title":"Red","note":"${'x'.repeat(900)}","price":"149.50"}]}`;
+    const from = text.indexOf('149.50');
+    const answer = {
+      ...{ url: listing, finalUrl: `https://www.${HOST}/en/p/1?sid=url-session-42`, status: 200 },
+      ...{ contentType: 'application/json', at: at(2_000), cartCurrency: 'CAD' },
+      ...{ bytes: text.length, text, omitted: null },
+    };
+    const named = { brand: 'Acme', gtin: null, mpn: null, sku: null, externalId: '440001' };
+    const read = {
+      ...{ listingId: 1, observationId: 1, url: listing, reproduced: true, from: [0] },
+      ...{ variant: 'Red', identifiers: named, currency: 'CAD', figures: ['149.50'] },
+      place: { answer: 0, from, to: from + 6 },
+    };
+    const search = { runId: 'r1', key: 'a1-mini.ca#1', answers: [answer], reads: [read] };
+    const kept = { formatVersion: 1, kind: 'search_pages', ...search };
+    writePages(dir, KeptPages.parse(kept), null);
+    run(14_950);
+    const got = offers()[0]?.read;
+    if (!got?.kept) throw new Error('not kept');
+    expect(got.answers.map((a) => a.url)).toEqual([`https://www.${HOST}/en/p/1`]);
+    expect(got.priceFrom).toBe('shown');
+    expect(got.excerpts[0]?.text).toMatch(/"id":440001,"title":"Red".*"price":"149\.50"/);
+  });
+  it('are those of the trial that showed the price', () => {
+    keep(1, '149.50');
+    keep(2, '151.00');
+    run(14_950, 15_100);
+    const said = offers().map(({ price, read }) => [
+      price.decimal,
+      read.kept && read.file,
+      read.kept && read.inVisibleText,
+    ]);
+    expect(said.sort()).toEqual([
+      ['149.50', pagesFile('a1-mini.ca#1'), true],
+      ['151.00', pagesFile('a1-mini.ca#2'), true],
+    ]);
+  });
+  it('are all its shop gave until then when the price was not read again, and say so', () => {
+    keep(1, '149.50', { reproduced: false, from: [] });
+    run(14_950);
+    const read = offers()[0]?.read;
+    if (!read?.kept) throw new Error('not kept');
+    expect([read.reproduced, read.answers.map((a) => a.place)]).toEqual([false, [1]]);
+    expect(read.priceFrom).toBe('likely');
+  });
+  it('begin with the listing itself then, and leave the pages of other products out', () => {
+    const at2 = at(2_000);
+    const answer = (url: string, contentType: string, text: string) => ({
+      ...{
+        url: `https://${HOST}${url}`,
+        finalUrl: `https://${HOST}${url}`,
+        status: 200,
+        contentType,
+      },
+      ...{ at: at2, cartCurrency: null, bytes: text.length, text, omitted: null },
+    });
+    const html = 'text/html; charset=utf-8';
+    const put = (answers: ReturnType<typeof answer>[]) => {
+      const pages = KeptPages.parse({
+        ...{ formatVersion: 1, kind: 'search_pages', runId: 'r1', key: 'a1-mini.ca#1', answers },
+        reads: [
+          {
+            ...{ listingId: 1, observationId: 1, url: `https://${HOST}/p/1`, reproduced: false },
+            ...{ from: [], variant: null, identifiers: null, currency: 'CAD', figures: [] },
+            place: null,
+          },
+        ],
+      });
+      writePages(dir, pages, null);
+      writeReport(dir);
+      const read = offers()[0]?.read;
+      if (!read?.kept) throw new Error('not kept');
+      return [read.answers.map((a) => a.place), read.inVisibleText];
+    };
+    run(14_950);
+    const others = [
+      answer('/p/2', html, pageOf('149.50')),
+      answer('/wp-json/products', 'application/json', '{"price":"149.50"}'),
+    ];
+    // The price is what a buyer sees on another product's page, and not on this one.
+    const own = [answer('/p/1', html, pageOf('149.50', null)), answer('/p/1.js', html, '{}')];
+    expect(put([...others, ...own])).toEqual([[2, 3, 1], false]);
+    expect(put(others)).toEqual([[0, 1], true]);
+  });
+  it('are missing with a reason, and the run is graded all the same', () => {
+    expect(run(14_950).text).toContain('wall_p50: 10000 ms');
+    expect(offers()[0]?.read).toEqual({
+      kept: false,
+      why: 'the run has no answers of this search',
+    });
+    keep(1, '149.50', { observationId: 9 });
+    writeReport(dir);
+    expect(offers()[0]?.read).toEqual({
+      kept: false,
+      why: 'no answers were kept for this price',
+    });
+    writeFileSync(path(pagesFile('a1-mini.ca#1')), 'cut');
+    expect(writeReport(dir).text).toContain('wall_p50: 10000 ms');
+    expect(offers()[0]?.read.kept).toBe(false);
+  });
+  it('change no unit, no fingerprint and no figure', () => {
+    const labelled = () => {
+      const file = readReview(path('review.json'));
+      file.review = { ...file.review, reviewerId: 'l1', reviewedAt: at(0) };
+      for (const o of offers()) {
+        for (const l of file.products.flatMap((p) => p.listings)) {
+          for (const mine of l.offers) if (mine.id === o.id) mine.label.priceCorrect = 'no';
+        }
+      }
+      return file;
+    };
+    run(14_950);
+    const before = labelled();
+    keep(1, '149.50');
+    writeReport(dir);
+    const after = labelled();
+    expect(after).not.toEqual(before);
+    expect([after.state, after.fingerprint]).toEqual([before.state, before.fingerprint]);
+    const figures = [before, after].map((file) => {
+      write('review.json', file);
+      return writeReport(dir).text;
+    });
+    expect(figures[0]).toContain('price_correctness: 0 plain share');
+    expect(figures[1]).toBe(figures[0]);
+  });
+
+  it('are counted in the report, so that a run without them does not read like one with them', () => {
+    /** The report without its lines on what was kept, and those lines. */
+    const parts = (all: string) => {
+      const [before = '', rest = ''] = all.split('What the stores answered, kept for the reviewer');
+      const at = rest.indexOf('Review files of the run');
+      return { figures: before + rest.slice(at), kept: rest.slice(0, at) };
+    };
+    const without = parts(run(14_950, 15_100).text);
+    expect(without.kept).toContain('searches: 0 of 2 have them; MISSING for 2');
+    expect(without.kept).toContain('prices of the current sample: 0 of 2 have their answers (0 ');
+    expect(without.kept).toContain('headlines of trial 1: 0 of 1 have');
+    keep(1, '149.50', { place: { answer: 1, from: 1, to: 2 } });
+    const half = parts(writeReport(dir).text);
+    expect(half.kept).toContain('searches: 1 of 2 have them; MISSING for 1');
+    keep(2, '151.00', { reproduced: false, from: [], place: null });
+    const all = parts(writeReport(dir).text);
+    expect(all.kept).toContain('searches: 2 of 2 have them\n');
+    expect(all.kept).toContain(
+      'prices of the current sample: 2 of 2 have their answers (1 read again to the same price, 1 with its place in them)',
+    );
+    expect(all.kept).toContain('headlines of trial 1: 1 of 1 have');
+    expect([half.figures, all.figures]).toEqual([without.figures, without.figures]);
+    expect(JSON.parse(text('report.json')).evidence).toEqual({
+      searches: { of: 2, kept: 2 },
+      sampledPrices: { of: 2, kept: 2, reproduced: 1, placed: 1 },
+      headlines: { of: 1, kept: 1, reproduced: 1, placed: 1 },
+      overCap: 0,
+    });
+  });
+  it('are in a review file that only its owner can read, as the kept answers are', () => {
+    const mode = (name: string) => statSync(path(name)).mode & 0o777;
+    keep(1, '149.50');
+    run(14_950);
+    expect([mode('review.json'), mode(pagesFile('a1-mini.ca#1'))]).toEqual([0o600, 0o600]);
+    // One made before, and readable by all, is closed when it is made again.
+    chmodSync(path('review.json'), 0o644);
+    writeReport(dir);
+    expect(mode('review.json')).toBe(0o600);
+  });
+  it('are remarked on when they make the file larger than the review queue takes', () => {
+    expect(QUEUE_LIMIT_BYTES).toBe(REVIEW_IMPORT_LIMIT_BYTES);
+    const long = '7'.repeat(6_000);
+    keep(1, '149.50');
+    expect(run(14_950).text).not.toContain("the app's review queue takes");
+    const rows = Array.from({ length: 900 }, (_, i) => row(i + 1, `s${i}.example`, 100));
+    const titled = { ...record({ query: 'a1-mini', trial: 2, rows }), runId: 'r1' };
+    const listings = titled.listings.map((l) => ({ ...l, title: long }));
+    write('manifest.json', manifest({ trials: 2 }));
+    appendEntry(dir, { ...titled, listings }, null);
+    const { text: all } = writeReport(dir, { samples: { identity: 'all', price: 'all' } });
+    const size = importBytes(JSON.parse(text('review.json')));
+    expect(size).toBeGreaterThan(QUEUE_LIMIT_BYTES);
+    expect(size).toBeLessThan(statSync(path('review.json')).size);
+    expect(all).toContain(`review.json is ${size} bytes as it is sent to the app's review queue`);
+  });
+  it('are not in a file of version 5, whose labels still count and which is left as it is', () => {
+    run(14_950);
+    /** The file as version 5 wrote it. */
+    const old = (labels: boolean) => {
+      const file = JSON.parse(text('review.json'));
+      const [p] = file.products;
+      delete p.headline.read;
+      delete p.listings[0].offers[0].read;
+      delete p.listings[0].offers[0].inPriceSample;
+      const { reviewerId, reviewedAt, rule, unlistedStores } = file.review;
+      file.review = { reviewerId, reviewedAt, rule, unlistedStores };
+      if (labels) {
+        p.listings[0].offers[0].label.priceCorrect = 'yes';
+        file.review = { ...file.review, reviewerId: 'l1', reviewedAt: at(0) };
+      }
+      return { ...file, formatVersion: 5 };
+    };
+    const [blank, labelled] = [old(false), old(true)];
+    write('review.json', labelled);
+    const bytes = text('review.json');
+    const report = writeReport(dir);
+    expect(report.refused).toBe(false);
+    expect(report.text).toContain('price_correctness: 1 plain share (n = 1 ');
+    expect(report.text).toContain('review file format 6 (the labels are of format 5), commit');
+    expect(report.text).toContain('review.json (the one graded above): format 5; identity ');
+    expect(text('review.json')).toBe(bytes);
+    expect(offers()[0]?.read).toEqual({
+      kept: false,
+      why: 'the review file was made before answers were kept',
+    });
+    // One that is not whole is refused as it was in version 5, and nobody's labels are written over.
+    const [p] = labelled.products;
+    for (const broken of [
+      { ...labelled, products: [{ ...p, headline: undefined }] },
+      { ...labelled, products: [{ ...p, listings: [{ ...p.listings[0], offers: undefined }] }] },
+      { ...labelled, products: [{ ...p, listings: [{ ...p.listings[0], offers: [null] }] }] },
+      { ...labelled, products: [{ ...p, headline: { ...p.headline, read: { kept: false } } }] },
+      { ...labelled, products: undefined },
+      { ...labelled, review: { ...labelled.review, relationsChanged: 1 } },
+    ]) {
+      write('review.json', broken);
+      const was = text('review.json');
+      const after = writeReport(dir);
+      expect(after.refused).toBe(true);
+      expect(after.text).toContain('the review file is not valid');
+      expect(text('review.json')).toBe(was);
+      rmSync(path('review-current.json'));
+    }
+    // One without labels is made again, with what was kept.
+    keep(1, '149.50');
+    write('review.json', blank);
+    writeReport(dir);
+    expect(JSON.parse(text('review.json')).formatVersion).toBe(REVIEW_VERSION);
+    expect(offers()[0]?.read.kept).toBe(true);
   });
 });
 

@@ -117,9 +117,9 @@ export const titleConditionOf = (title: string): TitleCondition | null => classO
 
 /**
  * The class of condition word that the name of a watch asks for, or null. A person wrote it, so what
- * it refuses is read further than in a shop's title: "without" and "except" deny as well, and a
- * denial goes on over "or", "and" and a comma ("not used or refurbished"). Any other word between
- * ends it ("not used but refurbished" asks), and one after the word denies nothing.
+ * it refuses is read further than in a shop's title: "without", "except" and "excluding" deny as
+ * well, and a denial goes on over "or", "and" and a comma ("not used or refurbished"). Any other word
+ * between ends it ("not used but refurbished" asks), and one after the word denies nothing.
  */
 export const askedConditionOf = (name: string): TitleCondition | null =>
   classOf(saidIn(name, true));

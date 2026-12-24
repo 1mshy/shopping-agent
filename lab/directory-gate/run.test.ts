@@ -224,7 +224,10 @@ it('gives each product its own watch, lookup and reads when products share a que
   expect(net.hops.filter((u) => u === `https://${SHOP}/`)).toHaveLength(1);
   const report = summarise(records, null);
   expect(report.verified.counts).toEqual([0, 3, 0, 0, 0]);
-});
+  // The work, here and in the two tests below: whole gate runs, a migrated database for each and every
+  // page read, judged and saved to disk, on a clock and a network of the test's own, so nothing is
+  // waited for. Under a second on a quiet machine; 7.7 s was seen on a starved one, past vitest's 5 s.
+}, 120_000);
 
 const wireLines = () =>
   readFileSync(join(out, 'wire.jsonl'), 'utf8')
@@ -296,7 +299,7 @@ it('searches each store with the server, reads the first two results and judges 
   const again = await runGate(config(net.network, 100));
   expect(again.stopped).toBe('done');
   expect(net.hops.length).toBe(before);
-});
+}, 120_000);
 
 it('stops at the request cap, records nothing it cut short, and resumes from there', async () => {
   const net = scripted();
@@ -314,7 +317,7 @@ it('stops at the request cap, records nothing it cut short, and resumes from the
   expect(records.pages.filter((p) => p.exact)).toHaveLength(1);
   // The total over both runs is the directory's count, held to the cap given each time.
   expect(wireLines()).toHaveLength(net.hops.length);
-});
+}, 120_000);
 
 it('refuses to resume a directory frozen under another commit or sample', () => {
   const manifest: Manifest = {
