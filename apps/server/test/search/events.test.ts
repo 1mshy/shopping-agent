@@ -13,6 +13,13 @@ import { hits, SEC, World } from './harness.ts';
 const ENGINE = 'searxng:duckduckgo';
 const page = (host: string) => `https://${host}.example.ca/products/widget-pro`;
 const MIN = 60 * SEC;
+/**
+ * While the database refuses writes, a run's unwritten events are tried again every 2 s: 45 minutes
+ * are some 1,400 timers a run. Nothing here waits on a file or a socket, only promises stand between
+ * one timer and the next, so one turn of the event loop after each is enough (harness `flush`). It is
+ * still thousands of refused writes, so the tests that do this have a limit of their own.
+ */
+const ONE_TURN = 1;
 
 function expectGapless(w: World, id: number): void {
   const events = w.events(id);
@@ -106,7 +113,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     void svc.settled(started.searchRunId).then(() => {
       settled = true;
     });
-    await w.advance(45 * MIN);
+    await w.advance(45 * MIN, ONE_TURN);
     // Past the old 30 minutes: still held, still answered as decided, never `running` again.
     expect(settled).toBe(false);
     expect(w.run(started.searchRunId)?.status).toBe('running');
@@ -122,7 +129,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     expect(w.run(started.searchRunId)?.cancelRequestedAt).toBeNull();
     expectGapless(w, started.searchRunId);
     if (next.ok) await w.finish(next.searchRunId);
-  });
+  }, 60_000);
 
   it('holds at most 50 ends; beyond that the oldest is given up, and logged', async () => {
     w = new World();
@@ -137,7 +144,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
       ids.push(s.searchRunId);
     }
     w.readOnly(true);
-    await w.advance(10 * MIN);
+    await w.advance(10 * MIN, ONE_TURN);
     const first = ids[0] as number;
     // The oldest held end was given up: it says `running` again, and recovery will end it failed.
     expect(svc.get(first)?.status).toBe('running');
@@ -151,7 +158,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     expect(w.run(first)?.status).toBe('running');
     expect(svc.recover()).toBe(1);
     expect(w.run(first)?.status).toBe('failed');
-  });
+  }, 60_000);
 
   it('stop makes one last attempt at every held end, and logs the ones it could not write', async () => {
     for (const writable of [true, false]) {
@@ -160,7 +167,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
       const started = svc.start({ input: 'Widget Pro', origin: 'user' });
       if (!started.ok) throw new Error('not started');
       w.readOnly(true);
-      await w.advance(5 * MIN);
+      await w.advance(5 * MIN, ONE_TURN);
       if (writable) w.readOnly(false);
       let stopped = false;
       void svc.stop().then(() => {
@@ -183,7 +190,7 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
       w.dispose();
     }
     w = new World();
-  });
+  }, 60_000);
 
   it('stop during the first schedule tries the end again at once, before giving it up', async () => {
     w = new World();

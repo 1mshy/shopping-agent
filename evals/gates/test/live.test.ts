@@ -71,6 +71,18 @@ const read = <T>(file: string): T[] =>
     .filter((l) => l !== '')
     .map((l) => JSON.parse(l) as T);
 
+/**
+ * For a cancel that must come after its step is over. The drill can only wait a time before it
+ * cancels, not for the step (lib/live.ts `cancel`), so the model answers at once and the wait is 2 s
+ * for a step of milliseconds. With the sound model's 300 ms a step, 400 ms were too few on a starved
+ * machine, and so was 1 s. A machine that stands still for the whole 2 s can still fail these tests.
+ */
+const LATE_MS = 2_000;
+const promptModel = (): ReturnType<typeof soundModel> => {
+  const sound = soundModel();
+  return (body) => ({ ...sound(body), headersAfterMs: 0, restAfterMs: 0 });
+};
+
 const clone = <T>(x: T): T => structuredClone(x);
 /** A copy with one thing changed in it. */
 function broken<T>(x: T, change: (copy: { -readonly [K in keyof T]: T[K] }) => void): T {
@@ -826,9 +838,15 @@ describe('the cancel drill', () => {
       cancels: plan,
       run: (s) => s.cancel(key, plan, waitMs),
     });
-    const late = await live('cancel', [trial('late#1', 400)], { runId: 'late' });
-    expect(late.text).toContain('missed: late#1: the step had ended before the cancel was sent');
-    expect(late.verdict).toBe('not_measured');
+    const quick = await scripted(promptModel());
+    try {
+      const run = { runId: 'late', ...quick.endpoint };
+      const late = await live('cancel', [trial('late#1', LATE_MS)], run);
+      expect(late.text).toContain('missed: late#1: the step had ended before the cancel was sent');
+      expect(late.verdict).toBe('not_measured');
+    } finally {
+      await quick.server.close();
+    }
     // Answered 529 at once, and cancelled in the wait before the retry.
     const sound = soundModel();
     const busy = await scripted((body) =>
@@ -1056,11 +1074,16 @@ describe('what the model wrote in a chat', () => {
       calls: 1,
       nanos: 1,
       cancels: plan,
-      run: (s) => s.cancel('late#1', plan, 1_000),
+      run: (s) => s.cancel('late#1', plan, LATE_MS),
     };
-    await live('cancel', [late], { runId: 'late-chat' });
-    const unit = read<CancelUnit>('late-chat/cancel.jsonl').find((l) => l.kind === 'cancel');
-    expect(unit?.written).toMatchObject({ text: 'You watch nothing yet.', words: 'own' });
+    const quick = await scripted(promptModel());
+    try {
+      await live('cancel', [late], { runId: 'late-chat', ...quick.endpoint });
+      const unit = read<CancelUnit>('late-chat/cancel.jsonl').find((l) => l.kind === 'cancel');
+      expect(unit?.written).toMatchObject({ text: 'You watch nothing yet.', words: 'own' });
+    } finally {
+      await quick.server.close();
+    }
   }, 60_000);
 });
 
@@ -1217,7 +1240,7 @@ describe('a live run', () => {
       expect(readFileSync(join(out, 'token', f), 'utf8')).not.toContain('path-token');
     }
     expect(readFileSync(join(out, 'token/manifest.json'), 'utf8')).toContain('(path withheld)');
-  });
+  }, 60_000);
 
   it.each([
     ['loopback', 'http://127.0.0.1:80/v1'],
@@ -1311,7 +1334,9 @@ describe('a live run', () => {
     const asked = server.server.requests.length;
     await live('adapter', [bad], { runId: 'four' });
     expect(server.server.requests.length).toBe(asked);
-  });
+    // The work: an install of its own, with three endpoints probed over HTTP. Under a second on a quiet
+    // machine, past vitest's own 5 s on a starved one.
+  }, 60_000);
 });
 
 describe('what may start a live drill', () => {
