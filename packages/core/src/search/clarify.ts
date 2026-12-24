@@ -104,8 +104,8 @@ export interface ClarifyInput {
   /** The ranked result of these listings: the outlier rule's decisions are taken from it. */
   readonly result: SearchResult;
   /**
-   * Optional (P2-F5): whether a value of the chosen attribute can be offered, as the caller's
-   * refine would take it. `ok`: it can; `value`: this value cannot (too long, a currency or percent
+   * Optional (P2-F5): whether a value of an attribute can be offered, as the caller's refine would
+   * take it. `ok`: it can; `value`: this value cannot (too long, a currency or percent
    * sign, empty); `intent`: no value of this attribute could (its name is refused, or the intent
    * has no room). Any other answer counts as `intent`. Absent, every value can be offered.
    */
@@ -203,6 +203,93 @@ function valueGroups(members: ReadonlyMap<string, readonly Member[]>): Map<strin
   return groups;
 }
 
+/** Twice the exact medians of the cheapest and the dearest value that count towards a split. */
+interface Spread {
+  readonly lo: bigint;
+  readonly hi: bigint;
+}
+
+/** An attribute whose split, over every value, asks; no other attribute shares a value with it. */
+interface Candidate {
+  readonly attribute: string;
+  readonly values: readonly ValueGroup[];
+  readonly spread: Spread;
+}
+
+/** The refine's own reasons: only these pass an attribute over for the next (P2-F6). */
+const PASSED_OVER: ReadonlySet<string> = new Set(['options_too_long', 'not_refinable']);
+
+/** The spread of the values with enough listings; null when fewer than two have: no split. */
+function spreadOf(values: readonly ValueGroup[]): Spread | null {
+  const medians = values
+    .filter((g) => g.prices.length >= CLARIFY_MIN_GROUP)
+    .map((g) => twiceMedian(g.prices))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const lo = medians[0];
+  const hi = medians.at(-1);
+  return medians.length < 2 || lo === undefined || hi === undefined ? null : { lo, hi };
+}
+
+/** The dearer median is at least 115% of the cheaper, and above it. */
+function asksAt({ lo, hi }: Spread): boolean {
+  return hi > lo && 10_000n * hi >= BigInt(10_000 + CLARIFY_SPREAD_BP) * lo;
+}
+
+/** The larger spread first, then the first name. */
+function widestFirst(a: Candidate, b: Candidate): number {
+  const ofA = a.spread.hi * b.spread.lo;
+  const ofB = b.spread.hi * a.spread.lo;
+  if (ofA !== ofB) return ofA > ofB ? -1 : 1;
+  return a.attribute < b.attribute ? -1 : 1;
+}
+
+/** The chip about this attribute, or why it cannot be asked (see `clarifyChip`). */
+function decideAttribute(
+  { attribute, values, spread }: Candidate,
+  offerable: ClarifyInput['offerable'],
+  currency: Money['currency'],
+): ClarifyDecision {
+  let chosen = values;
+  let over: Spread | null = spread;
+  if (offerable !== undefined) {
+    const answers = values.map((g) => offerable(attribute, g.label));
+    if (answers.some((a) => a !== 'ok' && a !== 'value')) {
+      return { ask: false, reason: 'not_refinable' };
+    }
+    chosen = values.filter((_, i) => answers[i] === 'ok');
+    if (chosen.length < 2) return { ask: false, reason: 'options_too_long' };
+    over = spreadOf(chosen);
+    if (over === null) return { ask: false, reason: 'no_open_split' };
+    if (!asksAt(over)) return { ask: false, reason: 'spread_under_threshold' };
+  }
+  const { lo, hi } = over;
+  const named = chosen
+    .map((g) => ({ g, twice: twiceMedian(g.prices) }))
+    .sort((a, b) =>
+      a.twice !== b.twice ? (a.twice < b.twice ? -1 : 1) : a.g.key < b.g.key ? -1 : 1,
+    );
+  const cheapest = named[0]?.twice ?? 0n;
+  const dearest = named.at(-1)?.twice ?? 0n;
+  if (dearest > BigInt(CLARIFY_MAX_STEP) * cheapest) {
+    return { ask: false, reason: 'step_too_large' };
+  }
+  const options = named.map(({ g, twice }) => ({
+    key: g.key,
+    label: g.label,
+    median: { amountMinor: medianHalfUp(twice), currency },
+    listingIds: [...g.listingIds].sort((a, b) => a - b),
+  }));
+  return {
+    ask: true,
+    chip: {
+      attribute,
+      options,
+      spreadBp: lo === 0n ? null : basisPoints(hi - lo, lo, 'down'),
+      default: 'show_all_grouped',
+    },
+  };
+}
+
 /** What makes the chip's input unusable (not its intent), or null; never throws on JSON. */
 function inputProblem(input: unknown): string | null {
   if (typeof input !== 'object' || input === null) return 'the input is not an object';
@@ -269,14 +356,18 @@ function cosmetic(name: string): boolean {
  *   object, listings that are not a list, or a result that is not a ranked result is
  *   `invalid_input`.
  * - It reads only the valid listings `rankResult` placed, found by the same `placement`.
- * - With `offerable` (P2-F5: one decision over the options that can be offered): the attribute is
- *   chosen, and its structural checks run, over every value as above (`no_open_split`,
- *   `attribute_names_differ`, the threshold that makes an attribute a candidate). Then its options
- *   are asked: any `intent` answer is `not_refinable` (it holds for every value of the attribute);
- *   else only the `ok` options stay, and fewer than two is `options_too_long`; else the split,
+ * - With `offerable` (P2-F5: one decision over the options that can be offered): the attributes are
+ *   ordered, and their structural checks run, over every value as above (`no_open_split`,
+ *   `attribute_names_differ`, the threshold that makes an attribute a candidate). Then the first
+ *   one's options are asked: any `intent` answer is `not_refinable` (it holds for every value of
+ *   the attribute); else only the `ok` options stay, and fewer than two is `options_too_long`; else the split,
  *   the spread, its threshold and the step are decided again over those options alone (no split
  *   left among them is `no_open_split`, a spread under 15% `spread_under_threshold`, a step over 4
  *   times `step_too_large`). The chip offers exactly those options, and its spread is theirs.
+ * - An attribute is passed over only for `not_refinable` or `options_too_long` (P2-F6): then the
+ *   next one is decided the same way. Any other reason ends the question, the step among them, as a
+ *   wide step doubts the candidates and not the attribute. When none is asked, the reason is the
+ *   first one's.
  */
 export function clarifyChip(input: ClarifyInput): ClarifyDecision {
   const unusable = inputProblem(input);
@@ -370,28 +461,19 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
 
   let split = false;
   let blocked = false;
-  let best: { attribute: string; lo: bigint; hi: bigint } | null = null;
+  const candidates: Candidate[] = [];
   for (const [attribute, groups] of byAttribute) {
-    const medians = [...groups.values()]
-      .filter((g) => g.prices.length >= CLARIFY_MIN_GROUP)
-      .map((g) => twiceMedian(g.prices))
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    const lo = medians[0];
-    const hi = medians.at(-1);
-    if (medians.length < 2 || lo === undefined || hi === undefined) continue;
+    const values = [...groups.values()];
+    const spread = spreadOf(values);
+    if (spread === null) continue;
     split = true;
-    if (hi <= lo || 10_000n * hi < BigInt(10_000 + CLARIFY_SPREAD_BP) * lo) continue;
-    if (ambiguous.has(attribute)) {
-      blocked = true;
-      continue;
-    }
-    const wider =
-      best === null ||
-      hi * best.lo > best.hi * lo ||
-      (hi * best.lo === best.hi * lo && attribute < best.attribute);
-    if (wider) best = { attribute, lo, hi };
+    if (!asksAt(spread)) continue;
+    if (ambiguous.has(attribute)) blocked = true;
+    else candidates.push({ attribute, values, spread });
   }
-  if (best === null) {
+  candidates.sort(widestFirst);
+  const [widest, ...narrower] = candidates;
+  if (widest === undefined) {
     const reason = blocked
       ? 'attribute_names_differ'
       : split
@@ -399,54 +481,11 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
         : 'no_open_split';
     return { ask: false, reason };
   }
-  let chosen = [...(byAttribute.get(best.attribute)?.values() ?? [])];
-  let { lo, hi } = best;
-  const { offerable } = input;
-  if (offerable !== undefined) {
-    const attribute = best.attribute;
-    const answers = chosen.map((g) => offerable(attribute, g.label));
-    if (answers.some((a) => a !== 'ok' && a !== 'value')) {
-      return { ask: false, reason: 'not_refinable' };
-    }
-    chosen = chosen.filter((_, i) => answers[i] === 'ok');
-    if (chosen.length < 2) return { ask: false, reason: 'options_too_long' };
-    const medians = chosen
-      .filter((g) => g.prices.length >= CLARIFY_MIN_GROUP)
-      .map((g) => twiceMedian(g.prices))
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    const first = medians[0];
-    const last = medians.at(-1);
-    if (medians.length < 2 || first === undefined || last === undefined) {
-      return { ask: false, reason: 'no_open_split' };
-    }
-    if (last <= first || 10_000n * last < BigInt(10_000 + CLARIFY_SPREAD_BP) * first) {
-      return { ask: false, reason: 'spread_under_threshold' };
-    }
-    lo = first;
-    hi = last;
+  const first = decideAttribute(widest, input.offerable, currency);
+  let decision = first;
+  for (const next of narrower) {
+    if (decision.ask || !PASSED_OVER.has(decision.reason)) break;
+    decision = decideAttribute(next, input.offerable, currency);
   }
-  const named = chosen
-    .map((g) => ({ g, twice: twiceMedian(g.prices) }))
-    .sort((a, b) =>
-      a.twice !== b.twice ? (a.twice < b.twice ? -1 : 1) : a.g.key < b.g.key ? -1 : 1,
-    );
-  const cheapest = named[0]?.twice ?? 0n;
-  const dearest = named.at(-1)?.twice ?? 0n;
-  if (dearest > BigInt(CLARIFY_MAX_STEP) * cheapest)
-    return { ask: false, reason: 'step_too_large' };
-  const options = named.map(({ g, twice }) => ({
-    key: g.key,
-    label: g.label,
-    median: { amountMinor: medianHalfUp(twice), currency },
-    listingIds: [...g.listingIds].sort((a, b) => a - b),
-  }));
-  return {
-    ask: true,
-    chip: {
-      attribute: best.attribute,
-      options,
-      spreadBp: lo === 0n ? null : basisPoints(hi - lo, lo, 'down'),
-      default: 'show_all_grouped',
-    },
-  };
+  return decision.ask ? decision : first;
 }
