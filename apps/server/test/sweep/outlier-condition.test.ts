@@ -32,9 +32,9 @@ let watchId: number;
 let own: number;
 let other: number;
 
-/** A shop's page the watch follows; no read has stated its condition yet. */
-function shop(): number {
-  const id = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db), condition: 'unknown' });
+/** A shop's page the watch follows; unless said otherwise, no read has stated its condition yet. */
+function shop(condition: 'new' | 'unknown' = 'unknown'): number {
+  const id = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db), condition });
   follow(tmp.db, watchId, id);
   return id;
 }
@@ -105,6 +105,17 @@ describe('a condition that changed brings goods into the comparison', () => {
     await sweep(other, ['new', 20_000]);
     await sweep(own, ['refurbished', 20_000], ['new', 20_000]);
     expect(await sweep(own, [SILENT, 1_000])).toBe('outlier_unconfirmed');
+  });
+
+  it('a page whose kept reads state none counts by its adopted condition, as one from before migration 0016', async () => {
+    const old = shop('new');
+    await sweep(old, [SILENT, 20_000]);
+    await sweep(own, ['refurbished', 20_000], ['new', 20_000]);
+    expect(await sweep(own, ['new', 1_000])).toBe('outlier_unconfirmed');
+    await sweep(own, ['new', 20_000]);
+    // And the other way round: the old page is the one judged.
+    await sweep(other, ['refurbished', 20_000], ['new', 20_000]);
+    expect(await sweep(old, [SILENT, 1_000])).toBe('outlier_unconfirmed');
   });
 
   it('a true drop is told, at its second read', async () => {
