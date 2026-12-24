@@ -355,10 +355,23 @@ describe('the rules form', () => {
         expect(label(page)).toBe('Target price (USD)');
         expect(page.text()).not.toContain(NEVER);
       }
-      // Typed back as it stood, it is the saved target again.
-      await page.type('target', '60.00');
-      expect(label(page)).toBe('Target price (CAD)');
+    });
+
+    it('edited in part keeps its currency, and edited back is the saved target again', async () => {
+      const page = await readInUsd();
+      for (const part of ['60.0', '65.0']) {
+        await page.edit('target', part);
+        expect([label(page), page.field('target')]).toEqual(['Target price (CAD)', part]);
+        expect(page.text()).toContain('This amount is in CAD, but this watch’s prices are in USD.');
+      }
+      await page.submit();
+      expect(page.text()).toContain('Nothing was saved');
+      await page.edit('target', '60.00');
       expect(page.text()).toContain(NEVER);
+      await page.type('drop', '7');
+      await page.submit();
+      expect(sent()).toEqual([{ dropBasisPoints: 700, restock: false }]);
+      expect(watch.rules.targetPrice).toEqual(cad(6_000));
     });
 
     it.each([
@@ -391,8 +404,8 @@ describe('the rules form', () => {
 
   describe('of an amount typed before the watch took its currency (P2-V1-f2)', () => {
     type Page = Awaited<ReturnType<typeof open>>;
-    const TYPED = 'You typed this amount in CAD, but this watch’s prices are in USD.';
-    const NOTHING = 'Nothing was saved: the target you typed is in CAD';
+    const TYPED = 'This amount is in CAD, but this watch’s prices are in USD.';
+    const NOTHING = 'Nothing was saved: the target in the field is in CAD';
     const IN_USD = 'This watch’s prices are in USD, so a target typed here is in USD.';
     const NEVER = 'it is never compared.';
     const label = (page: Page) => page.all('label').find((e) => e.props.htmlFor === 'target')?.text;
@@ -450,11 +463,74 @@ describe('the rules form', () => {
     it('keeps it when the page is read again in the middle of typing', async () => {
       const page = await unread();
       await readInUsdWhile(page, () => page.type('target', '4'));
-      await page.type('target', '45');
+      await page.edit('target', '45');
       expect(stands(page)).toEqual(['Target price (CAD)', '45']);
       expect(note(page)).toContain(TYPED);
       await page.submit();
       expect(sent()).toEqual([]);
+      // Nor does a keyboard that composes, and so gives the whole word at each key, begin another.
+      await page.type('target', '456', 'insertCompositionText');
+      expect(stands(page)).toEqual(['Target price (CAD)', '456']);
+    });
+
+    it.each([
+      ['typed', 'insertText'],
+      ['pasted', 'insertFromPaste'],
+    ])('%s over, all of it, is a new amount in the watch’s currency', async (_name, how) => {
+      const page = await unread();
+      await readInUsdWhile(page, () => page.type('target', '45'));
+      await page.submit();
+      expect(page.text()).toContain(NOTHING);
+      // The same digits too: a browser tells of that edit though the text stays as it was.
+      await page.type('target', '45', how);
+      expect(stands(page)).toEqual(['Target price (USD)', '45']);
+      expect(note(page)).toBe(IN_USD);
+      expect(page.text()).not.toContain(NOTHING);
+      await page.edit('target', '455');
+      await page.submit();
+      expect(sent()).toEqual([{ restock: false, dropBasisPoints: 500, targetPrice: usd(45_500) }]);
+    });
+
+    it.each([
+      ['emptied', 'CAD', 'USD', '60.00', 6_000],
+      ['emptied', 'JPY', 'KRW', '9000', 9_000],
+      ['left with spaces', 'CAD', 'USD', '60.00', 6_000],
+      ['typed over', 'CAD', 'USD', '60.00', 6_000],
+    ] as const)(
+      '%s, takes the digits saved in %s as %s',
+      async (how, was, is, digits, amountMinor) => {
+        watch = {
+          ...watch,
+          rules: { ...watch.rules, targetPrice: { amountMinor, currency: was } },
+        };
+        watch = { ...watch, currency: null };
+        const page = await open();
+        state = { state: 'due' };
+        watch = { ...watch, currency: is };
+        await page.press('Check now');
+        await page.after(4_000);
+        expect(stands(page)).toEqual([`Target price (${was})`, digits]);
+        const inIts = `This watch’s prices are in ${is}, so a target typed here is in ${is}.`;
+        if (how !== 'typed over') {
+          await page.edit('target', how === 'emptied' ? '' : '  ');
+          expect([label(page), note(page)]).toEqual([`Target price (${is})`, inIts]);
+        }
+        await page.type('target', digits);
+        expect([...stands(page), note(page)]).toEqual([`Target price (${is})`, digits, inIts]);
+        await page.submit();
+        expect(watch.rules.targetPrice).toEqual({ amountMinor, currency: is });
+      },
+    );
+
+    it('emptied and typed again in its own currency, is the saved target', async () => {
+      const page = await unread();
+      watch = { ...watch, currency: 'CAD' };
+      await page.press('Check now');
+      await page.after(4_000);
+      await page.type('target', '');
+      await page.type('target', '60.00');
+      await page.submit();
+      expect(sent()).toEqual([{ restock: false, dropBasisPoints: 500 }]);
     });
 
     it('sends it when the watch took that very currency, or none yet', async () => {
@@ -480,7 +556,7 @@ describe('the rules form', () => {
       });
       await page.submit();
       expect(sent()).toEqual([]);
-      await page.type('target', '60.00');
+      await page.edit('target', '60.00');
       expect(label(page)).toBe('Target price (CAD)');
       expect(note(page)).toContain(NEVER);
       await page.submit();
@@ -488,23 +564,20 @@ describe('the rules form', () => {
       expect(watch.rules.targetPrice).toEqual(cad(6_000));
     });
 
-    it.each(['55', '60'])('put back while %s in US$ is saved, stays in CA$', async (typed) => {
+    it('the CA$ digits typed while US$55 is saved are US$ from the first to the Save', async () => {
       const page = await unread();
       await readInUsdWhile(page, async () => {});
-      await page.type('target', typed);
-      expect(label(page)).toBe('Target price (USD)');
+      await page.type('target', '55');
       const letGo = slowly('PATCH');
       await page.submit();
       await page.type('target', '60.00');
-      expect(label(page)).toBe('Target price (CAD)');
+      expect([...stands(page), note(page)]).toEqual(['Target price (USD)', '60.00', IN_USD]);
       letGo();
       await page.after(0);
-      expect(watch.rules.targetPrice).toEqual(usd(Number(typed) * 100));
-      expect(stands(page)).toEqual(['Target price (CAD)', '60.00']);
-      expect(note(page)).toContain(TYPED);
+      expect(watch.rules.targetPrice).toEqual(usd(5_500));
+      expect(stands(page)).toEqual(['Target price (USD)', '60.00']);
       await page.submit();
-      expect(sent()).toHaveLength(1);
-      expect(watch.rules.targetPrice).toEqual(usd(Number(typed) * 100));
+      expect(watch.rules.targetPrice).toEqual(usd(6_000));
     });
 
     it('before the first read is one of the saved target’s currency, not the market’s', async () => {
@@ -570,8 +643,6 @@ describe('the rules form', () => {
       await page.type('target', '5');
       expect(note(page)).toBe(IN_USD);
       expect(region()).toMatchObject({ role: 'status', 'aria-live': 'polite' });
-      await page.type('target', '60.00');
-      expect(note(page)).toContain('The saved target is in CAD');
     });
 
     it('tells it of an empty field too, and nothing where the currency is the expected one', async () => {
@@ -612,7 +683,7 @@ describe('the rules form', () => {
       it.each([
         ['emptied', '', null],
         ['put back', '60.00', cad(6_000)],
-      ])('says so of the other rules too when the field was %s meanwhile', async (_n, typed, by) => {
+      ])('says so of every rule when the field was %s meanwhile', async (_n, typed, by) => {
         const page = await unread();
         await page.type('target', '55');
         await page.type('drop', '9');

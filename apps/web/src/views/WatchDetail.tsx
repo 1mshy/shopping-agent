@@ -46,6 +46,12 @@ interface Fields {
   readonly restock: boolean;
 }
 
+/**
+ * The edits whose `data` is just what they put in. A keyboard that composes a word gives the whole
+ * word again at each key, so its `data` does not say that the rest was replaced.
+ */
+const PUTS_IN: ReadonlySet<string> = new Set(['insertText', 'insertFromPaste']);
+
 const sameTarget = (a: TargetField, b: TargetField) =>
   a.text === b.text && a.currency === b.currency;
 
@@ -111,13 +117,13 @@ export function Rules({
   const exponent = currency === null ? null : exponentOf(currency);
 
   /**
-   * An amount keeps the currency it was begun under, also when the watch takes another one while it
-   * is typed. A new one begins where the field was empty or held the saved target as it stands.
+   * An amount keeps its currency however it is edited, a saved one too, and also when the watch
+   * takes another one meanwhile. A new one begins once nothing of it is left: the field was empty,
+   * or this edit put in all that stands there now.
    */
-  function typeTarget(text: string) {
+  function typeTarget(text: string, edit: InputEvent) {
     if (text.trim() === '') return change({ target: { text, currency: null } });
-    if (text === saved.target.text) return change({ target: saved.target });
-    const begun = targetChanged ? inField.currency : null;
+    const begun = PUTS_IN.has(edit.inputType) && edit.data === text ? null : inField.currency;
     change({ target: { text, currency: begun ?? newCurrency } });
   }
 
@@ -211,7 +217,8 @@ export function Rules({
         value={inField.text}
         disabled={newCurrency === null || exponentOf(newCurrency) === null}
         aria-describedby="target-note"
-        onChange={(e) => typeTarget(e.target.value)}
+        // Not onChange: React does not call that when the same digits are typed over themselves.
+        onInput={(e) => typeTarget(e.currentTarget.value, e.nativeEvent as InputEvent)}
       />
       <div id="target-note">
         <Message kind="warn" text={note} />

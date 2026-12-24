@@ -143,12 +143,24 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
     void (handler as (e: unknown) => unknown)(event);
     await settle();
   };
+  /** One edit of a field, as the browser tells it: what it then holds, and what the edit put in. */
+  function edited(id: string, value: string, nativeEvent: { inputType: string; data: unknown }) {
+    const { props } = one('input', (e) => e.props.id === id);
+    const field = { value };
+    return act(props.onInput ?? props.onChange, {
+      ...{ target: field, currentTarget: field, nativeEvent },
+    });
+  }
   return {
     all,
     text: () => page[0]?.text ?? '',
     field: (id: string) => one('input', (e) => e.props.id === id).props.value,
-    type: (id: string, value: string) =>
-      act(one('input', (e) => e.props.id === id).props.onChange, { target: { value } }),
+    /** Types or pastes `value` over all that stood in the field. */
+    type: (id: string, value: string, inputType = 'insertText') =>
+      edited(id, value, { inputType, data: value }),
+    /** Edits a part of what stands in the field, which makes it `value`. */
+    edit: (id: string, value: string) =>
+      edited(id, value, { inputType: 'deleteContentBackward', data: null }),
     /** The one checkbox of the page. */
     ticked: () => one('input', (e) => e.props.type === 'checkbox').props.checked,
     tick: (checked: boolean) =>
