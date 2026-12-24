@@ -395,6 +395,47 @@ describe('F: the watch’s currency is not that of what it follows', () => {
   });
 });
 
+describe('what the page tells the person to do', () => {
+  it('a target typed again in the watch’s currency, or a drop: it can', async () => {
+    const { watch, id } = await make(US);
+    await save(watch, { ...NO_DROP, targetPrice: cad(6_000) });
+    await read(here(), id, { currency: 'USD' });
+    await says(watch, CAD_TARGET, CAD_TARGET);
+    await save(watch, { ...NO_DROP, targetPrice: usd(6_000) });
+    await says(watch, CAN, CAN);
+  });
+  it('a drop beside the target in another currency: it can', async () => {
+    const { watch, id } = await make(US);
+    await save(watch, { ...NO_DROP, targetPrice: cad(6_000) });
+    await read(here(), id, { currency: 'USD' });
+    await save(watch, { restock: false, dropBasisPoints: 500 });
+    await says(watch, CAN, CAN);
+  });
+  it('"Stop following", then "Follow", on what is not confirmed or marked wrong: it can', async () => {
+    const id = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
+    const watch = insertWatch(tmp.db, clock);
+    follow(tmp.db, watch, id, 'discovery');
+    await read(here(), id, {});
+    const unconfirmed: ListingAlerts = { can: false, reason: 'unconfirmed' };
+    await says(watch, unconfirmed, unconfirmed);
+    const act = (action: string) => done('POST', `/watches/${watch}/listings/${id}/${action}`, {});
+    await act('exclude');
+    await act('track');
+    await says(watch, NOT_YET, NOT_YET);
+    await read(here(), id, {});
+    await says(watch, CAN, CAN);
+    await act('wrong-match');
+    await says(watch, { can: false, reason: 'nothing_followed' });
+    const link = schema.watchListing;
+    tmp.db.orm.update(link).set({ role: 'tracked' }).where(eq(link.listingId, id)).run();
+    const wrong: ListingAlerts = { can: false, reason: 'marked_wrong' };
+    await says(watch, wrong, wrong);
+    await act('exclude');
+    await act('track');
+    await says(watch, CAN, CAN);
+  });
+});
+
 describe('the rest', () => {
   it('G1: restock ticked and never switched on; G2: off and on, it can', async () => {
     const id = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
