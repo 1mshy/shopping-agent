@@ -1,5 +1,9 @@
 // Every user-facing string of the minimal UI, in English, in one plain object so the i18n work of
 // Phase 3 can lift it into locale files. Functions take the values they interpolate.
+
+/** A sentence that names a search: what stands before the name, the name (a link), what follows. */
+export type NamesSearch = readonly [before: string, name: string, after: string];
+
 export const t = {
   appName: 'Agentic Dasher',
   loading: 'Loading…',
@@ -688,6 +692,9 @@ export const t = {
       interrupted: 'The server stopped before this search ended.',
     } as Record<string, string>,
     failedUnknown: 'The search stopped.',
+    /** The heading of a search's own page; its text is null until it is read, or where none was kept. */
+    runTitle: (id: number, input: string | null) =>
+      input === null ? `Search #${id}` : `Search #${id}: ${input}`,
     refines: (id: number) => `Narrowed from search #${id}`,
     recentHeadline: (price: string, host: string) => `${price} at ${host}`,
     error: {
@@ -790,7 +797,11 @@ export const t = {
     conditionNotRecorded: 'Condition: not recorded',
     goneWithPrice: 'Its page is gone now: this price can no longer be had.',
     gone: 'Its page is gone now.',
-    judged: (search: number, what: string) => `In search #${search}: ${what}`,
+    judged: (search: number, what: string): NamesSearch => [
+      'In ',
+      `search #${search}`,
+      `: ${what}`,
+    ],
     relation: {
       exact: 'taken for the product that search looked for',
       variant: 'a variant of what that search looked for',
@@ -801,7 +812,11 @@ export const t = {
       unknown: 'whether it is the product that search looked for was not decided',
     } as Record<string, string>,
     relationUnknown: 'placed in a way this screen cannot name',
-    otherRead: (search: number) => `Search #${search} did not judge the read shown here.`,
+    otherRead: (search: number): NamesSearch => [
+      '',
+      `Search #${search}`,
+      ' did not judge the read shown here.',
+    ],
     titleClass: {
       for_parts: 'its title or an option says it is for parts or repair',
       used: 'its title or an option says it is used',
