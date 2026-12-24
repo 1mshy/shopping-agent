@@ -19,7 +19,18 @@ import {
   MaybeSavedError,
   ReviewStore,
 } from '../../src/review/store.ts';
-import { best, listing, offer, pair, reviewFile, save, sha, T0, tempStore } from './synthetic.ts';
+import {
+  asVersion6,
+  best,
+  listing,
+  offer,
+  pair,
+  reviewFile,
+  save,
+  sha,
+  T0,
+  tempStore,
+} from './synthetic.ts';
 
 /** `reads` and `cuts`: how many reads of a file, and cuts of one, still work. */
 const disk = vi.hoisted(() => {
@@ -101,6 +112,82 @@ describe('importing a review file', () => {
     const id = imported(file);
     const result = store.open().export(id, { unfinished: true });
     expect(result.ok && result.value).toEqual({ runId: 'run-1', json: pretty(file) });
+  });
+
+  it('takes version 6, and carries what each price was read from through its labels', () => {
+    const file = asVersion6(reviewFile(), (id) => id === 'p1-l1-o');
+    const id = imported(file);
+    put(id, 'relation', 'p1-l1', 'exact');
+    expect(code(put(id, 'price', 'p1-l1-o', 'yes'))).toBe('ok');
+    const back = exported(id);
+    const [mine, its] = [back, structuredClone(file)].map((f) => f.products[0]?.listings[0]);
+    expect(mine?.offers[0]?.label.priceCorrect).toBe('yes');
+    for (const l of [mine, its]) {
+      Object.assign(l?.label ?? {}, { relation: null });
+      Object.assign(l?.offers[0]?.label ?? {}, { priceCorrect: null });
+    }
+    expect({ ...back, review: null }).toEqual({ ...file, review: null });
+  });
+
+  it('goes on with a labelled file of version 5 that was stored before version 6 was known', () => {
+    // The folder as the store of PR 131 left it, written by hand.
+    const file = reviewFile();
+    const id = idOf(file);
+    const at = new Date(T0).toISOString();
+    mkdirSync(store.dirOf(id), { recursive: true });
+    const line = { seq: 1, at, question: 'relation', id: 'p1-l1', value: 'exact' };
+    writeFileSync(
+      join(store.dirOf(id), 'file.json'),
+      JSON.stringify({ reviewerId: 'l1', importedAt: at, file }),
+    );
+    writeFileSync(store.log(id), `${JSON.stringify(line)}\n`);
+    expect(store.open().list()).toMatchObject({ entries: [{ id }], damaged: [] });
+    expect(code(store.open().sheet(id))).toBe('ok');
+    expect(code(put(id, 'price', 'p1-l1-o', 'yes'))).toBe('ok');
+    const back = exported(id);
+    expect(back.formatVersion).toBe(5);
+    expect(back.products[0]?.listings[0]).toMatchObject({
+      label: { relation: 'exact' },
+      offers: [{ label: { priceCorrect: 'yes' } }],
+    });
+    // Its twin of version 6 is the same sample: what is stored stays, and the refusal says so.
+    const twin = asVersion6(reviewFile(), () => true);
+    const again = store.open().import('l1', twin);
+    expect([code(again), again.ok ? '' : again.message]).toEqual([
+      'conflict',
+      'This sample is here already, as a file of format version 5. That file and its answers were kept.',
+    ]);
+    expect(exported(id)).toEqual(back);
+    expect(code(store.open().remove(id))).toBe('conflict');
+  });
+
+  it('knows a sample again whatever its prices were read from', () => {
+    const file = () => asVersion6(reviewFile(), () => true);
+    const id = imported(file());
+    put(id, 'relation', 'p1-l1', 'exact');
+    // Made again after the kept answers were deleted, or after they were read by other rules.
+    const bare = file();
+    const other = asVersion6(
+      reviewFile(),
+      () => true,
+      () => 'other words',
+    );
+    for (const p of bare.products) {
+      const none = { read: { kept: false, why: 'the run has no answers of this search' } };
+      Object.assign(p.headline ?? {}, none);
+      for (const o of p.listings.flatMap((l) => l.offers)) Object.assign(o, none);
+    }
+    const before = exported(id);
+    for (const again of [bare, other]) {
+      expect(store.open().import('l1', again)).toMatchObject({
+        ok: true,
+        value: { created: false },
+      });
+      expect(exported(id)).toEqual(before);
+    }
+    // Which prices were drawn is part of the sample.
+    const redrawn = asVersion6(reviewFile(), (o) => o !== 'p1-l1-o');
+    expect(code(store.open().import('l1', redrawn))).toBe('conflict');
   });
 
   it('lists what it holds, the last imported first', () => {
@@ -207,7 +294,8 @@ describe('importing a review file', () => {
       ['nothing', null, 'not the review.json'],
       ['a list', [], 'not the review.json'],
       ['another kind', { ...reviewFile(), kind: 'review' }, 'not the review.json'],
-      ['another version', { ...reviewFile(), formatVersion: 4 }, 'format version'],
+      ['an older version', { ...reviewFile(), formatVersion: 4 }, 'format version than 5 or 6'],
+      ['a later version', { ...reviewFile(), formatVersion: 7 }, 'format version than 5 or 6'],
       ['a path for a fingerprint', { ...reviewFile(), fingerprint: '../../x' }, 'fingerprint'],
       ['a listing twice', reviewFile([pair('p1', [listing('l1'), listing('l1')])]), 'l1 twice'],
       [

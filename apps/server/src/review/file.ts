@@ -1,7 +1,7 @@
 // The hand-review file of an eval run (S§5.16), as the review queue reads, shows and gives it back.
 // `evals/search/lib/review.ts` defines the format, draws the sample and grades the labels. The image
 // holds no evals, so this file checks the fields it reads, carries the rest untouched, and accepts
-// one format version. evals/search/test/review-queue.test.ts holds the two together.
+// two format versions. evals/search/test/review-queue.test.ts holds the two together.
 //
 // Nothing here judges a label or counts a right one, and what the engine decided about a listing
 // (`shown`, `inIdentitySample`, its place among the others) is never read: packages/shared
@@ -25,8 +25,8 @@ import {
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
 
-/** evals' `REVIEW_VERSION`. */
-export const REVIEW_FILE_VERSION = 5;
+/** evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read` and `inPriceSample`, unread here. */
+export const REVIEW_FILE_VERSIONS: readonly unknown[] = [5, 6];
 /** The full search set has 174 pairs; a run of it shows a few thousand listings. */
 const MAX_PAIRS = 1_000;
 const MAX_LISTINGS = 500;
@@ -104,6 +104,7 @@ type FilePair = z.infer<typeof FilePair>;
 type FileListing = z.infer<typeof FileListing>;
 
 const FileShape = z.object({
+  formatVersion: z.int(),
   kind: z.literal('search_review'),
   id: ReviewUnitId,
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
@@ -181,8 +182,10 @@ export function readReviewFile(raw: unknown): FileResult {
   if ((raw as { kind?: unknown } | null | undefined)?.kind !== 'search_review') {
     return failed('This is not the review.json of a search eval run.');
   }
-  if (version !== REVIEW_FILE_VERSION) {
-    return failed(`This file has another format version than ${REVIEW_FILE_VERSION}.`);
+  if (!REVIEW_FILE_VERSIONS.includes(version)) {
+    return failed(
+      `This file has another format version than ${REVIEW_FILE_VERSIONS.join(' or ')}.`,
+    );
   }
   if (deeperThan(MAX_LEVELS, raw)) return failed('This file is nested too deep.');
   const parsed = FileShape.safeParse(raw);
@@ -392,11 +395,14 @@ export function withAnswers(
   return out;
 }
 
-/** The file with no label and no reviewer: what two imports of one sample have in common. */
+/**
+ * The file with no label, no reviewer and nothing its prices were `read` from, which goes when a
+ * run's kept answers are deleted: what two imports of one sample have in common.
+ */
 export function unlabelled(file: ReviewFile): unknown {
   const out = withAnswers(file, new Map(), { reviewerId: '', reviewedAt: null }) as RawFile;
   Object.assign(out.review, { reviewerId: null, reviewedAt: null });
-  return out;
+  return JSON.parse(JSON.stringify(out, (key, value) => (key === 'read' ? undefined : value)));
 }
 
 function bestLabel(best: ReviewBestOffer | null) {
