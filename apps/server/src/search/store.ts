@@ -310,8 +310,9 @@ export type SaveOutcome =
 /**
  * One read at a shop, written as the sweep writes one (S§5.8): the store if new (added after a
  * direct read, S§5.2), the listing if new, the observation (append-only), the fields a listing
- * adopts while unknown. A variant taken by default is pinned at a listing's first priced read and
- * refused on a listing that already has prices (S§5.2 "Pinned at the first read").
+ * adopts while unknown. A variant taken by default is pinned with a listing's first observation,
+ * with a price or without, and refused on a listing that already has one, a search's or the
+ * sweep's (S§5.2 "Pinned at the first read").
  *
  * It decides before it writes: what exists, whether a watch follows the listing, the default-
  * variant rule and the observation record; a read that makes no observation writes nothing. The
