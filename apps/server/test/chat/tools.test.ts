@@ -4,6 +4,8 @@ import { exportSchema } from '@agentic-dasher/llm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
 import { WATCHES_SHOWN } from '../../src/chat/tools/get-listing.ts';
+import { checkListing } from '../../src/sweep/index.ts';
+import { type Clock, depsOf, Script, type Scripted } from '../sweep/harness.ts';
 import { A, B, Chat, urlOf } from './harness.ts';
 
 let chat: Chat;
@@ -104,7 +106,7 @@ describe('get_listing', () => {
       store: '<data name="store">"shop.example.ca"</data>',
       title: '<data name="title">"Widget Pro"</data>',
       currency: 'CAD',
-      page_gone_when_last_read: false,
+      page_confirmed_gone: false,
       last_search: {
         search_id: 2,
         availability_when_read: 'in',
@@ -129,7 +131,7 @@ describe('get_listing', () => {
     const { json } = await get(id);
     expect(Object.keys(json)[0]).toBe('no_page_was_read');
     expect(json.no_page_was_read).toBe(
-      'This call read no page: what it says of the page is as of the last read of it. Of the tools only search_products reads a page.',
+      'This call read no page. A price or stock here is as of the time beside it, the rest as it was stored before. Of the tools only search_products reads a page.',
     );
     const keys: string[] = [];
     JSON.stringify(json, (key, value) => {
@@ -145,10 +147,90 @@ describe('get_listing', () => {
     expect(description).toContain('only search_products does');
   });
 
-  it('says of a page that was gone when it was last read that it was', async () => {
-    const id = await chat.found();
-    chat.db.orm.update(schema.listing).set({ goneAt: chat.world.clock.iso }).run();
-    expect((await get(id)).json.page_gone_when_last_read).toBe(true);
+  describe('in each state a read can leave a listing in, by the sweep’s own check', () => {
+    const DAY = 24 * 3_600_000;
+    let id: number;
+    /** When the search read the page, and the watch's first read. */
+    let [searched, read] = ['', ''];
+    /** One check of the page by the sweep, this long after the last. */
+    async function check(step: Scripted, after = 60_000): Promise<string> {
+      await chat.world.advance(after);
+      const script = new Script().push(urlOf('shop'), step);
+      const [tmp, clock] = [chat.world.tmp, chat.world.clock as unknown as Clock];
+      const { outcome } = await checkListing(depsOf(tmp, clock, script.read), id, { force: true });
+      expect(outcome.kind).toBe('fail' in step ? 'failed' : 'read');
+      return chat.world.clock.iso;
+    }
+    /** What it says of the page: of the search's read, of the watches' reads, and whether it is gone. */
+    async function said() {
+      const { json, text } = await get(id);
+      const { price, price_read_at, availability_when_read, availability_read_at } =
+        json.last_search;
+      expect([price.amount_minor, price_read_at]).toEqual([9_000, searched]);
+      expect([availability_when_read, availability_read_at]).toEqual(['in', searched]);
+      expect(text).not.toMatch(/page_gone|when_last_read|freshness|current|stale/);
+      const [w] = json.watches;
+      return {
+        price: [w.price.amount_minor, w.price_read_at, w.price_is_from_last_watch_read],
+        stock: [w.availability_when_read, w.availability_read_at],
+        gone: json.page_confirmed_gone,
+      };
+    }
+    beforeEach(async () => {
+      id = await chat.found({ sticker: 9_000 });
+      searched = (await get(id)).json.last_search.price_read_at;
+      const watch = chat.watches.create(A, { input: urlOf('shop') }).watch.id;
+      await chat.watches.runLookup(watch);
+    });
+
+    it('no watch has read it', async () => {
+      expect(await said()).toEqual({
+        ...{ price: [null, null, null], stock: ['unknown', null], gone: false },
+      });
+    });
+
+    it('read by a watch seconds ago or weeks ago: the same bytes', async () => {
+      read = await check({ price: 8_000, availability: 'out' });
+      const now = { price: [8_000, read, true], stock: ['out', read], gone: false };
+      expect(await said()).toEqual(now);
+      const { text } = await get(id);
+      await chat.world.advance(21 * DAY);
+      expect((await get(id)).text).toBe(text);
+    });
+
+    it('a later read that gave stock and no price: each with the time of its own read', async () => {
+      read = await check({ price: 8_000 });
+      const later = await check({ price: null, availability: 'out' }, DAY);
+      expect(await said()).toEqual({
+        ...{ price: [8_000, read, false], stock: ['out', later], gone: false },
+      });
+    });
+
+    it.each(['network_error', 'wall', 'no_price'] as const)(
+      'a read that failed after a good one (%s): what the good one gave, as of it',
+      async (fail) => {
+        read = await check({ price: 8_000 });
+        await check({ fail }, DAY);
+        expect(await said()).toEqual({
+          ...{ price: [8_000, read, false], stock: ['in', read], gone: false },
+        });
+      },
+    );
+
+    it('gone when last read, once and twice: not confirmed; at the third over a day, confirmed', async () => {
+      read = await check({ price: 8_000 });
+      const kept = { price: [8_000, read, false], stock: ['in', read] };
+      await check({ fail: 'not_found' });
+      expect(await said()).toEqual({ ...kept, gone: false });
+      await check({ fail: 'not_found' }, DAY / 2);
+      expect(await said()).toEqual({ ...kept, gone: false });
+      await check({ fail: 'not_found' }, DAY / 2);
+      expect(await said()).toEqual({ ...kept, gone: true });
+      const back = await check({ price: 7_000 }, 8 * DAY);
+      expect(await said()).toEqual({
+        ...{ price: [7_000, back, true], stock: ['in', back], gone: false },
+      });
+    });
   });
 
   it('shows at most five of the watches that follow it, and counts the rest', async () => {

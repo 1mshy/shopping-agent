@@ -384,7 +384,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
     const { no_page_was_read: _, ...fields } = JSON.parse(payload.content);
     const content = JSON.stringify({ as_of: '2026-12-01T00:00:00.000Z', ...fields })
       .replaceAll('availability_when_read', 'availability')
-      .replaceAll('page_gone_when_last_read', 'page_gone');
+      .replaceAll('page_confirmed_gone', 'page_gone');
     expect(content).toContain('"page_gone":false');
     t.db.orm
       .update(step)

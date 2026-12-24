@@ -254,9 +254,9 @@ describe('what a stub says', () => {
       ...page,
       ...by(made),
     });
-    // As the tool names them since P2-8d-f2: of when the page was read.
+    // As the tool names it since P2-8d-f2.
     const { page_gone: was, ...others } = result;
-    const dated = { ...others, page_gone_when_last_read: was };
+    const dated = { ...others, page_confirmed_gone: was };
     expect(stubOf('get_listing', dated)).toEqual(stubOf('get_listing', result));
     // Where only that search knew the condition.
     expect(stubOf('get_listing', { ...result, condition: 'new' })).toEqual({

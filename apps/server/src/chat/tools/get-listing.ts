@@ -1,9 +1,11 @@
 // `get_listing`: what is stored of one listing of this profile. It reads no page: the prices are
 // those of the newest search that found it and of the watches that follow it, each with its time.
 //
-// Its result says so, gives no time of the call, and names stock and a gone page as of when they were
-// read: with the hour of the call beside them a model said "the shop's page was read just now" (live,
-// P2-8d-f1).
+// Its result says so and gives no time of the call: with the hour of the call beside what was read a
+// model said "the shop's page was read just now" (live, P2-8d-f1). A price and stock have each the time
+// of its own read, since a watch's can come of two. A page is gone only once the sweep has confirmed it,
+// by three reads over a day (sweep/gone.ts): `false` says that and no more, also when the last read
+// found it gone.
 import { Id } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { chatTool, noSuchListing, quotedText, shownPrice, type ToolDeps } from './common.ts';
@@ -13,7 +15,7 @@ import { shownRow } from './search-products.ts';
 export const WATCHES_SHOWN = 5;
 
 const NO_PAGE_WAS_READ =
-  'This call read no page: what it says of the page is as of the last read of it. Of the tools only search_products reads a page.';
+  'This call read no page. A price or stock here is as of the time beside it, the rest as it was stored before. Of the tools only search_products reads a page.';
 
 const schema = z.strictObject({
   listing_id: Id.describe('A listing id from a search or watch result.'),
@@ -23,7 +25,7 @@ export function getListing(deps: ToolDeps) {
   const { services, scope } = deps;
   const rowOf = (...[row, listing]: Parameters<typeof shownRow>) => {
     const { availability, ...rest } = shownRow(row, listing);
-    return { ...rest, availability_when_read: availability };
+    return { ...rest, availability_when_read: availability, availability_read_at: row.observedAt };
   };
   return chatTool(deps, {
     name: 'get_listing',
@@ -44,8 +46,10 @@ export function getListing(deps: ToolDeps) {
         role: l.role,
         price: shownPrice(l.price?.effective ?? null),
         price_read_at: l.price?.observedAt ?? null,
-        price_freshness: l.freshness,
+        // The view calls it `current`, which it is only as far as the watches have read.
+        price_is_from_last_watch_read: l.price === null ? null : l.freshness === 'current',
         availability_when_read: l.availability,
+        availability_read_at: l.availabilityAt,
       }));
       show({
         rows: found === null ? [] : [found],
@@ -59,7 +63,7 @@ export function getListing(deps: ToolDeps) {
         condition: listing.condition,
         trust: listing.trustTier,
         currency: listing.currency,
-        page_gone_when_last_read: listing.gone,
+        page_confirmed_gone: listing.gone,
         last_search:
           found === null
             ? null

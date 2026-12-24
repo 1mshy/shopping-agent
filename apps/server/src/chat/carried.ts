@@ -64,9 +64,9 @@ const pickThen = (from: Fields, names: readonly string[]): Fields =>
 
 /**
  * A part of what `get_listing` gave, by the names the other tools have for the same: since P2-8d-f2 its
- * own say that they are of when a page was read. A result stored before that has these already.
+ * own say no more than a read of the page did. A result stored before that has these already.
  */
-function plain({ availability_when_read: stock, page_gone_when_last_read: gone, ...rest }: Fields) {
+function plain({ availability_when_read: stock, page_confirmed_gone: gone, ...rest }: Fields) {
   return {
     ...rest,
     ...(stock === undefined ? {} : { availability: stock }),
