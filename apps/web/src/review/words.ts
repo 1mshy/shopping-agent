@@ -257,7 +257,7 @@ export const w = {
   // Leaving a price or a first offer blank, and taking an answer about one back
   leaveBlank: { name: 'Leave it blank', hint: 'where the rule says so; it asks for a note' },
   leftBlank: 'left blank by the rule',
-  leftDraft: (amount: string, why: string) => `${amount} left blank: ${why}`,
+  leftOpening: (amount: string) => `${amount} left blank:`,
   /** Each holds for all that the file's words can mean (evals/search/lib/excerpt.ts, pages.ts). */
   leftWhy: {
     noText: 'no visible text of a page was read.',

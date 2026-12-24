@@ -287,7 +287,11 @@ describe('a price left blank', () => {
     sheetOver: Partial<ReviewSheet> = {},
     note: string | null = null,
   ) => {
-    const prices = [price('a1', { read: data, ...over }), price('a2', { read: data })];
+    const other = { amountMinor: 7_700, currency: 'CAD' } as const;
+    const prices = [
+      price('a1', { read: data, ...over }),
+      price('a2', { read: data, price: other }),
+    ];
     return open([one({ relation: 'exact', note, prices })], {}, sheetOver);
   };
 
@@ -306,6 +310,10 @@ describe('a price left blank', () => {
     expect(s.sitting.state().at?.id).toBe('a2');
     expect(s.pageText()).toContain('Prices: 0 of the 2 shown so far, 1 left blank');
     act(s.sitting, { do: 'blank' });
+    // The next price has a line of its own, below that of the first.
+    inOrder(s.card(), ['>1299.00 CAD left blank: no', '\n77.00 CAD left blank: no']);
+    s.press(w.leaveSave);
+    await s.stored();
     expect(s.server.last().body).toMatchObject({ question: 'price', id: 'a2', value: 'left' });
   });
 
@@ -368,7 +376,7 @@ describe('a price left blank', () => {
   });
 
   it('shows what it was in words where two answers meet', async () => {
-    const s = await at({}, {}, 'n');
+    const s = await at({}, {}, '1299.00 CAD left blank: n');
     act(s.sitting, { do: 'blank' });
     s.queue.store({ question: 'price', id: 'a1', value: 'yes', was: null });
     await s.server.last().refuse(refusal(500, 'not_saved'));

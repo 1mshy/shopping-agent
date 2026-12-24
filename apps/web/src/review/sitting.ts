@@ -11,13 +11,13 @@
 // - While a note has the focus, no reply puts another question up: what is typed would go on into the
 //   note of another listing, or be answers. It is so alike whether a price follows or none.
 // - A price left blank needs a note. The note is saved first: a failure between the two leaves a note
-//   that harms nothing, and never a blank without a reason.
+//   that harms nothing, and never a blank without a reason. Each price has a line of its own in it.
 import type { ReviewSaved, ReviewSheet, SaveReviewAnswer } from '@agentic-dasher/shared';
 import { fateOf, Held, refusedWith } from '../chat/deps.ts';
 import { ApiFailure, describeFailure } from '../http.ts';
 import { isHttpUrl } from '../ui.tsx';
 import type { ReviewDeps } from './deps.ts';
-import { canBeLeft, draftOf, type Leaving } from './left.ts';
+import { canBeLeft, type Leaving, lineOf, whyIn } from './left.ts';
 import {
   answerIn,
   asksVerdict,
@@ -252,8 +252,13 @@ export class SittingController {
   #notLeaving(): Pick<SittingState, 'leaving' | 'toNote' | 'notes'> {
     const { at, notes, leaving } = this.state();
     const id = noted(at);
-    const isDraft = id !== null && leaving !== null && notes[id] === leaving.draft;
-    return { leaving: null, toNote: false, notes: isDraft ? without(notes, id) : notes };
+    const none = { leaving: null, toNote: false } as const;
+    if (id === null || leaving === null || notes[id] !== leaving.draft) return { ...none, notes };
+    const { before } = leaving;
+    return {
+      ...none,
+      notes: { ...without(notes, id), ...(before !== undefined && { [id]: before }) },
+    };
   }
   /** Whether what is up came only now: a press was meant for what was there before it. */
   #isFirstMoment(): boolean {
@@ -354,7 +359,8 @@ export class SittingController {
 
   /**
    * Leaves the price or the first offer blank, as the rule asks for in some cases. It wants a note
-   * there: with none, the note is opened with a draft, and `saveAndLeave` does the rest.
+   * that says why. Where the saved one does not say it of this price, the note is opened with a line
+   * for it below what is there, and `saveAndLeave` does the rest.
    */
   async leaveBlank(): Promise<void> {
     const state = this.state();
@@ -362,22 +368,25 @@ export class SittingController {
     const id = noted(at);
     if (sheet === null || at === null || id === null || leaving !== null) return;
     if (!isFree(state) || !canBeLeft(sheet, at) || this.#isFirstMoment()) return;
-    const typed = notes[id];
-    const isNoted = typed === undefined && (this.#noteOf(id) ?? null) !== null;
-    if (isNoted || isLocked(state) || valueAt(sheet, at) === 'left') {
+    const pair = pairOf(sheet, at.pairId);
+    const line = pair === undefined ? null : lineOf(pair, at);
+    if (line === null) return;
+    const { opening, why } = line;
+    const before = notes[id];
+    const text = before ?? this.#noteOf(id) ?? '';
+    const said = whyIn(text, opening);
+    if ((before === undefined && said) || isLocked(state) || valueAt(sheet, at) === 'left') {
       await this.answer('left');
       return;
     }
-    const pair = pairOf(sheet, at.pairId);
-    const draft = pair === undefined ? null : draftOf(pair, at);
-    const isTheirs = noteValue(typed ?? '') !== null;
+    const above = noteValue(text) === null ? '' : text.replace(/\n?$/, '\n');
+    const draft = said === null ? `${above}${opening} ${why}` : null;
     this.#held.set({
       noteOpen: true,
       toNote: true,
       said: null,
-      ...(isTheirs || draft?.draft == null
-        ? { leaving: { draft: null, saysWhy: true } }
-        : { leaving: draft, notes: { ...notes, [id]: draft.draft } }),
+      leaving: { opening, draft, before },
+      ...(draft !== null && { notes: { ...notes, [id]: draft } }),
     });
   }
   /** Saves the note, and then the question as left blank. */
@@ -389,8 +398,7 @@ export class SittingController {
     const was = this.#noteOf(id) ?? null;
     const typed = notes[id];
     const mine = typed === undefined ? was : noteValue(typed);
-    const isBare = !leaving.saysWhy && mine?.trim() === leaving.draft?.trim();
-    if (mine === null || isBare) {
+    if (mine === null || whyIn(mine, leaving.opening) === '') {
       this.#held.set({ said: { kind: 'warn', text: w.sayWhy } });
       return;
     }

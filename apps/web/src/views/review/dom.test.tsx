@@ -350,7 +350,10 @@ describe('a note', () => {
   });
 
   it('takes the focus behind its draft when a price is left blank, and gives it back after', async () => {
-    const prices = [price('a1', { read: read({ inVisibleText: null }) }), price('a2')];
+    const prices = [
+      price('a1', { read: read({ inVisibleText: null }) }),
+      price('a2', { price: { amountMinor: 7_700, currency: 'CAD' } }),
+    ];
     const s = await open([pair('p1', { listings: [listing('a', { relation: 'exact', prices })] })]);
     await type('b');
     expect([details().open, active()]).toEqual([true, note()]);
@@ -366,5 +369,9 @@ describe('a note', () => {
       ['price', 'left'],
     ]);
     expect([s.at(), active().id]).toEqual(['a2', HEADING]);
+    // At the next price the caret is behind that price's own line.
+    await type('b');
+    await type('No box.');
+    expect([active(), note().value]).toEqual([note(), `${words}\n77.00 CAD left blank: No box.`]);
   });
 });

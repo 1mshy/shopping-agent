@@ -590,10 +590,13 @@ describe('a note', () => {
 
 describe('leaving a price blank', () => {
   const data = read({ inVisibleText: null });
-  const two = [price('a1', { read: data }), price('a2', { read: data })];
+  const cad = (amountMinor: number) => ({ amountMinor, currency: 'CAD' }) as const;
+  const two = [price('a1', { read: data }), price('a2', { read: data, price: cad(29_900) })];
   const at = (over: Parameters<typeof listing>[1] = {}) =>
     open([pair('p1', { listings: [listing('a', { relation: 'exact', prices: two, ...over })] })]);
-  const DRAFT = '1299.00 CAD left blank: no visible text of a page was read.';
+  const WHY = 'no visible text of a page was read.';
+  const DRAFT = `1299.00 CAD left blank: ${WHY}`;
+  const SECOND = `299.00 CAD left blank: ${WHY}`;
 
   it('opens the note with a draft first, and stores nothing yet', async () => {
     const s = await at();
@@ -618,21 +621,109 @@ describe('leaving a price blank', () => {
     expect(s.state().sheet?.progress.prices).toEqual({ answered: 0, left: 1, shown: 2 });
   });
 
-  it('is one press where the listing has a note already', async () => {
-    const s = await at({ note: 'only product data' });
-    void s.sitting.leaveBlank();
-    expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: 'left', was: null });
-    await s.stored();
-    expect([s.at(), s.puts().length]).toEqual(['price a2', 1]);
+  it('is one press where the note says already why this price is blank', async () => {
+    for (const note of [DRAFT, `2 TB one\n1299.00 CAD left blank:\nsee the page\n${SECOND}`]) {
+      const s = await at({ note });
+      void s.sitting.leaveBlank();
+      expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: 'left', was: null });
+      await s.stored();
+      expect([s.at(), s.puts().length]).toEqual(['price a2', 1]);
+    }
   });
 
-  it('takes what the person had typed in place of the draft', async () => {
-    const s = await at({ note: 'old' });
-    s.sitting.typeNote('a', 'the page asked 5.00');
+  it('has a line of its own in a note that says nothing of this price', async () => {
+    const others = [
+      '2 TB one, no box',
+      SECOND,
+      `1${DRAFT}`,
+      '1299.00 USD left blank: why',
+      `not so: ${DRAFT}`,
+      '1299.00 CAD is what it asked',
+    ];
+    for (const note of others) {
+      const s = await at({ note });
+      void s.sitting.leaveBlank();
+      expect([s.puts().length, s.state().notes.a]).toEqual([0, `${note}\n${DRAFT}`]);
+      void s.sitting.saveAndLeave();
+      expect(s.sent()).toMatchObject({ value: `${note}\n${DRAFT}`, was: note });
+    }
+  });
+
+  it('names each price of a listing that is left, the second as the first', async () => {
+    const s = await at();
+    // Of the second alone, the note would be taken for a word on 1299.00: it ends in the same digits.
+    s.sitting.on();
     void s.sitting.leaveBlank();
-    expect(s.puts()).toHaveLength(0);
+    for (const id of ['a2', 'a1']) {
+      void s.sitting.saveAndLeave();
+      await s.stored();
+      expect(s.sent()).toMatchObject({ question: 'price', id, value: 'left' });
+      await s.stored();
+      s.sitting.toOpen();
+      while (id === 'a2' && s.at() !== 'price a1') s.sitting.back();
+      void s.sitting.leaveBlank();
+    }
+    expect(s.queue.pairs[0]?.listings[0]).toMatchObject({
+      note: `${SECOND}\n${DRAFT}`,
+      prices: [{ answer: 'left' }, { answer: 'left' }],
+    });
+  });
+
+  it('never leaves one price with the note begun at another', async () => {
+    const [first, second] = [
+      price('a1', { price: cad(8_825) }),
+      price('a2', { price: cad(7_700) }),
+    ];
+    const s = await at({ prices: [first, second] });
+    void s.sitting.leaveBlank();
+    s.sitting.typeNote('a', `${s.state().notes.a}hm`);
+    s.sitting.on();
+    void s.sitting.leaveBlank();
+    expect(s.state().notes.a).toBe('88.25 CAD left blank: hm\n77.00 CAD left blank: ');
     void s.sitting.saveAndLeave();
-    expect(s.sent()).toMatchObject({ value: 'the page asked 5.00', was: 'old' });
+    expect([s.puts().length, s.state().said?.text]).toEqual([0, w.sayWhy]);
+    s.sitting.typeNote('a', `${s.state().notes.a}a month’s price`);
+    void s.sitting.saveAndLeave();
+    await s.stored();
+    expect(s.sent()).toMatchObject({ question: 'price', id: 'a2', value: 'left' });
+    expect(s.queue.pairs[0]?.listings[0]?.note).toMatch(
+      /^77\.00 CAD left blank: a month’s price$/m,
+    );
+  });
+
+  it('goes on in what the person had typed, and gives that back when it is given up', async () => {
+    const s = await at({ note: 'old' });
+    s.sitting.typeNote('a', 'the page asked 5.00\n');
+    void s.sitting.leaveBlank();
+    const both = `the page asked 5.00\n${DRAFT}`;
+    expect([s.puts().length, s.state().notes.a]).toEqual([0, both]);
+    s.sitting.showNote(false);
+    expect(s.state()).toMatchObject({ leaving: null, notes: { a: 'the page asked 5.00\n' } });
+    void s.sitting.leaveBlank();
+    void s.sitting.saveAndLeave();
+    expect(s.sent()).toMatchObject({ value: both, was: 'old' });
+    // What they took out is not brought back.
+    const emptied = await at({ note: 'old' });
+    emptied.sitting.typeNote('a', '');
+    void emptied.sitting.leaveBlank();
+    expect(emptied.state().notes.a).toBe(DRAFT);
+  });
+
+  it('writes its line once, and wants more than the line', async () => {
+    const bare = '1299.00 CAD left blank:';
+    for (const note of [bare, `old\n${bare}  \n\n${SECOND}`]) {
+      const s = await at({ note });
+      void s.sitting.leaveBlank();
+      expect(s.state()).toMatchObject({ noteOpen: true, toNote: true, notes: {} });
+      void s.sitting.saveAndLeave();
+      expect([s.puts().length, s.state().said?.text]).toEqual([0, w.sayWhy]);
+      s.sitting.typeNote('a', note.replace(bare, `${bare} gone`));
+      s.sitting.showNote(false);
+      void s.sitting.leaveBlank();
+      expect(s.state().notes.a).toBe(note.replace(bare, `${bare} gone`));
+      void s.sitting.saveAndLeave();
+      expect(s.sent()).toMatchObject({ question: 'listing_note', was: note });
+    }
   });
 
   it('says why as far as the file tells, and asks for the rest', async () => {
@@ -670,7 +761,7 @@ describe('leaving a price blank', () => {
     s.sitting.typeNote('a', 'mine');
     void s.sitting.leaveBlank();
     expect([s.puts().length, s.state().notes.a]).toEqual([0, 'mine']);
-    const noted = await at({ note: 'n' });
+    const noted = await at({ note: DRAFT });
     noted.sitting.on();
     noted.sitting.back();
     noted.clock.stepMs = 0;
@@ -751,7 +842,7 @@ describe('leaving a price blank', () => {
     kept.sitting.keepStored();
     expect([kept.at(), kept.puts().length, kept.state().leaving]).toEqual(['price a1', 1, null]);
     void kept.sitting.leaveBlank();
-    expect(kept.sent()).toMatchObject({ question: 'price', value: 'left' });
+    expect([kept.puts().length, kept.state().notes.a]).toEqual([1, `theirs\n${DRAFT}`]);
     const mine = await meet();
     void mine.sitting.saveMine();
     await mine.stored();
@@ -1006,7 +1097,8 @@ describe('a reply that comes while a note is being written', () => {
   });
 
   it('that leaves a price blank does not take the note away either', async () => {
-    const a = listing('a', { relation: 'exact', note: 'n', prices: [price('a1'), price('a2')] });
+    const note = '1299.00 CAD left blank: n';
+    const a = listing('a', { relation: 'exact', note, prices: [price('a1'), price('a2')] });
     const s = await open([pair('p1', { listings: [a] })]);
     void s.sitting.leaveBlank();
     s.note.hasFocus = true;
