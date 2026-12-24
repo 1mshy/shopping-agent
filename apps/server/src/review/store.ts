@@ -51,6 +51,8 @@ import {
   shownQuestion,
   unblank,
   unlabelled,
+  unruled,
+  versionProblem,
   withAnswers,
 } from './file.ts';
 
@@ -208,6 +210,8 @@ export class ReviewStore {
     const read = readReviewFile(raw);
     if (!read.ok) return refuse('invalid', read.message);
     const { file } = read;
+    const mixed = versionProblem(file);
+    if (mixed !== null) return refuse('invalid', mixed);
     const before = file.shape.review.reviewerId;
     if (before !== null && before !== reviewerId) {
       return refuse('conflict', `This file was labelled by ${before}: a file has one reviewer.`);
@@ -249,6 +253,12 @@ export class ReviewStore {
       );
     }
     if (!isDeepStrictEqual(unlabelled(file), unlabelled(here.file))) {
+      if (isDeepStrictEqual(unruled(file), unruled(here.file))) {
+        return refuse(
+          'conflict',
+          'This file is here already, with the same listings and prices but another text of its rule (review.rule). The one here was kept, and its answers. Export those; or, while it has none, delete it and import this one once the rule is final.',
+        );
+      }
       return refuse('conflict', 'This file is here already, with other listings or prices in it.');
     }
     if (file.labels.size > 0 && !isDeepStrictEqual(file.labels, here.answers)) {

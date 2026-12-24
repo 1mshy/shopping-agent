@@ -161,6 +161,50 @@ describe('importing a review file', () => {
     expect(code(store.open().remove(id))).toBe('conflict');
   });
 
+  it('refuses a file of one version with the fields of the other, and says which', () => {
+    const v6 = () => asVersion6(reviewFile(), () => true);
+    const [late, early] = [
+      { ...v6(), formatVersion: 5 },
+      { ...reviewFile(), formatVersion: 6 },
+    ];
+    const said = [late, early].map((file) => {
+      const result = store.open().import('l1', file);
+      return [code(result), result.ok ? '' : result.message];
+    });
+    expect(said).toEqual([
+      [
+        'invalid',
+        'This file says that it is of format version 5, but its review has relationsChanged, which came with version 6. The eval would refuse its labels, so it is not taken.',
+      ],
+      [
+        'invalid',
+        'This file says that it is of format version 6, but the headline of p1 is without a valid read, which version 6 has there. The eval would refuse its labels, so it is not taken.',
+      ],
+    ]);
+    // A mark or a read that is no such thing is as good as none.
+    for (const bad of [{ inPriceSample: 'yes' }, { read: null }, { read: 'a page' }]) {
+      const file = v6();
+      Object.assign(file.products[1]?.listings[1]?.offers[0] ?? {}, bad);
+      expect([bad, code(store.open().import('l1', file))]).toEqual([bad, 'invalid']);
+    }
+    expect(store.open().list()).toEqual({ entries: [], damaged: [], unreadable: [] });
+  });
+
+  it('still opens such a file when it was taken before that was asked, with its answers', () => {
+    const file = { ...reviewFile(), formatVersion: 6 };
+    const id = idOf(file);
+    const at = new Date(T0).toISOString();
+    mkdirSync(store.dirOf(id), { recursive: true });
+    const line = { seq: 1, at, question: 'relation', id: 'p1-l1', value: 'exact' };
+    writeFileSync(
+      join(store.dirOf(id), 'file.json'),
+      JSON.stringify({ reviewerId: 'l1', importedAt: at, file }),
+    );
+    writeFileSync(store.log(id), `${JSON.stringify(line)}\n`);
+    expect(store.open().list()).toMatchObject({ entries: [{ id }], damaged: [] });
+    expect(exported(id).products[0]?.listings[0]?.label.relation).toBe('exact');
+  });
+
   it('knows a sample again whatever its prices were read from', () => {
     const file = () => asVersion6(reviewFile(), () => true);
     const id = imported(file());
@@ -239,6 +283,40 @@ describe('importing a review file', () => {
     for (const p of changed.products) p.query = 'Example EX-200';
     expect(code(store.open().import('l1', changed))).toBe('conflict');
     expect(exported(id)).toEqual(before);
+  });
+
+  it('says that it is the rule when nothing else of the file here differs, and keeps that file', () => {
+    const file = (rule: string, words: string) => {
+      const made = asVersion6(
+        reviewFile(),
+        () => true,
+        () => words,
+      );
+      made.review.rule = rule;
+      return made;
+    };
+    const id = imported(file('Open the page.', 'then'));
+    const again = (changed: ReturnType<typeof reviewFile>) => {
+      const result = store.open().import('l1', changed);
+      return [code(result), result.ok ? '' : result.message];
+    };
+    const ruled =
+      'This file is here already, with the same listings and prices but another text of its rule (review.rule). The one here was kept, and its answers. Export those; or, while it has none, delete it and import this one once the rule is final.';
+    const other = 'This file is here already, with other listings or prices in it.';
+    // Before an answer and after one, and whatever the prices were read from.
+    expect(again(file('Open the page. The owner ruled.', 'then'))).toEqual(['conflict', ruled]);
+    put(id, 'relation', 'p1-l1', 'exact');
+    const before = exported(id);
+    expect(again(file('Open the page. The owner ruled.', 'now'))).toEqual(['conflict', ruled]);
+    // The rule and something else: then it is not the rule alone.
+    const both = file('Another rule.', 'then');
+    for (const p of both.products) p.query = 'Example EX-200';
+    expect(again(both)).toEqual(['conflict', other]);
+    const unruled = file('Open the page.', 'then');
+    for (const p of unruled.products) p.query = 'Example EX-200';
+    expect(again(unruled)).toEqual(['conflict', other]);
+    expect(exported(id)).toEqual(before);
+    expect(before.review.rule).toBe('Open the page.');
   });
 
   it('takes the labels of a labelled file, with its reviewer only', () => {
