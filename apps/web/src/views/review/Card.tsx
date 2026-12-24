@@ -1,0 +1,443 @@
+// The question that is up, with its answers (S§5.16). Every kind is drawn from the sheet as it was last
+// read. An answer that cannot be given now is marked so and not switched off: a button that goes dead
+// under the focus takes the keys with it, and the controller lets no press through.
+//
+// Nothing here says that a listing has no price question, or that a price or a first offer is to come.
+import type { MatchRelation, ReviewListing, ReviewPair, ReviewSheet } from '@agentic-dasher/shared';
+import type { MouseEvent, ReactNode } from 'react';
+import { flushSync } from 'react-dom';
+import { exponentOf } from '../../money.ts';
+import { RELATIONS, VERDICT_KEYS, VERDICTS } from '../../review/keys.ts';
+import {
+  isFree,
+  isLocked,
+  isNoteOpen,
+  mayBeTaken,
+  offerIn,
+  type SittingController,
+  type SittingState,
+} from '../../review/sitting.ts';
+import {
+  contradicts,
+  isFinished,
+  isSettled,
+  pairOf,
+  type Step,
+  valueAt,
+} from '../../review/steps.ts';
+import { w } from '../../review/words.ts';
+import { formatTime, MoneyText } from '../../ui.tsx';
+import { AnswerText, PageLink, Theirs, Title } from './parts.tsx';
+
+interface Of {
+  readonly state: SittingState;
+  readonly controller: SittingController;
+}
+/** The heading the focus goes to when another question is up. */
+export const HEADING = 'review-question';
+const Heading = ({ children }: { children: ReactNode }) => (
+  <h2 id={HEADING} tabIndex={-1}>
+    {children}
+  </h2>
+);
+
+const exampleOf = (currency: string): string => {
+  const decimals = exponentOf(currency) ?? 0;
+  return decimals === 0 ? '1299' : `1299.${'0'.repeat(decimals)}`;
+};
+
+interface Choice {
+  readonly value: MatchRelation | (typeof VERDICTS)[number];
+  readonly key: string;
+  readonly name: string;
+  readonly hint: string | null;
+}
+const RELATION_CHOICES: readonly Choice[] = RELATIONS.map((value, i) => ({
+  value,
+  key: String(i + 1),
+  ...w.relation[value],
+}));
+const VERDICT_CHOICES: readonly Choice[] = VERDICTS.map((value) => ({
+  value,
+  key: VERDICT_KEYS[value].toUpperCase(),
+  name: w.verdict[value],
+  hint: value === 'unclear' ? w.unclearHint : null,
+}));
+
+function Choices({ state, controller, choices }: Of & { choices: readonly Choice[] }) {
+  const { sheet, at } = state;
+  const given = sheet !== null && at !== null ? valueAt(sheet, at) : null;
+  const closed = !isFree(state) || isLocked(state);
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a fieldset's look is another one, and nothing here is a form.
+    <div role="group" aria-labelledby={HEADING} className="review-choices">
+      {choices.map(({ value, key, name, hint }) => (
+        <button
+          key={value}
+          type="button"
+          className="choice"
+          aria-pressed={given === value}
+          aria-disabled={closed}
+          aria-keyshortcuts={state.keys ? key : undefined}
+          onClick={() => void controller.answer(value)}
+        >
+          {state.keys && <kbd>{key}</kbd>}{' '}
+          <span>
+            {name} {hint !== null && <span className="muted">{hint}</span>}
+          </span>{' '}
+          {given === value && <span className="given">✓ {w.yourAnswer}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Note({
+  state,
+  controller,
+  question,
+  id,
+  saved,
+}: Of & { question: 'listing_note' | 'pair_note'; id: string; saved: string | null }) {
+  const typed = state.notes[id];
+  const open = isNoteOpen(state, id, saved);
+  // Opened, it takes the focus at once: until it has it, what is typed is an answer to the question.
+  const toggle = (e: MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    const field = e.currentTarget.nextElementSibling as HTMLElement | null;
+    flushSync(() => controller.showNote(!open));
+    if (!open) field?.focus();
+  };
+  return (
+    <details className="review-note" open={open}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: a summary is a control of its own. */}
+      <summary onClick={toggle}>
+        {question === 'pair_note' ? w.noteOfPair : w.noteOfListing}
+      </summary>
+      <textarea
+        aria-label={w.noteTitle}
+        rows={2}
+        maxLength={4_000}
+        value={typed ?? saved ?? ''}
+        onChange={(e) => controller.typeNote(id, e.target.value)}
+      />
+      <p className="actions">
+        <button
+          type="button"
+          aria-disabled={typed === undefined || !isFree(state)}
+          onClick={() => void controller.saveNote(question, id)}
+        >
+          {w.noteSave}
+        </button>
+        {typed !== undefined && <span className="muted">{w.noteUnsaved}</span>}
+      </p>
+    </details>
+  );
+}
+
+/** What stands between an answer that has opened something, or that a copy may hold, and a change. */
+function Settled({ state, controller }: Of) {
+  const { sheet, unlocked, undoing, at } = state;
+  if (at !== null && isLocked(state)) {
+    return (
+      <p className="actions">
+        <span>{w.settled}</span>
+        <button type="button" onClick={() => controller.change()}>
+          {state.keys && <kbd>C</kbd>} {w.change}
+        </button>
+      </p>
+    );
+  }
+  if (sheet === null || at === null || !unlocked) return null;
+  return (
+    <div className="msg warn">
+      {isSettled(sheet, at) && <p>{w.changeWarn}</p>}
+      {mayBeTaken(state) && <p>{w.changeTaken}</p>}
+      <div className="actions">
+        {undoing && (
+          <button type="button" onClick={() => void controller.undo()}>
+            {state.keys && <kbd>Z</kbd>} {w.putBack}{' '}
+            <AnswerText question={at.question} value={controller.before()} />
+          </button>
+        )}
+        <button type="button" onClick={() => controller.leave()}>
+          {w.leave}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function BestOffer({ state, controller, pair }: Of & { pair: ReviewPair }) {
+  const { currency } = pair.market;
+  const { offerProblem: problem } = state;
+  const typed = offerIn(state, pair.id);
+  const closed = !isFree(state) || isLocked(state);
+  const example = exampleOf(currency);
+  const wrong = (field: 'url' | 'amount') => problem?.field === field;
+  const errorOf = (field: 'url' | 'amount') => (
+    <div id={`review-offer-${field}-error`} role="status" aria-live="polite">
+      {problem?.field === field && <p className="msg error">{w.offerProblem(problem, example)}</p>}
+    </div>
+  );
+  return (
+    <>
+      <Heading>{w.bestAsk}</Heading>
+      <p className="muted">{w.bestHint(currency)}</p>
+      {pair.bestOffer !== null && (
+        <p>
+          <span className="given">✓ {w.yourAnswer}</span>:{' '}
+          <AnswerText question="best" value={pair.bestOffer} />
+        </p>
+      )}
+      <Settled state={state} controller={controller} />
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void controller.saveOffer();
+        }}
+      >
+        <label htmlFor="review-offer-url">{w.offerUrl}</label>
+        <input
+          id="review-offer-url"
+          type="text"
+          inputMode="url"
+          autoComplete="off"
+          readOnly={closed}
+          value={typed.url}
+          aria-invalid={wrong('url')}
+          aria-describedby="review-offer-url-error"
+          onChange={(e) => controller.typeOffer({ url: e.target.value })}
+        />
+        {errorOf('url')}
+        <label htmlFor="review-offer-amount">{w.offerAmount(currency)}</label>
+        <input
+          id="review-offer-amount"
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          readOnly={closed}
+          value={typed.amount}
+          aria-invalid={wrong('amount')}
+          aria-describedby="review-offer-form review-offer-amount-error"
+          onChange={(e) => controller.typeOffer({ amount: e.target.value })}
+        />
+        <p id="review-offer-form" className="muted">
+          {w.offerForm(example)}
+        </p>
+        {errorOf('amount')}
+        <div className="actions">
+          <button type="submit" className="primary" aria-disabled={closed}>
+            {w.offerSave}
+          </button>
+          <button
+            type="button"
+            aria-disabled={closed}
+            onClick={() => void controller.answer({ found: false })}
+          >
+            {w.offerNone}
+          </button>
+        </div>
+      </form>
+      <Note
+        state={state}
+        controller={controller}
+        question="pair_note"
+        id={pair.id}
+        saved={pair.note}
+      />
+    </>
+  );
+}
+
+/** The listing a question is about. What a price was `read` from, once the sheet holds it, goes here. */
+function Listing({ listing }: { listing: ReviewListing }) {
+  return (
+    <div className="review-listing">
+      <h3>
+        <Title text={listing.title} />
+      </h3>
+      <p>
+        {w.store}: <Theirs text={listing.store} /> · <PageLink url={listing.url} />
+      </p>
+    </div>
+  );
+}
+
+function PriceAge({ readAt, now }: { readAt: string | null; now: number }) {
+  const at = readAt === null ? Number.NaN : Date.parse(readAt);
+  if (Number.isNaN(at)) return <p className="muted">{w.readUnknown}</p>;
+  const minutes = Math.floor((now - at) / 60_000);
+  return <p>{w.readAt(formatTime(readAt), w.ago(minutes))}</p>;
+}
+
+/** What an answer about a price means. Which format the file is of is not known here. */
+function JudgedBy({ hint, five }: { hint: string; five: string }) {
+  return (
+    <div className="muted">
+      <p>{hint}</p>
+      <ul>
+        <li>{w.judgedBy.six}</li>
+        <li>{five}</li>
+      </ul>
+      <p>{w.judgedBy.unsure}</p>
+    </div>
+  );
+}
+
+function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: Step }) {
+  const of = { state, controller };
+  if (at.question === 'best') return <BestOffer {...of} pair={pair} />;
+  if (at.question === 'headline') {
+    if (pair.headline.state !== 'shown') return null;
+    const { store, url, price } = pair.headline;
+    return (
+      <>
+        <Heading>{w.headlineAsk}</Heading>
+        <div className="review-listing">
+          <p className="price">
+            <MoneyText value={price} />
+          </p>
+          <p>
+            {w.store}: <Theirs text={store} /> · <PageLink url={url} />
+          </p>
+        </div>
+        <JudgedBy hint={w.headlineHint} five={w.judgedBy.fiveHeadline} />
+        <Settled {...of} />
+        <Choices {...of} choices={VERDICT_CHOICES} />
+      </>
+    );
+  }
+  const listing = pair.listings.find((l) => l.id === at.listingId);
+  if (listing === undefined) return null;
+  const note = <Note {...of} question="listing_note" id={listing.id} saved={listing.note} />;
+  if (at.question === 'relation') {
+    return (
+      <>
+        <Heading>{w.relationAsk}</Heading>
+        <Listing listing={listing} />
+        <p className="muted">{w.relationHint}</p>
+        <Settled {...of} />
+        <Choices {...of} choices={RELATION_CHOICES} />
+        <p className="muted">{w.relationLoose}</p>
+        {note}
+      </>
+    );
+  }
+  const offer = listing.prices?.find((o) => o.id === at.id);
+  if (offer === undefined) return null;
+  return (
+    <>
+      <Heading>{w.priceAsk}</Heading>
+      <Listing listing={listing} />
+      <p className="price">
+        <MoneyText value={offer.price} />
+      </p>
+      <PriceAge readAt={offer.observedAt} now={controller.now()} />
+      <JudgedBy hint={w.priceHint} five={w.judgedBy.fivePrice} />
+      <Settled {...of} />
+      <Choices {...of} choices={VERDICT_CHOICES} />
+      {note}
+    </>
+  );
+}
+
+/** In place of the question: an answer given elsewhere beside the person's own. */
+function Conflict({ state, controller }: Of) {
+  const { conflict } = state;
+  if (conflict === null) return null;
+  return (
+    <>
+      <Heading>{w.conflict}</Heading>
+      <p>
+        {w.conflictStored} <AnswerText question={conflict.question} value={conflict.was} />
+      </p>
+      <p>
+        {w.conflictMine} <AnswerText question={conflict.question} value={conflict.mine} />
+      </p>
+      <div className="actions">
+        <button type="button" onClick={() => controller.keepStored()}>
+          {w.keepStored}
+        </button>
+        <button type="button" onClick={() => void controller.saveMine()}>
+          {w.saveMine}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/** In place of the question: whether it is answered is not known. */
+function Doubt({ state, controller }: Of) {
+  const { doubt } = state;
+  if (doubt === null) return null;
+  return (
+    <>
+      <Heading>{doubt.looking ? w.lookingUp : w.stillUnknown}</Heading>
+      {doubt.failed !== null && <p className="msg error">{doubt.failed}</p>}
+      {!doubt.looking && (
+        <button type="button" onClick={() => void controller.lookAgain()}>
+          {w.lookAgain}
+        </button>
+      )}
+    </>
+  );
+}
+
+function End({ sheet, controller }: { sheet: ReviewSheet; controller: SittingController }) {
+  const done = isFinished(sheet.progress);
+  const wrong = sheet.pairs.filter(contradicts);
+  return (
+    <>
+      <Heading>{done ? w.allDone : w.someOpen}</Heading>
+      {done ? (
+        <p>{w.allDoneNext}</p>
+      ) : (
+        <button type="button" className="primary" onClick={() => controller.toOpen()}>
+          {w.nextOpen}
+        </button>
+      )}
+      {wrong.length > 0 && (
+        <div className="msg warn">
+          <h3>{w.contradictionsTitle}</h3>
+          <ul className="plain">
+            {wrong.map((p) => (
+              <li key={p.id}>
+                <button type="button" onClick={() => controller.toBest(p.id)}>
+                  <Theirs text={`${p.query}, ${p.market.country}`} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function Card({ state, controller }: Of) {
+  const { sheet, at } = state;
+  if (sheet === null) return null;
+  const pair = at === null ? undefined : pairOf(sheet, at.pairId);
+  let inside: ReactNode;
+  if (state.doubt !== null) inside = <Doubt state={state} controller={controller} />;
+  else if (state.conflict !== null) inside = <Conflict state={state} controller={controller} />;
+  else if (at === null || pair === undefined)
+    inside = <End sheet={sheet} controller={controller} />;
+  else {
+    const n = pair.listings.findIndex((l) => l.id === at.listingId) + 1;
+    inside = (
+      <>
+        <p className="muted">
+          {w.pairAt(sheet.pairs.indexOf(pair) + 1, sheet.pairs.length)}
+          {n > 0 && ` · ${w.listingAt(n, pair.listings.length)}`}
+        </p>
+        {contradicts(pair) && at.listingId === null && (
+          <p className="msg warn">{w.contradiction}</p>
+        )}
+        <AskedOf state={state} controller={controller} pair={pair} at={at} />
+      </>
+    );
+  }
+  return <div className="card review-card">{inside}</div>;
+}

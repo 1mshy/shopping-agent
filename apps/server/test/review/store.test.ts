@@ -472,7 +472,7 @@ describe('importing a review file', () => {
       expect([name, code(result)]).toEqual([name, 'invalid']);
       expect(result.ok ? '' : result.message, name).toContain(words);
     }
-    expect(store.open().list()).toEqual({ entries: [], damaged: [] });
+    expect(store.open().list()).toEqual({ entries: [], damaged: [], unreadable: [] });
   });
 
   it('refuses junk however it is spread, and repeats no more than a piece of it', () => {
@@ -547,7 +547,7 @@ describe('importing a review file', () => {
     const making = join(store.dataDir, 'review', `.importing-${idOf(reviewFile())}`);
     mkdirSync(making, { recursive: true });
     writeFileSync(join(making, 'file.json'), '{"half');
-    expect(store.open().list()).toEqual({ entries: [], damaged: [] });
+    expect(store.open().list()).toEqual({ entries: [], damaged: [], unreadable: [] });
     const id = imported();
     expect(readdirSync(join(store.dataDir, 'review'))).toEqual([id]);
   });
@@ -936,7 +936,6 @@ describe('the log', () => {
     // Neither of the two files can be read, then only the first.
     for (const reads of [0, 1]) {
       for (const ask of [
-        () => open.list(),
         () => open.sheet(id),
         () => open.export(id, { unfinished: true }),
         () => open.import('l1', reviewFile()),
@@ -956,7 +955,7 @@ describe('the log', () => {
   it('is damaged when it is gone from its folder: both files are there before the folder is', () => {
     const id = imported();
     rmSync(store.log(id));
-    expect(store.open().list()).toEqual({ entries: [], damaged: [id] });
+    expect(store.open().list()).toEqual({ entries: [], damaged: [id], unreadable: [] });
     expect(code(store.open().remove(id))).toBe('ok');
   });
 
@@ -983,7 +982,7 @@ describe('the log', () => {
       expect([bad, code(open.sheet(id)), code(taken)]).toEqual([bad, 'damaged', 'damaged']);
       expect(code(put(id, 'relation', 'p1-l2', 'exact'))).toBe('damaged');
       expect(code(open.import('l1', reviewFile()))).toBe('damaged');
-      expect(open.list()).toEqual({ entries: [], damaged: [id] });
+      expect(open.list()).toEqual({ entries: [], damaged: [id], unreadable: [] });
       expect(readFileSync(store.log(id), 'utf8')).toBe(text);
     }
   });

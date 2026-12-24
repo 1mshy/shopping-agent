@@ -169,19 +169,31 @@ export class ReviewStore {
     this.#now = options.now ?? Date.now;
   }
 
-  /** The files, the last imported first, and the ids of those whose stored files are damaged. */
-  list(): { readonly entries: readonly ReviewEntry[]; readonly damaged: readonly string[] } {
+  /**
+   * The files, the last imported first, the ids of those whose stored files are damaged, and those
+   * that could not be read, each with what was thrown.
+   */
+  list(): {
+    readonly entries: readonly ReviewEntry[];
+    readonly damaged: readonly string[];
+    readonly unreadable: readonly { readonly id: string; readonly error: unknown }[];
+  } {
     const entries: ReviewEntry[] = [];
     const damaged: string[] = [];
+    const unreadable: { id: string; error: unknown }[] = [];
     for (const id of this.#ids()) {
-      const held = this.#read(id);
-      if (held.ok) entries.push(entryOf(held.value));
-      else damaged.push(id);
+      try {
+        const held = this.#read(id);
+        if (held.ok) entries.push(entryOf(held.value));
+        else damaged.push(id);
+      } catch (error) {
+        unreadable.push({ id, error });
+      }
     }
     entries.sort((a, b) =>
       a.importedAt === b.importedAt ? 0 : a.importedAt < b.importedAt ? 1 : -1,
     );
-    return { entries, damaged };
+    return { entries, damaged, unreadable };
   }
 
   /**
