@@ -123,6 +123,9 @@ describe('a price stands with what every search made of its listing', () => {
     await t.ask(id, 'where?', says(`{listing:${l}} at {store:${l}}`));
     expect(JSON.stringify(pinsNow())).not.toContain('alsoJudged');
     expect(await shown(says(`{price:${l}}`))).toMatchObject([{ alsoJudged: [{}] }]);
+    // Nor is it carried from a reply that had a price to one that has none.
+    await t.ask(id, 'where?', says(`{listing:${l}} at {store:${l}}`));
+    expect(JSON.stringify(pinsNow())).not.toContain('alsoJudged');
   });
 
   it('of the same words searched twice the newer speaks, as in a look', async () => {

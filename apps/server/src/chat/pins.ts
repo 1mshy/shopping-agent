@@ -120,6 +120,9 @@ export function headlinePin(searchId: number, result: StoredResult | null): Head
   return { searchId, offer: { listingId, observationId, judged }, noneBecause: null };
 }
 
+/** An earlier pin without what other searches said by then: that is made anew for each reply. */
+const itsOwn = ({ alsoJudged: _, ...pin }: ListingPin): ListingPin => pin;
+
 /** The read a price is taken from: the newer of the two that has one, a watch's on a tie. */
 function readOf(row: ResultRow | undefined, watched: ListingPriceRead | null): number | null {
   const searchIsNewer = row?.price && watched && (row.observedAt ?? '') > watched.observedAt;
@@ -162,11 +165,11 @@ export function pinsOf(
     named.listings.filter((id) => !rowOf(id) && !carriedOf(id)),
   );
   /**
-   * With what other searches say of it now; what an earlier reply's pin held of that is not kept. The
-   * store takes no pin that is not whole and true, and no reply is to be lost for one of these: a row this
-   * version cannot read says nothing, and a read that is not the listing's is not known.
+   * With what other searches say of it now. The store takes no pin that is not whole and true, and no
+   * reply is to be lost for one of these: a row this version cannot read says nothing, and a read that
+   * is not the listing's is not known.
    */
-  function withOthers({ alsoJudged: _, ...pin }: ListingPin): ListingPin {
+  function withOthers(pin: ListingPin): ListingPin {
     const { listingId, judged } = pin;
     const all = stored.judged(profileId, listingId).flatMap((v) => {
       const { searchId, observationId, match: relation, apart, titleCondition } = v;
@@ -189,7 +192,7 @@ export function pinsOf(
   );
   const listings = named.listings.flatMap((listingId): ListingPin | readonly [] => {
     const carried = carriedOf(listingId);
-    if (carried !== undefined) return carried;
+    if (carried !== undefined) return itsOwn(carried);
     const row = rowOf(listingId);
     const watched = watchedOf(listingId);
     const its = own.get(listingId);
@@ -207,7 +210,7 @@ export function pinsOf(
     const pin =
       shown.headlines.findLast((h) => h.searchId === id) ??
       before.flatMap((pins) => pins.headlines).find((h) => h.searchId === id);
-    if (pin !== undefined) return pin;
+    if (pin !== undefined) return pin.offer ? { ...pin, offer: itsOwn(pin.offer) } : pin;
     return stored.ownsSearch(profileId, id) ? headlinePin(id, search.get(id)?.result ?? null) : [];
   });
   return {
