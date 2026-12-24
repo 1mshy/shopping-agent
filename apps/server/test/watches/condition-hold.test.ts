@@ -463,7 +463,7 @@ describe('which version of its page speaks for a link watch', () => {
     const next = ids.Y ?? (ids.X as number);
     const card = (await detail(watch)).listings.find((l) => l.listingId === next)?.alerts;
     const price = (await read(next, USED))?.price;
-    expect(card?.can).toBe(price?.fired);
+    expect(card?.can === false && card.reason).toBe(price?.fired === false && 'condition');
     return price?.fired ? 'alert' : price?.silence;
   }
   const HOLD = HELD.silence;
