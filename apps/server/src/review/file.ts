@@ -27,7 +27,7 @@ import {
   Timestamp,
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
-import { canShow, readView } from './read.ts';
+import { canTake, readView } from './read.ts';
 
 /**
  * evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read`, `inPriceSample` and the queue's counts.
@@ -136,7 +136,8 @@ const FileShape = z.object({
   review: z.object({
     reviewerId: ReviewerId.nullable(),
     reviewedAt: Timestamp.nullable(),
-    rule: z.string().min(1),
+    // Nor this: `versionProblem` asks for it at an import, which once took a file without one.
+    rule: z.unknown().optional(),
   }),
   products: z.array(z.unknown()).max(MAX_PAIRS),
 });
@@ -328,7 +329,7 @@ const isCount = z.int().nonnegative().nullable().optional();
 /**
  * Why a file is not of the version it names, null when it is. The eval refuses the labels of such a
  * file, which would be told after the hours of labelling; and a price whose `read` the page could not
- * show could not be judged. Asked of an import alone: one that is stored already may hold answers, and
+ * show could not be judged, nor anything without a rule. Asked of an import alone: one that is stored already may hold answers, and
  * is still opened and exported.
  */
 export function versionProblem({ raw, shape }: ReviewFile): string | null {
@@ -343,6 +344,7 @@ export function versionProblem({ raw, shape }: ReviewFile): string | null {
     }
     return Object.hasOwn(of, name) ? say(`${where} has ${name}, which came with version 6`) : null;
   };
+  if (textOfRule(shape) === '') return say('its review has no rule, which every file has');
   for (const name of COUNTS) {
     const problem = wrong('its review', review, name, isCount.safeParse(review[name]).success);
     if (problem !== null) return problem;
@@ -350,14 +352,14 @@ export function versionProblem({ raw, shape }: ReviewFile): string | null {
   for (const [i, { headline, listings }] of products.entries()) {
     const pair = shape.products[i] as FilePair;
     if (headline !== null) {
-      const problem = wrong(`the headline of ${pair.id}`, headline, 'read', canShow(headline.read));
+      const problem = wrong(`the headline of ${pair.id}`, headline, 'read', canTake(headline.read));
       if (problem !== null) return problem;
     }
     for (const offer of listings.flatMap((l) => l.offers)) {
       const where = `the price ${offer.id}`;
       const problem =
         wrong(where, offer, 'inPriceSample', typeof offer.inPriceSample === 'boolean') ??
-        wrong(where, offer, 'read', canShow(offer.read));
+        wrong(where, offer, 'read', canTake(offer.read));
       if (problem !== null) return problem;
     }
   }
@@ -400,9 +402,14 @@ export function shownQuestion(
   return listing !== undefined && pricesShown(answers, listing) ? pair : null;
 }
 
+/** Empty for a file without a rule. */
+function textOfRule({ review: { rule } }: FileShape): string {
+  return typeof rule === 'string' ? rule : '';
+}
+
 /** The rule of a file, and whether it is the one the page has words for. */
 export function ruleOf({ shape }: ReviewFile): ReviewSheet['rule'] {
-  const { rule: text } = shape.review;
+  const text = textOfRule(shape);
   const hash = createHash('sha256').update(text).digest('hex');
   return { text, known: hash === RULES[shape.formatVersion] };
 }

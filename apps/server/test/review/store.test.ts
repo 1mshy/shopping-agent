@@ -206,6 +206,39 @@ describe('importing a review file', () => {
     expect(exported(id).products[0]?.listings[0]?.label.relation).toBe('exact');
   });
 
+  it('still opens a file without a rule that was taken before the rule was looked at', () => {
+    for (const [i, rule] of [undefined, null, '', 3, ['x']].entries()) {
+      for (const formatVersion of [5, 6]) {
+        const made = reviewFile(undefined, `no rule ${i} ${formatVersion}`);
+        const file = formatVersion === 6 ? asVersion6(made, () => true) : made;
+        const { rule: _, ...review } = file.review;
+        Object.assign(file, { review: rule === undefined ? review : { ...review, rule } });
+        const id = idOf(file);
+        const at = new Date(T0).toISOString();
+        mkdirSync(store.dirOf(id), { recursive: true });
+        const text = JSON.stringify({ reviewerId: 'l1', importedAt: at, file });
+        writeFileSync(join(store.dirOf(id), 'file.json'), text);
+        const line = { seq: 1, at, question: 'relation', id: 'p1-l1', value: 'exact' };
+        writeFileSync(store.log(id), `${JSON.stringify(line)}\n`);
+        // The page is told that there is none, and never that some text is the rule.
+        expect(sheetOf(id)).toMatchObject({ formatVersion, rule: { text: '', known: false } });
+        expect(code(put(id, 'price', 'p1-l1-o', 'yes'))).toBe('ok');
+        const back = exported(id);
+        expect(back.products[0]?.listings[0]).toMatchObject({
+          label: { relation: 'exact' },
+          offers: [{ label: { priceCorrect: 'yes' } }],
+        });
+        const { reviewerId: _l, reviewedAt: _a, ...rest } = back.review;
+        const { reviewerId: _r, reviewedAt: _t, ...was } = JSON.parse(text).file.review;
+        expect(rest).toEqual(was);
+        // Brought in anew it is refused, since its labels could not be graded.
+        expect(code(store.open().import('l1', file))).toBe('invalid');
+        expect(exported(id)).toEqual(back);
+      }
+    }
+    expect(store.open().list().damaged).toEqual([]);
+  });
+
   it('knows a sample again whatever its prices were read from', () => {
     const file = () => asVersion6(reviewFile(), () => true);
     const id = imported(file());

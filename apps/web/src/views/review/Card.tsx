@@ -336,6 +336,7 @@ function RuledBy({ rule, words }: { rule: ReviewSheet['rule']; words: readonly s
       </p>
     ));
   }
+  if (rule.text === '') return <p className="msg warn">{w.ruleNone}</p>;
   return (
     <div className="msg warn">
       <p>{w.ruleOther}</p>
@@ -364,14 +365,15 @@ function Verdicts({
   children: ReactNode;
 }) {
   const of = { state, controller };
+  const hasRule = rule.text !== '';
   return (
     <>
-      {!rule.known && <p className="msg warn">{w.ruleOtherBelow}</p>}
+      {!rule.known && <p className="msg warn">{hasRule ? w.ruleOtherBelow : w.ruleNone}</p>}
       <Settled {...of} />
       <Choices {...of} choices={choices} />
       <Given {...of} />
       {children}
-      <RuledBy rule={rule} words={words} />
+      {hasRule && <RuledBy rule={rule} words={words} />}
     </>
   );
 }

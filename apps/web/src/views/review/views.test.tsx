@@ -677,6 +677,32 @@ describe('the rule of the file', () => {
   });
 });
 
+describe('a file that does not say its rule', () => {
+  it('says so before the answers of every question, and calls nothing its rule', async () => {
+    const rule = { text: '', known: false };
+    const s = await open(
+      [pair('p1', { listings: [listing('a')] })],
+      { prices: { a: ['a1'] }, headlines: { p1: true } },
+      { rule },
+    );
+    const asked = [
+      [w.relationAsk, w.relation.exact.name],
+      [w.priceAsk, w.verdict.no],
+      [w.bestAsk, w.offerNone],
+      [w.headlineAsk, w.verdict.no],
+    ] as const;
+    for (const [heading, answer] of asked) {
+      inOrder(s.cardText(), [heading, w.ruleNone, answer]);
+      expect(s.cardText().split(w.ruleNone)).toHaveLength(2);
+      for (const said of [w.ruleOther, w.ruleOtherBelow, w.ruleWhole]) {
+        expect(s.cardText()).not.toContain(said);
+      }
+      s.press(answer);
+      await s.stored();
+    }
+  });
+});
+
 describe('the best offer', () => {
   const only = () => pair('p1', { listings: [] });
 

@@ -193,6 +193,9 @@ export const w = {
     'What an answer means here is said by a rule of this file’s own, which stands below the answers. Read it first.',
   ruleOther:
     'This file has a rule of its own that this page has no words for. Judge by the rule itself, also where a word beside an answer says something else:',
+  /** Of a file that was brought in before the rule was looked at. */
+  ruleNone:
+    'This file does not say what an answer means, and the eval would refuse its labels. What is answered here can still be downloaded.',
   /** What a price was `read` from, as evals/search/README.md says what each field means. */
   readFrom: {
     title: 'What the shop answered when this price was read',
