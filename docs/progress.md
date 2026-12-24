@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · The spec says truly when a default is pinned and what brings a gone listing back (P2-S10, PR 146, `4728963`; docs and two comments)
+
+- **What changed:** four sentences of `docs/spec.md` that were false of the code, each rewritten only after cases were run on the real sweep with a scripted network and a fake clock. §5.2: the sweep pins a default with its own first observation of a listing, with a price or without, and a search's observation does not count for it; a search pins one only on a listing with no observation that no watch follows. §5.8: a read the sweep stores brings a gone listing back, and so does a failed read whose page answered at its own address or at another the check knows for the same product on the same site (a market on a host of its own is not known), or whose product endpoint answered; a search's read does neither, and does not break a run of gone reads. §5.8: what a robots.txt answering 429 or failing with a network error does under `report`.
+- **How it was checked:** 44 cases of the builder's and 79 of an independent reader's, who refused the first head for three clauses false as written and passed the last; where they disagreed on a wording the reader's own cases decided, each time for the builder. No behaviour changed: only comment lines differ in two source files.
+- **Found by the reading, in code, not mended here (P2-S11, in hand):** any 200 at a shop's product `.js` address, an HTML page or `{}` too, brings a gone listing back while its page answers 404.
+- **Not verified:** Magento; the search's pin rule through a whole search run.
+- **Checks on the merge with main (mine, by exit code):** all 0; 12,162 tests in 497 files.
+
 ### 2026-12-24 · The chat's carried records and words merged as an improvement; the chat is still not to be offered (P2-8d-f2, PR 133 with PR 128's commits, `920ada1`)
 
 - **What shipped:** every earlier tool call goes along at least as a stub; a list beside the person's message says the shop of every listing and search the messages name; a repair that names every fault; fixed words where a search cannot be named; `get_listing` no longer passes for a fresh read. One squash of both pull requests, the code that was run live (below).
