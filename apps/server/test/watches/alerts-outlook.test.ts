@@ -14,6 +14,7 @@ import type {
 import type { ListingRead } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { watchAlertsText } from '../../../web/src/views/watch-alerts.ts';
 import { checkListing } from '../../src/sweep/index.ts';
 import { type Candidate, createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
 import { A, Chat, NO_CURRENCY, urlOf } from '../chat/harness.ts';
@@ -433,6 +434,108 @@ describe('what the page tells the person to do', () => {
     await act('exclude');
     await act('track');
     await says(watch, CAN, CAN);
+  });
+});
+
+describe('"archive this watch and add its link again": it ends the state, or it is not offered', () => {
+  const OFFER = 'archive this watch and add its link again';
+  const page = async (watch: number) => {
+    const shown = await detail(watch);
+    return watchAlertsText(shown.watch, shown.listings)?.text ?? '';
+  };
+  /** Done as said: the listing the new watch follows, and what is said once its shop is read. */
+  async function again(watch: number, days: number) {
+    await done('DELETE', `/watches/${watch}`);
+    clock.advance(days * 24 * HOUR);
+    const next = await make(US);
+    await series(here(), next.id, 'CAD');
+    return next;
+  }
+  /** The link was read in `first` for an earlier watch, 31 days before this one took USD. */
+  async function readBefore(first: MinorUnitCurrency) {
+    const old = await make(US);
+    await read(here(), old.id, { currency: first });
+    await done('DELETE', `/watches/${old.watch}`);
+    clock.advance(31 * 24 * HOUR);
+    const now = await make(US);
+    await read(here(), now.id, { currency: 'USD' });
+    return now;
+  }
+
+  it('the link’s own page, first priced in what it is read in now: at once', async () => {
+    const { watch, id } = await readBefore('CAD');
+    await read(here(), id, { currency: 'CAD' });
+    await says(watch, readIn('CAD', 'USD'), readIn('CAD', 'USD'));
+    expect(await page(watch)).toContain(`${OFFER}: the new watch takes`);
+    const next = await again(watch, 0);
+    await says(next.watch, CAN, CAN);
+    expect(sent(here(), next.watch)).toBeGreaterThan(0);
+  });
+  it('the link’s own page, first priced in the watch’s currency: 31 days on', async () => {
+    const { watch, id } = await make(US);
+    await read(here(), id, { currency: 'USD' });
+    await read(here(), id, { currency: 'CAD' });
+    const said = await page(watch);
+    expect(said).toContain(`${OFFER} more than 30 days after the last price in USD`);
+    const next = await again(watch, 31);
+    await says(next.watch, CAN, CAN);
+    expect(sent(here(), next.watch)).toBeGreaterThan(0);
+  });
+  it.each([
+    ['too soon, that one is compared', 0, readIn('CAD', 'GBP')],
+    ['31 days on, it can', 31, CAN],
+  ])('the link’s own page, first priced in a third currency: %s', async (_name, days, then) => {
+    const { watch, id } = await readBefore('GBP');
+    await read(here(), id, { currency: 'GBP' });
+    await read(here(), id, { currency: 'CAD' });
+    const said = await page(watch);
+    expect(said).toContain(`${OFFER} more than 30 days after the last price in GBP`);
+    expect(said).toContain('could compare only GBP');
+    const next = await again(watch, days);
+    await says(next.watch, then, then);
+  });
+  it('a version the person chose: the new watch would follow the link’s own, so not offered', async () => {
+    const { watch, id } = await make(US);
+    await read(here(), id, { currency: 'CAD' });
+    const seen = [
+      { key: 'sku:A', label: 'Black', selector: { sku: 'A' } },
+      { key: 'sku:B', label: 'White', selector: { sku: 'B' } },
+    ];
+    const l = schema.listing;
+    const variantsSeen = { observedAt: clock.iso(), chosen: 'sku:A', seen };
+    tmp.db.orm.update(l).set({ variantsSeen }).where(eq(l.id, id)).run();
+    const to = (await done('POST', `/watches/${watch}/listings/${id}/variant`, {
+      key: 'sku:B',
+    })) as { listing: { listingId: number } };
+    const chosen = to.listing.listingId;
+    await read(here(), chosen, { currency: 'USD' });
+    await says(watch, readIn('USD', 'CAD'), readIn('USD', 'CAD'));
+    const said = await page(watch);
+    expect(said).not.toContain('archive');
+    expect(said).toContain('only from another listing followed here with prices in CAD');
+    const next = await again(watch, 31);
+    expect(next.ids).toEqual([id]);
+  });
+  it('another shop’s page, on a watch made from a name: not offered', async () => {
+    found = [candidate('shop.example.com'), candidate('shop.example.ca')];
+    const { watch, ids } = await make(NAME);
+    await read(here(), ids[0] as number, { currency: 'USD' });
+    await read(here(), ids[1] as number, { currency: 'CAD' });
+    await done('POST', `/watches/${watch}/listings/${ids[0]}/exclude`, {});
+    await says(watch, readIn('CAD', 'USD'), readIn('CAD', 'USD'));
+    expect(await page(watch)).not.toContain('archive');
+  });
+  it('the page that stands in for a gone one: not offered', async () => {
+    const { watch, id } = await make(US);
+    await read(here(), id, { currency: 'USD' });
+    await goes(id);
+    found = [candidate('other.example.ca')];
+    await service.runLookup(watch);
+    const next = (await detail(watch)).listings.find((l) => l.listingId !== id);
+    await read(here(), next?.listingId as number, { currency: 'CAD' });
+    await done('POST', `/watches/${watch}/listings/${id}/exclude`, {});
+    await says(watch, readIn('CAD', 'USD'), readIn('CAD', 'USD'));
+    expect(await page(watch)).not.toContain('archive');
   });
 });
 

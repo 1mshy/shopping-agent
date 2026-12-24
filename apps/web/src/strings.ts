@@ -219,9 +219,11 @@ export const t = {
   noAlertOtherCurrency: (read: string, own: string) =>
     `As last read, no alert can come from this watch: the newest price was read in ${read}, and it compares only prices in ${own}. It compares again by itself once a price in ${own} is read.`,
   noAlertNewWatch: (read: string) =>
-    `If the shop stays with ${read}, you can archive this watch and add the product again: the new watch takes its currency from what is read then.`,
-  noAlertNewWatchLater: (read: string, own: string) =>
-    `If the shop stays with ${read}, you can archive this watch and add the product again more than 30 days after the last price in ${own}; sooner, the new watch would compare only ${own} again.`,
+    `If the shop stays with ${read}, you can archive this watch and add its link again: the new watch takes its currency from what is read then.`,
+  noAlertNewWatchLater: (read: string, first: string) =>
+    `If the shop stays with ${read}, you can archive this watch and add its link again more than 30 days after the last price in ${first}; sooner, the new watch could compare only ${first}.`,
+  noAlertWait: (own: string) =>
+    `Until then, an alert can come only from another listing followed here with prices in ${own}.`,
   noAlertNothingFollowed: (suggested: boolean) =>
     `No alert can come from this watch while it follows no listing. ${suggested ? 'Press “Follow” on a listing below if it is this product.' : 'Paste a link to the product on the Watches page to watch that page.'}`,
   alertsNotKnown:

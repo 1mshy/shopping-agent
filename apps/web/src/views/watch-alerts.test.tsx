@@ -99,7 +99,7 @@ describe('what the person can do', () => {
   it('prices read in another currency end by themselves; adding the product again is only an offer', () => {
     const said = page(EVERY.other_currency)?.text;
     expect(said).toBe(
-      'As last read, no alert can come from this watch: the newest price was read in CAD, and it compares only prices in USD. It compares again by itself once a price in USD is read. If the shop stays with CAD, you can archive this watch and add the product again: the new watch takes its currency from what is read then.',
+      'As last read, no alert can come from this watch: the newest price was read in CAD, and it compares only prices in USD. It compares again by itself once a price in USD is read. If the shop stays with CAD, you can archive this watch and add its link again: the new watch takes its currency from what is read then.',
     );
   });
   it('a shop that turned from the watch’s currency: added again too soon, the old one is taken again', () => {
@@ -107,6 +107,33 @@ describe('what the person can do', () => {
     expect(said).toContain('once a price in USD is read.');
     expect(said).toContain('more than 30 days after the last price in USD');
     expect(said).not.toContain('takes its currency from what is read then');
+  });
+  it('a listing first priced in a third currency: that one is waited out', () => {
+    const said = page(EVERY.other_currency, [listing({ currency: 'GBP' })])?.text;
+    expect(said).toContain('more than 30 days after the last price in GBP');
+    expect(said).toContain('could compare only GBP');
+  });
+  it.each<[string, Partial<WatchListingView>, Partial<WatchView>]>([
+    [
+      'a version the person chose',
+      { variant: { label: 'White', chosenBy: 'person', choices: [], seenAt: null } },
+      {},
+    ],
+    ['another page', { url: 'https://shop.example.com/products/widget-2' }, {}],
+    ['a watch made from a name', {}, { kind: 'query', input: 'Widget' }],
+  ])('%s: adding the watch again would not follow it, so it is not offered', (_name, l, w) => {
+    const said = page(EVERY.other_currency, [listing(l)], w)?.text;
+    expect(said).not.toMatch(/archive|again more/);
+    expect(said).toMatch(
+      /once a price in USD is read\. Until then, an alert can come only from another listing followed here with prices in USD\.$/,
+    );
+    expect(page(EVERY.each_listing, [listing(l)], w)?.text).not.toContain('archive');
+  });
+  it('a version the link or the first read named is the link’s own', () => {
+    for (const chosenBy of ['link', 'default'] as const) {
+      const variant = { label: 'Black', chosenBy, choices: [], seenAt: null };
+      expect(page(EVERY.other_currency, [listing({ variant })])?.text).toContain('add its link');
+    }
   });
   it('a listing no longer followed has no part in it', () => {
     const past = listing({ role: 'excluded', currency: 'USD', alerts: null });
@@ -117,7 +144,7 @@ describe('what the person can do', () => {
   it('each listing for its own reason: a new watch is offered only where the currency is one', () => {
     const gone = listing({ alerts: EVERY.gone as ListingAlerts });
     const blocked = listing({ alerts: EVERY.store_blocked as ListingAlerts });
-    const offer = 'archive this watch and add the product again';
+    const offer = 'archive this watch and add its link again';
     expect(page(EVERY.each_listing, [gone, listing()])?.text).toContain(offer);
     expect(page(EVERY.each_listing, [gone, blocked])?.text).not.toContain(offer);
     expect(page(EVERY.each_listing, [gone, blocked])?.text).toContain('Each one below says why');

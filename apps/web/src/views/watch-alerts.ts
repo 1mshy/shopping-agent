@@ -10,27 +10,29 @@ import type {
 } from '@agentic-dasher/shared';
 import { t } from '../strings.ts';
 
-type Followed = Pick<WatchListingView, 'role' | 'currency' | 'alerts'>;
+type Followed = Pick<WatchListingView, 'role' | 'url' | 'variant' | 'currency' | 'alerts'>;
 type Watch = Pick<WatchView, 'alerts' | 'status' | 'kind' | 'input' | 'counts'>;
 
 const notNew = (says: string) => t.notNewLabel[says] ?? t.notNewUnknown;
 
 /**
- * What may help where a shop keeps to another currency than the watch's: a new watch, which takes
- * its currency afresh. Where the listing itself was first priced in the watch's, a new one would
- * take that again from the reads of the last 30 days. Null where no followed listing is so.
+ * What may help where a shop keeps to another currency than the watch's: a new watch of the same
+ * link, which takes its currency afresh. It follows the link's own page in the version the link or
+ * its first read named, so it is no help for any other listing: another page, a version the person
+ * chose, or what a name found. Where that page was first priced in another currency than it is read
+ * in now, a new watch could take that one again from the reads of the last 30 days. Null where the
+ * link's own page is not followed or is not so.
  */
-function newWatch(listings: readonly Followed[]): string | null {
-  let said: string | null = null;
-  for (const l of listings) {
-    const { alerts } = l;
-    if (l.role !== 'tracked' || alerts?.can !== false || alerts.reason !== 'other_currency') {
-      continue;
-    }
-    if (l.currency === alerts.watch) return t.noAlertNewWatchLater(alerts.read, alerts.watch);
-    said ??= t.noAlertNewWatch(alerts.read);
+function newWatch(watch: Watch, listings: readonly Followed[]): string | null {
+  if (watch.kind !== 'product') return null;
+  for (const { role, url, variant, currency, alerts } of listings) {
+    if (role !== 'tracked' || url !== watch.input || variant?.chosenBy === 'person') continue;
+    if (alerts?.can !== false || alerts.reason !== 'other_currency') continue;
+    return currency === alerts.read
+      ? t.noAlertNewWatch(alerts.read)
+      : t.noAlertNewWatchLater(alerts.read, currency);
   }
-  return said;
+  return null;
 }
 
 /** The sentence at the top of a watch's page; null for a watch that can alert. */
@@ -56,11 +58,14 @@ export function watchAlertsText(
     case 'target_currency':
       return warn(t.noAlertTargetCurrency(alerts.target, alerts.watch));
     case 'other_currency':
-      return warn(t.noAlertOtherCurrency(alerts.read, alerts.watch), newWatch(listings));
+      return warn(
+        t.noAlertOtherCurrency(alerts.read, alerts.watch),
+        newWatch(watch, listings) ?? t.noAlertWait(alerts.watch),
+      );
     case 'nothing_followed':
       return warn(t.noAlertNothingFollowed(counts.candidate + counts.excluded > 0));
     case 'each_listing':
-      return warn(t.noAlert.each_listing, newWatch(listings));
+      return warn(t.noAlert.each_listing, newWatch(watch, listings));
     default:
       return warn(t.noAlert[alerts.reason]);
   }
