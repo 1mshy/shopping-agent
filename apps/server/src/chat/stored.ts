@@ -14,7 +14,7 @@ import {
 } from '@agentic-dasher/shared';
 import { and, asc, type Column, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { StoredResult } from '../search/types.ts';
-import type { Verdict } from './verdicts.ts';
+import type { Made, Verdict } from './verdicts.ts';
 
 export interface StoredListing {
   readonly id: number;
@@ -184,12 +184,17 @@ function ownListings(
   return own;
 }
 
+/** What a search made of a listing, and the read of it that its row holds. */
+export interface Judgement extends Verdict, Made {
+  readonly observationId: number | null;
+}
+
 /**
  * What every search of the profile that holds the listing made of it, newest first. Only the results
  * that may hold it are parsed: its id is looked for in their text first, which can also find a longer
  * one that begins with it.
  */
-function judgedBySearches(db: Database, profileId: number, listingId: number): Verdict[] {
+function judgedBySearches(db: Database, profileId: number, listingId: number): Judgement[] {
   const run = schema.searchRun;
   return db.orm
     .select({ searchId: run.id, input: run.input, result: run.result })
@@ -205,8 +210,10 @@ function judgedBySearches(db: Database, profileId: number, listingId: number): V
     .flatMap(({ searchId, input, result }) => {
       const row = readableRows(result)?.find((r) => r.listingId === listingId);
       if (row === undefined) return [];
-      const { relation: match, decidedBy, apart, group, section } = row;
-      return [{ searchId, input, match, decidedBy, apart, group, section }];
+      const { relation: match, decidedBy, apart, group, section, observationId } = row;
+      const titleCondition = row.titleCondition ?? null;
+      const made = { match, decidedBy, apart, titleCondition, group, section };
+      return [{ searchId, input, ...made, observationId }];
     });
 }
 
@@ -309,7 +316,7 @@ export interface StoredReads {
     searchIds: readonly number[],
   ) => ReadonlyMap<number, StoredListing>;
   readonly ownsSearch: (profileId: number, searchId: number) => boolean;
-  readonly judged: (profileId: number, listingId: number) => readonly Verdict[];
+  readonly judged: (profileId: number, listingId: number) => readonly Judgement[];
   // Of any id: a caller passes only ids from the profile's own rows (its search's result, its run).
   readonly listings: (ids: readonly number[]) => ReadonlyMap<number, StoredListing>;
   readonly observations: (ids: readonly number[]) => ReadonlyMap<number, StoredObservation>;

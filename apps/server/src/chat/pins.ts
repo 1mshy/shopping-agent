@@ -8,6 +8,11 @@
 // those two the newer price, a watch's on a tie. A listing no tool of this run showed keeps the pin
 // of the newest earlier reply that names it; one with neither (`create_watch` gives an id and no
 // price) is pinned from the stored rows as they are then, as `get_listing` would show them.
+//
+// The search in a pin is the one whose row that was, and may have looked for another product than the
+// words speak of: code does not know which they mean. So where a price will be shown, the pin holds also
+// what other searches of the profile said otherwise of the listing by then (`alsoJudged`), whether or not
+// the model was shown it. It says nothing of the read, which stays the one above.
 import { APART_REASONS, type ResultRow, TITLE_CONDITIONS } from '@agentic-dasher/core';
 import { Id, type ListingPriceRead, MatchRelation } from '@agentic-dasher/shared';
 import { z } from 'zod';
@@ -15,22 +20,29 @@ import type { StoredResult } from '../search/types.ts';
 import type { ReplyPart } from './reply.ts';
 import type { ChatServices } from './scope.ts';
 import { readableRows } from './stored.ts';
+import { otherwise } from './verdicts.ts';
+
+/** What a search made of a listing. */
+const Judged = z.strictObject({
+  searchId: Id,
+  /** The read that search judged, which may not be the one whose price was shown. */
+  observationId: Id.nullable(),
+  relation: MatchRelation,
+  apart: z.enum(APART_REASONS).nullable(),
+  titleCondition: z.enum(TITLE_CONDITIONS).nullable(),
+});
 
 const ListingPin = z.strictObject({
   listingId: Id,
   /** The read whose price was shown; null when what was shown had none. */
   observationId: Id.nullable(),
   /** The listing's row in the search that placed it; null when no search holds it. */
-  judged: z
-    .strictObject({
-      searchId: Id,
-      /** The read that search judged, which may not be the one above. */
-      observationId: Id.nullable(),
-      relation: MatchRelation,
-      apart: z.enum(APART_REASONS).nullable(),
-      titleCondition: z.enum(TITLE_CONDITIONS).nullable(),
-    })
-    .nullable(),
+  judged: Judged.nullable(),
+  /**
+   * The other searches that said something else of it, newest first (`otherwise`). Absent where none
+   * did, where no price is shown, and on a pin from before this was kept.
+   */
+  alsoJudged: z.array(Judged).readonly().optional(),
 });
 export type ListingPin = z.infer<typeof ListingPin>;
 
@@ -149,6 +161,32 @@ export function pinsOf(
     profileId,
     named.listings.filter((id) => !rowOf(id) && !carriedOf(id)),
   );
+  /**
+   * With what other searches say of it now; what an earlier reply's pin held of that is not kept. The
+   * store takes no pin that is not whole and true, and no reply is to be lost for one of these: a row this
+   * version cannot read says nothing, and a read that is not the listing's is not known.
+   */
+  function withOthers({ alsoJudged: _, ...pin }: ListingPin): ListingPin {
+    const { listingId, judged } = pin;
+    const all = stored.judged(profileId, listingId).flatMap((v) => {
+      const { searchId, observationId, match: relation, apart, titleCondition } = v;
+      const made = { searchId, observationId, relation, apart, titleCondition };
+      const { data } = Judged.safeParse(made);
+      return data === undefined ? [] : [{ ...v, made: data }];
+    });
+    const others = otherwise(all, judged && { ...judged, match: judged.relation });
+    if (others.length === 0) return pin;
+    const reads = stored.observations(others.flatMap(({ made }) => made.observationId ?? []));
+    const alsoJudged = others.map(({ made }) =>
+      reads.get(made.observationId ?? 0)?.listingId === listingId
+        ? made
+        : { ...made, observationId: null },
+    );
+    return { ...pin, alsoJudged };
+  }
+  const priced = new Set(
+    parts.flatMap((part) => ('ref' in part && part.ref === 'price' ? [part.id] : [])),
+  );
   const listings = named.listings.flatMap((listingId): ListingPin | readonly [] => {
     const carried = carriedOf(listingId);
     if (carried !== undefined) return carried;
@@ -172,5 +210,8 @@ export function pinsOf(
     if (pin !== undefined) return pin;
     return stored.ownsSearch(profileId, id) ? headlinePin(id, search.get(id)?.result ?? null) : [];
   });
-  return { listings, headlines };
+  return {
+    listings: listings.map((pin) => (priced.has(pin.listingId) ? withOthers(pin) : pin)),
+    headlines: headlines.map((h) => (h.offer === null ? h : { ...h, offer: withOthers(h.offer) })),
+  };
 }

@@ -129,6 +129,12 @@ export interface ChatPriced extends ChatListingName {
   readonly read: ChatRead | null;
   /** Null, when kept: no search of the person's held the listing. */
   readonly judged: ChatJudged | null;
+  /**
+   * What other searches of the person's had said otherwise of the listing when the reply was checked,
+   * newest first: `judged` is one search's word, and that may have looked for another product than the
+   * words speak of. Absent where none had, and where this was not kept.
+   */
+  readonly alsoJudged?: readonly ChatJudged[];
   readonly now: {
     /** Its page is gone: the price is one that can no longer be had. */
     readonly gone: boolean;

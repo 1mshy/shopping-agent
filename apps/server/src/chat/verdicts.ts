@@ -56,6 +56,37 @@ function textOf({ input, searchId }: Verdict): string {
   return path.ok ? path.key : `text:${input}`;
 }
 
+/** Of these, newest first, the newest search for each text. */
+function newestByText<T extends Verdict>(all: readonly T[]): T[] {
+  const texts = new Set<string>();
+  return all.filter((v) => !texts.has(textOf(v)) && texts.add(textOf(v)));
+}
+
+/** What a price is shown with of what a search made of its listing. */
+export interface Made extends Pick<Verdict, 'match' | 'apart'> {
+  readonly titleCondition: ResultRow['titleCondition'] | null;
+}
+const saidBy = ({ match, apart, titleCondition }: Made): string[] => [
+  `match ${match}`,
+  ...(apart === null ? [] : [`apart ${apart}`]),
+  ...(titleCondition ? [`title ${titleCondition}`] : []),
+];
+
+/**
+ * Of these, newest first, the searches that say what `own`, and those before them here, do not: a match,
+ * a reason it was set apart, a class of its title. So all that the newest search for each text said of
+ * the listing is said by `own` or by one of them, each thing by the newest that said it; that a search
+ * gave no reason or no class is nothing said. Not four at most: there are so few things to say.
+ */
+export function otherwise<T extends Verdict & Made>(all: readonly T[], own: Made | null): T[] {
+  const said = new Set(own === null ? [] : saidBy(own));
+  return newestByText(all).filter((v) => {
+    const more = saidBy(v).filter((one) => !said.has(one));
+    for (const one of more) said.add(one);
+    return more.length > 0;
+  });
+}
+
 /**
  * Of these, newest first, the newest search for each text, `VERDICTS_MAX` at most. Where they are more,
  * the newest that found it exact is always among them, so that no number of searches for other products
@@ -66,8 +97,7 @@ export function newestOfEach(all: readonly Verdict[]): {
   readonly kept: readonly Verdict[];
   readonly leftOut: number;
 } {
-  const texts = new Set<string>();
-  const each = all.filter((v) => !texts.has(textOf(v)) && texts.add(textOf(v)));
+  const each = newestByText(all);
   const kinds = new Set<string>();
   const first = each.filter((v) => !kinds.has(v.match) && kinds.add(v.match));
   const exact = first.filter((v) => v.match === 'exact');
