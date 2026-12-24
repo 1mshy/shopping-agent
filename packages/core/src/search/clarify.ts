@@ -364,10 +364,11 @@ function cosmetic(name: string): boolean {
  *   options, and its spread is theirs.
  * - An attribute that is not asked is passed over, and the next is decided the same way (P2-F6),
  *   for every reason but `step_too_large`. Its split over every value asks, or it would not be in
- *   the order, so each of the other four comes of options the caller refused. The step is taken over
- *   the options the question would name, so a dear refused value does not count; where it is over 4
- *   times the question ends, whatever a narrower split would ask (the orchestrator's ruling of
- *   2026-12-24, open to the owner). When none is asked, the reason is the first one's.
+ *   the order, so each of the other four comes of options the caller refused. The step is taken
+ *   last, when those left still make a split of 15% or more, and over the options the question would
+ *   name, so a dear refused value does not count; where it is over 4 times the question ends,
+ *   whatever a narrower split would ask (the orchestrator's ruling of 2026-12-24, open to the
+ *   owner). When none is asked, the reason is the first one's.
  */
 export function clarifyChip(input: ClarifyInput): ClarifyDecision {
   const unusable = inputProblem(input);

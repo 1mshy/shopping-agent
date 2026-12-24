@@ -1,5 +1,5 @@
-// P2-F6: an attribute whose usable options make no question is passed over for the next, in the same
-// order. Only a step over 4 times among them ends the question.
+// P2-F6: an attribute that is not asked is passed over for the next, in the same order, unless its
+// usable options still make a split of 15% or more and the question would name a step over 4 times.
 import { describe, expect, it } from 'vitest';
 import {
   type ClarifyDecision,
