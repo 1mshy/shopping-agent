@@ -17,7 +17,7 @@ import { leftOutEnding, SENTENCES } from '../../src/chat/sentences.ts';
 import { lastWriting, UNNAMED } from '../../src/chat/slots.ts';
 import { ASSISTANT_TEXT_MAX } from '../../src/chat/store.ts';
 import { urlOf } from './harness.ts';
-import { asks, type Call, lastReply, says, Talk, wordsOf } from './run-harness.ts';
+import { asks, type Call, fails, lastReply, type Step, says, Talk, wordsOf } from './run-harness.ts';
 
 const LEFT = ' What was searched or proposed before that is kept with this message.';
 const search = (query: string): Call => ['search_products', { query }];
@@ -389,6 +389,30 @@ describe('the last writing, where it names a search whose name may not be shown'
     const view = await t.ask(id, 'What was it?', says('It was {asked:1}.', { usage }));
     expect(t.requests).toHaveLength(1);
     expect(wordsOf(view)).toBe(`It was ${UNNAMED}.`);
+  });
+
+  // Then the first writing is the last one: shown if only the name was wrong with it, else left out.
+  it.each<[string, (talk: Talk) => Step]>([
+    [
+      'is cut',
+      () => says('I se', { stop: { kind: 'truncated', limit: 'max_output_tokens' } as never }),
+    ],
+    ['says nothing', () => says('  ')],
+    ['calls a tool', () => asks([['list_watches', {}]])],
+    [
+      'is declined',
+      () => says('No.', { stop: { kind: 'refusal', category: null, explanation: null } as never }),
+    ],
+    ['fails', () => fails('invalid_request')],
+    ['never comes', (talk) => talk.hangs],
+  ])('is filled in the first writing where the rewrite %s', async (_, second) => {
+    await begun(CONSOLE);
+    const only = await t.ask(id, 'What was it?', says('It was {asked:1}.'), second(t));
+    expect(t.requests).toHaveLength(2);
+    expect(wordsOf(only)).toBe(`It was ${UNNAMED}.`);
+    const more = await t.ask(id, 'And?', says('It was nine{asked:1}.'), second(t));
+    expect(wordsOf(more)).toBe(SENTENCES.figures);
+    expect(detail()).toMatchObject({ reply_left_out: 'number_word' });
   });
 
   it('is found also where only storing makes a placeholder of it', async () => {
