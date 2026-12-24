@@ -97,10 +97,11 @@ export function Sitting({
     showQuestion(document.getElementById(HEADING), product !== null && product !== shown.current);
     shown.current = product;
   }, [up, product]);
+  // The button for the file and the warning take each other's place, and the focus with them.
   const { askUnfinished } = state;
   const asked = useRef(false);
   useEffect(() => {
-    if (asked.current && !askUnfinished) document.getElementById(FILE_HEADING)?.focus();
+    if (asked.current !== askUnfinished) document.getElementById(FILE_HEADING)?.focus();
     asked.current = askUnfinished;
   }, [askUnfinished]);
 
