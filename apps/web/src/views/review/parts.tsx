@@ -37,8 +37,11 @@ export function AnswerText({ question, value }: { question: Question; value: Val
   if (question === 'relation' && Object.hasOwn(w.relation, value)) {
     return <>{w.relation[value as keyof typeof w.relation].name}</>;
   }
-  if ((question === 'price' || question === 'headline') && Object.hasOwn(w.verdict, value)) {
-    return <>{w.verdict[value as keyof typeof w.verdict]}</>;
+  if (question === 'price' || question === 'headline') {
+    if (value === 'left') return <>{w.leftBlank}</>;
+    if (Object.hasOwn(w.verdict, value)) {
+      return <>{w.verdict[value as keyof typeof w.verdict]}</>;
+    }
   }
   return <Theirs text={value} />;
 }
@@ -49,8 +52,8 @@ export function Progress({ progress }: { progress: ReviewProgress }) {
   const parts = [
     w.progress.relations(relations.answered, relations.total),
     w.progress.bestOffers(bestOffers.answered, bestOffers.total),
-    w.progress.prices(prices.answered, prices.shown),
-    w.progress.headlines(headlines.answered, headlines.shown),
+    w.progress.prices(prices.answered, prices.shown, prices.left),
+    w.progress.headlines(headlines.answered, headlines.shown, headlines.left),
   ];
   return (
     <ul className="plain review-progress" aria-label={w.progressLabel}>

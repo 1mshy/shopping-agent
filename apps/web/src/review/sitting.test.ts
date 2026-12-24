@@ -1,10 +1,20 @@
 // What a sitting does with every way a save can end. The server is stood in for by hand: `store` is
 // what it keeps, and a test says what becomes of each request.
-import type { SaveReviewAnswer } from '@agentic-dasher/shared';
+import type { ReviewSheet, SaveReviewAnswer } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import { refusal } from '../chat/fixtures.ts';
 import { ApiFailure } from '../http.ts';
-import { type Behind, FILE, fakeDeps, listing, pair, price, Queue } from './fixtures.ts';
+import {
+  type Behind,
+  FILE,
+  fakeDeps,
+  listing,
+  pair,
+  price,
+  Queue,
+  READ_AT,
+  read,
+} from './fixtures.ts';
 import { SittingController } from './sitting.ts';
 import { w } from './words.ts';
 
@@ -575,6 +585,279 @@ describe('a note', () => {
     expect(s.state().conflict).toMatchObject({ mine: 'mine', question: 'listing_note' });
     s.sitting.keepStored();
     expect([s.at(), s.state().notes]).toEqual(['relation p1-a', {}]);
+  });
+});
+
+describe('leaving a price blank', () => {
+  const data = read({ inVisibleText: null });
+  const two = [price('a1', { read: data }), price('a2', { read: data })];
+  const at = (over: Parameters<typeof listing>[1] = {}) =>
+    open([pair('p1', { listings: [listing('a', { relation: 'exact', prices: two, ...over })] })]);
+  const DRAFT = '1299.00 CAD left blank: only product data was read.';
+
+  it('opens the note with a draft first, and stores nothing yet', async () => {
+    const s = await at();
+    void s.sitting.leaveBlank();
+    expect([s.at(), s.puts().length]).toEqual(['price a1', 0]);
+    expect(s.state()).toMatchObject({ noteOpen: true, toNote: true, notes: { a: DRAFT } });
+    expect(s.state().leaving).not.toBeNull();
+  });
+
+  it('saves the note, then the price as left, and goes on to the next open question', async () => {
+    const s = await at();
+    void s.sitting.leaveBlank();
+    void s.sitting.saveAndLeave();
+    expect(s.sent()).toEqual({ question: 'listing_note', id: 'a', value: DRAFT, was: null });
+    await s.stored();
+    expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: 'left', was: null });
+    expect([s.at(), s.state().saving]).toEqual(['price a1', true]);
+    await s.stored();
+    expect([s.at(), s.puts().length, s.state().said?.text]).toEqual(['price a2', 2, w.saved]);
+    expect(s.state()).toMatchObject({ leaving: null, notes: {}, saving: false });
+    expect(s.state().sheet?.progress.prices).toEqual({ answered: 0, left: 1, shown: 2 });
+  });
+
+  it('is one press where the listing has a note already', async () => {
+    const s = await at({ note: 'only product data' });
+    void s.sitting.leaveBlank();
+    expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: 'left', was: null });
+    await s.stored();
+    expect([s.at(), s.puts().length]).toEqual(['price a2', 1]);
+  });
+
+  it('takes what the person had typed in place of the draft', async () => {
+    const s = await at({ note: 'old' });
+    s.sitting.typeNote('a', 'the page asked 5.00');
+    void s.sitting.leaveBlank();
+    expect(s.puts()).toHaveLength(0);
+    void s.sitting.saveAndLeave();
+    expect(s.sent()).toMatchObject({ value: 'the page asked 5.00', was: 'old' });
+  });
+
+  it('says why as far as the page knows, and asks for the rest', async () => {
+    const reasons = [
+      [read({ inVisibleText: false }), 'the visible text of its page did not hold this price.'],
+      [{ state: 'unreadable' }, 'what the shop answered cannot be shown.'],
+      [read(), ''],
+      [{ state: 'not_kept', why: 'lost' }, ''],
+      // Without a piece of an answer nothing says that it was product data.
+      [read({ inVisibleText: null, excerpts: [] }), ''],
+    ] as const;
+    for (const [shop, why] of reasons) {
+      const s = await at({ prices: [price('a1', { read: shop })] });
+      void s.sitting.leaveBlank();
+      expect(s.state().notes.a).toBe(`1299.00 CAD left blank: ${why}`);
+      void s.sitting.saveAndLeave();
+      expect(s.puts()).toHaveLength(why === '' ? 0 : 1);
+      if (why !== '') continue;
+      expect(s.state().said).toEqual({ kind: 'warn', text: w.sayWhy });
+      s.sitting.typeNote('a', '  ');
+      void s.sitting.saveAndLeave();
+      expect(s.puts()).toHaveLength(0);
+      s.sitting.typeNote('a', 'a month’s price?');
+      void s.sitting.saveAndLeave();
+      expect(s.puts()).toHaveLength(1);
+    }
+  });
+
+  it('does nothing more at a second press, nor in the first moment of a question', async () => {
+    const s = await at();
+    void s.sitting.leaveBlank();
+    s.sitting.typeNote('a', 'mine');
+    void s.sitting.leaveBlank();
+    expect([s.puts().length, s.state().notes.a]).toEqual([0, 'mine']);
+    const noted = await at({ note: 'n' });
+    noted.sitting.on();
+    noted.sitting.back();
+    noted.clock.stepMs = 0;
+    void noted.sitting.leaveBlank();
+    expect(noted.puts()).toHaveLength(0);
+  });
+
+  it('is given up by an answer, by moving and by closing the note: a draft nobody changed goes', async () => {
+    const ways = [
+      (s: Sitting) => give(s, 'yes'),
+      (s: Sitting) => s.sitting.on(),
+      (s: Sitting) => s.sitting.showNote(false),
+    ];
+    for (const way of ways) {
+      const s = await at();
+      void s.sitting.leaveBlank();
+      await way(s);
+      expect(s.state()).toMatchObject({ leaving: null, notes: {} });
+      const typed = await at();
+      void typed.sitting.leaveBlank();
+      typed.sitting.typeNote('a', 'mine');
+      await way(typed);
+      expect(typed.state()).toMatchObject({ leaving: null, notes: { a: 'mine' } });
+    }
+  });
+
+  it('leaves a harmless note when it fails between the two, and one press does it then', async () => {
+    const s = await at();
+    void s.sitting.leaveBlank();
+    void s.sitting.saveAndLeave();
+    await s.stored();
+    await s.server.last().refuse(refusal(400, 'invalid'));
+    expect(s.at()).toBe('price a1');
+    expect(s.state()).toMatchObject({ leaving: null, notes: {}, said: { kind: 'error' } });
+    void s.sitting.leaveBlank();
+    expect(s.sent()).toMatchObject({ question: 'price', value: 'left' });
+  });
+
+  it('goes on after a note that was stored after all, and stays when it was not', async () => {
+    for (const wasStored of [true, false]) {
+      const s = await at();
+      void s.sitting.leaveBlank();
+      void s.sitting.saveAndLeave();
+      if (wasStored) s.queue.store(s.sent());
+      await s.server.last().refuse(lost());
+      await s.server.last().answer(s.queue.sheet());
+      expect(s.at()).toBe('price a1');
+      expect(s.puts().map((p) => p.question)).toEqual(
+        wasStored ? ['listing_note', 'price'] : ['listing_note'],
+      );
+      if (!wasStored) expect(s.state()).toMatchObject({ notes: { a: DRAFT }, doubt: null });
+      if (!wasStored) expect(s.state().leaving).not.toBeNull();
+    }
+  });
+
+  it('says that it replaces what was on the screen, not what came with the note', async () => {
+    const s = await at();
+    void s.sitting.leaveBlank();
+    void s.sitting.saveAndLeave();
+    s.queue.store({ question: 'price', id: 'a1', value: 'yes', was: null });
+    await s.stored();
+    expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: 'left', was: null });
+    await s.server.last().refuse(conflict(s, 'a1'));
+    expect(s.state().conflict).toMatchObject({ mine: 'left', was: 'yes' });
+  });
+
+  it('meets another note: theirs is kept, or mine is saved and the price left', async () => {
+    const meet = async () => {
+      const s = await at();
+      void s.sitting.leaveBlank();
+      void s.sitting.saveAndLeave();
+      s.queue.store({ ...s.sent(), value: 'theirs' } as SaveReviewAnswer);
+      await s.server.last().refuse(conflict(s, 'a'));
+      return s;
+    };
+    const kept = await meet();
+    kept.sitting.keepStored();
+    expect([kept.at(), kept.puts().length, kept.state().leaving]).toEqual(['price a1', 1, null]);
+    void kept.sitting.leaveBlank();
+    expect(kept.sent()).toMatchObject({ question: 'price', value: 'left' });
+    const mine = await meet();
+    void mine.sitting.saveMine();
+    await mine.stored();
+    expect(mine.sent()).toMatchObject({ question: 'price', value: 'left' });
+  });
+
+  it('is not offered again after it was read anew, and takes a first answer like any other', async () => {
+    const s = await at({
+      note: 'n',
+      prices: [price('a1', { answer: 'left' }), price('a2', { answer: 'yes' })],
+    });
+    expect(s.at()).toBe('best p1');
+    s.sitting.toLeft();
+    expect(s.at()).toBe('price a1');
+    void s.sitting.answer('yes');
+    expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: 'yes', was: 'left' });
+  });
+
+  it('is changed after a warning when the file may have been taken, and by b too', async () => {
+    const s = await at({ note: 'n', prices: [price('a1', { answer: 'left' }), price('a2')] });
+    void s.sitting.load();
+    await s.server.last().answer(s.queue.sheet({ unfinishedExportAt: READ_AT }));
+    s.sitting.back();
+    void s.sitting.answer('yes');
+    expect([s.at(), s.puts().length, s.state().said?.text]).toEqual(['price a1', 0, w.pressChange]);
+    const given = await at({ note: 'n', prices: [price('a1', { answer: 'yes' }), price('a2')] });
+    void given.sitting.load();
+    await given.server.last().answer(given.queue.sheet({ unfinishedExportAt: READ_AT }));
+    given.sitting.back();
+    void given.sitting.leaveBlank();
+    expect([given.puts().length, given.state().said?.text]).toEqual([0, w.pressChange]);
+  });
+
+  it('is of a first offer too, with the note of its product', async () => {
+    const s = await open([pair('p1', { listings: [] })], { headlines: { p1: true } });
+    await give(s, { found: false });
+    void s.sitting.leaveBlank();
+    s.sitting.typeNote('p1', 'the page asked 5.00');
+    void s.sitting.saveAndLeave();
+    expect(s.sent()).toMatchObject({ question: 'pair_note', id: 'p1' });
+    await s.stored();
+    expect(s.sent()).toEqual({ question: 'headline', id: 'p1', value: 'left', was: null });
+    await s.stored();
+    expect(s.at()).toBeNull();
+  });
+
+  it('is nowhere else, and not in a file of format 5', async () => {
+    const s = await open();
+    void s.sitting.leaveBlank();
+    expect([s.puts().length, s.state().leaving]).toEqual([0, null]);
+    const five = await at({ note: 'n' });
+    void five.sitting.load();
+    await five.server.last().answer(five.queue.sheet({ formatVersion: 5 }));
+    void five.sitting.leaveBlank();
+    expect([five.puts().length, five.state().leaving]).toEqual([0, null]);
+  });
+});
+
+describe('taking an answer back', () => {
+  const at = async (answer: 'yes' | 'left', over: Partial<ReviewSheet> = {}) => {
+    const a = listing('a', { relation: 'exact', note: 'n', prices: [price('a1', { answer })] });
+    const s = await open([pair('p1', { listings: [a, listing('b')] })]);
+    void s.sitting.load();
+    await s.server.last().answer(s.queue.sheet(over));
+    s.sitting.back();
+    expect(s.at()).toBe('price a1');
+    return s;
+  };
+
+  it('stays at the question, which is open then, and an undo puts the answer back', async () => {
+    for (const formatVersion of [5, 6] as const) {
+      const s = await at('yes', { formatVersion });
+      void s.sitting.takeBack();
+      expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: null, was: 'yes' });
+      await s.stored();
+      expect([s.at(), s.state().said?.text]).toEqual(['price a1', w.takenBack]);
+      expect(s.state().sheet?.progress.prices).toEqual({ answered: 0, left: 0, shown: 1 });
+      void s.sitting.undo();
+      expect(s.sent()).toEqual({ question: 'price', id: 'a1', value: 'yes', was: null });
+    }
+  });
+
+  it('is of a price left blank too', async () => {
+    const s = await at('left');
+    void s.sitting.takeBack();
+    expect(s.sent()).toMatchObject({ value: null, was: 'left' });
+  });
+
+  it('warns first when the file may have been taken, and not twice in one moment', async () => {
+    const s = await at('yes', { unfinishedExportAt: READ_AT });
+    s.clock.nowMs += 1_000;
+    s.clock.stepMs = 0;
+    void s.sitting.takeBack();
+    void s.sitting.takeBack();
+    expect([s.puts().length, s.state().unlocked]).toEqual([0, true]);
+    s.clock.nowMs += 300;
+    void s.sitting.takeBack();
+    expect(s.sent()).toMatchObject({ value: null, was: 'yes' });
+  });
+
+  it('is of no relation and no best offer: a blank would hide what they opened', async () => {
+    const s = await at('yes');
+    s.sitting.back();
+    expect(s.at()).toBe('relation a');
+    void s.sitting.takeBack();
+    expect([s.puts().length, s.state().unlocked]).toEqual([0, false]);
+    const open_ = await at('yes');
+    void open_.sitting.takeBack();
+    await open_.stored();
+    void open_.sitting.takeBack();
+    expect(open_.puts()).toHaveLength(1);
   });
 });
 

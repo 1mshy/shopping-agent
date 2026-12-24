@@ -270,6 +270,141 @@ describe('a first offer', () => {
   });
 });
 
+describe('a price left blank', () => {
+  const data = read({ inVisibleText: null });
+  const at = (
+    over: Parameters<typeof price>[1] = {},
+    sheetOver: Partial<ReviewSheet> = {},
+    note: string | null = null,
+  ) => {
+    const prices = [price('a1', { read: data, ...over }), price('a2', { read: data })];
+    return open([one({ relation: 'exact', note, prices })], {}, sheetOver);
+  };
+
+  it('is the fourth choice beside the answers in format 6, by the button and the key', async () => {
+    const s = await at();
+    expect(s.cardText()).toContain(`B ${w.leaveBlank.name} ${w.leaveBlank.hint}`);
+    s.press(w.leaveBlank.name);
+    expect(s.cardText()).toContain('1299.00 CAD left blank: only product data was read.');
+    expect(s.server.calls).toHaveLength(1);
+    // One button, that does both.
+    expect(s.cardText()).toContain(w.leaveSave);
+    expect(s.drawn().filter((e) => e.type === 'button' && text(e) === w.noteSave)).toEqual([]);
+    s.press(w.leaveSave);
+    await s.stored();
+    await s.stored();
+    expect(s.sitting.state().at?.id).toBe('a2');
+    expect(s.pageText()).toContain('Prices: 0 of the 2 shown so far, 1 left blank');
+    act(s.sitting, { do: 'blank' });
+    expect(s.server.last().body).toMatchObject({ question: 'price', id: 'a2', value: 'left' });
+  });
+
+  it('is not there in format 5, for the key too', async () => {
+    const s = await at({ read: null }, { formatVersion: 5 }, 'n');
+    expect(s.pageText()).not.toMatch(/blank/i);
+    act(s.sitting, { do: 'blank' });
+    expect(s.server.calls).toHaveLength(1);
+  });
+
+  it('is there under a rule that the page has no words for, without ours', async () => {
+    const s = await at({}, { rule: RULED });
+    expect(s.cardText()).toContain(w.leaveBlank.name);
+    expect(s.cardText()).not.toContain(w.leaveBlank.hint);
+  });
+
+  it('is said to be so when the person comes back to it, and can be taken back', async () => {
+    const s = await at({ answer: 'left' }, {}, 'n');
+    s.sitting.back();
+    expect(s.cardText()).toContain(`✓ ${w.leftBlank}`);
+    expect(s.cardText()).not.toContain(w.yourAnswer);
+    expect(s.card().match(/aria-pressed="true"/g)).toHaveLength(1);
+    s.press(w.takeBack);
+    await s.stored();
+    expect(s.pageText()).toContain(w.takenBack);
+    expect(s.cardText()).not.toContain(w.takeBack);
+  });
+
+  it('is not said to be answered when it may be in a copy of the file', async () => {
+    const s = await at({ answer: 'left' }, { unfinishedExportAt: READ_AT }, 'n');
+    s.sitting.back();
+    expect(s.cardText()).toContain(w.settledLeft);
+    expect(s.cardText()).not.toContain(w.settled);
+  });
+
+  it('has a way on to the next one of them, when there is another', async () => {
+    const s = await at({ answer: 'left' }, {}, 'n');
+    s.sitting.back();
+    expect(s.cardText()).not.toContain(w.nextLeft);
+    const both = await open([
+      one({
+        relation: 'exact',
+        note: 'n',
+        prices: [price('a1', { answer: 'left' }), price('a2', { answer: 'left' })],
+      }),
+    ]);
+    both.sitting.toLeft();
+    expect(both.sitting.state().at?.id).toBe('a1');
+    both.press(w.nextLeft);
+    expect(both.sitting.state().at?.id).toBe('a2');
+  });
+
+  it('asks for the note where one is needed, and only there', async () => {
+    const s = await at();
+    expect(s.cardText()).toContain(`${w.noteOfListing} ${w.noteForBlank}`);
+    s.sitting.back();
+    expect(s.cardText()).toContain(`${w.noteOfListing} ${w.noteFree}`);
+    const five = await at({ read: null }, { formatVersion: 5 });
+    expect(five.cardText()).toContain(`${w.noteOfListing} ${w.noteFree}`);
+  });
+
+  it('shows what it was in words where two answers meet', async () => {
+    const s = await at({}, {}, 'n');
+    act(s.sitting, { do: 'blank' });
+    s.queue.store({ question: 'price', id: 'a1', value: 'yes', was: null });
+    await s.server.last().refuse(refusal(500, 'not_saved'));
+    await s.server.last().answer(s.queue.sheet());
+    expect(s.cardText()).toContain(`${w.conflictMine} ${w.leftBlank}`);
+  });
+});
+
+describe('an answer to take back', () => {
+  it('has its button at a price and a first offer alone, in both formats', async () => {
+    for (const formatVersion of [5, 6] as const) {
+      const s = await open(
+        [
+          pair('p1', {
+            listings: [
+              listing('a', { relation: 'exact', prices: [price('a1', { answer: 'yes' })] }),
+            ],
+            bestOffer: { found: false },
+            headline: {
+              state: 'shown',
+              store: 'h.example',
+              url: 'https://h.example/',
+              price: { amountMinor: 100, currency: 'CAD' },
+              read: null,
+              answer: 'no',
+            },
+          }),
+        ],
+        {},
+        { formatVersion },
+      );
+      const seen: unknown[] = [];
+      for (let i = 0; i < 4; i++) {
+        s.sitting.back();
+        seen.push([s.sitting.state().at?.question, s.cardText().includes(w.takeBack)]);
+      }
+      expect(seen).toEqual([
+        ['headline', true],
+        ['best', false],
+        ['price', true],
+        ['relation', false],
+      ]);
+    }
+  });
+});
+
 describe('what the shop answered when a price was read', () => {
   const from = w.readFrom;
   const at = (over: Parameters<typeof read>[0], sheetOver: Partial<ReviewSheet> = {}) =>
@@ -661,6 +796,16 @@ describe('a save in question', () => {
 });
 
 describe('the keys', () => {
+  it('are listed for the file at hand: no way to leave a price blank in format 5', async () => {
+    for (const [formatVersion, isListed] of [
+      [5, false],
+      [6, true],
+    ] as const) {
+      const s = await open([pair('p1')], {}, { formatVersion });
+      expect(s.pageText().includes(w.keyBlank[1])).toBe(isListed);
+    }
+  });
+
   it('do what the buttons do', async () => {
     const s = await open([pair('p1')], { prices: { 'p1-a': ['o1'] } });
     act(s.sitting, { do: 'answer', value: 'exact' });
@@ -732,6 +877,25 @@ describe('the end', () => {
     expect(s.cardText()).toContain(w.someOpen);
     s.press(w.nextOpen);
     expect(s.sitting.state().at?.question).toBe('best');
+  });
+
+  it('says how many are left blank when nothing else is open, with a way through them', async () => {
+    const prices = [price('a1', { answer: 'left' }), price('a2', { answer: 'yes' })];
+    const a = listing('a', { relation: 'exact', note: 'n', prices });
+    const s = await open([
+      pair('p1', { listings: [a], bestOffer: { found: false }, headline: { state: 'none' } }),
+    ]);
+    expect(s.cardText()).toContain('Every question is answered or left blank: 1 left blank');
+    for (const said of [w.allDoneNext, w.someOpen, w.nextOpen]) {
+      expect(s.cardText()).not.toContain(said);
+    }
+    const box = () => elements(FileBox({ state: s.sitting.state(), controller: s.sitting }));
+    click(box(), (said) => said === w.download);
+    expect(s.server.calls).toHaveLength(1);
+    expect(s.pageText()).toContain(w.unfinishedLeft);
+    expect(s.pageText()).not.toContain(w.unfinishedWarn);
+    s.press(w.toLeft);
+    expect(s.sitting.state().at?.id).toBe('a1');
   });
 
   it('names the products with two answers that cannot both be so', async () => {

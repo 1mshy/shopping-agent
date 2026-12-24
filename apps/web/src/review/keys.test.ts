@@ -38,6 +38,15 @@ it('answers a price and a headline with y, n and u, a capital too', () => {
   }
 });
 
+it('leaves a price and a headline blank with b, and nothing else', () => {
+  const blank = { do: 'blank' };
+  expect([actionOf(press('b'), 'price'), actionOf(press('B'), 'headline')]).toEqual([blank, blank]);
+  for (const question of ['relation', 'best', null] as const) {
+    expect(actionOf(press('b'), question), String(question)).toBeNull();
+  }
+  expect(actionOf(press('b', { target: on('TEXTAREA') }), 'price')).toBeNull();
+});
+
 it('opens the page, undoes, changes and moves at every question', () => {
   for (const question of ['relation', 'price', 'best', 'headline', null] as const) {
     expect(

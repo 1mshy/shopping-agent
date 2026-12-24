@@ -16,7 +16,7 @@ export interface KeyPress {
 
 export type Action =
   | { readonly do: 'answer'; readonly value: MatchRelation | ReviewVerdict }
-  | { readonly do: 'open' | 'undo' | 'change' | 'back' | 'on' };
+  | { readonly do: 'open' | 'undo' | 'change' | 'back' | 'on' | 'blank' };
 
 /** The answers of a relation in the order of their keys, 1 to 7. */
 export const RELATIONS = MATCH_RELATIONS;
@@ -25,6 +25,8 @@ export const VERDICT_KEYS = { yes: 'y', no: 'n', unclear: 'u' } as const satisfi
   string
 >;
 export const VERDICTS = ['yes', 'no', 'unclear'] as const satisfies readonly ReviewVerdict[];
+/** Leaves a price or a first offer blank, in a file whose format has that. */
+export const BLANK_KEY = 'b';
 
 const EVERYWHERE: Readonly<Record<string, Exclude<Action['do'], 'answer'>>> = {
   o: 'open',
@@ -58,6 +60,7 @@ export function actionOf(e: KeyPress, question: Step['question'] | null): Action
   if (question === 'price' || question === 'headline') {
     const value = VERDICTS.find((v) => VERDICT_KEYS[v] === key);
     if (value !== undefined) return { do: 'answer', value };
+    if (key === BLANK_KEY) return { do: 'blank' };
   }
   return Object.hasOwn(EVERYWHERE, key) ? { do: EVERYWHERE[key] as 'open' } : null;
 }

@@ -25,7 +25,7 @@ const BY_THE_ANSWER = [
   'Where the answer was not kept or does not settle it, judge by the page as it is now: “Unclear” when the page has changed, is gone or cannot be read.',
 ];
 const LEFT_OPEN =
-  'Two cases are not ruled yet: the shop’s product data states this price and its visible page asked another one at that time; or nothing but product data was read. Then write a note, leave the question open and go on with “On”. The file can only be downloaded as unfinished after that.';
+  'Two cases are not ruled yet: the shop’s product data states this price and its visible page asked another one at that time; or nothing but product data was read. Then use “Leave it blank”, which asks for a note that says why. The file can only be downloaded as unfinished after that.';
 
 const PRICE_6: readonly Case[] = [
   {
@@ -97,8 +97,10 @@ describe('the words of the page for an answer', () => {
     expect(w.headlineRule).toEqual({ 5: page(HEADLINE_5), 6: page(HEADLINE_6) });
   });
 
-  it('name the button that goes on without an answer', () => {
-    expect(LEFT_OPEN).toContain(`go on with “${w.next}”`);
+  it('name the button that leaves a price blank', () => {
+    for (const said of [LEFT_OPEN, w.readFrom.leaveData, w.readFrom.leaveUnreadable]) {
+      expect(said).toContain(`“${w.leaveBlank.name}”`);
+    }
   });
 
   it('say how an unclear one counts', () => {

@@ -8,16 +8,21 @@
 // - An answer another tab gave meanwhile is shown beside the person's own. Nothing replaces it but a
 //   press.
 // - An answer that has opened something is changed only after a warning, and undone only so.
+// - A price left blank needs a note. The note is saved first: a failure between the two leaves a note
+//   that harms nothing, and never a blank without a reason.
 import type { ReviewSaved, ReviewSheet, SaveReviewAnswer } from '@agentic-dasher/shared';
 import { fateOf, Held, refusedWith } from '../chat/deps.ts';
 import { ApiFailure, describeFailure } from '../http.ts';
 import { isHttpUrl } from '../ui.tsx';
 import type { ReviewDeps } from './deps.ts';
+import { canBeLeft, draftOf, type Leaving } from './left.ts';
 import {
   answerIn,
+  asksVerdict,
   contradicts,
   isFinished,
   isSettled,
+  nextLeft,
   nextOpen,
   type OfferDraft,
   type OfferProblem,
@@ -48,6 +53,8 @@ interface Sent {
   /** What the person gave. */
   readonly mine: Value;
   readonly was: Value;
+  /** A note with which its question is left blank next: what that replaces, as the person saw it. */
+  readonly leaves?: { readonly was: Value };
 }
 /** An answer of this sitting, and the one it replaced. */
 interface Given {
@@ -74,6 +81,10 @@ export interface SittingState {
   readonly notes: Readonly<Record<string, string>>;
   /** Whether the person opened or closed the note beside the question; null when they did neither. */
   readonly noteOpen: boolean | null;
+  /** The person leaves the question that is up blank, and the note that needs is being written. */
+  readonly leaving: Leaving | null;
+  /** The focus belongs in the note, not on the question. */
+  readonly toNote: boolean;
   readonly offers: Readonly<Record<string, OfferDraft>>;
   readonly offerProblem: OfferProblem | null;
   readonly keys: boolean;
@@ -99,6 +110,8 @@ const INITIAL: SittingState = {
   said: null,
   notes: {},
   noteOpen: null,
+  leaving: null,
+  toNote: false,
   offers: {},
   offerProblem: null,
   keys: true,
@@ -227,8 +240,16 @@ export class SittingController {
       undoing: false,
       offerProblem: null,
       noteOpen: noted(at) === noted(before) ? noteOpen : null,
+      ...this.#notLeaving(),
       ...more,
     });
+  }
+  /** Without the note to leave the question blank with; what the person wrote in it stays. */
+  #notLeaving(): Pick<SittingState, 'leaving' | 'toNote' | 'notes'> {
+    const { at, notes, leaving } = this.state();
+    const id = noted(at);
+    const isDraft = id !== null && leaving !== null && notes[id] === leaving.draft;
+    return { leaving: null, toNote: false, notes: isDraft ? without(notes, id) : notes };
   }
   /** Whether what is up came only now: a press was meant for what was there before it. */
   #isFirstMoment(): boolean {
@@ -255,6 +276,11 @@ export class SittingController {
   toOpen(): void {
     const { sheet, at } = this.state();
     if (sheet !== null && isFree(this.state())) this.#show(nextOpen(sheet, at), { said: null });
+  }
+  /** To the next question that was left blank on purpose. */
+  toLeft(): void {
+    const { sheet, at } = this.state();
+    if (sheet !== null && isFree(this.state())) this.#show(nextLeft(sheet, at), { said: null });
   }
   /** To a question of this pair's, from the list of what cannot both be so. */
   toBest(pairId: string): void {
@@ -293,7 +319,7 @@ export class SittingController {
   /** Asks to change an answer that has opened something. */
   change(): void {
     if (isFree(this.state()) && isLocked(this.state())) {
-      this.#held.set({ unlocked: true, said: null });
+      this.#held.set({ unlocked: true, toNote: false, said: null });
     }
   }
   /** Leaves such an answer as it is. */
@@ -317,6 +343,82 @@ export class SittingController {
       return;
     }
     await this.#save({ kind: 'answer', step: at, question: at.question, id: at.id, mine, was });
+  }
+
+  /**
+   * Leaves the price or the first offer blank, as the rule asks for in some cases. It wants a note
+   * there: with none, the note is opened with a draft, and `saveAndLeave` does the rest.
+   */
+  async leaveBlank(): Promise<void> {
+    const state = this.state();
+    const { sheet, at, notes, leaving } = state;
+    const id = noted(at);
+    if (sheet === null || at === null || id === null || leaving !== null) return;
+    if (!isFree(state) || !canBeLeft(sheet, at) || this.#isFirstMoment()) return;
+    const typed = notes[id];
+    const isNoted = typed === undefined && (this.#noteOf(id) ?? null) !== null;
+    if (isNoted || isLocked(state) || valueAt(sheet, at) === 'left') {
+      await this.answer('left');
+      return;
+    }
+    const pair = pairOf(sheet, at.pairId);
+    const draft = pair === undefined ? null : draftOf(pair, at);
+    const isTheirs = noteValue(typed ?? '') !== null;
+    this.#held.set({
+      noteOpen: true,
+      toNote: true,
+      said: null,
+      ...(isTheirs || draft?.draft == null
+        ? { leaving: { draft: null, saysWhy: true } }
+        : { leaving: draft, notes: { ...notes, [id]: draft.draft } }),
+    });
+  }
+  /** Saves the note, and then the question as left blank. */
+  async saveAndLeave(): Promise<void> {
+    const state = this.state();
+    const { sheet, at, notes, leaving } = state;
+    const id = noted(at);
+    if (sheet === null || at === null || id === null || leaving === null || !isFree(state)) return;
+    const was = this.#noteOf(id) ?? null;
+    const typed = notes[id];
+    const mine = typed === undefined ? was : noteValue(typed);
+    const isBare = !leaving.saysWhy && mine?.trim() === leaving.draft?.trim();
+    if (mine === null || isBare) {
+      this.#held.set({ said: { kind: 'warn', text: w.sayWhy } });
+      return;
+    }
+    if (mine === was) {
+      await this.answer('left');
+      return;
+    }
+    const question = at.listingId === null ? 'pair_note' : 'listing_note';
+    const leaves = { was: valueAt(sheet, at) ?? null };
+    await this.#save({ kind: 'note', step: at, question, id, mine, was, leaves });
+  }
+
+  /**
+   * Takes the answer about a price or a first offer back, so that the question is open again. One that
+   * a copy of the file may hold gets the warning first, and the next press takes it back.
+   */
+  async takeBack(): Promise<void> {
+    const state = this.state();
+    const { sheet, at } = state;
+    if (sheet === null || at === null || !isFree(state) || !asksVerdict(at)) return;
+    const was = valueAt(sheet, at) ?? null;
+    if (was === null || this.#isFirstMoment()) return;
+    if (isLocked(state)) {
+      this.change();
+      this.#shownAt = this.#deps.now();
+      return;
+    }
+    await this.#save({
+      kind: 'answer',
+      step: at,
+      question: at.question,
+      id: at.id,
+      mine: null,
+      was,
+    });
   }
 
   typeOffer(change: Partial<OfferDraft>): void {
@@ -343,7 +445,7 @@ export class SittingController {
 
   /** The person opens or closes the note beside the question. */
   showNote(noteOpen: boolean): void {
-    this.#held.set({ noteOpen });
+    this.#held.set({ noteOpen, ...(!noteOpen && this.#notLeaving()) });
   }
   typeNote(id: string, text: string): void {
     const { notes } = this.state();
@@ -419,7 +521,7 @@ export class SittingController {
       } as SaveReviewAnswer);
       if (!isSaved(saved)) throw new TypeError('no pair in it');
       this.#take(saved);
-      this.#stored(sent, sent.kind === 'note' ? w.noteSaved : w.saved);
+      await this.#stored(sent, sent.kind === 'note' ? w.noteSaved : w.saved);
     } catch (err) {
       const stored =
         err instanceof ApiFailure && err.status === 409
@@ -427,7 +529,7 @@ export class SittingController {
           : undefined;
       if (isSaved(stored)) {
         this.#take(stored);
-        this.#meet(sent, answerIn(stored.pair, question, id));
+        await this.#meet(sent, answerIn(stored.pair, question, id));
       } else if (fateOf(err) !== 'refused' || isMissing(err)) {
         // Whatever a failure says of itself, the answer may be stored. Not found: an answer before
         // this question was blanked elsewhere, or the file is gone or could not be looked up.
@@ -448,13 +550,19 @@ export class SittingController {
   }
 
   /** The save is stored, and the sheet shows it. */
-  #stored({ kind, step, id, mine, was }: Sent, text: string): void {
+  async #stored({ kind, step, id, mine, was, leaves }: Sent, text: string): Promise<void> {
     const { sheet, notes, offers } = this.state();
     if (sheet === null) return;
     const done = { saving: false, doubt: null, conflict: null } as const;
     if (kind === 'note') {
       const kept = noteValue(notes[id] ?? '') === mine ? without(notes, id) : notes;
-      this.#held.set({ ...done, notes: kept, said: { kind: 'ok', text } });
+      if (leaves === undefined) {
+        this.#held.set({ ...done, notes: kept, said: { kind: 'ok', text } });
+        return;
+      }
+      this.#held.set({ notes: kept, leaving: null, toNote: false, doubt: null, conflict: null });
+      const { question } = step;
+      await this.#save({ kind: 'answer', step, question, id: step.id, mine: 'left', ...leaves });
       return;
     }
     if (kind === 'undo') {
@@ -467,12 +575,14 @@ export class SittingController {
     const pair = pairOf(sheet, step.pairId);
     if (pair !== undefined && contradicts(pair)) {
       this.#show(step, { ...more, said: { kind: 'warn', text: w.contradiction } });
+    } else if (mine === null) {
+      this.#show(step, { ...more, said: { kind: 'ok', text: w.takenBack } });
     } else this.#show(nextOpen(sheet, step), { ...more, said: { kind: 'ok', text } });
   }
 
   /** Another answer than `was` is stored. */
-  #meet(sent: Sent, stored: Value | undefined): void {
-    if (sameAnswer(stored, sent.mine)) this.#stored(sent, w.saved);
+  async #meet(sent: Sent, stored: Value | undefined): Promise<void> {
+    if (sameAnswer(stored, sent.mine)) await this.#stored(sent, w.saved);
     else {
       const conflict = { ...sent, was: stored ?? null };
       this.#held.set({ saving: false, doubt: null, conflict });
@@ -496,10 +606,10 @@ export class SittingController {
     if (stored === undefined) {
       const said = { kind: 'warn', text: w.heldBackNow } as const;
       this.#show(placeIn(sheet, sent.step), { doubt: null, said });
-    } else if (sameAnswer(stored, sent.mine)) this.#stored(sent, w.savedAfterAll);
+    } else if (sameAnswer(stored, sent.mine)) await this.#stored(sent, w.savedAfterAll);
     else if (sameAnswer(stored, sent.was)) {
       this.#held.set({ doubt: null, said: { kind: 'error', text: w.notSaved } });
-    } else this.#meet(sent, stored);
+    } else await this.#meet(sent, stored);
   }
   async lookAgain(): Promise<void> {
     const { doubt } = this.state();
@@ -512,8 +622,10 @@ export class SittingController {
     const { sheet, conflict, notes, at, offers } = this.state();
     if (sheet === null || conflict === null) return;
     const { kind, id } = conflict;
-    if (kind === 'note') this.#held.set({ conflict: null, notes: without(notes, id) });
-    else {
+    if (kind === 'note') {
+      const kept = { notes: without(notes, id), leaving: null, toNote: false };
+      this.#held.set({ conflict: null, ...kept });
+    } else {
       const stays = kind === 'undo' || (at !== null && valueAt(sheet, at) === null);
       this.#show(stays ? at : nextOpen(sheet, at), { conflict: null, offers: without(offers, id) });
     }

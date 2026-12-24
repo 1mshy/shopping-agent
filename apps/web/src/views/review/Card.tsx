@@ -7,7 +7,9 @@ import type { MatchRelation, ReviewListing, ReviewPair, ReviewSheet } from '@age
 import type { MouseEvent, ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { exponentOf } from '../../money.ts';
-import { RELATIONS, VERDICT_KEYS, VERDICTS } from '../../review/keys.ts';
+import { NOTE_FIELD } from '../../review/deps.ts';
+import { BLANK_KEY, RELATIONS, VERDICT_KEYS, VERDICTS } from '../../review/keys.ts';
+import { canBeLeft } from '../../review/left.ts';
 import {
   isFree,
   isLocked,
@@ -19,8 +21,10 @@ import {
 } from '../../review/sitting.ts';
 import {
   contradicts,
+  isAllGiven,
   isFinished,
   isSettled,
+  leftIn,
   pairOf,
   type Step,
   valueAt,
@@ -48,7 +52,7 @@ const exampleOf = (currency: string): string => {
 };
 
 interface Choice {
-  readonly value: MatchRelation | (typeof VERDICTS)[number];
+  readonly value: MatchRelation | (typeof VERDICTS)[number] | 'left';
   readonly key: string;
   readonly name: string;
   readonly hint: string | null;
@@ -65,8 +69,13 @@ const VERDICT_CHOICES: readonly Choice[] = VERDICTS.map((value) => ({
   hint: value === 'unclear' ? w.unclearHint : null,
 }));
 
-/** Without the words that are of one rule. */
-const BARE_VERDICTS: readonly Choice[] = VERDICT_CHOICES.map((c) => ({ ...c, hint: null }));
+const BLANK: Choice = { value: 'left', key: BLANK_KEY.toUpperCase(), ...w.leaveBlank };
+
+/** What can be said of a price or a first offer. The hints are the words of one rule. */
+function verdictsOf({ rule, formatVersion }: ReviewSheet, at: Step): readonly Choice[] {
+  const all = canBeLeft({ formatVersion }, at) ? [...VERDICT_CHOICES, BLANK] : VERDICT_CHOICES;
+  return rule.known ? all : all.map((c) => ({ ...c, hint: null }));
+}
 
 function Choices({ state, controller, choices }: Of & { choices: readonly Choice[] }) {
   const { sheet, at } = state;
@@ -83,16 +92,40 @@ function Choices({ state, controller, choices }: Of & { choices: readonly Choice
           aria-pressed={given === value}
           aria-disabled={closed}
           aria-keyshortcuts={state.keys ? key : undefined}
-          onClick={() => void controller.answer(value)}
+          onClick={() =>
+            void (value === 'left' ? controller.leaveBlank() : controller.answer(value))
+          }
         >
           {state.keys && <kbd>{key}</kbd>}{' '}
           <span>
             {name} {hint !== null && <span className="muted">{hint}</span>}
           </span>{' '}
-          {given === value && <span className="given">✓ {w.yourAnswer}</span>}
+          {given === value && (
+            <span className="given">✓ {value === 'left' ? w.leftBlank : w.yourAnswer}</span>
+          )}
         </button>
       ))}
     </div>
+  );
+}
+
+/** What can be done about an answer to a price or a first offer, a blank left on purpose included. */
+function Given({ state, controller }: Of) {
+  const { sheet, at } = state;
+  const value = sheet !== null && at !== null ? (valueAt(sheet, at) ?? null) : null;
+  if (sheet === null || value === null) return null;
+  const closed = !isFree(state);
+  return (
+    <p className="actions">
+      <button type="button" aria-disabled={closed} onClick={() => void controller.takeBack()}>
+        {w.takeBack}
+      </button>
+      {value === 'left' && leftIn(sheet.progress) > 1 && (
+        <button type="button" aria-disabled={closed} onClick={() => controller.toLeft()}>
+          {w.nextLeft}
+        </button>
+      )}
+    </p>
   );
 }
 
@@ -103,8 +136,10 @@ function Note({
   id,
   saved,
 }: Of & { question: 'listing_note' | 'pair_note'; id: string; saved: string | null }) {
+  const { sheet, at, leaving } = state;
   const typed = state.notes[id];
   const open = isNoteOpen(state, id, saved);
+  const isForBlank = sheet !== null && canBeLeft(sheet, at);
   // Opened, it takes the focus at once: until it has it, what is typed is an answer to the question.
   const toggle = (e: MouseEvent<HTMLElement>) => {
     e.preventDefault();
@@ -116,9 +151,11 @@ function Note({
     <details className="review-note" open={open}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: a summary is a control of its own. */}
       <summary onClick={toggle}>
-        {question === 'pair_note' ? w.noteOfPair : w.noteOfListing}
+        {question === 'pair_note' ? w.noteOfPair : w.noteOfListing}{' '}
+        {isForBlank ? w.noteForBlank : w.noteFree}
       </summary>
       <textarea
+        id={NOTE_FIELD}
         aria-label={w.noteTitle}
         rows={2}
         maxLength={4_000}
@@ -126,13 +163,24 @@ function Note({
         onChange={(e) => controller.typeNote(id, e.target.value)}
       />
       <p className="actions">
-        <button
-          type="button"
-          aria-disabled={typed === undefined || !isFree(state)}
-          onClick={() => void controller.saveNote(question, id)}
-        >
-          {w.noteSave}
-        </button>
+        {leaving === null ? (
+          <button
+            type="button"
+            aria-disabled={typed === undefined || !isFree(state)}
+            onClick={() => void controller.saveNote(question, id)}
+          >
+            {w.noteSave}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="primary"
+            aria-disabled={!isFree(state)}
+            onClick={() => void controller.saveAndLeave()}
+          >
+            {w.leaveSave}
+          </button>
+        )}
         {typed !== undefined && <span className="muted">{w.noteUnsaved}</span>}
       </p>
     </details>
@@ -146,10 +194,10 @@ const PairNote = ({ pair, ...of }: Of & { pair: ReviewPair }) => (
 /** What stands between an answer that has opened something, or that a copy may hold, and a change. */
 function Settled({ state, controller }: Of) {
   const { sheet, unlocked, undoing, at } = state;
-  if (at !== null && isLocked(state)) {
+  if (sheet !== null && at !== null && isLocked(state)) {
     return (
       <p className="actions">
-        <span>{w.settled}</span>
+        <span>{valueAt(sheet, at) === 'left' ? w.settledLeft : w.settled}</span>
         <button type="button" onClick={() => controller.change()}>
           {state.keys && <kbd>C</kbd>} {w.change}
         </button>
@@ -305,7 +353,7 @@ interface Asked extends Of {
 function AskedOf({ state, controller, sheet, pair, at }: Asked) {
   const of = { state, controller };
   const { rule, formatVersion } = sheet;
-  const verdicts = rule.known ? VERDICT_CHOICES : BARE_VERDICTS;
+  const verdicts = verdictsOf(sheet, at);
   if (at.question === 'best') return <BestOffer {...of} pair={pair} rule={rule} />;
   if (at.question === 'headline') {
     if (pair.headline.state !== 'shown') return null;
@@ -325,6 +373,7 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
         <RuledBy rule={rule} words={w.headlineRule[formatVersion]} />
         <Settled {...of} />
         <Choices {...of} choices={verdicts} />
+        <Given {...of} />
         <PairNote {...of} pair={pair} />
       </>
     );
@@ -359,6 +408,7 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
       <RuledBy rule={rule} words={w.priceRule[formatVersion]} />
       <Settled {...of} />
       <Choices {...of} choices={verdicts} />
+      <Given {...of} />
       {note}
     </>
   );
@@ -408,13 +458,22 @@ function Doubt({ state, controller }: Of) {
 
 function End({ sheet, controller }: { sheet: ReviewSheet; controller: SittingController }) {
   const done = isFinished(sheet.progress);
+  const given = isAllGiven(sheet.progress);
   const wrong = sheet.pairs.filter(contradicts);
+  const said = given ? w.allGiven(leftIn(sheet.progress)) : w.someOpen;
   return (
     <>
-      <Heading>{done ? w.allDone : w.someOpen}</Heading>
-      {done ? (
-        <p>{w.allDoneNext}</p>
-      ) : (
+      <Heading>{done ? w.allDone : said}</Heading>
+      {done && <p>{w.allDoneNext}</p>}
+      {given && (
+        <>
+          <p>{w.allGivenNext}</p>
+          <button type="button" onClick={() => controller.toLeft()}>
+            {w.toLeft}
+          </button>
+        </>
+      )}
+      {!done && !given && (
         <button type="button" className="primary" onClick={() => controller.toOpen()}>
           {w.nextOpen}
         </button>

@@ -3,8 +3,11 @@ import { listing, pair, price, progressOf, read, sheet } from './fixtures.ts';
 import {
   answerIn,
   contradicts,
+  isAllGiven,
   isFinished,
   isSettled,
+  leftIn,
+  nextLeft,
   nextOpen,
   offerProblem,
   placeIn,
@@ -13,7 +16,7 @@ import {
 } from './steps.ts';
 
 const names = (s: ReturnType<typeof sheet>) => stepsOf(s).map((x) => `${x.question} ${x.id}`);
-const headline = (answer: 'yes' | 'no' | null) =>
+const headline = (answer: 'yes' | 'no' | 'left' | null) =>
   ({
     state: 'shown',
     store: 'h.example',
@@ -173,6 +176,43 @@ it('is finished when nothing shown or to come is open', () => {
   expect(isFinished(progressOf([done]))).toBe(true);
   expect(isFinished(progressOf([{ ...done, headline: headline(null) }]))).toBe(false);
   expect(isFinished(progressOf([pair('p1')]))).toBe(false);
+});
+
+describe('a price or a first offer left blank', () => {
+  const with_ = (a1: 'yes' | 'left' | null, first: 'yes' | 'left' | null) =>
+    pair('p1', {
+      listings: [
+        listing('a', {
+          relation: 'exact',
+          prices: [price('a1', { answer: a1 }), price('a2', { answer: 'left' })],
+        }),
+      ],
+      bestOffer: { found: false },
+      headline: headline(first),
+    });
+
+  it('is no open question, and those left are gone through in a round', () => {
+    const s = sheet([with_('left', 'left')]);
+    const [, a1, a2, , first] = stepsOf(s);
+    expect(nextOpen(s, null)).toBeNull();
+    expect(nextLeft(s, null)).toEqual(a1);
+    expect(nextLeft(s, a1 ?? null)).toEqual(a2);
+    expect(nextLeft(s, a2 ?? null)).toEqual(first);
+    expect(nextLeft(s, first ?? null)).toEqual(a1);
+    expect(nextLeft(sheet([pair('p1')]), null)).toBeNull();
+  });
+
+  it('does not finish the file, but may be all that keeps it unfinished', () => {
+    const of = (p: ReturnType<typeof pair>) => {
+      const progress = progressOf([p]);
+      return [isFinished(progress), isAllGiven(progress), leftIn(progress)];
+    };
+    expect(of(with_('left', 'left'))).toEqual([false, true, 3]);
+    expect(of(with_('yes', 'yes'))).toEqual([false, true, 1]);
+    expect(of(with_(null, 'yes'))).toEqual([false, false, 1]);
+    expect(of(with_('yes', null))).toEqual([false, false, 1]);
+    expect(of(pair('p1'))).toEqual([false, false, 0]);
+  });
 });
 
 describe('the best offer as it is typed', () => {

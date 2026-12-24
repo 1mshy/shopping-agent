@@ -2,6 +2,9 @@
 // clock and the browser.
 import { request } from '../http.ts';
 
+/** The id of the field that the note beside a question is written in. */
+export const NOTE_FIELD = 'review-note';
+
 export interface ReviewDeps {
   readonly request: typeof request;
   /** The time of day, ms. */

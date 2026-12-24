@@ -11,6 +11,12 @@ export function toShow(
   return otherProduct ? 'product' : 'question';
 }
 
+/** Puts the focus in the note, behind what is written there. */
+export function writeOn(field: HTMLTextAreaElement): void {
+  field.focus();
+  field.setSelectionRange(field.value.length, field.value.length);
+}
+
 /** Puts the focus on the question's heading, and what is to be read first at the top of the window. */
 export function showQuestion(heading: HTMLElement | null, otherProduct: boolean): void {
   if (heading === null) return;
