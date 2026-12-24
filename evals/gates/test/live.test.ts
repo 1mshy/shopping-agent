@@ -874,7 +874,7 @@ describe('the cancel drill', () => {
 
 describe('what the model wrote in a chat', () => {
   /** What a scripted model answers to each message, and what the product makes of it. */
-  const SAID: readonly [string, string, object][] = [
+  const SAID = [
     ['plain', 'You watch nothing yet.', { words: 'own', ending: null, leftOut: null }],
     ['digit', 'It is the ZX100.', { words: 'replaced', ending: 'figures', leftOut: 'number' }],
     [
@@ -887,11 +887,11 @@ describe('what the model wrote in a chat', () => {
       '\u200b\u200b',
       { words: 'replaced', ending: 'no_answer', leftOut: 'nothing_visible' },
     ],
-  ];
+  ] as const;
   /** What the two of them that break a rule are sent back with: no search was made here to name. */
   const SENT_BACK = [
-    sendBackWords({ faults: ['number'], numberWords: [], asked: [] }),
-    sendBackWords({ faults: ['number_word'], numberWords: ['two'], asked: [] }),
+    sendBackWords({ faults: ['number'], numberWords: [], text: SAID[1][1], asked: [] }),
+    sendBackWords({ faults: ['number_word'], numberWords: ['two'], text: SAID[2][1], asked: [] }),
   ];
   /**
    * Answers each message with its text. A reply the product sends back, in the words of the rule that

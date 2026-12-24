@@ -361,9 +361,15 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
     /** Whether the search is one this conversation started, which `get_listing` need not name. */
     const isOurs = (id: number) => before.includes(id) || run.refs.searchRunIds.includes(id);
+    /** The queries of those that can be named, kept as they are judged: that reads every message. */
+    const queries = new Map<number, string>();
     const knownBy = (results: readonly ToolCallRecord[]) =>
       knownIds([...kept, ...results], earlier, {
-        asked: (id) => isOurs(id) && askedOf(search.get(id), userMessages) !== null,
+        asked: (id) => {
+          const query = isOurs(id) ? askedOf(search.get(id), userMessages) : null;
+          if (query !== null) queries.set(id, query);
+          return query !== null;
+        },
         counted: (id) => isOurs(id) && countsOf(search.get(id)) !== null,
       });
     let sent = false;
@@ -393,7 +399,8 @@ export function createChatRuns(deps: ChatRunsDeps) {
         const text = storable(textOf(written.content));
         const known = knownBy(results);
         if (replyFault(text, known) === null) return null;
-        return sendBackWords({ ...replyFaults(text, known), asked: [...known.asked] });
+        const asked = [...queries].map(([id, query]) => ({ id, query }));
+        return sendBackWords({ ...replyFaults(text, known), text, asked });
       },
       signal: cancel.signal,
       onEvent,

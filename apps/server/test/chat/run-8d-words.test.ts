@@ -2,7 +2,7 @@
 // its own text; and what the last writing reads where it names a search whose name may not be shown.
 import type { ChatSegment, ConversationResponse } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type Broken, sendBackWords } from '../../src/chat/repair.ts';
+import { type Broken, type Nameable, sendBackWords } from '../../src/chat/repair.ts';
 import {
   type KnownIds,
   NUMBER_WORDS,
@@ -40,9 +40,13 @@ const KNOWN: KnownIds = {
   ...{ listing: some, search: some, watch: some, proposal: some, asked: some, counted: some },
 };
 const broken = (more: Partial<Broken>): Broken => ({
-  ...{ faults: ['number'], numberWords: [], asked: [] },
+  ...{ faults: ['number'], numberWords: [], text: '', asked: [] },
   ...more,
 });
+/** Searches of these ids, whose queries hold no number. */
+const plain = (...ids: number[]): Nameable[] => ids.map((id) => ({ id, query: 'burr grinder' }));
+const named = (id: number, query: string) =>
+  `{asked:${id}} for <data name="query">"${query}"</data>`;
 
 describe('every fault of a reply', () => {
   const faultsOf = (text: string, known = KNOWN) => replyFaults(text, known);
@@ -203,12 +207,14 @@ describe('what a refused reply is sent back with', () => {
 
   it('says all of them at once, each thing once', () => {
     const words = sendBackWords(
-      broken({ faults: REPLY_FAULTS, numberWords: ['two', 'seven'], asked: [3, 12] }),
+      broken({ faults: REPLY_FAULTS, numberWords: ['two', 'seven'], asked: plain(3, 12) }),
     );
     for (const told of [
       ...['a digit outside a placeholder', '"two", "seven"', 'currency or percent sign'],
       ...['stands against a placeholder', 'curly brace', 'an id that no tool result'],
-      ...['too many placeholders', '{asked:3}, {asked:12}', 'A count stands only as'],
+      ...['too many placeholders', `${named(3, 'burr grinder')}, ${named(12, 'burr grinder')};`],
+      ...['A count stands only as', 'Do not say how many searches you made'],
+      ...['Say "those" with no number after it'],
       ...['Do not repeat a number from a title: name the listing as {listing:ID}'],
     ]) {
       expect(words.split(told), told).toHaveLength(2);
@@ -229,9 +235,11 @@ describe('what a refused reply is sent back with', () => {
   });
 
   it('says which searches can be named, or that none can, and what to write for another', () => {
-    for (const fault of ['number', 'unknown_id'] as const) {
-      const offered = sendBackWords(broken({ faults: [fault], asked: [1, 4] }));
-      expect(offered).toContain('only as {asked:1}, {asked:4}');
+    for (const fault of ['number', 'number_word', 'unknown_id'] as const) {
+      const offered = sendBackWords(broken({ faults: [fault], asked: plain(1, 4) }));
+      expect(offered).toContain(
+        `only as its placeholder, in a closing too: ${named(1, 'burr grinder')}, ${named(4, 'burr grinder')}; for any other`,
+      );
       expect(offered).toContain('say "my search", or what kind of product it was for');
       // Told of `{asked:ID}` as a way to name one, a model used it where there is none (P2-8d-f1).
       const nothing = sendBackWords(broken({ faults: [fault] }));
@@ -242,18 +250,21 @@ describe('what a refused reply is sent back with', () => {
     }
   });
 
-  it('lists the searches for a digit and an unknown id only, and offers no name where there is none', () => {
+  it('lists the searches for a number and an unknown id only, and offers no name where there is none', () => {
     for (const fault of REPLY_FAULTS) {
-      const listed = sendBackWords(broken({ faults: [fault], asked: [1] })).includes('{asked:1}');
-      expect(listed, fault).toBe(fault === 'number' || fault === 'unknown_id');
+      const listed = sendBackWords(broken({ faults: [fault], asked: plain(1) })).includes(
+        '{asked:1}',
+      );
+      expect(listed, fault).toBe(['number', 'number_word', 'unknown_id'].includes(fault));
     }
-    const brace = (asked: number[]) => sendBackWords(broken({ faults: ['brace'], asked }));
+    const brace = (asked: number[]) =>
+      sendBackWords(broken({ faults: ['brace'], asked: plain(...asked) }));
     expect(brace([1])).toContain('{proposal:ID}, {asked:ID}, {shops:ID}');
     expect(brace([])).toContain('{proposal:ID}, {shops:ID}');
   });
 
   it('names twenty searches at most, the newest', () => {
-    const asked = Array.from({ length: 300 }, (_, i) => i + 1);
+    const asked = plain(...Array.from({ length: 300 }, (_, i) => i + 1));
     const ids = [...sendBackWords(broken({ asked })).matchAll(/\{asked:(\d+)\}/g)].map((m) => m[1]);
     expect(ids).toEqual(Array.from({ length: 20 }, (_, i) => String(281 + i)));
   });
@@ -282,15 +293,17 @@ const detail = () => t.runRows().at(-1)?.detail ?? null;
 describe('a refused reply, sent back', () => {
   it('is told of its second fault too, by name, and of the search it can name', async () => {
     // Live, P2-8d-f1: ten of the twenty replies lost had a second fault that the repair did not name.
+    const text = 'Two shops have the ZX100, with a two year warranty. See {listing:9}.';
     const view = await t.ask(
       ...([id, 'Find me an Acme ZX100.'] as const),
       look('Acme ZX100'),
-      says('Two shops have the ZX100, with a two year warranty. See {listing:9}.'),
+      says(text),
       says('{qualified:1} have {asked:1}.'),
     );
     expect(sentBack(2)).toBe(
       sendBackWords({
-        ...{ faults: ['number', 'number_word', 'unknown_id'], numberWords: ['two'], asked: [1] },
+        ...{ faults: ['number', 'number_word', 'unknown_id'], numberWords: ['two'], text },
+        asked: [{ id: 1, query: 'Acme ZX100' }],
       }),
     );
     expect(wordsOf(view)).toBe('<count> have <asked>.');
@@ -299,7 +312,8 @@ describe('a refused reply, sent back', () => {
   it('is told of no search that it may not name', async () => {
     await t.ask(id, 'a gift?', look('burr grinder'), says('Here.'));
     await t.ask(id, 'and?', look('Hario V60'), says('The V60.'), says('That.'));
-    expect(sentBack(t.requests.length - 1)).toBe(sendBackWords(broken({ asked: [1] })));
+    expect(sentBack(t.requests.length - 1)).toBe(sendBackWords(broken({ asked: plain(1) })));
+    expect(sentBack(t.requests.length - 1)).not.toContain('V60');
   });
 });
 
@@ -558,7 +572,8 @@ describe('the last writing, over many generated ones', () => {
     const { against, ...most } = count;
     expect(against).toBeGreaterThan(100);
     for (const n of Object.values(most)) expect(n).toBeGreaterThan(5_000);
-  });
+    // Two seconds alone; the default five is too near to that on a busy machine.
+  }, 60_000);
 
   it('refuses more names than a reply may hold placeholders, as of a search that can be named', () => {
     const names = (n: number, id: number) => last(`{asked:${id}} `.repeat(n)).fault;

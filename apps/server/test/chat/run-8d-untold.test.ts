@@ -1,7 +1,9 @@
 // P2-8d-f2: no id stands in what a turn is sent without its shop (untold.ts): what no record says is
 // said once, in a list of code's beside the person's new message.
+import { schema } from '@agentic-dasher/db';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CARRIED_MAX_BYTES } from '../../src/chat/carried-fit.ts';
+import { CARRIED_MAX_BYTES, CARRIED_MORE_BYTES } from '../../src/chat/carried-fit.ts';
 import { knownIds } from '../../src/chat/reply.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
 import { storedReads } from '../../src/chat/stored.ts';
@@ -103,14 +105,14 @@ describe('in a conversation', () => {
         condition: 'refurbished',
       },
     ]);
-    // Beside the words of the person and not in them, and within the same sixteen KiB.
+    // Beside the words of the person and not in them, and within the same bytes as the records.
     expect(texts).toEqual([note, 'and now?']);
     expect(t.store.userMessagesOf(1, id)).toContain('and now?');
     const bytes = Buffer.byteLength(JSON.stringify(calls)) + noteBytes(note ?? null);
-    expect(bytes).toBeLessThanOrEqual(CARRIED_MAX_BYTES);
+    expect(bytes).toBeLessThanOrEqual(CARRIED_MAX_BYTES + CARRIED_MORE_BYTES);
   });
 
-  it('its bytes are taken from the sixteen KiB, so the records give way to it', async () => {
+  it('its bytes are taken from what the records have, so they give way to it', async () => {
     await answer('Zed', (listing) =>
       [0, 1, 2, 3, 4, 5, 6, 7].map((shop) => `{listing:${listing(shop)}}`).join(' '),
     );
@@ -118,13 +120,14 @@ describe('in a conversation', () => {
     const { note, calls } = await next();
     expect(listIn(note).map((l) => l.listing_id)).toHaveLength(8);
     const [own, list] = [Buffer.byteLength(JSON.stringify(calls)), noteBytes(note ?? null)];
-    expect(own + list).toBeLessThanOrEqual(CARRIED_MAX_BYTES);
-    expect(own + list).toBeGreaterThan(CARRIED_MAX_BYTES - 1_024);
+    const most = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES;
+    expect(own + list).toBeLessThanOrEqual(most);
+    expect(own + list).toBeGreaterThan(most - 1_024);
     // One turn later the answer that named them is no longer sent, and nothing brings them back.
     expect((await next()).texts).toEqual(['and now?']);
   });
 
-  it('of an offer that a later search for a similar product judged: nothing that search said', async () => {
+  it('of an offer that a later search for a similar product judged: nothing that search said, which stands in its own record alone', async () => {
     const pages = (key: string, title: string) =>
       [...'01234567'].map((s) => [urlOf(`shop-${s}-${key}`), { read: { title } }] as const);
     const four = pages('a', 'Sonex XM4 headphones');
@@ -141,14 +144,18 @@ describe('in a conversation', () => {
       row: { relation: 'other_model' },
     });
     await filled('ABCDEFG');
-    const { note, words } = await next(`{headline:1} or {listing:${other}}.`);
+    const { note, words, calls, results } = await next(`{headline:1} or {listing:${other}}.`);
     expect(words).toBe('<headline> or <listing>.');
     // On screen both are exact, as search 1 judged them.
     const store = (shop: number) => expect.stringContaining(`"shop-${shop}-a.example.ca"`);
-    expect(listIn(note)).toEqual([
-      { listing_id: other, store: store(3) },
-      { search_id: 1, headline: { store: store(0) } },
-    ]);
+    expect(listIn(note)).toEqual([{ search_id: 1, headline: { store: store(0) } }]);
+    // Search 1 is no longer among the messages. The stub of search 2 names the offer a reply named, with
+    // its shop and what that search made of it, below the call that says what it looked for.
+    const at = results.findIndex((m) => JSON.parse(m.content).search_id === 2);
+    expect(JSON.parse(results[at]?.content ?? '{}').other_offers).toContainEqual({
+      ...{ listing_id: other, store: store(3), match: 'other_model' },
+    });
+    expect(calls[2 * at]).toMatchObject({ content: [{ arguments: { query: 'Sonex XM5' } }] });
   });
 
   /**
@@ -187,7 +194,11 @@ describe('in a conversation', () => {
     await filled('AB');
     const { note, results } = await next();
     expect(JSON.stringify(results)).not.toContain('other_model');
-    expect(listIn(note)).toEqual([its]);
+    // The stub of search 1 names it, with its shop and what search 1 made of it: nothing is untold.
+    expect(note).toBeUndefined();
+    expect(JSON.parse(results[0]?.content ?? '{}')).toMatchObject({
+      ...{ search_id: 1, other_offers: expect.arrayContaining([{ ...its, match: 'exact' }]) },
+    });
   });
 
   it('of an offer pinned to a search of which only the id is in view: nothing that search made of it', async () => {
@@ -196,15 +207,27 @@ describe('in a conversation', () => {
     const other = t.listing(urlOf('shop-5-a')).id;
     await t.ask(id, 'and the other?', asks([look(other)]), says(`It is {listing:${other}}.`));
     const { note, calls, results } = await next();
-    // The look says that search 2 found it, and nothing says what search 2 looked for.
+    // Of the look at another offer both searches are said, each with what it looked for.
     const records = results.map((m) => JSON.parse(m.content));
     expect(records.at(-1)).toMatchObject({ listing_id: other, last_search: { search_id: 2 } });
     expect(records.map((r) => r.search_id)).not.toContain(2);
-    expect(JSON.stringify(calls)).not.toContain('XM5');
+    expect(records.at(-1).searches).toMatchObject([
+      { by_search: 2, looked_for: '<data name="query">"Sonex XM5"</data>', match: 'other_model' },
+      { by_search: 1, looked_for: '<data name="query">"Sonex XM4"</data>', match: 'exact' },
+    ]);
+    // That is the one place where the text of search 2 stands: as quoted data, in the look.
+    expect(JSON.stringify(calls).split('XM5')).toHaveLength(2);
+    // The list says no more of search 2 than before: its id and its first offer's shop. And nowhere is
+    // it said what search 2 made of the offer that the reply named: search 1's stub says what that did.
     expect(listIn(note)).toEqual([
       { search_id: 2, headline: { store: expect.stringContaining('"shop-0-b.example.ca"') } },
-      its,
     ]);
+    expect(note).not.toContain('XM5');
+    expect(records[0]).toMatchObject({
+      ...{ search_id: 1, other_offers: expect.arrayContaining([{ ...its, match: 'exact' }]) },
+    });
+    const saysOther = records.filter((r) => JSON.stringify(r).includes('other_model'));
+    expect(saysOther.map((r) => r.listing_id)).toEqual([other]);
   });
 
   it('of an offer pinned to a search of the chat whose record is sent: what that one made of it, with its id', async () => {
@@ -222,8 +245,12 @@ describe('in a conversation', () => {
       { search_id: 1, asked_for: '{asked:1}' },
       { search_id: 2, asked_for: '{asked:2}' },
     ]);
-    expect(listIn(note)).toEqual([{ ...its, by_search: 2, match: 'other_model' }]);
-    expect(note).not.toContain('named from');
+    // Each says it in its own stub, so that the list has nothing left to say.
+    expect(results.map((m) => JSON.parse(m.content)).slice(0, 2)).toMatchObject([
+      { other_offers: expect.arrayContaining([{ ...its, match: 'exact' }]) },
+      { other_offers: expect.arrayContaining([{ ...its, match: 'other_model' }]) },
+    ]);
+    expect(note).toBeUndefined();
     // Once that record is no longer sent, nothing of what the search made of the offer is said.
     await filled('CDEFG');
     const later = await next();
@@ -246,9 +273,15 @@ describe('in a conversation', () => {
     const its = t.listing(urlOf('shop-0-z')).id;
     await t.ask(id, 'look at it', asks([look(its)]), says(`There is {listing:${its}}.`));
     await filled('ABCDEFGH');
-    expect(listIn((await next()).note)).toEqual([
-      expect.objectContaining({ listing_id: its, title_condition: 'refurbished' }),
-    ]);
+    // The look came back as a stub, which says it with the search that read the title.
+    const { note, results } = await next();
+    expect(results.map((m) => JSON.parse(m.content))).toContainEqual(
+      expect.objectContaining({
+        listing_id: its,
+        last_search: { search_id: 1, title_condition: 'refurbished' },
+      }),
+    );
+    expect(listIn(note).map((l) => l.listing_id)).not.toContain(its);
   });
 
   it('no list where the records say of every id at which shop it is', async () => {
@@ -569,4 +602,33 @@ describe('the list', () => {
     ]);
     expect(again.at(-1)?.listing_id).toBeGreaterThan(100);
   });
+});
+
+describe('a stored search result that this version cannot read', () => {
+  let t: Talk;
+  beforeEach(() => {
+    t = new Talk();
+  });
+  afterEach(() => t.dispose());
+
+  it.each([{ kind: 'ranked' }, { kind: 'ranked', result: null }])(
+    'ends no answer that meets the search: %j',
+    async (result) => {
+      t.script('Acme Aurora', { [urlOf('shop')]: { read: { title: 'Acme Aurora' } } });
+      await t.ask(await t.open(), 'Aurora?', asks([search('Acme Aurora')]), says('Found.'));
+      // Named in a conversation where no record says at which shop its first offer is.
+      const other = await t.open();
+      t.answered(other, 'It was {headline:1}.');
+      const run = schema.searchRun;
+      t.db.orm
+        .update(run)
+        .set({ result: result as never })
+        .where(eq(run.id, 1))
+        .run();
+      const view = await t.ask(other, 'and?', says('Ok.'));
+      expect(wordsOf(view)).toBe('Ok.');
+      expect(t.runRows().at(-1)).toMatchObject({ status: 'completed' });
+      expect(t.logs.filter((l) => l.level === 'error')).toEqual([]);
+    },
+  );
 });

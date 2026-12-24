@@ -27,10 +27,13 @@ import {
   type Short,
   STUB,
 } from './carried-fit.ts';
+import { withMore } from './carried-more.ts';
+import { knownIds } from './reply.ts';
 import type { StoredMessage } from './store.ts';
 import { shownWatch } from './tools/common.ts';
 import { noteBytes, type Untold } from './untold.ts';
 import { type Fields, unusual } from './unusual.ts';
+import { fewer } from './verdicts.ts';
 
 /**
  * Whether a watch held this figure then, and never which: a price with no amount is none. Its currency
@@ -48,6 +51,9 @@ const listOf = (value: unknown): Fields[] => (Array.isArray(value) ? value.filte
 const pick = (from: Fields, names: readonly string[]): Fields =>
   Object.fromEntries(names.filter((n) => Object.hasOwn(from, n)).map((n) => [n, from[n]]));
 
+const without = (from: Fields, names: readonly string[]): Fields =>
+  Object.fromEntries(Object.entries(from).filter(([n]) => !names.includes(n)));
+
 /** What of a listing or a watch can change on its page or on screen. */
 const CHANGES = new Set([
   'status',
@@ -64,11 +70,18 @@ const pickThen = (from: Fields, names: readonly string[]): Fields =>
 
 /**
  * A part of what `get_listing` gave, by the names the other tools have for the same: since P2-8d-f2 its
- * own say no more than a read of the page did. A result stored before that has these already.
+ * own say no more than a read of the page did. A result stored before that has these already. The time
+ * of the condition (P2-8d-f5) is not among what goes along, as no other is.
  */
-function plain({ availability_when_read: stock, page_confirmed_gone: gone, ...rest }: Fields) {
+function plain({
+  availability_when_read: stock,
+  page_confirmed_gone: gone,
+  condition_when_read: condition,
+  ...rest
+}: Fields) {
   return {
     ...rest,
+    ...(condition === undefined ? {} : { condition }),
     ...(stock === undefined ? {} : { availability: stock }),
     ...(gone === undefined ? {} : { page_gone: gone }),
   } as Fields;
@@ -94,11 +107,64 @@ const whereTrue = (from: Fields, names: readonly string[]): Fields =>
     names.filter((n) => from[n] === true),
   );
 
-/** What goes along of each read tool's result; `handles`: the placeholders of a search as of now. */
+/** What a search made of a listing, as `get_listing` says it since P2-8d-f5. */
+const VERDICT = [
+  ...['by_search', 'looked_for', 'match', 'match_decided_by', 'set_apart_because'],
+  ...['group', 'section'],
+];
+
+/**
+ * What the newest search made of a listing, as `get_listing` said it in `last_search` before P2-8d-f5:
+ * a look is first cut to fit as that, and all that the searches made of it has a room of its own.
+ */
+function madeByNewest(found: Fields | null, condition: unknown, searches: readonly Fields[]) {
+  const its = searches.find((s) => s.by_search === found?.search_id);
+  if (found === null || its === undefined) return found;
+  const { match, match_decided_by, set_apart_because: apart = null, group, section } = its;
+  return {
+    ...found,
+    ...{ condition, match, match_decided_by, set_apart_because: apart },
+    group: apart ? 'set_apart' : (group ?? (match === 'exact' ? 'exact' : 'substitute')),
+    section: apart ? null : (section ?? 'ranked'),
+  } as Fields;
+}
+
+/**
+ * Further offers of a search for its stub: each listing that a reply named, with its match, and the
+ * next that ranks, exact, at another shop than the first offer's and not at one to be careful with.
+ * With its first offer alone in view a model that was asked for another shop said there was none, or
+ * named the one it had been told to leave out (live, P2-8d-f2).
+ */
+function furtherOffers(rows: readonly Fields[], top: Fields | null, named: ReadonlySet<unknown>) {
+  const others = rows.filter((r) => r.listing_id !== top?.listing_id);
+  const next = others.find(
+    (r) =>
+      !named.has(r.listing_id) &&
+      r.match === 'exact' &&
+      r.section === 'ranked' &&
+      r.trust !== 'caution' &&
+      r.store !== top?.store,
+  );
+  const of = (r: Fields) => ({ ...pick(r, ['listing_id', 'store']), ...unusual(r) });
+  return {
+    named: others
+      .filter((r) => named.has(r.listing_id))
+      .map((r) => ({ ...of(r), ...pick(r, ['match']) })),
+    next: next === undefined ? [] : [of(next)],
+  };
+}
+
+/**
+ * What goes along of each read tool's result. `handles`: the placeholders of a search as of now;
+ * `named`: the listings that the replies in view name.
+ */
 export const SHORT: Readonly<
-  Record<string, (result: Fields, handles: (searchId: number) => object) => Short>
+  Record<
+    string,
+    (result: Fields, handles: (searchId: number) => object, named?: ReadonlySet<unknown>) => Short
+  >
 > = {
-  search_products(result, handles) {
+  search_products(result, handles, byReplies = new Set()) {
     const { headline, search_id: id } = result;
     const groups = ['exact', 'substitute', 'used', 'set_apart'].map((g) => result[g]);
     const lists = groups.filter(isFields);
@@ -138,6 +204,7 @@ export const SHORT: Readonly<
         ...(top && { headline: { ...pick(top, names), ...alone } }),
         ...(asked === '' ? {} : { asked_for: /^\{asked:\d+\}/.exec(asked)?.[0] ?? asked }),
       },
+      offers: furtherOffers(rows, top, byReplies),
     };
   },
   list_watches(result) {
@@ -166,12 +233,19 @@ export const SHORT: Readonly<
       pickThen(plain(w), ['watch_id', 'role', 'availability']),
     );
     const all = rows.length + (Number(result.watches_left_out) || 0);
-    const found = isFields(result.last_search) ? plain(result.last_search) : null;
+    // A result from before P2-8d-f5 has none, and what its newest search made of it in `last_search`.
+    const searches = listOf(result.searches);
+    const read = isFields(result.last_search) ? plain(result.last_search) : null;
+    const found = madeByNewest(read, result.condition, searches);
     const { condition, ...other } = unusual(found ?? {});
     const made = {
       ...(condition === undefined || condition === result.condition ? {} : { condition }),
       ...other,
     };
+    const out = Number(result.searches_left_out) || 0;
+    const odd = searches.some(
+      (s) => Object.keys(unusual(s)).length > 0 || 'group' in s || 'section' in s,
+    );
     return {
       rows,
       with: (kept) => ({
@@ -196,6 +270,31 @@ export const SHORT: Readonly<
         ...(Object.keys(made).length === 0
           ? {}
           : { last_search: { ...pick(found ?? {}, ['search_id']), ...made } }),
+      },
+      // In place of what the newest made of it, which alone would speak for all of them. What it read
+      // of the page stays, as what a title states does in a stub.
+      searches({ last_search: its, ...sent }) {
+        const stub = 'cut_to_fit' in sent;
+        // In a stub only where one is out of the ordinary, and not who decided it.
+        if (searches.length === 0 || (stub && !odd)) return [];
+        const names = stub ? VERDICT.filter((n) => n !== 'match_decided_by') : VERDICT;
+        return fewer(searches).map((some) => {
+          const less = out + searches.length - some.length;
+          return {
+            ...sent,
+            ...(stub
+              ? isFields(its) && {
+                  last_search: without(its, ['match', 'set_apart_because']),
+                }
+              : {
+                  last_search:
+                    read &&
+                    pickThen(read, ['search_id', 'title_condition', 'availability', 'trust']),
+                }),
+            searches: some.map((s) => pick(s, names)),
+            ...(less > 0 ? { searches_left_out: less } : {}),
+          };
+        });
       },
     };
   },
@@ -290,7 +389,8 @@ export function watchesNote(
 /**
  * What goes along before each answer among these messages, by its id: the calls its run made and what
  * they gave, in the order they were made, cut to fit in 16 KiB with what `untold` then says beside the
- * new message. An answer whose run left nothing is absent.
+ * new message, and then given what fits in a room of its own (carried-more.ts). An answer whose run
+ * left nothing is absent.
  */
 export function carriedBy(
   db: Database,
@@ -300,6 +400,8 @@ export function carriedBy(
 ): { readonly calls: Carried; readonly cut: CarriedCut } {
   const answers = answersOf(messages);
   const steps = stepsOf(db, answers);
+  const texts = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
+  const named = knownIds([], texts, { asked: () => false, counted: () => false }).listing;
   const made = answers.map(({ runId }) =>
     steps.flatMap(({ name, payload, index, runId: of }): Made[] => {
       if (of !== runId || name === null || !isFields(payload) || payload.isError !== false)
@@ -307,7 +409,7 @@ export function carriedBy(
       const id = `${runId}_${index}`;
       const call = again(`kept_${id}`, name, payload.arguments);
       const result = parsed(payload.content);
-      const short = result && SHORT[name]?.(result, handles);
+      const short = result && SHORT[name]?.(result, handles, named);
       return call && short ? [{ id, call, short }] : [];
     }),
   );
@@ -324,6 +426,7 @@ export function carriedBy(
       room -= Math.max(over, 128);
       continue;
     }
-    return { calls, cut };
+    const byAnswer = answers.map(({ id }, i) => ({ id, made: made[i] ?? [] }));
+    return withMore(byAnswer, calls, cut, (more) => untold(messages, more));
   }
 }

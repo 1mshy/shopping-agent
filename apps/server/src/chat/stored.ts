@@ -14,12 +14,14 @@ import {
 } from '@agentic-dasher/shared';
 import { and, asc, type Column, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { StoredResult } from '../search/types.ts';
+import type { Verdict } from './verdicts.ts';
 
 export interface StoredListing {
   readonly id: number;
   readonly url: string;
   /** What the store calls it (page text); null until a read names it. */
   readonly title: string | null;
+  /** The first one a read stated, which no later read changes: `lastStated` has the last. */
   readonly condition: Condition;
   readonly currency: ListingCurrency;
   readonly gone: boolean;
@@ -182,6 +184,57 @@ function ownListings(
   return own;
 }
 
+/**
+ * What every search of the profile that holds the listing made of it, newest first. Only the results
+ * that may hold it are parsed: its id is looked for in their text first, which can also find a longer
+ * one that begins with it.
+ */
+function judgedBySearches(db: Database, profileId: number, listingId: number): Verdict[] {
+  const run = schema.searchRun;
+  return db.orm
+    .select({ searchId: run.id, input: run.input, result: run.result })
+    .from(run)
+    .where(
+      and(
+        eq(run.profileId, profileId),
+        sql`instr(${run.result}, ${`"listingId":${listingId}`}) > 0`,
+      ),
+    )
+    .orderBy(desc(run.id))
+    .all()
+    .flatMap(({ searchId, input, result }) => {
+      const row = readableRows(result)?.find((r) => r.listingId === listingId);
+      if (row === undefined) return [];
+      const { relation: match, decidedBy, apart, group, section } = row;
+      return [{ searchId, input, match, decidedBy, apart, group, section }];
+    });
+}
+
+/** A condition, and when the read was made that stated it. */
+export interface StatedCondition {
+  readonly condition: Condition;
+  /** Null where no such read is kept (those from before migration 0016). */
+  readonly readAt: string | null;
+}
+
+/**
+ * The condition a read of the listing stated last, a search's read or a watch's, one that stated none
+ * passed over; where no read's statement is kept the listing's own column, with no time.
+ */
+function lastStated(db: Database, listing: StoredListing): StatedCondition {
+  const o = schema.priceObservation;
+  const row = db.orm
+    .select({ condition: o.statedCondition, readAt: o.observedAt })
+    .from(o)
+    .where(and(eq(o.listingId, listing.id), sql`${o.statedCondition} <> 'unknown'`))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(1)
+    .get();
+  return row?.condition
+    ? { condition: row.condition, readAt: row.readAt }
+    : { condition: listing.condition, readAt: null };
+}
+
 /** One read of a listing, as its row holds it for good. */
 export interface StoredObservation {
   readonly listingId: number;
@@ -256,10 +309,12 @@ export interface StoredReads {
     searchIds: readonly number[],
   ) => ReadonlyMap<number, StoredListing>;
   readonly ownsSearch: (profileId: number, searchId: number) => boolean;
+  readonly judged: (profileId: number, listingId: number) => readonly Verdict[];
   // Of any id: a caller passes only ids from the profile's own rows (its search's result, its run).
   readonly listings: (ids: readonly number[]) => ReadonlyMap<number, StoredListing>;
   readonly observations: (ids: readonly number[]) => ReadonlyMap<number, StoredObservation>;
   readonly searchDeadlineMs: (searchId: number) => number | null;
+  readonly lastStated: (listing: StoredListing) => StatedCondition;
 }
 
 /** The lookups over a database, as the tools are given them. */
@@ -272,6 +327,8 @@ export function storedReads(db: Database): StoredReads {
     listings: (ids) => listingsById(db, ids),
     observations: (ids) => observationsById(db, ids),
     ownsSearch: (profileId, searchId) => ownSearch(db, profileId, searchId),
+    judged: (profileId, listingId) => judgedBySearches(db, profileId, listingId),
     searchDeadlineMs: (searchId) => searchDeadlineMs(db, searchId),
+    lastStated: (listing) => lastStated(db, listing),
   };
 }

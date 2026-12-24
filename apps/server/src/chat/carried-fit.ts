@@ -16,8 +16,10 @@ import type { Fields } from './unusual.ts';
 export const CARRIED_ROWS = 8;
 /** One result, in UTF-8 bytes; rows are left out to fit. */
 export const CARRIED_RESULT_MAX_BYTES = 3 * 1024;
-/** What a transcript carries of calls and results at most. */
+/** What a transcript carries of calls and results at most, less what has a room of its own. */
 export const CARRIED_MAX_BYTES = 16 * 1024;
+/** That room, spent once all the rest is fixed, so that it takes nothing from it (carried-more.ts). */
+export const CARRIED_MORE_BYTES = 4 * 1024;
 /**
  * Of that, what the stubs of the answers before the newest take: at most the first, and never what the
  * newest answer's records need with their first rows, but for the second, which is always theirs.
@@ -29,13 +31,20 @@ const FIRST_ROWS = 3;
 const STEP_BYTES = 128;
 
 /** By the id of an answer, the calls and results that stand before it. */
-export type Carried = ReadonlyMap<number, readonly Message[]>;
+export type Carried = ReadonlyMap<number, readonly Message[]> & {
+  /** The same without what was given of the room of its own: a run whose money is short sends that. */
+  readonly withoutMore?: Carried;
+};
 
 /** A result with its rows still to be cut to fit, and the line that stands for it where it does not. */
 export interface Short {
   readonly rows: readonly Fields[];
   readonly with: (rows: readonly Fields[]) => Fields;
   readonly stub: Fields;
+  /** This record or stub of a look, with what every search made of the listing: the fullest first. */
+  readonly searches?: (sent: Fields) => readonly Fields[];
+  /** Further offers of a search for its stub: those that replies named, and the next in code's order. */
+  readonly offers?: { readonly named: readonly Fields[]; readonly next: readonly Fields[] };
 }
 /** One call of an earlier answer. */
 export interface Made {
@@ -173,6 +182,14 @@ function stubsOf(answers: readonly (readonly Made[])[], room: number): Sent[][] 
 
 /** The ids of the calls that go along with less than their own record would hold, or not at all. */
 export type CarriedCut = Readonly<Record<'shortened' | 'stubs' | 'dropped', readonly string[]>>;
+
+/** These messages, no record of which says that. */
+export const unsayOlder = (messages: readonly Message[]): readonly Message[] =>
+  messages.map((m) => {
+    if (m.role !== 'tool_result' || !m.content.startsWith('{"older_calls"')) return m;
+    const { older_calls: _, ...said } = JSON.parse(m.content);
+    return { ...m, content: JSON.stringify(said) };
+  });
 
 /** These messages, the first record of which says that no call made before it is here. */
 export function sayOlder(messages: readonly Message[]): readonly Message[] {
