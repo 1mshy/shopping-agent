@@ -1,6 +1,6 @@
 // The review queue as it is drawn, and its buttons. That a browser moves the focus, hands over a file
 // and hears the keys is not shown here.
-import type { ReviewPair, SaveReviewAnswer } from '@agentic-dasher/shared';
+import type { ReviewPair, ReviewSheet, SaveReviewAnswer } from '@agentic-dasher/shared';
 import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -51,12 +51,16 @@ function click(drawn: readonly Element[], is: (said: string) => boolean): void {
   (button.props.onClick as () => void)();
 }
 
-async function open(pairs: ReviewPair[] = [pair('p1')], behind: Behind = {}) {
+async function open(
+  pairs: ReviewPair[] = [pair('p1')],
+  behind: Behind = {},
+  over: Partial<ReviewSheet> = {},
+) {
   const queue = new Queue(pairs, behind);
   const fake = fakeDeps();
   const sitting = new SittingController(FILE, fake.deps);
   sitting.open();
-  await fake.server.last().answer(queue.sheet());
+  await fake.server.last().answer(queue.sheet(over));
   const card = () => <Card state={sitting.state()} controller={sitting} />;
   const page = () => <Sitting controller={sitting} onBack={() => {}} />;
   return {
@@ -77,6 +81,15 @@ async function open(pairs: ReviewPair[] = [pair('p1')], behind: Behind = {}) {
       fake.server.last().answer(queue.store(fake.server.last().body as SaveReviewAnswer)),
   };
 }
+/** Each format of a file, and the other one. */
+const BOTH = [
+  [5, 6],
+  [6, 5],
+] as const;
+/** A rule that the page has no words for. */
+const RULED = { text: 'Yes when <b>the owner</b> says so.', known: false };
+/** The whole rule, there to be opened. */
+const ruleFolded = new RegExp(`<details[^>]*><summary>${w.ruleWhole}</summary>`);
 const one = (over: Parameters<typeof listing>[1]) => pair('p1', { listings: [listing('a', over)] });
 
 describe('what a shop wrote', () => {
@@ -187,12 +200,27 @@ describe('a price', () => {
     expect(s.server.last().body).toMatchObject({ question: 'price', value: 'unclear' });
   });
 
-  it('says beside the answers what it is judged by, in either format of the file', async () => {
-    const s = await open([one({ relation: 'exact', prices: [price('a1')] })]);
-    const { six, fivePrice, unsure } = w.judgedBy;
-    for (const words of [w.priceHint, six, fivePrice, unsure]) {
-      expect(s.cardText()).toContain(words);
+  it('says beside the answers what it is judged by, in the format of the file alone', async () => {
+    const pairs = [one({ relation: 'exact', prices: [price('a1', { read: null })] })];
+    for (const [mine, other] of BOTH) {
+      const s = await open(pairs, {}, { formatVersion: mine });
+      expect(s.cardText()).toContain(w.priceRule[mine].join(' '));
+      for (const words of w.priceRule[other]) expect(s.cardText()).not.toContain(words);
+      expect(s.cardText()).not.toMatch(/[Ff]ormat/);
+      expect(s.card()).toMatch(ruleFolded);
     }
+  });
+
+  it('is judged by the rule of the file itself when the page has no words for it', async () => {
+    const s = await open([one({ relation: 'exact', prices: [price('a1')] })], {}, { rule: RULED });
+    expect(s.cardText()).toContain(w.ruleOther);
+    expect(s.card()).toContain('Yes when &lt;b&gt;the owner&lt;/b&gt; says so.');
+    expect(s.card()).not.toMatch(ruleFolded);
+    for (const words of [...w.priceRule[5], ...w.priceRule[6], w.unclearHint]) {
+      expect(s.cardText()).not.toContain(words);
+    }
+    // It stands before the answers it is about.
+    expect(s.cardText().indexOf(w.ruleOther)).toBeLessThan(s.cardText().indexOf('Y Yes'));
   });
 
   it('says when its age is not known', async () => {
@@ -202,14 +230,62 @@ describe('a price', () => {
 });
 
 describe('a first offer', () => {
-  it('says beside the answers what it is judged by, in either format of the file', async () => {
-    const s = await open([pair('p1', { listings: [] })], { headlines: { p1: true } });
+  const shown = async (over: Partial<ReviewSheet>) => {
+    const s = await open([pair('p1', { listings: [] })], { headlines: { p1: true } }, over);
     s.press(w.offerNone);
     await s.stored();
     expect(s.cardText()).toContain(w.headlineAsk);
-    const { six, fiveHeadline, unsure } = w.judgedBy;
-    for (const words of [w.headlineHint, six, fiveHeadline, unsure]) {
-      expect(s.cardText()).toContain(words);
+    return s;
+  };
+
+  it('says beside the answers what it is judged by, in the format of the file alone', async () => {
+    for (const [mine, other] of BOTH) {
+      const s = await shown({ formatVersion: mine });
+      expect(s.cardText()).toContain(w.headlineRule[mine].join(' '));
+      expect(s.cardText()).not.toContain(w.headlineRule[other][0]);
+      expect(s.cardText()).not.toMatch(/[Ff]ormat/);
+    }
+  });
+
+  it('is judged by the rule of the file itself when the page has no words for it', async () => {
+    const s = await shown({ rule: RULED });
+    expect(s.cardText()).toContain(w.ruleOther);
+    expect(s.card()).toContain('Yes when &lt;b&gt;the owner&lt;/b&gt; says so.');
+    for (const words of [...w.headlineRule[5], ...w.headlineRule[6], w.unclearHint]) {
+      expect(s.cardText()).not.toContain(words);
+    }
+  });
+});
+
+describe('the rule of the file', () => {
+  it('can be read whole at every question', async () => {
+    const s = await open([pair('p1')], { prices: { 'p1-a': ['o1'] }, headlines: { p1: true } });
+    const answers = {
+      relation: w.relation.exact.name,
+      price: w.verdict.yes,
+      best: w.offerNone,
+      // “Yes” would contradict the best offer, and the page stays at that.
+      headline: w.verdict.no,
+    };
+    const seen: string[] = [];
+    for (let at = s.sitting.state().at; at !== null && seen.length < 9; at = s.sitting.state().at) {
+      expect(s.card()).toMatch(ruleFolded);
+      expect(s.cardText()).toContain('Open the page.');
+      seen.push(at.question);
+      s.press(answers[at.question]);
+      await s.stored();
+    }
+    expect(seen).toEqual(['relation', 'price', 'relation', 'best', 'headline']);
+  });
+
+  it('stands before the answers of a listing and a best offer too when it is another', async () => {
+    const s = await open([pair('p1', { listings: [listing('a')] })], {}, { rule: RULED });
+    const first = [w.relation.exact.name, w.offerUrl];
+    for (const [i, answer] of first.entries()) {
+      expect(s.cardText()).toContain(w.ruleOther);
+      expect(s.cardText().indexOf(w.ruleOther)).toBeLessThan(s.cardText().indexOf(answer));
+      if (i === 0) s.press(w.relation.exact.name);
+      if (i === 0) await s.stored();
     }
   });
 });
@@ -243,7 +319,8 @@ describe('the best offer', () => {
 describe('a note', () => {
   type Open = Awaited<ReturnType<typeof open>>;
   const the = (s: Open, type: string) => {
-    const [found, ...others] = s.drawn().filter((e) => e.type === type);
+    const note = s.drawn().filter((e) => e.props.className === 'review-note');
+    const [found, ...others] = elements(note).filter((e) => e.type === type);
     if (found === undefined || others.length > 0) throw new Error(`not one ${type}`);
     return found.props;
   };

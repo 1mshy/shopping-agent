@@ -64,6 +64,9 @@ const VERDICT_CHOICES: readonly Choice[] = VERDICTS.map((value) => ({
   hint: value === 'unclear' ? w.unclearHint : null,
 }));
 
+/** Without the words that are of one rule. */
+const BARE_VERDICTS: readonly Choice[] = VERDICT_CHOICES.map((c) => ({ ...c, hint: null }));
+
 function Choices({ state, controller, choices }: Of & { choices: readonly Choice[] }) {
   const { sheet, at } = state;
   const given = sheet !== null && at !== null ? valueAt(sheet, at) : null;
@@ -168,7 +171,12 @@ function Settled({ state, controller }: Of) {
   );
 }
 
-function BestOffer({ state, controller, pair }: Of & { pair: ReviewPair }) {
+function BestOffer({
+  state,
+  controller,
+  pair,
+  rule,
+}: Of & { pair: ReviewPair; rule: ReviewSheet['rule'] }) {
   const { currency } = pair.market;
   const { offerProblem: problem } = state;
   const typed = offerIn(state, pair.id);
@@ -183,7 +191,7 @@ function BestOffer({ state, controller, pair }: Of & { pair: ReviewPair }) {
   return (
     <>
       <Heading>{w.bestAsk}</Heading>
-      <p className="muted">{w.bestHint(currency)}</p>
+      <RuledBy rule={rule} words={[w.bestHint(currency)]} />
       {pair.bestOffer !== null && (
         <p>
           <span className="given">✓ {w.yourAnswer}</span>:{' '}
@@ -250,7 +258,7 @@ function BestOffer({ state, controller, pair }: Of & { pair: ReviewPair }) {
   );
 }
 
-/** The listing a question is about. What a price was `read` from, once the sheet holds it, goes here. */
+/** The listing a question is about. */
 function Listing({ listing }: { listing: ReviewListing }) {
   return (
     <div className="review-listing">
@@ -271,23 +279,35 @@ function PriceAge({ readAt, now }: { readAt: string | null; now: number }) {
   return <p>{w.readAt(formatTime(readAt), w.ago(minutes))}</p>;
 }
 
-/** What an answer about a price means. Which format the file is of is not known here. */
-function JudgedBy({ hint, five }: { hint: string; five: string }) {
+/** What an answer means: our words, or the file's own rule when they were written for another one. */
+function RuledBy({ rule, words }: { rule: ReviewSheet['rule']; words: readonly string[] }) {
+  if (rule.known) {
+    return words.map((said) => (
+      <p key={said} className="muted">
+        {said}
+      </p>
+    ));
+  }
   return (
-    <div className="muted">
-      <p>{hint}</p>
-      <ul>
-        <li>{w.judgedBy.six}</li>
-        <li>{five}</li>
-      </ul>
-      <p>{w.judgedBy.unsure}</p>
+    <div className="msg warn">
+      <p>{w.ruleOther}</p>
+      <p>
+        <Theirs text={rule.text} />
+      </p>
     </div>
   );
 }
 
-function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: Step }) {
+interface Asked extends Of {
+  readonly sheet: ReviewSheet;
+  readonly pair: ReviewPair;
+  readonly at: Step;
+}
+function AskedOf({ state, controller, sheet, pair, at }: Asked) {
   const of = { state, controller };
-  if (at.question === 'best') return <BestOffer {...of} pair={pair} />;
+  const { rule, formatVersion } = sheet;
+  const verdicts = rule.known ? VERDICT_CHOICES : BARE_VERDICTS;
+  if (at.question === 'best') return <BestOffer {...of} pair={pair} rule={rule} />;
   if (at.question === 'headline') {
     if (pair.headline.state !== 'shown') return null;
     const { store, url, price } = pair.headline;
@@ -302,9 +322,9 @@ function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: S
             {w.store}: <Theirs text={store} /> · <PageLink url={url} />
           </p>
         </div>
-        <JudgedBy hint={w.headlineHint} five={w.judgedBy.fiveHeadline} />
+        <RuledBy rule={rule} words={w.headlineRule[formatVersion]} />
         <Settled {...of} />
-        <Choices {...of} choices={VERDICT_CHOICES} />
+        <Choices {...of} choices={verdicts} />
       </>
     );
   }
@@ -316,7 +336,7 @@ function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: S
       <>
         <Heading>{w.relationAsk}</Heading>
         <Listing listing={listing} />
-        <p className="muted">{w.relationHint}</p>
+        <RuledBy rule={rule} words={[w.relationHint]} />
         <Settled {...of} />
         <Choices {...of} choices={RELATION_CHOICES} />
         <p className="muted">{w.relationLoose}</p>
@@ -334,9 +354,9 @@ function AskedOf({ state, controller, pair, at }: Of & { pair: ReviewPair; at: S
         <MoneyText value={offer.price} />
       </p>
       <PriceAge readAt={offer.observedAt} now={controller.now()} />
-      <JudgedBy hint={w.priceHint} five={w.judgedBy.fivePrice} />
+      <RuledBy rule={rule} words={w.priceRule[formatVersion]} />
       <Settled {...of} />
-      <Choices {...of} choices={VERDICT_CHOICES} />
+      <Choices {...of} choices={verdicts} />
       {note}
     </>
   );
@@ -435,7 +455,15 @@ export function Card({ state, controller }: Of) {
         {contradicts(pair) && at.listingId === null && (
           <p className="msg warn">{w.contradiction}</p>
         )}
-        <AskedOf state={state} controller={controller} pair={pair} at={at} />
+        <AskedOf state={state} controller={controller} sheet={sheet} pair={pair} at={at} />
+        {sheet.rule.known && (
+          <details className="review-rule">
+            <summary>{w.ruleWhole}</summary>
+            <p className="muted">
+              <Theirs text={sheet.rule.text} />
+            </p>
+          </details>
+        )}
       </>
     );
   }
