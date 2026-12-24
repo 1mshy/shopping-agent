@@ -51,6 +51,22 @@ async function inChat(query: string, pages: Record<string, object> = PAGES) {
   await t.world.advance(HOUR);
   return search;
 }
+/** A listing's row in a stored search, with this in it. */
+function changed(search: number, listingId: number, its: object) {
+  const result = structuredClone(t.search.get(search)?.result) as unknown as {
+    result: { groups: Record<string, { listingId: number }[]>; apart: { listingId: number }[] };
+  };
+  const { groups, apart } = result.result;
+  for (const row of [...Object.values(groups).flat(), ...apart]) {
+    if (row.listingId === listingId) Object.assign(row, its);
+  }
+  const { searchRun } = schema;
+  t.db.orm
+    .update(searchRun)
+    .set({ result: result as never })
+    .where(eq(searchRun.id, search))
+    .run();
+}
 const idOf = (host: string) => t.listing(urlOf(host)).id;
 const look = (listing: number) => asks([['get_listing', { listing_id: listing }]]);
 const pricedIn = (segments: readonly ChatSegment[]) =>
@@ -128,6 +144,21 @@ describe('a price stands with what every search made of its listing', () => {
     expect(JSON.stringify(pinsNow())).not.toContain('alsoJudged');
   });
 
+  it('a class of its title, which a row from before that was kept does not have', async () => {
+    const first = await inChat('Sonex XM4', { b: { title: 'Sonex XM4 for parts' } });
+    const l = idOf('b');
+    changed(first, l, { titleCondition: undefined });
+    const [before] = await shown(says(`{price:${l}}`));
+    expect(before).toMatchObject({ judged: { searchId: first, titleCondition: null } });
+    const second = await onPage('Sonex XM4 headphones', { b: { title: 'Sonex XM4 for parts' } });
+    expect(await shown(says(`{price:${l}}`))).toMatchObject([
+      {
+        judged: { searchId: first, titleCondition: null },
+        alsoJudged: [{ searchId: second, titleCondition: 'for_parts' }],
+      },
+    ]);
+  });
+
   it('of the same words searched twice the newer speaks, as in a look', async () => {
     await onPage('Sonex XM5');
     const l = idOf('b');
@@ -161,6 +192,38 @@ describe('a price stands with what every search made of its listing', () => {
         alsoJudged: [{ searchId: second, relation: 'other_model', sameRead: false }],
       },
     ]);
+    // With the headline's price alone: the listing's own pin, of no price, holds nothing of it.
+    const offer = pinsNow()?.headlines[0]?.offer?.listingId;
+    await shown(says(`{listing:${offer}}: {headline:${first}}`));
+    expect(pinsNow()).toMatchObject({ headlines: [{ offer: { alsoJudged: [{}] } }] });
+    expect(pinsNow()?.listings[0]).not.toHaveProperty('alsoJudged');
+    // Made anew with a headline too: with the same said again nothing is left of it.
+    await onPage('Sonex XM5', { a: { title: 'Sonex XM5', sticker: 90_000 } });
+    const [last] = await shown(says(`{headline:${first}}`));
+    expect(last).toMatchObject({ judged: { searchId: first, relation: 'exact' } });
+    expect(last).not.toHaveProperty('alsoJudged');
+  });
+
+  it('however many searches have run since', async () => {
+    const run = schema.searchRun;
+    const first = await inChat('Sonex XM4');
+    const l = idOf('b');
+    const second = await onPage('Sonex XM5');
+    const row = t.db.orm.select().from(run).where(eq(run.id, second)).get();
+    if (row === undefined) throw new Error('no search');
+    const { id: _, ...copy } = row;
+    for (let i = 0; i < 300; i++) {
+      t.db.orm
+        .insert(run)
+        .values({ ...copy, input: `Sonex stand ${i}` })
+        .run();
+    }
+    expect(await shown(says(`{price:${l}}`))).toMatchObject([
+      {
+        judged: { searchId: second + 300, relation: 'other_model' },
+        alsoJudged: [{ searchId: first, relation: 'exact' }],
+      },
+    ]);
   });
 
   it('with a watch’s price that was first shown before any search held the listing', async () => {
@@ -181,30 +244,14 @@ describe('a price stands with what every search made of its listing', () => {
   });
 
   it('loses no reply over another search’s row that cannot be kept', async () => {
-    const run = schema.searchRun;
     const first = await inChat('Sonex XM4');
     const l = idOf('b');
     await onPage('Sonex XM5');
     const last = await onPage('Sonex XM6');
-    /** The listing's row in a stored search, with this in it. */
-    const changed = (search: number, its: object) => {
-      const result = structuredClone(t.search.get(search)?.result) as unknown as {
-        result: { groups: Record<string, { listingId: number }[]>; apart: { listingId: number }[] };
-      };
-      const { groups, apart } = result.result;
-      for (const row of [...Object.values(groups).flat(), ...apart]) {
-        if (row.listingId === l) Object.assign(row, its);
-      }
-      t.db.orm
-        .update(run)
-        .set({ result: result as never })
-        .where(eq(run.id, search))
-        .run();
-    };
     // Of a later version, a reason this one does not know: that search says nothing here.
-    changed(first + 1, { apart: 'of_a_later_version' });
+    changed(first + 1, l, { apart: 'of_a_later_version' });
     // A read that is gone, or is another listing's: what the search said stays, of no known read.
-    changed(first, { observationId: 999_999 });
+    changed(first, l, { observationId: 999_999 });
     const [pin] = await shown(says(`{price:${l}}`));
     expect(pin).toMatchObject({
       judged: { searchId: last },
