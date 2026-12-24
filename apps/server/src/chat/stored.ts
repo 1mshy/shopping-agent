@@ -14,6 +14,7 @@ import {
 } from '@agentic-dasher/shared';
 import { and, asc, type Column, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { StoredResult } from '../search/types.ts';
+import { type Searched, searchedBy } from './searched.ts';
 import type { Made, Verdict } from './verdicts.ts';
 
 export interface StoredListing {
@@ -114,10 +115,19 @@ export function readableRows(stored: unknown): ResultRow[] | null {
   return rowsOf(stored.result as unknown as Parameters<typeof rowsOf>[0]);
 }
 
+/** One for each database: what is kept of its searches is kept once, whoever asks. */
+const searched = new WeakMap<Database, Searched>();
+function searchedOf(db: Database): Searched {
+  const its = searched.get(db) ?? searchedBy(db, readableRows);
+  searched.set(db, its);
+  return its;
+}
+
 /**
  * For each listing, the newest search of the profile whose stored result holds it, with its row
- * there. The searches are read newest first, once for all the listings, until each is found: one
- * that no search holds has every search of the profile read, or every one of `searchIds` when given.
+ * there. The newest page of searches is read, once for all the listings; of one that none there
+ * holds, what is kept of the searches says which does (searched.ts), and that one is read. When
+ * `searchIds` is given those are read, and no other.
  */
 function foundBySearches(
   db: Database,
@@ -145,6 +155,12 @@ function foundBySearches(
       }
     }
     if (page.length < SEARCHES_PER_PAGE) break;
+    if (searchIds === undefined && left.size > 0) {
+      const older = searchedOf(db).judged(profileId, [...left]);
+      const newest = [...older.values()].flatMap(([first]) => (first ? [first.searchId] : []));
+      for (const [id, its] of foundBySearches(db, profileId, [...left], newest)) found.set(id, its);
+      break;
+    }
     before = page.at(-1)?.id;
   }
   return found;
@@ -187,51 +203,6 @@ function ownListings(
 /** What a search made of a listing, and the read of it that its row holds. */
 export interface Judgement extends Verdict, Made {
   readonly observationId: number | null;
-}
-
-/**
- * What every search of the profile that holds one of these listings made of it, by listing and newest
- * first. The searches are read once for all of them, and only the results that may hold one are parsed:
- * its id is looked for in their text first, which can also find a longer one that begins with it.
- */
-function judgedBySearches(
-  db: Database,
-  profileId: number,
-  ids: readonly number[],
-): ReadonlyMap<number, readonly Judgement[]> {
-  const run = schema.searchRun;
-  const all = new Map<number, Judgement[]>(ids.map((id) => [id, []]));
-  const holds = sql`exists (
-    select 1 from json_each(${JSON.stringify(ids.map((id) => `"listingId":${id}`))}) as j
-    where instr(${run.result}, j.value) > 0
-  )`;
-  let before: number | undefined;
-  while (ids.length > 0) {
-    const older = before === undefined ? undefined : lt(run.id, before);
-    const page = db.orm
-      .select({ searchId: run.id, input: run.input, status: run.status, result: run.result })
-      .from(run)
-      .where(and(eq(run.profileId, profileId), older, holds))
-      .orderBy(desc(run.id))
-      .limit(SEARCHES_PER_PAGE)
-      .all();
-    for (const { searchId, input, status, result } of page) {
-      const partial = status === 'cancelled';
-      for (const row of readableRows(result) ?? []) {
-        const its = all.get(row.listingId);
-        // A result holds a listing once; were it there twice, its first row speaks.
-        if (its === undefined || its.at(-1)?.searchId === searchId) continue;
-        const { relation: match, decidedBy, apart, group, section, observationId } = row;
-        its.push({
-          ...{ searchId, input, partial, match, decidedBy, apart, group, section },
-          ...{ titleCondition: row.titleCondition ?? null, observationId },
-        });
-      }
-    }
-    if (page.length < SEARCHES_PER_PAGE) break;
-    before = page.at(-1)?.searchId;
-  }
-  return all;
 }
 
 /** A condition, and the read that stated it. */
@@ -355,6 +326,7 @@ export interface StoredReads {
     searchIds: readonly number[],
   ) => ReadonlyMap<number, StoredListing>;
   readonly ownsSearch: (profileId: number, searchId: number) => boolean;
+  /** What every search of the profile that holds one of these made of it, newest first. */
   readonly judged: (
     profileId: number,
     ids: readonly number[],
@@ -376,7 +348,7 @@ export function storedReads(db: Database): StoredReads {
     listings: (ids) => listingsById(db, ids),
     observations: (ids) => observationsById(db, ids),
     ownsSearch: (profileId, searchId) => ownSearch(db, profileId, searchId),
-    judged: (profileId, ids) => judgedBySearches(db, profileId, ids),
+    judged: (profileId, ids) => searchedOf(db).judged(profileId, ids),
     searchDeadlineMs: (searchId) => searchDeadlineMs(db, searchId),
     lastStated: (ids) => lastStated(db, ids),
   };

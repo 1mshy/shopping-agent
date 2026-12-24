@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · The chat reads a stored search's text once, not at every question (P2-8d-f9)
+
+- Since P2-8d-f5 and P2-8d-f3 a chat turn went through the text of every stored search of the profile four times and more: for the list beside the message, at each `get_listing` and for the prices of the reply. The server does nothing else meanwhile. One turn with two looks and five prices took 0.34 to 0.62 s over 2,000 stored searches and 3.3 to 6.0 s over 20,000 (one laptop, searches of 15.6 KB; the range is over which searches hold the listings).
+- What an ended search said of its listings is now kept in the process (`apps/server/src/chat/searched.ts`), and every question asks the database first which searches there are and whether each stands as it did. The same turn takes 19 to 57 ms over 2,000 and 0.11 to 0.30 s over 20,000. 20,000 searches take 19 MB; the bound is 32 MiB, past which searches are read each time.
+- Old against new, byte for byte, over 12,000 generated cases with three profiles, open, cancelled and unreadable searches, deletions and a second connection's writes: no difference. The first form of that generator never changed an ended search and so did not see four of seven breaks; it was mended and sees all eight now. Of 25 single breaks the tests catch 24; the other takes out the second of two checks of the profile, where the first is enough.
+- Known costs, in S§5.7: the first question after a start still reads every text once (0.09 s over 2,000, 0.9 s over 20,000); an ended row written over by hand on a running server with the same status and lengths would not be noticed. A stored index would mend both and needs a migration; not built.
+- Also a test that a name typed only in the 21st message or later may be shown (left over from PR 156).
+
 ### 2026-12-24 · A search's number beside a chat price leads to that search (P2-8d-f10, PR 159, `da49ab3`)
 
 - Reviewed independently with a browser on the head that merged: the box with four other searches is as tall as before, another profile's search and a number that is not there both show "No such search." and nothing else, and the link is built from the number the server sent. The four checks exit 0 on the merged code (12,330 tests). Left: a conversation built to disagree has many links to tab through (71 where there was 1), "Back" does not return to the same place in a long conversation (so before too), and a long pasted link as a page's heading scrolls sideways on a phone (so before too).

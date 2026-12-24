@@ -320,6 +320,15 @@ describe('what a search looked for, as a reply may show it', () => {
       ]);
     });
 
+    it('are all read: a name typed only in the 21st, or in the last of 120, is shown', () => {
+      const talk = (length: number) =>
+        Object.freeze(Array.from({ length }, (_, i) => (i + 1 === length ? 'the ZX100' : 'hm')));
+      for (const length of [21, 120]) {
+        expect(askedOf({ input: 'Acme ZX100' }, talk(length))).toBe('Acme ZX100');
+        expect(askedOf({ input: 'Acme ZX200' }, talk(length))).toBeNull();
+      }
+    });
+
     it('are read again where they could have changed', () => {
       const typed = ['an Acme ZX100'];
       expect(askedOf({ input: 'ZX300' }, typed)).toBeNull();
