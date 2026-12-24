@@ -164,29 +164,6 @@ export function pinsOf(
     profileId,
     named.listings.filter((id) => !rowOf(id) && !carriedOf(id)),
   );
-  /**
-   * With what other searches say of it now. The store takes no pin that is not whole and true, and no
-   * reply is to be lost for one of these: a row this version cannot read says nothing, and a read that
-   * is not the listing's is not known.
-   */
-  function withOthers(pin: ListingPin): ListingPin {
-    const { listingId, judged } = pin;
-    const all = stored.judged(profileId, listingId).flatMap((v) => {
-      const { searchId, observationId, match: relation, apart, titleCondition } = v;
-      const made = { searchId, observationId, relation, apart, titleCondition };
-      const { data } = Judged.safeParse(made);
-      return data === undefined ? [] : [{ ...v, made: data }];
-    });
-    const others = otherwise(all, judged && { ...judged, match: judged.relation });
-    if (others.length === 0) return pin;
-    const reads = stored.observations(others.flatMap(({ made }) => made.observationId ?? []));
-    const alsoJudged = others.map(({ made }) =>
-      reads.get(made.observationId ?? 0)?.listingId === listingId
-        ? made
-        : { ...made, observationId: null },
-    );
-    return { ...pin, alsoJudged };
-  }
   const priced = new Set(
     parts.flatMap((part) => ('ref' in part && part.ref === 'price' ? [part.id] : [])),
   );
@@ -213,6 +190,33 @@ export function pinsOf(
     if (pin !== undefined) return pin.offer ? { ...pin, offer: itsOwn(pin.offer) } : pin;
     return stored.ownsSearch(profileId, id) ? headlinePin(id, search.get(id)?.result ?? null) : [];
   });
+  // Read once for all: each reading goes through every search of the profile.
+  const byListing = stored.judged(profileId, [
+    ...new Set([...priced, ...headlines.flatMap((h) => h.offer?.listingId ?? [])]),
+  ]);
+  /**
+   * With what other searches say of it now. The store takes no pin that is not whole and true, and no
+   * reply is to be lost for one of these: a row this version cannot read says nothing, and a read that
+   * is not the listing's is not known.
+   */
+  function withOthers(pin: ListingPin): ListingPin {
+    const { listingId, judged } = pin;
+    const all = (byListing.get(listingId) ?? []).flatMap((v) => {
+      const { searchId, observationId, match: relation, apart, titleCondition } = v;
+      const made = { searchId, observationId, relation, apart, titleCondition };
+      const { data } = Judged.safeParse(made);
+      return data === undefined ? [] : [{ ...v, made: data }];
+    });
+    const others = otherwise(all, judged && { ...judged, match: judged.relation });
+    if (others.length === 0) return pin;
+    const reads = stored.observations(others.flatMap(({ made }) => made.observationId ?? []));
+    const alsoJudged = others.map(({ made }) =>
+      reads.get(made.observationId ?? 0)?.listingId === listingId
+        ? made
+        : { ...made, observationId: null },
+    );
+    return { ...pin, alsoJudged };
+  }
   return {
     listings: listings.map((pin) => (priced.has(pin.listingId) ? withOthers(pin) : pin)),
     headlines: headlines.map((h) => (h.offer === null ? h : { ...h, offer: withOthers(h.offer) })),

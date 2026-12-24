@@ -190,31 +190,46 @@ export interface Judgement extends Verdict, Made {
 }
 
 /**
- * What every search of the profile that holds the listing made of it, newest first. Only the results
- * that may hold it are parsed: its id is looked for in their text first, which can also find a longer
- * one that begins with it.
+ * What every search of the profile that holds one of these listings made of it, by listing and newest
+ * first. The searches are read once for all of them, and only the results that may hold one are parsed:
+ * its id is looked for in their text first, which can also find a longer one that begins with it.
  */
-function judgedBySearches(db: Database, profileId: number, listingId: number): Judgement[] {
+function judgedBySearches(
+  db: Database,
+  profileId: number,
+  ids: readonly number[],
+): ReadonlyMap<number, readonly Judgement[]> {
   const run = schema.searchRun;
-  return db.orm
-    .select({ searchId: run.id, input: run.input, result: run.result })
-    .from(run)
-    .where(
-      and(
-        eq(run.profileId, profileId),
-        sql`instr(${run.result}, ${`"listingId":${listingId}`}) > 0`,
-      ),
-    )
-    .orderBy(desc(run.id))
-    .all()
-    .flatMap(({ searchId, input, result }) => {
-      const row = readableRows(result)?.find((r) => r.listingId === listingId);
-      if (row === undefined) return [];
-      const { relation: match, decidedBy, apart, group, section, observationId } = row;
-      const titleCondition = row.titleCondition ?? null;
-      const made = { match, decidedBy, apart, titleCondition, group, section };
-      return [{ searchId, input, ...made, observationId }];
-    });
+  const all = new Map<number, Judgement[]>(ids.map((id) => [id, []]));
+  const holds = sql`exists (
+    select 1 from json_each(${JSON.stringify(ids.map((id) => `"listingId":${id}`))}) as j
+    where instr(${run.result}, j.value) > 0
+  )`;
+  let before: number | undefined;
+  while (ids.length > 0) {
+    const older = before === undefined ? undefined : lt(run.id, before);
+    const page = db.orm
+      .select({ searchId: run.id, input: run.input, result: run.result })
+      .from(run)
+      .where(and(eq(run.profileId, profileId), older, holds))
+      .orderBy(desc(run.id))
+      .limit(SEARCHES_PER_PAGE)
+      .all();
+    for (const { searchId, input, result } of page) {
+      for (const row of readableRows(result) ?? []) {
+        const its = all.get(row.listingId);
+        // A result holds a listing once; were it there twice, its first row speaks.
+        if (its === undefined || its.at(-1)?.searchId === searchId) continue;
+        const { relation: match, decidedBy, apart, group, section, observationId } = row;
+        const titleCondition = row.titleCondition ?? null;
+        const made = { match, decidedBy, apart, titleCondition, group, section };
+        its.push({ searchId, input, ...made, observationId });
+      }
+    }
+    if (page.length < SEARCHES_PER_PAGE) break;
+    before = page.at(-1)?.searchId;
+  }
+  return all;
 }
 
 /** A condition, and when the read was made that stated it. */
@@ -316,7 +331,10 @@ export interface StoredReads {
     searchIds: readonly number[],
   ) => ReadonlyMap<number, StoredListing>;
   readonly ownsSearch: (profileId: number, searchId: number) => boolean;
-  readonly judged: (profileId: number, listingId: number) => readonly Judgement[];
+  readonly judged: (
+    profileId: number,
+    ids: readonly number[],
+  ) => ReadonlyMap<number, readonly Judgement[]>;
   // Of any id: a caller passes only ids from the profile's own rows (its search's result, its run).
   readonly listings: (ids: readonly number[]) => ReadonlyMap<number, StoredListing>;
   readonly observations: (ids: readonly number[]) => ReadonlyMap<number, StoredObservation>;
@@ -334,7 +352,7 @@ export function storedReads(db: Database): StoredReads {
     listings: (ids) => listingsById(db, ids),
     observations: (ids) => observationsById(db, ids),
     ownsSearch: (profileId, searchId) => ownSearch(db, profileId, searchId),
-    judged: (profileId, listingId) => judgedBySearches(db, profileId, listingId),
+    judged: (profileId, ids) => judgedBySearches(db, profileId, ids),
     searchDeadlineMs: (searchId) => searchDeadlineMs(db, searchId),
     lastStated: (listing) => lastStated(db, listing),
   };

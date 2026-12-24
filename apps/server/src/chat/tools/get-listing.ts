@@ -65,7 +65,8 @@ export function getListing(deps: ToolDeps) {
         watched: followed.map(({ l }) => ({ listingId: id, price: l.price })),
       });
       const { condition, readAt } = services.stored.lastStated(listing);
-      const { kept, leftOut } = newestOfEach(services.stored.judged(scope.profileId, id));
+      const judged = services.stored.judged(scope.profileId, [id]).get(id) ?? [];
+      const { kept, leftOut } = newestOfEach(judged);
       return {
         no_page_was_read: NO_PAGE_WAS_READ,
         listing_id: id,
