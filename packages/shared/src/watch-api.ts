@@ -133,6 +133,8 @@ export interface WatchView {
   readonly targetCurrencyMismatch: boolean;
   readonly cooldownSeconds: number;
   readonly status: WatchStatus;
+  /** Whether an alert can come of the watch as things were last read, and if not, why. */
+  readonly alerts: WatchAlerts;
   readonly createdAt: Timestamp;
   readonly pausedAt: Timestamp | null;
   readonly archivedAt: Timestamp | null;
