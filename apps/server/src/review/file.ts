@@ -25,7 +25,10 @@ import {
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
 
-/** evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read` and `inPriceSample`, unread here. */
+/**
+ * evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read`, `inPriceSample` and the queue's counts.
+ * Here only `versionProblem` looks at them, and only at whether they are there.
+ */
 export const REVIEW_FILE_VERSIONS: readonly unknown[] = [5, 6];
 /** The full search set has 174 pairs; a run of it shows a few thousand listings. */
 const MAX_PAIRS = 1_000;
@@ -241,6 +244,58 @@ export function readReviewFile(raw: unknown): FileResult {
     ok: true,
     file: { raw, shape, id: shape.fingerprint.slice(0, 16), labels, questions },
   };
+}
+
+type Fields = Readonly<Record<string, unknown>>;
+/** What version 6 has and version 5 does not, as the JSON holds it. */
+interface VersionParts {
+  readonly review: Fields;
+  readonly products: readonly {
+    readonly headline: Fields | null;
+    readonly listings: readonly { readonly offers: readonly Fields[] }[];
+  }[];
+}
+/** The queue's own counts. Version 6 may leave them out. */
+const COUNTS = ['relationsChanged', 'bestOffersChanged', 'relationsAfterExport'];
+const isRead = (value: unknown) =>
+  typeof value === 'object' && value !== null && typeof (value as Fields).kept === 'boolean';
+
+/**
+ * Why a file is not of the version it names, null when it is. The eval refuses the labels of such a
+ * file, which would be told after the hours of labelling. Asked of an import alone: one that is
+ * stored already may hold answers, and is still opened and exported.
+ */
+export function versionProblem({ raw, shape }: ReviewFile): string | null {
+  const { formatVersion } = shape;
+  const { review, products } = raw as VersionParts;
+  const say = (what: string) =>
+    `This file says that it is of format version ${formatVersion}, but ${what}. The eval would refuse its labels, so it is not taken.`;
+  /** Of one place: a field that version 5 lacks, or that version 6 needs. */
+  const wrong = (where: string, of: Fields, name: string, valid: boolean) => {
+    if (formatVersion !== 5) {
+      return valid ? null : say(`${where} is without a valid ${name}, which version 6 has there`);
+    }
+    return Object.hasOwn(of, name) ? say(`${where} has ${name}, which came with version 6`) : null;
+  };
+  for (const name of COUNTS) {
+    const problem = wrong('its review', review, name, true);
+    if (problem !== null) return problem;
+  }
+  for (const [i, { headline, listings }] of products.entries()) {
+    const pair = shape.products[i] as FilePair;
+    if (headline !== null) {
+      const problem = wrong(`the headline of ${pair.id}`, headline, 'read', isRead(headline.read));
+      if (problem !== null) return problem;
+    }
+    for (const offer of listings.flatMap((l) => l.offers)) {
+      const where = `the price ${offer.id}`;
+      const problem =
+        wrong(where, offer, 'inPriceSample', typeof offer.inPriceSample === 'boolean') ??
+        wrong(where, offer, 'read', isRead(offer.read));
+      if (problem !== null) return problem;
+    }
+  }
+  return null;
 }
 
 /** A best offer of the file as an answer; undefined when its address is none that an answer takes. */

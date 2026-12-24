@@ -161,6 +161,50 @@ describe('importing a review file', () => {
     expect(code(store.open().remove(id))).toBe('conflict');
   });
 
+  it('refuses a file of one version with the fields of the other, and says which', () => {
+    const v6 = () => asVersion6(reviewFile(), () => true);
+    const [late, early] = [
+      { ...v6(), formatVersion: 5 },
+      { ...reviewFile(), formatVersion: 6 },
+    ];
+    const said = [late, early].map((file) => {
+      const result = store.open().import('l1', file);
+      return [code(result), result.ok ? '' : result.message];
+    });
+    expect(said).toEqual([
+      [
+        'invalid',
+        'This file says that it is of format version 5, but its review has relationsChanged, which came with version 6. The eval would refuse its labels, so it is not taken.',
+      ],
+      [
+        'invalid',
+        'This file says that it is of format version 6, but the headline of p1 is without a valid read, which version 6 has there. The eval would refuse its labels, so it is not taken.',
+      ],
+    ]);
+    // A mark or a read that is no such thing is as good as none.
+    for (const bad of [{ inPriceSample: 'yes' }, { read: null }, { read: 'a page' }]) {
+      const file = v6();
+      Object.assign(file.products[1]?.listings[1]?.offers[0] ?? {}, bad);
+      expect([bad, code(store.open().import('l1', file))]).toEqual([bad, 'invalid']);
+    }
+    expect(store.open().list()).toEqual({ entries: [], damaged: [] });
+  });
+
+  it('still opens such a file when it was taken before that was asked, with its answers', () => {
+    const file = { ...reviewFile(), formatVersion: 6 };
+    const id = idOf(file);
+    const at = new Date(T0).toISOString();
+    mkdirSync(store.dirOf(id), { recursive: true });
+    const line = { seq: 1, at, question: 'relation', id: 'p1-l1', value: 'exact' };
+    writeFileSync(
+      join(store.dirOf(id), 'file.json'),
+      JSON.stringify({ reviewerId: 'l1', importedAt: at, file }),
+    );
+    writeFileSync(store.log(id), `${JSON.stringify(line)}\n`);
+    expect(store.open().list()).toMatchObject({ entries: [{ id }], damaged: [] });
+    expect(exported(id).products[0]?.listings[0]?.label.relation).toBe('exact');
+  });
+
   it('knows a sample again whatever its prices were read from', () => {
     const file = () => asVersion6(reviewFile(), () => true);
     const id = imported(file());

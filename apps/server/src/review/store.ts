@@ -51,6 +51,7 @@ import {
   shownQuestion,
   unblank,
   unlabelled,
+  versionProblem,
   withAnswers,
 } from './file.ts';
 
@@ -196,6 +197,8 @@ export class ReviewStore {
     const read = readReviewFile(raw);
     if (!read.ok) return refuse('invalid', read.message);
     const { file } = read;
+    const mixed = versionProblem(file);
+    if (mixed !== null) return refuse('invalid', mixed);
     const before = file.shape.review.reviewerId;
     if (before !== null && before !== reviewerId) {
       return refuse('conflict', `This file was labelled by ${before}: a file has one reviewer.`);
