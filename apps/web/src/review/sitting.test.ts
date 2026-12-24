@@ -89,7 +89,7 @@ describe('an answer', () => {
     expect([s.at(), s.state().saving, s.state().said?.text]).toEqual(['price o1', false, w.saved]);
     await give(s, 'yes');
     expect(s.at()).toBe('relation p1-b');
-    expect(s.state().sheet?.progress.prices).toEqual({ answered: 1, shown: 1 });
+    expect(s.state().sheet?.progress.prices).toEqual({ answered: 1, left: 0, shown: 1 });
   });
 
   it('does the same, at the same moment, for a listing with no price question', async () => {

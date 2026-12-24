@@ -19,6 +19,7 @@ import {
   type ReviewListing,
   ReviewNote,
   type ReviewPair,
+  type ReviewPriceAnswer,
   type ReviewProgress,
   type ReviewSheet,
   ReviewUnitId,
@@ -182,6 +183,49 @@ export function answerProblem(pair: FilePair, answer: ReviewAnswer): string | nu
   return amount > 0 ? null : 'The price of an offer is more than zero.';
 }
 
+/**
+ * Why an answer cannot be stored beside those there are; null when it can. A price or a headline is
+ * left blank only by a rule that says so, and has a note for as long as it is.
+ */
+export function leftProblem(
+  file: ReviewFile,
+  answers: Answers,
+  answer: ReviewAnswer,
+): string | null {
+  const { question, id, value } = answer;
+  const pair = file.questions.get(answerKey(question, id));
+  if (pair === undefined) return null;
+  const listing = pair.listings.find((l) => l.id === id || l.offers.some((o) => o.id === id));
+  const isLeft = (of: 'price' | 'headline', unit: string) =>
+    verdictOf(answers, of, unit) === 'left';
+  if (question === 'listing_note' && value === null) {
+    return listing?.offers.some((o) => isLeft('price', o.id))
+      ? 'A price here is left blank, and the rule asks for a note. Answer it or take it back first.'
+      : null;
+  }
+  if (question === 'pair_note' && value === null) {
+    return isLeft('headline', id)
+      ? 'This first offer is left blank, and the rule asks for a note. Answer it or take it back first.'
+      : null;
+  }
+  if ((question !== 'price' && question !== 'headline') || value !== 'left') return null;
+  if (file.shape.formatVersion === 5) {
+    return 'The rule of this file leaves nothing blank. “Unclear” is the answer for what cannot be told.';
+  }
+  if (question === 'headline') {
+    return noteOf(answers, 'pair_note', pair.id) === null
+      ? 'The rule asks for a note where a first offer is left blank. Write one on this product first.'
+      : null;
+  }
+  return listing !== undefined && noteOf(answers, 'listing_note', listing.id) === null
+    ? 'The rule asks for a note where a price is left blank. Write one on this listing first.'
+    : null;
+}
+
+/** The answers that the labels of a file can say. */
+export const withoutLeft = (answers: Answers): Answers =>
+  new Map([...answers].filter(([, value]) => value !== 'left'));
+
 const failed = (message: string) => ({ ok: false, message }) as const;
 
 /** The first issue. Its path can hold a name out of the file, of any length. */
@@ -329,7 +373,7 @@ function bestOf(best: FilePair['label']['bestOffer']): ReviewBestOffer | null | 
 const relationOf = (a: Answers, id: string) =>
   (a.get(answerKey('relation', id)) ?? null) as MatchRelation | null;
 const verdictOf = (a: Answers, question: 'price' | 'headline', id: string) =>
-  (a.get(answerKey(question, id)) ?? null) as ReviewVerdict | null;
+  (a.get(answerKey(question, id)) ?? null) as ReviewPriceAnswer | null;
 const bestOfferOf = (a: Answers, id: string) =>
   (a.get(answerKey('best', id)) ?? null) as ReviewBestOffer | null;
 const noteOf = (a: Answers, question: 'listing_note' | 'pair_note', id: string) =>
@@ -432,11 +476,15 @@ export function progressOf(
   const answered = (question: Question, units: readonly { readonly id: string }[]) =>
     units.filter((u) => answers.has(answerKey(question, u.id))).length;
   const [relations, bestOffers] = [answered('relation', listings), answered('best', pairs)];
+  const verdicts = (question: 'price' | 'headline', units: readonly { readonly id: string }[]) => {
+    const left = units.filter((u) => verdictOf(answers, question, u.id) === 'left').length;
+    return { answered: answered(question, units) - left, left, shown: units.length };
+  };
   return {
     relations: { answered: relations, total: listings.length, changed: changed.relations },
     bestOffers: { answered: bestOffers, total: pairs.length, changed: changed.bestOffers },
-    prices: { answered: answered('price', prices), shown: prices.length },
-    headlines: { answered: answered('headline', headlines), shown: headlines.length },
+    prices: verdicts('price', prices),
+    headlines: verdicts('headline', headlines),
   };
 }
 
@@ -454,13 +502,14 @@ interface RawFile {
 
 /**
  * The imported JSON with its labels set to `answers`, those held back included, and nothing else
- * changed. A file without a label keeps its `review` as imported.
+ * changed. A file without a label keeps its `review` as imported. What is left blank is a blank label.
  */
 export function withAnswers(
   { raw, shape }: ReviewFile,
-  answers: Answers,
+  given: Answers,
   review: { readonly reviewerId: string; readonly reviewedAt: string | null },
 ): unknown {
+  const answers = withoutLeft(given);
   const out = JSON.parse(JSON.stringify(raw)) as RawFile;
   if (answers.size > 0) Object.assign(out.review, review);
   shape.products.forEach((pair, i) => {

@@ -260,8 +260,8 @@ describe('importing a review file', () => {
       progress: {
         relations: { answered: 0, total: 2, changed: 0 },
         bestOffers: { answered: 0, total: 1, changed: 0 },
-        prices: { answered: 0, shown: 0 },
-        headlines: { answered: 0, shown: 0 },
+        prices: { answered: 0, left: 0, shown: 0 },
+        headlines: { answered: 0, left: 0, shown: 0 },
       },
     });
   });

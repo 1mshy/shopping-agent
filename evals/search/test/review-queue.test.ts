@@ -571,8 +571,8 @@ describe('the review queue', () => {
       if (p()?.headline.state === 'shown') answer(`headline ${pair}`, 'yes');
     }
     const { progress } = value(open().sheet(id));
-    for (const { answered, ...of } of Object.values(progress)) {
-      expect(answered).toBe(Object.values(of)[0]);
+    for (const of of Object.values(progress)) {
+      expect(of.answered).toBe('total' in of ? of.total : of.shown);
     }
     const figures = rescoreReview(readBack(id), sample);
     expect(figures.map((f) => [f.name, f.why])).toEqual(GATES.map((name) => [name, undefined]));
