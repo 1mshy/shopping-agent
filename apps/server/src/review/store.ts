@@ -48,6 +48,7 @@ import {
   progressOf,
   type ReviewFile,
   readReviewFile,
+  ruleOf,
   shownQuestion,
   unblank,
   unlabelled,
@@ -272,7 +273,7 @@ export class ReviewStore {
     if (!held.ok) return held;
     const { file, answers } = held.value;
     const pairs = file.shape.products.map((pair) => pairView(file, answers, pair));
-    return ok({ ...entryOf(held.value), pairs });
+    return ok({ ...entryOf(held.value), rule: ruleOf(file), pairs });
   }
 
   /**
@@ -510,10 +511,11 @@ const isFinished = ({ relations, bestOffers, prices, headlines }: ReviewProgress
 
 function entryOf(held: Held): ReviewEntry {
   const { file, reviewerId, importedAt, reviewedAt, unfinishedExportAt, answers, changed } = held;
-  const { id, run } = file.shape;
+  const { id, run, formatVersion } = file.shape;
   const { split, startedAt, finishedAt } = run;
   return {
     id: file.id,
+    formatVersion,
     run: { id, split, startedAt, finishedAt },
     reviewerId,
     importedAt,

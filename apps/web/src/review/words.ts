@@ -1,12 +1,27 @@
 // Every word of the review queue (S§5.16), loaded with its route and not with the app. What an answer
 // means is the rule of the file itself (evals/search/lib/review.ts `REVIEW_RULE`), in words for the
-// screen; words.test.ts holds the two together. The sheet does not say which format a file is of, and
-// the rule for a price is another one in each, so the page says both.
+// screen; words.test.ts holds the two together. The rule for a price is another one in each format of
+// a file: only that of the file at hand is shown, and the file's own text for a rule not known here.
 //
 // Nothing here may say what is still to come: which listing has no price question tells which one the
 // engine called exact.
-import type { MatchRelation, ReviewVerdict } from '@agentic-dasher/shared';
+import type {
+  MatchRelation,
+  ReviewExcerptKind,
+  ReviewFormat,
+  ReviewPriceFrom,
+  ReviewVerdict,
+} from '@agentic-dasher/shared';
 import type { OfferProblem } from './steps.ts';
+
+/** Of a price and of a first offer alike, in format 6. */
+const byTheAnswer = [
+  '“No” when that answer shows that the figure is something else: another version, a struck-out price, a price per unit or a month.',
+  'Where the answer was not kept or does not settle it, judge by the page as it is now: “Unclear” when the page has changed, is gone or cannot be read.',
+] as const;
+/** What the rule of format 6 leaves for the owner of the project to say. */
+const notRuled =
+  'Two cases are not ruled yet: the shop’s product data states this price and its visible page asked another one at that time; or nothing but product data was read. Then write a note, leave the question open and go on with “On”. The file can only be downloaded as unfinished after that.';
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -124,16 +139,18 @@ export const w = {
   relationLoose:
     'Between “another model” and “another line” the border is loose, and no gate turns on it.',
   priceAsk: 'Was this the item price on the page?',
-  priceHint:
-    'For the version shown, in the currency the shop bills in. What the price is judged by depends on the format of the file:',
-  /** What a price, and that of a first offer, is judged by. */
-  judgedBy: {
-    six: 'Format 6, which the eval writes now: by what the shop answered when the price was read, also when its page shows another price today. This page does not show that answer yet, nor whether it was kept. So leave this question open and go on with “On”.',
-    fivePrice:
-      'Format 5, from before: by the page as it is now. “Unclear” when the page has changed since, is gone or cannot be read.',
-    fiveHeadline: 'Format 5, from before: by its page as it is now.',
-    unsure: 'If you do not know the format, leave the question open too.',
-  },
+  /** What an answer about a price means, by the format of the file. */
+  priceRule: {
+    5: [
+      '“Yes” when it is the item price for the version shown, in the currency the shop bills in, by the page as it is now.',
+      '“Unclear” when the page has changed since, is gone or cannot be read.',
+    ],
+    6: [
+      '“Yes” when it is the item price for the version shown, in the currency the shop bills in, as the shop stated it when the price was read. Judge that by what the shop answered then, which stands above, also when its page says another price today.',
+      ...byTheAnswer,
+      notRuled,
+    ],
+  } as const satisfies Record<ReviewFormat, readonly string[]>,
   bestAsk: 'What is the best offer you can find?',
   bestHint: (currency: string) =>
     `The lowest item price of the product, new and in stock, in ${currency}, found by any means, the listings here included.`,
@@ -155,8 +172,69 @@ export const w = {
   offerSave: 'Save this offer',
   offerNone: 'Nobody sells it there',
   headlineAsk: 'Is this first offer right?',
-  headlineHint:
-    'The run put this offer first. “Yes” when it is the product asked for, at the item price on its page; “Unclear” counts as not found. What the price is judged by depends on the format of the file:',
+  headlineRule: {
+    5: [
+      'The run put this offer first. “Yes” when it is the product asked for, judged as at a listing, at the item price on its page as it is now. “Unclear” counts as not found.',
+    ],
+    6: [
+      'The run put this offer first. “Yes” when it is the product asked for, judged as at a listing, at its item price as the shop stated it when the price was read. Judge that by what the shop answered then, which stands above, also when its page says another price today. “Unclear” counts as not found.',
+      ...byTheAnswer,
+      notRuled,
+    ],
+  } as const satisfies Record<ReviewFormat, readonly string[]>,
+  ruleWhole: 'The rule of this file, whole',
+  ruleOther:
+    'This file has a rule of its own that this page has no words for. Judge by the rule itself, also where a word beside an answer says something else:',
+  /** What a price was `read` from, as evals/search/README.md says what each field means. */
+  readFrom: {
+    title: 'What the shop answered when this price was read',
+    notKept: 'The shop’s answer was not kept.',
+    why: 'Why, as the run says:',
+    judgeNow:
+      'Judge by the page as it is now: “Unclear” when it has changed, is gone or cannot be read.',
+    unreadable:
+      'What the shop answered cannot be shown here: the file says it in a way that this app does not know.',
+    leaveUnreadable: 'Leave the question open and go on with “On”.',
+    variant: 'Version priced, as the shop names it:',
+    noVariant: 'The shop names no version.',
+    priceFrom: {
+      shown: 'The price was read at the place that the first piece shows.',
+      cut: 'The first piece shows the place of the price, but not whose price it is: the shop’s number of what it prices stands too far from it.',
+      likely:
+        'No single place could be shown to be the one this price was read from: the pieces are the best found.',
+      not_found:
+        'This price was found nowhere in what was kept of the answers, or only in hundredths and not named as a price.',
+    } as const satisfies Record<ReviewPriceFrom, string>,
+    notReproduced:
+      'Read once more, these answers did not give this price again. They are what the shop had answered by then: the price may be from any of them, or from one that only the kept file holds.',
+    visible: {
+      yes: 'The visible text of the page held this price.',
+      no: 'The visible text of the page did not hold this price.',
+      none: 'No visible text was read: only the shop’s product data, or a page too large to read whole.',
+    },
+    leaveData:
+      'Until the owner of the project has ruled on it, the rule leaves such a price open, with a note.',
+    noPieces: 'There is no piece of an answer to show.',
+    status: (code: number) => `answered with the code ${code}, not 200`,
+    cart: 'the shop’s cart was in',
+    hundredths:
+      'At an address that ends in “.js” prices are in hundredths, whatever the currency: 15999 is 159.99, and 2288000 is ¥22,880.',
+    hidden:
+      '“[hidden]” is not the shop’s: the run left something out there for privacy, at times a part of a product’s own text. Read the whole answer before you judge a price beside it.',
+    pieces: (n: number) =>
+      `${count(n, 'piece', 'pieces')} of it, in a box that scrolls. A sign that cannot be seen is shown by its code, as [U+202E].`,
+    box: 'Pieces of what the shop answered',
+    kind: {
+      source: 'Around the price, as the shop sent it',
+      currency: 'Where the shop states its currency',
+      visible: 'What a buyer saw around the price',
+      visible_other: 'Other prices that a buyer saw',
+    } as const satisfies Record<ReviewExcerptKind, string>,
+    ofAnswer: (n: number) => `answer ${n}`,
+    where: 'Where the whole answer is kept',
+    whereHow:
+      'In the folder of the run, on the machine that ran it. “Output” in evals/search/README.md says how to read it.',
+  },
   verdict: { yes: 'Yes', no: 'No', unclear: 'Unclear' } as const satisfies Record<
     ReviewVerdict,
     string

@@ -8,10 +8,12 @@ import {
   asVersion6,
   best,
   listing,
+  offer,
   pair,
   reviewFile,
   type SyntheticFile,
   save,
+  seeded,
   tempStore,
 } from './synthetic.ts';
 import { walkOf } from './twins.ts';
@@ -75,7 +77,105 @@ describe('the blind view', () => {
     expect(seen.refused).toBeGreaterThan(100);
   });
 
-  it('names no field of the engine, no size of a sample, and nothing a price was read from', () => {
+  it('says what a price was read from with that price, and what the headline was with it', () => {
+    const seen = { withheld: 0, hidden: 0, headlines: 0 };
+    for (let seed = 0; seed < 40; seed++) {
+      const random = seeded(1_000 + seed);
+      const listings = (p: string) =>
+        [1, 2, 3].map((l) =>
+          listing(
+            `${p}-l${l}`,
+            Array.from({ length: random.int(3) }, (_, o) => offer(`${p}-l${l}-o${o}`)),
+          ),
+        );
+      // Every text of a read holds its unit's own mark, and no other text of the file does.
+      const mark = (id: string) => `mark.${id}.`;
+      const file = asVersion6(
+        reviewFile(['p1', 'p2'].map((p) => pair(p, listings(p)))),
+        () => random.chance(0.5),
+        mark,
+      );
+      const units = file.products.flatMap((p) => [
+        p.id,
+        ...p.listings.flatMap((l) => l.offers.map((o) => o.id)),
+      ]);
+      const marksIn = (said: unknown) => {
+        const text = JSON.stringify(said);
+        return units.filter((id) => text.includes(mark(id)));
+      };
+      const store = tempStore();
+      try {
+        const id = file.fingerprint.slice(0, 16);
+        expect(marksIn([store.open().import('l1', file), store.open().list()])).toEqual([]);
+        expect(marksIn(store.open().sheet(id))).toEqual([]);
+        const given = new Map<string, unknown>();
+        const due = (p: (typeof file.products)[number]) => [
+          ...(given.has(p.id) && p.listings.every((l) => given.has(l.id)) ? [p.id] : []),
+          ...p.listings.flatMap((l) => (given.has(l.id) ? l.offers.map((o) => o.id) : [])),
+        ];
+        for (let step = 0; step < 24; step++) {
+          const p = random.pick(file.products);
+          const unit = random.pick([p.id, ...p.listings.map((l) => l.id)]);
+          const was = given.get(unit) ?? null;
+          // Now and then taken back: then what it opened is held back again.
+          const value =
+            was !== null && random.chance(0.3) ? null : unit === p.id ? { found: false } : 'exact';
+          const question = unit === p.id ? 'best' : 'relation';
+          const saved = store.open().save(id, save(question, unit, value, was));
+          if (value === null) given.delete(unit);
+          else given.set(unit, value);
+          expect(marksIn(saved), `seed ${seed} step ${step}`).toEqual(due(p));
+          const all = file.products.flatMap(due);
+          expect(marksIn(store.open().sheet(id))).toEqual(all);
+          expect(marksIn(store.open().list())).toEqual([]);
+          // One held back is refused without a word of it.
+          for (const offer of p.listings.flatMap((l) => (given.has(l.id) ? [] : l.offers))) {
+            expect(marksIn(store.open().save(id, save('price', offer.id, 'yes')))).toEqual([]);
+            seen.withheld += 1;
+          }
+          if (value === null) seen.hidden += 1;
+          if (due(p).includes(p.id)) seen.headlines += 1;
+        }
+      } finally {
+        store.close();
+      }
+    }
+    for (const [what, times] of Object.entries(seen))
+      expect([what, times > 30]).toEqual([what, true]);
+  });
+
+  it('gives of a read what a person judges by, for a price that was not drawn as for one that was', () => {
+    const store = tempStore();
+    try {
+      const file = asVersion6(reviewFile([pair('p1')]), (id) => id === 'p1-l1-o');
+      const id = file.fingerprint.slice(0, 16);
+      store.open().import('l1', file);
+      for (const l of ['p1-l1', 'p1-l2']) store.open().save(id, save('relation', l, 'exact'));
+      store.open().save(id, save('best', 'p1', best()));
+      const read = (words: string) => ({
+        state: 'kept',
+        file: `pages/${words}.json.gz`,
+        reproduced: true,
+        variant: `variant ${words}`,
+        priceFrom: 'shown',
+        answers: [
+          { place: 3, url: `https://a.example/${words}`, status: 200, cartCurrency: 'CAD' },
+        ],
+        excerpts: [{ answer: 0, kind: 'source', text: `"price":"100.00" ${words}` }],
+        inVisibleText: true,
+      });
+      const [p] = sheetOf(store.open(), id).pairs;
+      expect(p?.headline).toMatchObject({ read: read('p1') });
+      const reads = p?.listings.flatMap((l) => (l.prices ?? []).map((o) => [o.id, o.read]));
+      expect(new Map(reads as [string, unknown][])).toEqual(
+        new Map(['p1-l1-o', 'p1-l2-o'].map((o) => [o, read(o)])),
+      );
+    } finally {
+      store.close();
+    }
+  });
+
+  it('names no field of the engine, no size of a sample and no part of a read it does not show', () => {
     const store = tempStore();
     try {
       const file = asVersion6(reviewFile(), (id) => id === 'p1-l1-o');
@@ -99,25 +199,25 @@ describe('the blind view', () => {
       const text = JSON.stringify(said);
       for (const word of [
         'inPriceSample',
-        '"read"',
-        'excerpts',
-        'reproduced',
-        'pages/',
-        '100.00',
-        'variant p',
+        'contentType',
+        'text/x-kept',
+        '04.444Z',
         'shown":{',
         'inIdentitySample',
         'decidedBy',
         'readMethod',
         'firstTrialCompleted',
         'samples',
-        'rule',
         '777',
         'jsonld',
         file.state,
       ]) {
         expect(text).not.toContain(word);
       }
+      // The rule is the file's, the same for every listing: said once, with the sheet.
+      const { rule, pairs, ...entry } = sheetOf(store.open(), id);
+      expect(rule).toEqual({ text: file.review.rule, known: false });
+      expect(JSON.stringify([entry, pairs, store.open().list()])).not.toContain('rule');
     } finally {
       store.close();
     }

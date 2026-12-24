@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import type { ReviewBestOffer } from '@agentic-dasher/shared';
 import { ReviewPair, ReviewSaved, ReviewSheet } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RULE_5 } from '../../../../evals/search/test/rule-5.ts';
 import {
   MAX_LOG_BYTES,
   MAX_REVIEW_FILES,
@@ -229,6 +230,9 @@ describe('importing a review file', () => {
       });
       expect(exported(id)).toEqual(before);
     }
+    expect(sheetOf(id).pairs[0]?.listings.find((l) => l.id === 'p1-l1')?.prices).toMatchObject([
+      { read: { state: 'kept', variant: 'variant p1-l1-o' } },
+    ]);
     // Which prices were drawn is part of the sample.
     const redrawn = asVersion6(reviewFile(), (o) => o !== 'p1-l1-o');
     expect(code(store.open().import('l1', redrawn))).toBe('conflict');
@@ -242,6 +246,7 @@ describe('importing a review file', () => {
     expect(entries.map((e) => e.id)).toEqual([sha('two').slice(0, 16), sha('one').slice(0, 16)]);
     expect(entries[1]).toEqual({
       id: sha('one').slice(0, 16),
+      formatVersion: 5,
       run: {
         id: 'run-1',
         split: 'dev',
@@ -259,6 +264,79 @@ describe('importing a review file', () => {
         headlines: { answered: 0, shown: 0 },
       },
     });
+  });
+
+  it('says which format a file is of, and its rule, whether or not the page has words for it', () => {
+    const six = asVersion6(reviewFile([pair('p1')], 'six'), () => true);
+    const [five, id] = [imported(), imported(six)];
+    expect(
+      store
+        .open()
+        .list()
+        .entries.map((e) => [e.id, e.formatVersion]),
+    ).toEqual([
+      [id, 6],
+      [five, 5],
+    ]);
+    expect(sheetOf(id)).toMatchObject({
+      formatVersion: 6,
+      rule: { text: 'Open the page.', known: false },
+    });
+    // The rule of version 5 is known in a file of version 5 only: the page's words go by the version.
+    const known = ([file, seed]: [ReturnType<typeof reviewFile>, string]) => {
+      file.review.rule = RULE_5;
+      file.fingerprint = sha(seed);
+      return sheetOf(imported(file)).rule;
+    };
+    expect(known([reviewFile(), 'five'])).toEqual({ text: RULE_5, known: true });
+    expect(known([asVersion6(reviewFile(), () => true), 'mixed'])).toEqual({
+      text: RULE_5,
+      known: false,
+    });
+  });
+
+  it('shows that a price came with no answer kept, or with one it cannot read, and stays whole', () => {
+    const file = asVersion6(reviewFile(), () => true);
+    const reads: (object & { read?: unknown })[] = file.products.flatMap((p) =>
+      p.listings.flatMap((l) => l.offers),
+    );
+    const why = 'the run has no answers of this search';
+    const [none, later, , five] = reads;
+    if (!none || !later || !five) throw new Error('no prices');
+    none.read = { kept: false, why };
+    later.read = { kept: true, laterShape: 'a page' };
+    delete five.read;
+    // Stored by an app that did not look at `read`, written by hand as such a one left it.
+    const id = idOf(file);
+    const at = new Date(T0).toISOString();
+    mkdirSync(store.dirOf(id), { recursive: true });
+    const text = JSON.stringify({ reviewerId: 'l1', importedAt: at, file });
+    writeFileSync(join(store.dirOf(id), 'file.json'), text);
+    writeFileSync(store.log(id), '');
+    for (const l of ['p1-l1', 'p1-l2', 'p2-l1', 'p2-l2']) put(id, 'relation', l, 'exact');
+    expect(store.open().list()).toMatchObject({ entries: [{ id }], damaged: [] });
+    const states = new Map(
+      sheetOf(id).pairs.flatMap((p) =>
+        p.listings.flatMap((l) => (l.prices ?? []).map((o) => [o.id, o.read] as const)),
+      ),
+    );
+    expect(states.get('p1-l1-o')).toEqual({ state: 'not_kept', why });
+    expect(states.get('p1-l2-o')).toEqual({ state: 'unreadable' });
+    expect(states.get('p2-l1-o')).toMatchObject({ state: 'kept' });
+    expect(states.get('p2-l2-o')).toEqual({ state: 'unreadable' });
+    // It can be answered all the same, and goes out as it came.
+    expect(code(put(id, 'price', 'p1-l2-o', 'unclear'))).toBe('ok');
+    const out = exported(id).products[0]?.listings[1]?.offers[0];
+    expect(out).toMatchObject({ read: later.read, label: { priceCorrect: 'unclear' } });
+  });
+
+  it('says of a price of version 5 that its file has nothing it was read from', () => {
+    const id = imported(reviewFile([pair('p1', [listing('l1')])]));
+    put(id, 'relation', 'l1', 'exact');
+    put(id, 'best', 'p1', best());
+    const [p] = sheetOf(id).pairs;
+    expect(p?.listings[0]?.prices).toMatchObject([{ id: 'l1-o', read: null }]);
+    expect(p?.headline).toMatchObject({ state: 'shown', read: null });
   });
 
   it('opens what is there when the same sample comes again, and keeps its answers', () => {

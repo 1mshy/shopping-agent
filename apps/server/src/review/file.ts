@@ -15,21 +15,33 @@ import {
   type ReviewAnswer,
   ReviewBestOffer,
   ReviewerId,
+  ReviewFormat,
   type ReviewListing,
   ReviewNote,
   type ReviewPair,
   type ReviewProgress,
+  type ReviewSheet,
   ReviewUnitId,
   ReviewVerdict,
   Timestamp,
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
+import { canShow, readView } from './read.ts';
 
 /**
  * evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read`, `inPriceSample` and the queue's counts.
- * Here only `versionProblem` looks at them, and only at whether they are there.
+ * The last two are looked at by `versionProblem` alone.
  */
 export const REVIEW_FILE_VERSIONS: readonly unknown[] = [5, 6];
+/**
+ * The SHA-256 of the rule of each version that apps/web/src/review/words.ts puts in words. Change a
+ * hash only after those words were read against the new rule: a file with another rule is shown that
+ * rule itself.
+ */
+const RULES: Readonly<Record<ReviewFormat, string>> = {
+  5: '28107f4985dc5bc0700f5b8b9eccb8395fa3cf43998dc20c1e7ffbfef9326c1f',
+  6: 'be919e18f2bdf0e27a8b96c1caacc3012afb90bba6de15d1c7bd670ac99ad687',
+};
 /** The full search set has 174 pairs; a run of it shows a few thousand listings. */
 const MAX_PAIRS = 1_000;
 const MAX_LISTINGS = 500;
@@ -64,6 +76,8 @@ const FileListing = z.object({
         id: ReviewUnitId,
         price: Price,
         observedAt: Timestamp.nullable(),
+        // Not looked at here, so that a stored file stays open whatever it is: read.ts.
+        read: z.unknown().optional(),
         label: z.object({ priceCorrect: ReviewVerdict.nullable() }),
       }),
     )
@@ -90,7 +104,9 @@ const FilePair = z.object({
     packQuantity: z.int().positive(),
   }),
   leftOpen: z.array(Text).max(MAX_ATTRIBUTES),
-  headline: z.object({ store: Text, url: Text, price: Price }).nullable(),
+  headline: z
+    .object({ store: Text, url: Text, price: Price, read: z.unknown().optional() })
+    .nullable(),
   listings: z.array(FileListing).max(MAX_LISTINGS),
   label: z.object({
     headlineRight: ReviewVerdict.nullable(),
@@ -107,7 +123,7 @@ type FilePair = z.infer<typeof FilePair>;
 type FileListing = z.infer<typeof FileListing>;
 
 const FileShape = z.object({
-  formatVersion: z.int(),
+  formatVersion: ReviewFormat,
   kind: z.literal('search_review'),
   id: ReviewUnitId,
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
@@ -116,7 +132,11 @@ const FileShape = z.object({
     finishedAt: Timestamp,
     split: z.enum(['dev', 'held_out']),
   }),
-  review: z.object({ reviewerId: ReviewerId.nullable(), reviewedAt: Timestamp.nullable() }),
+  review: z.object({
+    reviewerId: ReviewerId.nullable(),
+    reviewedAt: Timestamp.nullable(),
+    rule: z.string().min(1),
+  }),
   products: z.array(z.unknown()).max(MAX_PAIRS),
 });
 type FileShape = Omit<z.infer<typeof FileShape>, 'products'> & { readonly products: FilePair[] };
@@ -257,13 +277,13 @@ interface VersionParts {
 }
 /** The queue's own counts. Version 6 may leave them out. */
 const COUNTS = ['relationsChanged', 'bestOffersChanged', 'relationsAfterExport'];
-const isRead = (value: unknown) =>
-  typeof value === 'object' && value !== null && typeof (value as Fields).kept === 'boolean';
+const isCount = z.int().nonnegative().nullable().optional();
 
 /**
  * Why a file is not of the version it names, null when it is. The eval refuses the labels of such a
- * file, which would be told after the hours of labelling. Asked of an import alone: one that is
- * stored already may hold answers, and is still opened and exported.
+ * file, which would be told after the hours of labelling; and a price whose `read` the page could not
+ * show could not be judged. Asked of an import alone: one that is stored already may hold answers, and
+ * is still opened and exported.
  */
 export function versionProblem({ raw, shape }: ReviewFile): string | null {
   const { formatVersion } = shape;
@@ -278,20 +298,20 @@ export function versionProblem({ raw, shape }: ReviewFile): string | null {
     return Object.hasOwn(of, name) ? say(`${where} has ${name}, which came with version 6`) : null;
   };
   for (const name of COUNTS) {
-    const problem = wrong('its review', review, name, true);
+    const problem = wrong('its review', review, name, isCount.safeParse(review[name]).success);
     if (problem !== null) return problem;
   }
   for (const [i, { headline, listings }] of products.entries()) {
     const pair = shape.products[i] as FilePair;
     if (headline !== null) {
-      const problem = wrong(`the headline of ${pair.id}`, headline, 'read', isRead(headline.read));
+      const problem = wrong(`the headline of ${pair.id}`, headline, 'read', canShow(headline.read));
       if (problem !== null) return problem;
     }
     for (const offer of listings.flatMap((l) => l.offers)) {
       const where = `the price ${offer.id}`;
       const problem =
         wrong(where, offer, 'inPriceSample', typeof offer.inPriceSample === 'boolean') ??
-        wrong(where, offer, 'read', isRead(offer.read));
+        wrong(where, offer, 'read', canShow(offer.read));
       if (problem !== null) return problem;
     }
   }
@@ -334,6 +354,13 @@ export function shownQuestion(
   return listing !== undefined && pricesShown(answers, listing) ? pair : null;
 }
 
+/** The rule of a file, and whether it is the one the page has words for. */
+export function ruleOf({ shape }: ReviewFile): ReviewSheet['rule'] {
+  const { rule: text } = shape.review;
+  const hash = createHash('sha256').update(text).digest('hex');
+  return { text, known: hash === RULES[shape.formatVersion] };
+}
+
 const money = ({ amountMinor, currency }: z.infer<typeof Price>) => ({ amountMinor, currency });
 const rank = (file: ReviewFile, id: string) =>
   createHash('sha256').update(`${file.shape.id}\n${id}`).digest('hex');
@@ -346,6 +373,8 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
     value,
     anyValue: pair.leftOpen.includes(name),
   }));
+  const readOf = (of: { readonly read?: unknown }) =>
+    file.shape.formatVersion === 5 ? null : readView(of.read);
   const listing = (l: FileListing): ReviewListing => ({
     id: l.id,
     store: l.store,
@@ -358,6 +387,7 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
           id: o.id,
           price: money(o.price),
           observedAt: o.observedAt,
+          read: readOf(o),
           answer: verdictOf(answers, 'price', o.id),
         }))
       : null,
@@ -383,6 +413,7 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
             store: headline.store,
             url: headline.url,
             price: money(headline.price),
+            read: readOf(headline),
             answer: verdictOf(answers, 'headline', id),
           },
   };

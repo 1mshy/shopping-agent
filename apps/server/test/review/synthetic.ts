@@ -110,14 +110,25 @@ export const reviewFile = (products = [pair('p1'), pair('p2')], seed = 'run-1') 
 });
 export type SyntheticFile = ReturnType<typeof reviewFile>;
 
-/** What version 6 says beside a price: a shop's own text, and whose place among them the price has. */
+/** What version 6 says beside a price, whole: every text a shop could have written holds `words`. */
 export const readFrom = (words: string) => ({
   kept: true,
   file: `pages/${words}.json.gz`,
   reproduced: true,
-  variant: `variant ${words}`,
-  answers: [{ place: 0, url: `https://a.example/${words}`, status: 200 }],
+  variant: `variant ${words}` as string | null,
+  priceFrom: 'shown',
+  answers: [
+    {
+      place: 3,
+      url: `https://a.example/${words}`,
+      status: 200,
+      contentType: 'text/x-kept',
+      at: '2026-12-01T10:00:04.444Z',
+      cartCurrency: 'CAD' as string | null,
+    },
+  ],
   excerpts: [{ answer: 0, kind: 'source', text: `"price":"100.00" ${words}` }],
+  inVisibleText: true as boolean | null,
 });
 /**
  * The file as version 6 writes it, changed in place: each price says whether it was drawn for the

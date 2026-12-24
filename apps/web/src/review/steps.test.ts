@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { listing, pair, price, progressOf, sheet } from './fixtures.ts';
+import { listing, pair, price, progressOf, read, sheet } from './fixtures.ts';
 import {
   answerIn,
   contradicts,
@@ -19,6 +19,7 @@ const headline = (answer: 'yes' | 'no' | null) =>
     store: 'h.example',
     url: 'https://h.example/',
     price: { amountMinor: 1, currency: 'CAD' },
+    read: read(),
     answer,
   }) as const;
 

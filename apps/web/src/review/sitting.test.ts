@@ -120,6 +120,13 @@ describe('an answer', () => {
     expect(s.puts()).toHaveLength(2);
   });
 
+  it('is taken when the clock was set back since the question came up', async () => {
+    const s = await open();
+    s.clock.nowMs -= 3_600_000;
+    void s.sitting.answer('exact');
+    expect(s.puts()).toHaveLength(1);
+  });
+
   it('is turned down in words, and the question stays with nothing stored', async () => {
     const s = await open();
     void s.sitting.answer('exact');
