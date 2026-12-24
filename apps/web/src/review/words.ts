@@ -21,7 +21,7 @@ const byTheAnswer = [
 ] as const;
 /** What the rule of format 6 leaves for the owner of the project to say. */
 const notRuled =
-  'Two cases are not ruled yet: the shop’s product data states this price and its visible page asked another one at that time; or nothing but product data was read. Then use “Leave it blank”, which asks for a note that says why. The file can only be downloaded as unfinished after that. Leave nothing else blank: one blank can keep the eval from giving any figure for how many prices are right, or for how many best offers were found.';
+  'Two cases are not ruled yet: the shop’s product data states this price and its visible page asked another one at that time; or nothing but product data was read. Then use “Leave it blank”, which asks for a note that says why. The file can only be downloaded as unfinished after that. One blank can keep the eval from giving any figure for how many prices are right, or for how many best offers were found.';
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const andLeft = (left: number) => (left === 0 ? '' : `, ${left} left blank`);
