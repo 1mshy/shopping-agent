@@ -68,6 +68,7 @@ import { and, asc, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { deliveryStatus, gatingDeliveries, lastAcceptedAlert } from '../notify/gating.ts';
+import { sentText } from '../search/intent.ts';
 import { storeWideGone } from '../sweep/check.ts';
 import { conditionHoldOf, statedConditionAsOf } from '../sweep/condition.ts';
 import { refreshReference } from '../sweep/evaluate.ts';
@@ -1043,8 +1044,11 @@ export function createWatchService(deps: WatchServiceDeps) {
       return false;
     });
     if (!gone) return true;
-    // The product its own listing read (a link watch has no name of its own).
-    return searchFor(w, attempts, signal, linkWatchAskedOf(db, w.id)?.name ?? null);
+    // The product its own listing read (a link watch has no name of its own), its hidden characters
+    // and line breaks sent as spaces. The search's refusal and cut of a page's title are not applied:
+    // they lose listings this finds, and only shops' own searches are asked (S§5.8 "Gone listings").
+    const title = sentText(linkWatchAskedOf(db, w.id)?.name ?? '');
+    return searchFor(w, attempts, signal, title === '' ? null : title);
   }
 
   async function lookupQuery(w: WatchRow, attempts: number, signal: AbortSignal): Promise<boolean> {
