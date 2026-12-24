@@ -333,6 +333,34 @@ describe('the one repair', () => {
     expect(wordsOf(view)).toBe(SENTENCES.figures);
   });
 
+  // P2-8d-f8: read again for every search and every check, they held the server for half a minute.
+  it('reads the person’s messages once for all the names it judges', async () => {
+    for (const name of ['Aurora', 'Borealis', 'Corona']) {
+      await t.ask(id, `an Acme ${name} 5?`, look(`Acme ${name} 5`), says('Found.'));
+    }
+    let reads = 0;
+    const of = t.store.userMessagesOf;
+    t.store.userMessagesOf = (...conversation) => {
+      const typed = of(...conversation);
+      return (
+        typed &&
+        new Proxy(typed, {
+          get(messages, key) {
+            if (key === '0') reads += 1;
+            return Reflect.get(messages, key);
+          },
+        })
+      );
+    };
+    const mended = says('{asked:1}, {asked:2} and {asked:3}.');
+    const view = await t.ask(id, 'which were they?', says('The Aurora 5.'), mended);
+    expect(segments(view).flatMap((s) => (s.kind === 'asked' ? [s.name] : []))).toEqual([
+      ...['Acme Aurora 5', 'Acme Borealis 5', 'Acme Corona 5'],
+    ]);
+    expect(user(t.requests.length - 1)).toContain('{asked:3} for');
+    expect(reads).toBe(1);
+  });
+
   it('says to the person nothing of itself, and pins what the second writing names', async () => {
     const view = await t.ask(
       ...([id, 'Aurora?'] as const),
