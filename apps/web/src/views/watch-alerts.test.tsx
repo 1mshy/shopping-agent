@@ -33,14 +33,18 @@ const NOT_YET: WatchAlerts = { can: null, reason: 'no_price_yet' };
 /** What the person did themself, and sees by the watch's own state. */
 const OWN_STATE = ['archived', 'paused'];
 
+const LINK = 'https://shop.example.com/products/widget';
 const listing = (over: Partial<WatchListingView> = {}) =>
-  ({ role: 'tracked', currency: 'CAD', alerts: EVERY.other_currency, ...over }) as WatchListingView;
-const watch = (alerts: WatchAlerts, candidate = 0) => ({
-  alerts,
-  counts: { tracked: 1, candidate, excluded: 0 },
+  ({
+    ...{ role: 'tracked', url: LINK, variant: null, currency: 'CAD' },
+    ...{ alerts: EVERY.other_currency, ...over },
+  }) as WatchListingView;
+const watch = (alerts: WatchAlerts, over: Partial<WatchView> = {}) => ({
+  ...{ alerts, status: 'active' as const, kind: 'product' as const, input: LINK },
+  ...{ counts: { tracked: 1, candidate: 0, excluded: 0 }, ...over },
 });
-const page = (alerts: WatchAlerts, listings = [listing()]) =>
-  watchAlertsText(watch(alerts), listings);
+const page = (alerts: WatchAlerts, listings = [listing()], over: Partial<WatchView> = {}) =>
+  watchAlertsText(watch(alerts, over), listings);
 
 describe('every reason that no alert can come', () => {
   it.each(Object.entries(EVERY))(
@@ -66,6 +70,23 @@ describe('every reason that no alert can come', () => {
       'It is not known yet whether an alert can come from this watch: that depends on the next price read.',
     );
     expect(noAlertMark(NOT_YET)).toBeNull();
+  });
+  it.each(['target_currency', 'restock_not_on', 'out_of_reach'] as const)(
+    'a paused watch whose rules cannot (%s): what to mend, and that it is paused',
+    (reason) => {
+      const said = page(EVERY[reason], [listing()], { status: 'paused' });
+      expect(said?.kind).toBe('warn');
+      expect(said?.text).toBe(`${page(EVERY[reason])?.text} ${page(EVERY.paused)?.text}`);
+      expect(said?.text).toContain('until you resume it');
+    },
+  );
+  it('paused and archived speak of this watch: another may have the same listing read', () => {
+    expect(page(EVERY.paused)?.text).toBe(
+      'This watch is paused: it checks nothing and sends no alert until you resume it.',
+    );
+    expect(page(EVERY.archived)?.text).toBe(
+      'While this watch is archived, it checks nothing and sends no alert.',
+    );
   });
 });
 
@@ -103,7 +124,8 @@ describe('what the person can do', () => {
   });
   it('nothing followed: a suggestion where there is one, else a link', () => {
     const none = EVERY.nothing_followed;
-    expect(watchAlertsText(watch(none, 2), [])?.text).toContain('“Follow”');
+    const counts = { tracked: 0, candidate: 2, excluded: 0 };
+    expect(watchAlertsText(watch(none, { counts }), [])?.text).toContain('“Follow”');
     expect(watchAlertsText(watch(none), [])?.text).toContain('Paste a link');
   });
 });
@@ -111,7 +133,7 @@ describe('what the person can do', () => {
 describe('a listing’s own card', () => {
   it('says what nothing else on the card says', () => {
     const own = (reason: No['reason']) =>
-      noAlertHere(listing({ alerts: EVERY[reason] as ListingAlerts }), CAN);
+      noAlertHere(listing({ alerts: EVERY[reason] as ListingAlerts }), watch(CAN));
     expect(own('other_currency')).toBe(
       'The newest price here was read in CAD, and this watch compares only prices in USD: no alert comes from this listing until a price in USD is read.',
     );
@@ -122,12 +144,20 @@ describe('a listing’s own card', () => {
     for (const r of ['gone', 'store_blocked', 'condition', 'target_currency'] as const) {
       expect(own(r)).toBeNull();
     }
-    expect(noAlertHere(listing({ alerts: CAN }), CAN)).toBeNull();
-    expect(noAlertHere(listing({ alerts: null }), CAN)).toBeNull();
+    expect(noAlertHere(listing({ alerts: CAN }), watch(CAN))).toBeNull();
+    expect(noAlertHere(listing({ alerts: null }), watch(CAN))).toBeNull();
+  });
+  it.each(['paused', 'archived'] as const)('says nothing on a watch that is %s', (status) => {
+    // Nothing is read for it, and an archived one's buttons cannot be pressed.
+    for (const reason of ['other_currency', 'unconfirmed', 'marked_wrong'] as const) {
+      const l = listing({ alerts: EVERY[reason] as ListingAlerts });
+      expect(noAlertHere(l, watch(EVERY[status], { status }))).toBeNull();
+      expect(noAlertHere(l, watch(EVERY.target_currency, { status }))).toBeNull();
+    }
   });
   it('does not say again what the top of the page says of the whole watch', () => {
-    expect(noAlertHere(listing(), EVERY.other_currency)).toBeNull();
-    expect(noAlertHere(listing(), EVERY.each_listing)).not.toBeNull();
+    expect(noAlertHere(listing(), watch(EVERY.other_currency))).toBeNull();
+    expect(noAlertHere(listing(), watch(EVERY.each_listing))).not.toBeNull();
   });
 });
 

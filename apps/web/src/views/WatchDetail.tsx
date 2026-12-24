@@ -467,7 +467,7 @@ function ListingCard({
   const observed = showsCondition(listing);
   const otherCurrency = otherCurrencyText(listing, formatTime);
   const goneRun = goneRunText(listing, formatTime);
-  const noAlert = noAlertHere(listing, watch.alerts);
+  const noAlert = noAlertHere(listing, watch);
   return (
     <article className={listing.role === 'excluded' ? 'card past' : 'card'}>
       <h3 ref={headingRef} tabIndex={-1}>

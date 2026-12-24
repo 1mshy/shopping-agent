@@ -11,6 +11,7 @@ import type {
 import { t } from '../strings.ts';
 
 type Followed = Pick<WatchListingView, 'role' | 'currency' | 'alerts'>;
+type Watch = Pick<WatchView, 'alerts' | 'status' | 'kind' | 'input' | 'counts'>;
 
 const notNew = (says: string) => t.notNewLabel[says] ?? t.notNewUnknown;
 
@@ -34,15 +35,17 @@ function newWatch(listings: readonly Followed[]): string | null {
 
 /** The sentence at the top of a watch's page; null for a watch that can alert. */
 export function watchAlertsText(
-  watch: Pick<WatchView, 'alerts' | 'counts'>,
+  watch: Watch,
   listings: readonly Followed[],
 ): { readonly kind: 'warn' | 'muted'; readonly text: string } | null {
   const { alerts, counts } = watch;
   if (alerts.can === true) return null;
   if (alerts.can === null) return { kind: 'muted', text: t.alertsNotKnown };
+  // A paused watch comes to a warning only for its rules: mending them does not resume it.
+  const paused = watch.status === 'paused' ? t.noAlert.paused : null;
   const warn = (...said: (string | null)[]) => ({
     kind: 'warn' as const,
-    text: said.filter((s) => s !== null).join(' '),
+    text: [...said, paused].filter((s) => s !== null).join(' '),
   });
   switch (alerts.reason) {
     case 'paused':
@@ -66,14 +69,15 @@ export function watchAlertsText(
 /**
  * Why no alert comes of one followed listing, where nothing else on its card says so (a gone page, a
  * blocked store and a condition not asked for do) and the top of the page did not say it of the
- * whole watch.
+ * whole watch. Nothing on a paused or an archived watch: nothing is read for it, so no read ends
+ * anything, and an archived one's listings cannot be changed.
  */
 export function noAlertHere(
   listing: Pick<WatchListingView, 'alerts'>,
-  whole: WatchAlerts,
+  { alerts: whole, status }: Pick<WatchView, 'alerts' | 'status'>,
 ): string | null {
   const own: ListingAlerts | null = listing.alerts;
-  if (own === null || own.can !== false) return null;
+  if (own === null || own.can !== false || status !== 'active') return null;
   if (whole.can === false && whole.reason === own.reason) return null;
   if (own.reason === 'other_currency') return t.noAlertHereCurrency(own.read, own.watch);
   if (own.reason === 'unconfirmed' || own.reason === 'marked_wrong') {

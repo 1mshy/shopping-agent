@@ -207,8 +207,8 @@ export const t = {
       'No alert can come from this watch while its restock alert is ticked but was never switched on. Under Rules, untick “Alert when back in stock” and save, then tick it and save again.',
     out_of_reach:
       'No alert can come from this watch while no price could meet its rules. Under Rules, set a drop or a target price and save.',
-    paused: 'This watch is paused: nothing is checked and no alert comes until you resume it.',
-    archived: 'Nothing is checked and no alert comes while this watch is archived.',
+    paused: 'This watch is paused: it checks nothing and sends no alert until you resume it.',
+    archived: 'While this watch is archived, it checks nothing and sends no alert.',
     each_listing:
       'As last read, no alert can come from this watch: none of the listings it follows can give one. Each one below says why.',
   },
