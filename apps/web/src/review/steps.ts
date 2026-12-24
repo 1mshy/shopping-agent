@@ -70,13 +70,20 @@ export function sameAnswer(a: Value | undefined, b: Value | undefined): boolean 
   return a.url === b.url && a.decimal === b.decimal && a.currency === b.currency;
 }
 
-/** The next question without an answer after this one, those before it last; null when there is none. */
-export function nextOpen(sheet: ReviewSheet, after: Step | null): Step | null {
+/** The next question with this answer after this one, those before it last; null when there is none. */
+function nextWith(value: Value, sheet: ReviewSheet, after: Step | null): Step | null {
   const steps = stepsOf(sheet);
   const at = steps.findIndex((s) => sameStep(s, after)) + 1;
   const ahead = [...steps.slice(at), ...steps.slice(0, at)];
-  return ahead.find((s) => valueAt(sheet, s) === null) ?? null;
+  return ahead.find((s) => valueAt(sheet, s) === value) ?? null;
 }
+/** The next one without an answer. One left blank on purpose is none of them. */
+export const nextOpen = (sheet: ReviewSheet, after: Step | null) => nextWith(null, sheet, after);
+export const nextLeft = (sheet: ReviewSheet, after: Step | null) => nextWith('left', sheet, after);
+
+/** Whether this question is answered yes, no or unclear: of a price or of a first offer. */
+export const asksVerdict = (step: Step | null): boolean =>
+  step?.question === 'price' || step?.question === 'headline';
 
 /** The same question in a sheet read anew, or the one it hung on when that is not shown now. */
 export function placeIn(sheet: ReviewSheet, at: Step | null): Step | null {
@@ -110,6 +117,19 @@ export const isFinished = ({ relations, bestOffers, prices, headlines }: ReviewP
   bestOffers.answered === bestOffers.total &&
   prices.answered === prices.shown &&
   headlines.answered === headlines.shown;
+
+/** How many are left blank on purpose. */
+export const leftIn = ({ prices, headlines }: ReviewProgress): number =>
+  prices.left + headlines.left;
+/** Whether nothing keeps the file unfinished but what was left blank on purpose. */
+export const isAllGiven = (progress: ReviewProgress): boolean => {
+  const { prices, headlines } = progress;
+  const given = {
+    prices: { ...prices, answered: prices.answered + prices.left },
+    headlines: { ...headlines, answered: headlines.answered + headlines.left },
+  };
+  return leftIn(progress) > 0 && isFinished({ ...progress, ...given });
+};
 
 /** A best offer as it is typed. */
 export interface OfferDraft {

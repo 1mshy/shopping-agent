@@ -21,9 +21,10 @@ const byTheAnswer = [
 ] as const;
 /** What the rule of format 6 leaves for the owner of the project to say. */
 const notRuled =
-  'Two cases are not ruled yet: the shop’s product data states this price and its visible page asked another one at that time; or nothing but product data was read. Then write a note, leave the question open and go on with “On”. The file can only be downloaded as unfinished after that.';
+  'Two cases are not ruled yet: the shop’s product data states this price and its visible page asked another one at that time; or nothing but product data was read. Then use “Leave it blank”, which asks for a note that says why. The file can only be downloaded as unfinished after that. One blank can keep the eval from giving any figure for how many prices are right, or for how many best offers were found.';
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const andLeft = (left: number) => (left === 0 ? '' : `, ${left} left blank`);
 
 export const w = {
   title: 'Label an eval run',
@@ -85,10 +86,14 @@ export const w = {
   progress: {
     relations: (n: number, of: number) => `Listings: ${n} of ${of}`,
     bestOffers: (n: number, of: number) => `Best offers: ${n} of ${of}`,
-    prices: (n: number, of: number) =>
-      of === 0 ? 'Prices: none shown so far' : `Prices: ${n} of the ${of} shown so far`,
-    headlines: (n: number, of: number) =>
-      of === 0 ? 'First offers: none shown so far' : `First offers: ${n} of the ${of} shown so far`,
+    prices: (n: number, of: number, left = 0) =>
+      of === 0
+        ? 'Prices: none shown so far'
+        : `Prices: ${n} of the ${of} shown so far${andLeft(left)}`,
+    headlines: (n: number, of: number, left = 0) =>
+      of === 0
+        ? 'First offers: none shown so far'
+        : `First offers: ${n} of the ${of} shown so far${andLeft(left)}`,
   },
   progressLabel: 'How far this is',
 
@@ -183,8 +188,14 @@ export const w = {
     ],
   } as const satisfies Record<ReviewFormat, readonly string[]>,
   ruleWhole: 'The rule of this file, whole',
+  /** Before the answers, where the rule itself is below them. */
+  ruleOtherBelow:
+    'What an answer means here is said by a rule of this file’s own, which stands below the answers. Read it first.',
   ruleOther:
     'This file has a rule of its own that this page has no words for. Judge by the rule itself, also where a word beside an answer says something else:',
+  /** Of a file that was brought in before the rule was looked at. */
+  ruleNone:
+    'This file does not say what an answer means, and the eval would refuse its labels. What is answered here can still be downloaded.',
   /** What a price was `read` from, as evals/search/README.md says what each field means. */
   readFrom: {
     title: 'What the shop answered when this price was read',
@@ -194,7 +205,7 @@ export const w = {
       'Judge by the page as it is now: “Unclear” when it has changed, is gone or cannot be read.',
     unreadable:
       'What the shop answered cannot be shown here: the file says it in a way that this app does not know.',
-    leaveUnreadable: 'Leave the question open and go on with “On”.',
+    leaveUnreadable: 'Use “Leave it blank” here.',
     variant: 'Version priced, as the shop names it:',
     noVariant: 'The shop names no version.',
     priceFrom: {
@@ -213,7 +224,7 @@ export const w = {
       none: 'No visible text was read: only the shop’s product data, or a page too large to read whole.',
     },
     leaveData:
-      'Until the owner of the project has ruled on it, the rule leaves such a price open, with a note.',
+      'Until the owner of the project has ruled on it, the rule leaves such a price blank, with a note: use “Leave it blank”.',
     noPieces: 'There is no piece of an answer to show.',
     status: (code: number) => `answered with the code ${code}, not 200`,
     cart: 'the shop’s cart was in',
@@ -222,7 +233,7 @@ export const w = {
     hidden:
       '“[hidden]” is not the shop’s: the run left something out there for privacy, at times a part of a product’s own text. Read the whole answer before you judge a price beside it.',
     pieces: (n: number) =>
-      `${count(n, 'piece', 'pieces')} of it, in a box that scrolls. A sign that cannot be seen is shown by its code, as [U+202E].`,
+      `${count(n, 'piece', 'pieces')} of it, in a box that scrolls. A sign that cannot be seen is shown by its code, as [U+202E], but for one that joins or varies the sign beside it.`,
     box: 'Pieces of what the shop answered',
     kind: {
       source: 'Around the price, as the shop sent it',
@@ -243,10 +254,28 @@ export const w = {
   yourAnswer: 'your answer',
   blank: 'no answer',
 
+  // Leaving a price or a first offer blank, and taking an answer about one back
+  leaveBlank: { name: 'Leave it blank', hint: 'where the rule says so; it asks for a note' },
+  leftBlank: 'left blank by the rule',
+  leftOpening: (amount: string) => `${amount} left blank:`,
+  /** Each holds for all that the file's words can mean (evals/search/lib/excerpt.ts, pages.ts). */
+  leftWhy: {
+    noText: 'no visible text of a page was read.',
+    notInText: 'the visible text that was read did not hold this price.',
+    unreadable: 'what the shop answered cannot be shown.',
+  },
+  leaveSave: 'Save the note and leave it blank',
+  sayWhy: 'Say in the note why this is left blank.',
+  nextLeft: 'Go to the next one left blank',
+  takeBack: 'Take this answer back',
+  takenBack: 'The answer is taken back, and the question is open again.',
+
   // Notes
   noteTitle: 'Note',
-  noteOfListing: 'Note on this listing (not needed)',
-  noteOfPair: 'Note on this product (not needed)',
+  noteOfListing: 'Note on this listing',
+  noteOfPair: 'Note on this product',
+  noteFree: '(not needed)',
+  noteForBlank: '(needed only where it is left blank)',
   noteSave: 'Save the note',
   noteUnsaved: 'This note is not saved yet.',
   noteSaved: 'The note is saved.',
@@ -255,6 +284,7 @@ export const w = {
 
   // Changing an answer
   settled: 'You have answered this.',
+  settledLeft: 'You have left this blank.',
   change: 'Change this answer',
   changeWarn:
     'More was shown because of this answer, and it may tell what the app decided. Change the answer only to put a mistake right. How many were changed is counted, and shown beside the download.',
@@ -267,12 +297,16 @@ export const w = {
   undo: 'Undo',
   nothingToUndo: 'Nothing left to undo in this sitting.',
   undone: 'The answer before is back.',
+  undoneElsewhere:
+    'The answer before is back. That was at another question: this one stays while you write the note.',
   contradiction:
     'You said that nobody sells this product there, and that the first offer is right. Both cannot be so: change one of them.',
 
   // Saving
   saving: 'Saving…',
   saved: 'Saved.',
+  /** After that a save is stored, while a note is being written. */
+  goOnAfterNote: 'Go on with “On” when the note is written.',
   lookingUp: 'It is not known whether your answer was saved. Looking at what is stored…',
   stillUnknown:
     'It is not known whether your answer was saved, and what is stored could not be read. The question stays closed until it has been read.',
@@ -305,10 +339,16 @@ export const w = {
     ['C', 'change an answer given'],
     ['← →', 'move between questions'],
   ] as const,
+  /** In a file of format 6 alone. */
+  keyBlank: ['B', 'leave a price blank, with a note'] as const,
 
   // The end, and the file
   allDone: 'Every question is answered',
   allDoneNext: 'Download the file, then grade the run with it.',
+  allGiven: (left: number) => `Every question is answered or left blank: ${left} left blank`,
+  allGivenNext:
+    'The file can be downloaded now, as unfinished. What is left blank can still be answered here.',
+  toLeft: 'Go through those left blank',
   someOpen: 'This is the end of the questions, and some are open',
   contradictionsTitle: 'Two answers that cannot both be so',
   fileTitle: 'The file with your answers',
@@ -319,6 +359,9 @@ export const w = {
   downloaded: 'The file was handed to the browser as review.json.',
   unfinishedWarn:
     'Questions are still open. The file says what the app decided about every listing, so do not look into it before you have answered them. That it was taken early is recorded, and shown here.',
+  /** When nothing is open but what was left blank on purpose. */
+  unfinishedLeft:
+    'What is left blank keeps the file unfinished. The file says what the app decided about every listing: if you mean to answer those left blank later, do not look into it before. That it was taken early is recorded, and shown here.',
   downloadUnfinished: 'Download it unfinished',
   notNow: 'Not now',
   takenEarly: (when: string) => `First downloaded with questions open: ${when}`,

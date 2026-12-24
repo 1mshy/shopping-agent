@@ -22,9 +22,26 @@
   font-size: 0.92rem;
 }
 
-/* What is stacked on a shop's letters stays in its own line. */
-.review-listing {
+/*
+ * A shop's text, wherever it stands: no word of the page has this look, so none of a shop's passes for
+ * one. What is stacked on its letters is cut off at its own edge, before it is over a word of ours.
+ */
+.review .shops {
   overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 400;
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  border-radius: 4px;
+}
+
+.review bdi.shops {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 0.3rem;
+  vertical-align: bottom;
+}
+
+.review-listing {
   overflow-wrap: anywhere;
 }
 
@@ -67,6 +84,7 @@
 
 .review-pieces pre {
   margin: 0 0 0.6rem;
+  padding: 0.3rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 0.85rem;

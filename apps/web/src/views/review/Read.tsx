@@ -1,19 +1,17 @@
 // What the shop answered when a price was read (S§5.16): by the rule of a format 6 file the evidence for
 // "is this price right". Every text here but our own words is a shop's, or of the run's file: drawn as
-// text, never as markup, a link or a request. The server sends no content security policy, so that is
-// the only guard.
+// text, never as markup, a link or a request, and in the look of a shop's text. The server sends no
+// content security policy, so that is the only guard.
 //
 // It comes with its price, so it is up only once the relation is answered.
 import type { ReviewRead, ReviewSheet } from '@agentic-dasher/shared';
 import type { ReactNode } from 'react';
 import { marked } from '../../review/marked.ts';
 import { w } from '../../review/words.ts';
+import { Shops } from './parts.tsx';
 
 type Kept = Extract<ReviewRead, { state: 'kept' }>;
 const of = w.readFrom;
-
-/** A short text of the shop's in a line of ours. */
-const Shops = ({ text }: { text: string }) => <bdi translate="no">{marked(text)}</bdi>;
 
 /** A product's data at a Shopify shop, which writes its prices in hundredths. */
 const isProductData = (url: string): boolean =>
@@ -26,12 +24,12 @@ function Answers({ answers }: { answers: Kept['answers'] }) {
     <ol className="review-answers">
       {answers.map(({ place, url, status, cartCurrency }) => (
         <li key={place}>
-          <Shops text={url} />
+          <Shops text={url} isEvidence />
           {status !== 200 && ` · ${of.status(status)}`}
           {cartCurrency !== null && (
             <>
               {' '}
-              · {of.cart} <Shops text={cartCurrency} />
+              · {of.cart} <Shops text={cartCurrency} isEvidence />
             </>
           )}
         </li>
@@ -54,7 +52,7 @@ function Pieces({ read }: { read: Kept }) {
               {of.kind[kind]}
               {answers.length > 1 && `, ${of.ofAnswer(answer + 1)}`}
             </h4>
-            <pre dir="auto" translate="no">
+            <pre className="shops" dir="auto" translate="no">
               {marked(text)}
             </pre>
           </div>
@@ -86,7 +84,7 @@ function KeptAnswer({ read, isKnown }: { read: Kept; isKnown: boolean }) {
         <summary>{of.where}</summary>
         <p>{of.whereHow}</p>
         <p>
-          <Shops text={file} />
+          <Shops text={file} isEvidence />
           {answers.length > 0 && `: ${answers.map((a) => `answers[${a.place}]`).join(', ')}`}
         </p>
       </details>
@@ -96,7 +94,7 @@ function KeptAnswer({ read, isKnown }: { read: Kept; isKnown: boolean }) {
 
 const Named = ({ said, text }: { said: string; text: string }) => (
   <>
-    {said} <Shops text={text} />
+    {said} <Shops text={text} isEvidence />
   </>
 );
 

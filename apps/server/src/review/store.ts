@@ -44,6 +44,7 @@ import {
   answerKey,
   answerProblem,
   headlineShown,
+  leftProblem,
   pairView,
   progressOf,
   type ReviewFile,
@@ -55,6 +56,7 @@ import {
   unruled,
   versionProblem,
   withAnswers,
+  withoutLeft,
 } from './file.ts';
 
 /** Every file is read to list them. */
@@ -262,7 +264,7 @@ export class ReviewStore {
       }
       return refuse('conflict', 'This file is here already, with other listings or prices in it.');
     }
-    if (file.labels.size > 0 && !isDeepStrictEqual(file.labels, here.answers)) {
+    if (file.labels.size > 0 && !isDeepStrictEqual(file.labels, withoutLeft(here.answers))) {
       return refuse('conflict', 'This file is here already, with other answers. They were kept.');
     }
     return ok({ created: false, entry: entryOf(here) });
@@ -306,6 +308,8 @@ export class ReviewStore {
       const message = 'This was answered somewhere else since. Nothing was changed.';
       return { ...refuse('conflict', message), saved: saved(held.value) };
     }
+    const bare = leftProblem(file, answers, answer);
+    if (bare !== null) return refuse('invalid', bare);
     const line = { seq: lines + 1, at: this.#time(), question, id: unit, value };
     const text = `${JSON.stringify(line)}\n`;
     if (bytes + Buffer.byteLength(text) > MAX_LOG_BYTES) {

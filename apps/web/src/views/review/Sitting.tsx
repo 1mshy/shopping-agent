@@ -1,14 +1,16 @@
 // A sitting at one file: the product asked for, the question about it, and the keys (S§5.16). What it
 // does is review/sitting.ts's.
+import type { ReviewFormat } from '@agentic-dasher/shared';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { NOTE_FIELD } from '../../review/deps.ts';
 import { type Action, actionOf } from '../../review/keys.ts';
 import { isFree, type SittingController } from '../../review/sitting.ts';
-import { pairOf } from '../../review/steps.ts';
+import { pairOf, valueAt } from '../../review/steps.ts';
 import { w } from '../../review/words.ts';
 import { Message } from '../../ui.tsx';
 import { Card, HEADING } from './Card.tsx';
 import { FILE_HEADING, FileBox } from './FileBox.tsx';
-import { showQuestion } from './look.ts';
+import { showQuestion, writeOn } from './look.ts';
 import { Product } from './Product.tsx';
 import { Progress } from './parts.tsx';
 
@@ -33,10 +35,22 @@ export function act(controller: SittingController, action: Action): void {
     case 'on':
       controller.on();
       break;
+    case 'blank':
+      void controller.leaveBlank();
+      break;
   }
 }
 
-function Keys({ controller, on }: { controller: SittingController; on: boolean }) {
+function Keys({
+  controller,
+  on,
+  format,
+}: {
+  controller: SittingController;
+  on: boolean;
+  format: ReviewFormat;
+}) {
+  const all = format === 6 ? [...w.keys, w.keyBlank] : w.keys;
   return (
     <details className="review-keys">
       <summary>{w.keysTitle}</summary>
@@ -49,7 +63,7 @@ function Keys({ controller, on }: { controller: SittingController; on: boolean }
         {w.keysOn}
       </label>
       <dl className="facts">
-        {w.keys.map(([key, does]) => (
+        {all.map(([key, does]) => (
           <div key={key} className="fact">
             <dt>
               <kbd>{key}</kbd>
@@ -87,16 +101,28 @@ export function Sitting({
   }, [controller]);
 
   // Another question, or something in its place, is up: the focus goes to its heading, also from a
-  // button that is gone with what it did, as the one that asks for a change is.
-  const closed = [state.doubt !== null, state.conflict !== null, state.unlocked].join();
-  const up = sheet && `${at?.question} ${at?.id} ${closed}`;
+  // button that is gone with what it did, as the ones that ask for a change and take an answer back
+  // are. A note that is to be written now has it in its place, and one that has it keeps it.
+  const { doubt, conflict, unlocked, leaving } = state;
+  const isGiven = sheet !== null && at !== null && (valueAt(sheet, at) ?? null) !== null;
+  const closed = [doubt !== null, conflict !== null, unlocked, leaving !== null, isGiven].join();
+  const place = `${at?.question} ${at?.id}`;
+  const up = sheet && `${place} ${closed}`;
   const product = at?.pairId ?? null;
-  const shown = useRef<string | null>(null);
+  const shown = useRef<{ product: string | null; place: string | null }>({
+    product: null,
+    place: null,
+  });
   useEffect(() => {
     if (up === null) return;
-    showQuestion(document.getElementById(HEADING), product !== null && product !== shown.current);
-    shown.current = product;
-  }, [up, product]);
+    const note = document.getElementById(NOTE_FIELD) as HTMLTextAreaElement | null;
+    const { product: before, place: was } = shown.current;
+    shown.current = { product, place };
+    // While a note is being written only the person changes the question.
+    if (place === was && note !== null && note === document.activeElement) return;
+    if (note !== null && controller.state().toNote) writeOn(note);
+    else showQuestion(document.getElementById(HEADING), product !== null && product !== before);
+  }, [up, place, product, controller]);
   // The button for the file and the warning take each other's place, and the focus with them.
   const { askUnfinished } = state;
   const asked = useRef(false);
@@ -162,7 +188,7 @@ export function Sitting({
           {unsaved > 0 && <p className="msg warn">{w.notesUnsaved(unsaved)}</p>}
         </div>
       </div>
-      <Keys controller={controller} on={keys} />
+      <Keys controller={controller} on={keys} format={sheet.formatVersion} />
       <FileBox state={state} controller={controller} />
     </section>
   );

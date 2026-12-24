@@ -37,6 +37,14 @@ export const ReviewUnitId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
 export const ReviewVerdict = z.enum(['yes', 'no', 'unclear']);
 export type ReviewVerdict = z.infer<typeof ReviewVerdict>;
 
+/**
+ * An answer about a price or a headline. `left`: left blank on purpose, as the rule of a format 6 file
+ * asks for in some cases, with a note. It is not "not answered yet", and it is this app's alone: the
+ * file that is given back has a blank label there, and the question still counts as open.
+ */
+export const ReviewPriceAnswer = z.enum([...ReviewVerdict.options, 'left']);
+export type ReviewPriceAnswer = z.infer<typeof ReviewPriceAnswer>;
+
 /** One of nothing but blanks is taken as none. */
 export const ReviewNote = z.string().max(4000);
 
@@ -63,9 +71,9 @@ const answer = <Q extends string, T extends z.ZodType>(question: Q, value: T) =>
 });
 const ANSWERS = {
   relation: answer('relation', MatchRelation),
-  price: answer('price', ReviewVerdict),
+  price: answer('price', ReviewPriceAnswer),
   best: answer('best', ReviewBestOffer),
-  headline: answer('headline', ReviewVerdict),
+  headline: answer('headline', ReviewPriceAnswer),
   listingNote: answer('listing_note', ReviewNote),
   pairNote: answer('pair_note', ReviewNote),
 };
@@ -119,8 +127,9 @@ export const ReviewProgress = z.strictObject({
      */
     changed: Count,
   }),
-  prices: z.strictObject({ answered: Count, shown: Count }),
-  headlines: z.strictObject({ answered: Count, shown: Count }),
+  /** `left` are not among the `answered`. */
+  prices: z.strictObject({ answered: Count, left: Count, shown: Count }),
+  headlines: z.strictObject({ answered: Count, left: Count, shown: Count }),
 });
 export type ReviewProgress = z.infer<typeof ReviewProgress>;
 
@@ -181,7 +190,7 @@ export const ReviewListing = z.strictObject({
         price: Money,
         observedAt: Timestamp.nullable(),
         read: Read,
-        answer: ReviewVerdict.nullable(),
+        answer: ReviewPriceAnswer.nullable(),
       }),
     )
     .nullable(),
@@ -223,7 +232,7 @@ export const ReviewPair = z.strictObject({
       url: z.string(),
       price: Money,
       read: Read,
-      answer: ReviewVerdict.nullable(),
+      answer: ReviewPriceAnswer.nullable(),
     }),
   ]),
 });

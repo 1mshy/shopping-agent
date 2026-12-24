@@ -1,6 +1,7 @@
 // The labelled file, for the person to keep and to grade with. It holds what the engine decided about
 // every listing, so nothing asks for it but the button here, with a warning while a question is open.
 import type { SittingController, SittingState } from '../../review/sitting.ts';
+import { isAllGiven } from '../../review/steps.ts';
 import { w } from '../../review/words.ts';
 import { formatTime, Message } from '../../ui.tsx';
 
@@ -29,7 +30,7 @@ export function FileBox({
       )}
       {askUnfinished ? (
         <div className="msg warn" role="alert">
-          <p>{w.unfinishedWarn}</p>
+          <p>{isAllGiven(sheet.progress) ? w.unfinishedLeft : w.unfinishedWarn}</p>
           <div className="actions">
             <button type="button" onClick={() => controller.notNow()}>
               {w.notNow}

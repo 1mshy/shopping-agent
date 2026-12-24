@@ -261,6 +261,25 @@ describe('what a price was read from', () => {
         'a place that is none',
         (r) => ({ ...r, answers: [{ ...(r.answers as Loose[])[0], place: -1 }] }),
       ],
+      // What the app does not show of an answer, but this eval always writes.
+      ...['at', 'contentType', 'cartCurrency'].map((name): [string, (read: Loose) => unknown] => [
+        `an answer without ${name}`,
+        (r) => {
+          const [{ [name]: _, ...answer } = {}, ...others] = r.answers as Loose[];
+          return { ...r, answers: [answer, ...others] };
+        },
+      ]),
+      [
+        'an answer at no time',
+        (r) => ({ ...r, answers: (r.answers as Loose[]).map((a) => ({ ...a, at: 'then' })) }),
+      ],
+      // A field more, at each level.
+      ['a field more', (r) => ({ ...r, group: 'exact' })],
+      ['not kept, with a field more', () => ({ kept: false, why: 'lost', file: 'x' })],
+      ...['answers', 'excerpts'].map((name): [string, (read: Loose) => unknown] => [
+        `a field more in the ${name}`,
+        (r) => ({ ...r, [name]: (r[name] as Loose[]).map((x) => ({ ...x, more: 1 })) }),
+      ]),
       ...['file', 'reproduced', 'variant', 'priceFrom', 'answers', 'excerpts', 'inVisibleText'].map(
         (name): [string, (read: Loose) => unknown] => [
           `without ${name}`,
@@ -458,6 +477,18 @@ describe('the review queue', () => {
         change(v5(), (f) => Object.assign(f.review, { relationsChanged: 1 })),
         /version 5, but its review has relationsChanged/,
       ],
+      ['5 without its rule', change(v5(), (f) => without([f.review], 'rule')), /has no rule/],
+      ['6 without its rule', change(v6(), (f) => without([f.review], 'rule')), /has no rule/],
+      [
+        '6 with an empty rule',
+        change(v6(), (f) => Object.assign(f.review, { rule: '' })),
+        /no rule/,
+      ],
+      [
+        '6 with a rule of no text',
+        change(v6(), (f) => Object.assign(f.review, { rule: 3 })),
+        /no rule/,
+      ],
     ];
     for (const [name, file, words] of cases) {
       rmSync(join(dir, 'review'), { recursive: true, force: true });
@@ -571,8 +602,8 @@ describe('the review queue', () => {
       if (p()?.headline.state === 'shown') answer(`headline ${pair}`, 'yes');
     }
     const { progress } = value(open().sheet(id));
-    for (const { answered, ...of } of Object.values(progress)) {
-      expect(answered).toBe(Object.values(of)[0]);
+    for (const of of Object.values(progress)) {
+      expect(of.answered).toBe('total' in of ? of.total : of.shown);
     }
     const figures = rescoreReview(readBack(id), sample);
     expect(figures.map((f) => [f.name, f.why])).toEqual(GATES.map((name) => [name, undefined]));

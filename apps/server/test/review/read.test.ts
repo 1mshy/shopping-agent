@@ -1,7 +1,7 @@
 // What a price was read from, on its way from the file to the sheet: the fields named here and no
 // other, and nothing that the page could not draw.
 import { describe, expect, it } from 'vitest';
-import { canShow, readView } from '../../src/review/read.ts';
+import { canTake, readView } from '../../src/review/read.ts';
 
 const kept = {
   file: 'pages/example-p001.ca.1.json.gz',
@@ -27,13 +27,21 @@ describe('what a price was read from', () => {
       why: 'lost',
     });
     expect(readView({ kept: true, ...more })).toEqual({ state: 'unreadable' });
+    // One like that is not taken any more: this is of a file that is stored already.
+    expect(canTake(read)).toBe(false);
   });
 
   it('is shown only when every piece is of an answer that is there', () => {
     const at = (answer: number) => ({
       ...{ ...kept, kept: true },
+      answers: kept.answers.map((a) => ({
+        ...a,
+        at: '2026-12-01T10:00:00.000Z',
+        contentType: null,
+      })),
       excerpts: [...kept.excerpts, { answer, kind: 'source', text: 'x' }],
     });
-    expect([0, 1, 2, -1].map((n) => canShow(at(n)))).toEqual([true, false, false, false]);
+    expect([0, 1, 2, -1].map((n) => canTake(at(n)))).toEqual([true, false, false, false]);
+    expect([0, 1].map((n) => readView(at(n)).state)).toEqual(['kept', 'unreadable']);
   });
 });
