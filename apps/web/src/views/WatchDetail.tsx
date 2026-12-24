@@ -6,7 +6,7 @@ import type {
   WatchView,
 } from '@agentic-dasher/shared';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { describeFailure, request } from '../http.ts';
+import { ApiFailure, describeFailure, request } from '../http.ts';
 import {
   atTargetText,
   availabilityText,
@@ -35,10 +35,28 @@ import { LookupLine } from './Watches.tsx';
 
 const REFETCH_AFTER_MS = 4000;
 
+/** What stands in the target field, and the currency its label names for it; none for no amount. */
+interface TargetField {
+  readonly text: string;
+  readonly currency: string | null;
+}
+interface Fields {
+  readonly drop: string;
+  readonly target: TargetField;
+  readonly restock: boolean;
+}
+
+const sameTarget = (a: TargetField, b: TargetField) =>
+  a.text === b.text && a.currency === b.currency;
+
 /** The fields that are not as in `from`. */
-function differing<T extends object>(fields: Partial<T>, from: T): Partial<T> {
-  const others = Object.entries(fields).filter(([name, value]) => value !== from[name as keyof T]);
-  return Object.fromEntries(others) as Partial<T>;
+function differing(fields: Partial<Fields>, from: Fields): Partial<Fields> {
+  const { drop, target, restock } = fields;
+  return {
+    ...(drop !== undefined && drop !== from.drop && { drop }),
+    ...(target !== undefined && !sameTarget(target, from.target) && { target }),
+    ...(restock !== undefined && restock !== from.restock && { restock }),
+  };
 }
 
 export function Rules({
@@ -46,29 +64,37 @@ export function Rules({
   listings,
   marketCurrency,
   onSaved,
+  onStale,
 }: {
   watch: WatchView;
   listings: readonly WatchListingView[];
   marketCurrency: string | null;
   /** The watch as the server saved it. */
   onSaved: (watch: WatchView) => void;
+  /** The server refused what this page still offered: reads the watch again, and says if it could. */
+  onStale: () => Promise<boolean>;
 }) {
   const target = watch.rules.targetPrice;
-  const saved = {
+  const saved: Fields = {
     drop:
       watch.rules.dropBasisPoints === null ? '' : basisPointsToPercent(watch.rules.dropBasisPoints),
     target:
-      target === null ? '' : minorToDecimal(target.amountMinor, exponentOf(target.currency) ?? 0),
+      target === null
+        ? { text: '', currency: null }
+        : {
+            text: minorToDecimal(target.amountMinor, exponentOf(target.currency) ?? 0),
+            currency: target.currency,
+          },
     restock: watch.rules.restock,
   };
   // What the person changed and has not saved, field by field: it stays when the watch is read
   // again, while a field they left alone follows what is saved (P2-V1).
-  const [changed, setChanged] = useState<Partial<typeof saved>>({});
-  const { drop, target: targetText, restock } = { ...saved, ...changed };
+  const [changed, setChanged] = useState<Partial<Fields>>({});
+  const { drop, target: inField, restock } = { ...saved, ...changed };
   const [busy, setBusy] = useState(false);
   // During a save, what will be saved is not known yet: a field put back to its old value is kept
   // as typed until the answer comes.
-  const change = (field: Partial<typeof saved>) =>
+  const change = (field: Partial<Fields>) =>
     setChanged((now) => (busy ? { ...now, ...field } : differing({ ...now, ...field }, saved)));
   /** What the server answered to a save that failed. */
   const [error, setError] = useState<string | null>(null);
@@ -76,22 +102,44 @@ export function Rules({
   const [stopped, setStopped] = useState<'drop' | 'target' | null>(null);
 
   // A new amount is one of the watch's currency, adopted from its first real read. Before that read
-  // it is one of the saved target's, else of the user's market (the server flags a mismatch later:
-  // `targetCurrencyMismatch`). A saved target nobody changed keeps its own, and is not sent.
-  // Nothing is ever converted.
-  const newCurrency = watch.currency ?? target?.currency ?? marketCurrency;
-  const targetChanged = targetText !== saved.target;
-  const currency = target === null || targetChanged ? newCurrency : target.currency;
+  // it is one of the saved target's, else of the user's market. A saved target nobody changed keeps
+  // its own, and is not sent. Nothing is ever converted.
+  const beforeFirstRead = target?.currency ?? marketCurrency;
+  const newCurrency = watch.currency ?? beforeFirstRead;
+  const targetChanged = !sameTarget(inField, saved.target);
+  const currency = inField.currency ?? newCurrency;
   const exponent = currency === null ? null : exponentOf(currency);
 
+  /**
+   * An amount keeps the currency it was begun under, also when the watch takes another one while it
+   * is typed. A new one begins where the field was empty or held the saved target as it stands.
+   */
+  function typeTarget(text: string) {
+    if (text.trim() === '') return change({ target: { text, currency: null } });
+    if (text === saved.target.text) return change({ target: saved.target });
+    const begun = targetChanged ? inField.currency : null;
+    change({ target: { text, currency: begun ?? newCurrency } });
+  }
+
   // What is typed, before it is saved: null for nothing, or for what is no amount above zero.
-  const typed = exponent === null ? null : parseAmount(targetText, exponent);
-  // A saved target in another currency than the watch's is never compared, so it is not met either.
-  const neverCompared = watch.targetCurrencyMismatch && !targetChanged;
+  const typed = exponent === null ? null : parseAmount(inField.text, exponent);
+  // An amount in another currency than the watch's: a saved one is never compared, so it is not met
+  // either, and a typed one is not saved (the server refuses it: 409).
+  const clash =
+    inField.currency !== null && watch.currency !== null && inField.currency !== watch.currency
+      ? ([inField.currency, watch.currency] as const)
+      : null;
   const alreadyMet =
-    currency === null || typed === null || typed <= 0 || neverCompared
+    currency === null || typed === null || typed <= 0 || clash !== null
       ? null
       : atTargetText(watch, listings, { amountMinor: typed, currency });
+  /** The field's currency, wherever it is not the one a person here would expect. */
+  const note =
+    clash !== null
+      ? (targetChanged ? t.targetTypedIn : t.targetMismatch)(...clash)
+      : watch.currency !== null && beforeFirstRead !== null && watch.currency !== beforeFirstRead
+        ? t.targetIn(watch.currency)
+        : null;
 
   const basisPoints = drop.trim() === '' ? null : percentToBasisPoints(drop);
   const wrong = {
@@ -99,14 +147,16 @@ export function Rules({
       drop.trim() !== '' && (basisPoints === null || basisPoints <= 0 || basisPoints >= 10_000)
         ? t.dropInvalid
         : null,
-    target:
-      targetChanged &&
-      targetText.trim() !== '' &&
-      (typed === null || typed <= 0) &&
-      currency !== null &&
-      exponent !== null
-        ? t.targetInvalid(currency, exponent)
-        : null,
+    target: !targetChanged
+      ? null
+      : clash !== null
+        ? t.targetNotSaved(...clash)
+        : inField.text.trim() !== '' &&
+            (typed === null || typed <= 0) &&
+            currency !== null &&
+            exponent !== null
+          ? t.targetInvalid(currency, exponent)
+          : null,
   };
 
   async function submit(e: FormEvent) {
@@ -124,10 +174,15 @@ export function Rules({
       const answer = await request<{ watch: WatchView }>('PATCH', `/watches/${watch.id}`, body);
       onSaved(answer.watch);
       // Now saved, unless it was changed again meanwhile.
-      setChanged((now) => differing(now, { drop, target: targetText, restock }));
+      setChanged((now) => differing(now, { drop, target: inField, restock }));
     } catch (err) {
       setChanged((now) => differing(now, saved));
-      setError(describeFailure(err));
+      // A 409 is about the watch as it is now, which this page does not show yet.
+      const refused = err instanceof ApiFailure && err.status === 409 ? err.code : null;
+      const read = refused !== null && (await onStale());
+      // Once read, the form itself says what is wrong with a target in another currency.
+      if (read && refused === 'currency_mismatch') setStopped('target');
+      else setError(describeFailure(err));
     } finally {
       setBusy(false);
     }
@@ -147,11 +202,14 @@ export function Rules({
       <input
         id="target"
         inputMode="decimal"
-        value={targetText}
+        value={inField.text}
         disabled={newCurrency === null || exponentOf(newCurrency) === null}
-        onChange={(e) => change({ target: e.target.value })}
+        aria-describedby="target-note"
+        onChange={(e) => typeTarget(e.target.value)}
       />
-      {neverCompared && <p className="msg warn">{t.targetMismatch}</p>}
+      <div id="target-note">
+        <Message kind="warn" text={note} />
+      </div>
       {alreadyMet !== null && <p className="muted">{alreadyMet}</p>}
       <label className="inline">
         <input
@@ -493,14 +551,18 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
   /** Counts the reads of the page: an answer that a later read overtook is not shown. */
   const newest = useRef(0);
 
-  const load = useCallback(async () => {
+  /** Reads the page again; whether what it read is shown now. */
+  const load = useCallback(async (): Promise<boolean> => {
     newest.current += 1;
     const mine = newest.current;
     try {
       const read = await request<WatchDetail>('GET', `/watches/${id}`);
-      if (mine === newest.current) setDetail(read);
+      if (mine !== newest.current) return false;
+      setDetail(read);
+      return true;
     } catch (err) {
       if (mine === newest.current) setError(describeFailure(err));
+      return false;
     }
   }, [id]);
 
@@ -638,6 +700,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
           setDetail((now) => (now === null ? now : { ...now, watch: saved }));
           void load();
         }}
+        onStale={load}
       />
       <h2>{t.listingsTitle}</h2>
       {listings.length === 0 && <p className="muted">{t.noListings}</p>}

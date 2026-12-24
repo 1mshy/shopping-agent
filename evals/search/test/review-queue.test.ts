@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SaveReviewAnswer } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REVIEW_FILE_VERSION } from '../../../apps/server/src/review/file.ts';
+import { REVIEW_FILE_VERSIONS } from '../../../apps/server/src/review/file.ts';
 import { ReviewStore } from '../../../apps/server/src/review/store.ts';
 import { seededRandom } from '../../gold/lib/seeded.ts';
 import { readReview } from '../lib/files.ts';
@@ -18,6 +18,7 @@ import {
   type SampleSizes,
   type SearchReviewFile,
   sampleOf,
+  UNREAD_VERSION,
 } from '../lib/review.ts';
 import type { SearchQuery } from '../lib/set.ts';
 import { record, row } from './synthetic.ts';
@@ -90,7 +91,7 @@ const value = <T>(result: { ok: true; value: T } | { ok: false; message: string 
 /** What the eval reads of the app's download. */
 const readBack = (id: string): SearchReviewFile => {
   const path = join(dir, 'review.json');
-  writeFileSync(path, value(open().export(id)).json);
+  writeFileSync(path, value(open().export(id, { unfinished: true })).json);
   return readReview(path);
 };
 /** Every label of a file, by the question the app asks for it. */
@@ -124,7 +125,7 @@ const VALUES: Record<string, readonly unknown[]> = {
     { found: true, url: 'https://z.example/p', decimal: '99.5', currency: 'CAD' },
     { found: true, url: 'https://z.example/q', decimal: '120', currency: 'CAD' },
   ],
-  listing_note: ['a note', ''],
+  listing_note: ['a note', 'another'],
   pair_note: ['a "note"\nof two lines \u2028 é'],
 };
 /** An answer as the file writes it. */
@@ -141,8 +142,8 @@ const saveOf = (key: string, answer: unknown, was: unknown) => {
 const GATES = ['price_correctness', 'identity_precision', 'best_offer_recall'];
 
 describe('the review queue', () => {
-  it('knows the format version this eval writes', () => {
-    expect(REVIEW_FILE_VERSION).toBe(REVIEW_VERSION);
+  it('knows the format versions this eval grades, the one it writes among them', () => {
+    expect(REVIEW_FILE_VERSIONS).toEqual([UNREAD_VERSION, REVIEW_VERSION]);
   });
 
   it('gives each unit the last answer a person gave it, whatever happened between', {
@@ -250,6 +251,29 @@ describe('the review queue', () => {
       sample.identity.chosen.filter((l) => l.row.host === 's0.example').length / 4,
       2 / 3,
     ]);
+  });
+
+  it('asks the price of every listing that has one, so that asking says nothing of the engine', () => {
+    // As P2-9b's review found: listings in the file for their relation alone are all exact.
+    const { file, sample } = runOf(
+      (_, l) => l < 3,
+      { identity: 9, price: 4 },
+      (p, l) => p !== 1 || l !== 1,
+    );
+    const alone = sample.identity.chosen.filter(
+      (l) => !sample.price.chosen.some((o) => o.listing === l),
+    );
+    expect(alone.length).toBeGreaterThan(2);
+    const { id } = value(open().import('l1', file)).entry;
+    for (const l of file.products.flatMap((p) => p.listings)) {
+      value(open().save(id, saveOf(`relation ${l.id}`, 'exact', null)));
+    }
+    const asked = value(open().sheet(id)).pairs.flatMap((p) =>
+      p.listings.map((l) => [l.store, l.prices?.length]),
+    );
+    // The one page without a price is all that is told.
+    expect(asked.filter(([, prices]) => prices === 0)).toEqual([['s1.example', 0]]);
+    expect(asked.filter(([, prices]) => prices === 1)).toHaveLength(asked.length - 1);
   });
 
   it('shows the same sheet of two runs that differ in which listings are exact', () => {

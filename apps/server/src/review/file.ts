@@ -1,7 +1,7 @@
 // The hand-review file of an eval run (S§5.16), as the review queue reads, shows and gives it back.
 // `evals/search/lib/review.ts` defines the format, draws the sample and grades the labels. The image
 // holds no evals, so this file checks the fields it reads, carries the rest untouched, and accepts
-// one format version. evals/search/test/review-queue.test.ts holds the two together.
+// two format versions. evals/search/test/review-queue.test.ts holds the two together.
 //
 // Nothing here judges a label or counts a right one, and what the engine decided about a listing
 // (`shown`, `inIdentitySample`, its place among the others) is never read: packages/shared
@@ -25,11 +25,21 @@ import {
 } from '@agentic-dasher/shared';
 import { z } from 'zod';
 
-/** evals' `REVIEW_VERSION`. */
-export const REVIEW_FILE_VERSION = 5;
+/** evals' `UNREAD_VERSION` and `REVIEW_VERSION`: 6 adds `read` and `inPriceSample`, unread here. */
+export const REVIEW_FILE_VERSIONS: readonly unknown[] = [5, 6];
 /** The full search set has 174 pairs; a run of it shows a few thousand listings. */
 const MAX_PAIRS = 1_000;
+const MAX_LISTINGS = 500;
+const MAX_OFFERS = 50;
 const MAX_UNITS = 20_000;
+/**
+ * The format nests eight levels. JSON.parse takes any depth, but the export is written by a function
+ * that calls itself for each level: a file some thousands deep would come in and never go out.
+ */
+const MAX_LEVELS = 100;
+
+/** Must-haves of a pair, and those left open: each is looked up among the others for the sheet. */
+const MAX_ATTRIBUTES = 100;
 
 const Text = z.string().max(4_000);
 const Price = z
@@ -45,14 +55,16 @@ const FileListing = z.object({
   url: Text,
   title: Text,
   label: z.object({ relation: MatchRelation.nullable(), note: ReviewNote.nullable() }),
-  offers: z.array(
-    z.object({
-      id: ReviewUnitId,
-      price: Price,
-      observedAt: Timestamp.nullable(),
-      label: z.object({ priceCorrect: ReviewVerdict.nullable() }),
-    }),
-  ),
+  offers: z
+    .array(
+      z.object({
+        id: ReviewUnitId,
+        price: Price,
+        observedAt: Timestamp.nullable(),
+        label: z.object({ priceCorrect: ReviewVerdict.nullable() }),
+      }),
+    )
+    .max(MAX_OFFERS),
 });
 const FilePair = z.object({
   id: ReviewUnitId,
@@ -63,13 +75,20 @@ const FilePair = z.object({
     model: Text.optional(),
     mpn: Text.optional(),
     gtin: Text.optional(),
-    mustHave: z.record(z.string(), Text),
+    // Counted first: a record has no `max`, which for an array is looked at before its items.
+    mustHave: z
+      .unknown()
+      .refine(
+        (m) => typeof m !== 'object' || m === null || Object.keys(m).length <= MAX_ATTRIBUTES,
+        `more than ${MAX_ATTRIBUTES}`,
+      )
+      .pipe(z.record(z.string(), Text)),
     condition: Condition,
     packQuantity: z.int().positive(),
   }),
-  leftOpen: z.array(Text),
+  leftOpen: z.array(Text).max(MAX_ATTRIBUTES),
   headline: z.object({ store: Text, url: Text, price: Price }).nullable(),
-  listings: z.array(FileListing),
+  listings: z.array(FileListing).max(MAX_LISTINGS),
   label: z.object({
     headlineRight: ReviewVerdict.nullable(),
     bestOffer: z
@@ -85,6 +104,7 @@ type FilePair = z.infer<typeof FilePair>;
 type FileListing = z.infer<typeof FileListing>;
 
 const FileShape = z.object({
+  formatVersion: z.int(),
   kind: z.literal('search_review'),
   id: ReviewUnitId,
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
@@ -94,9 +114,9 @@ const FileShape = z.object({
     split: z.enum(['dev', 'held_out']),
   }),
   review: z.object({ reviewerId: ReviewerId.nullable(), reviewedAt: Timestamp.nullable() }),
-  products: z.array(FilePair).max(MAX_PAIRS),
+  products: z.array(z.unknown()).max(MAX_PAIRS),
 });
-type FileShape = z.infer<typeof FileShape>;
+type FileShape = Omit<z.infer<typeof FileShape>, 'products'> & { readonly products: FilePair[] };
 
 export type Question = ReviewAnswer['question'];
 type Value = ReviewAnswer['value'];
@@ -139,7 +159,22 @@ export function answerProblem(pair: FilePair, answer: ReviewAnswer): string | nu
   return amount > 0 ? null : 'The price of an offer is more than zero.';
 }
 
-const failed = (message: string): FileResult => ({ ok: false, message });
+const failed = (message: string) => ({ ok: false, message }) as const;
+
+/** The first issue. Its path can hold a name out of the file, of any length. */
+function unreadable({ issues: [issue] }: z.ZodError, inside = '') {
+  const path = `${inside}${issue?.path.join('.')}`;
+  return failed(`This file cannot be read at ${path.slice(0, 200)}: ${issue?.message}.`);
+}
+
+/** An answer, or null for a note of nothing but blanks. */
+export const unblank = (value: Value): Value =>
+  typeof value === 'string' && value.trim() === '' ? null : value;
+
+const deeperThan = (levels: number, value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  (levels === 0 || Object.values(value).some((v) => deeperThan(levels - 1, v)));
 
 /** Reads the JSON of a review file, labelled or not. */
 export function readReviewFile(raw: unknown): FileResult {
@@ -147,15 +182,22 @@ export function readReviewFile(raw: unknown): FileResult {
   if ((raw as { kind?: unknown } | null | undefined)?.kind !== 'search_review') {
     return failed('This is not the review.json of a search eval run.');
   }
-  if (version !== REVIEW_FILE_VERSION) {
-    return failed(`This file has another format version than ${REVIEW_FILE_VERSION}.`);
+  if (!REVIEW_FILE_VERSIONS.includes(version)) {
+    return failed(
+      `This file has another format version than ${REVIEW_FILE_VERSIONS.join(' or ')}.`,
+    );
   }
+  if (deeperThan(MAX_LEVELS, raw)) return failed('This file is nested too deep.');
   const parsed = FileShape.safeParse(raw);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    return failed(`This file cannot be read at ${issue?.path.join('.')}: ${issue?.message}.`);
+  if (!parsed.success) return unreadable(parsed.error);
+  const products: FilePair[] = [];
+  // Up to the first wrong one: every item of a file of junk would be an issue to hold.
+  for (const [i, product] of parsed.data.products.entries()) {
+    const pair = FilePair.safeParse(product);
+    if (!pair.success) return unreadable(pair.error, `products.${i}.`);
+    products.push(pair.data);
   }
-  const shape = parsed.data;
+  const shape: FileShape = { ...parsed.data, products };
   const questions = new Map<string, FilePair>();
   const labels = new Map<string, NonNullable<Value>>();
   let problem: string | null = null;
@@ -163,10 +205,11 @@ export function readReviewFile(raw: unknown): FileResult {
     const key = answerKey(answer.question, answer.id);
     if (questions.has(key)) problem ??= `This file holds ${answer.id} twice.`;
     questions.set(key, pair);
-    if (answer.value === null) return;
+    const value = unblank(answer.value);
+    if (value === null) return;
     const wrong = answerProblem(pair, answer);
     if (wrong !== null) problem ??= `A label of ${answer.id} cannot be read. ${wrong}`;
-    labels.set(key, answer.value);
+    labels.set(key, value);
   };
   for (const pair of shape.products) {
     const { bestOffer, headlineRight, note } = pair.label;
@@ -219,7 +262,7 @@ const noteOf = (a: Answers, question: 'listing_note' | 'pair_note', id: string) 
 
 const pricesShown = (a: Answers, listing: FileListing) => relationOf(a, listing.id) !== null;
 /** The headline is one of the listings, most often one called exact: every one is judged first. */
-const headlineShown = (a: Answers, pair: FilePair) =>
+export const headlineShown = (a: Answers, pair: FilePair) =>
   bestOfferOf(a, pair.id) !== null && pair.listings.every((l) => relationOf(a, l.id) !== null);
 
 /** The pair of a question the sheet shows; null for one held back, and for one the file lacks. */
@@ -290,16 +333,22 @@ export function pairView(file: ReviewFile, answers: Answers, pair: FilePair): Re
   };
 }
 
-export function progressOf({ shape }: ReviewFile, answers: Answers): ReviewProgress {
+/** `changed`: how many answers were changed after what they open was shown (review-api.ts). */
+export function progressOf(
+  { shape }: ReviewFile,
+  answers: Answers,
+  changed: { readonly relations: number; readonly bestOffers: number },
+): ReviewProgress {
   const pairs = shape.products;
   const listings = pairs.flatMap((p) => p.listings);
   const prices = listings.filter((l) => pricesShown(answers, l)).flatMap((l) => l.offers);
   const headlines = pairs.filter((p) => p.headline !== null && headlineShown(answers, p));
   const answered = (question: Question, units: readonly { readonly id: string }[]) =>
     units.filter((u) => answers.has(answerKey(question, u.id))).length;
+  const [relations, bestOffers] = [answered('relation', listings), answered('best', pairs)];
   return {
-    relations: { answered: answered('relation', listings), total: listings.length },
-    bestOffers: { answered: answered('best', pairs), total: pairs.length },
+    relations: { answered: relations, total: listings.length, changed: changed.relations },
+    bestOffers: { answered: bestOffers, total: pairs.length, changed: changed.bestOffers },
     prices: { answered: answered('price', prices), shown: prices.length },
     headlines: { answered: answered('headline', headlines), shown: headlines.length },
   };
@@ -346,11 +395,14 @@ export function withAnswers(
   return out;
 }
 
-/** The file with no label and no reviewer: what two imports of one sample have in common. */
+/**
+ * The file with no label, no reviewer and nothing its prices were `read` from, which goes when a
+ * run's kept answers are deleted: what two imports of one sample have in common.
+ */
 export function unlabelled(file: ReviewFile): unknown {
   const out = withAnswers(file, new Map(), { reviewerId: '', reviewedAt: null }) as RawFile;
   Object.assign(out.review, { reviewerId: null, reviewedAt: null });
-  return out;
+  return JSON.parse(JSON.stringify(out, (key, value) => (key === 'read' ? undefined : value)));
 }
 
 function bestLabel(best: ReviewBestOffer | null) {
