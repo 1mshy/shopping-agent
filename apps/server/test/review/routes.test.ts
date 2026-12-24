@@ -21,14 +21,31 @@ import {
 import { reviewApp } from './http.ts';
 import { best, listing, offer, pair, reviewFile, save, tempStore } from './synthetic.ts';
 
-const disk = vi.hoisted(() => ({ full: false }));
+/** `reads` and `cuts`: how many reads of a file, and cuts of one, still work. */
+const disk = vi.hoisted(() => {
+  const well = { full: false, reads: Number.POSITIVE_INFINITY, cuts: Number.POSITIVE_INFINITY };
+  return {
+    ...well,
+    mend() {
+      Object.assign(this, well);
+    },
+  };
+});
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   const fsyncSync = (fd: number) => {
     if (disk.full) throw new Error('ENOSPC');
     fs.fsyncSync(fd);
   };
-  return { ...fs, fsyncSync };
+  const readFileSync = (...args: Parameters<typeof fs.readFileSync>) => {
+    if (disk.reads-- <= 0) throw new Error('EMFILE');
+    return fs.readFileSync(...args);
+  };
+  const ftruncateSync = (fd: number, length: number) => {
+    if (disk.cuts-- <= 0) throw new Error('EIO');
+    fs.ftruncateSync(fd, length);
+  };
+  return { ...fs, fsyncSync, readFileSync, ftruncateSync };
 });
 
 let h: Harness;
@@ -43,7 +60,7 @@ let store: ReturnType<typeof tempStore>;
 let app: Harness['app'];
 const failed = vi.fn();
 beforeEach(() => {
-  disk.full = false;
+  disk.mend();
   failed.mockClear();
   store = tempStore();
   app = reviewApp(h, store.open(), failed);
@@ -59,7 +76,9 @@ const bring = (file: unknown = reviewFile(), reviewerId = 'l1') =>
 const put = (question: string, unit: string, value: unknown, was: unknown = null) =>
   ask('PUT', `/${ID}/labels`, save(question, unit, value, was));
 const exported = async () =>
-  (await (await ask('GET', `/${ID}/export`)).json()) as ReturnType<typeof reviewFile>;
+  (await (await ask('GET', `/${ID}/export?unfinished=true`)).json()) as ReturnType<
+    typeof reviewFile
+  >;
 /** Status and code of a refusal, whose body is one of the queue's own with a sentence to show. */
 const refusal = async (res: Response) => {
   const { error } = ReviewApiError.parse(await res.json());
@@ -96,6 +115,30 @@ describe('the review routes', () => {
     const { review: before, ...expected } = file;
     expect(rest).toEqual({ ...expected, products: [labelled, file.products[1]] });
     expect(review).toEqual({ ...before, reviewerId: 'l1', reviewedAt: expect.any(String) });
+  });
+
+  it('give an unfinished file back only to a request that says it is one', async () => {
+    await bring(reviewFile([pair('p1', [listing('l1', [])])]));
+    await put('relation', 'l1', 'exact');
+    for (const query of ['', '?unfinished', '?unfinished=1', '?unfinished=false', '?other=true']) {
+      const res = await ask('GET', `/${ID}/export${query}`);
+      expect(res.headers.get('content-disposition')).toBeNull();
+      expect([query, res.status, await res.json()]).toEqual([
+        query,
+        409,
+        { error: { code: 'unfinished', message: 'Not every question is answered yet.' } },
+      ]);
+    }
+    const sheet = async () => ReviewSheet.parse(await (await ask('GET', `/${ID}`)).json());
+    expect((await sheet()).unfinishedExportAt).toBeNull();
+    const given = await ask('GET', `/${ID}/export?unfinished=true`);
+    expect(given.status).toBe(200);
+    expect(given.headers.get('content-disposition')).toBe('attachment; filename="review.json"');
+    expect((await sheet()).unfinishedExportAt).toEqual(expect.any(String));
+    await put('best', 'p1', { found: false });
+    expect((await ask('GET', `/${ID}/export`)).status).toBe(409);
+    await put('headline', 'p1', 'no');
+    expect((await ask('GET', `/${ID}/export`)).status).toBe(200);
   });
 
   it('delete a file without an answer, and keep one with an answer', async () => {
@@ -163,11 +206,20 @@ describe('the review routes', () => {
     const list = async () => ReviewFileList.parse(await (await ask('GET')).json());
     const { entries, damaged } = await list();
     expect([entries.length, damaged]).toEqual([MAX_REVIEW_FILES - 1, [ID]]);
+    // Each time the log is told, by the name of the file and without a word of what is in it.
+    expect(failed.mock.calls.map(([error, context]) => [context, error.message])).toEqual(
+      ['GET', 'GET', 'PUT', 'POST', 'GET'].map((method) => [
+        `review ${method}`,
+        expect.stringContaining(`review/${ID} `),
+      ]),
+    );
+    expect(JSON.stringify(failed.mock.calls.map(([error]) => error.message))).not.toContain('line');
     // The way out: it is set aside, which the answer says, and its place is free.
     const aside = await ask('DELETE', `/${ID}`);
     expect(aside.status).toBe(200);
     const { setAside } = ReviewSetAside.parse(await aside.json());
     expect(existsSync(join(store.dataDir, setAside, 'labels.jsonl'))).toBe(true);
+    expect(failed.mock.lastCall?.[0].message).toContain(setAside);
     expect((await list()).damaged).toEqual([]);
     expect((await bring(reviewFile([], 'one more'))).status).toBe(201);
   });
@@ -200,8 +252,12 @@ describe('the review routes', () => {
     await bring();
     const throwing = (name: 'list' | 'sheet' | 'export' | 'save' | 'import' | 'remove') =>
       vi.spyOn(ReviewStore.prototype, name).mockImplementationOnce(() => {
-        throw new RangeError('too deep');
+        throw new RangeError('Too deep.');
       });
+    const words = {
+      failed: 'The server could not do this. Try again.',
+      not_saved: 'This was not saved. Try again.',
+    };
     for (const [name, method, code, run] of [
       ['list', 'GET', 'failed', () => ask('GET')],
       ['sheet', 'GET', 'failed', () => ask('GET', `/${ID}`)],
@@ -214,10 +270,12 @@ describe('the review routes', () => {
       failed.mockClear();
       const res = await run();
       expect(res.headers.get('content-disposition')).toBeNull();
-      expect([name, ...(await refusal(res))]).toEqual([name, 500, code]);
+      // The browser is told none of the error's own words.
+      const body = { error: { code, message: words[code] } };
+      expect([name, res.status, await res.json()]).toEqual([name, 500, body]);
       // The log is told what failed, and nothing of what was sent.
       expect(failed).toHaveBeenCalledExactlyOnceWith(
-        new RangeError('too deep'),
+        new RangeError('Too deep.'),
         `review ${method}`,
       );
       spy.mockRestore();
@@ -231,14 +289,14 @@ describe('the guard in front of them', () => {
     ['GET', ''],
     ['GET', '/:id'],
     ['PUT', '/:id/labels', save('relation', 'p1-l1', 'exact')],
-    ['GET', '/:id/export'],
+    ['GET', '/:id/export?unfinished=true'],
     ['DELETE', '/:id'],
   ];
 
   it('is tested for every route there is', () => {
     const mounted = app.routes.filter((r) => r.method !== 'ALL' && r.path.includes('review'));
     expect(mounted.map((r) => `${r.method} ${r.path}`).sort()).toEqual(
-      ROUTES.map(([method, path]) => `${method} ${FILES}${path}`).sort(),
+      ROUTES.map(([method, path]) => `${method} ${FILES}${path.replace(/\?.*/, '')}`).sort(),
     );
   });
 
@@ -303,6 +361,47 @@ describe('a write the disk refuses', () => {
   });
 });
 
+describe('a disk that fails for a moment', () => {
+  it('is no reason to call a file damaged, or to set its answers aside', async () => {
+    await bring();
+    await put('relation', 'p1-l1', 'exact');
+    const before = log();
+    for (const [method, path, code, body] of [
+      ['GET', '', 'failed'],
+      ['GET', `/${ID}`, 'failed'],
+      ['GET', `/${ID}/export?unfinished=true`, 'failed'],
+      ['DELETE', `/${ID}`, 'failed'],
+      ['PUT', `/${ID}/labels`, 'not_saved', save('relation', 'p1-l2', 'exact')],
+    ] as const) {
+      failed.mockClear();
+      disk.reads = 0;
+      const res = await ask(method, path, body);
+      disk.mend();
+      expect([method, path, ...(await refusal(res))]).toEqual([method, path, 500, code]);
+      expect(failed).toHaveBeenCalledExactlyOnceWith(new Error('EMFILE'), `review ${method}`);
+    }
+    expect(readdirSync(join(store.dataDir, 'review'))).toEqual([ID]);
+    expect(log()).toBe(before);
+    expect(await refusal(await ask('DELETE', `/${ID}`))).toEqual([409, 'conflict']);
+  });
+
+  it('may leave an answer it could not take back, and the reply does not deny it', async () => {
+    await bring();
+    disk.full = true;
+    disk.cuts = 1;
+    const res = await put('relation', 'p1-l1', 'exact');
+    disk.mend();
+    const message = 'This may not have been saved. Look at what is stored before you go on.';
+    expect([res.status, await res.json()]).toEqual([
+      500,
+      { error: { code: 'not_saved', message } },
+    ]);
+    expect(failed.mock.lastCall?.[0].message).toMatch(/ENOSPC.*EIO/);
+    const { pairs } = ReviewSheet.parse(await (await ask('GET', `/${ID}`)).json());
+    expect(pairs[0]?.listings.find((l) => l.id === 'p1-l1')?.relation).toBe('exact');
+  });
+});
+
 describe('what a request or a file can name', () => {
   it('is a file by its 16 hex digits, and nothing else', async () => {
     await bring();
@@ -348,7 +447,7 @@ describe('what a request or a file can name', () => {
         await ask('GET', `/${ID}`),
         await put('listing_note', 'l1', text, text),
         await put('listing_note', 'l1', 'other', 'stale'),
-        await ask('GET', `/${ID}/export`),
+        await ask('GET', `/${ID}/export?unfinished=true`),
       ];
       return answers.map((res) => [res.status, Object.fromEntries(res.headers)]);
     };

@@ -81,8 +81,8 @@ it('answers the same of two files that differ only in what the engine called exa
       };
       const exports = async () => {
         const [x, y] = [
-          await answer(sides[0], 'GET', `/${id}/export`),
-          await answer(sides[1], 'GET', `/${id}/export`),
+          await answer(sides[0], 'GET', `/${id}/export?unfinished=true`),
+          await answer(sides[1], 'GET', `/${id}/export?unfinished=true`),
         ];
         expect([y.status, y.headers]).toEqual([x.status, x.headers]);
         const [a, b] = [taken(JSON.parse(x.text)), taken(JSON.parse(y.text))];
@@ -93,6 +93,8 @@ it('answers the same of two files that differ only in what the engine called exa
       const read = async () => {
         await same('GET');
         await same('GET', `/${id}`);
+        // Whether a question is still open is all a plain export tells, before and after.
+        if (differs) expect((await same('GET', `/${id}/export`)).status).toBe(409);
       };
 
       const bring = (file: SyntheticFile) => ({ reviewerId: 'l1', file });

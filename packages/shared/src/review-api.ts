@@ -7,8 +7,10 @@
 // a pair's headline, or that it has none, once every relation of the pair and its best offer are
 // answered. The progress counts only what is shown.
 //
-// What is then shown does tell, and an answer can still be changed after it. So the relations that
-// were changed are counted (`changed` below), for whoever reads the labels.
+// What is then shown does tell, and an answer can still be changed after it. So the relations and the
+// best offers that were changed are counted (`changed` below), for whoever reads the labels. The
+// export tells everything at once: it is given before the last answer only when asked for as
+// unfinished, and that it was is kept too (`unfinishedExportAt`).
 //
 // A title, a store and an address are text a store wrote, to be shown as text.
 import { z } from 'zod';
@@ -30,6 +32,7 @@ export const ReviewUnitId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
 export const ReviewVerdict = z.enum(['yes', 'no', 'unclear']);
 export type ReviewVerdict = z.infer<typeof ReviewVerdict>;
 
+/** One of nothing but blanks is taken as none. */
 export const ReviewNote = z.string().max(4000);
 
 /**
@@ -102,7 +105,15 @@ export const ReviewProgress = z.strictObject({
      */
     changed: Count,
   }),
-  bestOffers: z.strictObject({ answered: Count, total: Count }),
+  bestOffers: z.strictObject({
+    answered: Count,
+    total: Count,
+    /**
+     * The pairs that were given another best offer than the one they had when their headline, or that
+     * they have none, was first shown. Counted as the relations are.
+     */
+    changed: Count,
+  }),
   prices: z.strictObject({ answered: Count, shown: Count }),
   headlines: z.strictObject({ answered: Count, shown: Count }),
 });
@@ -182,6 +193,8 @@ export const ReviewEntry = z.strictObject({
   importedAt: Timestamp,
   /** The time of the last answer, an undo included; null before the first. */
   reviewedAt: Timestamp.nullable(),
+  /** When the file was first exported with a question open: what was answered later may know it. */
+  unfinishedExportAt: Timestamp.nullable(),
   progress: ReviewProgress,
 });
 export type ReviewEntry = z.infer<typeof ReviewEntry>;
@@ -206,7 +219,8 @@ export type ReviewSaved = z.infer<typeof ReviewSaved>;
 //   PUT    /review/files/:id/labels  SaveReviewAnswer → ReviewSaved; 409 with `saved` when `was` is
 //                                    not what is stored
 //   GET    /review/files/:id/export  the imported file with its labels, as a download. Not blind: it
-//                                    holds all the import held, at any time
+//                                    holds all the import held. 409 `unfinished` while a question
+//                                    other than a note is open, unless with ?unfinished=true
 //   DELETE /review/files/:id         204; 409 when it holds answers; 200 with ReviewSetAside when its
 //                                    stored files cannot be read
 //
@@ -237,10 +251,20 @@ export type ReviewSetAside = z.infer<typeof ReviewSetAside>;
 export const ReviewApiError = z.strictObject({
   error: z.strictObject({
     /**
-     * `not_saved`: the server failed at an import or a save, and nothing is taken as saved.
+     * `not_saved`: the server failed at an import or a save. It says whether that is certainly not
+     * stored or may be: read what is stored before showing the question as open.
      * `failed`: it failed at anything else.
      */
-    code: z.enum(['invalid', 'not_found', 'conflict', 'full', 'damaged', 'not_saved', 'failed']),
+    code: z.enum([
+      'invalid',
+      'not_found',
+      'conflict',
+      'full',
+      'damaged',
+      'unfinished',
+      'not_saved',
+      'failed',
+    ]),
     /** A sentence to show. */
     message: z.string(),
   }),
