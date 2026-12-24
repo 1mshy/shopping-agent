@@ -1,14 +1,14 @@
 // A run's folder, evals/out/search/<run id>/ (gitignored): manifest.json, searches.jsonl, and what
 // is derived from them, report.json, report.txt and the review files. Every write is checked for
 // the model key first (secret.ts).
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { type Figure, grade } from './graders.ts';
 import { type HeldOutMarker, plan, UsageError } from './options.ts';
 import { PAGE_KEY_VERSION } from './page.ts';
-import { priceReads } from './pages.ts';
+import { evidenceOf, priceReads } from './pages.ts';
 import { type Entries, type Entry, parseEntries, RECORD_VERSION, Unrecordable } from './record.ts';
 import { formatReport } from './report.ts';
 import {
@@ -247,25 +247,36 @@ function currentReview(
     if (!there) break;
   }
   if (free === null) throw new Error('no free review file');
-  writeChecked(free, pretty(buildReview(sample, priceReads(dir))), key);
+  // Its excerpts are cut from the kept answers, which only their owner can read (pages.ts).
+  const text = pretty(buildReview(sample, priceReads(dir)));
+  writeChecked(free, text, key, { ownerOnly: true });
   return { file: free, labelled: false };
 }
 
 /** What a file holds of labels and sizes, whether or not it can be graded; null for what it lacks. */
-function heldIn(file: string): Pick<ReviewFileLine, 'labels' | 'samples'> {
+function heldIn(file: string): Pick<ReviewFileLine, 'version' | 'labels' | 'samples'> {
   try {
     const raw = json(file);
-    return { labels: labelCount(raw), samples: sizesOf(raw) };
+    const version = (raw as { formatVersion?: unknown } | null)?.formatVersion;
+    return {
+      version: typeof version === 'number' ? version : null,
+      labels: labelCount(raw),
+      samples: sizesOf(raw),
+    };
   } catch {
-    return { labels: null, samples: null };
+    return { version: null, labels: null, samples: null };
   }
 }
+
+/** The largest file the app's review queue takes in (apps/server/src/app.ts). */
+export const QUEUE_LIMIT_BYTES = 4 * 1024 * 1024;
 
 /** What the report says of one review file of the run. */
 export interface ReviewFileLine {
   readonly file: string;
   readonly graded: boolean;
-  /** Each is null when the file does not hold it. */
+  /** Each is null when the file does not hold it. `version` is that of its format. */
+  readonly version: number | null;
   readonly labels: number | null;
   readonly samples: SampleSizes | null;
   readonly figures: readonly Figure[];
@@ -336,7 +347,17 @@ export function writeReport(
     a.file < b.file ? -1 : 1,
   );
   const labelled = mine?.figures ?? rescoreReview(null, null);
+  const evidence = evidenceOf(dir, entries.searches, {
+    sampledPrices: sample?.price.chosen ?? [],
+    headlines: sample?.pairs.flatMap((p) => p.shown ?? []) ?? [],
+  });
+  const bytes = current === null || current.labelled ? 0 : statSync(current.file).size;
   const remarks = [
+    ...(bytes > QUEUE_LIMIT_BYTES
+      ? [
+          `${current?.file} is ${bytes} bytes, and the app's review queue takes ${QUEUE_LIMIT_BYTES}: draw smaller samples, or label the file itself`,
+        ]
+      : []),
     ...(mine?.problem != null ? [`${file} could not be graded: ${mine.problem}.`] : []),
     ...(current !== null && current.file !== file
       ? [
@@ -363,9 +384,10 @@ export function writeReport(
     grades,
     labelled,
     listed,
+    evidence,
     remarks,
   );
-  const all = { manifest, grader, ...grades, labelled, reviewFiles: listed };
+  const all = { manifest, grader, ...grades, labelled, evidence, reviewFiles: listed };
   writeChecked(join(dir, 'report.json'), pretty(all), key);
   writeChecked(join(dir, 'report.txt'), `${text}\n`, key);
   return { text, refused: mine?.problem != null };

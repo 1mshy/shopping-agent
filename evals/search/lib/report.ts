@@ -1,6 +1,8 @@
 // The report's text: every figure with its n, "not measured" where n is 0, no pass or fail.
 import type { Grader, Manifest, ReviewFileLine } from './files.ts';
 import type { Assertion, Figure, Grades } from './graders.ts';
+import type { Evidence, KeptPrices } from './pages.ts';
+import { REVIEW_VERSION } from './review.ts';
 
 const number = (value: number) => String(Number(value.toPrecision(6)));
 
@@ -48,19 +50,37 @@ function briefFigure(f: Figure): string {
   return `${f.name} not measured${f.why === undefined ? '' : ` (${f.why})`}`;
 }
 
+const describePrices = ({ of, kept, reproduced, placed }: KeptPrices) =>
+  `${kept} of ${of} have their answers (${reproduced} read again to the same price, ${placed} with its place in them)`;
+
+/** Whether the labels of the run's prices could be made by what the stores answered. */
+function describeEvidence({ searches, sampledPrices, headlines, overCap }: Evidence): string[] {
+  const { of, kept } = searches;
+  return [
+    `  searches: ${kept} of ${of} have them${kept < of ? `; MISSING for ${of - kept}, whose prices can only be checked by the page of today` : ''}`,
+    `  prices of the current sample: ${describePrices(sampledPrices)}`,
+    `  headlines of trial 1: ${describePrices(headlines)}`,
+    `  answers without their text because their search held too much: ${overCap}`,
+  ];
+}
+
 function describeReviewFile(r: ReviewFileLine): string {
   const name = `${r.file}${!r.graded ? '' : r.problem === null ? ' (the one graded above)' : ' (the one to be graded)'}`;
   const sizes =
     r.samples === null
       ? 'sizes not readable'
       : `identity ${r.samples.identity}, price ${r.samples.price}`;
-  const holds =
-    r.labels !== null ? [`${sizes}; ${r.labels} labels`] : r.samples === null ? [] : [sizes];
+  const other = r.version !== null && r.version !== REVIEW_VERSION;
+  const holds = [
+    ...(other ? [`format ${r.version}`] : []),
+    ...(r.labels !== null || r.samples !== null ? [sizes] : []),
+    ...(r.labels !== null ? [`${r.labels} labels`] : []),
+  ].join('; ');
   const gives =
     r.problem === null
       ? r.figures.map((f) => `\n      ${briefFigure(f)}`).join('')
       : `\n      cannot be used: ${r.problem}`;
-  return `${[name, ...holds].join(': ')}${gives}`;
+  return `${name}${holds === '' ? '' : `: ${holds}`}${gives}`;
 }
 
 /** Every option that selects or alters the searches, as it would be typed. */
@@ -84,12 +104,18 @@ export function formatReport(
   grades: Grades,
   labelled: readonly Figure[],
   reviewFiles: readonly ReviewFileLine[],
+  evidence: Evidence,
   remarks: readonly string[] = [],
 ): string {
   const recorded = Number(grades.counts.searches) + Number(grades.counts.unrecordable);
+  const labels = reviewFiles.find((f) => f.graded && f.problem === null)?.version ?? null;
+  const older =
+    labels === null || labels === grader.reviewVersion
+      ? ''
+      : ` (the labels are of format ${labels})`;
   return [
     `run ${manifest.runId}: matcher ${manifest.matcherVersion}, commit ${manifest.commit ?? 'unknown'}`,
-    `graded with page key ${grader.pageKeyVersion}, review file format ${grader.reviewVersion}, commit ${grader.commit ?? 'unknown'}`,
+    `graded with page key ${grader.pageKeyVersion}, review file format ${grader.reviewVersion}${older}, commit ${grader.commit ?? 'unknown'}`,
     ...setupLines(manifest),
     recorded < selected
       ? `INCOMPLETE: ${recorded} of the ${selected} selected searches are recorded; nothing below speaks for the others`
@@ -102,6 +128,8 @@ export function formatReport(
     ...grades.assertions.map((a) => `  ${describeAssertion(a)}`),
     'Gates that need labels',
     ...labelled.map((f) => `  ${describeFigure(f)}`),
+    'What the stores answered, kept for the reviewer',
+    ...describeEvidence(evidence),
     'Review files of the run, whichever is graded (one deleted, renamed or moved cannot be listed)',
     ...reviewFiles.map((f) => `  ${describeReviewFile(f)}`),
     ...remarks,

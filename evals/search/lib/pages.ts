@@ -12,7 +12,7 @@
 // Not kept: the Shopify Catalog's answers and a store catalog's (S§5.3), request headers, response
 // headers but the content type, and every cookie but `cart_currency`, which is what states the
 // currency of a Shopify price (S§5.2).
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -37,6 +37,7 @@ import { z } from 'zod';
 import { GoldId } from '../../gold/lib/formats.ts';
 import { excerptsOf, sightings } from './excerpt.ts';
 import { publicUrl } from './private.ts';
+import type { SearchRecord, ShownRow } from './record.ts';
 import type { PriceRead, ReadOf } from './review.ts';
 import { holdsKey, KeyLeak } from './secret.ts';
 
@@ -455,6 +456,20 @@ export function writePages(dir: string, pages: KeptPages, key: string | null): v
   renameSync(`${file}.part`, file);
 }
 
+/** Throws when `writePages` could not write a file here, or it did not come back as written. */
+export function tryPages(dir: string): void {
+  const file = join(dir, 'pages', '.trial');
+  const text = 'tried before a run';
+  mkdirSync(join(dir, 'pages'), { recursive: true });
+  try {
+    writeFileSync(`${file}.part`, gzipSync(text), { mode: 0o600 });
+    renameSync(`${file}.part`, file);
+    if (gunzipSync(readFileSync(file)).toString('utf8') !== text) throw failed('ERR_NOT_KEPT');
+  } finally {
+    for (const left of [file, `${file}.part`]) rmSync(left, { force: true });
+  }
+}
+
 /** The kept answers of a search; null when there are none, or they cannot be read. */
 export function readPages(dir: string, runId: string, key: string): KeptPages | null {
   const file = join(dir, pagesFile(key));
@@ -465,6 +480,61 @@ export function readPages(dir: string, runId: string, key: string): KeptPages | 
   } catch {
     return null;
   }
+}
+
+/** How many of some shown prices have what they were read from. */
+export interface KeptPrices {
+  readonly of: number;
+  readonly kept: number;
+  /** Of those kept: the readers, run again, gave the price; and the place of its figure is known. */
+  readonly reproduced: number;
+  readonly placed: number;
+}
+/** What a run kept of the stores' answers, for its report. */
+export interface Evidence {
+  readonly searches: { readonly of: number; readonly kept: number };
+  readonly sampledPrices: KeptPrices;
+  readonly headlines: KeptPrices;
+  /** Answers whose text was left out because their search held too much. */
+  readonly overCap: number;
+}
+export function evidenceOf(
+  dir: string,
+  searches: readonly SearchRecord[],
+  shown: Readonly<Record<'sampledPrices' | 'headlines', readonly Shown[]>>,
+): Evidence {
+  let [kept, overCap] = [0, 0];
+  const counts = (list: readonly Shown[]) => ({
+    of: list.length,
+    kept: 0,
+    reproduced: 0,
+    placed: 0,
+  });
+  const prices = {
+    sampledPrices: counts(shown.sampledPrices),
+    headlines: counts(shown.headlines),
+  };
+  for (const { runId, key } of searches) {
+    const pages = readPages(dir, runId, key);
+    if (pages === null) continue;
+    kept += 1;
+    overCap += pages.answers.filter((a) => a.omitted === 'over_cap').length;
+    for (const name of ['sampledPrices', 'headlines'] as const) {
+      for (const { record, row } of shown[name]) {
+        if (record.key !== key) continue;
+        const read = pages.reads.find((r) => r.observationId === row.observationId);
+        if (read === undefined) continue;
+        prices[name].kept += 1;
+        if (read.reproduced) prices[name].reproduced += 1;
+        if (read.place !== null) prices[name].placed += 1;
+      }
+    }
+  }
+  return { searches: { of: searches.length, kept }, ...prices, overCap };
+}
+interface Shown {
+  readonly record: Pick<SearchRecord, 'key'>;
+  readonly row: Pick<ShownRow, 'observationId'>;
 }
 
 /**

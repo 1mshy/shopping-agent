@@ -1,7 +1,16 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { REVIEW_IMPORT_LIMIT_BYTES } from '../../../apps/server/src/app.ts';
 import {
   appendEntry,
   changedSetup,
@@ -9,6 +18,7 @@ import {
   MANIFEST_VERSION,
   type Manifest,
   markHeldOut,
+  QUEUE_LIMIT_BYTES,
   readEntries,
   readHeldOut,
   readManifest,
@@ -259,7 +269,7 @@ describe('the report', () => {
       'cannot be used: the review file is not valid: review: a labelled file says who reviewed it (an opaque handle) and when',
     ]);
     expect(line('old.json')).toEqual([
-      `old.json: ${held}`,
+      `old.json: format 3; ${held}`,
       expect.stringContaining('cannot be used: the review file is of format version 3'),
     ]);
     expect(line('other.json')).toEqual([
@@ -520,6 +530,61 @@ describe('what the stores answered, in the review file', () => {
     expect(figures[0]).toContain('price_correctness: 0 plain share');
     expect(figures[1]).toBe(figures[0]);
   });
+
+  it('are counted in the report, so that a run without them does not read like one with them', () => {
+    /** The report without its lines on what was kept, and those lines. */
+    const parts = (all: string) => {
+      const [before = '', rest = ''] = all.split('What the stores answered, kept for the reviewer');
+      const at = rest.indexOf('Review files of the run');
+      return { figures: before + rest.slice(at), kept: rest.slice(0, at) };
+    };
+    const without = parts(run(14_950, 15_100).text);
+    expect(without.kept).toContain('searches: 0 of 2 have them; MISSING for 2');
+    expect(without.kept).toContain('prices of the current sample: 0 of 2 have their answers (0 ');
+    expect(without.kept).toContain('headlines of trial 1: 0 of 1 have');
+    keep(1, '149.50', { place: { answer: 1, from: 1, to: 2 } });
+    const half = parts(writeReport(dir).text);
+    expect(half.kept).toContain('searches: 1 of 2 have them; MISSING for 1');
+    keep(2, '151.00', { reproduced: false, from: [], place: null });
+    const all = parts(writeReport(dir).text);
+    expect(all.kept).toContain('searches: 2 of 2 have them\n');
+    expect(all.kept).toContain(
+      'prices of the current sample: 2 of 2 have their answers (1 read again to the same price, 1 with its place in them)',
+    );
+    expect(all.kept).toContain('headlines of trial 1: 1 of 1 have');
+    expect([half.figures, all.figures]).toEqual([without.figures, without.figures]);
+    expect(JSON.parse(text('report.json')).evidence).toEqual({
+      searches: { of: 2, kept: 2 },
+      sampledPrices: { of: 2, kept: 2, reproduced: 1, placed: 1 },
+      headlines: { of: 1, kept: 1, reproduced: 1, placed: 1 },
+      overCap: 0,
+    });
+  });
+  it('are in a review file that only its owner can read, as the kept answers are', () => {
+    const mode = (name: string) => statSync(path(name)).mode & 0o777;
+    keep(1, '149.50');
+    run(14_950);
+    expect([mode('review.json'), mode(pagesFile('a1-mini.ca#1'))]).toEqual([0o600, 0o600]);
+    // One made before, and readable by all, is closed when it is made again.
+    chmodSync(path('review.json'), 0o644);
+    writeReport(dir);
+    expect(mode('review.json')).toBe(0o600);
+  });
+  it('are remarked on when they make the file larger than the review queue takes', () => {
+    expect(QUEUE_LIMIT_BYTES).toBe(REVIEW_IMPORT_LIMIT_BYTES);
+    const long = '7'.repeat(6_000);
+    keep(1, '149.50');
+    expect(run(14_950).text).not.toContain("the app's review queue takes");
+    const rows = Array.from({ length: 900 }, (_, i) => row(i + 1, `s${i}.example`, 100));
+    const titled = { ...record({ query: 'a1-mini', trial: 2, rows }), runId: 'r1' };
+    const listings = titled.listings.map((l) => ({ ...l, title: long }));
+    write('manifest.json', manifest({ trials: 2 }));
+    appendEntry(dir, { ...titled, listings }, null);
+    const { text: all } = writeReport(dir, { samples: { identity: 'all', price: 'all' } });
+    const { size } = statSync(path('review.json'));
+    expect(size).toBeGreaterThan(QUEUE_LIMIT_BYTES);
+    expect(all).toContain(`review.json is ${size} bytes, and the app's review queue takes`);
+  });
   it('are not in a file of version 5, whose labels still count and which is left as it is', () => {
     run(14_950);
     /** The file as version 5 wrote it. */
@@ -541,6 +606,8 @@ describe('what the stores answered, in the review file', () => {
     const report = writeReport(dir);
     expect(report.refused).toBe(false);
     expect(report.text).toContain('price_correctness: 1 plain share (n = 1 ');
+    expect(report.text).toContain('review file format 6 (the labels are of format 5), commit');
+    expect(report.text).toContain('review.json (the one graded above): format 5; identity ');
     expect(text('review.json')).toBe(bytes);
     expect(offers()[0]?.read).toEqual({
       kept: false,

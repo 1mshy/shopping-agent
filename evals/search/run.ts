@@ -9,7 +9,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { MATCHER_VERSION } from '@agentic-dasher/core';
 import { commitOf } from './lib/commit.ts';
 import {
-  appendEntry,
   checkSetup,
   MANIFEST_VERSION,
   Manifest,
@@ -21,8 +20,8 @@ import {
   writeManifest,
   writeReport,
 } from './lib/files.ts';
-import { costOf } from './lib/graders.ts';
 import { openLive, PROBE_RESERVE_NANOS } from './lib/live.ts';
+import { runSearches, usd } from './lib/loop.ts';
 import {
   heldOutProblem,
   type Options,
@@ -34,12 +33,9 @@ import {
   UsageError,
   WORST_SEARCH_NANOS,
 } from './lib/options.ts';
-import { writePages } from './lib/pages.ts';
 import type { Entries } from './lib/record.ts';
 import { keyFrom } from './lib/secret.ts';
 import { loadSearchSet } from './lib/set.ts';
-
-const usd = (nanos: number) => `USD ${(nanos / 1e9).toFixed(6)}`;
 
 const manifestOf = (options: Options, head: string | null): Manifest =>
   Manifest.parse({
@@ -128,69 +124,34 @@ async function main(): Promise<void> {
     }
     const todo = left(entries);
     if (todo.length > 0) {
-      const live = await openLive({
-        runId: options.run,
-        model: options.model,
-        keyText: options.model === null ? null : key,
-        guardKey: key,
-        searxngUrl,
-        keepQueryCache: options.keepQueryCache,
-        cancelAfterMs: options.cancelAfterMs,
-        allowUnknownCost: options.allowUnknownCost,
-        politenessFile: join(OUT_DIR, 'politeness.json'),
-        say: (line) => console.info(line),
+      const say = (line: string) => console.info(line);
+      const { stoppedForEvidence } = await runSearches({
+        ...{ dir, todo, heldOut, key, guard, say },
+        worstNanos: worst,
+        probeReserveNanos: PROBE_RESERVE_NANOS,
+        maxSearches: options.maxSearches,
+        paceMs: options.paceMs,
+        engineWait: options.engineWait,
+        open: () =>
+          openLive({
+            runId: options.run,
+            model: options.model,
+            keyText: options.model === null ? null : key,
+            guardKey: key,
+            searxngUrl,
+            keepQueryCache: options.keepQueryCache,
+            cancelAfterMs: options.cancelAfterMs,
+            allowUnknownCost: options.allowUnknownCost,
+            politenessFile: join(OUT_DIR, 'politeness.json'),
+            say,
+          }),
+        // Only then: a start refused for an unread price must not bind the run id to its setup.
+        begin: () => writeManifest(dir, manifest, key),
+        markHeldOut: () => markHeldOut(options.run, new Date().toISOString(), key),
+        stopped: () => stop,
+        sleep,
       });
-      try {
-        // Only now: a start refused for an unread price must not bind the run id to its setup.
-        writeManifest(dir, manifest, key);
-        for (const cost of live.probeCosts) guard.book(cost, PROBE_RESERVE_NANOS);
-        let started = 0;
-        for (const p of todo) {
-          if (stop) break;
-          if (started >= options.maxSearches) {
-            console.info(`stopped: --max-searches ${options.maxSearches} reached`);
-            break;
-          }
-          if (!guard.fits(worst)) {
-            console.info(
-              `stopped: ${usd(guard.spentNanos)} spent; one more search could pass the cap`,
-            );
-            break;
-          }
-          if (started > 0) await sleep(options.paceMs);
-          const wait = options.engineWait ? live.engineWaitMs() : 0;
-          if (wait > 0) {
-            console.info(`waiting ${Math.ceil(wait / 1000)} s for the search engines' buckets`);
-            for (const until = Date.now() + wait; !stop && Date.now() < until; ) await sleep(1_000);
-            if (stop) break;
-          }
-          if (heldOut) markHeldOut(options.run, new Date().toISOString(), key);
-          started += 1;
-          const { entry, pages } = await live.search(p);
-          try {
-            if (pages !== null) writePages(dir, pages, key);
-          } catch (error) {
-            // The search is worth more than its pages: it is recorded without them.
-            console.info(`${p.key}: its pages were not kept: ${(error as Error).name}`);
-          }
-          appendEntry(dir, entry, key);
-          if (entry.kind === 'unrecordable') {
-            guard.book(null, worst);
-            console.info(`${p.key}: could not be recorded (${entry.error})`);
-            continue;
-          }
-          const cost = costOf(entry);
-          if (cost !== 'no_run') guard.book(cost === 'unknown' ? null : cost, worst);
-          console.info(
-            `${p.key}: ${entry.status} in ${Math.round(entry.wallMs)} ms, ${typeof cost === 'number' ? usd(cost) : cost}, ${entry.requests.store} store requests`,
-          );
-        }
-        console.info(
-          `model spend of this invocation: ${usd(guard.spentNanos)}, of it ${live.probeCosts.map((c) => (c === null ? 'unknown' : usd(c))).join(' and ') || 'nothing'} for the endpoint probes (an unknown cost is booked at its worst case)`,
-        );
-      } finally {
-        live.close();
-      }
+      if (stoppedForEvidence) process.exitCode = 1;
     }
     console.info(writeReport(dir, { key, samples: options.samples, commit: head }).text);
   } finally {

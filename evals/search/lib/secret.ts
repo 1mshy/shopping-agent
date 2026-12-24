@@ -2,7 +2,7 @@
 // given or the base64 of the key alone. Records are scrubbed before this; this is the check that the
 // scrub worked. It does not see the key inside a larger base64 (`Bearer <key>`), in another case, or
 // split by a JSON escape.
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, writeFileSync } from 'node:fs';
 
 /** Refused before anything is written. Its message never holds the text or the key. */
 export class KeyLeak extends Error {
@@ -26,9 +26,17 @@ const forms = (key: string) => [
 export const holdsKey = (text: string, key: string | null): boolean =>
   key !== null && key !== '' && forms(key).some((form) => text.includes(form));
 
-export function writeChecked(file: string, text: string, key: string | null): void {
+/** `ownerOnly`: nobody else on this machine can read it, one that is there already included. */
+export function writeChecked(
+  file: string,
+  text: string,
+  key: string | null,
+  { ownerOnly = false }: { readonly ownerOnly?: boolean } = {},
+): void {
   if (holdsKey(text, key)) throw new KeyLeak('a file');
-  writeFileSync(file, text);
+  // Before the text is in it: `mode` below is only for a new file.
+  if (ownerOnly && existsSync(file)) chmodSync(file, 0o600);
+  writeFileSync(file, text, ownerOnly ? { mode: 0o600 } : {});
 }
 
 export function appendChecked(file: string, text: string, key: string | null): void {
