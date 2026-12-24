@@ -8,7 +8,7 @@
 import { askedConditionOf, statedConditionOf } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { Condition, NotNew } from '@agentic-dasher/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { pageUrlOf } from './gone.ts';
 import { askedOf, type ListingIdentityVerdict, readTitleOf } from './identity.ts';
 import {
@@ -64,28 +64,87 @@ export function notNewOf(db: Database, listing: ListingRow, upTo: ReadPoint | nu
   );
 }
 
-/**
- * Whether the watch asks for goods that are not new: its name has a word for them, or, for a link
- * watch (it has no name), the person's own page, which its replacements stand in for, was not new.
- * That page is the listing of it that they follow, and where they follow none any more (its page is
- * dead) the one they came to follow last: a variant they left for another does not speak for the one
- * they chose.
- */
-function asksForNotNew(db: Database, watch: WatchRow): boolean {
-  if (watch.kind !== 'product') return askedConditionOf(askedOf(watch).name ?? '') !== null;
+/** Whether an address is of the page a link watch was made for; a watch by name was made for none. */
+function isOwnPage(watch: WatchRow, url: string): boolean {
+  return watch.kind === 'product' && pageUrlOf(url) === pageUrlOf(watch.input);
+}
+
+/** The listings of a link watch's own page that the person came to: one for each version of it. */
+function ownPageOf(db: Database, watch: WatchRow) {
   const { listing, watchListing: link } = schema;
-  const page = pageUrlOf(watch.input);
-  const own = db.orm
-    .select({ listing, role: link.role, since: link.trackedSince })
+  return db.orm
+    .select({ linkId: link.id, role: link.role, asks: link.asks, listing })
     .from(link)
     .innerJoin(listing, eq(listing.id, link.listingId))
     .where(and(eq(link.watchId, watch.id), eq(link.addedBy, 'user')))
     .all()
-    .filter((r) => pageUrlOf(r.listing.urlCanonical) === page);
+    .filter((r) => isOwnPage(watch, r.listing.urlCanonical));
+}
+
+/**
+ * Whether the watch asks for goods that are not new: its name has a word for them, or, for a link
+ * watch (it has no name), the person's own page, which its replacements stand in for, was not new.
+ * The versions of that page they follow say so, one that is not new being enough. Where they follow
+ * none any more, those whose link holds their word do (`watch_listing.asks`): the one they left last,
+ * and with it any whose dead card they tidied since they last began on a version (`askOnLeave`).
+ */
+function asksForNotNew(db: Database, watch: WatchRow): boolean {
+  if (watch.kind !== 'product') return askedConditionOf(askedOf(watch).name ?? '') !== null;
+  const own = ownPageOf(db, watch);
   const followed = own.filter((r) => r.role === 'tracked');
-  const last = own.reduce((at, r) => ((r.since ?? '') > at ? (r.since ?? '') : at), '');
-  const speaks = followed.length > 0 ? followed : own.filter((r) => (r.since ?? '') === last);
+  const speaks = followed.length > 0 ? followed : own.filter((r) => r.asks === 1);
   return speaks.some((r) => notNewOf(db, r.listing, null) !== null);
+}
+
+/**
+ * The person follows a listing, or chooses it as the version on a card (`chosen`): what its link's
+ * `asks` becomes, for the write that makes it followed. Undefined leaves it: a listing of another
+ * page, or one they follow already. To begin on a version ends the word of every one they left. In
+ * the caller's transaction, before that write.
+ */
+export function askOnFollow(
+  db: Database,
+  watch: WatchRow,
+  listingId: number,
+  chosen: boolean,
+): 1 | undefined {
+  const { listing, watchListing } = schema;
+  const target = db.orm
+    .select({ url: listing.urlCanonical })
+    .from(listing)
+    .where(eq(listing.id, listingId))
+    .get();
+  if (target === undefined || !isOwnPage(watch, target.url)) return undefined;
+  const own = ownPageOf(db, watch);
+  const followed = own.some((r) => r.listing.id === listingId && r.role === 'tracked');
+  if (followed && !chosen) return undefined;
+  const left = own.filter((r) => r.role !== 'tracked').map((r) => r.linkId);
+  db.orm.update(watchListing).set({ asks: null }).where(inArray(watchListing.id, left)).run();
+  return 1;
+}
+
+/**
+ * The person stops following a listing, or calls it a wrong match: what its link's `asks` becomes,
+ * for the write that leaves it. Undefined leaves it as it is. The last version they follow keeps its
+ * word, however they leave it, and so does one whose page is confirmed gone when they stop following
+ * it: they tidy a dead card, and do not turn from the version. On a card they left before, only
+ * "Wrong match" says anything: it ends that version's word, unless no other has one (one that is
+ * followed always has). In the caller's transaction, before that write.
+ */
+export function askOnLeave(
+  db: Database,
+  watch: WatchRow,
+  listingId: number,
+  action: 'exclude' | 'wrong_match',
+): 1 | null | undefined {
+  const own = ownPageOf(db, watch);
+  const mine = own.find((r) => r.listing.id === listingId);
+  if (mine === undefined) return undefined;
+  const others = own.filter((r) => r !== mine);
+  if (mine.role !== 'tracked')
+    return action === 'wrong_match' && others.some((r) => r.asks === 1) ? null : undefined;
+  const tidied = action === 'exclude' && mine.listing.goneAt !== null;
+  return tidied || others.every((r) => r.role !== 'tracked') ? 1 : null;
 }
 
 export interface HoldInput {
