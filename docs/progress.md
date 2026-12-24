@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · Back to the same place in a conversation, one link a search, and a long heading that wraps (P2-8d-f11, PR NNN)
+
+- Back from a search's page to a long conversation ended near its top: the browser puts the window back as the address changes, and the conversation is only read then. The place is now kept by the visit (one entry of the tab's history) while the tab lives, and put back once the conversation is on the page. In Chrome on a seeded database: 3,220 px came back as 0 and 2,051 as 141; now 3,220, 1,982 and 783 each come back as they were, also with three suggestion cards above that are read later. Opened anew, a conversation begins at its top. A reload forgets the place, and the keyboard's focus is not put back on the link (so before too).
+- A search page's heading that is one long pasted link breaks over lines, whole: 427 px wide on a 390 px phone before, 390 now.
+- "Search #3 found no offer to compare." in the chat and "Narrowed from search #1" on a search's page lead to that search. So does "The offer that search #1 put first": its box led there only where a line of it named that search.
+- In a price's box each search is a link where it is first named and plain words after that: 29 links before the message box of the conversation that had 71. A judgement, the owner's to overrule: links with the same name to the same page, a few lines apart, are only more stops of the Tab key.
+- Only the web app changed, and no word of it. Twenty single breaks, each caught by a test. Not checked: a real screen reader, and browsers other than Chrome.
+
 ### 2026-12-24 · The chat reads a stored search's text once, not at every question (P2-8d-f9, PR 160, `f42d79d`)
 
 - Reviewed independently on the head that merged: no difference from before over 186,712 questions of the reviewer's own generator (ended searches rewritten, deleted and their ids given again between questions), over the stored live run's 3,067 requests and over 240 generated chats; no profile's answer reaches another's question; nothing is evicted, what does not fit is read each time. A whole turn with two looks and five prices at 2,000 stored searches: 146 to 167 ms before, 85 ms the first turn after a start and 31 ms later. The four checks exit 0 on the merged code (12,350 tests). Known: an ended search's row overwritten by hand on a running server with the same lengths is not noticed; past some 100,000 searches one question is slower than before.
