@@ -37,7 +37,8 @@ import {
   storable,
   unmarked,
 } from './reply.ts';
-import { readableRows } from './stored.ts';
+import { readableRows, type StoredReads } from './stored.ts';
+import { type Behind, verified } from './verified.ts';
 
 /** What a reply calls a search whose name it may not show: true whoever chose the words. */
 export const NO_NAME = '"my search", or what kind of product it was for, with no number';
@@ -50,24 +51,27 @@ export const NO_NAME = '"my search", or what kind of product it was for, with no
 export const UNNAMED = "something whose name can't be shown here";
 
 /**
- * The last writing as it is stored, and why it cannot be shown, if it cannot. It is checked twice. First
- * as the model wrote it, as if each such search could be named: the fixed words begin and end with a
- * letter, and would take what stands against them for a part of a word ("nine{asked:12}"). Then as it is
- * stored: the words are longer than the placeholder, so storing may cut it, and stand as letters against
- * a figure's placeholder.
+ * The last writing as it is stored, and why it cannot be shown, if it cannot. It is checked twice, each
+ * time less what code verified (verified.ts). First as the model wrote it, as if each such search could
+ * be named: the fixed words begin and end with a letter, and would take what stands against them for a
+ * part of a word ("nine{asked:12}"). Then as it is stored: the words are longer than the placeholder, so
+ * storing may cut it, also through what was verified, and stand as letters against a figure's placeholder.
  */
 export function lastWriting(
   text: string,
   known: KnownIds,
   isOurs: (searchId: number) => boolean,
+  behind: Behind,
 ): { readonly reply: string; readonly fault: ReplyFault | null } {
   const unnamed = new Set([...known.search].filter((id) => isOurs(id) && !known.asked.has(id)));
-  const written = storable(text);
-  const reply = storable(
-    replacing(written, (ref, id) => (ref === 'asked' && unnamed.has(id) ? UNNAMED : null)),
-  );
+  const written = verified(storable(text), behind);
+  const fill = (words: string) =>
+    replacing(words, (ref, id) => (ref === 'asked' && unnamed.has(id) ? UNNAMED : null));
+  const filled = fill(written.reply);
+  const reply = storable(filled);
   const asIfNamed = { ...known, asked: new Set([...known.asked, ...unnamed]) };
-  return { reply, fault: replyFault(written, asIfNamed) ?? replyFault(reply, known) };
+  const stored = reply === filled ? fill(written.checked) : reply;
+  return { reply, fault: replyFault(written.checked, asIfNamed) ?? replyFault(stored, known) };
 }
 
 const QUOTE = /^[\p{Pi}\p{Pf}"']$/u;
@@ -170,6 +174,26 @@ export function countsOf(
     qualified: result.result.headline?.qualifiedStores ?? 0,
     found: rows.length,
   };
+}
+
+/**
+ * How many shops these searches have, where that is one number whichever of them is meant: each read so
+ * many, each has listings of so many, and all of them together have no more. Else null.
+ */
+export function shopsOf(
+  views: readonly (SearchRunView | null)[],
+  listings: StoredReads['listings'],
+): number | null {
+  const rows = views.map((view) => readableRows(view?.result) ?? []);
+  const own = listings([...new Set(rows.flat().map((r) => r.listingId))]);
+  const hostOf = (id: number) => own.get(id)?.host ?? `listing ${id}`;
+  const all = new Set(rows.flat().map((r) => hostOf(r.listingId))).size;
+  const same = views.every(
+    (view, i) =>
+      countsOf(view)?.shops === all &&
+      new Set(rows[i]?.map((r) => hostOf(r.listingId))).size === all,
+  );
+  return same && all > 0 ? all : null;
 }
 
 /**

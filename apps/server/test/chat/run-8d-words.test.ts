@@ -285,7 +285,7 @@ describe('a refused reply, sent back', () => {
     const view = await t.ask(
       ...([id, 'Find me an Acme ZX100.'] as const),
       look('Acme ZX100'),
-      says('Two shops have the ZX100, with a two year warranty. See {listing:9}.'),
+      says('Two shops have the ZX200, with a two year warranty. See {listing:9}.'),
       says('{qualified:1} have {asked:1}.'),
     );
     expect(sentBack(2)).toBe(
@@ -497,7 +497,9 @@ describe('the last writing, over many generated ones', () => {
     ...{ asked: of(1), counted: of(1, 2) },
   };
   const isOurs = (searchId: number) => searchId < 3;
-  const last = (text: string) => lastWriting(text, known, isOurs);
+  // Nothing here was typed or counted, so nothing is verified: that is verified.test.ts.
+  const nothing = { typed: [], names: new Map(), searches: null, shops: () => null };
+  const last = (text: string) => lastWriting(text, known, isOurs, nothing);
 
   let seed = 1;
   const random = (n: number) => {

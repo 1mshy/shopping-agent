@@ -73,10 +73,10 @@ describe('the name of what was asked for', () => {
     expect(t.requests).toHaveLength(2);
   });
 
-  it('written by hand it is refused, sent back once and mended', async () => {
+  it('written by hand with other digits it is refused, sent back once and mended', async () => {
     const view = await t.ask(
       ...([id, 'Find me an Acme ZX100.'] as const),
-      ...[look('Acme ZX100'), says('The ZX100 is there.'), says('The {asked:1} is there.')],
+      ...[look('Acme ZX100'), says('The ZX200 is there.'), says('The {asked:1} is there.')],
     );
     expect(wordsOf(view)).toBe('The <asked> is there.');
     expect(lastReply(view)).toMatchObject({ ending: null, refs: { searchRunIds: [1] } });
@@ -84,11 +84,11 @@ describe('the name of what was asked for', () => {
     // No tool, what it wrote, and the fixed words of the rule: neither its figure nor the person's.
     expect(t.requests[2]?.tools).toEqual([]);
     expect(t.requests[2]?.messages.at(-2)).toMatchObject({
-      ...{ role: 'assistant', content: [{ type: 'text', text: 'The ZX100 is there.' }] },
+      ...{ role: 'assistant', content: [{ type: 'text', text: 'The ZX200 is there.' }] },
     });
     expect(user(2)).toBe(sentFor('number', 1));
     // Both writings are in the run's record; what is stored is the second, and nothing was left out.
-    expect(writings()).toEqual(['', 'The ZX100 is there.', 'The {asked:1} is there.']);
+    expect(writings()).toEqual(['', 'The ZX200 is there.', 'The {asked:1} is there.']);
     expect(t.texts(id).at(-1)).toBe('The {asked:1} is there.');
     expect([detail(), t.logs]).toEqual([null, []]);
     expect(t.runRows().at(-1)).toMatchObject({ status: 'completed', turns: 3 });
@@ -97,14 +97,14 @@ describe('the name of what was asked for', () => {
   it('written by hand twice it ends in the fixed sentence, and is never sent back again', async () => {
     const view = await t.ask(
       ...([id, 'Find me an Acme ZX100.'] as const),
-      ...[look('Acme ZX100'), says('The ZX100.'), says('It costs nine.'), says('never sent')],
+      ...[look('Acme ZX100'), says('The ZX200.'), says('It costs nine.'), says('never sent')],
     );
     expect(wordsOf(view)).toBe(SENTENCES.figures + LEFT);
     expect(t.requests).toHaveLength(3);
     // The rule on record is the one that refused the second writing.
     expect(detail()).toEqual({ reply_left_out: 'number_word' });
-    expect(writings()).toEqual(['', 'The ZX100.', 'It costs nine.']);
-    expect(JSON.stringify(lastReply(view))).not.toMatch(/ZX100|nine/);
+    expect(writings()).toEqual(['', 'The ZX200.', 'It costs nine.']);
+    expect(JSON.stringify(lastReply(view))).not.toMatch(/ZX[12]00|nine/);
   });
 
   it('is not offered, and never shown, when the search has a digit nobody typed', async () => {
