@@ -66,9 +66,15 @@ export function createReviewRoutes({ store, onError }: ReviewRoutesDeps) {
       return c.json(result.value satisfies ImportReviewResponse, result.value.created ? 201 : 200);
     })
     .get('/review/files', (c) => {
-      const { entries, damaged } = store.list();
+      const { entries, damaged, unreadable } = store.list();
       for (const id of damaged) log(c, new Error(`The files in review/${id} are damaged.`));
-      return c.json({ entries: [...entries], damaged: [...damaged] } satisfies ReviewFileList);
+      for (const { error } of unreadable) log(c, error);
+      const message = 'This file could not be read just now. Try again.';
+      return c.json({
+        entries: [...entries],
+        damaged: [...damaged],
+        unreadable: unreadable.map(({ id }) => ({ id, message })),
+      } satisfies ReviewFileList);
     })
     .get('/review/files/:id', (c) => {
       const result = store.sheet(c.req.param('id'));

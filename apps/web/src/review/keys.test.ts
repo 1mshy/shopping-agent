@@ -1,0 +1,72 @@
+import { expect, it } from 'vitest';
+import { actionOf, type KeyPress } from './keys.ts';
+
+const on = (tagName: string, over: object = {}) => ({ tagName, isContentEditable: false, ...over });
+const press = (key: string, over: Partial<KeyPress> = {}): KeyPress => ({
+  key,
+  repeat: false,
+  ctrlKey: false,
+  metaKey: false,
+  altKey: false,
+  isComposing: false,
+  defaultPrevented: false,
+  target: on('BODY'),
+  ...over,
+});
+
+it('answers a relation with 1 to 7 and nothing else', () => {
+  expect(['1', '2', '3', '4', '5', '6', '7'].map((k) => actionOf(press(k), 'relation'))).toEqual(
+    ['exact', 'variant', 'bundle', 'accessory_or_part', 'other_model', 'other_line', 'unknown'].map(
+      (value) => ({ do: 'answer', value }),
+    ),
+  );
+  for (const k of ['0', '8', 'y', 'n', 'u', '!', 'Enter', ' ']) {
+    expect(actionOf(press(k), 'relation'), k).toBeNull();
+  }
+});
+
+it('answers a price and a headline with y, n and u, a capital too', () => {
+  for (const question of ['price', 'headline'] as const) {
+    expect(['y', 'N', 'u'].map((k) => actionOf(press(k), question))).toEqual(
+      ['yes', 'no', 'unclear'].map((value) => ({ do: 'answer', value })),
+    );
+    expect(actionOf(press('1'), question)).toBeNull();
+  }
+  for (const k of ['1', 'y', 'n', 'u']) {
+    expect(actionOf(press(k), 'best'), k).toBeNull();
+    expect(actionOf(press(k), null), k).toBeNull();
+  }
+});
+
+it('opens the page, undoes, changes and moves at every question', () => {
+  for (const question of ['relation', 'price', 'best', 'headline', null] as const) {
+    expect(
+      ['o', 'z', 'c', 'ArrowLeft', 'ArrowRight'].map((k) => actionOf(press(k), question)?.do),
+    ).toEqual(['open', 'undo', 'change', 'back', 'on']);
+  }
+});
+
+it('does nothing while something is typed, with a modifier, or for a key held down', () => {
+  const field = { target: on('INPUT', { type: 'text' }) };
+  for (const over of [
+    field,
+    { target: on('INPUT', { type: 'file' }) },
+    { target: on('TEXTAREA') },
+    { target: on('SELECT') },
+    { target: on('DIV', { isContentEditable: true }) },
+    { ctrlKey: true },
+    { metaKey: true },
+    { altKey: true },
+    { repeat: true },
+    { isComposing: true },
+    { defaultPrevented: true },
+  ]) {
+    for (const k of ['1', 'z', 'ArrowLeft']) {
+      expect(actionOf(press(k, over), 'relation'), JSON.stringify([k, over])).toBeNull();
+    }
+  }
+  // A button or a box to tick takes no letters, so the keys go on working beside it.
+  for (const target of [on('BUTTON'), on('INPUT', { type: 'checkbox' }), on('A'), null]) {
+    expect(actionOf(press('1', { target }), 'relation')?.do).toBe('answer');
+  }
+});

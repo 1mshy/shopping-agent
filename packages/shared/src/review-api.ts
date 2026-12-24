@@ -236,8 +236,13 @@ export type ImportReviewResponse = z.infer<typeof ImportReviewResponse>;
 export const ReviewFileList = z.strictObject({
   /** The last imported first. */
   entries: z.array(ReviewEntry),
-  /** Those whose stored files cannot be read. */
+  /** Those whose stored files do not hold what the app wrote. */
   damaged: z.array(ReviewFileId),
+  /**
+   * Those the disk did not give just now. They may be well: nothing else is known of them, and
+   * nothing is done to them. `message` is a sentence to show, the same for every one.
+   */
+  unreadable: z.array(z.strictObject({ id: ReviewFileId, message: z.string() })),
 });
 export type ReviewFileList = z.infer<typeof ReviewFileList>;
 

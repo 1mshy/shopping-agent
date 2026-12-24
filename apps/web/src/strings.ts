@@ -137,9 +137,11 @@ export const t = {
   targetMismatch: (target: string, prices: string) =>
     `The saved target is in ${target}, but this watch’s prices are in ${prices}: it is never compared.`,
   targetTypedIn: (typed: string, prices: string) =>
-    `You typed this amount in ${typed}, but this watch’s prices are in ${prices}. To set a target, empty the field, then type the amount in ${prices}.`,
+    `This amount is in ${typed}, but this watch’s prices are in ${prices}. To set a target, empty the field, then type the amount in ${prices}.`,
   targetNotSaved: (typed: string, prices: string) =>
-    `Nothing was saved: the target you typed is in ${typed}, and this watch’s prices are in ${prices}.`,
+    `Nothing was saved: the target in the field is in ${typed}, and this watch’s prices are in ${prices}.`,
+  /** Before the server's own sentence, which does not say what became of the Save. */
+  nothingSaved: (why: string) => `Nothing was saved. ${why}`,
   targetIn: (currency: string) =>
     `This watch’s prices are in ${currency}, so a target typed here is in ${currency}.`,
   targetAlreadyMet: (host: string, price: string) =>
@@ -403,6 +405,9 @@ export const t = {
   startedColumn: 'Started',
   runsTitle: 'Recent runs',
   noRuns: 'No runs yet.',
+  // The review queue (S§5.16) has its other words in review/words.ts, which is not in the first load.
+  reviewLink: 'Label an eval run by hand',
+  reviewLoadFailed: 'This page could not be loaded. The app may have been updated meanwhile.',
 
   // Search (S§5.12 results board)
   search: {
