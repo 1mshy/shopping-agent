@@ -133,6 +133,8 @@ export interface WatchView {
   readonly targetCurrencyMismatch: boolean;
   readonly cooldownSeconds: number;
   readonly status: WatchStatus;
+  /** Whether an alert can come of the watch as things were last read, and if not, why. */
+  readonly alerts: WatchAlerts;
   readonly createdAt: Timestamp;
   readonly pausedAt: Timestamp | null;
   readonly archivedAt: Timestamp | null;
@@ -219,20 +221,59 @@ export interface UnblockResponse {
 export type NotNew = 'open_box' | 'refurbished' | 'used' | 'for_parts';
 
 /**
- * Whether a watch's alert rules can send an alert of a listing it follows, and if not, the first
- * reason they find (S§5.8): `marked_wrong`, a person said it is another product; `unconfirmed`,
- * nothing has confirmed that it is this one (S§5.4); `gone`, its page is; `store_blocked`; and
- * `condition`, it says it is not new (`says`) and the watch does not ask for that, which the person
- * ends for this listing by `track`. It speaks of the listing only: a paused watch, a target in
- * another currency, a price that meets no rule or a cooldown can each still mean no alert.
+ * Whether a watch's own rules can send an alert at all, whatever price is read (S§5.8), and if not,
+ * why: `target_currency`, its only rule is a target in another currency than the watch's;
+ * `restock_not_on`, restock is asked for and was never switched on; `out_of_reach`, no price could
+ * meet a rule it has, or it has none. Only a person can end these.
+ */
+export type RulesAlerts =
+  | { readonly can: true }
+  | {
+      readonly can: false;
+      readonly reason: 'target_currency';
+      readonly target: MinorUnitCurrency;
+      readonly watch: MinorUnitCurrency;
+    }
+  | { readonly can: false; readonly reason: 'restock_not_on' | 'out_of_reach' };
+
+/**
+ * Whether a watch's alert rules can send an alert of a listing it follows, as things were last
+ * read, and if not, the first reason they find (S§5.8): `marked_wrong`, a person said it is another
+ * product; `unconfirmed`, nothing has confirmed that it is this one (S§5.4); `gone`, its page is;
+ * `store_blocked`; `condition`, it says it is not new (`says`) and the watch does not ask for that,
+ * which the person ends for this listing by `track`; the watch's rules (`RulesAlerts`); and
+ * `other_currency`, its newest price was read in another currency than the watch's, which a read in
+ * the watch's ends by itself. `can: null` is not known yet: it depends on the next price read (no
+ * read has given one with its currency, or the watch has no currency yet). A price that meets no
+ * rule, a drop not confirmed or a cooldown can each still mean no alert.
  */
 export type ListingAlerts =
-  | { readonly can: true }
+  | RulesAlerts
+  | { readonly can: null; readonly reason: 'no_price_yet' }
   | {
       readonly can: false;
       readonly reason: 'marked_wrong' | 'unconfirmed' | 'gone' | 'store_blocked';
     }
-  | { readonly can: false; readonly reason: 'condition'; readonly says: NotNew };
+  | { readonly can: false; readonly reason: 'condition'; readonly says: NotNew }
+  | {
+      readonly can: false;
+      readonly reason: 'other_currency';
+      readonly watch: MinorUnitCurrency;
+      readonly read: MinorUnitCurrency;
+    };
+
+/**
+ * The same of the whole watch: it can when one listing can. A reason of `ListingAlerts` holds for
+ * every listing it follows; `each_listing`: none can, and not all for one reason. An archived watch
+ * says so whatever else is so; a paused one says so unless its own rules (`RulesAlerts`) cannot,
+ * which resuming would not mend.
+ */
+export type WatchAlerts =
+  | ListingAlerts
+  | {
+      readonly can: false;
+      readonly reason: 'archived' | 'paused' | 'nothing_followed' | 'each_listing';
+    };
 
 export interface WatchListingView {
   readonly listingId: number;

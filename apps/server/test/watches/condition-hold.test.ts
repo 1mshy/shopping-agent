@@ -321,7 +321,8 @@ describe('which listing speaks for a link watch', () => {
     const w = await replaced(TARGET, SEEN, USED);
     await act(w, 'exclude');
     const view = (await detail(w.watch)).listings.find((l) => l.listingId === w.next);
-    expect(view?.alerts).toEqual({ can: true });
+    // Not held for its condition: only no price of it has been read yet.
+    expect(view?.alerts).toEqual({ can: null, reason: 'no_price_yet' });
     await read(w.next, SEEN);
     expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'price_drop', listingId: w.next }]);
   });
