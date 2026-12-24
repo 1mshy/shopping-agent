@@ -25,11 +25,14 @@ import {
   intakeWatch,
   isTrackingParameter,
   type ListingUrlInput,
+  listingOutlook,
   MATCHER_VERSION,
   type MatchAsked,
   normaliseWatchInput,
+  type OutlookRules,
   regionalListingUrl,
   specFingerprint,
+  watchOutlook,
 } from '@agentic-dasher/core';
 import { type Database, schema, writeVerdict } from '@agentic-dasher/db';
 import {
@@ -84,13 +87,15 @@ import {
   verdictKeys,
 } from '../sweep/identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from '../sweep/log.ts';
-import { GONE_RECHECK_MS } from '../sweep/policy.ts';
+import { GONE_RECHECK_MS, readWatchRules } from '../sweep/policy.ts';
 import {
   immediate,
   type ListingRow,
+  type Member,
   pinOf,
   type StoreRow,
   sweepObservation,
+  trackedMembers,
   variantsSeenOf,
 } from '../sweep/rows.ts';
 
@@ -425,6 +430,12 @@ export function createWatchService(deps: WatchServiceDeps) {
         rules.targetPrice.currency !== w.currency,
       cooldownSeconds: w.cooldownS,
       status: statusOf(w),
+      alerts: watchOutlook({
+        rules: outlookRules(w),
+        status: statusOf(w),
+        listings: trackedMembers(db, w.id).map((m) => listingAlerts(w, m)),
+        looking: w.lookupState === 'queued',
+      }),
       createdAt: w.createdAt,
       pausedAt: w.pausedAt,
       archivedAt: w.archivedAt,
@@ -588,7 +599,7 @@ export function createWatchService(deps: WatchServiceDeps) {
     };
   }
 
-  /** Whether the sweep's alert rules can send an alert of a followed listing, by their own checks. */
+  /** The same of a listing the view shows, by its row alone. */
   function alertsOf(watchId: number, l: ListingRow, s: StoreRow): ListingAlerts | null {
     const w = o.select().from(watch).where(eq(watch.id, watchId)).get();
     const linkRow = o
@@ -597,14 +608,55 @@ export function createWatchService(deps: WatchServiceDeps) {
       .where(and(eq(watchListing.watchId, watchId), eq(watchListing.listingId, l.id)))
       .get();
     if (w === undefined || linkRow === undefined) return null;
-    const member = { watch: w, link: linkRow, listing: l, store: s };
+    return listingAlerts(w, { link: linkRow, listing: l, store: s });
+  }
+
+  /** What the sweep decides the watch's alerts by, from the watch's own row. */
+  function outlookRules(w: WatchRow): OutlookRules {
+    const { targetPrice, dropBasisPoints } = readWatchRules(w.rules);
+    return {
+      currency: w.currency,
+      targetPrice,
+      dropBasisPoints,
+      userReference:
+        w.referenceKind === 'user_confirmed' && w.referencePrice !== null && w.currency !== null
+          ? { amountMinor: w.referencePrice, currency: w.currency }
+          : null,
+      restockAsked: rulesOf(w).restock,
+      restockOnSince: w.restockEnabledAt,
+    };
+  }
+
+  /** Whether the sweep's alert rules can send an alert of a followed listing, by their own checks. */
+  function listingAlerts(
+    w: WatchRow,
+    m: Pick<Member, 'link' | 'listing' | 'store'>,
+  ): ListingAlerts {
+    const { listing: l, store: s } = m;
+    const member = { watch: w, link: m.link, listing: l, store: s };
     const identity = identityOf(db, { ...member, versions: CODE_ONLY_VERSIONS });
     if (identity.markedWrong) return { can: false, reason: 'marked_wrong' };
     if (!identity.confirmed) return { can: false, reason: 'unconfirmed' };
     if (l.goneAt !== null) return { can: false, reason: 'gone' };
     if (s.trustTier === 'blocked') return { can: false, reason: 'store_blocked' };
     const says = conditionHoldOf(db, { ...member, identity }, null);
-    return says === null ? { can: true } : { can: false, reason: 'condition', says };
+    if (says !== null) return { can: false, reason: 'condition', says };
+    const newest = o
+      .select({ currency: priceObservation.currency })
+      .from(priceObservation)
+      .where(
+        and(
+          eq(priceObservation.listingId, l.id),
+          sweepObservation(),
+          sql`${priceObservation.effective} > 0`,
+          sql`${priceObservation.currency} <> 'unknown'`,
+        ),
+      )
+      .orderBy(desc(priceObservation.observedAt), desc(priceObservation.id))
+      .limit(1)
+      .get();
+    const read = newest === undefined ? null : (newest.currency as MinorUnitCurrency);
+    return listingOutlook(outlookRules(w), read);
   }
 
   /**
