@@ -458,6 +458,42 @@ describe('what the stores answered, in the review file', () => {
     expect(said).toContain('Our price C$149.50');
     for (const other of ['77.00', '88.00', '99.00']) expect(said).not.toContain(other);
   });
+  it('are of its own page for a headline, whichever row of the search it is', () => {
+    const shown = [
+      { id: 1, host: 'b.example', price: '77.25' },
+      { id: 2, host: HOST, price: '149.50' },
+      { id: 3, host: 'c.example', price: '88.75' },
+    ];
+    const pages = KeptPages.parse({
+      ...{ formatVersion: 1, kind: 'search_pages', runId: 'r1', key: 'a1-mini.ca#1' },
+      answers: shown.map(({ id, host, price }) => ({
+        ...{ url: `https://${host}/p/${id}`, finalUrl: `https://${host}/p/${id}`, status: 200 },
+        ...{ contentType: 'text/html', at: at(2_000), cartCurrency: null, omitted: null },
+        ...{ bytes: 1, text: pageOf(price) },
+      })),
+      reads: shown.map(({ id, host, price }, i) => ({
+        ...{ listingId: id, observationId: id, url: `https://${host}/p/${id}`, reproduced: true },
+        ...{ from: [i], variant: null, identifiers: null, currency: 'CAD', figures: [price] },
+        place: null,
+      })),
+    });
+    const rows = shown.map(({ id, host, price }) => row(id, host, Number(price) * 100));
+    for (const { id, host, price } of shown) {
+      rmSync(path('searches.jsonl'), { force: true });
+      write('manifest.json', manifest({ trials: 1 }));
+      writePages(dir, pages, null);
+      appendEntry(dir, { ...record({ query: 'a1-mini', rows, headline: id }), runId: 'r1' }, null);
+      writeReport(dir);
+      const { headline, listings } = product();
+      expect(headline).toMatchObject({ store: host, price: { decimal: price } });
+      if (!headline?.read.kept) throw new Error('not kept');
+      expect(headline.read.answers.map((a) => a.url)).toEqual([`https://${host}/p/${id}`]);
+      const said = headline.read.excerpts.map((e) => e.text).join('\n');
+      expect(said).toContain(`"price":"${price}"`);
+      for (const other of shown.filter((o) => o.id !== id)) expect(said).not.toContain(other.price);
+      expect(headline.read).toEqual(listings.find((l) => l.store === host)?.offers[0]?.read);
+    }
+  });
   it('name the address that answered without what it added for a visitor, and reach to the id of what was priced', () => {
     const listing = `https://${HOST}/p/1`;
     const text = `{"variants":[{"id":440001,"title":"Red","note":"${'x'.repeat(900)}","price":"149.50"}]}`;
