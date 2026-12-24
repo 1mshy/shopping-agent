@@ -8,7 +8,9 @@ import {
   A_MATCH_IS,
   fewer,
   lookedFor,
+  type Made,
   newestOfEach,
+  otherwise,
   shownVerdict,
   type Verdict,
 } from '../../src/chat/verdicts.ts';
@@ -322,6 +324,28 @@ describe('which searches are said', () => {
       [9, 6],
       [9],
     ]);
+  });
+
+  it('for the screen, those that say what the pin’s and the newer ones do not, however many', () => {
+    const made = (searchId: number, input: string, match: string, more: Partial<Made> = {}) => ({
+      ...{ ...verdict(searchId, input, match), titleCondition: null, ...more },
+    });
+    const ids = (all: ReturnType<typeof made>[], own: Made | null) =>
+      otherwise(all, own).map((v) => v.searchId);
+    const exact = made(1, 'a', 'exact');
+    const kinds = ['other_model', 'variant', 'bundle', 'accessory_or_part', 'other_line'];
+    const others = kinds.map((kind, i) => made(9 - i, kind, kind));
+    expect(ids([...others, exact], exact)).toEqual([9, 8, 7, 6, 5]);
+    expect(ids([...others, exact], null)).toEqual([9, 8, 7, 6, 5, 1]);
+    // Said twice, once by the newest; of the same words only the newest speaks.
+    expect(ids([made(4, 'd', 'variant'), made(3, 'c', 'variant'), exact], exact)).toEqual([4]);
+    expect(ids([made(4, 'c', 'variant'), made(3, 'C ', 'bundle'), exact], exact)).toEqual([4]);
+    // A reason or a class of its own is said; that it had none is nothing said.
+    const apart = made(3, 'c', 'exact', { apart: 'outlier' });
+    const parts = made(2, 'b', 'exact', { titleCondition: 'for_parts' });
+    expect(ids([apart, parts, exact], exact)).toEqual([3, 2]);
+    expect(ids([apart, exact], apart)).toEqual([]);
+    expect(ids([parts, exact], parts)).toEqual([]);
   });
 
   it('beside a sentence that says what a match is, and that by_search is no id to write', () => {

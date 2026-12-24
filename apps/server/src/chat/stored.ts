@@ -14,7 +14,7 @@ import {
 } from '@agentic-dasher/shared';
 import { and, asc, type Column, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { StoredResult } from '../search/types.ts';
-import type { Verdict } from './verdicts.ts';
+import type { Made, Verdict } from './verdicts.ts';
 
 export interface StoredListing {
   readonly id: number;
@@ -185,7 +185,7 @@ function ownListings(
 }
 
 /** What a search made of a listing, and the read of it that its row holds. */
-export interface Judgement extends Verdict {
+export interface Judgement extends Verdict, Made {
   readonly observationId: number | null;
 }
 
@@ -224,7 +224,7 @@ function judgedBySearches(
         const { relation: match, decidedBy, apart, group, section, observationId } = row;
         its.push({
           ...{ searchId, input, partial, match, decidedBy, apart, group, section },
-          observationId,
+          ...{ titleCondition: row.titleCondition ?? null, observationId },
         });
       }
     }

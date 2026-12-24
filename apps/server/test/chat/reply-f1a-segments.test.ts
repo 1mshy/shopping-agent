@@ -157,7 +157,8 @@ describe('a price says what the newest search’s row says of its listing (H1)',
   it('a headline says what its own search’s row says: its price is that search’s', async () => {
     const first = await searched({ a: { sticker: 90_000, availability: 'unknown' } });
     const l = idOf('a');
-    await searched({ a: { sticker: 20_000, title: 'Widget Pro for parts' } }, 'Widget Max');
+    const pages = { a: { sticker: 20_000, title: 'Widget Pro for parts' } };
+    const second = await searched(pages, 'Widget Max');
     const offer = {
       ...{ listingId: l, title: 'Widget Pro', host: 'a.example.ca' },
       ...{ kept: true, now: { gone: false } },
@@ -169,6 +170,13 @@ describe('a price says what the newest search’s row says of its listing (H1)',
         ...{ searchId: first, relation: 'exact', apart: null },
         ...{ titleCondition: null, sameRead: true },
       },
+      // What the other search said of it stands beside that, as that search's (P2-8d-f3).
+      alsoJudged: [
+        {
+          ...{ searchId: second, relation: 'other_model', apart: null },
+          ...{ titleCondition: 'for_parts', sameRead: false },
+        },
+      ],
     };
     t.answered(id, `{headline:${first}}`);
     expect(await again()).toEqual([

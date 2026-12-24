@@ -31,7 +31,7 @@ const listIn = (note: string | null | undefined): Fields[] =>
 describe('what every search made of a listing that a reply named', () => {
   const its = (searchId: number, input: string, more: Partial<Judgement> = {}): Judgement => ({
     ...{ searchId, input, partial: false, match: 'exact', decidedBy: 'rules', apart: null },
-    ...{ group: 'exact', section: 'ranked', observationId: null, ...more },
+    ...{ group: 'exact', section: 'ranked', titleCondition: null, observationId: null, ...more },
   });
   const other = { match: 'other_model', group: 'substitute' } as const;
   const shown = (searchId: number, input: string, more: object = {}) => ({

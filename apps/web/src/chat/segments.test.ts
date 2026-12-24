@@ -116,6 +116,31 @@ describe('what a search made of it (requirement 4)', () => {
     ]);
   });
 
+  it('then each search that said otherwise, with the same words (P2-8d-f3)', () => {
+    const own = priced().judged as NonNullable<ChatPriced['judged']>;
+    const alsoJudged = [
+      { ...own, searchId: 9, relation: 'exact' as const, sameRead: false },
+      { ...own, searchId: 4, relation: 'accessory_or_part' as const, apart: 'outlier' as const },
+    ];
+    const other = { ...own, relation: 'other_model' as const };
+    const said = [
+      'In search #9: taken for the product that search looked for',
+      'Search #9 did not judge the read shown here.',
+      'In search #4: an accessory or a part, not the product that search looked for',
+      'In search #4: shown apart, because its price is far under what other stores ask',
+    ];
+    const f = figure({ judged: other, alsoJudged });
+    expect(lines(f).slice(2)).toEqual([
+      'In search #3: another model than that search looked for',
+      ...said,
+    ]);
+    // With no search in the pin, and beside a search's first offer.
+    expect(lines(figure({ judged: null, alsoJudged })).slice(2)).toEqual(said);
+    const offer = priced({ judged: own, alsoJudged });
+    const [first] = figures({ kind: 'headline', searchId: 3, offer, noneBecause: null });
+    expect(first && lines(first).slice(3)).toEqual(said);
+  });
+
   it('says nothing of a null: no search, no reason, no class', () => {
     expect(lines(figure({ judged: null }))).toEqual([
       `Read on ${TEN}`,
