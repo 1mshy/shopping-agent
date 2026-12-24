@@ -1,0 +1,113 @@
+/* The review queue (P2-9b), loaded with its route. */
+.review dl.facts .fact {
+  display: contents;
+}
+
+.review kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0 0.3rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  text-align: center;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.review-progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+/* What is stacked on a shop's letters stays in its own line. */
+.review-listing {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.review-listing h3 {
+  font-size: 1.1rem;
+}
+
+.review-card h2 {
+  margin-top: 0.25rem;
+  scroll-margin-top: 0.5rem;
+}
+
+.review-choices {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.review .choice {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  min-height: 2.75rem;
+  text-align: left;
+}
+
+.review .given {
+  color: var(--ok-fg);
+  font-weight: 600;
+}
+
+.review .choice .given {
+  margin-left: auto;
+}
+
+.review .choice[aria-pressed="true"] {
+  border: 2px solid var(--accent);
+}
+
+.review button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* It keeps its height, so that a word on a save moves nothing under the finger. */
+.review-said {
+  min-height: 3.25rem;
+}
+
+.review textarea {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem;
+}
+
+.review summary {
+  cursor: pointer;
+  padding: 0.4rem 0;
+}
+
+/* Beside each other where there is room: the product stays in sight while its listings pass. */
+@media (min-width: 60rem) {
+  main:has(.review-sitting) {
+    max-width: 64rem;
+  }
+
+  .review-desk {
+    display: grid;
+    grid-template-columns: 20rem minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+  }
+
+  .review-desk > :last-child {
+    grid-column: 2;
+  }
+
+  .review-product {
+    position: sticky;
+    top: 0.5rem;
+  }
+}

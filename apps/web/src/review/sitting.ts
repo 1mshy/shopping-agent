@@ -234,7 +234,12 @@ export class SittingController {
     if (url !== null) this.#deps.openPage(url);
   }
 
-  useKeys(keys: boolean): void {
+  /** The time of day, for how old a price is. */
+  now(): number {
+    return this.#deps.now();
+  }
+
+  setKeys(keys: boolean): void {
     this.#held.set({ keys });
   }
 

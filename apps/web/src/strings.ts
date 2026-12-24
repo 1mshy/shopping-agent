@@ -397,6 +397,9 @@ export const t = {
   startedColumn: 'Started',
   runsTitle: 'Recent runs',
   noRuns: 'No runs yet.',
+  // The review queue (S§5.16) has its other words in review/words.ts, which is not in the first load.
+  reviewLink: 'Label an eval run by hand',
+  reviewLoadFailed: 'This page could not be loaded. The app may have been updated meanwhile.',
 
   // Search (S§5.12 results board)
   search: {

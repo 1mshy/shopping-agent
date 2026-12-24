@@ -69,8 +69,10 @@ export const w = {
   progress: {
     relations: (n: number, of: number) => `Listings: ${n} of ${of}`,
     bestOffers: (n: number, of: number) => `Best offers: ${n} of ${of}`,
-    prices: (n: number, of: number) => `Prices: ${n} of the ${of} shown so far`,
-    headlines: (n: number, of: number) => `First offers: ${n} of the ${of} shown so far`,
+    prices: (n: number, of: number) =>
+      of === 0 ? 'Prices: none shown so far' : `Prices: ${n} of the ${of} shown so far`,
+    headlines: (n: number, of: number) =>
+      of === 0 ? 'First offers: none shown so far' : `First offers: ${n} of the ${of} shown so far`,
   },
   progressLabel: 'How far this is',
 
@@ -171,7 +173,8 @@ export const w = {
     'More was shown because of this answer, and it may tell what the app decided. Change the answer only to put a mistake right. The file counts how many were changed.',
   leave: 'Leave it as it is',
   pressChange: 'This is answered already. Use “Change this answer” first.',
-  putBack: (earlier: string) => `Put back the answer before: ${earlier}`,
+  /** Before the answer itself. */
+  putBack: 'Put back the answer before:',
   undo: 'Undo',
   nothingToUndo: 'Nothing left to undo in this sitting.',
   undone: 'The answer before is back.',

@@ -1,0 +1,163 @@
+// A sitting at one file: the product asked for, the question about it, and the keys (S§5.16). What it
+// does is review/sitting.ts's.
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { type Action, actionOf } from '../../review/keys.ts';
+import { isFree, type SittingController } from '../../review/sitting.ts';
+import { pairOf } from '../../review/steps.ts';
+import { w } from '../../review/words.ts';
+import { Message } from '../../ui.tsx';
+import { Card, HEADING } from './Card.tsx';
+import { FILE_HEADING, FileBox } from './FileBox.tsx';
+import { Product } from './Product.tsx';
+import { Progress } from './parts.tsx';
+
+/** What a key does: the same as its button. */
+export function act(controller: SittingController, action: Action): void {
+  switch (action.do) {
+    case 'answer':
+      void controller.answer(action.value);
+      break;
+    case 'open':
+      controller.openPage();
+      break;
+    case 'undo':
+      void controller.undo();
+      break;
+    case 'change':
+      controller.change();
+      break;
+    case 'back':
+      controller.back();
+      break;
+    case 'on':
+      controller.on();
+      break;
+  }
+}
+
+function Keys({ controller, on }: { controller: SittingController; on: boolean }) {
+  return (
+    <details className="review-keys">
+      <summary>{w.keysTitle}</summary>
+      <label className="inline">
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => controller.setKeys(e.target.checked)}
+        />
+        {w.keysOn}
+      </label>
+      <dl className="facts">
+        {w.keys.map(([key, does]) => (
+          <div key={key} className="fact">
+            <dt>
+              <kbd>{key}</kbd>
+            </dt>
+            <dd>{does}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
+}
+
+export function Sitting({
+  controller,
+  onBack,
+}: {
+  controller: SittingController;
+  onBack: () => void;
+}) {
+  const state = useSyncExternalStore(controller.subscribe, controller.state, controller.state);
+  const { sheet, at, said, notes, keys } = state;
+
+  useEffect(() => controller.open(), [controller]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const now = controller.state();
+      if (now.sheet === null || !now.keys) return;
+      const action = actionOf(e, now.at?.question ?? null);
+      if (action === null) return;
+      e.preventDefault();
+      act(controller, action);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [controller]);
+
+  // Another question, or something in its place, is up: the focus goes to its heading, also from a
+  // button that is gone with what it did, as the one that asks for a change is.
+  const closed = [state.doubt !== null, state.conflict !== null, state.unlocked].join();
+  const up = sheet && `${at?.question} ${at?.id} ${closed}`;
+  useEffect(() => {
+    if (up !== null) document.getElementById(HEADING)?.focus();
+  }, [up]);
+  const { askUnfinished } = state;
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current && !askUnfinished) document.getElementById(FILE_HEADING)?.focus();
+    asked.current = askUnfinished;
+  }, [askUnfinished]);
+
+  const back = (
+    <button type="button" onClick={onBack}>
+      {w.back}
+    </button>
+  );
+  if (state.notFound || sheet === null) {
+    return (
+      <section className="review">
+        {back}
+        <h1>{w.title}</h1>
+        <Message kind="error" text={state.notFound ? w.notFound : state.loadError} />
+        {state.loading && <p className="muted">{w.loading}</p>}
+        {!state.notFound && state.loadError !== null && (
+          <button type="button" onClick={() => void controller.load()}>
+            {w.readAgain}
+          </button>
+        )}
+      </section>
+    );
+  }
+  const pair = at === null ? undefined : pairOf(sheet, at.pairId);
+  const unsaved = Object.keys(notes).length;
+  const free = isFree(state);
+  return (
+    <section className="review review-sitting">
+      {back}
+      <h1>
+        {w.title}: {sheet.run.id}
+      </h1>
+      <Progress progress={sheet.progress} />
+      <div className="review-desk">
+        {pair !== undefined && <Product pair={pair} />}
+        <div>
+          <Card state={state} controller={controller} />
+          <div className="review-said">
+            <Message
+              kind="ok"
+              text={state.saving ? w.saving : said?.kind === 'ok' ? said.text : null}
+            />
+            <Message kind="warn" text={said?.kind === 'warn' ? said.text : null} />
+            <Message kind="error" text={said?.kind === 'error' ? said.text : null} />
+          </div>
+          {/* biome-ignore lint/a11y/useSemanticElements: buttons that belong together, and no form. */}
+          <div className="actions" role="group" aria-label={w.moveLabel}>
+            <button type="button" aria-disabled={!free} onClick={() => controller.back()}>
+              {keys && <kbd>←</kbd>} {w.prev}
+            </button>
+            <button type="button" aria-disabled={!free} onClick={() => controller.on()}>
+              {keys && <kbd>→</kbd>} {w.next}
+            </button>
+            <button type="button" aria-disabled={!free} onClick={() => void controller.undo()}>
+              {keys && <kbd>Z</kbd>} {w.undo}
+            </button>
+          </div>
+          {unsaved > 0 && <p className="msg warn">{w.notesUnsaved(unsaved)}</p>}
+        </div>
+      </div>
+      <Keys controller={controller} on={keys} />
+      <FileBox state={state} controller={controller} />
+    </section>
+  );
+}
