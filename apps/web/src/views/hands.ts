@@ -148,13 +148,16 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
     void (handler as (e: unknown) => unknown)(event);
     await settle();
   };
-  /** One edit of a field, as the browser tells it: what it then holds, and what the edit put in. */
-  function edited(id: string, value: string, nativeEvent: { inputType: string; data: unknown }) {
+  /**
+   * One edit of a field, as the browser tells it: what it then holds, and what the edit put in.
+   * React calls `onChange` only when the text is another than before, `onInput` at every edit.
+   */
+  async function edited(id: string, value: string, inputType: string, data: string | null) {
     const { props } = one('input', (e) => e.props.id === id);
     const field = { value };
-    return act(props.onInput ?? props.onChange, {
-      ...{ target: field, currentTarget: field, nativeEvent },
-    });
+    const event = { target: field, currentTarget: field, nativeEvent: { inputType, data } };
+    if (props.onInput !== undefined) await act(props.onInput, event);
+    else if (props.value !== value) await act(props.onChange, event);
   }
   return {
     all,
@@ -162,10 +165,15 @@ export async function draw(root: () => ReactNode, pass: (ms: number) => Promise<
     field: (id: string) => one('input', (e) => e.props.id === id).props.value,
     /** Types or pastes `value` over all that stood in the field. */
     type: (id: string, value: string, inputType = 'insertText') =>
-      edited(id, value, { inputType, data: value }),
-    /** Edits a part of what stands in the field, which makes it `value`. */
-    edit: (id: string, value: string) =>
-      edited(id, value, { inputType: 'deleteContentBackward', data: null }),
+      edited(id, value, inputType, value),
+    /** Types `put` into what stands in the field, which makes it `value`; or, without it, deletes. */
+    edit: (id: string, value: string, put?: string) =>
+      put === undefined
+        ? edited(id, value, 'deleteContentBackward', null)
+        : edited(id, value, 'insertText', put),
+    /** An edit that puts nothing of its own in: a cut, an undo or a redo that makes it `value`. */
+    turn: (id: string, value: string, by: 'deleteByCut' | 'historyUndo' | 'historyRedo') =>
+      edited(id, value, by, null),
     /** The one checkbox of the page. */
     ticked: () => one('input', (e) => e.props.type === 'checkbox').props.checked,
     tick: (checked: boolean) =>

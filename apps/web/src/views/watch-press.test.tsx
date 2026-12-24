@@ -464,7 +464,8 @@ describe('the rules form', () => {
     it('keeps it when the page is read again in the middle of typing', async () => {
       const page = await unread();
       await readInUsdWhile(page, () => page.type('target', '4'));
-      await page.edit('target', '45');
+      // The browser's word on that second digit: "5" was put in, and "45" stands there.
+      await page.edit('target', '45', '5');
       expect(stands(page)).toEqual(['Target price (CAD)', '45']);
       expect(note(page)).toContain(TYPED);
       await page.submit();
