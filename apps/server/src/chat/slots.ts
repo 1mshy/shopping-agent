@@ -48,6 +48,7 @@ export const NO_NAME = '"my search", or what kind of product it was for, with no
  * reply is stored so: a stored `{asked:12}` would be filled with the query itself.
  */
 export const UNNAMED = "something whose name can't be shown here";
+
 /**
  * The last writing as it is stored, and why it cannot be shown, if it cannot. It is checked twice. First
  * as the model wrote it, as if each such search could be named: the fixed words begin and end with a
