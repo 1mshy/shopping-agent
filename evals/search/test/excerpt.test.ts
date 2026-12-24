@@ -84,6 +84,17 @@ describe('the excerpts of a price', () => {
     expect(first).toContain('"price":"159.99"');
     expect(second).toContain('"id":44000000000100');
   });
+  it('shows that id apart when another one names the price beside it', () => {
+    const text = `{"id":44000000000100,"text":"${'x'.repeat(9_000)}","price":"159.99","sku":"C-1"}`;
+    const { excerpts, priceFrom } = cut([api(text)], '159.99', {
+      ids: ids({ externalId: '44000000000100', sku: 'C-1' }),
+      place: placeIn(text, '159.99'),
+    });
+    expect(priceFrom).toBe('shown');
+    const [first, second] = texts(excerpts, 'source');
+    expect(first).toContain('"price":"159.99","sku":"C-1"');
+    expect(second).toContain('"id":44000000000100');
+  });
   it('says when the figure stands nowhere, and shows none of the others', () => {
     const { excerpts, priceFrom } = cut([api('{"low":"11.00","high":"77.00"}')], '44.00');
     expect([priceFrom, excerpts]).toEqual(['not_found', []]);

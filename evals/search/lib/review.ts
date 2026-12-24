@@ -94,7 +94,8 @@ export const PriceRead = z.discriminatedUnion('kept', [
     file: z.string().min(1),
     /**
      * Whether the product's readers, run again over the answers, gave this very price. When they
-     * did not, `answers` are all the shop gave until then, and the price may have come from any.
+     * did not, `answers` are what the shop had given by then, the listing's own address first, and
+     * the price may have come from any of them, or from a page of the shop that only `file` holds.
      */
     reproduced: z.boolean(),
     /** The variant priced, as the store names it; null when it names none. */

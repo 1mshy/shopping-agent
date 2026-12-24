@@ -185,7 +185,7 @@ function entryOf(text: string, price: Span, ids: StoreIds | null) {
     if (both.to - both.from <= MAX_ENTRY) entry = both;
     else if (i === 0) far = id;
   }
-  return { entry, far: entry === price ? far : null };
+  return { entry, far, named: entry !== price || far === null };
 }
 
 const isPage = ({ contentType, text }: { contentType: string | null; text: string }) =>
@@ -273,11 +273,11 @@ export function excerptsOf(answers: readonly Answer[], price: PriceSought): Exce
       around(text, wanted, room).map((span) => piece(text, span, parts, keep));
 
     if (place?.answer === i) {
-      const { entry, far } = entryOf(text, place, ids);
+      const { entry, far, named } = entryOf(text, place, ids);
       const whole = source([entry], [place]).every((t) => add(i, 'source', t));
       if (!whole) for (const t of source([place], [place], 120)) add(i, 'source', t);
       if (far !== null) for (const t of source([far], [far], 120)) add(i, 'source', t);
-      priceFrom = whole && far === null ? 'shown' : 'cut';
+      priceFrom = whole && named ? 'shown' : 'cut';
     } else {
       const found = sightings(text, decimal, ids);
       // Beside a place that is known, another answer has a say only on the same entry of the store.

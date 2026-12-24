@@ -437,7 +437,47 @@ describe('what the stores answered, in the review file', () => {
     run(14_950);
     const read = offers()[0]?.read;
     if (!read?.kept) throw new Error('not kept');
-    expect([read.reproduced, read.answers.map((a) => a.place)]).toEqual([false, [1, 2]]);
+    expect([read.reproduced, read.answers.map((a) => a.place)]).toEqual([false, [1]]);
+    expect(read.priceFrom).toBe('likely');
+  });
+  it('begin with the listing itself then, and leave the pages of other products out', () => {
+    const at2 = at(2_000);
+    const answer = (url: string, contentType: string, text: string) => ({
+      ...{
+        url: `https://${HOST}${url}`,
+        finalUrl: `https://${HOST}${url}`,
+        status: 200,
+        contentType,
+      },
+      ...{ at: at2, cartCurrency: null, bytes: text.length, text, omitted: null },
+    });
+    const html = 'text/html; charset=utf-8';
+    const put = (answers: ReturnType<typeof answer>[]) => {
+      const pages = KeptPages.parse({
+        ...{ formatVersion: 1, kind: 'search_pages', runId: 'r1', key: 'a1-mini.ca#1', answers },
+        reads: [
+          {
+            ...{ listingId: 1, observationId: 1, url: `https://${HOST}/p/1`, reproduced: false },
+            ...{ from: [], variant: null, identifiers: null, currency: 'CAD', figures: [] },
+            place: null,
+          },
+        ],
+      });
+      writePages(dir, pages, null);
+      writeReport(dir);
+      const read = offers()[0]?.read;
+      if (!read?.kept) throw new Error('not kept');
+      return [read.answers.map((a) => a.place), read.inVisibleText];
+    };
+    run(14_950);
+    const others = [
+      answer('/p/2', html, pageOf('149.50')),
+      answer('/wp-json/products', 'application/json', '{"price":"149.50"}'),
+    ];
+    // The price is what a buyer sees on another product's page, and not on this one.
+    const own = [answer('/p/1', html, pageOf('149.50', null)), answer('/p/1.js', html, '{}')];
+    expect(put([...others, ...own])).toEqual([[2, 3, 1], false]);
+    expect(put(others)).toEqual([[0, 1], true]);
   });
   it('are missing with a reason, and the run is graded all the same', () => {
     expect(run(14_950).text).toContain('wall_p50: 10000 ms');

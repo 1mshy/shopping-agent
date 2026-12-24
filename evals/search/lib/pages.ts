@@ -469,8 +469,9 @@ export function readPages(dir: string, runId: string, key: string): KeptPages | 
 
 /**
  * What a run's folder kept of a shown price: excerpts of the answers it was read from, and where
- * they lie whole. When the readers did not give the price again, every answer its shop had given by
- * then stands in.
+ * they lie whole. When the readers did not give the price again, what its shop had answered by then
+ * stands in: the listing's own address first, then the shop's endpoints, and its other pages only
+ * when the listing's own is not there.
  */
 export function priceReads(dir: string): ReadOf {
   // A review asks search by search, and one search's answers are megabytes: only the last is held.
@@ -490,9 +491,12 @@ export function priceReads(dir: string): ReadOf {
       ({ answer }) => host(answer.url) === host(read.url) && Date.parse(answer.at) <= by,
     );
     const own = shops.filter(({ answer }) => path(answer.url) === path(read.url));
-    const answers = read.reproduced
-      ? read.from.flatMap((i) => all[i] ?? [])
-      : [...own, ...shops.filter((one) => !own.includes(one))];
+    // The page of another product at the same price would be taken for evidence.
+    const others = shops.filter(
+      (one) =>
+        !own.includes(one) && (own.length === 0 || !/html/i.test(one.answer.contentType ?? '')),
+    );
+    const answers = read.reproduced ? read.from.flatMap((i) => all[i] ?? []) : [...own, ...others];
     const { reproduced, variant, currency, place } = read;
     // Of a price that was not read again, the listing's address may still say which variant it is.
     const asked = URL.parse(read.url)?.searchParams.get('variant') ?? null;
