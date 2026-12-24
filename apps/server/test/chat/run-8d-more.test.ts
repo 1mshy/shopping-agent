@@ -393,6 +393,14 @@ describe('what the stub of a search is given', () => {
     expect(offers([row(1), row(2)], [2])?.next).toEqual([]);
   });
 
+  it('as next none where the search has no first offer: what none qualified for is not said of the next', () => {
+    const none = { listing_id: null, none_because: 'none_qualifies' };
+    const result = { ...found(1, [row(1), row(2)]), headline: none };
+    expect(made('0_0', result).short.offers).toEqual({ named: [], next: [] });
+    // One that a reply named stands there all the same.
+    expect(made('0_0', result, [2]).short.offers?.named).toEqual([at(2, { match: 'exact' })]);
+  });
+
   it('what is out of the ordinary of each, and no price, no time and no title', () => {
     const its = { condition: 'refurbished', title_condition: 'refurbished' };
     const rows = [row(1), row(2, { ...its, price: { amount_minor: 1 } }), row(3, { ...its })];
