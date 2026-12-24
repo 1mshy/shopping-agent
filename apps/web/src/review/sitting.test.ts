@@ -613,7 +613,8 @@ describe('leaving a price blank', () => {
     expect([s.at(), s.state().saving]).toEqual(['price a1', true]);
     await s.stored();
     expect([s.at(), s.puts().length, s.state().said?.text]).toEqual(['price a2', 2, w.saved]);
-    expect(s.state()).toMatchObject({ leaving: null, notes: {}, saving: false });
+    expect(s.state()).toMatchObject({ leaving: null, saving: false });
+    expect(s.state().notes).toEqual({});
     expect(s.state().sheet?.progress.prices).toEqual({ answered: 0, left: 1, shown: 2 });
   });
 
@@ -684,12 +685,12 @@ describe('leaving a price blank', () => {
       const s = await at();
       void s.sitting.leaveBlank();
       await way(s);
-      expect(s.state()).toMatchObject({ leaving: null, notes: {} });
+      expect([s.state().leaving, s.state().notes]).toEqual([null, {}]);
       const typed = await at();
       void typed.sitting.leaveBlank();
       typed.sitting.typeNote('a', 'mine');
       await way(typed);
-      expect(typed.state()).toMatchObject({ leaving: null, notes: { a: 'mine' } });
+      expect([typed.state().leaving, typed.state().notes]).toEqual([null, { a: 'mine' }]);
     }
   });
 
@@ -700,7 +701,8 @@ describe('leaving a price blank', () => {
     await s.stored();
     await s.server.last().refuse(refusal(400, 'invalid'));
     expect(s.at()).toBe('price a1');
-    expect(s.state()).toMatchObject({ leaving: null, notes: {}, said: { kind: 'error' } });
+    expect(s.state()).toMatchObject({ leaving: null, said: { kind: 'error' } });
+    expect(s.state().notes).toEqual({});
     void s.sitting.leaveBlank();
     expect(s.sent()).toMatchObject({ question: 'price', value: 'left' });
   });

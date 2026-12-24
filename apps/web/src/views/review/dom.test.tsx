@@ -183,16 +183,17 @@ describe('a note that is written while a save is on its way', () => {
     expect([s.puts().length, s.opened]).toEqual([1, []]);
   });
 
-  it('keeps the focus when the undo of the answer that is up comes back', async () => {
+  it('keeps the focus, and its place in the words, when the undo of the answer that is up comes back', async () => {
     const s = await open([pair('p1', { listings: [listing('a')] })]);
     await type('1');
     await s.stored();
     await type(['z', 'z']);
     expect(s.puts()).toHaveLength(2);
     await click(byText('summary', w.noteOfListing));
-    await type('2 T');
+    await type('2 B');
+    note().setSelectionRange(2, 2);
     await s.stored();
-    await type('B');
+    await type('T');
     expect([s.at(), active(), note().value]).toEqual(['a', note(), '2 TB']);
     expect(s.puts()).toHaveLength(2);
   });
