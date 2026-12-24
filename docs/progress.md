@@ -18,6 +18,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · A search's row has the condition its own read stated (P2-C3, PR 155, `6fca70e`)
+
+- A search that read a page used to store the first condition any read of that listing had ever stated, so a page that had turned from new to refurbished could headline a search for new. A row now takes what its own read stated; where that read stated none, what any read stated last; where none is kept, the listing row's (`apps/server/src/search/store.ts`). The alert path is unchanged.
+- Reviewed independently on the head that merged, on 424 histories the reviewer wrote and hashed before opening the builder's evidence: no difference from before on the alert path; 687 of 7,829 rows differ and are right now; over 3,046 searches for new, new headlines went from 1,508 to 1,639 and refurbished ones from 323 to 191. The four checks exit 0 on the merged code (12,281 tests).
+- Known limits, in S§5.6 and pinned by tests: today's readers cannot state "used", so goods that turned used on a silent read keep the last stated condition, and in two cases this is worse than before (refurbished, new, then used: the used goods can headline as new; a followed listing read as new, then used: "new" where it said not stated). A page that is new again but silent stays refurbished. The readers are P2-C4, which waits for the owner.
+
+### 2026-12-24 · A very long chat no longer holds the server while its searches are named (P2-8d-f8, PR 156, `81cfca2`)
+
+- The words the person typed are read once for each run, not again for every search it may name (`apps/server/src/chat/slots.ts`): over 200 searches and 200 messages of about 1,000 characters one pass took 33.3 s before and 0.2 s after (one run each, on a loaded machine), and what may be named is unchanged.
+- Reviewed independently on the head that merged: no difference from before over 13,000 conversations of the reviewer's own generator and over the 3,067 requests of the stored live run; only a list that cannot change is kept, and none is held after its conversation is gone. The four checks exit 0 on the merged code (12,260 tests). Left: one reading of all messages for each run (1.3 s at 200 messages of 7,900 characters).
+
 ### 2026-12-24 · The chat's repair says which search is which product, and asks for no total of searches (P2-8d-f6, PR 153, `bad27c9`)
 
 - **Why:** three rounds of trying to mend a refused reply in code after the fact (PR 148, not merged) showed that code cannot know what a word of the model's refers to; only a placeholder the model itself writes says so. A diagnosis of the live run's stored records then showed why the one repair fails: it listed bare ids with no name beside them (where the search had dropped out of the request a listed id mended 0 of 14 names), it cut to the newest 20 searches (leaving out the product asked about in 18 replies), and the number of searches, which has no placeholder, was repeated in 10 of 21 rewrites.

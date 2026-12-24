@@ -35,9 +35,11 @@
 // code: a lead gives the pipeline its `readUrl` (attribution already off) and that URL's host, in
 // memory, and nothing else is read from it; its progress block shows only the shop's origin; a
 // row, a candidate or a verdict exists for it only when the shop's own page answered that URL with
-// an observation (`saveRead`), and every field shown or stored is that read's. The coverage record counts the Catalog's
-// leads, as S§4.2 says it does: counts are the pipeline's facts, not payload. No log record carries
-// a URL, a title or an error's message (log.ts).
+// an observation (`saveRead`), and every field shown or stored is that read's, but for the listing's
+// stored title and a condition this read did not state, which are an earlier read's of the same page
+// (S§5.6 "The condition of a row"). The coverage record counts the Catalog's leads, as S§4.2 says it
+// does: counts are the pipeline's facts, not payload. No log record carries a URL, a title or an
+// error's message (log.ts).
 import {
   attributeKey,
   CANDIDATE_HOSTS,
