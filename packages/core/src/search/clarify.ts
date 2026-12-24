@@ -216,9 +216,6 @@ interface Candidate {
   readonly spread: Spread;
 }
 
-/** The refine's own reasons: only these pass an attribute over for the next (P2-F6). */
-const PASSED_OVER: ReadonlySet<string> = new Set(['options_too_long', 'not_refinable']);
-
 /** The spread of the values with enough listings; null when fewer than two have: no split. */
 function spreadOf(values: readonly ValueGroup[]): Spread | null {
   const medians = values
@@ -360,14 +357,17 @@ function cosmetic(name: string): boolean {
  *   ordered, and their structural checks run, over every value as above (`no_open_split`,
  *   `attribute_names_differ`, the threshold that makes an attribute a candidate). Then the first
  *   one's options are asked: any `intent` answer is `not_refinable` (it holds for every value of
- *   the attribute); else only the `ok` options stay, and fewer than two is `options_too_long`; else the split,
- *   the spread, its threshold and the step are decided again over those options alone (no split
- *   left among them is `no_open_split`, a spread under 15% `spread_under_threshold`, a step over 4
- *   times `step_too_large`). The chip offers exactly those options, and its spread is theirs.
- * - An attribute is passed over only for `not_refinable` or `options_too_long` (P2-F6): then the
- *   next one is decided the same way. Any other reason ends the question, the step among them, as a
- *   wide step doubts the candidates and not the attribute. When none is asked, the reason is the
- *   first one's.
+ *   the attribute); else only the `ok` options stay, and fewer than two is `options_too_long`;
+ *   else the split, the spread, its threshold and the step are decided again over those options
+ *   alone (no split left among them is `no_open_split`, a spread under 15%
+ *   `spread_under_threshold`, a step over 4 times `step_too_large`). The chip offers exactly those
+ *   options, and its spread is theirs.
+ * - An attribute that is not asked is passed over, and the next is decided the same way (P2-F6),
+ *   for every reason but `step_too_large`. Its split over every value asks, or it would not be in
+ *   the order, so each of the other four comes of options the caller refused. The step is taken over
+ *   the options the question would name, so a dear refused value does not count; where it is over 4
+ *   times the question ends, whatever a narrower split would ask (the orchestrator's ruling of
+ *   2026-12-24, open to the owner). When none is asked, the reason is the first one's.
  */
 export function clarifyChip(input: ClarifyInput): ClarifyDecision {
   const unusable = inputProblem(input);
@@ -484,7 +484,7 @@ export function clarifyChip(input: ClarifyInput): ClarifyDecision {
   const first = decideAttribute(widest, input.offerable, currency);
   let decision = first;
   for (const next of narrower) {
-    if (decision.ask || !PASSED_OVER.has(decision.reason)) break;
+    if (decision.ask || decision.reason === 'step_too_large') break;
     decision = decideAttribute(next, input.offerable, currency);
   }
   return decision.ask ? decision : first;

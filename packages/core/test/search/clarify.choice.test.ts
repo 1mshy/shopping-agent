@@ -1,5 +1,5 @@
-// P2-F6: an attribute is passed over only when a refine takes too few of its options, or none of
-// them; then the next one is decided, in the same order. Every other reason ends the question.
+// P2-F6: an attribute whose usable options make no question is passed over for the next, in the same
+// order. Only a step over 4 times among them ends the question.
 import { describe, expect, it } from 'vitest';
 import {
   type ClarifyDecision,
@@ -8,16 +8,7 @@ import {
   type RankListing,
   rankResult,
 } from '../../src/index.ts';
-import {
-  type Attribute,
-  type Decision,
-  decide,
-  decided,
-  generate,
-  listingsOf,
-  ordered,
-  own,
-} from './clarify.choice.model.ts';
+import { type Attribute, decide, decided, generate, ordered, own } from './clarify.choice.model.ts';
 import { clarifyChip as frozenChip } from './clarify.main.ts';
 import { generator, INTENT, listing } from './fixtures.ts';
 
@@ -90,17 +81,41 @@ describe('which attribute the chip asks about, with `offerable` (P2-F6)', () => 
     expect(asked(chip([...costume, ...capacity, ...size]))).toBe('not_refinable');
   });
 
-  it('ends at a split or a spread that the usable options no longer make', () => {
+  it('passes over a split or a spread that the usable options no longer make', () => {
     const near = [
       ...split('Storage', [1_000, '128 GB'], [1_020, '128 GiB']),
       ...two(3_000, { Storage: '1 TB (€)' }),
     ];
-    expect(asked(chip([...near, ...SIZE]))).toBe('spread_under_threshold');
+    expect(asked(chip(near))).toBe('spread_under_threshold');
+    expect(asked(chip([...near, ...SIZE]))).toEqual(['size', 'S', 'L']);
     const thin = [
       ...split('Storage', [1_000, '128 GB'], [3_000, '1 TB (€)']),
       listing(1_500, { options: { Storage: '256 GB' } }),
     ];
-    expect(asked(chip([...thin, ...SIZE]))).toBe('no_open_split');
+    expect(asked(chip(thin))).toBe('no_open_split');
+    expect(asked(chip([...thin, ...SIZE]))).toEqual(['size', 'S', 'L']);
+  });
+
+  it('takes the step over the usable options: a dear refused value does not end the question', () => {
+    const dear = (usable: number) => [
+      ...split('Storage', [1_000, '128 GB'], [usable, '256 GB']),
+      ...two(9_000, { Storage: '4 TB (€)' }),
+    ];
+    expect(asked(chip([...dear(1_050), ...SIZE]))).toEqual(['size', 'S', 'L']);
+    expect(asked(chip([...dear(4_001), ...SIZE]))).toBe('step_too_large');
+  });
+
+  it('takes no value of an attribute when the check refuses the attribute for one of them', () => {
+    // Two usable options stay beside the third, so they alone would make a question.
+    const storage = [
+      ...split('Storage', [1_000, '128 GB'], [2_000, '256 GB']),
+      ...two(3_000, { Storage: '512 GB' }),
+    ];
+    for (const answer of ['intent', 'maybe']) {
+      const mixed = ((_, label) => (label === '512 GB' ? answer : 'ok')) as Offerable;
+      expect(asked(chip(storage, mixed))).toBe('not_refinable');
+      expect(asked(chip([...storage, ...SIZE], mixed))).toEqual(['size', 'S', 'L']);
+    }
   });
 
   it('gives the reason of the widest split when none is asked', () => {
@@ -118,54 +133,52 @@ describe('which attribute the chip asks about, with `offerable` (P2-F6)', () => 
 });
 
 describe('the choice over generated inputs (P2-F6)', () => {
-  const PASSED_OVER = ['options_too_long', 'not_refinable'];
   const refusesNothing = (all: readonly Attribute[]) =>
     all.every((a) => a.nameOk && a.values.every((v) => v.ok));
 
-  /** The frozen `clarifyChip` from before there was a check, on the same attributes. */
-  function frozen(all: readonly Attribute[]): Decision {
-    const listings = listingsOf(all);
-    const ranked = rankResult({ intent: INTENT, listings });
-    if (!ranked.ok) throw new Error(ranked.refusal.code);
-    const d = frozenChip({ intent: INTENT, listings, result: ranked.value });
-    if (!d.ask) return { ask: false, reason: d.reason };
-    const { attribute, options, spreadBp } = d.chip;
-    return { ask: true, attribute, labels: options.map((o) => o.label), spreadBp };
-  }
-
-  it('changes a decision only where the widest split was refused, on 4,000 inputs', () => {
+  // An explicit limit, as the inputs take a second or two on a busy machine; no assertion reads it.
+  it('changes a decision only where options were refused, on 4,000 inputs', {
+    timeout: 60_000,
+  }, () => {
     const rand = generator(20_261_224);
-    const seen = { kept: 0, nothingRefused: 0, silent: 0, newChips: 0 };
+    const seen = { kept: 0, nothingRefused: 0, silent: 0, newChips: 0, endedByStep: 0 };
     for (let i = 0; i < 4_000; i++) {
       const input = generate(rand);
       const at = JSON.stringify(input);
       const now = decided(input);
       const widest = decide(input, 'widest');
       expect(now, at).toEqual(decide(input, 'passed_over'));
-      // (a) What the widest split asked, it still asks.
+      // What the widest split asked, it still asks.
       if (widest.ask) {
         seen.kept += 1;
         expect(now, at).toEqual(widest);
       }
-      // (c) With nothing refused, chip or reason, the decision is the one made with no check.
+      // With nothing refused, chip or reason, the decision is the one the frozen `clarifyChip`
+      // makes, which knows no check.
       if (refusesNothing(input)) {
         seen.nothingRefused += 1;
-        expect(now, at).toEqual(frozen(input));
+        expect(now, at).toEqual(decided(input, frozenChip));
       }
-      // (d) With no chip, the reason is the widest split's.
+      // With no chip, the reason is the widest split's; and where a later attribute would be asked
+      // on its own, a step over 4 times came before it.
+      const walked = ordered(input).map(own);
+      const asks = walked.findIndex((d) => d.ask);
+      const step = walked.findIndex((d) => !d.ask && d.reason === 'step_too_large');
       if (!now.ask) {
         seen.silent += 1;
         expect(now, at).toEqual(widest);
+        if (asks >= 0) {
+          seen.endedByStep += 1;
+          expect(step >= 0 && step < asks, at).toBe(true);
+        }
       }
-      // (e) A new chip: only past a refused attribute, and the first that asks.
+      // A new chip is the first attribute's that asks, with no step before it, and never comes
+      // where the widest split ends in one.
       if (now.ask && !widest.ask) {
         seen.newChips += 1;
-        expect(PASSED_OVER, at).toContain(widest.reason);
-        expect(now, at).toEqual(
-          ordered(input)
-            .map(own)
-            .find((d) => d.ask),
-        );
+        expect(widest.reason, at).not.toBe('step_too_large');
+        expect(now, at).toEqual(walked[asks]);
+        expect(step === -1 || step > asks, at).toBe(true);
       }
     }
     // Each property is met by inputs that can break it.

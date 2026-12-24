@@ -378,7 +378,7 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
       expect(stored(rows, full)).toEqual({ ask: false, reason: 'not_refinable' });
     });
 
-    // P2-F6: the widest split is passed over only for what a refine refuses.
+    // P2-F6: an attribute whose usable options make no question is passed over for the next.
     const sizes = () => [...two(1_000, { Size: 'S' }), ...two(1_300, { Size: 'L' })];
 
     it('storage in € values only, or costume_size, beside a narrower size: asks about size', () => {
@@ -395,6 +395,23 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
           options: [{ value: 'S' }, { value: 'L' }],
           spreadBp: 3_000,
         });
+      }
+    });
+
+    it('128 GB and a € edition beside size: asks about size, whatever else storage holds', () => {
+      const storage = [
+        ...two(1_000, { Storage: '128 GB' }),
+        ...two(3_000, { Storage: '1 TB (€ edition)' }),
+      ];
+      const oneMore = [...storage, rank(1_500, { Storage: '256 GB' })];
+      const near = [...storage, ...two(1_020, { Storage: '128 GiB' })];
+      for (const [rows, alone] of [
+        [storage, 'options_too_long'],
+        [oneMore, 'no_open_split'],
+        [near, 'spread_under_threshold'],
+      ] as const) {
+        expect(stored(rows)).toEqual({ ask: false, reason: alone });
+        expect(stored([...rows, ...sizes()])).toMatchObject({ ask: true, attributeKey: 'size' });
       }
     });
 

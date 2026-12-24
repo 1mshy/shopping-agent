@@ -1,8 +1,14 @@
 // P2-F6: a model of which attribute the chip asks about, for the generated tests. It holds two
 // rules: main's before P2-F6 (the attribute with the widest split, alone) and the one built (an
-// attribute is passed over only when a refine takes too few of its options, or none of them).
+// attribute that is not asked is passed over for the next, unless a step over 4 times ended it).
 // Written apart from clarify.ts, over plain numbers. Pure.
-import { clarifyChip, type RankListing, rankResult } from '../../src/index.ts';
+import {
+  type ClarifyDecision,
+  type ClarifyInput,
+  clarifyChip,
+  type RankListing,
+  rankResult,
+} from '../../src/index.ts';
 import { INTENT, listing, pick } from './fixtures.ts';
 
 export interface Attribute {
@@ -86,7 +92,7 @@ export function decide(all: readonly Attribute[], rule: 'widest' | 'passed_over'
   for (const a of order) {
     const d = own(a);
     if (d.ask) return d;
-    if (d.reason !== 'options_too_long' && d.reason !== 'not_refinable') break;
+    if (d.reason === 'step_too_large') break;
   }
   return own(first);
 }
@@ -105,12 +111,15 @@ export function listingsOf(all: readonly Attribute[]): RankListing[] {
   );
 }
 
-/** What `clarifyChip` decides about them, with a check that refuses what the input says. */
-export function decided(all: readonly Attribute[]): Decision {
+/** What `ask` decides about them, with a check that refuses what the input says. */
+export function decided(
+  all: readonly Attribute[],
+  ask: (input: ClarifyInput) => ClarifyDecision = clarifyChip,
+): Decision {
   const listings = listingsOf(all);
   const ranked = rankResult({ intent: INTENT, listings });
   if (!ranked.ok) throw new Error(ranked.refusal.code);
-  const d = clarifyChip({
+  const d = ask({
     intent: INTENT,
     listings,
     result: ranked.value,
