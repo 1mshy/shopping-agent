@@ -18,6 +18,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · Tests that failed on a busy machine, or passed a retry that runs too often (P2-T1-f1, PR NNN)
+
+- Tests only; no product code changed. The rule kept: a test's new form catches every break its old form caught, or the old form stays.
+- **The held end of a search** (`apps/server/test/search/events.test.ts`): the title says it is tried once a minute and nothing checked it. The write transactions are now counted over 44 minutes, 32 in each (30 for the unwritten events, one try of the end in two). Six breaks that retry too often, from every 100 ms to every 30 s, passed before and fail now.
+- **The byte counter's five wall-clock tests** (`packages/llm/test/anthropic/body-counter.test.ts`): the bounds are the same, on the wall. An attempt over its bound is made again, at most twice, only where a second thread that does nothing but run was denied enough time to explain it (`packages/llm/test/denied-time.ts`). Twelve breaks, two of them faults that come once, fail both forms. With the process stopped for 1.5 s at a time the old form failed 3 of 3 runs and the new one none; with a tenth of the time granted throughout, both fail.
+- **The live drill's "changes no verdict by it"** (`evals/gates/test/live.test.ts`): it compares two runs whose lines count requests, and a request that outlasts its step's 20 s changes the count. A pair that differs and had a request cut is now run again, at most twice. Five breaks fail both forms; a request held 21 s at three places failed the old form each time and the new one never.
+- Left as they are: the outage drill's test, since on a given clock it no longer sees a search that holds the thread for 42 s; and the two chat tests that take 1.4 and 1.7 s alone, whose 60 s limit is enough.
+- **Found, not mended here:** the lab's impit adapter answers `GenericFailure` in place of `timeout` where its abort signal fires 1 ms before its deadline by the wall clock (118 of 3,000 requests in one run, 25 in another). That is why its timeout test fails now and then: the test is right. A one-line change to the adapter gave none in 6,000.
+
 ### 2026-12-24 · The chat reads a stored search's text once, not at every question (P2-8d-f9, PR 160, `f42d79d`)
 
 - Reviewed independently on the head that merged: no difference from before over 186,712 questions of the reviewer's own generator (ended searches rewritten, deleted and their ids given again between questions), over the stored live run's 3,067 requests and over 240 generated chats; no profile's answer reaches another's question; nothing is evicted, what does not fit is read each time. A whole turn with two looks and five prices at 2,000 stored searches: 146 to 167 ms before, 85 ms the first turn after a start and 31 ms later. The four checks exit 0 on the merged code (12,350 tests). Known: an ended search's row overwritten by hand on a running server with the same lengths is not noticed; past some 100,000 searches one question is slower than before.

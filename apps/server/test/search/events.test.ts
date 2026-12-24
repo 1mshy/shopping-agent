@@ -6,7 +6,7 @@
 // minutes, then left to boot recovery; meanwhile `cancel` and `get` say how the run ended.
 import { DEFAULT_PROFILE_ID, schema } from '@agentic-dasher/db';
 import { foldStream, type StreamBlock, StreamEvent } from '@agentic-dasher/shared';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEventLog } from '../../src/search/events.ts';
 import { hits, SEC, World } from './harness.ts';
 
@@ -28,6 +28,17 @@ function expectGapless(w: World, id: number): void {
   expect(events.at(-1)?.event).toBe('end');
   const folded = foldStream(events);
   if (!folded.ok) throw new Error(folded.error);
+}
+
+/** When each write transaction is asked of the database from now on, on the world's clock. */
+function writesAsked(w: World): number[] {
+  const at: number[] = [];
+  const exec = w.db.exec.bind(w.db);
+  vi.spyOn(w.db, 'exec').mockImplementation((sql) => {
+    if (sql === 'BEGIN IMMEDIATE') at.push(w.clock.ms);
+    return exec(sql);
+  });
+  return at;
 }
 
 describe('a write that fails for a reason other than the lock (S§4.2 search_event)', () => {
@@ -109,11 +120,19 @@ describe('a write that fails for a reason other than the lock (S§4.2 search_eve
     const started = svc.start({ input: 'Widget Pro', origin: 'user' });
     if (!started.ok) throw new Error('not started');
     w.readOnly(true);
+    const from = w.clock.ms;
+    const asked = writesAsked(w);
     let settled = false;
     void svc.settled(started.searchRunId).then(() => {
       settled = true;
     });
     await w.advance(45 * MIN, ONE_TURN);
+    // Each minute past the first schedule: one try of the end, which is two transactions (with the
+    // pending events, then alone), and one of the unwritten events every 2 s. Counted, because the
+    // time limit below passes a retry that runs far too often.
+    const inMinute = (m: number) =>
+      asked.filter((t) => t > from + m * MIN && t <= from + (m + 1) * MIN).length;
+    expect(Array.from({ length: 44 }, (_, i) => inMinute(i + 1))).toEqual(Array(44).fill(2 + 30));
     // Past the old 30 minutes: still held, still answered as decided, never `running` again.
     expect(settled).toBe(false);
     expect(w.run(started.searchRunId)?.status).toBe('running');

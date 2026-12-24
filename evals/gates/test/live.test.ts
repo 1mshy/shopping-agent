@@ -3,6 +3,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sendBackWords } from '../../../apps/server/src/chat/repair.ts';
 import { ADAPTER_GRACE_MS } from '../../../packages/agent/src/index.ts';
@@ -1003,12 +1004,41 @@ describe('what the model wrote in a chat', () => {
       throw new Error('the database is gone');
     };
     const units = ADAPTER.filter((u) => u.key === 'chat#1');
-    const whole = await live('adapter', units, { runId: 'readable' });
-    const blind = await live('adapter', units, { runId: 'blind', readRun });
     const checksOf = (text: string) => text.split('\nNotes\n')[0]?.split('\n').slice(1);
+    // Two runs of their own, and their lines count the requests made. On a starved machine a request
+    // can outlast its step's limit (a probe's 20 s, a chat call's 30 s); it is cut, and that run then
+    // makes more or fewer than the other. Only a pair that differs and had a request cut is run
+    // again, and the third pair is compared whatever it had. Cut before its headers is seen here
+    // (the model record is in no line of the drill), cut in its body in the drill's own lines.
+    let unanswered = 0;
+    const fetch = async (input: string | URL | Request, init?: RequestInit) => {
+      try {
+        return await globalThis.fetch(input, init);
+      } catch (error) {
+        unanswered += 1;
+        throw error;
+      }
+    };
+    const wasCut = (n: number) =>
+      unanswered > 0 ||
+      [`readable-${n}`, `blind-${n}`]
+        .flatMap((id) => read<Partial<SetupRecord | UnitRecord>>(`${id}/adapter.jsonl`))
+        .some((l) => l.calls?.some((c) => c.ended === 'cut'));
+    const pair = async (n: number) => {
+      unanswered = 0;
+      const whole = await live('adapter', units, { runId: `readable-${n}`, fetch });
+      const blind = await live('adapter', units, { runId: `blind-${n}`, fetch, readRun });
+      return { whole, blind, same: isDeepStrictEqual(checksOf(blind.text), checksOf(whole.text)) };
+    };
+    let n = 1;
+    let { whole, blind, same } = await pair(n);
+    while (!same && n < 3 && wasCut(n)) {
+      n += 1;
+      ({ whole, blind, same } = await pair(n));
+    }
     expect(checksOf(blind.text)).toEqual(checksOf(whole.text));
     expect(blind.verdict).toBe(whole.verdict);
-    const unit = read<ChatUnit>('blind/adapter.jsonl').find((l) => l.kind === 'chat');
+    const unit = read<ChatUnit>(`blind-${n}/adapter.jsonl`).find((l) => l.kind === 'chat');
     // The message itself still says whose words it holds.
     expect(unit?.messages[0]?.written).toMatchObject({
       text: null,
@@ -1016,7 +1046,7 @@ describe('what the model wrote in a chat', () => {
       words: 'own',
     });
     expect(blind.text).toContain('message 1: the model’s own words; its run could not be read');
-  }, 60_000);
+  }, 240_000);
 
   const stored = (ending: 'figures' | null) =>
     ({ author: 'assistant', runId: 7, ending }) as Parameters<typeof writtenOf>[0];
