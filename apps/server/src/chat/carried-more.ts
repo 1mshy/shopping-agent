@@ -65,7 +65,7 @@ function sayingsIn(calls: Carried): Fields[] {
     const made = [...listOf(v.searches), ...(v.last_search ? [v.last_search as Fields] : [])];
     return listing_id === undefined
       ? listOf(v.watches).map((w) => ({ ...(w.first_tracked_listing as Fields | null) }))
-      : [v, ...made.map((m) => ({ ...m, listing_id, by: m.search_id }))];
+      : [v, ...made.map((m) => ({ ...m, listing_id, by: m.by_search ?? m.search_id }))];
   });
 }
 

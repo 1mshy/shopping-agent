@@ -53,16 +53,22 @@ const found = (id: number, rows: readonly Record[]) => ({
   exact: { rows, left_out: 0 },
 });
 const judged = (id: number, its: object = {}) => ({
-  ...{ search_id: id, looked_for: quoted('query', `Acme ${id}`) },
+  ...{ by_search: id, looked_for: quoted('query', `Acme ${id}`) },
   ...{ match: 'exact', match_decided_by: 'rules', ...its },
 });
 /** A look at a listing as the tool gives it since P2-8d-f5, the newest search first. */
-const looked = (n: number, searches: readonly Record[], its: object = {}) => ({
+const looked = (
+  n: number,
+  searches: readonly Record[],
+  its: object = {},
+  titleCondition: string | null = null,
+) => ({
   ...{ no_page_was_read: 'x', listing_id: n, store: quoted('store', `s${n}.example`) },
   ...{ title: quoted('title', `Acme ${n}`), condition_when_read: 'new', condition_read_at: 't' },
   ...{ trust: 'unknown', currency: 'CAD', page_confirmed_gone: false },
   last_search: searches[0] && {
-    ...{ search_id: searches[0].search_id, price: null, title_condition: null, trust: 'unknown' },
+    ...{ search_id: searches[0].by_search, price: null, trust: 'unknown' },
+    title_condition: titleCondition,
     ...{ availability_when_read: 'in', availability_read_at: 't' },
   },
   ...{ searches, a_match_is: 'x', watches: [], watches_left_out: 0, ...its },
@@ -105,7 +111,7 @@ describe('withMore, over calls of any size', () => {
   const some = <T>(all: readonly T[]) => all[random(all.length)] as T;
 
   it('changes nothing that is sent already, and spends four KiB at most', () => {
-    const seen = { looks: 0, back: 0, notAll: 0, offers: 0, none: 0, full: 0 };
+    const seen = { looks: 0, titles: 0, back: 0, notAll: 0, offers: 0, none: 0, full: 0 };
     for (let i = 0; i < 300; i++) {
       let n = 0;
       const named = Array.from({ length: random(5) }, () => 1 + random(60));
@@ -119,7 +125,8 @@ describe('withMore, over calls of any size', () => {
           const searches = Array.from({ length: 1 + random(4) }, (_, s) =>
             judged(n - s, { match: match(), ...(random(5) ? {} : { section: 'unpriced' }) }),
           );
-          const result = random(3) ? found(n, rows) : looked(1 + random(60), searches);
+          const title = some([null, 'refurbished']);
+          const result = random(3) ? found(n, rows) : looked(1 + random(60), searches, {}, title);
           return made(`${a}_${c}`, result, named, 1 + random(300));
         }),
       );
@@ -135,10 +142,13 @@ describe('withMore, over calls of any size', () => {
         expect(same).toEqual(rest);
         if (searches === undefined) expect(read).toEqual(then);
         else {
-          const own = searches.find((s: Record) => s.search_id === then?.search_id);
+          const own = searches.find((s: Record) => s.by_search === then?.search_id);
           if (then) expect(own?.match).toBe(then.match ?? 'exact');
-          if ('cut_to_fit' in before) expect(read).toBeUndefined();
-          else {
+          if ('cut_to_fit' in before) {
+            const { match: ____, set_apart_because: _____, ...page } = then ?? {};
+            expect(read).toEqual(then && page);
+            seen.titles += read?.title_condition ? 1 : 0;
+          } else {
             const { search_id, title_condition, availability_then, trust } = then;
             expect(read).toEqual({ search_id, title_condition, availability_then, trust });
           }
@@ -174,6 +184,28 @@ describe('withMore, over calls of any size', () => {
     }
     // Each happened, or this would show nothing.
     expect(Math.min(...Object.values(seen)), JSON.stringify(seen)).toBeGreaterThan(10);
+  });
+});
+
+describe('the list of untold ids', () => {
+  it('is paid from the room for what it grows by', () => {
+    // The more calls stand there, the longer this list: 300 bytes for each.
+    const growing = (calls: Carried) => {
+      const ids = [...calls.values()].flat().filter((m) => m.role === 'tool_result');
+      return `Note ${JSON.stringify(ids.map((_, i) => ({ listing_id: 1000 + i, store: 'x'.repeat(280) })))}`;
+    };
+    const rows = [1, 2, 3, 4].map((n) => row(n));
+    const history = Array.from({ length: 9 }, (_, a) =>
+      Array.from({ length: 5 }, (_, c) => made(`${a}_${c}`, found(10 * a + c + 1, rows))),
+    );
+    const [plain, grown] = [given(history), given(history, growing)];
+    const back = ({ cut, more }: typeof plain) => cut.dropped.length - more.cut.dropped.length;
+    const list = (calls: Carried) => bytes({ type: 'text', text: growing(calls) });
+    expect(grown.added + list(grown.more.calls) - list(grown.base)).toBeLessThanOrEqual(
+      CARRIED_MORE_BYTES,
+    );
+    expect(back(grown)).toBeGreaterThan(0);
+    expect(back(grown)).toBeLessThan(back(plain));
   });
 });
 
@@ -287,18 +319,31 @@ describe('what of a look goes along', () => {
   });
 
   /** The stub of a look behind so many searches that nothing more of it fits in the 16 KiB. */
-  const stubOf = (searches: readonly Record[], its: object = {}) => {
+  const stubOf = (searches: readonly Record[], its: object = {}, title: string | null = null) => {
     const rows = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => row(n));
     const after = Array.from({ length: 12 }, (_, i) => made(`1_${i}`, found(20 + i, rows)));
-    const { now, was } = given([[made('0_0', looked(3, searches, its))], after]);
+    const { now, was } = given([[made('0_0', looked(3, searches, its, title))], after]);
     expect(was.get('kept_0_0')).toHaveProperty('cut_to_fit');
     return now.get('kept_0_0');
   };
 
   it('in a stub too, without who decided it', () => {
     const stub = stubOf(four);
-    expect(stub).not.toHaveProperty('last_search');
+    // Of the newest one its id, which could be named before too; its match stands among these.
+    expect(stub?.last_search).toEqual({ search_id: 9 });
     expect(stub?.searches).toEqual(four.map(({ match_decided_by: _, ...said }) => said));
+  });
+
+  it('in a stub what its title states of its condition stays', () => {
+    const of = (searches: readonly Record[]) => stubOf(searches, {}, 'refurbished');
+    const title = { search_id: 9, title_condition: 'refurbished' };
+    // Such a one is among the used ones, so each search says something out of the ordinary of it.
+    const used = [judged(9, { group: 'used' }), judged(8, { group: 'used', match: 'variant' })];
+    expect(of(used)).toMatchObject({ last_search: title, searches: { length: 2 } });
+    expect(of(used)?.last_search).toEqual(title);
+    // Also where nothing is said of the searches, and where the newest one's match is.
+    expect(of([judged(9)])).toMatchObject({ last_search: title });
+    expect(of(four)?.last_search).toEqual(title);
   });
 
   it('in a stub not at all where every search found it exact and in its ordinary place', () => {
@@ -321,7 +366,7 @@ describe('what of a look goes along', () => {
     expect(searches.length).toBeLessThan(4);
     expect(searches.length + out).toBe(6);
     // The newest search's stands always: without the others it is what the record had.
-    expect(searches[0].search_id).toBe(9);
+    expect(searches[0].by_search).toBe(9);
   });
 });
 
@@ -339,6 +384,13 @@ describe('what the stub of a search is given', () => {
       named: [at(3, { match: 'exact' }), at(4, { match: 'other_model' })],
       next: [at(2)],
     });
+  });
+
+  it('as next none that a reply named, which stands there already', () => {
+    expect(offers([row(1), row(2), row(3), row(4)], [2])).toEqual({
+      ...{ named: [at(2, { match: 'exact' })], next: [at(3)] },
+    });
+    expect(offers([row(1), row(2)], [2])?.next).toEqual([]);
   });
 
   it('what is out of the ordinary of each, and no price, no time and no title', () => {
@@ -390,6 +442,19 @@ describe('what would take a word of the list of untold ids away is not given', (
     expect(stub(entry, { match: 'other_model' }, 1)).toEqual([4, 2]);
     expect(stub(entry, { match: 'other_model' }, 2)).toEqual([2]);
     expect(stub(entry, { match: 'accessory_or_part' }, 1)).toEqual([2]);
+  });
+
+  it('of a look too, where each match stands under the search that made it', () => {
+    const list = (by: number) => (calls: Carried) => {
+      const said = JSON.stringify([...calls.values()]).includes('\\"by_search\\":');
+      const entry = { listing_id: 4, store: row(4).store, by_search: by, match: 'variant' };
+      return `Note ${JSON.stringify([...(said ? [] : [entry]), { listing_id: 50 }])}`;
+    };
+    const its = looked(4, [judged(9, { match: 'other_model' }), judged(7, { match: 'variant' })]);
+    const by = (search: number) =>
+      given([[made('0_0', its)]], list(search)).now.get('kept_0_0')?.searches?.length;
+    expect(by(7)).toBe(2);
+    expect(by(8)).toBeUndefined();
   });
 });
 
@@ -445,6 +510,52 @@ describe('in a conversation', () => {
     expect(first?.other_offers).toEqual([
       { listing_id: 2, store: quoted('store', 'shop-1-acmezx100.example.ca') },
     ]);
+  });
+
+  it('an offer refurbished by its title alone: the stub of a look at it says so', async () => {
+    const pages = [...'01234567'].map((s) => {
+      const title = `Acme Zed kettle${s === '0' ? ', refurbished' : ''}`;
+      return [urlOf(`shop-${s}-z`), { read: { title, condition: 'new' } }] as const;
+    });
+    t.script('Acme Zed', Object.fromEntries(pages));
+    await t.ask(id, 'find the Acme Zed', asks([search('Acme Zed')]), says('Found.'));
+    const its = t.listing(urlOf('shop-0-z')).id;
+    await t.ask(id, 'look at it', asks([look(its)]), says('That one.'));
+    for (const k of 'ab') await answer(three(k));
+    const stub = (await next()).find((r) => r.listing_id === its);
+    expect(stub).toMatchObject({
+      cut_to_fit: expect.any(String),
+      last_search: { search_id: 1, title_condition: 'refurbished' },
+      searches: [{ by_search: 1, match: 'exact', group: 'used' }],
+    });
+  });
+
+  it('a look makes no search nameable but the newest that found it: its shop is not told', async () => {
+    const shop = (host: string, k: string) => urlOf(`${host}-${k}`);
+    const set = { read: { title: 'Acme ZX set' } };
+    t.script('Acme ZX set', { [shop('north-audio', 'a')]: set, [shop('east', 'b')]: set });
+    // Made on the search page: search 1, whose first offer is at the shop to be left out.
+    const page = t.search.start({ input: 'Acme ZX set', profileId: 1, origin: 'user' });
+    if (!page.ok) throw new Error(page.code);
+    await t.world.finish(page.searchRunId);
+    t.script('Acme ZX100', { [shop('east', 'b')]: { read: { title: 'Acme ZX100' } } });
+    await t.ask(id, 'the ZX100, never at North Audio', asks([search('Acme ZX100')]), says('Ok.'));
+    const its = t.listing(shop('east', 'b')).id;
+    const best = says('The best is {headline:1}.');
+    const refused = await t.ask(id, 'look at that one', asks([look(its)]), best, best);
+    expect(JSON.stringify(refused.messages.at(-1))).not.toContain('north-audio');
+    const unknown = expect.objectContaining({ event: 'reply_left_out', rule: 'unknown_id' });
+    expect(t.logs).toContainEqual(unknown);
+    t.logs.length = 0;
+    // The model has its verdict all the same, and the newest one can be named as before.
+    const { searches } = t.results(t.requests.length - 1).at(-1) as Record;
+    expect(searches.map((s: Record) => s.by_search)).toEqual([2, 1]);
+    const named = await t.ask(id, 'so?', asks([look(its)]), says('The best is {headline:2}.'));
+    expect(named.messages.at(-1)).toMatchObject({ ending: null });
+    // Nor does the look a turn later.
+    const later = await t.ask(id, 'and?', best, best);
+    expect(JSON.stringify(later.messages.at(-1))).not.toContain('north-audio');
+    expect(t.logs).toContainEqual(unknown);
   });
 
   /** What the next turn of the same talk is given at rising prices, each change of it once. */

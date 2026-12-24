@@ -212,8 +212,8 @@ describe('in a conversation', () => {
     expect(records.at(-1)).toMatchObject({ listing_id: other, last_search: { search_id: 2 } });
     expect(records.map((r) => r.search_id)).not.toContain(2);
     expect(records.at(-1).searches).toMatchObject([
-      { search_id: 2, looked_for: '<data name="query">"Sonex XM5"</data>', match: 'other_model' },
-      { search_id: 1, looked_for: '<data name="query">"Sonex XM4"</data>', match: 'exact' },
+      { by_search: 2, looked_for: '<data name="query">"Sonex XM5"</data>', match: 'other_model' },
+      { by_search: 1, looked_for: '<data name="query">"Sonex XM4"</data>', match: 'exact' },
     ]);
     // That is the one place where the text of search 2 stands: as quoted data, in the look.
     expect(JSON.stringify(calls).split('XM5')).toHaveLength(2);

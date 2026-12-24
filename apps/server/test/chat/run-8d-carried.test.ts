@@ -186,7 +186,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
           },
           searches: [
             {
-              ...{ search_id: 1, looked_for: '<data name="query">"Widget Pro"</data>' },
+              ...{ by_search: 1, looked_for: '<data name="query">"Widget Pro"</data>' },
               ...{ match: 'exact', match_decided_by: 'rules' },
             },
           ],

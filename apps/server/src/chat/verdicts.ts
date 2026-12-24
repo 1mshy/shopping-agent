@@ -4,6 +4,8 @@
 // (live, P2-8d-f2).
 //
 // Every search counts alike. Code does not say which of them an answer was about, nor which is right.
+// Its id stands under `by_search`, which the reply check reads no id from (`knownIds`): a reply that
+// named one could show the first offer of a search nothing here tells the shop of.
 // Pure: the rows are read in stored.ts.
 import { type ResultRow, searchInputPath } from '@agentic-dasher/core';
 import { quotedText } from './tools/common.ts';
@@ -55,9 +57,10 @@ function textOf({ input, searchId }: Verdict): string {
 }
 
 /**
- * Of these, newest first, the newest search for each text, `VERDICTS_MAX` at most: where they are more,
- * one of each kind of match goes before a second of any, so that six searches for other products do not
- * hide the one that found it exact. `leftOut`: how many texts nothing is said of.
+ * Of these, newest first, the newest search for each text, `VERDICTS_MAX` at most. Where they are more,
+ * the newest that found it exact is always among them, so that no number of searches for other products
+ * hides it; then the newest of each other kind of match, then the newest. The newest of all is always
+ * among them too, as the first of its kind. `leftOut`: how many texts nothing is said of.
  */
 export function newestOfEach(all: readonly Verdict[]): {
   readonly kept: readonly Verdict[];
@@ -67,20 +70,21 @@ export function newestOfEach(all: readonly Verdict[]): {
   const each = all.filter((v) => !texts.has(textOf(v)) && texts.add(textOf(v)));
   const kinds = new Set<string>();
   const first = each.filter((v) => !kinds.has(v.match) && kinds.add(v.match));
-  const chosen = [...first, ...each.filter((v) => !first.includes(v))].slice(0, VERDICTS_MAX);
+  const exact = first.filter((v) => v.match === 'exact');
+  const chosen = [...new Set([...exact, ...first, ...each])].slice(0, VERDICTS_MAX);
   return { kept: each.filter((v) => chosen.includes(v)), leftOut: each.length - chosen.length };
 }
 
 /** Said beside them, true of any number of them. */
 export const A_MATCH_IS =
-  'to what that search looked for, and to nothing else. Given is the newest search for each text, four at most.';
+  'to what that search looked for, and to nothing else. Given is the newest search for each text, four at most. by_search tells them apart and is no id to write.';
 
 /**
  * What a tool says of one. Where it placed the listing is said only where that is out of the ordinary:
  * among the used ones, or below the ranked offers, for want of a price (`unpriced`) or of stock.
  */
 export const shownVerdict = (v: Verdict) => ({
-  search_id: v.searchId,
+  by_search: v.searchId,
   looked_for: lookedFor(v.input),
   match: v.match,
   match_decided_by: v.decidedBy,
@@ -89,12 +93,17 @@ export const shownVerdict = (v: Verdict) => ({
   ...(v.section === null || v.section === 'ranked' ? {} : { section: v.section }),
 });
 
-/** These with one less each time, to one: the oldest whose match another has too, else the oldest. */
+/**
+ * These with one less each time: the oldest whose match another has too, else the oldest. The newest
+ * that found it exact goes last, and the newest of all never: its match stands in the record without
+ * these too, and then without what that search looked for.
+ */
 export function fewer(searches: readonly Fields[]): readonly (readonly Fields[])[] {
-  const last = searches.findLastIndex((s, i) =>
-    searches.some((other, j) => j !== i && other.match === s.match),
+  const exact = searches.findIndex((s) => s.match === 'exact');
+  const may = searches.map((_, i) => i).filter((i) => i > 0 && i !== exact);
+  const twice = may.filter((i) =>
+    searches.some((s, j) => j !== i && s.match === searches[i]?.match),
   );
-  return searches.length <= 1
-    ? [searches]
-    : [searches, ...fewer(searches.toSpliced(last === -1 ? searches.length - 1 : last, 1))];
+  const last = twice.at(-1) ?? may.at(-1) ?? exact;
+  return last <= 0 ? [searches] : [searches, ...fewer(searches.toSpliced(last, 1))];
 }

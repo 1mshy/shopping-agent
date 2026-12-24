@@ -51,6 +51,9 @@ const listOf = (value: unknown): Fields[] => (Array.isArray(value) ? value.filte
 const pick = (from: Fields, names: readonly string[]): Fields =>
   Object.fromEntries(names.filter((n) => Object.hasOwn(from, n)).map((n) => [n, from[n]]));
 
+const without = (from: Fields, names: readonly string[]): Fields =>
+  Object.fromEntries(Object.entries(from).filter(([n]) => !names.includes(n)));
+
 /** What of a listing or a watch can change on its page or on screen. */
 const CHANGES = new Set([
   'status',
@@ -106,7 +109,7 @@ const whereTrue = (from: Fields, names: readonly string[]): Fields =>
 
 /** What a search made of a listing, as `get_listing` says it since P2-8d-f5. */
 const VERDICT = [
-  ...['search_id', 'looked_for', 'match', 'match_decided_by', 'set_apart_because'],
+  ...['by_search', 'looked_for', 'match', 'match_decided_by', 'set_apart_because'],
   ...['group', 'section'],
 ];
 
@@ -115,7 +118,7 @@ const VERDICT = [
  * a look is first cut to fit as that, and all that the searches made of it has a room of its own.
  */
 function madeByNewest(found: Fields | null, condition: unknown, searches: readonly Fields[]) {
-  const its = searches.find((s) => s.search_id === found?.search_id);
+  const its = searches.find((s) => s.by_search === found?.search_id);
   if (found === null || its === undefined) return found;
   const { match, match_decided_by, set_apart_because: apart = null, group, section } = its;
   return {
@@ -268,8 +271,9 @@ export const SHORT: Readonly<
           ? {}
           : { last_search: { ...pick(found ?? {}, ['search_id']), ...made } }),
       },
-      // In place of what the newest made of it, which alone would speak for all of them.
-      searches({ last_search: _, ...sent }) {
+      // In place of what the newest made of it, which alone would speak for all of them. What it read
+      // of the page stays, as what a title states does in a stub.
+      searches({ last_search: its, ...sent }) {
         const stub = 'cut_to_fit' in sent;
         // In a stub only where one is out of the ordinary, and not who decided it.
         if (searches.length === 0 || (stub && !odd)) return [];
@@ -279,7 +283,9 @@ export const SHORT: Readonly<
           return {
             ...sent,
             ...(stub
-              ? {}
+              ? isFields(its) && {
+                  last_search: without(its, ['match', 'set_apart_because']),
+                }
               : {
                   last_search:
                     read &&

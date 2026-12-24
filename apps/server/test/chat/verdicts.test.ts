@@ -43,8 +43,8 @@ describe('get_listing', () => {
     chat.db.orm.insert(run).values(values).run();
   }
   const other = { relation: 'other_model' } as const;
-  const said = (json: { searches: { search_id: number; match: string }[] }) =>
-    json.searches.map((s) => [s.search_id, s.match]);
+  const said = (json: { searches: { by_search: number; match: string }[] }) =>
+    json.searches.map((s) => [s.by_search, s.match]);
 
   it('says what every search made of it, the newest first, each with what it looked for', async () => {
     // Live, P2-8d-f2: told only that the newest called it another model, ten of ten true answers over
@@ -54,15 +54,15 @@ describe('get_listing', () => {
     const json = await get();
     expect(json.searches).toEqual([
       {
-        ...{ search_id: 3, looked_for: query('Widget Pro strap') },
+        ...{ by_search: 3, looked_for: query('Widget Pro strap') },
         ...{ match: 'accessory_or_part', match_decided_by: 'rules' },
       },
       {
-        ...{ search_id: 2, looked_for: query('Widget Max') },
+        ...{ by_search: 2, looked_for: query('Widget Max') },
         ...{ match: 'other_model', match_decided_by: 'rules' },
       },
       {
-        ...{ search_id: 1, looked_for: query('Widget Pro') },
+        ...{ by_search: 1, looked_for: query('Widget Pro') },
         ...{ match: 'exact', match_decided_by: 'rules' },
       },
     ]);
@@ -179,6 +179,13 @@ describe('get_listing', () => {
       expect(chat.listing(urlOf('shop')).condition).toBe('new');
     });
 
+    it('is the last by the time of the read, not by the order in which reads were stored', async () => {
+      const at = await read('refurbished', 2 * DAY);
+      // Stored after it, of a page read before it.
+      await read('open_box', -DAY);
+      expect(await condition()).toEqual(['refurbished', at]);
+    });
+
     it('has no time where no read that stated one is kept', async () => {
       const { listing } = schema;
       const { id: _, ...copy } = chat.listing(urlOf('shop'));
@@ -231,15 +238,36 @@ describe('which searches are said', () => {
     expect(leftOut).toBe(3);
   });
 
+  it('the one that found it exact always, however many other kinds of match are newer', () => {
+    const kinds = ['other_model', 'variant', 'bundle', 'accessory_or_part', 'other_line'];
+    const all = kinds.map((kind, i) => verdict(9 - i, kind, kind));
+    const { kept, leftOut } = newestOfEach([...all, verdict(2, 'x'), verdict(1, 'y')]);
+    // And the newest of all, which is what the record of a look speaks of without these.
+    expect(kept.map((v) => v.searchId)).toEqual([9, 8, 7, 2]);
+    expect(leftOut).toBe(3);
+  });
+
   it('of searches with no text each by itself', () => {
     const { kept } = newestOfEach([verdict(3, null), verdict(2, null), verdict(1, 'a')]);
     expect(kept.map((v) => v.searchId)).toEqual([3, 2, 1]);
   });
 
-  it('one less each time: first of those whose match another has, the oldest, and never none', () => {
+  it('one less each time: first of those whose match another has, the oldest; the exact one last and the newest never', () => {
     const all = [verdict(4, 'a', 'other_model'), verdict(3, 'b', 'other_model'), verdict(2, 'c')];
-    const ids = fewer(all.map(shownVerdict)).map((some) => some.map((s) => s.search_id));
-    expect(ids).toEqual([[4, 3, 2], [4, 2], [4]]);
+    const of = (...some: Verdict[]) =>
+      fewer(some.map(shownVerdict)).map((left) => left.map((s) => s.by_search));
+    expect(of(...all)).toEqual([[4, 3, 2], [4, 2], [4]]);
+    const ids4 = of(
+      ...[verdict(9, 'a', 'variant'), verdict(8, 'b', 'bundle'), verdict(7, 'c', 'other_model')],
+      verdict(6, 'd'),
+    );
+    expect(ids4).toEqual([[9, 8, 7, 6], [9, 8, 6], [9, 6], [9]]);
+    expect(of(verdict(3, 'a'), verdict(2, 'b', 'variant'), verdict(1, 'c'))).toEqual([
+      [3, 2, 1],
+      [3, 2],
+      [3],
+    ]);
+    expect(of(verdict(2, 'a', 'variant'), verdict(1, 'b', 'bundle'))).toEqual([[2, 1], [2]]);
     expect(fewer([])).toEqual([[]]);
   });
 });

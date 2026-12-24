@@ -201,7 +201,7 @@ describe('what a stub says', () => {
       // The search placed it among the used ones, which a look at it says too.
       searches: [
         {
-          ...{ search_id: 1, looked_for: '<data name="query">"Acme Zed"</data>' },
+          ...{ by_search: 1, looked_for: '<data name="query">"Acme Zed"</data>' },
           ...{ match: 'exact', group: 'used' },
         },
       ],
