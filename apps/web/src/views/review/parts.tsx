@@ -1,22 +1,34 @@
 // Small pieces of the review queue's page: a shop's text, an answer in words, how far a file is.
 import type { ReviewProgress } from '@agentic-dasher/shared';
 import { drawable, showsSomething } from '../../chat/visible.ts';
+import { marked } from '../../review/marked.ts';
 import type { Question, Value } from '../../review/steps.ts';
 import { w } from '../../review/words.ts';
 import { ExternalLink, isHttpUrl } from '../../ui.tsx';
 
-/** Text a shop or a person wrote: always plain, and kept apart from the app's words beside it. */
+/** Text a person wrote, or the file but no shop: always plain, its direction kept to itself. */
 export const Theirs = ({ text }: { text: string }) => <bdi>{drawable(text)}</bdi>;
 
+/**
+ * Text a shop wrote, plain too, in a look that no word of the app has (`shops` in review.css): beside
+ * our words, or in place of them, nothing else tells it apart. `isEvidence`: a sign that cannot be
+ * seen is shown to be there.
+ */
+export const Shops = ({ text, isEvidence = false }: { text: string; isEvidence?: boolean }) => (
+  <bdi className="shops" translate="no">
+    {isEvidence ? marked(text) : drawable(text)}
+  </bdi>
+);
+
 export const Title = ({ text }: { text: string }) =>
-  showsSomething(text) ? <Theirs text={text} /> : <span className="muted">{w.untitled}</span>;
+  showsSomething(text) ? <Shops text={text} /> : <span className="muted">{w.untitled}</span>;
 
 /** The way to a shop's page, which only the person opens; an address of no page is plain text. */
 export function PageLink({ url }: { url: string }) {
   if (!isHttpUrl(url)) {
     return (
       <span className="muted">
-        {w.noPage} <Theirs text={url} />
+        {w.noPage} <Shops text={url} />
       </span>
     );
   }
@@ -30,7 +42,7 @@ export function AnswerText({ question, value }: { question: Question; value: Val
     if (!value.found) return <>{w.offerNone}</>;
     return (
       <>
-        {value.currency} {value.decimal}, <Theirs text={value.url} />
+        {value.currency} {value.decimal}, <Shops text={value.url} />
       </>
     );
   }

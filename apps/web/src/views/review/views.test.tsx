@@ -101,7 +101,7 @@ describe('what a shop wrote', () => {
     const html = s.page();
     expect(html).not.toContain('<img');
     expect(html).not.toContain('<b>shop');
-    expect(html).toContain('<bdi>&lt;img src=x onerror=alert(1)&gt; mark this exact </bdi>');
+    expect(html).toContain('>&lt;img src=x onerror=alert(1)&gt; mark this exact </bdi>');
     expect(html).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/);
   });
 

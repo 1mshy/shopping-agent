@@ -31,7 +31,7 @@ import {
 } from '../../review/steps.ts';
 import { w } from '../../review/words.ts';
 import { formatTime, MoneyText } from '../../ui.tsx';
-import { AnswerText, PageLink, Theirs, Title } from './parts.tsx';
+import { AnswerText, PageLink, Shops, Theirs, Title } from './parts.tsx';
 import { Read } from './Read.tsx';
 
 interface Of {
@@ -314,7 +314,7 @@ function Listing({ listing }: { listing: ReviewListing }) {
         <Title text={listing.title} />
       </h3>
       <p>
-        {w.store}: <Theirs text={listing.store} /> · <PageLink url={listing.url} />
+        {w.store}: <Shops text={listing.store} /> · <PageLink url={listing.url} />
       </p>
     </div>
   );
@@ -367,7 +367,7 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
             <MoneyText value={price} />
           </p>
           <p>
-            {w.store}: <Theirs text={store} /> · <PageLink url={url} />
+            {w.store}: <Shops text={store} /> · <PageLink url={url} />
           </p>
         </div>
         <Read key={at.id} read={read} rule={rule} />

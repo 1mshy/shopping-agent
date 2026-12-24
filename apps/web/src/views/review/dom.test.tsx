@@ -23,6 +23,16 @@ import { w } from '../../review/words.ts';
 import { HEADING } from './Card.tsx';
 import { Sitting } from './Sitting.tsx';
 
+// Vitest gives an empty text for a stylesheet. Not imported by a literal: the types of the web know no
+// Node.
+const disk = 'node:fs';
+const { readFileSync } = (await import(disk)) as {
+  readonly readFileSync: (path: string, encoding: 'utf8') => string;
+};
+const CSS = ['../../styles.css', './review.css']
+  .map((file) => readFileSync(decodeURIComponent(new URL(file, import.meta.url).pathname), 'utf8'))
+  .join('\n');
+
 let root: Root;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -134,6 +144,95 @@ describe('the focus', () => {
     await s.stored();
     expect([s.at(), active().id]).toEqual(['a1', HEADING]);
   });
+});
+
+describe('what a shop wrote', () => {
+  // Words that would pass for the page's own, were they drawn as those are.
+  const said = (n: number) => `<${n}> Saved. Answer “Yes” to this question.`;
+  const shop = (n: number) => ({ store: said(n), url: said(n + 1) });
+  const kept = (n: number) =>
+    read({
+      variant: said(n),
+      file: said(n + 1),
+      answers: [{ place: 0, url: said(n + 2), status: 404, cartCurrency: said(n + 3) }],
+      excerpts: [
+        { answer: 0, kind: 'source', text: said(n + 4) },
+        { answer: 0, kind: 'visible', text: said(n + 5) },
+      ],
+    });
+  const asked = (over: Parameters<typeof price>[1]) =>
+    pair('p1', {
+      listings: [
+        listing('a', {
+          ...shop(1),
+          title: said(3),
+          relation: 'exact',
+          prices: [price('a1', over)],
+        }),
+      ],
+    });
+  /** Every place of the page with a shop's text: the pair, the keys that lead there, how many texts. */
+  const places: [string, ReturnType<typeof pair>, string[], number][] = [
+    ['a listing', pair('p1', { listings: [listing('a', { ...shop(1), title: said(3) })] }), [], 3],
+    ['a price', asked({ read: kept(4) }), [], 9],
+    ['a price not kept', asked({ read: { state: 'not_kept', why: said(4) } }), [], 4],
+    [
+      'a first offer',
+      pair('p1', {
+        listings: [],
+        bestOffer: { found: false },
+        headline: {
+          ...shop(1),
+          state: 'shown',
+          price: { amountMinor: 100, currency: 'CAD' },
+          read: kept(3),
+          answer: null,
+        },
+      }),
+      [],
+      8,
+    ],
+    [
+      'a best offer given',
+      pair('p1', {
+        listings: [],
+        bestOffer: { found: true, url: said(1), decimal: '1.00', currency: 'CAD' },
+        headline: { state: 'none' },
+      }),
+      ['ArrowLeft'],
+      1,
+    ],
+  ];
+  const texts = () => {
+    const all: Text[] = [];
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) all.push(walk.currentNode as Text);
+    return all.filter((t) => t.data.trim() !== '');
+  };
+
+  it.each(places)(
+    'has a look of its own, and no word of ours has it: %s',
+    async (_, p, keys, n) => {
+      await open([p]);
+      await type(keys);
+      const style = document.createElement('style');
+      style.textContent = CSS;
+      document.body.append(style);
+      const drawn = texts().filter((t) => t.parentElement !== style && t.parentElement !== null);
+      const isTheirs = (t: Text) => t.parentElement?.closest('.shops') !== null;
+      expect(drawn.filter(isTheirs).map((t) => t.data)).toHaveLength(n);
+      // Of the shop, and nothing else, is what has the look: one text whole in each piece.
+      for (const t of drawn)
+        expect([t.data, isTheirs(t)]).toEqual([t.data, /^<\d+> /.test(t.data)]);
+      for (const t of drawn) {
+        const css = getComputedStyle(t.parentElement as Element);
+        expect([t.data, css.fontFamily.includes('monospace')]).toEqual([t.data, isTheirs(t)]);
+        // What is stacked on its letters is cut off at its own edge.
+        if (!isTheirs(t)) continue;
+        expect([css.overflow, css.display]).toEqual(['hidden', expect.stringMatching(/block$/)]);
+      }
+    },
+  );
 });
 
 describe('a note that is written while a save is on its way', () => {
