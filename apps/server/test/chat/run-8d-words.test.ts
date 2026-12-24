@@ -10,9 +10,11 @@ import {
   type ReplyFault,
   replyFault,
   replyFaults,
+  storable,
+  unmarked,
 } from '../../src/chat/reply.ts';
-import { SENTENCES } from '../../src/chat/sentences.ts';
-import { UNNAMED } from '../../src/chat/slots.ts';
+import { leftOutEnding, SENTENCES } from '../../src/chat/sentences.ts';
+import { lastWriting, UNNAMED } from '../../src/chat/slots.ts';
 import { ASSISTANT_TEXT_MAX } from '../../src/chat/store.ts';
 import { urlOf } from './harness.ts';
 import { asks, type Call, lastReply, says, Talk, wordsOf } from './run-harness.ts';
@@ -380,20 +382,29 @@ describe('the last writing, where it names a search whose name may not be shown'
     expect(wordsOf(await t.ask(id, 'What was it?', said, said))).toBe(`It was ${UNNAMED}.`);
   });
 
-  it('is still refused for any other fault, which the words neither hide nor mend', async () => {
-    await begun(CONSOLE);
-    for (const [said, rule] of [
-      ['I searched for {asked:1}, the PS5.', 'number'],
-      ['Both searches were for {asked:1}, in two shops.', 'number_word'],
-      ['For {asked:1}{price:1}.', 'price_touched'],
-      ['For {asked:1} and {asked:7}.', 'unknown_id'],
-    ] as const) {
+  it.each<[string, ReplyFault]>([
+    ['I searched for {asked:1}, the PS5.', 'number'],
+    ['Both searches were for {asked:1}, in two shops.', 'number_word'],
+    ['For {asked:1}{price:1}.', 'price_touched'],
+    ['For {asked:1} and {asked:7}.', 'unknown_id'],
+    // Written against the name, where the letters of the words would take them for a part of a word.
+    ['There are nine{asked:1}.', 'number_word'],
+    ['It was {asked:1}two.', 'price_touched'],
+    ['It was tw{asked:1}o.', 'price_touched'],
+    ['It was 万{asked:1}.', 'price_touched'],
+    // "Times", which is one only where the word ends there.
+    ['It is {price:1}배{asked:1}.', 'price_touched'],
+    ['It was {asked:1}K.', 'price_touched'],
+    ['{asked:1} '.repeat(65), 'too_many_references'],
+  ])(
+    'is still refused for any other fault, which the words neither hide nor mend: %s',
+    async (said, rule) => {
+      await begun(CONSOLE);
       const view = await t.ask(id, 'What was it?', says(said), says(said));
-      const sentence = rule === 'price_touched' ? SENTENCES.price_touched : SENTENCES.figures;
-      expect(wordsOf(view), said).toBe(sentence);
-      expect(detail(), said).toEqual({ reply_left_out: rule });
-    }
-  });
+      expect(wordsOf(view)).toBe(SENTENCES[leftOutEnding(rule)]);
+      expect(detail()).toEqual({ reply_left_out: rule });
+    },
+  );
 
   it('of an id no tool gave, or of a search made elsewhere, it is refused as before', async () => {
     await begun(CONSOLE);
@@ -422,10 +433,100 @@ describe('the last writing, where it names a search whose name may not be shown'
 
   it('is cut to what the store takes, where the words make it longer', async () => {
     await begun(CONSOLE);
-    const said = '{asked:1} '.repeat(1_600);
+    const said = `${'{asked:1} '.repeat(60)}${'and '.repeat(3_900)}`;
     expect(said.length).toBeLessThan(ASSISTANT_TEXT_MAX);
     const view = await t.ask(id, 'What was it?', says(said), says(said));
     expect(lastReply(view).ending).toBeNull();
     expect(t.texts(id).at(-1)).toHaveLength(ASSISTANT_TEXT_MAX);
+  });
+});
+
+describe('the last writing, over many generated ones', () => {
+  // Search 1 can be named, search 2 is of this conversation and cannot, 3 is another's, 9 nobody knows.
+  const of = (...ids: number[]) => new Set(ids);
+  const known: KnownIds = {
+    ...{ listing: of(1), search: of(1, 2, 3), watch: of(1), proposal: of(1) },
+    ...{ asked: of(1), counted: of(1, 2) },
+  };
+  const isOurs = (searchId: number) => searchId < 3;
+  const last = (text: string) => lastWriting(text, known, isOurs);
+
+  let seed = 1;
+  const random = (n: number) => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) % n;
+  };
+  const pick = <T>(from: readonly T[]): T => from[random(from.length)] as T;
+  const HIDING = ['\u200B', '\u00AD', '\u0301', '\u2800', '\u0000', '{listing:1}', '{asked:2}'];
+  const disguised = (word: string) => {
+    const at = 1 + random(word.length - 1);
+    return pick([
+      word,
+      word,
+      word.toUpperCase(),
+      word.slice(0, at) + pick(HIDING) + word.slice(at),
+    ]);
+  };
+  const ATOMS: readonly (() => string)[] = [
+    () => '{asked:2}',
+    () => '{asked:2}',
+    () =>
+      pick(['{asked:1}', '{asked:3}', '{asked:9}', '{price:1}', '{listing:1}', '{shops:2}', '{']),
+    () => disguised(pick(NUMBER_WORDS)),
+    () => pick(['万', '千', '元', '만', '배', '负', 'ล้าน', 'บาท', '万円', '㌔', 'マイナス']),
+    () => pick(['K', 'the', 'your', 'offers', 'often', 'one', 'shop', 'tên', 'Ten', 'half-price']),
+    () => pick(['5', '²', 'Ⅸ', '💯', '$', '%', '＄', '-', '–', '—', '+', '\u0301', '搜索', '.']),
+  ];
+  const GLUE = ['', '', '', ' ', ' ', ' ', '-', '_', ', ', '\n', '\u00A0', '\u200B'];
+  const written = () =>
+    Array.from({ length: 1 + random(5) }, () => pick(GLUE) + pick(ATOMS)()).join('');
+
+  /** The name directly against a placeholder that shows a figure: there the words are letters on it. */
+  const AGAINST =
+    /\{asked:2\}\{(?:price|asked|shops):[123]\}|\{(?:price|asked|shops):[123]\}\{asked:2\}/;
+
+  it('lets through what only the name was wrong with, and nothing else', () => {
+    const count = { through: 0, refused: 0, without: 0, against: 0 };
+    for (let i = 0; i < 150_000; i++) {
+      const text = written();
+      const { reply, fault } = last(text);
+      // The rule: as if the placeholder stood for a search that can be named, which 1 is.
+      const named = replyFault(storable(text.replaceAll('{asked:2}', '{asked:1}')), known);
+      if (named === null && fault !== null) {
+        count.against += 1;
+        expect(fault, JSON.stringify(text)).toBe('price_touched');
+        expect(unmarked(text), JSON.stringify(text)).toMatch(AGAINST);
+        continue;
+      }
+      expect(fault, JSON.stringify(text)).toBe(named);
+      if (!reply.includes(UNNAMED)) {
+        count.without += 1;
+        expect(fault, JSON.stringify(text)).toBe(replyFault(storable(text), known));
+      } else count[fault === null ? 'through' : 'refused'] += 1;
+      expect(reply).not.toContain('{asked:2}');
+    }
+    const { against, ...most } = count;
+    expect(against).toBeGreaterThan(100);
+    for (const n of Object.values(most)) expect(n).toBeGreaterThan(5_000);
+  });
+
+  it('refuses more names than a reply may hold placeholders, as of a search that can be named', () => {
+    const names = (n: number, id: number) => last(`{asked:${id}} `.repeat(n)).fault;
+    for (const id of [1, 2]) {
+      expect(names(64, id)).toBeNull();
+      expect(names(65, id)).toBe('too_many_references');
+    }
+  });
+
+  it('is checked as it is stored too: a cut can leave a number word of a longer one', () => {
+    const tail = 'tennis';
+    const words = 'and '.repeat(4_050);
+    const pad = ASSISTANT_TEXT_MAX - UNNAMED.length - words.length - 'ten'.length;
+    const text = `{asked:2}${' '.repeat(pad)}${words}${tail}`;
+    expect(replyFault(text.replace('{asked:2}', '{asked:1}'), known)).toBeNull();
+    expect(last(text)).toMatchObject({ fault: 'number_word' });
+    expect(last(text).reply.endsWith('and ten')).toBe(true);
   });
 });

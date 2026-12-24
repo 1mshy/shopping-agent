@@ -29,8 +29,12 @@ import {
   bearsSign,
   changesBareNumber,
   changesNumber,
+  type KnownIds,
+  type ReplyFault,
   replacing,
+  replyFault,
   seen,
+  storable,
   unmarked,
 } from './reply.ts';
 import { readableRows } from './stored.ts';
@@ -40,12 +44,30 @@ export const NO_NAME = '"my search", or what kind of product it was for, with no
 
 /**
  * What the last writing of a reply says where it names such a search all the same: a repair cannot
- * follow it, and refusing the whole reply lost what else it said. Code writes it into the reply before
- * the check and the reply is stored so: a stored `{asked:12}` would be filled with the query itself.
+ * follow it, and refusing the whole reply lost what else it said. Code writes it into the reply and the
+ * reply is stored so: a stored `{asked:12}` would be filled with the query itself.
  */
 export const UNNAMED = "something whose name can't be shown here";
-export const fillUnnamed = (text: string, isUnnamed: (searchId: number) => boolean): string =>
-  replacing(text, (ref, id) => (ref === 'asked' && isUnnamed(id) ? UNNAMED : null));
+/**
+ * The last writing as it is stored, and why it cannot be shown, if it cannot. It is checked twice. First
+ * as the model wrote it, as if each such search could be named: the fixed words begin and end with a
+ * letter, and would take what stands against them for a part of a word ("nine{asked:12}"). Then as it is
+ * stored: the words are longer than the placeholder, so storing may cut it, and stand as letters against
+ * a figure's placeholder.
+ */
+export function lastWriting(
+  text: string,
+  known: KnownIds,
+  isOurs: (searchId: number) => boolean,
+): { readonly reply: string; readonly fault: ReplyFault | null } {
+  const unnamed = new Set([...known.search].filter((id) => isOurs(id) && !known.asked.has(id)));
+  const written = storable(text);
+  const reply = storable(
+    replacing(written, (ref, id) => (ref === 'asked' && unnamed.has(id) ? UNNAMED : null)),
+  );
+  const asIfNamed = { ...known, asked: new Set([...known.asked, ...unnamed]) };
+  return { reply, fault: replyFault(written, asIfNamed) ?? replyFault(reply, known) };
+}
 
 const QUOTE = /^[\p{Pi}\p{Pf}"']$/u;
 const OPENING = /^[\p{Ps}¿¡]$/u;

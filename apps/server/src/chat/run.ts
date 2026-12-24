@@ -42,7 +42,7 @@ import { sendBackWords } from './repair.ts';
 import { knownIds, partsOf, type ReplyFault, replyFault, replyFaults, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
-import { askedOf, countsOf, fillUnnamed, searchHandles } from './slots.ts';
+import { askedOf, countsOf, lastWriting, searchHandles } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
@@ -401,17 +401,12 @@ export function createChatRuns(deps: ChatRunsDeps) {
     if (stop !== null) note(run, 'stopped', CODE_STOPS[stop].stopped);
     if (outcome.kind === 'refusal') return ended('refused');
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
-    const known = knownBy(toolCalls);
-    // No other writing follows. A search of this conversation that a tool gave the id of, and whose name
-    // may not be shown, gets fixed words in the place of its name.
-    const unnamed = (id: number) => isOurs(id) && known.search.has(id) && !known.asked.has(id);
-    // Checked as it is stored: storing takes characters out, which may be what hid a number.
-    const reply = storable(fillUnnamed(storable(textOf(outcome.reply.content)), unnamed));
+    // No other writing follows, so a search that may not be named gets fixed words here.
+    const { reply, fault } = lastWriting(textOf(outcome.reply.content), knownBy(toolCalls), isOurs);
     if (showsNothing(reply)) {
       noteLeftOut(run, 'nothing_visible');
       return ended('no_answer');
     }
-    const fault = replyFault(reply, known);
     if (fault === null) {
       const pins = messages.map((m) => (m.author === 'assistant' ? m.pins : null));
       const seen = shownTo(shown, toolCalls);
