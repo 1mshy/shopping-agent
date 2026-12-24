@@ -18,6 +18,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · A stored search result that cannot be read no longer ends a chat answer (P2-8d-f4's guard, PR 152, `b061d4b`)
+
+- **What changed:** one line of `apps/server/src/chat/untold.ts`. A stored ranked result with no `result` in it (`{kind:'ranked'}` alone, or `result: null`) made the run crash and the person read "Something went wrong on the server"; the model is now told that search has no result, as it already is for other unreadable shapes. No build is known to write such a row.
+- **How it was checked:** twenty shapes of a stored result on main's file and on the new one by an independent reviewer: the text is byte for byte main's wherever main answers; two new tests fail on main and pass here.
+- **Not mended:** a stored result with whole rows and no `headline` key still throws, in `pins.ts`, as on main.
+- **The rest of P2-8d-f4 is not merged:** letting a typed name or a counted number stand in a reply, or having code write the placeholder in, was refused by two independent reviews and by the builder's own check (each rule let a sentence through, or made one, that says something false). PR 148 is parked for the owner; the losses it was after (36 of 356 replies in the live run) stand.
+- **Checks on the merge with main (mine, by exit code):** all 0; 12,179 tests in 498 files.
+
 ### 2026-12-24 · The clarifying chip asks about the next attribute when a refinement could not take the first (P2-F6, PR 149, `6a6585f`)
 
 - **What changed:** after a search the board may ask one question (§5.4). Until now the attribute was chosen first and its options were checked afterwards against what a refinement accepts, so no question was asked when the widest split's options were refused (a storage value written "1 TB (€)", an attribute name a refinement cannot hold), though a narrower split would have been asked. Now the attributes are walked in the same order and one that is not asked is passed over for the next, for every reason but one: where its usable options still make a split of 15 % or more and the question would name medians more than 4 times apart, the question ends as before. `packages/core/src/search/clarify.ts`; `pipeline.ts` needed no change.
