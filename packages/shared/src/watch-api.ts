@@ -243,8 +243,9 @@ export type RulesAlerts =
  * `store_blocked`; `condition`, it says it is not new (`says`) and the watch does not ask for that,
  * which the person ends for this listing by `track`; the watch's rules (`RulesAlerts`); and
  * `other_currency`, its newest price was read in another currency than the watch's, which a read in
- * the watch's ends by itself. `can: null` is not known yet: no price to compare has been read. A
- * price that meets no rule, a drop not confirmed or a cooldown can each still mean no alert.
+ * the watch's ends by itself. `can: null` is not known yet: it depends on the next price read (no
+ * read has given one with its currency, or the watch has no currency yet). A price that meets no
+ * rule, a drop not confirmed or a cooldown can each still mean no alert.
  */
 export type ListingAlerts =
   | RulesAlerts
