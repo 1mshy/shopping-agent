@@ -211,6 +211,7 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         variantPin: null,
         variantsSeen: null,
         identifiers: null,
+        platformProductId: null,
       },
     ]);
     expect(db.orm.select().from(schema.watchListing).all()).toEqual([
