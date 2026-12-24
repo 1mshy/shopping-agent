@@ -3,7 +3,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { HttpNetwork } from '../../../packages/fetch/src/index.ts';
 import { product, searchReply } from '../../../packages/sources/test/catalog/fixtures.ts';
 import { openLive, type Searched } from '../lib/live.ts';
@@ -20,6 +20,16 @@ import {
   SSD,
   shops,
 } from './shops.ts';
+
+const replay = vi.hoisted(() => ({ breaks: false }));
+vi.mock('../lib/pages.ts', async (original) => {
+  const real = await original<typeof import('../lib/pages.ts')>();
+  const keepPages: typeof real.keepPages = (...asked) => {
+    if (replay.breaks) throw new Error('the replay broke');
+    return real.keepPages(...asked);
+  };
+  return { ...real, keepPages };
+});
 
 const query = loadSearchSet().queries.find((q) => q.market.country === 'CA');
 if (query === undefined) throw new Error('no query');
@@ -118,5 +128,17 @@ describe('a recorded search', () => {
     expect(links[two[0]]).toEqual([true, two[0]]);
     expect(links[two[1]]).toEqual([true, two[1]]);
     expect(links[asked]).toEqual([true, `${quiet}.js`, `${quiet}.json`]);
+  }, 120_000);
+
+  it('is whole when its answers cannot be read again', async () => {
+    replay.breaks = true;
+    try {
+      const { entry, pages } = await search(shops());
+      expect(pages).toBeNull();
+      if (entry.kind !== 'search') throw new Error('not recorded');
+      expect([entry.status, entry.listings.length]).toEqual(['completed', 3]);
+    } finally {
+      replay.breaks = false;
+    }
   }, 120_000);
 });

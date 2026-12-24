@@ -340,6 +340,10 @@ describe('which answers a price was read from', () => {
     expect(tiled.identifiers).toEqual({
       ...{ brand: 'Acme', sku: 'DRV-2T', gtin: null, mpn: null, externalId: null },
     });
+    // A script nobody reads states the same beside the same sku, and looks as likely as the data.
+    const script = '<script>var x={"sku":"DRV-2T","price":"49.99","unread":1}</script>';
+    const twice = await from(two(script, offer('49.99')));
+    expect(twice.text).toMatch(/^"price":"49\.99","priceCurrency"/);
     // The cheapest of seven, the last of them, with nothing to name it by but its name.
     const names = [77, 66, 55, 44, 33, 22, 11].map((n) =>
       offer(`${n}.00`, { itemOffered: { '@type': 'Product', name: `Drive ${n}`, color: `C${n}` } }),

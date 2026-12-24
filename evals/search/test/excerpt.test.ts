@@ -119,6 +119,16 @@ describe('the excerpts of a price', () => {
     expect(sightings('{"sku":"15999","n":15999}', '159.99', null)).toEqual([]);
     expect(sightings('{"price":15999}', '159.99', null)).toHaveLength(1);
   });
+  it('takes an id for the name of a price near it, and not of one far down the page', () => {
+    const at = (between: number) => {
+      const text = `{"sku":"C-1","text":"${'x'.repeat(between)}","price":"159.99"}`;
+      return sightings(text, '159.99', ids({ sku: 'C-1' })).map(({ rank, near }) => [
+        rank,
+        Number.isFinite(near),
+      ]);
+    };
+    expect([at(100), at(15_000), at(25_000)]).toEqual([[[0, true]], [[0, true]], [[1, false]]]);
+  });
   it('shows where each answer states the currency, and of it nothing else', () => {
     for (const [cart, words] of [
       ['{"token":"cart-secret-token","currency":"CAD","total_price":0}', '"currency":"CAD"'],

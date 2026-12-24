@@ -458,6 +458,31 @@ describe('what the stores answered, in the review file', () => {
     expect(said).toContain('Our price C$149.50');
     for (const other of ['77.00', '88.00', '99.00']) expect(said).not.toContain(other);
   });
+  it('name the address that answered without what it added for a visitor, and reach to the id of what was priced', () => {
+    const listing = `https://${HOST}/p/1`;
+    const text = `{"variants":[{"id":440001,"title":"Red","note":"${'x'.repeat(900)}","price":"149.50"}]}`;
+    const from = text.indexOf('149.50');
+    const answer = {
+      ...{ url: listing, finalUrl: `https://www.${HOST}/en/p/1?sid=url-session-42`, status: 200 },
+      ...{ contentType: 'application/json', at: at(2_000), cartCurrency: 'CAD' },
+      ...{ bytes: text.length, text, omitted: null },
+    };
+    const named = { brand: 'Acme', gtin: null, mpn: null, sku: null, externalId: '440001' };
+    const read = {
+      ...{ listingId: 1, observationId: 1, url: listing, reproduced: true, from: [0] },
+      ...{ variant: 'Red', identifiers: named, currency: 'CAD', figures: ['149.50'] },
+      place: { answer: 0, from, to: from + 6 },
+    };
+    const search = { runId: 'r1', key: 'a1-mini.ca#1', answers: [answer], reads: [read] };
+    const kept = { formatVersion: 1, kind: 'search_pages', ...search };
+    writePages(dir, KeptPages.parse(kept), null);
+    run(14_950);
+    const got = offers()[0]?.read;
+    if (!got?.kept) throw new Error('not kept');
+    expect(got.answers.map((a) => a.url)).toEqual([`https://www.${HOST}/en/p/1`]);
+    expect(got.priceFrom).toBe('shown');
+    expect(got.excerpts[0]?.text).toMatch(/"id":440001,"title":"Red".*"price":"149\.50"/);
+  });
   it('are those of the trial that showed the price', () => {
     keep(1, '149.50');
     keep(2, '151.00');
