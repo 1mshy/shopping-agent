@@ -64,7 +64,7 @@ describe('the rules of a watch', () => {
         listings={[listing]}
         marketCurrency="CAD"
         onSaved={() => {}}
-        onStale={async () => true}
+        onStale={async () => {}}
       />,
     );
   it('say when the target typed is already met by the last price read', () => {

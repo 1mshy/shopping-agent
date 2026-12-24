@@ -305,7 +305,7 @@ describe('the rules form', () => {
           listings={[read]}
           marketCurrency="CAD"
           onSaved={() => {}}
-          onStale={async () => true}
+          onStale={async () => {}}
         />
       ),
       pass,
@@ -542,7 +542,7 @@ describe('the rules form', () => {
             listings={[read]}
             marketCurrency="CAD"
             onSaved={() => {}}
-            onStale={async () => true}
+            onStale={async () => {}}
           />
         ),
         pass,
@@ -607,6 +607,87 @@ describe('the rules form', () => {
         await page.submit();
         expect(watch.rules.targetPrice).toEqual(usd(5_500));
         expect(page.text()).toContain('Rules saved.');
+      });
+
+      it.each([
+        ['emptied', '', null],
+        ['put back', '60.00', cad(6_000)],
+      ])('says so of the other rules too when the field was %s meanwhile', async (_n, typed, by) => {
+        const page = await unread();
+        await page.type('target', '55');
+        await page.type('drop', '9');
+        watch = { ...watch, currency: 'USD' };
+        const letGo = slowly('PATCH');
+        await page.submit();
+        await page.type('target', typed);
+        letGo();
+        await page.after(0);
+        expect(watch.rules).toMatchObject({ dropBasisPoints: 500, targetPrice: cad(6_000) });
+        expect(page.text()).toContain('The server refused a target in CAD.');
+        expect(page.field('drop')).toBe('9');
+        await page.submit();
+        expect(watch.rules).toMatchObject({ dropBasisPoints: 900, targetPrice: by });
+        expect(page.text()).not.toContain('The server refused');
+      });
+
+      it('says so when another tab saved the very same target', async () => {
+        const page = await unread();
+        await page.type('target', '45.00');
+        await page.type('drop', '9');
+        watch = { ...watch, currency: 'USD', rules: { ...watch.rules, targetPrice: cad(4_500) } };
+        await page.submit();
+        expect(watch.rules.dropBasisPoints).toBe(500);
+        expect(page.text()).toContain('The server refused a target in CAD.');
+      });
+
+      it('says so when what stands in the field by then is no amount', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        watch = { ...watch, currency: 'USD' };
+        const letGo = slowly('PATCH');
+        await page.submit();
+        await page.type('target', '');
+        const reading = slowly('GET');
+        letGo();
+        await page.after(0);
+        reading();
+        await page.after(0);
+        await page.type('target', '1.999');
+        expect(page.text()).toContain('The server refused a target in CAD.');
+      });
+
+      it('says it once: its own words take the place of the server’s for good', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        watch = { ...watch, currency: 'USD' };
+        const answering = globalThis.fetch;
+        vi.stubGlobal('fetch', async (url: string, init: { method: string }) =>
+          init.method === 'GET' ? Response.json({}, { status: 503 }) : answering(url, init),
+        );
+        await page.submit();
+        expect(page.text()).toContain('The server refused a target in CAD.');
+        vi.stubGlobal('fetch', answering);
+        await page.press('Check now');
+        await page.after(4_000);
+        expect(page.text()).toContain(NOTHING);
+        expect(page.text()).not.toContain('The server refused');
+        await page.type('target', '');
+        expect(page.text()).not.toContain(NOTHING);
+        expect(page.text()).not.toContain('The server refused');
+      });
+
+      it('takes no other Save until the watch is read again', async () => {
+        const page = await unread();
+        await page.type('target', '55');
+        watch = { ...watch, currency: 'USD' };
+        const letGo = slowly('GET');
+        const save = () => page.all('button').find((b) => b.props.type === 'submit')?.props;
+        await page.submit();
+        expect(sent()).toHaveLength(1);
+        expect(save()?.disabled).toBe(true);
+        letGo();
+        await page.after(0);
+        expect(save()?.disabled).toBe(false);
       });
 
       it('says what the server said when the page cannot be read', async () => {

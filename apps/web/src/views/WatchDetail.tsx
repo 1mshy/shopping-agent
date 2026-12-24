@@ -71,8 +71,8 @@ export function Rules({
   marketCurrency: string | null;
   /** The watch as the server saved it. */
   onSaved: (watch: WatchView) => void;
-  /** The server refused what this page still offered: reads the watch again, and says if it could. */
-  onStale: () => Promise<boolean>;
+  /** The server refused what this page still offered: reads the watch again. */
+  onStale: () => Promise<void>;
 }) {
   const target = watch.rules.targetPrice;
   const saved: Fields = {
@@ -158,6 +158,13 @@ export function Rules({
           ? t.targetInvalid(currency, exponent)
           : null,
   };
+  // What the server said of a refused save stands, whatever is in the fields by then, until the
+  // form's own "Nothing was saved" says it better: then for good.
+  const unsaved = stopped === 'target' && clash !== null ? wrong.target : null;
+  useEffect(() => {
+    if (unsaved !== null && error !== null) setError(null);
+  }, [unsaved, error]);
+  const failure = unsaved ?? error ?? (stopped === null ? null : wrong[stopped]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -179,10 +186,9 @@ export function Rules({
       setChanged((now) => differing(now, saved));
       // A 409 is about the watch as it is now, which this page does not show yet.
       const refused = err instanceof ApiFailure && err.status === 409 ? err.code : null;
-      const read = refused !== null && (await onStale());
-      // Once read, the form itself says what is wrong with a target in another currency.
-      if (read && refused === 'currency_mismatch') setStopped('target');
-      else setError(describeFailure(err));
+      if (refused !== null) await onStale();
+      if (refused === 'currency_mismatch') setStopped('target');
+      setError(describeFailure(err));
     } finally {
       setBusy(false);
     }
@@ -219,7 +225,7 @@ export function Rules({
         />
         {t.restockLabel}
       </label>
-      <Message kind="error" text={stopped === null ? error : wrong[stopped]} />
+      <Message kind="error" text={failure} />
       <div className="actions">
         <button type="submit" className="primary" disabled={busy || watch.status === 'archived'}>
           {busy ? t.saving : t.save}
@@ -551,18 +557,14 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
   /** Counts the reads of the page: an answer that a later read overtook is not shown. */
   const newest = useRef(0);
 
-  /** Reads the page again; whether what it read is shown now. */
-  const load = useCallback(async (): Promise<boolean> => {
+  const load = useCallback(async () => {
     newest.current += 1;
     const mine = newest.current;
     try {
       const read = await request<WatchDetail>('GET', `/watches/${id}`);
-      if (mine !== newest.current) return false;
-      setDetail(read);
-      return true;
+      if (mine === newest.current) setDetail(read);
     } catch (err) {
       if (mine === newest.current) setError(describeFailure(err));
-      return false;
     }
   }, [id]);
 
