@@ -170,7 +170,7 @@ export const w = {
   settled: 'You have answered this.',
   change: 'Change this answer',
   changeWarn:
-    'More was shown because of this answer, and it may tell what the app decided. Change the answer only to put a mistake right. The file counts how many were changed.',
+    'More was shown because of this answer, and it may tell what the app decided. Change the answer only to put a mistake right. How many were changed is counted, and shown beside the download.',
   changeTaken:
     'If you have downloaded the file already, that copy no longer matches after a change: download it again then.',
   leave: 'Leave it as it is',
