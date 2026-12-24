@@ -290,12 +290,16 @@ export const w = {
   undo: 'Undo',
   nothingToUndo: 'Nothing left to undo in this sitting.',
   undone: 'The answer before is back.',
+  undoneElsewhere:
+    'The answer before is back. That was at another question: this one stays while you write the note.',
   contradiction:
     'You said that nobody sells this product there, and that the first offer is right. Both cannot be so: change one of them.',
 
   // Saving
   saving: 'Saving…',
   saved: 'Saved.',
+  /** After that a save is stored, while a note is being written. */
+  goOnAfterNote: 'Go on with “On” when the note is written.',
   lookingUp: 'It is not known whether your answer was saved. Looking at what is stored…',
   stillUnknown:
     'It is not known whether your answer was saved, and what is stored could not be read. The question stays closed until it has been read.',

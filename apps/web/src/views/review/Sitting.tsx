@@ -102,23 +102,27 @@ export function Sitting({
 
   // Another question, or something in its place, is up: the focus goes to its heading, also from a
   // button that is gone with what it did, as the ones that ask for a change and take an answer back
-  // are. A note that is to be written now has it in its place.
+  // are. A note that is to be written now has it in its place, and one that has it keeps it.
   const { doubt, conflict, unlocked, leaving } = state;
   const isGiven = sheet !== null && at !== null && (valueAt(sheet, at) ?? null) !== null;
   const closed = [doubt !== null, conflict !== null, unlocked, leaving !== null, isGiven].join();
-  const up = sheet && `${at?.question} ${at?.id} ${closed}`;
+  const place = `${at?.question} ${at?.id}`;
+  const up = sheet && `${place} ${closed}`;
   const product = at?.pairId ?? null;
-  const shown = useRef<string | null>(null);
+  const shown = useRef<{ product: string | null; place: string | null }>({
+    product: null,
+    place: null,
+  });
   useEffect(() => {
     if (up === null) return;
-    const note = controller.state().toNote ? document.getElementById(NOTE_FIELD) : null;
-    if (note !== null) writeOn(note as HTMLTextAreaElement);
-    else {
-      const isOther = product !== null && product !== shown.current;
-      showQuestion(document.getElementById(HEADING), isOther);
-    }
-    shown.current = product;
-  }, [up, product, controller]);
+    const note = document.getElementById(NOTE_FIELD) as HTMLTextAreaElement | null;
+    const { product: before, place: was } = shown.current;
+    shown.current = { product, place };
+    // While a note is being written only the person changes the question.
+    if (place === was && note !== null && note === document.activeElement) return;
+    if (note !== null && controller.state().toNote) writeOn(note);
+    else showQuestion(document.getElementById(HEADING), product !== null && product !== before);
+  }, [up, place, product, controller]);
   // The button for the file and the warning take each other's place, and the focus with them.
   const { askUnfinished } = state;
   const asked = useRef(false);

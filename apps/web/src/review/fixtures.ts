@@ -185,6 +185,8 @@ export function fakeDeps() {
   const files: { name: string; text: string }[] = [];
   const opened: string[] = [];
   const clock = { nowMs: Date.parse('2026-12-23T00:00:00.000Z'), stepMs: 1_000 };
+  /** Whether the focus is in the note. */
+  const note = { hasFocus: false };
   const deps: ReviewDeps = {
     request: server.deps.request,
     ask: server.deps.ask,
@@ -195,6 +197,7 @@ export function fakeDeps() {
     },
     saveFile: (name, text) => files.push({ name, text }),
     openPage: (url) => opened.push(url),
+    isWriting: () => note.hasFocus,
   };
-  return { server, deps, files, opened, clock };
+  return { server, deps, files, opened, clock, note };
 }

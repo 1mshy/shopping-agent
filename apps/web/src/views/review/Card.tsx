@@ -129,6 +129,7 @@ function Given({ state, controller }: Of) {
   );
 }
 
+/** One field for each listing and product (its key): the focus never goes on into another's. */
 function Note({
   state,
   controller,
@@ -188,7 +189,7 @@ function Note({
 }
 
 const PairNote = ({ pair, ...of }: Of & { pair: ReviewPair }) => (
-  <Note {...of} question="pair_note" id={pair.id} saved={pair.note} />
+  <Note key={pair.id} {...of} question="pair_note" id={pair.id} saved={pair.note} />
 );
 
 /** What stands between an answer that has opened something, or that a copy may hold, and a change. */
@@ -380,7 +381,8 @@ function AskedOf({ state, controller, sheet, pair, at }: Asked) {
   }
   const listing = pair.listings.find((l) => l.id === at.listingId);
   if (listing === undefined) return null;
-  const note = <Note {...of} question="listing_note" id={listing.id} saved={listing.note} />;
+  const { id } = listing;
+  const note = <Note key={id} {...of} question="listing_note" id={id} saved={listing.note} />;
   if (at.question === 'relation') {
     return (
       <>

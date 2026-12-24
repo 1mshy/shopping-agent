@@ -8,6 +8,8 @@
 // - An answer another tab gave meanwhile is shown beside the person's own. Nothing replaces it but a
 //   press.
 // - An answer that has opened something is changed only after a warning, and undone only so.
+// - While a note has the focus, no reply puts another question up: what is typed would go on into the
+//   note of another listing, or be answers. It is so alike whether a price follows or none.
 // - A price left blank needs a note. The note is saved first: a failure between the two leaves a note
 //   that harms nothing, and never a blank without a reason.
 import type { ReviewSaved, ReviewSheet, SaveReviewAnswer } from '@agentic-dasher/shared';
@@ -55,6 +57,8 @@ interface Sent {
   readonly was: Value;
   /** A note with which its question is left blank next: what that replaces, as the person saw it. */
   readonly leaves?: { readonly was: Value };
+  /** A note had the focus when something else took the place of the question. */
+  readonly wasWriting?: boolean;
 }
 /** An answer of this sitting, and the one it replaced. */
 interface Given {
@@ -301,6 +305,9 @@ export class SittingController {
     return url && isHttpUrl(url) ? url : null;
   }
   openPage(): void {
+    // A letter meant for a note that is not there just now opens nothing.
+    const { doubt, conflict } = this.state();
+    if (doubt !== null || conflict !== null) return;
     const url = this.page();
     if (url !== null) this.#deps.openPage(url);
   }
@@ -549,34 +556,46 @@ export class SittingController {
     this.#held.set({ sheet: { ...sheet, pairs, progress, reviewedAt } });
   }
 
+  /** Whether a note is being written, or was when its field was taken away. */
+  #isWriting({ wasWriting }: Sent): boolean {
+    return wasWriting === true || this.#deps.isWriting();
+  }
+
   /** The save is stored, and the sheet shows it. */
-  async #stored({ kind, step, id, mine, was, leaves }: Sent, text: string): Promise<void> {
-    const { sheet, notes, offers } = this.state();
+  async #stored(sent: Sent, text: string): Promise<void> {
+    const { kind, step, id, mine, was, leaves } = sent;
+    const { sheet, at, notes, offers } = this.state();
     if (sheet === null) return;
+    const toNote = this.#isWriting(sent);
     const done = { saving: false, doubt: null, conflict: null } as const;
     if (kind === 'note') {
       const kept = noteValue(notes[id] ?? '') === mine ? without(notes, id) : notes;
       if (leaves === undefined) {
-        this.#held.set({ ...done, notes: kept, said: { kind: 'ok', text } });
+        this.#held.set({ ...done, notes: kept, toNote, said: { kind: 'ok', text } });
         return;
       }
-      this.#held.set({ notes: kept, leaving: null, toNote: false, doubt: null, conflict: null });
+      this.#held.set({ notes: kept, leaving: null, toNote, doubt: null, conflict: null });
       const { question } = step;
       await this.#save({ kind: 'answer', step, question, id: step.id, mine: 'left', ...leaves });
       return;
     }
     if (kind === 'undo') {
       this.#given.pop();
-      this.#show(step, { ...done, said: { kind: 'ok', text: w.undone } });
+      const stays = toNote && !sameStep(at, step);
+      const said = { kind: 'ok', text: stays ? w.undoneElsewhere : w.undone } as const;
+      this.#show(stays ? at : step, { ...done, toNote, said });
       return;
     }
     this.#given.push({ step, from: was, to: valueAt(sheet, step) ?? null });
-    const more = { ...done, ...(step.question === 'best' && { offers: without(offers, id) }) };
+    const best = step.question === 'best' && { offers: without(offers, id) };
+    const more = { ...done, toNote, ...best };
     const pair = pairOf(sheet, step.pairId);
     if (pair !== undefined && contradicts(pair)) {
       this.#show(step, { ...more, said: { kind: 'warn', text: w.contradiction } });
     } else if (mine === null) {
       this.#show(step, { ...more, said: { kind: 'ok', text: w.takenBack } });
+    } else if (toNote) {
+      this.#show(step, { ...more, said: { kind: 'ok', text: `${text} ${w.goOnAfterNote}` } });
     } else this.#show(nextOpen(sheet, step), { ...more, said: { kind: 'ok', text } });
   }
 
@@ -584,13 +603,16 @@ export class SittingController {
   async #meet(sent: Sent, stored: Value | undefined): Promise<void> {
     if (sameAnswer(stored, sent.mine)) await this.#stored(sent, w.saved);
     else {
-      const conflict = { ...sent, was: stored ?? null };
+      const conflict = { ...sent, was: stored ?? null, wasWriting: this.#isWriting(sent) };
       this.#held.set({ saving: false, doubt: null, conflict });
     }
   }
 
   /** Reads what became of a save, with its question closed meanwhile. */
-  async #lookUp(sent: Sent): Promise<void> {
+  async #lookUp(asked: Sent): Promise<void> {
+    // The field of the note goes with the question, and is to have the focus again after it.
+    const toNote = this.#isWriting(asked);
+    const sent = { ...asked, wasWriting: toNote };
     this.#turn += 1;
     this.#held.set({ saving: false, doubt: { ...sent, looking: true, failed: null } });
     let sheet: ReviewSheet;
@@ -605,10 +627,10 @@ export class SittingController {
     const stored = pair && answerIn(pair, sent.question, sent.id);
     if (stored === undefined) {
       const said = { kind: 'warn', text: w.heldBackNow } as const;
-      this.#show(placeIn(sheet, sent.step), { doubt: null, said });
+      this.#show(placeIn(sheet, sent.step), { doubt: null, toNote, said });
     } else if (sameAnswer(stored, sent.mine)) await this.#stored(sent, w.savedAfterAll);
     else if (sameAnswer(stored, sent.was)) {
-      this.#held.set({ doubt: null, said: { kind: 'error', text: w.notSaved } });
+      this.#held.set({ doubt: null, toNote, said: { kind: 'error', text: w.notSaved } });
     } else await this.#meet(sent, stored);
   }
   async lookAgain(): Promise<void> {
@@ -622,12 +644,14 @@ export class SittingController {
     const { sheet, conflict, notes, at, offers } = this.state();
     if (sheet === null || conflict === null) return;
     const { kind, id } = conflict;
+    const toNote = conflict.wasWriting === true;
     if (kind === 'note') {
-      const kept = { notes: without(notes, id), leaving: null, toNote: false };
+      const kept = { notes: without(notes, id), leaving: null, toNote };
       this.#held.set({ conflict: null, ...kept });
     } else {
-      const stays = kind === 'undo' || (at !== null && valueAt(sheet, at) === null);
-      this.#show(stays ? at : nextOpen(sheet, at), { conflict: null, offers: without(offers, id) });
+      const stays = kind === 'undo' || toNote || (at !== null && valueAt(sheet, at) === null);
+      const more = { conflict: null, toNote, offers: without(offers, id) };
+      this.#show(stays ? at : nextOpen(sheet, at), more);
     }
   }
   /** The person replaces it by their own, having seen it. */

@@ -861,6 +861,155 @@ describe('taking an answer back', () => {
   });
 });
 
+describe('a reply that comes while a note is being written', () => {
+  const goOn = `${w.saved} ${w.goOnAfterNote}`;
+  const early = { unfinishedExportAt: READ_AT };
+
+  it('leaves the question where it is, alike whether a price follows or none', async () => {
+    const seen = async (behind: Behind) => {
+      const s = await open([pair('p1')], behind);
+      void s.sitting.answer('exact');
+      s.note.hasFocus = true;
+      s.sitting.typeNote('p1-a', '2 TB one, no box');
+      const states: unknown[] = [];
+      s.sitting.subscribe(() => {
+        const { sheet: _, ...rest } = s.state();
+        states.push(rest);
+      });
+      await s.stored();
+      expect([s.at(), s.state().said]).toEqual(['relation p1-a', { kind: 'ok', text: goOn }]);
+      expect(s.state()).toMatchObject({ saving: false, notes: { 'p1-a': '2 TB one, no box' } });
+      expect(s.puts()).toHaveLength(1);
+      return { states, clock: s.clock.nowMs, requests: s.server.lines() };
+    };
+    expect(await seen({})).toEqual(await seen({ prices: { 'p1-a': ['o1'] } }));
+  });
+
+  it('goes on with “On”, and an undo knows the answer', async () => {
+    const s = await open([pair('p1')], { prices: { 'p1-a': ['o1'] } });
+    void s.sitting.answer('exact');
+    s.note.hasFocus = true;
+    await s.stored();
+    s.note.hasFocus = false;
+    s.sitting.on();
+    expect([s.at(), s.state().said]).toEqual(['price o1', null]);
+    await s.sitting.undo();
+    expect(s.state()).toMatchObject({ undoing: true, at: { id: 'p1-a' } });
+  });
+
+  it('goes to the next question as ever when the focus is elsewhere', async () => {
+    const s = await open();
+    void s.sitting.answer('exact');
+    s.note.hasFocus = true;
+    s.sitting.typeNote('p1-a', 'half');
+    s.note.hasFocus = false;
+    await s.stored();
+    expect([s.at(), s.state().said?.text]).toEqual(['relation p1-b', w.saved]);
+  });
+
+  /** Written when the reply was lost; by the time of the next one, the field is not there. */
+  const lose = async () => {
+    const s = await open();
+    void s.sitting.answer('exact');
+    s.note.hasFocus = true;
+    s.sitting.typeNote('p1-a', '2 TB');
+    const sent = s.sent();
+    await s.server.last().refuse(lost());
+    s.note.hasFocus = false;
+    return { ...s, first: sent };
+  };
+
+  it('that was lost brings the same question back, and the note with the focus', async () => {
+    const s = await lose();
+    expect(s.state()).toMatchObject({ toNote: false, doubt: { looking: true } });
+    s.queue.store(s.first);
+    await s.server.last().answer(s.queue.sheet());
+    expect([s.at(), s.state().said?.text]).toEqual([
+      'relation p1-a',
+      `${w.savedAfterAll} ${w.goOnAfterNote}`,
+    ]);
+    expect(s.state()).toMatchObject({ doubt: null, toNote: true, notes: { 'p1-a': '2 TB' } });
+    expect(s.puts()).toHaveLength(1);
+  });
+
+  it('that was lost twice, or stored nothing, does so too', async () => {
+    const s = await lose();
+    await s.server.last().refuse(lost());
+    void s.sitting.lookAgain();
+    await s.server.last().answer(s.queue.sheet());
+    expect([s.at(), s.state().said?.text]).toEqual(['relation p1-a', w.notSaved]);
+    expect(s.state()).toMatchObject({ toNote: true, notes: { 'p1-a': '2 TB' } });
+  });
+
+  it('that met another answer goes back to the note, whichever is kept', async () => {
+    for (const keeps of ['theirs', 'mine'] as const) {
+      const s = await open();
+      void s.sitting.answer('exact');
+      s.note.hasFocus = true;
+      s.sitting.typeNote('p1-a', '2 TB');
+      s.queue.store({ ...s.sent(), value: 'bundle' } as SaveReviewAnswer);
+      await s.server.last().refuse(conflict(s, 'p1-a'));
+      s.note.hasFocus = false;
+      expect(s.state().toNote).toBe(false);
+      if (keeps === 'theirs') s.sitting.keepStored();
+      else {
+        void s.sitting.saveMine();
+        await s.stored();
+      }
+      expect(s.at()).toBe('relation p1-a');
+      expect(s.state()).toMatchObject({ conflict: null, toNote: true, notes: { 'p1-a': '2 TB' } });
+    }
+  });
+
+  it('opens no page of the shop for an “o” typed while the note is not there', async () => {
+    const s = await lose();
+    s.sitting.openPage();
+    expect(s.opened).toEqual([]);
+    await s.server.last().answer(s.queue.sheet());
+    s.sitting.openPage();
+    expect(s.opened).toHaveLength(1);
+  });
+
+  it('to an undo leaves the question where it is, and says what became of the answer', async () => {
+    const a = listing('a', { relation: 'exact', prices: [price('a1')] });
+    const s = await open([pair('p1', { listings: [a, listing('b')] })]);
+    await give(s, 'yes');
+    expect(s.at()).toBe('relation b');
+    void s.sitting.undo();
+    s.note.hasFocus = true;
+    s.sitting.typeNote('b', '2 TB');
+    await s.stored();
+    expect([s.at(), s.state().said?.text]).toEqual(['relation b', w.undoneElsewhere]);
+    expect(s.state().sheet?.progress.prices.answered).toBe(0);
+    // It is taken back once: the next undo is of the answer before it.
+    s.note.hasFocus = false;
+    await s.sitting.undo();
+    expect([s.puts().length, s.state().said?.text]).toEqual([2, w.nothingToUndo]);
+  });
+
+  it('to the undo of the answer that is up says so as ever', async () => {
+    const a = listing('a', { relation: 'exact', prices: [price('a1')] });
+    const s = await open([pair('p1', { listings: [a, listing('b')] })]);
+    void s.sitting.load();
+    await s.server.last().answer(s.queue.sheet(early));
+    await give(s, 'yes');
+    await s.sitting.undo();
+    void s.sitting.undo();
+    s.note.hasFocus = true;
+    await s.stored();
+    expect([s.at(), s.state().said?.text]).toEqual(['price a1', w.undone]);
+  });
+
+  it('that leaves a price blank does not take the note away either', async () => {
+    const a = listing('a', { relation: 'exact', note: 'n', prices: [price('a1'), price('a2')] });
+    const s = await open([pair('p1', { listings: [a] })]);
+    void s.sitting.leaveBlank();
+    s.note.hasFocus = true;
+    await s.stored();
+    expect([s.at(), s.state().said?.text]).toEqual(['price a1', goOn]);
+  });
+});
+
 describe('moving', () => {
   it('goes through every question that is shown, to the end and back', async () => {
     const s = await open([

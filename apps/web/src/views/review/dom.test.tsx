@@ -6,7 +6,8 @@ import type { SaveReviewAnswer } from '@agentic-dasher/shared';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NOTE_FIELD } from '../../review/deps.ts';
+import { ApiFailure } from '../../http.ts';
+import { BROWSER_DEPS, NOTE_FIELD } from '../../review/deps.ts';
 import {
   type Behind,
   FILE,
@@ -71,7 +72,7 @@ async function open(pairs = [pair('p1')], behind: Behind = {}) {
   const queue = new Queue(pairs, behind);
   const fake = fakeDeps();
   const { server } = fake;
-  const sitting = new SittingController(FILE, fake.deps);
+  const sitting = new SittingController(FILE, { ...fake.deps, isWriting: BROWSER_DEPS.isWriting });
   await act(async () => root.render(<Sitting controller={sitting} onBack={() => {}} />));
   await act(async () => server.last().answer(queue.sheet()));
   return {
@@ -132,6 +133,82 @@ describe('the focus', () => {
     await click(byText('button', w.takeBack));
     await s.stored();
     expect([s.at(), active().id]).toEqual(['a1', HEADING]);
+  });
+});
+
+describe('a note that is written while a save is on its way', () => {
+  const WORDS = '2 TB one, no box';
+  const writing = async (behind: Behind = {}) => {
+    const s = await open([pair('p1')], behind);
+    await type('1');
+    await click(byText('summary', w.noteOfListing));
+    await type(WORDS.slice(0, 5));
+    return s;
+  };
+
+  it('keeps its question, the focus and every letter, with a price to come and with none', async () => {
+    const seen = async (behind: Behind) => {
+      const s = await writing(behind);
+      await s.stored();
+      await type(WORDS.slice(5));
+      expect([s.at(), active(), note().value]).toEqual(['p1-a', note(), WORDS]);
+      expect(document.body.textContent).toContain(w.goOnAfterNote);
+      expect(s.puts()).toEqual([['relation', 'exact']]);
+      // What tells the two apart is on no screen but by its count, once the relation is answered.
+      const card = document.querySelector('.review-card')?.outerHTML;
+      await click(byText('button', w.next));
+      expect([active().id, s.sitting.state().notes]).toEqual([HEADING, { 'p1-a': WORDS }]);
+      return { card, at: s.at() };
+    };
+    const none = await seen({});
+    const some = await seen({ prices: { 'p1-a': ['o1'] } });
+    expect(some.card).toBe(none.card);
+    expect([none.at, some.at]).toEqual(['p1-b', 'o1']);
+  });
+
+  it('has the focus again behind its words when the reply was lost and looked up', async () => {
+    const s = await writing();
+    const sent = s.server.last().body as SaveReviewAnswer;
+    await act(async () =>
+      s.server.last().refuse(new ApiFailure(0, 'network', 'x', undefined, null)),
+    );
+    expect(document.getElementById(NOTE_FIELD)).toBeNull();
+    // Lost, but an answer to nothing, and no page of the shop.
+    await type('1o');
+    s.queue.store(sent);
+    await act(async () => s.server.last().answer(s.queue.sheet()));
+    expect([s.at(), active()]).toEqual(['p1-a', note()]);
+    await type(WORDS.slice(5));
+    expect(note().value).toBe(WORDS);
+    expect([s.puts().length, s.opened]).toEqual([1, []]);
+  });
+
+  it('keeps the focus when the undo of the answer that is up comes back', async () => {
+    const s = await open([pair('p1', { listings: [listing('a')] })]);
+    await type('1');
+    await s.stored();
+    await type(['z', 'z']);
+    expect(s.puts()).toHaveLength(2);
+    await click(byText('summary', w.noteOfListing));
+    await type('2 T');
+    await s.stored();
+    await type('B');
+    expect([s.at(), active(), note().value]).toEqual(['a', note(), '2 TB']);
+    expect(s.puts()).toHaveLength(2);
+  });
+
+  it('gives its field to no other listing, also when a press of “On” leaves the focus in it', async () => {
+    // As on a phone, where a button that is touched does not take the focus.
+    const held = [listing('a'), listing('b', { note: 'of b' })];
+    const s = await open([pair('p1', { listings: held })]);
+    await click(byText('summary', w.noteOfListing));
+    await type('of a');
+    const first = note();
+    await act(async () => byText('button', w.next).click());
+    expect([s.at(), active().id]).toEqual(['b', HEADING]);
+    expect(note().value).toBe('of b');
+    // Another field, too: what a browser would undo in it is not of the first.
+    expect(note()).not.toBe(first);
   });
 });
 
