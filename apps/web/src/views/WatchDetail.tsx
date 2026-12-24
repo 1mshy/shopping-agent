@@ -69,12 +69,15 @@ export function Rules({
   watch,
   listings,
   marketCurrency,
+  onSave,
   onSaved,
   onStale,
 }: {
   watch: WatchView;
   listings: readonly WatchListingView[];
   marketCurrency: string | null;
+  /** Save was pressed: what the page said of the one before no longer holds. */
+  onSave: () => void;
   /** The watch as the server saved it. */
   onSaved: (watch: WatchView) => void;
   /** The server refused what this page still offered: reads the watch again. */
@@ -98,6 +101,8 @@ export function Rules({
   const [changed, setChanged] = useState<Partial<Fields>>({});
   const { drop, target: inField, restock } = { ...saved, ...changed };
   const [busy, setBusy] = useState(false);
+  /** How often Save was pressed: a refusal that is the same again is announced again. */
+  const [saves, setSaves] = useState(0);
   // During a save, what will be saved is not known yet: a field put back to its old value is kept
   // as typed until the answer comes.
   const change = (field: Partial<Fields>) =>
@@ -174,6 +179,8 @@ export function Rules({
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    onSave();
+    setSaves((n) => n + 1);
     setError(null);
     const at = wrong.drop !== null ? 'drop' : wrong.target !== null ? 'target' : null;
     setStopped(at);
@@ -221,7 +228,7 @@ export function Rules({
         onInput={(e) => typeTarget(e.currentTarget.value, e.nativeEvent as InputEvent)}
       />
       <div id="target-note">
-        <Message kind="warn" text={note} />
+        <Message kind={clash === null ? 'muted' : 'warn'} text={note} />
       </div>
       {alreadyMet !== null && <p className="muted">{alreadyMet}</p>}
       <label className="inline">
@@ -232,7 +239,7 @@ export function Rules({
         />
         {t.restockLabel}
       </label>
-      <Message kind="error" text={failure} />
+      <Message kind="error" text={failure} nth={saves} />
       <div className="actions">
         <button type="submit" className="primary" disabled={busy || watch.status === 'archived'}>
           {busy ? t.saving : t.save}
@@ -704,6 +711,7 @@ export function WatchDetailView({ id, onBack }: { id: number; onBack: () => void
         watch={watch}
         listings={listings}
         marketCurrency={marketCurrency}
+        onSave={() => setNotice((now) => (now === t.rulesSaved ? null : now))}
         onSaved={(saved) => {
           setNotice(t.rulesSaved);
           setDetail((now) => (now === null ? now : { ...now, watch: saved }));

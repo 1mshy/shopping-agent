@@ -63,6 +63,7 @@ describe('the rules of a watch', () => {
         watch={{ ...watch, ...over }}
         listings={[listing]}
         marketCurrency="CAD"
+        onSave={() => {}}
         onSaved={() => {}}
         onStale={async () => {}}
       />,

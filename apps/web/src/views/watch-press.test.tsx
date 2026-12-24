@@ -304,6 +304,7 @@ describe('the rules form', () => {
           watch={watch}
           listings={[read]}
           marketCurrency="CAD"
+          onSave={() => {}}
           onSaved={() => {}}
           onStale={async () => {}}
         />
@@ -614,6 +615,7 @@ describe('the rules form', () => {
             watch={watch}
             listings={[read]}
             marketCurrency="CAD"
+            onSave={() => {}}
             onSaved={() => {}}
             onStale={async () => {}}
           />
@@ -643,6 +645,57 @@ describe('the rules form', () => {
       await page.type('target', '5');
       expect(note(page)).toBe(IN_USD);
       expect(region()).toMatchObject({ role: 'status', 'aria-live': 'polite' });
+    });
+
+    it('tells what is no problem in the muted style, and what is one as a warning', async () => {
+      const page = await unread();
+      const styled = () => {
+        const all = page.all('p');
+        return all.find((e) => e.text !== '' && e.text === note(page))?.props.className;
+      };
+      await readInUsdWhile(page, async () => {});
+      expect(styled()).toBe('msg warn');
+      await page.type('target', '');
+      expect(note(page)).toBe(IN_USD);
+      expect(styled()).toBe('muted');
+    });
+
+    it('does not say "Rules saved." of a Save that saved nothing, nor of one under way', async () => {
+      const page = await unread();
+      await page.type('target', '50');
+      await page.submit();
+      expect(page.text()).toContain('Rules saved.');
+      watch = { ...watch, currency: 'USD' };
+      await page.type('target', '45');
+      const letGo = slowly('PATCH');
+      await page.submit();
+      expect(page.text()).not.toContain('Rules saved.');
+      letGo();
+      await page.after(0);
+      expect(page.text()).toContain(NOTHING);
+      expect(page.text()).not.toContain('Rules saved.');
+    });
+
+    it('leaves another notice of the page when a Save begins', async () => {
+      const page = await unread();
+      await page.press('Check now');
+      await page.type('drop', '0');
+      await page.submit();
+      expect(page.text()).toContain('The page refreshes in a moment.');
+    });
+
+    it('puts its refusal in again at each Save, so that it is announced again', async () => {
+      const page = await unread();
+      await readInUsdWhile(page, () => page.type('target', '45'));
+      const said = () => page.all('p').find((e) => e.text.includes(NOTHING))?.key;
+      await page.submit();
+      const first = said();
+      expect(first).toBeDefined();
+      await page.type('drop', '7');
+      expect(said()).toBe(first);
+      await page.submit();
+      expect(said()).toBeDefined();
+      expect(said()).not.toBe(first);
     });
 
     it('tells it of an empty field too, and nothing where the currency is the expected one', async () => {
