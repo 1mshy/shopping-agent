@@ -41,7 +41,7 @@ const lookedAt = () => {
   const reads = storedReads(w.db);
   const stored = reads.listings([listing().id]).get(listing().id);
   if (stored === undefined) throw new Error('no such listing');
-  return reads.lastStated(stored).condition;
+  return reads.lastStated([stored.id]).get(stored.id)?.condition;
 };
 
 /** Asks for refurbished ones, as a planner's intent can. */

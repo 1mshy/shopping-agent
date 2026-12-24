@@ -9,7 +9,7 @@
 // Pure: the rows are read in stored.ts.
 import { type ResultRow, searchInputPath } from '@agentic-dasher/core';
 import { quotedText } from './tools/common.ts';
-import type { Fields } from './unusual.ts';
+import { type Fields, unusual } from './unusual.ts';
 
 /** Searches said of one listing at most. */
 export const VERDICTS_MAX = 4;
@@ -27,12 +27,17 @@ export interface Verdict {
   readonly searchId: number;
   /** The search's own text; null in a row that has none. */
   readonly input: string | null;
+  /** It was cancelled, and ranked what it had by then. */
+  readonly partial?: boolean;
   readonly match: ResultRow['relation'];
   readonly decidedBy: ResultRow['decidedBy'];
   readonly apart: ResultRow['apart'];
   readonly group: ResultRow['group'];
   readonly section: ResultRow['section'];
 }
+
+/** An address in a longer text: it says nothing, and can hold what is nobody's to read. */
+const LINK = /\b(?:https?:\/\/|www\.)\S+/giu;
 
 /** What a search looked for, as quoted data; an address says nothing and is named as what it is. */
 export function lookedFor(input: string | null): string {
@@ -41,7 +46,7 @@ export function lookedFor(input: string | null): string {
   if (path.ok && path.path === 'deterministic' && path.input.kind === 'url') {
     return 'a link the person pasted';
   }
-  const characters = [...input.trim()].slice(0, LOOKED_FOR_MAX);
+  const characters = [...input.replace(LINK, '[a link]').trim()].slice(0, LOOKED_FOR_MAX);
   for (;;) {
     const text = quotedText('query', characters.join('')) ?? '';
     if (Buffer.byteLength(JSON.stringify(text), 'utf8') <= LOOKED_FOR_MAX_BYTES) return text;
@@ -116,12 +121,17 @@ export const A_MATCH_IS =
 export const shownVerdict = (v: Verdict) => ({
   by_search: v.searchId,
   looked_for: lookedFor(v.input),
+  ...(v.partial ? { partial: true } : {}),
   match: v.match,
   match_decided_by: v.decidedBy,
   ...(v.apart === null ? {} : { set_apart_because: v.apart }),
   ...(v.group === 'used' ? { group: v.group } : {}),
   ...(v.section === null || v.section === 'ranked' ? {} : { section: v.section }),
 });
+
+/** Whether one of these says more than that it was found exact, and in its ordinary place. */
+export const isOdd = (s: Fields): boolean =>
+  Object.keys(unusual(s)).length > 0 || 'group' in s || 'section' in s;
 
 /**
  * These with one less each time: the oldest whose match another has too, else the oldest. The newest

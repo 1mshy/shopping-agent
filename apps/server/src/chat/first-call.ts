@@ -1,6 +1,7 @@
 // How much of the conversation a chat run is given when its money is short (S§5.7 "Chat run"): what
-// was given in the carried calls' room of its own is left out, then what older answers carry, then
-// older messages, the oldest first, until the harness would send the first call with its tools.
+// every search made of the named listings is left out, then what was given in the carried calls' room
+// of its own, then what older answers carry, then older messages, the oldest first, until the harness
+// would send the first call with its tools.
 //
 // The harness is asked, not copied: a rehearsal runs its own loop on the same options, up to where
 // it either sends that call or finds that the money does not cover it. What it reserves for a call,
@@ -57,11 +58,12 @@ function lighter(sent: readonly Message[], messages: readonly StoredMessage[], c
 }
 
 /**
- * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less what has
- * a room of its own, then less what the oldest answers carry, then less what `untold` says of the ids
- * that leaves, then less the oldest messages, beginning at one the person wrote: no word of the
- * conversation goes for a carried call. The message the run answers is always there, so when that
- * alone does not fit, the run itself finds it.
+ * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less what the
+ * list of `untold` says of the searches of a named listing, then less what has a room of its own, then
+ * less what the oldest answers carry, then less what `untold` says of the ids that leaves, then less the
+ * oldest messages, beginning at one the person wrote: no word of the conversation goes for a carried
+ * call. The message the run answers is always there, so when that alone does not fit, the run itself
+ * finds it.
  */
 export async function affordableTranscript(
   call: ChatCall,
@@ -73,7 +75,8 @@ export async function affordableTranscript(
 ): Promise<Message[]> {
   let kept = messages;
   let calls: Carried = carried;
-  let list = untold(newestOf(kept), calls);
+  let list = untold.withSearches(newestOf(kept), calls);
+  let plain = untold(newestOf(kept), calls);
   const transcript = () =>
     transcriptOf(
       kept,
@@ -84,11 +87,15 @@ export async function affordableTranscript(
   let sent = transcript();
   while (sent.length > 1 && !(await firstCallFits(call, sent))) {
     const less = calls.withoutMore ?? lighter(sent, kept, calls);
-    if (less !== null) {
+    if (list !== plain) list = plain;
+    else if (less !== null) {
       calls = less;
-      list = untold(newestOf(kept), calls);
-    } else if (list !== null) list = null;
-    else kept = kept.slice(1 - sent.length);
+      plain = untold(newestOf(kept), calls);
+      list = plain;
+    } else if (list !== null) {
+      plain = null;
+      list = null;
+    } else kept = kept.slice(1 - sent.length);
     sent = transcript();
   }
   return sent;

@@ -7,9 +7,11 @@
 // by three reads over a day (sweep/gone.ts): `false` says that and no more, also when the last read
 // found it gone.
 //
-// The condition is the one a read stated last, with the time of that read. What the searches made of it
-// is said of each with what it looked for (verdicts.ts), and never of the newest alone: `last_search`
-// holds what that search read and not what it made of it.
+// The condition is the one a read stated last, whoever's read that was; the time of that read is given
+// only where it is this profile's, made by a search of its own or for a listing its watch follows, since
+// it would else say when another person looked. What the searches made of it is said of each with what
+// it looked for (verdicts.ts), and never of the newest alone: `last_search` holds what that search read
+// and not what it made of it.
 import { Id } from '@agentic-dasher/shared';
 import { z } from 'zod';
 import { A_MATCH_IS, newestOfEach, shownVerdict } from '../verdicts.ts';
@@ -64,16 +66,22 @@ export function getListing(deps: ToolDeps) {
         rows: found === null ? [] : [found],
         watched: followed.map(({ l }) => ({ listingId: id, price: l.price })),
       });
-      const { condition, readAt } = services.stored.lastStated(listing);
       const judged = services.stored.judged(scope.profileId, [id]).get(id) ?? [];
       const { kept, leftOut } = newestOfEach(judged);
+      const { condition, read } = services.stored.lastStated([id]).get(id) ?? {
+        condition: listing.condition,
+        read: null,
+      };
+      const isOwn = read?.bySearch
+        ? judged.some((v) => v.observationId === read.id)
+        : watchIds.length > 0;
       return {
         no_page_was_read: NO_PAGE_WAS_READ,
         listing_id: id,
         store: quotedText('store', listing.host),
         title: quotedText('title', listing.title),
         condition_when_read: condition,
-        condition_read_at: readAt,
+        condition_read_at: isOwn ? (read?.at ?? null) : null,
         trust: listing.trustTier,
         currency: listing.currency,
         page_confirmed_gone: listing.gone,

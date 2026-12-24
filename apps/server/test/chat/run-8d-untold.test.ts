@@ -1,5 +1,6 @@
 // P2-8d-f2: no id stands in what a turn is sent without its shop (untold.ts): what no record says is
-// said once, in a list of code's beside the person's new message.
+// said once, in a list of code's beside the person's new message. Since P2-8d-f5 the list also gives what
+// every search made of a listing that a reply named: run-8d-verdicts.test.ts.
 import { schema } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -14,6 +15,12 @@ import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 const search = (query: string): Call => ['search_products', { query }];
 const look = (listing: number): Call => ['get_listing', { listing_id: listing }];
 const NOTE = 'Note from code: these ';
+const asked = (text: string) => `<data name="query">${JSON.stringify(text)}</data>`;
+/** What the searches for the XM5 and the XM4 made of a page with an XM4. */
+const BOTH = [
+  { by_search: 2, looked_for: asked('Sonex XM5'), match: 'other_model' },
+  { by_search: 1, looked_for: asked('Sonex XM4'), match: 'exact' },
+];
 interface Said {
   readonly listing_id?: number;
   readonly search_id?: number;
@@ -127,7 +134,7 @@ describe('in a conversation', () => {
     expect((await next()).texts).toEqual(['and now?']);
   });
 
-  it('of an offer that a later search for a similar product judged: nothing that search said, which stands in its own record alone', async () => {
+  it('of an offer that a later search for a similar product judged: what each of the two made of it, with what it looked for', async () => {
     const pages = (key: string, title: string) =>
       [...'01234567'].map((s) => [urlOf(`shop-${s}-${key}`), { read: { title } }] as const);
     const four = pages('a', 'Sonex XM4 headphones');
@@ -148,7 +155,10 @@ describe('in a conversation', () => {
     expect(words).toBe('<headline> or <listing>.');
     // On screen both are exact, as search 1 judged them.
     const store = (shop: number) => expect.stringContaining(`"shop-${shop}-a.example.ca"`);
-    expect(listIn(note)).toEqual([{ search_id: 1, headline: { store: store(0) } }]);
+    expect(listIn(note)).toEqual([
+      { search_id: 1, headline: { store: store(0) } },
+      { listing_id: other, searches: BOTH },
+    ]);
     // Search 1 is no longer among the messages. The stub of search 2 names the offer a reply named, with
     // its shop and what that search made of it, below the call that says what it looked for.
     const at = results.findIndex((m) => JSON.parse(m.content).search_id === 2);
@@ -189,19 +199,20 @@ describe('in a conversation', () => {
     return { listing_id: listing, store: expect.stringContaining('"shop-3-a.example.ca"') };
   }
 
-  it('of an offer pinned to a search made on the search page: nothing that search made of it', async () => {
+  it('of an offer pinned to a search made on the search page: what that one made of it, only beside what the other did', async () => {
     const its = await namedAfterBoth('on the search page');
     await filled('AB');
     const { note, results } = await next();
     expect(JSON.stringify(results)).not.toContain('other_model');
-    // The stub of search 1 names it, with its shop and what search 1 made of it: nothing is untold.
-    expect(note).toBeUndefined();
+    // The stub of search 1 names it, with its shop and what search 1 made of it. What search 2 made of it
+    // stands in no record, so the list says both, and no shop again.
+    expect(listIn(note)).toEqual([{ listing_id: its.listing_id, searches: BOTH }]);
     expect(JSON.parse(results[0]?.content ?? '{}')).toMatchObject({
       ...{ search_id: 1, other_offers: expect.arrayContaining([{ ...its, match: 'exact' }]) },
     });
   });
 
-  it('of an offer pinned to a search of which only the id is in view: nothing that search made of it', async () => {
+  it('of an offer pinned to a search of which only the id is in view: the same', async () => {
     const its = await namedAfterBoth('on the search page');
     await filled('AB');
     const other = t.listing(urlOf('shop-5-a')).id;
@@ -217,12 +228,13 @@ describe('in a conversation', () => {
     ]);
     // That is the one place where the text of search 2 stands: as quoted data, in the look.
     expect(JSON.stringify(calls).split('XM5')).toHaveLength(2);
-    // The list says no more of search 2 than before: its id and its first offer's shop. And nowhere is
-    // it said what search 2 made of the offer that the reply named: search 1's stub says what that did.
+    // The list says of search 2 its first offer's shop. What it made of the offer that the reply named
+    // stands in the list alone, with its text: search 1's stub says what that one did.
     expect(listIn(note)).toEqual([
       { search_id: 2, headline: { store: expect.stringContaining('"shop-0-b.example.ca"') } },
+      { listing_id: its.listing_id, searches: BOTH },
     ]);
-    expect(note).not.toContain('XM5');
+    expect(note?.split('XM5')).toHaveLength(2);
     expect(records[0]).toMatchObject({
       ...{ search_id: 1, other_offers: expect.arrayContaining([{ ...its, match: 'exact' }]) },
     });
@@ -230,7 +242,7 @@ describe('in a conversation', () => {
     expect(saysOther.map((r) => r.listing_id)).toEqual([other]);
   });
 
-  it('of an offer pinned to a search of the chat whose record is sent: what that one made of it, with its id', async () => {
+  it('of an offer pinned to a search of the chat: nothing while the records of both are sent, and then what both made of it', async () => {
     const its = await namedAfterBoth('in the chat');
     await filled('AB');
     const { note, calls, results } = await next();
@@ -251,11 +263,11 @@ describe('in a conversation', () => {
       { other_offers: expect.arrayContaining([{ ...its, match: 'other_model' }]) },
     ]);
     expect(note).toBeUndefined();
-    // Once that record is no longer sent, nothing of what the search made of the offer is said.
+    // Once those records are no longer sent, the list says it, beside its shop.
     await filled('CDEFG');
     const later = await next();
     expect(later.results.map((m) => JSON.parse(m.content).search_id)).not.toContain(2);
-    expect(listIn(later.note)).toEqual([its]);
+    expect(listIn(later.note)).toEqual([{ ...its, searches: BOTH }]);
   });
 
   it('of an offer whose title alone says that it is refurbished: that it does', async () => {
@@ -379,11 +391,15 @@ describe('the list', () => {
     replies: readonly (string | readonly [string, ...ReturnType<typeof pin>[]])[],
     results: readonly object[] = [],
     own = listingOf,
+    stated: Readonly<Record<number, string>> = {},
   ) => {
     const stored = {
       ownsSearch: (_: number, search: number) => search < 9,
       ownListings: (_: number, ids: readonly number[]) =>
         new Map(ids.filter((n) => n < 5_000).map((n) => [n, own(n)])),
+      // Of any other the column is all there is.
+      lastStated: (ids: readonly number[]) =>
+        new Map(ids.flatMap((n) => (stated[n] ? [[n, { condition: stated[n], read: null }]] : []))),
     };
     const services = {
       stored,
@@ -550,15 +566,29 @@ describe('the list', () => {
     expect(listIn(note ?? undefined)).toMatchObject([{ listing_id: 2, by_search: 7 }]);
   });
 
-  it('says of a first offer what its own search made of it', () => {
-    const [entry] = listIn(listOf(['{headline:6}']).note ?? undefined);
-    expect(entry).toMatchObject({
+  it('says of a first offer what its own search made of it, with the condition a read stated last', () => {
+    const made = { match: 'accessory_or_part', set_apart_because: 'not_the_product' };
+    const first = (stated?: Record<number, string>) =>
+      listIn(listOf(['{headline:6}'], [], undefined, stated).note ?? undefined)[0];
+    expect(first({ 60: 'refurbished' })).toMatchObject({
       search_id: 6,
-      headline: {
-        ...{ condition: 'used', match: 'accessory_or_part', set_apart_because: 'not_the_product' },
-        title_condition: 'refurbished',
-      },
+      headline: { ...made, condition: 'refurbished', title_condition: 'refurbished' },
     });
+    // The search read `used`, and a later read said new: beside a look that says so it would contradict.
+    expect(first()).toMatchObject({ headline: { ...made, title_condition: 'refurbished' } });
+    expect(first()?.headline).not.toHaveProperty('condition');
+  });
+
+  it('says the condition a read of a listing stated last, not the first one, which its row keeps', () => {
+    const of = (first: string, last?: string) => {
+      const own = (n: number) => listingOf(n, { condition: first });
+      const stated: Record<number, string> = last ? { 1: last } : {};
+      const [entry] = listIn(listOf(['{listing:1}'], [], own as never, stated).note ?? undefined);
+      return entry?.condition;
+    };
+    expect(of('new', 'refurbished')).toBe('refurbished');
+    expect(of('refurbished', 'new')).toBeUndefined();
+    expect(of('refurbished')).toBe('refurbished');
   });
 
   it('says nothing of a listing or a search that is not the profile\u2019s', () => {

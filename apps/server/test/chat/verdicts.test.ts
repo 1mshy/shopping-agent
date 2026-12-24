@@ -124,6 +124,13 @@ describe('get_listing', () => {
     }
   });
 
+  it('says of a search that was cancelled that it is partial, and of no other', async () => {
+    search('Widget Max', other, { status: 'cancelled' });
+    const [cut, whole] = (await get()).searches;
+    expect(cut).toMatchObject({ by_search: 2, partial: true, match: 'other_model' });
+    expect(whole).not.toHaveProperty('partial');
+  });
+
   it('says nothing of another profile\u2019s search, of a listing whose id begins alike, nor of a result it cannot read', async () => {
     search('Widget of B', other, { profileId: B });
     search('Widget longer', { ...other, listingId: Number(`${id}7`) });
@@ -166,6 +173,9 @@ describe('get_listing', () => {
       return [is, at];
     };
     const first = () => chat.db.orm.select().from(schema.priceObservation).get()?.observedAt;
+    /** A watch of this profile that follows the listing: the sweep's reads are its own then. */
+    const watched = (profileId = A) =>
+      chat.watches.runLookup(chat.watches.create(profileId, { input: urlOf('shop') }).watch.id);
 
     it('has the time of the read that stated it, and not of a later one that stated none', async () => {
       expect(await condition()).toEqual(['new', first()]);
@@ -175,6 +185,7 @@ describe('get_listing', () => {
     });
 
     it('is the one a read stated last, though the listing keeps the first', async () => {
+      await watched();
       const at = await read('refurbished', 29 * DAY);
       await read('unknown', DAY);
       expect(await condition()).toEqual(['refurbished', at]);
@@ -182,10 +193,29 @@ describe('get_listing', () => {
     });
 
     it('is the last by the time of the read, not by the order in which reads were stored', async () => {
+      await watched();
       const at = await read('refurbished', 2 * DAY);
       // Stored after it, of a page read before it.
       await read('open_box', -DAY);
       expect(await condition()).toEqual(['refurbished', at]);
+    });
+
+    it('has no time where the read is not this profile\u2019s, whose looking that would tell', async () => {
+      // The sweep reads it for a watch of B alone.
+      await watched(B);
+      const at = await read('refurbished', DAY);
+      expect(await condition()).toEqual(['refurbished', null]);
+      await watched();
+      expect(await condition()).toEqual(['refurbished', at]);
+      // A search of B reads it later still; a watch of A follows the listing, and did not make that read.
+      await chat.world.advance(DAY);
+      await chat.found({ condition: 'open_box' }, { profileId: B });
+      expect(await condition()).toEqual(['open_box', null]);
+      // Until a search of A reads the same.
+      await chat.world.advance(DAY);
+      await chat.found({ condition: 'open_box' });
+      const last = chat.db.orm.select().from(schema.priceObservation).all().at(-1);
+      expect(await condition()).toEqual(['open_box', last?.observedAt]);
     });
 
     it('has no time where no read that stated one is kept', async () => {
@@ -209,6 +239,10 @@ describe('what a search looked for', () => {
     expect(lookedFor(' Acme ZX100 ')).toBe(query('Acme ZX100'));
     expect(lookedFor('https://shop.example/p/3')).toBe('a link the person pasted');
     expect(lookedFor(null)).toBe('not recorded');
+    // In a longer text the address alone goes, with whatever stands in it.
+    const pasted =
+      'is https://shop.example/p/3?token=abc or www.mart.example/z cheaper, the ZX100?';
+    expect(lookedFor(pasted)).toBe(query('is [a link] or [a link] cheaper, the ZX100?'));
   });
 
   it('is cut to eighty characters, and to 360 bytes as sent, between two characters', () => {
