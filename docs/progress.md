@@ -18,6 +18,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · The chat's carried records and words merged as an improvement; the chat is still not to be offered (P2-8d-f2, PR 133 with PR 128's commits, `920ada1`)
+
+- **What shipped:** every earlier tool call goes along at least as a stub; a list beside the person's message says the shop of every listing and search the messages name; a repair that names every fault; fixed words where a search cannot be named; `get_listing` no longer passes for a fresh read. One squash of both pull requests, the code that was run live (below).
+- **Why it merged although the live run failed its bar:** the run compared it with main's chat and no line is worse beyond chance, while two are better (a false claim of a fresh read 2 of 40 against 8 of 20; a reply lost once sent back 32 of 133 against 28 of 66), and the next units build on this code. An independent reviewer answered that question on the head merged with main: fit to merge as an improvement, nothing to mend first. On 300 scripted conversations run on both builds, ids named in shown replies whose shop the model had not been told: head 0 of 624, main 9 of 586; ten of ten deliberate breaks caught.
+- **What is not mended, from a diagnosis of the stored replies:** a true answer is taken back where the only verdict the model is given on a listing is another search's (10 of the 11 cases); 32 of the 36 lost replies kept a product name the person had typed or a small count in words; a stub keeps only a search's first offer, which named the excluded shop twice; the condition is given with no time. These are the next two units (P2-8d-f4, P2-8d-f5), then one live run again. The live run failed **eleven** of its fifteen lines (I first recorded nine; the tally says eleven).
+- **Known, left:** a crash on a corrupt stored search row that no build is known to write (into P2-8d-f4); at eight times Haiku 5.5's prices a few more answers run out of money than on main.
+- **Spec:** §5.7's sentences that no model had met this are replaced by what the run measured.
+- **Checks on the merge with main (mine, by exit code):** install, lint, typecheck, build, test all 0; 12,162 tests in 497 files; load 15 to 99.
+
 ### 2026-12-24 · A watch says when no alert can come of it, and why (P2-V1-f4, PR 145, `82e7b85`)
 
 - **What it mends:** a diagnosis this session found that an active watch can be unable to alert by ordinary use and say nothing of it (a target in another currency than the watch's; restock asked for and never switched on; a listing whose prices are read in another currency; no rule a price could meet). The causes wait for the owner's word on currency; this unit only tells. `WatchView.alerts` and `WatchListingView.alerts` now say whether an alert can come as things were last read, and if not the first reason, or that it is not known yet (no price read with a currency). The watch's page says so at its top in a live region; the list of watches marks a watch that cannot alert; a listing's card says why where the top does not.

@@ -7,7 +7,7 @@ import { DATA_NOTICE, definePrompt } from './prompt.ts';
 
 export const CHAT_PROMPT = definePrompt({
   task: 'chat',
-  version: 'chat-3',
+  version: 'chat-4',
   system: `You are the chat of a personal shopping agent. With tools you help one person find products, read what was found and watch prices.
 ${DATA_NOTICE}
 Answer the person's last message in a few plain sentences in their language, no markdown or links.
@@ -31,7 +31,7 @@ Claims:
 - Only a headline is the offer a search put first: the lowest verified of the checked offers that qualified. No other price is the lowest, and none is the cheapest anywhere.
 - Code has ranked the offers. Never pick or order them yourself.
 - When a result is partial, or shops could not be read, say so.
-- Code keeps here what tools gave you for most earlier answers, as of then, less prices and times. Use its ids; do not search again for it. If an answer is doubted, check it there: keep what it shows, correct what it contradicts. For a watch or stock now, call a tool again.
+- Code keeps here what tools gave you for most earlier answers, as of then, less prices and times. Use its ids; do not search again for it. If one is doubted, check it there: keep what it shows, correct what it contradicts. Watches now: list_watches. Only a search reads pages.
 
 Tools:
 - Search when the person wants a product. If unsure which, ask.

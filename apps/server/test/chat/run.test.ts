@@ -101,7 +101,7 @@ describe('an answered message', () => {
     });
     expect(t.store.messages(A, id)?.at(-1)).toMatchObject({ runId: run?.id });
     const [step] = t.db.orm.select().from(schema.runStep).all();
-    expect(step).toMatchObject({ role: 'chat', promptVersion: 'chat-3', requestModel: 'scripted' });
+    expect(step).toMatchObject({ role: 'chat', promptVersion: 'chat-4', requestModel: 'scripted' });
     expect(t.breaker.told).toEqual(['success']);
   });
 
@@ -198,7 +198,8 @@ describe('the transcript (D3)', () => {
         ),
       ],
       ['assistant', `That is {listing:${listing}}.`],
-      ['user', 'and now?'],
+      // The search that found it may be named by now: at which shop its first offer is (untold.ts).
+      ['user', expect.stringMatching(/^Note from code: [^|]*"search_id":1,[^|]*\|and now\?$/)],
     ]);
     // An id an earlier reply named may be named again, but not in another conversation.
     expect(wordsOf(view)).toBe('<listing> at <store>.');
