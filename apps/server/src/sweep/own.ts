@@ -1,0 +1,162 @@
+// Whose answer is this? (S§5.8 "Another product at the listing's address"; the orchestrator's rule
+// of 2026-12-24, open to the owner.) A shop's product endpoint, or the page its product address
+// leads to, can state another product than the listing's: the handle was given to another one, or the
+// address was redirected. Its price is not the listing's, and it does not bring a gone listing back.
+//
+// One principle: only the platform's own product id can refuse. A SKU, a barcode or a title changes
+// for reasons that have nothing to do with which product it is (a template that states a related
+// item's SKU, a translation, a price in the title), so they can accept and never refuse.
+//
+// The id that refuses is the product's: Shopify's product id, a WooCommerce product's post id (the
+// parent's, for a variation), a Magento product's entity id (the configurable one's, for a variant).
+// The endpoint readers state it (`StatedProduct`). A variant's id accepts and does not refuse by
+// itself: a shop that deletes a variant and makes it again gives the same product a new one, and a
+// page that names only a variant does not say which product it is. No page states a product id, so a
+// page is refused only by where the request ended (`endedAtListingPage`, gone.ts), or because it is
+// the address the endpoint has just called another product's.
+//
+// A shop that makes a product again gives it a new product id, so at the listing's own address its
+// SKU accepts, and so does any title the listing has had. The price of that: another product put
+// there under the same title is taken for the listing's, as it was before the rule. Each time a title
+// alone decides, the check logs it (`product_id_by_title`).
+//
+// `listing.platform_product_id` (migration 0018) holds the listing's. It is written only from an
+// answer at the listing's own address that is known to be the listing's (`productIdToKeep`), so a
+// listing whose first answer came from another address has none, as has every row written before the
+// migration until such an answer. While it is null nothing is judged: the read is taken as it was
+// before the rule.
+import { parseShopifyProductUrl, type StatedProduct } from '@agentic-dasher/sources';
+import { pageUrlOf, sameSite } from './gone.ts';
+import { type ListingRow, selectorOf, variantsSeenOf } from './rows.ts';
+
+/**
+ * `unknown`: one side states no product id, so nothing is judged. An own product is known `by` its
+ * product id, a variant's id, its SKU or a title it has had, the first of them that agrees.
+ */
+export type Whose =
+  | { readonly whose: 'own'; readonly by: 'product' | 'variant' | 'sku' | 'title' }
+  | { readonly whose: 'other' }
+  | { readonly whose: 'unknown' };
+
+type Known = Pick<
+  ListingRow,
+  | 'platformProductId'
+  | 'urlCanonical'
+  | 'externalId'
+  | 'sku'
+  | 'title'
+  | 'variant'
+  | 'variantPin'
+  | 'variantsSeen'
+>;
+
+const plain = (text: string | null | undefined): string =>
+  (text ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * A title as it is compared: without case, accents, spacing, quotes, dashes, commas and full stops,
+ * which a shop changes without changing the product ("Widget 500 ml", "Widget 500ml"). Every other
+ * sign stays, since it can tell two products apart ("S24+", "S24"), and so does a number's decimal
+ * mark ("1.5 L", "15 L"). Cut where a stored title is (rows.ts `statedBy`).
+ */
+export function titleKey(title: string | null | undefined): string {
+  return (title ?? '')
+    .trim()
+    .slice(0, 500)
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/(\d)[.,](?=\d)/g, '$1\u0000')
+    .replace(/[\s.,、。'"`‘’‚‛“”„‟′«»‹›\p{Pd}−]/gu, '')
+    .replaceAll('\u0000', '.');
+}
+
+/** The variant ids the listing knows: the one it adopted, its pin's, its URL's, the last read's. */
+function variantIdsOf(listing: Known): Set<string> {
+  const ids = [
+    listing.externalId,
+    selectorOf(listing)?.variantId,
+    parseShopifyProductUrl(listing.urlCanonical)?.urlVariant,
+    ...(variantsSeenOf(listing)?.seen ?? []).map((v) => v.selector.variantId),
+  ];
+  return new Set(ids.map((id) => id?.trim() ?? '').filter((id) => id !== ''));
+}
+
+/** Two addresses of one product page: the same Shopify handle on the site, else the same path. */
+export function sameProductPage(a: string, b: string): boolean {
+  const x = URL.parse(pageUrlOf(a));
+  const y = URL.parse(pageUrlOf(b));
+  if (x === null || y === null || !sameSite(x.hostname, y.hostname)) return false;
+  const p = parseShopifyProductUrl(a);
+  const q = parseShopifyProductUrl(b);
+  if (p !== null && q !== null) return p.handle.toLowerCase() === q.handle.toLowerCase();
+  const path = (url: URL) => url.pathname.toLowerCase().replace(/\/+$/, '');
+  return path(x) === path(y);
+}
+
+/** What the listing's SKU and the answer's say of each other; `missing`: one side states none. */
+export function skusOf(listing: Known, stated: StatedProduct): 'agree' | 'differ' | 'missing' {
+  const sku = plain(listing.sku);
+  const theirs = stated.skus.map(plain).filter((s) => s !== '');
+  if (sku === '' || theirs.length === 0) return 'missing';
+  return theirs.includes(sku) ? 'agree' : 'differ';
+}
+
+/**
+ * Whether a product endpoint's answer is the listing's own product (see the header). `titles` gives
+ * the titles the sweep's stored reads of it gave (rows.ts `titlesOf`): ask before the read is stored,
+ * for that puts the answer's own title among them.
+ */
+export function whoseAnswer(
+  listing: Known,
+  stated: StatedProduct,
+  titles: () => readonly string[],
+): Whose {
+  const known = listing.platformProductId;
+  if (known === null || stated.id === null) return { whose: 'unknown' };
+  if (stated.id === known) return { whose: 'own', by: 'product' };
+  const variants = variantIdsOf(listing);
+  if (stated.variantIds.some((id) => variants.has(id))) return { whose: 'own', by: 'variant' };
+  if (!sameProductPage(listing.urlCanonical, stated.url)) return { whose: 'other' };
+  if (skusOf(listing, stated) === 'agree') return { whose: 'own', by: 'sku' };
+  const title = titleKey(stated.title);
+  return title !== '' && [listing.title, ...titles()].some((t) => titleKey(t) === title)
+    ? { whose: 'own', by: 'title' }
+    : { whose: 'other' };
+}
+
+/** Whether a title is the adopted one, or that without what follows it: "Widget | The Shop". */
+function isAdoptedTitle(adopted: string, stated: string | null): boolean {
+  const title = titleKey(stated);
+  if (title === '') return false;
+  const ends = [...adopted.matchAll(/ ?[|·•:–—-]/g)].map((m) => m.index);
+  return [adopted.length, ...ends].some((end) => titleKey(adopted.slice(0, end)) === title);
+}
+
+/**
+ * The product id to keep with a stored read, or null to leave the column as it is: only from an
+ * answer at the listing's own address, and only when it is known to be the listing's. Once an id is
+ * kept, that is an answer judged own (`judged`, from before the read was stored): a shop that made
+ * the product again changed it. Before, it is the listing's first answer ever, or one that states the
+ * title the listing adopted at its first read, not a later one's, and no variant id that contradicts
+ * what it knows. A person's pasted link that leads elsewhere, and an endpoint that first answers with
+ * a stranger after the page was read, give none: the wrong id kept would refuse the right product.
+ */
+export function productIdToKeep(
+  listing: Known,
+  stated: StatedProduct,
+  judged: Whose,
+  firstAnswer: boolean,
+): string | null {
+  const known = listing.platformProductId;
+  if (stated.id === null || stated.id === known) return null;
+  if (!sameProductPage(listing.urlCanonical, stated.url)) return null;
+  if (known !== null) return judged.whose === 'own' ? stated.id : null;
+  if (firstAnswer) return stated.id;
+  const variants = variantIdsOf(listing);
+  const contradicts =
+    variants.size > 0 &&
+    !stated.variantIds.some((id) => variants.has(id)) &&
+    !variants.has(stated.id);
+  return !contradicts && isAdoptedTitle(listing.title, stated.title) ? stated.id : null;
+}

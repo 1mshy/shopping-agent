@@ -65,7 +65,7 @@
 // option-named parameter) or a competing variant's price does not read: `variant_not_found`, as
 // before. The read names the variant priced and every variant by its id, so the caller can pin it.
 import { marketResultUrl, minorUnitExponent } from '@agentic-dasher/core';
-import { CookieJars } from '@agentic-dasher/fetch';
+import { CookieJars, type PageResponse } from '@agentic-dasher/fetch';
 import type { FetchOutcome, MinorUnitCurrency, RawCandidate } from '@agentic-dasher/shared';
 import type {
   CurrencySteering,
@@ -75,6 +75,7 @@ import type {
   ReaderOutcome,
   ReadRequest,
   ReadVariants,
+  StatedProduct,
   VariantSelector,
 } from '../read/contract.ts';
 import {
@@ -119,6 +120,7 @@ import {
   type VariantView,
   variantRecord,
   variantsOf,
+  withProduct,
 } from './common.ts';
 import {
   asArray,
@@ -537,9 +539,10 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
       candidates: first.read.candidates,
       fetch: steered.fetch,
       final: true,
+      ...(first.product === undefined ? {} : { product: first.product }),
     };
   }
-  return { kind: 'read', read: { ...(steered.read ?? first.read), steering: steered.steering } };
+  return { ...first, read: { ...(steered.read ?? first.read), steering: steered.steering } };
 }
 
 type Steered =
@@ -690,6 +693,29 @@ async function steer(
   return kept('failed', steeredUrls.product, why);
 }
 
+/** The product a `.js` answer states: its ids and SKUs, at the address the answer came from. */
+function statedProduct(
+  product: JsonObject,
+  variants: readonly JsonObject[],
+  finalUrl: string,
+  parsed: ShopifyProductUrl,
+): StatedProduct {
+  const from = httpUrl(finalUrl);
+  const handle =
+    cleanText(asString(getField(product, 'handle')), 256) ??
+    parseShopifyProductUrl(finalUrl)?.handle ??
+    parsed.handle;
+  return {
+    id: idText(getField(product, 'id')),
+    variantIds: variants.map((v) => idText(getField(v, 'id'))).filter((id) => id !== null),
+    skus: variants
+      .map((v) => cleanText(asString(getField(v, 'sku')), 256))
+      .filter((sku) => sku !== null),
+    title: cleanText(titleText(asString(getField(product, 'title'))), 500),
+    url: `${from?.origin ?? parsed.origin}${pathPrefix(from?.pathname ?? '')}/products/${encodeURIComponent(handle)}`,
+  };
+}
+
 async function readFrom(
   request: ReadRequest,
   context: ReaderContext,
@@ -715,13 +741,36 @@ async function readFrom(
     .map(asObject)
     .filter((v): v is JsonObject => v !== null);
   if (product === null || variants.length === 0) return notApplicable();
+  const outcome = await readProduct(
+    request,
+    context,
+    parsed,
+    urls,
+    steered,
+    answer.response,
+    product,
+    variants,
+  );
+  return withProduct(outcome, statedProduct(product, variants, answer.response.finalUrl, parsed));
+}
 
+/** `readFrom`, once the `.js` answered with a product. */
+async function readProduct(
+  request: ReadRequest,
+  context: ReaderContext,
+  parsed: ShopifyProductUrl,
+  urls: Endpoints,
+  steered: boolean,
+  response: PageResponse,
+  product: JsonObject,
+  variants: readonly JsonObject[],
+): Promise<ReaderOutcome> {
   // The product's figures are for the market the `.js` answered from. Another market's price
   // list is never this listing's price, whatever currency evidence comes with it (S§2.3).
-  if (!sameMarket(urls.product, answer.response.finalUrl)) {
+  if (!sameMarket(urls.product, response.finalUrl)) {
     return noRead(
       'converted_currency',
-      `shopify: the .js answered from ${marketLabel(answer.response.finalUrl)}, not the market asked (${marketLabel(urls.product)})`,
+      `shopify: the .js answered from ${marketLabel(response.finalUrl)}, not the market asked (${marketLabel(urls.product)})`,
       variantCandidates(variants),
     );
   }
@@ -817,7 +866,7 @@ async function readFrom(
       referenceClaimed: null,
       candidates: seen.list,
     });
-  const evidence = cookieCurrency(answer.response.setCookies, context.now());
+  const evidence = cookieCurrency(response.setCookies, context.now());
   let stated: string | null = null;
   let viewPrice: string | null = null;
   if (evidence.kind === 'one') stated = evidence.code;

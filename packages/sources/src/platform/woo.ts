@@ -21,6 +21,7 @@ import type {
   ReaderContext,
   ReaderOutcome,
   ReadRequest,
+  StatedProduct,
 } from '../read/contract.ts';
 import { titleText } from '../read/title.ts';
 import {
@@ -50,6 +51,7 @@ import {
   thrownFailure,
   type VariantView,
   variantRecord,
+  withProduct,
 } from './common.ts';
 import {
   asArray,
@@ -450,7 +452,41 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
     }
     product = matches[0] as JsonObject;
   }
+  return withProduct(
+    await readProduct(request, context, parsed, base, product),
+    statedProduct(product, request.url),
+  );
+}
 
+/**
+ * The product the Store API answered with. A variation asked for by its own post id is stated as
+ * its parent's (the listing's product), with itself as the variant.
+ */
+function statedProduct(product: JsonObject, url: string): StatedProduct {
+  const own = idText(getField(product, 'id'));
+  const parent = idText(getField(product, 'parent'));
+  const isVariation = parent !== null && parent !== '0';
+  const sku = cleanText(asString(getField(product, 'sku')), 256);
+  const variations = (asArray(getField(product, 'variations')) ?? [])
+    .map((v) => idText(getField(asObject(v), 'id')))
+    .filter((id) => id !== null);
+  return {
+    id: isVariation ? parent : own,
+    variantIds: isVariation && own !== null ? [own] : variations,
+    skus: sku === null ? [] : [sku],
+    title: titleOf(product),
+    url,
+  };
+}
+
+/** `read`, once the Store API answered with the product. */
+async function readProduct(
+  request: ReadRequest,
+  context: ReaderContext,
+  parsed: WooProductUrl,
+  base: string,
+  product: JsonObject,
+): Promise<ReaderOutcome> {
   const type = asString(getField(product, 'type'));
   const attrs = productAttributes(product);
   const entries = variationEntries(product, attrs);

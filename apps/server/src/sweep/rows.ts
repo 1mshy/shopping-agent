@@ -9,6 +9,7 @@ import {
   asc,
   desc,
   eq,
+  exists,
   gte,
   isNull,
   lte,
@@ -366,6 +367,25 @@ export function newestStatedTitle(
     .limit(1)
     .get();
   return row?.title ?? null;
+}
+
+/**
+ * Every title the sweep's stored reads of the listing gave (migration 0016), for own.ts. Not a
+ * search's: it does not judge whose product it read, so it can store another one's title.
+ */
+export function titlesOf(db: Database, listingId: number): string[] {
+  const o = schema.priceObservation;
+  const t = schema.listingTitle;
+  const bySweep = db.orm
+    .select({ id: o.id })
+    .from(o)
+    .where(and(eq(o.statedTitleId, t.id), sweepObservation()));
+  return db.orm
+    .select({ title: t.title })
+    .from(t)
+    .where(and(eq(t.listingId, listingId), exists(bySweep)))
+    .all()
+    .map((r) => r.title);
 }
 
 /** The latest observation of the listing that has an effective price in `currency`. */
