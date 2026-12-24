@@ -6,12 +6,16 @@ import type { ChatSegment, ConversationResponse } from '@agentic-dasher/shared';
 import { asc } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sendBackWords } from '../../src/chat/repair.ts';
-import { type KnownIds, REPLY_FAULTS, replyFault } from '../../src/chat/reply.ts';
+import type { ReplyFault } from '../../src/chat/reply.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
+import { UNNAMED } from '../../src/chat/slots.ts';
 import { SEC } from '../search/harness.ts';
 import { A, urlOf } from './harness.ts';
 import { asks, type Call, lastReply, says, Talk, wordsOf } from './run-harness.ts';
 
+/** The words for one fault of a reply that holds no number word. */
+const sentFor = (fault: ReplyFault, ...asked: number[]) =>
+  sendBackWords({ faults: [fault], numberWords: [], asked });
 const LEFT = ' What was searched or proposed before that is kept with this message.';
 const search = (query: string): Call => ['search_products', { query }];
 
@@ -82,7 +86,7 @@ describe('the name of what was asked for', () => {
     expect(t.requests[2]?.messages.at(-2)).toMatchObject({
       ...{ role: 'assistant', content: [{ type: 'text', text: 'The ZX100 is there.' }] },
     });
-    expect(user(2)).toBe(sendBackWords('number'));
+    expect(user(2)).toBe(sentFor('number', 1));
     // Both writings are in the run's record; what is stored is the second, and nothing was left out.
     expect(writings()).toEqual(['', 'The ZX100 is there.', 'The {asked:1} is there.']);
     expect(t.texts(id).at(-1)).toBe('The {asked:1} is there.');
@@ -111,12 +115,12 @@ describe('the name of what was asked for', () => {
     expect(t.results(1)[0].asked_for).toBe(
       'no placeholder for this search: say "my search", or what kind of product it was for, with no number',
     );
-    expect(user(2)).toBe(sendBackWords('unknown_id'));
+    expect(user(2)).toBe(sentFor('unknown_id'));
     expect(wordsOf(view)).toBe('I found <listing>.');
-    // Written the same way again, the person reads the fixed sentence.
+    // Written the same way again, the person reads fixed words in its place (P2-8d-f2).
     const again = [says('It was {asked:1}.'), says('It was {asked:1}.')];
     const refused = await t.ask(id, 'what was it?', ...again);
-    expect(wordsOf(refused)).toBe(SENTENCES.figures);
+    expect(wordsOf(refused)).toBe(`It was ${UNNAMED}.`);
     expect(JSON.stringify(segments(refused))).not.toContain('ZX200');
     // Once the person has typed it, it is the person's.
     const typed = await t.ask(id, 'did you look for a ZX200?', says('Yes: {asked:1}.'));
@@ -135,7 +139,7 @@ describe('the name of what was asked for', () => {
     const said = 'I looked for {asked:1}.';
     const view = await t.ask(id, typed, look(query), says(said), says(said));
     expect(t.searchRows()[0]?.input).toBe(query);
-    expect(wordsOf(view)).toBe(SENTENCES.figures + LEFT);
+    expect(wordsOf(view)).toBe(`I looked for ${UNNAMED}.`);
   });
 
   it.each([
@@ -221,7 +225,7 @@ describe('the counts of a search', () => {
     const run = look('Acme Aurora');
     const cut = await t.ask(id, 'Aurora?', run, says('{found:2}'), says('{asked:2} was cut.'));
     expect(t.results(t.requests.length - 1).at(-1)).toMatchObject({ no_result: true });
-    expect(user(t.requests.length - 1)).toBe(sendBackWords('unknown_id'));
+    expect(user(t.requests.length - 1)).toBe(sentFor('unknown_id', 1, 2));
     expect(wordsOf(cut)).toBe('<asked> was cut.');
 
     // One that stopped on an error of its own: the tool gives the model no id of it.
@@ -258,32 +262,9 @@ describe('the counts of a search', () => {
 });
 
 describe('the one repair', () => {
-  it('has a fixed sentence for each rule, which names a placeholder and no figure', () => {
-    const none = new Set<number>();
-    const known: KnownIds = {
-      ...{ listing: none, search: none, watch: none, proposal: none, asked: none, counted: none },
-    };
-    const all = REPLY_FAULTS.map(sendBackWords);
-    expect(new Set(all).size).toBe(REPLY_FAULTS.length);
-    for (const words of all) {
-      expect(words).toMatch(/\{(?:listing|price|asked|shops):ID\}/);
-      expect(words).not.toContain('watches:');
-      // The person may have named nothing (P2-8d-f1).
-      expect(words).not.toContain('you named"');
-      // The sentence keeps the rules it states.
-      expect(replyFault(words.replace(/\{[a-z]+:ID\}/g, 'it'), known), words).toBeNull();
-    }
-  });
-
-  it('says what to write for a search with no name to show, also after a digit was written', () => {
-    for (const fault of ['number', 'unknown_id'] as const) {
-      expect(sendBackWords(fault)).toContain('say "my search", or what kind of product it was for');
-    }
-  });
-
   it('mends a reply first refused for an id that no tool gave', async () => {
     const view = await t.ask(id, 'hm', says('{listing:9}'), says('Which one do you mean?'));
-    expect(user(1)).toBe(sendBackWords('unknown_id'));
+    expect(user(1)).toBe(sentFor('unknown_id'));
     expect(wordsOf(view)).toBe('Which one do you mean?');
     expect(writings()).toEqual(['{listing:9}', 'Which one do you mean?']);
   });

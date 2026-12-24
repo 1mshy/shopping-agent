@@ -722,9 +722,10 @@ async function runCheck(
         : NO_GONE_SIGNAL;
 
   // 4a'. A variant taken by default (the cheapest; S§5.2, the owner's ruling of 2026-11-29) is
-  // pinned at the listing's first priced read and only then: a listing that has observations has
-  // the history of one variant, and a default taken now could be another one (a variant the store
-  // added, or a pin that could not be kept), so that read fails as `variant_not_found` instead.
+  // pinned with the sweep's first observation of the listing, with a price or without, and only
+  // then (a search's observation does not count): a listing the sweep has observed has the history
+  // of one variant, and a default taken now could be another one (a variant the store added, or a
+  // pin that could not be kept), so that read fails as `variant_not_found` instead.
   let pin: VariantPin | null = null;
   // The variants a refused default saw, none of them tracked: recorded with the failed read so
   // the person can choose one (S§5.12).

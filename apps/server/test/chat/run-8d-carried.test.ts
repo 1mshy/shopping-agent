@@ -8,7 +8,7 @@ import {
   CARRIED_MAX_BYTES,
   CARRIED_RESULT_MAX_BYTES,
   CARRIED_ROWS,
-} from '../../src/chat/carried.ts';
+} from '../../src/chat/carried-fit.ts';
 import { createChatRoutes } from '../../src/chat/routes.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
 import type { StoredMessage } from '../../src/chat/store.ts';
@@ -23,7 +23,7 @@ import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
 const NOTE =
-  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: for now, call list_watches or get_listing.';
+  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: call list_watches; only a search reads a page.';
 const CUT = 'there are more: do not call these all';
 /** A figure a watch had: that there was one, and not which. */
 const LEFT = 'set, left out here';
@@ -212,7 +212,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
         },
       },
     ]);
-    expect([held.status, first.availability, own.watches[0].availability]).toEqual([
+    expect([held.status, first.availability, own.watches[0].availability_when_read]).toEqual([
       ...['active', 'in', 'in'],
     ]);
     expect(undated(2)).toEqual([]);
@@ -316,7 +316,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
       /active|paused/,
     );
     expect(JSON.stringify(t.requests[2]?.system)).toContain(
-      'For a watch or stock now, call a tool again.',
+      'Watches now: list_watches. Only a search reads pages.',
     );
     // Asked again the tool says what is so, and the turn after that is given both as of then.
     expect(t.results(3)[0].watches[0].status).toBe('paused');
@@ -356,8 +356,8 @@ describe('a later turn is given the calls of the earlier ones', () => {
       ...([id, 'an Acme ZX100?'] as const),
       ...[asks([search('Acme ZX100')]), asks([['get_listing', { listing_id: 1 }]]), says('There.')],
     );
-    const stock = /"availability":"(?:in|out|unknown)"/;
-    expect(JSON.stringify(t.results(2))).toMatch(stock);
+    const stock = /"availability(?:_when_read)?":"(?:in|out|unknown)"/;
+    for (const result of t.results(2)) expect(JSON.stringify(result)).toMatch(stock);
     await t.ask(id, 'is it still in stock?', says('Ok.'));
     const results = carried(3).map((c) => JSON.stringify(c.result));
     expect(results).toHaveLength(2);
@@ -365,6 +365,34 @@ describe('a later turn is given the calls of the earlier ones', () => {
       expect(one).toContain('"availability_then":"in"');
       expect(one).not.toMatch(stock);
     }
+  });
+
+  it('a listing as an older build stored it, whose fields had the names of what is so now', async () => {
+    const listing = await t.found({ sticker: 98_765 });
+    await priced(listing);
+    await t.ask(id, 'that one?', asks([['get_listing', { listing_id: listing }]]), says('That.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    const now = carried(2)[0]?.result;
+    expect(now).toMatchObject({
+      ...{ page_gone_then: false, last_search: { availability_then: 'in' } },
+      watches: [{ availability_then: 'in' }],
+    });
+    // Stored before P2-8d-f2: kept for 14 days.
+    const step = schema.runStep;
+    const where = eq(step.toolName, 'get_listing');
+    const payload = t.db.orm.select().from(step).where(where).get()?.payload as { content: string };
+    const { no_page_was_read: _, ...fields } = JSON.parse(payload.content);
+    const content = JSON.stringify({ as_of: '2026-12-01T00:00:00.000Z', ...fields })
+      .replaceAll('availability_when_read', 'availability')
+      .replaceAll('page_confirmed_gone', 'page_gone');
+    expect(content).toContain('"page_gone":false');
+    t.db.orm
+      .update(step)
+      .set({ payload: { ...payload, content } as never })
+      .where(where)
+      .run();
+    await t.ask(id, 'and?', says('Ok.'));
+    expect(carried(3)[0]?.result).toEqual(now);
   });
 
   it('a search that was cut: what it had, and that it is partial', async () => {
@@ -484,10 +512,13 @@ describe('code says beside the new message that a watch has changed since it was
     await t.ask(id, 'what do I watch?', list, says('That.'));
     const look = asks([['get_listing', { listing_id: listing }]]);
     await t.ask(id, 'and that listing?', look, says('That one.'));
-    expect(await asked('and?')).toEqual(['and?']);
+    // The search that found it may be named by now, and no record says its first offer (untold.ts).
+    // The listing's record names the search that found it, and none says at which shop its first offer is.
+    const untold = expect.stringMatching(/^Note from code: these ids stand above.*"search_id":1,/);
+    expect(await asked('and?')).toEqual([untold, 'and?']);
     t.watches.update(A, watch, { paused: true });
     await t.ask(id, 'and that listing?', look, says('That one.'));
-    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+    expect(await asked('and?')).toEqual([CHANGED, untold, 'and?']);
     expect(JSON.stringify(t.requests[0]?.messages).split(CHANGED)).toHaveLength(2);
   });
 
@@ -690,25 +721,28 @@ describe('what is left out: the oldest calls first, a call never without its res
     }
     const last = t.requests.length - perTurn - 1;
     const kept = carried(last);
-    // The newest calls are there, as many as fit, each with its result (`carried` sees to that)...
-    expect(kept.length).toBeGreaterThanOrEqual(perTurn);
+    // Every call is there, each with its result (`carried` sees to that)...
+    expect(kept).toHaveLength(5 * perTurn);
     expect(messagesOf(last).filter((m) => m.role === 'tool_result')).toHaveLength(kept.length);
-    // ...and not all of them, or this would show nothing.
-    expect(kept.length).toBeLessThan(5 * perTurn);
+    // ...and some as stubs, or this would show nothing.
+    expect(kept.filter((c) => 'cut_to_fit' in c.result).length).toBeGreaterThan(0);
   });
 
   it('an answer whose calls went stands as one whose payloads were trimmed: its ids go too', async () => {
     const shops = Array.from({ length: 8 }, (_, i) => `shop-${i}`);
-    const typed = 'Acme Thing a and Acme Thing b, c, d, e, f, g';
-    for (const k of 'abcdefg') {
-      shelf(`Acme Thing ${k}`, shops, `Acme Thing ${k} ${'é'.repeat(90)}`);
-      await t.ask(id, typed, asks([search(`Acme Thing ${k}`)]), says('Done.'));
+    // Three searches a turn with queries this long do not fit even as stubs.
+    const queries = [...'abcdefg'].map((k) =>
+      [...'xyz'].map((n) => `Acme Thing ${k} ${n} ${'of steel '.repeat(20)}`.trim()),
+    );
+    for (const three of queries) {
+      for (const query of three) shelf(query, shops, 'Acme Thing');
+      await t.ask(id, 'Acme Things', asks(three.map(search)), says('Done.'));
     }
     t.requests.length = 0;
-    const view = await t.ask(id, 'and?', says('{asked:1}'), says('{asked:7}'));
+    const view = await t.ask(id, 'and?', says('{asked:1}'), says('{asked:21}'));
     const given = carried(0).map((c) => c.result.search_id);
     expect(given).not.toContain(1);
-    expect(given.at(-1)).toBe(7);
+    expect(given.at(-1)).toBe(21);
     expect(t.requests).toHaveLength(2);
     expect(wordsOf(view)).toBe('<asked>');
   });
@@ -767,11 +801,18 @@ describe('what is left out: the oldest calls first, a call never without its res
       await t.ask(id, 'and?', says('Ok.'));
       const kept = carried(0).map((c) => (c.args as { query: string }).query);
       expect(kept).toEqual(queries.slice(3 - left));
+      // The first that is really sent says that those before it are not here.
+      const older = carried(0).map((c) => c.result.older_calls);
+      expect(older).toEqual(
+        kept.map((_, i) =>
+          i === 0 && left < 3 ? 'none of the calls made before this one is here' : undefined,
+        ),
+      );
       expect(messagesOf(0).filter((m) => m.role === 'user')).toHaveLength(4);
     },
   );
 
-  it('sixteen calls of one answer go along where every title is too long to be kept', async () => {
+  it('sixteen calls of one answer go along in 16 KiB where every title is too long to be kept', async () => {
     const shops = Array.from({ length: 12 }, (_, i) => `shop-${'s'.repeat(30)}-${i}`);
     const wide = 'é'.repeat(190);
     for (const query of ['Acme Aurora', 'Acme Borealis', 'Acme Corona']) {
@@ -795,8 +836,8 @@ describe('what is left out: the oldest calls first, a call never without its res
     expect(Buffer.byteLength(JSON.stringify(calls))).toBeLessThanOrEqual(CARRIED_MAX_BYTES);
     // Rows were left out to fit, and the result says how many; then a long title, not its listing.
     expect(kept[0]?.result).toMatchObject({ listings: [], left_out: 12 });
-    // With no row there is no list to call all.
-    expect(kept[0]?.result).not.toHaveProperty('list_is_cut');
+    // With no row it says so in words: "do not call these all" would be of nothing.
+    expect(kept[0]?.result.list_is_cut).toBe('no row of its list is here');
     expect(kept.slice(4).map((c) => c.result.listing_id)).toEqual(looks.map((_, i) => i + 1));
     expect(kept.slice(4).some((c) => 'title' in c.result)).toBe(false);
   });
