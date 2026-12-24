@@ -25,7 +25,7 @@ const BY_THE_ANSWER = [
   'Where the answer was not kept or does not settle it, judge by the page as it is now: “Unclear” when the page has changed, is gone or cannot be read.',
 ];
 const LEFT_OPEN =
-  'Two cases are not ruled yet: the shop’s product data states this price and its visible page asked another one at that time; or nothing but product data was read. Then use “Leave it blank”, which asks for a note that says why. The file can only be downloaded as unfinished after that.';
+  'Two cases are not ruled yet: the shop’s product data states this price and its visible page asked another one at that time; or nothing but product data was read. Then use “Leave it blank”, which asks for a note that says why. The file can only be downloaded as unfinished after that. Leave nothing else blank: one blank can keep the eval from giving any figure for how many prices are right, or for how many best offers were found.';
 
 const PRICE_6: readonly Case[] = [
   {
