@@ -7,7 +7,7 @@ import { placeOf } from '../../src/chat/place.ts';
 import { type Nameable, sendBackWords } from '../../src/chat/repair.ts';
 import { type KnownIds, REPLY_FAULTS, replyFaults, storable } from '../../src/chat/reply.ts';
 import { CHAT_BUDGET } from '../../src/chat/run.ts';
-import { askedOf, chosenByChat, NO_NAME } from '../../src/chat/slots.ts';
+import { askedOf, NO_NAME, pickedByChat } from '../../src/chat/slots.ts';
 import { urlOf } from './harness.ts';
 import { asks, says, Talk, wordsOf } from './run-harness.ts';
 
@@ -253,7 +253,7 @@ describe('what the repair may hold, over many generated conversations', () => {
       const typed = queries.filter(() => random(4) > 0).map((s) => s.query);
       const asked = queries
         .filter((s) => askedOf({ input: s.query }, typed) !== null)
-        .map((s) => ({ ...s, chosen: chosenByChat(s.query, typed, typed.length) }));
+        .map((s) => ({ ...s, chosen: pickedByChat(s.query, typed, typed.length) }));
       seen.refused += queries.length - asked.length;
       const secret = `reply${i}secret`;
       // Every fifth in plain sentences: hardly one of the others is told a place.
@@ -278,7 +278,7 @@ describe('what the repair may hold, over many generated conversations', () => {
       seen.first += listed(words)[0] !== undefined ? 1 : 0;
       // Of those it lists, the ones whose words the model chose are told once more, by their ids alone.
       const own = listed(words).filter((n) => asked.find((s) => s.id === n)?.chosen);
-      const whose = `You chose the words of ${own.map((n) => `{asked:${n}}`).join(', ')}, not the person, and the app says so beside them: do not say that the person asked for that name.`;
+      const whose = `You chose the words of ${own.map((n) => `{asked:${n}}`).join(', ')}, not the person: call ${own.length === 1 ? 'it' : 'each'} "what I searched for".`;
       expect(rest.includes('You chose')).toBe(own.length > 0);
       if (own.length > 0) {
         expect(rest.split(` ${whose}`)).toHaveLength(2);
@@ -353,7 +353,7 @@ describe('in a conversation', () => {
     expect(words).toBe(
       repairOf(said, [{ id: 2, query: 'Acme ZX100', chosen: false }, chosen], [3]),
     );
-    expect(words).toContain('You chose the words of {asked:4}, not the person,');
+    expect(words).toContain('You chose the words of {asked:4}, not the person: call it');
     expect(words).not.toMatch(/QT350|MV810/);
     expect(wordsOf(view)).toBe('The <asked>.');
   });
@@ -365,9 +365,11 @@ describe('in a conversation', () => {
     const [first, repair] = t.requests.slice(-2);
     const carried = JSON.stringify(first?.messages);
     const only = 'is the only way to name what this search looked for';
-    expect(carried).toContain(`{asked:1} ${only}; you chose the words, the app says so`);
+    expect(carried).toContain('{asked:1} is its only name; you chose it, not the person');
     expect(carried).toContain(`{asked:2} ${only}\\"`);
-    expect(last(repair?.messages)).toContain('You chose the words of {asked:1}, not the person,');
+    expect(last(repair?.messages)).toContain(
+      'You chose the words of {asked:1}, not the person: call it',
+    );
   });
 
   it('the search whose name stands in the reply comes first', async () => {

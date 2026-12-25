@@ -316,7 +316,8 @@ describe('a refused reply, sent back', () => {
     await t.ask(id, 'a gift?', look('burr grinder'), says('Here.'));
     await t.ask(id, 'and?', look('Hario V60 $90'), says('The V60.'), says('That.'));
     expect(sentBack(t.requests.length - 1)).toBe(
-      sendBackWords(broken({ asked: plain(1), unnamed: [2] })),
+      // Nobody typed "burr": the chat chose that search.
+      sendBackWords(broken({ asked: plain(1).map((s) => ({ ...s, chosen: true })), unnamed: [2] })),
     );
     expect(sentBack(t.requests.length - 1)).not.toContain('V60');
   });

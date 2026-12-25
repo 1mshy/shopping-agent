@@ -36,6 +36,8 @@ import { errorName } from '../search/log.ts';
 import { carriedBy, resultsOf, watchesNote } from './carried.ts';
 import type { Carried, CarriedCut } from './carried-fit.ts';
 import { affordableTranscript, type ChatCall, outputLimit } from './first-call.ts';
+import { withoutRefused } from './left-out.ts';
+import { withCountRead } from './own-count.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
 import { rewritten, type SentBack, sendBackWords } from './repair.ts';
@@ -45,9 +47,9 @@ import { withoutTotal } from './search-total.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
 import {
   askedOf,
-  chosenByChat,
   countsOf,
   lastWriting,
+  pickedByChat,
   searchHandles,
   startedIn,
   unnamedOf,
@@ -382,6 +384,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
     noteCut(conversationId, cut, carried, kept);
     /** Whether the search is one this conversation started, which `get_listing` need not name. */
     const isOurs = (id: number) => before.has(id) || run.refs.searchRunIds.includes(id);
+    const started = () => new Set([...before.keys(), ...run.refs.searchRunIds]);
     /** The queries of those that can be named, kept as they are judged. */
     const queries = new Map<number, string>();
     const knownBy = (results: readonly ToolCallRecord[]) =>
@@ -418,12 +421,14 @@ export function createChatRuns(deps: ChatRunsDeps) {
       ...call,
       messages: given,
       sendBack(written, results) {
-        const text = storable(textOf(written.content));
+        // As the check reads it: a true count of the searches is no number. Told so, the repair says
+        // nothing of one that may stand.
+        const text = withCountRead(storable(textOf(written.content)), started());
         const known = knownBy(results);
         if (replyFault(text, known) === null) return null;
         const asked = [...queries].map(([id, query]) => {
           const typedBefore = before.get(id) ?? userMessages.length;
-          return { id, query, chosen: chosenByChat(query, userMessages, typedBefore) };
+          return { id, query, chosen: pickedByChat(query, userMessages, typedBefore) };
         });
         const unnamed = unnamedOf(known, isOurs);
         const broken = { ...replyFaults(text, known), text, known, asked, unnamed };
@@ -439,10 +444,14 @@ export function createChatRuns(deps: ChatRunsDeps) {
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
     // No other writing follows, so a search that may not be named gets fixed words here.
     const known = knownBy(toolCalls);
-    const { reply, fault, searchTotal } = rewritten(
+    const ours = started();
+    const read = (text: string) => withCountRead(text, ours);
+    const judge = (text: string) => lastWriting(text, known, isOurs, read);
+    const faultsOf = (text: string) => replyFaults(text, known).faults;
+    const { reply, fault, searchTotal, refusedSentence } = rewritten(
       textOf(outcome.reply.content),
       repair,
-      withoutTotal((text) => lastWriting(text, known, isOurs)),
+      withoutRefused(withoutTotal(judge), { judge, read, started: ours, faultsOf }),
     );
     if (showsNothing(reply)) {
       noteLeftOut(run, 'nothing_visible');
@@ -452,7 +461,8 @@ export function createChatRuns(deps: ChatRunsDeps) {
       const pins = messages.map((m) => (m.author === 'assistant' ? m.pins : null));
       const seen = shownTo(shown, toolCalls);
       run.pins = pinsOf(partsOf(reply), seen, pins, services, profileId);
-      if (searchTotal) note(run, 'reply_changed', 'search_total');
+      if (refusedSentence) note(run, 'reply_changed', 'refused_sentence');
+      else if (searchTotal) note(run, 'reply_changed', 'search_total');
       return { reply };
     }
     noteLeftOut(run, fault);

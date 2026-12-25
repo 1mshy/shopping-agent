@@ -74,7 +74,8 @@ export interface RunDetail {
    */
   readonly reply_left_out?: string;
   /**
-   * What code took out of a chat run's reply before it passed: `search_total` (chat/search-total.ts).
+   * What code took out of a chat run's reply before it passed: `search_total` (chat/search-total.ts) or
+   * `refused_sentence`, one or more of them (chat/left-out.ts).
    * The run's last model call holds the reply as the model wrote it.
    */
   readonly reply_changed?: string;

@@ -64,6 +64,17 @@ function isPlain(sentence: string, i: number, { length }: readonly string[]): bo
   );
 }
 
+export interface PlainSentence {
+  readonly sentence: string;
+  /** Where it begins in the text. */
+  readonly at: number;
+}
+/** The sentences of a text, or null where one of them is not a plain one. */
+export function plainSentences(text: string): PlainSentence[] | null {
+  const found = Array.from(sentencesIn(text), ({ 0: sentence, index: at }) => ({ sentence, at }));
+  return found.map(({ sentence }) => sentence).every(isPlain) ? found : null;
+}
+
 /** The sentence that says where these faults of the text stand, or null where no place is told. */
 export function placeOf(
   text: string,
@@ -72,8 +83,8 @@ export function placeOf(
 ): string | null {
   // Too many placeholders are the whole reply's.
   if (faults.length === 0 || faults.includes('too_many_references')) return null;
-  const sentences = Array.from(sentencesIn(text), ([sentence]) => sentence);
-  if (sentences.length < 2 || !sentences.every(isPlain)) return null;
+  const sentences = (plainSentences(text) ?? []).map(({ sentence }) => sentence);
+  if (sentences.length < 2) return null;
   // Between plain sentences stand a stop and white space, over which no fault reaches: each fault of
   // the whole is one of a sentence.
   const each = sentences.map((sentence) => replyFaults(sentence, known).faults);

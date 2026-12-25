@@ -120,7 +120,7 @@ describe('the name of what was asked for', () => {
       ...[look('Acme ZX200'), says('I looked for {asked:1}.')],
     );
     expect(t.results(1)[0].asked_for).toBe(
-      '{asked:1} is the only way to name what this search looked for; you chose the words, the app says so',
+      '{asked:1} is its only name; you chose it, not the person',
     );
     expect(t.requests).toHaveLength(2);
     const labelled = { kind: 'chosen', searchId: 1, name: 'Acme ZX200' };

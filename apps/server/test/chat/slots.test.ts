@@ -1,7 +1,14 @@
 // P2-8d: what the placeholders of a search show: `{asked:ID}` its query, and its three counts.
 import { describe, expect, it } from 'vitest';
 import { replyFault } from '../../src/chat/reply.ts';
-import { askedOf, chosenByChat, countsOf, searchHandles, startedIn } from '../../src/chat/slots.ts';
+import {
+  askedOf,
+  chosenByChat,
+  countsOf,
+  pickedByChat,
+  searchHandles,
+  startedIn,
+} from '../../src/chat/slots.ts';
 import type { SearchRunView } from '../../src/search/types.ts';
 
 const asked = (input: string | null, ...typed: string[]) => askedOf({ input }, typed);
@@ -398,6 +405,38 @@ describe('who chose the words of a search', () => {
     expect(chosenByChat('kettle CAD 900', later, 2)).toBe(false);
   });
 
+  // P2-8d-f28: what the model is told. The label that the person sees goes by `chosenByChat` alone.
+  it.each([
+    ['Breville Barista Express', 'a gift for someone who loves coffee'],
+    ['Acme ZX200', 'an Acme ZX100'],
+    ['Iron skillet', 'something for a new environment'],
+    ['Acme kettle'],
+  ])('is the chat for %s, when the person typed: %s', (query, ...typed) => {
+    expect(pickedByChat(query, typed, typed.length)).toBe(true);
+  });
+  it.each([
+    ['Acme ZX100', 'the ACME zx100, please'],
+    ['Acme kettle, steel', "Acme's best?"],
+    ['noise cancelling headphones', 'noise-cancelling ones'],
+    ['noise-cancelling headphones', 'noise cancelling ones'],
+    ['Ａcme kettle', 'an ac\u200Bme'],
+    ['小米手机', '我想买小米手机'],
+    ['- kettle', 'x'],
+  ])('is the person for %s, when they typed: %s', (query, ...typed) => {
+    expect(pickedByChat(query, typed, typed.length)).toBe(false);
+  });
+  it('goes for the first word too by what was typed before the search', () => {
+    const typed = ['a gift', 'a Breville, then?'];
+    expect(pickedByChat('Breville kettle', typed, 1)).toBe(true);
+    expect(pickedByChat('Breville kettle', typed, 2)).toBe(false);
+  });
+  it('states what it cannot see: a product typed by a part of its name', () => {
+    expect(pickedByChat('Sony WH-1000XM5', ['the XM5 headphones'], 1)).toBe(true);
+    expect(pickedByChat('Sony PlayStation console', ['the current PlayStation'], 1)).toBe(true);
+    // A number inside a script without spaces: `chosenByChat` reads all of it as one word.
+    expect(pickedByChat('小米14手机', ['我想买小米14手机'], 1)).toBe(true);
+  });
+
   it('is known by the answer whose run started the search', () => {
     const messages = [
       ...[said('user'), said('assistant', 7, 9), said('user'), said('user')],
@@ -480,10 +519,13 @@ describe('the counts of a search', () => {
     const only = 'is the only way to name what this search looked for';
     const typed = ['an acme aurora'];
     expect(searchHandles(view(), typed)).toEqual({ asked_for: `{asked:12} ${only}`, counts });
-    expect(searchHandles(view({ input: 'Acme 5' }), typed)).toEqual({
-      asked_for: `{asked:12} ${only}; you chose the words, the app says so`,
-      counts,
-    });
+    // The chat's own, by a number nobody typed or by a first word nobody typed.
+    for (const input of ['Acme 5', 'Bolt Aurora']) {
+      expect(searchHandles(view({ input }), typed)).toEqual({
+        asked_for: '{asked:12} is its only name; you chose it, not the person',
+        counts,
+      });
+    }
     // By what was typed before that search, not since.
     const since = [...typed, 'the Acme 5'];
     const own = { asked_for: `{asked:12} ${only}`, counts };

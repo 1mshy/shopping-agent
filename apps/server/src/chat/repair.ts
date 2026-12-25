@@ -26,7 +26,7 @@ import { NO_NAME } from './slots.ts';
 export interface Nameable {
   readonly id: number;
   readonly query: string;
-  /** Whether the app says beside it that the assistant chose the words (`chosenByChat`, slots.ts). */
+  /** Whether the chat, and not the person, chose what it was for (`pickedByChat`, slots.ts). */
   readonly chosen?: boolean;
 }
 
@@ -143,11 +143,14 @@ function names(broken: Broken): string {
   return `Where you name exactly what a search was for, write it only as its placeholder, in a closing too: ${each.join(', ')}; for any other search say ${NO_NAME}. A placeholder shows the person what stands beside it here: write the placeholder alone.${chosen(listed)}${nameless(broken)}`;
 }
 
-/** Of which of these searches the app says that the model chose the words, so that no reply says otherwise. */
+/**
+ * Which of these searches the model chose, so that no reply calls one the person's. It is given what to
+ * call one instead: told only what not to say, it had no word for "not the product you asked for".
+ */
 function chosen(listed: readonly Nameable[]): string {
   const own = listed.flatMap((search) => (search.chosen ? [`{asked:${search.id}}`] : []));
   if (own.length === 0) return '';
-  return ` You chose the words of ${own.join(', ')}, not the person, and the app says so beside them: do not say that the person asked for that name.`;
+  return ` You chose the words of ${own.join(', ')}, not the person: call ${own.length === 1 ? 'it' : 'each'} "what I searched for".`;
 }
 
 export function sendBackWords(given: Broken): string {

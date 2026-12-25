@@ -31,8 +31,8 @@ const NOT_THESE = (ids: string) =>
   `Do not use ${ids}: what such a search was for holds a number or a sign that cannot be shown. Say only what kind of product it was for, in your own words, and leave out every word that holds a digit or is a number word, a model's name too.`;
 
 describe('a search whose words the model chose, in the repair', () => {
-  const OWN = (ids: string) =>
-    ` You chose the words of ${ids}, not the person, and the app says so beside them: do not say that the person asked for that name.`;
+  const OWN = (ids: string, them = 'it') =>
+    ` You chose the words of ${ids}, not the person: call ${them} "what I searched for".`;
 
   it('is told by its id wherever the names are told, and no other is', () => {
     for (const fault of ['number', 'number_word', 'unknown_id'] as const) {
@@ -49,7 +49,7 @@ describe('a search whose words the model chose, in the repair', () => {
         [ZX, QT].map((s) => ({ ...s, chosen: true })),
         [],
       ),
-    ).toContain(OWN('{asked:1}, {asked:2}'));
+    ).toContain(OWN('{asked:1}, {asked:2}', 'each'));
   });
 
   it('is not told where nothing was chosen, nor where the names are not', () => {

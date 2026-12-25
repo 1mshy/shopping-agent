@@ -64,20 +64,23 @@ export const unnamedOf = (known: KnownIds, isOurs: (searchId: number) => boolean
  * as the model wrote it, as if each such search could be named: the fixed words begin and end with a
  * letter, and would take what stands against them for a part of a word ("nine{asked:12}"). Then as it is
  * stored: the words are longer than the placeholder, so storing may cut it, and stand as letters against
- * a figure's placeholder.
+ * a figure's placeholder. `read` gives the text as the check is to read it, no longer and no shorter: with
+ * a true count of the searches as no number (own-count.ts). What is stored is the text as written.
  */
 export function lastWriting(
   text: string,
   known: KnownIds,
   isOurs: (searchId: number) => boolean,
+  read: (text: string) => string = (as) => as,
 ): { readonly reply: string; readonly fault: ReplyFault | null } {
   const unnamed = new Set(unnamedOf(known, isOurs));
   const written = storable(text);
-  const reply = storable(
-    replacing(written, (ref, id) => (ref === 'asked' && unnamed.has(id) ? UNNAMED : null)),
-  );
+  const stored = (as: string) =>
+    storable(replacing(as, (ref, id) => (ref === 'asked' && unnamed.has(id) ? UNNAMED : null)));
   const asIfNamed = { ...known, asked: new Set([...known.asked, ...unnamed]) };
-  return { reply, fault: replyFault(written, asIfNamed) ?? replyFault(reply, known) };
+  const asRead = read(written);
+  const fault = replyFault(asRead, asIfNamed) ?? replyFault(stored(asRead), known);
+  return { reply: stored(written), fault };
 }
 
 const QUOTE = /^[\p{Pi}\p{Pf}"']$/u;
@@ -136,24 +139,42 @@ const numberedWords = (text: string, units: boolean) =>
 /** Unseen characters can stand in a word and part or join two: each text is read with and without. */
 const both = (text: string) => [text, seen(text)];
 
-/** The words of messages that cannot change, by the list that holds them, for as long as it is held. */
-const READ = new WeakMap<readonly string[], ReadonlyMap<string, number>>();
+/** A text's letters and figures in small letters, all else a space: "noise-cancelling" is two words. */
+const plainly = (text: string) =>
+  ` ${
+    unmarked(text)
+      .normalize('NFKC')
+      .toLowerCase()
+      .match(/[\p{L}\p{M}\p{N}]+/gu)
+      ?.join(' ') ?? ''
+  } `;
+
+interface Typed {
+  /** The words, by their `key`, each with the place of the first message that holds it. */
+  readonly words: ReadonlyMap<string, number>;
+  /** Each message, `plainly`. */
+  readonly plain: readonly string[];
+}
+/** What messages that cannot change hold, by the list that holds them, for as long as it is held. */
+const READ = new WeakMap<readonly string[], Typed>();
 /**
- * The words typed, by their `key`, each with the place of the first message that holds it. Reading them
- * is the slow part, and a run asks about every search of its conversation more than once: a list that is
- * frozen, as the store's is, is read once.
+ * What the person typed. Reading it is the slow part, and a run asks about every search of its
+ * conversation more than once: a list that is frozen, as the store's is, is read once.
  */
-function typedIn(messages: readonly string[]): ReadonlyMap<string, number> {
+function typedIn(messages: readonly string[]): Typed {
   const read = READ.get(messages);
   if (read !== undefined) return read;
-  const typed = new Map<string, number>();
+  const words = new Map<string, number>();
+  const plain: string[] = [];
   messages.forEach((message, place) => {
+    plain.push(plainly(message));
     for (const text of both(message)) {
       for (const { key } of [...numberedWords(text, true), ...numberedWords(text, false)]) {
-        if (!typed.has(key)) typed.set(key, place);
+        if (!words.has(key)) words.set(key, place);
       }
     }
   });
+  const typed = { words, plain };
   if (Object.isFrozen(messages)) READ.set(messages, typed);
   return typed;
 }
@@ -177,7 +198,7 @@ function untypedIn(query: string, messages: readonly string[], among: number) {
     });
   });
   // A name with no number asks nothing of the messages: they are not read for it.
-  const typed = told.length === 0 ? null : typedIn(messages);
+  const typed = told.length === 0 ? null : typedIn(messages).words;
   const untyped = told.filter(({ key }) => (typed?.get(key) ?? among) >= among);
   return {
     number: untyped.some((w) => w.numbered),
@@ -207,6 +228,32 @@ export function chosenByChat(
 ): boolean {
   const { number, change } = untypedIn(query, messages, typedBefore);
   return number || change;
+}
+
+/** Scripts written without spaces between words: there a word is looked for inside others. */
+const NO_SPACES =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+/**
+ * Whether the chat, and not the person, chose what this search was for: `chosenByChat`, or its first word,
+ * nearly always the brand, stands in none of the first `typedBefore` messages. For what the model is told:
+ * told so of some of its searches only, it took the others for the person's ("the product you asked for",
+ * P2-8d-f28). The person's view goes by `chosenByChat`. It is no proof: of the person's "XM5 headphones"
+ * the query "Sony WH-1000XM5" counts as the chat's.
+ */
+export function pickedByChat(
+  query: string,
+  messages: readonly string[],
+  typedBefore: number,
+): boolean {
+  if (chosenByChat(query, messages, typedBefore)) return true;
+  const first = plainly(query.trim().match(/^\S+/)?.[0] ?? '');
+  const word = NO_SPACES.test(first) ? first.trim() : first;
+  // A first word of marks alone says nothing.
+  if (word.trim() === '') return false;
+  return !typedIn(messages)
+    .plain.slice(0, typedBefore)
+    .some((message) => message.includes(word));
 }
 
 /**
@@ -256,16 +303,14 @@ export function searchHandles(
   if (view === null) return {};
   const { id } = view;
   const query = askedOf(view, messages);
-  // No longer than the words for one that has no placeholder, so that what is carried is cut no sooner.
-  const whose =
-    query !== null && chosenByChat(query, messages, typedBefore)
-      ? '; you chose the words, the app says so'
-      : '';
+  // Shorter than the words for the person's own, so that what is carried is cut no sooner.
+  const shown =
+    query !== null && pickedByChat(query, messages, typedBefore)
+      ? 'is its only name; you chose it, not the person'
+      : 'is the only way to name what this search looked for';
   return {
     asked_for:
-      query === null
-        ? `no placeholder for this search: say ${NO_NAME}`
-        : `{asked:${id}} is the only way to name what this search looked for${whose}`,
+      query === null ? `no placeholder for this search: say ${NO_NAME}` : `{asked:${id}} ${shown}`,
     ...(countsOf(view) === null
       ? {}
       : {
