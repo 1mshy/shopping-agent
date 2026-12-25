@@ -2513,6 +2513,13 @@ No two of PRs 161, 171, 172 and 173 have been tested together. PR 161 conflicts 
 - **A commit went out while two edits of its batch had been refused by the edit gate** (`3f1c2f06`, mended in `61802354`): see that every edit went in before the commit. The gate asks for its facts at the first writing of every file: state them, send it again.
 - **Times from the head** were wrong twice: `date` before every timed entry.
 
+### Resumed 2026-12-25, 02:18 EST, fifteenth session (owner: "Continue the implementation with a max of 5 agents. Follow the recommendations.")
+
+At most five agents at a time, reviewers included. "Follow the recommendations" is read as the handoff's order of work above. **It is not read as a yes to any pull request that waits for the owner** (161, 147, 157, 135, 115) nor as the word to close 148: those are asked again by name. Reports, briefs and files go on under `lab/out/session-13/`, with the same environment brief.
+
+- **State found (02:18, load 4 to 9, swap 7.6 of 8.2 GB):** main `4b4f6057`, clean, equal to `origin/main`; the worktrees of PRs 161, 171, 172 and 173 clean at the heads of the handoff's table.
+- **Five agents started (02:20):** the short look at PR 172's last round (`brief-review-172b.md`); PR 173's independent review (`brief-review-173.md`); PR 171's small round (`ruling-p2-8d-f14-round2.md`); and the first two readers of the live run. The readers' packages were copied to a folder outside the repository and shared out by whole forms, no file left over (`lab/out/session-13/share-forms.mjs`), because three of them are too long for one reader. Nothing of what they read is written here until the last form is in.
+
 ### Phase 2 exit gates
 
 | Gate (plan P2 exit criteria) | Value | Status | What closes it |
