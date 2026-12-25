@@ -1,0 +1,487 @@
+// A push that this app cuts off itself while it is on its way (P2-S20): the outbox run is ended by
+// its deadline, because the machine slept or its clock was put forward or the queue was long, or
+// the server stops. It ended `failed` and was never sent again. Real scheduler and outbox; the
+// clock, the timers (the request's own 10 s limit too) and, but for one test, the receivers are
+// the test's.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  alertEventKey,
+  createChannelService,
+  outboxJob,
+  recordEvent,
+  runOutboxPass,
+} from '../../src/notify/index.ts';
+import { createScheduler } from '../../src/scheduler/index.ts';
+import { FakeClock, FakeTimers, flush, moveClock, runsOf } from '../scheduler/harness.ts';
+import {
+  deliveriesOf,
+  FakeServer,
+  PROFILE,
+  seedAlertRecords,
+  TempDb,
+  testSecrets,
+} from './harness.ts';
+
+const SEC = 1_000;
+const MIN = 60 * SEC;
+
+interface Sent {
+  readonly channel: 'webhook' | 'ntfy' | 'other';
+  /** Which alert, by the order of recording; only a webhook says (its key). */
+  readonly alert: number;
+  /** The how-manieth request for this channel. */
+  readonly n: number;
+  readonly key: string | null;
+  /** Seconds awake since the start. */
+  readonly at: number;
+}
+type Answer = 'accept' | 'never' | { readonly afterMs: number };
+
+let tmp: TempDb;
+let clock: FakeClock;
+let timers: FakeTimers;
+let secrets: ReturnType<typeof testSecrets>;
+let asleep: number;
+let started: number;
+let errors: unknown[];
+let sent: Sent[];
+let events: number[];
+let records: ReturnType<typeof seedAlertRecords>;
+let scheduler: ReturnType<typeof createScheduler>;
+
+beforeEach(() => {
+  tmp = new TempDb();
+  clock = new FakeClock('2026-11-17T09:30:10.000Z');
+  timers = new FakeTimers(clock);
+  secrets = testSecrets();
+  asleep = 0;
+  started = clock.ms;
+  errors = [];
+  sent = [];
+  events = [];
+  records = seedAlertRecords(tmp.db, { observations: 40 });
+  // The request's own limit runs on the test's timers, as every other timer here.
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const limit = new AbortController();
+    timers.setTimeout(() => limit.abort(new DOMException('too late', 'TimeoutError')), ms);
+    return limit.signal;
+  });
+});
+
+afterEach(async () => {
+  const stopping = scheduler?.stop();
+  await pass(10 * SEC);
+  await stopping;
+  vi.restoreAllMocks();
+  tmp.dispose();
+});
+
+/** Seconds awake since the start of the test. */
+const awake = () => (clock.ms - started - asleep) / SEC;
+
+/** Time passes awake: every timer when it is due, one after another as Node runs them. */
+async function pass(ms: number): Promise<void> {
+  const target = clock.ms + ms;
+  for (;;) {
+    await flush(2);
+    const next = timers.nextAt();
+    if (next === undefined || next > target) break;
+    clock.ms = Math.max(clock.ms, next);
+    timers.fireDue();
+  }
+  clock.ms = target;
+  await flush(2);
+}
+
+/** macOS asleep: the time of day and the timers' clock both go on, so all is due at the wake. */
+function sleepMac(ms: number): void {
+  clock.ms += ms;
+  asleep += ms;
+}
+/** A clock put forward, and a sleep on Linux: the time of day alone moves. */
+function stepForward(ms: number): void {
+  moveClock(clock, [timers], ms);
+  asleep += ms;
+}
+
+function channel(type: 'webhook' | 'ntfy', where: string): number {
+  const service = createChannelService({ db: tmp.db, secrets, now: clock.now });
+  return type === 'webhook'
+    ? service.create(PROFILE, { type, name: where, config: { url: `http://127.0.0.1:9/${where}` } })
+        .id
+    : service.create(PROFILE, {
+        type,
+        name: where,
+        config: { serverUrl: 'http://127.0.0.1:9', topic: where },
+      }).id;
+}
+
+function recordAlert(): void {
+  const observationId = records.observationIds[events.length] as number;
+  const { watchId, listingId } = records;
+  const key = alertEventKey({ kind: 'price_drop', watchId, observationId });
+  events.push(
+    recordEvent(tmp.db, {
+      profileId: PROFILE,
+      now: clock.now,
+      event: { kind: 'price_drop', key, watchId, listingId, observationId },
+    }).event.id,
+  );
+}
+
+const delivery = (alert: number, channelId: number) =>
+  deliveriesOf(tmp.db).find((d) => d.eventId === events[alert] && d.channelId === channelId);
+
+/** Receivers that answer as told; a request that gets no answer ends when its signal does. */
+function receivers(answer: (request: Sent) => Answer): typeof fetch {
+  return (async (url: string, init: RequestInit) => {
+    const key = (init.headers as Record<string, string>)['idempotency-key'] ?? null;
+    const name = url.endsWith('/other') ? 'other' : key === null ? 'ntfy' : 'webhook';
+    const request: Sent = {
+      channel: name,
+      alert: records.observationIds.indexOf(Number(key?.split(':')[4])),
+      n: sent.filter((s) => s.channel === name).length + 1,
+      key,
+      at: awake(),
+    };
+    sent.push(request);
+    const how = answer(request);
+    if (how === 'accept') return new Response('{}');
+    const signal = init.signal as AbortSignal;
+    return await new Promise<Response>((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      if (how !== 'never') timers.setTimeout(() => resolve(new Response('{}')), how.afterMs);
+    });
+  }) as typeof fetch;
+}
+
+function sleepOnTimers(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const handle = timers.setTimeout(resolve, ms);
+    signal.addEventListener(
+      'abort',
+      () => {
+        timers.clearTimeout(handle);
+        reject(signal.reason);
+      },
+      { once: true },
+    );
+  });
+}
+
+async function startServer(fetchHere: typeof fetch): Promise<void> {
+  scheduler = createScheduler({
+    db: tmp.db,
+    now: clock.now,
+    monotonic: clock.monotonic,
+    timers,
+    onError: (error) => errors.push(error),
+  });
+  scheduler.register(
+    outboxJob({ db: tmp.db, secrets, now: clock.now, sleep: sleepOnTimers, fetch: fetchHere }),
+  );
+  scheduler.start();
+  await pass(SEC);
+}
+
+/** Awake, second by second, until `done` or the seconds are over; the seconds it took. */
+async function until(done: () => boolean, seconds: number): Promise<number> {
+  let n = 0;
+  while (!done() && n < seconds) {
+    await pass(SEC);
+    n += 1;
+  }
+  return n;
+}
+
+describe('a push on its way when the machine sleeps or its clock is put forward', () => {
+  const cases = [6, 8, 9.5].flatMap((minutes) => [
+    { what: `a sleep of ${minutes} min`, go: sleepMac, ms: minutes * MIN },
+    { what: `a clock put forward by ${minutes} min`, go: stepForward, ms: minutes * MIN },
+  ]);
+
+  it.each(cases)('$what: it is sent again within 90 s awake, under the same key', async (c) => {
+    const hook = channel('webhook', 'hook');
+    const phone = channel('ntfy', 'phone');
+    // The receivers take the first message, and their answer never comes.
+    await startServer(receivers((r) => (r.n === 1 ? 'never' : 'accept')));
+    recordAlert();
+    await until(() => sent.length === 2, 60);
+    await pass(1.5 * SEC);
+    c.go(c.ms);
+    const all = () => [hook, phone].map((id) => delivery(0, id));
+    const took = await until(() => all().every((d) => d?.state === 'accepted'), 300);
+
+    expect(all()).toMatchObject([
+      { state: 'accepted', attempts: 2 },
+      { state: 'accepted', attempts: 2 },
+    ]);
+    // The outbox runs each minute, and the scheduler looks again after 30 s at most.
+    expect(took).toBeLessThanOrEqual(90);
+    // Twice, since the receiver had it: only the webhook's key lets one be dropped.
+    const hooks = sent.filter((s) => s.channel === 'webhook');
+    expect(hooks).toHaveLength(2);
+    expect(new Set(hooks.map((s) => s.key)).size).toBe(1);
+    expect(sent.filter((s) => s.channel === 'ntfy')).toHaveLength(2);
+    expect(errors).toEqual([]);
+  });
+
+  it('two naps of 2.5 min with 3 s awake between them: it is sent after the second', async () => {
+    const hook = channel('webhook', 'hook');
+    let away = true;
+    await startServer(receivers(() => (away ? 'never' : 'accept')));
+    recordAlert();
+    await until(() => sent.length === 1, 60);
+    await pass(1.5 * SEC);
+    sleepMac(2.5 * MIN);
+    await pass(3 * SEC);
+    sleepMac(2.5 * MIN);
+    await pass(3 * SEC);
+    away = false;
+    const took = await until(() => delivery(0, hook)?.state === 'accepted', 300);
+    expect(delivery(0, hook)?.state).toBe('accepted');
+    expect(took).toBeLessThanOrEqual(90);
+    expect(errors).toEqual([]);
+  });
+
+  it('a queue that a slow receiver does not finish in 5 min loses none, with no sleep at all', async () => {
+    const hook = channel('webhook', 'hook');
+    await startServer(receivers(() => ({ afterMs: 9 * SEC })));
+    for (let i = 0; i < 40; i++) recordAlert();
+    const states = () => events.map((_, i) => delivery(i, hook)?.state);
+    await until(() => states().every((s) => s === 'accepted'), 600);
+    expect(states()).toEqual(events.map(() => 'accepted'));
+    expect(runsOf(tmp.db, 'notify-outbox').filter((r) => r.status === 'timed_out')).toHaveLength(1);
+    // The one that was on its way at the deadline is the one sent twice.
+    expect(sent).toHaveLength(41);
+  });
+});
+
+describe('a push on its way when the server is stopped', () => {
+  it('is pending with the true reason, and sent again after the next start', async () => {
+    // The platform's fetch and a real socket: the abort has to be known by what fetch throws.
+    const server = await new FakeServer([
+      { status: 200, before: () => new Promise<void>(() => {}) },
+    ]).start();
+    try {
+      const hook = createChannelService({ db: tmp.db, secrets, now: clock.now }).create(PROFILE, {
+        type: 'webhook',
+        name: 'hook',
+        config: { url: server.url },
+      }).id;
+      await startServer(fetch);
+      recordAlert();
+      await pass(50 * SEC);
+      await expect.poll(() => server.received.length).toBe(1);
+      await scheduler.stop();
+
+      expect(delivery(0, hook)).toMatchObject({ state: 'pending', outcome: 'retry', attempts: 1 });
+      const detail = runsOf(tmp.db, 'notify-outbox').at(-1)?.detail;
+      expect(detail).toMatchObject({
+        failed: 0,
+        retry: 1,
+        problems: [
+          {
+            result: 'retry',
+            errorClass: 'stopped',
+            detail: 'stopped by this app before the channel answered',
+          },
+        ],
+      });
+
+      await startServer(fetch);
+      for (let i = 0; i < 100 && delivery(0, hook)?.state !== 'accepted'; i++) {
+        await pass(SEC);
+        await expect.poll(() => server.received.every((r, n) => n === 0 || r.status)).toBe(true);
+      }
+      expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 2 });
+      expect(new Set(server.received.map((r) => r.headers['idempotency-key'])).size).toBe(1);
+      expect(server.received).toHaveLength(2);
+    } finally {
+      await server.stop();
+    }
+  });
+});
+
+it('a request that ran out of its own 10 s is not called stopped by this app', async () => {
+  const hook = channel('webhook', 'hook');
+  recordAlert();
+  const running = runOutboxPass({
+    db: tmp.db,
+    secrets,
+    now: clock.now,
+    sleep: sleepOnTimers,
+    fetch: receivers(() => 'never'),
+  });
+  await pass(2 * MIN);
+  expect((await running).deliveries.find((d) => d.channelId === hook)).toMatchObject({
+    result: 'retry',
+    attempts: 4,
+    errorClass: 'transport',
+    detail: 'the request did not finish before its deadline',
+  });
+});
+
+describe('a refusal is an answer, also when the run is cut in the same moment', () => {
+  const refusal = (status: number) => () =>
+    Promise.resolve(
+      // Its text is cut off with the run.
+      new Response(new ReadableStream({ pull: (c) => c.error(new Error('cut')) }), { status }),
+    );
+  const certificate = (code: string) => () =>
+    Promise.reject(
+      new TypeError('fetch failed', { cause: Object.assign(new Error('certificate'), { code }) }),
+    );
+  const refusals = [
+    { what: '401', answer: refusal(401), errorClass: 'auth' },
+    { what: '403', answer: refusal(403), errorClass: 'auth' },
+    { what: '404', answer: refusal(404), errorClass: 'payload' },
+    { what: '400', answer: refusal(400), errorClass: 'payload' },
+    {
+      what: 'an expired certificate',
+      answer: certificate('CERT_HAS_EXPIRED'),
+      errorClass: 'unclassified',
+    },
+    {
+      what: "another host's certificate",
+      answer: certificate('ERR_TLS_CERT_ALTNAME_INVALID'),
+      errorClass: 'unclassified',
+    },
+  ];
+
+  it.each(
+    refusals.flatMap((r) => [
+      { ...r, when: 'alone', cut: false },
+      { ...r, when: 'just before the cut', cut: true },
+    ]),
+  )('$what, $when: failed at the first answer, never asked again', async (c) => {
+    const hook = channel('webhook', 'hook');
+    recordAlert();
+    const run = new AbortController();
+    let requests = 0;
+    const pass = () =>
+      runOutboxPass({
+        db: tmp.db,
+        secrets,
+        now: clock.now,
+        signal: run.signal,
+        sleep: sleepOnTimers,
+        fetch: (() => {
+          requests += 1;
+          const answered = c.answer();
+          if (c.cut) run.abort(Object.assign(new Error('deadline'), { name: 'DeadlineReached' }));
+          return answered;
+        }) as typeof fetch,
+      });
+    const result = await pass();
+    expect(result.deliveries.find((d) => d.channelId === hook)).toMatchObject({
+      result: 'failed',
+      errorClass: c.errorClass,
+    });
+    expect(delivery(0, hook)).toMatchObject({ state: 'failed', attempts: 1, nextAttemptAt: null });
+
+    clock.ms += 24 * 60 * MIN;
+    await runOutboxPass({
+      db: tmp.db,
+      secrets,
+      now: clock.now,
+      sleep: sleepOnTimers,
+      fetch: receivers(() => 'accept'),
+    });
+    expect(requests).toBe(1);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('a receiver that never answers, while a sleep of 6 min cuts every run', () => {
+  /**
+   * Three alerts, a fourth at 4.5 min and a fifth at 8.5 min awake; the receiver answers all from
+   * 12.5 min on. `never` says which requests it leaves unanswered until then.
+   */
+  async function history(cut: boolean, never: (request: Sent) => boolean) {
+    const hook = channel('webhook', 'hook');
+    const other = channel('webhook', 'other');
+    let silent = true;
+    let open = false;
+    await startServer(
+      receivers((r) => {
+        if (r.channel === 'other' || !silent || !never(r)) return 'accept';
+        open = true;
+        return 'never';
+      }),
+    );
+    const recordedAt: number[] = [];
+    const acceptedAt = new Map<string, number>();
+    const record = () => {
+      recordedAt.push(awake());
+      recordAlert();
+    };
+    for (let i = 0; i < 3; i++) record();
+    for (let second = 0; second < 16 * 60; second++) {
+      if (second === 4.5 * 60 || second === 8.5 * 60) record();
+      if (second === 12.5 * 60) silent = false;
+      await pass(SEC);
+      for (const [i] of events.entries()) {
+        for (const id of [hook, other]) {
+          const key = `${i}:${id}`;
+          if (delivery(i, id)?.state === 'accepted' && !acceptedAt.has(key)) {
+            acceptedAt.set(key, awake());
+          }
+        }
+      }
+      if (cut && silent && open) {
+        sleepMac(6 * MIN);
+        await flush(2);
+      }
+      open = false;
+    }
+    const asked = sent.filter((s) => s.channel === 'webhook');
+    const unanswered = asked.filter((s) => s.at < 12.5 * 60).map((s) => s.at);
+    return {
+      requests: unanswered.length,
+      shortestGap: Math.min(...unanswered.slice(1).map((at, i) => at - (unanswered[i] as number))),
+      // Seconds awake from the recording of each alert.
+      firstTried: recordedAt.map((from, i) => (asked.find((s) => s.alert === i)?.at ?? NaN) - from),
+      accepted: recordedAt.map((from, i) => (acceptedAt.get(`${i}:${hook}`) ?? NaN) - from),
+      acceptedAt: recordedAt.map((_, i) => acceptedAt.get(`${i}:${hook}`)),
+      otherAccepted: recordedAt.map((from, i) => (acceptedAt.get(`${i}:${other}`) ?? NaN) - from),
+    };
+  }
+
+  // What main gives, the other channel being untouched by all this.
+  const OTHER_CHANNEL = [49, 49, 49, 19, 19];
+
+  it('is asked once a run and never faster than without the sleeps; nothing is lost', async () => {
+    const h = await history(true, () => true);
+    expect(h.requests).toBeLessThanOrEqual(13);
+    // Transport failures without a sleep: up to four a run, 10 s and more apart (outbox.test.ts).
+    expect(h.shortestGap).toBeGreaterThanOrEqual(60);
+    // All of them arrive in the first run after it answers again.
+    expect(new Set(h.acceptedAt)).toEqual(new Set([770]));
+    // A newer alert waits for the stuck ones before it, a run (60 s) each: four at the most here.
+    expect(h.firstTried.slice(3).map((s) => s - 19)).toEqual([180, 240]);
+    expect(h.otherAccepted).toEqual(OTHER_CHANNEL);
+    expect(errors).toEqual([]);
+  });
+
+  it('behind one alert it never answers, the others wait one run at the most', async () => {
+    const h = await history(true, (r) => r.alert === 0);
+    expect(h.accepted.slice(1)).toEqual([109, 109, 19 + 60, 19 + 60]);
+    expect(h.acceptedAt[0]).toBe(770);
+    expect(h.otherAccepted).toEqual(OTHER_CHANNEL);
+  });
+
+  it('cut once only, the newer alerts wait for nothing', async () => {
+    const h = await history(true, (r) => r.n === 1);
+    expect(h.accepted).toEqual([109, 109, 109, 19, 19]);
+    expect(h.otherAccepted).toEqual(OTHER_CHANNEL);
+  });
+
+  it('without the sleeps it is asked more often', async () => {
+    const h = await history(false, () => true);
+    expect(h.requests).toBeGreaterThan(40);
+    expect(h.shortestGap).toBeLessThanOrEqual(12);
+    expect(h.accepted.every((s) => s > 0)).toBe(true);
+  });
+});

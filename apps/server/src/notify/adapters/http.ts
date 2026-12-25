@@ -81,6 +81,17 @@ function transport(cause: 'dns' | 'connect' | 'timeout', detail: string): Channe
   return { attempt: { kind: 'transport_error', cause }, errorClass: 'transport', detail };
 }
 
+/**
+ * This app ended the request before an answer came: the run reached its deadline (a sleep of the
+ * machine or a clock put forward does that too), or the server is stopping. It says nothing of the
+ * channel, so it is tried again like a transport error. The channel may have taken the message.
+ */
+const STOPPED_BY_US: ChannelOutcome = {
+  attempt: { kind: 'transport_error', cause: 'timeout' },
+  errorClass: 'stopped',
+  detail: 'stopped by this app before the channel answered',
+};
+
 function classOfStatus(status: number): ErrorClass {
   if (status >= 300 && status < 400) return 'redirect';
   if (status === 401 || status === 403) return 'auth';
@@ -117,6 +128,8 @@ export async function postOnce(
       signal,
     });
   } catch (error) {
+    // By the error and not by the signal alone: a refusal that came just before the stop stays one.
+    if (context.signal.aborted && error === context.signal.reason) return STOPPED_BY_US;
     return classifyFetchError(error, deadline.aborted);
   }
   let text = '';

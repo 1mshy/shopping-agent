@@ -15,6 +15,9 @@
 //   last case sends the message a second time: delivery is AT LEAST ONCE, never "accepted without
 //   acceptance". The webhook carries an Idempotency-Key so a receiver can drop the repeat; ntfy has
 //   no such key.
+// - A request that this app ends itself (the run's deadline, which a sleep of the machine can bring
+//   about, or a stop of the server) says nothing of the channel: the delivery stays pending and is
+//   sent again, a second time where the channel had taken the first (P2-S20).
 // - Channels are independent: each channel's deliveries run in order, channels run side by side,
 //   and one channel's failures (or thrown errors) never fail the pass or another channel.
 // - Deliveries of a disabled or removed channel are never claimed (channels.ts parks them).
