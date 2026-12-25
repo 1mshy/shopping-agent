@@ -93,24 +93,10 @@
     ["2 searches have been made so far.", "Searches have been made so far."],
     ["**Two** searches have been run for you.", "Searches have been run for you."],
     ["Two searches so far: {asked:1} and {asked:2}.", "Searches so far: {asked:1} and {asked:2}."],
-    ["My two searches were for a lamp and a desk.", "My searches were for a lamp and a desk."],
-    [
-      "The two searches I ran were for a lamp and a desk.",
-      "The searches I ran were for a lamp and a desk."
-    ],
-    [
-      "The two searches I have made in this chat were for a lamp and a desk.",
-      "The searches I have made in this chat were for a lamp and a desk."
-    ],
     ["I completed two searches in this chat.", "I completed searches in this chat."],
     [
       "I carried out two searches for you: {asked:1} and {asked:2}.",
       "I carried out searches for you: {asked:1} and {asked:2}."
-    ],
-    ["My two searches found nothing.", "My searches found nothing."],
-    [
-      "The two searches I ran returned the same lamp.",
-      "The searches I ran returned the same lamp."
     ],
     [
       "I ran three searches, but none of them found an exact match.",
@@ -317,6 +303,12 @@
     "My two searches found less than you hoped.",
     "The two searches I ran for lamps found nothing.",
     "My two searches for lamps found nothing.",
+    "My two searches found nothing for the lamp.",
+    "My two searches found nothing.",
+    "My two searches were for a lamp and a desk.",
+    "The two searches I ran were for a lamp and a desk.",
+    "The two searches I have made in this chat were for a lamp and a desk.",
+    "The two searches I ran returned the same lamp.",
     "I ran two searches: that is the plan.",
     "I ran two searches, but not for lamps.",
     "I ran two searches but none for desks.",

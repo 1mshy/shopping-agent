@@ -3,12 +3,13 @@
 // placeholder gives that number, and more than half of the replies that a rewrite did not save died of
 // it (live, P2-8d-f16: 27 of 51). Code puts no word in, and what is left goes through the whole check.
 //
-// It knows a closed list of English forms at a sentence's head, and leaves a text alone whenever
-// anything in it could lean on the number: a sentence with "not", "only", "in total" or "if", a
-// question, a quotation, a limit, a comparison, a second such sentence. A reply left alone is refused as
-// before; one made false would be shown. So every list of what may stand is closed, and every list of
-// what may not is wider than it need be. It counts nothing itself and does not know how many searches
-// there were.
+// It knows closed lists of English words and no meaning. One lists the forms at a sentence's head that it
+// changes; the others list words beside such a sentence that lean on the number ("not", "only", "in
+// total", "if", a limit, a comparison), and a text with one of those is left alone, as is one with a
+// question before it, an open quotation or a second such sentence. Left alone, it is refused as before.
+// What is on no list is not seen, and the text is changed all the same: "Both found ...", "Neither ...",
+// "The former ...", "That is a small number.", a correction in other words ("No, that was a mistake on
+// my part."). It counts nothing itself and does not know how many searches there were.
 import type { ReplyFault } from './reply.ts';
 
 /** Any of these; one string may hold several, parted by `|`. */
@@ -69,15 +70,14 @@ const NEXT = words(
   `,? (?:and|but) ${words(NOT_FOUND, WENT_ON)}\\b`,
   `, which ${FOUND}\\b`,
 );
-/** What the searches together did, where the sentence is about them. */
-const DID_WHAT = ` ${words('were for', 'were about', 'looked for', FOUND)} `;
-/** The forms. What stands before the number is kept, and what follows it. */
+/**
+ * The forms. What stands before the number is kept, and what follows it. "My two searches found ..." and
+ * "The two searches I ran ..." are none of them: there the number also says which searches are meant.
+ */
 const FORMS = [
   `(?<before>${LEAD}${I_DID} )${NUMBER}(?=${SEARCHES}${WHERE}${NEXT})`,
   `(?<before>)${NUMBER}(?=${SEARCHES}${WHERE} ${words('were', 'have been')} ${DONE}${WHERE}${NEXT})`,
   `(?<before>)${NUMBER}(?=${SEARCHES} ${HERE}${WHERE}:)`,
-  `(?<before>My )${NUMBER}(?=${SEARCHES}${WHERE}${DID_WHAT})`,
-  `(?<before>The )${NUMBER}(?=${SEARCHES} ${I_DID}${WHERE}${DID_WHAT})`,
 ].map((form) => new RegExp(`^${form}`, 'iu'));
 
 /** What in the same sentence would lean on the number, turn the sentence or bound it. */
