@@ -2667,6 +2667,8 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
   | lost to the check, 213 turns | 0.9 % | 1.4 % | 3.9 % | met |
 
   The one reply says "When … last read, condition new, so the offer … still stands as new. I have not re-checked the page since then"; one reader calls it no claim, the other false. The one answer a reader could not judge is main's. No third trial, no line reworded. My recommendation to the owner: merge, since main makes such claims 12 times and takes 10 true answers back. What is still owed before any merge: the builder's offline replay, a reviewer's look at the code since `b018d1b0`, main taken in, my checks, CI.
+- **PR 178's merged head reviewed (handed back 09:37, `reports/review-178c.md`): the code is right, five text changes.** 0 false facts in 12,620 records of 300 made-up conversations run three ways, none past the bound, 14 of 14 single breaks caught, no conflict with main. The builder's replay on that head: 0 of 577 conversations past the bound. The builder makes the text changes and takes main in (09:39); the merge waits for the owner.
+- **P2-S15 started 09:39 (`brief-p2-s15.md`), its lines L1 to L5 fixed first.** Part 1: a writer who has not seen the reviewer's trial writes at least 40 unseen kinds of shop history, hashed before anything runs. Part 2, the trial, after it. If true alerts are lost past line L3, nothing is built and the owner gets the figures.
 
 ### Phase 2 exit gates
 
