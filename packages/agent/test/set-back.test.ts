@@ -249,6 +249,22 @@ describe('the deadline an adapter is handed (L5)', () => {
     expect(asked).toEqual([T0 + 60 * SEC, T0 + 60 * SEC]);
   });
 
+  it.each([
+    ['just before the call', 30, 30],
+    ['some seconds before the call', 10, 30],
+  ])('leaves a call what is left of the run, set back %s', async (_, movedAt, calledAt) => {
+    const fake = new FakeAdapter([{ reply: fakeReply('One.') }]);
+    const run = startRun({ type: 'chat', budget: budget() });
+    vi.advanceTimersByTime(movedAt * SEC);
+    move(-HOUR);
+    vi.advanceTimersByTime((calledAt - movedAt) * SEC);
+    const asked = Date.now();
+    await drive(run.call(callSpec(endpointFor(fake))));
+    run.end('completed');
+    // 30 s of the 60 are gone: not the whole 60 again, which is what the run's start would give.
+    expect((fake.calls[0]?.request.deadlineAt ?? 0) - asked).toBe(30 * SEC + 1);
+  });
+
   it('ends an honest adapter at the run deadline when the clock went back before the call', async () => {
     const fake = new FakeAdapter([{ reply: fakeReply('Too late.'), delayMs: 2 * HOUR }]);
     const from = performance.now();

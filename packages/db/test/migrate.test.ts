@@ -1222,6 +1222,109 @@ describe('migration restock_held_through', () => {
   });
 });
 
+describe('migration listing_platform_product_id', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_listing_platform_product_id'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const T = '2026-12-24T09:00:00.000Z';
+
+  /** A database as the migration before it leaves one, with a listing in every state a row can be
+   * in: on each platform, live, confirmed gone and failing, with and without a variant's id, a SKU, a
+   * pin, the variants last seen, a price, and a title a read gave. */
+  const levelBefore = () => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, at));
+    let id = 100;
+    for (const [s, platform] of ['shopify', 'woo', 'magento', 'unknown'].entries()) {
+      const store = 20 + s;
+      db.exec(`INSERT INTO store (id, host, market_prefix, platform, is_shop, trust_tier,
+        trust_reasons_json, source, consecutive_errors, base_currency)
+        VALUES (${store}, 's${s}.example.ca', '', '${platform}', 'yes', 'known', '[]', 'pasted', 0, 'CAD')`);
+      for (const state of ['live', 'gone', 'failing', 'never read']) {
+        for (const ids of [true, false]) {
+          id++;
+          const url = `https://s${s}.example.ca/products/p${id}`;
+          const selector = `{"by":"default","key":"id:${id}","selector":{"variantId":"${id}"},"label":"Red","named":true}`;
+          const seen = `{"observedAt":"${T}","chosen":"id:${id}","seen":[{"key":"id:${id}","label":"Red","selector":{"variantId":"${id}"}}]}`;
+          db.exec(`INSERT INTO listing (id, store_id, channel, url_canonical, external_id, sku,
+              seller_kind, condition, currency, title, variant_json, variant_pin_json,
+              variants_seen_json, trackable, first_seen_at, last_seen_at, gone_at, consecutive_errors)
+            VALUES (${id}, ${store}, 'retail', '${url}', ${ids ? `'${id}'` : 'NULL'},
+              ${ids ? `'S-${id}'` : 'NULL'}, 'first_party', 'new', 'CAD',
+              '${state === 'never read' ? url : `P${id}`}', '{}', ${ids ? `'${selector}'` : 'NULL'},
+              ${ids ? `'${seen}'` : 'NULL'}, 1, '${T}', '${T}',
+              ${state === 'gone' ? `'${T}'` : 'NULL'}, ${state === 'failing' ? 4 : 0})`);
+          if (state !== 'never read')
+            db.exec(`INSERT INTO price_observation (listing_id, observed_at, currency, sticker,
+                effective, shipping_status, missing_components_json, availability, read_path, rung,
+                raw_candidates_json)
+              VALUES (${id}, '${T}', 'CAD', 1000, 1000, 'unknown', '["shipping","tax"]', 'in',
+                'platform_json', 'api', '[{"method":"platform_json","confidence":0.9,"value":"10.00"}]')`);
+        }
+      }
+    }
+    return db;
+  };
+  const objects = (db: Database) =>
+    db.orm.all<{ type: string; name: string; sql: string | null }>(
+      sql`select type, name, sql from sqlite_master order by type, name`,
+    );
+
+  it('upgrades a database with listings of every state: every value kept, the column empty', () => {
+    expect(at).toBeGreaterThan(0);
+    const db = levelBefore();
+    const fresh = openDatabase(':memory:');
+    try {
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+      expect(before.get('listing')?.filter((r) => Number(r.id) > 100)).toHaveLength(4 * 4 * 2);
+      const was = objects(db);
+
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [version] });
+
+      for (const t of tables) if (t !== 'listing') expect(rowsOf(t), t).toEqual(before.get(t));
+      const listings = rowsOf('listing');
+      expect(listings.map(({ platform_product_id: _, ...row }) => row)).toEqual(
+        before.get('listing'),
+      );
+      expect(new Set(listings.map((r) => r.platform_product_id))).toEqual(new Set([null]));
+      // Nothing that was there changed but the one table's CREATE, and nothing came.
+      const now = objects(db);
+      expect(now.map((o) => o.name)).toEqual(was.map((o) => o.name));
+      expect(now.filter((o, i) => o.sql !== was[i]?.sql).map((o) => o.name)).toEqual(['listing']);
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A second run is a no-op; a fresh database ends the same; the older build refuses it.
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
+
+      // A platform's id as text, or nothing, whatever the listing's state.
+      db.exec("UPDATE listing SET platform_product_id = 'MTA='");
+      db.exec('UPDATE listing SET platform_product_id = 7012345678901');
+      expect(
+        db.orm.get(sql`SELECT DISTINCT typeof(platform_product_id) AS t FROM listing`),
+      ).toEqual({ t: 'text' });
+      db.exec('UPDATE listing SET platform_product_id = NULL');
+      for (const bad of ["''", `'${'9'.repeat(65)}'`]) {
+        expect(
+          refusal(() => db.exec(`UPDATE listing SET platform_product_id = ${bad}`)),
+          bad,
+        ).toMatch(/CHECK constraint failed/);
+      }
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+});
+
 describe('MIGRATIONS', () => {
   // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
   // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.
