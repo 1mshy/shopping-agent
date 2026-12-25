@@ -23,7 +23,7 @@ import { shownRow } from './search-products.ts';
 export const WATCHES_SHOWN = 5;
 
 const NO_PAGE_WAS_READ =
-  'This call read no page, so it shows nothing as still so: asked that, begin with when it was read, as in "When its page was last read, it was …". A price, stock or condition here is as of the time beside it, the rest as it was stored before. Of the tools only search_products reads a page.';
+  'This call read no page, so it cannot show whether anything is still so: asked that, begin with when it was read, as in "When that was last read, it was …". A price, stock or condition here is as of the time beside it, the rest as it was stored before. Of the tools only search_products reads a page.';
 
 const schema = z.strictObject({
   listing_id: Id.describe('A listing id from a search or watch result.'),
