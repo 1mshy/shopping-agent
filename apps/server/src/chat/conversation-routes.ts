@@ -15,6 +15,7 @@ import {
   type ConversationMessage,
   type ConversationPage,
   type ConversationResponse,
+  type ConversationSearch,
   type CreateConversationResponse,
   EventCursor,
   NoFieldsBody,
@@ -31,6 +32,7 @@ import { type SegmentReads, segmentsOf, shownProposal } from './segments.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { showsNothing } from './visible.ts';
+import { wordingOf, wordsIn } from './wording.ts';
 
 /** Open streams per profile; one more is refused 429. */
 export const CHAT_STREAMS_PER_PROFILE = 16;
@@ -100,26 +102,52 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
     return run === null ? null : { answers: run.answers };
   };
 
+  /**
+   * By the answer that started them, the searches of a conversation, each with whose wording it has:
+   * asked of the messages before that answer, so that a name the person repeats later changes nothing.
+   */
+  function searchesOf(
+    profileId: number,
+    messages: readonly StoredMessage[],
+    searchIds: readonly number[],
+  ): ReadonlyMap<number, readonly ConversationSearch[]> {
+    const started = new Map<number, readonly ConversationSearch[]>();
+    if (searchIds.length === 0) return started;
+    const rows = reads.stored.searches(profileId, searchIds);
+    const typed: (readonly string[])[] = [];
+    for (const m of messages) {
+      if (m.author === 'user') {
+        typed.push(wordsIn(m.text));
+        continue;
+      }
+      const its = m.refs.searchRunIds.flatMap((searchId): ConversationSearch[] => {
+        const row = rows.get(searchId);
+        if (row === undefined) return [];
+        return [{ id: searchId, ...row, wording: wordingOf(row.query ?? '', typed) }];
+      });
+      started.set(m.id, its);
+    }
+    return started;
+  }
+
   function read(profileId: number, id: number): ConversationResponse | null {
     const messages = chat.messages(profileId, id);
     const proposals = chat.proposalsOf(profileId, id);
     if (messages === null || proposals === null) return null;
     const run = running(profileId, id);
     const replies = messages.filter((m) => m.author === 'assistant');
-    const filled = segmentsOf(
-      reads,
-      profileId,
-      proposals,
-      replies,
-      replies.flatMap((m) => m.refs.searchRunIds),
-    );
+    const searchIds = replies.flatMap((m) => m.refs.searchRunIds);
+    const filled = segmentsOf(reads, profileId, proposals, replies, searchIds);
     const segments = new Map(replies.map((m, i) => [m.id, filled[i] ?? []]));
+    const started = searchesOf(profileId, messages, searchIds);
     const shown = (m: StoredMessage, i: number): ConversationMessage => {
       const { seq, createdAt } = m;
       const said = { id: m.id, seq, createdAt };
       if (m.author === 'assistant') {
         const { ending, refs } = m;
-        return { ...said, author: 'assistant', segments: segments.get(m.id) ?? [], ending, refs };
+        const searches = started.get(m.id) ?? [];
+        const its = { segments: segments.get(m.id) ?? [], ending, refs, searches };
+        return { ...said, author: 'assistant', ...its };
       }
       const answered = messages[i + 1]?.author === 'assistant';
       const reply = answered ? 'stored' : run?.answers === m.id ? 'running' : 'none';

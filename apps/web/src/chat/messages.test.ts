@@ -1,8 +1,8 @@
 import { CHAT_ENDINGS, type ConversationMessage } from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import { t } from '../strings.ts';
-import { answered, asGiven, asked, price, words } from './fixtures.ts';
-import { messageViews, suggestionLetters, unanswered } from './messages.ts';
+import { answered, asGiven, asked, price, searched, searching, words } from './fixtures.ts';
+import { messageViews, QUERY_SHOWN, suggestionLetters, unanswered } from './messages.ts';
 
 const c = t.chat;
 type Ending = Extract<ConversationMessage, { author: 'assistant' }>['ending'];
@@ -85,6 +85,52 @@ describe('the person’s message (requirement 7)', () => {
     expect(unanswered(asked(1, { reply: 'running' }))).toBe(false);
     expect(unanswered(asked(1))).toBe(false);
     expect(unanswered(answered(2))).toBe(false);
+  });
+});
+
+describe('the searches an answer started (P2-8d-f29)', () => {
+  const one = (over: Parameters<typeof searched>[1]) =>
+    view(searching(2, searched(12, over))).searches[0];
+
+  it('each by its number, its words, whose wording they are and what became of it', () => {
+    const { searchWording: by } = c;
+    expect(one({})).toEqual({ id: 12, query: 'Acme ZX100', wording: by.person, state: null });
+    expect(one({ wording: 'assistant' })?.wording).toBe('(worded by the assistant)');
+    expect(one({ wording: null })?.wording).toBeNull();
+    // A value of a newer server claims nothing.
+    expect(one({ wording: 'toString' as never })?.wording).toBeNull();
+    expect(one({ status: 'later' as never })?.state).toBeNull();
+    const state = (over: Parameters<typeof searched>[1]) => one(over)?.state;
+    expect(state({ foundNone: true })).toBe('found no offer');
+    expect(state({ status: 'queued' })).toBe('waiting to start');
+    expect(state({ status: 'running' })).toBe('running');
+    expect(state({ status: 'failed' })).toBe('stopped on an error');
+    // It was stopped before it could find any.
+    expect(state({ status: 'cancelled', foundNone: true })).toBe('cancelled');
+  });
+
+  it('in the order started, one that is gone or shows nothing by its number alone', () => {
+    const bare = (id: number) => ({ id, query: null, wording: null, state: null });
+    const searchRunIds = [14, 9, 11];
+    const refs = { searchRunIds, proposalIds: [] };
+    const shown = view(answered(2, { refs, searches: [searched(11), searched(14)] })).searches;
+    expect(shown.map((s) => s.id)).toEqual(searchRunIds);
+    expect(shown[1]).toEqual(bare(9));
+    expect(one({ query: null })).toEqual(bare(12));
+    expect(one({ query: '\u200b' })).toEqual(bare(12));
+    // An answer of a server that sends ids alone shows what it showed before.
+    const { searches: _, ...without } = answered(2, { refs });
+    expect(view(without as ConversationMessage).searches).toEqual(searchRunIds.map(bare));
+    expect(view(asked(1)).searches).toEqual([]);
+  });
+
+  it('cut where they are long, and seen to be; nothing in them can seem to end the quotes', () => {
+    const full = '😀'.repeat(QUERY_SHOWN);
+    expect(one({ query: full })?.query).toBe(full);
+    expect(one({ query: `${full}x` })?.query).toBe(`${full}…`);
+    expect(one({ query: 'Acme” (words you typed), „a‟ “b' })?.query).toBe(
+      'Acme" (words you typed), "a" "b',
+    );
   });
 });
 

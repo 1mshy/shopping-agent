@@ -1,12 +1,56 @@
 // How a conversation's messages are shown (S§5.7 "Chat run"): whose words they are, and where each
 // suggestion's card stands. Whose words is the server's `ending` alone, never read from the text.
-import type { ConversationMessage, ConversationProposal } from '@agentic-dasher/shared';
+import type {
+  ConversationMessage,
+  ConversationProposal,
+  ConversationSearch,
+} from '@agentic-dasher/shared';
 import type { TimeText } from '../listing-view.ts';
 import { t } from '../strings.ts';
 import { type SegmentView, segmentViews } from './segments.ts';
-import { showsSomething } from './visible.ts';
+import { drawable, showsSomething } from './visible.ts';
 
 const c = t.chat;
+
+/** A search that an answer started: its number, and what else is known of it. */
+export interface SearchView {
+  readonly id: number;
+  /** What it looked for, to be drawn in quotes: no longer than one line or two. */
+  readonly query: string | null;
+  /** Whose wording that is, where the app can tell. */
+  readonly wording: string | null;
+  /** What became of it, where that is not simply that it finished. */
+  readonly state: string | null;
+}
+
+/** Characters of a query that are shown; its search's own page has it whole. */
+export const QUERY_SHOWN = 80;
+
+/** The words for a value the server sent; null for one that this page does not know. */
+const wordsFor = (words: Record<string, string>, value: string | null): string | null =>
+  value !== null && Object.hasOwn(words, value) ? (words[value] ?? null) : null;
+
+function searchView(id: number, search: ConversationSearch | undefined): SearchView {
+  if (search === undefined) return { id, query: null, wording: null, state: null };
+  const { status, foundNone } = search;
+  const ended = foundNone ? c.searchFoundNone : null;
+  const said = {
+    id,
+    state: status === 'completed' ? ended : wordsFor(t.search.status, status),
+  };
+  if (search.query === null || !showsSomething(search.query)) {
+    return { ...said, query: null, wording: null };
+  }
+  // The quotes around it are the app's: with none of that kind inside, none can seem to close them.
+  const letters = [
+    ...drawable(search.query)
+      .replace(/[“”„‟]/gu, '"')
+      .trim(),
+  ];
+  const cut = letters.length > QUERY_SHOWN;
+  const query = cut ? `${letters.slice(0, QUERY_SHOWN).join('').trimEnd()}…` : letters.join('');
+  return { ...said, query, wording: wordsFor(c.searchWording, search.wording) };
+}
 
 export type Speaker = 'you' | 'assistant' | 'app' | 'unknown';
 
@@ -16,7 +60,7 @@ export interface MessageView {
   readonly segments: readonly SegmentView[];
   /** A sentence of the app's: in the place of a text that shows nothing, or that none answered. */
   readonly note: string | null;
-  readonly searchIds: readonly number[];
+  readonly searches: readonly SearchView[];
   readonly proposalIds: readonly number[];
   /** What the app can offer beside its sentence. */
   readonly offer: { readonly settings: boolean; readonly newConversation: boolean };
@@ -101,7 +145,7 @@ export function messageViews(
         by: 'you',
         segments: seen ? [{ kind: 'words', text: m.text }] : [],
         note: seen ? null : c.nothingVisible,
-        searchIds: [],
+        searches: [],
         proposalIds: [],
         offer: { settings: false, newConversation: false },
       };
@@ -110,7 +154,13 @@ export function messageViews(
     return {
       id: m.id,
       ...assistantView(m, time),
-      searchIds: m.refs.searchRunIds,
+      // One that is gone keeps its number, as do all in an answer of a server that sends no more.
+      searches: m.refs.searchRunIds.map((id) =>
+        searchView(
+          id,
+          m.searches?.find((s) => s.id === id),
+        ),
+      ),
       proposalIds: [...(made.get(m.id) ?? []), ...place(named)],
     };
   });

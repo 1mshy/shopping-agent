@@ -110,7 +110,11 @@ describe('the name of what was asked for', () => {
     // The rule on record is the one that refused the second writing.
     expect(detail()).toEqual({ reply_left_out: 'number_word' });
     expect(writings()).toEqual(['', 'The ZX100.', 'It costs nine.']);
-    expect(JSON.stringify(lastReply(view))).not.toMatch(/ZX100|nine/);
+    // The name stands only in what the search's own row looked for.
+    const { searches, ...said } = lastReply(view);
+    expect(JSON.stringify(said)).not.toMatch(/ZX100|nine/);
+    expect(searches).toMatchObject([{ query: 'Acme ZX100', wording: 'person' }]);
+    expect(JSON.stringify(searches)).not.toMatch(/nine/);
   });
 
   it('is not offered, and never shown, when the search has a digit nobody typed', async () => {

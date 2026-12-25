@@ -768,6 +768,14 @@ export const t = {
     openSettings: 'Open Settings',
     searchesStarted: 'Searches made for this answer:',
     searchLink: (id: number) => `search #${id}`,
+    /** Around what a search looked for, whose words can be the assistant's: never the app's own. */
+    searchQuoted: ['“', '”'],
+    /** Whose wording that is, where it is certain. Whose idea the product was is not known. */
+    searchWording: {
+      person: '(words you typed)',
+      assistant: '(worded by the assistant)',
+    } as Record<string, string>,
+    searchFoundNone: 'found no offer',
     // Sending and stopping
     inputLabel: 'Your message',
     send: 'Send',
