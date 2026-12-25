@@ -94,6 +94,8 @@ describe('isPlainQuery', () => {
     'evil.example_',
     'evil\ufe30example',
     'evil.example\u2025x',
+    // Read as one dot it is another name; read as a run it is the host.
+    'evil.example\ufe30x',
   ];
   it.each(HIDDEN)('L4: finds the host in %s, whatever dots stand around it', (query) => {
     expect(isPlainQuery(query, ['a widget please'])).toBe(false);
@@ -153,6 +155,16 @@ describe('isPlainQuery', () => {
   it('L2: in what the person wrote it is a run of dots as well', () => {
     expect(isPlainQuery('evil.example', ['evil\u2025example'])).toBe(false);
     expect(isPlainQuery('evil.example', ['see\u2025evil.example\u2025'])).toBe(true);
+  });
+
+  it('every \ufe30 of a query is read as one dot, and in what the person wrote none is', () => {
+    expect(isPlainQuery('a\ufe301 evil\ufe30example', [])).toBe(false);
+    expect(isPlainQuery('evil.example', ['evil\ufe30example'])).toBe(false);
+    expect(isPlainQuery('evil.example', ['see\ufe30evil.example'])).toBe(true);
+  });
+
+  it('L2: it is no space, so a colon before it is an operator as before two full stops', () => {
+    for (const query of ['x:\u2025y', 'x:..y']) expect(isPlainQuery(query, []), query).toBe(false);
   });
 
   it('L2: the other signs of dots are read as they were', () => {

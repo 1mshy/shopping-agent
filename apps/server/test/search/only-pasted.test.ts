@@ -149,6 +149,7 @@ async function paste(url: string, replies: Record<string, PageReply>, options: O
   const board = buildBoard({ live, run: null, nowMs: w.clock.ms, time: (iso) => iso });
   return {
     read: read === undefined ? null : [read.state, read.failure ?? null],
+    price: read?.price ?? null,
     plan,
     notes: board.notes,
     readsTitle: board.readsTitle,
@@ -241,6 +242,17 @@ describe('the page was not read', () => {
     );
   });
 
+  // P2-F7-f3: its last label a number, the host without its dots is no address at all, so it is kept.
+  it.each(['..', '...', '....', '..:8443'])(
+    'a host that is no address once its dots are off: shop.1%s',
+    async (dots) => {
+      const got = await paste(`https://shop.1${dots}/p/1`, {});
+      expectOnlyPasted(got, null, 'page_not_read');
+      expect(got.asked).toEqual([]);
+      expect(w.run(1)?.status).toBe('completed');
+    },
+  );
+
   it('a reader that stopped on an error', async () => {
     const throws: ReadListingFn = async () => {
       throw new Error('scripted');
@@ -326,14 +338,31 @@ describe('the shop’s product data was read, and a later request failed', () =>
       { id: 1, title: 'Default Title', option1: 'Default Title', price: 1000, available: true },
     ],
   });
+  const answered = (variant: object, currency: string | null) =>
+    json(
+      {
+        title: TITLE,
+        options: ['Title'],
+        variants: [
+          { id: 1, title: 'Default Title', option1: 'Default Title', available: true, ...variant },
+        ],
+      },
+      currency === null ? [] : [['set-cookie', `cart_currency=${currency}; path=/`]],
+    );
+  const nothing = { ...status(200), body: [''] };
+  const viewed = (value: unknown) => ({ [`${PRODUCT}.json?currency=CAD`]: json(value) });
   it.each([
+    ['an empty answer', PRODUCT, nothing, {}],
+    ['a price of zero', PRODUCT, js('CAD', 0), {}],
+    ['a price of zero, sold out', PRODUCT, answered({ price: 0, available: false }, 'CAD'), {}],
+    ['a price that is no number', PRODUCT, answered({ price: 'ask us' }, 'CAD'), {}],
     ['the product without a price', PRODUCT, js('CAD', null), {}],
     ['only another variant', `${PRODUCT}?variant=1`, other, {}],
     [
       'a price in no stated currency, and the request that would tell it nothing',
       PRODUCT,
       noCurrencyStated,
-      { [`${PRODUCT}.json?currency=CAD`]: { ...status(200), body: [''] } },
+      { [`${PRODUCT}.json?currency=CAD`]: nothing },
     ],
   ])('its request for the currency gives %s', async (_, link, answer, more) => {
     const got = await paste(link, {
@@ -342,6 +371,30 @@ describe('the shop’s product data was read, and a later request failed', () =>
       ...more,
     });
     expectOnlyPasted(got, ['failed', 'currency_not_given'], 'page_gave_no_price');
+  });
+
+  // And those that end otherwise: the shop's own currency stands when no answer tells the other's.
+  it.each([
+    ['404', { [`${PRODUCT}.json?currency=CAD`]: status(404) }],
+    ['410', { [`${PRODUCT}.json?currency=CAD`]: status(410) }],
+    ['{}', viewed({})],
+    ['a price with no currency', viewed({ product: { variants: [{ id: 1, price: '10.00' }] } })],
+  ])('a price in no stated currency, and the request that would tell it: %s', async (_, view) => {
+    const got = await paste(PRODUCT, {
+      [`${PRODUCT}.js`]: inUsd,
+      [`${PRODUCT}.js?currency=CAD`]: noCurrencyStated,
+      ...view,
+    });
+    expect(got.read).toEqual(['priced', null]);
+    expect(got.price).toEqual({ amountMinor: 1_000, currency: 'USD' });
+  });
+
+  it('sold out with no price, in the currency asked for', async () => {
+    const got = await paste(PRODUCT, {
+      [`${PRODUCT}.js`]: inUsd,
+      [`${PRODUCT}.js?currency=CAD`]: answered({ price: null, available: false }, 'CAD'),
+    });
+    expect(got.read).toEqual(['no_price', null]);
   });
 
   // P2-F7-f3 L5: Magento's own error for its product query counts as an answer about the product.
@@ -555,6 +608,19 @@ describe('the page was read and gave a listing', () => {
       expect.objectContaining({ host: 'shop.example', completed: true, verified: 1 }),
     );
   });
+
+  // Dots that are not at the end of the host are the shop's own.
+  it.each(['/p..', '/p../x', '/p/1?u=http%3A%2F%2Fx..%2F'])(
+    'dots after the host: %s',
+    async (path) => {
+      const read = `${SHOP}${path}`;
+      const got = await paste(read, {
+        [read]: page(ld({ name: TITLE, offers: offer('10.00') })),
+      });
+      expect(got.asked).toEqual([path]);
+      expect(got.read).toEqual(['priced', null]);
+    },
+  );
 
   /** The page's read as given, by the scripted reader. */
   const scripted = (step: ReadStep, before: () => void = () => {}) =>

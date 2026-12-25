@@ -416,12 +416,14 @@ function regional(url: string, market: Market): string {
 /**
  * A link to read, or null. A host's trailing dot is dropped (`shop.example.` is the same name), and so
  * are several, which no name has (P2-F7-f3): no block or coverage entry can hold them, so such a read
- * left no record (P2-F7-f2).
+ * left no record (P2-F7-f2). A host whose last part is a number is kept as it came when it is no address
+ * without its dots (`shop.1..`): what follows would stop on it.
  */
 function link(raw: string): string | null {
   const n = normaliseWatchInput(raw);
   if (!n.ok || n.kind !== 'product') return null;
-  return n.value.replace(/^(https?:\/\/[^/:]*[^/:.])\.+(?=[/:])/, '$1');
+  const bare = n.value.replace(/^(https?:\/\/[^/:]*[^/:.])\.+(?=[/:])/, '$1');
+  return URL.canParse(bare) ? bare : n.value;
 }
 
 /** A small FIFO limiter: at most `limit` tasks at once; none starts once the run is cut. */
