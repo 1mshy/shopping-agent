@@ -13,6 +13,7 @@ import {
   type Made,
 } from '../../src/chat/carried-fit.ts';
 import { withFacts, withMore } from '../../src/chat/carried-more.ts';
+import { noteBytes } from '../../src/chat/untold.ts';
 import { urlOf } from './harness.ts';
 import { asks, type Call, PRICES, says, Talk } from './run-harness.ts';
 
@@ -99,7 +100,35 @@ function given(
     ...{ base, cut, more },
     was: new Map(parsedOf(flat(base))),
     now: new Map(parsedOf(flat(more.calls))),
-    added: bytes(flat(more.calls)) - bytes(flat(base)),
+    // Of what `withMore` gives. The facts after it take what is left of the 20 KiB, as the list does.
+    added: bytes(flat(calls)) - bytes(flat(base)),
+    total: bytes(flat(more.calls)),
+  };
+}
+
+/** A record without the facts that go in last (`withFacts`), which may only be added to what `was` there. */
+function withoutFacts(now: Record, was: Record): Record {
+  const {
+    availability_then: stock,
+    availability_read_at: at,
+    headline,
+    last_search,
+    ...rest
+  } = now;
+  const added = Object.keys(headline ?? {}).filter((k) => !(k in (was.headline ?? {})));
+  for (const k of added)
+    expect(['condition', 'cond_then', 'availability_then', 'match']).toContain(k);
+  expect(stock === undefined).toBe(at === undefined);
+  // The stock of a look stood under its newest search, and is said once.
+  const read = stock === undefined ? last_search : { ...last_search, availability_then: stock };
+  return {
+    ...rest,
+    ...(last_search !== undefined && { last_search: read }),
+    ...(headline !== undefined && {
+      headline:
+        headline &&
+        Object.fromEntries(Object.entries(headline).filter(([k]) => !added.includes(k))),
+    }),
   };
 }
 
@@ -137,7 +166,8 @@ describe('withMore, over calls of any size', () => {
       // Every record and stub stands as it was, but for what is added to it and, of a look, where the
       // verdict of the newest search stands.
       for (const [callId, before] of was) {
-        const { other_offers, searches, searches_left_out: _, ...after } = now.get(callId) ?? {};
+        const plain = withoutFacts(now.get(callId) ?? {}, before);
+        const { other_offers, searches, searches_left_out: _, ...after } = plain;
         const { older_calls: __, last_search: then, ...rest } = before;
         const { older_calls: ___, last_search: read, ...same } = after;
         expect(same).toEqual(rest);
@@ -494,7 +524,8 @@ describe('the condition, the stock and the match of a first offer, in the stub o
           Array.from({ length: each }, (_, c) => {
             const from = 100 * a + 10 * c;
             const rows = [1, 2, 3, 4].map((n) => row(from + n));
-            return made(`${a}_${c}`, found(10 * a + c + 1, rows), [from + 4], query);
+            const one = made(`${a}_${c}`, found(10 * a + c + 1, rows), [from + 4], query);
+            return { ...one, short: asOfNow(one.short, new Map(), new Set()) };
           }),
         );
         const bare = history.map((calls) =>
@@ -506,7 +537,7 @@ describe('the condition, the stock and the match of a first offer, in the stub o
           headline: headline && { listing_id: headline.listing_id, store: headline.store },
         });
         expect([...now.now.values()].map(strip)).toEqual([...without.now.values()].map(strip));
-        expect(now.added).toBeLessThanOrEqual(CARRIED_MORE_BYTES);
+        expect(now.total).toBeLessThanOrEqual(CARRIED_MAX_BYTES + CARRIED_MORE_BYTES);
         const stubs = [...now.now.values()].filter((r) => 'cut_to_fit' in r).map((r) => r.headline);
         const facts = stubs.map((h) => 'availability_then' in h);
         // The newest have them first, and a match only beside them.
@@ -522,6 +553,35 @@ describe('the condition, the stock and the match of a first offer, in the stub o
       }
     }
     expect(Math.min(...Object.values(seen)), JSON.stringify(seen)).toBeGreaterThan(0);
+  });
+});
+
+describe('the facts that go in last', () => {
+  it('take nothing from the list of ids, whose words on searches come before them', () => {
+    const history = Array.from({ length: 9 }, (_, a) => [
+      made(`${a}_0`, found(a + 1, [row(10 * a + 1), row(10 * a + 2)]), [], 200),
+      made(`${a}_1`, looked(10 * a + 1, [judged(a + 1)])),
+    ]);
+    const { sent, cut } = fitCarried(history);
+    const base: Carried = new Map(sent.flatMap((m, i) => (m.length ? [[i, m] as const] : [])));
+    const all = history.map((calls, id) => ({ id, made: calls }));
+    const { calls } = withMore(all, base, cut, () => null);
+    const left = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES - bytes([...calls.values()].flat());
+    const size = (c: Carried, list: string | null) =>
+      bytes([...c.values()].flat()) + noteBytes(list);
+    const seen = new Set<number>();
+    const listOf = (of: number) =>
+      `Note ${JSON.stringify([{ listing_id: 1, store: 'x'.repeat(of) }])}`;
+    for (let of = 0; noteBytes(listOf(of)) <= left; of += 10) {
+      const list = listOf(of);
+      const now = withFacts(history.flat(), calls, list);
+      expect(size(now, list)).toBeLessThanOrEqual(CARRIED_MAX_BYTES + CARRIED_MORE_BYTES);
+      seen.add(bytes([...now.values()].flat()));
+      // Without room it is what it was, and with it what it was can be had back.
+      expect(now === calls || now.withoutFacts === calls).toBe(true);
+    }
+    expect(seen.size).toBeGreaterThan(2);
+    expect(seen).toContain(bytes([...calls.values()].flat()));
   });
 });
 
@@ -599,6 +659,24 @@ describe('what would take a word of the list of untold ids away is not given', (
     // The page says used now, and the search had read new.
     expect(stub({ store: row(4).store, condition: 'used' })).toEqual([2]);
     expect(stub({ store: row(4).store, condition: 'used' }, { condition: 'used' })).toEqual([4, 2]);
+  });
+
+  it('a condition as of then says what the list says of a condition stated last', () => {
+    const dated = (its: object, last?: string) => {
+      const one = made('0_0', found(1, [row(1), row(2), row(3), row(4, its)]), [4]);
+      const known = new Map(last === undefined ? [] : [[4, last]]);
+      const later = [5, 6, 7, 8, 9, 10, 11, 12].map((n) => row(n));
+      const after = Array.from({ length: 12 }, (_, i) => made(`1_${i}`, found(20 + i, later)));
+      const short = asOfNow(one.short, known, new Set());
+      const { now } = given(
+        [[{ ...one, short }], after],
+        listOf({ store: row(4).store, condition: 'used' }),
+      );
+      return (now.get('kept_0_0')?.other_offers ?? []).map((o: Record) => o.listing_id);
+    };
+    expect(dated({ condition: 'used' })).toEqual([4, 2]);
+    // What was another condition then says nothing of the one stated last.
+    expect(dated({ condition: 'refurbished' }, 'used')).toEqual([2]);
   });
 
   it('and of a match only one that says it of the same search', () => {
@@ -724,7 +802,7 @@ describe('in a conversation', () => {
 
   /** What the next turn of the same talk is given at rising prices, each change of it once. */
   async function atPrices(prices: readonly number[], talk: () => Promise<void>) {
-    const seen: { records: Record[]; unpaid: number }[] = [];
+    const seen: { records: Record[]; unpaid: number; nanos: number }[] = [];
     for (const nanos of prices) {
       t.dispose();
       t = new Talk();
@@ -735,7 +813,8 @@ describe('in a conversation', () => {
       t.prices = { ...PRICES, standard };
       const records = await next();
       if (JSON.stringify(seen.at(-1)?.records) !== JSON.stringify(records)) {
-        seen.push({ records, unpaid: (t.logs[0]?.unpaid as string[] | undefined)?.length ?? 0 });
+        const unpaid = (t.logs[0]?.unpaid as string[] | undefined)?.length ?? 0;
+        seen.push({ records, unpaid, nanos });
       }
     }
     return seen;
@@ -750,7 +829,20 @@ describe('in a conversation', () => {
       }
     };
     const prices = Array.from({ length: 24 }, (_, i) => 100_000_000 + 50_000_000 * i);
-    const [whole, plain, ...less] = await atPrices(prices, talk);
+    const [full, plain, ...less] = await atPrices(prices, talk);
+    // Between those two, in smaller steps: what goes first takes little room, and so little money.
+    const from = (plain?.nanos ?? 0) - 50_000_000;
+    const steps = Array.from({ length: 20 }, (_, i) => from + 2_500_000 * i);
+    const [, whole] = await atPrices(steps, talk);
+    // The facts that were given last go first, alone.
+    expect(JSON.stringify(full?.records)).toMatch(/"headline":\{[^}]*"cond_then"/);
+    expect(JSON.stringify(full?.records)).toContain('"availability_read_at"');
+    expect(JSON.stringify(whole?.records)).not.toContain('"availability_read_at"');
+    expect(JSON.stringify(whole?.records)).not.toMatch(/"headline":\{[^}]*"cond_then"/);
+    expect(full?.records.map((r, i) => withoutFacts(r, whole?.records[i] ?? {}))).toEqual(
+      whole?.records,
+    );
+    expect(full?.unpaid).toBe(0);
     const isMore = (r: Record) => 'other_offers' in r || (r.listing_id && 'searches' in r);
     expect(whole?.records.some(isMore)).toBe(true);
     expect(whole?.unpaid).toBe(0);

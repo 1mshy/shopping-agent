@@ -24,6 +24,7 @@ import {
   CARRIED_RESULT_MAX_BYTES,
   type Carried,
   type CarriedCut,
+  CONDITION,
   type Made,
   sayOlder,
   unsayOlder,
@@ -79,7 +80,10 @@ function sayingsIn(calls: Carried): Fields[] {
 function allSaid(list: readonly Fields[], now: readonly Fields[], calls: Carried): boolean {
   const gone = (field: string, value: unknown, by: unknown, said: readonly Fields[]) =>
     !said.some(
-      (s) => s[field] === value && (s.by === by || !['match', 'set_apart_because'].includes(field)),
+      (s) =>
+        // The list names a condition as stated last, which is what one named as of then is.
+        (s[field] === value || (field === 'condition' && s[CONDITION.asOfThen] === value)) &&
+        (s.by === by || !['match', 'set_apart_because'].includes(field)),
     );
   let sayings: readonly Fields[] | null = null;
   return list.every(({ listing_id: listing, search_id: search, by_search, headline, ...its }) => {

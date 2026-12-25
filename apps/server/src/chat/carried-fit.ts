@@ -66,10 +66,17 @@ interface Sent {
   readonly holds: number | null;
 }
 
+/**
+ * A condition as of then, and one that a read has stated otherwise since. No longer than `condition`, so
+ * that nothing is cut for the name: five bytes more on each cost rows and records that were sent before
+ * (PR 154's review).
+ */
+export const CONDITION = { asOfThen: 'cond_then', was: 'cond_was' } as const;
+
 // It says what the record is and judges no answer: code checked the figures of one, not its words.
 const NOTE = {
   what_this_is:
-    'what a tool gave you before the reply below. Prices are left out here: name one by its id. A _then field may have changed: call list_watches; only a search reads a page.',
+    'what a tool gave you before the reply below. Prices are left out: name one by id. A headline or _then field may have changed, _was has: call list_watches; only a search reads a page.',
 };
 /** Said in a record whose list is not all that was found or watched, and in one with none of it. */
 const CUT = 'there are more: do not call these all';

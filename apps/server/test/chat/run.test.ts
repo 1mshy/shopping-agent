@@ -194,7 +194,7 @@ describe('the transcript (D3)', () => {
       [
         'tool_result',
         expect.stringMatching(
-          /^\{"what_this_is":"[^"]*","listing_id":1,(?!.*(?:amount_minor|read_at))/,
+          /^\{"what_this_is":"[^"]*","listing_id":1,(?!.*(?:amount_minor|price_read_at))/,
         ),
       ],
       ['assistant', `That is {listing:${listing}}.`],

@@ -1,11 +1,12 @@
 // `get_listing`: what is stored of one listing of this profile. It reads no page: the prices are
 // those of the newest search that found it and of the watches that follow it, each with its time.
 //
-// Its result says so and gives no time of the call: with the hour of the call beside what was read a
-// model said "the shop's page was read just now" (live, P2-8d-f1). A price and stock have each the time
-// of its own read, since a watch's can come of two. A page is gone only once the sweep has confirmed it,
-// by three reads over a day (sweep/gone.ts): `false` says that and no more, also when the last read
-// found it gone.
+// Its result says so, and how to answer whether something is still so: a model that was asked that began
+// with "yes" and said only later when the page was read (live, P2-8d-f16). It gives no time of the call:
+// with the hour of the call beside what was read a model said "the shop's page was read just now" (live,
+// P2-8d-f1). A price and stock have each the time of its own read, since a watch's can come of two. A
+// page is gone only once the sweep has confirmed it, by three reads over a day (sweep/gone.ts): `false`
+// says that and no more, also when the last read found it gone.
 //
 // The condition is the one a read stated last, whoever's read that was; the time of that read is given
 // only where it is this profile's, made by a search of its own or for a listing its watch follows, since
@@ -22,7 +23,7 @@ import { shownRow } from './search-products.ts';
 export const WATCHES_SHOWN = 5;
 
 const NO_PAGE_WAS_READ =
-  'This call read no page. A price, stock or condition here is as of the time beside it, the rest as it was stored before. Of the tools only search_products reads a page.';
+  'This call read no page, so it shows nothing as still so: asked that, begin with when it was read, as in "When its page was last read, it was …". A price, stock or condition here is as of the time beside it, the rest as it was stored before. Of the tools only search_products reads a page.';
 
 const schema = z.strictObject({
   listing_id: Id.describe('A listing id from a search or watch result.'),
