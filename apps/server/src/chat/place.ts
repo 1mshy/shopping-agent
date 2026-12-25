@@ -32,9 +32,10 @@ const ORDINALS = [
 
 /**
  * What a plain sentence is written with: letters, figures, blanks on one line, placeholders and these
- * marks; an apostrophe after one of the first three; a full stop inside a word ("7.5", "shop.example").
+ * marks; an apostrophe after one of the first three; a full stop inside a word, before a small letter
+ * ("shop.example") or between figures ("7.5"), and so none in "It is new.2 shops have it".
  */
-const WRITTEN = String.raw`(?:[\p{L}\p{N}\p{Zs}\p{Sc}\p{Sm}\p{Pd}{},;:/%&@*_"“”()[\]]|(?<=[\p{L}\p{N}}])['’]|(?<=[\p{L}\p{N}])\.(?=[\p{Ll}\p{N}]))*`;
+const WRITTEN = String.raw`(?:[\p{L}\p{N}\p{Zs}\p{Sc}\p{Sm}\p{Pd}{},;:/%&@*_"“”()[\]]|(?<=[\p{L}\p{N}}])['’]|(?<=[\p{L}\p{N}])\.(?=\p{Ll})|(?<=\p{N})\.(?=\p{N}))*`;
 /**
  * Its end: one stop, after a letter, a figure or its sign, a placeholder, or what closes a bracket or a
  * quotation. The end of a line alone is none.

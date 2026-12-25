@@ -258,6 +258,23 @@ describe('the place of the faults', () => {
     (line) => expect(place(`${line}\nIt is the ZX100. Fine.`)).toBeNull(),
   );
 
+  // Second look at PR 181: a figure right after a stop that ends a sentence; and the last sentence, the
+  // last line and the middle of a sentence, which the forms above do not try.
+  it.each([
+    'It is new.2 shops have it. Take it.',
+    'It is good.7 of them fit. It is the ZX100. Fine.',
+    'It is new.1 Two shops have it. Take it.',
+    'Two of them are ca. long.',
+    'Fine. The ZX100 is by\nNorth Audio.',
+    'Acme \u03B5\u03AF\u03BD\u03B1\u03B9 \u03BA\u03B1\u03BB\u03CC; \u039D\u03B1\u03B9. Acme \u03BA\u03AC\u03BD\u03B5\u03B9 100. Ok.',
+  ])('is not told in %j', (text) => {
+    expect(replyFaults(text, KNOWN).faults).not.toEqual([]);
+    expect(place(text)).toBeNull();
+  });
+  it.each(['7.5', 'v2.0', 'shop.example and 7'])('is told with a stop inside: %s', (word) => {
+    expect(place(`Fine. It is ${word} now. Ok.`)).toBe(SECOND);
+  });
+
   // The stated gaps: what code counts here, not what a person does.
   it.each([
     ...[
