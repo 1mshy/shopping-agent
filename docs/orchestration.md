@@ -2654,6 +2654,7 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
   | M4 which searches are whose, 20 made turns, not told apart | 20 | 13 | 21 | met |
 
   The words "your search" are then also put on the chat's own (all 10 where both kinds stand). USD 0.81 for the unit. A note for the case with the person's search alone (88 to 0) would be chosen after seeing the rows, so it is not built. **What it leaves:** on main 39 % of such replies are wrong about who searched, and asked directly the chat fails 20 of 20, because nothing it is sent says who made a search. **Planned, P2-8d-f27, after P2-8d-f26:** the maker of each search as a fact in what the model is sent, not as words in the repair note; a design note first, new rows, lines of its own.
+- **P2-S14 started 09:17 (`brief-p2-s14.md`), its lines W1 to W7 fixed first:** the watch page says what was found where the sweep refused an answer (another product or a remade one, or a page that is no product's), that no alert comes from it, and only such advice as was tried and helped. Nothing else may move, by replay on the reviewer's histories. A person's own act, "this is still my product", is a note only for now, since it can let another product's prices back in. P2-S15 waits for a free place.
 
 ### Phase 2 exit gates
 
