@@ -1,6 +1,7 @@
 // The notification retry policy (S§5.11 "transport errors and 408/425/429/5xx retry at 2/5/15 s
 // and honour Retry-After; a delay over 30 s defers to the next outbox pass; auth and payload errors
-// fail at once"). Pure decisions for one delivery (one event through one channel): what to do
+// fail at once"; a message the channel may have taken without an answer is sent again after 1, 5, 15
+// and 60 min, then every 3 h, 12 times in all). Pure decisions for one delivery (one event through one channel): what to do
 // after an attempt, and whether a deferred delivery is due. The corpus area `notify-retry` is its
 // definition of done. Channels are independent by construction: no input names another channel.
 import type { DeliveryOutcome, Timestamp } from '@agentic-dasher/shared';
@@ -8,8 +9,10 @@ import type { DeliveryOutcome, Timestamp } from '@agentic-dasher/shared';
 /** What one send attempt came back with, as the channel adapter classifies it. */
 export type AttemptResult =
   | { readonly kind: 'accepted' }
-  /** No HTTP answer: name resolution, connection or a timeout. */
+  /** Nothing was sent: no name found, no connection, or none within its limit. */
   | { readonly kind: 'transport_error'; readonly cause: 'dns' | 'connect' | 'timeout' }
+  /** Connected, and no answer: silence until the limit, or a reset. The message may have been taken. */
+  | { readonly kind: 'unanswered' }
   /** The provider answered with a non-2xx status; `retryAfter` is the header text as received. */
   | { readonly kind: 'http_status'; readonly status: number; readonly retryAfter: string | null }
   /** An error the adapter could not classify as transport or as a status (no status attached). */
@@ -22,6 +25,8 @@ export type NotifyRetryInput =
       readonly now: Timestamp;
       /** The attempts of this outbox pass, oldest first; the last one just finished. */
       readonly attempts: readonly AttemptResult[];
+      /** Every `unanswered` try of this delivery in all its passes, the last one included. */
+      readonly unanswered?: number;
     }
   | {
       readonly kind: 'due';
@@ -47,7 +52,15 @@ export type NotifyRetryDecision =
       readonly outcome: Extract<DeliveryOutcome, 'retry'>;
       readonly notBefore: Timestamp | null;
     }
+  /** This message alone waits until `notBefore`: its channel may have taken it. */
+  | {
+      readonly action: 'back_off';
+      readonly outcome: Extract<DeliveryOutcome, 'retry'>;
+      readonly notBefore: Timestamp;
+    }
   | { readonly action: 'fail'; readonly outcome: Extract<DeliveryOutcome, 'failed'> }
+  /** No more tries: sent MAX_UNANSWERED times without an answer. It may have arrived. */
+  | { readonly action: 'give_up'; readonly outcome: Extract<DeliveryOutcome, 'failed'> }
   /** For `due`: attempt now. */
   | { readonly action: 'attempt' }
   /** For `due`: the provider's deadline has not come. */
@@ -59,10 +72,21 @@ export const RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000];
 /** A wait longer than this is not slept inside the pass: the delivery waits for a later pass. */
 export const MAX_IN_PASS_WAIT_MS = 30_000;
 
+const MINUTE_MS = 60_000;
+
+/**
+ * The wait after the first, second, … `unanswered` try; the last one repeats. The channel may hold
+ * the message already, so each try can be a copy on the person's phone.
+ */
+export const UNANSWERED_WAITS_MS: readonly number[] = [1, 5, 15, 60, 180].map((m) => m * MINUTE_MS);
+
+/** After this many `unanswered` tries a delivery ends (22 h 21 min of waits). */
+export const MAX_UNANSWERED = 12;
+
 /** Attempts one pass makes for one delivery: the first and one per base delay. */
 export const MAX_ATTEMPTS_PER_PASS = RETRY_DELAYS_MS.length + 1;
 
-/** Transport errors and 408, 425, 429 and every 5xx are temporary (S§5.11). */
+/** Retried within the pass: transport errors and 408, 425, 429 and every 5xx are temporary (S§5.11). */
 export function isRetryable(result: AttemptResult): boolean {
   if (result.kind === 'transport_error') return true;
   if (result.kind !== 'http_status') return false;
@@ -105,8 +129,9 @@ function iso(ms: number): Timestamp {
  * Base delays 2000, 5000, 15000 ms after the first, second and third failed attempt; a retryable
  * failure after the fourth attempt ends the pass (the delivery stays pending). A Retry-After makes
  * the wait max(base, Retry-After); a wait over 30000 ms defers instead, not before the provider's
- * deadline. Any other status, and an unclassified error, fails at once. A due check attempts when
- * `now ≥ nextAttemptAt`.
+ * deadline. An `unanswered` try ends the pass for this message, which waits by
+ * `UNANSWERED_WAITS_MS`, and the `MAX_UNANSWERED`th ends the delivery. Any other status, and an
+ * unclassified error, fails at once. A due check attempts when `now ≥ nextAttemptAt`.
  */
 export function decideDeliveryRetry(input: NotifyRetryInput): NotifyRetryDecision {
   if (input.kind === 'due') {
@@ -117,6 +142,13 @@ export function decideDeliveryRetry(input: NotifyRetryInput): NotifyRetryDecisio
   const last = input.attempts.at(-1);
   if (last === undefined) throw new RangeError('after_attempt needs at least one attempt');
   if (last.kind === 'accepted') return { action: 'accepted', outcome: 'accepted' };
+  if (last.kind === 'unanswered') {
+    const n = input.unanswered ?? 0;
+    if (!Number.isSafeInteger(n) || n < 1) throw new RangeError('unanswered counts the last try');
+    if (n >= MAX_UNANSWERED) return { action: 'give_up', outcome: 'failed' };
+    const waitMs = UNANSWERED_WAITS_MS[Math.min(n, UNANSWERED_WAITS_MS.length) - 1] as number;
+    return { action: 'back_off', outcome: 'retry', notBefore: iso(Date.parse(input.now) + waitMs) };
+  }
   if (!isRetryable(last)) return { action: 'fail', outcome: 'failed' };
 
   const providerMs = last.kind === 'http_status' ? retryAfterMs(last.retryAfter, input.now) : 0;

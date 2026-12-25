@@ -26,12 +26,17 @@ export const NotificationEvent = z.discriminatedUnion('kind', [
 ]);
 export type NotificationEvent = z.infer<typeof NotificationEvent>;
 
-const delivery = { id: Id, profileId: Id, eventId: Id, channelId: Id };
+const delivery = {
+  ...{ id: Id, profileId: Id, eventId: Id, channelId: Id },
+  /** How many of `attempts` connected and got no answer, so may have been taken; null: none. */
+  unanswered: z.int().positive().nullable(),
+};
 
 /**
  * One event through one channel (S§5.11). `accepted` means the channel confirmed acceptance and is
  * the only state that may stamp a cooldown or "notified" (S§2.11); an attempted or sent delivery
- * that was not accepted stays `pending` (to retry) or `failed`.
+ * that was not accepted stays `pending` (to retry) or `failed`. A failed one with the end reason
+ * `unanswered` was sent as often as the policy allows and never answered: it may have arrived.
  */
 export const Delivery = z.discriminatedUnion('state', [
   z
@@ -42,6 +47,7 @@ export const Delivery = z.discriminatedUnion('state', [
       outcome: z.literal('retry').nullable(),
       nextAttemptAt: Timestamp,
       acceptedAt: z.null(),
+      endReason: z.null(),
     })
     .refine((d) => (d.attempts === 0) === (d.outcome === null), {
       path: ['outcome'],
@@ -54,14 +60,21 @@ export const Delivery = z.discriminatedUnion('state', [
     outcome: z.literal('accepted'),
     nextAttemptAt: z.null(),
     acceptedAt: Timestamp,
+    endReason: z.null(),
   }),
-  z.strictObject({
-    state: z.literal('failed'),
-    ...delivery,
-    attempts: z.int().positive(),
-    outcome: z.literal('failed'),
-    nextAttemptAt: z.null(),
-    acceptedAt: z.null(),
-  }),
+  z
+    .strictObject({
+      state: z.literal('failed'),
+      ...delivery,
+      attempts: z.int().positive(),
+      outcome: z.literal('failed'),
+      nextAttemptAt: z.null(),
+      acceptedAt: z.null(),
+      endReason: z.literal('unanswered').nullable(),
+    })
+    .refine((d) => d.endReason === null || d.unanswered !== null, {
+      path: ['endReason'],
+      message: 'a delivery that ended unanswered counts its tries without an answer',
+    }),
 ]);
 export type Delivery = z.infer<typeof Delivery>;

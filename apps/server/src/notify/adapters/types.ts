@@ -48,6 +48,8 @@ export type ErrorClass =
   | 'auth'
   | 'payload'
   | 'redirect'
+  /** Connected and no answer came: the message may have arrived. */
+  | 'unanswered'
   /** This app ended the request itself, before an answer. */
   | 'stopped'
   | 'unclassified';

@@ -21,6 +21,8 @@ export interface GatingDelivery {
   readonly state: DeliveryState;
   /** Set exactly when `state` is `accepted` (S§4.4). */
   readonly acceptedAt: Timestamp | null;
+  /** A `failed` one that ended because no answer ever came: the message may have arrived. */
+  readonly unanswered?: boolean;
 }
 
 export interface DeliveryGatingInput {
@@ -47,12 +49,13 @@ export type WatchStamp =
  * Proposed vocabulary. The alert's delivery status as a whole, counting push channels only (every
  * channel but `in_app`; owner's ruling of 2026-11-23) whenever the event has a push delivery:
  * `accepted` (a push channel accepted it), `awaiting_delivery` (no push channel accepted yet, at
- * least one still pending: the outbox keeps retrying), `undelivered` (no push channel accepted and
- * none is pending, whatever the in-app channel did). An event with no push delivery at all (no
+ * least one still pending: the outbox keeps retrying), `unanswered` (none accepted or pending, and at
+ * least one was sent until its end without an answer, so the alert may have arrived: P2-S21b),
+ * `undelivered` (no push channel accepted and none is pending, whatever the in-app channel did). An event with no push delivery at all (no
  * push channel configured) is judged by its in-app delivery. The event itself is kept in every
  * case (S§2.11: every alert is written to one audit trail, delivered or not).
  */
-export type AlertDeliveryStatus = 'accepted' | 'awaiting_delivery' | 'undelivered';
+export type AlertDeliveryStatus = 'accepted' | 'awaiting_delivery' | 'unanswered' | 'undelivered';
 
 export interface DeliveryGatingDecision {
   readonly stamp: WatchStamp | null;

@@ -17,16 +17,22 @@
 //   no such key.
 // - A request that this app ends itself (the run's deadline, which a sleep of the machine can bring
 //   about, or a stop of the server) says nothing of the channel: the delivery stays pending and is
-//   sent again, a second time where the channel had taken the first (P2-S20).
+//   sent again, a second time where the channel had taken the first (P2-S20). It is not counted below.
+// - Repeats end. A try that connected and got no answer within the limit, or was reset, may have been
+//   taken: the message then waits minutes to hours by the policy's own table, and after
+//   MAX_UNANSWERED such tries it is `failed` with the end reason `unanswered`, never tried again. What
+//   is said of it is that it may have arrived (P2-S21b).
 // - Channels are independent: each channel's deliveries run in order, channels run side by side,
 //   and one channel's failures (or thrown errors) never fail the pass or another channel. A batch
 //   takes one delivery of each channel in turn, so a dead channel's backlog never fills it.
 // - One message does not hold its channel: one that got an error status or no answer goes to the end
 //   of its channel's queue, and the others keep their place (P2-S21a). Where no connection was made,
-//   or it was reset, or the channel gave a time (Retry-After), it is taken not to be about the
+//   or the channel gave a time (Retry-After), it is taken not to be about the
 //   message: all that were claimed wait together and go out in the order they were recorded. One
 //   recorded while the failing pass runs, or left out of its batch, can go before them; and a
-//   message that is reset, or given a time, at every try still holds its channel.
+//   message that is given a time at every try still holds its channel.
+// - A run is one for all channels, so a slow channel keeps the others' new messages waiting. One whose
+//   answers take longer than SLOW_TRY_MS starts nothing more after SLOW_CHANNEL_MS (P2-S21b).
 // - Deliveries of a disabled or removed channel are never claimed (channels.ts parks them).
 import { type AttemptResult, decideDeliveryRetry } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
@@ -38,11 +44,19 @@ import { buildMessage, loadAlertRecords } from './message.ts';
 import { eventById, eventFromRow, immediate, iso } from './store.ts';
 import { resolveTarget } from './target.ts';
 
-export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 /**
- * How long a claimed delivery is held. It must exceed the longest a pass can spend on one
- * delivery: four requests of DEFAULT_REQUEST_TIMEOUT_MS plus three waits of at most 30 s each
- * (130 s); a pass that dies leaves its deliveries due again after this.
+ * How long an answer may take. Long enough for a receiver that does its work before it answers: one
+ * that is given up on is sent the message again. A connection has the platform's own limit of 10 s.
+ */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** An answer that took longer than this makes its channel a slow one. */
+const SLOW_TRY_MS = 10_000;
+/** From this long into the run a slow channel starts no try, so with the last one it ends by 110 s. */
+const SLOW_CHANNEL_MS = 80_000;
+/**
+ * How long a claimed delivery is held. It must exceed the longest a run can last (the job's deadline,
+ * 5 min, or without one four requests of DEFAULT_REQUEST_TIMEOUT_MS and three waits of at most 30 s
+ * for one delivery, 210 s); a pass that dies leaves its deliveries due again after this.
  */
 export const DEFAULT_LEASE_MS = 10 * 60_000;
 export const DEFAULT_BATCH_SIZE = 200;
@@ -105,6 +119,8 @@ interface Claimed {
   readonly original: string;
   /** next_attempt_at while claimed: the lease token. */
   readonly lease: string;
+  /** Its tries so far that may have been taken without an answer. */
+  readonly unanswered: number;
 }
 
 const { delivery, channel } = schema;
@@ -143,6 +159,7 @@ function claim(db: Database, nowMs: number, leaseMs: number, batchSize: number):
         eventId: delivery.eventId,
         channelId: delivery.channelId,
         nextAttemptAt: delivery.nextAttemptAt,
+        unanswered: delivery.unanswered,
       })
       .from(delivery)
       .innerJoin(channel, eq(channel.id, delivery.channelId))
@@ -179,7 +196,7 @@ function claim(db: Database, nowMs: number, leaseMs: number, batchSize: number):
           ),
         )
         .run().changes;
-      if (changed === 1) claimed.push({ ...d, original, lease });
+      if (changed === 1) claimed.push({ ...d, original, lease, unanswered: d.unanswered ?? 0 });
     }
     return claimed;
   });
@@ -195,12 +212,14 @@ function recordAccepted(db: Database, d: Claimed, attempts: number, at: string):
       attempts: sql`${delivery.attempts} + ${attempts}`,
       nextAttemptAt: null,
       acceptedAt: at,
+      endReason: null,
     })
     .where(and(eq(delivery.id, d.id), ne(delivery.state, 'accepted')))
     .run();
 }
 
-function recordFailed(db: Database, d: Claimed, attempts: number): void {
+/** Ended: refused, or with `unanswered` given up on after that many tries without an answer. */
+function recordFailed(db: Database, d: Claimed, attempts: number, unanswered?: number): void {
   db.orm
     .update(delivery)
     .set({
@@ -209,6 +228,7 @@ function recordFailed(db: Database, d: Claimed, attempts: number): void {
       attempts: sql`${delivery.attempts} + ${attempts}`,
       nextAttemptAt: null,
       acceptedAt: null,
+      ...(unanswered === undefined ? {} : { unanswered, endReason: 'unanswered' as const }),
     })
     .where(
       and(
@@ -221,13 +241,20 @@ function recordFailed(db: Database, d: Claimed, attempts: number): void {
 }
 
 /** Attempted, not accepted, retryable: stays pending until `next`. */
-function recordRetry(db: Database, d: Claimed, attempts: number, next: string): void {
+function recordRetry(
+  db: Database,
+  d: Claimed,
+  attempts: number,
+  next: string,
+  unanswered?: number,
+): void {
   db.orm
     .update(delivery)
     .set({
       outcome: 'retry',
       attempts: sql`${delivery.attempts} + ${attempts}`,
       nextAttemptAt: next,
+      ...(unanswered === undefined ? {} : { unanswered }),
     })
     .where(
       and(
@@ -258,12 +285,12 @@ function later(a: string, b: string): string {
   return a > b ? a : b;
 }
 
-/**
- * Whether a failure says nothing of the message: no name found, or no connection. (A connection reset
- * is among them, though the message may have been read.) A timeout is not: it can be this message.
- */
-const aboutTheChannel = (a: AttemptResult): boolean =>
-  a.kind === 'transport_error' && a.cause !== 'timeout';
+/** Whether a failure says nothing of the message: no name found, or no connection made. */
+const aboutTheChannel = (o: ChannelOutcome): boolean =>
+  o.attempt.kind === 'transport_error' && o.errorClass !== 'stopped';
+
+/** Whether the channel said when to come again. */
+const gaveATime = (a: AttemptResult): boolean => a.kind === 'http_status' && a.retryAfter !== null;
 
 const isListingAlert = (
   e: NotificationEvent,
@@ -345,9 +372,13 @@ export async function runOutboxPass(options: OutboxPassOptions): Promise<OutboxP
     let deferred = false;
     /** From when all of the queue is due, where the failure was not about the message sent. */
     let together: string | null = null;
+    const startedAt = now();
+    let slow = false;
+    /** Whether a slow channel has had its share of the run by then. */
+    const spent = (waitMs = 0) => slow && now() + waitMs - startedAt >= SLOW_CHANNEL_MS;
 
     for (const d of queue) {
-      if (deferred || signal.aborted) {
+      if (deferred || signal.aborted || spent()) {
         try {
           release(db, d, together === null ? d.original : later(d.original, together));
         } catch (error) {
@@ -384,10 +415,18 @@ export async function runOutboxPass(options: OutboxPassOptions): Promise<OutboxP
             }
             break;
           }
+          const sentAt = now();
           last = await adapter.send(message, target, sendContext);
           attempts.push(last.attempt);
           const at = iso(now());
-          const decision = decideDeliveryRetry({ kind: 'after_attempt', now: at, attempts });
+          slow ||= last.attempt.kind !== 'transport_error' && now() - sentAt > SLOW_TRY_MS;
+          const unanswered = d.unanswered + (last.attempt.kind === 'unanswered' ? 1 : 0);
+          const decision = decideDeliveryRetry({
+            kind: 'after_attempt',
+            now: at,
+            attempts,
+            unanswered,
+          });
           switch (decision.action) {
             case 'accepted':
               recordAccepted(db, d, attempts.length, at);
@@ -397,15 +436,37 @@ export async function runOutboxPass(options: OutboxPassOptions): Promise<OutboxP
               recordFailed(db, d, attempts.length);
               result = 'failed';
               break;
-            case 'defer': {
+            case 'give_up':
+              recordFailed(db, d, attempts.length, unanswered);
+              last = {
+                ...last,
+                detail: `${last.detail}; sent ${unanswered} times without an answer, so it may have arrived; not sent again`,
+              };
+              deferred = true;
+              result = 'failed';
+              break;
+            case 'back_off':
+              // This message alone waits; the others keep their place and go in the next pass.
+              recordRetry(db, d, attempts.length, decision.notBefore, unanswered);
+              deferred = true;
+              result = 'retry';
+              break;
+            case 'defer':
               // Due now is behind all that was already due, unless those are moved with it.
               recordRetry(db, d, attempts.length, decision.notBefore ?? at);
               deferred = true;
-              together = decision.notBefore ?? (aboutTheChannel(last.attempt) ? at : null);
+              together = decision.notBefore ?? (aboutTheChannel(last) ? at : null);
               result = 'retry';
               break;
-            }
             case 'wait_and_retry':
+              if (spent(decision.waitMs)) {
+                const next = iso(now() + decision.waitMs);
+                recordRetry(db, d, attempts.length, next);
+                deferred = true;
+                together = aboutTheChannel(last) || gaveATime(last.attempt) ? next : null;
+                result = 'retry';
+                break;
+              }
               try {
                 await sleep(decision.waitMs, signal);
               } catch {

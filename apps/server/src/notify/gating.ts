@@ -90,6 +90,8 @@ export interface EventDelivery {
   readonly channelType: ChannelType;
   readonly state: DeliveryState;
   readonly acceptedAt: string | null;
+  /** It ended because no answer ever came: the message may have arrived (S§5.11). */
+  readonly unanswered: boolean;
 }
 
 /**
@@ -105,6 +107,7 @@ export function gatingDeliveries(db: Database, eventId: number): EventDelivery[]
       channelType: channel.type,
       state: delivery.state,
       acceptedAt: delivery.acceptedAt,
+      endReason: delivery.endReason,
       nextAttemptAt: delivery.nextAttemptAt,
       disabledAt: channel.disabledAt,
       removedAt: channel.removedAt,
@@ -125,10 +128,11 @@ export function gatingDeliveries(db: Database, eventId: number): EventDelivery[]
       channelType: r.channelType,
       state: r.state,
       acceptedAt: r.acceptedAt,
+      unanswered: r.endReason === 'unanswered',
     }));
 }
 
-export type AlertDeliveryStatus = 'accepted' | 'awaiting_delivery' | 'undelivered';
+export type AlertDeliveryStatus = 'accepted' | 'awaiting_delivery' | 'unanswered' | 'undelivered';
 
 /**
  * The event's delivery status as a whole (alert-delivery-gating's proposed vocabulary), for the
@@ -139,5 +143,5 @@ export function deliveryStatus(deliveries: readonly EventDelivery[]): AlertDeliv
   const judged = push.length > 0 ? push : deliveries;
   if (judged.some((d) => d.state === 'accepted')) return 'accepted';
   if (judged.some((d) => d.state === 'pending')) return 'awaiting_delivery';
-  return 'undelivered';
+  return judged.some((d) => d.unanswered) ? 'unanswered' : 'undelivered';
 }

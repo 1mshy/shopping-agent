@@ -106,6 +106,8 @@ export const t = {
   delivery: {
     accepted: 'delivered',
     awaiting_delivery: 'awaiting delivery',
+    // MAX_UNANSWERED (packages/core): apps/server/test/notify/unanswered.test.ts holds the two together.
+    unanswered: 'sent 12 times, but no answer came: it may have arrived',
     undelivered: 'not delivered',
   } as Record<string, string>,
   open: 'Open',
@@ -465,6 +467,8 @@ export const t = {
   confirmChannelRemoval: (name: string) => `Remove “${name}”?`,
   cancelChannel: 'Cancel',
   test: 'Test',
+  testWaiting: 'Test sent. Waiting for the answer: this can take up to 30 seconds.',
+  testUnanswered: 'Test: no answer came. The message may have arrived all the same.',
   testResult: (text: string) => `Test: ${text}`,
   enabled: 'on',
   disabled: 'off',

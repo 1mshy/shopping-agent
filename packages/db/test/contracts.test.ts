@@ -331,7 +331,7 @@ describe('round trip against the contracts in @agentic-dasher/shared', () => {
   it('Delivery, in every state', () => {
     db.orm
       .insert(schema.notificationEvent)
-      .values([1, 2, 3, 4].map((id) => ({ ...rows.priceDrop, id, key: `k${id}` })))
+      .values([1, 2, 3, 4, 5].map((id) => ({ ...rows.priceDrop, id, key: `k${id}` })))
       .run();
     const d = rows.pendingDelivery;
     db.orm
@@ -358,10 +358,21 @@ describe('round trip against the contracts in @agentic-dasher/shared', () => {
           outcome: 'failed',
           nextAttemptAt: null,
         },
+        {
+          ...d,
+          ...{ id: 5, eventId: 5, state: 'failed', attempts: 13, outcome: 'failed' },
+          ...{ nextAttemptAt: null, unanswered: 12, endReason: 'unanswered' },
+        },
       ])
       .run();
     const back = db.orm.select().from(schema.delivery).all();
-    expect(back.map((r) => r.state)).toEqual(['pending', 'pending', 'accepted', 'failed']);
+    expect(back.map((r) => r.state)).toEqual([
+      'pending',
+      'pending',
+      'accepted',
+      'failed',
+      'failed',
+    ]);
     for (const row of back) expect(Delivery.parse(row)).toEqual(row);
   });
 });

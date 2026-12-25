@@ -149,11 +149,13 @@ export function ChannelRow({ channel, changed }: { channel: Channel; changed: Pr
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
   async function act(action: 'test' | 'enable' | 'disable' | 'remove') {
     if (action === 'remove' && !window.confirm(t.confirmChannelRemoval(channel.name))) return;
     setBusy(true);
     setError(null);
     setResult(null);
+    setTesting(action === 'test' && channel.type !== 'in_app');
     const base = `/channels/${channel.id}`;
     try {
       if (action === 'test') {
@@ -162,6 +164,7 @@ export function ChannelRow({ channel, changed }: { channel: Channel; changed: Pr
         }>('POST', `${base}/test`, {});
         const attempt = outcome.attempt;
         if (attempt.kind === 'accepted') setResult(t.testResult(attempt.kind));
+        else if (attempt.kind === 'unanswered') setError(t.testUnanswered);
         else
           setError(
             t.testResult(
@@ -180,6 +183,7 @@ export function ChannelRow({ channel, changed }: { channel: Channel; changed: Pr
       setError(describeFailure(err));
     } finally {
       setBusy(false);
+      setTesting(false);
     }
   }
   return (
@@ -208,6 +212,7 @@ export function ChannelRow({ channel, changed }: { channel: Channel; changed: Pr
       {(channel.type === 'ntfy' || channel.type === 'webhook') && (
         <ChannelForm changed={changed} channel={channel} />
       )}
+      <Message kind="muted" text={testing ? t.testWaiting : null} />
       <Message kind="ok" text={result} />
       <Message kind="error" text={error} />
     </li>

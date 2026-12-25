@@ -315,7 +315,7 @@ describe('the Test button', () => {
     expect(elsewhere.received).toHaveLength(0);
   });
 
-  it('classifies a refused connection and a timeout as transport errors', async () => {
+  it('tells a refused connection from a message that got no answer', async () => {
     const slow = await server([
       { status: 200, before: () => new Promise((r) => setTimeout(r, 300)) },
     ]);
@@ -330,9 +330,9 @@ describe('the Test button', () => {
       name: 'Slow',
       config: { serverUrl: slow.url, topic: 'dasher' },
     });
-    expect((await quick.test(PROFILE, phone.id)).attempt).toEqual({
-      kind: 'transport_error',
-      cause: 'timeout',
+    expect(await quick.test(PROFILE, phone.id)).toMatchObject({
+      attempt: { kind: 'unanswered' },
+      errorClass: 'unanswered',
     });
     const dead = channels.create(PROFILE, {
       type: 'webhook',
