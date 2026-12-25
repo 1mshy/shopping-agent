@@ -82,6 +82,7 @@ import {
   verdictKeys,
 } from '../sweep/identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from '../sweep/log.ts';
+import { hasHadTitle, titleKey } from '../sweep/own.ts';
 import { GONE_RECHECK_MS, readWatchRules } from '../sweep/policy.ts';
 import {
   immediate,
@@ -90,6 +91,7 @@ import {
   pinOf,
   type StoreRow,
   sweepObservation,
+  titlesOf,
   trackedMembers,
   variantsSeenOf,
 } from '../sweep/rows.ts';
@@ -1197,7 +1199,11 @@ export function createWatchService(deps: WatchServiceDeps) {
   /**
    * Links one candidate: tiers 1-2 of the matcher (or a person's cached verdict, which wins) decide;
    * only `exact` is tracked, everything else is a candidate the UI shows as unconfirmed. A person's choice
-   * of role survives rediscovery.
+   * of role survives rediscovery. So does `tracked` where the result is likely another product that
+   * the shop put at the listing's address (sweep/own.ts): the listing's product id is known and it has
+   * never had the result's title. Taken out of the watch it would not be read again, also once its
+   * own product is back. The title is written on the listing all the same, so it has had it from then
+   * on: that product's reads are taken for its own, and the next such result takes it out.
    */
   function linkCandidate(
     w: WatchRow,
@@ -1217,6 +1223,13 @@ export function createWatchService(deps: WatchServiceDeps) {
       typeof v === 'string' && v.trim() !== '' && v.length <= max ? v.trim() : null;
     const saved = upsertListing(url, canonical, prefix, title || canonical, variant, nowIso);
     const listingId = saved.listing.id;
+    /** This watch's role for the listing as it stands; none before the first link. */
+    const roleOf = (): WatchListingRole | undefined =>
+      o
+        .select({ role: watchListing.role })
+        .from(watchListing)
+        .where(and(eq(watchListing.watchId, w.id), eq(watchListing.listingId, listingId)))
+        .get()?.role;
     // One shared row can serve several watches. A different result's display title or options
     // must not change the catalogue identity and check request already used by another watch.
     const shared = o
@@ -1302,15 +1315,18 @@ export function createWatchService(deps: WatchServiceDeps) {
       saveCodeDecision(db, specFp, keys, decision, nowIso);
       relation = decision.relation;
     }
-    const role: WatchListingRole = relation === 'exact' || undecided ? 'tracked' : 'candidate';
+    const strangers =
+      saved.listing.platformProductId !== null &&
+      titleKey(title) !== '' &&
+      !hasHadTitle(saved.listing, title, () => titlesOf(db, listingId));
+    const role: WatchListingRole =
+      relation === 'exact' || undecided || (strangers && roleOf() === 'tracked')
+        ? 'tracked'
+        : 'candidate';
     link(w.profileId, w.id, listingId, role, 'discovery', nowIso);
-    const actual = o
-      .select({ role: watchListing.role })
-      .from(watchListing)
-      .where(and(eq(watchListing.watchId, w.id), eq(watchListing.listingId, listingId)))
-      .get();
+    const actual = roleOf();
     rescheduleListing(listingId, nowIso);
-    return actual?.role ?? role;
+    return actual ?? role;
   }
 
   /**

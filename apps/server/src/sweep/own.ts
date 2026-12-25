@@ -71,6 +71,19 @@ export function titleKey(title: string | null | undefined): string {
     .replaceAll('\u0000', '.');
 }
 
+/**
+ * Whether the listing has had this title: the one it holds, or one of `titles`, those the sweep's
+ * stored reads of it gave (rows.ts `titlesOf`). No title is none it has had.
+ */
+export function hasHadTitle(
+  listing: Pick<ListingRow, 'title'>,
+  title: string | null | undefined,
+  titles: () => readonly string[],
+): boolean {
+  const key = titleKey(title);
+  return key !== '' && [listing.title, ...titles()].some((t) => titleKey(t) === key);
+}
+
 /** The variant ids the listing knows: the one it adopted, its pin's, its URL's, the last read's. */
 function variantIdsOf(listing: Known): Set<string> {
   const ids = [
@@ -119,8 +132,7 @@ export function whoseAnswer(
   if (stated.variantIds.some((id) => variants.has(id))) return { whose: 'own', by: 'variant' };
   if (!sameProductPage(listing.urlCanonical, stated.url)) return { whose: 'other' };
   if (skusOf(listing, stated) === 'agree') return { whose: 'own', by: 'sku' };
-  const title = titleKey(stated.title);
-  return title !== '' && [listing.title, ...titles()].some((t) => titleKey(t) === title)
+  return hasHadTitle(listing, stated.title, titles)
     ? { whose: 'own', by: 'title' }
     : { whose: 'other' };
 }

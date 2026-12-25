@@ -243,6 +243,8 @@ describe("a request that ended at no product's page", () => {
       `${HOST}/shop/`,
       `${HOST}/category/tents`,
       `${HOST}/categories`,
+      `${HOST}/search/tents/widget`,
+      `${HOST}/catalogsearch/result/index/widget.html`,
     ])
       expect(ended(to), to).toBe(true);
     expect(ended(`${HOST}/en-ca`, `${HOST}/en-ca/products/widget`, '/en-ca')).toBe(true);
@@ -259,6 +261,10 @@ describe("a request that ended at no product's page", () => {
       `${HOST}/shop?product=widget`,
       `${HOST}/category/tents/widget`,
       `${HOST}/category/widget.html`,
+      `${HOST}/collections/home/widget`,
+      `${HOST}/collections/widget.html`,
+      `${HOST}/fr-ca/collections/home/widget`,
+      `${HOST}/product-category/home/widget/`,
       `${HOST}/pages/widget`,
       'https://other.example/',
       'nonsense',
@@ -562,6 +568,19 @@ describe('the address leads to another product', () => {
       gone: { kind: 'gone', reason: 'redirected_home', reads: 3, confirmed: true },
     });
     expect(prices(id)).toEqual([10_000]);
+  });
+});
+
+describe('the address leads to a page below a collection', () => {
+  it("is read there, since a shop can keep its product pages below one, but not at the collection's own page", async () => {
+    const id = listingAt();
+    await read(id);
+    const moved = `${HOST}/collections/home/widget`;
+    const there = { js: NOT_FOUND, page: page('Widget', '95.00', moved) };
+    expect((await read(id, there)).kind).toBe('read');
+    const above = { js: NOT_FOUND, page: page('Widget', '19.00', `${HOST}/collections/home`) };
+    expect((await read(id, above)).kind).toBe('failed');
+    expect(prices(id)).toEqual([10_000, 9_500]);
   });
 });
 

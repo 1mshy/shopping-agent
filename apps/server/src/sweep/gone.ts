@@ -231,8 +231,9 @@ function pageKind(url: URL, prefixes: ReadonlySet<string>): PageKind {
  * page, a collection, a category or a search, on the same site. What such a page prices is not the
  * listing's product (S§5.8 "Another product at the listing's address"). Narrower than `pageKind`,
  * because here it refuses a read that has a price: a home or `/shop` address with a query of its own
- * (`/?p=12`, `/?product=x`) can be a product's, and so can a path below a category
- * (`/category/shoes/x`, `/category/x.html`). A listing whose own URL is such a page is never judged.
+ * (`/?p=12`, `/?product=x`) can be a product's, and so can a path below a collection or a category
+ * (`/collections/home/x`, `/category/shoes/x`, `/category/x.html`): some shops keep their product
+ * pages there. A search is one at any depth. A listing whose own URL is such a page is never judged.
  */
 export function endedAtListingPage(
   listingUrl: string,
@@ -252,7 +253,7 @@ export function endedAtListingPage(
   const at = segments.findIndex((s) => s === 'shop' || LISTING_ROOTS.has(s));
   const root = segments[at] as string;
   if (root === 'shop') return queryOf(to) === '';
-  if (root !== 'category' && root !== 'categories') return true;
+  if (root === 'search' || root === 'catalogsearch') return true;
   const below = segments.slice(at + 1);
   return below.length <= 1 && !/\.html?$/.test(below[0] ?? '');
 }
