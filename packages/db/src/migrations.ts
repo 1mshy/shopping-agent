@@ -1905,4 +1905,51 @@ ALTER TABLE listing ADD COLUMN platform_product_id TEXT CHECK (
 );
 `,
   },
+  {
+    version: 19,
+    name: '0019_listing_other_product',
+    sql: `-- 0019_listing_other_product: a person can say that what a shop has at a listing's address now is
+-- still their product, and take it back (unit P2-S18). The sweep refuses an answer that states another
+-- product id than the listing's (0018; S§5.8 "Another product at the listing's address"), also where
+-- the shop only made the same product again, and nothing kept the id it refused. Hand-written in the
+-- conventions of 0001_initial.sql (its header); once released, this file never changes.
+--
+-- As in 0008, one nullable column that holds a JSON object, with no rebuild. No row is filled: a
+-- listing refused before 0019 gets it with its next refused read.
+
+-- S§4.1 listing: {"refused": {"id", "at"}, "taken": {"at", "before": {"id", "title", "sku",
+-- "externalId", "condition", "variant", "identifiers", "variantsSeen"}}, "apart": {"from", "to"}},
+-- each part only while it holds. \`refused\`: the product id the last read was refused for and that
+-- read's time, removed by any other read. \`taken\`: a person's word in force, when they gave it (the
+-- first, where they gave more than one) and what the listing was before. \`apart\`: once a word has
+-- ended, taken back or by itself, the time the listing was read as the other product: nothing read
+-- then speaks for it. NULL: none of them.
+ALTER TABLE listing ADD COLUMN other_product_json TEXT
+  CHECK (other_product_json IS NULL OR (json_valid(other_product_json) AND json_type(other_product_json) = 'object'));
+`,
+  },
+  {
+    version: 20,
+    name: '0020_delivery_unanswered',
+    sql: `-- 0020_delivery_unanswered: an alert that is sent and never answered comes to an end (unit P2-S21b).
+-- A receiver can take each message and not answer in time, or have its connection reset after it; the
+-- app cannot tell that from a loss and sends again (at least once, S§2.11), which had no end. The
+-- count makes one (S§5.11 "Retry policy"). Hand-written in the conventions of 0001_initial.sql (its
+-- header); once released, this file never changes.
+--
+-- As in 0018 and 0019, nullable columns with no rebuild. No row is filled: the tries before 0020
+-- were not told apart, so a pending delivery begins at none, and a failed one had been refused.
+
+-- S§4.4 delivery: how many of \`attempts\` connected and got no answer. NULL is none. It only rises.
+ALTER TABLE delivery ADD COLUMN unanswered INTEGER CHECK (unanswered BETWEEN 1 AND attempts);
+
+-- Why a failed delivery ended, where that is not the channel's refusal: \`unanswered\`, sent the most
+-- times the policy allows without an answer. The message may have arrived, and what the person reads
+-- of it says so. NULL on every other row. On the last column, since it names the one before it.
+ALTER TABLE delivery ADD COLUMN end_reason TEXT CHECK (
+  end_reason IS NULL
+  OR (end_reason = 'unanswered' AND state = 'failed' AND unanswered IS NOT NULL)
+);
+`,
+  },
 ];

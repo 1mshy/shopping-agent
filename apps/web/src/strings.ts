@@ -289,13 +289,38 @@ export const t = {
   /** On the card of a followed listing, by the same causes (listing-view.ts `refusedText`). */
   refused: {
     other_id_here:
-      'The store’s product data for this address now carries another product number than the one this listing had. Either the store put another product here, or it made this one again, or it answers with another version of it, such as a translation: this app cannot tell which. No alert comes from this listing while this lasts. Open the link to see which it is. There is no button here to say that it is still your product. If the product this listing had comes back to this address, it is read again by itself.',
+      'The store’s product data for this address now carries another product number than the one this listing had. Either the store put another product here, or it made this one again, or it answers with another version of it, such as a translation: this app cannot tell which. No alert comes from this listing while this lasts. Open the link to see which it is. If the product this listing had comes back to this address, it is read again by itself.',
     other_id_elsewhere:
       'The store answers for this link with a product at another address, under another product number than the one this listing had. Either it is another product, or the store made this one again: this app cannot tell which. No alert comes from this listing while this lasts. Open the link: if it takes you to your product at another address, press “Follow” on that address if it is suggested on this page, or paste it on the Watches page to watch it there.',
     not_a_product_page:
       'This link now leads to an address that looks like the store’s home page or a list of products (a collection, category or search), so no price is taken there. No alert comes from this listing while this lasts. Open the link: if the page it opens is your product after all, paste the address of that page on the Watches page to watch it there.',
   } as Record<string, string>,
   readFailureUnknown: 'of a problem this screen cannot name.',
+  /**
+   * A person's word that what the store has under another product number is still their product
+   * (listing-view.ts `productOffer`, `takenText`). It is theirs: the app cannot tell.
+   */
+  product: {
+    take: 'This is still my product: use its prices',
+    offer: {
+      other_id_here:
+        'If it is your product, press the button below. The app then takes what the store has at this link as this product, with its prices and its alerts, for every watch that follows this listing. If that turns out wrong, you can take it back here.',
+      other_id_elsewhere:
+        'If it is your product and you would rather keep this listing with its price history, press the button below instead. The app then takes what the store has at this link as this product, with its prices and its alerts, for every watch that follows this listing. If that turns out wrong, you can take it back here.',
+    } as Record<string, string>,
+    taken: (when: string) =>
+      `Since ${when} the app takes another product number at this link as this product, because you said that it is still your product. This holds for every watch that follows this listing.`,
+    versions:
+      'The last read showed no price for the version followed here. If the store made the versions of your product again, such as its sizes, open the link, choose yours there, and paste the address of that page on the Watches page.',
+    takeBack: 'This is not my product after all: stop using its prices',
+    takeBackHint:
+      'If it is not your product after all, press the button below. Prices read since then stay in the history, and an alert already sent cannot be called back.',
+    took: 'The app now takes what the store has at this link as this product, for every watch that follows this listing. The link is read again shortly. Whether an alert comes depends on the prices read from then on.',
+    tookBack:
+      'Taken back, for every watch that follows this listing: the app again takes only the product this listing had before. Prices read in between stay in the history; alerts do not compare with them. A price alert already sent for one of them still counts for a while: for 12 hours as a rule only a lower price sends another, and that same price is not told twice.',
+    unchanged:
+      'Nothing was changed: the store’s answer or this listing is no longer as this page showed it. The page now shows it as it is.',
+  },
   trustTier: {
     known: 'Known store',
     unverified: 'Store not verified',

@@ -554,7 +554,7 @@ describe('the view’s five checks of a listing are the sweep’s own', () => {
     store_blocked: ['store_blocked'],
     condition_not_asked: ['condition'],
     // These judge one read or the alert before it, and end by themselves: the view tells none.
-    ...{ outlier_unconfirmed: [], outlier_not_judged: [] },
+    ...{ outlier_unconfirmed: [], outlier_not_judged: [], no_read_in_window: [] },
     ...{ awaiting_delivery: [], undelivered_recently: [], unanswered: [] },
   };
   const tier = (trustTier: 'caution' | 'blocked') => () => {

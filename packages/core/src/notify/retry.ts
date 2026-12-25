@@ -1,9 +1,10 @@
 // The notification retry policy (S§5.11 "transport errors and 408/425/429/5xx retry at 2/5/15 s
 // and honour Retry-After; a delay over 30 s defers to the next outbox pass; auth and payload errors
 // fail at once"; a message the channel may have taken without an answer is sent again after 1, 5, 15
-// and 60 min, then every 3 h, 12 times in all). Pure decisions for one delivery (one event through one channel): what to do
-// after an attempt, and whether a deferred delivery is due. The corpus area `notify-retry` is its
-// definition of done. Channels are independent by construction: no input names another channel.
+// and 60 min, then every 3 h, 12 times in all). Pure decisions for one delivery (one event through
+// one channel): what to do after an attempt, and whether a deferred delivery is due. The corpus area
+// `notify-retry` is its definition of done. Channels are independent by construction: no input names
+// another channel.
 import type { DeliveryOutcome, Timestamp } from '@agentic-dasher/shared';
 
 /** What one send attempt came back with, as the channel adapter classifies it. */

@@ -259,7 +259,7 @@ export const delivery = sqliteTable(
     outcome: text('outcome').$type<DeliveryOutcome>(),
     nextAttemptAt: timestamp('next_attempt_at'),
     acceptedAt: timestamp('accepted_at'),
-    // Migration 0019.
+    // Migration 0020.
     /** Tries that connected and got no answer, so the message may have been taken; null: none. */
     unanswered: integer('unanswered'),
     /** Why a `failed` delivery ended, where that is not the channel's refusal. */

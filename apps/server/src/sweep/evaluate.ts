@@ -154,6 +154,7 @@ export type HeldReason =
   | 'listing_gone'
   | 'store_blocked'
   | 'condition_not_asked'
+  | 'no_read_in_window'
   | 'outlier_unconfirmed'
   | 'outlier_not_judged'
   | 'awaiting_delivery'
@@ -582,6 +583,19 @@ function evaluatePrice(
     failedAt: target.failedBeforeAt,
     nowIso,
   });
+  // The app was off for longer than the window after this read was stored: too old to judge. The
+  // rule refuses an empty list, and a throw here would come again at every later check.
+  if (reads.length === 0) {
+    ctx.log({
+      level: 'warn',
+      event: 'no_read_in_window',
+      at: nowIso,
+      listingId: self.listing.id,
+      watchId: watch.id,
+      observationId: evaluated.id,
+    });
+    return held('no_read_in_window');
+  }
   const last = lastAcceptedAlert(db, {
     profileId: watch.profileId,
     watchId: watch.id,
@@ -797,9 +811,10 @@ function evaluateRestockRule(
  * watch is still on its way (awaiting delivery) and this one is not below it. An undelivered
  * earlier alert (its push failed for good) holds a repeat that is not a lower price for the watch's
  * cooldown, counted from that event, so a broken channel cannot turn one drop into an alert per
- * read. One that ended without an answer may have arrived, so after that time too its own price is not
- * told again, as with an accepted alert (`unchanged_price`); any other price is. A restock is never held here: a restock decision is a new out→in transition, already
- * deduplicated against the transition observations in the audit trail.
+ * read. One that ended without an answer may have arrived, so after that time too its own price is
+ * not told again, as with an accepted alert (`unchanged_price`); any other price is. A restock is
+ * never held here: a restock decision is a new out→in transition, already deduplicated against the
+ * transition observations in the audit trail.
  */
 function recordAlert(
   ctx: EvaluationContext,

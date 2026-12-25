@@ -1325,6 +1325,90 @@ describe('migration listing_platform_product_id', () => {
   });
 });
 
+describe('migration listing_other_product', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_listing_other_product'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const T = '2026-12-24T09:00:00.000Z';
+  const insert = (id: number, state: 'live' | 'gone' | 'refused') =>
+    `INSERT INTO listing (id, store_id, channel, url_canonical, external_id, sku, seller_kind,
+        condition, currency, title, variant_json, trackable, first_seen_at, last_seen_at, gone_at,
+        consecutive_errors, platform_product_id)
+      VALUES (${id}, 20, 'retail', 'https://s.example.ca/products/p${id}', '${id}1', 'S-${id}',
+        'first_party', 'new', 'CAD', 'P${id}', '{}', 1, '${T}', '${T}',
+        ${state === 'gone' ? `'${T}'` : 'NULL'}, ${state === 'refused' ? 3 : 0}, '${id}');
+     INSERT INTO listing_check (listing_id, next_check_at, last_read_at, first_error_at, last_error)
+      VALUES (${id}, '${T}', '${T}', ${state === 'refused' ? `'${T}', 'other_id_here'` : 'NULL, NULL'});`;
+
+  it('upgrades a database with listings of every state: every value kept, the column empty', () => {
+    expect(at).toBeGreaterThan(0);
+    const db = openDatabase(':memory:');
+    const fresh = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, 1));
+      db.exec(LEVEL_1_ROWS);
+      migrate(db, MIGRATIONS.slice(0, at));
+      db.exec(`INSERT INTO store (id, host, market_prefix, platform, is_shop, trust_tier,
+        trust_reasons_json, source, consecutive_errors, base_currency)
+        VALUES (20, 's.example.ca', '', 'shopify', 'yes', 'known', '[]', 'pasted', 0, 'CAD')`);
+      db.exec(insert(101, 'live') + insert(102, 'gone') + insert(103, 'refused'));
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [version] });
+      for (const t of tables) if (t !== 'listing') expect(rowsOf(t), t).toEqual(before.get(t));
+      const listings = rowsOf('listing');
+      expect(listings.map(({ other_product_json: _, ...row }) => row)).toEqual(
+        before.get('listing'),
+      );
+      expect(new Set(listings.map((r) => r.other_product_json))).toEqual(new Set([null]));
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A second run is a no-op; a fresh database ends the same; the older build does not start on
+      // it, as after any migration, though its statements, which do not name the column, still run.
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
+      db.exec(insert(104, 'live'));
+      db.exec("UPDATE listing SET title = 'Q', platform_product_id = '7' WHERE id = 104");
+
+      // An object, or nothing.
+      db.exec(`UPDATE listing SET other_product_json = '{"refused":{"id":"7","at":"${T}"}}'`);
+      db.exec('UPDATE listing SET other_product_json = NULL');
+      for (const bad of ["''", "'x'", "'[]'", "'7'", "'null'"]) {
+        expect(
+          refusal(() => db.exec(`UPDATE listing SET other_product_json = ${bad}`)),
+          bad,
+        ).toMatch(/CHECK constraint failed/);
+      }
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+});
+
+describe('MIGRATIONS', () => {
+  // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
+  // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.
+  it('embeds every file in migrations/ verbatim, numbered from 1', () => {
+    const folder = join(import.meta.dirname, '..', 'migrations');
+    const files = readdirSync(folder)
+      .filter((f) => f.endsWith('.sql'))
+      .sort();
+    expect(MIGRATIONS.map((m) => `${m.name}.sql`)).toEqual(files);
+    MIGRATIONS.forEach((m, i) => {
+      expect(m.version).toBe(i + 1);
+      expect(m.name.startsWith(String(i + 1).padStart(4, '0'))).toBe(true);
+      expect(m.sql).toBe(readFileSync(join(folder, `${m.name}.sql`), 'utf8'));
+    });
+  });
+});
+
 describe('migration delivery_unanswered', () => {
   // Found by name, so the test still holds when the file is renumbered as it merges.
   const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_delivery_unanswered'));
