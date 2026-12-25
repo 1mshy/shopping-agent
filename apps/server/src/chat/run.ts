@@ -35,7 +35,7 @@ import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
 import { carriedBy, resultsOf, watchesNote } from './carried.ts';
 import type { Carried, CarriedCut } from './carried-fit.ts';
-import { affordableTranscript, type ChatCall } from './first-call.ts';
+import { affordableTranscript, type ChatCall, outputLimit } from './first-call.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
 import { rewritten, type SentBack, sendBackWords } from './repair.ts';
@@ -61,8 +61,17 @@ export const CHAT_BUDGET = {
 export const CHAT_PER_CALL_MS = 30_000;
 /** The harness bounds a result, not the calls of a reply: this bounds what one turn can add. */
 export const MAX_TOOL_CALLS = 16;
-/** Thinking counts as output on the Messages wire. */
-export const CHAT_CALL = { effort: 'low', maxOutputTokens: 2_048 } as const;
+/**
+ * Thinking counts as output on the Messages wire: at 2,048 two of ten summaries of a long conversation
+ * were cut, 1,557 and 1,699 of their tokens thinking.
+ */
+export const CHAT_CALL = { effort: 'low', maxOutputTokens: 4_096 } as const;
+/**
+ * The limit of a run whose first call half of the money does not cover at that one, or whose endpoint is
+ * known to write less (`outputLimit`): two calls' output is held at once, at USD 5 a million tokens four
+ * fifths of the 0.05.
+ */
+export const CHAT_LEAST_OUTPUT_TOKENS = 2_048;
 /** While the database is locked, storing the reply is tried again this often... */
 export const SAVE_PAUSE_MS = 1_000;
 /** ...this many times; the message then stands unanswered. */
@@ -326,7 +335,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const [head] = prompt.messages;
     if (head === undefined) throw new Error('the chat prompt has no user message');
     let calls = 0;
-    const call: ChatCall = {
+    const most: ChatCall = {
       type: 'chat',
       budget: CHAT_BUDGET,
       perCallMs: CHAT_PER_CALL_MS,
@@ -355,7 +364,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
       untold,
     );
     const changed = watchesNote(db, messages, () => services.watches.list(profileId));
-    const given = await affordableTranscript(call, messages, head, carried, changed, untold);
+    const told = [messages, head, carried, changed, untold] as const;
+    const maxOutputTokens = await outputLimit(most, CHAT_LEAST_OUTPUT_TOKENS, ...told);
+    const call: ChatCall = { ...most, maxOutputTokens };
+    const given = await affordableTranscript(call, ...told);
     const kept = resultsOf(given);
     noteCut(conversationId, cut, carried, kept);
     const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
