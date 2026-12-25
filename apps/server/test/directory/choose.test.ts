@@ -228,6 +228,24 @@ describe('the rows a lookup asks', () => {
     expect(hosts(choose(3))).toEqual([cut[0], cut[2], fresh[0]]);
   });
 
+  it('gives a single place left to such a shop once in 7 days, else to a host never asked', () => {
+    const shops = many(14, 'shop', { shop: 'yes', okDaysAgo: 1, look: { route: true } });
+    const cut = (daysAgo: number) =>
+      add(`cut${daysAgo}.example.ca`, {
+        shop: 'yes',
+        look: { probes: WALLED, confirmed: true, daysAgo },
+      });
+    cut(7);
+    cut(9);
+    const [fresh] = many(2, 'fresh');
+    expect(hosts(choose())).toEqual([...shops, 'cut9.example.ca']);
+    // With a second place both are served at every lookup.
+    expect(hosts(choose(16))).toEqual([...shops, 'cut9.example.ca', fresh]);
+    // One of them had its look less than 7 days ago.
+    cut(6);
+    expect(hosts(choose())).toEqual([...shops, fresh]);
+  });
+
   it('keeps the place of a shop its row knows, whatever its last look took it for', () => {
     many(3, 'fresh');
     const rows = [true, false].flatMap((confirmed) =>
@@ -366,7 +384,8 @@ describe('over generated directories', () => {
       }
       expect(now).toHaveLength(Math.min(15, n));
       expect(new Set(now).size).toBe(now.length);
-      if (routed.size < 15 && fresh.size > 0)
+      // With 14 of them the one place left can be the turn of a shop whose look was cut.
+      if (routed.size < 14 && fresh.size > 0)
         expect(
           now.some((h) => fresh.has(h)),
           `directory ${k}`,

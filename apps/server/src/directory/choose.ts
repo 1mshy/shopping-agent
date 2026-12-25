@@ -7,6 +7,8 @@ import { lastLook } from './triage.ts';
 
 /** A host found to have no route is not looked at again for this long, however short its record. */
 export const LOOK_AGAIN_AFTER = 30 * 24 * 60 * 60_000;
+/** Where one place is left, a shop waiting for another look has it once in this long. */
+export const LAST_PLACE_EVERY = 7 * 24 * 60 * 60_000;
 
 const s = schema.store;
 type Row = typeof s.$inferSelect;
@@ -60,7 +62,9 @@ function standing(
  * 1. shops that keep their place (`standing`), in the order the fast search has too;
  * 2. known shops worth another look, the one looked at longest ago first. They leave one place to a
  *    host never asked, so that shops nobody can look at do not end the search for new ones, and by
- *    turns, so that it does not cost the same shop its look every time;
+ *    turns, so that it does not cost the same shop its look every time. Where 1. leaves a single
+ *    place there are no turns: the host never asked has it, and once in 7 days one of these shops.
+ *    Where 1. leaves none, no shop here is asked;
  * 3. rows not known as shops: never asked, then those last asked 30 days ago or more;
  * 4. where places are left, every other row, known shops without a route among them.
  */
@@ -135,7 +139,10 @@ export function chooseStores(input: {
     )
     .limit(limit)
     .all();
-  const forNew = unasked[0]?.fingerprintedAt === null ? 1 : 0;
+  const lastTurn = again.at(-1)?.at;
+  const theirTurn =
+    limit - keeps.length === 1 && lastTurn !== undefined && now - lastTurn >= LAST_PLACE_EVERY;
+  const forNew = unasked[0]?.fingerprintedAt === null && !theirTurn ? 1 : 0;
   const chosen = [...keeps, ...looks.slice(0, limit - keeps.length - forNew)];
   chosen.push(...unasked.slice(0, limit - chosen.length));
   if (chosen.length === limit) return chosen;

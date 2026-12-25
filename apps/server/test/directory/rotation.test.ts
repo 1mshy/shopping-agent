@@ -119,12 +119,17 @@ function addRow(
 }
 
 /** One lookup a day; the hosts each one asked. A lookup that failed asked its hosts all the same. */
-async function daily(days: number, kindOf: (host: string) => Kind): Promise<Set<string>[]> {
+async function daily(
+  days: number,
+  kindOf: (host: string) => Kind,
+  begins: (day: number) => void = () => {},
+): Promise<Set<string>[]> {
   const clock = new Clock();
   const { asked, fetcher } = scripted(kindOf);
   const discover = createDirectoryDiscovery({ db: tmp.db, fetcher, now: clock.now });
   const lookups: Set<string>[] = [];
   for (let day = 0; day < days; day++) {
+    begins(day);
     asked.length = 0;
     await discover({ name: 'Acme', market: CA, signal: new AbortController().signal }).catch(
       () => [],
@@ -249,6 +254,27 @@ it('finds a confirmed shop that was down at its first look, beside 14 that are w
   expect(found.indexOf(true)).toBeGreaterThan(0);
   expect(found.indexOf(true)).toBeLessThanOrEqual(3);
   expect(found.slice(found.indexOf(true))).not.toContain(false);
+});
+
+it('finds a confirmed shop that was down at its first look, beside 14 that keep their places', async () => {
+  const at = Date.parse('2026-11-01');
+  for (let i = 0; i < 14; i++)
+    addRow(`s${i}.shop${i}.ca`, 'yes', new Date(at - i * 60_000).toISOString(), true);
+  addRow('good.example.ca', 'yes', new Date(at - DAY).toISOString(), true);
+  for (let i = 0; i < 60; i++) addRow(`h${i}.example${i}.ca`, 'unknown');
+  let day = 0;
+  const kindOf = (h: string): Kind =>
+    h.startsWith('h') ? 'none' : h === 'good.example.ca' && day === 0 ? 'down' : 'shop';
+  const lookups = await daily(12, kindOf, (d) => {
+    day = d;
+  });
+  const asked = lookups.map((l) => l.has('good.example.ca'));
+  // Its first look, then a new host each day until its turn; found then, it keeps its place.
+  expect(asked).toEqual([true, ...Array(6).fill(false), ...Array(5).fill(true)]);
+  for (const [d, hosts] of lookups.entries())
+    expect([...hosts].filter((h) => h.startsWith('h')).length, `day ${d}`).toBe(
+      d >= 1 && d <= 6 ? 1 : 0,
+    );
 });
 
 it('asks the shops it knows before any new host', async () => {
