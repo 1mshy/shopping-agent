@@ -503,16 +503,15 @@ export const t = {
     } as Record<string, string>,
     progressStarting: 'Starting the search…',
     progressQueued: 'Waiting: another search runs first.',
-    progressRunning: (reading: number, read: number, tried: number) =>
-      `Searching: ${reading} page${reading === 1 ? '' : 's'} being read, ${read} read so far${read === tried ? '' : `, of ${tried} tried`}.`,
+    progressRunning: (reading: number, done: number) =>
+      `Searching: ${reading} page${reading === 1 ? '' : 's'} being read, ${done} done so far.`,
     progressEnded: {
       completed: 'Search finished.',
       cancelled: 'Search cancelled: what it found before it stopped is below.',
       failed: 'The search stopped on an error.',
     } as Record<string, string>,
     queries: 'Searched for',
-    readsTitle: (read: number, tried: number) =>
-      `Store pages read (${read === tried ? read : `${read} of ${tried} tried`})`,
+    readsTitle: (tried: number) => `Store pages tried (${tried})`,
     readState: {
       reading: 'reading…',
       priced: 'price read',

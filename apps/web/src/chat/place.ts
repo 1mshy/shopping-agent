@@ -1,11 +1,22 @@
-// Where the window stood in a conversation, for a way back to it (S§5.12). A browser puts the window
-// back as the address changes, and a conversation is only read then: its page is a few lines high and
-// the place is lost. So it is kept here, by the visit (one entry of the tab's history) and not by the
-// conversation, which opens at its top when it is opened anew. A reload forgets it.
+// Where a person was in a conversation, for a way back to it (S§5.12): where the window stood, and the
+// link that was followed. A browser puts the window back as the address changes, and a conversation is
+// only read then: its page is a few lines high and the place is lost, and the link is another element.
+// So both are kept here, by the visit (one entry of the tab's history) and not by the conversation,
+// which opens at its top when it is opened anew. A reload forgets them.
 interface Place {
   readonly y: number;
   /** How high the page was then. */
   readonly height: number;
+  /** The link that had the focus as the visit ended; null for none. */
+  readonly link: Link | null;
+}
+/** A link of the page, named so that it is found again on a page drawn anew. */
+interface Link {
+  readonly href: string;
+  /** Which message it stands in; -1 outside them all. */
+  readonly message: number;
+  /** Which one it is of the links to the same page there. */
+  readonly nth: number;
 }
 const places = new Map<string, Place>();
 let visits = 0;
@@ -24,47 +35,126 @@ function thisVisit(): string {
   return visit;
 }
 
+const messages = () => [...document.querySelectorAll('.message')];
+// Cards are read after the messages and hold links too: a count over the whole page would shift.
+const linksTo = (href: string, message: number) =>
+  [...(messages()[message] ?? document.body).querySelectorAll('a')].filter(
+    (a) => a.getAttribute('href') === href,
+  );
+
+function linkInFocus(): Link | null {
+  const link = document.activeElement;
+  if (!(link instanceof HTMLAnchorElement)) return null;
+  const href = link.getAttribute('href') ?? '';
+  const message = messages().findIndex((m) => m.contains(link));
+  return { href, message, nth: linksTo(href, message).indexOf(link) };
+}
+
+/** Gives the focus back to the link, unless something has it. The window is put in its place apart. */
+function focusAgain(link: Link | null): void {
+  if (link === null || document.activeElement !== document.body) return;
+  linksTo(link.href, link.message)[link.nth]?.focus({ preventScroll: true });
+}
+
 const pageHeight = () => document.documentElement.scrollHeight;
-/** What a person does to move the window, or to begin something else. */
-const ACTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+/** What a person does to move the window or to begin something else; a screen reader may only click. */
+const ACTS = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'click'] as const;
+/**
+ * How long the window is held at most. On a slow phone's network (2 s to each answer) the cards it
+ * waits for are there after 2.1 s, and five seconds is what WCAG 2.2.2 allows for what moves by itself.
+ */
+const HELD_MS = 5_000;
 
 /**
  * Puts the window at a place, and again as the page grows: a suggestion's card is read after the
  * conversation, and one above the place would push it away. Over once the page is as high as it was,
- * or the person acts.
+ * the person acts, anything else moves the window, or the time is up; `over` is told then, and not
+ * when the function returned ends it.
  */
-function putBack({ y, height }: Place): () => void {
-  window.scrollTo(0, y);
-  if (pageHeight() >= height) return () => {};
-  const grown = new ResizeObserver(() => {
+function putBack({ y, height, link }: Place, over: () => void): () => void {
+  const root = document.documentElement.style;
+  let stood = 0;
+  const put = () => {
     window.scrollTo(0, y);
-    if (pageHeight() >= height) over();
-  });
-  const over = () => {
-    grown.disconnect();
-    for (const act of ACTS) window.removeEventListener(act, over);
+    stood = window.scrollY;
+    focusAgain(link);
+    if (pageHeight() >= height) end();
   };
-  for (const act of ACTS) window.addEventListener(act, over, { passive: true });
+  const isMoved = () => window.scrollY !== stood;
+  const moved = () => {
+    if (isMoved()) end();
+  };
+  const grown = new ResizeObserver(() => (isMoved() ? end() : put()));
+  const stop = () => {
+    grown.disconnect();
+    clearTimeout(timer);
+    root.removeProperty('overflow-anchor');
+    window.removeEventListener('scroll', moved);
+    for (const act of ACTS) window.removeEventListener(act, end);
+  };
+  const end = () => {
+    stop();
+    over();
+  };
+  const timer = setTimeout(end, HELD_MS);
+  // The browser moves the window too as the page grows, to keep in sight what is in sight. Without
+  // that, a window that stands elsewhere was moved by somebody.
+  root.setProperty('overflow-anchor', 'none');
+  window.addEventListener('scroll', moved, { passive: true });
+  for (const act of ACTS) window.addEventListener(act, end, { passive: true });
   grown.observe(document.body);
-  return over;
+  put();
+  return stop;
+}
+
+/** Puts the person where this visit left them, then keeps where they are until it ends. */
+function beginVisit(): () => void {
+  const visit = thisVisit();
+  const here = (): Place => ({ y: window.scrollY, height: pageHeight(), link: null });
+  const left = places.get(visit);
+  let place = left ?? here();
+  // While the window is held it is not yet where the person was: the place that is kept stays.
+  let held = left !== undefined;
+  const keep = () => {
+    // The address can be the next page's before this one is gone: that place is not this visit's.
+    if (!held && visitOf(window.history.state) === visit) place = here();
+  };
+  let stop = () => {};
+  if (left !== undefined) {
+    // Nothing is drawn anew between two visits of one conversation: a link in focus is the other's.
+    const { activeElement: link } = document;
+    if (left.link !== null && link instanceof HTMLAnchorElement) link.blur();
+    stop = putBack(left, () => {
+      held = false;
+      keep();
+    });
+  }
+  window.addEventListener('scroll', keep, { passive: true });
+  return () => {
+    stop();
+    window.removeEventListener('scroll', keep);
+    if (!held) place = { ...place, height: pageHeight(), link: linkInFocus() };
+    places.set(visit, place);
+  };
 }
 
 /**
- * Called once the conversation is on the page: puts the window where this visit left it, then keeps
- * where it stands until the function returned is called.
+ * Called once the conversation is on the page: puts the person where this visit left them, then keeps
+ * where they are until the function returned is called.
  */
 export function keepPlace(): () => void {
-  const visit = thisVisit();
-  const left = places.get(visit);
-  const over = left === undefined ? undefined : putBack(left);
-  const keep = () => {
-    // The address can be the next page's before this one is gone: that place is not this visit's.
-    if (visitOf(window.history.state) !== visit) return;
-    places.set(visit, { y: window.scrollY, height: pageHeight() });
+  const address = window.location.hash;
+  let endVisit = beginVisit();
+  // Several entries of the history at once can lead to another visit of this conversation, for which
+  // the address stays and nothing is drawn anew.
+  const travelled = () => {
+    if (window.location.hash !== address) return;
+    endVisit();
+    endVisit = beginVisit();
   };
-  window.addEventListener('scroll', keep, { passive: true });
+  window.addEventListener('popstate', travelled);
   return () => {
-    over?.();
-    window.removeEventListener('scroll', keep);
+    window.removeEventListener('popstate', travelled);
+    endVisit();
   };
 }
