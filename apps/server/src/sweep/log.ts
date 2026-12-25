@@ -1,7 +1,9 @@
 // The sweep's structured log. A failed read writes no observation (S§4.1, S§2.10), so its reason,
 // detail, fetch outcome and candidate list land here, as one record per failed read (the ladder's
 // module comment, packages/sources/src/read/ladder.ts). Injected; the default writes one JSON line
-// to stderr. Records hold no secret: URLs of shops, figures as text, outcome kinds.
+// to stderr. Records hold no secret: figures as text, outcome kinds, and addresses of shops as
+// origin and path only (redirected.ts `addressOf`), since a query can hold a session. `listingId`
+// leads to the listing's whole address.
 
 export type SweepLogLevel = 'info' | 'warn' | 'error';
 

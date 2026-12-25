@@ -241,6 +241,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **Open: a look cut because the lookup was ending.** The review tried not recording a cut look that began in the last 30 s, so that the host is asked again, and does not recommend it for this change. On the first head with both changes above and this one, days below the old rule went from 44 to 13, nearly all of it with robots.txt respected (34 to 5; ignored 10 to 8), while lookups that reach no new host rose from 76 to 147 (the same histories, all of it assumed). Not built here.
 - 27 tests; 34 single breaks, each caught. One of the first 21 tests, the one over random directories, had made records that do not parse and so held less than it said; it is mended. **Not shown by anything stored: what a person gains.** No real shop was asked.
 
+### 2026-12-25 · A log line shows no more of an address than it needs (P2-S16)
+
+- **The sweep's older log lines held whole addresses.** `failed_read`, `reader_error`, `listing_gone`, `gone_withheld` and `listing_back` held the listing's address with its query, `failed_read` also the address a redirect ended at, and `currency_steering` the address of the currency switch. A query can hold a session. All of them now show origin and path only, 300 characters at most, by the function that P2-S12's `redirected_read` line has (`addressOf`, `apps/server/src/sweep/redirected.ts`). Only the lines changed: what is read, decided and stored is as before.
+- **Which listing it was** is said by `listingId`, on every one of these lines; the listing's row has the whole address. Two variants of one page now read the same but for that id.
+- What a line no longer says: a `failed_read` whose `gone` is `weak` for `not_found` can show the same address twice, which means that only the query or a path parameter differed; a currency switch's own parameter (`?cid=CAD`) is gone, while `target`, `via` and `detail` stay.
+- No reader of the address in these lines was found in the tests, `evals/`, `lab/` or the documents. Only the files that deal with the sweep were opened, beside the documents' index; it was no text search of the whole repository.
+- Left as they are: a token inside the path itself, and free text (`error` and `detail` can repeat the message of a thrown error or of a shop's GraphQL answer).
+- **Two tests that reviews asked for**, no code changed for either: a Magento search answer whose list of errors is empty is read (it was already), and in a lookup a host asked lately and found to be no shop does not take the single place left. The second fails on the chooser of `dc175ef0`, which gave the place to a shop without a route, and passes on main's.
+- 12 tests of the lines, 11 of which fail on main. 16 single breaks, 15 caught; the one left takes out a check for null that only the type needs.
+- Not checked: a real shop, and the log of a running server.
+
 ### 2026-12-24 · The chat's list beside a message says what every search made of a named listing (P2-8d-f5 part three, PR 154, `30086be`)
 
 - Beside the person's message code sends the chat's model a list of ids. For a listing that a reply named it now gives what every search made of it, each with what that search looked for, where some search made something out of the ordinary of it and the records sent do not already say all of it (`apps/server/src/chat/untold.ts`, `stored.ts`). In the last live run the model had read one search's verdict there as a verdict on its own answer and taken true answers back.
