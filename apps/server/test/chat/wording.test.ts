@@ -17,6 +17,7 @@ describe('whose wording a search has', () => {
       ['Sony WH 1000XM5', 'the Sony WH1000XM5'],
       ['café press', 'a cafe press'],
       ['Levi’s 501', 'levis 501'],
+      ['Acme 1\u200b000', 'Acme 1000'],
       ['Black & Decker drill', 'a black and decker drill'],
       ['Galaxy S24 Plus', 'the Galaxy S24+'],
       ['Acme 7.5 inch', 'acme 7,5 inch'],
@@ -34,6 +35,11 @@ describe('whose wording a search has', () => {
       ['Sony WH-1000XM4', 'the Sony WH-1000XM5'],
       ['Galaxy S24+', 'the Galaxy S24'],
       ['Acme 7.5', 'the Acme 75'],
+      // Not nearly typed: a short word, a longer rest, a digit, a word begun in one message only.
+      ['Acme cup', 'an Acme cap'],
+      ['Sony headphones', 'a Sony head'],
+      ['Acme Watch5', 'the Acme Watch6'],
+      ['Sony headphones', 'a Sony head', 'phones'],
       ['Sony headphones', '我想买索尼耳机'],
       ['Acme ZX100'],
     ] as const) {
@@ -47,9 +53,11 @@ describe('whose wording a search has', () => {
       ['Acme ZX100', 'the ZX100 from Acme'],
       ['Acme ZX200', 'not the Acme ZX100, the ZX200'],
       ['Acme ZX100 kettle', 'the Acme ZX100', 'the kettle'],
+      ['Acme ZX100', 'look at Acme', 'ZX100 please'],
       // Nearly typed: an ending, a letter wrong, one missing, one too many, two the wrong way round.
       ['Sony headphones', 'a Sony headphone'],
       ['Sony watch', 'Sony watches'],
+      ['Sony watches', 'a Sony watch'],
       ['Sony headphones', 'Soni headphones'],
       ['Sony headphones', 'Sony hedphones'],
       ['Sony headphones', 'Sony heaadphones'],

@@ -79,6 +79,11 @@
   margin-bottom: 0;
 }
 
+/* Its entries begin where the sentence above them does, whatever room they have around them. */
+.chat .started ul {
+  margin: 0 -3px;
+}
+
 .chat .started li {
   margin: 0;
   /* Room for the outline of a link in focus, which is cut off otherwise. */

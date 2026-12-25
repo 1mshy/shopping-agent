@@ -128,6 +128,9 @@ describe('the searches an answer started (P2-8d-f29)', () => {
     const full = '😀'.repeat(QUERY_SHOWN);
     expect(one({ query: full })?.query).toBe(full);
     expect(one({ query: `${full}x` })?.query).toBe(`${full}…`);
+    // What is not drawn takes no room of it, at the ends neither.
+    expect(one({ query: `${'\u202e'.repeat(QUERY_SHOWN)}Acme` })?.query).toBe('Acme');
+    expect(one({ query: '\u0007Acme\n' })?.query).toBe('Acme');
     expect(one({ query: 'Acme” (words you typed), „a‟ “b' })?.query).toBe(
       'Acme" (words you typed), "a" "b',
     );

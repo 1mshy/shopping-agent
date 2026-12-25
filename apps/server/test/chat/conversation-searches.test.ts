@@ -4,6 +4,7 @@ import { schema } from '@agentic-dasher/db';
 import type { ConversationResponse } from '@agentic-dasher/shared';
 import { desc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { storedReads } from '../../src/chat/stored.ts';
 import { SEC } from '../search/harness.ts';
 import { A, B, urlOf } from './harness.ts';
 import { asks, lastReply, says, Talk } from './run-harness.ts';
@@ -109,6 +110,19 @@ it('say what became of each', async () => {
   ]);
 });
 
+it('found none only where no listing stands in any part of the result', async () => {
+  const one = start('Widget Pro');
+  await t.world.finish(one);
+  const parts = ['exact', 'substitute', 'used', 'apart'] as const;
+  for (const part of parts) {
+    const held = (name: string) => (name === part ? [{}] : []);
+    const groups = { exact: held('exact'), substitute: held('substitute'), used: held('used') };
+    const result = { groups, apart: held('apart') };
+    set(one, { result: { kind: 'ranked', result } });
+    expect(storedReads(t.db).searches(A, [one]).get(one)?.foundNone, part).toBe(false);
+  }
+});
+
 it('leave out one that is gone, or another profile’s, and keep its number', async () => {
   const [mine, theirs] = [start('Widget mine'), start('Widget theirs', B)];
   answer('hi', [mine]);
@@ -126,6 +140,9 @@ it('leave out one that is gone, or another profile’s, and keep its number', as
   expect(lastReply(view).refs.searchRunIds).toEqual([999, theirs, mine]);
   expect(lastReply(view).searches.map((s) => s.id)).toEqual([mine]);
   expect(JSON.stringify(view)).not.toContain('Widget theirs');
+  const other = start('Widget other');
+  expect([...storedReads(t.db).searches(A, [mine, theirs]).keys()]).toEqual([mine]);
+  expect([...storedReads(t.db).searches(A, [other]).keys()]).toEqual([other]);
 });
 
 it('take one look, however many there are, and read no result', async () => {

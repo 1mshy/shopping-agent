@@ -18,6 +18,19 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-25 · Under each answer: what its searches looked for, and whose words those are (P2-8d-f29)
+
+- The owner agreed that searches the chat chose itself are shown, labelled as its own. The page now says it, not the model: under each answer its searches by number (as before), the words in quotes, "(words you typed)" or "(worded by the assistant)" or no label where code cannot be certain, and what became of each. Spec 5.7 and 5.12. No migration; old conversations have it too.
+- The label is of the words, not of the idea: code cannot know who chose a product. On 2,567 stored searches 0 labels are wrong and none is missing (2,048 the person's, 519 the assistant's). Held out: 281 searches in 140 conversations by someone who did not know the rule, opened after the rule was fixed and hashed, all labelled "worded by the assistant", each read, 0 wrong. That set holds no search in the person's own words, and the stored ones are all exact names, so "words you typed" is tried on short names, typing errors and other languages only by cases made up for the tests.
+- What the model is sent is the same as before, to the byte: the first request of each of 1,412 stored messages in 577 conversations, made by main and by this from copies of one store (main against main 1,412 of 1,412 too).
+- **Tried before this and ended unmerged: the branch `p2/own-search-words` (P2-8d-f26 and f28). Not to be tried a fourth time without a new idea.** There the model named the chat's own searches in its reply, by placeholder, and the app labelled the name.
+  - S1, first writings that pass and name every such search: 50 of 220, at least 154 asked. Most fell for "I have run two searches".
+  - R1, replies lost after the rewrite: 23 of 220 against main's 4, 8 allowed.
+  - S3, first writings that say the person chose the chat's words: 12 and 11 of 260 by two readers, main 6 and 5, 2 allowed.
+  - R3, the same of the replies shown: 7 and 8 of 214, main 6 and 5 of 235; at most main's allowed.
+  - P2-8d-f28 tried a count of searches that code can prove (taken out again: it saved 3 of the 23) and leaving one refused sentence out of the last writing. Without a safeguard that misled; with one, 15 of 220 were still lost where 8 were allowed. It ended there, before any trial.
+- What this does not do: a reply that is asked "what did you search for?" still answers in its own words, and the list stands under the earlier answers, not under that one.
+
 ### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
 
 - Four lows of PR 168's review, all in `evals/gates`. No product code changed, and nothing was sent to a live model.
