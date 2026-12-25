@@ -228,30 +228,14 @@ describe('the rows a lookup asks', () => {
     expect(hosts(choose(3))).toEqual([cut[0], cut[2], fresh[0]]);
   });
 
-  it('gives a single place left to such a shop and to a host never asked by turns, 7 days apart', () => {
+  it('gives a single place left to a host never asked, as long as there is one', () => {
     const shops = many(14, 'shop', { shop: 'yes', okDaysAgo: 1, look: { route: true } });
-    const cut = (daysAgo: number) =>
-      add(`cut${daysAgo}.example.ca`, {
-        shop: 'yes',
-        look: { probes: WALLED, confirmed: true, daysAgo },
-      });
-    const recent = cut(6);
-    cut(7);
-    cut(9);
-    const [fresh] = many(2, 'fresh');
-    many(1, 'before', { look: { class: 'no', daysAgo: 8 } });
-    // Looked at since the last of them was: it proved to be a shop without a route.
-    const since = add('since.example.ca', { shop: 'yes', look: { daysAgo: 5 } });
-    expect(hosts(choose())).toEqual([...shops, fresh]);
-    const drop = (id: number) => tmp.db.orm.delete(s).where(eq(s.id, id)).run();
-    drop(recent);
-    // Now none of them was looked at for 7 days.
-    expect(hosts(choose())).toEqual([...shops, 'cut9.example.ca']);
-    // With a second place both are served at every lookup.
-    expect(hosts(choose(16))).toEqual([...shops, 'cut9.example.ca', fresh]);
-    // No other host was looked at since the last of them was.
-    drop(since);
-    expect(hosts(choose())).toEqual([...shops, fresh]);
+    many(1, 'cut', { shop: 'yes', look: { probes: WALLED, confirmed: true, daysAgo: 9 } });
+    const old = many(3, 'no-route', { shop: 'yes', look: { daysAgo: 31 } });
+    const fresh = many(1, 'fresh');
+    expect(hosts(choose())).toEqual([...shops, ...fresh]);
+    tmp.db.orm.delete(s).where(eq(s.host, 'fresh0.example.ca')).run();
+    expect(hosts(choose())).toEqual([...shops, old[0]]);
   });
 
   it('keeps the place of a shop its row knows, whatever its last look took it for', () => {
@@ -392,8 +376,7 @@ describe('over generated directories', () => {
       }
       expect(now).toHaveLength(Math.min(15, n));
       expect(new Set(now).size).toBe(now.length);
-      // With 14 of them the one place left can be the turn of a shop whose look was cut.
-      if (routed.size < 14 && fresh.size > 0)
+      if (routed.size < 15 && fresh.size > 0)
         expect(
           now.some((h) => fresh.has(h)),
           `directory ${k}`,
