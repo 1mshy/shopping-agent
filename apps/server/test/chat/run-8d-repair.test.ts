@@ -110,10 +110,14 @@ describe('the name of what was asked for', () => {
     // The rule on record is the one that refused the second writing.
     expect(detail()).toEqual({ reply_left_out: 'number_word' });
     expect(writings()).toEqual(['', 'The ZX100.', 'It costs nine.']);
-    expect(JSON.stringify(lastReply(view))).not.toMatch(/ZX100|nine/);
+    // The name stands only in what the search's own row looked for.
+    const { searches, ...said } = lastReply(view);
+    expect(JSON.stringify(said)).not.toMatch(/ZX100|nine/);
+    expect(searches).toMatchObject([{ query: 'Acme ZX100', wording: 'person' }]);
+    expect(JSON.stringify(searches)).not.toMatch(/nine/);
   });
 
-  it('is not offered, and never shown, when the search has a digit nobody typed', async () => {
+  it('is not offered, and not shown in the reply, when the search has a digit nobody typed', async () => {
     const view = await t.ask(
       ...([id, 'Find me an Acme ZX100.'] as const),
       ...[look('Acme ZX200'), says('I looked for {asked:1}.'), says('I found {listing:1}.')],
@@ -132,8 +136,12 @@ describe('the name of what was asked for', () => {
     // Written the same way again, the person reads fixed words in its place (P2-8d-f2).
     const again = [says('It was {asked:1}.'), says('It was {asked:1}.')];
     const refused = await t.ask(id, 'what was it?', ...again);
-    expect(wordsOf(refused)).toBe(`It was ${UNNAMED}.`);
+    expect(t.texts(id).at(-1)).toBe(`It was ${UNNAMED}.`);
+    expect(wordsOf(refused)).toBe('It was something named at search #1, listed above.');
     expect(JSON.stringify(segments(refused))).not.toContain('ZX200');
+    // There the name stands, as what was searched and as nobody's typed words (P2-8d-f29).
+    const listed = { id: 1, query: 'Acme ZX200', wording: 'assistant' };
+    expect(refused.messages[1]).toMatchObject({ searches: [listed] });
     // Once the person has typed it, it is the person's.
     const typed = await t.ask(id, 'did you look for a ZX200?', says('Yes: {asked:1}.'));
     expect(segments(typed)[1]).toEqual({ kind: 'asked', searchId: 1, name: 'Acme ZX200' });
@@ -151,7 +159,8 @@ describe('the name of what was asked for', () => {
     const said = 'I looked for {asked:1}.';
     const view = await t.ask(id, typed, look(query), says(said), says(said));
     expect(t.searchRows()[0]?.input).toBe(query);
-    expect(wordsOf(view)).toBe(`I looked for ${UNNAMED}.`);
+    expect(t.texts(id).at(-1)).toBe(`I looked for ${UNNAMED}.`);
+    expect(wordsOf(view)).toBe('I looked for something named at search #1, listed below.');
   });
 
   it.each([
