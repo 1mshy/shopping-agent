@@ -2700,6 +2700,7 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
   - **PR 188 (`dfc393c1`, CI green), handed back 12:53: lines 1 to 7 met by the builder's count** (lost 0 of 416 for 53; twice or more 90 for 58, at the limit). Seen beside it: with no sleep at all, 40 alerts at a receiver that needs 9 s each pass the deadline, and main loses one of them; none now. Independent review and my checks started.
   - My checks on it: all exit 0 (13,524 tests). **Reviewed (`reports/review-188.md`), 13:21: merge after named changes, the product code stays.** One new test is flaky (fails with the receiver 5 ms late), four breaks nothing caught, texts. "Twice" hides nothing: all 90 are exactly two. Of main's 54 `failed` in 270 random laptop days all had reached the receiver, so there the label was wrong and nothing was lost; the gain is where a request never got through.
   - **Planned next, P2-S21, an older fault the review measured:** a receiver that takes the alert and answers after more than 10 s gets it again without end, 5,571 copies in a simulated day, on main too; a transport failure has no limit of tries. Taken together with the alerts that wait behind a silent receiver (never-tried ones first). A design note first.
+- **P2-8d-f26's second round is in, ruled 13:30 (`ruling-p2-8d-f26-round3.md`): not merged now.** Its figures come here with those of its reader, who has started. Next on the same branch: P2-8d-f28, a diagnosis first. P2-8d-f27 stays on top of it and waits.
 
 ### Phase 2 exit gates
 
