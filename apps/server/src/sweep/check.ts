@@ -442,18 +442,22 @@ function judgedReaders(
 /**
  * The cause of a failed read whose request was answered by something else than the listing's own
  * product (S§5.8 "Another product at the listing's address"), so that the watch page can say so; null
- * for any other failure, and for a fetch that failed, which keep their own (policy.ts
- * `failureCause`). It only names the failure: nothing else is decided by it.
+ * for any other failure, a fetch that failed, and the listing's own page answering without a usable
+ * price, which keep their own (policy.ts `failureCause`). It only names the failure: nothing else is
+ * decided by it.
  */
 function refusalCause(
   result: ListingReadResult | { readonly kind: 'error' },
   listing: ListingRow,
   other: StatedProduct | null,
   atListingPage: boolean,
+  endedAt: string | null,
 ): ReadFailureCause | null {
   if (result.kind !== 'failed' || result.reason === 'fetch_failed') return null;
   if (atListingPage) return 'not_a_product_page';
   if (other === null) return null;
+  // The listing's own page answered: what that page lacked is what failed the read.
+  if (endedAt !== null && sameProductPage(listing.urlCanonical, endedAt)) return null;
   return sameProductPage(listing.urlCanonical, other.url) ? 'other_id_here' : 'other_id_elsewhere';
 }
 
@@ -740,8 +744,9 @@ async function runCheck(
     }
   }
 
-  // Asked here, before a read taken by default is refused below: that page was the listing's own.
-  const refusedAs = refusalCause(result, listing, other, atListingPage);
+  // Asked here, before a read taken by default is refused below: that page was read, and not refused
+  // as another product's.
+  const refusedAs = refusalCause(result, listing, other, atListingPage, endedAt);
 
   const aborted =
     signal.aborted ||

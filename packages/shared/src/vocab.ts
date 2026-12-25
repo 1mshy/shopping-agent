@@ -452,7 +452,8 @@ export type WatchLookupState = z.infer<typeof WatchLookupState>;
  * request back from, because the store had refused an earlier read's, is `refused_by_policy`.
  * The last three: what answered was not the listing's product by the rule of S§5.8 "Another product
  * at the listing's address": a product with another id of the platform's at the listing's own address,
- * one at another address, or the home page, a collection, a category or a search.
+ * one at another address while the listing's page did not answer at its own, or the home page, a
+ * collection, a category or a search.
  */
 export const READ_FAILURE_CAUSES = [
   'not_found',

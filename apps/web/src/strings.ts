@@ -287,9 +287,9 @@ export const t = {
   /** On the card of a followed listing, by the same causes (listing-view.ts `refusedText`). */
   refused: {
     other_id_here:
-      'What the store has at this address now carries another product number than the one this listing had. Either the store put another product here, or it made this one again: this app cannot tell which. No alert comes from this listing while this lasts. Open the link to see which it is. There is no button here to say that it is still your product. If the product this listing had comes back to this address, it is read again by itself.',
+      'The store’s product data for this address now carries another product number than the one this listing had. Either the store put another product here, or it made this one again, or it answers with another version of it, such as a translation: this app cannot tell which. No alert comes from this listing while this lasts. Open the link to see which it is. There is no button here to say that it is still your product. If the product this listing had comes back to this address, it is read again by itself.',
     other_id_elsewhere:
-      'The store answers for this link with a product at another address, under another product number than the one this listing had. Either it is another product, or the store made this one again: this app cannot tell which. No alert comes from this listing while this lasts. Open the link: if it takes you to your product at another address, paste that address on the Watches page to watch it there.',
+      'The store answers for this link with a product at another address, under another product number than the one this listing had. Either it is another product, or the store made this one again: this app cannot tell which. No alert comes from this listing while this lasts. Open the link: if it takes you to your product at another address, press “Follow” on that address if it is suggested on this page, or paste it on the Watches page to watch it there.',
     not_a_product_page:
       'This link now leads to an address that looks like the store’s home page or a list of products (a collection, category or search), so no price is taken there. No alert comes from this listing while this lasts. Open the link: if the page it opens is your product after all, paste the address of that page on the Watches page to watch it there.',
   } as Record<string, string>,
@@ -356,7 +356,7 @@ export const t = {
     redirected_listing: 'the link now opens a list of products (a collection, category or search)',
   } as Record<string, string>,
   goneLine: (reason: string | null, when: string) =>
-    `Gone since ${when}: ${reason ?? 'the product page is gone'}. It is checked once a week and comes back on its own if the page answers again; meanwhile the watch looks for the product again, on this store first.`,
+    `Gone since ${when}: ${reason ?? 'the product page is gone'}. It is checked once a week and comes back on its own if the page shows this product again; meanwhile the watch looks for the product again, on this store first.`,
   goneRunLine: (reads: number, when: string, reason: string | null) =>
     `This page looked gone on ${reads} read${reads === 1 ? '' : 's'} since ${when}${reason === null ? '' : ` (${reason})`}. It is not treated as gone so far and is still read as usual.`,
   goneStoreWide:

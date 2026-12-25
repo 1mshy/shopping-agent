@@ -82,7 +82,7 @@ describe('the rules of a watch', () => {
 });
 
 describe('why the last read of a listing failed', () => {
-  const card = (lastError: string | null) =>
+  const card = (lastError: string | null, over: Partial<WatchListingView> = {}) =>
     renderToStaticMarkup(
       <ListingCard
         watch={watch}
@@ -107,6 +107,7 @@ describe('why the last read of a listing failed', () => {
           variant: null,
           goneRun: null,
           blocked: false,
+          ...over,
         }}
         onChanged={() => {}}
         archived={false}
@@ -116,7 +117,7 @@ describe('why the last read of a listing failed', () => {
   it('is said in the list of facts and, where something else answered, above it (P2-S14)', () => {
     for (const [cause, fact, above] of [
       ['other_id_here', 'is no longer the one this listing had', 'There is no button here'],
-      ['other_id_elsewhere', 'a product at another address', 'paste that address'],
+      ['other_id_elsewhere', 'a product at another address', 'paste it on the Watches page'],
       ['not_a_product_page', 'the link led to what looks like', 'paste the address of that page'],
     ] as const) {
       const html = card(cause);
@@ -128,6 +129,17 @@ describe('why the last read of a listing failed', () => {
       expect(html, cause).not.toContain(OLD);
       expect(html, cause).not.toContain(cause);
     }
+  });
+  it('is said above the facts of a listing whose page is confirmed gone too, after the gone line', () => {
+    const html = card('other_id_here', {
+      gone: { at: '2026-11-19T09:01:00.000Z', reason: 'not_found' },
+      blocked: true,
+    });
+    const goneLine = html.indexOf('if the page shows this product again');
+    const refused = html.indexOf('There is no button here');
+    expect(goneLine).toBeGreaterThan(-1);
+    expect(refused).toBeGreaterThan(goneLine);
+    expect(refused).toBeLessThan(html.indexOf('<dl'));
   });
   it('is as it was for a page without a price, also one stored before, and gone after a good read', () => {
     expect(card('no_price')).toContain(OLD);

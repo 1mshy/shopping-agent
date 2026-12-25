@@ -123,14 +123,17 @@ describe('a read that something else than the product answered (P2-S14)', () => 
     // The app cannot tell another product from the person's own made again, and says so.
     for (const cause of ['other_id_here', 'other_id_elsewhere'] as const) {
       expect(said(cause), cause).toMatch(
-        /Either .+ or .+ made this one again: .+ cannot tell which\./,
+        /Either .+ or .+ made this one again.*: this app cannot tell which\./,
       );
     }
+    expect(said('other_id_here')).toContain('or it answers with another version of it');
     expect(said('not_a_product_page')).toContain('looks like the store’s home page or a list');
   });
 
   it('advises only what was tried and helps: the address of the page that opens, where there is one', () => {
-    expect(said('other_id_elsewhere')).toContain('paste that address on the Watches page');
+    expect(said('other_id_elsewhere')).toContain(
+      'press “Follow” on that address if it is suggested on this page, or paste it on the Watches page',
+    );
     expect(said('not_a_product_page')).toContain(
       'paste the address of that page on the Watches page',
     );

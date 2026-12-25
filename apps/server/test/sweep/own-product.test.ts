@@ -628,8 +628,8 @@ describe('the reason a refused read is stored with (P2-S14)', () => {
   });
 
   /** What each read of a followed listing is stored with, on the listing and on its store. */
-  const causeOf = async (next: Partial<typeof answers>) => {
-    const id = listingAt();
+  const causeOf = async (next: Partial<typeof answers>, url = URL_OWN) => {
+    const id = listingAt(url);
     await read(id);
     const outcome = await read(id, next);
     const stored = checkRow(tmp.db, id)?.lastError;
@@ -651,14 +651,14 @@ describe('the reason a refused read is stored with (P2-S14)', () => {
     await eachIs('other_id_here', {
       'the endpoint': { js: js(GADGET), page: page('Gadget', '19.00') },
     });
+    // The address is the page's, not the link's text: one that names a variant is the same page.
+    expect(await causeOf({ js: js(GADGET) }, `${URL_OWN}?variant=901`)).toBe('other_id_here');
   });
 
-  it('is another product id at another address, whatever the page then showed', async () => {
+  it('is another product id at another address, where the page did not answer at its own', async () => {
     await eachIs('other_id_elsewhere', {
       'a page that ended there': { js: stranger, page: page('Gadget', '19.00', GADGET_AT) },
       'one that ended there without a price': { js: stranger, page: { ...HTML, at: GADGET_AT } },
-      'its own page without a price': { js: stranger, page: HTML },
-      'its own page with several prices': { js: stranger, page: SEVERAL },
     });
   });
 
@@ -675,15 +675,21 @@ describe('the reason a refused read is stored with (P2-S14)', () => {
   it('is as it was for every other failure', async () => {
     await eachIs('no_price', {
       'a page without a price': { js: NOT_FOUND, page: HTML },
+      // The page was read, at the listing's own address, and showed none: the endpoint led elsewhere.
+      'its own page, the endpoint led elsewhere': { js: stranger, page: HTML },
       'one below a collection': { js: NOT_FOUND, page: { ...HTML, at: `${HOST}/collections/a/b` } },
       'a variant taken by default': { js: NOT_FOUND, page: TWO },
       'one on its own page, the endpoint led elsewhere': { js: stranger, page: TWO },
+      'one at a third address': { js: stranger, page: { ...TWO, at: `${HOST}/products/third` } },
       'an endpoint that states its own product without one': {
         js: js({ variants: [{ id: 901, price: 0, sku: 'W-1' }] }),
         page: HTML,
       },
     });
-    await eachIs('multiple_prices', { 'several prices': { js: NOT_FOUND, page: SEVERAL } });
+    await eachIs('multiple_prices', {
+      'several prices': { js: NOT_FOUND, page: SEVERAL },
+      'several on its own page, the endpoint led elsewhere': { js: stranger, page: SEVERAL },
+    });
     // The page itself could not be had: that is why, also where the endpoint led elsewhere or the
     // request ended at a list.
     await eachIs('not_found', {
