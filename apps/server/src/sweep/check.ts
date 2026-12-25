@@ -124,7 +124,7 @@ import {
   REDISCOVERY_ERROR_SPAN_MS,
   REDISCOVERY_MIN_GAP_MS,
 } from './policy.ts';
-import { logRedirectedRead, noteServed, type ServedAnswer } from './redirected.ts';
+import { addressOf, logRedirectedRead, noteServed, type ServedAnswer } from './redirected.ts';
 import {
   activeTrackingWatchIds,
   type CheckRow,
@@ -908,7 +908,7 @@ async function runCheck(
           listingId,
           storeId: store.id,
           host: store.host,
-          url: listing.urlCanonical,
+          url: addressOf(listing.urlCanonical),
           goneAt: cameBack,
           by: 'observation',
         });
@@ -927,7 +927,7 @@ async function runCheck(
           target,
           stated,
           via,
-          url,
+          url: addressOf(url),
           detail,
         });
       }
@@ -984,7 +984,7 @@ async function runCheck(
       event: 'reader_error',
       at,
       listingId,
-      url: listing.urlCanonical,
+      url: addressOf(listing.urlCanonical),
       error: errorSummary(result.error),
     });
     return failed(
@@ -1317,6 +1317,7 @@ function failed(
     };
   });
 
+  const url = addressOf(claim.listing.urlCanonical);
   log({
     level: 'warn',
     event: 'failed_read',
@@ -1324,7 +1325,7 @@ function failed(
     listingId,
     storeId: claim.store.id,
     host: claim.store.host,
-    url: claim.listing.urlCanonical,
+    url,
     cause,
     reason,
     detail: result.detail,
@@ -1346,13 +1347,13 @@ function failed(
         : signal.kind === 'answered'
           ? { kind: 'answered' }
           : signal.kind === 'moved'
-            ? { kind: 'moved', to: signal.to }
+            ? { kind: 'moved', to: addressOf(signal.to) }
             : signal.kind === 'weak'
-              ? { kind: 'weak', reason: signal.reason, finalUrl: signal.finalUrl }
+              ? { kind: 'weak', reason: signal.reason, finalUrl: addressOf(signal.finalUrl) }
               : {
                   kind: 'gone',
                   reason: signal.reason,
-                  finalUrl: signal.finalUrl,
+                  finalUrl: addressOf(signal.finalUrl),
                   endpointNotFound: signal.endpointNotFound,
                 },
   });
@@ -1364,7 +1365,7 @@ function failed(
       listingId,
       storeId: claim.store.id,
       host: claim.store.host,
-      url: claim.listing.urlCanonical,
+      url,
       reason: outcome.gone.reason,
       since: outcome.gone.since,
       reads: outcome.gone.reads,
@@ -1382,7 +1383,7 @@ function failed(
       listingId,
       storeId: claim.store.id,
       host: claim.store.host,
-      url: claim.listing.urlCanonical,
+      url,
       reason: outcome.gone.reason,
       since: outcome.gone.since,
       reads: outcome.gone.reads,
@@ -1399,7 +1400,7 @@ function failed(
       listingId,
       storeId: claim.store.id,
       host: claim.store.host,
-      url: claim.listing.urlCanonical,
+      url,
       goneAt: outcome.wasGone,
       by: 'page_answered',
     });
