@@ -49,6 +49,10 @@ export const NO_NAME = '"my search", or what kind of product it was for, with no
  */
 export const UNNAMED = "something whose name can't be shown here";
 
+/** The searches a reply may speak of, and may not name: this conversation's, with no name to show. */
+export const unnamedOf = (known: KnownIds, isOurs: (searchId: number) => boolean) =>
+  [...known.search].filter((id) => isOurs(id) && !known.asked.has(id));
+
 /**
  * The last writing as it is stored, and why it cannot be shown, if it cannot. It is checked twice. First
  * as the model wrote it, as if each such search could be named: the fixed words begin and end with a
@@ -61,7 +65,7 @@ export function lastWriting(
   known: KnownIds,
   isOurs: (searchId: number) => boolean,
 ): { readonly reply: string; readonly fault: ReplyFault | null } {
-  const unnamed = new Set([...known.search].filter((id) => isOurs(id) && !known.asked.has(id)));
+  const unnamed = new Set(unnamedOf(known, isOurs));
   const written = storable(text);
   const reply = storable(
     replacing(written, (ref, id) => (ref === 'asked' && unnamed.has(id) ? UNNAMED : null)),

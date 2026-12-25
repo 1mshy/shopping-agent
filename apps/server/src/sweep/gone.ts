@@ -151,7 +151,7 @@ export function sameEndpoint(asked: string, answered: string): boolean {
 }
 
 /** A URL's query without its tracking parameters, in a stable order. */
-function queryOf(url: URL): string {
+export function queryOf(url: URL): string {
   return [...url.searchParams]
     .filter(([name]) => !isTrackingParameter(name))
     .map(([name, value]) => `${name}=${value}`)
@@ -162,7 +162,7 @@ function queryOf(url: URL): string {
 const LOCALE = /^[a-z]{2}(?:-[a-z]{2})?$/;
 
 /** Path segments, lower case, without empty ones (a trailing slash is the same page). */
-function segmentsOf(pathname: string): string[] {
+export function segmentsOf(pathname: string): string[] {
   return pathname
     .toLowerCase()
     .split('/')
