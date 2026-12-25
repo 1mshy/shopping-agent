@@ -119,6 +119,18 @@ function updatePageReasons(reasons: unknown, signals: StoreFingerprint['storefro
 
 type Store = typeof schema.store.$inferSelect;
 type RecordEntry = z.infer<typeof recordSchema>;
+type Probe = RecordEntry['evidence']['probes'][number];
+
+const answered = (p: Probe) => p.outcome === 'ok' || p.outcome === 'not_found';
+const pathRefused = (p: Probe) =>
+  p.outcome === 'refused_by_policy' && (p.reason === 'robots' || p.reason === 'body_size');
+/** Every probe was answered or refused for its own path: asking sooner tells nothing more. */
+const settledLook = (r: RecordEntry) =>
+  r.evidence.probes.every((p) => answered(p) || pathRefused(p));
+
+function recordKey(origin: string, marketPrefix: string, market: Market): string {
+  return JSON.stringify([origin, marketPrefix, market.country, market.currency, market.language]);
+}
 
 function unexpired(value: unknown, now: number): Record<string, RecordEntry> {
   const records: Record<string, RecordEntry> = Object.create(null);
@@ -127,12 +139,7 @@ function unexpired(value: unknown, now: number): Record<string, RecordEntry> {
     const result = recordSchema.safeParse(entry);
     if (!result.success) continue;
     const r = result.data;
-    const answered = (p: (typeof r.evidence.probes)[number]) =>
-      p.outcome === 'ok' || p.outcome === 'not_found';
-    const pathRefused = (p: (typeof r.evidence.probes)[number]) =>
-      p.outcome === 'refused_by_policy' && (p.reason === 'robots' || p.reason === 'body_size');
-    const settled = r.evidence.probes.every((p) => answered(p) || pathRefused(p));
-    const lifetime = !settled
+    const lifetime = !settledLook(r)
       ? retryAfter
       : r.evidence.probes.some(pathRefused)
         ? FINGERPRINT_REFUSED_TTL
@@ -151,6 +158,29 @@ function knownShop(row: Store): boolean {
     (cache === null ||
       (typeof cache === 'object' && 'confirmedShop' in cache && cache.confirmedShop === true))
   );
+}
+
+/**
+ * What the last look at a store found for this market, whatever its age (`fingerprint` below asks
+ * again once a record has run out). Null: no look at it for this market is kept.
+ */
+export function lastLook(row: Store, origin: string, market: Market) {
+  const records = row.fingerprint;
+  if (!records || typeof records !== 'object' || Array.isArray(records)) return null;
+  const key = recordKey(origin, row.marketPrefix, market);
+  const record = recordSchema.safeParse((records as Record<string, unknown>)[key]);
+  if (!record.success) return null;
+  const { at, classification, evidence } = record.data;
+  return {
+    at,
+    evidence,
+    /** A read confirmed that this is a shop. */
+    confirmed: knownShop(row),
+    /** What this look alone took it for: a read or another market's look can have told the row more. */
+    isShop: classification,
+    /** False where a wall, an error or the deadline cut it: a route may be there unseen. */
+    ended: settledLook(record.data),
+  };
 }
 
 export interface DirectoryRequest {
@@ -188,13 +218,7 @@ export function createStoreDirectory({
     )
       throw new RangeError('Expected the stored storefront origin');
     const market = marketSchema.parse(request.market);
-    const key = JSON.stringify([
-      origin.origin,
-      row.marketPrefix,
-      market.country,
-      market.currency,
-      market.language,
-    ]);
+    const key = recordKey(origin.origin, row.marketPrefix, market);
     const cached = unexpired(row.fingerprint, now())[key];
     if (cached)
       return {
