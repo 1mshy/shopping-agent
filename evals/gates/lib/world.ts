@@ -26,6 +26,7 @@ import {
   openDatabase,
   schema,
 } from '../../../packages/db/src/index.ts';
+import { wireFailure } from '../../../packages/llm/src/index.ts';
 import type { DrillClock } from './clock.ts';
 import type { Shops } from './shops.ts';
 
@@ -76,7 +77,11 @@ export interface WorldOptions {
   /** The endpoints' transport, and whether their probe reads the public price lists (live.ts). */
   readonly llm?: { readonly fetch: NonNullable<LlmDeps['fetch']>; readonly prefill: boolean };
   /** For the tests: breaks what a cancel or a deadline does to a search (live.ts). */
-  readonly broken?: { readonly untold: boolean; readonly searchDeadlineMs?: number };
+  readonly broken?: {
+    readonly untold: boolean;
+    readonly cutLateMs?: number;
+    readonly searchDeadlineMs?: number;
+  };
   /** Starts from a copy of this install's database: its endpoints, and nothing learnt since. */
   readonly from?: Origin;
 }
@@ -117,16 +122,17 @@ export async function openWorld(options: WorldOptions) {
   function onMachineTime(found: ReturnType<typeof llm.forRole>) {
     if (found === null) return null;
     const { adapter } = found;
+    const { untold = false, cutLateMs } = options.broken ?? {};
     return {
       ...found,
       adapter: {
         wire: adapter.wire,
-        call: (...[to, request]: Parameters<typeof adapter.call>) =>
-          adapter.call(to, {
-            ...request,
-            deadlineAt: request.deadlineAt - clock.offsetMs(),
-            ...(options.broken?.untold ? { signal: new AbortController().signal } : {}),
-          }),
+        call: (...[to, request]: Parameters<typeof adapter.call>) => {
+          const deadlineAt = request.deadlineAt - clock.offsetMs();
+          const on = (signal: AbortSignal) => adapter.call(to, { ...request, deadlineAt, signal });
+          if (cutLateMs !== undefined) return answersFirst(on, request.signal, cutLateMs);
+          return on(untold ? new AbortController().signal : request.signal);
+        },
       },
     };
   }
@@ -383,6 +389,24 @@ export async function openWorld(options: WorldOptions) {
       }
     },
   };
+}
+
+/** A call that answers `aborted` as its signal fires, and whose request is cut `ms` after that. */
+function answersFirst<T>(
+  call: (signal: AbortSignal) => Promise<T>,
+  signal: AbortSignal,
+  ms: number,
+) {
+  const late = new AbortController();
+  const gone = new Promise<{ ok: false; failure: ReturnType<typeof wireFailure> }>((resolve) => {
+    const abort = () => {
+      setTimeout(() => late.abort(), ms);
+      resolve({ ok: false, failure: wireFailure('aborted') });
+    };
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+  });
+  return Promise.race([call(late.signal), gone]);
 }
 
 interface StoredRow {

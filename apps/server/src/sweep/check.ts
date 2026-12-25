@@ -124,6 +124,7 @@ import {
   REDISCOVERY_ERROR_SPAN_MS,
   REDISCOVERY_MIN_GAP_MS,
 } from './policy.ts';
+import { logRedirectedRead, noteServed, type ServedAnswer } from './redirected.ts';
 import {
   activeTrackingWatchIds,
   type CheckRow,
@@ -519,6 +520,7 @@ async function runCheck(
   let learnt: StorePlatform | null = null;
   /** What each request of this read was answered, a steering request's answer included. */
   const answers: FetchOutcome[] = [];
+  const served: ServedAnswer[] = [];
   const bound = bindReaderGet(deps.fetcher, {
     pageKind: 'product',
     deadline: now() + (deps.checkDeadlineMs ?? CHECK_DEADLINE_MS),
@@ -537,6 +539,7 @@ async function runCheck(
     get: async (request) => {
       const result: FetcherResult = await bound(request);
       answers.push(result.outcome);
+      noteServed(served, request, result);
       // A currency steering request (optional) gives the store no directory evidence, and its
       // wait (a 429, a closed host) counts only when the read then failed (review of PR 55, L1
       // and L2; a needed steer's passing failure is a failed read, its re-review M-A).
@@ -910,6 +913,7 @@ async function runCheck(
           by: 'observation',
         });
       }
+      logRedirectedRead(log, db, { at, observationId, listing, store, read, served });
       if (read.steering !== undefined) {
         // Currency steering is a detail, never a figure: logged with the read it belongs to.
         const { outcome, target, stated, via, url, detail } = read.steering;
