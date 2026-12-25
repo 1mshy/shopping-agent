@@ -281,6 +281,7 @@ describe("a request that ended at no product's page", () => {
       `${HOST}/;jsessionid=1`,
       `${HOST}/;JSESSIONID=0A1B.node-2!77?utm_source=mail`,
       `${HOST}/;sid=1`,
+      `${HOST}/;jsessionid=`,
       `${HOST}/;jsessionid=1;PHPSESSID=2/`,
       `${HOST}/search;jsessionid=1?q=x`,
       `${HOST}/catalogsearch;session_id=1/result?q=x`,
@@ -309,6 +310,8 @@ describe("a request that ended at no product's page", () => {
       `${HOST}/;product=widget`,
       `${HOST}/;jsessionid=1;product=widget`,
       `${HOST}/;jsessionid`,
+      // An encoded semicolon is a character of the name.
+      `${HOST}/%3Bjsessionid=1`,
     ])
       expect(ended(to), to).toBe(false);
     // A listing that lives at such an address is read there, whatever its session is now.
