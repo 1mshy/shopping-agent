@@ -231,7 +231,9 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **Now each search that a look gives says who started it** (`started_by`: `the person` or `you`), also in what is carried of earlier turns and in the list of ids without a shop. One that the person narrowed on the search page is the person's, whoever started the search it was narrowed from. A search made any other way has no such word.
 - **The first thing left out:** it takes only room that nothing else took, and only money that is left, for every search of a request or for none. No row, title or record gives way to it.
 - **The note a refused reply is sent back with** offered "my search" for any search that has no name to show. Where the person's own search is in view, it now says so and gives "your search on the search page". Where none is, it is to the byte what it was.
-- Not verified: what a model makes of it. The trial (60 conversations, two builds) is prepared and not run.
+- **Whether it is needed is a close call.** Of the stored replies of main that name a maker, 14 of 653 (2.14 %) name the wrong one; the line for going on was 2 %. One person read them, the builder. Where the person had searched on the page it is 8 of 11.
+- **Stands on main alone.** The labels for search words that the chat chose (P2-8d-f26) are not merged and nothing of them is in here. The changed note is this unit's own.
+- Not verified: what a model makes of it. The trial (60 conversations, two builds) is prepared and not run. An earlier note of this kind made the chat give its own searches to the person in long conversations (P2-8d-f25: 10 replies against 2); the trial's rows are short and cannot show whether that comes back.
 
 ### 2026-12-25 · The chat's repair says where the refused sentences stand (P2-8d-f23)
 
