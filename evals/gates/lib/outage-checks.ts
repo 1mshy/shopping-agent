@@ -292,13 +292,22 @@ export function judgeOutage(records: readonly ArmRecord[]): OutageReport {
   const broken = records.find((r) => r.plan.arm === 'error_503');
   const realTime = records.every((r) => r.clock.mode === 'real');
   const ran = new Set(records.map((r) => r.plan.arm).filter((a) => GATE_ARMS.has(a)));
-  const needs = realTime ? 1 : GATE_ARMS.size;
+  const which = [...ran].join(', ') || 'none';
+  const { size } = GATE_ARMS;
   return {
     ran: {
-      name: 'every_outage_arm_ran',
-      of: `of ${GATE_ARMS.size} outage arms, ${needs} needed: ${[...ran].join(', ') || 'none'}`,
+      ...(realTime
+        ? {
+            name: 'one_outage_arm_ran_in_real_time',
+            of: `of the gate's ${size} outage arms: ${which}`,
+            needs: 1,
+          }
+        : {
+            name: 'every_outage_arm_ran',
+            of: `of ${size} outage arms, ${size} needed: ${which}`,
+            needs: size,
+          }),
       n: ran.size,
-      needs,
       violations: [],
     },
     realTime,

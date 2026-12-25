@@ -125,7 +125,10 @@ export interface CancelUnit extends Base {
   readonly search: SearchShot | null;
   readonly shopsRead: readonly string[];
   readonly reply: string | null;
-  /** Of a chat trial in which the model finished a reply, what it wrote; no check reads it. */
+  /**
+   * What is stored of the model's words in a chat trial; null in a search's, and where its last call
+   * had no reply. No check reads it.
+   */
   readonly written?: Written | null;
 }
 export type UnitRecord = SearchUnit | TruncationUnit | ChatUnit | CancelUnit;
@@ -154,6 +157,8 @@ export interface SessionOptions {
   readonly deafTo?: (trial: string) => boolean;
   /** For the tests: the trials whose model adapter is never told of the cancel. */
   readonly untold?: (trial: string) => boolean;
+  /** For the tests: a cancelled model call answers at once, and its request is cut this much later. */
+  readonly cutLateMs?: number;
   /** For the tests: a search's deadline, in place of its 40 s. */
   readonly searchDeadlineMs?: number;
   /** For the tests: how a chat's stored run is read (written.ts). */
@@ -194,6 +199,7 @@ export async function openSession(options: SessionOptions) {
       llm: { fetch: tap.fetch, prefill: options.prices === null },
       broken: {
         untold: options.untold?.(trial) === true,
+        ...(options.cutLateMs === undefined ? {} : { cutLateMs: options.cutLateMs }),
         ...(options.searchDeadlineMs === undefined
           ? {}
           : { searchDeadlineMs: options.searchDeadlineMs }),
