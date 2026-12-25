@@ -10,6 +10,7 @@ import {
   type ListingCurrency,
   MATCH_RELATIONS,
   type Money,
+  type SearchRunStatus,
   type TrustTier,
 } from '@agentic-dasher/shared';
 import { and, asc, type Column, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
@@ -306,6 +307,35 @@ function ownSearch(db: Database, profileId: number, searchId: number): boolean {
   );
 }
 
+/** What a search looked for and what became of it: of its result only whether it holds a listing. */
+export interface StoredSearch {
+  readonly query: string | null;
+  readonly status: SearchRunStatus;
+  readonly foundNone: boolean;
+}
+
+/** Those of these searches that are the profile's. No result is read whole: it can be long. */
+function searchesById(
+  db: Database,
+  profileId: number,
+  ids: readonly number[],
+): ReadonlyMap<number, StoredSearch> {
+  if (ids.length === 0) return new Map();
+  const run = schema.searchRun;
+  // Null where the result has no such list, and so for a sum with one that is missing.
+  const held = (list: string) => sql`json_array_length(${run.result}, ${`$.result.${list}`})`;
+  const listings = sql<number | null>`${held('groups.exact')} + ${held('groups.substitute')}
+    + ${held('groups.used')} + ${held('apart')}`;
+  const rows = db.orm
+    .select({ id: run.id, query: run.input, status: run.status, listings })
+    .from(run)
+    .where(and(eq(run.profileId, profileId), among(run.id, ids)))
+    .all();
+  return new Map(
+    rows.map(({ id, listings, ...said }) => [id, { ...said, foundNone: listings === 0 }]),
+  );
+}
+
 /** The deadline a search was saved with, or null when its row does not say. */
 function searchDeadlineMs(db: Database, searchId: number): number | null {
   const run = schema.searchRun;
@@ -332,6 +362,11 @@ export interface StoredReads {
     searchIds: readonly number[],
   ) => ReadonlyMap<number, StoredListing>;
   readonly ownsSearch: (profileId: number, searchId: number) => boolean;
+  /** These searches, in one look: one that is not the profile's is absent. */
+  readonly searches: (
+    profileId: number,
+    ids: readonly number[],
+  ) => ReadonlyMap<number, StoredSearch>;
   /** What every search of the profile that holds one of these made of it, newest first. */
   readonly judged: (
     profileId: number,
@@ -354,6 +389,7 @@ export function storedReads(db: Database): StoredReads {
     listings: (ids) => listingsById(db, ids),
     observations: (ids) => observationsById(db, ids),
     ownsSearch: (profileId, searchId) => ownSearch(db, profileId, searchId),
+    searches: (profileId, ids) => searchesById(db, profileId, ids),
     judged: (profileId, ids) => searchedOf(db).judged(profileId, ids),
     searchDeadlineMs: (searchId) => searchDeadlineMs(db, searchId),
     lastStated: (ids) => lastStated(db, ids),

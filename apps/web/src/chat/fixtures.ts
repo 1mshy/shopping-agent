@@ -8,6 +8,7 @@ import type {
   ChatSegment,
   ConversationMessage,
   ConversationResponse,
+  ConversationSearch,
   MinorUnitCurrency,
 } from '@agentic-dasher/shared';
 import { ApiFailure } from '../http.ts';
@@ -68,8 +69,19 @@ export const answered = (id: number, over: Partial<Assistant> = {}): Assistant =
   segments: [words(`answer ${id}`)],
   ending: null,
   refs: { searchRunIds: [], proposalIds: [] },
+  searches: [],
   ...over,
 });
+export const searched = (
+  id: number,
+  over: Partial<ConversationSearch> = {},
+): ConversationSearch => ({
+  ...{ id, query: 'Acme ZX100', wording: 'person', status: 'completed', foundNone: false },
+  ...over,
+});
+/** An answer whose run started these. */
+export const searching = (id: number, ...searches: ConversationSearch[]): Assistant =>
+  answered(id, { refs: { searchRunIds: searches.map((s) => s.id), proposalIds: [] }, searches });
 export const conversation = (
   messages: readonly ConversationMessage[] = [],
   over: Partial<ConversationResponse> = {},

@@ -18,6 +18,23 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-25 · Under each answer: what its searches looked for, and whose words those are (P2-8d-f29)
+
+- The owner agreed that searches the chat chose itself are shown, labelled as its own. The page now says it, not the model: under each answer its searches by number (as before), the words in quotes, "(words you typed)" or "(the assistant’s wording, not exactly yours)" or no label where code cannot be certain, and what became of each. Spec 5.7 and 5.12. No migration; old conversations have it too.
+- The label is of the words, not of the idea: code cannot know who chose a product. On 2,567 stored searches 0 labels are wrong and none is missing (2,048 the person's, 519 the assistant's). Held out: 281 searches in 140 conversations by someone who did not know the rule, opened after the rule was fixed and hashed, all labelled as the assistant's wording, each read, 0 wrong. That set holds no search in the person's own words, and the stored ones are all exact names, so "words you typed" is tried on short names, typing errors and other languages only by cases made up for the tests and by the reviewer's.
+- **The bar of 0 untrue labels was missed in review: 9 of 171 unseen cases.** The label then read "(worded by the assistant)", and stood on "AA batteries" for a typed "AA battery", "kitchen knife" for "knives", "27 inch" for "27in" and for `27"`, "6 ft" for "6 foot", "5 litre" for "five litre", "case for iPhone 15" for "case iphone 15", "grosse" for "große", and 256 for the same number in Arabic-Indic digits. 23 of 33 aimed probes had it too. The label was changed, not the rule: "not exactly yours" is so in all of them.
+- "(words you typed)" became stricter: not across a sentence's marks ("Canon R, 5 lenses" is not "Canon R5"), not where a sign is lost ("C#", "10²", "-5"). Beside the rule as it was: 2,567 stored and 281 held-out labels the same; of the 171, 2 taken away; of the 55 probes, 18; of 400,000 made-up pairs 9,472; none given or swapped.
+- Time, 100 answers with three searches each, the labels alone: 13 ms with one message in ten a pasted 8,000 characters (the reviewer had measured 1,017), 109 with all 8,000 (8,952), 91 with 25 untyped words in every query besides, 264 in the worst case that was built.
+- A reply that says "something whose name can't be shown here" stood above a list with that very name. On the page these words now point to the list; what is stored and sent is not changed.
+- What the model is sent is the same as before, to the byte: the first request of each of 1,412 stored messages in 577 conversations, made by main and by this from copies of one store (main against main 1,412 of 1,412 too).
+- **Tried before this and ended unmerged: the branch `p2/own-search-words` (P2-8d-f26 and f28). Not to be tried a fourth time without a new idea.** There the model named the chat's own searches in its reply, by placeholder, and the app labelled the name.
+  - S1, first writings that pass and name every such search: 50 of 220, at least 154 asked. Most fell for "I have run two searches".
+  - R1, replies lost after the rewrite: 23 of 220 against main's 4, 8 allowed.
+  - S3, first writings that say the person chose the chat's words: 12 and 11 of 260 by two readers, main 6 and 5, 2 allowed.
+  - R3, the same of the replies shown: 7 and 8 of 214, main 6 and 5 of 235; at most main's allowed.
+  - P2-8d-f28 tried a count of searches that code can prove (taken out again: it saved 3 of the 23) and leaving one refused sentence out of the last writing. Without a safeguard that misled; with one, 15 of 220 were still lost where 8 were allowed. It ended there, before any trial.
+- What this does not do: a reply that is asked "what did you search for?" still answers in its own words, and the list stands under the earlier answers, not under that one.
+
 ### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
 
 - Four lows of PR 168's review, all in `evals/gates`. No product code changed, and nothing was sent to a live model.
