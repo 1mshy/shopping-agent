@@ -2,7 +2,7 @@
 // external network. What the server serves is written for the test.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { impitTransport } from './clients/impit.ts';
 import { nodeFetchTransport, USER_AGENT } from './clients/node-fetch.ts';
 import { wreqTransport } from './clients/wreq.ts';
@@ -23,6 +23,11 @@ function handle(req: IncomingMessage, res: ServerResponse) {
   } else if (path.startsWith('/hang')) {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.write('partial'); // never ends
+  } else if (path.startsWith('/silent')) {
+    // never answers
+  } else if (path.startsWith('/cut')) {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.write('partial', () => setTimeout(() => res.destroy(), 20));
   } else if (path.startsWith('/status/')) {
     res.writeHead(Number(path.slice(8)), { 'content-type': 'text/html' }).end('<html></html>');
   } else {
@@ -58,8 +63,11 @@ const transports: Array<[string, () => HttpTransport]> = [
   ['wreq', () => wreqTransport()],
 ];
 
+const signalAfter = AbortSignal.timeout.bind(AbortSignal);
+
 describe.each(transports)('%s adapter', (id, make) => {
   const t = make();
+  afterEach(() => void vi.restoreAllMocks());
 
   it('names its library, version and profile', () => {
     expect(t.info.id).toBe(id);
@@ -119,6 +127,24 @@ describe.each(transports)('%s adapter', (id, make) => {
   it('times out on a body that never ends', async () => {
     const r = await t.get(req('/hang', { timeoutMs: 400 }));
     expect(r).toMatchObject({ ok: false, error: 'timeout' });
+  });
+
+  // The signal's timer and the deadline are on two clocks, so the signal can fire up to 1 ms before
+  // `Date.now()` is at the deadline. Here it fires 950 ms before it, each time.
+  it.each(['/hang', '/silent'])(
+    'answers a timeout when its own signal fires before its deadline (%s)',
+    async (path) => {
+      const signal = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => signalAfter(50));
+      const r = await t.get(req(path, { timeoutMs: 1000 }));
+      expect(r).toMatchObject({ ok: false, error: 'timeout' });
+      expect(signal.mock.calls).toEqual([[1000]]);
+    },
+  );
+
+  it('does not call a connection cut in the body a timeout', async () => {
+    const r = await t.get(req('/cut'));
+    expect(r.ok).toBe(false);
+    expect(r).not.toMatchObject({ error: 'timeout' });
   });
 
   it('reports a refused connection as ECONNREFUSED', async () => {
