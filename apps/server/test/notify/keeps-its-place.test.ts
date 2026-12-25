@@ -272,4 +272,17 @@ describe('a dead channel with a backlog', () => {
     }
     expect(deliveriesOf(tmp.db).filter((d) => d.state === 'failed')).toEqual([]);
   });
+
+  it('does not keep another channel of its own kind waiting: each channel has a turn', async () => {
+    const dead = channel('webhook', 'dead');
+    for (let i = 0; i < 3 * BATCH; i++) record(`old ${i}`);
+    const well = channel('webhook', 'well');
+    answer = (r) => (r.channel === 'dead' ? '500' : 'accept');
+    await passes(10 * 60, BATCH);
+    record('new');
+    await run(BATCH);
+    // In the first pass; the dead channel's waits move the one clock of this test meanwhile.
+    expect(of(well)).toMatchObject([{ state: 'accepted', attempts: 1 }]);
+    expect(of(dead).every((d) => d.state === 'pending')).toBe(true);
+  });
 });

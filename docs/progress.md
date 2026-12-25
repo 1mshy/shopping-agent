@@ -351,24 +351,25 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ### 2026-12-25 · One failing message no longer holds its channel (P2-S21a)
 
-- **What was wrong.** When a message failed its four tries, everything waiting for the same channel was moved to the same later time, and the failed one stood first again. One alert that its receiver never answers, or always answers with a 500, held every later alert of that channel for good.
+- **What was wrong.** When a message failed its four tries, everything waiting for the same channel was moved to the same later time, and the failed one stood first again. One alert that its receiver never answers, or always answers with a 500, so held for good what was recorded between two runs. Only an alert recorded while a run was busy with the bad one got past it.
 - **Now** the failed one goes to the end of its channel's queue and the others keep their place. No migration.
 - **A second fault came to light with it, and is mended too.** A pass takes the 200 oldest messages over all channels. With places kept, a dead channel with 200 waiting kept a well one waiting up to 690 s (2 of its 12 alerts of an hour had not come by the end of it), and with 600 waiting the well one got nothing, nor did the app's own list. The pass now takes the channels in turn. That is a change of the order in one query: with 10,000 delivered rows it takes 0.02 ms with 3 waiting (0.01 before) and 3.5 ms with 6,000 (0.06 before), by the same index.
 - Simulated, the product's outbox and scheduler with moved clocks and local receivers, webhook and ntfy alike:
 
   | | before | now |
   |---|---|---|
-  | the first message fails for ever (no answer, or 500): the others are accepted | never | within **112 s** |
-  | the others fail one pass as well | never | within **298 s** |
-  | 40 alerts, one a minute, each failing for its first 90 s | none | all but the last 8 at 40 min; the first after 890 s, the others within 530 s |
+  | the first message fails for ever (no answer, or 500): the four others are accepted | with a 500 none, with silence two | all, within **112 s** |
+  | the others fail one pass as well | none | all, within **298 s** |
+  | 40 alerts, one a minute, each answered with a 500 for its first 90 s | none | all but the last 8 at 40 min; the first after 890 s, the others within 530 s |
   | a dead channel with 1, 199, 200 or 600 waiting: the longest wait at a well one | 30 to 210 s | **30 to 56 s** |
   | the dead one well again: its last alert | 2 to 270 s | the same |
 
-- **Where nothing connected** (refused, no name found) the failure says nothing of the message, and all of the channel wait together as before. So after a phone's or server's outage of that kind the alerts still come in the order they were recorded.
-- **What it costs: the order after an outage of the other kind.** Where the receiver did not answer, could not be reached within 10 s, or said 5xx, nothing tells a bad message from a receiver that is away, and the messages take turns. Two or three price drops of one product recorded in such an outage then came with an older price last in 14 to 21 of 30 tried outages, before in none. Each alert says when its price was read. While the receiver is well the order is that of recording, as before.
-- A receiver that takes each message and answers after 25 s got 694 copies in 3 h, as before; before they were all of one alert, now they are of 40, at most 20 of each. The limit on that is the next unit.
-- Unchanged, case by case: a time given by the channel holds all of it; outages of up to 60 h lose nothing; the 208 cases of P2-S20 (90 of 416 pushes twice, none lost) and 270 random laptop days.
-- 31 tests, 24 of them failing on the old code; 15 single breaks, 14 caught. The one that is not (a message moved to a time before its own) needs a clock set back in the middle of a pass, and that line is as it was.
+- **Where no connection was made** (refused, no name found) **or it was reset** the failure is taken to say nothing of the message, and what the run had claimed waits together as before. So after such an outage the alerts come in the order they were recorded, but for one recorded while a failing run is busy, or left out of its batch of 200: it can come before older ones, as before.
+- **What it costs: the order after an outage of the other kind.** Where the receiver did not answer, could not be reached within 10 s, or said 5xx, nothing tells a bad message from a receiver that is away, and the messages take turns. Of two, three or five price drops of one product recorded in such an outage (502 or silence) an older price then came last in **52 to 88 of 100** random outages; before in 2 to 24. They came within 5 s of each other, and each names the time its price was read; but for an hour after its read the older one too says "Now". The app's own list keeps the order. What is won for it: with one message that always gets a 500, none of four others came in an hour before, and now all four do.
+- **What it costs: a new alert waits behind several that fail for ever.** With 2, 3 or 5 messages that are met with silence every time, one recorded while a run was busy came after 72, 134 or 258 s; before after 10 s.
+- **What it costs: more alerts come more than once at a receiver that stays silent but takes them.** The number of requests is the same, spread over more alerts. In 180 random days with bursts of alerts (9,609 of them) and a receiver away at times, 413 alerts were sent twice or more, before 229; the worst one 107 times, before 168. The limit on that is the next unit.
+- Unchanged, case by case: a time given by the channel holds what the run had claimed (an alert recorded meanwhile asks once and then waits too); outages of up to 60 h lose nothing; the 208 cases of P2-S20 (90 of 416 pushes twice, none lost) and 270 random laptop days.
+- 32 tests, 25 of them failing on the old code; 16 single breaks, 15 caught. The one that is not (a message moved to a time before its own) needs a clock set back in the middle of a pass, and that line is as it was. The review tried 14 more; of its three not caught, one (turns by the kind of channel) has the 32nd test, and two are open: the first try judged and not the last, and a batch without its limit.
 - **Open, not in this unit:** a message whose connection is reset each time, or that is answered with a Retry-After each time, still holds its channel, as before. **Not tried:** a real ntfy server, a real outage, Linux.
 
 ### 2026-12-25 · An alert cut off by us is sent again (P2-S20)

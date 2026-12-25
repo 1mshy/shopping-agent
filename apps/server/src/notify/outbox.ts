@@ -23,8 +23,10 @@
 //   takes one delivery of each channel in turn, so a dead channel's backlog never fills it.
 // - One message does not hold its channel: one that got an error status or no answer goes to the end
 //   of its channel's queue, and the others keep their place (P2-S21a). Where no connection was made,
-//   or the channel gave a time (Retry-After), it is not about the message: all wait together and go
-//   out in the order they were recorded.
+//   or it was reset, or the channel gave a time (Retry-After), it is taken not to be about the
+//   message: all that were claimed wait together and go out in the order they were recorded. One
+//   recorded while the failing pass runs, or left out of its batch, can go before them; and a
+//   message that is reset, or given a time, at every try still holds its channel.
 // - Deliveries of a disabled or removed channel are never claimed (channels.ts parks them).
 import { type AttemptResult, decideDeliveryRetry } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
