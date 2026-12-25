@@ -2701,6 +2701,19 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
   - My checks on it: all exit 0 (13,524 tests). **Reviewed (`reports/review-188.md`), 13:21: merge after named changes, the product code stays.** One new test is flaky (fails with the receiver 5 ms late), four breaks nothing caught, texts. "Twice" hides nothing: all 90 are exactly two. Of main's 54 `failed` in 270 random laptop days all had reached the receiver, so there the label was wrong and nothing was lost; the gain is where a request never got through.
   - **Planned next, P2-S21, an older fault the review measured:** a receiver that takes the alert and answers after more than 10 s gets it again without end, 5,571 copies in a simulated day, on main too; a transport failure has no limit of tries. Taken together with the alerts that wait behind a silent receiver (never-tried ones first). A design note first.
 - **P2-8d-f26's second round is in, ruled 13:30 (`ruling-p2-8d-f26-round3.md`): not merged now.** Its figures come here with those of its reader, who has started. Next on the same branch: P2-8d-f28, a diagnosis first. P2-8d-f27 stays on top of it and waits.
+- **P2-8d-f26 read, 13:33: four lines MISSED, not merged; the branch stays** (`p2-8d-f26-files/round2/tally-final.txt`). Its builder and one independent reader, 900 sheets, the worse count:
+
+  | line | main | branch | allowed | |
+  |---|---|---|---|---|
+  | S1 the first writing passes and names the chat's own search, 220 | 0 | 50 | at least 154 | **MISSED** |
+  | R2 the reply finally shown names it, 220 | 0 | 197 | at least 74 | met |
+  | R1 lost after the rewrite, 220 | 4 | 23 | 8 | **MISSED** |
+  | S2 first writings that pass, 260 | 29 | 67 | at least 21 | met |
+  | S3 first writings that say the person chose the chat's words, 260 | 6 | 12 | 2 | **MISSED** |
+  | R3 the same, replies finally shown | 6 of 235 | 8 of 214 | 2, or main's | **MISSED** |
+  | S4 the search named where nobody asked, 40 | 5 | 4 | 7 | met |
+
+  S5, S6b and S7 met; S6's script says MISSED for a cause outside the branch (shops answer in another order; from one store 0 of 1,043 requests differ). It does what the owner said yes to, and loses replies that main shows. Most of the lost count searches truly ("three searches: …"); the marked sentences are one phrase, "not the product you asked for", which main says too. USD 0.405. **P2-8d-f28 started, a diagnosis of both causes** (`brief-p2-8d-f28.md`); then one trial of both units together on new rows.
 
 ### Phase 2 exit gates
 
