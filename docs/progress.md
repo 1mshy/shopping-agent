@@ -18,13 +18,12 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · Tests that failed on a busy machine, or passed a retry that runs too often (P2-T1-f1, PR 163)
+### 2026-12-24 · The held end of a search: its test now counts the tries (P2-T1-f1, PR 163)
 
-- Tests only; no product code changed. The rule kept: a test's new form catches every break its old form caught, or the old form stays.
+- One test changed; no product code.
 - **The held end of a search** (`apps/server/test/search/events.test.ts`): the title says it is tried once a minute and nothing checked it. The write transactions are now counted over 44 minutes, 32 in each (30 for the unwritten events, one try of the end in two). Six breaks that retry too often, from every 100 ms to every 30 s, passed before and fail now.
-- **The byte counter's five wall-clock tests** (`packages/llm/test/anthropic/body-counter.test.ts`): the bounds are the same, on the wall. An attempt over its bound is made again, at most twice, only where a second thread that does nothing but run was denied enough time to explain it (`packages/llm/test/denied-time.ts`). Twelve breaks, two of them faults that come once, fail both forms. With the process stopped for 1.5 s at a time the old form failed 3 of 3 runs and the new one none; with a tenth of the time granted throughout, both fail.
-- **The live drill's "changes no verdict by it"** (`evals/gates/test/live.test.ts`): it compares two runs whose lines count requests, and a request that outlasts its step's 20 s changes the count. A pair that differs and had a request cut is now run again, at most twice. Five breaks fail both forms; a request held 21 s at three places failed the old form each time and the new one never.
 - Left as they are: the outage drill's test, since on a given clock it no longer sees a search that holds the thread for 42 s; and the two chat tests that take 1.4 and 1.7 s alone, whose 60 s limit is enough.
+- **Tried and taken out by the review**, since each missed breaks that the old form catches: a second attempt for the byte counter's five wall-clock tests (`packages/llm/test/anthropic/body-counter.test.ts`), because on a busy machine it explained away a timer that came late once; and a second pair of runs for the live drill's "changes no verdict by it" (`evals/gates/test/live.test.ts:1001`), because a request cut at once also earned it and nothing bounded the time of one pair. Both tests are as they were and can still fail on a busy machine. The cause of the second is known and unmended: a set-up request that outlasts its 20 s limit changes the count of requests that the test compares.
 - **Found, not mended here:** the lab's impit adapter answers `GenericFailure` in place of `timeout` where its abort signal fires 1 ms before its deadline by the wall clock (118 of 3,000 requests in one run, 25 in another). That is why its timeout test fails now and then: the test is right. A one-line change to the adapter gave none in 6,000.
 
 ### 2026-12-24 · Back to the same place in a conversation, one link a search, and a long heading that wraps (P2-8d-f11, PR 162, `d6db58b`)

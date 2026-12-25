@@ -22,7 +22,6 @@ import {
   type WireRequest,
   type WireResult,
 } from '../../src/index.ts';
-import { attempted, type Timed, timed } from '../denied-time.ts';
 import { cpuMs } from '../thread-cpu.ts';
 
 const MiB = 1024 * 1024;
@@ -137,22 +136,15 @@ function sizes(): () => number {
   };
 }
 
-/** One call to a server of its own, which is closed after it. */
-async function timedCall(
-  port: Promise<number>,
-  call: (at: WireEndpoint) => Promise<WireResult>,
-): Promise<Timed<WireResult>> {
-  const at = endpoint(await port);
-  const made = await timed(() => call(at));
+async function timedCall(body: Buffer): Promise<{ ms: number; r: WireResult }> {
+  const port = await serve((res) => void pump(res, body, sizes()));
+  const started = performance.now();
+  const r = await new MessagesAdapter().call(endpoint(port), request(60_000));
+  const ms = performance.now() - started;
   server?.closeAllConnections();
   server?.close();
-  return made;
+  return { ms, r };
 }
-const read = (body: Buffer) =>
-  timedCall(
-    serve((res) => void pump(res, body, sizes())),
-    (at) => new MessagesAdapter().call(at, request(60_000)),
-  );
 
 describe('the byte counter, alone', () => {
   it('counts 1 MiB of bare LFs, of bare CRs and of CR LF pairs in under 100 ms each', () => {
@@ -217,22 +209,15 @@ describe('the byte counter on a real socket', () => {
   for (const nl of ['\n', '\r\n', '\r']) {
     it(`reads a 128,000-token stream (lines ended by ${JSON.stringify(nl)}) byte for byte, in step with the stream without it`, async () => {
       const body = stream(PIECES, nl);
-      const { without, counted } = await attempted(
-        async () => {
-          const bare = vi.spyOn(bodyCount, 'wrap').mockImplementation((response) => response);
-          const without = await read(body);
-          bare.mockRestore();
-          const counted = await read(body);
-          expect(textOf(without.value)).toBe(PIECES.join(''));
-          expect(textOf(counted.value)).toBe(PIECES.join(''));
-          return { without, counted };
-        },
-        ({ without, counted }, clock) =>
-          counted[clock] >= 2000 || counted[clock] > 3 * Math.max(without[clock], 100),
-      );
-      expect(counted.wall).toBeLessThan(2000);
-      expect(counted.wall).toBeLessThanOrEqual(3 * Math.max(without.wall, 100));
-    }, 180_000);
+      const bare = vi.spyOn(bodyCount, 'wrap').mockImplementation((response) => response);
+      const without = await timedCall(body);
+      bare.mockRestore();
+      const counted = await timedCall(body);
+      expect(textOf(without.r)).toBe(PIECES.join(''));
+      expect(textOf(counted.r)).toBe(PIECES.join(''));
+      expect(counted.ms).toBeLessThan(2000);
+      expect(counted.ms).toBeLessThanOrEqual(3 * Math.max(without.ms, 100));
+    }, 60_000);
   }
 
   it('passes an event-stream line of exactly 4 MiB and cuts one of 4 MiB + 1', async () => {
@@ -244,7 +229,7 @@ describe('the byte counter on a real socket', () => {
       const tail = '"}';
       const n = MAX_STREAM_LINE_BYTES + extra - head.length - tail.length;
       const line = `event: ping\n${head}${'x'.repeat(n)}${tail}\n\n`;
-      const { value: r } = await read(stream(['hi'], '\n', [line]));
+      const { r } = await timedCall(stream(['hi'], '\n', [line]));
       expect(r.ok).toBe(ok);
       if (!r.ok) expect(r.failure.kind).toBe('invalid_response');
     }
@@ -259,32 +244,20 @@ describe('the byte counter on a real socket', () => {
     });
 
   it('ends a newline flood at the deadline', async () => {
-    const made = await attempted(
-      async () => {
-        const call = await timedCall(flood(), (at) =>
-          new MessagesAdapter().call(at, request(1500)),
-        );
-        expect(call.value.ok ? null : call.value.failure.kind).toBe('timeout');
-        return call;
-      },
-      (call, clock) => call[clock] >= 2500,
-    );
-    expect(made.wall).toBeLessThan(2500);
-  }, 60_000);
+    const port = await flood();
+    const started = performance.now();
+    const r = await new MessagesAdapter().call(endpoint(port), request(1500));
+    expect(r.ok ? null : r.failure.kind).toBe('timeout');
+    expect(performance.now() - started).toBeLessThan(2500);
+  }, 20_000);
 
   it("ends a newline flood at the caller's abort", async () => {
-    const made = await attempted(
-      async () => {
-        const call = await timedCall(flood(), (at) => {
-          const cancel = new AbortController();
-          setTimeout(() => cancel.abort(), 500);
-          return new MessagesAdapter().call(at, request(30_000, cancel.signal));
-        });
-        expect(call.value.ok ? null : call.value.failure.kind).toBe('aborted');
-        return call;
-      },
-      (call, clock) => call[clock] >= 1500,
-    );
-    expect(made.wall).toBeLessThan(1500);
-  }, 60_000);
+    const port = await flood();
+    const cancel = new AbortController();
+    setTimeout(() => cancel.abort(), 500);
+    const started = performance.now();
+    const r = await new MessagesAdapter().call(endpoint(port), request(30_000, cancel.signal));
+    expect(r.ok ? null : r.failure.kind).toBe('aborted');
+    expect(performance.now() - started).toBeLessThan(1500);
+  }, 20_000);
 });
