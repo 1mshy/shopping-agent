@@ -3,7 +3,7 @@
 // came; the usage, the stop reason and whether a thinking block came, read from the event stream as
 // it passes. The reply's words are not kept here. Each request is booked in the ledger before it
 // leaves. A drill can hear a request leave and its first bytes come back, which is what a cancel
-// trial is triggered by.
+// trial is triggered by, and reads when a request was cut, which is what one is held to.
 import { BlockList, isIP, isIPv6 } from 'node:net';
 import { CARD, handCost, type Ledger, type WireUsage, worstCost } from './ledger.ts';
 
@@ -30,6 +30,8 @@ export interface WireCall {
   usage: WireUsage | null;
   /** `whole`: the stream was read to its last event. */
   ended: 'open' | 'whole' | 'cut' | 'failed';
+  /** When it was `cut`; null for any other end, and absent in a record made before it was kept. */
+  cutAt?: string | null;
   /** Booked in the ledger: what it cost when whole, else the most it can have. */
   nanos: number;
 }
@@ -190,7 +192,14 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
       thought: false,
       usage: null,
       ended: 'open',
+      cutAt: null,
       nanos,
+    };
+    /** The first end stands: what follows a whole reply, or a cut one, changes neither. */
+    const cut = () => {
+      if (call.ended !== 'open') return;
+      call.ended = 'cut';
+      call.cutAt = new Date().toISOString();
     };
     calls.push(call);
     const sent = send(input, init);
@@ -199,7 +208,8 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
     try {
       response = await sent;
     } catch (error) {
-      call.ended = init.signal?.aborted === true ? 'cut' : 'failed';
+      if (init.signal?.aborted === true) cut();
+      else call.ended = 'failed';
       throw error;
     }
     call.headersAt = new Date().toISOString();
@@ -217,7 +227,7 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
           try {
             const { done, value } = await source.read();
             if (done) {
-              if (call.ended === 'open') call.ended = 'cut';
+              cut();
               return controller.close();
             }
             if (read(value) && call.ended === 'open') {
@@ -234,12 +244,12 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
             first = false;
             controller.enqueue(value);
           } catch (error) {
-            if (call.ended === 'open') call.ended = 'cut';
+            cut();
             controller.error(error);
           }
         },
         cancel(reason) {
-          if (call.ended === 'open') call.ended = 'cut';
+          cut();
           return source.cancel(reason);
         },
       },

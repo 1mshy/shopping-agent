@@ -5,7 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sendBackWords } from '../../../apps/server/src/chat/repair.ts';
+import { createSqliteRunStore } from '../../../apps/server/src/runs/index.ts';
 import { ADAPTER_GRACE_MS } from '../../../packages/agent/src/index.ts';
+import {
+  DEFAULT_PROFILE_ID,
+  ensureDefaultProfile,
+  migrate,
+  openDatabase,
+} from '../../../packages/db/src/index.ts';
 import {
   adapterChecks,
   adapterNotes,
@@ -33,8 +40,8 @@ import {
 import { dryRunText, liveProblem, liveReport, runLive, UNITS, type Unit } from '../lib/live-run.ts';
 import { MODEL, SCRIPTED_KEY } from '../lib/model-server.ts';
 import { runRefusals } from '../lib/refusal.ts';
-import { addressOf, asksOf, networkOf } from '../lib/tap.ts';
-import { writtenOf } from '../lib/written.ts';
+import { addressOf, asksOf, createTap, networkOf } from '../lib/tap.ts';
+import { readStoredRun, type Written, writtenLine, writtenOf } from '../lib/written.ts';
 import { lastAsked, scripted, soundModel } from './scripted.ts';
 
 const out = mkdtempSync(join(tmpdir(), 'dasher-gates-test-'));
@@ -665,7 +672,188 @@ describe('the cancel drill', () => {
   });
 
   it('gives a cancel less time than the harness gives an adapter that does not stop', () => {
+    // The number itself: every other case here is written with the name.
+    expect(ACTED_WITHIN_MS).toBe(500);
     expect(ACTED_WITHIN_MS).toBeLessThan(ADAPTER_GRACE_MS);
+  });
+
+  /** The trial with its request cut so many ms after the cancel; null for a cut with no time. */
+  const cutAfter = (w: ReturnType<typeof loose>, ms: number | null) => {
+    const at = ms === null ? null : new Date(Date.parse(w.cancel.at) + ms).toISOString();
+    Object.assign(wireOf(w), { cutAt: at });
+  };
+  /** As the trials recorded before the time of a cut was kept. */
+  const untimed = (u: CancelUnit): CancelUnit =>
+    broken(u, (w) => {
+      for (const c of loose(w).calls) delete c.cutAt;
+    });
+
+  it.each(STEPS)('%s: counts a trial only when its request was cut within the bound', (step) => {
+    const cut = (ms: number | null) => changed(step, (w) => cutAfter(w, ms));
+    expect([0, 400, 500, 501, 600, 1_500, null].map(cut)).toEqual([
+      'counted',
+      'counted',
+      'counted',
+      'FAIL',
+      'FAIL',
+      'FAIL',
+      'FAIL',
+    ]);
+    const late = broken(at(`cancel-${step}-mid_stream`), (u) => cutAfter(loose(u), 1_500));
+    expect(fateOf(late)).toEqual({
+      fate: 'ignored',
+      why: 'the record says aborted, and its request was cut 1500 ms after the cancel, not within 500',
+    });
+  });
+
+  it('does not count a request that had broken off before the cancel was sent', () => {
+    const early = (change: (w: ReturnType<typeof loose>) => void) =>
+      changed('judge', (w) => {
+        cutAfter(w, -1);
+        change(w);
+      });
+    expect(early(() => {})).toBe('failed_by_itself');
+    expect(early((w) => Object.assign(w.search, { status: 'completed' }))).toBe('FAIL');
+    const unit = broken(at(JUDGE), (u) => cutAfter(loose(u), -1));
+    expect(cancelNotes([unit], [unit.plan]).join('\n')).toContain(
+      'not counted: cancel-judge-mid_stream#1: its request had broken off before the cancel was sent',
+    );
+  });
+
+  it('prints when the requests were cut, and of an older record that this was not kept', () => {
+    const timed = cancels.map((c, i) => broken(c, (u) => cutAfter(loose(u), 3 + i)));
+    const notes = (units: CancelUnit[]) => cancelNotes(units, PLANNED).join('\n');
+    const cuts = "from the cancel to the cut of the step's request";
+    expect(notes(timed)).toContain(`${cuts}: 3 to 8 ms where it counted; the bound is 500 ms`);
+    expect(notes(timed)).not.toContain('not recorded');
+
+    const old = cancels.map(untimed);
+    const checks = cancelChecks(old, PLANNED);
+    // No verdict of an old record changes, and no line of it says that the cut came in time.
+    const verdicts = (of: Check[]) => of.map((c) => [c.name, c.n, verdictOf(c)]);
+    expect(verdicts(checks)).toEqual(verdicts(cancelChecks(cancels, PLANNED)));
+    for (const line of checkLines(checks).filter((l) => l.includes(cell))) {
+      expect(line).toContain('[when its request was cut was not recorded in 1 of 1 counted]');
+    }
+    expect(checkLines(cancelChecks(cancels, PLANNED)).join()).not.toContain('not recorded');
+    expect(notes(old)).toContain(
+      `${cuts}: not recorded in 6 of 6 counted trials, so nothing here says that it came within 500 ms`,
+    );
+    expect(notes(old)).not.toContain('the bound is 500 ms where');
+
+    // One of each: the time that is there is printed, and the one that is not is said to be missing.
+    const mixed = notes([...timed.slice(0, 5), ...old.slice(5)]);
+    expect(mixed).toContain(`${cuts}: 3 to 7 ms`);
+    expect(mixed).toContain(`${cuts}: not recorded in 1 of 6 counted trials`);
+  });
+
+  it('keeps the time of a cut, and of nothing else', () => {
+    for (const u of cancels) {
+      const { cutAt } = wireOf(u);
+      expect(Date.parse(cutAt)).toBeGreaterThanOrEqual(Date.parse(u.cancel?.at ?? ''));
+      for (const c of u.calls) expect(c.cutAt === null, c.asks).toBe(c.ended !== 'cut');
+    }
+    for (const c of [...setup.calls, ...search.calls])
+      expect([c.ended, c.cutAt]).toEqual(['whole', null]);
+  });
+
+  it('says of a request that ends before its last event when it did, and no time of one that failed', async () => {
+    const body = JSON.stringify({ model: MODEL, max_tokens: 16, messages: [] });
+    const ledger = { reserve: () => 1, settle: () => {} } as unknown as Parameters<
+      typeof createTap
+    >[0]['ledger'];
+    const ask = async (fetch: () => Promise<Response>) => {
+      const tap = createTap({ ledger, clean: (text) => text, fetch });
+      const url = 'http://127.0.0.1:1/v1/messages';
+      await tap
+        .fetch(url, { method: 'POST', body })
+        .then((r) => r.text())
+        .catch(() => {});
+      const [call] = tap.calls;
+      return [call?.ended, typeof call?.cutAt === 'string'];
+    };
+    // The stream ends, and message_stop never came; a connection that never was; an error status.
+    expect(await ask(async () => new Response('event: ping\ndata: {}\n\n'))).toEqual(['cut', true]);
+    expect(await ask(() => Promise.reject(new Error('refused')))).toEqual(['failed', false]);
+    expect(await ask(async () => new Response('{}', { status: 529 }))).toEqual(['failed', false]);
+  });
+
+  it('fails when a call answers at once and its request goes on past the bound', async () => {
+    // The review of PR 117, M1: the run ends within a few ms, and the request is cut 1,500 ms after
+    // the cancel, before the records are read again.
+    const sound = soundModel();
+    const slow = await scripted((body) => ({
+      ...sound(body),
+      ...(/judge|chat/.test(asksOf(body)) ? { restAfterMs: 8_000 } : {}),
+    }));
+    const units = CANCEL.filter((u) => /(judge|chat)-mid/.test(u.key));
+    try {
+      const run = { ...slow.endpoint, runId: 'late-cut', settleMs: 3_000, cutLateMs: 1_500 };
+      const r = await live('cancel', units, run);
+      expect(r.verdict, r.text).toBe('fail');
+      const made = read<CancelUnit>('late-cut/cancel.jsonl').filter((l) => l.kind === 'cancel');
+      expect(made).toHaveLength(2);
+      for (const u of made) {
+        // What the older rule looked at is as in a sound trial.
+        expect(u.steps.at(-1)?.attempts.at(-1)?.ended).toBe('aborted');
+        expect(wireOf(u).ended).toBe('cut');
+        expect(fateOf(untimed(u)).fate).toBe('counted');
+        expect(r.text).toMatch(
+          new RegExp(
+            `NOT ACTED ON: ${u.key}: the record says aborted, and its request was cut \\d{4} ms after`,
+          ),
+        );
+      }
+    } finally {
+      await slow.server.close();
+    }
+  }, 120_000);
+
+  it('holds the time of a trial that does not count to the same line of the report', () => {
+    const slow = broken(at(JUDGE), (u) => {
+      loose(u).cancel.endedAfterMs = 900;
+    });
+    const units = [at('cancel-chat-mid_stream'), slow];
+    const said = cancelNotes(
+      units,
+      units.map((u) => u.plan),
+    ).join('\n');
+    expect(said).toContain('900 ms at most over every trial; the bound is 500 ms');
+    expect(said).not.toContain('to 900 ms where it counted');
+  });
+
+  it('prints no time below zero when every cancel came after the end of its run', () => {
+    const over = (ms: number) =>
+      broken(at(JUDGE), (u) => {
+        Object.assign(loose(u).cancel, {
+          endedAfterMs: ms,
+          stepReply: 'whole',
+          answered: { ok: false },
+        });
+        wireOf(u).ended = 'whole';
+        loose(u).search.status = 'completed';
+      });
+    const notes = (...ms: number[]) => {
+      const units = ms.map(over);
+      return cancelNotes(
+        units,
+        units.map((u) => u.plan),
+      ).join('\n');
+    };
+    expect(notes(-13, -1_695)).toContain(
+      'no time to hold to the bound of 500 ms: every cancel came after the end of its run',
+    );
+    expect(notes(-13, -1_695)).not.toMatch(/-\d+ ms/);
+    expect(notes(-13, 0)).toContain('    0 ms at most over every trial; the bound is 500 ms');
+  });
+
+  it('wants the search itself to say that the step was cut, where the attempt failed by itself', () => {
+    const failed = (ended: string) =>
+      changed('judge', (w) => {
+        Object.assign(w.steps.at(-1).attempts.at(-1), { ended: 'overloaded', replied: false });
+        w.search.modelSteps = [{ step: 'judge', ended }];
+      });
+    expect(['cut', 'failed'].map(failed)).toEqual(['failed_by_itself', 'FAIL']);
   });
 
   it.each(STEPS)('%s: never counts a cancel that was refused', (step) => {
@@ -1018,24 +1206,214 @@ describe('what the model wrote in a chat', () => {
     expect(blind.text).toContain('message 1: the model’s own words; its run could not be read');
   }, 60_000);
 
-  const stored = (ending: 'figures' | null) =>
-    ({ author: 'assistant', runId: 7, ending }) as Parameters<typeof writtenOf>[0];
-  const reply = (text: string) => ({
-    attempts: [{ reply: { content: [{ type: 'text', text }], stop: { kind: 'end_turn' } } }],
+  type Ending = Written['ending'];
+  const stored = (ending: Ending, runId: number | null = 7) =>
+    ({ author: 'assistant', runId, ending }) as Parameters<typeof writtenOf>[0];
+  const reply = (text: string, kind = 'end_turn', ...more: object[]) => ({
+    attempts: [{ reply: { content: [{ type: 'text', text }, ...more], stop: { kind } } }],
   });
+  const failed = { attempts: [{ reply: null, failure: { kind: 'aborted' } }] };
+  const ended = { status: 'completed', detail: null };
   it.each([
-    ['a trimmed payload', { detail: null, calls: [null] }],
-    ['a truncated payload', { detail: null, calls: [{ truncated: true, head: '{' }] }],
-    ['content of another shape', { detail: null, calls: [{ attempts: [{ reply: {} }] }] }],
-    ['no call at all', { detail: null, calls: [] }],
-    ['a run that lost steps', { detail: { steps_not_recorded: 1 }, calls: [reply('Hello.')] }],
+    ['a trimmed payload', { ...ended, calls: [null] }],
+    ['a truncated payload', { ...ended, calls: [{ truncated: true, head: '{' }] }],
+    ['content of another shape', { ...ended, calls: [{ attempts: [{ reply: {} }] }] }],
+    ['no call at all', { ...ended, calls: [] }],
+    [
+      'a run that lost steps',
+      { ...ended, detail: { steps_not_recorded: 1 }, calls: [reply('Hello.')] },
+    ],
+    // Its steps may wait for the database's lock, and nothing says so before it has ended.
+    ['a run still being written', { ...ended, status: 'running', calls: [reply('Hello.')] }],
   ])('is not guessed from %s', (_what, run) => {
     expect(writtenOf(stored(null), () => run)).toMatchObject({ text: null, noText: 'unreadable' });
   });
 
+  /**
+   * Each stored ending with a last call it can and one it cannot have come after, from the loop
+   * (packages/agent/src/run/loop.ts) and the chat run (apps/server/src/chat/run.ts).
+   */
+  const CALLS_TOOL = { type: 'tool_call', id: 't', name: 'list_watches' };
+  const answer = reply('You watch nothing yet.');
+  const calls = {
+    answer,
+    'an unseen answer': reply('\u200b'),
+    'an empty reply': reply(''),
+    'a tool call': reply('Let me look.', 'tool_use', CALLS_TOOL),
+    'a refusal': reply('', 'refusal'),
+    'a cut reply': reply('You wat', 'truncated'),
+    'no reply': failed,
+  };
+  const ALL = Object.keys(calls) as (keyof typeof calls)[];
+  const NOT_ANSWERED = ALL.filter((c) => c !== 'answer');
+  const FITS: [Ending, readonly (keyof typeof calls)[]][] = [
+    [null, ['answer']],
+    ['figures', ['answer']],
+    ['price_touched', ['answer']],
+    ['malformed', ['answer']],
+    ['too_many', ['answer']],
+    ['refused', ['a refusal']],
+    ['model_failed', ['no reply']],
+    ['too_dear', ['no reply']],
+    ['no_answer', NOT_ANSWERED],
+    ['deadline', NOT_ANSWERED],
+    ['budget', NOT_ANSWERED],
+    ['breaker_open', NOT_ANSWERED],
+    ['cancelled', ALL],
+    ['server_stopped', ALL],
+    ['crashed', ALL],
+    ['not_recorded', ALL],
+  ];
+  it.each(FITS)(
+    'is read for the ending %s only after a last call it can follow',
+    (ending, fits) => {
+      const readable = ALL.filter((c) => {
+        const w = writtenOf(stored(ending), () => ({ ...ended, calls: [calls[c]] }));
+        return w.noText !== 'unreadable';
+      });
+      expect(readable).toEqual(fits);
+    },
+  );
+
+  it('is the second writing that came to nothing, where the first one stands', () => {
+    // A reply sent back is written once more; when that is no answer the message is of the first.
+    for (const second of [calls['a refusal'], calls['a cut reply'], failed]) {
+      const run = { ...ended, calls: [answer, second] };
+      expect(writtenOf(stored('figures'), () => run).noText).not.toBe('unreadable');
+      expect(writtenOf(stored(null), () => run).noText).not.toBe('unreadable');
+    }
+    // The call before it called a tool, so nothing was sent back.
+    const lost = { ...ended, calls: [calls['a tool call'], calls['a cut reply']] };
+    expect(writtenOf(stored(null), () => lost).noText).toBe('unreadable');
+    // The last call of a forced finish may call a tool and stop as an answer does.
+    const forced = { ...ended, calls: [reply('Let me look.', 'end_turn', CALLS_TOOL)] };
+    expect(writtenOf(stored('budget'), () => forced).text).toBe('Let me look.');
+    // And one that says it calls a tool, and calls none, is taken for the answer.
+    const none = { ...ended, calls: [reply('You watch nothing yet.', 'tool_use')] };
+    expect(writtenOf(stored(null), () => none).text).toBe('You watch nothing yet.');
+    // An earlier call is asked for only where the last one is no answer: its payload may be trimmed.
+    const trimmed = { ...ended, calls: [null, answer] };
+    expect(writtenOf(stored(null), () => trimmed).text).toBe('You watch nothing yet.');
+  });
+
+  it('has its reason in the line of the report', () => {
+    const line = (ending: Ending, call: keyof typeof calls) =>
+      writtenLine(writtenOf(stored(ending), () => ({ ...ended, calls: [calls[call]] })));
+    expect([
+      line(null, 'answer'),
+      line('refused', 'a refusal'),
+      line('no_answer', 'a cut reply'),
+      line('model_failed', 'no reply'),
+      line('budget', 'an empty reply'),
+      line('budget', 'a tool call'),
+      line(null, 'a tool call'),
+      line('not_recorded', 'answer'),
+    ]).toEqual([
+      'the model’s own words; its last call ended end_turn',
+      'replaced (refused); its last call ended refusal, with no text',
+      'replaced (no_answer); its last call ended truncated',
+      'replaced (model_failed); its last call ended aborted, with no reply',
+      'replaced (budget); its last call ended end_turn, with no text',
+      'replaced (budget); its last call ended tool_use',
+      'the model’s own words; its run could not be read whole',
+      'whose words it holds is not recorded (not_recorded); its last call ended end_turn',
+    ]);
+  });
+
+  it('tells a message whose words were not recorded, and one that names no run', () => {
+    const run = { ...ended, calls: [answer] };
+    expect(writtenOf(stored('not_recorded'), () => run).words).toBe('not_recorded');
+    expect(writtenOf(stored('crashed', null), () => run)).toEqual({
+      runId: null,
+      text: null,
+      noText: 'no_run',
+      ended: null,
+      words: 'replaced',
+      ending: 'crashed',
+      leftOut: null,
+    });
+  });
+
+  it('is read from the model’s steps of a stored run, once that run has ended', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    ensureDefaultProfile(db);
+    const store = createSqliteRunStore({ db });
+    try {
+      const time = '2026-12-24T12:00:00.000Z';
+      const unknown = {
+        cost: { source: 'none' },
+        'gen_ai.usage.input_tokens': null,
+        'gen_ai.usage.cache_read.input_tokens': null,
+        'gen_ai.usage.cache_write.input_tokens': null,
+        'gen_ai.usage.output_tokens': null,
+        'gen_ai.usage.reasoning.output_tokens': null,
+      } as const;
+      const progress = { ...unknown, turns: 1, budgetHits: [] };
+      const runId = store.insertRun({
+        profileId: DEFAULT_PROFILE_ID,
+        type: 'chat',
+        status: 'running',
+        startedAt: time,
+        endedAt: null,
+        budget: {
+          maxTurns: 8,
+          deadlineMs: 90_000,
+          maxInputTokens: 1_000,
+          maxSpend: { amountNanos: 1, currency: 'USD' },
+        },
+        ...progress,
+      });
+      const step = { startedAt: time, endedAt: time };
+      store.insertStep(
+        runId,
+        {
+          ...step,
+          ...unknown,
+          index: 0,
+          'gen_ai.operation.name': 'chat',
+          role: 'chat',
+          promptVersion: 'chat-1',
+          'gen_ai.provider.name': 'anthropic',
+          'gen_ai.request.model': MODEL,
+          'gen_ai.response.model': MODEL,
+          'gen_ai.response.id': 'msg_1',
+          'gen_ai.response.finish_reasons': ['tool_use'],
+          payload: calls['a tool call'] as never,
+        },
+        progress,
+      );
+      // The run was stopped as its tool ran, so its last step is no call of the model's.
+      store.insertStep(
+        runId,
+        {
+          ...step,
+          index: 1,
+          'gen_ai.operation.name': 'execute_tool',
+          'gen_ai.tool.name': 'list_watches',
+          'gen_ai.tool.call.id': 't',
+          refusal: null,
+          payload: { name: 'list_watches', content: '{}' },
+        },
+        progress,
+      );
+      const written = () => writtenOf(stored('cancelled', runId), (id) => readStoredRun(db, id));
+      expect(written()).toMatchObject({ text: null, noText: 'unreadable' });
+      store.endRun(runId, { ...progress, status: 'cancelled', endedAt: time });
+      expect(written()).toMatchObject({ text: 'Let me look.', noText: null, ended: 'tool_use' });
+      expect(readStoredRun(db, runId + 1)).toEqual({ status: null, detail: null, calls: [] });
+    } finally {
+      store.close();
+      db.close();
+    }
+  });
+
   it('tells no reply and no run from one that cannot be read', () => {
-    const failed = { attempts: [{ reply: null, failure: { kind: 'aborted' } }] };
-    const run = { detail: { reply_left_out: 'number' }, calls: [reply('It is 5.'), failed] };
+    const run = {
+      ...ended,
+      detail: { reply_left_out: 'number' },
+      calls: [reply('It is 5.'), failed],
+    };
     expect(writtenOf(stored('figures'), () => run)).toEqual({
       runId: 7,
       text: null,
@@ -1068,6 +1446,35 @@ describe('what the model wrote in a chat', () => {
     expect(cancelNotes(late, plans).join('\n')).toContain(
       'cancel-chat-mid_stream#1: replaced (cancelled), rule cancelled',
     );
+    // The heading holds for each of them, a run that could not be read and no run among them.
+    const odd = [
+      { ...written, text: null, noText: 'unreadable', ended: null } as const,
+      { ...written, text: null, noText: 'no_run', ended: null, runId: null } as const,
+    ];
+    const notes = cancelNotes(
+      chats.map((c, i) => ({ ...c, written: odd[i] ?? null })),
+      plans,
+    ).join('\n');
+    expect(notes).toContain(
+      'chat trials, and what is stored of the reply; one whose last call had no reply is left out',
+    );
+    expect(notes).not.toContain('finished a reply');
+    expect(notes).toContain('its run could not be read whole');
+    expect(notes).toContain('no run is named by it');
+  });
+
+  it('is not said to be in a record made before it was kept', () => {
+    const notes = (units: ChatUnit[]) => adapterNotes(units).join('\n');
+    const kept = 'is in the unit’s line (`written`), a record only: no check reads it';
+    const none =
+      'the record holds nothing of what the model wrote: it was made before that was kept';
+    expect(notes([chat])).toContain(kept);
+    expect(notes([chat])).not.toContain(none);
+    const old = broken(chat, (u) => {
+      for (const m of loose(u).messages) delete m.written;
+    });
+    expect(notes([old])).toContain(none);
+    expect(notes([old])).not.toContain('`written`');
   });
 
   it('records the reply of a chat trial whose cancel came after it', async () => {
@@ -1269,6 +1676,10 @@ describe('a live run', () => {
     ['private', 'http://nas:8080/v1'],
     ['private', 'http://host.docker.internal/v1'],
     ['private', 'http://printer.local./v1'],
+    ['private', 'http://nas.lan/v1'],
+    ['private', 'http://nas.home.arpa/v1'],
+    ['public', 'https://lan.example/v1'],
+    ['public', 'https://home.arpa.example/v1'],
     ['public', 'https://api.example/v1'],
     ['public', 'https://api.example:8443/token/v1'],
     ['public', 'https://127.0.0.1.example/v1'],
