@@ -224,9 +224,11 @@ once while its request goes on. A reply that ends within those few milliseconds,
 sent and before it was acted on, fails its trial.
 
 The time from the cancel to a cut is read from a clock that is never set back, so a machine's clock
-that is set back moves no verdict. One that is set forward can leave a trial uncounted, never pass one:
-the adapter holds the run's deadline against the machine's own clock, so with 30 s gone at once during
-interpret the judge's request does not leave. The time of day of both is kept for a person to read. The product's
+that is set back moves no verdict. One that leaps forward within a trial can: the adapter holds the
+run's deadline against the machine's own clock. With 21 s or more gone at once the next request does not
+leave and the trial is not counted. With 19.5 to 19.8 s gone as the step began, the adapter's own
+deadline ended, within the 500 ms, a request that the product had left going after the cancel, and that
+trial was counted (3 of 3, made on purpose). The time of day of both is kept for a person to read. The product's
 own clock is given to it by the drill, set to the time of day as each trial begins and not set back
 within it: the product cannot store a step that ends before it began. What the product does when the
 machine's clock is set back is therefore not shown here, and the report says so.
