@@ -526,7 +526,7 @@ describe('in a conversation', () => {
     await searchPage();
     t.answered(id, 'It is {listing:1}.');
     await t.ask(id, 'and?', says('Ok.'));
-    const made = { match: 'exact', group: 'used' };
+    const made = { match: 'exact', group: 'used', started_by: 'the person' };
     expect(sent().list).toEqual([
       {
         ...{ listing_id: 1, store: quoted('store', 'one.example.ca') },

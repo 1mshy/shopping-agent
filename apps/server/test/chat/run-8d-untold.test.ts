@@ -16,10 +16,10 @@ const search = (query: string): Call => ['search_products', { query }];
 const look = (listing: number): Call => ['get_listing', { listing_id: listing }];
 const NOTE = 'Note from code: these ';
 const asked = (text: string) => `<data name="query">${JSON.stringify(text)}</data>`;
-/** What the searches for the XM5 and the XM4 made of a page with an XM4. */
-const BOTH = [
-  { by_search: 2, looked_for: asked('Sonex XM5'), match: 'other_model' },
-  { by_search: 1, looked_for: asked('Sonex XM4'), match: 'exact' },
+/** What the searches for the XM5, started by `second`, and the XM4 made of a page with an XM4. */
+const bothBy = (second: 'the person' | 'you') => [
+  { by_search: 2, looked_for: asked('Sonex XM5'), match: 'other_model', started_by: second },
+  { by_search: 1, looked_for: asked('Sonex XM4'), match: 'exact', started_by: 'you' },
 ];
 interface Said {
   readonly listing_id?: number;
@@ -156,8 +156,8 @@ describe('in a conversation', () => {
     // On screen both are exact, as search 1 judged them.
     const store = (shop: number) => expect.stringContaining(`"shop-${shop}-a.example.ca"`);
     expect(listIn(note)).toEqual([
-      { search_id: 1, headline: { store: store(0) } },
-      { listing_id: other, searches: BOTH },
+      { search_id: 1, headline: { store: store(0) }, started_by: 'you' },
+      { listing_id: other, searches: bothBy('you') },
     ]);
     // Search 1 is no longer among the messages. The stub of search 2 names the offer a reply named, with
     // its shop and what that search made of it, below the call that says what it looked for.
@@ -206,7 +206,7 @@ describe('in a conversation', () => {
     expect(JSON.stringify(results)).not.toContain('other_model');
     // The stub of search 1 names it, with its shop and what search 1 made of it. What search 2 made of it
     // stands in no record, so the list says both, and no shop again.
-    expect(listIn(note)).toEqual([{ listing_id: its.listing_id, searches: BOTH }]);
+    expect(listIn(note)).toEqual([{ listing_id: its.listing_id, searches: bothBy('the person') }]);
     expect(JSON.parse(results[0]?.content ?? '{}')).toMatchObject({
       ...{ search_id: 1, other_offers: expect.arrayContaining([{ ...its, match: 'exact' }]) },
     });
@@ -231,8 +231,11 @@ describe('in a conversation', () => {
     // The list says of search 2 its first offer's shop. What it made of the offer that the reply named
     // stands in the list alone, with its text: search 1's stub says what that one did.
     expect(listIn(note)).toEqual([
-      { search_id: 2, headline: { store: expect.stringContaining('"shop-0-b.example.ca"') } },
-      { listing_id: its.listing_id, searches: BOTH },
+      {
+        ...{ search_id: 2, started_by: 'the person' },
+        headline: { store: expect.stringContaining('"shop-0-b.example.ca"') },
+      },
+      { listing_id: its.listing_id, searches: bothBy('the person') },
     ]);
     expect(note?.split('XM5')).toHaveLength(2);
     expect(records[0]).toMatchObject({
@@ -267,7 +270,7 @@ describe('in a conversation', () => {
     await filled('CDEFG');
     const later = await next();
     expect(later.results.map((m) => JSON.parse(m.content).search_id)).not.toContain(2);
-    expect(listIn(later.note)).toEqual([{ ...its, searches: BOTH }]);
+    expect(listIn(later.note)).toEqual([{ ...its, searches: bothBy('you') }]);
   });
 
   it('of an offer whose title alone says that it is refurbished: that it does', async () => {
@@ -307,7 +310,10 @@ describe('in a conversation', () => {
     const { note, words } = await next('{headline:1}, {listing:2}.');
     // A search the listing's record names: its first offer's shop, and no id of that offer.
     expect(listIn(note)).toEqual([
-      { search_id: 1, headline: { store: expect.stringContaining('shop.example.ca') } },
+      {
+        ...{ search_id: 1, started_by: 'the person' },
+        headline: { store: expect.stringContaining('shop.example.ca') },
+      },
     ]);
     expect(words).toBe(SENTENCES.figures);
   });

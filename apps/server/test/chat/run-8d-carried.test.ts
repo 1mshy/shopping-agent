@@ -187,7 +187,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
           searches: [
             {
               ...{ by_search: 1, looked_for: '<data name="query">"Widget Pro"</data>' },
-              ...{ match: 'exact', match_decided_by: 'rules' },
+              ...{ match: 'exact', match_decided_by: 'rules', started_by: 'the person' },
             },
           ],
           watches: [{ watch_id: watch, role: 'tracked', availability_then: 'in' }],
@@ -411,7 +411,8 @@ describe('a later turn is given the calls of the earlier ones', () => {
       const values = { payload: { ...payload, content } as never };
       t.db.orm.update(step).set(values).where(where).run();
       await t.ask(id, 'and?', says('Ok.'));
-      // Byte for byte what those builds gave of it: the newest search's verdict, where it always stood.
+      // Byte for byte what those builds gave of it: the newest search's verdict, where it always stood;
+      // and who started that search, which its own row says.
       const sent = messagesOf(3 + i).flatMap((m) => (m.role === 'tool_result' ? [m.content] : []));
       expect(sent).toEqual([
         JSON.stringify({
@@ -419,7 +420,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
           last_search: {
             ...{ search_id: 1, group: 'exact', condition: 'new', title_condition: null },
             ...{ availability_then: 'in', trust, match: 'exact', match_decided_by: 'rules' },
-            ...{ section: 'ranked', set_apart_because: null },
+            ...{ section: 'ranked', set_apart_because: null, started_by: 'the person' },
           },
           watches: [{ watch_id: watches[0].watch_id, role: 'tracked', availability_then: 'in' }],
           watches_left_out: 0,

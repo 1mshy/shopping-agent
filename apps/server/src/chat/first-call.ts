@@ -1,7 +1,7 @@
-// How much of the conversation a chat run is given when its money is short (S§5.7 "Chat run"): what
-// every search made of the named listings is left out, then what was given in the carried calls' room
-// of its own, then what older answers carry, then older messages, the oldest first, until the harness
-// would send the first call with its tools.
+// How much of the conversation a chat run is given when its money is short (S§5.7 "Chat run"): who
+// started each search is left out, then what every search made of the named listings, then what was
+// given in the carried calls' room of its own, then what older answers carry, then older messages, the
+// oldest first, until the harness would send the first call with its tools.
 //
 // The harness is asked, not copied: a rehearsal runs its own loop on the same options, up to where
 // it either sends that call or finds that the money does not cover it. What it reserves for a call,
@@ -11,6 +11,7 @@
 import { type AgentOptions, runAgent } from '@agentic-dasher/agent';
 import { type Message, type UserMessage, wireFailure } from '@agentic-dasher/llm';
 import { type Carried, sayOlder } from './carried-fit.ts';
+import type { Along } from './starters.ts';
 import type { StoredMessage } from './store.ts';
 import { newestOf, transcriptOf } from './transcript.ts';
 import type { Untold } from './untold.ts';
@@ -90,12 +91,12 @@ export async function outputLimit(
 }
 
 /**
- * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less what the
- * list of `untold` says of the searches of a named listing, then less what has a room of its own, then
- * less what the oldest answers carry, then less what `untold` says of the ids that leaves, then less the
- * oldest messages, beginning at one the person wrote: no word of the conversation goes for a carried
- * call. The message the run answers is always there, so when that alone does not fit, the run itself
- * finds it.
+ * The transcript to send, and the list of ids in it: `transcriptOf`'s while the first call fits, with who
+ * started each search (`marked`). While it does not, less that, then less what the list of `untold` says
+ * of the searches of a named listing, then less what has a room of its own, then less what the oldest
+ * answers carry, then less what `untold` says of the ids that leaves, then less the oldest messages,
+ * beginning at one the person wrote: no word of the conversation goes for a carried call. The message
+ * the run answers is always there, so when that alone does not fit, the run itself finds it.
  */
 export async function affordableTranscript(
   call: ChatCall,
@@ -104,19 +105,25 @@ export async function affordableTranscript(
   carried: Carried,
   note: string | null,
   untold: Untold,
-): Promise<Message[]> {
+  marked: (along: Along) => Along,
+): Promise<{ readonly messages: Message[]; readonly list: string | null }> {
   let kept = messages;
   let calls: Carried = carried;
   let list = untold.withSearches(newestOf(kept), calls);
   let plain = untold(newestOf(kept), calls);
-  const transcript = () =>
+  const transcript = (along: Along = { calls, list }) =>
     transcriptOf(
       kept,
       head,
-      calls,
-      [note, list].filter((n) => n !== null),
+      along.calls,
+      [note, along.list].filter((n) => n !== null),
     );
   let sent = transcript();
+  const whole = marked({ calls, list });
+  if (whole.calls !== calls) {
+    const told = transcript(whole);
+    if (await firstCallFits(call, told)) return { messages: told, list: whole.list };
+  }
   while (sent.length > 1 && !(await firstCallFits(call, sent))) {
     const less = calls.withoutMore ?? lighter(sent, kept, calls);
     if (list !== plain) list = plain;
@@ -130,5 +137,5 @@ export async function affordableTranscript(
     } else kept = kept.slice(1 - sent.length);
     sent = transcript();
   }
-  return sent;
+  return { messages: sent, list };
 }

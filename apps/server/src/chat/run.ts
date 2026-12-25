@@ -44,6 +44,7 @@ import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { withoutTotal } from './search-total.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
 import { askedOf, countsOf, lastWriting, searchHandles, unnamedOf } from './slots.ts';
+import { searchesIn, withStarters } from './starters.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
@@ -368,7 +369,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const told = [messages, head, carried, changed, untold] as const;
     const maxOutputTokens = await outputLimit(most, CHAT_LEAST_OUTPUT_TOKENS, ...told);
     const call: ChatCall = { ...most, maxOutputTokens };
-    const given = await affordableTranscript(call, ...told);
+    const startersOf = (ids: readonly number[]) => stored.starters(profileId, ids);
+    const { messages: given, list } = await affordableTranscript(call, ...told, (along) =>
+      withStarters(along, startersOf),
+    );
     const kept = resultsOf(given);
     noteCut(conversationId, cut, carried, kept);
     const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
@@ -415,7 +419,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
         if (replyFault(text, known) === null) return null;
         const asked = [...queries].map(([id, query]) => ({ id, query }));
         const unnamed = unnamedOf(known, isOurs);
-        const broken = { ...replyFaults(text, known), text, known, asked, unnamed };
+        const inView = searchesIn([...kept, ...results], list);
+        const broken = {
+          ...replyFaults(text, known),
+          ...{ text, known, asked, unnamed, inView: startersOf(inView) },
+        };
         const words = sendBackWords(broken);
         repair = { words, asked };
         return words;

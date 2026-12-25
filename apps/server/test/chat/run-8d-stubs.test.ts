@@ -202,7 +202,7 @@ describe('what a stub says', () => {
       searches: [
         {
           ...{ by_search: 1, looked_for: '<data name="query">"Acme Zed"</data>' },
-          ...{ match: 'exact', group: 'used' },
+          ...{ match: 'exact', group: 'used', started_by: 'you' },
         },
       ],
     });
