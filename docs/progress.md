@@ -85,6 +85,19 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 540 scripted histories of 27 kinds through the real readers, on the code before and after: every table, request, outcome and other log line is the same byte for byte, and the lines are exactly those expected. 37 single breaks, each caught.
 - Not checked: a real shop.
 
+### 2026-12-24 · The kept place outlasts an answer's end and a key for Forward (P2-8d-f14)
+
+- Three lows from the review of PR 167. Items two and three were reproduced on main first, in headless Chrome at 1280 and 390 px, with real keys, wheel and mouse; the end of an answer came from a stand-in for its stream in the page, no model. The rule for an answer's end was changed after the review, and checked with a real stream and a scripted model.
+- **A person's own small move while the window is held** had no test: with a move of up to 100 px taken for none, nothing failed. Now moves of 1, 40 and 100 px are tested, and that break fails. The code was right.
+- **An answer that ends** gave the message box the focus and moved the window to it: from 1,500 px to 2,028 (3,258 on the phone) while held, and to 3,295 (5,166) on a page not held. Now the box takes the focus, and comes into sight, only where nothing has the focus and the row that held Stop is in the window; otherwise neither the focus nor the window is touched: it stays at 1,500 while held, and not held at 2,400, at both widths.
+  - A first form gave the box the focus wherever nothing had it and never moved the window. The review found it worse than main for a person at Stop near the window's lower edge: after a short answer the box had the focus out of sight (at 971 px in a window of 900; on main at 751, in sight). It is at 751 again, and in sight at 1280x900, 1280x600, 200 %, 400 % and 390x844, whether Stop is pressed or the answer ends by itself.
+  - A person who reads higher up keeps the keys too: Space, ArrowDown, Home, End and a letter do what they do without an ended answer, and nothing is typed into the box. A followed link whose card is read after the answer's end gets its focus back; on main the box had taken it.
+  - Limits: a longer answer, read just after, still pushes the box out of sight, as on main; so does a short one where the box, at the lower edge, had the focus already. After the end Tab starts from the top of the page where nothing has the focus.
+- **Left again by a key or the mouse's Forward button before the cards are read**, a place of 4,000 px came back as 3,042 to 4,028 by the moment the cards came (5,400 as 4,485 to 5,808 on the phone); now 4,000 and 5,400. An act still gives the person the window at once, but the place kept is replaced only when the window moves, something is clicked or the five seconds are over.
+- Found on the way: the browser can move the window for the next page while the conversation is still drawn, and the place was then kept with a wrong page height (2 of 15 tries with the CPU slowed six times). Once the address is another page's, nothing more is learned about this visit.
+- 25 single breaks of the first form and nine of the rule as it is now, each caught. PR 162's and PR 167's browser scenarios give the same figures as before, apart from the points above.
+- Left, on main too (P2-8d-f15): a place moved by the wheel and left before the cards are read can be missed by 460 to 986 px. Not checked: a real model's answer, a real screen reader, browsers other than Chrome, a real phone.
+
 ### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
 
 - Reviewed independently on the head that merged: the signal asked is the adapter's own timer and nothing else can abort it, so the fix renames no other failure; the new test fails on the old adapter for the stated reason and puts the replaced timer function back on every path. The four checks exit 0 on the merged code (12,373 tests).
