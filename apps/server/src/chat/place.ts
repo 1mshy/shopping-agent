@@ -1,12 +1,16 @@
 // Where the refused sentences of a reply stand, as one sentence of the repair (repair.ts; S§5.7 "Chat
 // run", P2-8d-f23): "The faults are in the first and the last sentence." Told which rules it broke and
-// not where, a model often wrote the refused sentence again, the last one of a reply most of all.
+// not where, a model wrote a refused sentence again in some of its rewrites.
 //
-// It says a place and no character of the reply. A wrong place is worse than none, so it says nothing
-// where the split (split.ts) may count otherwise than a reader does, and where the sentences, each read
-// alone, do not show the very faults of the whole. Not seen: a line broken inside a sentence before a
-// capital letter.
-import { type KnownIds, REPLY_FAULTS, type ReplyFaults, replyFaults } from './reply.ts';
+// It says a place and no character of the reply. A wrong place is worse than none, so a place is told
+// only where every sentence of the reply is a plain one (`isPlain`); anything else gives none.
+//
+// Known gaps. A stop that ends no sentence, before a capital letter or a placeholder, is counted as an
+// end, and a later place is then too high: in a name ("Yahoo! Shop"), after a short form that split.ts
+// does not list ("Prof. Snape", "ca. {price:1}"), after a number ("Step 1. Open it"), at the end of a
+// heading. And a full stop with no space after it, before a small letter ("It is good.it is new"), is
+// read as one of a shop's address, so a later place is too low.
+import { type KnownIds, type ReplyFaults, replyFaults } from './reply.ts';
 import { endsInShortForm, sentencesIn } from './split.ts';
 
 const TO_NINETEENTH = [
@@ -26,17 +30,37 @@ const ORDINALS = [
   ...TENS.flatMap(([th, ty]) => [th, ...TO_NINETEENTH.slice(0, 9).map((unit) => `${ty}-${unit}`)]),
 ];
 
-/** At the start of a line: "- ", "* ", "• ", "1. ", "2) ". Its white space is of that line alone. */
-const LIST_ITEM = /^[^\S\r\n\u2028\u2029]*(?:[-*•]|\p{N}+[.)])\s/mu;
-/** `It is "new." The ...`, `**New.** The ...`: the split does not end a sentence there. */
-const STOP_INSIDE = /[.!?]["'”’»)\]*_`]+(?:\s|$)/u;
+/**
+ * What a plain sentence is written with: letters, figures, blanks on one line, placeholders and these
+ * marks; an apostrophe after one of the first three; a full stop inside a word ("7.5", "shop.example").
+ */
+const WRITTEN = String.raw`(?:[\p{L}\p{N}\p{Zs}\p{Sc}\p{Sm}\p{Pd}{},;:/%&@*_"“”()[\]]|(?<=[\p{L}\p{N}}])['’]|(?<=[\p{L}\p{N}])\.(?=[\p{Ll}\p{N}]))*`;
+/**
+ * Its end: one stop, after a letter, a figure or its sign, a placeholder, or what closes a bracket or a
+ * quotation. The end of a line alone is none.
+ */
+const ENDED = new RegExp(`^${WRITTEN}(?<=[\\p{L}\\p{N}\\p{Sc}%})"”])[.!?]$`, 'u');
+/** The last one may lack its stop. */
+const LAST = new RegExp(`^${WRITTEN}[.!?]?$`, 'u');
+/** A letter of another script than Latin: its sentences may end in other marks, or in none. */
+const NOT_LATIN = /(?!\p{Script=Latin})\p{L}/u;
+/** A bracket or a quotation closed where it was opened. */
+const CLOSED = /\([^()]*\)|\[[^[\]]*\]|“[^“”]*”|"[^"]*"|\{[^{}]*\}/gu;
 
-/** Whether the split may count these sentences otherwise than a reader does. */
-const unsure = (text: string, sentences: readonly string[]): boolean =>
-  LIST_ITEM.test(text) ||
-  STOP_INSIDE.test(text) ||
-  sentences.slice(0, -1).some(endsInShortForm) ||
-  sentences.slice(1).some((sentence) => /^\p{Ll}/u.test(sentence));
+/** Whether nobody would read this sentence as two, as none or as a part of one. */
+function isPlain(sentence: string, i: number, { length }: readonly string[]): boolean {
+  const isLast = i === length - 1;
+  return (
+    // The first may begin with a figure or a small letter; a later one that does may be a part.
+    (i === 0 ? /^[\p{L}\p{N}{]/u : /^[\p{Lu}{]/u).test(sentence) &&
+    // A number alone is a list's.
+    /[\p{L}{]/u.test(sentence) &&
+    (isLast ? LAST : ENDED).test(sentence) &&
+    !NOT_LATIN.test(sentence) &&
+    !/[()[\]“”"{]/u.test(sentence.replace(CLOSED, '')) &&
+    (isLast || !endsInShortForm(sentence))
+  );
+}
 
 /** The sentence that says where these faults of the text stand, or null where no place is told. */
 export function placeOf(
@@ -47,11 +71,10 @@ export function placeOf(
   // Too many placeholders are the whole reply's.
   if (faults.length === 0 || faults.includes('too_many_references')) return null;
   const sentences = Array.from(sentencesIn(text), ([sentence]) => sentence);
-  if (sentences.length < 2 || unsure(text, sentences)) return null;
+  if (sentences.length < 2 || !sentences.every(isPlain)) return null;
+  // Between plain sentences stand a stop and white space, over which no fault reaches: each fault of
+  // the whole is one of a sentence.
   const each = sentences.map((sentence) => replyFaults(sentence, known).faults);
-  // What stands on both sides of a line's end is of no one sentence ("{price:1}", then "万円").
-  const shown = REPLY_FAULTS.filter((fault) => each.some((of) => of.includes(fault)));
-  if (shown.join() !== faults.join()) return null;
   const at = each.flatMap((of, i) => (of.length > 0 ? [i] : []));
   const names = at.map((i) => (i === sentences.length - 1 ? 'last' : ORDINALS[i]));
   if (names.includes(undefined)) return null;

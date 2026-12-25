@@ -245,7 +245,11 @@ describe('what the repair may hold, over many generated conversations', () => {
       const asked = queries.filter((s) => askedOf({ input: s.query }, typed) !== null);
       seen.refused += queries.length - asked.length;
       const secret = `reply${i}secret`;
-      const reply = `${secret} ${pick(queries).query} ${some(4)} 7 two ${secret}`;
+      // Every fifth in plain sentences: hardly one of the others is told a place.
+      const reply =
+        i % 5 === 0
+          ? `${secret} is it. The ${pick(ATOMS)} is 7 or two. Not ${secret}.`
+          : `${secret} ${pick(queries).query} ${some(4)} 7 two ${secret}`;
       const words = repairOf(reply, asked);
       const allowed = new Map(asked.map(({ id, query }) => [id, mayRead(query)]));
       const readable = [...allowed.values()].filter((shown) => shown !== null).length;
@@ -286,9 +290,7 @@ describe('what the repair may hold, over many generated conversations', () => {
       expect(words).not.toContain(secret);
       expect(words.isWellFormed()).toBe(true);
     }
-    const { place, ...most } = seen;
-    expect(place).toBeGreaterThan(200);
-    for (const n of Object.values(most)) expect(n).toBeGreaterThan(300);
+    for (const n of Object.values(seen)) expect(n).toBeGreaterThan(300);
   }, 60_000);
 });
 
