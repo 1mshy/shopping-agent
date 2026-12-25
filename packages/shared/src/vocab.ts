@@ -450,6 +450,9 @@ export type WatchLookupState = z.infer<typeof WatchLookupState>;
  * price (`multiple_prices`, S§5.2). A failed read writes no observation (S§2.10). `wall` and
  * `rate_limited` are only what one of the read's own requests was answered; a read this app held a
  * request back from, because the store had refused an earlier read's, is `refused_by_policy`.
+ * The last three: what answered was not the listing's product by the rule of S§5.8 "Another product
+ * at the listing's address": a product with another id of the platform's at the listing's own address,
+ * one at another address, or the home page, a collection, a category or a search.
  */
 export const READ_FAILURE_CAUSES = [
   'not_found',
@@ -463,6 +466,9 @@ export const READ_FAILURE_CAUSES = [
   'refused_by_policy',
   'no_price',
   'multiple_prices',
+  'other_id_here',
+  'other_id_elsewhere',
+  'not_a_product_page',
 ] as const;
 export const ReadFailureCause = z.enum(READ_FAILURE_CAUSES);
 export type ReadFailureCause = z.infer<typeof ReadFailureCause>;

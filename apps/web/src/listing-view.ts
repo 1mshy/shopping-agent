@@ -134,6 +134,20 @@ export function heldText(l: Pick<WatchListingView, 'alerts' | 'condition'>): str
 }
 
 /**
+ * What a followed listing's card says where the last read was answered by something else than its
+ * product (S§5.8 "Another product at the listing's address"): what was found, that no alert comes of
+ * it, and what helps, where something does. Gone with the next good read, which clears `lastError`.
+ * Null for any other failure, and on a paused or an archived watch, for which nothing is read.
+ */
+export function refusedText(
+  l: Pick<WatchListingView, 'role' | 'lastError'>,
+  watch: Pick<WatchView, 'status'>,
+): string | null {
+  if (l.role !== 'tracked' || l.lastError === null || watch.status !== 'active') return null;
+  return Object.hasOwn(t.refused, l.lastError) ? (t.refused[l.lastError] as string) : null;
+}
+
+/**
  * Said beside a target price that the last price read already meets, so that its first alert is no
  * surprise (S§5.8: a target fires when it is reached, moved or not). `target` is what is typed, in
  * the currency it would be saved in. Only a price that an alert would compare with it counts: of a
