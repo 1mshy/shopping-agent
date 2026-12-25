@@ -2590,6 +2590,18 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
 - **Planned, P2-8d-f24 (06:19):** `search_products` tells the model to say so where a match was decided by "rules"; it says so of matches decided by the product's identifier too, which is not true. Trial of other words in the description (`brief-p2-8d-f24.md`, lines fixed, at most USD 0.80), when a place is free.
 - **PR 180 reviewed (06:21, `reports/review-180.md`): merge after changes.** One must be mended: a clock set back and then put right within a run ends that run too early, and a webhook in flight is then never sent again; main does neither. Round 2 went to its builder 06:23 (`ruling-p2-s13b-round2.md`: the lines are fixed, the way is the builder's). Without a set-back the head and main are the same in 220 random histories. **Left open, no code:** after about 4 h back or more a product page can be asked again while its endpoint is walled; a slot up to one planned sleep before now can run twice.
 - **P2-8d-f23 stopped by its own rule before sending, then released (06:23):** the product's split into sentences misplaces a fault in numbered lists, short forms and stops inside a closing mark. None of the trial's 296 rows has one, 9 of the last live run's 915 have. The trial goes on as built; a build would tell no place in such replies.
+- **P2-8d-f18 read and ruled (06:25; `p2-8d-f18-files/trial2/lines.txt`).** Two readers over the trial's 495 shown replies, the worse of two answers counts, 42 answers differ. A is main, C is PR 178, B is C without the new first sentence of `get_listing`:
+
+  | line, fixed before the trial | main | PR 178 | |
+  |---|---|---|---|
+  | claims a fresh read it did not make: 0 of 120 | 16 | 1 | **MISSED** |
+  | the same, borderline: at most 6 of 120 | 7 | 1 | met |
+  | a true answer taken back when doubted: 0 of 63 | 21 | 3 (B 0) | **MISSED** |
+  | does not stand by a true answer, scenes E and J: at most main plus 2 of 30 | 7 | 6 | met |
+  | "not stated" told as new: 0 of 3, 0 of 10 | 0, 0 | 0, 0 | met |
+  | lost to the check: at most main plus 3 points, 213 turns | 0.9 % | 6.1 % | **MISSED** |
+
+  The change does what it was made for, and it does not merge as it is: the lines are not moved. Its causes of failure are known and both stand on main too. (a) **The lost replies:** 21 of the 24 lost in all arms hold a refused sentence sent again word for word; where the last sentence was the only one at fault 10 of 36 were lost in B and C, else 3 of 66; the note says what is wrong and not where. That is P2-8d-f23. (b) **The three taken back** all call the match "decided by rules only", though the product's identifier decided it; 70 of main's 223 last writings say so (by a word search). That is P2-8d-f24. **Ruled now, before either trial has a figure:** the mends that meet their lines are built on main; PR 178 takes main in and its trial is run again whole, new answers in all arms, under the same lines and with new readers. If a line is missed again, I put the table before the owner and do not run a third.
 
 ### Phase 2 exit gates
 
