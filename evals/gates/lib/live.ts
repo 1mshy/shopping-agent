@@ -13,6 +13,7 @@ import {
   renderPrompt,
   SEARCH_INTERPRET_PROMPT,
   startRun,
+  systemClock,
 } from '../../../packages/agent/src/index.ts';
 import { DEFAULT_PROFILE_ID, schema } from '../../../packages/db/src/index.ts';
 import { askStructured, EndpointKey } from '../../../packages/llm/src/index.ts';
@@ -21,12 +22,20 @@ import {
   type EndpointPrices,
   PlannerOutput,
 } from '../../../packages/shared/src/index.ts';
-import { createClock } from './clock.ts';
+import { createClock, steadyTime } from './clock.ts';
 import { CARD, type Ledger } from './ledger.ts';
 import { ASKED } from './model-server.ts';
 import { EXACT_URL, UNDECIDED_URL } from './outage.ts';
 import { createShops, startEngine } from './shops.ts';
-import { addressOf, createTap, type Fetch, type Moment, type Tap, type WireCall } from './tap.ts';
+import {
+  addressOf,
+  clockUs,
+  createTap,
+  type Fetch,
+  type Moment,
+  type Tap,
+  type WireCall,
+} from './tap.ts';
 import { type DrillRole, openWorld, type SearchShot, type World } from './world.ts';
 import { type ReadRun, readStoredRun, type Written, writtenOf } from './written.ts';
 
@@ -109,7 +118,10 @@ export interface CancelUnit extends Base {
   readonly plan: CancelPlan;
   /** Null when the step's request never left, so nothing was cancelled. */
   readonly cancel: {
+    /** The time of day, by the clock that the product's steps are timed on (clock.ts). */
     readonly at: string;
+    /** The same moment by the clock the requests' ends are kept on; absent in an older record. */
+    readonly clockUs?: number;
     /** Requests that had left; every later one is a request after the cancel. */
     readonly callsBefore: number;
     readonly headersHadCome: boolean;
@@ -159,6 +171,8 @@ export interface SessionOptions {
   readonly untold?: (trial: string) => boolean;
   /** For the tests: a cancelled model call answers at once, and its request is cut this much later. */
   readonly cutLateMs?: number;
+  /** For the tests, with `cutLateMs`: a second request of the call leaves, and is cut in time. */
+  readonly twice?: boolean;
   /** For the tests: a search's deadline, in place of its 40 s. */
   readonly searchDeadlineMs?: number;
   /** For the tests: how a chat's stored run is read (written.ts). */
@@ -189,10 +203,10 @@ export async function openSession(options: SessionOptions) {
       [EXACT_URL]: { title: ASKED, brand: 'Acme', mpn: 'ZX100', price: '250.00' },
       [UNDECIDED_URL]: { title: `Case for ${ASKED}`, brand: 'Acme', mpn: 'ZX100', price: '40.00' },
     });
-  // The machine's own time: no offset.
+  // The machine's own time, with no offset, and not set back within a trial.
   const open = (from?: World, trial = '') =>
     openWorld({
-      clock: createClock(0),
+      clock: createClock(0, steadyTime()),
       shops: shops(),
       searxngUrl: engine.url,
       endpoint: { baseUrl: options.baseUrl, model: options.model, key: options.keyText },
@@ -200,6 +214,7 @@ export async function openSession(options: SessionOptions) {
       broken: {
         untold: options.untold?.(trial) === true,
         ...(options.cutLateMs === undefined ? {} : { cutLateMs: options.cutLateMs }),
+        twice: options.twice === true,
         ...(options.searchDeadlineMs === undefined
           ? {}
           : { searchDeadlineMs: options.searchDeadlineMs }),
@@ -244,7 +259,8 @@ export async function openSession(options: SessionOptions) {
         key: name,
         at,
         address,
-        calls: sent(),
+        // As they are now: one still open can end while a later unit runs.
+        calls: structuredClone(sent()),
         steps: stepsOf(world),
         breakerFailures: Object.fromEntries(
           world.db.orm
@@ -373,7 +389,8 @@ export async function openSession(options: SessionOptions) {
         const stop = async (call: WireCall) => {
           since = performance.now();
           const before = {
-            at: new Date().toISOString(),
+            at: new Date(now()).toISOString(),
+            clockUs: clockUs(),
             callsBefore: sent().length,
             headersHadCome: call.headersAt !== null,
             stepReply: sent().findLast((c) => c.asks === plan.step)?.ended ?? call.ended,
@@ -445,6 +462,7 @@ async function openTalk(world: World, deaf = false) {
     search,
     watches,
     market,
+    clock: { now, sleep: systemClock.sleep },
     endpointFor: () => world.served('chat'),
   });
   const heard = deaf ? { ...runs, cancel: () => true } : runs;

@@ -3,7 +3,8 @@
 // came; the usage, the stop reason and whether a thinking block came, read from the event stream as
 // it passes. The reply's words are not kept here. Each request is booked in the ledger before it
 // leaves. A drill can hear a request leave and its first bytes come back, which is what a cancel
-// trial is triggered by, and reads when a request was cut, which is what one is held to.
+// trial is triggered by, and reads when a request ended and which side cut it, which is what one is
+// held to.
 import { BlockList, isIP, isIPv6 } from 'node:net';
 import { CARD, handCost, type Ledger, type WireUsage, worstCost } from './ledger.ts';
 
@@ -11,6 +12,19 @@ export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promi
 
 /** What a request is for, read from its body: the schema it asks for, or its tools. */
 export type Asks = 'interpret' | 'judge' | 'chat' | 'other';
+
+/**
+ * Which side ended a request that was cut: this one (its own signal, or its reader stopped) or the
+ * other (the connection broke, or the server ended the reply early). `unknown`: this side's signal
+ * had fired, and what the request ended with is not that signal's.
+ */
+export type CutBy = 'this_side' | 'other_side' | 'unknown';
+
+/**
+ * Whole microseconds of a clock that is never set back, for what lies between two moments of one
+ * process. It says nothing of the time of day.
+ */
+export const clockUs = (): number => Math.round(performance.now() * 1_000);
 
 export interface WireCall {
   /** The unit of the drill it was sent in; `setup` is an endpoint's probe. */
@@ -30,8 +44,15 @@ export interface WireCall {
   usage: WireUsage | null;
   /** `whole`: the stream was read to its last event. */
   ended: 'open' | 'whole' | 'cut' | 'failed';
-  /** When it was `cut`; null for any other end, and absent in a record made before it was kept. */
+  /**
+   * When it was `cut`, by the time of day, for a person to read; null for any other end, and absent in
+   * a record made before it was kept.
+   */
   cutAt?: string | null;
+  /** When it ended, however it did, by `clockUs`; null while open, absent in an older record. */
+  endedUs?: number | null;
+  /** Who cut it; null for any other end, and absent in an older record. */
+  cutBy?: CutBy | null;
   /** Booked in the ledger: what it cost when whole, else the most it can have. */
   nanos: number;
 }
@@ -193,13 +214,25 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
       usage: null,
       ended: 'open',
       cutAt: null,
+      endedUs: null,
+      cutBy: null,
       nanos,
     };
+    const end = (how: 'whole' | 'cut' | 'failed') => {
+      call.ended = how;
+      call.endedUs = clockUs();
+    };
     /** The first end stands: what follows a whole reply, or a cut one, changes neither. */
-    const cut = () => {
+    const cut = (by: CutBy) => {
       if (call.ended !== 'open') return;
-      call.ended = 'cut';
+      end('cut');
       call.cutAt = new Date().toISOString();
+      call.cutBy = by;
+    };
+    /** Who ended it, by what it ended with: a stopped fetch throws its signal's own reason. */
+    const sideOf = (error?: unknown): CutBy => {
+      if (init.signal?.aborted !== true) return 'other_side';
+      return error === init.signal.reason ? 'this_side' : 'unknown';
     };
     calls.push(call);
     const sent = send(input, init);
@@ -208,14 +241,14 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
     try {
       response = await sent;
     } catch (error) {
-      if (init.signal?.aborted === true) cut();
-      else call.ended = 'failed';
+      if (init.signal?.aborted === true) cut(sideOf(error));
+      else end('failed');
       throw error;
     }
     call.headersAt = new Date().toISOString();
     call.status = response.status;
     if (!response.ok || response.body === null) {
-      call.ended = 'failed';
+      end('failed');
       return response;
     }
     const source = response.body.getReader();
@@ -227,11 +260,11 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
           try {
             const { done, value } = await source.read();
             if (done) {
-              cut();
+              cut(sideOf());
               return controller.close();
             }
             if (read(value) && call.ended === 'open') {
-              call.ended = 'whole';
+              end('whole');
               const cost = call.usage === null ? null : handCost(call.usage);
               // Without a usage the card covers, the most it can cost stays booked.
               if (cost !== null) {
@@ -244,12 +277,12 @@ export function createTap({ ledger, clean, ...options }: TapOptions): Tap {
             first = false;
             controller.enqueue(value);
           } catch (error) {
-            cut();
+            cut(sideOf(error));
             controller.error(error);
           }
         },
         cancel(reason) {
-          cut();
+          cut('this_side');
           return source.cancel(reason);
         },
       },

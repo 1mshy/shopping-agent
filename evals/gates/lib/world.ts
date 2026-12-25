@@ -80,6 +80,7 @@ export interface WorldOptions {
   readonly broken?: {
     readonly untold: boolean;
     readonly cutLateMs?: number;
+    readonly twice?: boolean;
     readonly searchDeadlineMs?: number;
   };
   /** Starts from a copy of this install's database: its endpoints, and nothing learnt since. */
@@ -122,7 +123,7 @@ export async function openWorld(options: WorldOptions) {
   function onMachineTime(found: ReturnType<typeof llm.forRole>) {
     if (found === null) return null;
     const { adapter } = found;
-    const { untold = false, cutLateMs } = options.broken ?? {};
+    const { untold = false, cutLateMs, twice = false } = options.broken ?? {};
     return {
       ...found,
       adapter: {
@@ -130,7 +131,10 @@ export async function openWorld(options: WorldOptions) {
         call: (...[to, request]: Parameters<typeof adapter.call>) => {
           const deadlineAt = request.deadlineAt - clock.offsetMs();
           const on = (signal: AbortSignal) => adapter.call(to, { ...request, deadlineAt, signal });
-          if (cutLateMs !== undefined) return answersFirst(on, request.signal, cutLateMs);
+          if (cutLateMs !== undefined) {
+            const first = answersFirst(on, request.signal, cutLateMs);
+            return twice ? on(request.signal) : first;
+          }
           return on(untold ? new AbortController().signal : request.signal);
         },
       },
