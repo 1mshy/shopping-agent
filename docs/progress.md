@@ -18,7 +18,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · A variant pinned by a search keeps its options, so a watch knows that it is not new (P2-C5)
+### 2026-12-24 · A variant pinned by a search keeps its options, so a watch knows that it is not new (P2-C5, PR 170)
 
 - **The fault.** Where a search was the first to read a page and took its cheapest variant ("Condition: Good"), it pinned the variant without its options. A watch by name made later then alerted on it as if it were new; the same page read by the sweep first was held. Now both pins are the same (`apps/server/src/search/store.ts`). No migration, and no change to the words or to the rule that holds an alert.
 - Measured before the build on scripted shops, with the real search, lookup and sweep, main against the change. **Alerts for goods that are not new, watch by name (20 histories): 15 before, none after**, and the card gives the reason. A watch on a link is never held (21 histories) and its alert now says "(used)" for "Good" and "Excellent" too.
