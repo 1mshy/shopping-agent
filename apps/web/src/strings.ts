@@ -312,7 +312,7 @@ export const t = {
       'The last read showed no price for the version followed here. If the store made the versions of your product again, such as its sizes, open the link, choose yours there, and paste the address of that page on the Watches page.',
     takeBack: 'This is not my product after all: stop using its prices',
     takeBackHint:
-      'If that was wrong, press the button below. Prices read since then stay in the history, and an alert already sent cannot be called back.',
+      'If it is not your product after all, press the button below. Prices read since then stay in the history, and an alert already sent cannot be called back.',
     took: 'The app now takes what the store has at this link as this product, for every watch that follows this listing. The link is read again shortly. Whether an alert comes depends on the prices read from then on.',
     tookBack:
       'Taken back, for every watch that follows this listing: the app again takes only the product this listing had before. Prices read in between stay in the history, and for up to 30 days alerts can compare with them.',
