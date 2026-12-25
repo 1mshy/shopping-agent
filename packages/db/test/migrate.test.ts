@@ -1444,7 +1444,7 @@ describe('migration delivery_unanswered', () => {
       sql`select type, name, sql from sqlite_master order by type, name`,
     );
 
-  it('upgrades a database with deliveries of every state: every value kept, both columns empty', () => {
+  it('upgrades a database with deliveries of every state: every value kept, the new columns empty', () => {
     expect(at).toBeGreaterThan(0);
     const db = levelBefore();
     const fresh = openDatabase(':memory:');
@@ -1461,10 +1461,11 @@ describe('migration delivery_unanswered', () => {
 
       for (const t of tables) if (t !== 'delivery') expect(rowsOf(t), t).toEqual(before.get(t));
       const rows = rowsOf('delivery');
-      expect(rows.map(({ unanswered: _, end_reason: __, ...row }) => row)).toEqual(
+      expect(rows.map(({ unanswered: _, woken_at: __, end_reason: ___, ...row }) => row)).toEqual(
         before.get('delivery'),
       );
-      expect(new Set(rows.flatMap((r) => [r.unanswered, r.end_reason]))).toEqual(new Set([null]));
+      const added = rows.flatMap((r) => [r.unanswered, r.woken_at, r.end_reason]);
+      expect(new Set(added)).toEqual(new Set([null]));
       const now = objects(db);
       expect(now.map((o) => o.name)).toEqual(was.map((o) => o.name));
       expect(now.filter((o, i) => o.sql !== was[i]?.sql).map((o) => o.name)).toEqual(['delivery']);
@@ -1496,6 +1497,9 @@ describe('migration delivery_unanswered', () => {
         expect(set(pending, `unanswered = ${bad}`), bad).toMatch(refused);
       }
       expect(set(pending, "end_reason = 'unanswered'")).toMatch(refused);
+      db.exec(`UPDATE delivery SET woken_at = '${T}' WHERE id = ${pending}`);
+      expect(set(pending, "woken_at = 'soon'")).toMatch(refused);
+      expect(set(accepted, `woken_at = '${T}'`)).toMatch(refused);
       expect(set(accepted, "unanswered = 1, end_reason = 'unanswered'")).toMatch(refused);
       expect(set(failed, "end_reason = 'refused'")).toMatch(refused);
       expect(set(failed, 'unanswered = NULL')).toMatch(refused);

@@ -101,6 +101,7 @@ import type { Market } from '@agentic-dasher/sources';
 import { eq, sql } from 'drizzle-orm';
 import {
   alertEventKey,
+  answeredSince,
   deliveryStatus,
   gatingDeliveries,
   lastAcceptedAlert,
@@ -812,8 +813,9 @@ function evaluateRestockRule(
  * earlier alert (its push failed for good) holds a repeat that is not a lower price for the watch's
  * cooldown, counted from that event, so a broken channel cannot turn one drop into an alert per
  * read. One that ended without an answer may have arrived, so after that time too its own price is
- * not told again, as with an accepted alert (`unchanged_price`); any other price is. A restock is
- * never held here: a restock decision is a new out→in transition, already deduplicated against the
+ * not told again, as with an accepted alert (`unchanged_price`), until the channel has accepted
+ * another message: then the alert may as well have been lost. Any other price is. A restock is never
+ * held here: a restock decision is a new out→in transition, already deduplicated against the
  * transition observations in the audit trail.
  */
 function recordAlert(
@@ -847,7 +849,10 @@ function recordAlert(
       const before = observationById(db, previous.observationId);
       const told = before?.currency === alert.price.currency ? before.effective : null;
       const lower = told !== null && alert.price.amountMinor < told;
-      const held = status !== 'unanswered' || recent || alert.price.amountMinor === told;
+      const held =
+        status !== 'unanswered' ||
+        recent ||
+        (alert.price.amountMinor === told && !answeredSince(db, previous));
       if (held && !lower) {
         return {
           fired: false,

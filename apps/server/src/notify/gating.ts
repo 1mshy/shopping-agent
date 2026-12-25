@@ -16,7 +16,7 @@
 //   push", and the in-app acceptance does not stand in for it.
 import { type Database, schema } from '@agentic-dasher/db';
 import type { ChannelType, DeliveryState, Money } from '@agentic-dasher/shared';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import { sweepObservation } from '../sweep/rows.ts';
 import { PARKED_AT } from './store.ts';
 
@@ -130,6 +130,25 @@ export function gatingDeliveries(db: Database, eventId: number): EventDelivery[]
       acceptedAt: r.acceptedAt,
       unanswered: r.endReason === 'unanswered',
     }));
+}
+
+/**
+ * Whether a channel that never answered this event's push has accepted another message since the
+ * event was recorded: it is well again, and may not have taken the push (P2-S21b).
+ */
+export function answeredSince(db: Database, event: { id: number; createdAt: string }): boolean {
+  const { delivery } = schema;
+  const silent = db.orm
+    .select({ id: delivery.channelId })
+    .from(delivery)
+    .where(and(eq(delivery.eventId, event.id), eq(delivery.endReason, 'unanswered')));
+  const accepted = db.orm
+    .select({ id: delivery.id })
+    .from(delivery)
+    .where(and(inArray(delivery.channelId, silent), gt(delivery.acceptedAt, event.createdAt)))
+    .limit(1)
+    .get();
+  return accepted !== undefined;
 }
 
 export type AlertDeliveryStatus = 'accepted' | 'awaiting_delivery' | 'unanswered' | 'undelivered';

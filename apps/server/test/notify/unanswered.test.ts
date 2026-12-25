@@ -25,7 +25,7 @@ const HOUR = 60 * MIN;
 
 /** What a receiver does with a message: how long it takes, and what the app then sees of it. */
 type Answer =
-  | { readonly after: number; readonly status: number }
+  | { readonly after: number; readonly status: number; readonly comeIn?: number }
   | 'silence'
   | 'reset'
   | 'refused'
@@ -87,8 +87,9 @@ const receivers = (async (url: string, init: RequestInit) => {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     if (how === 'stop') stop.abort(new Error('the server stops'));
     else if (how !== 'silence') {
-      const { after, status } = how;
-      timers.setTimeout(() => resolve(new Response('{}', { status })), after * SEC);
+      const { after, status, comeIn } = how;
+      const headers = comeIn === undefined ? undefined : { 'Retry-After': String(comeIn) };
+      timers.setTimeout(() => resolve(new Response('{}', { status, headers })), after * SEC);
     }
   });
 }) as typeof fetch;
@@ -279,6 +280,116 @@ describe('what is counted', () => {
     ['CERT_HAS_EXPIRED', 'unclassified_error'],
   ])('%s: %s', (code, kind) => {
     expect(classifyFetchError(failure(code), false).attempt.kind).toBe(kind);
+  });
+});
+
+describe('once the channel accepts a message again', () => {
+  const well: Answer = { after: 0, status: 200 };
+
+  it.each(['webhook', 'ntfy'] as const)(
+    'what waited for want of an answer comes at once, in the order it was recorded (%s)',
+    async (type) => {
+      const phone = channel(type, 'phone');
+      answer = () => 'silence';
+      for (let i = 0; i < 12; i++) {
+        record(`old ${i}`);
+        await runs((i + 1) * 40 * MIN);
+      }
+      answer = () => well;
+      const back = seconds();
+      record('new');
+      const from = sent.length;
+      await runs(back + 3 * MIN);
+      expect(Math.max(...acceptedAt(phone))).toBeLessThanOrEqual(back + 2 * MIN);
+      const texts = sent.slice(from).map((s) => s.text);
+      expect(texts).toHaveLength(13);
+      const woken = texts.slice(texts.indexOf('new') + 1).map((s) => Number(s.slice(4)));
+      expect(woken.length).toBeGreaterThan(8);
+      expect(woken).toEqual([...woken].sort((a, b) => a - b));
+    },
+  );
+
+  it('one that alone is never answered is woken only every 4 h: twelve tries, over 12 h or more', async () => {
+    const phone = channel('ntfy', 'phone');
+    const bad = record('bad');
+    answer = (r) => (r.text === 'bad' ? 'silence' : well);
+    for (let minute = 1; minute <= 24 * 60; minute++) {
+      record(`other ${minute}`);
+      await runs(minute * MIN);
+    }
+    const tries = sent.filter((s) => s.text === 'bad').map((s) => s.at);
+    expect(tries).toHaveLength(MAX_UNANSWERED);
+    const span = (tries.at(-1) as number) - (tries[0] as number);
+    expect(span).toBeGreaterThanOrEqual(12 * HOUR);
+    expect(span).toBeLessThan(18 * HOUR); // woken more than once
+    expect(of(phone, bad)).toMatchObject([{ state: 'failed', endReason: 'unanswered' }]);
+  });
+
+  it('another channel’s messages keep their wait, and so does one that was given a time', async () => {
+    const silent = channel('webhook', 'silent');
+    record('first');
+    answer = (r) => (r.channel === 'silent' ? 'silence' : well);
+    await runs(10 * MIN);
+    const other = channel('ntfy', 'other');
+    const before = of(silent);
+    record('second');
+    await runs(11 * MIN);
+    expect(acceptedAt(other)).toHaveLength(1);
+    expect(of(silent)[0]).toEqual(before[0]);
+
+    // The receiver now names a time, 9 h, for the first; the second it takes.
+    answer = (r) =>
+      r.channel === 'silent' && r.text === 'first'
+        ? { after: 0, status: 429, comeIn: 9 * HOUR }
+        : well;
+    await runs(40 * MIN);
+    const given = of(silent)[0];
+    expect(given).toMatchObject({ state: 'pending', unanswered: 3 });
+    const asked = () => sent.filter((s) => s.channel === 'silent' && s.text === 'first').length;
+    expect(asked()).toBe(4);
+    // More than 4 h later, so that it is not spared only for having been woken a short time ago.
+    await runs(4.9 * HOUR);
+    record('third');
+    await runs(5 * HOUR);
+    expect(of(silent).map((d) => d.state)).toEqual(['pending', 'accepted', 'accepted']);
+    expect(of(silent)[0]).toEqual(given);
+    expect(asked()).toBe(4);
+  });
+
+  it('one that never went without an answer keeps the time it was given, however short', async () => {
+    const phone = channel('webhook', 'phone');
+    const early = record('early');
+    const early503: Answer = { after: 0, status: 503, comeIn: HOUR };
+    answer = (r) => (r.text === 'early' ? early503 : 'silence');
+    await runs(2 * MIN);
+    const mute = record('mute');
+    await runs(12 * MIN);
+    expect(of(phone, mute)).toMatchObject([{ state: 'pending', unanswered: 3 }]);
+    answer = (r) => (r.text === 'early' ? early503 : well);
+    const later = record('later');
+    await runs(15 * MIN);
+    expect(of(phone, later)).toMatchObject([{ state: 'accepted' }]);
+    expect(of(phone, mute)).toMatchObject([{ state: 'accepted' }]);
+    expect(of(phone, early)).toMatchObject([{ state: 'pending', unanswered: null, wokenAt: null }]);
+    expect(sent.filter((s) => s.text === 'early')).toHaveLength(1);
+  });
+
+  it('one that is taken up in the same run has its turn there, and its try is counted', async () => {
+    const phone = channel('webhook', 'phone');
+    const [a, b] = [record('a'), record('b')];
+    answer = () => 'silence';
+    await runs(MIN); // a
+    await runs(2 * MIN); // b
+    const due = new Date(clock.ms).toISOString();
+    tmp.db.orm
+      .update(schema.delivery)
+      .set({ nextAttemptAt: due })
+      .where(eq(schema.delivery.channelId, phone))
+      .run();
+    answer = (r) => (r.text === 'a' ? well : 'silence');
+    await runs(3 * MIN);
+    expect(of(phone, a)).toMatchObject([{ state: 'accepted' }]);
+    expect(of(phone, b)).toMatchObject([{ state: 'pending', unanswered: 2, wokenAt: null }]);
   });
 });
 

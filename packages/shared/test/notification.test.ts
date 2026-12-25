@@ -48,7 +48,7 @@ describe('NotificationEvent', () => {
 
 const base = {
   ...{ id: 9, profileId: 1, eventId: 501, channelId: 3 },
-  ...{ unanswered: null, endReason: null },
+  ...{ unanswered: null, wokenAt: null, endReason: null },
 };
 const fresh = {
   ...base,

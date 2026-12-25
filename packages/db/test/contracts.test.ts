@@ -362,6 +362,7 @@ describe('round trip against the contracts in @agentic-dasher/shared', () => {
           ...d,
           ...{ id: 5, eventId: 5, state: 'failed', attempts: 13, outcome: 'failed' },
           ...{ nextAttemptAt: null, unanswered: 12, endReason: 'unanswered' },
+          wokenAt: rows.pendingDelivery.nextAttemptAt,
         },
       ])
       .run();

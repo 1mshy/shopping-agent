@@ -84,6 +84,13 @@ export const UNANSWERED_WAITS_MS: readonly number[] = [1, 5, 15, 60, 180].map((m
 /** After this many `unanswered` tries a delivery ends (22 h 21 min of waits). */
 export const MAX_UNANSWERED = 12;
 
+/**
+ * Once the channel accepts a message again, those that wait only for want of an answer are due at
+ * once, each at most this often. At 4 h the twelfth try comes 13 h or more after the first however
+ * often others are accepted; at 3 h it could come after 10 h.
+ */
+export const WAKE_EVERY_MS = 240 * MINUTE_MS;
+
 /** Attempts one pass makes for one delivery: the first and one per base delay. */
 export const MAX_ATTEMPTS_PER_PASS = RETRY_DELAYS_MS.length + 1;
 

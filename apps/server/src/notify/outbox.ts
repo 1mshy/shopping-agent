@@ -21,7 +21,8 @@
 // - Repeats end. A try that connected and got no answer within the limit, or was reset, may have been
 //   taken: the message then waits minutes to hours by the policy's own table, and after
 //   MAX_UNANSWERED such tries it is `failed` with the end reason `unanswered`, never tried again. What
-//   is said of it is that it may have arrived (P2-S21b).
+//   is said of it is that it may have arrived (P2-S21b). Once the channel accepts a message again, the
+//   others that wait for this reason are due at once, each at most once in WAKE_EVERY_MS.
 // - Channels are independent: each channel's deliveries run in order, channels run side by side,
 //   and one channel's failures (or thrown errors) never fail the pass or another channel. A batch
 //   takes one delivery of each channel in turn, so a dead channel's backlog never fills it.
@@ -34,10 +35,15 @@
 // - A run is one for all channels, so a slow channel keeps the others' new messages waiting. One whose
 //   answers take longer than SLOW_TRY_MS starts nothing more after SLOW_CHANNEL_MS (P2-S21b).
 // - Deliveries of a disabled or removed channel are never claimed (channels.ts parks them).
-import { type AttemptResult, decideDeliveryRetry } from '@agentic-dasher/core';
+import {
+  type AttemptResult,
+  decideDeliveryRetry,
+  UNANSWERED_WAITS_MS,
+  WAKE_EVERY_MS,
+} from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { NotificationEvent } from '@agentic-dasher/shared';
-import { and, asc, eq, isNull, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import type { SecretBox } from '../secrets/index.ts';
 import type { ChannelOutcome, ErrorClass, MessageLabel } from './adapters/index.ts';
 import { buildMessage, loadAlertRecords } from './message.ts';
@@ -215,6 +221,31 @@ function recordAccepted(db: Database, d: Claimed, attempts: number, at: string):
       endReason: null,
     })
     .where(and(eq(delivery.id, d.id), ne(delivery.state, 'accepted')))
+    .run();
+}
+
+/**
+ * The channel has accepted `d`: its messages that wait for want of an answer are due now, in the
+ * order they were recorded. Not one in this pass's hands (it holds the lease and has its turn), nor
+ * one that is due later than such a wait can be: it is parked, or was given a time by the channel. A
+ * shorter time given after a try without an answer looks like such a wait, and is cut short once.
+ */
+function wakeUnanswered(db: Database, d: Claimed, nowMs: number): void {
+  const now = iso(nowMs);
+  db.orm
+    .update(delivery)
+    .set({ nextAttemptAt: now, wokenAt: now })
+    .where(
+      and(
+        eq(delivery.channelId, d.channelId),
+        eq(delivery.state, 'pending'),
+        isNotNull(delivery.unanswered),
+        gt(delivery.nextAttemptAt, now),
+        lte(delivery.nextAttemptAt, iso(nowMs + Math.max(...UNANSWERED_WAITS_MS))),
+        ne(delivery.nextAttemptAt, d.lease),
+        or(isNull(delivery.wokenAt), lte(delivery.wokenAt, iso(nowMs - WAKE_EVERY_MS))),
+      ),
+    )
     .run();
 }
 
@@ -431,6 +462,11 @@ export async function runOutboxPass(options: OutboxPassOptions): Promise<OutboxP
             case 'accepted':
               recordAccepted(db, d, attempts.length, at);
               result = 'accepted';
+              try {
+                wakeUnanswered(db, d, now());
+              } catch (error) {
+                onError(error, `outbox: channel ${channelId}`);
+              }
               break;
             case 'fail':
               recordFailed(db, d, attempts.length);

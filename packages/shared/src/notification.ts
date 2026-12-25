@@ -30,6 +30,8 @@ const delivery = {
   ...{ id: Id, profileId: Id, eventId: Id, channelId: Id },
   /** How many of `attempts` connected and got no answer, so may have been taken; null: none. */
   unanswered: z.int().positive().nullable(),
+  /** When its wait for want of an answer was last cut short, the channel having answered again. */
+  wokenAt: Timestamp.nullable(),
 };
 
 /**
