@@ -18,6 +18,19 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
+
+- Four lows of PR 168's review, all in `evals/gates`. No product code changed, and nothing was sent to a live model.
+- **Every request in flight.** The drill looked at the step's last request only: two in flight, the earlier one cut after 1.5 s or never, passed 18 of 18. Now each request of the step that was on the wire at the cancel must be cut within 500 ms; both cases fail 18 of 18.
+- **The clock.** The time from the cancel to the cut is read from a clock that is never set back; the times of day stay in the record for a person. With the clock set back 2 s at the cancel, main's rule measured nothing; now the verdict is the same as without: sound and cut at 480 ms pass, cut at 520 and 1,500 ms fail. The drill gives the product such a clock too, through the places where it takes one.
+- **Who cut it.** The record now says which side ended a request. A product that ignores the cancel, with the server dropping the connection 50 ms later, was counted in 9 of 9 mid-stream trials; now in none, and the trial's line says why. Before the headers such a drop fails the trial, as before. Where the record cannot tell, the line says so and the trial is not counted.
+- **Three lines that no test held** have one each: a refused connection is no cut, the printed times are in order, and one message with a record is enough for the adapter's note.
+- Measured on a loopback server: the unbroken product passes 32 of 32 runs of 18 trials, 576 of 576 counted, cuts 0.5 to 40 ms after the cancel, at a machine load of 5 to 12. Cut at 520, 600 or 1,500 ms, never cut, a second request and a retry fail as they did.
+- The two stored live runs read as they did, their whole reports byte for byte the same (none of their 36 trials is judged otherwise). They hold neither what was in flight nor who cut it, and are judged without.
+- 53 single breaks of the new lines and of the three the review named, each caught; seven of them only after tests were added for them.
+- **Found, in the product, not mended:** when the machine's clock is set back while a model step runs, the step ends before it began and cannot be stored. The run's record loses it, a chat's run stays `running`, and a search's own end was still refused by the database after 2 min 40 s, when the probe was stopped. The drill does not show this, since it gives the product a steady clock.
+- Not verified: anything live or over TLS.
+
 ### 2026-12-24 · A variant pinned by a search keeps its options, so a watch knows that it is not new (P2-C5, PR 170)
 
 - Merged 2026-12-25 on the owner's yes (`33509a2`), after two looks by one independent reviewer, the last on the head that merged.
