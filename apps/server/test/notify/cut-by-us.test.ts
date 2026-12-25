@@ -8,6 +8,7 @@ import {
   alertEventKey,
   createChannelService,
   outboxJob,
+  PARKED_AT,
   recordEvent,
   runOutboxPass,
 } from '../../src/notify/index.ts';
@@ -274,13 +275,24 @@ describe('a push on its way when the server is stopped', () => {
     const server = await new FakeServer([
       { status: 200, before: () => new Promise<void>(() => {}) },
     ]).start();
+    // The clock is the test's and the socket is not: no second passes while a request is open.
+    let open = 0;
+    const counted = (async (url: string, init: RequestInit) => {
+      open += 1;
+      try {
+        const answer = await fetch(url, init);
+        return new Response(await answer.text(), { status: answer.status });
+      } finally {
+        open -= 1;
+      }
+    }) as typeof fetch;
     try {
       const hook = createChannelService({ db: tmp.db, secrets, now: clock.now }).create(PROFILE, {
         type: 'webhook',
         name: 'hook',
         config: { url: server.url },
       }).id;
-      await startServer(fetch);
+      await startServer(counted);
       recordAlert();
       await pass(50 * SEC);
       await expect.poll(() => server.received.length).toBe(1);
@@ -300,10 +312,10 @@ describe('a push on its way when the server is stopped', () => {
         ],
       });
 
-      await startServer(fetch);
+      await startServer(counted);
       for (let i = 0; i < 100 && delivery(0, hook)?.state !== 'accepted'; i++) {
         await pass(SEC);
-        await expect.poll(() => server.received.every((r, n) => n === 0 || r.status)).toBe(true);
+        await expect.poll(() => open).toBe(0);
       }
       expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 2 });
       expect(new Set(server.received.map((r) => r.headers['idempotency-key'])).size).toBe(1);
@@ -401,6 +413,120 @@ describe('a refusal is an answer, also when the run is cut in the same moment', 
     });
     expect(requests).toBe(1);
     expect(sent).toEqual([]);
+  });
+});
+
+describe('what stands already when the run is cut', () => {
+  const cutOff = () => new ReadableStream({ pull: (c) => c.error(new Error('cut')) });
+
+  /** One pass; `during` runs while the request is on its way, and may answer it; then the cut. */
+  async function cutPass(during: () => Response | undefined) {
+    const run = new AbortController();
+    const reason = Object.assign(new Error('deadline'), { name: 'DeadlineReached' });
+    await runOutboxPass({
+      db: tmp.db,
+      secrets,
+      now: clock.now,
+      signal: run.signal,
+      sleep: sleepOnTimers,
+      fetch: (async () => {
+        const answer = during();
+        run.abort(reason);
+        if (answer === undefined) throw reason;
+        return answer;
+      }) as typeof fetch,
+    });
+  }
+  const laterPass = () =>
+    runOutboxPass({
+      db: tmp.db,
+      secrets,
+      now: clock.now,
+      sleep: sleepOnTimers,
+      fetch: receivers(() => 'accept'),
+    });
+
+  it('a 200 whose text is cut off is accepted, and not sent again', async () => {
+    const hook = channel('webhook', 'hook');
+    recordAlert();
+    await cutPass(() => new Response(cutOff(), { status: 200 }));
+    expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 1 });
+    clock.ms += 24 * 60 * MIN;
+    await laterPass();
+    expect(sent).toEqual([]);
+  });
+
+  it('a 503 whose text is cut off keeps the time its receiver asked for', async () => {
+    const hook = channel('webhook', 'hook');
+    recordAlert();
+    const asked = new Date(clock.ms + 60 * MIN).toISOString();
+    await cutPass(
+      () => new Response(cutOff(), { status: 503, headers: { 'retry-after': '3600' } }),
+    );
+    expect(delivery(0, hook)).toMatchObject({ state: 'pending', nextAttemptAt: asked });
+  });
+
+  it('a channel switched off while its push is on its way gets nothing later', async () => {
+    const hook = channel('webhook', 'hook');
+    recordAlert();
+    const service = createChannelService({ db: tmp.db, secrets, now: clock.now });
+    await cutPass(() => void service.setEnabled(PROFILE, hook, false));
+    expect(delivery(0, hook)).toMatchObject({ state: 'pending', nextAttemptAt: PARKED_AT });
+    service.setEnabled(PROFILE, hook, true);
+    clock.ms += 24 * 60 * MIN;
+    await laterPass();
+    expect(sent).toEqual([]);
+  });
+
+  it('a later run that has taken the delivery over keeps it', async () => {
+    const hook = channel('webhook', 'hook');
+    recordAlert();
+    let later: Promise<unknown> = Promise.resolve();
+    let held: string | null | undefined;
+    await cutPass(() => {
+      clock.ms += 11 * MIN; // past the lease of 10 min
+      later = runOutboxPass({
+        db: tmp.db,
+        secrets,
+        now: clock.now,
+        sleep: sleepOnTimers,
+        fetch: receivers(() => ({ afterMs: 5 * SEC })),
+      });
+      held = delivery(0, hook)?.nextAttemptAt;
+      return undefined;
+    });
+    expect(held).toBe(new Date(clock.ms + 10 * MIN).toISOString());
+    expect(delivery(0, hook)).toMatchObject({ state: 'pending', nextAttemptAt: held });
+    await pass(6 * SEC);
+    await later;
+    expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 1 });
+  });
+
+  it('a cut in the fourth attempt is tried again like one in the first', async () => {
+    const hook = channel('webhook', 'hook');
+    recordAlert();
+    const run = new AbortController();
+    const reason = Object.assign(new Error('deadline'), { name: 'DeadlineReached' });
+    let n = 0;
+    const running = runOutboxPass({
+      db: tmp.db,
+      secrets,
+      now: clock.now,
+      signal: run.signal,
+      sleep: sleepOnTimers,
+      fetch: (async () => {
+        n += 1;
+        if (n < 4) return new Response('', { status: 503 });
+        run.abort(reason);
+        throw reason;
+      }) as typeof fetch,
+    });
+    await pass(30 * SEC);
+    await running;
+    expect(n).toBe(4);
+    expect(delivery(0, hook)).toMatchObject({ state: 'pending', outcome: 'retry', attempts: 4 });
+    await laterPass();
+    expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 5 });
   });
 });
 

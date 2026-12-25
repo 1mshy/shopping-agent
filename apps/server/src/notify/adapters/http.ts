@@ -83,8 +83,9 @@ function transport(cause: 'dns' | 'connect' | 'timeout', detail: string): Channe
 
 /**
  * This app ended the request before an answer came: the run reached its deadline (a sleep of the
- * machine or a clock put forward does that too), or the server is stopping. It says nothing of the
- * channel, so it is tried again like a transport error. The channel may have taken the message.
+ * machine or a clock put forward does that too), the server is stopping, or the person who pressed
+ * Test has left. It says nothing of the channel, so it is tried again like a transport error. The
+ * channel may have taken the message.
  */
 const STOPPED_BY_US: ChannelOutcome = {
   attempt: { kind: 'transport_error', cause: 'timeout' },
