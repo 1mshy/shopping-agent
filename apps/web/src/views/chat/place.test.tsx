@@ -406,20 +406,58 @@ it('is what the person had in sight, where cards read after an act push it down'
   expect(moved).toEqual([2730, scrollY + 1200]);
 });
 
-it('is not lost to the message box, which has the focus once an answer has ended', async () => {
+/** Back in a visit left at 2730 while an answer is written. Its Stop goes with it, and the row is then this far down. */
+async function answering(row: number) {
   await leftAt(2730);
   await travel(-1);
   height = 3000;
   const running = conversation([asked(1, { reply: 'running' })], { run: { answers: 1 } });
   const view = await open(1, running);
   await view.read();
+  const held = document.querySelector('.chat > .actions') as HTMLElement;
+  expect(held.textContent).toContain('Stop');
+  vi.spyOn(held, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, row, 600, 0));
   const focus = vi.spyOn(HTMLElement.prototype, 'focus');
-  await act(async () => view.server.stream().send('end', { messageId: 2 }));
-  expect(document.activeElement).toBe(document.querySelector('textarea'));
-  // Which would move the window otherwise.
-  expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+  return {
+    focus,
+    end: () => act(async () => view.server.stream().send('end', { messageId: 2 })),
+  };
+}
+
+it.each([
+  ['below', window.innerHeight],
+  ['above', -1],
+])('is not lost to an answer that ends while its Stop is %s the window', async (_where, row) => {
+  const { focus, end } = await answering(row);
+  await end();
+  expect(focus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(document.body);
   await grow(4200);
   expect(moved).toEqual([2730, 2730]);
+});
+
+it.each([
+  ['lower', window.innerHeight - 1],
+  ['upper', 0],
+])(
+  'gives way to the message box where the answer’s Stop was in the window: %s edge',
+  async (_edge, row) => {
+    const { focus, end } = await answering(row);
+    await end();
+    expect(document.activeElement).toBe(document.querySelector('textarea'));
+    // The browser brings into sight what has the focus, unless it is told not to.
+    expect(focus.mock.calls).toEqual([[]]);
+  },
+);
+
+it('leaves the focus with what has it when an answer ends, though its Stop was in the window', async () => {
+  const { focus, end } = await answering(0);
+  const button = document.querySelector('button');
+  button?.focus();
+  focus.mockClear();
+  await end();
+  expect(focus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(button);
 });
 
 it('is where the person moved to, though the cards were not read yet', async () => {

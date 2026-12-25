@@ -80,12 +80,15 @@ export function ConversationView({
   const read = state.conversation !== null;
   useLayoutEffect(() => (read ? keepPlace() : undefined), [read]);
 
-  // The Stop button goes with its answer: focus that was on it goes to the box, not to nowhere. The
-  // window stays: the person may be reading higher up, and what was answered is still to be read.
+  // The Stop button goes with its answer: focus that was on it goes to the box, not to nowhere, and the
+  // box comes into sight. Whether it was on Stop cannot be asked (a button loses it when disabled), so
+  // the row Stop stood in tells: a person who has it out of the window reads elsewhere, and is let be.
   const wasAnswering = useRef(false);
+  const stopRow = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (wasAnswering.current && answers === null && document.activeElement === document.body) {
-      input.current?.focus({ preventScroll: true });
+      const row = stopRow.current?.getBoundingClientRect();
+      if (row && row.bottom >= 0 && row.top < window.innerHeight) input.current?.focus();
     }
     wasAnswering.current = answers !== null;
   }, [answers]);
@@ -156,7 +159,7 @@ export function ConversationView({
         {gaveUp && <p className="msg warn">{c.gaveUp}</p>}
       </div>
       <Errors state={state} onOpen={onOpen} />
-      <div className="actions">
+      <div className="actions" ref={stopRow}>
         {answers !== null && (
           <button
             type="button"
