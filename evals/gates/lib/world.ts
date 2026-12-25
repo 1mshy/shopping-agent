@@ -367,6 +367,28 @@ export async function openWorld(options: WorldOptions) {
           acceptedAt: d.acceptedAt,
         }));
     },
+    /** The health job's probes as their run rows tell them, in order: whose endpoint each was. */
+    probes: (): number[] =>
+      db.orm
+        .select()
+        .from(schema.run)
+        .all()
+        .filter((r) => r.type === 'health_probe')
+        .sort((a, b) => a.id - b.id)
+        .map((r) =>
+          Number.parseInt((r.detail as { endpoint?: string } | null)?.endpoint ?? '', 10),
+        ),
+    /** Each endpoint's breaker as its row holds it; `openUntil` is 0 for one with no window. */
+    breakers: (): { endpoint: number; failures: number; openUntil: number }[] =>
+      db.orm
+        .select()
+        .from(schema.llmEndpoint)
+        .all()
+        .map((e) => ({
+          endpoint: e.id,
+          failures: e.consecutiveFailures ?? 0,
+          openUntil: e.breakerOpenUntil === null ? 0 : Date.parse(e.breakerOpenUntil),
+        })),
     listingUrls,
     channels: (): string[] =>
       db.orm

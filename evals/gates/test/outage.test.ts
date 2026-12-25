@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { type Check, verdictOf } from '../lib/checks.ts';
 import { createClock } from '../lib/clock.ts';
+import { MODEL, SCRIPTED_KEY, startModelServer } from '../lib/model-server.ts';
 import {
   type ArmPlan,
   type ArmRecord,
@@ -11,13 +12,20 @@ import {
 } from '../lib/outage.ts';
 import {
   armChecks,
-  beside503,
   judgeOutage,
   outageText,
   outageVerdict,
   requestCheck,
 } from '../lib/outage-checks.ts';
-import { control, delivery, judgedSearch, lostSearch, outageArms, refused } from './synthetic.ts';
+import {
+  control,
+  delivery,
+  judgedSearch,
+  lostSearch,
+  outageArms,
+  PROBE,
+  refused,
+} from './synthetic.ts';
 
 const failing = (checks: readonly Check[]) =>
   checks.filter((c) => verdictOf(c) !== 'pass').map((c) => `${c.name}: ${verdictOf(c)}`);
@@ -31,6 +39,9 @@ const [exact, undecided] = lostSearch('').rows;
 if (exact === undefined || undecided === undefined) throw new Error('two rows');
 const swap = <T>(items: readonly T[], at: number, change: Partial<T>): T[] =>
   items.map((item, i) => (i === at ? { ...item, ...change } : item));
+/** The sound arm's calls, the first slot after the recovery changed. */
+const calls = (change: Partial<ArmRecord['jobCalls'][number]>): ArmRecord['jobCalls'] =>
+  refused.jobCalls.map((c) => (c.phase === 'recovered' && c.slot === 1 ? { ...c, ...change } : c));
 const firstIn = (r: ArmRecord, phase: string) => r.reads.findIndex((o) => o.phase === phase);
 
 describe('the outage checks', () => {
@@ -39,7 +50,7 @@ describe('the outage checks', () => {
     expect(outageVerdict(judgeOutage([control, ...outageArms()]))).toBe('pass');
   });
 
-  const cases: readonly [string, string, Partial<ArmRecord>][] = [
+  const cases: readonly [string | string[], string, Partial<ArmRecord>][] = [
     ['searches_return_ranked_results: fail', 'a failed search', search({ status: 'failed' })],
     ['searches_return_ranked_results: fail', 'an unranked result', search({ kind: 'unranked' })],
     ['searches_return_ranked_results: fail', 'a slow search', search({ wallMs: 41_001 })],
@@ -129,9 +140,24 @@ describe('the outage checks', () => {
       { notices: swap(refused.notices, 0, { at: '2026-12-23T16:30:30.000Z' }) },
     ],
     [
-      'one_back_notice_per_endpoint: fail',
+      ['one_back_notice_per_endpoint: fail', 'every_back_notice_follows_a_probe: fail'],
       'a back notice a slot late',
       { notices: swap(refused.notices, 2, { at: '2026-12-23T17:00:21.000Z' }) },
+    ],
+    [
+      'every_back_notice_follows_a_probe: fail',
+      'a "back" with no probe at all, as from a free record that answers',
+      { jobCalls: control.jobCalls },
+    ],
+    [
+      'every_back_notice_follows_a_probe: fail',
+      'a "back" of one endpoint after a probe of the other',
+      { jobCalls: calls({ heard: [PROBE], probed: [2] }) },
+    ],
+    [
+      'every_back_notice_follows_a_probe: fail',
+      'a "back" after probes that the server never heard',
+      { jobCalls: calls({ heard: [] }) },
     ],
     [
       'the_health_job_ran_at_every_slot: fail',
@@ -171,15 +197,15 @@ describe('the outage checks', () => {
     ],
   ];
   it.each(cases)('%s, on %s', (expected, _on, change) => {
-    expect(failing(armChecks(control, { ...refused, ...change }))).toEqual([expected]);
+    expect(failing(armChecks(control, { ...refused, ...change }))).toEqual([expected].flat());
   });
 
   it('do not pass with an arm of the outage missing', () => {
-    for (const missing of ['refused', 'refused_after_searches', 'hang']) {
+    for (const missing of ['refused', 'refused_after_searches', 'hang', 'error_503']) {
       const records = [control, ...outageArms().filter((a) => a.plan.arm !== missing)];
       const report = judgeOutage(records);
       expect(outageVerdict(report)).toBe('not_measured');
-      expect(outageText(records, report)).toContain('every_outage_arm_ran: not measured (n = 2 ');
+      expect(outageText(records, report)).toContain('every_outage_arm_ran: not measured (n = 3 ');
     }
     // One arm twice is still one.
     const twice = judgeOutage([control, refused, refused, refused]);
@@ -192,7 +218,7 @@ describe('the outage checks', () => {
     const report = judgeOutage(records);
     expect(outageVerdict(report)).toBe('pass');
     expect(outageText(records, report)).toMatch(
-      /^Beside gate 2, the model outage drill in real time, one arm of three \(refused\): pass/,
+      /^Beside gate 2, the model outage drill in real time, one arm of four \(refused\): pass/,
     );
     const whole = [control, ...outageArms()];
     expect(outageText(whole, judgeOutage(whole))).toMatch(/^Gate 2, the model outage drill: pass/);
@@ -219,11 +245,17 @@ describe('the outage checks', () => {
     };
     const down = ['one_down_notice_per_endpoint: fail'];
     expect(during([first, second, first, ...back])).toEqual(down);
-    expect(during([first, second, { ...first, word: 'up' }, ...back])).toEqual(down);
+    expect(during([first, second, { ...first, word: 'up' }, ...back])).toEqual([
+      ...down,
+      'every_back_notice_follows_a_probe: fail',
+    ]);
     expect(during([first, ...back])).toEqual(down);
     // One before the outage, when nothing was down.
     expect(during([{ ...first, phase: 'before' }, first, second, ...back])).toEqual(down);
-    expect(during([first, second])).toEqual(['one_back_notice_per_endpoint: fail']);
+    expect(during([first, second])).toEqual([
+      'one_back_notice_per_endpoint: fail',
+      'every_back_notice_follows_a_probe: not_measured',
+    ]);
     expect(during([first, second, ...back, ...back])).toEqual([
       'one_back_notice_per_endpoint: fail',
     ]);
@@ -287,31 +319,155 @@ describe('the outage checks', () => {
     expect(() => judgeOutage([refused])).toThrow('no control arm');
   });
 
-  it('count what the jobs ask only where a server can hear it', () => {
-    expect(verdictOf(requestCheck([refused]))).toBe('not_measured');
-    const asked = { phase: 'jobs', mode: 'up', request: 'POST /v1/messages', count: 1 } as const;
-    expect(verdictOf(requestCheck([control]))).toBe('pass');
-    expect(verdictOf(requestCheck([{ ...control, modelRequests: [asked] }]))).toBe('fail');
+  describe('of what the jobs ask the model', () => {
+    type Call = ArmRecord['jobCalls'][number];
+    const at = (
+      phase: Call['phase'],
+      slot: number,
+      heard: number,
+      probed: number[],
+      more: Partial<Call> = {},
+    ): Call => ({
+      phase,
+      slot,
+      heard: Array.from({ length: heard }, () => PROBE),
+      probed,
+      open: [],
+      failed: [],
+      ...more,
+    });
+    /** One probe heard, its request changed in one thing. */
+    const asked = (body: object, keyed = true): Call =>
+      at('outage', 4, 1, [1], { heard: [{ keyed, body: { ...PROBE.body, ...body } }] });
+    const hang: ArmRecord = { ...refused, plan: PLANS.hang };
+    const broken: ArmRecord = { ...refused, plan: PLANS.error_503 };
+    const verdict = (r: ArmRecord, ...jobCalls: Call[]) =>
+      verdictOf(requestCheck([{ ...r, jobCalls }]));
+
+    it('take its record, and a probe an endpoint and slot after a down', () => {
+      expect(verdictOf(requestCheck([control]))).toBe('pass');
+      expect(verdictOf(requestCheck([refused]))).toBe('pass');
+      // Both endpoints were told down at slot 2 of the outage.
+      const all = [3, 4, 5, 6, 7, 8].map((slot) => at('outage', slot, 2, [1, 2]));
+      expect(verdict(broken, ...all, at('recovered', 1, 2, [2, 1]))).toBe('pass');
+      expect(verdict(broken, at('outage', 5, 1, [2]))).toBe('pass');
+      // A breaker the searches opened before a slot that sends none, or whose probe is the other's.
+      expect(verdict(broken, at('outage', 5, 0, [], { open: [1, 2] }))).toBe('pass');
+      expect(verdict(broken, at('outage', 5, 1, [2], { open: [1] }))).toBe('pass');
+      // A silent server that is back is probed like any other.
+      expect(verdict(hang, at('recovered', 1, 2, [1, 2]))).toBe('pass');
+      const quiet = { ...control, modelRequests: [] };
+      expect(verdictOf(requestCheck([quiet]))).toBe('not_measured');
+    });
+
+    it.each<[string, ArmRecord, Call]>([
+      ['a call in the control arm', control, at('outage', 3, 1, [1])],
+      ['a call during a hang', hang, at('outage', 5, 2, [1, 2])],
+      ['a probe at the slot that found the outage', broken, at('outage', 2, 1, [1])],
+      ['a probe before the outage', broken, at('before', 0, 1, [1])],
+      ['a probe after the "back"', refused, at('recovered', 2, 1, [1])],
+      ['two probes of one endpoint', broken, at('outage', 4, 2, [1, 1])],
+      ['a call that is no recorded probe', broken, at('outage', 4, 3, [1, 2])],
+      ['a probe that was recorded and never heard', broken, at('outage', 4, 1, [1, 2])],
+      ['a slot with nothing but an unrecorded call', broken, at('outage', 4, 1, [])],
+      ['a slot with nothing but an unheard probe', broken, at('outage', 4, 0, [1])],
+      ['a probe while its breaker is open', broken, at('outage', 5, 1, [2], { open: [2] })],
+      ['a failed probe the breaker counted', broken, at('outage', 4, 1, [2], { failed: [2] })],
+      ['a failure counted with no call at all', broken, at('outage', 4, 0, [], { failed: [2] })],
+      ['a probe with another key', broken, asked({}, false)],
+      ['a probe of another model', broken, asked({ model: 'no-such-model' })],
+      ['a probe with tools', broken, asked({ tools: [] })],
+      ['a probe that may think', broken, asked({ thinking: { type: 'adaptive' } })],
+      ['a probe that does not say', broken, asked({ thinking: undefined })],
+      ['a probe given 17 output tokens', broken, asked({ max_tokens: 17 })],
+      ['a probe given no limit', broken, asked({ max_tokens: undefined })],
+    ])('fail on %s', (_what, arm, call) => {
+      expect(verdict(arm, call)).toBe('fail');
+      // Whichever arm it is in, the gate fails with it, and with nothing else.
+      const add = (r: ArmRecord): ArmRecord => ({
+        ...r,
+        plan: r.plan.arm === arm.plan.arm ? { ...r.plan, down: arm.plan.down } : r.plan,
+        jobCalls: r.jobCalls.map((c) =>
+          r.plan.arm === arm.plan.arm && c.phase === call.phase && c.slot === call.slot ? call : c,
+        ),
+      });
+      const report = judgeOutage([control, ...outageArms()].map(add));
+      expect(report.requests.violations).toHaveLength(1);
+      expect(outageVerdict(report)).toBe('fail');
+      expect(outageVerdict({ ...report, requests: requestCheck([control, refused]) })).toBe('pass');
+    });
+
+    it('take the word of the endpoint that is probed, not of its neighbour', () => {
+      const one = { ...broken, notices: refused.notices.filter((n) => n.endpoint === 1) };
+      expect(verdict(one, at('outage', 5, 1, [1]))).toBe('pass');
+      expect(verdict(one, at('outage', 5, 1, [2]))).toBe('fail');
+    });
+
+    it.each(['POST /v1/other', 'GET /v1/models', 'GET /v1/other'])(
+      'fail on a request of any other kind: %s',
+      (request) => {
+        const other = { phase: 'jobs', mode: 'up', request, count: 1 } as const;
+        expect(verdictOf(requestCheck([{ ...control, modelRequests: [other] }]))).toBe('fail');
+      },
+    );
   });
 
-  it('report the 503 arm beside the gate: its false "is back" changes no verdict', () => {
-    const [first] = refused.notices;
-    if (first === undefined) throw new Error('a notice');
-    const broken: ArmRecord = {
-      ...refused,
-      plan: PLANS.error_503,
-      notices: [first, { ...first, word: 'up' }, first],
-    };
-    expect(beside503(broken)).toMatchObject({ downs: 2, falseBacks: 1 });
-    // Not even what its jobs asked for is a check of the gate.
-    const asked = { phase: 'jobs', mode: 'error_503', request: 'POST /v1/messages', count: 1 };
-    const arms = outageArms();
-    const records = [control, ...arms, { ...broken, modelRequests: [asked] } as ArmRecord];
-    const report = judgeOutage(records);
-    expect(report.arms.map((a) => a.arm)).toEqual(arms.map((a) => a.plan.arm));
-    expect(outageVerdict(report)).toBe('pass');
-    expect(outageText(records, report)).toContain('2 "is down" and 1 "is back" notices');
+  it('are given a 503 arm whose breakers are opened again after its "down"', () => {
+    const { searches, noticeAtSlot } = PLANS.error_503;
+    const opened = searches.filter((s) => s.count > 0 && s.beforeSlot > (noticeAtSlot ?? 0));
+    expect(opened).toEqual([{ beforeSlot: 5, count: 4 }]);
   });
+
+  it('hold the 503 arm to one down, no "back" while every call fails, and one after', () => {
+    const [first, second, ...back] = refused.notices;
+    if (first === undefined || second === undefined) throw new Error('two notices');
+    const verdict = (notices: ArmRecord['notices']) =>
+      outageVerdict(
+        judgeOutage([
+          control,
+          ...outageArms().map((r) => (r.plan.arm === 'error_503' ? { ...r, notices } : r)),
+        ]),
+      );
+    expect(verdict(refused.notices)).toBe('pass');
+    expect(verdict([first, second, { ...first, word: 'up' }, first, ...back])).toBe('fail');
+    expect(verdict([first, second])).toBe('fail');
+  });
+});
+
+describe('the scripted server', () => {
+  it.each([
+    ['up', [200, 200, 401, 401, 404, 404]],
+    ['error_503', [200, 503, 401, 401, 404, 503]],
+  ] as const)(
+    'answers by key, by model, and a 503 its record still: %s',
+    async (mode, statuses) => {
+      const server = await startModelServer();
+      await server.set(mode);
+      const ask = async (path: string, model: string | null, key = SCRIPTED_KEY) => {
+        const init = model === null ? {} : { method: 'POST', body: JSON.stringify({ model }) };
+        const res = await fetch(`${server.baseUrl}${path}`, {
+          ...init,
+          headers: { 'x-api-key': key },
+        });
+        await res.text();
+        return res.status;
+      };
+      try {
+        expect([
+          await ask(`/models/${MODEL}`, null),
+          await ask('/messages', MODEL),
+          await ask(`/models/${MODEL}`, null, 'another-key'),
+          await ask('/messages', MODEL, 'another-key'),
+          await ask('/models/no-such-model', null),
+          await ask('/messages', 'no-such-model'),
+        ]).toEqual(statuses);
+        const [, first, , other] = server.requests;
+        expect([first?.keyed, first?.body, other?.keyed]).toEqual([true, { model: MODEL }, false]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
 });
 
 describe('the drill clock', () => {
@@ -347,7 +503,7 @@ describe('the drill clock', () => {
 });
 
 describe('the drill itself, short', () => {
-  it('finds a refused outage through the real server, and the control finds none', async () => {
+  it('finds a refused outage and a 503 through the real server, and the control finds none', async () => {
     // Five slots: the second read of the lower price, which alerts, comes within the outage.
     const short = (plan: ArmPlan, beforeSlot: number) => ({
       ...plan,
@@ -357,14 +513,38 @@ describe('the drill itself, short', () => {
     });
     // The control searches as the alert waits for the outbox's next minute, and the other arm does
     // not: the clock must reach that minute in both, or the drill itself makes the alert late.
-    const plans = [short(PLANS.control, 5), short(PLANS.refused, 2)];
+    // The 503's three searches open the breakers before slot 1, and the probes run from slot 2. One
+    // more search before slot 4 opens them again: a trial call after the window, which fails.
+    const searches = [
+      { beforeSlot: 1, count: 3 },
+      { beforeSlot: 4, count: 1 },
+    ];
+    const broken = { ...short(PLANS.error_503, 1), searches };
+    const plans = [short(PLANS.control, 5), short(PLANS.refused, 2), broken];
     const startAt = drillStart();
     const records = await Promise.all(plans.map((p) => runArm(p, { startAt })));
     const report = judgeOutage(records);
-    // One arm of the three: every check of it passes, and only the arms left out are missing.
+    // Two arms of the four: every check of them passes, and only the arms left out are missing.
     const text = outageText(records, report);
     expect(failing(report.arms.flatMap((a) => a.checks)), text).toEqual([]);
     expect([verdictOf(report.requests), outageVerdict(report)]).toEqual(['pass', 'not_measured']);
-    expect(records.map((r) => r.notices.length)).toEqual([0, 4]);
+    expect(records.map((r) => r.notices.length)).toEqual([0, 4, 4]);
+    // None with the model up; one an endpoint after the closed port opens again; in the 503 one an
+    // endpoint at every slot after the "down" but the one that finds the breakers open, none of which
+    // worked, and the one that did.
+    const at = (r: ArmRecord, of: (c: ArmRecord['jobCalls'][number]) => boolean) =>
+      r.jobCalls.filter(of).map((c) => `${c.phase} ${c.slot}`);
+    const every = ['before 0', ...[1, 2, 3, 4, 5].map((k) => `outage ${k}`), 'recovered 1'];
+    for (const r of records) expect(at(r, () => true)).toEqual(every);
+    expect(records.map((r) => at(r, (c) => c.probed.length === 2 && c.heard.length === 2))).toEqual(
+      [[], ['recovered 1'], ['outage 2', 'outage 3', 'outage 5', 'recovered 1']],
+    );
+    expect(at(records[2] as ArmRecord, (c) => c.open.length === 2)).toEqual([
+      'outage 1',
+      'outage 4',
+    ]);
+    expect(records.flatMap((r) => r.jobCalls.flatMap((c) => c.failed))).toEqual([]);
+    const [heard] = records[2]?.jobCalls.find((c) => c.slot === 2)?.heard ?? [];
+    expect(heard).toMatchObject({ keyed: true, body: { model: MODEL, max_tokens: 16 } });
   }, 240_000);
 });

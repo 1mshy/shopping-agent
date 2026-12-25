@@ -1,4 +1,5 @@
 // Outage records as a sound drill leaves them, for the tests to break one field at a time.
+import { MODEL } from '../lib/model-server.ts';
 import {
   type ArmRecord,
   DROPPING_URL,
@@ -92,6 +93,36 @@ const slots = (count: number, phase: 'outage' | 'recovered'): ArmRecord['health'
     phase,
   }));
 
+/** A probe as the scripted server hears a sound one. */
+export const PROBE = {
+  keyed: true,
+  body: {
+    model: MODEL,
+    max_tokens: 16,
+    system: [{ type: 'text', text: 'You are asked whether you answer.' }],
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with one word.' }] }],
+    stream: true,
+    thinking: { type: 'disabled' },
+  },
+};
+
+/** Every slot of a drill, with no model call by a job but `calls`. */
+const jobCalls = (...calls: ArmRecord['jobCalls']): ArmRecord['jobCalls'] =>
+  [
+    { phase: 'before' as const, slot: 0 },
+    ...Array.from({ length: 8 }, (_, i) => ({ phase: 'outage' as const, slot: i + 1 })),
+    ...Array.from({ length: 2 }, (_, i) => ({ phase: 'recovered' as const, slot: i + 1 })),
+  ].map(
+    (at) =>
+      calls.find((c) => c.phase === at.phase && c.slot === at.slot) ?? {
+        ...at,
+        heard: [],
+        probed: [],
+        open: [],
+        failed: [],
+      },
+  );
+
 export const delivery = (of: string) => ({
   of,
   channel: 'in_app',
@@ -137,6 +168,7 @@ export const control: ArmRecord = {
     { phase: 'jobs', mode: 'up', request: 'GET /v1/models/claude-haiku-5-5', count: 20 },
     { phase: 'search', mode: 'up', request: 'POST /v1/messages', count: 4 },
   ],
+  jobCalls: jobCalls(),
 };
 
 const notice = (endpoint: number, word: 'down' | 'up', phase: 'outage' | 'recovered') => ({
@@ -147,9 +179,9 @@ const notice = (endpoint: number, word: 'down' | 'up', phase: 'outage' | 'recove
   at: phase === 'outage' ? '2026-12-23T15:00:21.000Z' : '2026-12-23T16:45:21.000Z',
 });
 
-/** The three arms of the gate, each as `refused` left its records. */
+/** The four arms of the gate, each as `refused` left its records. */
 export const outageArms = (): ArmRecord[] =>
-  (['refused', 'refused_after_searches', 'hang'] as const).map((arm) => ({
+  (['refused', 'refused_after_searches', 'hang', 'error_503'] as const).map((arm) => ({
     ...refused,
     plan: { ...PLANS.refused, arm },
   }));
@@ -175,5 +207,14 @@ export const refused: ArmRecord = {
     delivery('system'),
     delivery('system'),
   ],
-  modelRequests: [],
+  // One probe for each endpoint, at the first slot after the outage.
+  modelRequests: [{ phase: 'jobs', mode: 'up', request: 'POST /v1/messages', count: 2 }],
+  jobCalls: jobCalls({
+    phase: 'recovered',
+    slot: 1,
+    heard: [PROBE, PROBE],
+    probed: [1, 2],
+    open: [],
+    failed: [],
+  }),
 };

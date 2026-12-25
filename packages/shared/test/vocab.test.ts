@@ -189,7 +189,7 @@ const SPEC: [list: string, schema: string, where: string, values: string[]][] = 
     'RUN_TYPES',
     'RunType',
     'S§5.7 run types, S§4.4 run.type',
-    ['fast_search', 'chat', 'store_run', 'deep_job', 'recommendation_job'],
+    ['fast_search', 'chat', 'store_run', 'deep_job', 'recommendation_job', 'health_probe'],
   ],
   [
     'JOB_RUN_STATUSES',
