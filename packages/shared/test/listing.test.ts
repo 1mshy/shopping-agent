@@ -60,6 +60,14 @@ describe('Listing', () => {
     expectRefused(VariantsSeen, { ...seen, seen: Array(101).fill(seen.seen[0]) }, 'seen');
   });
 
+  it("keeps the platform's own id of its product (migration 0018), as text of at most 64 characters", () => {
+    expectValid(Listing, { ...listing, platformProductId: '6712345' });
+    expectValid(Listing, { ...listing, platformProductId: null });
+    for (const platformProductId of ['', '7'.repeat(65), 6712345]) {
+      expectRefused(Listing, { ...listing, platformProductId }, 'platformProductId');
+    }
+  });
+
   it('has no default currency and refuses currencies without a minor unit', () => {
     const { currency: _, ...noCurrency } = listing;
     expectRefused(Listing, noCurrency, 'currency');

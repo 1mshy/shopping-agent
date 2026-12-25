@@ -10,8 +10,9 @@ import { and, asc, isNotNull, lte, not, sql } from 'drizzle-orm';
 import type { JobDefinition } from '../scheduler/index.ts';
 import { type CheckResult, checkListing, type SweepDeps } from './check.ts';
 import { errorSummary, stderrLogger } from './log.ts';
-import { iso } from './policy.ts';
+import { checkInterval, iso } from './policy.ts';
 import { immediate, trackedSql } from './rows.ts';
+import { boundNextChecks } from './set-back.ts';
 
 export const SWEEP_JOB_NAME = 'sweep';
 /** Checks in flight at once (different hosts proceed in parallel; one host is paced by the fetcher). */
@@ -124,7 +125,9 @@ export async function runSweep(
   const signal = options.signal ?? new AbortController().signal;
   const counts = emptyCounts();
   counts.untracked = clearUntracked(db);
-  const startIso = iso(now());
+  const startMs = now();
+  boundNextChecks(db, startMs, checkInterval(deps.checkIntervalMs?.()));
+  const startIso = iso(startMs);
   const due = dueListingIds(db, startIso, options.batch ?? DEFAULT_SWEEP_BATCH);
   const report = () => options.report?.({ ...counts, outcomes: { ...counts.outcomes } });
 

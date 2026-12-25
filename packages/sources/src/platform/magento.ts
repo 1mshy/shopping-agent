@@ -31,6 +31,7 @@ import type {
   ReaderOutcome,
   ReadRequest,
   ReadVariants,
+  StatedProduct,
   VariantSelector,
 } from '../read/contract.ts';
 import { titleText } from '../read/title.ts';
@@ -62,6 +63,7 @@ import {
   type VariantView,
   variantRecord,
   variantsOf,
+  withProduct,
 } from './common.ts';
 import {
   asArray,
@@ -488,6 +490,33 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
     return noRead('multiple_prices', `magento: ${matching.length} products match`, seen.list);
   }
   const item = matching[0] as JsonObject;
+  return withProduct(readItem(request, parsed.host, data, item), statedProduct(item, request.url));
+}
+
+/** The product GraphQL answered with: a configurable product with its variants' ids and SKUs. */
+function statedProduct(item: JsonObject, url: string): StatedProduct {
+  const variants = (asArray(getField(item, 'variants')) ?? []).map((v) =>
+    asObject(getField(asObject(v), 'product')),
+  );
+  return {
+    id: idText(getField(item, 'id')),
+    variantIds: variants.map((v) => idText(getField(v, 'id'))).filter((id) => id !== null),
+    skus: [item, ...variants]
+      .map((p) => cleanText(asString(getField(p, 'sku')), 256))
+      .filter((sku) => sku !== null),
+    title: cleanText(titleText(asString(getField(item, 'name'))), 500),
+    url,
+  };
+}
+
+/** `read`, once GraphQL answered with the product. */
+function readItem(
+  request: ReadRequest,
+  host: string,
+  data: JsonObject | null,
+  item: JsonObject,
+): ReaderOutcome {
+  const sku = request.variant?.sku?.trim() || null;
   const base = cleanText(asString(getPath(data, 'currency', 'base_currency_code')), 16);
   const title = cleanText(titleText(asString(getField(item, 'name'))), 500);
   const variants = asArray(getField(item, 'variants'));
@@ -495,7 +524,7 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
     asString(getField(item, '__typename')) === 'ConfigurableProduct' ||
     (variants?.length ?? 0) > 0
   ) {
-    return configurable(request, parsed.host, base, item, title);
+    return configurable(request, host, base, item, title);
   }
 
   // Not configurable: the product itself, if the selector (when given) names it.
@@ -517,7 +546,7 @@ async function read(request: ReadRequest, context: ReaderContext): Promise<Reade
       );
     }
   }
-  return priced(request, parsed.host, base, {
+  return priced(request, host, base, {
     title,
     product: item,
     prices: getPath(item, 'price_range', 'minimum_price'),

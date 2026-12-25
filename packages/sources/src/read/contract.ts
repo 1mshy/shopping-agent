@@ -299,8 +299,38 @@ export type NoReadReason =
   | 'no_price'
   | 'fetch_failed';
 
+/**
+ * The product a platform's own endpoint answered with (S§5.8 "Another product at the listing's
+ * address"), whatever the reader then made of its price: a shop can give a product's address to
+ * another product, and only the platform's own ids say so. Text as the platform writes it.
+ */
+export interface StatedProduct {
+  /**
+   * The platform's id of the product itself: Shopify's product id, a WooCommerce product's post id
+   * (the parent's, for a variation), a Magento product's entity id (the configurable one's, for a
+   * variant). Null when the answer states none.
+   */
+  readonly id: string | null;
+  /** The ids of its variants, as the platform names them. */
+  readonly variantIds: readonly string[];
+  /** The product's SKU and its variants', where stated. */
+  readonly skus: readonly string[];
+  readonly title: string | null;
+  /**
+   * The product page the answer is for. Shopify redirects a `.js` to another handle's, so it is
+   * where the answer came from, with the handle it states; WooCommerce and Magento are asked for the
+   * listing's own slug or key and answer for no other, so it is the URL asked.
+   */
+  readonly url: string;
+}
+
 export type ReaderOutcome =
-  | { readonly kind: 'read'; readonly read: ListingRead }
+  | {
+      readonly kind: 'read';
+      readonly read: ListingRead;
+      /** An endpoint reader's: the product the platform answered with. */
+      readonly product?: StatedProduct;
+    }
   /** This method has nothing of its kind here (no JSON-LD block, not this platform). */
   | { readonly kind: 'not_applicable' }
   | {
@@ -324,6 +354,8 @@ export type ReaderOutcome =
        * later rung's read in another currency than the target is not taken (read/ladder.ts).
        */
       readonly steerable?: true;
+      /** An endpoint reader's: the product the platform answered with, when it answered with one. */
+      readonly product?: StatedProduct;
     };
 
 /**

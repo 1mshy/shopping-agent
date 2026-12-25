@@ -1582,11 +1582,16 @@ describe('what the model wrote in a chat', () => {
     ],
   ] as const;
   /** What the two of them that break a rule are sent back with: no search was made here to name. */
+  const none = new Set<number>();
+  const known = {
+    ...{ listing: none, search: none, watch: none, proposal: none, asked: none, counted: none },
+  };
   const SENT_BACK = [
     sendBackWords({
       faults: ['number'],
       numberWords: [],
       text: SAID[1][1],
+      known,
       asked: [],
       unnamed: [],
     }),
@@ -1594,6 +1599,7 @@ describe('what the model wrote in a chat', () => {
       faults: ['number_word'],
       numberWords: ['two'],
       text: SAID[2][1],
+      known,
       asked: [],
       unnamed: [],
     }),

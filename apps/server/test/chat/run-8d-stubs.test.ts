@@ -227,11 +227,16 @@ describe('what a stub says', () => {
     expect(stubOf('search_products', { ...whole, headline })).toEqual(plain);
     const cut = { ...whole, partial: true, headline };
     expect(stubOf('search_products', cut)).toEqual({ ...plain, partial: true });
-    const rules = { ...whole, identity_checked_by_rules_only: true, headline };
-    expect(stubOf('search_products', rules)).toEqual({
-      ...plain,
-      identity_checked_by_rules_only: true,
-    });
+    // Read off the offers, whatever the field said when the result was stored (rules-alone.test.ts).
+    const byRules = { ...headline, match_decided_by: 'rules' };
+    for (const stored of [true, false]) {
+      const its = { ...whole, identity_checked_by_rules_only: stored };
+      expect(stubOf('search_products', { ...its, headline })).toEqual(plain);
+      expect(stubOf('search_products', { ...its, headline: byRules })).toEqual({
+        ...plain,
+        identity_checked_by_rules_only: true,
+      });
+    }
   });
 
   it('of a search that has no result that there is none, and of one without a placeholder so', () => {
@@ -409,12 +414,12 @@ describe('whose rows give way: the newest answer\u2019s first rows, the older st
   const row = (n: number) => ({
     ...{ listing_id: 1000 + n, store: quotedText('store', `sssssssss${n % 10}.example`) },
     ...{ title: quotedText('title', 'a'.repeat(60)), condition: 'new', title_condition: null },
-    ...{ availability: 'in', trust: 'unknown', match: 'exact', match_decided_by: 'rules' },
+    ...{ availability: 'in', trust: 'unknown', match: 'exact', match_decided_by: 'model' },
     ...{ section: 'exact', set_apart_because: null },
   });
   const found = (n: number) => ({
     ...{ search_id: 1000 + n, status: 'completed', partial: false, coverage },
-    ...{ identity_checked_by_rules_only: false, headline: { ...row(n * 40), qualified_stores: 7 } },
+    headline: { ...row(n * 40), qualified_stores: 7 },
     exact: { rows: Array.from({ length: 8 }, (_, i) => row(n * 40 + i)), left_out: 0 },
   });
   const opened = (n: number) => ({
@@ -463,10 +468,10 @@ describe('whose rows give way: the newest answer\u2019s first rows, the older st
 
   // Room that is left is one more row for the last call.
   it.each<[string, (readonly [number, number])[], number[], number, number]>([
-    ['7 of 3 searches', times(7, 3), [3, 3, 3], 19, 21],
-    ['8 of 3 searches', times(8, 3), [3, 3, 3], 19, 24],
-    ['9 of 3 searches', times(9, 3), [3, 3, 3], 19, 27],
-    ['5 of 3, then 3 searches and 4 listings', [...times(5, 3), [3, 4]], [3, 3, 4], 16, 22],
+    ['7 of 3 searches', times(7, 3), [3, 3, 4], 19, 21],
+    ['8 of 3 searches', times(8, 3), [3, 3, 4], 19, 24],
+    ['9 of 3 searches', times(9, 3), [3, 3, 4], 19, 27],
+    ['5 of 3, then 3 searches and 4 listings', [...times(5, 3), [3, 4]], [3, 3, 3], 17, 22],
     // Four KiB are left to the older ones whatever the newest answer needs.
     ['5 of 3, then 3 searches and 8 listings', [...times(5, 3), [3, 8]], [1, 1, 1], 18, 26],
     // And twelve at most: with more, the newest answer has fewer rows and one more old call is here.

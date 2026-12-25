@@ -166,6 +166,8 @@ export const rows = {
     variantPin: null,
     variantsSeen: null,
     identifiers: null,
+    // Migration 0018: the platform's own id of the product, not the variant's above.
+    platformProductId: '6712345',
   } satisfies typeof schema.listing.$inferInsert,
   observation: {
     id: 1,

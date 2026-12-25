@@ -131,6 +131,8 @@ export const Listing = z.strictObject({
   variantsSeen: VariantsSeen.nullable().optional(),
   /** The identifiers its reads stated (migration 0009); null or absent when none was. */
   identifiers: ListingReadIdentifiers.nullable().optional(),
+  /** The platform's own id of its product (migration 0018, S§5.8); null or absent when not known. */
+  platformProductId: z.string().min(1).max(64).nullable().optional(),
 });
 export type Listing = z.infer<typeof Listing>;
 

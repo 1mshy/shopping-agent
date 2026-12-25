@@ -60,18 +60,39 @@ describe('shutdown with a connection that never finishes', () => {
       await new Promise((r) => setTimeout(r, 50));
     }
     expect(output).toContain('listening on');
-    // A request whose headers never end: the server counts the connection as busy, not idle.
+    // A request whose body never comes. Node answers `100 Continue` once it has read the headers, and
+    // only then is the connection sure to count as busy: one the server has accepted but not yet read
+    // from can count as idle, and is closed at once. So the signal waits for that answer, not a time.
     const socket = tcp(port, '127.0.0.1');
+    let answer = '';
+    const held = new Promise<void>((done) => {
+      socket.on('data', (b: Buffer) => {
+        answer += b.toString();
+        if (answer.includes('\r\n\r\n')) done();
+      });
+      socket.once('close', () => done());
+    });
     socket.on('error', () => {});
-    await new Promise<void>((r) => socket.once('connect', () => r()));
-    socket.write(`GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n`);
-    await new Promise((r) => setTimeout(r, 200));
+    socket.write(
+      [
+        'POST /api/auth/login HTTP/1.1',
+        `Host: 127.0.0.1:${port}`,
+        `Origin: http://127.0.0.1:${port}`,
+        'Content-Type: application/json',
+        'Content-Length: 2',
+        'Expect: 100-continue',
+        '\r\n',
+      ].join('\r\n'),
+    );
+    await held;
     const asked = Date.now();
     proc.kill('SIGTERM');
     const code = await exited;
     const took = Date.now() - asked;
     socket.destroy();
     expect(code, output).toBe(0);
+    // Nothing but the sign was ever answered: the request was unfinished until the end.
+    expect(answer).toBe('HTTP/1.1 100 Continue\r\n\r\n');
     expect(took).toBeGreaterThanOrEqual(1_900);
     expect(took).toBeLessThan(8_000);
   }, 30_000);
