@@ -228,21 +228,29 @@ describe('the rows a lookup asks', () => {
     expect(hosts(choose(3))).toEqual([cut[0], cut[2], fresh[0]]);
   });
 
-  it('gives a single place left to such a shop once in 7 days, else to a host never asked', () => {
+  it('gives a single place left to such a shop and to a host never asked by turns, 7 days apart', () => {
     const shops = many(14, 'shop', { shop: 'yes', okDaysAgo: 1, look: { route: true } });
     const cut = (daysAgo: number) =>
       add(`cut${daysAgo}.example.ca`, {
         shop: 'yes',
         look: { probes: WALLED, confirmed: true, daysAgo },
       });
+    const recent = cut(6);
     cut(7);
     cut(9);
     const [fresh] = many(2, 'fresh');
+    many(1, 'before', { look: { class: 'no', daysAgo: 8 } });
+    // Looked at since the last of them was: it proved to be a shop without a route.
+    const since = add('since.example.ca', { shop: 'yes', look: { daysAgo: 5 } });
+    expect(hosts(choose())).toEqual([...shops, fresh]);
+    const drop = (id: number) => tmp.db.orm.delete(s).where(eq(s.id, id)).run();
+    drop(recent);
+    // Now none of them was looked at for 7 days.
     expect(hosts(choose())).toEqual([...shops, 'cut9.example.ca']);
     // With a second place both are served at every lookup.
     expect(hosts(choose(16))).toEqual([...shops, 'cut9.example.ca', fresh]);
-    // One of them had its look less than 7 days ago.
-    cut(6);
+    // No other host was looked at since the last of them was.
+    drop(since);
     expect(hosts(choose())).toEqual([...shops, fresh]);
   });
 

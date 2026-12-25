@@ -118,11 +118,12 @@ function addRow(
     .run();
 }
 
-/** One lookup a day; the hosts each one asked. A lookup that failed asked its hosts all the same. */
+/** A lookup a day, or `every` so long; the hosts each one asked, also where the lookup failed. */
 async function daily(
   days: number,
   kindOf: (host: string) => Kind,
   begins: (day: number) => void = () => {},
+  every = DAY,
 ): Promise<Set<string>[]> {
   const clock = new Clock();
   const { asked, fetcher } = scripted(kindOf);
@@ -135,7 +136,7 @@ async function daily(
       () => [],
     );
     lookups.push(new Set(asked));
-    clock.advance(DAY);
+    clock.advance(every);
   }
   return lookups;
 }
@@ -275,6 +276,17 @@ it('finds a confirmed shop that was down at its first look, beside 14 that keep 
     expect([...hosts].filter((h) => h.startsWith('h')).length, `day ${d}`).toBe(
       d >= 1 && d <= 6 ? 1 : 0,
     );
+});
+
+it('goes on to new hosts beside 14 shops and a walled one, also where lookups are 10 days apart', async () => {
+  for (let i = 0; i < 14; i++) addRow(`s${i}.shop${i}.ca`, 'yes', '2026-11-01T00:00:00.000Z', true);
+  addRow('w.walled.ca', 'yes', '2026-10-31T00:00:00.000Z', true);
+  for (let i = 0; i < 30; i++) addRow(`h${i}.example${i}.ca`, 'unknown');
+  const kindOf = (h: string): Kind => (h[0] === 'h' ? 'none' : h[0] === 'w' ? 'walled' : 'shop');
+  const lookups = await daily(8, kindOf, undefined, 10 * DAY);
+  expect(lookups.map((l) => [...l].find((h) => !h.startsWith('s')))).toEqual(
+    [0, 1, 2, 3].flatMap((i) => ['w.walled.ca', `h${i}.example${i}.ca`]),
+  );
 });
 
 it('asks the shops it knows before any new host', async () => {
