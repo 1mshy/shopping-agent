@@ -77,7 +77,11 @@ describe('who started a search, beside what it is said to have made', () => {
         { search_id: 2, headline: { listing_id: 5 }, listings: [{ listing_id: 5 }] },
       ],
       [{ listing_id: 5, last_search: { search_id: 1, match: 'variant' } }, { watches: [] }],
-      [{ listing_id: 9, last_search: null, searches: [] }],
+      // The second as a look was stored before it had `searches`.
+      [
+        { listing_id: 9, last_search: null, searches: [] },
+        { listing_id: 10, last_search: null },
+      ],
     );
     const { calls, list } = withStarters(given, of);
     expect(recordsOf({ calls })).toEqual([
@@ -92,6 +96,7 @@ describe('who started a search, beside what it is said to have made', () => {
       { listing_id: 5, last_search: { search_id: 1, match: 'variant', started_by: PERSON } },
       { watches: [] },
       { listing_id: 9, last_search: null, searches: [] },
+      { listing_id: 10, last_search: null },
     ]);
     expect(list?.startsWith(WORDS)).toBe(true);
     expect(entriesIn(list)).toEqual([
