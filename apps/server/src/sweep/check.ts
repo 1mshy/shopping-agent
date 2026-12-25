@@ -724,9 +724,7 @@ async function runCheck(
   const { other } = endpointProduct;
   const strangers = other !== null && endedAt !== null && sameProductPage(other.url, endedAt);
   const atListingPage =
-    !strangers &&
-    endedAt !== null &&
-    endedAtListingPage(listing.urlCanonical, store.marketPrefix, endedAt);
+    endedAt !== null && endedAtListingPage(listing.urlCanonical, store.marketPrefix, endedAt);
   let pageRefused = false;
   if (result.kind === 'read' && result.read.rung === 'http' && endedAt !== null) {
     if (strangers || atListingPage) {
