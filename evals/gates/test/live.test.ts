@@ -714,6 +714,8 @@ describe('the cancel drill', () => {
       });
     expect(early(() => {})).toBe('failed_by_itself');
     expect(early((w) => Object.assign(w.search, { status: 'completed' }))).toBe('FAIL');
+    // Cancelled, and nothing of the product's says that the step was cut.
+    expect(early((w) => Object.assign(w.search, { modelSteps: [] }))).toBe('FAIL');
     const unit = broken(at(JUDGE), (u) => cutAfter(loose(u), -1));
     expect(cancelNotes([unit], [unit.plan]).join('\n')).toContain(
       'not counted: cancel-judge-mid_stream#1: its request had broken off before the cancel was sent',
