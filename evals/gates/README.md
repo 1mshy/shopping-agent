@@ -138,8 +138,9 @@ also gives the model as the replies name it.
 
 **What a folder holds**, `evals/out/gates/<run id>/`: `manifest.json` (commit, model, price card),
 `spend.jsonl`, and for each drill `<drill>.jsonl` and `<drill>-report.txt`. A unit's line holds every
-request body as sent, the usage the wire stated, when a request was cut (`cutAt`), and the steps the
-product recorded. No line that holds the key is written.
+request body as sent, the usage the wire stated, when a request was cut (`cutAt`, the time of day),
+when it ended by a clock that is never set back (`endedUs`), which side cut it (`cutBy`), and the steps
+the product recorded. No line that holds the key is written.
 
 #### What they cost
 
@@ -205,8 +206,10 @@ three seconds after the run ended.
 | --- | --- | --- |
 | after whose cancel a request or a model step began | **a failure** | counted or not |
 | whose run went on for more than 500 ms after a cancel that was answered `ok` | **a failure** | whatever ended it: a deadline ends a run too |
-| whose step ended `aborted`, its request cut on the wire within 500 ms of the cancel | counted, where it landed | the cancel hit the step |
-| whose step ended `aborted`, its request not cut, or cut later than that | **a failure** | the call was given up, and the request went on |
+| whose step ended `aborted`, every request of it that was in flight cut by this side within 500 ms of the cancel | counted, where it landed | the cancel hit the step |
+| whose step ended `aborted`, one of those requests not cut, or cut later than that | **a failure** | the call was given up, and the request went on |
+| whose step ended `aborted`, one of those requests ended within that time by the server or a broken connection, or the record cannot tell by whom, and whose run ended `cancelled` | not counted | nothing shows that the cancel would have cut it |
+| not counted or missed, with a request of the step still on the wire 500 ms after a cancel that was answered `ok` | **a failure** | the request went on |
 | whose step ended `aborted`, its request broken off before the cancel was sent, and whose run ended `cancelled` | not counted | the cancel cut nothing |
 | whose step had ended before the cancel was sent | missed | the cancel came too late |
 | whose cancel was refused while the step was running | **a failure** | the service said that nothing was running |
@@ -219,9 +222,21 @@ the largest over every trial. The run's end and the request's cut are each held 
 once while its request goes on. A reply that ends within those few milliseconds, after the cancel was
 sent and before it was acted on, fails its trial.
 
+The time from the cancel to a cut is read from a clock that is never set back, so a change of the
+machine's clock moves no verdict. The time of day of both is kept for a person to read. The product's
+own clock is given to it by the drill, set to the time of day as each trial begins and not set back
+within it: the product cannot store a step that ends before it began. What the product does when the
+machine's clock is set back is therefore not shown here.
+
+Who cut a request is read from what it ended with. A request that this side stopped ends with the
+reason of its own signal, or its reader was told to stop; anything else is the server's doing or the
+connection's. A connection that breaks before the response headers is a request that failed, not one
+that was cut, and fails its trial.
+
 A record made before the time of a cut was kept (the live runs of 2026-12-22 and 2026-12-23) is judged
 without it. Its verdict stays what it was, and each cell's line says in how many trials the time was
-not recorded: those show that the request was cut, and not that it was cut in time.
+not recorded: those show that the request was cut, and not that it was cut in time. Nor does it hold
+which requests were in flight or who cut one: it is judged by its step's last request, whoever cut it.
 
 The result of a missed or uncounted trial is looked at too: the run ended as its
 cancel was answered, and, in a judge trial, what the shops said is still shown. In an interpret trial
@@ -231,8 +246,8 @@ Each of the six cells (step, and before the headers or mid-stream) prints its co
 the planned ones. It needs all of one or two planned and all but one of more; with fewer it is not
 measured, and neither is the gate. A trial is not replaced: a new try is a new run id.
 
-"Cut" on the wire says that this side stopped reading the reply before its last event, or that the
-connection broke. It does not show that the provider heard of the cancel, or that it stopped
+"Cut" on the wire, in a trial that counts, says that this side stopped reading the reply before its
+last event; in an older record it can also be that the connection broke. It does not show that the provider heard of the cancel, or that it stopped
 generating or billing. A cancel during interpret comes
 before any shop is read, so only the judge trials can show evidence returned.
 
