@@ -40,7 +40,7 @@ const KNOWN: KnownIds = {
   ...{ listing: some, search: some, watch: some, proposal: some, asked: some, counted: some },
 };
 const broken = (more: Partial<Broken>): Broken => ({
-  ...{ faults: ['number'], numberWords: [], text: '', asked: [], unnamed: [] },
+  ...{ faults: ['number'], numberWords: [], text: '', known: KNOWN, asked: [], unnamed: [] },
   ...more,
 });
 /** Searches of these ids, whose queries hold no number. */
@@ -303,10 +303,12 @@ describe('a refused reply, sent back', () => {
     expect(sentBack(2)).toBe(
       sendBackWords({
         ...{ faults: ['number', 'number_word', 'unknown_id'], numberWords: ['two'], text },
+        known: KNOWN,
         asked: [{ id: 1, query: 'Acme ZX100' }],
         unnamed: [],
       }),
     );
+    expect(sentBack(2)).toContain(' The faults are in the first and the last sentence. ');
     expect(wordsOf(view)).toBe('<count> have <asked>.');
   });
 

@@ -17,8 +17,11 @@ import { urlOf } from './harness.ts';
 import { asks, fails, lastReply, says, Talk, wordsOf } from './run-harness.ts';
 
 const of = (...ids: number[]) => new Set(ids);
+const none: KnownIds = {
+  ...{ listing: of(), search: of(), watch: of(), proposal: of(), asked: of(), counted: of() },
+};
 const told = (faults: readonly ReplyFault[], asked: readonly Nameable[], unnamed: number[]) =>
-  sendBackWords({ faults, numberWords: [], text: '', asked, unnamed });
+  sendBackWords({ faults, numberWords: [], text: '', known: none, asked, unnamed });
 const ZX = { id: 1, query: 'Acme ZX100' };
 const QT = { id: 2, query: 'Acme QT350' };
 const LONG = { id: 3, query: `Acme 7 ${'steel '.repeat(20)}` };
@@ -56,9 +59,6 @@ describe('a search with no name to show, in the repair', () => {
 
   it('is told in words the check would pass, that hold a digit in a placeholder only', () => {
     const words = told(['number'], [], [2, 3]).replace(/\{[a-z]+:(?:ID|\d+)\}/g, 'it');
-    const none: KnownIds = {
-      ...{ listing: of(), search: of(), watch: of(), proposal: of(), asked: of(), counted: of() },
-    };
     expect(replyFault(words, none)).toBeNull();
   });
 
@@ -209,7 +209,7 @@ describe('in a conversation', () => {
     expect(words).toBe(
       sendBackWords({
         ...replyFaults(storable(said), known),
-        ...{ text: said, asked: [{ id: 2, query: 'Acme ZX100' }], unnamed: [3] },
+        ...{ text: said, known, asked: [{ id: 2, query: 'Acme ZX100' }], unnamed: [3] },
       }),
     );
     expect(words).toContain('Do not use {asked:3}:');

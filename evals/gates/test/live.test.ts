@@ -1582,11 +1582,16 @@ describe('what the model wrote in a chat', () => {
     ],
   ] as const;
   /** What the two of them that break a rule are sent back with: no search was made here to name. */
+  const none = new Set<number>();
+  const known = {
+    ...{ listing: none, search: none, watch: none, proposal: none, asked: none, counted: none },
+  };
   const SENT_BACK = [
     sendBackWords({
       faults: ['number'],
       numberWords: [],
       text: SAID[1][1],
+      known,
       asked: [],
       unnamed: [],
     }),
@@ -1594,6 +1599,7 @@ describe('what the model wrote in a chat', () => {
       faults: ['number_word'],
       numberWords: ['two'],
       text: SAID[2][1],
+      known,
       asked: [],
       unnamed: [],
     }),
@@ -1673,6 +1679,29 @@ describe('what the model wrote in a chat', () => {
           leftOut: null,
         },
       ]);
+    } finally {
+      await said.server.close();
+    }
+  }, 60_000);
+
+  it('is what the model wrote where code took the number of searches out, and says so', async () => {
+    const text = 'I looked at two shops.';
+    const total = 'I have run two searches in this chat.';
+    const said = await model([['word', text]], () => total);
+    try {
+      const r = await live('adapter', [talk(['word'])], { runId: 'total', ...said.endpoint });
+      const unit = read<ChatUnit>('total/adapter.jsonl').find((l) => l.kind === 'chat');
+      expect(unit?.messages[0]?.written).toEqual({
+        runId: expect.any(Number),
+        text: total,
+        noText: null,
+        ended: 'end_turn',
+        words: 'own',
+        ending: null,
+        leftOut: null,
+        changed: 'search_total',
+      });
+      expect(r.text).toContain('message 1: the model’s own words, less its search_total; its last');
     } finally {
       await said.server.close();
     }

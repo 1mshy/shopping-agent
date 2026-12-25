@@ -31,7 +31,7 @@ const parsedOf = (messages: readonly Message[]) =>
     m.role === 'tool_result' ? [[m.callId, JSON.parse(m.content)]] : [],
   );
 
-/** A row of a search as the tool gives it. */
+/** A row of a search as the tool gives it, of one that a model judged. */
 const row = (n: number, its: object = {}) => ({
   ...{
     listing_id: n,
@@ -41,14 +41,14 @@ const row = (n: number, its: object = {}) => ({
   ...{ condition: 'new', title_condition: null, availability: 'in', trust: 'unknown' },
   ...{
     match: 'exact',
-    match_decided_by: 'rules',
+    match_decided_by: 'model',
     section: 'ranked',
     set_apart_because: null,
     ...its,
   },
 });
 const found = (id: number, rows: readonly Record[]) => ({
-  ...{ search_id: id, status: 'completed', partial: false, identity_checked_by_rules_only: false },
+  ...{ search_id: id, status: 'completed', partial: false },
   headline: rows[0] ? { ...rows[0], qualified_stores: 3 } : null,
   exact: { rows, left_out: 0 },
 });

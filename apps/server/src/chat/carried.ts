@@ -34,7 +34,7 @@ import type { StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { shownWatch } from './tools/common.ts';
 import { noteBytes, type Untold } from './untold.ts';
-import { type Fields, unusual } from './unusual.ts';
+import { type Fields, rulesAlone, unusual } from './unusual.ts';
 import { fewer, isOdd } from './verdicts.ts';
 
 /**
@@ -100,13 +100,6 @@ const rowOf = (row: Fields): Fields =>
     Object.entries(pickThen(row, ROW)).filter(
       ([n, v]) => v !== null || (n !== 'title_condition' && n !== 'set_apart_because'),
     ),
-  );
-
-/** Of these fields those that are true. */
-const whereTrue = (from: Fields, names: readonly string[]): Fields =>
-  pick(
-    from,
-    names.filter((n) => from[n] === true),
   );
 
 /** What a search made of a listing, as `get_listing` says it since P2-8d-f5. */
@@ -179,6 +172,7 @@ export const SHORT: Readonly<
     const asked = String(named.asked_for ?? '');
     const names = ['listing_id', 'none_because'];
     const top = isFields(headline) ? headline : null;
+    const byRules = rulesAlone(top, rows);
     // Where no row of the first offer goes along, its shop stands beside its id.
     const alone = top && {
       ...pick(top, ['store']),
@@ -193,7 +187,7 @@ export const SHORT: Readonly<
         const inRow = top !== null && kept.some((r) => r.listing_id === top.listing_id);
         return {
           ...pick(result, ['search_id', 'status', 'partial', 'no_result', 'coverage']),
-          ...pick(result, ['identity_checked_by_rules_only']),
+          ...byRules,
           ...(top && {
             headline: { ...pick(top, [...names, 'qualified_stores']), ...(inRow ? {} : alone) },
           }),
@@ -204,7 +198,8 @@ export const SHORT: Readonly<
       stub: {
         ...STUB,
         ...pick(result, ['search_id', 'no_result']),
-        ...whereTrue(result, ['partial', 'identity_checked_by_rules_only']),
+        ...(result.partial === true ? { partial: true } : {}),
+        ...byRules,
         ...(top && { headline: { ...pick(top, names), ...alone } }),
         ...(asked === '' ? {} : { asked_for: /^\{asked:\d+\}/.exec(asked)?.[0] ?? asked }),
       },
