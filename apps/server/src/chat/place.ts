@@ -9,7 +9,8 @@
 // end, and a later place is then too high: in a name ("Yahoo! Shop"), after a short form that split.ts
 // does not list ("Prof. Snape", "ca. {price:1}"), after a number ("Step 1. Open it"), at the end of a
 // heading. And a full stop with no space after it, before a small letter ("It is good.it is new"), is
-// read as one of a shop's address, so a later place is too low.
+// read as one of a shop's address, and between two figures ("It is the ZX100.2 shops have it") as one
+// of a number, so a later place is too low.
 import { type KnownIds, type ReplyFaults, replyFaults } from './reply.ts';
 import { endsInShortForm, sentencesIn } from './split.ts';
 
