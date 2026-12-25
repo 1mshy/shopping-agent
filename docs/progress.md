@@ -18,7 +18,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · Tests that failed on a busy machine, or passed a retry that runs too often (P2-T1-f1, PR NNN)
+### 2026-12-24 · Tests that failed on a busy machine, or passed a retry that runs too often (P2-T1-f1, PR 163)
 
 - Tests only; no product code changed. The rule kept: a test's new form catches every break its old form caught, or the old form stays.
 - **The held end of a search** (`apps/server/test/search/events.test.ts`): the title says it is tried once a minute and nothing checked it. The write transactions are now counted over 44 minutes, 32 in each (30 for the unwritten events, one try of the end in two). Six breaks that retry too often, from every 100 ms to every 30 s, passed before and fail now.
@@ -26,6 +26,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **The live drill's "changes no verdict by it"** (`evals/gates/test/live.test.ts`): it compares two runs whose lines count requests, and a request that outlasts its step's 20 s changes the count. A pair that differs and had a request cut is now run again, at most twice. Five breaks fail both forms; a request held 21 s at three places failed the old form each time and the new one never.
 - Left as they are: the outage drill's test, since on a given clock it no longer sees a search that holds the thread for 42 s; and the two chat tests that take 1.4 and 1.7 s alone, whose 60 s limit is enough.
 - **Found, not mended here:** the lab's impit adapter answers `GenericFailure` in place of `timeout` where its abort signal fires 1 ms before its deadline by the wall clock (118 of 3,000 requests in one run, 25 in another). That is why its timeout test fails now and then: the test is right. A one-line change to the adapter gave none in 6,000.
+
+### 2026-12-24 · Back to the same place in a conversation, one link a search, and a long heading that wraps (P2-8d-f11, PR 162, `d6db58b`)
+
+- Reviewed independently with a browser on the head that merged, with real wheel, key, touch and mouse events: Back and Forward five times return to the same place; a conversation opened anew or reloaded starts at its top; two conversations keep their own places; nothing of a conversation is kept but a visit's number in the tab's history. Tab stops through a price with four other searches: 5 where there were 13. The four checks exit 0 on the merged code (12,364 tests). Left (P2-8d-f12): after Back the first Tab still starts at the page's top; a move made by script, as assistive technology may, can be undone while the page is still growing back.
+
+- Back from a search's page to a long conversation ended near its top: the browser puts the window back as the address changes, and the conversation is only read then. The place is now kept by the visit (one entry of the tab's history) while the tab lives, and put back once the conversation is on the page. In Chrome on a seeded database: 3,220 px came back as 0 and 2,051 as 141; now 3,220, 1,982 and 783 each come back as they were, also with three suggestion cards above that are read later. Opened anew, a conversation begins at its top. A reload forgets the place, and the keyboard's focus is not put back on the link (so before too).
+- A search page's heading that is one long pasted link breaks over lines, whole: 427 px wide on a 390 px phone before, 390 now.
+- "Search #3 found no offer to compare." in the chat and "Narrowed from search #1" on a search's page lead to that search. So does "The offer that search #1 put first": its box led there only where a line of it named that search.
+- In a price's box each search is a link where it is first named and plain words after that: 29 links before the message box of the conversation that had 71. A judgement, the owner's to overrule: links with the same name to the same page, a few lines apart, are only more stops of the Tab key.
+- Only the web app changed, and no word of it. Twenty single breaks, each caught by a test. Not checked: a real screen reader, and browsers other than Chrome.
 
 ### 2026-12-24 · The chat reads a stored search's text once, not at every question (P2-8d-f9, PR 160, `f42d79d`)
 
