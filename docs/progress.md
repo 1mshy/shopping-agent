@@ -201,11 +201,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - V5, "no request longer than main's, and no carried row lost that main keeps, over the live run's stored conversations": **MISSED.** 1 of 1,412 requests is 120 bytes longer, because the freed bytes let one more row in. No row, record or stub is lost in any of them, 1,113 are shorter, and the bound of the room itself is unchanged. Ruled to go on all the same: the line was there to protect room, and it did not foresee that freed room is used.
 - **What this does not show:**
   - No reply was drawn from a model on an exact match by rules, the one case the remark is still for. There the model is sent what main sends.
-  - The labels are of one reader, who built the change, and the blinding is weak: the word "rules" stands almost only in main's replies. Read were 211 of the 414 replies shown, every one that a script marked among them.
+  - No search with exact matches of both kinds was tried. The field speaks for the whole search: where the identifier decided the first offer and title rules another exact listing that is shown, also one set apart, it is `true`, and a stub, which names the first offer alone, does not say which listing is meant. So it was on main.
+  - Where title rules alone rejected every listing, a stub now says only that none qualifies; main's said "by rules only" too.
+  - The blinding is weak: the word "rules" stands almost only in main's replies. Read were 211 of the 414 replies shown, every one that a script marked among them, by the builder and then by a second reader who had seen neither the change nor the key. The two gave all 211 the same class.
   - All of it is scripted shops, nearly all of it one product, and twelve questions.
   - The trial ran before the repair's place (P2-8d-f23) was merged in; the two were not tried together.
 - **A match by the identifier is still no certainty.** Part numbers count as the same where one has a suffix the other lacks, so a colour, a region or a refurbished form can differ. The chat may say what a listing was matched by, not that it is sure.
-- **Room outside the live run:** the freed 39 to 40 bytes a search are given out by the same rules as before, so they can move a row. In one test (five answers of three searches, then three searches and four listings) an older call is back and the newest search shows one row fewer.
+- **Room outside the live run:** the freed bytes of a search (40 as they are sent where the field was `true`, 41 where it was `false`) are given out by the same rules as before, so they can move a row. In one test (five answers of three searches, then three searches and four listings) an older call is back and the newest search shows one row fewer.
 - Not verified: a real shop, a real person.
 
 ### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
