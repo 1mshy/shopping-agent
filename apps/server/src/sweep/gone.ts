@@ -226,6 +226,32 @@ function pageKind(url: URL, prefixes: ReadonlySet<string>): PageKind {
   return { kind: 'other' };
 }
 
+/** A session kept in the path, as Java servlets do: `/search;jsessionid=1?q=x`. */
+const PATH_SESSION = /;(?:\w*sess(?:ion)?_?id|sid)=[^/;]*/gi;
+
+/** An address without the sessions in its path: to tell what kind of page it is, for nothing else. */
+function withoutSession(url: URL): URL {
+  const bare = new URL(url);
+  bare.pathname = url.pathname.replace(PATH_SESSION, '');
+  return bare;
+}
+
+const isShopPage = ({ kind }: PageKind) => kind === 'home' || kind === 'listing';
+
+/**
+ * What kind of page the request of the listing at `from` ended at: `pageKind`, which also knows the
+ * home page or a listing page by its address without a session. A product is never told that way, and
+ * where the listing's own address is such a page without its session, the kind is that of the address
+ * it ended at as it stands. Another path parameter can name a product, so it is not set aside.
+ */
+function endKind(from: URL, to: URL, prefixes: ReadonlySet<string>): PageKind {
+  const kind = pageKind(to, prefixes);
+  if (kind.kind !== 'other') return kind;
+  const bare = pageKind(withoutSession(to), prefixes);
+  const elsewhere = isShopPage(bare) && !isShopPage(pageKind(withoutSession(from), prefixes));
+  return elsewhere ? bare : kind;
+}
+
 /**
  * Whether the request of a product page ended at a page that is no product's: the store's home
  * page, a collection, a category or a search, on the same site. What such a page prices is not the
@@ -233,7 +259,9 @@ function pageKind(url: URL, prefixes: ReadonlySet<string>): PageKind {
  * because here it refuses a read that has a price: a home or `/shop` address with a query of its own
  * (`/?p=12`, `/?product=x`) can be a product's, and so can a path below a collection or a category
  * (`/collections/home/x`, `/category/shoes/x`, `/category/x.html`): some shops keep their product
- * pages there. A search is one at any depth. A listing whose own URL is such a page is never judged.
+ * pages there. A search is one at any depth. A listing whose own URL is such a page is never judged;
+ * one whose URL is such a page but for a session in its path is judged only by what `pageKind` makes
+ * of the address it ended at as it stands. Else a session in the path of `finalUrl` is set aside.
  */
 export function endedAtListingPage(
   listingUrl: string,
@@ -245,11 +273,11 @@ export function endedAtListingPage(
   if (from === null || to === null || !sameSite(from.hostname, to.hostname)) return false;
   const prefixes = prefixesOf(marketPrefix, segmentsOf(from.pathname));
   const was = pageKind(from, prefixes);
-  if (was.kind === 'home' || was.kind === 'listing') return false;
-  const now = pageKind(to, prefixes);
+  if (isShopPage(was)) return false;
+  const now = endKind(from, to, prefixes);
   if (now.kind === 'home') return queryOf(to) === '';
   if (now.kind !== 'listing') return false;
-  const segments = segmentsOf(to.pathname);
+  const segments = segmentsOf(withoutSession(to).pathname);
   const at = segments.findIndex((s) => s === 'shop' || LISTING_ROOTS.has(s));
   const root = segments[at] as string;
   if (root === 'shop') return queryOf(to) === '';
@@ -290,8 +318,8 @@ export function goneSignal(result: FailedReadSeen, seen: ReadSeen): GoneSignal {
   const prefixes = prefixesOf(seen.marketPrefix, fromSegments);
   const was = pageKind(from, prefixes);
   // Only a product URL can go: a listing URL that was a home or listing page never read a price.
-  if (was.kind === 'home' || was.kind === 'listing') return NO_GONE_SIGNAL;
-  const now = pageKind(to, prefixes);
+  if (isShopPage(was)) return NO_GONE_SIGNAL;
+  const now = endKind(from, to, prefixes);
   if (now.kind === 'home' || now.kind === 'listing') {
     const reason = now.kind === 'home' ? 'redirected_home' : 'redirected_listing';
     return endpointNotFound && seen.endpointProven
