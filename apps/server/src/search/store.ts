@@ -33,7 +33,14 @@ import { and, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { briefly } from '../runs/tx.ts';
-import { type ListingRow, type StoreRow, seenOf, selectorOf, statedBy } from '../sweep/rows.ts';
+import {
+  itsOwn,
+  type ListingRow,
+  type StoreRow,
+  seenOf,
+  selectorOf,
+  statedBy,
+} from '../sweep/rows.ts';
 import { type EventLog, endAbandoned } from './events.ts';
 import type { SearchRunView, StoredResult } from './types.ts';
 
@@ -298,7 +305,7 @@ function knownCondition(db: Database, l: ListingRow): Condition {
   const last = db.orm
     .select({ stated: o.statedCondition })
     .from(o)
-    .where(and(eq(o.listingId, l.id), ne(o.statedCondition, 'unknown')))
+    .where(and(eq(o.listingId, l.id), ne(o.statedCondition, 'unknown'), itsOwn(db, l.id)))
     .orderBy(desc(o.observedAt), desc(o.id))
     .limit(1)
     .get();

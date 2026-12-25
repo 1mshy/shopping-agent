@@ -148,6 +148,41 @@ export function refusedText(
 }
 
 /**
+ * What goes with the button "This is still my product" (S§5.8 "Another product at the listing's
+ * address"): the number the last read was refused for, which the press sends back, and the words
+ * beside it. Null where there is no such number to take, or nothing would be read: only beside
+ * `refusedText`.
+ */
+export function productOffer(
+  l: Pick<WatchListingView, 'role' | 'lastError' | 'product'>,
+  watch: Pick<WatchView, 'status'>,
+): { readonly to: string; readonly hint: string } | null {
+  const to = l.product?.refused ?? null;
+  if (to === null || l.lastError === null || refusedText(l, watch) === null) return null;
+  const { offer } = t.product;
+  return Object.hasOwn(offer, l.lastError) ? { to, hint: offer[l.lastError] as string } : null;
+}
+
+/**
+ * That a person said so, and when, for as long as it holds; on a listing followed by an active watch
+ * also how to take it back, and the number that does. Null where nobody did.
+ */
+export function takenText(
+  l: Pick<WatchListingView, 'role' | 'lastError' | 'product' | 'variant'>,
+  watch: Pick<WatchView, 'status'>,
+  time: TimeText,
+): { readonly text: string; readonly back: string | null } | null {
+  const taken = l.product?.taken ?? null;
+  if (taken === null) return null;
+  const said = [t.product.taken(time(taken.at))];
+  const active = l.role === 'tracked' && watch.status === 'active';
+  // A version made again has a new number too, and no read finds the one followed (S§5.2).
+  if (active && l.variant !== null && l.lastError === 'no_price') said.push(t.product.versions);
+  if (active) said.push(t.product.takeBackHint);
+  return { text: said.join(' '), back: active ? taken.before : null };
+}
+
+/**
  * Said beside a target price that the last price read already meets, so that its first alert is no
  * surprise (S§5.8: a target fires when it is reached, moved or not). `target` is what is typed, in
  * the currency it would be saved in. Only a price that an alert would compare with it counts: of a
