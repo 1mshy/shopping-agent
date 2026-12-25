@@ -12,23 +12,26 @@
 import type { ChannelOutcome, ErrorClass, SendContext } from './types.ts';
 
 const DNS_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EAI_FAIL', 'EAI_NODATA']);
-const TIMEOUT_CODES = new Set([
-  'ETIMEDOUT',
-  'UND_ERR_CONNECT_TIMEOUT',
-  'UND_ERR_HEADERS_TIMEOUT',
-  'UND_ERR_BODY_TIMEOUT',
-]);
+/** No connection within its limit: nothing was sent. The platform's own connect limit is 10 s. */
+const CONNECT_TIMEOUT_CODES = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT']);
 const CONNECT_CODES = new Set([
   'ECONNREFUSED',
-  'ECONNRESET',
-  'ECONNABORTED',
   'EHOSTUNREACH',
   'EHOSTDOWN',
   'ENETUNREACH',
   'ENETDOWN',
+  // This machine has no address to send from (between two networks, say).
+  'EADDRNOTAVAIL',
+  'UND_ERR_CLOSED',
+]);
+/** A connection that ended before an answer. Whether the request had been read cannot be told. */
+const CUT_CODES = new Set([
+  'ECONNRESET',
+  'ECONNABORTED',
   'EPIPE',
   'UND_ERR_SOCKET',
-  'UND_ERR_CLOSED',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
 ]);
 
 const MAX_DETAIL = 200;
@@ -57,17 +60,24 @@ function errorCode(error: unknown): string | undefined {
   return undefined;
 }
 
-/** Classifies a thrown fetch error: a transport failure (retried) or something else (failed). */
+/**
+ * Classifies a thrown fetch error: nothing was sent (retried), sent without an answer (`unanswered`:
+ * the channel may have taken it), or something else (failed). A request that reaches this app's own
+ * limit counts as sent, since a connection has its own, shorter limit (CONNECT_TIMEOUT_CODES).
+ */
 export function classifyFetchError(error: unknown, timedOut: boolean): ChannelOutcome {
   const name = (error as { name?: unknown }).name;
   if (timedOut || name === 'TimeoutError' || name === 'AbortError') {
-    return transport('timeout', 'the request did not finish before its deadline');
+    return unanswered('no answer came before the deadline');
   }
   const code = errorCode(error);
   if (code !== undefined) {
     if (DNS_CODES.has(code)) return transport('dns', `name resolution failed (${code})`);
-    if (TIMEOUT_CODES.has(code)) return transport('timeout', `timed out (${code})`);
+    if (CONNECT_TIMEOUT_CODES.has(code)) {
+      return transport('timeout', `no connection in time (${code})`);
+    }
     if (CONNECT_CODES.has(code)) return transport('connect', `connection failed (${code})`);
+    if (CUT_CODES.has(code)) return unanswered(`the connection ended before an answer (${code})`);
   }
   // TLS certificate problems, an invalid URL, a refused header: retrying cannot help.
   return {
@@ -81,11 +91,15 @@ function transport(cause: 'dns' | 'connect' | 'timeout', detail: string): Channe
   return { attempt: { kind: 'transport_error', cause }, errorClass: 'transport', detail };
 }
 
+function unanswered(detail: string): ChannelOutcome {
+  return { attempt: { kind: 'unanswered' }, errorClass: 'unanswered', detail };
+}
+
 /**
  * This app ended the request before an answer came: the run reached its deadline (a sleep of the
  * machine or a clock put forward does that too), the server is stopping, or the person who pressed
- * Test has left. It says nothing of the channel, so it is tried again like a transport error. The
- * channel may have taken the message.
+ * Test has left. It says nothing of the channel, so it is tried again like a transport error and is
+ * not counted as `unanswered`, though the channel may have taken the message.
  */
 const STOPPED_BY_US: ChannelOutcome = {
   attempt: { kind: 'transport_error', cause: 'timeout' },

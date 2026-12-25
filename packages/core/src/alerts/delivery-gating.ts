@@ -28,6 +28,8 @@ export interface GatingDelivery {
   readonly state: DeliveryState;
   /** Set exactly when `state` is `accepted` (S§4.4). */
   readonly acceptedAt: Timestamp | null;
+  /** A `failed` one that ended because no answer ever came: the message may have arrived. */
+  readonly unanswered?: boolean;
 }
 
 export interface DeliveryGatingInput {
@@ -52,9 +54,15 @@ export type WatchStamp =
 /**
  * The alert's delivery status as a whole, judged on its push deliveries (every channel but
  * `in_app`) when it has any, else on its in-app delivery: `accepted`, `awaiting_delivery` (none
- * accepted, one still pending), `undelivered` (none accepted, none pending).
+ * accepted, one still pending), `unanswered` (none accepted, none pending, and at least one was sent
+ * until its end without an answer, so the alert may have arrived), `undelivered` (none of these).
  */
-export const ALERT_DELIVERY_STATUSES = ['accepted', 'awaiting_delivery', 'undelivered'] as const;
+export const ALERT_DELIVERY_STATUSES = [
+  'accepted',
+  'awaiting_delivery',
+  'unanswered',
+  'undelivered',
+] as const;
 export type AlertDeliveryStatus = (typeof ALERT_DELIVERY_STATUSES)[number];
 
 export interface DeliveryGatingDecision {
@@ -91,8 +99,11 @@ export function gateOnDelivery(input: DeliveryGatingInput): DeliveryGatingDecisi
     }
   }
   if (acceptedAt === null) {
-    const pending = counted.some((d) => d.state === 'pending');
-    return { stamp: null, status: pending ? 'awaiting_delivery' : 'undelivered' };
+    if (counted.some((d) => d.state === 'pending')) {
+      return { stamp: null, status: 'awaiting_delivery' };
+    }
+    const maybe = counted.some((d) => d.state === 'failed' && d.unanswered === true);
+    return { stamp: null, status: maybe ? 'unanswered' : 'undelivered' };
   }
   const stamp: WatchStamp =
     alert.kind === 'price_drop'

@@ -16,7 +16,7 @@
 //   push", and the in-app acceptance does not stand in for it.
 import { type Database, schema } from '@agentic-dasher/db';
 import type { ChannelType, DeliveryState, Money } from '@agentic-dasher/shared';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import { sweepObservation } from '../sweep/rows.ts';
 import { PARKED_AT } from './store.ts';
 
@@ -90,6 +90,8 @@ export interface EventDelivery {
   readonly channelType: ChannelType;
   readonly state: DeliveryState;
   readonly acceptedAt: string | null;
+  /** It ended because no answer ever came: the message may have arrived (S§5.11). */
+  readonly unanswered: boolean;
 }
 
 /**
@@ -105,6 +107,7 @@ export function gatingDeliveries(db: Database, eventId: number): EventDelivery[]
       channelType: channel.type,
       state: delivery.state,
       acceptedAt: delivery.acceptedAt,
+      endReason: delivery.endReason,
       nextAttemptAt: delivery.nextAttemptAt,
       disabledAt: channel.disabledAt,
       removedAt: channel.removedAt,
@@ -125,10 +128,30 @@ export function gatingDeliveries(db: Database, eventId: number): EventDelivery[]
       channelType: r.channelType,
       state: r.state,
       acceptedAt: r.acceptedAt,
+      unanswered: r.endReason === 'unanswered',
     }));
 }
 
-export type AlertDeliveryStatus = 'accepted' | 'awaiting_delivery' | 'undelivered';
+/**
+ * Whether a channel that never answered this event's push has accepted another message since the
+ * event was recorded: it is well again, and may not have taken the push (P2-S21b).
+ */
+export function answeredSince(db: Database, event: { id: number; createdAt: string }): boolean {
+  const { delivery } = schema;
+  const silent = db.orm
+    .select({ id: delivery.channelId })
+    .from(delivery)
+    .where(and(eq(delivery.eventId, event.id), eq(delivery.endReason, 'unanswered')));
+  const accepted = db.orm
+    .select({ id: delivery.id })
+    .from(delivery)
+    .where(and(inArray(delivery.channelId, silent), gt(delivery.acceptedAt, event.createdAt)))
+    .limit(1)
+    .get();
+  return accepted !== undefined;
+}
+
+export type AlertDeliveryStatus = 'accepted' | 'awaiting_delivery' | 'unanswered' | 'undelivered';
 
 /**
  * The event's delivery status as a whole (alert-delivery-gating's proposed vocabulary), for the
@@ -139,5 +162,5 @@ export function deliveryStatus(deliveries: readonly EventDelivery[]): AlertDeliv
   const judged = push.length > 0 ? push : deliveries;
   if (judged.some((d) => d.state === 'accepted')) return 'accepted';
   if (judged.some((d) => d.state === 'pending')) return 'awaiting_delivery';
-  return 'undelivered';
+  return judged.some((d) => d.unanswered) ? 'unanswered' : 'undelivered';
 }

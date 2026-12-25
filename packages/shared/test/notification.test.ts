@@ -46,7 +46,10 @@ describe('NotificationEvent', () => {
   });
 });
 
-const base = { id: 9, profileId: 1, eventId: 501, channelId: 3 };
+const base = {
+  ...{ id: 9, profileId: 1, eventId: 501, channelId: 3 },
+  ...{ unanswered: null, wokenAt: null, endReason: null },
+};
 const fresh = {
   ...base,
   state: 'pending',
@@ -81,6 +84,17 @@ const failed = {
 describe('Delivery (S§2.11, S§5.11)', () => {
   it('accepts each state', () => {
     for (const d of [fresh, retrying, accepted, failed]) expectValid(Delivery, d);
+    expectValid(Delivery, { ...retrying, unanswered: 2 });
+    expectValid(Delivery, { ...accepted, attempts: 3, unanswered: 2 });
+    expectValid(Delivery, { ...failed, attempts: 12, unanswered: 12, endReason: 'unanswered' });
+  });
+
+  it('says why one ended only of one that ended, with its count', () => {
+    for (const d of [retrying, accepted]) {
+      expectRefused(Delivery, { ...d, unanswered: 1, endReason: 'unanswered' }, 'endReason');
+    }
+    expectRefused(Delivery, { ...failed, endReason: 'unanswered' }, 'endReason');
+    expectRefused(Delivery, { ...failed, unanswered: 0 }, 'unanswered');
   });
 
   it('says "accepted by the channel" only with the acceptance', () => {

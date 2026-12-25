@@ -122,7 +122,8 @@ export const WATCH_LOOKUP_ERRORS = [
   'lookup_failed',
 ] as const;
 export type WatchLookupError = (typeof WATCH_LOOKUP_ERRORS)[number];
-export type AlertDeliveryState = 'accepted' | 'awaiting_delivery' | 'undelivered';
+/** `unanswered`: sent until its end and no answer came, so it may have arrived (S§5.11). */
+export type AlertDeliveryState = 'accepted' | 'awaiting_delivery' | 'unanswered' | 'undelivered';
 
 /** The last alert of one kind and how its delivery stands (S§2.11). */
 export interface WatchLastAlert {

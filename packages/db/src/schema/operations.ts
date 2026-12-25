@@ -259,6 +259,13 @@ export const delivery = sqliteTable(
     outcome: text('outcome').$type<DeliveryOutcome>(),
     nextAttemptAt: timestamp('next_attempt_at'),
     acceptedAt: timestamp('accepted_at'),
+    // Migration 0020.
+    /** Tries that connected and got no answer, so the message may have been taken; null: none. */
+    unanswered: integer('unanswered'),
+    /** When it was last made due at once, its channel having accepted another one; null: never. */
+    wokenAt: timestamp('woken_at'),
+    /** Why a `failed` delivery ended, where that is not the channel's refusal. */
+    endReason: text('end_reason').$type<'unanswered'>(),
   },
   (t) => [
     unique().on(t.eventId, t.channelId),

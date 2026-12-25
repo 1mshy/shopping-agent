@@ -6,6 +6,7 @@ import { schema } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createChannelService, recordEvent, runOutboxPass } from '../../src/notify/index.ts';
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../src/notify/outbox.ts';
 import { deliveriesOf, FakeClock, PROFILE, TempDb, testSecrets } from './harness.ts';
 
 const SEC = 1_000;
@@ -43,7 +44,7 @@ afterEach(() => tmp.dispose());
 
 const seconds = () => (clock.ms - started) / SEC;
 
-/** A receiver behind the platform's fetch; one that stays silent costs the request's 10 s. */
+/** A receiver behind the platform's fetch; one that stays silent costs the request's 30 s. */
 const receivers = (async (url: string, init: RequestInit) => {
   const body = JSON.parse(String(init.body)) as { topic?: string; message?: string; text?: string };
   const request: Sent = {
@@ -54,7 +55,7 @@ const receivers = (async (url: string, init: RequestInit) => {
   sent.push(request);
   const how = answer(request);
   if (how === 'silence') {
-    clock.ms += 10 * SEC;
+    clock.ms += DEFAULT_REQUEST_TIMEOUT_MS;
     throw new DOMException('too late', 'TimeoutError');
   }
   if (how === 'refused' || how === 'no name') {
@@ -124,8 +125,10 @@ describe.each(['webhook', 'ntfy'] as const)('a message that keeps failing, by %s
       expect(first).toBeNull();
       expect(others).toHaveLength(2);
       for (const at of others) expect(at ?? Number.NaN).toBeLessThanOrEqual(120);
-      // It is not given up: it has its turn at every pass once it is alone.
-      expect(of(phone)[0]).toMatchObject({ state: 'pending', outcome: 'retry', attempts: 20 });
+      // It is not given up: it has its turn at every pass once it is alone, or by its own waits where
+      // the receiver may have taken it (unanswered.test.ts).
+      const attempts = how === '500' ? 20 : 2;
+      expect(of(phone)[0]).toMatchObject({ state: 'pending', outcome: 'retry', attempts });
     },
   );
 
@@ -134,11 +137,12 @@ describe.each(['webhook', 'ntfy'] as const)('a message that keeps failing, by %s
     async (how) => {
       const phone = channel(type, 'phone');
       for (const text of ['first', 'second', 'third', 'fourth', 'fifth']) record(text);
+      const inAPass = how === '500' ? 4 : 1;
       const tries = new Map<string, number>();
       answer = (r) => {
         const n = (tries.get(r.text) ?? 0) + 1;
         tries.set(r.text, n);
-        return r.text === 'first' || n <= 4 ? how : 'accept';
+        return r.text === 'first' || n <= inAPass ? how : 'accept';
       };
       await passes(10 * 60);
       const [first, ...others] = acceptedAt(phone);

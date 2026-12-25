@@ -101,6 +101,7 @@ import type { Market } from '@agentic-dasher/sources';
 import { eq, sql } from 'drizzle-orm';
 import {
   alertEventKey,
+  answeredSince,
   deliveryStatus,
   gatingDeliveries,
   lastAcceptedAlert,
@@ -158,7 +159,8 @@ export type HeldReason =
   | 'outlier_unconfirmed'
   | 'outlier_not_judged'
   | 'awaiting_delivery'
-  | 'undelivered_recently';
+  | 'undelivered_recently'
+  | 'unanswered';
 
 export interface RuleResult {
   /** An event stands for this decision: recorded now, or found under its key. */
@@ -810,8 +812,11 @@ function evaluateRestockRule(
  * watch is still on its way (awaiting delivery) and this one is not below it. An undelivered
  * earlier alert (its push failed for good) holds a repeat that is not a lower price for the watch's
  * cooldown, counted from that event, so a broken channel cannot turn one drop into an alert per
- * read. A restock is never held here: a restock decision is a new out→in transition, already
- * deduplicated against the transition observations in the audit trail.
+ * read. One that ended without an answer may have arrived, so after that time too its own price is
+ * not told again, as with an accepted alert (`unchanged_price`), until the channel has accepted
+ * another message: then the alert may as well have been lost. Any other price is. A restock is never
+ * held here: a restock decision is a new out→in transition, already deduplicated against the
+ * transition observations in the audit trail.
  */
 function recordAlert(
   ctx: EvaluationContext,
@@ -838,20 +843,20 @@ function recordAlert(
     // again. The bound comes from the audit trail, not from a delivery: within the watch's
     // cooldown of the previous event, only a lower price is news. Nothing is stamped (S§2.11).
     const recent =
-      status === 'undelivered' &&
+      (status === 'undelivered' || status === 'unanswered') &&
       ctx.now() - Date.parse(previous.createdAt) < watch.cooldownS * 1000;
-    if (status === 'awaiting_delivery' || recent) {
+    if (status === 'awaiting_delivery' || status === 'unanswered' || recent) {
       const before = observationById(db, previous.observationId);
-      const lower =
-        alert.kind === 'price_drop' &&
-        before !== undefined &&
-        before.effective !== null &&
-        before.currency === alert.price.currency &&
-        alert.price.amountMinor < before.effective;
-      if (!lower) {
+      const told = before?.currency === alert.price.currency ? before.effective : null;
+      const lower = told !== null && alert.price.amountMinor < told;
+      const held =
+        status !== 'unanswered' ||
+        recent ||
+        (alert.price.amountMinor === told && !answeredSince(db, previous));
+      if (held && !lower) {
         return {
           fired: false,
-          silence: recent ? 'undelivered_recently' : 'awaiting_delivery',
+          silence: status === 'undelivered' ? 'undelivered_recently' : status,
           eventId: null,
           created: false,
         };
