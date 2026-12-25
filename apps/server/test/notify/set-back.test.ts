@@ -10,7 +10,13 @@ import {
   recordEvent,
 } from '../../src/notify/index.ts';
 import { createScheduler } from '../../src/scheduler/index.ts';
-import { advanceBy, FakeClock, FakeTimers, moveClock } from '../scheduler/harness.ts';
+import {
+  advanceBy,
+  FakeClock,
+  FakeTimers,
+  MOST_READS_AT_ONCE,
+  moveClock,
+} from '../scheduler/harness.ts';
 import {
   deliveriesOf,
   FakeServer,
@@ -36,7 +42,7 @@ it.each([
 ])(
   'an alert being sent while the clock %s is delivered, at the second attempt',
   async (_, back, right) => {
-    const clock = new FakeClock('2026-11-17T09:30:00.000Z');
+    const clock = new FakeClock('2026-11-17T09:30:00.000Z', MOST_READS_AT_ONCE);
     const timers = new FakeTimers(clock);
     const secrets = testSecrets();
     const { watchId, listingId, observationIds } = seedAlertRecords(tmp.db, { observations: 1 });

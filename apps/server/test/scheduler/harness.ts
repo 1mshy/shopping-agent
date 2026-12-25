@@ -12,26 +12,27 @@ export const at = (hhmmss: string, day = '17') => `2026-11-${day}T${hhmmss}.000Z
 export const ms = (iso: string) => Date.parse(iso);
 
 /**
- * A loop that never lets time pass would hang the suite: it can starve the event loop, and with it
- * the runner's own time limit. A clock read this often at one instant throws instead.
+ * For a test whose scheduler could spin: a loop that never lets time pass starves the event loop,
+ * and with it the runner's own time limit. A `FakeClock` given this bound throws when it is read
+ * more often at one instant. Other tests may well read theirs more often.
  */
-const MOST_READS_AT_ONCE = 1_000;
+export const MOST_READS_AT_ONCE = 1_000;
 
 export class FakeClock {
   ms: number;
   /** What `moveClock` moved the time of day by, in all. */
   moved = 0;
   #read = { at: Number.NaN, times: 0 };
-  constructor(start: string) {
+  readonly #mostReadsAtOnce: number;
+  constructor(start: string, mostReadsAtOnce = Number.POSITIVE_INFINITY) {
     this.ms = Date.parse(start);
+    this.#mostReadsAtOnce = mostReadsAtOnce;
   }
   readonly now = (): number => {
     if (this.#read.at !== this.ms) this.#read = { at: this.ms, times: 0 };
     this.#read.times += 1;
-    if (this.#read.times > MOST_READS_AT_ONCE) {
-      throw new Error(
-        `the clock was read ${MOST_READS_AT_ONCE} times at ${this.iso}: a loop spins`,
-      );
+    if (this.#read.times > this.#mostReadsAtOnce) {
+      throw new Error(`the clock was read ${this.#read.times} times at ${this.iso}: a loop spins`);
     }
     return this.ms;
   };

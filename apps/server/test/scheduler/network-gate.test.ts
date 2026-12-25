@@ -17,6 +17,7 @@ import {
   flush,
   heldHandler,
   jobOf,
+  MOST_READS_AT_ONCE,
   ms,
   quickHandler,
   runsOf,
@@ -33,7 +34,7 @@ let scheduler: Scheduler | undefined;
 beforeEach(() => {
   temp = tempDatabase();
   db = temp.open();
-  clock = new FakeClock(at('09:30:00'));
+  clock = new FakeClock(at('09:30:00'), MOST_READS_AT_ONCE);
   timers = new FakeTimers(clock);
   errors = [];
   scheduler = undefined;

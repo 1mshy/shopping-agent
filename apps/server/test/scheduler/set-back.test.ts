@@ -20,6 +20,7 @@ import {
   flush,
   heldHandler,
   jobOf,
+  MOST_READS_AT_ONCE,
   moveClock,
   ms,
   openRunsOf,
@@ -44,7 +45,7 @@ let running: { scheduler: Scheduler; timers: FakeTimers }[];
 beforeEach(() => {
   temp = tempDatabase();
   db = temp.open();
-  clock = new FakeClock(at('09:47:00'));
+  clock = new FakeClock(at('09:47:00'), MOST_READS_AT_ONCE);
   timers = new FakeTimers(clock);
   errors = [];
   running = [];
