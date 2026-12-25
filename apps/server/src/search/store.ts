@@ -359,16 +359,21 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
     let pin: VariantPin | null = null;
     if (read.variants?.byDefault === true) {
       const c = read.variants.chosen;
-      const parsed =
+      const base =
         c === null
           ? null
-          : VariantPin.safeParse({
-              by: 'default',
-              key: c.key,
-              selector: c.selector,
-              label: c.label,
-              named: c.named,
-            });
+          : { by: 'default', key: c.key, selector: c.selector, label: c.label, named: c.named };
+      // The read's options go with the pin when they fit the schema, as the sweep's own pin has
+      // them (sweep/check.ts): a watch reads the condition of its goods from them (S§5.8).
+      const withOptions =
+        base === null || Object.keys(read.variant).length === 0
+          ? null
+          : VariantPin.safeParse({ ...base, options: read.variant });
+      const parsed = withOptions?.success
+        ? withOptions
+        : base === null
+          ? null
+          : VariantPin.safeParse(base);
       if (followed || history || l0?.variantPin != null || !parsed?.success) {
         return { kind: 'refused', reason: 'variant_not_found' };
       }
