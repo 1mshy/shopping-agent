@@ -3,7 +3,7 @@
 // as stubs, further offers of a search that is a stub. It takes nothing from the records and stubs.
 import { type Message, toolCall } from '@agentic-dasher/llm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { SHORT } from '../../src/chat/carried.ts';
+import { asOfNow, SHORT } from '../../src/chat/carried.ts';
 import {
   CARRIED_MAX_BYTES,
   CARRIED_MORE_BYTES,
@@ -12,7 +12,7 @@ import {
   fitCarried,
   type Made,
 } from '../../src/chat/carried-fit.ts';
-import { withMore } from '../../src/chat/carried-more.ts';
+import { withFacts, withMore } from '../../src/chat/carried-more.ts';
 import { urlOf } from './harness.ts';
 import { asks, type Call, PRICES, says, Talk } from './run-harness.ts';
 
@@ -92,7 +92,8 @@ function given(
   const { sent, cut } = fitCarried(answers, limit);
   const base: Carried = new Map(sent.flatMap((m, i) => (m.length ? [[i, m] as const] : [])));
   const all = answers.map((calls, id) => ({ id, made: calls }));
-  const more = withMore(all, base, cut, untold);
+  const { cut: cutMore, calls } = withMore(all, base, cut, untold);
+  const more = { cut: cutMore, calls: withFacts(answers.flat(), calls, untold(calls)) };
   const flat = (calls: Carried) => [...calls.values()].flat();
   return {
     ...{ base, cut, more },
@@ -420,6 +421,161 @@ describe('what the stub of a search is given', () => {
     expect(offers(rows.slice(0, 6))?.next).toEqual([]);
     // One and no more: where the two best are both to be left out, none is there (a known gap).
     expect(offers([row(1), row(2), row(3)])?.next).toEqual([at(2)]);
+  });
+});
+
+describe('the condition, the stock and the match of a first offer, in the stub of its search', () => {
+  /** The stub of a search with this first offer, behind so many calls that its own record does not fit. */
+  const later = (query = 30) =>
+    Array.from({ length: 12 }, (_, i) =>
+      made(
+        `1_${i}`,
+        found(
+          20 + i,
+          [5, 6, 7, 8, 9, 10, 11, 12].map((n) => row(n)),
+        ),
+        [],
+        query,
+      ),
+    );
+  const stubOf = (its: Record, last?: ReadonlyMap<unknown, unknown>) => {
+    const one = made('0_0', found(1, [row(1, its), row(2)]));
+    const dated = { ...one, short: asOfNow(one.short, last ?? new Map(), new Set()) };
+    const { now, was } = given([[dated], later()]);
+    expect(was.get('kept_0_0')).toHaveProperty('cut_to_fit');
+    return { was: was.get('kept_0_0')?.headline, now: now.get('kept_0_0')?.headline };
+  };
+  const at = { listing_id: 1, store: row(1).store };
+
+  it('each as of then', () => {
+    const { was, now } = stubOf({});
+    expect(was).toEqual(at);
+    expect(now).toEqual({ ...at, cond_then: 'new', availability_then: 'in', match: 'exact' });
+  });
+
+  it('a condition that the shop did not state as not stated, which is neither new nor silence', () => {
+    for (const condition of ['unknown', null]) {
+      const { now } = stubOf({ condition });
+      expect(now).toEqual({
+        ...{ ...at, cond_then: 'not stated', availability_then: 'in', match: 'exact' },
+      });
+    }
+    // Known by now to be another, it is still what was not stated then.
+    expect(stubOf({ condition: 'unknown' }, new Map([[1, 'used']])).now).toEqual({
+      ...{ ...at, cond_was: 'not stated', availability_then: 'in', match: 'exact' },
+    });
+    // Of a result that has no such field nothing is said.
+    expect(stubOf({ condition: undefined, availability: undefined }).now).toEqual({
+      ...at,
+      match: 'exact',
+    });
+  });
+
+  it('a condition that a read has stated otherwise since as one that was', () => {
+    const last = new Map([[1, 'refurbished']]);
+    expect(stubOf({}, last).now).toMatchObject({ cond_was: 'new' });
+    expect(stubOf({ condition: 'used' }, last).now).toMatchObject({ cond_was: 'used' });
+    expect(stubOf({ condition: 'refurbished' }, last).now).toMatchObject({
+      cond_then: 'refurbished',
+    });
+  });
+
+  it('none where no offer came first', () => {
+    const none = { ...found(1, [row(1)]), headline: { listing_id: null, none_because: 'none' } };
+    const { now } = given([[made('0_0', none)], later()]);
+    expect(now.get('kept_0_0')?.headline).toEqual({ listing_id: null, none_because: 'none' });
+  });
+
+  it('last of all, and in no more room than there was: nothing else gives way', () => {
+    const seen = { all: 0, some: 0, none: 0, noMatch: 0 };
+    for (let each = 1; each <= 5; each++) {
+      for (let query = 5; query <= 205; query += 10) {
+        const history = Array.from({ length: 9 }, (_, a) =>
+          Array.from({ length: each }, (_, c) => {
+            const from = 100 * a + 10 * c;
+            const rows = [1, 2, 3, 4].map((n) => row(from + n));
+            return made(`${a}_${c}`, found(10 * a + c + 1, rows), [from + 4], query);
+          }),
+        );
+        const bare = history.map((calls) =>
+          calls.map((m) => ({ ...m, short: { ...m.short, first: [] } })),
+        );
+        const [without, now] = [given(bare), given(history)];
+        const strip = ({ headline, ...rest }: Record) => ({
+          ...rest,
+          headline: headline && { listing_id: headline.listing_id, store: headline.store },
+        });
+        expect([...now.now.values()].map(strip)).toEqual([...without.now.values()].map(strip));
+        expect(now.added).toBeLessThanOrEqual(CARRIED_MORE_BYTES);
+        const stubs = [...now.now.values()].filter((r) => 'cut_to_fit' in r).map((r) => r.headline);
+        const facts = stubs.map((h) => 'availability_then' in h);
+        // The newest have them first, and a match only beside them.
+        expect(facts).toEqual([...facts].sort((a, b) => Number(a) - Number(b)));
+        expect(stubs.every((h) => !('match' in h) || 'cond_then' in h)).toBe(true);
+        const count = facts.filter(Boolean).length;
+        const matches = stubs.filter((h) => 'match' in h).length;
+        if (matches > 0) expect(count).toBe(stubs.length);
+        seen.all += count === stubs.length ? 1 : 0;
+        seen.some += count > 0 && count < stubs.length ? 1 : 0;
+        seen.none += count === 0 && stubs.length > 0 ? 1 : 0;
+        seen.noMatch += count === stubs.length && matches < count ? 1 : 0;
+      }
+    }
+    expect(Math.min(...Object.values(seen)), JSON.stringify(seen)).toBeGreaterThan(0);
+  });
+});
+
+describe('the stock of a listing looked at', () => {
+  const T = ['2026-12-01T10:00:00.000Z', '2026-12-02T10:00:00.000Z'] as const;
+  const read = (stock: string, at: string | null) => ({
+    ...{ availability_when_read: stock, availability_read_at: at },
+  });
+  const look = (search: Record | null, watches: readonly Record[] = [], its: object = {}) => {
+    const { last_search: found, ...rest } = looked(3, [judged(9, { match: 'other_model' })]);
+    const last_search = search && { ...found, ...search };
+    return { ...rest, last_search, watches, ...its };
+  };
+  const recordOf = (result: Record) => given([[made('0_0', result)]]).now.get('kept_0_0');
+
+  it('stands at its own level with the time it was read, and not under the search that read it', () => {
+    const record = recordOf(look(read('in', T[0])));
+    expect(record).toMatchObject({ availability_then: 'in', availability_read_at: T[0] });
+    expect(record?.last_search).toEqual({
+      ...{ search_id: 9, title_condition: null, trust: 'unknown' },
+    });
+    const keys = Object.keys(record ?? {});
+    expect(keys.indexOf('availability_read_at')).toBe(keys.indexOf('availability_then') + 1);
+  });
+
+  it('is the one read last, of the search and of the watches', () => {
+    const watch = (n: number, stock: string, at: string | null) => ({
+      ...{ watch_id: n, role: 'tracked', ...read(stock, at) },
+    });
+    const newer = recordOf(look(read('in', T[0]), [watch(1, 'out', T[1]), watch(2, 'in', null)]));
+    expect(newer).toMatchObject({ availability_then: 'out', availability_read_at: T[1] });
+    // What the search read stays where it was another: an answer can rest on it.
+    expect(newer?.last_search).toMatchObject({ availability_then: 'in' });
+    expect(newer?.watches).toMatchObject([
+      { watch_id: 1, availability_then: 'out' },
+      { watch_id: 2, availability_then: 'in' },
+    ]);
+    const older = recordOf(look(read('in', T[1]), [watch(1, 'out', T[0])]));
+    expect(older).toMatchObject({ availability_then: 'in', availability_read_at: T[1] });
+    const watched = recordOf(look(null, [watch(1, 'out', T[0])], { searches: [] }));
+    expect(watched).toMatchObject({ availability_then: 'out', last_search: null });
+  });
+
+  it('stays where it was with no time to say beside it, and where the room does not hold it', () => {
+    for (const result of [look(read('in', null)), look(null)]) {
+      expect(recordOf(result)).not.toHaveProperty('availability_then');
+    }
+    const titled = (title: string) => given([[made('0_0', look(read('in', T[0]), [], { title }))]]);
+    const least = bytes(titled('').now.get('kept_0_0'));
+    const most = CARRIED_RESULT_MAX_BYTES - least;
+    expect(titled('x'.repeat(most)).now.get('kept_0_0')).toHaveProperty('availability_then');
+    const past = titled('x'.repeat(most + 1)).now.get('kept_0_0');
+    expect(past).not.toHaveProperty('availability_then');
+    expect(past?.last_search).toMatchObject({ availability_then: 'in' });
   });
 });
 

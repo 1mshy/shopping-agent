@@ -34,6 +34,8 @@ const STEP_BYTES = 128;
 export type Carried = ReadonlyMap<number, readonly Message[]> & {
   /** The same without what was given of the room of its own: a run whose money is short sends that. */
   readonly withoutMore?: Carried;
+  /** The same without the facts given last of all (`withFacts`): the first to go where money is short. */
+  readonly withoutFacts?: Carried;
 };
 
 /** A result with its rows still to be cut to fit, and the line that stands for it where it does not. */
@@ -45,6 +47,10 @@ export interface Short {
   readonly searches?: (sent: Fields) => readonly Fields[];
   /** Further offers of a search for its stub: those that replies named, and the next in code's order. */
   readonly offers?: { readonly named: readonly Fields[]; readonly next: readonly Fields[] };
+  /** This record of a look with the stock of the listing at its own level; null where that is not known. */
+  readonly stock?: (sent: Fields) => Fields | null;
+  /** What the stub of a search says of its first offer where there is room: condition and stock, its match. */
+  readonly first?: readonly Fields[];
 }
 /** One call of an earlier answer. */
 export interface Made {
@@ -63,7 +69,7 @@ interface Sent {
 // It says what the record is and judges no answer: code checked the figures of one, not its words.
 const NOTE = {
   what_this_is:
-    'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: call list_watches; only a search reads a page.',
+    'what a tool gave you before the reply below. Prices are left out here: name one by its id. A _then field may have changed: call list_watches; only a search reads a page.',
 };
 /** Said in a record whose list is not all that was found or watched, and in one with none of it. */
 const CUT = 'there are more: do not call these all';

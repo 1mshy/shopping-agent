@@ -1,5 +1,5 @@
-// How much of the conversation a chat run is given when its money is short (S§5.7 "Chat run"): what
-// every search made of the named listings is left out, then what was given in the carried calls' room
+// How much of the conversation a chat run is given when its money is short (S§5.7 "Chat run"): the
+// facts that the carried calls were given last are left out first (carried-more.ts), then what every search made of the named listings is left out, then what was given in the carried calls' room
 // of its own, then what older answers carry, then older messages, the oldest first, until the harness
 // would send the first call with its tools.
 //
@@ -58,8 +58,8 @@ function lighter(sent: readonly Message[], messages: readonly StoredMessage[], c
 }
 
 /**
- * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less what the
- * list of `untold` says of the searches of a named listing, then less what has a room of its own, then
+ * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less the facts
+ * given last, then less what the list of `untold` says of the searches of a named listing, then less what has a room of its own, then
  * less what the oldest answers carry, then less what `untold` says of the ids that leaves, then less the
  * oldest messages, beginning at one the person wrote: no word of the conversation goes for a carried
  * call. The message the run answers is always there, so when that alone does not fit, the run itself
@@ -75,7 +75,8 @@ export async function affordableTranscript(
 ): Promise<Message[]> {
   let kept = messages;
   let calls: Carried = carried;
-  let list = untold.withSearches(newestOf(kept), calls);
+  // The facts were given what this list left: it is made as it was then.
+  let list = untold.withSearches(newestOf(kept), carried.withoutFacts ?? carried);
   let plain = untold(newestOf(kept), calls);
   const transcript = () =>
     transcriptOf(
@@ -87,7 +88,8 @@ export async function affordableTranscript(
   let sent = transcript();
   while (sent.length > 1 && !(await firstCallFits(call, sent))) {
     const less = calls.withoutMore ?? lighter(sent, kept, calls);
-    if (list !== plain) list = plain;
+    if (calls.withoutFacts) calls = calls.withoutFacts;
+    else if (list !== plain) list = plain;
     else if (less !== null) {
       calls = less;
       plain = untold(newestOf(kept), calls);
