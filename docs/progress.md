@@ -329,6 +329,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **Open: a look cut because the lookup was ending.** The review tried not recording a cut look that began in the last 30 s, so that the host is asked again, and does not recommend it for this change. On the first head with both changes above and this one, days below the old rule went from 44 to 13, nearly all of it with robots.txt respected (34 to 5; ignored 10 to 8), while lookups that reach no new host rose from 76 to 147 (the same histories, all of it assumed). Not built here.
 - 27 tests; 34 single breaks, each caught. One of the first 21 tests, the one over random directories, had made records that do not parse and so held less than it said; it is mended. **Not shown by anything stored: what a person gains.** No real shop was asked.
 
+### 2026-12-25 · Small things owed after the day's reviews (P2-S17)
+
+- **A shop's home or search page is known by its address also where a session stands in the path** (`/;jsessionid=1`, `/search;jsessionid=1?q=x`; `apps/server/src/sweep/gone.ts`). A price read there was taken for the product's. The session is set aside only to tell what kind of page a request ended at: no address is stored or sent otherwise, and a listing that lives at such an address itself is read as before.
+  - Only a parameter named like a session is set aside. Any other can name a product (`/;product=widget`).
+  - The signal that a page is gone uses the same answer: a redirect to such a home page now counts as one to `/` does.
+  - The other way round, `/category/widget.html;jsessionid=1` was refused and is now read, as `/category/widget.html` is.
+  - The old code against the new, 400,000 random pairs of addresses without a `;`: every answer the same.
+- **The shutdown test catches two breaks it had let through**: a server that at once closes only the connections whose headers are unfinished, and one that ends without closing its database. It now holds one connection of each kind, each shown by the server's own answers to have arrived before the signal is sent, and looks for the database's `-wal` file, which only a proper close takes away. A run that fails, also at the test's 30 s limit, now shows what it waited for and what the server wrote. 30 runs in a row pass on macOS, 30 in a Linux container, and 30 there with a server that stands still for a second right after it says it is ready.
+- **`identity_checked_by_rules_only` where a result was cut to fit** has tests: it is not said for a row that was left out, and it is said for a headline whose own row was. No product code changed.
+- Not checked: a real shop that keeps a session in its path; the shutdown test on CI's machines before this pull request's own run.
+
 ### 2026-12-25 · A log line shows no more of an address than it needs (P2-S16, PR 179, `3623377`)
 
 - **The sweep's older log lines held whole addresses.** `failed_read`, `reader_error`, `listing_gone`, `gone_withheld` and `listing_back` held the listing's address with its query, `failed_read` also the address a redirect ended at, and `currency_steering` the address of the currency switch. A query can hold a session. All of them now show origin and path only, 300 characters at most, by the function that P2-S12's `redirected_read` line has (`addressOf`, `apps/server/src/sweep/redirected.ts`). Only the lines changed: what is read, decided and stored is as before.
