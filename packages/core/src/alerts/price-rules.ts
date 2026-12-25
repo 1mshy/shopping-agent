@@ -11,11 +11,14 @@
 //   passes (the "recent" window is the caller's). Including the evaluated read means the window is
 //   never empty.
 // - The MAD is raw (not scaled by 1.4826); its medians round half up like every even-count median.
-// - The read before the evaluated one confirms when it is a comparable observation on the same path
-//   and rung that meets (a) and (b) against the same reference and the same MAD.
+// - The last good read before the evaluated one confirms when it is a comparable observation on the
+//   same path and rung that meets (a) and (b) against the same reference and the same MAD. Failed
+//   reads between the two are passed over, and then the two prices must also agree within 1% of the
+//   earlier one (`readToConfirmAgainst`, which the outlier rule asks too; ruled by the orchestrator
+//   2026-12-23, P2-S5, open to the owner).
 // - Reads must be oldest first. Equal timestamps are accepted and the array order decides which
 //   read came last; a read older than the one before it is refused with a RangeError, because "the
-//   read immediately before" would otherwise be a guess.
+//   last good read before" would otherwise be a guess.
 // - A target, reference or last accepted alert in a currency other than the read's is never
 //   compared (S§2.2): such a target is not reached, such a reference counts as none
 //   (`no_reference`), and such a last alert can be neither undercut nor equalled, so only the
@@ -226,6 +229,30 @@ export function evaluatePriceAlert(input: PriceAlertInput): PriceAlertDecision {
   return { fire: true, rules, observationId: evaluated.observationId, price, repeat };
 }
 
+/**
+ * The good read the evaluated one (the last of `reads`) is confirmed against: the last observation
+ * before it. Failed reads between the two are passed over: they said nothing of the price, so they
+ * neither confirm nor deny it. But across one the two prices must agree, |later − earlier| ≤ 1% of
+ * the earlier; undefined when they do not, and the evaluated read then waits for the next. Undefined
+ * too when the evaluated read failed or no observation stands before it. Whether the read returned
+ * does confirm (its path, rung, stock, currency and price) is each rule's own question.
+ */
+export function readToConfirmAgainst(
+  reads: readonly AlertListingRead[],
+): AlertObservedRead | undefined {
+  const evaluated = reads.at(-1);
+  if (evaluated?.kind !== 'observation') return undefined;
+  let i = reads.length - 2;
+  while (reads[i]?.kind === 'failed') i -= 1;
+  const before = reads[i];
+  if (before?.kind !== 'observation') return undefined;
+  if (i === reads.length - 2) return before;
+  if (before.price === null || evaluated.price === null) return undefined;
+  const earlier = BigInt(before.price);
+  const apart = BigInt(evaluated.price) - earlier;
+  return (apart < 0n ? -apart : apart) * 100n <= earlier ? before : undefined;
+}
+
 function dropRule(
   basisPoints: number,
   reference: Money | null,
@@ -249,11 +276,10 @@ function dropRule(
   const mad = medianAbsoluteDeviation(window);
   if (!beyondNoise(b, p, mad)) return 'within_noise';
 
-  const before = reads[reads.length - 2];
+  const before = readToConfirmAgainst(reads);
   const confirming = comparablePrice(before, currency);
   if (
     before === undefined ||
-    before.kind !== 'observation' ||
     before.readPath !== evaluated.readPath ||
     before.rung !== evaluated.rung ||
     confirming === null ||
