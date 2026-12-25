@@ -1,10 +1,16 @@
-// Where a person was in a conversation, for a way back to it (S§5.12): where the window stood, and the
-// link that was followed. A browser puts the window back as the address changes, and a conversation is
-// only read then: its page is a few lines high and the place is lost, and the link is another element.
-// So both are kept here, by the visit (one entry of the tab's history) and not by the conversation,
-// which opens at its top when it is opened anew. A reload forgets them.
+// Where a person was in a conversation, for a way back to it (S§5.12): what stood at the window's top
+// edge, and the link that was followed. A browser puts the window back as the address changes, and a
+// conversation is only read then: its page is a few lines high and the place is lost, and the link is
+// another element. So both are kept here, by the visit (one entry of the tab's history) and not by the
+// conversation, which opens at its top when it is opened anew. A reload forgets them.
 interface Place {
-  readonly y: number;
+  /**
+   * The first of the page's parts that was in sight, by its number, and how far below the window's top
+   * edge it began. Not how far the page was scrolled: the cards above can have been unread then and be
+   * read now, or the other way round, and the same distance is then another place.
+   */
+  readonly part: number;
+  readonly top: number;
   /** How high the page was then. */
   readonly height: number;
   /** The link that had the focus as the visit ended; null for none. */
@@ -33,6 +39,19 @@ function thisVisit(): string {
   const visit = `${performance.timeOrigin}-${visits}`;
   window.history.replaceState({ ...state, visit }, '');
   return visit;
+}
+
+/**
+ * What the page is made of, from its top down, none inside another: what stands in each message, and
+ * what stands before and after the messages. A card is one from the start, read or not.
+ */
+const parts = () => [
+  ...document.querySelectorAll(':is(.chat, .chat > section, .message) > :not(ul, section)'),
+];
+/** Where a part is in the window; the last one where there are no longer so many. */
+function topOf(part: number): number {
+  const all = parts();
+  return (all[Math.min(part, all.length - 1)] ?? document.body).getBoundingClientRect().top;
 }
 
 const messages = () => [...document.querySelectorAll('.message')];
@@ -72,11 +91,11 @@ const HELD_MS = 5_000;
  * the window, something is clicked, or the time is up; not at the act itself, which can be the key or
  * the mouse button for Forward, and not when the function returned ends it.
  */
-function putBack({ y, height, link }: Place, over: () => void): () => void {
+function putBack({ part, top, height, link }: Place, over: () => void): () => void {
   const root = document.documentElement.style;
   let stood = 0;
   const put = () => {
-    window.scrollTo(0, y);
+    window.scrollTo(0, Math.round(window.scrollY + topOf(part) - top));
     stood = window.scrollY;
     focusAgain(link);
     if (pageHeight() >= height) end();
@@ -117,9 +136,14 @@ function putBack({ y, height, link }: Place, over: () => void): () => void {
 /** Puts the person where this visit left them, then keeps where they are until it ends. */
 function beginVisit(): () => void {
   const visit = thisVisit();
-  const here = (): Place => ({ y: window.scrollY, height: pageHeight(), link: null });
+  const here = (): Place => {
+    const part = parts().filter((p) => p.getBoundingClientRect().bottom <= 0).length;
+    return { part, top: topOf(part), height: pageHeight(), link: null };
+  };
   const left = places.get(visit);
   let place = left ?? here();
+  /** Where the window stood when `place` was taken. */
+  let stoodAt = window.scrollY;
   // Until `putBack` is over the window may stand elsewhere than the person did: the place kept stays.
   let held = left !== undefined;
   const keep = () => {
@@ -127,6 +151,7 @@ function beginVisit(): () => void {
     if (visitOf(window.history.state) !== visit) return;
     held = false;
     place = here();
+    stoodAt = window.scrollY;
   };
   const moved = () => {
     if (!held) keep();
@@ -142,7 +167,12 @@ function beginVisit(): () => void {
   return () => {
     stop();
     window.removeEventListener('scroll', moved);
-    if (!held) place = { ...place, height: pageHeight(), link: linkInFocus() };
+    if (!held) {
+      // Where a browser does not keep in sight what is in sight (Safari before 27), cards read above
+      // push it down, and no scroll tells of it. A window that has moved since is the next page's.
+      if (window.scrollY === stoodAt) place = here();
+      place = { ...place, height: pageHeight(), link: linkInFocus() };
+    }
     places.set(visit, place);
   };
 }
