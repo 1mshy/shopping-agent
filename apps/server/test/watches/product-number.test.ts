@@ -22,6 +22,7 @@ import {
   stockTransitionBefore,
   titlesOf,
 } from '../../src/sweep/rows.ts';
+import { listingState } from '../../src/sweep/state.ts';
 import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
 import {
   CA,
@@ -75,10 +76,10 @@ const soldOut = (answer: { body: string }) => ({
   body: answer.body.replaceAll('"available":true', '"available":false'),
 });
 /** A product page whose data states the product, as the page of 700 is read where no endpoint answers. */
-const pageOf = (name: string, price: number, condition = 'NewCondition') => {
+const pageOf = (name: string, price: number, condition = 'NewCondition', currency = 'CAD') => {
   const schemaOrg = 'https://schema.org';
   const offer = {
-    ...{ '@type': 'Offer', price: (price / 100).toFixed(2), priceCurrency: 'CAD' },
+    ...{ '@type': 'Offer', price: (price / 100).toFixed(2), priceCurrency: currency },
     ...{ availability: `${schemaOrg}/InStock`, itemCondition: `${schemaOrg}/${condition}` },
   };
   const data = JSON.stringify({ '@context': schemaOrg, '@type': 'Product', name, offers: offer });
@@ -613,6 +614,20 @@ describe('one way back, to what the listing was before the first word that holds
   });
 });
 
+describe('a word that holds', () => {
+  it('goes on when the shop makes that product again: only the first product ends it', async () => {
+    const at = await refused();
+    const given = (await pressed(at, '900', '700')).product?.taken;
+    await read(at.id);
+    // The same title under a new number, by which the rule accepts it.
+    for (let i = 0; i < 2; i++)
+      expect((await read(at.id, { js: js(710, 'Gadget', 6_000) })).kind).toBe('read');
+    expect(await productOf(at)).toEqual({ now: '710', refused: null, taken: given });
+    await pressed(at, '710', '900');
+    for (const js of [OTHER, THIRD]) expect((await read(at.id, { js })).kind).toBe('failed');
+  });
+});
+
 /** The two ways a word for 700 ends; the first product answers at the read after either. */
 const ENDS = {
   'taken back': async (at: { watchId: number; id: number }) => {
@@ -746,6 +761,10 @@ describe('the page after the word is taken back', () => {
       ...{ availability: 'in', availabilityAt: own },
     };
     expect(await viewOf(at.watchId, at.id)).toMatchObject(old);
+    expect(listingState(tmp.db, at.id)).toMatchObject({
+      shown: { freshness: 'stale' },
+      state: { lastKnownAvailability: 'in', lastPrice: { price: { amountMinor: 10_000 } } },
+    });
     const verdict = await verdictNow();
     expect(verdict).not.toBeNull();
     expect(JSON.stringify(verdict)).not.toContain('6000');
@@ -755,6 +774,17 @@ describe('the page after the word is taken back', () => {
     const { points } = await get<ListingHistory>('/history');
     expect(points.map((p) => p.sticker)).toEqual(prices(at.id));
     expect(prices(at.id)).toEqual([...FIRST, 10_000, 6_000, 6_000]);
+  });
+
+  it('says of the alerts what the listing’s own prices say, not the currency of the other’s', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    const page = pageOf('Gadget', 6_000, 'NewCondition', 'USD');
+    expect((await read(at.id, { js: NOT_FOUND, page })).kind).toBe('read');
+    const alerts = async () => (await viewOf(at.watchId, at.id)).alerts;
+    expect(await alerts()).toMatchObject({ can: false });
+    await pressed(at, '700', '900');
+    expect(await alerts()).toEqual({ can: true });
   });
 
   it('is judged by queries that all leave that time out, and none leaves out more', async () => {
