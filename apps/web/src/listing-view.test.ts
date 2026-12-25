@@ -213,7 +213,7 @@ describe('"This is still my product" (P2-S18)', () => {
 
   it('stands on the card with its date once given, and how to take it back', () => {
     expect(kept()).toEqual({
-      text: `On [2026-12-01] you said that what the store has at this link is still your product. The app takes it as this product for every watch that follows this listing. ${t.product.takeBackHint}`,
+      text: `Since [2026-12-01] the app takes another product number at this link as this product, because you said that it is still your product. This holds for every watch that follows this listing. ${t.product.takeBackHint}`,
       back: '900',
     });
     expect(kept({ product: refused })).toBeNull();
@@ -227,7 +227,7 @@ describe('"This is still my product" (P2-S18)', () => {
       kept({ role: 'excluded' }),
     ]) {
       expect(given?.back).toBeNull();
-      expect(given?.text).toContain('On [2026-12-01] you said');
+      expect(given?.text).toContain('Since [2026-12-01] the app');
       expect(given?.text).not.toContain('press');
     }
   });

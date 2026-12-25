@@ -17,7 +17,6 @@ import { ListingOtherProduct, ListingReadIdentifiers, VariantsSeen } from '@agen
 import type { CheckRow, ListingRow } from './rows.ts';
 
 type Holds = Pick<ListingRow, 'otherProduct'>;
-type Numbered = Holds & Pick<ListingRow, 'platformProductId'>;
 type Taken = NonNullable<ListingOtherProduct['taken']>;
 
 /** The stored record, or null when there is none (or it does not parse). */
@@ -53,10 +52,9 @@ export function refusedNumber(
   return refused.at === check?.lastReadAt ? refused.id : null;
 }
 
-/** A person's word in force, or null: also once the listing has its earlier id again by itself. */
-export function takenNumber(listing: Numbered): Taken | null {
-  const taken = otherProductOf(listing)?.taken;
-  return taken === undefined || taken.before.id === listing.platformProductId ? null : taken;
+/** A person's word in force, or null. */
+export function takenNumber(listing: Holds): Taken | null {
+  return otherProductOf(listing)?.taken ?? null;
 }
 
 type Patch = Partial<ListingRow>;

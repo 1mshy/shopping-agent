@@ -307,7 +307,7 @@ export const t = {
         'If it is your product and you would rather keep this listing with its price history, press the button below instead. The app then takes what the store has at this link as this product, with its prices and its alerts, for every watch that follows this listing. If that turns out wrong, you can take it back here.',
     } as Record<string, string>,
     taken: (when: string) =>
-      `On ${when} you said that what the store has at this link is still your product. The app takes it as this product for every watch that follows this listing.`,
+      `Since ${when} the app takes another product number at this link as this product, because you said that it is still your product. This holds for every watch that follows this listing.`,
     versions:
       'The last read showed no price for the version followed here. If the store made the versions of your product again, such as its sizes, open the link, choose yours there, and paste the address of that page on the Watches page.',
     takeBack: 'This is not my product after all: stop using its prices',
@@ -315,7 +315,7 @@ export const t = {
       'If it is not your product after all, press the button below. Prices read since then stay in the history, and an alert already sent cannot be called back.',
     took: 'The app now takes what the store has at this link as this product, for every watch that follows this listing. The link is read again shortly. Whether an alert comes depends on the prices read from then on.',
     tookBack:
-      'Taken back, for every watch that follows this listing: the app again takes only the product this listing had before. Prices read in between stay in the history, and for up to 30 days alerts can compare with them.',
+      'Taken back, for every watch that follows this listing: the app again takes only the product this listing had before. Prices read in between stay in the history; alerts do not compare with them.',
     unchanged:
       'Nothing was changed: the store’s answer or this listing is no longer as this page showed it. The page now shows it as it is.',
   },
