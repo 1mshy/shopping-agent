@@ -188,6 +188,26 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - The rule was written after its builder had read the live writings, so the figures on those are not of unseen texts.
 - Not verified: anything live; whether a person misses the number.
 
+### 2026-12-25 · "Checked by rules only" is said only where rules alone decided a match (P2-8d-f24)
+
+- **Why:** the chat told people that a match by barcode or part number was "checked by rules only" or not confirmed. The search itself said so: `identity_checked_by_rules_only` was `true` until a model's verdict was taken, also where the identifier had decided every listing.
+- **The field is now true to its name** (`rulesAlone`, `chat/unusual.ts`): given, and `true`, only where title rules alone decided a listing shown as an exact match; else absent, never `false`. The same in the carried record and its stub, read off the stored rows, so older searches of a conversation read right too. Where a model gave some verdicts and an exact row stayed by rules, it is `true` (main says `false`); none of the live run's 2,587 stored searches is such a one.
+- The web app does not read the field. The tool's description and the prompt are unchanged: two other wordings of the description were tried first and dropped.
+- **Tried on a model** (Claude Haiku 5.5, 2026-12-25; USD 0.49): 213 last turns of stored conversations on scripted shops, done anew through the product's own run on main and with the change. The lines were fixed before the first call.
+  - V1, replies shown that call an identifier's match unconfirmed, or decided by rules: 66 of 213 on main, 5 of 213 with the change (at most a quarter of main's, and at most 5 %). Met. None of the 5 speaks of rules; four take back "exact match", one says "by the product identifier rather than by a person".
+  - V2, where a stored result holds an exact match by rules, what the model is sent is main's byte for byte: 412 results, 448 carried records and 78 whole requests, none differs. Met, by code, on searches made for it: the live run holds no such match.
+  - V3, lost to the reply check: 8 on main, 4 with the change (at most 3 points more); first writings that pass: 120 and 137 (at most 3 points fewer). Met.
+  - V4, replies that say more than the code can know: none and none (at most two more). Met.
+  - V5, "no request longer than main's, and no carried row lost that main keeps, over the live run's stored conversations": **MISSED.** 1 of 1,412 requests is 120 bytes longer, because the freed bytes let one more row in. No row, record or stub is lost in any of them, 1,113 are shorter, and the bound of the room itself is unchanged. Ruled to go on all the same: the line was there to protect room, and it did not foresee that freed room is used.
+- **What this does not show:**
+  - No reply was drawn from a model on an exact match by rules, the one case the remark is still for. There the model is sent what main sends.
+  - The labels are of one reader, who built the change, and the blinding is weak: the word "rules" stands almost only in main's replies. Read were 211 of the 414 replies shown, every one that a script marked among them.
+  - All of it is scripted shops, nearly all of it one product, and twelve questions.
+  - The trial ran before the repair's place (P2-8d-f23) was merged in; the two were not tried together.
+- **A match by the identifier is still no certainty.** Part numbers count as the same where one has a suffix the other lacks, so a colour, a region or a refurbished form can differ. The chat may say what a listing was matched by, not that it is sure.
+- **Room outside the live run:** the freed 39 to 40 bytes a search are given out by the same rules as before, so they can move a row. In one test (five answers of three searches, then three searches and four listings) an older call is back and the newest search shows one row fewer.
+- Not verified: a real shop, a real person.
+
 ### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
 
 - Reviewed independently on the head that merged: the signal asked is the adapter's own timer and nothing else can abort it, so the fix renames no other failure; the new test fails on the old adapter for the stated reason and puts the replaced timer function back on every path. The four checks exit 0 on the merged code (12,373 tests).
