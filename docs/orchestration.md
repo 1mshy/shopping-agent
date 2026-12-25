@@ -2619,6 +2619,16 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
 - **PR 182 merged (`74bfff7f`, 08:18), P2-8d-f24 done (entry 08:19).** Its reviewer (`reports/review-182.md`) labelled all 211 replies blind: the same class as the builder's on every one, so 66 of 213 on main and 5 with the change (V1 met), 0 and 0 (V4 met). Verdict: merge with text corrections, made on main right after. CI green. Left, not new: the field speaks for a whole search while a stub names only its first offer, so where the identifier decided that offer and rules another listing, the old fault can still come; no such search was in the trial, and on real shops the gain may be smaller. Left, low: two breaks of `search-products.ts` 160 are caught by no test.
 - PR 180 (`675c9eed`): my checks all exit 0 (13,205 tests), CI green; its reviewer's second look is running.
 - **P2-8d-f18, round 4 started (08:20, `ruling-p2-8d-f18-round4.md`):** PR 178 takes main in with PRs 181 and 182 (`docs/spec.md` conflicts), makes the second look's three spec sentences, and its whole trial runs once more: three arms, new answers, the lines, counts and questions of the second trial, two new readers whom I start, at most USD 2.00. There is no third trial: a missed line goes to the owner with the table. Running beside it: P2-8d-f15, P2-8d-f25, PR 180's review.
+- **P2-8d-f25's first round handed back and ruled (08:21; `reports/p2-8d-f25.md`): no wording meets all lines, nothing is built.** The cause is the repair note: it offers "my search" also where the only search is the person's, and the model is never told who made a search. In stored live turns the person's search is called the chat's own in 1 of 89 first writings and 37 of 76 repairs. Trial, 120 turns with a person's search and 60 without, read by its builder alone:
+
+  | line | main | `ids` (names the person's search by its number) | `general` (one sentence for all) |
+  |---|---|---|---|
+  | M1 the person's search called the chat's own: at most a quarter of main's and at most 3 % | 48 of 120 | 4 of 120, 3.3 %, **MISSED** by one reply | 32 of 120, **MISSED** |
+  | M2 the chat's called the person's: at most main's plus 1 | 5 of 180 | 3, met | 3, met |
+  | M3 lost to the check: at most main's plus 2 points | 17 of 180 | 16, met | 21, **MISSED** |
+  | M4 searches not told apart: at most main's plus 1 | 9 of 46 | 7 of 46, met | 8 of 42, met |
+
+  All of `ids`' gain is where the person's search is the only one (45 to 0); where it is one of 22 it gains nothing (3 against 4). **One last round (`ruling-p2-8d-f25-round2.md`):** `ids` with what the person's search was for, and "my search" offered only where a search of the chat's has no name; 240 new turns, a line for the crowded case alone, 20 turns that hold both kinds, an independent reader beside the builder, the worse count taken, at most USD 0.80. A missed line leaves main's note as it is. USD 0.338 so far. **Open, not tried:** the note's words "other shops" are written for "two shops" too: false in 5 of 977 repairs that were told them, in none of 1,237 that were not.
 
 ### Phase 2 exit gates
 
