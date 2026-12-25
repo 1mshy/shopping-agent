@@ -196,18 +196,28 @@ async function until(done: () => boolean, seconds: number): Promise<number> {
 }
 
 describe('a push on its way when the machine sleeps or its clock is put forward', () => {
-  const cases = [6, 8, 9.5].flatMap((minutes) => [
-    { what: `a sleep of ${minutes} min`, go: sleepMac, ms: minutes * MIN },
-    { what: `a clock put forward by ${minutes} min`, go: stepForward, ms: minutes * MIN },
-  ]);
+  const cases = [
+    ...[6, 8, 9.5].flatMap((minutes) => [
+      { what: `a sleep of ${minutes} min`, behind: 0, go: sleepMac, ms: minutes * MIN },
+      {
+        what: `a clock put forward by ${minutes} min`,
+        behind: 0,
+        go: stepForward,
+        ms: minutes * MIN,
+      },
+    ]),
+    // The case that PR 180 left open: the run begins while the clock is behind.
+    { what: 'a clock 8 min behind put right', behind: 8 * MIN, go: stepForward, ms: 8 * MIN },
+  ];
 
   it.each(cases)('$what: it is sent again within 90 s awake, under the same key', async (c) => {
     const hook = channel('webhook', 'hook');
     const phone = channel('ntfy', 'phone');
     // The receivers take the first message, and their answer never comes.
     await startServer(receivers((r) => (r.n === 1 ? 'never' : 'accept')));
+    stepForward(-c.behind);
     recordAlert();
-    await until(() => sent.length === 2, 60);
+    await until(() => sent.length === 2, 120);
     await pass(1.5 * SEC);
     c.go(c.ms);
     const all = () => [hook, phone].map((id) => delivery(0, id));
