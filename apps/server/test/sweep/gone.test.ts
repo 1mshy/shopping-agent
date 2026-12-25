@@ -261,6 +261,35 @@ describe('the gone signal of one failed read', () => {
     ).toMatchObject({ kind: 'weak', reason: 'not_found' });
   });
 
+  it('a session in the path of the home page or a search changes nothing of that, and makes no other page one', () => {
+    const own = { url: 'https://shop.example.ca/products/x', marketPrefix: '' };
+    for (const [to, reason] of [
+      ['https://shop.example.ca/;jsessionid=1', 'redirected_home'],
+      ['https://shop.example.ca/search;jsessionid=1?q=x', 'redirected_listing'],
+    ] as const) {
+      const weak = { kind: 'weak', reason, finalUrl: to };
+      expect(goneSignal(noData, seen(to, own)), to).toEqual(weak);
+      const gone = { ...weak, kind: 'gone', endpointNotFound: true };
+      expect(goneSignal(noData, seen(to, { ...own, ...endpoint404 })), to).toEqual(gone);
+    }
+    for (const [to, url] of [
+      ['https://shop.example.ca/;product=y', own.url],
+      ['https://shop.example.ca/;jsessionid=1/products/y', own.url],
+      // Not told to be another product by its address without the session, as before.
+      ['https://shop.example.ca/collections;jsessionid=1/all/products/y', own.url],
+      // The listing lives there, under the session of the day it was saved.
+      ['https://shop.example.ca/;jsessionid=2?p=12', 'https://shop.example.ca/;jsessionid=1?p=12'],
+    ] as const) {
+      const signal = goneSignal(noData, seen(to, { url, marketPrefix: '', ...endpoint404 }));
+      expect(signal, to).toEqual({ kind: 'none' });
+    }
+    // What is known to be the product page stays one.
+    const there = 'https://shop.example.ca/collections/;jsessionid=1/products/x';
+    expect(goneSignal(noData, seen(there, { ...own, ...endpoint404 }))).toEqual({
+      kind: 'answered',
+    });
+  });
+
   it('a redirect to another product page is moved, never gone', () => {
     expect(
       goneSignal(
