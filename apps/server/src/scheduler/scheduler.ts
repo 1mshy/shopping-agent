@@ -18,7 +18,9 @@
 //     run of the job is stamped after now. A next run is always reckoned from the start of a stored
 //     run (or from the job's first registration, which a boot run follows at once), so this is what
 //     tells a set-back from the one lawful reason for a later next run, a changed cron;
-//   - this process's open runs reach their deadline in true time, late by one look at most;
+//   - this process's open runs reach their deadline by a source that is never set back
+//     (`monotonic`), or by the time of day where that says so first. Nothing is added up, so a
+//     clock that is put right again leaves a run the time it has;
 //   - another instance's heartbeat ahead of the clock counts for one lease from when it was first
 //     seen: a living owner stamps a new one long before that.
 // One-off jobs and retry_at are left as they are: the next slot's run stands for a retry.
@@ -95,6 +97,11 @@ export interface JobDefinition {
 export interface SchedulerOptions {
   readonly db: Database;
   readonly now?: Now;
+  /**
+   * Beside `now`, milliseconds that are never set back: `performance.now()` when `now` is the
+   * machine's clock. Another `now` names its own, or a run's deadline is by the time of day alone.
+   */
+  readonly monotonic?: () => number;
   readonly timers?: Timers;
   /** The DNS gate's probe; default: a `node:dns` lookup of `probeHost`. */
   readonly probe?: DnsProbe;
@@ -202,8 +209,8 @@ interface OwnRun {
   readonly coalescedSlots: number;
   readonly controller: AbortController;
   partial: Detail | null;
-  /** How far the clock was set back since the run started: its deadline comes that much sooner. */
-  setBackMs: number;
+  /** `monotonic` when the run started. */
+  readonly startedSteady: number;
   ended: boolean;
   readonly outcome: Promise<RunOutcome>;
   readonly settle: (outcome: RunOutcome) => void;
@@ -277,6 +284,7 @@ class SqliteScheduler implements Scheduler {
   readonly instanceId: string;
   readonly #db: Database;
   readonly #now: Now;
+  readonly #monotonic: (() => number) | undefined;
   readonly #timers: Timers;
   readonly #probe: DnsProbe;
   readonly #probeTimeoutMs: number;
@@ -313,6 +321,8 @@ class SqliteScheduler implements Scheduler {
   constructor(options: SchedulerOptions) {
     this.#db = options.db;
     this.#now = options.now ?? Date.now;
+    this.#monotonic =
+      options.monotonic ?? (this.#now === Date.now ? () => performance.now() : undefined);
     this.#timers = options.timers ?? nodeTimers;
     this.#probe = options.probe ?? dnsLookupProbe(options.probeHost ?? DEFAULTS.probeHost);
     this.#probeTimeoutMs = positive(
@@ -538,7 +548,6 @@ class SqliteScheduler implements Scheduler {
     const { at, sleptMs } = this.#looked;
     this.#looked = { at: nowMs, sleptMs: 0 };
     if (nowMs >= at) return nowMs;
-    for (const own of this.#own.values()) own.setBackMs += at - nowMs;
     return nowMs - sleptMs;
   }
 
@@ -561,7 +570,7 @@ class SqliteScheduler implements Scheduler {
         if (open) {
           // Its slot and retry wait for the run to end (which wakes the loop); its deadline and,
           // for another instance's run, its lease do not.
-          consider(this.#countedFrom(open) + row.deadlineMs);
+          consider(this.#countedFrom(open, nowMs) + row.deadlineMs);
           if (!this.#own.has(open.id) && open.detail?.instance !== this.instanceId) {
             // Looked at again when its lease would lapse, but never more often than the poll.
             const lease = this.#leaseEnd(open);
@@ -637,7 +646,7 @@ class SqliteScheduler implements Scheduler {
             nextRunAt,
             deadlineMs: row.deadlineMs,
             running: running
-              ? { runId: running.id, startedAt: iso(this.#countedFrom(running)) }
+              ? { runId: running.id, startedAt: iso(this.#countedFrom(running, nowMs)) }
               : null,
             pendingRetryAt: retryAt,
           },
@@ -717,9 +726,16 @@ class SqliteScheduler implements Scheduler {
     return iso(first);
   }
 
-  /** From when a run's deadline counts: its start, less what the clock was set back during it. */
-  #countedFrom(run: RunRow): number {
-    return ms(run.startedAt) - (this.#own.get(run.id)?.setBackMs ?? 0);
+  /**
+   * From when a run's deadline counts, for a look at `nowMs`: its start, or as long before `nowMs` as
+   * the steady source says has passed since, where that is longer (the clock is behind its start).
+   * A source that stands still while the machine sleeps says too little, never too much.
+   */
+  #countedFrom(run: RunRow, nowMs: number): number {
+    const startedAt = ms(run.startedAt);
+    const own = this.#own.get(run.id);
+    if (own === undefined || this.#monotonic === undefined) return startedAt;
+    return Math.min(startedAt, nowMs - Math.floor(this.#monotonic() - own.startedSteady));
   }
 
   // --- runs -----------------------------------------------------------------------------------
@@ -740,7 +756,7 @@ class SqliteScheduler implements Scheduler {
       coalescedSlots,
       controller: new AbortController(),
       partial: null,
-      setBackMs: 0,
+      startedSteady: this.#monotonic?.() ?? 0,
       ended: false,
       outcome: promise,
       settle: resolve,

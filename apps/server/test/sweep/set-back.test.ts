@@ -134,13 +134,16 @@ describe('L10: a listing read before the clock was set back', () => {
     expect(nextOf(id)).toBe(clock.ms + 10 * MIN);
   });
 
-  it('with a clock that was not set back, no time is changed, a lowered setting included', async () => {
+  it.each([
+    ['the same millisecond', 0],
+    ['a millisecond later', 1],
+  ])('not set back, %s: no time is changed, a lowered setting included', async (_, later) => {
     const id = tracked('a');
     let interval = 6 * H;
     const deps = depsOf(tmp, clock, always().read, [], { checkIntervalMs: () => interval });
     await runSweep(deps);
     interval = 10 * MIN;
-    clock.advance(1);
+    clock.advance(later);
     await runSweep(deps);
     expect(nextOf(id)).toBe(T0 + 6 * H);
   });
@@ -399,6 +402,37 @@ describe('L10, L11 and L17: a listing that waits for its host keeps its time', (
     setBack(H);
     await runSweep(deps);
     expect(nextOf(id)).toBe(clock.ms + 30 * MIN);
+  });
+
+  it.each([
+    ['its pages', 'product', 0, true],
+    ['its product endpoint', 'api', 0, true],
+    // A time that is not the host's opening was not taken from it.
+    ['its pages, half a minute before the listing’s time', 'product', 30 * SEC, false],
+  ] as const)('closed for %s: a listing put off till then', async (_, pageKind, sooner, kept) => {
+    const id = tracked('a');
+    const next = T0 + 3 * H;
+    sqlitePlaybookStore(tmp.db).write({
+      host: HOST,
+      pageKind,
+      rung: pageKind === 'api' ? 'api' : 'http',
+      lastOutcome: 'wall',
+      wallVendor: null,
+      expiresAt: null,
+      backoffUntil: next - sooner,
+      attempts: 4,
+    });
+    const { listingCheck } = schema;
+    tmp.db.orm
+      .update(listingCheck)
+      .set({ lastReadAt: iso(T0), nextCheckAt: iso(next) })
+      .where(eq(listingCheck.listingId, id))
+      .run();
+    clock.advance(MIN);
+    setBack(H);
+    await runSweep(deps);
+    expect(nextOf(id)).toBe(kept ? next : clock.ms + 30 * MIN);
+    expect(asked).toEqual([]);
   });
 
   it('L11: the hosts’ rows, the deliveries and the lookups are left as they are', async () => {

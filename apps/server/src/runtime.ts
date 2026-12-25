@@ -247,7 +247,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
   const scheduler = createScheduler({
     db: options.db,
-    now,
+    ...ownClock,
     ...options.scheduler,
     onError: (error) => onError(error, 'scheduler'),
   });

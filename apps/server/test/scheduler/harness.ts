@@ -11,12 +11,32 @@ import type { JobContext, Timers } from '../../src/scheduler/index.ts';
 export const at = (hhmmss: string, day = '17') => `2026-11-${day}T${hhmmss}.000Z`;
 export const ms = (iso: string) => Date.parse(iso);
 
+/**
+ * A loop that never lets time pass would hang the suite: it can starve the event loop, and with it
+ * the runner's own time limit. A clock read this often at one instant throws instead.
+ */
+const MOST_READS_AT_ONCE = 1_000;
+
 export class FakeClock {
   ms: number;
+  /** What `moveClock` moved the time of day by, in all. */
+  moved = 0;
+  #read = { at: Number.NaN, times: 0 };
   constructor(start: string) {
     this.ms = Date.parse(start);
   }
-  readonly now = (): number => this.ms;
+  readonly now = (): number => {
+    if (this.#read.at !== this.ms) this.#read = { at: this.ms, times: 0 };
+    this.#read.times += 1;
+    if (this.#read.times > MOST_READS_AT_ONCE) {
+      throw new Error(
+        `the clock was read ${MOST_READS_AT_ONCE} times at ${this.iso}: a loop spins`,
+      );
+    }
+    return this.ms;
+  };
+  /** True time from any origin, as `performance.now()`: `moveClock` does not change it. */
+  readonly monotonic = (): number => this.ms - this.moved;
   get iso(): string {
     return new Date(this.ms).toISOString();
   }
@@ -139,6 +159,7 @@ export function advanceBy(
 /** Moves the wall clock by `by` ms (negative: back), as a person or a time server does. */
 export function moveClock(clock: FakeClock, timers: readonly FakeTimers[], by: number): void {
   clock.ms += by;
+  clock.moved += by;
   for (const t of timers) t.shift(by);
 }
 

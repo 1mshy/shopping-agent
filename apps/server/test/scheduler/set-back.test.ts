@@ -4,7 +4,7 @@
 // now is, never twice at once, one-off jobs as before), L12 (a restart clears what is stuck) and
 // L16 (a next run that lies late for a lawful reason is not brought forward).
 import type { Database } from '@agentic-dasher/db';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createScheduler,
   type JobContext,
@@ -51,6 +51,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const r of running) await stop(r.scheduler, r.timers);
   temp.cleanup();
   expect(errors).toEqual([]);
@@ -61,6 +62,7 @@ function make(extra: Partial<SchedulerOptions> = {}): Scheduler {
   const scheduler = createScheduler({
     db,
     now: clock.now,
+    monotonic: clock.monotonic,
     timers: own,
     probe: async () => true,
     onError: (error) => errors.push(error),
@@ -176,7 +178,7 @@ describe('L9: the clock is set back while the scheduler runs', () => {
     const s = make({
       // The clock is moved right after the look has read it, before the loop sets its timer.
       now: () => {
-        const read = clock.ms;
+        const read = clock.now();
         if (armed) {
           armed = false;
           moveClock(clock, [timers], -HOUR - 3 * SEC);
@@ -276,18 +278,17 @@ describe('L9: the clock is set back while the scheduler runs', () => {
     s.start();
     await advanceTo(clock, [timers], ms(at('09:49:02')));
     moveClock(clock, [timers], -HOUR);
-    // 122 s had passed: 180 s are left.
+    // 122 s had passed: 180 s are left, to the second.
     await advanceTo(clock, [timers], ms(at('08:52:01')));
     expect(openRunsOf(db, 'sweep')).toHaveLength(1);
     expect(held.calls[0]?.signal.aborted).toBe(false);
-    // Late by the time from the last look to the set-back's (5 s), and not by another heartbeat.
-    await advanceTo(clock, [timers], ms(at('08:52:07')));
+    await advanceTo(clock, [timers], ms(at('08:52:02')));
     expect(held.calls[0]?.signal.aborted).toBe(true);
     expect(runsOf(db, 'sweep').map((r) => r.status)).toEqual(['timed_out', 'running']);
     // The next run's own limit is whole again.
-    await advanceTo(clock, [timers], ms(at('08:57:08')));
+    await advanceTo(clock, [timers], ms(at('08:57:03')));
     expect(held.calls[1]?.signal.aborted).toBe(false);
-    await advanceTo(clock, [timers], ms(at('08:57:09')));
+    await advanceTo(clock, [timers], ms(at('08:57:04')));
     expect(held.calls[1]?.signal.aborted).toBe(true);
   });
 
@@ -303,8 +304,157 @@ describe('L9: the clock is set back while the scheduler runs', () => {
     // 122 s had passed.
     await advanceBy(clock, [timers], 177 * SEC);
     expect(held.calls[0]?.signal.aborted).toBe(false);
-    await advanceBy(clock, [timers], 11 * SEC);
+    await advanceBy(clock, [timers], SEC);
     expect(held.calls[0]?.signal.aborted).toBe(true);
+  });
+
+  // [seconds into the run, what the clock is moved by then], and when the run ends, in seconds.
+  it.each<[string, [number, number][], number]>([
+    [
+      'back and right again',
+      [
+        [20, -HOUR],
+        [80, HOUR],
+      ],
+      600,
+    ],
+    [
+      'back and right again between two looks',
+      [
+        [21, -HOUR],
+        [22, HOUR],
+      ],
+      600,
+    ],
+    [
+      'back and half of it given back',
+      [
+        [20, -HOUR],
+        [80, HOUR / 2],
+      ],
+      600,
+    ],
+    [
+      'back and right again, three times',
+      [
+        [20, -MIN],
+        [50, MIN],
+        [90, -HOUR],
+        [200, HOUR],
+        [300, -5 * SEC],
+        [400, 5 * SEC],
+      ],
+      600,
+    ],
+    [
+      'forward and right again',
+      [
+        [20, 5 * MIN],
+        [80, -5 * MIN],
+      ],
+      600,
+    ],
+    // As before set-backs were looked at: by the time of day, where that is ahead.
+    [
+      'back and 5 min past right',
+      [
+        [20, -HOUR],
+        [80, HOUR + 5 * MIN],
+      ],
+      300,
+    ],
+    ['forward', [[20, 5 * MIN]], 300],
+  ])('the clock goes %s: a run has its whole deadline, and no more', async (_, moves, endsAt) => {
+    const held = heldHandler();
+    const s = make();
+    s.register(cronJob('sweep', '0 0 1 1 *', held.handler));
+    s.start();
+    const from = clock.monotonic();
+    const until = (sec: number) => advanceBy(clock, [timers], from + sec * SEC - clock.monotonic());
+    for (const [sec, by] of moves) {
+      await until(sec);
+      moveClock(clock, [timers], by);
+    }
+    await until(endsAt - 1);
+    expect(held.calls[0]?.signal.aborted).toBe(false);
+    await until(endsAt);
+    expect(held.calls[0]?.signal.aborted).toBe(true);
+  });
+
+  it('a set-back in the middle of a look is not counted twice: the run goes on', async () => {
+    const held = heldHandler();
+    let armed = false;
+    const s = make({
+      now: () => {
+        const read = clock.now();
+        if (armed) {
+          armed = false;
+          moveClock(clock, [timers], -HOUR);
+        }
+        return read;
+      },
+    });
+    s.register(cronJob('sweep', '0 0 1 1 *', held.handler));
+    s.start();
+    await advanceBy(clock, [timers], 10 * SEC);
+    armed = true;
+    s.wake();
+    await advanceBy(clock, [timers], 10 * MIN - 11 * SEC);
+    expect(held.calls[0]?.signal.aborted).toBe(false);
+    await advanceBy(clock, [timers], SEC);
+    expect(held.calls[0]?.signal.aborted).toBe(true);
+  });
+
+  it('two runs in progress each keep their own deadline over a set-back', async () => {
+    const [older, younger] = [heldHandler(), heldHandler()];
+    const s = make();
+    s.register(cronJob('older', '0 0 1 1 *', older.handler, 8 * MIN));
+    s.register(cronJob('younger', '0 0 1 1 *', younger.handler, 5 * MIN));
+    s.start();
+    await flush();
+    younger.resolve(0);
+    await advanceBy(clock, [timers], MIN);
+    s.trigger('younger'); // a minute after the other
+    await advanceBy(clock, [timers], MIN);
+    moveClock(clock, [timers], -HOUR);
+    const aborted = () => [older.calls[0]?.signal.aborted, younger.calls[1]?.signal.aborted];
+    await advanceBy(clock, [timers], 4 * MIN - SEC);
+    expect(aborted()).toEqual([false, false]);
+    await advanceBy(clock, [timers], SEC);
+    expect(aborted()).toEqual([false, true]);
+    await advanceBy(clock, [timers], 2 * MIN - SEC);
+    expect(aborted()).toEqual([false, true]);
+    await advanceBy(clock, [timers], SEC);
+    expect(aborted()).toEqual([true, true]);
+  });
+
+  it('a steady source a fraction of a millisecond ahead ends no run sooner than the clock says', async () => {
+    const held = heldHandler();
+    const from = clock.monotonic();
+    const s = make({ monotonic: () => clock.monotonic() + (clock.monotonic() === from ? 0 : 0.9) });
+    s.register(cronJob('sweep', '0 0 1 1 *', held.handler, MIN));
+    s.start();
+    await advanceTo(clock, [timers], ms(at('09:47:59')) + 999);
+    s.wake();
+    expect(held.calls[0]?.signal.aborted).toBe(false);
+    await advanceBy(clock, [timers], 1);
+    expect(held.calls[0]?.signal.aborted).toBe(true);
+  });
+
+  it('with the machine’s own clock and timers a run ends at its deadline, an hour back or not', async () => {
+    // Real timers and the real steady source; only the time of day is set, by hand.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const s = createScheduler({ db, probe: async () => true, onError: (e) => errors.push(e) });
+    try {
+      s.register(cronJob('sweep', '0 0 1 1 *', heldHandler().handler, 80));
+      s.start();
+      const run = s.trigger('sweep');
+      expect(run.joined).toBe(true);
+      vi.setSystemTime(Date.now() - HOUR);
+      expect((await run.outcome).status).toBe('timed_out');
+    } finally {
+      await s.stop();
+    }
   });
 
   it('a one-off job is unchanged: it waits for its time, and one that ran does not run again', async () => {
