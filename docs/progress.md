@@ -95,12 +95,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 540 scripted histories of 27 kinds through the real readers, on the code before and after: every table, request, outcome and other log line is the same byte for byte, and the lines are exactly those expected. 37 single breaks, each caught.
 - Not checked: a real shop.
 
-### 2026-12-25 · A clock set back no longer loses a run's record or a search's end (P2-S13a)
+### 2026-12-25 · A clock set back no longer loses a run's record or a search's end (P2-S13a, PR 177, `c32cb64`)
 
+- Reviewed independently on the head that merged. On the reviewer's own cases: harness runs set back once equal a run without a set-back in 36 of 36 (main 0 of 36), chats with a search in 108 of 108 (24 of 108), and 48 of 48 searches end (on main none from 60 s on).
 - **The fault,** found by P2-G1-f4 and confirmed by a diagnosis of its own: when the machine's clock was set back while something ran, its end was stamped before its start, and the database refuses that. The run lost its steps, totals and spend and stayed `running`. A search's end was tried again for ever with the same time, and a restart then closed the search as `failed` and dropped its result. Two seconds were enough.
 - **The mend.** Each harness run and each search has a clock of its own, made when it starts: the time of day, or the last value plus the true time since it (`performance.now()`), whichever is later (`neverBack`, `packages/agent/src/run/clock.ts`). How far it is ahead ends with its run or search. No migration, no schema and no CHECK changed. What a stored time means now is in S§4.
 - An adapter, the fetcher and the search's sources read the machine's clock, so they are handed the deadline as that clock has it. A set-back during a model call is cut by the harness's own guard.
-- The diagnosis's cases again, on loopback with a scripted model and shops and a `Date` that can be shifted inside the process; one run each:
+- The diagnosis's cases again, on loopback with a scripted model and shops and a `Date` that can be shifted inside the process; one run each, with the set-back at one moment of each (at another a search can end later, see the open points):
 
 | Case | Before | Now |
 |---|---|---|
@@ -117,7 +118,10 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 47 single breaks of the new lines: 45 caught, three of them only after tests were added, three by a test that hangs. The two left change no result (`>` for `>=` where both sides are equal; a search's start read from the time of day at the moment its own clock is made from it).
 - **A jump forward still cuts what runs, as before,** and one that is then taken back within the same run or search stays counted: that run can end sooner than it would have before this change.
 - The time of a price read, of a verdict, of a chat message and a run's heartbeat stay on the time of day, since they outlive the run.
-- **Open, not mended here:**
+- **Open, not mended here** (the first three from the review):
+  - A set-back of 60 s or more between two requests of one read to the same shop: the wait between requests to a shop is kept on the time of day, so the search ends at its 40 s without that shop's price (before this change it never ended).
+  - A clock set back before a shop's read and put right during that read's first request: that shop is `timed_out` and the search ends early without its price, where it had it before this change. It needs both moves within one search.
+  - A jump forward of 20 to 30 s that is taken back within one slow chat run can cost the answer that came before this change (nothing stored is lost); jumps of 2 s and 60 s made no difference there.
   - A message is sent twice when the clock jumps an hour forward while it is being sent.
   - Every job of the scheduler stops for as long as the clock went back (P2-S13b).
   - Deliveries that wait, hosts' back-offs, the robots.txt cache and the login lock-out stay late by up to the set-back.
