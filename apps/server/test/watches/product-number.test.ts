@@ -669,6 +669,17 @@ describe.each(Object.entries(ENDS))(
       expect(prices(at.id)).toEqual([...FIRST, 6_000, 10_000]);
     });
 
+    it('leaves the first product’s next read to fill in what the listing had not', async () => {
+      const at = await refused();
+      tmp.db.orm.update(schema.listing).set({ sku: null }).run();
+      await pressed(at, '900', '700');
+      await read(at.id);
+      expect(listingRow(tmp.db, at.id)?.sku).toBe('S-700');
+      await end(at);
+      await read(at.id, { js: OWN });
+      expect(listingRow(tmp.db, at.id)?.sku).toBe('S-900');
+    });
+
     it('gives no alert of a price that only the other product’s make look low', async () => {
       const at = await after({ js: js(700, 'Gadget', 20_000) }, 8);
       expect(dropped()).toBe(0);
@@ -805,11 +816,14 @@ describe('the page after the word is taken back', () => {
       ...{ condition: 'refurbished', title: 'Gadget' },
     });
     await pressed(at, '700', '900');
+    const own = {
+      ...{ price: 10_000, title: 'Widget' },
+      condition: expect.not.stringMatching('refurbished') as unknown,
+    };
+    // At once, and after the next read of its own.
+    expect(all()).toEqual({ ...own, history: [1, 2, 3, 4] });
     await read(id, { js: OWN });
-    expect(all()).toEqual({
-      ...{ history: [1, 2, 3, 4, 7], price: 10_000 },
-      ...{ condition: expect.not.stringMatching('refurbished') as unknown, title: 'Widget' },
-    });
+    expect(all()).toEqual({ ...own, history: [1, 2, 3, 4, 7] });
     const last = observationById(tmp.db, 7) as NonNullable<ReturnType<typeof observationById>>;
     expect(stockTransitionBefore(tmp.db, id, last)).toEqual([]);
     // A sold-out read of its own after that time counts.
