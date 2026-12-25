@@ -26,7 +26,9 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 6,000 requests to a local server with a body that never ends: 350 were not called a timeout before, none after. The new test has the signal fire 950 ms early, so it fails on the old adapter each time; another holds that a connection cut in the body is not called a timeout.
 - The lab's other two clients do not have it: `fetch`'s error for its signal is a `TimeoutError` before and after the headers; `wreq-js`'s reads as a timeout before them, and after them its signal does not end the body at all, which the lab's own timer then does.
 
-### 2026-12-24 · The held end of a search: its test now counts the tries (P2-T1-f1, PR 163)
+### 2026-12-24 · The held end of a search: its test now counts the tries (P2-T1-f1, PR 163, `02d6052`)
+
+- Reviewed independently over two looks, the last on the head that merged: the test keeps every old assertion, and three breaks that retry too often pass its old form and fail the new. The four checks exit 0 on the merged code (12,373 tests).
 
 - One test changed; no product code.
 - **The held end of a search** (`apps/server/test/search/events.test.ts`): the title says it is tried once a minute and nothing checked it. The write transactions are now counted over 44 minutes, 32 in each (30 for the unwritten events, one try of the end in two). Six breaks that retry too often, from every 100 ms to every 30 s, passed before and fail now.
