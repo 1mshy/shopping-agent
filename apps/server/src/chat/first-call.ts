@@ -1,7 +1,8 @@
 // How much of the conversation a chat run is given when its money is short (S§5.7 "Chat run"): the
-// facts that the carried calls were given last are left out first (carried-more.ts), then what every search made of the named listings is left out, then what was given in the carried calls' room
-// of its own, then what older answers carry, then older messages, the oldest first, until the harness
-// would send the first call with its tools.
+// facts that the carried calls were given last are left out first (carried-more.ts), then what every
+// search made of the named listings, then what was given in the carried calls' room of its own, then
+// what older answers carry, then older messages, the oldest first, until the harness would send the
+// first call with its tools.
 //
 // The harness is asked, not copied: a rehearsal runs its own loop on the same options, up to where
 // it either sends that call or finds that the money does not cover it. What it reserves for a call,

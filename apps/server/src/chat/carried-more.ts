@@ -185,10 +185,13 @@ export function withMore(
 export function withFacts(made: readonly Made[], calls: Carried, list: string | null): Carried {
   const shorts = new Map(made.map((one) => [one.call.id, one.short]));
   const room = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES - noteBytes(list);
+  // As the transcript counts them, answer by answer, a byte more for each than all in one: these fill the
+  // room to the last bytes, and past its bound the oldest answer would lose all its calls (replayed).
+  const byAnswer = (all: Carried) => [...all.values()].reduce((n, those) => n + bytes(those), 0);
   let now = calls;
   const give = (callId: string, value: Fields): boolean => {
     const next = rewritten(now, callId, value);
-    if (bytes(value) > CARRIED_RESULT_MAX_BYTES || bytes([...next.values()].flat()) > room) {
+    if (bytes(value) > CARRIED_RESULT_MAX_BYTES || byAnswer(next) > room) {
       return false;
     }
     now = next;

@@ -102,7 +102,8 @@ function given(
     now: new Map(parsedOf(flat(more.calls))),
     // Of what `withMore` gives. The facts after it take what is left of the 20 KiB, as the list does.
     added: bytes(flat(calls)) - bytes(flat(base)),
-    total: bytes(flat(more.calls)),
+    // As the transcript counts them, answer by answer: past the bound it leaves out the oldest answer's.
+    total: [...more.calls.values()].reduce((n, those) => n + bytes(those), 0),
   };
 }
 
@@ -566,9 +567,9 @@ describe('the facts that go in last', () => {
     const base: Carried = new Map(sent.flatMap((m, i) => (m.length ? [[i, m] as const] : [])));
     const all = history.map((calls, id) => ({ id, made: calls }));
     const { calls } = withMore(all, base, cut, () => null);
-    const left = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES - bytes([...calls.values()].flat());
     const size = (c: Carried, list: string | null) =>
-      bytes([...c.values()].flat()) + noteBytes(list);
+      [...c.values()].reduce((n, those) => n + bytes(those), 0) + noteBytes(list);
+    const left = CARRIED_MAX_BYTES + CARRIED_MORE_BYTES - size(calls, null);
     const seen = new Set<number>();
     const listOf = (of: number) =>
       `Note ${JSON.stringify([{ listing_id: 1, store: 'x'.repeat(of) }])}`;
