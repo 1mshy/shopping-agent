@@ -523,6 +523,23 @@ it('knows how high the page was at the end, not at the last move', async () => {
   expect(moved).toEqual([1500, 1500]);
 });
 
+it.each([1500, 0])(
+  'is what was in sight at the end, where cards read above moved it and the window stayed at %i',
+  async (y) => {
+    visit('#/chat/1');
+    height = 3000;
+    await (await open()).read();
+    if (y > 0) stand(y);
+    // A browser that does not keep in sight what is in sight: nothing is told of it.
+    above = 1200;
+    height = 4200;
+    visit('#/search/2');
+    await leave();
+    await back(4200);
+    expect(moved).toEqual([y]);
+  },
+);
+
 it('is what was in sight, though the cards above were unread then and are read before the window is put there again', async () => {
   visit('#/chat/1');
   height = 3000;

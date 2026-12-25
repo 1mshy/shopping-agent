@@ -142,6 +142,8 @@ function beginVisit(): () => void {
   };
   const left = places.get(visit);
   let place = left ?? here();
+  /** Where the window stood when `place` was taken. */
+  let stoodAt = window.scrollY;
   // Until `putBack` is over the window may stand elsewhere than the person did: the place kept stays.
   let held = left !== undefined;
   const keep = () => {
@@ -149,6 +151,7 @@ function beginVisit(): () => void {
     if (visitOf(window.history.state) !== visit) return;
     held = false;
     place = here();
+    stoodAt = window.scrollY;
   };
   const moved = () => {
     if (!held) keep();
@@ -164,7 +167,12 @@ function beginVisit(): () => void {
   return () => {
     stop();
     window.removeEventListener('scroll', moved);
-    if (!held) place = { ...place, height: pageHeight(), link: linkInFocus() };
+    if (!held) {
+      // Where a browser does not keep in sight what is in sight (Safari before 27), cards read above
+      // push it down, and no scroll tells of it. A window that has moved since is the next page's.
+      if (window.scrollY === stoodAt) place = here();
+      place = { ...place, height: pageHeight(), link: linkInFocus() };
+    }
     places.set(visit, place);
   };
 }
