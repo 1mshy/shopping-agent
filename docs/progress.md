@@ -180,6 +180,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - The result of a search tells the model that it chose the words and that the app says so; the note that a refused reply is sent back with tells it too. Where the chat chose nothing, both are as they were.
 - Known limits: a name with no number in it that the chat chose ("Breville Barista Express") stands with "(as searched)", as before; a number written against a sign or unit that is on no list ("≤900", "900k") is shown now, with the label; the label speaks of all the search words, also where the person named a part of them.
 - Not verified: a real screen reader; a browser (the label is tested as text of the page beside the name).
+- **Tried on Claude Haiku 5.5 and not merged now** (968 requests, USD 0.405; lines fixed before any request; two readers who did not see the arm, the first of them the builder, for S3, S4 and R3):
+  - S1, a first writing passes the check and names every such search: **MISSED**, 50 of 220 for at least 154 (main 0).
+  - S3, a first writing says that the person chose the chat's words: **MISSED**, 12 and 11 of 260 for at most 2 (main 6 and 5).
+  - R1, a reply is lost after its rewrite: **MISSED**, 23 of 220 for at most 8 (main 4). 17 fell for a number word ("two searches"), 6 for the digits of the name typed beside the placeholder.
+  - R3, a reply finally shown says that the person chose the words: **MISSED**, 7 and 8 of 214 for at most 2 or main's count (main 6 and 5 of 235).
+  - S6, the same input as main where no such name is in view: **MISSED** by its script (28 texts differ; main differs from itself in 27 of them). S6b, the same from one and the same store: met, 0 of 1,043 differ.
+  - R2, the reply finally shown names every such search: met, 197 of 220 for at least 74 (main 0). S2, S4, S5 and S7 met, S7 at its limit (14 of 14).
+  - The two causes, a true count that the check refuses and "not the product you asked for" said of a product the chat chose, go to P2-8d-f28.
 
 ### 2026-12-25 · The chat is told who started each search (P2-8d-f27)
 
