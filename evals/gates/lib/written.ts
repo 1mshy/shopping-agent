@@ -25,6 +25,8 @@ export interface Written {
   readonly ending: string | null;
   /** The rule that left the reply out, as the run's detail names it; null too when it is unread. */
   readonly leftOut: string | null;
+  /** What code took out of that text before it passed, as the run's detail names it; only then. */
+  readonly changed?: string;
 }
 
 /** A run's status (null: no such run), its detail and the payloads of its model calls, in order. */
@@ -102,11 +104,13 @@ function fits(ending: Written['ending'], last: Attempt, before: () => Attempt): 
   }
 }
 
-type Read = Pick<Written, 'text' | 'noText' | 'ended' | 'leftOut'>;
+type Read = Pick<Written, 'text' | 'noText' | 'ended' | 'leftOut' | 'changed'>;
 function lastCallOf(run: StoredRunShot, ending: Written['ending']): Read {
   const detail = (run.detail ?? {}) as RunDetail;
   const leftOut = detail.reply_left_out ?? null;
-  const unread: Read = { text: null, noText: 'unreadable', ended: null, leftOut };
+  const changed = detail.reply_changed;
+  const why = { leftOut, ...(changed === undefined ? {} : { changed }) };
+  const unread: Read = { text: null, noText: 'unreadable', ended: null, ...why };
   // With a step missing, the last one stored may not be the last one made. While the run is written
   // as running its steps may still wait for the database, and nothing says so yet.
   if (detail.steps_not_recorded !== undefined || run.status === 'running') return unread;
@@ -115,10 +119,10 @@ function lastCallOf(run: StoredRunShot, ending: Written['ending']): Read {
     const before = () => (run.calls.length > 1 ? lastAttempt(run.calls.at(-2)) : undefined);
     if (last === undefined || !fits(ending, last, before)) return unread;
     if (last.reply === null) {
-      return { text: null, noText: 'no_reply', ended: last.failure?.kind ?? null, leftOut };
+      return { text: null, noText: 'no_reply', ended: last.failure?.kind ?? null, ...why };
     }
     const { content, stop } = last.reply;
-    return { text: textOf(content), noText: null, ended: stop.kind, leftOut };
+    return { text: textOf(content), noText: null, ended: stop.kind, ...why };
   } catch {
     // Trimmed, truncated, or of another shape.
     return unread;
@@ -162,7 +166,7 @@ function lastCallLine({ ended, noText, text }: Written): string {
 /** One line of a report; the text itself is only in the record. */
 export const writtenLine = (w: Written): string =>
   [
-    `${WORDS[w.words]}${w.ending === null ? '' : ` (${w.ending})`}${w.leftOut === null ? '' : `, rule ${w.leftOut}`}`,
+    `${WORDS[w.words]}${w.ending === null ? '' : ` (${w.ending})`}${w.leftOut === null ? '' : `, rule ${w.leftOut}`}${w.changed === undefined ? '' : `, less its ${w.changed}`}`,
     lastCallLine(w),
   ].join('; ');
 export const WRITTEN_NOTE =
