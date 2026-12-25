@@ -30,6 +30,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Tests for the two gaps the review found (the holding ends with the view; a visit from before a reload is another). 27 single breaks, each caught.
 - Left: the focus goes back to links only, not to the "New conversation" button in a message. Not checked: a real screen reader, and browsers other than Chrome.
 
+### 2026-12-25 · A price read at another address than the listing's own leaves a line in the log (P2-S12)
+
+- When a shop sends a listing's address on to another one and the sweep stores what it read there, one line of the server's log now says so, to judge by hand later whether the price was the followed product's. Nothing else changes: no read, price, alert, schedule, request, table or screen.
+- **To read them:** `docker compose logs --no-log-prefix core | grep redirected_read`. Each is one line of JSON: the listing, the stored read (`observationId`), whether the shop's endpoint or its page answered (`by`), where it ended (`ended`: `product_page`, `home`, `listing_page`, `other_query`, `other_site`, `other_page`), both addresses, both titles, both sides' ids. Docker drops a container's log with the container, so read it before the image is replaced.
+- No line for a trailing slash, letter case, http or https, `www.`, a tracking parameter, a market prefix or a collection path of the same product: the comparison is the gone rule's own.
+- Addresses are logged without their query, which can hold a session or a person's parameter; where only the query differs, `ended` says `other_query` and the two read the same.
+- Once per listing and address while the server runs, five at most for one listing. A restart logs each again; another product put later at an address already logged has no new line.
+- 540 scripted histories of 27 kinds through the real readers, on the code before and after: every table, request, outcome and other log line is the same byte for byte, and the lines are exactly those expected. 29 single breaks, each caught.
+- Not checked: a real shop.
+
 ### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
 
 - Reviewed independently on the head that merged: the signal asked is the adapter's own timer and nothing else can abort it, so the fix renames no other failure; the new test fails on the old adapter for the stated reason and puts the replaced timer function back on every path. The four checks exit 0 on the merged code (12,373 tests).
