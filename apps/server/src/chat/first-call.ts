@@ -59,12 +59,13 @@ function lighter(sent: readonly Message[], messages: readonly StoredMessage[], c
 }
 
 /**
- * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less the facts
- * given last, then less what the list of `untold` says of the searches of a named listing, then less what has a room of its own, then
+ * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less what the
+ * list of `untold` says of the searches of a named listing, then less what has a room of its own, then
  * less what the oldest answers carry, then less what `untold` says of the ids that leaves, then less the
  * oldest messages, beginning at one the person wrote: no word of the conversation goes for a carried
  * call. The message the run answers is always there, so when that alone does not fit, the run itself
- * finds it.
+ * finds it. Before all of these go the facts that were given last (`withoutFacts`): nothing else gives
+ * way for them.
  */
 export async function affordableTranscript(
   call: ChatCall,
