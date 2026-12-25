@@ -174,6 +174,15 @@ describe('the outage checks', () => {
     expect(failing(armChecks(control, { ...refused, ...change }))).toEqual([expected]);
   });
 
+  it('fail on an alert of the control with no accepted time, and say whose it is', () => {
+    const blind = { ...control, deliveries: swap(control.deliveries, 0, { acceptedAt: null }) };
+    const checks = armChecks(blind, refused);
+    expect(failing(checks)).toEqual(['watches_are_no_later_than_with_the_model_up: fail']);
+    expect(checks.flatMap((c) => c.violations)).toEqual([
+      "deliveries no. 1: the control's has no accepted time to compare",
+    ]);
+  });
+
   it('do not pass with an arm of the outage missing', () => {
     for (const missing of ['refused', 'refused_after_searches', 'hang']) {
       const records = [control, ...outageArms().filter((a) => a.plan.arm !== missing)];
@@ -194,8 +203,14 @@ describe('the outage checks', () => {
     expect(outageText(records, report)).toMatch(
       /^Beside gate 2, the model outage drill in real time, one arm of three \(refused\): pass/,
     );
+    // Nor does any line of it say that every arm ran.
+    expect(outageText(records, report)).not.toContain('every_outage_arm_ran');
+    expect(outageText(records, report)).toContain(
+      "one_outage_arm_ran_in_real_time: pass (n = 1 of the gate's 3 outage arms: refused)",
+    );
     const whole = [control, ...outageArms()];
     expect(outageText(whole, judgeOutage(whole))).toMatch(/^Gate 2, the model outage drill: pass/);
+    expect(outageText(whole, judgeOutage(whole))).toContain('every_outage_arm_ran: pass (n = 3 ');
     // A real clock in the control alone makes no real-time drill, and nothing ran is no pass.
     expect(outageVerdict(judgeOutage([real(control), refused]))).toBe('not_measured');
     expect(outageVerdict(judgeOutage([real(control)]))).toBe('not_measured');
