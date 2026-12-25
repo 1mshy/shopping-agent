@@ -14,7 +14,7 @@ import {
 } from '@agentic-dasher/shared';
 import { and, eq } from 'drizzle-orm';
 import { notNewOf } from '../sweep/condition.ts';
-import { type ListingRow, latestObservation, sweepObservation } from '../sweep/rows.ts';
+import { historyOf, type ListingRow, sweepObservation } from '../sweep/rows.ts';
 import type { AlertFacts, LaterRead, MessageLabel, NotifyMessage } from './adapters/types.ts';
 
 /**
@@ -309,7 +309,7 @@ export function testMessage(channelName: string, at: string): NotifyMessage {
  * What was last read of the listing, where that is later than the alert's read (by the time of each,
  * not the order of the rows) and says something else: another price or currency, no price, not in
  * stock, or the page gone since. The listing's and not the watch's: another watch's alert, or none,
- * can have told of it.
+ * can have told of it. Another product's read, made under a word that has ended, is not the listing's.
  */
 function laterThan(
   db: Database,
@@ -320,7 +320,7 @@ function laterThan(
   if (of.goneAt !== null && of.goneAt > own.observedAt) {
     return { price: null, availability: 'unknown', observedAt: of.goneAt, gone: true };
   }
-  const last = latestObservation(db, of.id);
+  const [last] = historyOf(db, of.id, { sinceIso: own.observedAt, upTo: null, limit: 1 });
   if (last === undefined || last.observedAt <= own.observedAt) return undefined;
   const price = money(last.effective, last.currency);
   const was = money(own.effective, own.currency);
