@@ -11,6 +11,8 @@
 //   POST   /watches/:id/listings/:listingId/{exclude,track,wrong-match}
 //   POST   /watches/:id/listings/:listingId/variant   follow another variant the last read saw
 //   POST   /watches/:id/listings/:listingId/unblock   read a gone page again; this watch may add it
+//   POST   /watches/:id/listings/:listingId/product   take the other product number the shop answers
+//                                 with for the listing's, or take that back
 //   GET    /listings/:id          one listing with its deal verdict (judgeDeal at now)
 //   GET    /listings/:id/history  observations oldest first, for the chart
 //   POST   /refresh               idempotent: the injected refresh (the scheduler's trigger);
@@ -30,6 +32,7 @@ import {
   type NotificationItem,
   type NotificationsPage,
   NotificationsQuery,
+  ProductNumberBody,
   type Rung,
   SwitchVariantBody,
   UpdateWatchBody,
@@ -444,6 +447,19 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         if (!listingId.success) throw new WatchError('not_found', 'no such listing');
         return c.json({
           ...watches.unblockListing(profileOf(c), id, listingId.data),
+        });
+      } catch (error) {
+        return refusal(c, error);
+      }
+    })
+    .post('/watches/:id/listings/:listingId/product', async (c) => {
+      try {
+        const id = idOf(c, 'watch');
+        const listingId = IdParam.safeParse(c.req.param('listingId'));
+        if (!listingId.success) throw new WatchError('not_found', 'no such listing');
+        const input = await body(c, ProductNumberBody);
+        return c.json({
+          ...watches.setProductNumber(profileOf(c), id, listingId.data, input),
         });
       } catch (error) {
         return refusal(c, error);

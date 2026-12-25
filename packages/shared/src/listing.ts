@@ -101,6 +101,35 @@ export const ListingReadIdentifiers = z.strictObject({
 });
 export type ListingReadIdentifiers = z.infer<typeof ListingReadIdentifiers>;
 
+/** The platform's own id of a product, as `listing.platform_product_id` holds one (migration 0018). */
+export const PlatformProductId = z.string().min(1).max(64);
+
+/**
+ * `listing.other_product_json` (migration 0019, S§5.8 "Another product at the listing's address"):
+ * the shop's answer under another product id than the listing's, and what a person said of it. Each
+ * part is there only while it holds. `refused`: the id the last read was refused for, and that read's
+ * time. `taken`: the person said it is still their product; when, and what the listing was before.
+ * `apart`: they took that back; from when to when its reads were the other product's.
+ */
+export const ListingOtherProduct = z.strictObject({
+  refused: z.strictObject({ id: PlatformProductId, at: Timestamp }).optional(),
+  taken: z
+    .strictObject({
+      at: Timestamp,
+      before: z.strictObject({
+        id: PlatformProductId,
+        title: z.string(),
+        sku: z.string().nullable(),
+        externalId: z.string().nullable(),
+        identifiers: ListingReadIdentifiers.nullable(),
+        variantsSeen: VariantsSeen.nullable(),
+      }),
+    })
+    .optional(),
+  apart: z.strictObject({ from: Timestamp, to: Timestamp }).optional(),
+});
+export type ListingOtherProduct = z.infer<typeof ListingOtherProduct>;
+
 /**
  * One purchasable thing at one place (S§4.1, S§8). Catalogue data: not user-owned. There is no
  * status field: a listing's state is derived from `goneAt`, `trackable` and `consecutiveErrors`.
@@ -132,7 +161,9 @@ export const Listing = z.strictObject({
   /** The identifiers its reads stated (migration 0009); null or absent when none was. */
   identifiers: ListingReadIdentifiers.nullable().optional(),
   /** The platform's own id of its product (migration 0018, S§5.8); null or absent when not known. */
-  platformProductId: z.string().min(1).max(64).nullable().optional(),
+  platformProductId: PlatformProductId.nullable().optional(),
+  /** Another product id the shop answered with (migration 0019, S§5.8); null or absent for none. */
+  otherProduct: ListingOtherProduct.nullable().optional(),
 });
 export type Listing = z.infer<typeof Listing>;
 

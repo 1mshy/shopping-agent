@@ -1,0 +1,89 @@
+// What a listing keeps of another product at its address (S§5.8; `listing.other_product_json`,
+// migration 0019): the product id its last read was refused for, and a person's word that this is
+// still their product. own.ts decides whose an answer is and knows nothing of this file: a person's
+// word changes what the listing holds, never the rule.
+//
+// Taking the word back is more than putting the first id back. The reads made meanwhile put the other
+// product's variants on the listing and its title among those the listing has had, and own.ts
+// accepts on either. So the listing gets back what it was, and the titles that only those reads gave
+// are left out (rows.ts `titlesOf`): the answer that was refused is then refused again.
+import { ListingOtherProduct, ListingReadIdentifiers, VariantsSeen } from '@agentic-dasher/shared';
+import type { CheckRow, ListingRow } from './rows.ts';
+
+type Holds = Pick<ListingRow, 'otherProduct'>;
+type Numbered = Holds & Pick<ListingRow, 'platformProductId'>;
+type Taken = NonNullable<ListingOtherProduct['taken']>;
+
+/** The stored record, or null when there is none (or it does not parse). */
+export function otherProductOf(listing: Holds): ListingOtherProduct | null {
+  const parsed = ListingOtherProduct.safeParse(listing.otherProduct);
+  return parsed.success ? parsed.data : null;
+}
+
+const orNull = (record: ListingOtherProduct): ListingOtherProduct | null =>
+  Object.keys(record).length === 0 ? null : record;
+
+/** The record after a read: `refused` is that read's, or gone with it. */
+export function afterRead(
+  listing: Holds,
+  refused: ListingOtherProduct['refused'] | null,
+): ListingOtherProduct | null {
+  const { refused: _, ...rest } = otherProductOf(listing) ?? {};
+  return orNull({ ...rest, ...(refused == null ? {} : { refused }) });
+}
+
+/**
+ * The id the listing's last read was refused for, or null. Only by that read's own time and cause: a
+ * build from before the column leaves an older one standing.
+ */
+export function refusedNumber(
+  listing: Numbered,
+  check: Pick<CheckRow, 'lastReadAt' | 'lastError'> | null | undefined,
+): string | null {
+  const refused = otherProductOf(listing)?.refused;
+  if (refused === undefined || refused.id === listing.platformProductId) return null;
+  const cause = check?.lastError;
+  if (cause !== 'other_id_here' && cause !== 'other_id_elsewhere') return null;
+  return refused.at === check?.lastReadAt ? refused.id : null;
+}
+
+/** A person's word in force, or null: also once the listing has its earlier id again by itself. */
+export function takenNumber(listing: Numbered): Taken | null {
+  const taken = otherProductOf(listing)?.taken;
+  return taken === undefined || taken.before.id === listing.platformProductId ? null : taken;
+}
+
+type Patch = Partial<ListingRow>;
+
+/** The listing with the refused id for its own. `at`: no read made before the word is as late. */
+export function takeNumber(listing: ListingRow, id: string, at: string): Patch {
+  const { refused: _, ...rest } = otherProductOf(listing) ?? {};
+  const before = {
+    id: listing.platformProductId as string,
+    title: listing.title,
+    sku: listing.sku,
+    externalId: listing.externalId,
+    identifiers: ListingReadIdentifiers.safeParse(listing.identifiers).data ?? null,
+    variantsSeen: VariantsSeen.safeParse(listing.variantsSeen).data ?? null,
+  };
+  return { platformProductId: id, otherProduct: { ...rest, taken: { at, before } } };
+}
+
+/** The listing as it was before the word `taken`; `lastReadAt` is its last read's time. */
+export function takeNumberBack(
+  listing: ListingRow,
+  taken: Taken,
+  lastReadAt: string | null,
+): Patch {
+  const { id, ...before } = taken.before;
+  const earlier = otherProductOf(listing)?.apart;
+  const apart =
+    lastReadAt !== null && lastReadAt >= taken.at
+      ? { from: earlier?.from ?? taken.at, to: lastReadAt }
+      : earlier;
+  return {
+    platformProductId: id,
+    ...before,
+    otherProduct: apart === undefined ? null : { apart },
+  };
+}

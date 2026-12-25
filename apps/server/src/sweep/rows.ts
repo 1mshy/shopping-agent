@@ -18,6 +18,7 @@ import {
   type SQLWrapper,
   sql,
 } from 'drizzle-orm';
+import { otherProductOf } from './other-product.ts';
 
 export type ListingRow = typeof schema.listing.$inferSelect;
 export type StoreRow = typeof schema.store.$inferSelect;
@@ -371,19 +372,25 @@ export function newestStatedTitle(
 
 /**
  * Every title the sweep's stored reads of the listing gave (migration 0016), for own.ts. Not a
- * search's: it does not judge whose product it read, so it can store another one's title.
+ * search's: it does not judge whose product it read, so it can store another one's title. Nor those of
+ * the time a person took another product for the listing's, once they took that back (migration 0019).
  */
-export function titlesOf(db: Database, listingId: number): string[] {
+export function titlesOf(db: Database, listing: Pick<ListingRow, 'id' | 'otherProduct'>): string[] {
   const o = schema.priceObservation;
   const t = schema.listingTitle;
+  const apart = otherProductOf(listing)?.apart;
+  const its =
+    apart === undefined
+      ? undefined
+      : sql`${o.observedAt} not between ${apart.from} and ${apart.to}`;
   const bySweep = db.orm
     .select({ id: o.id })
     .from(o)
-    .where(and(eq(o.statedTitleId, t.id), sweepObservation()));
+    .where(and(eq(o.statedTitleId, t.id), sweepObservation(), its));
   return db.orm
     .select({ title: t.title })
     .from(t)
-    .where(and(eq(t.listingId, listingId), exists(bySweep)))
+    .where(and(eq(t.listingId, listing.id), exists(bySweep)))
     .all()
     .map((r) => r.title);
 }

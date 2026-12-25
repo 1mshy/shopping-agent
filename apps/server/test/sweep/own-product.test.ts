@@ -500,7 +500,7 @@ describe('the address was given to another product', () => {
       .insert(schema.priceObservation)
       .values(bySearch as typeof schema.priceObservation.$inferInsert)
       .run();
-    expect(titlesOf(tmp.db, id)).toEqual(['Widget']);
+    expect(titlesOf(tmp.db, { id, otherProduct: null })).toEqual(['Widget']);
     expect((await read(id, { js: js(GADGET) })).kind).toBe('failed');
   });
 

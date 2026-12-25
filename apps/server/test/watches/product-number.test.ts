@@ -1,0 +1,503 @@
+// "This is still my product" (S§5.8 "Another product at the listing's address", unit P2-S18): the
+// person takes the product number a shop answers with for the listing's, and takes that back. Through
+// the routes, the real sweep and the real Shopify reader over a scripted shop. No network.
+import { schema } from '@agentic-dasher/db';
+import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
+import type { ProductNumberResponse, WatchDetail, WatchListingView } from '@agentic-dasher/shared';
+import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { checkListing } from '../../src/sweep/index.ts';
+import type { SweepLogRecord } from '../../src/sweep/log.ts';
+import { titlesOf } from '../../src/sweep/rows.ts';
+import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
+import {
+  CA,
+  Clock,
+  checkRow,
+  depsOf,
+  eventsOf,
+  follow,
+  insertListing,
+  insertStore,
+  insertWatch,
+  listingRow,
+  MIN,
+  observationsOf,
+  Script,
+  TempDb,
+} from '../sweep/harness.ts';
+
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const HOST = 'https://shop.example.ca';
+const URL_OWN = `${HOST}/products/widget`;
+
+interface Answer {
+  readonly status?: number;
+  readonly body?: string;
+  readonly at?: string;
+}
+const js = (
+  id: number,
+  title: string,
+  price: number,
+  handle = 'widget',
+  sizes = ['Default Title'],
+) => ({
+  body: JSON.stringify({
+    ...{ id, title, handle, options: [sizes.length === 1 ? 'Title' : 'Size'] },
+    variants: sizes.map((size, i) => ({
+      ...{ id: id + 1 + i, title: size, option1: size, price, sku: `S-${id + i}`, available: true },
+    })),
+  }),
+  ...(handle === 'widget' ? {} : { at: `${HOST}/products/${handle}.js` }),
+});
+const OWN = js(900, 'Widget', 10_000);
+const OTHER = js(700, 'Gadget', 6_000);
+const THIRD = js(500, 'Gizmo', 2_000);
+const ELSEWHERE = js(700, 'Gadget', 6_000, 'gadget');
+const NOT_FOUND: Answer = { status: 404, body: '' };
+const HTML: Answer = { body: '<!doctype html><html><body>Hello</body></html>' };
+
+let tmp: TempDb;
+let clock: Clock;
+let logs: SweepLogRecord[];
+let answers: { js: Answer; page: Answer };
+let requests: number;
+let due: number;
+/** Runs while the shop is answering: what a person does during a read. */
+let during: (() => void) | null;
+let service: ReturnType<typeof createWatchService>;
+let app: ReturnType<typeof createWatchRoutes>;
+
+const shop: Fetcher = {
+  get: async (request): Promise<FetcherResult> => {
+    requests += 1;
+    const act = during;
+    during = null;
+    act?.();
+    const api = request.rung === 'api';
+    const known = !api || new URL(request.url).pathname.endsWith('.js');
+    const answer = !known ? NOT_FOUND : api ? answers.js : answers.page;
+    const status = answer.status ?? 200;
+    const contentType = api ? 'application/json' : 'text/html; charset=utf-8';
+    const text = answer.body ?? '';
+    return {
+      outcome: { kind: status === 404 ? 'not_found' : 'ok', rung: request.rung },
+      response: {
+        ...{ status, finalUrl: answer.at ?? request.url, headers: { 'content-type': contentType } },
+        setCookies: ['cart_currency=CAD; path=/'],
+        ...{ contentType, body: new TextEncoder().encode(text), text },
+      },
+      robots: null,
+      closedUntil: null,
+    };
+  },
+};
+
+function start() {
+  tmp = new TempDb();
+  clock = new Clock();
+  logs = [];
+  answers = { js: OWN, page: NOT_FOUND };
+  requests = 0;
+  due = 0;
+  during = null;
+  service = createWatchService({
+    db: tmp.db,
+    now: clock.now,
+    market: () => CA,
+    onListingsDue: () => {
+      due += 1;
+    },
+    log: (r) => logs.push(r),
+  });
+  app = createWatchRoutes({
+    db: tmp.db,
+    watches: service,
+    refresh: () => ({ runId: 1, joined: false }),
+  });
+}
+beforeEach(start);
+afterEach(() => tmp.dispose());
+/** Once more on a new database. */
+function again() {
+  tmp.dispose();
+  start();
+}
+
+/** One listing with one watch, whose rule is the default drop. */
+function listed() {
+  const storeId = insertStore(tmp.db, { host: 'shop.example.ca' });
+  const id = insertListing(tmp.db, clock, { storeId, url: URL_OWN });
+  tmp.db.orm.update(schema.listing).set({ title: URL_OWN }).where(eq(schema.listing.id, id)).run();
+  const watchId = insertWatch(tmp.db, clock);
+  follow(tmp.db, watchId, id);
+  return { id, watchId };
+}
+
+async function read(id: number, next: Partial<typeof answers> = {}, after = 12 * HOUR) {
+  answers = { ...answers, ...next };
+  clock.advance(after);
+  const {
+    readListing: _,
+    endpointReaders: __,
+    ...real
+  } = depsOf(tmp, clock, new Script().read, logs);
+  return (await checkListing({ ...real, fetcher: shop }, id, { force: true })).outcome;
+}
+
+/** The prices read before: enough for the alert rule to know what is usual. */
+const FIRST = [10_000, 10_000, 10_000, 10_000];
+
+/** A listing of the first product, whose last read `answer` was refused. */
+async function refused(answer: Answer = OTHER, first: Answer = OWN) {
+  const at = listed();
+  for (const _ of FIRST) await read(at.id, { js: first });
+  expect((await read(at.id, { js: answer })).kind).toBe('failed');
+  return at;
+}
+
+async function viewOf(watchId: number, listingId: number): Promise<WatchListingView> {
+  const detail = (await (await app.request(`/watches/${watchId}`)).json()) as WatchDetail;
+  return detail.listings.find((l) => l.listingId === listingId) as WatchListingView;
+}
+const productOf = async (at: { watchId: number; id: number }) =>
+  (await viewOf(at.watchId, at.id)).product;
+
+async function press(at: { watchId: number; id: number }, from: unknown, to: unknown) {
+  const res = await app.request(`/watches/${at.watchId}/listings/${at.id}/product`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ from, to }),
+  });
+  return { status: res.status, json: (await res.json()) as ProductNumberResponse };
+}
+async function pressed(at: { watchId: number; id: number }, from: string, to: string) {
+  const { status, json } = await press(at, from, to);
+  expect({ status, changed: json.changed }).toEqual({ status: 200, changed: true });
+  expect(json.listing.product?.now).toBe(to);
+  return json.listing;
+}
+const dueNow = (id: number) => (checkRow(tmp.db, id)?.nextCheckAt ?? '9') <= clock.iso();
+const prices = (id: number) => observationsOf(tmp.db, id).map((o) => o.sticker);
+/** The rows an act may change, whole. */
+const rowsOf = (id: number) => [listingRow(tmp.db, id), checkRow(tmp.db, id)];
+const dropped = () => eventsOf(tmp.db).filter((e) => e.kind === 'price_drop').length;
+
+describe('the number a page can offer', () => {
+  it("is the one the last read was refused for, at the listing's address or at another", async () => {
+    for (const [answer, cause] of [
+      [OTHER, 'other_id_here'],
+      [ELSEWHERE, 'other_id_elsewhere'],
+    ] as const) {
+      const at = listed();
+      expect(await productOf(at)).toBeNull();
+      await read(at.id);
+      expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null });
+      const page = {
+        body: '<!doctype html><title>Gadget</title>',
+        at: `${HOST}/products/gadget`,
+      };
+      await read(at.id, { js: answer, page: answer === OTHER ? NOT_FOUND : page });
+      expect(checkRow(tmp.db, at.id)?.lastError).toBe(cause);
+      expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null });
+      expect(listingRow(tmp.db, at.id)?.otherProduct).toEqual({
+        refused: { id: '700', at: clock.iso() },
+      });
+      again();
+    }
+  });
+
+  it('is gone with any other read: a good one, or one that failed for another reason', async () => {
+    const collection = { ...HTML, at: `${HOST}/collections/all` };
+    for (const [what, next] of Object.entries({
+      'a good read': { js: OWN, page: NOT_FOUND },
+      'a page that does not exist': { js: NOT_FOUND, page: NOT_FOUND },
+      'no price': { js: NOT_FOUND, page: HTML },
+      'a page of no product': { js: NOT_FOUND, page: collection },
+      'a page of no product after another product': { js: ELSEWHERE, page: collection },
+    })) {
+      const at = await refused();
+      await read(at.id, next);
+      expect((await productOf(at))?.refused, what).toBeNull();
+      expect(listingRow(tmp.db, at.id)?.otherProduct, what).toBeNull();
+      expect((await press(at, '900', '700')).json.changed, what).toBe(false);
+      again();
+    }
+  });
+
+  it('is not one that a build from before the column left standing', async () => {
+    const at = await refused();
+    // That build read the page again and wrote what it knows to write.
+    const lastReadAt = new Date(clock.ms + HOUR).toISOString();
+    tmp.db.orm.update(schema.listingCheck).set({ lastReadAt }).run();
+    expect((await productOf(at))?.refused).toBeNull();
+    expect((await press(at, '900', '700')).json.changed).toBe(false);
+  });
+});
+
+describe('taking the number', () => {
+  it('is for every watch that follows the listing, asks the shop nothing, and reads it from then on', async () => {
+    const at = await refused();
+    const second = insertWatch(tmp.db, clock);
+    follow(tmp.db, second, at.id);
+    const asked = requests;
+    clock.advance(HOUR);
+    const view = await pressed(at, '900', '700');
+    expect(view.product).toEqual({
+      now: '700',
+      refused: null,
+      taken: { at: clock.iso(), before: '900' },
+    });
+    expect(view).toMatchObject({ lastError: null, consecutiveErrors: 0, title: 'Widget' });
+    expect(requests).toBe(asked);
+    expect(due).toBe(1);
+    expect(dueNow(at.id)).toBe(true);
+    expect((await viewOf(second, at.id)).product).toEqual(view.product);
+    expect(prices(at.id)).toEqual(FIRST);
+
+    for (let i = 0; i < 2; i++) expect((await read(at.id)).kind).toBe('read');
+    expect(prices(at.id)).toEqual([...FIRST, 6_000, 6_000]);
+    // One alert of the lower price for each of the two watches.
+    expect(dropped()).toBe(2);
+    expect(logs.filter((l) => l.event === 'product_number_set')).toEqual([
+      {
+        ...{ level: 'info', event: 'product_number_set', at: expect.any(String) },
+        ...{ listingId: at.id, watchId: at.watchId, act: 'taken', from: '900', to: '700' },
+      },
+    ]);
+    // It stands on the listing's own record, and on the page, through later reads.
+    expect((await productOf(at))?.taken?.before).toBe('900');
+  });
+
+  it('refuses a third product as before, and offers it', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    expect((await read(at.id, { js: THIRD })).kind).toBe('failed');
+    expect(prices(at.id)).toEqual([...FIRST, 6_000]);
+    expect(await productOf(at)).toMatchObject({
+      ...{ now: '700', refused: '500', taken: { before: '900' } },
+    });
+  });
+
+  it('brings a listing back that was confirmed gone, and drops the blocks that caused', async () => {
+    const at = await refused();
+    tmp.db.orm.update(schema.listing).set({ goneAt: clock.iso() }).run();
+    tmp.db.orm
+      .insert(schema.watchBlockedUrl)
+      .values({
+        ...{ profileId: 1, watchId: at.watchId, listingId: at.id, urlCanonical: URL_OWN },
+        ...{ reason: 'not_found' as const, blockedAt: clock.iso() },
+      })
+      .run();
+    const view = await pressed(at, '900', '700');
+    expect(view).toMatchObject({ gone: null, blocked: false });
+    expect(dueNow(at.id)).toBe(true);
+  });
+
+  it('changes nothing where the page is old, and says so', async () => {
+    const at = await refused();
+    const before = rowsOf(at.id);
+    const asked = due;
+    for (const [from, to] of [
+      ['900', '500'],
+      ['800', '700'],
+      ['700', '900'],
+      ['900', '900'],
+    ] as const) {
+      const { status, json } = await press(at, from, to);
+      expect({ status, changed: json.changed }).toEqual({ status: 200, changed: false });
+      expect(json.listing.product).toEqual({ now: '900', refused: '700', taken: null });
+    }
+    // Another product answers since the page was drawn.
+    await read(at.id, { js: THIRD });
+    const now = rowsOf(at.id);
+    expect((await press(at, '900', '700')).json).toMatchObject({
+      ...{ changed: false, listing: { product: { refused: '500' } } },
+    });
+    expect(rowsOf(at.id)).toEqual(now);
+    // Pressed twice: the second finds the number as it asked for.
+    await pressed(at, '900', '500');
+    const taken = rowsOf(at.id);
+    expect((await press(at, '900', '500')).json.changed).toBe(false);
+    expect(rowsOf(at.id)).toEqual(taken);
+    expect(due).toBe(asked + 1);
+    expect(before).not.toEqual(taken);
+  });
+
+  it('is not for a paused watch, one that does not follow the listing, or an archived one', async () => {
+    const at = await refused();
+    const before = rowsOf(at.id);
+    const setWatch = (over: object) => tmp.db.orm.update(schema.watch).set(over).run();
+    setWatch({ pausedAt: clock.iso() });
+    expect((await press(at, '900', '700')).json.changed).toBe(false);
+    setWatch({ pausedAt: null });
+    for (const role of ['candidate', 'excluded'] as const) {
+      tmp.db.orm.update(schema.watchListing).set({ role }).run();
+      expect((await press(at, '900', '700')).json.changed, role).toBe(false);
+    }
+    tmp.db.orm.update(schema.watchListing).set({ role: 'tracked' }).run();
+    setWatch({ archivedAt: clock.iso() });
+    const { status, json } = await press(at, '900', '700');
+    expect(status).toBe(409);
+    expect(json).toMatchObject({ error: { code: 'archived' } });
+    expect(rowsOf(at.id)).toEqual(before);
+    expect(due).toBe(0);
+  });
+
+  it('refuses a listing the watch has not, and a body that is not two numbers', async () => {
+    const at = await refused();
+    const before = rowsOf(at.id);
+    expect((await press({ ...at, id: 999 }, '900', '700')).status).toBe(404);
+    expect((await press({ ...at, watchId: 999 }, '900', '700')).status).toBe(404);
+    for (const [from, to] of [
+      [undefined, '700'],
+      ['900', undefined],
+      ['900', ''],
+      ['900', '7'.repeat(65)],
+      [900, 700],
+    ])
+      expect((await press(at, from, to)).status).toBe(400);
+    expect(rowsOf(at.id)).toEqual(before);
+  });
+});
+
+describe('taking it back', () => {
+  it('makes the listing what it was: the same answer is refused again, its first product accepted', async () => {
+    const at = await refused();
+    const was = listingRow(tmp.db, at.id);
+    await pressed(at, '900', '700');
+    // Good reads in between put the other product's title among those the listing has had, which
+    // alone would accept the same answer afterwards.
+    for (let i = 0; i < 3; i++) expect((await read(at.id)).kind).toBe('read');
+    const between = listingRow(tmp.db, at.id) as NonNullable<ReturnType<typeof listingRow>>;
+    expect(titlesOf(tmp.db, between).sort()).toEqual(['Gadget', 'Widget']);
+
+    const view = await pressed(at, '700', '900');
+    expect(view.product).toEqual({ now: '900', refused: null, taken: null });
+    const { title, sku, externalId, identifiers, variantsSeen } = was ?? {};
+    expect(listingRow(tmp.db, at.id)).toMatchObject({
+      ...{ title, sku, externalId, identifiers, variantsSeen, platformProductId: '900' },
+    });
+    // The prices read meanwhile stay in the history.
+    expect(prices(at.id)).toEqual([...FIRST, 6_000, 6_000, 6_000]);
+
+    for (let i = 0; i < 2; i++) expect((await read(at.id)).kind).toBe('failed');
+    expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null });
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
+    expect(prices(at.id).at(-1)).toBe(10_000);
+    expect(logs.filter((l) => l.event === 'product_number_set').map((l) => l.act)).toEqual([
+      'taken',
+      'taken_back',
+    ]);
+  });
+
+  it('works before any read too, and after the shop changed the other product’s title', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await pressed(at, '700', '900');
+    expect(listingRow(tmp.db, at.id)?.otherProduct).toBeNull();
+    expect((await read(at.id)).kind).toBe('failed');
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await read(at.id, { js: js(700, 'Gadget Pro', 6_500) });
+    await pressed(at, '700', '900');
+    for (const answer of [OTHER, js(700, 'Gadget Pro', 6_500), js(710, 'Gadget Pro', 6_500)])
+      expect((await read(at.id, { js: answer })).kind).toBe('failed');
+  });
+
+  it('gives the variants seen back, since one of the other product’s would accept it', async () => {
+    const at = await refused(
+      js(700, 'Gadget', 6_000, 'widget', ['S', 'M']),
+      js(900, 'Widget', 10_000, 'widget', ['S', 'M']),
+    );
+    const was = listingRow(tmp.db, at.id)?.variantsSeen;
+    expect(JSON.stringify(was)).toContain('901');
+    await pressed(at, '900', '700');
+    // The variant this watch follows is the first product's: none of the other's is taken for it, so
+    // no price is read, and the switch does not offer those. The page's words say what helps then
+    // (apps/web listing-view.ts `takenText`): a link that names one of them.
+    expect((await read(at.id)).kind).toBe('failed');
+    expect(prices(at.id)).toEqual(FIRST);
+    const { variant, lastError } = await viewOf(at.watchId, at.id);
+    expect(variant?.choices.map((c) => c.key)).toEqual(['id:902']);
+    expect(lastError).toBe('no_price');
+    // As a read that saw them would store them: they go with the word.
+    const selector = { variantId: '701' };
+    const seen = [{ key: 'id:701', label: 'S', selector }];
+    const variantsSeen = { observedAt: clock.iso(), chosen: null, seen };
+    tmp.db.orm.update(schema.listing).set({ variantsSeen }).run();
+    await pressed(at, '700', '900');
+    expect(listingRow(tmp.db, at.id)?.variantsSeen).toEqual(was);
+    expect((await read(at.id)).kind).toBe('failed');
+    expect((await productOf(at))?.refused).toBe('700');
+  });
+
+  it('holds when it is done twice: the first round’s titles stay out', async () => {
+    const at = await refused();
+    for (let i = 0; i < 2; i++) {
+      await pressed(at, '900', '700');
+      expect((await read(at.id, { js: i === 0 ? OTHER : js(700, 'Second', 5_000) })).kind).toBe(
+        'read',
+      );
+      await pressed(at, '700', '900');
+      expect((await read(at.id)).kind).toBe('failed');
+    }
+    expect((await read(at.id, { js: OTHER })).kind).toBe('failed');
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
+  });
+
+  it('is offered no more once the first product answers again by itself', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    // Its first title is still one the listing has had, so it is the listing's.
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
+    expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null });
+    expect((await press(at, '700', '900')).json.changed).toBe(false);
+  });
+});
+
+describe('a read under way at the press', () => {
+  const act = (at: { watchId: number; id: number }, from: string, to: string) => () => {
+    expect(service.setProductNumber(1, at.watchId, at.id, { from, to }).changed).toBe(true);
+  };
+
+  it('is dropped when the number is taken: it was judged by the number before', async () => {
+    const at = await refused();
+    const events = eventsOf(tmp.db).length;
+    during = act(at, '900', '700');
+    const outcome = await read(at.id);
+    expect(outcome.kind).toBe('aborted');
+    // The person's word stands as it was given, and the listing is due at once.
+    expect(await productOf(at)).toEqual({
+      now: '700',
+      refused: null,
+      taken: { at: clock.iso(), before: '900' },
+    });
+    expect(dueNow(at.id)).toBe(true);
+    expect(checkRow(tmp.db, at.id)?.lastError).toBeNull();
+    expect(listingRow(tmp.db, at.id)?.consecutiveErrors).toBe(0);
+    expect(eventsOf(tmp.db)).toHaveLength(events);
+    expect((await read(at.id)).kind).toBe('read');
+    expect(prices(at.id)).toEqual([...FIRST, 6_000]);
+  });
+
+  it('is dropped when the number is taken back: its price is not the listing’s', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    const events = eventsOf(tmp.db).length;
+    during = act(at, '700', '900');
+    const outcome = await read(at.id, { js: js(700, 'Gadget', 3_000) }, DAY);
+    expect(outcome.kind).toBe('aborted');
+    expect(prices(at.id)).toEqual([...FIRST, 6_000]);
+    expect(eventsOf(tmp.db)).toHaveLength(events);
+    expect(listingRow(tmp.db, at.id)).toMatchObject({ title: 'Widget', platformProductId: '900' });
+    expect(dueNow(at.id)).toBe(true);
+    expect((await read(at.id)).kind).toBe('failed');
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
+  });
+});

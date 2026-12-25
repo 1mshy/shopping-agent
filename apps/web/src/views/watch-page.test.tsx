@@ -107,6 +107,7 @@ describe('why the last read of a listing failed', () => {
           variant: null,
           goneRun: null,
           blocked: false,
+          product: null,
           ...over,
         }}
         onChanged={() => {}}
@@ -116,7 +117,7 @@ describe('why the last read of a listing failed', () => {
   const OLD = 'the page was read but showed no price for this product.';
   it('is said in the list of facts and, where something else answered, above it (P2-S14)', () => {
     for (const [cause, fact, above] of [
-      ['other_id_here', 'is no longer the one this listing had', 'There is no button here'],
+      ['other_id_here', 'is no longer the one this listing had', 'it is read again by itself'],
       ['other_id_elsewhere', 'a product at another address', 'paste it on the Watches page'],
       ['not_a_product_page', 'the link led to what looks like', 'paste the address of that page'],
     ] as const) {
@@ -136,7 +137,7 @@ describe('why the last read of a listing failed', () => {
       blocked: true,
     });
     const goneLine = html.indexOf('if the page shows this product again');
-    const refused = html.indexOf('There is no button here');
+    const refused = html.indexOf('it is read again by itself');
     expect(goneLine).toBeGreaterThan(-1);
     expect(refused).toBeGreaterThan(goneLine);
     expect(refused).toBeLessThan(html.indexOf('<dl'));
@@ -150,6 +151,49 @@ describe('why the last read of a listing failed', () => {
     expect(card('newer_code')).toContain('of a problem this screen cannot name.');
     expect(card('newer_code')).toContain('(code: newer_code)');
     expect(card('newer_code')).not.toContain('msg warn');
+  });
+});
+
+describe('"This is still my product" on a card (P2-S18)', () => {
+  const drawn = (over: Partial<WatchListingView>) =>
+    renderToStaticMarkup(
+      <ListingCard
+        watch={watch}
+        listing={{
+          ...listing,
+          ...{ trustReasons: [], url: 'https://x.example/', title: 'W', alerts: { can: true } },
+          ...{ variant: null, goneRun: null },
+          ...over,
+        }}
+        onChanged={() => {}}
+        archived={false}
+      />,
+    );
+  it('has its button right after why the read was refused, described by the words beside it', () => {
+    const product = { now: '900', refused: '700', taken: null };
+    const html = drawn({ listingId: 5, lastError: 'other_id_here', product });
+    const refused = html.indexOf('it is read again by itself');
+    const hint = html.indexOf('<p id="product-5-offer">If it is your product');
+    const button = html.indexOf('aria-describedby="product-5-offer"');
+    expect(refused).toBeGreaterThan(-1);
+    expect(hint).toBeGreaterThan(refused);
+    expect(button).toBeGreaterThan(hint);
+    expect(html).toContain('>This is still my product: use its prices</button>');
+    expect(html).not.toContain('after all');
+  });
+  it('shows both where a third number answers after the word was given', () => {
+    const product = {
+      ...{ now: '700', refused: '500' },
+      taken: { at: '2026-11-20T09:00:00.000Z', before: '900' },
+    };
+    const html = drawn({ listingId: 5, lastError: 'other_id_here', product });
+    expect(html).toContain('>This is still my product: use its prices</button>');
+    expect(html).toContain('aria-describedby="product-5-taken"');
+    expect(html).toContain('>This is not my product after all: stop using its prices</button>');
+  });
+  it('shows none of it on a listing with nothing to say', () => {
+    const html = drawn({ product: { now: '900', refused: null, taken: null }, lastError: null });
+    expect(html).not.toMatch(/still (my|your) product|after all/);
   });
 });
 
