@@ -2680,6 +2680,8 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
 - **PR 183 (P2-8d-f15) merged (10:22, `85d71a39`), after the reviewer's second look at `ca09ec92` (merge this head, nothing new), my checks exit 0 (13,481 tests), CI green.** The mended low: 12 of 12 rows at 0 px. 72 further returns, over other conversations, pages of the same height, two entries of one conversation and a deleted one, all at 0 px. C3 and C4 stay MISSED as printed. Known and left: the window's edge deep inside a card not read yet ends up to 617 px lower, as on main; Safari was only imitated.
 - **PR 185, round 2 (`4ae152e8`, CI green): the named changes are in.** The advice to press "Follow" on the address the watch suggests was tried first: suggested in 30 of 30 made-up histories, 1.3 days after the first refused read, and true alerts again in 30 of 30. Second look and my checks started 10:25.
 - P2-8d-f27, the design note only, started 10:22: how to tell the model who made each search, as a fact in what it is sent.
+- My checks on PR 185's `4ae152e8`: install, lint, typecheck, build, test exit 0 (13,483 tests); only the second look is missing. CI on main is green at `85d71a39` (PR 183).
+- **P2-8d-f27's note is ruled on, 10:31** (`lab/out/session-13/ruling-p2-8d-f27.md`): the first of its three ways, no migration, its bars as written, one cap of USD 1.50 that includes making the conversations. Built after P2-8d-f26. Its 60 conversations are being written now by an agent that is not told what changes (`brief-p2-8d-f27-rows.md`).
 
 ### Phase 2 exit gates
 
