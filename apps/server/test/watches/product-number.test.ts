@@ -11,6 +11,8 @@ import type {
 } from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { storedReads } from '../../src/chat/stored.ts';
+import { saveRead } from '../../src/search/store.ts';
 import { checkListing } from '../../src/sweep/index.ts';
 import type { SweepLogRecord } from '../../src/sweep/log.ts';
 import {
@@ -37,6 +39,7 @@ import {
   listingRow,
   MIN,
   observationsOf,
+  readOf,
   Script,
   TempDb,
 } from '../sweep/harness.ts';
@@ -176,6 +179,20 @@ async function read(id: number, next: Partial<typeof answers> = {}, after = 12 *
     ...real
   } = depsOf(tmp, clock, new Script().read, logs);
   return (await checkListing({ ...real, fetcher: shop }, id, { force: true })).outcome;
+}
+
+/** A read that is stored, and the app stops before it is judged. */
+async function stopped(id: number) {
+  clock.advance(12 * HOUR);
+  const { readListing: _, endpointReaders: __, ...real } = depsOf(tmp, clock, new Script().read);
+  const hooks = {
+    afterObservationWritten: () => {
+      throw new Error('stopped');
+    },
+  };
+  await expect(
+    checkListing({ ...real, fetcher: shop, hooks }, id, { force: true }),
+  ).rejects.toThrow('stopped');
 }
 
 /** The prices read before: enough for the alert rule to know what is usual. */
@@ -438,8 +455,10 @@ describe('taking it back', () => {
     const between = listingRow(tmp.db, at.id) as NonNullable<ReturnType<typeof listingRow>>;
     expect(titlesOf(tmp.db, between).sort()).toEqual(['Gadget', 'Widget']);
 
+    expect(dueNow(at.id)).toBe(false);
     const view = await pressed(at, '700', '900');
     expect(view.product).toEqual({ now: '900', refused: null, taken: null });
+    expect(dueNow(at.id)).toBe(true);
     const { title, sku, externalId, identifiers, variantsSeen } = was ?? {};
     expect(listingRow(tmp.db, at.id)).toMatchObject({
       ...{ title, sku, externalId, identifiers, variantsSeen, platformProductId: '900' },
@@ -569,22 +588,48 @@ describe('one way back, to what the listing was before the first word that holds
   it('counts a read that was stored and, the app having stopped, never judged', async () => {
     const at = await refused();
     await pressed(at, '900', '700');
-    clock.advance(12 * HOUR);
-    const { readListing: _, endpointReaders: __, ...real } = depsOf(tmp, clock, new Script().read);
-    const hooks = {
-      afterObservationWritten: () => {
-        throw new Error('stopped');
-      },
-    };
-    await expect(
-      checkListing({ ...real, fetcher: shop, hooks }, at.id, { force: true }),
-    ).rejects.toThrow('stopped');
+    await stopped(at.id);
     expect(prices(at.id)).toEqual([...FIRST, 6_000]);
     clock.advance(HOUR);
     await pressed(at, '700', '900');
     for (let i = 0; i < 3; i++) expect((await read(at.id)).kind).toBe('failed');
     expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null });
     expect(eventsOf(tmp.db)).toEqual([]);
+  });
+
+  it.each([31, 45])('goes on reading after such a stop when the word stood %i days', async (n) => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    for (let i = 0; i < 4; i++) await read(at.id, {}, (n * DAY) / 4);
+    const told = eventsOf(tmp.db);
+    await stopped(at.id);
+    await pressed(at, '700', '900');
+    // The read left unjudged is the other product's: it is never judged as this listing's.
+    logs = [];
+    expect((await read(at.id)).kind).toBe('failed');
+    for (let i = 0; i < 2; i++) expect((await read(at.id, { js: OWN })).kind).toBe('read');
+    expect(logs.map((l) => l.event)).not.toContain('resumed_evaluation');
+    expect(eventsOf(tmp.db)).toEqual(told);
+    // And the first product's own prices alert again: at the third read, as without the stop.
+    for (let i = 0; i < 3; i++) await read(at.id, { js: js(900, 'Widget', 5_000) });
+    expect(eventsOf(tmp.db)).toHaveLength(told.length + 1);
+  });
+
+  it('holds for the time of an ended word also after two more, one on top of the other', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await pressed(at, '700', '900');
+    await read(at.id, { js: OWN });
+    await read(at.id, { js: THIRD });
+    await pressed(at, '900', '500');
+    await read(at.id);
+    await read(at.id, { js: js(300, 'Doohickey', 4_000) });
+    await pressed(at, '500', '300');
+    await read(at.id);
+    await pressed(at, '300', '900');
+    for (const js of [OTHER, THIRD]) expect((await read(at.id, { js })).kind).toBe('failed');
+    expect(titlesOf(tmp.db, at)).toEqual(['Widget']);
   });
 
   it('holds for the time of a word that ended by itself, also after a second one', async () => {
@@ -625,6 +670,16 @@ describe('a word that holds', () => {
     expect(await productOf(at)).toEqual({ now: '710', refused: null, taken: given });
     await pressed(at, '710', '900');
     for (const js of [OTHER, THIRD]) expect((await read(at.id, { js })).kind).toBe('failed');
+  });
+
+  it('goes on when the first product answers from another address: only at this one is it back', async () => {
+    const at = await refused();
+    const given = (await pressed(at, '900', '700')).product?.taken;
+    await read(at.id);
+    // Accepted by the variant number that the listing knows.
+    expect((await read(at.id, { js: js(900, 'Widget', 10_000, 'widget-2') })).kind).toBe('read');
+    expect(await productOf(at)).toEqual({ now: '700', refused: null, taken: given });
+    expect((await read(at.id, { js: OTHER })).kind).toBe('read');
   });
 });
 
@@ -680,6 +735,20 @@ describe.each(Object.entries(ENDS))(
       expect(listingRow(tmp.db, at.id)?.sku).toBe('S-900');
     });
 
+    it('leaves none of the other product’s brand, MPN or GTIN on the listing', async () => {
+      const at = await refused();
+      const was = { brand: 'Acme', mpn: 'W-1', gtin: null };
+      tmp.db.orm.update(schema.listing).set({ identifiers: was }).run();
+      await pressed(at, '900', '700');
+      await read(at.id);
+      // As a page that states them would leave them.
+      const its = { brand: 'Gadgets', mpn: 'G-7', gtin: '00012345600012' };
+      tmp.db.orm.update(schema.listing).set({ identifiers: its }).run();
+      await end(at);
+      expect((await read(at.id, { js: OWN })).kind).toBe('read');
+      expect(listingRow(tmp.db, at.id)?.identifiers).toEqual(was);
+    });
+
     it('gives no alert of a price that only the other product’s make look low', async () => {
       const at = await after({ js: js(700, 'Gadget', 20_000) }, 8);
       expect(dropped()).toBe(0);
@@ -725,6 +794,22 @@ describe.each(Object.entries(ENDS))(
         const { condition, alerts } = await viewOf(at.watchId, at.id);
         expect(condition).toBe('new');
         expect(alerts).not.toMatchObject({ reason: 'condition' });
+        // Nor do the chat and a search that reads it say so. A listing that nobody gave a word for
+        // keeps what its own read of the same moment stated.
+        const plain = insertListing(tmp.db, clock, { storeId: 1, url: `${HOST}/products/plain` });
+        const { id: _, ...row } = observationsOf(tmp.db, at.id)[FIRST.length] as { id: number };
+        const stated = { statedCondition: 'refurbished', statedTitleId: null };
+        const its = { ...row, listingId: plain, ...stated };
+        const o = schema.priceObservation;
+        tmp.db.orm
+          .insert(o)
+          .values(its as typeof o.$inferInsert)
+          .run();
+        const said = storedReads(tmp.db).lastStated([plain, at.id]);
+        expect(said.get(plain)?.condition).toBe('refurbished');
+        expect(said.get(at.id)?.condition).toBe('new');
+        const saved = saveRead(tmp.db, URL_OWN, readOf({ condition: 'unknown' }), clock.iso());
+        expect(saved).toMatchObject({ kind: 'saved', saved: { condition: 'new' } });
         again();
       }
     });

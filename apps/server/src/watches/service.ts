@@ -1869,6 +1869,12 @@ export function createWatchService(deps: WatchServiceDeps) {
         const patch = back ? takeNumberBack(l, taken, until) : takeNumber(l, to, at);
         o.update(listing).set(patch).where(eq(listing.id, listingId)).run();
         readAfresh(listingId, l.goneAt, iso(nowMs));
+        // A read of the other product that was stored and not judged is not judged any more.
+        if (back)
+          o.update(listingCheck)
+            .set({ lastReadAt: until })
+            .where(eq(listingCheck.listingId, listingId))
+            .run();
         // The reference was made of the other product's prices too; no good read may come for long.
         if (back) for (const id of activeTrackingWatchIds(db, listingId)) refreshWatchReference(id);
         return back ? 'taken_back' : 'taken';

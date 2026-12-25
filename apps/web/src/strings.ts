@@ -315,7 +315,7 @@ export const t = {
       'If it is not your product after all, press the button below. Prices read since then stay in the history, and an alert already sent cannot be called back.',
     took: 'The app now takes what the store has at this link as this product, for every watch that follows this listing. The link is read again shortly. Whether an alert comes depends on the prices read from then on.',
     tookBack:
-      'Taken back, for every watch that follows this listing: the app again takes only the product this listing had before. Prices read in between stay in the history; alerts do not compare with them.',
+      'Taken back, for every watch that follows this listing: the app again takes only the product this listing had before. Prices read in between stay in the history; alerts do not compare with them. A price alert already sent for one of them still counts for a while: for 12 hours as a rule only a lower price sends another, and that same price is not told twice.',
     unchanged:
       'Nothing was changed: the store’s answer or this listing is no longer as this page showed it. The page now shows it as it is.',
   },
