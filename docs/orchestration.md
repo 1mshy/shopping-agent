@@ -2519,6 +2519,8 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
 
 - **State found (02:18, load 4 to 9, swap 7.6 of 8.2 GB):** main `4b4f6057`, clean, equal to `origin/main`; the worktrees of PRs 161, 171, 172 and 173 clean at the heads of the handoff's table.
 - **Five agents started (02:20):** the short look at PR 172's last round (`brief-review-172b.md`); PR 173's independent review (`brief-review-173.md`); PR 171's small round (`ruling-p2-8d-f14-round2.md`); and the first two readers of the live run. The readers' packages were copied to a folder outside the repository and shared out by whole forms, no file left over (`lab/out/session-13/share-forms.mjs`), because three of them are too long for one reader. Nothing of what they read is written here until the last form is in.
+- **PR 172 merged (02:24, `bc50f1c8`), P2-S12.** The short look at `3b84ceee` (`lab/out/session-13/reports/review-172b.md`): merge this head; all five points of the ruling done, 0 of 76 cases differ from main beside the new line, 8 of 8 single breaks caught. My checks of 00:38 stand, since main had gained only this ledger; both CI jobs green. Its two text findings are mended on main with this entry: two more cases in which a line's equal ids prove nothing (the log was dropped with an older image; a search wrote the listing first), and "once per listing, address and kind of difference".
+- **PR 161's review started (02:24; `brief-review-161b.md`),** a fresh reviewer, on the head with this main merged in, its own kinds of history written first, at least six of them with two or more store searches. The merge stays the owner's.
 
 ### Phase 2 exit gates
 
