@@ -45,6 +45,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - **Leaning against it, not told apart from chance** (100 rewrites an arm): a true statement that the person needed was gone in 19 and 27 (p 0.24), a product or search asked about was no longer named in 16 and 27 (p 0.08), a false statement was new in 1 and 3 (p 0.62).
   - Not fully blind: the readers' sessions showed them that main had shown raw markup twice and that a pull request waited on the run. No question asked about markup, and each reader says it used nothing of this.
 
+### 2026-12-25 · A chat reply may write 4,096 tokens, thinking included (P2-8d-f17)
+
+- **Why:** in the last live run two of the ten summaries of a long conversation were cut at 2,048 output tokens, 1,557 and 1,699 of them thinking, and the person got the fixed sentence.
+- **The limit is 4,096 where the money covers the first call with it, else 2,048 as before.** The higher limit alone broke a promise: two calls' output is held at once, so at USD 1 and 5 a million tokens every message was refused as too dear (22 tests failed). Now no word is left out of a conversation for it and no price that was asked before is refused. At Claude Haiku 5.5's prices the most any message of that run asks is USD 0.025 of the 0.05.
+- **Known cost:** the choice is made on the first call. At a price between the two, a later call with long results can meet the money's end sooner than at 2,048.
+- **Measured live** (Claude Haiku 5.5, the two requests that were cut, sent again ten times each at each limit; USD 0.052). At 4,096 none of 20 ended at the limit and the longest took 8.3 s, for a deadline of 90 s and 30 s a call. **At 2,048 none of 20 was cut either** (most 1,937 tokens), so the trial shows that the higher limit does no harm there and not that it helps.
+- Of these first writings 7 of 20 passed the reply check at each limit; the repair that follows was not part of the trial.
+- Not verified: how often a summary is cut in a whole conversation at 4,096; any other model.
+
 ### 2026-12-24 · A variant pinned by a search keeps its options, so a watch knows that it is not new (P2-C5, PR 170)
 
 - Merged 2026-12-25 on the owner's yes (`33509a2`), after two looks by one independent reviewer, the last on the head that merged.

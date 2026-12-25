@@ -58,6 +58,30 @@ function lighter(sent: readonly Message[], messages: readonly StoredMessage[], c
 }
 
 /**
+ * The output limit of the run: the call's own where the money covers the first call with all that there
+ * is to send, else `least`. So a higher limit takes nothing out of what is sent, and no endpoint is too
+ * dear for it that is not too dear at `least`.
+ */
+export async function outputLimit(
+  call: ChatCall,
+  least: number,
+  messages: readonly StoredMessage[],
+  head: UserMessage,
+  carried: Carried,
+  note: string | null,
+  untold: Untold,
+): Promise<number> {
+  const notes = [note, untold.withSearches(newestOf(messages), carried)];
+  const whole = transcriptOf(
+    messages,
+    head,
+    carried,
+    notes.filter((n) => n !== null),
+  );
+  return (await firstCallFits(call, whole)) ? call.maxOutputTokens : least;
+}
+
+/**
  * The transcript to send: `transcriptOf`'s while the first call fits. While it does not, less what the
  * list of `untold` says of the searches of a named listing, then less what has a room of its own, then
  * less what the oldest answers carry, then less what `untold` says of the ids that leaves, then less the

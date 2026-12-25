@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_PROPOSALS } from '../../src/chat/proposals.ts';
 import {
   CHAT_BUDGET,
+  CHAT_LEAST_OUTPUT_TOKENS,
   CHAT_PER_CALL_MS,
   MAX_TOOL_CALLS,
   SAVE_RETRIES,
@@ -154,7 +155,7 @@ describe('an answered message', () => {
       await t.ask(id, 'hi', says('Hi.'));
       const request = t.requests.at(-1);
       expect(request?.tools.map((d) => d.strict)).toEqual(Array(7).fill(strict));
-      expect(request).toMatchObject({ cachePrefix: true, effort: 'low', maxOutputTokens: 2_048 });
+      expect(request).toMatchObject({ cachePrefix: true, effort: 'low', maxOutputTokens: 4_096 });
     }
   });
 
@@ -277,6 +278,38 @@ describe('a run always ends in a stored message (G3)', () => {
       priced(1);
       expect(wordsOf(await t.ask(id, 'a widget', says('Hi.')))).toBe('Hi.');
       expect(t.requests[0]?.tools).toHaveLength(7);
+    });
+
+    it('the higher output limit where the money covers it, else the lower one, all run long', async () => {
+      const limits = async (usd: number) => {
+        priced(usd);
+        const from = t.requests.length;
+        const look = asks([['list_watches', {}]]);
+        expect(wordsOf(await t.ask(id, 'look', look, says('Done.')))).toBe('Done.');
+        return t.requests.slice(from).map((r) => r.maxOutputTokens);
+      };
+      expect(await limits(0.1)).toEqual([4_096, 4_096]);
+      expect(await limits(1)).toEqual([CHAT_LEAST_OUTPUT_TOKENS, CHAT_LEAST_OUTPUT_TOKENS]);
+      // Where the endpoint has no price there is nothing to cover.
+      t.prices = null;
+      await t.ask(id, 'hi', says('Hi.'));
+      expect(t.requests.at(-1)?.maxOutputTokens).toBe(4_096);
+    });
+
+    it('the higher limit takes no word out of a conversation: the lower one comes first', async () => {
+      for (let i = 0; i < 4; i++) {
+        t.store.appendUser(A, id, `${i} `.padEnd(1_000, 'q'));
+        t.store.appendAssistant(A, id, { text: 'a'.repeat(1_000), runId: null, refs: NO_REFS });
+      }
+      const sentAt = async (usd: number) => {
+        priced(usd);
+        await t.ask(id, 'and?', says('Hi.'));
+        const last = t.requests.at(-1);
+        return [last?.maxOutputTokens, last?.messages.length];
+      };
+      // The price at which the higher limit no longer fits with all of it, and all of it is still sent.
+      expect(await sentAt(0.5)).toEqual([4_096, 9]);
+      expect(await sentAt(0.75)).toEqual([CHAT_LEAST_OUTPUT_TOKENS, 11]);
     });
 
     it('one that ran a tool first and then had no money left still answers', async () => {
@@ -528,6 +561,8 @@ describe('cancelling (3e), deleting and stopping', () => {
   it('a delete during a model call ends the run quietly, with no row left', async () => {
     t.steps.push(t.hangs);
     await t.post(id, 'hi');
+    // Not before the model is asked: first it is found out what the money covers.
+    await vi.waitFor(() => expect(t.requests).toHaveLength(1));
     expect((await t.request('DELETE', `/${id}`)).status).toBe(204);
     await t.settle();
     expect(t.requests[0]?.signal.aborted).toBe(true);
