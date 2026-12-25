@@ -55,7 +55,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Of these first writings 7 of 20 passed the reply check at each limit; the repair that follows was not part of the trial.
 - Not verified: how often a summary is cut in a whole conversation at 4,096; any other model.
 
-### 2026-12-25 · A clock set back no longer stops the jobs (P2-S13b)
+### 2026-12-25 · A clock set back no longer stops the jobs (P2-S13b, PR 180)
 
 - **Why:** every job's next run is a stored time of day. After an hour back all lay an hour ahead, and nothing ran until the clock had come there again: no price read, no alert, no message, no backup. A restart was the way out.
 - **Jobs.** At the scheduler's next look, at most 30 s later, a cron job goes on from its cron's first slot after the present time, so a slot can run twice by the time of day and never two at once. Only one lawful reason puts a job's next run later than that, a changed cron, and the row of the job does not show which it is. The job's runs do: after a set-back one is stamped after now. A run in progress reaches its deadline in true time, and a run that a dead process left with a heartbeat ahead of the clock is given up after one lease.
