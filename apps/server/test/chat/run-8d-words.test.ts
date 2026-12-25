@@ -40,7 +40,7 @@ const KNOWN: KnownIds = {
   ...{ listing: some, search: some, watch: some, proposal: some, asked: some, counted: some },
 };
 const broken = (more: Partial<Broken>): Broken => ({
-  ...{ faults: ['number'], numberWords: [], text: '', asked: [] },
+  ...{ faults: ['number'], numberWords: [], text: '', asked: [], unnamed: [] },
   ...more,
 });
 /** Searches of these ids, whose queries hold no number. */
@@ -304,6 +304,7 @@ describe('a refused reply, sent back', () => {
       sendBackWords({
         ...{ faults: ['number', 'number_word', 'unknown_id'], numberWords: ['two'], text },
         asked: [{ id: 1, query: 'Acme ZX100' }],
+        unnamed: [],
       }),
     );
     expect(wordsOf(view)).toBe('<count> have <asked>.');
@@ -312,7 +313,9 @@ describe('a refused reply, sent back', () => {
   it('is told of no search that it may not name', async () => {
     await t.ask(id, 'a gift?', look('burr grinder'), says('Here.'));
     await t.ask(id, 'and?', look('Hario V60'), says('The V60.'), says('That.'));
-    expect(sentBack(t.requests.length - 1)).toBe(sendBackWords(broken({ asked: plain(1) })));
+    expect(sentBack(t.requests.length - 1)).toBe(
+      sendBackWords(broken({ asked: plain(1), unnamed: [2] })),
+    );
     expect(sentBack(t.requests.length - 1)).not.toContain('V60');
   });
 });
@@ -396,7 +399,7 @@ describe('the last writing, where it names a search whose name may not be shown'
     await begun(CONSOLE);
     const better = 'I searched for the current PlayStation console.';
     const view = await t.ask(id, 'What was it?', says('I searched for {asked:1}.'), says(better));
-    expect(sentBack(1)).toBe(sendBackWords(broken({ faults: ['unknown_id'] })));
+    expect(sentBack(1)).toBe(sendBackWords(broken({ faults: ['unknown_id'], unnamed: [1] })));
     expect(wordsOf(view)).toBe(better);
   });
 

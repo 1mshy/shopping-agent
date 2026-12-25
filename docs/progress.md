@@ -18,6 +18,19 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · The chat's repair says which search has no name to show, and its own markup ends no reply (P2-8d-f13)
+
+- **Why:** the three-arm live run found two harms of the repair of P2-8d-f6. Where the chat had chosen a product with a number in its name ("Hario V60"), the rewrite held that name again in 18 of 52 replies, against 4 of 46 under the words before: the repair told the model to name its searches and never said which one has no name to show. And 5 of 359 rewrites held the repair's own markup (`<data name="query">"Acme ZX100"</data>`) and were left out for the digit in it.
+- **The repair now tells such a search by its id alone,** with what to write of it: what kind of product it was for, in the model's own words, with no word that holds a digit or is a number word. It holds no word of that search's query.
+- **A last writing that holds an item of the repair's list letter for letter** (the rewrite; the first writing where none came) keeps the placeholder and loses the copy, which only repeats what the placeholder shows. What is left goes through the whole check, unchanged; if it does not pass, or holds `<` or `>`, the writing is judged as it was written. The copy without its placeholder stays refused (2 of the 5).
+- By code alone, over the run's 2,816 stored writings: every verdict as before but three, each a rewrite whose only fault was such a copy. Over the corpus of the check and the 15,866 stored texts of PR 148's second review no text more gets through, alone or with a copied item beside it; of 1,584 texts written against the new rule (other words, another id, nested, altered, unclosed, a digit added) none does. The 359 repairs made again: all 84 with a search that has no name say so, the list of the others is the same, and the mean size goes from 1,528 to 1,662 bytes (the most from 2,731 to 2,819).
+- **Measured live, 2026-12-24 to 25 (plan 5: Claude Haiku 5.5, scripted shops, main against main with this change on the same 198 conversations, 558 live replies an arm; two readers, a third where they differed).** The lines were fixed before the run, and none that would have sent the change back was met.
+  - The bar, the gift scene: a name that no placeholder can give stood in the rewrite again in 14 of 53 before and 0 of 57 after (p under 0.0001).
+  - **Not shown for other products:** in eight kinds nobody wrote the words for, 7 of 51 and 2 of 47 (p 0.16).
+  - Replies lost: 88 of 558 and 51 of 558 (p 0.001). Replies shown with the repair's raw markup: 2 and none. Asked what it had looked up, the chat left a search out in 9 of 195 and 0 of 213 (p 0.001).
+  - **Leaning against it, not told apart from chance** (100 rewrites an arm): a true statement that the person needed was gone in 19 and 27 (p 0.24), a product or search asked about was no longer named in 16 and 27 (p 0.08), a false statement was new in 1 and 3 (p 0.62).
+  - Not fully blind: the readers' sessions showed them that main had shown raw markup twice and that a pull request waited on the run. No question asked about markup, and each reader says it used nothing of this.
+
 ### 2026-12-24 · A variant pinned by a search keeps its options, so a watch knows that it is not new (P2-C5, PR 170)
 
 - Merged 2026-12-25 on the owner's yes (`33509a2`), after two looks by one independent reviewer, the last on the head that merged.

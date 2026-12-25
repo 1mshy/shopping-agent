@@ -1080,8 +1080,20 @@ describe('what the model wrote in a chat', () => {
   ] as const;
   /** What the two of them that break a rule are sent back with: no search was made here to name. */
   const SENT_BACK = [
-    sendBackWords({ faults: ['number'], numberWords: [], text: SAID[1][1], asked: [] }),
-    sendBackWords({ faults: ['number_word'], numberWords: ['two'], text: SAID[2][1], asked: [] }),
+    sendBackWords({
+      faults: ['number'],
+      numberWords: [],
+      text: SAID[1][1],
+      asked: [],
+      unnamed: [],
+    }),
+    sendBackWords({
+      faults: ['number_word'],
+      numberWords: ['two'],
+      text: SAID[2][1],
+      asked: [],
+      unnamed: [],
+    }),
   ];
   /**
    * Answers each message with its text. A reply the product sends back, in the words of the rule that
