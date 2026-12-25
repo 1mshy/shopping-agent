@@ -275,6 +275,47 @@ describe("a request that ended at no product's page", () => {
     expect(ended(`${HOST}/`, `${HOST}/?product=widget`)).toBe(false);
     expect(ended(`${HOST}/`, `${HOST}/collections/tents`)).toBe(false);
   });
+
+  it('is the same page with a session in its path', () => {
+    for (const to of [
+      `${HOST}/;jsessionid=1`,
+      `${HOST}/;JSESSIONID=0A1B.node-2!77?utm_source=mail`,
+      `${HOST}/;sid=1`,
+      `${HOST}/;jsessionid=1;PHPSESSID=2/`,
+      `${HOST}/search;jsessionid=1?q=x`,
+      `${HOST}/catalogsearch;session_id=1/result?q=x`,
+      `${HOST}/shop;jsessionid=1`,
+      `${HOST}/collections;jsessionid=1`,
+      `${HOST}/collections/all;jsessionid=1`,
+      `${HOST}/fr-ca/category;jsessionid=1/tents`,
+    ])
+      expect(ended(to), to).toBe(true);
+    const own = `${HOST}/en-ca/products/widget`;
+    expect(ended(`${HOST}/en-ca;jsessionid=1`, own, '/en-ca')).toBe(true);
+    expect(ended(`${HOST}/;jsessionid=1`, `${URL_OWN};jsessionid=2`)).toBe(true);
+  });
+
+  it('is no such page by a session where a product can live, nor by another path parameter', () => {
+    for (const to of [
+      `${URL_OWN};jsessionid=1`,
+      `${HOST}/collections/all;jsessionid=1/products/widget`,
+      `${HOST}/;jsessionid=1/products/widget`,
+      `${HOST}/;jsessionid=1?p=12`,
+      `${HOST}/shop;jsessionid=1?product=widget`,
+      `${HOST}/shop;jsessionid=1/widget`,
+      `${HOST}/category;jsessionid=1/tents/widget`,
+      `${HOST}/category/widget.html;jsessionid=1`,
+      // The parameter can name the product, as a query of the home page's can.
+      `${HOST}/;product=widget`,
+      `${HOST}/;jsessionid=1;product=widget`,
+      `${HOST}/;jsessionid`,
+    ])
+      expect(ended(to), to).toBe(false);
+    // A listing that lives at such an address is read there, whatever its session is now.
+    for (const own of [`${HOST}/;jsessionid=1`, `${HOST}/search;jsessionid=1?q=widget`])
+      for (const to of [own, own.replace('=1', '=2')])
+        expect(ended(to, own), `${own} ${to}`).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -785,7 +826,12 @@ describe('a listing confirmed gone', () => {
 
   it('is not brought back by a priced home page or collection its address leads to', async () => {
     const id = await gone();
-    for (const at of [`${HOST}/`, `${HOST}/collections/all`]) {
+    for (const at of [
+      `${HOST}/`,
+      `${HOST}/collections/all`,
+      `${HOST}/;jsessionid=1`,
+      `${HOST}/search;jsessionid=1?q=x`,
+    ]) {
       const outcome = await read(id, { js: NOT_FOUND, page: page('Deal', '5.00', at) }, 8 * DAY);
       expect(outcome, at).toMatchObject({ kind: 'failed', gone: { goneAt: expect.any(String) } });
       expect(listingRow(tmp.db, id)?.goneAt, at).not.toBeNull();
