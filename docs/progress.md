@@ -18,6 +18,20 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-25 · The cancel drill asks for every request in flight, on a clock not set back, and who cut it (P2-G1-f4, PR 173)
+
+- Four lows of PR 168's review, all in `evals/gates`. No product code changed, and nothing was sent to a live model.
+- **Every request in flight.** The drill looked at the step's last request only: two in flight, the earlier one cut after 1.5 s or never, passed 18 of 18. Now each request of the step that was on the wire at the cancel must be cut within 500 ms; both cases fail 18 of 18.
+- **The clock.** The time from the cancel to the cut is read from a clock that is never set back; the times of day stay in the record for a person. With the clock set back 2 s at the cancel, main's rule measured nothing; now the verdict is the same as without: sound and cut at 480 ms pass, cut at 520 and 1,500 ms fail. The drill gives the product such a clock too, through the places where it takes one, and `cancel-report.txt` says so. A clock set 30 s forward during interpret leaves the trial uncounted (main counted it): the adapter reads the deadline on the machine's own clock. It can pass nothing.
+- **Who cut it.** The record now says which side ended a request. A product that ignores the cancel, with the server dropping the connection 50 ms later, was counted in 9 of 9 mid-stream trials; now in none, and the trial's line says why. Before the headers such a drop fails the trial where the step's record says `aborted`, and is not counted where the adapter reports a broken connection, both as before. Where the record cannot tell, the line says so and the trial is not counted.
+- **Three lines that no test held** have one each: a refused connection is no cut, the printed times are in order, and one message with a record is enough for the adapter's note.
+- Measured on a loopback server: the unbroken product passes 32 of 32 runs of 18 trials, 576 of 576 counted, cuts 0.5 to 40 ms after the cancel, at a machine load of 5 to 12. The longest run end seen was 417 ms, at a load of 15.8, for the bound of 500: the live drill wants a quiet machine. Cut at 520, 600 or 1,500 ms, never cut, a second request and a retry fail as they did.
+- The two stored live runs read as they did, their whole reports byte for byte the same (none of their 36 trials is judged otherwise). They hold neither what was in flight nor who cut it, and are judged without.
+- 53 single breaks of the new lines and of the three the review named, each caught; seven of them only after tests were added for them.
+- **Found, in the product, not mended:** when the machine's clock is set back while a model step runs, the step ends before it began and cannot be stored. The run's record loses it, a chat's run stays `running`, and a search's own end was still refused by the database after 2 min 40 s, when the probe was stopped. The drill does not show this, since it gives the product a steady clock.
+- **Reviewed independently** (cases written before the diff was opened): 180 of 180 trials of the unbroken product counted, 54 of 54 beside a looping typecheck, 144 of 144 over TLS (HTTP/1.1 and HTTP/2) and with compressed replies, all on loopback. No case was found in which a product that did not cancel is counted. Of 21 more single breaks 15 were caught; two lines have a test since, and the other survivors change no verdict.
+- Not verified: anything live.
+
 ### 2026-12-24 · The chat's repair says which search has no name to show, and its own markup ends no reply (P2-8d-f13)
 
 - **Why:** the three-arm live run found two harms of the repair of P2-8d-f6. Where the chat had chosen a product with a number in its name ("Hario V60"), the rewrite held that name again in 18 of 52 replies, against 4 of 46 under the words before: the repair told the model to name its searches and never said which one has no name to show. And 5 of 359 rewrites held the repair's own markup (`<data name="query">"Acme ZX100"</data>`) and were left out for the digit in it.

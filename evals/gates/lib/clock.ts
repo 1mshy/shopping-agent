@@ -41,6 +41,15 @@ export function createClock(startAt: number, real: () => number = Date.now): Dri
   return clock;
 }
 
+/**
+ * The time of day as it is now, counted on from here by a clock that is never set back: what the live
+ * drills give the product, which cannot store a step that ends before it began.
+ */
+export function steadyTime(): () => number {
+  const offset = Date.now() - performance.now();
+  return () => Math.floor(performance.now() + offset);
+}
+
 const QUARTER_MS = 15 * 60_000;
 /** The first quarter hour (the health job's grid, S§5.7) after an instant. */
 export const nextQuarter = (at: number): number => (Math.floor(at / QUARTER_MS) + 1) * QUARTER_MS;
