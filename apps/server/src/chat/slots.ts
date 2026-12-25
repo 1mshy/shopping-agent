@@ -64,23 +64,20 @@ export const unnamedOf = (known: KnownIds, isOurs: (searchId: number) => boolean
  * as the model wrote it, as if each such search could be named: the fixed words begin and end with a
  * letter, and would take what stands against them for a part of a word ("nine{asked:12}"). Then as it is
  * stored: the words are longer than the placeholder, so storing may cut it, and stand as letters against
- * a figure's placeholder. `read` gives the text as the check is to read it, no longer and no shorter: with
- * a true count of the searches as no number (own-count.ts). What is stored is the text as written.
+ * a figure's placeholder.
  */
 export function lastWriting(
   text: string,
   known: KnownIds,
   isOurs: (searchId: number) => boolean,
-  read: (text: string) => string = (as) => as,
 ): { readonly reply: string; readonly fault: ReplyFault | null } {
   const unnamed = new Set(unnamedOf(known, isOurs));
   const written = storable(text);
-  const stored = (as: string) =>
-    storable(replacing(as, (ref, id) => (ref === 'asked' && unnamed.has(id) ? UNNAMED : null)));
+  const reply = storable(
+    replacing(written, (ref, id) => (ref === 'asked' && unnamed.has(id) ? UNNAMED : null)),
+  );
   const asIfNamed = { ...known, asked: new Set([...known.asked, ...unnamed]) };
-  const asRead = read(written);
-  const fault = replyFault(asRead, asIfNamed) ?? replyFault(stored(asRead), known);
-  return { reply: stored(written), fault };
+  return { reply, fault: replyFault(written, asIfNamed) ?? replyFault(reply, known) };
 }
 
 const QUOTE = /^[\p{Pi}\p{Pf}"']$/u;

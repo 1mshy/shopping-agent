@@ -37,7 +37,6 @@ import { carriedBy, resultsOf, watchesNote } from './carried.ts';
 import type { Carried, CarriedCut } from './carried-fit.ts';
 import { affordableTranscript, type ChatCall, outputLimit } from './first-call.ts';
 import { withoutRefused } from './left-out.ts';
-import { withCountRead } from './own-count.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
 import { rewritten, type SentBack, sendBackWords } from './repair.ts';
@@ -384,7 +383,6 @@ export function createChatRuns(deps: ChatRunsDeps) {
     noteCut(conversationId, cut, carried, kept);
     /** Whether the search is one this conversation started, which `get_listing` need not name. */
     const isOurs = (id: number) => before.has(id) || run.refs.searchRunIds.includes(id);
-    const started = () => new Set([...before.keys(), ...run.refs.searchRunIds]);
     /** The queries of those that can be named, kept as they are judged. */
     const queries = new Map<number, string>();
     const knownBy = (results: readonly ToolCallRecord[]) =>
@@ -421,9 +419,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
       ...call,
       messages: given,
       sendBack(written, results) {
-        // As the check reads it: a true count of the searches is no number. Told so, the repair says
-        // nothing of one that may stand.
-        const text = withCountRead(storable(textOf(written.content)), started());
+        const text = storable(textOf(written.content));
         const known = knownBy(results);
         if (replyFault(text, known) === null) return null;
         const asked = [...queries].map(([id, query]) => {
@@ -444,14 +440,13 @@ export function createChatRuns(deps: ChatRunsDeps) {
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
     // No other writing follows, so a search that may not be named gets fixed words here.
     const known = knownBy(toolCalls);
-    const ours = started();
-    const read = (text: string) => withCountRead(text, ours);
-    const judge = (text: string) => lastWriting(text, known, isOurs, read);
+    const started = new Set([...before.keys(), ...run.refs.searchRunIds]);
+    const judge = (text: string) => lastWriting(text, known, isOurs);
     const faultsOf = (text: string) => replyFaults(text, known).faults;
     const { reply, fault, searchTotal, refusedSentence } = rewritten(
       textOf(outcome.reply.content),
       repair,
-      withoutRefused(withoutTotal(judge), { judge, read, started: ours, faultsOf }),
+      withoutRefused(withoutTotal(judge), { judge, started, faultsOf }),
     );
     if (showsNothing(reply)) {
       noteLeftOut(run, 'nothing_visible');

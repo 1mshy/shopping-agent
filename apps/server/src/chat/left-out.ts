@@ -5,11 +5,13 @@
 // A sentence goes only where all of this holds; else the writing is refused as it was:
 // - every sentence of the reply is a plain one (place.ts), so that none is a part of another;
 // - its only faults are a digit or a number word, and it holds no placeholder but `{asked:ID}`;
+// - it denies and limits nothing, by a closed list of English words (`DENIES`);
 // - what is left passes the whole check and names every search this conversation's answers have started,
 //   of at least two. So no placeholder is lost: a sentence that goes can hold those of these searches only.
 //
-// Code puts no word in. It does not know what the sentence said: a remark that nothing was found, or
-// the answer itself, can go with it. The run's record says that it was done.
+// Code puts no word in and does not know what the sentence said. Known gaps: what denies in other words
+// ("Both gave a grinder from two shops.") or in another language goes too, and so can the answer itself.
+// The run's record says that it was done; the person is not told yet.
 import { type PlainSentence, plainSentences } from './place.ts';
 import { partsOf, type ReplyFault } from './reply.ts';
 
@@ -17,8 +19,6 @@ type Judged = { readonly reply: string; readonly fault: ReplyFault | null };
 export interface Leaving {
   /** The judge of what is left: one that takes nothing else out. */
   readonly judge: (text: string) => Judged;
-  /** The text as the check reads it (own-count.ts), each sentence where it was. */
-  readonly read: (text: string) => string;
   /** The searches this conversation's answers have started, this one's included. */
   readonly started: ReadonlySet<number>;
   /** All that is wrong with a text, as it is checked. */
@@ -27,6 +27,26 @@ export interface Leaving {
 
 const slotsOf = (text: string) => partsOf(text).flatMap((part) => ('ref' in part ? [part] : []));
 const NUMBERS: ReadonlySet<ReplyFault> = new Set(['number', 'number_word']);
+
+/**
+ * English words that deny or limit what is said. A closed list, on the safe side: an honest sentence with
+ * one of them is refused as before. Without such a sentence the rest can read as its opposite ("Neither
+ * search found its exact pen ... The match was decided by rules.").
+ */
+const DENYING = `no not none non nor neither nothing nobody nowhere never cannot dont didnt cant without except
+  excluding besides only just merely solely simply hardly barely scarcely rarely few fewer less least
+  little limited partly almost nearly most but however though although yet still unless until instead
+  rather fail fails failed lack lacks lacked lacking missing missed absent wrong wrongly mistake
+  mistaken mistakenly incorrect invalid false different differ differs differed unlike unrelated
+  mismatch unable unverified unknown unclear unsure uncertain unavailable unconfirmed unchecked
+  unfortunately impossible doubtful incomplete refuse refused reject rejected deny denied may might
+  maybe perhaps possibly probably if sorry`;
+const DENIES = new RegExp(
+  `(?<!\\p{L})(?:${DENYING.split(/\s+/).join('|')}|\\p{L}+n't|other than|(?:ruled|sold) out|out of stock)(?!\\p{L})`,
+  'iu',
+);
+/** As it is read: "ｎｏｔ" is "not", and a curly apostrophe a straight one. A plain sentence has no unseen marks. */
+const folded = (text: string) => text.normalize('NFKC').replace(/[\u2018\u2019\u02BC]/g, "'");
 
 /** The text without those sentences. Of the white space on their two sides the line's end stays. */
 function without(text: string, gone: readonly PlainSentence[]): string {
@@ -43,15 +63,16 @@ function without(text: string, gone: readonly PlainSentence[]): string {
 
 /** The judge of a last writing, which also reads one it refuses without its refused sentences. */
 export const withoutRefused =
-  <T extends Judged>(whole: (text: string) => T, { judge, read, started, faultsOf }: Leaving) =>
+  <T extends Judged>(whole: (text: string) => T, { judge, started, faultsOf }: Leaving) =>
   (text: string): T & { readonly refusedSentence?: true } => {
     const judged = whole(text);
     if (judged.fault === null || started.size < 2) return judged;
-    const gone = (plainSentences(read(text)) ?? []).filter(({ sentence }) => {
+    const gone = (plainSentences(text) ?? []).filter(({ sentence }) => {
       const faults = faultsOf(sentence);
       return (
         faults.length > 0 &&
         faults.every((fault) => NUMBERS.has(fault)) &&
+        !DENIES.test(folded(sentence)) &&
         slotsOf(sentence).every(({ ref }) => ref === 'asked')
       );
     });

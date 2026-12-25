@@ -170,13 +170,13 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Merged 2026-12-25 (PR 171, `d1d861de`) after two independent reviewers, the last on the head that merged.
 - Left, on main too (P2-8d-f15): a place moved by the wheel and left before the cards are read can be missed by 460 to 986 px. Not checked: a real model's answer, a real screen reader, browsers other than Chrome, a real phone.
 
-### 2026-12-25 · A true count of the chat's searches may stand, and the chat is told which searches are its own (P2-8d-f28)
+### 2026-12-25 · The chat is told which searches are its own, and a last writing may lose a refused sentence (P2-8d-f28)
 
 Built on P2-8d-f26 for the two causes its trial found. **Not tried on a model yet, and not merged.**
 
-- **A true count stands:** "I have run two searches so far: {asked:1} and {asked:2}." Only as the reply's first words, in a closed form, and only where the number is the one code holds. All else that a reply counts is refused as before.
-- This goes against a ruling of 2026-12-24 (after PR 148's second review: no number word of the model's own stands, since code cannot know what it refers to). What is narrower now: the place, the list of all searches after it, and that no other word may stand in the sentence. What stays: the next sentence can turn the count ("That is per shop.").
-- **The last writing may lose its refused sentences** where all the searches are still named without them. The run's detail says `reply_changed: refused_sentence`. Known: that nothing was found, or the answer itself, can go with such a sentence.
+- **The last writing may lose its refused sentences** where all the searches are still named without them and none of the sentences denies or limits anything, by a closed list of words. The run's detail says `reply_changed: refused_sentence`.
+- **Not ready:** the person is not told yet that a sentence was left out. On the stored replies more are still lost than the line set for it allows, so it waits for a decision.
+- A true count of the searches ("I ran two searches") was let stand at first and is out again: the ruling of 2026-12-24, after PR 148's second review, holds that no number word of the model's own stands.
 - **The chat is told of each search it chose that the person did not** ("{asked:12} is its only name; you chose it, not the person"), also of a name with no number in it, and the repair says what to call it ("what I searched for"). Where the chat chose none, what it is given is as on main. The label the person sees is P2-8d-f26's, unchanged.
 - Known limit: a product the person named by a part of its name ("the XM5 headphones") counts as the chat's own choice in what the chat is told.
 
