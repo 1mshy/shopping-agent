@@ -523,6 +523,7 @@ Dig deeper is blocked under 16K context. There is no prompt-injected tool-callin
 **Scheduler** (own, SQLite-backed):
 - every job has an overlap lock, a deadline and a run row; a run that reaches its deadline ends as timed out and keeps its partial results;
 - missed slots coalesce into one catch-up on resume, and boot schedules a catch-up;
+- a clock set back strands no job (P2-S13b). At its next look, at most 30 s later, a cron job whose next run was reckoned from a time that now lies ahead goes on from its cron's first slot after the present time, so a slot can run twice by the time of day. A run in progress reaches its deadline in true time. A listing read before the set-back is due one interval from now at the latest; one in back-off, gone, or waiting for its host to open keeps its time. One-off jobs, retries, deliveries, lookups and hosts' back-offs keep their stored times too, and can be late by as much as the clock went back. **So can the read itself:** a shop is not asked before its stored next start (`host_pacing`), which then lies in the old hour, because a pause that a 429 asked for is kept in the same column and is never cut short;
 - network-dependent jobs wait on a DNS gate (delays of 0/3/5/10/20/30 s between probes, so probes at 0, 3, 8, 18, 38 and 68 s), then retry in 60 s without moving the cadence;
 - a second caller of a running job joins it.
 

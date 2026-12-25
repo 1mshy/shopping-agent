@@ -55,6 +55,26 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Of these first writings 7 of 20 passed the reply check at each limit; the repair that follows was not part of the trial.
 - Not verified: how often a summary is cut in a whole conversation at 4,096; any other model.
 
+### 2026-12-25 · A clock set back no longer stops the jobs (P2-S13b)
+
+- **Why:** every job's next run is a stored time of day. After an hour back all lay an hour ahead, and nothing ran until the clock had come there again: no price read, no alert, no message, no backup. A restart was the way out.
+- **Jobs.** At the scheduler's next look, at most 30 s later, a cron job goes on from its cron's first slot after the present time, so a slot can run twice by the time of day and never two at once. Only one lawful reason puts a job's next run later than that, a changed cron, and the row of the job does not show which it is. The job's runs do: after a set-back one is stamped after now. A run in progress reaches its deadline in true time, and a run that a dead process left with a heartbeat ahead of the clock is given up after one lease.
+- **Listings.** One whose last read is stamped after now is due one interval from now at the latest, which is never sooner than its interval in true time. In back-off or gone it keeps its time. So does one that waits for its host: a read that gave a price can store the host's opening as the listing's next time with no error counted, which the plan did not know.
+- The diagnosis's cases again, on scripted shops, an hour back:
+
+  | | before | now | clock never moved |
+  |---|---|---|---|
+  | jobs due each minute, in the 130 s after the set-back | none ran | each at every slot | each at every slot |
+  | from the price drop to the alert, alarm by a stepped clock | 130 min | **100 min** | 70 min |
+  | the same, clock an hour ahead and then put right | 130 min | **100 min** | not run |
+
+  One alert and one message each.
+- **Missed, and why (L11 as the orchestrator asked for it, P1):** the 30 minutes that remain are the shop's own next start (`host_pacing`). The listing is due, and the shop is not asked until the clock reaches the old hour. That column holds the pace of 2 to 3 s and also the pause that a 429 asked for, up to an hour, and the pause is written nowhere else. Two histories, one with a set-back and one with a pause, leave the same rows at the same time of day, and the shop may be asked in the first only. Politeness to a shop goes before a price, so it is not bounded. To tell them apart the pause needs a column of its own, which is a migration.
+- Not changed: one-off jobs, a retry's time, deliveries, lookups, hosts' back-offs, robots and playbook. Rows that are stuck already are cleared by a restart, as before.
+- **Open, not in this unit:** a message sent twice after a jump forward while it is being sent; deliveries, back-offs, robots and the lock-out late by up to the set-back; rows 34 and 35 of the diagnosis's table. Also: a listing never read, or made due just before the set-back, can be late by as much; a set-back that the clock has made good before the next look is not seen, and costs nothing; `/api/health` shows the run with the later stamp as the last one until the clock has passed it.
+- With it, a test for P2-S13a that its review asked for: the deadline handed to a model call some seconds into a run that was set back.
+- Not verified: a real machine whose clock is set back; the tests and the cases above move a clock that the code is given.
+
 ### 2026-12-24 · A variant pinned by a search keeps its options, so a watch knows that it is not new (P2-C5, PR 170)
 
 - Merged 2026-12-25 on the owner's yes (`33509a2`), after two looks by one independent reviewer, the last on the head that merged.
