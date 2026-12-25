@@ -35,17 +35,21 @@ export function hasSearchRoute(
 
 /**
  * What is known of a row's search, for this market:
- * - `keeps`: a shop with a route, by its last record whatever its age, or by a search it answered
- *   before when its last look did not end; or a known shop never looked at;
+ * - `keeps`: a shop, by its row or by its last record, with a route, by that record whatever its age
+ *   or by a search it answered before when its last look did not end; or a known shop never looked at;
  * - `again`: a known shop without a route that is worth another look: a read confirmed it and its
  *   last look did not end (the lookup's deadline, a wall, an outage), or that look is 30 days old;
  * - `none`: anything else.
  */
-function standing(row: Row, market: Market, now: number): 'keeps' | 'again' | 'none' {
-  const origin = `https://${row.host}`;
-  const look = lastLook(row, origin, market);
+function standing(
+  row: Row,
+  look: ReturnType<typeof lastLook>,
+  market: Market,
+  now: number,
+): 'keeps' | 'again' | 'none' {
   if (look === null) return row.isShop === 'yes' ? 'keeps' : 'none';
-  if (look.isShop === 'yes' && hasSearchRoute(origin, market, look.evidence)) return 'keeps';
+  const shop = row.isShop === 'yes' || look.isShop === 'yes';
+  if (shop && hasSearchRoute(`https://${row.host}`, market, look.evidence)) return 'keeps';
   if (row.searchRoute !== null && !look.ended) return 'keeps';
   if (row.isShop !== 'yes') return 'none';
   return (look.confirmed && !look.ended) || now - look.at >= LOOK_AGAIN_AFTER ? 'again' : 'none';
@@ -54,8 +58,9 @@ function standing(row: Row, market: Market, now: number): 'keeps' | 'again' | 'n
 /**
  * At most `limit` rows, the first ones asked first:
  * 1. shops that keep their place (`standing`), in the order the fast search has too;
- * 2. known shops worth another look. They leave one place to a host never asked, so that shops
- *    nobody can look at do not end the search for new ones;
+ * 2. known shops worth another look, the one looked at longest ago first. They leave one place to a
+ *    host never asked, so that shops nobody can look at do not end the search for new ones, and by
+ *    turns, so that it does not cost the same shop its look every time;
  * 3. rows not known as shops: never asked, then those last asked 30 days ago or more;
  * 4. where places are left, every other row, known shops without a route among them.
  */
@@ -81,7 +86,7 @@ export function chooseStores(input: {
   };
 
   const keeps: Row[] = [];
-  const again: Row[] = [];
+  const again: { row: Row; at: number }[] = [];
   const known = db.orm
     .select()
     .from(s)
@@ -100,18 +105,20 @@ export function chooseStores(input: {
     .all();
   for (const row of known) {
     if (keeps.length === limit) return keeps;
-    const is = standing(row, market, now);
+    const look = lastLook(row, `https://${row.host}`, market);
+    const is = standing(row, look, market, now);
     if (is === 'keeps') keeps.push(row);
-    else if (is === 'again') again.push(row);
+    else if (is === 'again') again.push({ row, at: look?.at ?? 0 });
   }
   if (keeps.length === limit) return keeps;
+  const looks = again.sort((a, b) => a.at - b.at).map((a) => a.row);
 
   const unasked = db.orm
     .select()
     .from(s)
     .where(
       and(
-        eligible([...keeps, ...again]),
+        eligible([...keeps, ...looks]),
         ne(s.isShop, 'yes'),
         or(
           isNull(s.fingerprintedAt),
@@ -129,7 +136,7 @@ export function chooseStores(input: {
     .limit(limit)
     .all();
   const forNew = unasked[0]?.fingerprintedAt === null ? 1 : 0;
-  const chosen = [...keeps, ...again.slice(0, limit - keeps.length - forNew)];
+  const chosen = [...keeps, ...looks.slice(0, limit - keeps.length - forNew)];
   chosen.push(...unasked.slice(0, limit - chosen.length));
   if (chosen.length === limit) return chosen;
   const rest = db.orm

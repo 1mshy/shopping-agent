@@ -171,13 +171,13 @@ export function lastLook(row: Store, origin: string, market: Market) {
   const record = recordSchema.safeParse((records as Record<string, unknown>)[key]);
   if (!record.success) return null;
   const { at, classification, evidence } = record.data;
-  const confirmed = knownShop(row);
   return {
     at,
     evidence,
     /** A read confirmed that this is a shop. */
-    confirmed,
-    isShop: confirmed ? ('yes' as const) : classification,
+    confirmed: knownShop(row),
+    /** What this look alone took it for: a read or another market's look can have told the row more. */
+    isShop: classification,
     /** False where a wall, an error or the deadline cut it: a route may be there unseen. */
     ended: settledLook(record.data),
   };

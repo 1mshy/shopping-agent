@@ -79,7 +79,8 @@ function add(
     trustTier: options.trustTier ?? 'known',
   });
   const { look } = options;
-  const at = T0 - (look?.daysAgo ?? 1) * DAY;
+  // Whole milliseconds: a record with any other time does not parse, and counts as no look at all.
+  const at = Math.floor(T0 - (look?.daysAgo ?? 1) * DAY);
   const language = look?.language ?? 'en';
   tmp.db.orm
     .update(s)
@@ -209,6 +210,36 @@ describe('the rows a lookup asks', () => {
     expect(hosts(choose())).toEqual([...cut.slice(0, 14), fresh[0]]);
   });
 
+  it('takes the shops that share that one place by turns, the one looked at longest ago first', () => {
+    const cut = [3, 1, 2].map((daysAgo) => {
+      const id = add(`cut${daysAgo}.example.ca`, {
+        shop: 'yes',
+        look: { probes: WALLED, confirmed: true, daysAgo },
+      });
+      // A look for another market since then is not one for this market.
+      tmp.db.orm
+        .update(s)
+        .set({ fingerprintedAt: new Date(T0 - (4 - daysAgo) * 3_600_000).toISOString() })
+        .where(eq(s.id, id))
+        .run();
+      return `cut${daysAgo}.example.ca`;
+    });
+    const fresh = many(1, 'fresh');
+    expect(hosts(choose(3))).toEqual([cut[0], cut[2], fresh[0]]);
+  });
+
+  it('keeps the place of a shop its row knows, whatever its last look took it for', () => {
+    many(3, 'fresh');
+    const rows = [true, false].flatMap((confirmed) =>
+      (['no', 'unknown'] as const).map((kind) => {
+        const host = `${kind}-${confirmed}.example.ca`;
+        add(host, { shop: 'yes', look: { class: kind, route: true, confirmed } });
+        return host;
+      }),
+    );
+    expect(hosts(choose(4))).toEqual(rows);
+  });
+
   it('never takes that one place from a shop with a route, or one not looked at yet', () => {
     const shops = many(14, 'shop', { shop: 'yes', okDaysAgo: 2, look: { route: true } });
     add('new-to-us.example.ca', { shop: 'yes' });
@@ -308,6 +339,8 @@ describe('over generated directories', () => {
         const shop = rnd() < shops ? 'yes' : pick(['no', 'unknown'] as const);
         const route = rnd() < 0.5;
         const looked = rnd() < 0.7;
+        // Another market's look can say otherwise than this market's record.
+        const kind = rnd() < 0.8 ? shop : pick(['yes', 'no', 'unknown'] as const);
         add(host, {
           shop,
           country: pick(['CA', 'CA', null]),
@@ -315,14 +348,14 @@ describe('over generated directories', () => {
           ...(looked && {
             look: {
               route,
-              class: shop,
+              class: kind,
               daysAgo: rnd() * 40,
               probes: pick([ENDED, REFUSED, WALLED]),
               confirmed: shop === 'yes' && rnd() < 0.5,
             },
           }),
         });
-        if (shop === 'yes' && (route || !looked)) routed.add(host);
+        if (looked ? route && (shop === 'yes' || kind === 'yes') : shop === 'yes') routed.add(host);
         if (!looked) fresh.add(host);
       }
       const old = hosts(todays(15));
