@@ -11,6 +11,7 @@
 // "The former ...", "That is a small number.", a correction in other words ("No, that was a mistake on
 // my part."). It counts nothing itself and does not know how many searches there were.
 import type { ReplyFault } from './reply.ts';
+import { endsInShortForm, sentencesIn } from './split.ts';
 
 /** Any of these; one string may hold several, parted by `|`. */
 const words = (...list: readonly string[]) => `(?:${list.join('|')})`;
@@ -132,9 +133,7 @@ function begins(before: string): boolean {
   if (said === '') return true;
   // Not after a question, a colon, a heading, dots or a short form ("Inc.", "e.g.", "U.S.").
   if (!/[\p{L}\p{N})}*_][.!]$/u.test(said)) return false;
-  return !/(?:^|[^\p{L}])(?:\p{L}|\p{L}\.\p{L}|etc|vs|approx|inc|ltd|corp|co|dr|mr|mrs|ms|st|no|incl)\.$/iu.test(
-    said,
-  );
+  return !endsInShortForm(said);
 }
 /** Whether a quotation or code is open at the end of this text: what follows may be another's words. */
 function opens(text: string): boolean {
@@ -150,8 +149,7 @@ function opens(text: string): boolean {
 /** The text without the number of its one sentence that gives it, or null where it is left alone. */
 export function withoutSearchTotal(text: string): string | null {
   const found: string[] = [];
-  // Each sentence with what ends it; a line's end ends one too. A stop inside a word ends none.
-  for (const m of text.matchAll(/[^\s](?:[^.!?\n]|[.!?](?!\s|$))*(?:[.!?]|(?=\n)|$)/gu)) {
+  for (const m of sentencesIn(text)) {
     const [sentence] = m;
     const hit = FORMS.map((form) => form.exec(sentence)).find((form) => form !== null);
     if (!hit) continue;
