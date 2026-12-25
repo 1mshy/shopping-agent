@@ -146,10 +146,12 @@ async function paste(url: string, replies: Record<string, PageReply>, options: O
   const [read] = blocksOf(live, 'store_read');
   const [plan] = blocksOf(live, 'plan');
   if (plan === undefined) throw new Error('no plan block');
+  const board = buildBoard({ live, run: null, nowMs: w.clock.ms, time: (iso) => iso });
   return {
     read: read === undefined ? null : [read.state, read.failure ?? null],
     plan,
-    notes: buildBoard({ live, run: null, nowMs: w.clock.ms, time: (iso) => iso }).notes,
+    notes: board.notes,
+    readsTitle: board.readsTitle,
     sentTo: { web: w.webCalls.length, catalog: w.catalogSent.length, shops: shops.length },
     asked: net.hops.map((h) => h.url.slice(SHOP.length)),
   };
@@ -250,6 +252,17 @@ describe('the page was not read', () => {
     );
   });
 
+  // P2-F7-f3: what the shop had answered by then is not forgotten with the reader's error.
+  it('a reader that stopped on an error once the shop’s data had given the product', async () => {
+    const throws: ReadListingFn = async (...args) => {
+      await readListing(...args);
+      throw new Error('scripted');
+    };
+    const got = await paste(PRODUCT, { [`${PRODUCT}.js`]: inUsd }, { readListing: throws });
+    expect(got.asked).toEqual(['/products/widget.js', '/products/widget.js?currency=CAD']);
+    expectOnlyPasted(got, ['failed', 'reader_error'], 'page_gave_no_price');
+  });
+
   // P2-F7-f2: nothing of the product came with any answer.
   it('neither the shop’s product data nor the page', async () => {
     expectOnlyPasted(
@@ -298,6 +311,59 @@ describe('the shop’s product data was read, and a later request failed', () =>
     });
     expect(got.asked).not.toContain('/products/widget');
     expectOnlyPasted(got, [state, failure], 'page_gave_no_price');
+  });
+
+  // P2-F7-f3 L4: every other way that request gives no price in the currency (S§5.6).
+  const other = json({
+    title: TITLE,
+    options: ['Title'],
+    variants: [{ id: 2, title: 'Blue', option1: 'Blue', price: 1000, available: true }],
+  });
+  const noCurrencyStated = json({
+    title: TITLE,
+    options: ['Title'],
+    variants: [
+      { id: 1, title: 'Default Title', option1: 'Default Title', price: 1000, available: true },
+    ],
+  });
+  it.each([
+    ['the product without a price', PRODUCT, js('CAD', null), {}],
+    ['only another variant', `${PRODUCT}?variant=1`, other, {}],
+    [
+      'a price in no stated currency, and the request that would tell it nothing',
+      PRODUCT,
+      noCurrencyStated,
+      { [`${PRODUCT}.json?currency=CAD`]: { ...status(200), body: [''] } },
+    ],
+  ])('its request for the currency gives %s', async (_, link, answer, more) => {
+    const got = await paste(link, {
+      [`${PRODUCT}.js`]: inUsd,
+      [`${PRODUCT}.js?currency=CAD`]: answer,
+      ...more,
+    });
+    expectOnlyPasted(got, ['failed', 'currency_not_given'], 'page_gave_no_price');
+  });
+
+  // P2-F7-f3 L5: Magento's own error for its product query counts as an answer about the product.
+  it.each([
+    [500, 'server_error'],
+    [404, 'not_found'],
+  ])('a Magento shop’s product query fails, and the page answers %i', async (code, failure) => {
+    const link = `${SHOP}/widget.html`;
+    const failed = json({ errors: [{ message: 'Internal server error' }] });
+    // The query is a part of the address asked.
+    const replies = new Proxy<Record<string, PageReply>>(
+      { [link]: status(code) },
+      { get: (own, url: string) => (url.startsWith(`${SHOP}/graphql?`) ? failed : own[url]) },
+    );
+    const got = await paste(link, replies, {
+      before: () => {
+        insertStore(w.db, { host: 'shop.example' });
+        w.exec("UPDATE store SET platform = 'magento'");
+      },
+    });
+    expect(got.asked).toHaveLength(2);
+    expectOnlyPasted(got, ['failed', failure], 'page_gave_no_price');
   });
 
   it.each([...later, ['404', status(404), 'failed', 'not_found'] as const])(
@@ -413,6 +479,27 @@ describe('the page was read and gave no usable price', () => {
   });
 });
 
+// P2-F7-f3 L1: the page was read and its price not taken, and the read ends as the shop's own data
+// did. So the heading counts what was tried, and says of no page that it was not read.
+describe('the page was read, and the read ends as the shop’s product data did', () => {
+  const usd = ld({ name: TITLE, offers: offer('10.00', 'USD') });
+  it.each([
+    ['403', status(403), 'walled', null],
+    ['429', status(429, [['retry-after', '2']]), 'failed', 'rate_limited'],
+    ['500', status(500), 'failed', 'server_error'],
+    ['nothing', { ...status(200), body: [''] }, 'failed', 'empty'],
+    ['a reset', { status: 200, body: [coded('ECONNRESET')] }, 'failed', 'network_error'],
+  ] as const)('its data answers %s', async (_, answer, state, failure) => {
+    const got = await paste(PRODUCT, {
+      [`${PRODUCT}.js`]: answer,
+      [PRODUCT]: page(`<link rel="preconnect" href="https://cdn.shopify.com">${usd}`),
+    });
+    expect(got.asked).toEqual(['/products/widget.js', '/products/widget']);
+    expectOnlyPasted(got, [state, failure], 'page_gave_no_price');
+    expect(got.readsTitle).toBe('Store pages tried (1)');
+  });
+});
+
 describe('the page was read and gave a listing', () => {
   it('5: priced, with no title', async () => {
     expectOnlyPasted(
@@ -453,6 +540,9 @@ describe('the page was read and gave a listing', () => {
   it.each([
     ['https://shop.example./p/1', LINK],
     ['https://shop.example.:8443/p/1', 'https://shop.example:8443/p/1'],
+    // P2-F7-f3 L6: with more than one, which no name has.
+    ['https://shop.example../p/1', LINK],
+    ['https://shop.example...:8443/p/1', 'https://shop.example:8443/p/1'],
   ])('%s, a host with a trailing dot, is read and recorded without it', async (link, read) => {
     const got = await paste(link, {
       [read]: page(ld({ name: `${TITLE} | shop.example`, offers: offer('10.00') })),

@@ -215,8 +215,9 @@ interface Entry {
   blockId: number | null;
   page: PageFacts | null;
   /**
-   * Its page was read, or an answer of the shop held the product, and no usable price came of it.
-   * Kept as it becomes known, so it stands for a read the deadline cut (P2-F7-f2).
+   * Its page was read, or an answer of the shop held the product (or was Magento's error for the
+   * product query, `noting`), and no usable price came of it. Kept as it becomes known, so it stands
+   * for a read the deadline cut (P2-F7-f2).
    */
   noPrice: boolean;
   saved: SavedRead | null;
@@ -341,8 +342,9 @@ const forCurrency = (o: ReaderOutcome) => o.kind === 'no_read' && o.final === tr
 
 /**
  * The reader, saying when an answer to it held the product (P2-F7-f2). A reader refuses for a reason
- * other than a failed request only on such an answer, and makes a second request (for a currency, a
- * variation) only after one: known at once, so it holds for a read the deadline then cuts.
+ * other than a failed request only on such an answer, or on Magento's own error for the product query,
+ * which holds none and counts as one; and it makes a second request (for a currency, a variation) only
+ * after one: known at once, so it holds for a read the deadline then cuts.
  */
 function noting(reader: EndpointReader, held: () => void): EndpointReader {
   return {
@@ -412,13 +414,14 @@ function regional(url: string, market: Market): string {
 }
 
 /**
- * A link to read, or null. A host's trailing dot is dropped (`shop.example.` is the same name): no
- * block or coverage entry can hold it, so such a read left no record (P2-F7-f2).
+ * A link to read, or null. A host's trailing dot is dropped (`shop.example.` is the same name), and so
+ * are several, which no name has (P2-F7-f3): no block or coverage entry can hold them, so such a read
+ * left no record (P2-F7-f2).
  */
 function link(raw: string): string | null {
   const n = normaliseWatchInput(raw);
   if (!n.ok || n.kind !== 'product') return null;
-  return n.value.replace(/^(https?:\/\/[^/:]+)\.(?=[/:])/, '$1');
+  return n.value.replace(/^(https?:\/\/[^/:]*[^/:.])\.+(?=[/:])/, '$1');
 }
 
 /** A small FIFO limiter: at most `limit` tasks at once; none starts once the run is cut. */
