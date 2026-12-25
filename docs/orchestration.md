@@ -2602,6 +2602,7 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
   | lost to the check: at most main plus 3 points, 213 turns | 0.9 % | 6.1 % | **MISSED** |
 
   The change does what it was made for, and it does not merge as it is: the lines are not moved. Its causes of failure are known and both stand on main too. (a) **The lost replies:** 21 of the 24 lost in all arms hold a refused sentence sent again word for word; where the last sentence was the only one at fault 10 of 36 were lost in B and C, else 3 of 66; the note says what is wrong and not where. That is P2-8d-f23. (b) **The three taken back** all call the match "decided by rules only", though the product's identifier decided it; 70 of main's 223 last writings say so (by a word search). That is P2-8d-f24. **Ruled now, before either trial has a figure:** the mends that meet their lines are built on main; PR 178 takes main in and its trial is run again whole, new answers in all arms, under the same lines and with new readers. If a line is missed again, I put the table before the owner and do not run a third.
+- **Started:** P2-8d-f24 (06:23) and P2-8d-f15 (06:27, `brief-p2-8d-f15.md`: diagnosis first, a build only if the cause is proved and the mend is small). Running beside them: P2-8d-f23, PR 180's second round, the review of PR 178's last changes.
 
 ### Phase 2 exit gates
 
