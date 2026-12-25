@@ -382,6 +382,10 @@ function listingAt(url = URL_OWN, platform: 'shopify' | 'woo' | 'magento' = 'sho
   if (platform !== 'shopify') {
     tmp.db.orm.update(schema.store).set({ platform }).where(eq(schema.store.id, storeId)).run();
   }
+  return listingIn(storeId, url);
+}
+
+function listingIn(storeId: number, url: string) {
   const id = insertListing(tmp.db, clock, { storeId, url });
   // As a pasted link is saved: its URL as the title until a read states one.
   tmp.db.orm.update(schema.listing).set({ title: url }).where(eq(schema.listing.id, id)).run();
@@ -497,6 +501,21 @@ describe('the address was given to another product', () => {
       .run();
     expect(titlesOf(tmp.db, id)).toEqual(['Widget']);
     expect((await read(id, { js: js(GADGET) })).kind).toBe('failed');
+  });
+
+  it('is not made the listing by the title of another listing: two followed products swap addresses', async () => {
+    const widget = listingAt();
+    const storeId = listingRow(tmp.db, widget)?.storeId as number;
+    const gadget = listingIn(storeId, `${HOST}/products/gadget`);
+    await read(widget);
+    await read(gadget, { js: js({ ...GADGET, handle: 'gadget' }) });
+    expect([keptId(widget), keptId(gadget)]).toEqual(['900', '700']);
+
+    // Each address now answers with the other's product, under a title only the other listing had.
+    expect((await read(widget, { js: js(GADGET) })).kind).toBe('failed');
+    expect((await read(gadget, { js: js({ handle: 'gadget' }) })).kind).toBe('failed');
+    expect([keptId(widget), keptId(gadget)]).toEqual(['900', '700']);
+    expect([prices(widget), prices(gadget)]).toEqual([[10_000], [1_900]]);
   });
 
   it('is not made the listing by being refused: its title is not kept', async () => {
@@ -764,11 +783,34 @@ describe('the other platforms', () => {
     }),
   });
 
+  const SHOPS = [
+    ['woo', `${HOST}/product/tent/`, woo(12, '10000'), woo(77, '1900')],
+    ['magento', `${HOST}/tent.html`, magento(12, 100), magento(77, 19)],
+  ] as const;
+
+  it('keep the product id of a listing that has its ids from before the column', async () => {
+    for (const [platform, url, own, other] of SHOPS) {
+      const id = listingAt(url, platform);
+      await read(id, { js: own });
+      // As the update leaves the row: the external id, which here is the product's own, and no more.
+      tmp.db.orm
+        .update(schema.listing)
+        .set({ platformProductId: null })
+        .where(eq(schema.listing.id, id))
+        .run();
+      expect(listingRow(tmp.db, id)?.externalId, platform).toBe('12');
+      expect((await read(id, { js: own })).kind, platform).toBe('read');
+      expect(keptId(id), platform).toBe('12');
+      // So the listing is protected from then on.
+      expect(await read(id, { js: other }), platform).toMatchObject({ kind: 'failed' });
+      expect(prices(id), platform).toEqual([10_000, 10_000]);
+      tmp.dispose();
+      tmp = new TempDb();
+    }
+  });
+
   it('refuses a WooCommerce post and a Magento entity of another id at the same address', async () => {
-    for (const [platform, url, own, other] of [
-      ['woo', `${HOST}/product/tent/`, woo(12, '10000'), woo(77, '1900')],
-      ['magento', `${HOST}/tent.html`, magento(12, 100), magento(77, 19)],
-    ] as const) {
+    for (const [platform, url, own, other] of SHOPS) {
       const id = listingAt(url, platform);
       expect((await read(id, { js: own })).kind, platform).toBe('read');
       expect(keptId(id), platform).toBe('12');
