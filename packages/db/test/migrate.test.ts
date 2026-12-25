@@ -1222,6 +1222,240 @@ describe('migration restock_held_through', () => {
   });
 });
 
+describe('migration watch_listing_asks', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_watch_listing_asks'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const day = (n: number) => `2026-12-${10 + n}T09:00:00.000Z`;
+  const PAGE = 'https://shop.example.ca/products/p';
+  /** The listings of the cases below, by id. */
+  const LISTINGS: Record<number, string> = {
+    ...{ 20: PAGE, 21: `${PAGE}#variant=1`, 22: `${PAGE}#variant=2`, 23: `${PAGE}#variant=3` },
+    // Two other pages, one whose address begins as the page's does.
+    ...{ 24: 'https://shop.example.ca/products/q', 25: `${PAGE}-2` },
+  };
+  type Link = [listing: number, role: string, by: string, since: string | null];
+  interface Case {
+    says: string;
+    input?: string;
+    kind?: string;
+    archived?: true;
+    links: Link[];
+    /** The listings that get 1. */
+    speaks: number[];
+  }
+  const CASES: Case[] = [
+    { says: 'one followed', links: [[20, 'tracked', 'user', day(1)]], speaks: [20] },
+    {
+      says: 'two followed, begun a day apart: both speak today',
+      links: [
+        [21, 'tracked', 'user', day(1)],
+        [22, 'tracked', 'user', day(2)],
+      ],
+      speaks: [21, 22],
+    },
+    {
+      says: 'one followed, another begun later and left',
+      links: [
+        [21, 'tracked', 'user', day(1)],
+        [22, 'excluded', 'user', day(2)],
+      ],
+      speaks: [21],
+    },
+    {
+      says: 'none followed: the one begun last',
+      links: [
+        [21, 'excluded', 'user', day(2)],
+        [22, 'excluded', 'user', day(3)],
+        [23, 'excluded', 'user', day(1)],
+      ],
+      speaks: [22],
+    },
+    {
+      says: 'none followed, two begun at one instant: both',
+      links: [
+        [21, 'excluded', 'user', day(1)],
+        [22, 'excluded', 'user', day(3)],
+        [23, 'excluded', 'user', day(3)],
+      ],
+      speaks: [22, 23],
+    },
+    {
+      says: 'none followed, one with no time: the dated one',
+      links: [
+        [21, 'excluded', 'user', null],
+        [22, 'excluded', 'user', day(1)],
+      ],
+      speaks: [22],
+    },
+    {
+      says: 'none followed, none with a time: all',
+      links: [
+        [21, 'excluded', 'user', null],
+        [22, 'excluded', 'user', null],
+      ],
+      speaks: [21, 22],
+    },
+    {
+      says: 'a listing of the page the lookup added, and replacements followed, accepted and like-named',
+      links: [
+        [21, 'excluded', 'user', day(1)],
+        [22, 'tracked', 'discovery', day(2)],
+        [24, 'tracked', 'user', day(3)],
+        [25, 'tracked', 'user', day(4)],
+      ],
+      speaks: [21],
+    },
+    {
+      says: 'pasted with a variant in the address',
+      input: `${PAGE}#variant=1`,
+      links: [
+        [20, 'excluded', 'user', day(2)],
+        [21, 'excluded', 'user', day(1)],
+        [24, 'excluded', 'user', day(3)],
+      ],
+      speaks: [20],
+    },
+    {
+      says: 'archived, as any other',
+      archived: true,
+      links: [[21, 'excluded', 'user', day(1)]],
+      speaks: [21],
+    },
+    {
+      says: 'a watch by name has no page of its own, whatever its name',
+      kind: 'query',
+      links: [[20, 'tracked', 'user', day(1)]],
+      speaks: [],
+    },
+  ];
+
+  /** A database as 0017 leaves one: a link of every role and origin on watches by name and by
+   * address (none of the page they name), and a watch for each case above. */
+  const level17 = () => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, at));
+    for (const [id, url] of Object.entries(LISTINGS))
+      db.exec(`INSERT INTO listing (id, store_id, channel, url_canonical, seller_kind, condition,
+        currency, title, variant_json, trackable, first_seen_at, last_seen_at, consecutive_errors)
+        VALUES (${id}, 1, 'retail', '${url}', 'first_party', 'refurbished', 'CAD', 'L${id}', '{}', 1,
+          '${day(1)}', '${day(1)}', 0)`);
+    const watch = (id: number, kind: string, input: string, archived = false) =>
+      db.exec(`INSERT INTO watch (id, profile_id, kind, input, market, rules_json, cooldown_s,
+        created_at, dedupe_key, lookup_state, lookup_queued_at, lookup_attempts, archived_at)
+        VALUES (${id}, 1, '${kind}', '${input}', 'CA', '{}', 43200, '${day(0)}', 'k:${id}', 'done',
+          '${day(0)}', 1, ${archived ? `'${day(5)}'` : 'NULL'})`);
+    const link = (watchId: number, [listing, role, by, since]: Link, held: number | null = null) =>
+      db.exec(`INSERT INTO watch_listing (profile_id, watch_id, listing_id, role, added_by,
+        tracked_since, restock_held_through) VALUES (1, ${watchId}, ${listing}, '${role}', '${by}',
+          ${since === null ? 'NULL' : `'${since}'`}, ${held})`);
+    const states = ['tracked', 'candidate', 'excluded'].flatMap((role) =>
+      ['user', 'discovery'].map((by) => [role, by] as const),
+    );
+    for (const [n, kind] of ['query', 'product'].entries()) {
+      watch(10 + n, kind, 'https://shop.example.ca/products/elsewhere');
+      for (const [i, [role, by]] of states.entries())
+        link(10 + n, [20 + i, role, by, role === 'tracked' ? day(1) : null], i + 1);
+    }
+    for (const [i, c] of CASES.entries()) {
+      watch(100 + i, c.kind ?? 'product', c.input ?? PAGE, c.archived);
+      for (const l of c.links) link(100 + i, l);
+    }
+    return db;
+  };
+  const objects = (db: Database) =>
+    db.orm.all<{ type: string; name: string; sql: string | null }>(
+      sql`select type, name, sql from sqlite_master order by type, name`,
+    );
+  const speaking = (db: Database, watchId: number) =>
+    db.orm
+      .all<{ listing_id: number }>(
+        sql`select listing_id from watch_listing where watch_id = ${watchId} and asks = 1
+          order by listing_id`,
+      )
+      .map((r) => r.listing_id);
+
+  it('takes a fresh database from level 0 to level 18', () => {
+    expect(at).toBe(17);
+    const db = openDatabase(':memory:');
+    try {
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: 18,
+        applied: Array.from({ length: 18 }, (_, i) => i + 1),
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('upgrades a level-17 database with links of every state: every other value kept', () => {
+    const db = level17();
+    const fresh = openDatabase(':memory:');
+    try {
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+      const was = objects(db);
+
+      expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
+        level: version,
+        applied: [version],
+      });
+
+      for (const t of tables)
+        if (t !== 'watch_listing') expect(rowsOf(t), t).toEqual(before.get(t));
+      const links = rowsOf('watch_listing');
+      expect(links).toHaveLength(1 + 2 * 6 + CASES.flatMap((c) => c.links).length);
+      expect(links.map(({ asks: _, ...row }) => row)).toEqual(before.get('watch_listing'));
+      // Nothing that was there changed but the one table's CREATE, and nothing came.
+      const now = objects(db);
+      expect(now.map((o) => o.name)).toEqual(was.map((o) => o.name));
+      expect(now.filter((o, i) => o.sql !== was[i]?.sql).map((o) => o.name)).toEqual([
+        'watch_listing',
+      ]);
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A second run is a no-op; a fresh database ends the same; the older build refuses it.
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
+
+      // 1 or nothing, whatever the link's state.
+      db.exec('UPDATE watch_listing SET asks = 1');
+      db.exec('UPDATE watch_listing SET asks = NULL');
+      for (const bad of ['0', '2', '-1', "'x'"]) {
+        expect(
+          refusal(() => db.exec(`UPDATE watch_listing SET asks = ${bad}`)),
+          bad,
+        ).toMatch(/CHECK constraint failed|cannot store TEXT/);
+      }
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+
+  it('gives 1 to the listings that speak today, and to no other', () => {
+    const db = level17();
+    try {
+      migrate(db, MIGRATIONS.slice(0, at + 1));
+      for (const [i, c] of CASES.entries()) expect(speaking(db, 100 + i), c.says).toEqual(c.speaks);
+      // LEVEL_1_ROWS: a watch by address that follows its page, from before 0014.
+      expect(speaking(db, 1)).toEqual([1]);
+      // Links of every role and origin, none of the page the watch names.
+      expect(speaking(db, 10)).toEqual([]);
+      expect(speaking(db, 11)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('MIGRATIONS', () => {
   // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
   // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.

@@ -400,6 +400,418 @@ describe('which listing speaks for a link watch', () => {
   });
 });
 
+/**
+ * A link watch on a page that sells one article New (N), Refurbished (R) and Open Box (O), and what
+ * the person does on it (S§5.8 "Goods that are not new", migration 0018). Its replacement elsewhere
+ * is X, a second one Y; both are refurbished. While the person follows a version, that one says
+ * whether the watch asks for such goods; once they follow none, what they did says it.
+ */
+describe('which version of its page speaks for a link watch', () => {
+  type Version = 'N' | 'R' | 'O';
+  const LABEL = { N: 'New', R: 'Refurbished', O: 'Open Box' };
+  const VERSIONS = Object.entries(LABEL).map(([sku, label]) => ({
+    ...{ key: `sku:${sku}`, label, selector: { sku }, options: { Condition: label }, named: true },
+  }));
+  const USED = { title: `${NAME} Refurbished`, condition: 'refurbished' } as const;
+  const DAY = 24 * 60 * MIN;
+  const PRESS: Record<string, string> = {
+    ...{ follow: 'track', stop: 'exclude', wrong: 'wrong-match', again: 'unblock' },
+  };
+  const says = (v: Version, byDefault = false) =>
+    ({
+      ...{ condition: 'unknown', variant: { Condition: LABEL[v] }, sticker: 20_000 },
+      variants: { seen: VERSIONS, chosen: VERSIONS.find((s) => s.label === LABEL[v]), byDefault },
+    }) as Parameters<typeof readOf>[0];
+
+  /**
+   * The page pasted as it reads by default, then each act a minute after the one before: `switch N R`
+   * (R chosen on N's card), `follow`, `stop` ("Stop following"), `wrong` ("Wrong match") and `again`
+   * ("Read it again") on a card, `gone N R` (these pages confirmed gone and a replacement found),
+   * `out X` and `in X` (read so), `wait` (90 days) and `clock-back` (3 days).
+   */
+  async function after(first: Version, acts: string, rules: object = TARGET) {
+    const { watch, id: pasted } = await watching(PAGE, rules);
+    const ids: Record<string, number> = { [first]: pasted };
+    const at = (name: string) => ({ watch, id: ids[name] as number });
+    await read(pasted, says(first, true));
+    for (const [what, a = '', b = ''] of acts.split(', ').map((one) => one.split(' '))) {
+      clock.advance(MIN);
+      if (what === 'switch') {
+        const answered = await act(at(a), 'variant', { key: `sku:${b}` });
+        const known = b in ids;
+        ids[b] = (answered as { listing: WatchListingView }).listing.listingId;
+        if (!known) await read(ids[b] as number, says(b as Version));
+      } else if (what === 'gone') {
+        for (const name of [a, b].filter((n) => n !== '')) gone(watch, ids[name] as number);
+        const [name, host] = a === 'X' ? ['Y', 'third.example.ca'] : ['X', 'other.example.ca'];
+        found = [candidate(USED.title, host)];
+        await relookup(watch);
+        const next = (await detail(watch)).listings.find((l) => l.storeHost === host);
+        expect(next).toMatchObject({ addedBy: 'discovery' });
+        ids[name as string] = next?.listingId as number;
+      } else if (what === 'out' || what === 'in')
+        await read(ids[a] as number, { ...USED, availability: what });
+      else if (what === 'wait') clock.advance(90 * DAY);
+      else if (what === 'clock-back') clock.ms -= 3 * DAY;
+      else if (what !== '') await act(at(a), PRESS[what as string] as string);
+    }
+    return { watch, ids };
+  }
+
+  /** What the next read of the newest replacement does, and what its card said before it. */
+  async function answer(first: Version, acts: string) {
+    const { watch, ids } = await after(first, acts);
+    const next = ids.Y ?? (ids.X as number);
+    const card = (await detail(watch)).listings.find((l) => l.listingId === next)?.alerts;
+    const price = (await read(next, USED))?.price;
+    expect(card?.can === false && card.reason).toBe(price?.fired === false && 'condition');
+    return price?.fired ? 'alert' : price?.silence;
+  }
+  const HOLD = HELD.silence;
+
+  /** The versions and replacements whose row says 1, in the order they came. */
+  async function words(first: Version, acts: string) {
+    const { watch, ids } = await after(first, acts);
+    const link = schema.watchListing;
+    const rows = tmp.db.orm.select().from(link).where(eq(link.watchId, watch)).all();
+    const asks = new Set(rows.filter((r) => r.asks === 1).map((r) => r.listingId));
+    return Object.keys(ids)
+      .filter((name) => asks.has(ids[name] as number))
+      .join(' ');
+  }
+
+  describe('the one they left last', () => {
+    it.each<[string, Version, string]>([
+      [
+        'the refurbished one they kept to the end, though the new one was begun after it',
+        'R',
+        'switch R N, switch N R, follow N, stop N, gone R, stop R',
+      ],
+      ['the refurbished one they went over to', 'N', 'switch N R, gone R, stop R'],
+      ['the only one, left by "Wrong match"', 'R', 'gone R, wrong R'],
+      ['the last of two, left by "Wrong match"', 'N', 'switch N R, gone R, wrong R'],
+      ['the only one, "Wrong match" pressed again on its old card', 'R', 'gone R, stop R, wrong R'],
+      [
+        'the refurbished one, left, followed again and left',
+        'R',
+        'gone R, stop R, follow R, stop R',
+      ],
+      [
+        'the refurbished one, whatever is pressed on the new one left before it',
+        'N',
+        'switch N R, gone R, stop R, stop N, wrong N',
+      ],
+    ])('alerts: %s', async (_case, first, acts) => {
+      expect(await answer(first, acts)).toBe('alert');
+    });
+
+    it.each<[string, Version, string]>([
+      [
+        'the refurbished one they looked at beside the new one and left first',
+        'R',
+        'switch R N, follow R, stop R, gone N, stop N',
+      ],
+      [
+        'nor when the clock stepped back between the two',
+        'R',
+        'clock-back, switch R N, gone N, stop N',
+      ],
+      ['the refurbished one they left by a switch', 'R', 'switch R N, gone N, stop N'],
+      ['the same, switched on its dead card', 'R', 'gone R, switch R N, gone N, stop N'],
+      [
+        'the refurbished one called wrong while they followed the new one',
+        'N',
+        'switch N R, switch R N, follow R, wrong R, gone N, stop N',
+      ],
+      [
+        'called wrong on its dead card, the new one still followed',
+        'R',
+        'switch R N, follow R, gone N R, wrong R, stop N',
+      ],
+      ['a second "Stop following" on its old card', 'R', 'switch R N, gone N, stop N, stop R'],
+      [
+        'the same once its page has gone too',
+        'N',
+        'switch N R, follow N, stop R, gone N R, stop R, stop N',
+      ],
+      [
+        'two others left while their pages were there, the new one last',
+        'N',
+        'switch N R, switch R O, follow N, follow R, stop R, stop O, gone N, stop N',
+      ],
+    ])('holds: %s', async (_case, first, acts) => {
+      expect(await answer(first, acts)).toBe(HOLD);
+    });
+  });
+
+  describe('those they follow, while they follow any', () => {
+    it.each<[string, Version, string, string]>([
+      [
+        'one still followed speaks, not the one left last',
+        'R',
+        'switch R N, follow R, stop N, gone R',
+        'alert',
+      ],
+      [
+        'one of two followed at once that is not new is enough',
+        'N',
+        'switch N R, follow N, gone N R',
+        'alert',
+      ],
+      [
+        'only the new one followed: a tidied refurbished card says nothing',
+        'N',
+        'switch N R, follow N, gone N R, stop R',
+        HOLD,
+      ],
+      [
+        'nor once the new one is followed again',
+        'N',
+        'switch N R, follow N, gone N R, stop R, stop N, follow N',
+        HOLD,
+      ],
+    ])('%s', async (_case, first, acts, expected) => {
+      expect(await answer(first, acts)).toBe(expected);
+    });
+  });
+
+  describe('and with the last one, those whose dead card they tidied', () => {
+    const BOTH = ['N', 'switch N R, follow N, gone N R'] as const;
+    const BEGUN_LAST = ['R', 'switch R N, follow R, gone N R'] as const;
+    it.each<[string, Version, string, string]>([
+      ['the new one pasted', ...BOTH, 'stop R, stop N'],
+      ['the new one pasted', ...BOTH, 'stop N, stop R'],
+      ['the refurbished one pasted', ...BEGUN_LAST, 'stop R, stop N'],
+      ['the refurbished one pasted', ...BEGUN_LAST, 'stop N, stop R'],
+    ])('both pages dead, %s (%s: %s): alerts after %s', async (_case, first, acts, tidied) => {
+      expect(await answer(first, `${acts}, ${tidied}`)).toBe('alert');
+    });
+
+    it.each(['stop R, stop O, stop N', 'stop N, stop O, stop R', 'stop O, stop N, stop R'])(
+      'three followed at once, all dead: alerts after %s',
+      async (tidied) => {
+        const three = 'switch N R, switch R O, follow N, follow R, gone N R, gone O';
+        expect(await answer('N', `${three}, ${tidied}`)).toBe('alert');
+      },
+    );
+
+    it.each<[string, Version, string]>([
+      [
+        'the refurbished one tidied, the new one left while its page is there',
+        'N',
+        'switch N R, follow N, gone R, stop R, stop N',
+      ],
+      [
+        'the refurbished one tidied, the new one then called wrong',
+        'N',
+        'switch N R, follow N, gone N R, stop R, wrong N',
+      ],
+      [
+        'the new one called wrong, the refurbished one then tidied',
+        'N',
+        'switch N R, follow N, gone N R, wrong N, stop R',
+      ],
+      [
+        'the new one tidied, the refurbished one then called wrong on its followed card',
+        'N',
+        'switch N R, follow N, gone N R, stop N, wrong R',
+      ],
+      [
+        'the refurbished one left, followed again, and both tidied',
+        'N',
+        'switch N R, follow N, stop R, follow R, gone N R, stop N, stop R',
+      ],
+      [
+        '"Follow" pressed on the new one while it is followed ends nothing',
+        'N',
+        'switch N R, follow N, gone N R, stop R, follow N, stop N',
+      ],
+      [
+        '"Read it again" on the tidied card ends nothing',
+        'N',
+        'switch N R, follow N, gone R, stop R, again R, stop N',
+      ],
+      [
+        'nor does "Wrong match" on the tidied new one',
+        'N',
+        'switch N R, follow N, gone N R, stop R, stop N, wrong N',
+      ],
+    ])('alerts: %s', async (_case, first, acts) => {
+      expect(await answer(first, acts)).toBe('alert');
+    });
+
+    it.each<[string, Version, string]>([
+      [
+        '"Wrong match" on the tidied card, the new one tidied too',
+        'N',
+        'switch N R, follow N, gone N R, stop N, stop R, wrong R',
+      ],
+      [
+        '"Wrong match" on the tidied card, the new one still followed then',
+        'N',
+        'switch N R, follow N, gone N R, stop R, wrong R, stop N',
+      ],
+      [
+        'the new one followed afresh after both were tidied',
+        'N',
+        'switch N R, follow N, gone N R, stop R, stop N, follow N, stop N',
+      ],
+      [
+        'a switch to the new one after the refurbished one was tidied',
+        'R',
+        'switch R O, follow R, gone R, stop R, switch O N, stop N',
+      ],
+      [
+        'another version looked at and left after the refurbished one was tidied',
+        'N',
+        'switch N R, follow N, gone R, stop R, switch N O, follow N, stop O, gone N, stop N',
+      ],
+      [
+        '"Read it again" on the dead card, then left: its page is not confirmed gone',
+        'N',
+        'switch N R, follow N, gone N R, again R, stop R, stop N',
+      ],
+    ])('holds: %s', async (_case, first, acts) => {
+      expect(await answer(first, acts)).toBe(HOLD);
+    });
+  });
+
+  describe('a replacement is no version of the page', () => {
+    const DEAD = 'switch N R, follow N, gone N R';
+    it.each<[string, Version, string]>([
+      ['asked for, and then dead too', 'R', 'gone R, stop R, follow X, gone X'],
+      ['asked for, and then left', 'R', 'gone R, stop R, follow X, stop X, gone X'],
+      [
+        'asked for and left while it was held, the new one tidied after',
+        'N',
+        `${DEAD}, stop R, follow X, stop X, stop N, gone X`,
+      ],
+      ['left once both were tidied', 'N', `${DEAD}, stop R, stop N, stop X, gone X`],
+      ['called wrong while it was held', 'N', `${DEAD}, stop R, wrong X, stop N, gone X`],
+    ])('a second one alerts, the first %s', async (_case, first, acts) => {
+      expect(await answer(first, acts)).toBe('alert');
+    });
+  });
+
+  // Each beside the like sequence that is right, so that a change of either is a decision.
+  describe('known misses (S§5.8)', () => {
+    it.each<[string, Version, string, string]>([
+      [
+        'over to the new one once the refurbished page was dead, "Follow" first: alerts, unasked',
+        'N',
+        'switch N R, gone R, follow N, stop R, gone N, stop N',
+        'alert',
+      ],
+      [
+        '"Stop following" first: holds',
+        'N',
+        'switch N R, gone R, stop R, follow N, gone N, stop N',
+        HOLD,
+      ],
+      [
+        'by the switch on the dead card: holds',
+        'N',
+        'switch N R, gone R, switch R N, gone N, stop N',
+        HOLD,
+      ],
+      [
+        '"Wrong match" on the old refurbished card mends it: holds',
+        'N',
+        'switch N R, gone R, follow N, stop R, wrong R, gone N, stop N',
+        HOLD,
+      ],
+      [
+        'the page dead and only the new one confirmed gone, the refurbished one left first: holds',
+        'N',
+        'switch N R, follow N, gone N, stop R, stop N',
+        HOLD,
+      ],
+      [
+        'the new one left first: alerts',
+        'N',
+        'switch N R, follow N, gone N, stop N, stop R',
+        'alert',
+      ],
+      [
+        'the refurbished one left before its page was confirmed gone, the new one tidied: holds',
+        'R',
+        'switch R N, follow R, stop R, gone N R, stop N',
+        HOLD,
+      ],
+      [
+        'the refurbished one tidied, the new one kept 90 days and left: alerts',
+        'N',
+        'switch N R, follow N, gone R, stop R, wait, stop N',
+        'alert',
+      ],
+    ])('%s', async (_case, first, acts, expected) => {
+      expect(await answer(first, acts)).toBe(expected);
+    });
+
+    const DEAD = 'switch N R, follow N, gone N R, in X';
+    it('a return between the two presses is never told, the refurbished one tidied first', async () => {
+      const { ids } = await after('N', `${DEAD}, stop R, out X, in X, stop N, in X`, RESTOCK);
+      expect(kinds()).toEqual([]);
+      const x = ids.X as number;
+      await read(x, { ...USED, availability: 'out' });
+      await read(x, USED);
+      expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'restock', listingId: x }]);
+    });
+    it('and is told where the new one was tidied first', async () => {
+      const { ids } = await after('N', `${DEAD}, stop N, out X, in X, stop R, in X`, RESTOCK);
+      expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'restock', listingId: ids.X }]);
+    });
+  });
+
+  describe('what each act writes', () => {
+    const TWO = 'switch N R, follow N';
+    it.each<[string, Version, string, string]>([
+      ['a paste', 'N', '', 'N'],
+      ['"Follow" beside a followed one', 'N', TWO, 'N R'],
+      ['"Follow" while none is followed', 'N', 'switch N R, gone R, stop R, follow N', 'N'],
+      ['"Follow" on a followed card', 'N', `${TWO}, gone R, stop R, follow N`, 'N R'],
+      [
+        '"Follow" beside another, one tidied before it',
+        'N',
+        'switch N R, switch R O, follow R, gone R, stop R, follow N',
+        'N O',
+      ],
+      ['a switch', 'N', 'switch N R', 'R'],
+      ['a switch to one already followed', 'N', `${TWO}, switch N R`, 'R'],
+      ['a switch on a card already left', 'R', 'switch R N, gone N, stop N, switch N R', 'R'],
+      [
+        'a switch, one tidied before it',
+        'R',
+        'switch R O, follow R, gone R, stop R, switch O N',
+        'N',
+      ],
+      ['"Stop following", its page there', 'N', `${TWO}, stop R`, 'N'],
+      ['"Stop following", its page gone', 'N', `${TWO}, gone R, stop R`, 'N R'],
+      ['"Stop following" on the last', 'N', `${TWO}, stop R, stop N`, 'N'],
+      ['"Wrong match", its page gone', 'N', `${TWO}, gone R, wrong R`, 'N'],
+      ['"Wrong match" on the last', 'N', `${TWO}, stop N, wrong R`, 'R'],
+      ['"Stop following" on a card already left', 'N', `${TWO}, stop R, gone R, stop R`, 'N'],
+      ['the same on a tidied one', 'N', `${TWO}, gone R, stop R, stop R`, 'N R'],
+      ['"Wrong match" on a tidied card', 'N', `${TWO}, gone R, stop R, wrong R`, 'N'],
+      ['"Wrong match" on the only one', 'R', 'gone R, stop R, wrong R', 'R'],
+      ['a replacement asked for', 'N', `${TWO}, gone R, stop R, follow X`, 'N R'],
+      ['and left', 'N', `${TWO}, gone R, stop R, follow X, stop X`, 'N R'],
+      ['and called wrong', 'R', 'gone R, stop R, follow X, wrong X', 'R'],
+      ['"Read it again"', 'N', `${TWO}, gone R, stop R, again R`, 'N R'],
+    ])('%s', async (_case, first, acts, expected) => {
+      expect(await words(first, acts)).toBe(expected);
+    });
+
+    it('nothing on a watch by name', async () => {
+      const w = await watching(NAME, TARGET, NAME);
+      for (const action of ['track', 'exclude', 'wrong-match', 'track']) {
+        await act(w, action);
+        expect(tmp.db.orm.select().from(schema.watchListing).get()?.asks, action).toBeNull();
+      }
+    });
+  });
+});
+
 describe('who wants it', () => {
   it.each([`Refurbished ${NAME}`, `${NAME} open box`, `used ${NAME}`])(
     'the name says so: %s',

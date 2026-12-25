@@ -69,7 +69,12 @@ import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { deliveryStatus, gatingDeliveries, lastAcceptedAlert } from '../notify/gating.ts';
 import { storeWideGone } from '../sweep/check.ts';
-import { conditionHoldOf, statedConditionAsOf } from '../sweep/condition.ts';
+import {
+  askOnFollow,
+  askOnLeave,
+  conditionHoldOf,
+  statedConditionAsOf,
+} from '../sweep/condition.ts';
 import { refreshReference } from '../sweep/evaluate.ts';
 import { pageUrlOf } from '../sweep/gone.ts';
 import {
@@ -915,11 +920,13 @@ export function createWatchService(deps: WatchServiceDeps) {
   ): void {
     // tracked_since (migration 0014): the instant the row took the role tracked. A row inserted
     // tracked gets now; an existing one gets now only when its role changes to tracked from
-    // another, and keeps what it had otherwise (S§5.2 "Currency steering").
+    // another, and keeps what it had otherwise (S§5.2 "Currency steering"). asks (migration 0018):
+    // the page the person pasted speaks for the watch from the start; a listing found never does.
     o.run(sql`
-      insert into watch_listing (profile_id, watch_id, listing_id, role, added_by, tracked_since)
+      insert into watch_listing (profile_id, watch_id, listing_id, role, added_by, tracked_since,
+        asks)
       values (${profileId}, ${watchId}, ${listingId}, ${role}, ${addedBy},
-        ${role === 'tracked' ? nowIso : null})
+        ${role === 'tracked' ? nowIso : null}, ${addedBy === 'user' ? 1 : null})
       on conflict (watch_id, listing_id) do update set role = excluded.role,
         tracked_since = case
           when excluded.role = 'tracked' and watch_listing.role <> 'tracked' then ${nowIso}
@@ -1528,8 +1535,13 @@ export function createWatchService(deps: WatchServiceDeps) {
         .get();
       if (linkRow === undefined) throw new WatchError('not_found', 'no such listing on this watch');
       const nowIso = iso(deps.now());
-      db.orm.transaction((tx) => {
-        tx.update(watchListing)
+      immediate(db, () => {
+        // Which version of its page speaks for a link watch (S§5.8 "Goods that are not new").
+        const asks =
+          action === 'track'
+            ? askOnFollow(db, w, listingId, false)
+            : askOnLeave(db, w, listingId, action);
+        o.update(watchListing)
           .set(
             action === 'track'
               ? {
@@ -1537,8 +1549,9 @@ export function createWatchService(deps: WatchServiceDeps) {
                   addedBy: 'user',
                   // Now only when the role changes to tracked (migration 0014).
                   trackedSince: sql`case when ${watchListing.role} = 'tracked' then ${watchListing.trackedSince} else ${nowIso} end`,
+                  asks,
                 }
-              : { role: 'excluded', addedBy: 'user' },
+              : { role: 'excluded', addedBy: 'user', asks },
           )
           .where(eq(watchListing.id, linkRow.id))
           .run();
@@ -1567,7 +1580,7 @@ export function createWatchService(deps: WatchServiceDeps) {
           }
         }
         if (action === 'wrong_match') {
-          tx.insert(schema.event)
+          o.insert(schema.event)
             .values({ profileId, kind: 'wrong_match', createdAt: nowIso })
             .run();
         }
@@ -1659,7 +1672,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       }
       const nowIso = iso(deps.now());
       let next = 0;
-      db.orm.transaction(() => {
+      immediate(db, () => {
         if (earlier !== undefined) next = earlier.id;
         else {
           // Titled with the product's title until its own first read names it: its address
@@ -1689,14 +1702,19 @@ export function createWatchService(deps: WatchServiceDeps) {
               .run();
           }
         }
+        // The version chosen speaks for a link watch from here on, and the one it was chosen on no
+        // longer does (S§5.8 "Goods that are not new"). Both are null where the page is not its own.
+        const asks = askOnFollow(db, w, next, true) ?? null;
         o.run(sql`
-          insert into watch_listing (profile_id, watch_id, listing_id, role, added_by, tracked_since)
-          values (${profileId}, ${watchId}, ${next}, 'tracked', 'user', ${nowIso})
+          insert into watch_listing (profile_id, watch_id, listing_id, role, added_by, tracked_since,
+            asks)
+          values (${profileId}, ${watchId}, ${next}, 'tracked', 'user', ${nowIso}, ${asks})
           on conflict (watch_id, listing_id) do update set role = 'tracked', added_by = 'user',
             tracked_since = case when watch_listing.role = 'tracked'
-              then watch_listing.tracked_since else excluded.tracked_since end`);
+              then watch_listing.tracked_since else excluded.tracked_since end,
+            asks = excluded.asks`);
         o.update(watchListing)
-          .set({ role: 'excluded', addedBy: 'user' })
+          .set({ role: 'excluded', addedBy: 'user', asks: null })
           .where(eq(watchListing.id, linkRow.id))
           .run();
         rescheduleListing(next, nowIso);

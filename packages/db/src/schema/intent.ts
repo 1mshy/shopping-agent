@@ -98,6 +98,12 @@ export const watchListing = sqliteTable(
      * where nothing was held. It only rises.
      */
     restockHeldThrough: integer('restock_held_through'),
+    /**
+     * Migration 0018: 1 on a listing of a link watch's own page, added by the person, that says
+     * what the watch asks for once they follow none of that page's listings (S§5.8 "Goods that are
+     * not new"). Null on every other row. Written by the person's own acts only.
+     */
+    asks: integer('asks').$type<1>(),
   },
   (t) => [
     unique().on(t.watchId, t.listingId),
