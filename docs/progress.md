@@ -30,6 +30,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Tests for the two gaps the review found (the holding ends with the view; a visit from before a reload is another). 27 single breaks, each caught.
 - Left: the focus goes back to links only, not to the "New conversation" button in a message. Not checked: a real screen reader, and browsers other than Chrome.
 
+### 2026-12-24 · The kept place outlasts an answer's end and a key for Forward (P2-8d-f14)
+
+- Three lows from the review of PR 167. Items two and three were reproduced on main first, in headless Chrome at 1280 and 390 px, with real keys, wheel and mouse; the end of an answer came from a stand-in for its stream in the page, no model.
+- **A person's own small move while the window is held** had no test: with a move of up to 100 px taken for none, nothing failed. Now moves of 1, 40 and 100 px are tested, and that break fails. The code was right.
+- **An answer that ends** gave the message box the focus and moved the window to it: from 1,500 px to 2,028 (3,258 on the phone) while held, and to 3,295 (5,166) on a page not held. The box was out of sight all the same, since the new messages are read just after and push it down. The box still gets the focus where nothing has it, and the window now stays at 1,500 in each case.
+- **Left again by a key or the mouse's Forward button before the cards are read**, a place of 4,000 px came back as 3,042 to 4,028 by the moment the cards came (5,400 as 4,485 to 5,808 on the phone); now 4,000 and 5,400. An act still gives the person the window at once, but the place kept is replaced only when the window moves, something is clicked or the five seconds are over.
+- Found on the way: the browser can move the window for the next page while the conversation is still drawn, and the place was then kept with a wrong page height (2 of 15 tries with the CPU slowed six times). Once the address is another page's, nothing more is learned about this visit.
+- 25 single breaks, each caught. PR 162's and PR 167's browser scenarios give the same figures as before, apart from the points above.
+- Left, as before: after an answer ends the focus is in the box, so a person who reads higher up and presses Space types into it and the window goes there. Not checked: a real answer's stream, a real screen reader, browsers other than Chrome.
+
 ### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
 
 - Reviewed independently on the head that merged: the signal asked is the adapter's own timer and nothing else can abort it, so the fix renames no other failure; the new test fails on the old adapter for the stated reason and puts the replaced timer function back on every path. The four checks exit 0 on the merged code (12,373 tests).

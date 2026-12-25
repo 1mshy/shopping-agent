@@ -80,11 +80,12 @@ export function ConversationView({
   const read = state.conversation !== null;
   useLayoutEffect(() => (read ? keepPlace() : undefined), [read]);
 
-  // The Stop button goes with its answer: focus that was on it goes to the box, not to nowhere.
+  // The Stop button goes with its answer: focus that was on it goes to the box, not to nowhere. The
+  // window stays: the person may be reading higher up, and what was answered is still to be read.
   const wasAnswering = useRef(false);
   useEffect(() => {
     if (wasAnswering.current && answers === null && document.activeElement === document.body) {
-      input.current?.focus();
+      input.current?.focus({ preventScroll: true });
     }
     wasAnswering.current = answers !== null;
   }, [answers]);
