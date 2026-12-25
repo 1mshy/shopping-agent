@@ -74,7 +74,7 @@ import {
   SpendLedger,
   type StepSums,
 } from './budget.ts';
-import { type Clock, systemClock } from './clock.ts';
+import { type Clock, onMachineClock, runClock, systemClock } from './clock.ts';
 import type {
   AttemptRecord,
   BreakerUnavailableEvent,
@@ -141,6 +141,7 @@ export interface RunOptions {
   /** The run type's limit on one call, retries included (20 s for a fast-search step). */
   readonly perCallMs?: number | null;
   readonly retry?: RetryPolicy;
+  /** The machine's by default. The run reads it through a clock of its own that is never set back. */
   readonly clock?: Clock;
   /** Hears every event as it is emitted. It must not throw. */
   readonly onEvent?: (event: RunEvent) => void;
@@ -249,7 +250,10 @@ export class Run {
   readonly budget: RunBudget;
   readonly startedAt: number;
   readonly deadlineAt: number;
+  /** The run's own clock: the caller's, never set back (clock.ts `runClock`). */
   readonly clock: Clock;
+  /** The caller's clock, as the machine's clock is what an adapter reads. */
+  readonly #machine: Clock;
   /** Aborts when the caller's signal does; passed to every model call and tool. */
   readonly signal: AbortSignal;
   readonly #events: RunEvent[] = [];
@@ -276,7 +280,8 @@ export class Run {
       throw new Error('Run: perCallMs is a positive whole number of milliseconds');
     }
     this.type = options.type;
-    this.clock = options.clock ?? systemClock;
+    this.#machine = options.clock ?? systemClock;
+    this.clock = runClock(this.#machine);
     this.#perCallMs = perCall;
     this.#retry = options.retry ?? DEFAULT_RETRY_POLICY;
     if (!(Number.isSafeInteger(this.#retry.maxAttempts) && this.#retry.maxAttempts >= 1)) {
@@ -605,6 +610,9 @@ export class Run {
    * given up as `timeout` or `aborted` with no usage, so it settles at its full reservation. Every
    * failure is scrubbed of the endpoint's key before the run keeps it, whoever made it: an adapter
    * scrubs its provider's strings, but a thrown error's message passes through nothing else.
+   *
+   * An adapter reads the machine's clock, so it is handed the deadline as that clock has it now. One
+   * set back during the call lengthens the adapter's own limit, and the guard here ends the call.
    */
   async #send(endpoint: RunEndpoint, request: WireRequest): Promise<WireResult> {
     const key = endpoint.endpoint.key;
@@ -619,7 +627,8 @@ export class Run {
     };
     const call = async (): Promise<WireResult> => {
       try {
-        return await endpoint.adapter.call(endpoint.endpoint, request);
+        const deadlineAt = onMachineClock(request.deadlineAt, this.clock, this.#machine);
+        return await endpoint.adapter.call(endpoint.endpoint, { ...request, deadlineAt });
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         // Scrubbed before it is cut, so a cut cannot leave part of the key behind.

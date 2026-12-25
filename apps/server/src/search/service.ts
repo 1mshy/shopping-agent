@@ -18,7 +18,12 @@
 // stream reads the table and learns of new rows through `subscribe`, which each run's EventLog
 // calls after a write commits. `start` may take a ready intent (a refined search): no interpret
 // step. For P2-6c: the optional `models` of the deps (types.ts `ModelSteps`).
-import { RunStoreBusyError } from '@agentic-dasher/agent';
+//
+// Time (P2-S13a). Each search has a clock of its own, made when it is started: the machine's, never
+// set back (`neverBack`). Its start, its events, its deadline, its cancel and its end are read from
+// it, so an end is never before its start, which the table refuses. What outlives the search (a
+// price's time, a verdict's) keeps the machine's clock.
+import { neverBack, RunStoreBusyError } from '@agentic-dasher/agent';
 import { searchInputPath } from '@agentic-dasher/core';
 import { DEFAULT_PROFILE_ID } from '@agentic-dasher/db';
 import { SearchIntent, type SearchOrigin } from '@agentic-dasher/shared';
@@ -71,6 +76,8 @@ interface Live {
   readonly id: number;
   readonly profileId: number;
   readonly typed: string;
+  /** The search's own clock: the machine's, never set back while the search is live. */
+  readonly now: () => number;
   readonly createdAt: string;
   readonly input: Extract<ReturnType<typeof searchInputPath>, { ok: true }>;
   readonly market: Market;
@@ -214,7 +221,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
       ...outcome,
       status:
         outcome.status === 'completed' && run.cancelAt !== null ? 'cancelled' : outcome.status,
-      at: iso(now()),
+      at: iso(run.now()),
     };
     if (tryEnd(run, true)) return true;
     for (const delay of END_RETRIES_MS) {
@@ -251,7 +258,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
       landed(run, await end(run, notStarted()), true);
       return;
     }
-    const deadline = createDeadline(now, timers, deadlineMs);
+    const deadline = createDeadline(run.now, timers, deadlineMs);
     run.deadline = deadline;
     const models = modelsOf(run, deadline);
     let written = false;
@@ -260,6 +267,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
       try {
         outcome = await runPipeline(pipeline, {
           id: run.id,
+          now: run.now,
           market: run.market,
           input: run.input,
           intent: run.intent,
@@ -289,6 +297,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         profileId: run.profileId,
         cancelled: run.modelCancel.signal,
         deadline: deadline.at,
+        now: run.now,
       });
     } catch (error) {
       log({
@@ -334,7 +343,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
     if (run === undefined) return { ok: false, status: readRun(db, searchRunId)?.status ?? null };
     // Decided: a cancel after the end, answered with how it ended, recorded nowhere.
     if (run.ending !== null) return { ok: false, status: run.ending.status };
-    run.cancelAt ??= iso(now());
+    run.cancelAt ??= iso(run.now());
     const queued = waiting.indexOf(run);
     if (queued >= 0) {
       // Never started: it ends at once, having asked nothing.
@@ -428,7 +437,8 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
           message: 'Too many searches are waiting; try again when one ends.',
         };
       }
-      const createdAt = iso(now());
+      const ownNow = neverBack(now, deps.monotonic);
+      const createdAt = iso(ownNow());
       const { origin } = request;
       let id: number;
       try {
@@ -461,7 +471,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         db,
         searchRunId: id,
         profileId,
-        now,
+        now: ownNow,
         timers,
         log,
         onWritten: () => notify(id, 'written'),
@@ -470,6 +480,7 @@ export function createSearchService(deps: SearchServiceDeps): SearchService {
         id,
         profileId,
         typed: request.input,
+        now: ownNow,
         createdAt,
         input,
         market,
