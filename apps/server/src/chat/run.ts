@@ -38,11 +38,11 @@ import type { Carried, CarriedCut } from './carried-fit.ts';
 import { affordableTranscript, type ChatCall } from './first-call.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
-import { sendBackWords } from './repair.ts';
+import { rewritten, type SentBack, sendBackWords } from './repair.ts';
 import { knownIds, partsOf, type ReplyFault, replyFault, replyFaults, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
-import { askedOf, countsOf, lastWriting, searchHandles } from './slots.ts';
+import { askedOf, countsOf, lastWriting, searchHandles, unnamedOf } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
@@ -375,6 +375,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
     let sent = false;
     let heard = false;
     let stop = null as CodeStop | null;
+    let repair = null as SentBack | null;
     const onEvent = (event: RunEvent) => {
       // The harness knows of the signal only, so its end would say `cancelled`: nobody did.
       recorder.onEvent(
@@ -400,7 +401,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
         const known = knownBy(results);
         if (replyFault(text, known) === null) return null;
         const asked = [...queries].map(([id, query]) => ({ id, query }));
-        return sendBackWords({ ...replyFaults(text, known), text, asked });
+        const unnamed = unnamedOf(known, isOurs);
+        const words = sendBackWords({ ...replyFaults(text, known), text, asked, unnamed });
+        repair = { words, asked };
+        return words;
       },
       signal: cancel.signal,
       onEvent,
@@ -409,7 +413,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
     if (outcome.kind === 'refusal') return ended('refused');
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
     // No other writing follows, so a search that may not be named gets fixed words here.
-    const { reply, fault } = lastWriting(textOf(outcome.reply.content), knownBy(toolCalls), isOurs);
+    const known = knownBy(toolCalls);
+    const { reply, fault } = rewritten(textOf(outcome.reply.content), repair, (text) =>
+      lastWriting(text, known, isOurs),
+    );
     if (showsNothing(reply)) {
       noteLeftOut(run, 'nothing_visible');
       return ended('no_answer');

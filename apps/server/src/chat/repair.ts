@@ -6,9 +6,16 @@
 // decides which searches come first, nothing taken from a tool's result, and of the conversation's words
 // only those queries, as quoted data, whoever chose their words: told of bare ids, a model could not tell
 // which was which product once the search had left what it is sent (live, P2-8d-f2: none of 14 such
-// names was mended).
+// names was mended). Of a search whose name may not be shown it gives the id alone.
 import { quotedData } from '@agentic-dasher/agent';
-import { partsOf, type ReplyFault, type ReplyFaults, replyFaults, seen } from './reply.ts';
+import {
+  partsOf,
+  type ReplyFault,
+  type ReplyFaults,
+  replyFaults,
+  seen,
+  storable,
+} from './reply.ts';
 import { NO_NAME } from './slots.ts';
 
 /** A search that `{asked:ID}` may name, and its query, which that placeholder shows (slots.ts). */
@@ -22,6 +29,8 @@ export interface Broken extends ReplyFaults {
   /** The reply, as it was checked. */
   readonly text: string;
   readonly asked: readonly Nameable[];
+  /** The searches of this conversation whose name may not be shown (`unnamedOf`, slots.ts). */
+  readonly unnamed: readonly number[];
 }
 
 /** Searches it names: a long conversation has many. */
@@ -94,6 +103,19 @@ function shownOf(query: string): string | null {
     : `what begins with ${quotedData('query', words.toWellFormed())}`;
 }
 
+/** One search of the list: its placeholder, and beside it what that shows. */
+const itemOf = ({ id, query }: Nameable) => `{asked:${id}} for ${shownOf(query)}`;
+
+/**
+ * Which searches have no name to show. Told only how to name the others, a model wrote the name of such
+ * a search again in 18 of 52 rewrites, against 4 of 46 under the words before them (live, P2-8d-f13).
+ */
+function nameless({ unnamed }: Broken): string {
+  if (unnamed.length === 0) return '';
+  const newest = unnamed.toSorted((a, b) => a - b).slice(-ASKED_SHOWN);
+  return ` Do not use ${newest.map((id) => `{asked:${id}}`).join(', ')}: what such a search was for holds a number or a sign that cannot be shown. Say only what kind of product it was for, in your own words, and leave out every word that holds a digit, a model's name too.`;
+}
+
 /**
  * How a search may be named here. Only what is offered: told of `{asked:ID}` alone, a model used it where
  * it is not. First those whose name may stand in the reply, the newest of them where they are too many,
@@ -101,13 +123,15 @@ function shownOf(query: string): string | null {
  */
 function names(broken: Broken): string {
   const { asked } = broken;
-  if (asked.length === 0) return `No search here can be named as {asked:ID}: say ${NO_NAME}.`;
+  if (asked.length === 0) {
+    return `No search here can be named as {asked:ID}: say ${NO_NAME}.${nameless(broken)}`;
+  }
   const oldestFirst = asked.toSorted((a, b) => a.id - b.id);
   const first = oldestFirst.filter(mayStandIn(broken)).slice(-ASKED_SHOWN);
   const others = oldestFirst.filter((search) => !first.includes(search));
   const newest = others.slice(Math.max(0, first.length + others.length - ASKED_SHOWN));
-  const each = [...first, ...newest].map(({ id, query }) => `{asked:${id}} for ${shownOf(query)}`);
-  return `Where you name exactly what a search was for, write it only as its placeholder, in a closing too: ${each.join(', ')}; for any other search say ${NO_NAME}.`;
+  const each = [...first, ...newest].map(itemOf);
+  return `Where you name exactly what a search was for, write it only as its placeholder, in a closing too: ${each.join(', ')}; for any other search say ${NO_NAME}. A placeholder shows the person what stands beside it here: write the placeholder alone.${nameless(broken)}`;
 }
 
 export function sendBackWords(given: Broken): string {
@@ -121,4 +145,31 @@ export function sendBackWords(given: Broken): string {
     ...(has('number_word', 'unknown_id') && !has('number') ? [names(broken)] : []),
   ];
   return `Written by code, not by the person: your reply was not shown to them. ${told.join(' ')} Write the whole reply again and change only the sentences that hold a fault; do not put the figure another way. Do not mention this.`;
+}
+
+/** What a reply was sent back with, and the searches that could be named then. */
+export interface SentBack {
+  readonly words: string;
+  readonly asked: readonly Nameable[];
+}
+
+/**
+ * What `judge` makes of the last writing, without what the repair itself wrote beside a placeholder. A
+ * rewrite that copied an item of the list whole was left out for the digit in it (live, P2-8d-f13), and
+ * the placeholder shows those words anyway. Only that very text goes, only beside its own placeholder,
+ * and what is left is checked whole. It stands only if it passes and holds no other part of such an
+ * item; else the text stands or falls as it was written.
+ */
+export function rewritten<T extends { readonly fault: ReplyFault | null }>(
+  text: string,
+  sent: SentBack | null,
+  judge: (text: string) => T,
+): T {
+  let less = storable(text);
+  for (const search of sent?.asked ?? []) {
+    const item = itemOf(search);
+    if (sent?.words.includes(item)) less = less.replaceAll(item, `{asked:${search.id}}`);
+  }
+  const judged = judge(less);
+  return judged.fault === null && !/[<>]/.test(less) ? judged : judge(text);
 }
