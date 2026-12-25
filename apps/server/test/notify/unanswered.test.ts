@@ -44,6 +44,8 @@ let started: number;
 let sent: Sent[];
 let answer: (request: Sent) => Answer;
 let stop: AbortController;
+/** What the runs' records say of the deliveries that ended without being accepted. */
+let ended: (string | null)[];
 
 beforeEach(() => {
   tmp = new TempDb();
@@ -52,6 +54,7 @@ beforeEach(() => {
   secrets = testSecrets();
   started = clock.ms;
   sent = [];
+  ended = [];
   answer = () => ({ after: 0, status: 200 });
   vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
     const limit = new AbortController();
@@ -150,7 +153,7 @@ async function runs(until: number): Promise<void> {
       if (next === deadline) stop.abort(new Error('the run reached its deadline'));
       timers.fireDue();
     }
-    await run;
+    for (const d of (await run).deliveries) if (d.result === 'failed') ended.push(d.detail);
     await reach((Math.floor(seconds() / MIN) + 1) * MIN);
   }
 }
@@ -182,12 +185,15 @@ describe.each(['webhook', 'ntfy'] as const)(
           expect(gaps[i]).toBeGreaterThanOrEqual(minutes * MIN);
           expect(gaps[i]).toBeLessThan((minutes + 1) * MIN);
         }
-        const ended = {
+        const end = {
           ...{ state: 'failed', outcome: 'failed', attempts: 12, unanswered: 12 },
           ...{ endReason: 'unanswered', nextAttemptAt: null, acceptedAt: null },
         };
-        expect(of(phone)).toMatchObject([ended]);
+        expect(of(phone)).toMatchObject([end]);
         expect(deliveryStatus(gatingDeliveries(tmp.db, event))).toBe('unanswered');
+        expect(ended).toEqual([
+          expect.stringContaining('sent 12 times without an answer, so it may have arrived'),
+        ]);
 
         // Nothing wakes it: not time, not the channel off and on, not a receiver that is well again.
         answer = () => ({ after: 0, status: 200 });
@@ -196,7 +202,7 @@ describe.each(['webhook', 'ntfy'] as const)(
         record('later');
         await runs(26 * HOUR);
         expect(sent.map((s) => s.text)).toEqual([...Array(12).fill('drop'), 'later']);
-        expect(of(phone, event)).toMatchObject([ended]);
+        expect(of(phone, event)).toMatchObject([end]);
       },
     );
 

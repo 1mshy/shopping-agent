@@ -504,9 +504,11 @@ describe('what stands already when the run is cut', () => {
     expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 1 });
   });
 
-  it('a cut in the fourth attempt is tried again like one in the first', async () => {
+  it('a cut in the fourth attempt is tried again like one in the first, the next one keeps its place', async () => {
     const hook = channel('webhook', 'hook');
     recordAlert();
+    recordAlert();
+    const place = delivery(1, hook)?.nextAttemptAt;
     const run = new AbortController();
     const reason = Object.assign(new Error('deadline'), { name: 'DeadlineReached' });
     let n = 0;
@@ -527,6 +529,7 @@ describe('what stands already when the run is cut', () => {
     await running;
     expect(n).toBe(4);
     expect(delivery(0, hook)).toMatchObject({ state: 'pending', outcome: 'retry', attempts: 4 });
+    expect(delivery(1, hook)).toMatchObject({ attempts: 0, nextAttemptAt: place });
     await laterPass();
     expect(delivery(0, hook)).toMatchObject({ state: 'accepted', attempts: 5 });
   });
