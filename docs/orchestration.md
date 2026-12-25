@@ -2692,6 +2692,8 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
 - P2-S20 started 11:12, diagnosis only: whether an ordinary sleep of the machine while an alert is being sent loses it or sends it twice, or only a clock that is put right (the open notes of P2-S13 and of PR 180's G1).
 - **P2-8d-f27: its 60 conversations are written and hashed, 11:27** (`reports/p2-8d-f27-rows.md`), by an author who did not come upon the change; all 200 scenes run on the scripted model with two new harness steps. Its builder prepares code and harness on top of P2-8d-f26's branch; no model request before that is merged and the code reviewed (`brief-p2-8d-f27-build.md`; what falls out of the trial, and when it stops, is fixed there).
 - **P2-S18 is PR 187 (`221b487e`, CI green; `reports/p2-s18.md`), migration 0019. Nine of ten lines met by the builder's count, B6 MISSED:** false alerts in R01 93 for 89 before PR 161, in 20 histories; in 100, run after that figure was seen, 397 for 409, which does not mend the line. **Open, for the reviewer to measure and me to rule:** after the word stood 15 days and was taken back, 55 true alerts are left of 89 to 99, since the other product's prices stay in the 30-day baseline. Independent review and my checks started 11:35.
+  - My checks on it: install, lint, typecheck, build, test exit 0 (13,531 tests).
+- **P2-8d-f26's trial handed back, ruled 11:48 (`ruling-p2-8d-f26-round2.md`).** S1 MISSED: it stays so. It counts first writings only and measures reach, so a second round measures what a person finally gets after the product's own rewrite, its lines fixed before any figure; the lines of harm wait for one independent reader. Figures here when that reading is in.
 
 ### Phase 2 exit gates
 
