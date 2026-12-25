@@ -36,7 +36,7 @@ export function startedBy<T extends object>(said: T, searchId: unknown, starters
  */
 function ofListing(of: Fields, starters: Starters): Fields {
   const { searches, last_search: last } = of;
-  if (Array.isArray(searches) && searches.length > 0) {
+  if (Array.isArray(searches)) {
     return { ...of, searches: searches.map((s) => startedBy(s, s.by_search, starters)) };
   }
   return isFields(last) ? { ...of, last_search: startedBy(last, last.search_id, starters) } : of;
@@ -84,7 +84,6 @@ export function withStarters(
   const results = [...calls.values()].flat().flatMap((m) => (m.role === 'tool_result' ? [m] : []));
   const ids = searchesIn(results, list);
   const starters: Starters = ids.length === 0 ? new Map() : startersOf(ids);
-  if (starters.size === 0) return along;
   let fits = true;
   let isSame = true;
   const marked = (m: Message): Message => {

@@ -10,6 +10,7 @@ import {
   CARRIED_RESULT_MAX_BYTES,
   type Carried,
 } from '../../src/chat/carried-fit.ts';
+import { affordableTranscript } from '../../src/chat/first-call.ts';
 import { type Nameable, sendBackWords } from '../../src/chat/repair.ts';
 import { replyFaults } from '../../src/chat/reply.ts';
 import { NO_NAME } from '../../src/chat/slots.ts';
@@ -379,6 +380,41 @@ describe('in a conversation', () => {
     expect([...starters(A, [1, 2, 99])]).toEqual([[1, PERSON]]);
     expect([...starters(B, [1, 2, 99])]).toEqual([[2, PERSON]]);
     expect([...starters(A, [])]).toEqual([]);
+    // Nor of one that neither the page nor the chat started, such as a later version's.
+    const run = schema.searchRun;
+    t.db.orm
+      .update(run)
+      .set({ origin: 'feed' as never })
+      .where(eq(run.id, 1))
+      .run();
+    expect([...starters(A, [1])]).toEqual([]);
+  });
+
+  it('a refused reply hears of one that the list alone speaks of, or a record alone', async () => {
+    page('Acme ZX200');
+    await onPage('Acme ZX200');
+    page('Acme ZX100');
+    await t.ask(id, 'find it', asks([search('Acme ZX100')]), says('It is {listing:1}.'));
+    const theirs = ' The person started search 1 on the search page, you did not:';
+    const hears = async () => {
+      await t.ask(id, 'and?', says('The 7.'), says('That one.'));
+      const last = JSON.parse(JSON.stringify(sent().messages.at(-1)));
+      expect(last.content[0].text).toContain(theirs);
+      const { records, list } = sent(t.requests.length - 2);
+      return [records, list].map((of) => JSON.stringify(of).includes('"by_search":1'));
+    };
+    expect(await hears()).toEqual([false, true]);
+    await t.ask(id, 'look at it', asks([look(1)]), says('It is {listing:1}.'));
+    expect(await hears()).toEqual([true, false]);
+  });
+
+  it('the list that is sent is told also where nothing is marked', async () => {
+    const list = 'Note from code: these ids.';
+    const untold = Object.assign(() => list, { withSearches: () => list });
+    const head = { role: 'user' as const, content: [{ type: 'text' as const, text: 'CA' }] };
+    const one = [{ id: 1, author: 'user' as const, text: 'and?' }] as never;
+    const given = affordableTranscript({} as never, one, head, new Map(), null, untold, (a) => a);
+    expect((await given).list).toBe(list);
   });
 
   it('says it of a look that was stored before this, with its searches and with the newest alone', async () => {
