@@ -2570,6 +2570,7 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
 - Main at `a84bd766`, with PRs 175, 176 and 177 together: my checks exit 0 (13,105 tests), CI green.
 - **P2-8d-f20 started 05:25 (`brief-p2-8d-f20.md`), a trial only, its five lines fixed first:** a second repair on the stored replies that main would still lose, five times each, cap USD 0.40. No product code; whether the spec's "never a second" changes is ruled after two readers have read it.
 - **PR 178's code reviewed (handed back 05:25, `reports/review-178.md`): fit for the trial after two named changes.** 0 wrong of 33,914 condition fields and 2,654 stubs in the reviewer's 500 made-up conversations, nothing lost at the ordinary price. The first sentence of `get_listing` gave a model answer that can itself be false (a page read again after the condition was last stated, 32 of 875 looks) and is reworded; the output limit counted a list that is not the one sent. Ruled (`ruling-p2-8d-f18-round3.md`): with these, main merged in and one turn an arm gone through, the builder starts the trial without waiting again, cap USD 2.00. Left: `withMore` counts one array and the transcript by answer, up to 2 bytes over the room, on main too.
+- **P2-S16 started 05:28 (`brief-p2-s16.md`):** three small things owed. The sweep's older log lines hold whole addresses with their query; a test for a Magento answer with an empty `errors` list; the row for `choose.test.ts` named above.
 
 ### Phase 2 exit gates
 
