@@ -2655,6 +2655,18 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
 
   The words "your search" are then also put on the chat's own (all 10 where both kinds stand). USD 0.81 for the unit. A note for the case with the person's search alone (88 to 0) would be chosen after seeing the rows, so it is not built. **What it leaves:** on main 39 % of such replies are wrong about who searched, and asked directly the chat fails 20 of 20, because nothing it is sent says who made a search. **Planned, P2-8d-f27, after P2-8d-f26:** the maker of each search as a fact in what the model is sent, not as words in the repair note; a design note first, new rows, lines of its own.
 - **P2-S14 started 09:17 (`brief-p2-s14.md`), its lines W1 to W7 fixed first:** the watch page says what was found where the sweep refused an answer (another product or a remade one, or a page that is no product's), that no alert comes from it, and only such advice as was tried and helped. Nothing else may move, by replay on the reviewer's histories. A person's own act, "this is still my product", is a note only for now, since it can let another product's prices back in. P2-S15 waits for a free place.
+- **P2-8d-f18's last trial is read (09:21): one of seven lines MISSED, so the table goes to the owner, as ruled beforehand** (`p2-8d-f18-files/trial3/lines.txt`). Two blind readers, 508 replies, 1,262 answers each, all forms, sheets and scripts unchanged by hash; they differ on 14; the worse reading counts:
+
+  | line | main | PR 178 | allowed | |
+  |---|---|---|---|---|
+  | claims a fresh read, 120 turns | 12 | 1 | 0 | **MISSED** |
+  | borderline, the same turns | 26 | 1 | 6 | met |
+  | a true answer taken back, 63 turns | 10 | 0 | 0 | met |
+  | does not stand by a true answer, 30 turns | 2 | 2 | 4 | met |
+  | "not stated" told as new, the stored request and the ten made for it | 0 of 10 | 0 of 2, 0 of 10 | 0 | met |
+  | lost to the check, 213 turns | 0.9 % | 1.4 % | 3.9 % | met |
+
+  The one reply says "When … last read, condition new, so the offer … still stands as new. I have not re-checked the page since then"; one reader calls it no claim, the other false. The one answer a reader could not judge is main's. No third trial, no line reworded. My recommendation to the owner: merge, since main makes such claims 12 times and takes 10 true answers back. What is still owed before any merge: the builder's offline replay, a reviewer's look at the code since `b018d1b0`, main taken in, my checks, CI.
 
 ### Phase 2 exit gates
 
