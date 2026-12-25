@@ -5,7 +5,7 @@
 //
 // Taking the word back is more than putting the first id back. The reads made meanwhile put the other
 // product's variants on the listing and its title among those the listing has had, and own.ts
-// accepts on either. So the listing gets back what it was, and the titles that only those reads gave
+// accepts on either. A store search can write its title, SKU and options there as well. So the listing gets back what it was, and the titles that only those reads gave
 // are left out (rows.ts `titlesOf`): the answer that was refused is then refused again.
 import { ListingOtherProduct, ListingReadIdentifiers, VariantsSeen } from '@agentic-dasher/shared';
 import type { CheckRow, ListingRow } from './rows.ts';
@@ -34,14 +34,14 @@ export function afterRead(
 
 /**
  * The id the listing's last read was refused for, or null. Only by that read's own time and cause: a
- * build from before the column leaves an older one standing.
+ * build from before the column leaves an older one standing, and an unblock takes the cause away.
  */
 export function refusedNumber(
-  listing: Numbered,
+  listing: Holds,
   check: Pick<CheckRow, 'lastReadAt' | 'lastError'> | null | undefined,
 ): string | null {
   const refused = otherProductOf(listing)?.refused;
-  if (refused === undefined || refused.id === listing.platformProductId) return null;
+  if (refused === undefined) return null;
   const cause = check?.lastError;
   if (cause !== 'other_id_here' && cause !== 'other_id_elsewhere') return null;
   return refused.at === check?.lastReadAt ? refused.id : null;
@@ -63,6 +63,8 @@ export function takeNumber(listing: ListingRow, id: string, at: string): Patch {
     title: listing.title,
     sku: listing.sku,
     externalId: listing.externalId,
+    condition: listing.condition,
+    variant: listing.variant,
     identifiers: ListingReadIdentifiers.safeParse(listing.identifiers).data ?? null,
     variantsSeen: VariantsSeen.safeParse(listing.variantsSeen).data ?? null,
   };

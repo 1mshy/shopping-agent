@@ -121,6 +121,8 @@ export const ListingOtherProduct = z.strictObject({
         title: z.string(),
         sku: z.string().nullable(),
         externalId: z.string().nullable(),
+        condition: Condition,
+        variant: z.record(z.string(), z.string()),
         identifiers: ListingReadIdentifiers.nullable(),
         variantsSeen: VariantsSeen.nullable(),
       }),

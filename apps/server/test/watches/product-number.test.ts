@@ -227,6 +227,16 @@ describe('the number a page can offer', () => {
     }
   });
 
+  it('is not one that "Read it again" has set aside: the next read says what the shop has', async () => {
+    const at = await refused();
+    tmp.db.orm.update(schema.listing).set({ goneAt: clock.iso() }).run();
+    expect(service.unblockListing(1, at.watchId, at.id).changed).toBe(true);
+    expect((await productOf(at))?.refused).toBeNull();
+    expect((await press(at, '900', '700')).json.changed).toBe(false);
+    await read(at.id);
+    expect((await productOf(at))?.refused).toBe('700');
+  });
+
   it('is not one that a build from before the column left standing', async () => {
     const at = await refused();
     // That build read the page again and wrote what it knows to write.
@@ -433,6 +443,25 @@ describe('taking it back', () => {
     expect(listingRow(tmp.db, at.id)?.variantsSeen).toEqual(was);
     expect((await read(at.id)).kind).toBe('failed');
     expect((await productOf(at))?.refused).toBe('700');
+  });
+
+  it('gives back what a store search or a page wrote meanwhile: title, SKU, ids, options, condition', async () => {
+    const at = await refused();
+    const was = listingRow(tmp.db, at.id) as NonNullable<ReturnType<typeof listingRow>>;
+    await pressed(at, '900', '700');
+    // As watches/service.ts `linkCandidate` and sweep/check.ts write them.
+    const its = {
+      ...{ title: 'Gadget', sku: 'S-700', externalId: '701', variant: { Size: 'S' } },
+      ...{ condition: 'refurbished' as const, identifiers: { brand: 'G', mpn: null, gtin: null } },
+    };
+    tmp.db.orm.update(schema.listing).set(its).run();
+    await pressed(at, '700', '900');
+    const { title, sku, externalId, variant, condition, identifiers } = was;
+    expect(listingRow(tmp.db, at.id)).toMatchObject({
+      ...{ title, sku, externalId, variant, condition, identifiers },
+    });
+    expect((await read(at.id)).kind).toBe('failed');
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
   });
 
   it('holds when it is done twice: the first round’s titles stay out', async () => {

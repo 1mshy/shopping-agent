@@ -1918,8 +1918,8 @@ ALTER TABLE listing ADD COLUMN platform_product_id TEXT CHECK (
 -- listing refused before 0019 gets it with its next refused read.
 
 -- S§4.1 listing: {"refused": {"id", "at"}, "taken": {"at", "before": {"id", "title", "sku",
--- "externalId", "identifiers", "variantsSeen"}}, "apart": {"from", "to"}}, each part only while it
--- holds. \`refused\`: the product id the last read was refused for and that read's time, removed by any
+-- "externalId", "condition", "variant", "identifiers", "variantsSeen"}}, "apart": {"from", "to"}},
+-- each part only while it holds. \`refused\`: the product id the last read was refused for and that read's time, removed by any
 -- other read. \`taken\`: a person's word in force, when they gave it and what the listing was before.
 -- \`apart\`: once that was taken back, the time the listing was read as the other product, whose titles
 -- are not its own. NULL: none of them.

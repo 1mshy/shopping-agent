@@ -72,7 +72,14 @@ describe('Listing', () => {
     const at = '2026-12-25T09:00:00.000Z';
     const refused = { id: '700', at };
     const before = {
-      ...{ id: '900', title: 'Widget', sku: null, externalId: '901' },
+      ...{
+        id: '900',
+        title: 'Widget',
+        sku: null,
+        externalId: '901',
+        condition: 'new',
+        variant: {},
+      },
       ...{ identifiers: null, variantsSeen: null },
     };
     const apart = { from: at, to: at };
