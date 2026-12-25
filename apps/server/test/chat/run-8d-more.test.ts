@@ -626,6 +626,19 @@ describe('the stock of a listing looked at', () => {
     expect(watched).toMatchObject({ availability_then: 'out', last_search: null });
   });
 
+  it('is not given to a look cut to its stub, though there is room', () => {
+    // Of a page that is gone the stub says so, beside which the stock would stand.
+    const gone = { page_confirmed_gone: true };
+    const rows = [5, 6, 7, 8, 9, 10, 11, 12].map((n) => row(n));
+    const later = Array.from({ length: 12 }, (_, i) => made(`1_${i}`, found(20 + i, rows)));
+    const { was, now, total } = given([[made('0_0', look(read('in', T[0]), [], gone))], later]);
+    const stub = now.get('kept_0_0');
+    expect(was.get('kept_0_0')).toHaveProperty('cut_to_fit');
+    expect(total).toBeLessThan(CARRIED_MAX_BYTES + CARRIED_MORE_BYTES - 200);
+    expect(stub).toHaveProperty('searches');
+    expect(JSON.stringify(stub)).not.toContain('availability');
+  });
+
   it('stays where it was with no time to say beside it, and where the room does not hold it', () => {
     for (const result of [look(read('in', null)), look(null)]) {
       expect(recordOf(result)).not.toHaveProperty('availability_then');
@@ -678,6 +691,8 @@ describe('what would take a word of the list of untold ids away is not given', (
     expect(dated({ condition: 'used' })).toEqual([4, 2]);
     // What was another condition then says nothing of the one stated last.
     expect(dated({ condition: 'refurbished' }, 'used')).toEqual([2]);
+    // Nor does one named as one that was, though it is the list's word.
+    expect(dated({ condition: 'used' }, 'refurbished')).toEqual([2]);
   });
 
   it('and of a match only one that says it of the same search', () => {
