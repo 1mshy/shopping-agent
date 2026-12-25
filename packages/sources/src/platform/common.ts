@@ -20,6 +20,7 @@ import {
   type ReadRequest,
   type ReadVariants,
   type SeenVariant,
+  type StatedProduct,
   type VariantSelector,
 } from '../read/contract.ts';
 import { cheapestVariant, distinctNames, seenVariant } from '../read/variants.ts';
@@ -56,6 +57,11 @@ export function noRead(
     candidates: candidates.slice(0, MAX_CANDIDATES),
     fetch: null,
   };
+}
+
+/** A reader's outcome with the product the platform answered with (S§5.8 "Another product"). */
+export function withProduct(outcome: ReaderOutcome, product: StatedProduct): ReaderOutcome {
+  return outcome.kind === 'not_applicable' ? outcome : { ...outcome, product };
 }
 
 function fetchFailed(outcome: PageResult['outcome'], detail: string): ReaderOutcome {

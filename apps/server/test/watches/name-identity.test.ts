@@ -334,3 +334,74 @@ describe('name-watch identity between discovery, the owner, and the sweep', () =
     expect(eventsOf(tmp.db)).toMatchObject([{ watchId }]);
   });
 });
+
+// A shop that gives a followed page to another product shows that product in its search too, at the
+// same address (S§5.8 "Another product at the listing's address"). Judged by the matcher it would
+// take the listing out of the watch, and the listing's own reads could not bring it back.
+describe('a search result at the address of a listing whose product id is known', () => {
+  const STRANGER = { ...result, title: 'Garden hose', brand: 'WidgetCo', mpn: 'QX200' };
+  const learned = (listingId: number, platformProductId: string | null = '900') =>
+    tmp.db.orm
+      .update(schema.listing)
+      .set({ platformProductId })
+      .where(eq(schema.listing.id, listingId))
+      .run();
+  const found = async (next: Candidate, watchId: number) => {
+    candidate = next;
+    await relookup(watchId);
+    return listingOf(watchId).role;
+  };
+
+  it('does not take it out of the watch under a title the listing never had', async () => {
+    const watchId = await create();
+    const { listingId } = listingOf(watchId);
+    learned(listingId);
+    expect(await found(STRANGER, watchId)).toBe('tracked');
+    // Still read, and its own read still alerts.
+    expect(listingOf(watchId).nextCheckAt).not.toBeNull();
+    await sweep(listingId);
+    expect(eventsOf(tmp.db)).toMatchObject([{ kind: 'price_drop', watchId, listingId }]);
+  });
+
+  it('takes it out at the next such result, for the first one gave the listing its title', async () => {
+    const watchId = await create();
+    learned(listingOf(watchId).listingId);
+    expect(await found(STRANGER, watchId)).toBe('tracked');
+    expect(listingOf(watchId).title).toBe('Garden hose');
+    expect(await found(STRANGER, watchId)).toBe('candidate');
+  });
+
+  it('takes it out, as before, where no product id is known', async () => {
+    const watchId = await create();
+    expect(await found(STRANGER, watchId)).toBe('candidate');
+  });
+
+  it.each(['zx100', 'ZX100 Mark II', '', ' - '])(
+    'takes it out, as before, under a title the listing has had, or under none: "%s"',
+    async (title) => {
+      const watchId = await create();
+      const { listingId } = listingOf(watchId);
+      // A read the sweep stored gave the second title; the listing keeps the one it adopted.
+      await sweep(listingId, { title: 'ZX100 mark II' });
+      learned(listingId);
+      expect(await found({ ...STRANGER, title }, watchId)).toBe('candidate');
+    },
+  );
+
+  it('confirms nothing: a listing this watch did not track stays a candidate', async () => {
+    candidate = { ...result, brand: 'WidgetCo', mpn: 'QX200' };
+    const first = await create();
+    expect(listingOf(first).role).toBe('candidate');
+    learned(listingOf(first).listingId);
+    expect(await found(STRANGER, first)).toBe('candidate');
+    // Nor for a watch that finds it new, while another watch tracks it.
+    expect(await found(result, first)).toBe('tracked');
+    candidate = STRANGER;
+    const second = await create('Acme cookware');
+    expect(listingOf(second)).toMatchObject({
+      listingId: listingOf(first).listingId,
+      role: 'candidate',
+    });
+    expect(listingOf(first).role).toBe('tracked');
+  });
+});

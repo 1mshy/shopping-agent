@@ -14,6 +14,9 @@
 //    the listing's pinned variant, else its stored options, else none (rows.ts `selectorOf`).
 //    A read that took a variant by default (S§5.2) is kept only as the listing's first priced
 //    read, and its variant is pinned in transaction A; on a listing with prices it is a failed read.
+//    An answer of the platform's own endpoint that states another product by the platform's ids, and
+//    a page read whose request ended at no product's page or at that other product's, is no read of
+//    this listing (own.ts, S§5.8 "Another product at the listing's address"): a failed read.
 // 4a. A read: transaction A writes the observation (append-only, one row per read, with the
 //    condition and title this read stated: rows.ts `statedBy`), the listing
 //    (last_seen_at, errors reset, fields adopted only while unknown, the default variant's pin
@@ -77,6 +80,7 @@ import {
   type ReaderContext,
   type ReadRequest,
   readListing,
+  type StatedProduct,
   type SteeringMemory,
   shopifyReader,
   wooReader,
@@ -94,6 +98,7 @@ import {
   type WatchEvaluation,
 } from './evaluate.ts';
 import {
+  endedAtListingPage,
   type GoneSignal,
   goneSignal,
   NO_GONE_SIGNAL,
@@ -106,6 +111,7 @@ import {
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
+import { productIdToKeep, sameProductPage, skusOf, type Whose, whoseAnswer } from './own.ts';
 import {
   CHECK_DEADLINE_MS,
   CHECK_REQUEST_BUDGET,
@@ -139,6 +145,7 @@ import {
   selectorOf,
   statedBy,
   storeById,
+  titlesOf,
   watchById,
 } from './rows.ts';
 
@@ -377,6 +384,56 @@ function platformReaders(note: (platform: StorePlatform) => void): EndpointReade
       const outcome = await reader.read(request, context);
       if (outcome.kind === 'read') note(platform);
       return outcome;
+    },
+  }));
+}
+
+/** What the endpoint readers' answers stated of the product in one check (own.ts). */
+interface EndpointProduct {
+  /** The product answered with, unless it is another one's. */
+  stated: StatedProduct | null;
+  /** What `stated` was judged, before anything of this read was stored. */
+  judged: Whose;
+  /** The other product the endpoint answered with. */
+  other: StatedProduct | null;
+}
+
+/**
+ * The endpoint readers, each answer judged before the ladder sees it (own.ts): one that states
+ * another product by the platform's ids carries no read and no figure of it. At the listing's own
+ * address that ends the ladder (the page there is the other product's too); at another address the
+ * listing's page is asked, which may still be its own.
+ */
+function judgedReaders(
+  readers: readonly EndpointReader[],
+  listing: ListingRow,
+  titles: () => readonly string[],
+  seen: EndpointProduct,
+): EndpointReader[] {
+  return readers.map((reader) => ({
+    method: reader.method,
+    applies: (request) => reader.applies(request),
+    read: async (request, context) => {
+      const outcome = await reader.read(request, context);
+      if (outcome.kind === 'not_applicable' || outcome.product === undefined) return outcome;
+      const { product } = outcome;
+      const judged = whoseAnswer(listing, product, titles);
+      if (judged.whose !== 'other') {
+        seen.stated = product;
+        seen.judged = judged;
+        return outcome;
+      }
+      seen.other = product;
+      return {
+        kind: 'no_read',
+        method: reader.method,
+        reason: 'no_price',
+        detail: `another product answers for the listing: the platform states product ${product.id} at ${addressOf(product.url)}, the listing is product ${listing.platformProductId}`,
+        candidates: [],
+        fetch: null,
+        product,
+        ...(sameProductPage(listing.urlCanonical, product.url) ? { final: true } : {}),
+      };
     },
   }));
 }
@@ -620,17 +677,46 @@ async function runCheck(
     // a search may have written the listing days before), else after it was first seen.
     ...(listingSince === undefined ? {} : { listingSince }),
   };
-  const readers =
+  const endpointProduct: EndpointProduct = {
+    stated: null,
+    judged: { whose: 'unknown' },
+    other: null,
+  };
+  const readers = judgedReaders(
     deps.endpointReaders ??
-    platformReaders((p) => {
-      learnt = p;
-    });
+      platformReaders((p) => {
+        learnt = p;
+      }),
+    listing,
+    () => titlesOf(db, listingId),
+    endpointProduct,
+  );
 
   let result: ListingReadResult | { readonly kind: 'error'; readonly error: unknown };
   try {
     result = await (deps.readListing ?? readListing)(request, readers, context);
   } catch (error) {
     result = { kind: 'error', error };
+  }
+
+  // A page read is refused where its request ended at a page that is no product's, or at the address
+  // the endpoint has just called another product's (own.ts).
+  const endedAt = (page as PageFetchSeen | null)?.finalUrl ?? null;
+  let pageRefused = false;
+  if (result.kind === 'read' && result.read.rung === 'http' && endedAt !== null) {
+    const { other } = endpointProduct;
+    const strangers = other !== null && sameProductPage(other.url, endedAt);
+    if (strangers || endedAtListingPage(listing.urlCanonical, store.marketPrefix, endedAt)) {
+      pageRefused = true;
+      result = {
+        kind: 'failed',
+        reason: 'no_price',
+        detail: `the page read is not the listing's: its request ended at ${addressOf(endedAt)}, ${strangers ? 'which the platform says is another product' : "which is no product's page"}`,
+        fetch: null,
+        methods: result.methods,
+        candidates: result.candidates,
+      };
+    }
   }
 
   const aborted =
@@ -702,19 +788,45 @@ async function runCheck(
     }
   }
 
+  // A title alone made an answer with a new product id the listing's own (own.ts): the product made
+  // again, or another one under the same title. The record is how the owner learns which is commoner.
+  const { stated, judged } = endpointProduct;
+  if (stated !== null && judged.whose === 'own' && judged.by === 'title') {
+    log({
+      level: 'info',
+      event: 'product_id_by_title',
+      at,
+      listingId,
+      platform: store.platform,
+      skus: skusOf(listing, stated),
+      wasGone: listing.goneAt !== null,
+    });
+  }
+
   // The gone signal (gone.ts) of a read the ladder itself failed; a read turned into a failure
   // below (a refused default, no record) was a product page that answered.
+  // An endpoint that answered with another product did not answer for this one; and on a listing
+  // confirmed gone, an answer that states no product (an HTML page, `{}`, a product without variants)
+  // is no answer for it either. On a live listing a refused page read keeps the count as the read
+  // would have, unless the endpoint said another product is there.
+  const endpointSeen: ProductEndpointSeen =
+    endpointProduct.other !== null
+      ? 'not_found'
+      : listing.goneAt !== null && productEndpoint === 'ok' && endpointProduct.stated === null
+        ? null
+        : productEndpoint;
   const gone: GoneSignal =
-    result.kind === 'failed'
-      ? goneSignal(result, {
-          url: listing.urlCanonical,
-          marketPrefix: store.marketPrefix,
-          page,
-          productEndpoint,
-          endpointProven: endpointProven(db, store, check.goneSince ?? at),
-        })
-      : result.kind === 'read'
-        ? PAGE_ANSWERED
+    result.kind === 'read' ||
+    (pageRefused && listing.goneAt === null && endpointProduct.other === null)
+      ? PAGE_ANSWERED
+      : result.kind === 'failed'
+        ? goneSignal(result, {
+            url: listing.urlCanonical,
+            marketPrefix: store.marketPrefix,
+            page,
+            productEndpoint: endpointSeen,
+            endpointProven: endpointProven(db, store, check.goneSince ?? at),
+          })
         : NO_GONE_SIGNAL;
 
   // 4a'. A variant taken by default (the cheapest; S§5.2, the owner's ruling of 2026-11-29) is
@@ -758,7 +870,7 @@ async function runCheck(
         kind: 'failed',
         reason: 'variant_not_found',
         detail: history
-          ? 'the read took a variant by default, and the listing already has prices of the variant it tracks'
+          ? 'the read took a variant by default, and the listing already has reads of the variant it tracks'
           : 'the read took a variant by default that cannot be pinned: it named none, or the listing is pinned already',
         fetch: null,
         methods: result.methods,
@@ -820,6 +932,17 @@ async function runCheck(
         if ((fresh.externalId ?? '') === '' && read.identifiers.externalId !== null) {
           adopt.externalId = read.identifiers.externalId;
         }
+        // The platform's id of the listing's product, from an answer known to be its own (own.ts).
+        const productId =
+          read.rung === 'api' && endpointProduct.stated !== null
+            ? productIdToKeep(
+                fresh,
+                endpointProduct.stated,
+                endpointProduct.judged,
+                pending === undefined && placeholder && (fresh.externalId ?? '') === '',
+              )
+            : null;
+        if (productId !== null) adopt.platformProductId = productId;
         // The default variant is pinned with this first observation; every later read sends it.
         // The listing is now that variant's: its title is the read's (the matcher judges it).
         if (pin !== null && fresh.variantPin == null) {

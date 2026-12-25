@@ -26,6 +26,9 @@
 // A redirect to another product page of the same store is `moved`: a replacement candidate, never
 // a gone read. The page `answered` when it was fetched at its own URL (no price, several prices:
 // still a product page) or the product endpoint answered for it: that starts the count again.
+// An endpoint that answered with another product did not answer for this one: it counts as its 404
+// (check.ts, own.ts). On a listing confirmed gone, one that stated no product (an HTML page, `{}`)
+// counts as not asked.
 // Everything else is no signal: a wall, a rate limit, a network error or timeout, a 5xx, a robots
 // or budget refusal, a redirect to another site or to a page of no known kind.
 import { isTrackingParameter } from '@agentic-dasher/core';
@@ -172,6 +175,13 @@ function localeOf(segments: readonly string[]): string | null {
   return first !== undefined && LOCALE.test(first) && segments.length > 1 ? first : null;
 }
 
+/** The market segments set aside before a path is read: the store's, and the listing URL's own. */
+function prefixesOf(marketPrefix: string, listing: readonly string[]): ReadonlySet<string> {
+  const store = marketPrefix.replace(/^\//, '').toLowerCase();
+  const own = localeOf(listing);
+  return new Set([...(LOCALE.test(store) ? [store] : []), ...(own === null ? [] : [own])]);
+}
+
 /**
  * Segments that name a page listing many products. A product page never starts with one of these
  * (Shopify's `/collections/<c>/products/<p>` is checked as a product first).
@@ -216,6 +226,38 @@ function pageKind(url: URL, prefixes: ReadonlySet<string>): PageKind {
   return { kind: 'other' };
 }
 
+/**
+ * Whether the request of a product page ended at a page that is no product's: the store's home
+ * page, a collection, a category or a search, on the same site. What such a page prices is not the
+ * listing's product (S§5.8 "Another product at the listing's address"). Narrower than `pageKind`,
+ * because here it refuses a read that has a price: a home or `/shop` address with a query of its own
+ * (`/?p=12`, `/?product=x`) can be a product's, and so can a path below a collection or a category
+ * (`/collections/home/x`, `/category/shoes/x`, `/category/x.html`): some shops keep their product
+ * pages there. A search is one at any depth. A listing whose own URL is such a page is never judged.
+ */
+export function endedAtListingPage(
+  listingUrl: string,
+  marketPrefix: string,
+  finalUrl: string,
+): boolean {
+  const from = URL.parse(listingUrl);
+  const to = URL.parse(finalUrl);
+  if (from === null || to === null || !sameSite(from.hostname, to.hostname)) return false;
+  const prefixes = prefixesOf(marketPrefix, segmentsOf(from.pathname));
+  const was = pageKind(from, prefixes);
+  if (was.kind === 'home' || was.kind === 'listing') return false;
+  const now = pageKind(to, prefixes);
+  if (now.kind === 'home') return queryOf(to) === '';
+  if (now.kind !== 'listing') return false;
+  const segments = segmentsOf(to.pathname);
+  const at = segments.findIndex((s) => s === 'shop' || LISTING_ROOTS.has(s));
+  const root = segments[at] as string;
+  if (root === 'shop') return queryOf(to) === '';
+  if (root === 'search' || root === 'catalogsearch') return true;
+  const below = segments.slice(at + 1);
+  return below.length <= 1 && !/\.html?$/.test(below[0] ?? '');
+}
+
 /** The gone signal of one failed read of the ladder (see the header). */
 export function goneSignal(result: FailedReadSeen, seen: ReadSeen): GoneSignal {
   const from = URL.parse(seen.url);
@@ -245,11 +287,7 @@ export function goneSignal(result: FailedReadSeen, seen: ReadSeen): GoneSignal {
   if (!sameSite(from.hostname, to.hostname)) return NO_GONE_SIGNAL;
   const fromSegments = segmentsOf(from.pathname);
   if (fromSegments.join('/') === segmentsOf(to.pathname).join('/')) return PAGE_ANSWERED;
-  const prefixes = new Set<string>();
-  const store = seen.marketPrefix.replace(/^\//, '').toLowerCase();
-  if (LOCALE.test(store)) prefixes.add(store);
-  const own = localeOf(fromSegments);
-  if (own !== null) prefixes.add(own);
+  const prefixes = prefixesOf(seen.marketPrefix, fromSegments);
   const was = pageKind(from, prefixes);
   // Only a product URL can go: a listing URL that was a home or listing page never read a price.
   if (was.kind === 'home' || was.kind === 'listing') return NO_GONE_SIGNAL;
