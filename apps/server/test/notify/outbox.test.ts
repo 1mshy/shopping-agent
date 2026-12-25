@@ -435,7 +435,7 @@ describe('what a message says', () => {
   it('webhook: the versioned body, with amounts in minor units, labels and an idempotency key', async () => {
     const s = await server();
     const hook = webhook(s.url, 'whsec_0123456789');
-    const recorded = priceDrop();
+    const recorded = priceDrop(2);
     await pass({ labelsFor: () => ['unconfirmed'] });
     const [req] = s.received;
     expect(req?.headers['x-agentic-dasher-secret']).toBe('whsec_0123456789');
@@ -452,7 +452,7 @@ describe('what a message says', () => {
       },
       title: 'Price alert: Sony WH-1000XM5 Wireless Noise Cancelling Headphones, Black',
       text: [
-        'Now CA$399.99 at shop.example.ca',
+        'Now CA$379.99 at shop.example.ca',
         'Sticker price CA$449.99',
         'Read at 2026-11-17 09:29 UTC',
         'Unconfirmed: this listing may not be the exact product you watch.',
@@ -462,12 +462,12 @@ describe('what a message says', () => {
       alert: {
         watchId: alert.watchId,
         listingId: alert.listingId,
-        observationId: alert.observationIds[0],
+        observationId: alert.observationIds[2],
         listingTitle: 'Sony WH-1000XM5 Wireless Noise Cancelling Headphones, Black',
         storeHost: 'shop.example.ca',
-        price: { amountMinor: 39999, currency: 'CAD' },
+        price: { amountMinor: 37999, currency: 'CAD' },
         sticker: { amountMinor: 44999, currency: 'CAD' },
-        observedAt: '2026-11-17T09:29:00.000Z',
+        observedAt: '2026-11-17T09:29:00.002Z',
         labels: ['unconfirmed'],
       },
     });
@@ -490,12 +490,12 @@ describe('what a message says', () => {
   it('the webhook body carries the observation time beside the price', async () => {
     const s = await server();
     webhook(s.url);
-    priceDrop(1);
+    priceDrop(2);
     clock.advance(2 * 3_600_000);
     await pass();
     const body = JSON.parse(s.received[0]?.body ?? '');
-    expect(body.alert.observedAt).toBe('2026-11-17T09:29:00.001Z');
-    expect(body.alert.price).toEqual({ amountMinor: 38999, currency: 'CAD' });
+    expect(body.alert.observedAt).toBe('2026-11-17T09:29:00.002Z');
+    expect(body.alert.price).toEqual({ amountMinor: 37999, currency: 'CAD' });
     expect(body.text).toContain('when read at 2026-11-17 09:29 UTC, 2 hours before');
   });
 
@@ -510,18 +510,18 @@ describe('what a message says', () => {
         key: alertEventKey({
           kind: 'restock',
           watchId: alert.watchId,
-          observationId: alert.observationIds[0] ?? 0,
+          observationId: alert.observationIds[2] ?? 0,
         }),
         watchId: alert.watchId,
         listingId: alert.listingId,
-        observationId: alert.observationIds[0] ?? 0,
+        observationId: alert.observationIds[2] ?? 0,
       },
     });
     clock.advance(5 * 3_600_000);
     await pass();
     const message: string = JSON.parse(s.received[0]?.body ?? '').message;
     expect(message.split('\n')[0]).toBe(
-      'In stock at shop.example.ca for CA$399.99 when read at 2026-11-17 09:29 UTC, 5 hours before this message was sent; stock and price may have changed since.',
+      'In stock at shop.example.ca for CA$379.99 when read at 2026-11-17 09:29 UTC, 5 hours before this message was sent; stock and price may have changed since.',
     );
   });
 

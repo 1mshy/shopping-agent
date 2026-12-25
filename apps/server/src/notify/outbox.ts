@@ -431,7 +431,7 @@ export async function runOutboxPass(options: OutboxPassOptions): Promise<OutboxP
         const eventRow = eventById(db, d.eventId);
         if (eventRow === undefined) throw new Error(`event ${d.eventId} is missing`);
         const event = eventFromRow(eventRow);
-        const records = isListingAlert(event) ? loadAlertRecords(db, event) : null;
+        const records = isListingAlert(event) ? loadAlertRecords(db, event, 'to send') : null;
         const message = buildMessage(event, records, options.labelsFor?.(event) ?? [], now());
         let result: DeliveryResult | null = null;
         while (result === null) {

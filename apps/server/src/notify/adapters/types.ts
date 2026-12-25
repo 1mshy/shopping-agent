@@ -3,10 +3,32 @@
 // nothing here assumes HTTP (in-app sends nothing), a JSON body or a single secret shape beyond
 // "an optional string the adapter alone sees".
 import type { AttemptResult } from '@agentic-dasher/core';
-import type { ChannelType, Money, NotificationKind, Timestamp } from '@agentic-dasher/shared';
+import type {
+  Availability,
+  ChannelType,
+  Money,
+  NotificationKind,
+  NotNew,
+  Timestamp,
+} from '@agentic-dasher/shared';
 
 /** A label code puts beside an alert when the caller supplies it (S§5.5 trust, S§2.4). */
 export type MessageLabel = 'caution' | 'unconfirmed';
+
+/**
+ * What the listing's last read said, where it is later than the alert's and says something else. A
+ * page found gone since is one with no price and its stock unknown. `unknown` stock is stock that was
+ * not confirmed: the page can say back order, or nothing.
+ */
+export interface LaterRead {
+  readonly price: Money | null;
+  readonly availability: Availability;
+  /** What that read itself said the item is; null where it said nothing. */
+  readonly condition: NotNew | 'new' | null;
+  /** False where the watch does not take goods of the listing's condition (S§5.8): no deal of its. */
+  readonly fitsWatch: boolean;
+  readonly observedAt: Timestamp;
+}
 
 /** What the alert rests on, as engine records (S§2.1): every figure comes from here. */
 export interface AlertFacts {
@@ -22,6 +44,8 @@ export interface AlertFacts {
   readonly sticker: Money | null;
   /** When the observation was read: a late delivery states it, so an old price is not taken as current. */
   readonly observedAt: Timestamp;
+  /** Only in a message being sent, and only where that is no longer what the listing says. */
+  readonly laterRead?: LaterRead;
   readonly labels: readonly MessageLabel[];
 }
 
