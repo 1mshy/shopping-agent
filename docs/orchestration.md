@@ -2642,6 +2642,18 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
 - **PR 161 merged on the owner's yes (`ca516395`), P2-S11 done (entry 09:05).** The look at the merged result (`reports/review-161c.md`) found what no text conflict showed: two of its log texts named an address whole, query and all, which PR 179 had just ended. Mended with the reviewer's own diff, tried over 66 histories on three platforms (no secret in a log line). Final head `9378a7fc`: reviewer "merge", my checks exit 0 (13,472 tests), CI green. The false-alert figures were not measured again on today's main. **Open, low, on main before it too:** a page that ended at `/;jsessionid=1` or `/search;jsessionid=1?q=x` is not known for the home page or a search. PR 147 now needs migration number 0019. **P2-S14 and P2-S15 are free to start.**
 - **P2-8d-f18, last trial run:** PR 178's head `cdd23fd6`, 519 of 519 turns, USD 0.672; lost to the check 3 of 213 against main's 2 of 213 (met). The other lines wait for two new readers over 508 replies each (`reading-f18/a` and `/b`); the first started 09:02, the second with the next free place.
 - **P2-8d-f25, last round, answers in (09:10):** 236 of 240 turns count (four first writings call a tool, dropped in both arms) and 20 made ones; USD 0.472. By script: lost to the check 13 of 236 with the candidate, 30 on main (M3 met); no digit of the person's query outside a placeholder in either (M3b met). M1, M1-J, M2 and M4 wait for the independent reader (started 09:10, `reading-f25/`); the builder's labels are sealed (`42515672…`) and the key is unopened.
+- **P2-8d-f25 ended (09:14): M2 MISSED, the note on main stays as it is** (the rule of `ruling-p2-8d-f25-round2.md`; `reports/p2-8d-f25.md`, "Result"). Builder and independent reader agree on 406 of 407 sheets; the worse count decides:
+
+  | line | main | candidate | allowed | |
+  |---|---|---|---|---|
+  | M1 the person's search called the chat's own, 236 turns | 93 | 1 | 7 | met |
+  | M1-J the same where it is one of 22 | 5 | 1 | 6 | met |
+  | M2 a search of the chat's called the person's | 2 | 10 | 4 | **MISSED** |
+  | M3 lost to the check | 30 | 13 | 34 | met |
+  | M3b a digit of the person's query shown | 0 | 0 | 0 | met |
+  | M4 which searches are whose, 20 made turns, not told apart | 20 | 13 | 21 | met |
+
+  The words "your search" are then also put on the chat's own (all 10 where both kinds stand). USD 0.81 for the unit. A note for the case with the person's search alone (88 to 0) would be chosen after seeing the rows, so it is not built. **What it leaves:** on main 39 % of such replies are wrong about who searched, and asked directly the chat fails 20 of 20, because nothing it is sent says who made a search. **Planned, P2-8d-f27, after P2-8d-f26:** the maker of each search as a fact in what the model is sent, not as words in the repair note; a design note first, new rows, lines of its own.
 
 ### Phase 2 exit gates
 
