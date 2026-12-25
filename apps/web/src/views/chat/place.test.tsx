@@ -114,17 +114,23 @@ async function open(id = 1, stored = SEARCHES) {
     },
   };
 }
+/** A new address is told of later, and by the same event as a journey: how many are still to be. */
+let untold = 0;
+window.addEventListener('popstate', () => {
+  untold -= 1;
+});
+async function told() {
+  while (untold > 0) await new Promise((resolve) => setTimeout(resolve));
+}
 const visit = (hash: string) => {
+  if (window.location.hash !== hash) untold += 1;
   window.location.hash = hash;
 };
-/** A change of the address is told of later, and as a journey is. */
-const told = () => new Promise((resolve) => setTimeout(resolve));
 async function travel(by: number) {
   await told();
-  await new Promise<void>((resolve) => {
-    window.addEventListener('popstate', () => resolve(), { once: true });
-    window.history.go(by);
-  });
+  untold += 1;
+  window.history.go(by);
+  await told();
 }
 
 /** A visit of conversation 1 that is left at `y` for a search's page. */
