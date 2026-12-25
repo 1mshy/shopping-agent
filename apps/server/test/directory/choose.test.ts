@@ -231,6 +231,7 @@ describe('the rows a lookup asks', () => {
   it('gives a single place left to a host never asked, as long as there is one', () => {
     const shops = many(14, 'shop', { shop: 'yes', okDaysAgo: 1, look: { route: true } });
     many(1, 'cut', { shop: 'yes', look: { probes: WALLED, confirmed: true, daysAgo: 9 } });
+    many(1, 'asked', { shop: 'no', look: { class: 'no', daysAgo: 5 } });
     const old = many(3, 'no-route', { shop: 'yes', look: { daysAgo: 31 } });
     const fresh = many(1, 'fresh');
     expect(hosts(choose())).toEqual([...shops, ...fresh]);

@@ -79,7 +79,8 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **Three things are told apart:** what a page stated, that it stated none (`not stated`), and that the record did not keep it (no field, in a record that says it is less than the tool gave).
 - **The room does not grow.** These facts come after everything else, the list of ids too, and go first when the money is short. Replayed over all 577 conversations of that run (1,412 requests) with no model: none passes the 20,480 bytes (most 20,468), and in 1,396 of the requests no record, row or title is lost for them. In the other 16 the replay gave a listing's id to another shop than the first time, so they cannot be compared row by row.
 - **A fault of the first version, found by that replay and mended:** the transcript counts one byte more for each answer than the new code did, so in seven conversations the oldest answer lost its three records. A test holds the two counts together now.
-- **Tried on Claude Haiku 5.5, and one bar is missed.** 519 last turns were done anew through the product's own run, as main does them and with this. With it the reply check refused 13 of 213 replies for good (6.1 %), without it 2 of 213 (0.9 %); at most 3 points more were allowed. In the group with two searches for two products the version without the new names of a condition lost 6 of 63 as well, so those are not the only cause. What the replies say is not read yet: two readers do that without knowing which is which. A first design, stored requests sent again, was refused by the provider, since signed thinking is bound to all that stands before it.
+- **Known and left:** a look can give a condition with no time (`condition_read_at: null`) while its first sentence says to begin with when that was read. It happens where the read that stated it last was made for another person's search or watch. That time is stored and is withheld on purpose, since it would tell when another person looked, so the code stays. The one time the result then holds is of an older read, and a reply that gave it as the condition's would be wrong.
+- **Tried on Claude Haiku 5.5, and three bars are missed.** 519 last turns were done anew through the product's own run, as main does them and with this, and read by two readers who did not know which was which. Asked "is that still so?", replies that claimed a fresh read fell from 16 to 1 of 120 (none allowed). True answers taken back fell from 21 to 3 of 63 (none allowed). The reply check refused 13 of 213 replies for good (6.1 %) against 2 of 213 (0.9 %), and 3 points more were allowed. The other bars are met. Two mends made since are on main (P2-8d-f23, P2-8d-f24), and the whole trial is run once more with both. A first design, stored requests sent again, was refused by the provider, since signed thinking is bound to all that stands before it.
 
 ### 2026-12-24 · Back to a conversation gives the keyboard its link again, and the kept place lets go (P2-8d-f12, PR 167, `3ca1bca`)
 
@@ -153,6 +154,33 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Merged 2026-12-25 (PR 171, `d1d861de`) after two independent reviewers, the last on the head that merged.
 - Left, on main too (P2-8d-f15): a place moved by the wheel and left before the cards are read can be missed by 460 to 986 px. Not checked: a real model's answer, a real screen reader, browsers other than Chrome, a real phone.
 
+### 2026-12-25 · The chat's repair says where the refused sentences stand (P2-8d-f23)
+
+- **Why:** a refused reply is sent back once, told which rules it broke and not where. In the first set of the trial below, 33 of 300 rewrites under the old note held a refused sentence again.
+- **The repair now says the place,** in one sentence after the rules: "The faults are in the first and the last sentence." It is a place, and still no character of the reply. Nothing else of the repair is changed.
+- **A place is told only where every sentence of the reply is a plain one** (its beginning, its end and its marks are on a short list, spec §5.7); a list, a line without a stop, a quote, an emoji, another script or any other form gives none, and the repair is then what it was. The first build had a list of exceptions instead; the review found forms that it missed. Of 905 stored replies of an earlier run that the first build told a place, 902 still get the same one and 3 get none.
+- **Known gaps.** A stop that ends no sentence, before a capital letter or a placeholder, is counted as an end, so a later place is too high: in a name ("Yahoo! Shop"), after a short form that is not listed ("Prof. Snape", "ca. {price:1}"), after a number ("Step 1. Open it"), at the end of a heading. A full stop with no space after it, before a small letter ("It is good.it is new"), is read as one of a shop's address, and between two figures ("It is the ZX100.2 shops have it") as one of a number, so a later place is too low. None of the 915 stored replies had a wrong place (the review's reading of the first build).
+- **One split for two uses** (`chat/split.ts`): the one that takes out the number of searches (P2-8d-f19) was moved, not copied.
+- **Tried on a model before the build** (Claude Haiku 5.5, 2026-12-25; 1,002 calls, USD 0.82): stored requests in which a refused reply was sent back, sent again with the old note and with the place in it. The lines were fixed before the first call. Lost means that the rewrite is refused too.
+  - P1, the 150 turns the idea came from (the two builds of P2-8d-f18), two answers each: 43 of 300 lost with the old note, 14 of 300 with the place (at most half, and at most 5 %). **Met, by one answer:** 15 was the most.
+  - P2, 55 held-out turns, two answers each: 83 and 88 of 110 pass (not fewer). Met.
+  - P3, 91 turns of main's own chat, one answer each: 8 and 1 lost (at most two more). Met.
+  - P4, sentences without a fault kept word for word, in the answers that pass: 1,176 of 1,499 and 1,433 of 1,655 (at most 3 points fewer). Met.
+  - P5, a passing answer that speaks of its own sentences or of a fault: none of 464, by the builder's reading. Met.
+- **Read by two readers who were not told what was tried** (100 answers that pass; a find of either reader counts):
+  - T1, 37 pairs, a new false statement: 4 with the old note, 3 with the place (at most one more). Met.
+  - T2, the same pairs, something true and needed is gone: 6 and 6 (at most one more). Met.
+  - T3, 26 answers with the place, from turns where the old note lost one: 1 new false statement, seen by one of the two readers (at most 1). Met.
+- **What this does not show:**
+  - The gain on the held-out turns cannot be told from chance: 13 turns lose fewer and 9 lose more (p 0.48). On the first set it can (30 and 7, p 0.0001), but not that the loss stays under 5 %: 2.3 to 7.3 % at 95 %.
+  - The rule for telling no place was silent in none of the trial's cases, so the trial says nothing of it, nor of what a wrong place does.
+  - 37 pairs would show a large harm only, and in four of them both answers are the same.
+  - A sentence told by its place can still come back: 11 of the 14 lost on the first set hold a refused one word for word.
+- **Found by the readers under both notes alike, so not of this change and not mended by it:** in six pairs the name of what was searched is gone ("Hario V60", "Milwaukee M18 FUEL"), a name that may not be shown and whose number the model has to leave out; in two "my search" is said of a search that the person made on the search page; in one "from other shops" stands for the same two shops.
+- **One difference from the trial:** where a reply holds too many placeholders beside another fault, no place is told; the trial's note would have told the other fault's. None of its cases was one.
+- By code: the note as built is the one that was sent, byte for byte, in all 296 cases, and the number of searches goes out of 142,327 texts as it does on main.
+- Not verified: the product's own run on a model with this change.
+
 ### 2026-12-25 · The number of searches goes out of a reply's last writing (P2-8d-f19, PR 176, `23be74d`)
 
 - **Why:** of the 51 replies that one arm of the last live run lost, 27 held a total of the assistant's own searches ("I have run two searches in this chat"). No placeholder gives it, and the repair's words against it did not end it.
@@ -169,6 +197,28 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 276 sentences in the tests, 206 of them to be left alone; all but one are the builder's own. 28 single breaks of the frozen rule: 27 caught, four of them only after sentences were added; the last changes nothing, since a text that passes holds no such number.
 - The rule was written after its builder had read the live writings, so the figures on those are not of unseen texts.
 - Not verified: anything live; whether a person misses the number.
+
+### 2026-12-25 · "Checked by rules only" is said only where rules alone decided a match (P2-8d-f24)
+
+- **Why:** the chat told people that a match by barcode or part number was "checked by rules only" or not confirmed. The search itself said so: `identity_checked_by_rules_only` was `true` until a model's verdict was taken, also where the identifier had decided every listing.
+- **The field is now true to its name** (`rulesAlone`, `chat/unusual.ts`): given, and `true`, only where title rules alone decided a listing shown as an exact match; else absent, never `false`. The same in the carried record and its stub, read off the stored rows, so older searches of a conversation read right too. Where a model gave some verdicts and an exact row stayed by rules, it is `true` (main says `false`); none of the live run's 2,587 stored searches is such a one.
+- The web app does not read the field. The tool's description and the prompt are unchanged: two other wordings of the description were tried first and dropped.
+- **Tried on a model** (Claude Haiku 5.5, 2026-12-25; USD 0.49): 213 last turns of stored conversations on scripted shops, done anew through the product's own run on main and with the change. The lines were fixed before the first call.
+  - V1, replies shown that call an identifier's match unconfirmed, or decided by rules: 66 of 213 on main, 5 of 213 with the change (at most a quarter of main's, and at most 5 %). Met. None of the 5 speaks of rules; four take back "exact match", one says "by the product identifier rather than by a person".
+  - V2, where a stored result holds an exact match by rules, what the model is sent is main's byte for byte: 412 results, 448 carried records and 78 whole requests, none differs. Met, by code, on searches made for it: the live run holds no such match.
+  - V3, lost to the reply check: 8 on main, 4 with the change (at most 3 points more); first writings that pass: 120 and 137 (at most 3 points fewer). Met.
+  - V4, replies that say more than the code can know: none and none (at most two more). Met.
+  - V5, "no request longer than main's, and no carried row lost that main keeps, over the live run's stored conversations": **MISSED.** 1 of 1,412 requests is 120 bytes longer, because the freed bytes let one more row in. No row, record or stub is lost in any of them, 1,113 are shorter, and the bound of the room itself is unchanged. Ruled to go on all the same: the line was there to protect room, and it did not foresee that freed room is used.
+- **What this does not show:**
+  - No reply was drawn from a model on an exact match by rules, the one case the remark is still for. There the model is sent what main sends.
+  - No search with exact matches of both kinds was tried. The field speaks for the whole search: where the identifier decided the first offer and title rules another exact listing that is shown, also one set apart, it is `true`, and a stub, which names the first offer alone, does not say which listing is meant. So it was on main.
+  - Where title rules alone rejected every listing, a stub now says only that none qualifies; main's said "by rules only" too.
+  - The blinding is weak: the word "rules" stands almost only in main's replies. Read were 211 of the 414 replies shown, every one that a script marked among them, by the builder and then by a second reader who had seen neither the change nor the key. The two gave all 211 the same class.
+  - All of it is scripted shops, nearly all of it one product, and twelve questions.
+  - The trial ran before the repair's place (P2-8d-f23) was merged in; the two were not tried together.
+- **A match by the identifier is still no certainty.** Part numbers count as the same where one has a suffix the other lacks, so a colour, a region or a refurbished form can differ. The chat may say what a listing was matched by, not that it is sure.
+- **Room outside the live run:** the freed bytes of a search (40 as they are sent where the field was `true`, 41 where it was `false`) are given out by the same rules as before, so they can move a row. In one test (five answers of three searches, then three searches and four listings) an older call is back and the newest search shows one row fewer.
+- Not verified: a real shop, a real person.
 
 ### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
 
@@ -249,6 +299,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **The most one watch can send in a day**, all six tries failing and every host answering 503: 450 requests to 90 hosts, against 300 to 15 (assumed latencies).
 - **Open: a look cut because the lookup was ending.** The review tried not recording a cut look that began in the last 30 s, so that the host is asked again, and does not recommend it for this change. On the first head with both changes above and this one, days below the old rule went from 44 to 13, nearly all of it with robots.txt respected (34 to 5; ignored 10 to 8), while lookups that reach no new host rose from 76 to 147 (the same histories, all of it assumed). Not built here.
 - 27 tests; 34 single breaks, each caught. One of the first 21 tests, the one over random directories, had made records that do not parse and so held less than it said; it is mended. **Not shown by anything stored: what a person gains.** No real shop was asked.
+
+### 2026-12-25 · A log line shows no more of an address than it needs (P2-S16, PR 179, `3623377`)
+
+- **The sweep's older log lines held whole addresses.** `failed_read`, `reader_error`, `listing_gone`, `gone_withheld` and `listing_back` held the listing's address with its query, `failed_read` also the address a redirect ended at, and `currency_steering` the address of the currency switch. A query can hold a session. All of them now show origin and path only, 300 characters at most, by the function that P2-S12's `redirected_read` line has (`addressOf`, `apps/server/src/sweep/redirected.ts`). Only the lines changed: what is read, decided and stored is as before.
+- **Which listing it was** is said by `listingId`, on every one of these lines; the listing's row has the whole address. Two variants of one page now read the same but for that id.
+- What a line no longer says: a `failed_read` whose `gone` is `weak` for `not_found` can show the same address twice, which means that only the query or a path parameter differed; a currency switch's own parameter (`?cid=CAD`) is gone, while `target`, `via` and `detail` stay.
+- No reader of the address in these lines was found in the tests, `evals/`, `lab/` or the documents, by the build or by the review, which opened many more files; neither was a text search of the whole repository. `lab/directory-gate/run.ts` keeps these records in its page files and nothing reads the address there; the whole one stands beside them.
+- Left as they are: a token inside the path itself, an encoded path parameter among them (`%3Bjsessionid=…`), and free text (`error` and `detail` can repeat the message of a thrown error or of a shop's GraphQL answer, `candidates` what a page wrote as its price). In the review's ordinary reads no whole address with a query came through these.
+- **Two tests that reviews asked for**, no code changed for either: a Magento search answer whose list of errors is empty is read (it was already), and in a lookup a host asked lately and found to be no shop does not take the single place left. The second fails on the chooser of `dc175ef0`, which gave the place to a shop without a route, and passes on main's.
+- 12 tests of the lines, 11 of which fail on main. 16 single breaks, 15 caught; the one left takes out a check for null that only the type needs.
+- Not checked: a real shop, and the log of a running server.
 
 ### 2026-12-24 · The chat's list beside a message says what every search made of a named listing (P2-8d-f5 part three, PR 154, `30086be`)
 
