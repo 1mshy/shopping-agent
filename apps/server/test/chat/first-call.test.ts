@@ -36,7 +36,10 @@ const messages: StoredMessage[] = [
 const head: UserMessage = { role: 'user', content: [] };
 const look = (facts: object): Message[] => [
   { role: 'assistant', content: [toolCall('c1', 'get_listing', '{"listing_id":1}')] },
-  { role: 'tool_result', callId: 'c1', content: JSON.stringify({ listing_id: 1, ...facts }) },
+  {
+    ...{ role: 'tool_result', callId: 'c1', name: 'get_listing', isError: false },
+    content: JSON.stringify({ listing_id: 1, ...facts }),
+  },
 ];
 const without: Carried = new Map([[2, look({})]]);
 const FACTS = 'f'.repeat(3_000);
