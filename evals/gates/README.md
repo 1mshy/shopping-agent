@@ -78,8 +78,9 @@ the first slot after it. That first slot is the second where the health job find
 itself (one run that cannot reach an endpoint is not evidence yet), and the first where searches
 opened the breakers before it.
 
-The gate needs its three outage arms: with one missing it is not measured. `--real-time` runs one of
-them, so its report is titled "Beside gate 2 ... one arm of three" and is never the gate's.
+The gate needs its three outage arms: with one missing it is not measured
+(`every_outage_arm_ran`). `--real-time` runs one of them, so its report is titled "Beside gate 2 ...
+one arm of three", its check is `one_outage_arm_ran_in_real_time`, and it is never the gate's.
 
 What it does not show:
 
@@ -137,8 +138,8 @@ also gives the model as the replies name it.
 
 **What a folder holds**, `evals/out/gates/<run id>/`: `manifest.json` (commit, model, price card),
 `spend.jsonl`, and for each drill `<drill>.jsonl` and `<drill>-report.txt`. A unit's line holds every
-request body as sent, the usage the wire stated, and the steps the product recorded. No line that
-holds the key is written.
+request body as sent, the usage the wire stated, when a request was cut (`cutAt`), and the steps the
+product recorded. No line that holds the key is written.
 
 #### What they cost
 
@@ -179,11 +180,14 @@ so one miss does not fail the drill. The report prints how many of how many did.
 
 **What the model wrote.** The product stores a chat reply only when it passes its check, and a fixed
 sentence otherwise. Each message of the conversation therefore has a `written` in its unit's line: the
-text of the run's last model call as the model wrote it, whether the stored message holds it or a
-sentence in its place, that sentence's `ending`, and the rule named in the run's detail (`leftOut`).
-The report gives one line a message, without the text. It is a record and nothing more: no check reads
-it, no verdict changes by it, and a run that cannot be read says so. The two chat trials of `cancel`
-have the same where the model had finished a reply.
+text of the run's last model call as the model wrote it, how that call ended (`ended`), whether the
+stored message holds the text or a sentence in its place, that sentence's `ending`, and the rule named
+in the run's detail (`leftOut`). The report gives one line a message, without the text; the call's end
+is in it, so a refusal or a reply that was cut short is told from an answer that a rule left out. It is
+a record and nothing more: no check reads it, and no verdict changes by it. It says `unreadable`, and
+holds no text, where the last call may be missing: a payload that was trimmed, steps the run lost, a
+run still written as running, or a last call that the stored ending cannot have come after. The two
+chat trials of `cancel` have the same, unless their last call had no reply.
 
 The truncation clause runs the ladder, the harness, the adapter and the recorder with the interpret
 step's own prompt. It runs no step of a search and no chat, so a step that asked again after a
@@ -201,18 +205,27 @@ three seconds after the run ended.
 | --- | --- | --- |
 | after whose cancel a request or a model step began | **a failure** | counted or not |
 | whose run went on for more than 500 ms after a cancel that was answered `ok` | **a failure** | whatever ended it: a deadline ends a run too |
-| whose step ended `aborted`, its request cut on the wire | counted, where it landed | the cancel hit the step |
-| whose step ended `aborted`, its request not cut | **a failure** | the harness gave the call up, and the request went on |
+| whose step ended `aborted`, its request cut on the wire within 500 ms of the cancel | counted, where it landed | the cancel hit the step |
+| whose step ended `aborted`, its request not cut, or cut later than that | **a failure** | the call was given up, and the request went on |
+| whose step ended `aborted`, its request broken off before the cancel was sent, and whose run ended `cancelled` | not counted | the cancel cut nothing |
 | whose step had ended before the cancel was sent | missed | the cancel came too late |
 | whose cancel was refused while the step was running | **a failure** | the service said that nothing was running |
 | whose step went on to its end after the cancel | **a failure** | it was answered and not acted on |
 | whose attempt failed by itself, and whose run ended `cancelled` | not counted | a 529, say: the cancel stopped the retry |
 
 The 500 ms is half of what the harness itself waits for an adapter that does not stop (1,000 ms), and
-many times what a sound run takes (3 to 24 ms live, 28 at most on a loaded machine); the report prints the largest over every trial. A
-reply that ends within those few milliseconds, after the cancel was sent and before it was acted on,
-fails its trial. The result of a missed or uncounted trial is looked at too: the run ended as its
-cancel was answered, and what the shops said is still shown.
+many times what a sound run takes (3 to 24 ms live, 28 at most on a loaded machine); the report prints
+the largest over every trial. The run's end and the request's cut are each held to it: a run can end at
+once while its request goes on. A reply that ends within those few milliseconds, after the cancel was
+sent and before it was acted on, fails its trial.
+
+A record made before the time of a cut was kept (the live runs of 2026-12-22 and 2026-12-23) is judged
+without it. Its verdict stays what it was, and each cell's line says in how many trials the time was
+not recorded: those show that the request was cut, and not that it was cut in time.
+
+The result of a missed or uncounted trial is looked at too: the run ended as its
+cancel was answered, and, in a judge trial, what the shops said is still shown. In an interpret trial
+a shop can have been asked and not yet read, so its rows are not looked at.
 
 Each of the six cells (step, and before the headers or mid-stream) prints its counted trials against
 the planned ones. It needs all of one or two planned and all but one of more; with fewer it is not
