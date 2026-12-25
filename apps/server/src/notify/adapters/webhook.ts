@@ -21,7 +21,10 @@
 //       "laterRead": {                   // optional (added in version 1): the listing's last read,
 //                                        // where it said something else; `price` is then past
 //         "price": { "amountMinor": 47999, "currency": "CAD" } | null,
-//         "availability": "in" | "out" | "unknown",
+//         "availability": "in" | "out" | "unknown",   // unknown: not confirmed, whatever it said
+//         "condition": "new" | "open_box" | "refurbished" | "used" | "for_parts" | null,
+//         "fitsWatch": true | false,     // always there; false: the watch does not take goods of
+//                                        // this condition, so `price` is no deal of it
 //         "observedAt": "2026-11-17T09:59:00.000Z"    // a page found gone: null, "unknown", when
 //       },
 //       "labels": ["caution" | "unconfirmed", …]
@@ -33,7 +36,8 @@
 // across retries, because delivery is at least once and a receiver may see a message twice; the
 // secret, when one is set, in the configured header (default `X-Agentic-Dasher-Secret`).
 // The words, and `laterRead`, can differ between two tries under one key, since they say what is so
-// when each is sent: a receiver should tell a repeat by the key alone, never by comparing bodies.
+// when each is sent: a receiver should tell a repeat by the key alone, never by comparing bodies. One
+// that refuses a changed body under a known key (422) loses the alert to this channel.
 import type { WebhookConfig } from '../config.ts';
 import { postOnce } from './http.ts';
 import type { ChannelAdapter, NotifyMessage } from './types.ts';

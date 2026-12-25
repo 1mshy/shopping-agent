@@ -1,6 +1,7 @@
 // A message sent after a later read of the listing said something else (S§5.11, P2-S24): it leads with
 // that read and tells the alert's own as past. Real SQLite file, the real pass, local receivers.
-import { schema } from '@agentic-dasher/db';
+import { specFingerprint } from '@agentic-dasher/core';
+import { schema, writeVerdict } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -12,6 +13,7 @@ import {
   runOutboxPass,
 } from '../../src/notify/index.ts';
 import type { SecretBox } from '../../src/secrets/index.ts';
+import { askedOf, verdictKeys } from '../../src/sweep/identity.ts';
 import {
   FakeClock,
   FakeServer,
@@ -101,7 +103,18 @@ const cad = (amountMinor: number) => ({ amountMinor, currency: 'CAD' });
 describe('a later read that said something else', () => {
   const at = '2026-11-17T09:42:00.000Z';
   const when = 'at shop.example.ca when read at 2026-11-17 09:42 UTC.';
-  const cases: [string, Partial<Row>, string, object, string][] = [
+  /** What a price alert says, and a restock, whose listing is still in stock. */
+  const NO_PRICE = {
+    price_drop: `No price found ${when}`,
+    restock: 'In stock at shop.example.ca when read at 2026-11-17 09:42 UTC; no price was found.',
+  };
+  const UNPROVED = {
+    price_drop:
+      'The price at shop.example.ca had no certain currency when read at 2026-11-17 09:42 UTC.',
+    restock:
+      'In stock at shop.example.ca when read at 2026-11-17 09:42 UTC; its price had no certain currency.',
+  };
+  const cases: [string, Partial<Row>, string | typeof NO_PRICE, object, string][] = [
     ['a lower price', { effective: 35000 }, `CA$350.00 ${when}`, { price: cad(35000) }, 'Back'],
     ['a higher price', { effective: 44999 }, `CA$449.99 ${when}`, { price: cad(44999) }, 'Back'],
     [
@@ -111,11 +124,11 @@ describe('a later read that said something else', () => {
       { price: { amountMinor: 39999, currency: 'USD' } },
       'Back',
     ],
-    ['no price', { effective: null }, `No price found ${when}`, { price: null }, 'Back'],
+    ['no price', { effective: null }, NO_PRICE, { price: null }, 'Back'],
     [
       'a price in no known currency',
       { currency: 'unknown', effective: null, sticker: null },
-      `No price found ${when}`,
+      UNPROVED,
       { price: null },
       'Back',
     ],
@@ -127,11 +140,11 @@ describe('a later read that said something else', () => {
       'Was back',
     ],
     [
-      'stock not known',
+      'stock not known, at another price',
       { availability: 'unknown', effective: 35000 },
-      `Not found in stock ${when}`,
+      'CA$350.00 at shop.example.ca when read at 2026-11-17 09:42 UTC, stock not confirmed.',
       { price: cad(35000), availability: 'unknown' },
-      'Was back',
+      'Back',
     ],
   ];
 
@@ -143,7 +156,7 @@ describe('a later read that said something else', () => {
       read(12, over);
       await passAt(15);
       const title = `${kind === 'restock' ? `${back} in stock` : 'Price alert'}: ${TITLE}`;
-      const text = `${lead} ${OWN}\n${LINK}`;
+      const text = `${typeof lead === 'string' ? lead : lead[kind]} ${OWN}\n${LINK}`;
       expect(bodies(phone)).toEqual([
         { topic: 'alerts', title, message: text, priority: 4, click: LINK },
       ]);
@@ -152,7 +165,10 @@ describe('a later read that said something else', () => {
       // The alert's own figures stay what the alert was recorded for.
       expect(body.alert.price).toEqual(cad(39999));
       expect(body.alert.observedAt).toBe('2026-11-17T09:29:00.000Z');
-      expect(body.alert.laterRead).toEqual({ availability: 'in', observedAt: at, ...laterRead });
+      expect(body.alert.laterRead).toEqual({
+        ...{ availability: 'in', condition: null, fitsWatch: true, observedAt: at },
+        ...laterRead,
+      });
     });
 
     it('a page gone since leads, also after a later read', async () => {
@@ -169,6 +185,8 @@ describe('a later read that said something else', () => {
       expect(body.alert.laterRead).toEqual({
         price: null,
         availability: 'unknown',
+        condition: null,
+        fitsWatch: true,
         observedAt: '2026-11-18T18:50:00.000Z',
       });
     });
@@ -257,6 +275,226 @@ describe('a later read that said something else', () => {
       expect(body.title).toBe(`Back in stock: ${'É'.repeat(99)}…`);
     },
   );
+});
+
+describe('a later read of another condition', () => {
+  const at = 'at shop.example.ca when read at 2026-11-17 09:42 UTC';
+  /** The alert's own read, once more with what it said of the condition. */
+  const own = (over: Partial<Row>) => {
+    alert.observationId = read(-0.5, over);
+  };
+  /** The id of a title that a read of the listing gave. */
+  const titled = (title: string) =>
+    tmp.db.orm
+      .insert(schema.listingTitle)
+      .values({ listingId: alert.listingId, title })
+      .returning()
+      .get().id;
+  /** A watch by name, on a listing that the lookup found. */
+  function byName(addedBy: 'discovery' | 'user' = 'discovery'): void {
+    const { watchId, listingId } = alert;
+    tmp.db.orm.update(schema.watch).set({ kind: 'query', input: 'Sony WH-1000XM5' }).run();
+    tmp.db.orm
+      .insert(schema.watchListing)
+      .values({ profileId: PROFILE, watchId, listingId, role: 'tracked', addedBy })
+      .run();
+  }
+  async function sent(kind: Kind = 'price_drop') {
+    const hook = await channel('webhook');
+    record(kind);
+    await passAt(15);
+    const [body] = bodies(hook);
+    return { title: body.title, first: body.text.split('\n')[0], alert: body.alert };
+  }
+
+  it('names each condition by its own price where the alert’s was not new', async () => {
+    own({ statedCondition: 'refurbished' });
+    read(12, { effective: 44999, statedCondition: 'new' });
+    const { title, first, alert: a } = await sent();
+    expect(title).toBe(`Price alert (new): ${TITLE}`);
+    expect(first).toBe(
+      `CA$449.99 (new) ${at}. This alert was for CA$399.99 (refurbished), read at 2026-11-17 09:29 UTC.`,
+    );
+    expect(a.laterRead).toMatchObject({ condition: 'new', fitsWatch: true });
+  });
+
+  it('puts the alert’s condition on no read that states none', async () => {
+    own({ statedCondition: 'refurbished' });
+    read(12, { effective: 35000, statedCondition: 'unknown' });
+    const { title, first, alert: a } = await sent();
+    expect(title).toBe(`Price alert: ${TITLE}`);
+    expect(first).toBe(
+      `CA$350.00 ${at}. This alert was for CA$399.99 (refurbished), read at 2026-11-17 09:29 UTC.`,
+    );
+    expect(a.laterRead.condition).toBeNull();
+  });
+
+  it('says once what both reads said', async () => {
+    own({ statedCondition: 'refurbished' });
+    read(12, { effective: 35000, statedCondition: 'refurbished' });
+    const { title, first } = await sent();
+    expect(title).toBe(`Price alert (refurbished): ${TITLE}`);
+    expect(first).toBe(`CA$350.00 ${at}. ${OWN}`);
+  });
+
+  it('puts no older read’s condition on the last one', async () => {
+    own({ statedCondition: 'new' });
+    read(5, { effective: 30000, statedCondition: 'refurbished' });
+    read(12, { effective: 35000, statedCondition: 'unknown' });
+    const { title, first } = await sent();
+    expect(title).toBe(`Price alert: ${TITLE}`);
+    expect(first).toBe(`CA$350.00 ${at}. ${OWN}`);
+  });
+
+  it('nor an older read’s title', async () => {
+    own({ statedCondition: 'new' });
+    read(5, { statedTitleId: titled('Sony WH-1000XM5 (Refurbished)') });
+    read(12, { effective: 35000, statedCondition: 'unknown' });
+    const { title, first, alert: a } = await sent();
+    expect(title).toBe(`Price alert: ${TITLE}`);
+    expect(first).toBe(`CA$350.00 ${at}. ${OWN}`);
+    expect(a.laterRead.condition).toBeNull();
+  });
+
+  it('takes it from the title that read gave, also beside a page that states new', async () => {
+    own({ statedCondition: 'new' });
+    const statedTitleId = titled('Sony WH-1000XM5 (Refurbished)');
+    read(12, { effective: 35000, statedCondition: 'new', statedTitleId });
+    const { title, first } = await sent();
+    expect(title).toBe(`Price alert (refurbished): ${TITLE}`);
+    expect(first).toBe(`CA$350.00 (refurbished) ${at}. ${OWN}`);
+  });
+
+  it('calls nothing new that the listing’s own title says is not', async () => {
+    tmp.db.orm.update(schema.listing).set({ title: 'Sony WH-1000XM5 Refurbished' }).run();
+    own({ statedCondition: 'new' });
+    read(12, { effective: 35000, statedCondition: 'new' });
+    const { title, first, alert: a } = await sent();
+    expect(title).toBe('Price alert: Sony WH-1000XM5 Refurbished');
+    expect(first).toMatch(/^CA\$350\.00 at /);
+    expect(a.laterRead.condition).toBeNull();
+  });
+
+  describe('that the watch does not take', () => {
+    const unfit = `No price that fits this watch ${at}: last listed as refurbished.`;
+
+    it.each([
+      ['price_drop', 'Price alert'],
+      ['restock', 'Was back in stock'],
+    ] as const)('%s: its price does not lead, and a program is told', async (kind, head) => {
+      byName();
+      own({ statedCondition: 'new' });
+      read(12, { effective: 5000, statedCondition: 'refurbished' });
+      const { title, first, alert: a } = await sent(kind);
+      expect(title).toBe(`${head}: ${TITLE}`);
+      expect(first).toBe(`${unfit} ${OWN}`);
+      expect(a.laterRead).toEqual({
+        price: cad(5000),
+        availability: 'in',
+        condition: 'refurbished',
+        fitsWatch: false,
+        observedAt: '2026-11-17T09:42:00.000Z',
+      });
+    });
+
+    it('also where only an older read or the title said so', async () => {
+      byName();
+      own({ statedCondition: 'new' });
+      read(5, { effective: 5000, statedCondition: 'refurbished' });
+      read(12, { statedCondition: 'unknown' });
+      const { first, alert: a } = await sent();
+      expect(first).toBe(`${unfit} ${OWN}`);
+      expect(a.laterRead).toMatchObject({ condition: null, fitsWatch: false });
+    });
+
+    it('out of stock comes first', async () => {
+      byName();
+      own({ statedCondition: 'new' });
+      read(12, { effective: 5000, statedCondition: 'refurbished', availability: 'out' });
+      const { first, alert: a } = await sent('restock');
+      expect(first).toBe(`Not found in stock ${at}. ${OWN}`);
+      expect(a.laterRead.fitsWatch).toBe(false);
+    });
+
+    it.each(['the person’s own link', 'a listing the person said is right'])(
+      'is taken on %s',
+      async (which) => {
+        byName(which === 'the person’s own link' ? 'user' : 'discovery');
+        const { listing, store, watch } = schema;
+        if (which !== 'the person’s own link') {
+          const w = tmp.db.orm.select().from(watch).get() as typeof watch.$inferSelect;
+          const l = tmp.db.orm.select().from(listing).get() as typeof listing.$inferSelect;
+          const s = tmp.db.orm.select().from(store).get() as typeof store.$inferSelect;
+          // Whatever matcher it was made under.
+          writeVerdict(tmp.db, {
+            specFp: specFingerprint(askedOf(w)),
+            listingFp: verdictKeys(l, s).primary,
+            relation: 'exact',
+            differingAttrs: [],
+            decidedBy: 'person',
+            matcherVersion: '0.0.1',
+            promptVersion: null,
+            modelId: null,
+            decidedAt: '2026-11-17T09:00:00.000Z',
+          });
+        }
+        own({ statedCondition: 'new' });
+        read(12, { effective: 5000, statedCondition: 'refurbished' });
+        const { first, alert: a } = await sent();
+        expect(first).toBe(`CA$50.00 (refurbished) ${at}. ${OWN}`);
+        expect(a.laterRead.fitsWatch).toBe(true);
+      },
+    );
+  });
+});
+
+describe('a later read', () => {
+  const event = (kind: 'price_drop' | 'new_listing') => {
+    const key = alertEventKey({ kind, ...alert });
+    return { ...record(), kind, key } as Parameters<typeof loadAlertRecords>[1];
+  };
+  const made = (kind: 'price_drop' | 'new_listing', min: number, labels: 'unconfirmed'[] = []) =>
+    buildMessage(
+      event(kind),
+      loadAlertRecords(tmp.db, event(kind), 'to send'),
+      labels,
+      T0 + min * MIN,
+    );
+
+  it('leads in the message of a new listing', () => {
+    read(12, { effective: 35000 });
+    const { title, body } = made('new_listing', 15);
+    expect(title).toBe(`New listing: ${TITLE}`);
+    expect(body).toBe(
+      `CA$350.00 at shop.example.ca when read at 2026-11-17 09:42 UTC. ${OWN}\n${LINK}`,
+    );
+  });
+
+  it('leaves the line that says the listing is unconfirmed', () => {
+    read(12, { effective: 35000 });
+    expect(made('price_drop', 15, ['unconfirmed']).body.split('\n').slice(1)).toEqual([
+      'Unconfirmed: this listing may not be the exact product you watch.',
+      LINK,
+    ]);
+  });
+
+  it('counts however long after the alert’s it was made', () => {
+    read(12, { effective: 35000 });
+    read(5 * 24 * 60, { effective: 44999 });
+    expect(made('price_drop', 5 * 24 * 60 + 1).body).toBe(
+      `CA$449.99 at shop.example.ca when read at 2026-11-22 09:30 UTC. ${OWN}\n${LINK}`,
+    );
+  });
+
+  it('that does not confirm the stock leaves a price alert at the same price as it was', async () => {
+    const hook = await channel('webhook');
+    record();
+    read(12, { availability: 'unknown' });
+    await passAt(15);
+    const [body] = bodies(hook);
+    expect(body.text).toMatch(/^Now CA\$399\.99 at shop\.example\.ca\n/);
+    expect(body.alert).not.toHaveProperty('laterRead');
+  });
 });
 
 describe('today’s words stay', () => {

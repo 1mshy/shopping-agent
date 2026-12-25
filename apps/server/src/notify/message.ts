@@ -13,8 +13,16 @@ import {
   type TrustTier,
 } from '@agentic-dasher/shared';
 import { and, eq } from 'drizzle-orm';
-import { notNewOf } from '../sweep/condition.ts';
-import { historyOf, type ListingRow, sweepObservation } from '../sweep/rows.ts';
+import { conditionHoldOf, conditionSaidBy, notNewOf } from '../sweep/condition.ts';
+import { CODE_ONLY_VERSIONS, identityOf } from '../sweep/identity.ts';
+import {
+  historyOf,
+  type ListingRow,
+  type ReadPoint,
+  type StoreRow,
+  sweepObservation,
+  watchById,
+} from '../sweep/rows.ts';
 import type { AlertFacts, LaterRead, MessageLabel, NotifyMessage } from './adapters/types.ts';
 
 /**
@@ -70,7 +78,15 @@ export interface AlertRecords {
   /** What the listing said it was as of the observation, when not new (S§5.8). */
   readonly notNew: NotNew | null;
   /** What the listing's last read said, where it is later and says something else; for sending only. */
-  readonly later?: LaterRead & { readonly gone: boolean };
+  readonly later?: Later;
+}
+
+interface Later extends Omit<LaterRead, 'fitsWatch'> {
+  readonly gone: boolean;
+  /** A price was read, and not in which currency. */
+  readonly unproved: boolean;
+  /** What the listing says it is where that holds it back from this watch (S§5.8). */
+  readonly held: NotNew | null;
 }
 
 function money(amount: number | null, currency: string): Money | null {
@@ -78,10 +94,12 @@ function money(amount: number | null, currency: string): Money | null {
   return { amountMinor: amount, currency: currency as Money['currency'] };
 }
 
-const laterFacts = ({ price, availability, observedAt }: LaterRead): LaterRead => ({
-  price,
-  availability,
-  observedAt,
+const laterFacts = (later: Later): LaterRead => ({
+  price: later.price,
+  availability: later.availability,
+  condition: later.condition,
+  fitsWatch: later.held === null,
+  observedAt: later.observedAt,
 });
 
 /** Builds the facts of a listing alert; `caution` is added when the store's trust tier is caution. */
@@ -133,23 +151,66 @@ function ageText(ms: number): string {
   return `${Math.floor(ms / 86_400_000)} days`;
 }
 
+const NOT_NEW: Readonly<Record<NotNew | 'new', string>> = {
+  ...{ new: 'new', open_box: 'open box', refurbished: 'refurbished' },
+  ...{ used: 'used', for_parts: 'for parts or repair' },
+};
+
+/** Whether the later read's own price, or that it had one, is what the message leads with. */
+const leadsWithPrice = (later: Later): boolean =>
+  !later.gone &&
+  later.availability !== 'out' &&
+  later.held === null &&
+  (later.price !== null || later.unproved);
+
+/** Whether the later read said that the item is of another condition than the alert's was. */
+const otherCondition = (said: Later['condition'], own: NotNew | null): boolean =>
+  said !== null && said !== (own ?? 'new');
+
+/** What the later read said, in words true of it whatever its page stated (S§5.11). */
+function laterWords(kind: keyof typeof HEADLINE, host: string, records: AlertRecords, l: Later) {
+  const read = `at ${host} when read at ${readTime(l.observedAt)}`;
+  if (l.gone) return `The page was gone at ${readTime(l.observedAt)}.`;
+  if (l.availability === 'out') return `Not found in stock ${read}.`;
+  if (l.held !== null)
+    return `No price that fits this watch ${read}: last listed as ${NOT_NEW[l.held]}.`;
+  // `unknown` can be a page on back order as well as one that says nothing: only that much is said.
+  const stock = l.availability === 'in' ? '' : ', stock not confirmed';
+  if (l.price !== null) {
+    const { condition } = l;
+    const word =
+      condition !== null && otherCondition(condition, records.notNew)
+        ? ` (${NOT_NEW[condition]})`
+        : '';
+    return `${formatMoney(l.price)}${word} ${read}${stock}.`;
+  }
+  if (kind === 'restock' && stock === '')
+    return `In stock ${read}; ${l.unproved ? 'its price had no certain currency' : 'no price was found'}.`;
+  return l.unproved
+    ? `The price at ${host} had no certain currency when read at ${readTime(l.observedAt)}${stock}.`
+    : `No price found ${read}${stock}.`;
+}
+
 /**
  * The body's first line where a later read said something else than the alert's: that read first,
  * since a lock screen shows only the start, then the alert's own as past (S§5.11, P2-S24).
  */
-function laterLine(facts: AlertFacts, later: NonNullable<AlertRecords['later']>, now: number) {
-  const at = readTime(later.observedAt);
-  const read = `at ${facts.storeHost} when read at ${at}.`;
-  const is = later.gone
-    ? `The page was gone at ${at}.`
-    : later.availability !== 'in'
-      ? `Not found in stock ${read}`
-      : later.price === null
-        ? `No price found ${read}`
-        : `${formatMoney(later.price)} ${read}`;
+function laterLine(
+  kind: keyof typeof HEADLINE,
+  facts: AlertFacts,
+  records: AlertRecords,
+  later: Later,
+  now: number,
+): string {
+  const { notNew } = records;
   const old = now - Date.parse(later.observedAt) > STALE_READ_AFTER_MS;
   const own = facts.price === null ? 'a read with no price' : formatMoney(facts.price);
-  return `${is}${old ? ' It may have changed since.' : ''} This alert was for ${own}, read at ${readTime(facts.observedAt)}.`;
+  // The title's word is then the later read's, so the alert's own stands by its own price.
+  const was =
+    notNew !== null && leadsWithPrice(later) && later.condition !== notNew
+      ? ` (${NOT_NEW[notNew]})`
+      : '';
+  return `${laterWords(kind, facts.storeHost, records, later)}${old ? ' It may have changed since.' : ''} This alert was for ${own}${was}, read at ${readTime(facts.observedAt)}.`;
 }
 
 /**
@@ -162,24 +223,25 @@ const HEADLINE = {
   new_listing: 'New listing',
 } as const;
 
-/** A restock whose listing was not found in stock since, or whose page is gone, is past. */
+/**
+ * A restock is past where the listing was read as out of stock since, its page is gone, or it says it
+ * is goods that the watch does not take. Stock that was only not confirmed ends nothing.
+ */
 function headline(kind: keyof typeof HEADLINE, { later }: AlertRecords): string {
-  const over = later !== undefined && later.availability !== 'in';
+  const over =
+    later !== undefined && (later.gone || later.availability === 'out' || later.held !== null);
   return kind === 'restock' && over ? 'Was back in stock' : HEADLINE[kind];
 }
 
-const NOT_NEW: Readonly<Record<NotNew, string>> = {
-  ...{ open_box: 'open box', refurbished: 'refurbished' },
-  ...{ used: 'used', for_parts: 'for parts or repair' },
-};
-
 /** The title of a listing alert. It names a condition other than new that the listing's own title,
- * as the message shows it, does not (S§5.8), whoever chose the listing. */
+ * as the message shows it, does not (S§5.8), whoever chose the listing. Where a later read's price
+ * leads, the condition is what that read said; "new" is named only where the alert's was not. */
 function alertTitle(kind: keyof typeof HEADLINE, records: AlertRecords): string {
-  const { listingTitle, notNew } = records;
+  const { listingTitle, notNew, later } = records;
   const shown = clip(listingTitle, 100);
-  const named = notNew === null || titleConditionOf(shown) === notNew;
-  return `${headline(kind, records)}${named ? '' : ` (${NOT_NEW[notNew]})`}: ${shown}`;
+  const said = later !== undefined && leadsWithPrice(later) ? later.condition : notNew;
+  const named = said === null || titleConditionOf(shown) === said || (said === 'new' && !notNew);
+  return `${headline(kind, records)}${named ? '' : ` (${NOT_NEW[said]})`}: ${shown}`;
 }
 
 /**
@@ -215,7 +277,7 @@ export function buildMessage(
           ? ''
           : ` when read at ${when}, ${ageText(ageMs)} before this message was sent`;
       if (now !== undefined && records.later !== undefined) {
-        lines.push(laterLine(facts, records.later, now));
+        lines.push(laterLine(event.kind, facts, records, records.later, now));
       } else if (facts.price === null) {
         if (stale) {
           lines.push(
@@ -305,39 +367,71 @@ export function testMessage(channelName: string, at: string): NotifyMessage {
   };
 }
 
+type ListingEvent = Extract<NotificationEvent, { watchId: number }>;
+
+/** The sweep's own answer to whether it holds the listing back from the watch, as of the read. */
+function heldFrom(
+  db: Database,
+  { watchId, listingId }: ListingEvent,
+  of: { readonly listing: ListingRow; readonly store: StoreRow },
+  upTo: ReadPoint | null,
+): NotNew | null {
+  const wl = schema.watchListing;
+  const watch = watchById(db, watchId);
+  const link = db.orm
+    .select()
+    .from(wl)
+    .where(and(eq(wl.watchId, watchId), eq(wl.listingId, listingId)))
+    .get();
+  if (watch === undefined || link === undefined) return null;
+  // The hold asks only whether a person confirmed the listing, which no matcher's version changes.
+  const identity = identityOf(db, { ...of, watch, link, versions: CODE_ONLY_VERSIONS });
+  return conditionHoldOf(db, { watch, link, listing: of.listing, identity }, upTo);
+}
+
 /**
  * What was last read of the listing, where that is later than the alert's read (by the time of each,
- * not the order of the rows) and says something else: another price or currency, no price, not in
- * stock, or the page gone since. The listing's and not the watch's: another watch's alert, or none,
- * can have told of it. Another product's read, made under a word that has ended, is not the listing's.
+ * not the order of the rows) and says something else: another price, currency or condition, no price,
+ * out of stock, a condition that the watch does not take, or the page gone since; for a restock also
+ * stock not confirmed. The listing's and not the watch's: another watch's alert, or none, can have
+ * told of it. Another product's read, made under a word that has ended, is not the listing's.
  */
 function laterThan(
   db: Database,
-  of: ListingRow,
-  own: Pick<AlertRecords, 'effective' | 'currency' | 'observedAt'>,
-): AlertRecords['later'] {
+  event: ListingEvent,
+  { listing: of, store }: { readonly listing: ListingRow; readonly store: StoreRow },
+  own: Pick<AlertRecords, 'effective' | 'currency' | 'observedAt' | 'notNew'>,
+): Later | undefined {
   // A read that is stored takes `goneAt` away, so one that stands is later than every read.
   if (of.goneAt !== null && of.goneAt > own.observedAt) {
-    return { price: null, availability: 'unknown', observedAt: of.goneAt, gone: true };
+    const held = heldFrom(db, event, { listing: of, store }, null);
+    const none = {
+      price: null,
+      availability: 'unknown',
+      condition: null,
+      unproved: false,
+    } as const;
+    return { ...none, observedAt: of.goneAt, gone: true, held };
   }
   const [last] = historyOf(db, of.id, { sinceIso: own.observedAt, upTo: null, limit: 1 });
   if (last === undefined || last.observedAt <= own.observedAt) return undefined;
   const price = money(last.effective, last.currency);
   const was = money(own.effective, own.currency);
   const same = price?.amountMinor === was?.amountMinor && price?.currency === was?.currency;
-  if (same && last.availability === 'in') return undefined;
-  return { price, availability: last.availability, observedAt: last.observedAt, gone: false };
+  const { availability, observedAt } = last;
+  const condition = conditionSaidBy(db, of, last);
+  const held = heldFrom(db, event, { listing: of, store }, last);
+  const stock = availability === 'in' || (availability === 'unknown' && event.kind !== 'restock');
+  if (same && stock && held === null && !otherCondition(condition, own.notNew)) return undefined;
+  const unproved = last.currency === 'unknown' && last.rawCandidates.length > 0;
+  return { price, availability, condition, observedAt, gone: false, unproved, held };
 }
 
 /**
  * Reads the listing, its store and the observation a listing alert names; `to send`, also what was
  * read of the listing since. The feed's entry says what was read for the alert, whatever came later.
  */
-export function loadAlertRecords(
-  db: Database,
-  event: Extract<NotificationEvent, { watchId: number }>,
-  use?: 'to send',
-): AlertRecords {
+export function loadAlertRecords(db: Database, event: ListingEvent, use?: 'to send'): AlertRecords {
   const { listing, store, priceObservation } = schema;
   const row = db.orm
     .select({
@@ -350,6 +444,7 @@ export function loadAlertRecords(
       sticker: priceObservation.sticker,
       observedAt: priceObservation.observedAt,
       listing,
+      store,
     })
     .from(priceObservation)
     .innerJoin(listing, eq(listing.id, priceObservation.listingId))
@@ -357,8 +452,10 @@ export function loadAlertRecords(
     .where(and(eq(priceObservation.id, event.observationId), sweepObservation()))
     .get();
   if (row === undefined) throw new Error(`event ${event.id}: its observation is missing`);
-  const { listing: of, ...records } = row;
+  const { listing: of, store: at, ...records } = row;
   const read = { id: event.observationId, observedAt: row.observedAt };
-  const later = use === 'to send' ? laterThan(db, of, row) : undefined;
-  return { ...records, notNew: notNewOf(db, of, read), ...(later === undefined ? {} : { later }) };
+  const own = { ...records, notNew: notNewOf(db, of, read) };
+  const later =
+    use === 'to send' ? laterThan(db, event, { listing: of, store: at }, own) : undefined;
+  return { ...own, ...(later === undefined ? {} : { later }) };
 }

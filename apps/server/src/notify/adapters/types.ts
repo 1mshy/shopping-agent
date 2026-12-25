@@ -8,6 +8,7 @@ import type {
   ChannelType,
   Money,
   NotificationKind,
+  NotNew,
   Timestamp,
 } from '@agentic-dasher/shared';
 
@@ -16,11 +17,16 @@ export type MessageLabel = 'caution' | 'unconfirmed';
 
 /**
  * What the listing's last read said, where it is later than the alert's and says something else. A
- * page found gone since is one with no price and its stock unknown.
+ * page found gone since is one with no price and its stock unknown. `unknown` stock is stock that was
+ * not confirmed: the page can say back order, or nothing.
  */
 export interface LaterRead {
   readonly price: Money | null;
   readonly availability: Availability;
+  /** What that read itself said the item is; null where it said nothing. */
+  readonly condition: NotNew | 'new' | null;
+  /** False where the watch does not take goods of the listing's condition (S§5.8): no deal of its. */
+  readonly fitsWatch: boolean;
   readonly observedAt: Timestamp;
 }
 
@@ -38,7 +44,7 @@ export interface AlertFacts {
   readonly sticker: Money | null;
   /** When the observation was read: a late delivery states it, so an old price is not taken as current. */
   readonly observedAt: Timestamp;
-  /** Only in a message being sent, and only where `price` or the stock is no longer what was read. */
+  /** Only in a message being sent, and only where that is no longer what the listing says. */
   readonly laterRead?: LaterRead;
   readonly labels: readonly MessageLabel[];
 }
