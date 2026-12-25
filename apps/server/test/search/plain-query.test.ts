@@ -84,17 +84,18 @@ describe('isPlainQuery', () => {
     expect(isPlainQuery('shop.xn--p1ai', ['shop.xn--p1acf'])).toBe(false);
   });
 
-  // P2-F7-f2 L4: a run of dots ends one name and starts another, and what shows two dots in one
-  // sign may be read as one dot.
+  // P2-F7-f2 L4: a run of dots ends one name and starts another, and `︰`, which shows two dots in
+  // one sign, may be read as one dot.
   const HIDDEN = [
     'Acme Widget...evil.example',
     'Acme Widget\u2026evil.example',
     'a..evil.example',
     'evil.example..x',
     'evil.example_',
-    'evil\u2025example',
     'evil\ufe30example',
     'evil.example\u2025x',
+    // Read as one dot it is another name; read as a run it is the host.
+    'evil.example\ufe30x',
   ];
   it.each(HIDDEN)('L4: finds the host in %s, whatever dots stand around it', (query) => {
     expect(isPlainQuery(query, ['a widget please'])).toBe(false);
@@ -123,6 +124,68 @@ describe('isPlainQuery', () => {
     'firmware 1.2.3...4',
   ])('L4: still takes %s', (query) => {
     expect(isPlainQuery(query, [])).toBe(true);
+  });
+
+  // P2-F7-f3 L2: `‥` is a run of dots and nothing else, so it names no host by itself.
+  it.each([
+    'Total\u2025Recall',
+    '進撃の巨人\u2025完全版',
+    'evil\u2025example',
+    'big drive\u2025cheap',
+    'St. John\u2019s wort 300 mg\u2025',
+  ])('L2: takes %s', (query) => {
+    expect(isPlainQuery(query, [])).toBe(true);
+  });
+
+  it.each([
+    'Acme Widget\u2025evil.example',
+    'evil.example\u2025',
+    'evil.example\u2025/x',
+    'evil.example\u20251',
+    'shop.\u2025evil.example',
+    'site:x\u2025y',
+    // The other sign beside it is still read as one dot too.
+    'evil\ufe30example\u2025x',
+    '1.2.3.4\u2025evil.example',
+  ])('L2: still refuses %s, as with two full stops in its place', (query) => {
+    expect(isPlainQuery(query, ['a widget please'])).toBe(false);
+    expect(isPlainQuery(query.replaceAll('\u2025', '..'), ['a widget please'])).toBe(false);
+  });
+
+  it('L2: in what the person wrote it is a run of dots as well', () => {
+    expect(isPlainQuery('evil.example', ['evil\u2025example'])).toBe(false);
+    expect(isPlainQuery('evil.example', ['see\u2025evil.example\u2025'])).toBe(true);
+  });
+
+  it('every \ufe30 of a query is read as one dot, and in what the person wrote none is', () => {
+    expect(isPlainQuery('a\ufe301 evil\ufe30example', [])).toBe(false);
+    expect(isPlainQuery('evil.example', ['evil\ufe30example'])).toBe(false);
+    expect(isPlainQuery('evil.example', ['see\ufe30evil.example'])).toBe(true);
+  });
+
+  it('L2: it is no space, so a colon before it is an operator as before two full stops', () => {
+    for (const query of ['x:\u2025y', 'x:..y']) expect(isPlainQuery(query, []), query).toBe(false);
+  });
+
+  it('L2: the other signs of dots are read as they were', () => {
+    // One dot, so a host; and two of them are a run.
+    expect(isPlainQuery('evil\u2024example', [])).toBe(false);
+    expect(isPlainQuery('evil\u2024\u2024example', [])).toBe(true);
+    expect(isPlainQuery('evil\ufe30example', [])).toBe(false);
+    expect(isPlainQuery('evil\u2026example', [])).toBe(true);
+  });
+
+  // Both sides of the longest host name there is: up to it a name has one form, past it none.
+  it.each([
+    [253, true],
+    [254, false],
+  ])('compares a host name of %i characters in one form: %s', (length, same) => {
+    const tail = `.${'a.'.repeat(200)}`.slice(0, length - 'b\u00fccher'.length - 'example'.length);
+    const rest = `${tail.slice(0, -1)}.example`.replace('..example', 'a.example');
+    const name = `b\u00fccher${rest}`;
+    expect(name).toHaveLength(length);
+    expect(isPlainQuery(name, [name])).toBe(true);
+    expect(isPlainQuery(name, [`xn--bcher-kva${rest}`])).toBe(same);
   });
 
   // P2-F7-f2 L5: one form of a host on both sides.
@@ -166,5 +229,37 @@ describe('isPlainQuery', () => {
     const long = ['a'.repeat(300_000), 'a.'.repeat(150_000), '-'.repeat(300_000)];
     expect(isPlainQuery('widget evil.example', long)).toBe(false);
     expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  // P2-F7-f3 L3: signs a name is trimmed of, with a letter after them: they are not at its end, and
+  // are looked at once each (12 s and more for each of the first three when looked at anew from each).
+  it.each([
+    ['low lines', `${'_'.repeat(150_000)}a`],
+    ['hyphens between two letters', `a${'-'.repeat(150_000)}a`],
+    ['all three signs', `a${'_-.'.repeat(50_000)}a`],
+    ['hyphens', `${'-'.repeat(150_000)}a`],
+  ])('reads a long message of %s before a letter in linear time', (_, long) => {
+    const started = performance.now();
+    expect(isPlainQuery('widget evil.example', [long])).toBe(false);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it.each([
+    ['.-_evil.example_-.', false],
+    ['-.-evil.example-_-', false],
+    // A low line before a name is a part of it, as before.
+    ['_evil.example', false],
+    ['-_-', true],
+    ['_._', true],
+  ])('takes the signs off both ends of a name: %s', (query, plain) => {
+    expect(isPlainQuery(query, [])).toBe(plain);
+  });
+
+  it('a low line before a name is a part of it, and one after it is not', () => {
+    expect(isPlainQuery('evil.example_', ['evil.example'])).toBe(true);
+    expect(isPlainQuery('.-evil.example_-.', ['evil.example'])).toBe(true);
+    expect(isPlainQuery('_evil.example', ['evil.example'])).toBe(false);
+    // Only at the end: with more joined on it is another word.
+    expect(isPlainQuery('evil.example_x', [])).toBe(true);
   });
 });

@@ -148,7 +148,7 @@ export interface Board {
   readonly progress: string;
   readonly queries: readonly string[];
   readonly reads: readonly ReadView[];
-  /** The heading of `reads`: how many pages were read, and how many tried when that differs. */
+  /** The heading of `reads`: how many there are. */
   readonly readsTitle: string;
   /** While no stored result: the listings streamed so far, in arrival order, not ranked. */
   readonly found: readonly RowView[];
@@ -436,22 +436,24 @@ function chipOf(live: LiveState, run: SearchRunResponse | null, ended: boolean):
   };
 }
 
-/** The reads by what came of them: those still going, those that ended, those that read a page. */
+/**
+ * The reads there are, and those of them still going. Not how many read a page (P2-F7-f3): one can end
+ * `failed` or `walled` with its page read, its price there not taken, and `no_price` with only the
+ * shop's own product data asked for.
+ */
 function countReads(reads: readonly Block<'store_read'>[]) {
-  const reading = reads.filter((r) => r.state === 'reading').length;
-  const read = reads.filter((r) => r.state === 'priced' || r.state === 'no_price').length;
-  return { reading, read, tried: reads.length - reading };
+  return { tried: reads.length, reading: reads.filter((r) => r.state === 'reading').length };
 }
 
 function progressOf(
   phase: Board['phase'],
   ended: string | null,
-  { reading, read, tried }: ReturnType<typeof countReads>,
+  { tried, reading }: ReturnType<typeof countReads>,
 ) {
   if (phase === 'starting') return s.progressStarting;
   if (phase === 'queued') return s.progressQueued;
   if (phase === 'ended') return worded(s.progressEnded, ended ?? '', s.failedUnknown).text;
-  return s.progressRunning(reading, read, tried);
+  return s.progressRunning(reading, tried - reading);
 }
 
 export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
@@ -500,7 +502,7 @@ export function buildBoard({ live, run, nowMs, time }: BoardInput): Board {
     status: statusCode === null ? null : worded(s.status, statusCode, t.statusUnknown),
     progress: progressOf(phase, statusCode, reads),
     queries: plan?.queries ?? [],
-    readsTitle: s.readsTitle(reads.read, reads.tried),
+    readsTitle: s.readsTitle(reads.tried),
     reads: live.blocks.flatMap(({ blockId, block: b }) => {
       if (b.type !== 'store_read') return [];
       const state =

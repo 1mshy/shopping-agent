@@ -76,8 +76,8 @@ function droppedNeedsAttempt(
  * search still had time; `http_error` is an HTTP answer whose status has no reason of its own here
  * (`server_error` is a 5xx); `network_error` got no HTTP answer. `currency_not_given` (P2-F7-f2): the
  * shop's own data gave the product in another currency than the read needs, and its answer to the
- * request for that one was no such page, or nothing of the product. `reader_error`: the reader itself
- * stopped on an error.
+ * request for that one was no such page, or gave no price to read (S§5.6 has each case).
+ * `reader_error`: the reader itself stopped on an error.
  */
 export const STORE_READ_FAILURES = [
   'timed_out',
