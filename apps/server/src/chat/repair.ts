@@ -21,6 +21,7 @@ import {
   storable,
 } from './reply.ts';
 import { NO_NAME } from './slots.ts';
+import type { Starter } from './starters.ts';
 
 /** A search that `{asked:ID}` may name, and its query, which that placeholder shows (slots.ts). */
 export interface Nameable {
@@ -39,6 +40,8 @@ export interface Broken extends ReplyFaults {
   readonly asked: readonly Nameable[];
   /** The searches of this conversation whose name may not be shown (`unnamedOf`, slots.ts). */
   readonly unnamed: readonly number[];
+  /** By its id, who started each search that the model was told of, this conversation's or not. */
+  readonly inView?: ReadonlyMap<number, Starter>;
 }
 
 /** Searches it names: a long conversation has many. */
@@ -131,8 +134,16 @@ function nameless({ unnamed }: Broken): string {
  */
 function names(broken: Broken): string {
   const { asked } = broken;
+  const theirs = persons(broken);
+  /** What to call a search that is not listed: of the model's own alone where `theirs` says the rest. */
+  const mine = (listed: readonly Nameable[], ofAny: string, ofYours: string) => {
+    if (theirs === '') return `${ofAny} say ${NO_NAME}`;
+    const yours = [...(broken.inView ?? [])].flatMap(([id, by]) => (by === 'you' ? [id] : []));
+    const all = [...yours, ...broken.unnamed, ...asked.map((s) => s.id)];
+    return all.every((id) => listed.some((s) => s.id === id)) ? '' : `${ofYours} say ${NO_NAME}`;
+  };
   if (asked.length === 0) {
-    return `No search here can be named as {asked:ID}: say ${NO_NAME}.${nameless(broken)}`;
+    return `No search here can be named as {asked:ID}${mine([], ':', ': of one that you started')}.${theirs}${nameless(broken)}`;
   }
   const oldestFirst = asked.toSorted((a, b) => a.id - b.id);
   const first = oldestFirst.filter(mayStandIn(broken)).slice(-ASKED_SHOWN);
@@ -140,7 +151,21 @@ function names(broken: Broken): string {
   const newest = others.slice(Math.max(0, first.length + others.length - ASKED_SHOWN));
   const listed = [...first, ...newest];
   const each = listed.map(itemOf);
-  return `Where you name exactly what a search was for, write it only as its placeholder, in a closing too: ${each.join(', ')}; for any other search say ${NO_NAME}. A placeholder shows the person what stands beside it here: write the placeholder alone.${chosen(listed)}${nameless(broken)}`;
+  return `Where you name exactly what a search was for, write it only as its placeholder, in a closing too: ${each.join(', ')}${mine(listed, '; for any other search', '; for any other search that you started')}. A placeholder shows the person what stands beside it here: write the placeholder alone.${theirs}${chosen(listed)}${nameless(broken)}`;
+}
+
+/**
+ * What to call the searches in view that the person started, the newest of them. Offered "my search" for
+ * these too, rewrites called them the model's own (live, P2-8d-f25: 37 of 76, and 1 of 89 writings
+ * before one). "On the search page" is said each time: of "your search" alone a model may think that it
+ * is any search made for the person.
+ */
+function persons({ inView = new Map() }: Broken): string {
+  const all = [...inView].flatMap(([id, by]) => (by === 'the person' ? [id] : []));
+  const ids = all.toSorted((a, b) => a - b).slice(-ASKED_SHOWN);
+  if (ids.length === 0) return '';
+  const [which, each] = ids.length === 1 ? ['search', 'it'] : ['searches', 'each'];
+  return ` The person started ${which} ${ids.join(', ')} on the search page, you did not: of ${each} say "your search on the search page", or what kind of product it was for, with no number.`;
 }
 
 /** Of which of these searches the app says that the model chose the words, so that no reply says otherwise. */

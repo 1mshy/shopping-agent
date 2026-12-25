@@ -15,6 +15,7 @@ import {
 import { and, asc, type Column, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { StoredResult } from '../search/types.ts';
 import { type Searched, searchedBy } from './searched.ts';
+import type { Starter } from './starters.ts';
 import type { Made, Verdict } from './verdicts.ts';
 
 export interface StoredListing {
@@ -300,6 +301,33 @@ function ownSearch(db: Database, profileId: number, searchId: number): boolean {
   );
 }
 
+/**
+ * Who started each of these searches of the profile's, as the chat's model is told it. Not `origin` alone:
+ * that says whose words a search has, and one of the chat's that the person narrowed on the search page
+ * keeps the chat's. Only that page narrows one (`refines`). One of an origin this version does not know
+ * is absent, as one is that is not the profile's.
+ */
+function startersOf(
+  db: Database,
+  profileId: number,
+  ids: readonly number[],
+): ReadonlyMap<number, Starter> {
+  if (ids.length === 0) return new Map();
+  const run = schema.searchRun;
+  const rows = db.orm
+    .select({ id: run.id, origin: run.origin, budget: run.budget })
+    .from(run)
+    .where(and(eq(run.profileId, profileId), among(run.id, ids)))
+    .all();
+  return new Map(
+    rows.flatMap(({ id, origin, budget }): (readonly [number, Starter])[] => {
+      const refines = (budget as { refines?: unknown } | null | undefined)?.refines;
+      if (origin === 'user' || refines != null) return [[id, 'the person']];
+      return origin === 'chat' ? [[id, 'you']] : [];
+    }),
+  );
+}
+
 /** The deadline a search was saved with, or null when its row does not say. */
 function searchDeadlineMs(db: Database, searchId: number): number | null {
   const run = schema.searchRun;
@@ -331,6 +359,11 @@ export interface StoredReads {
     profileId: number,
     ids: readonly number[],
   ) => ReadonlyMap<number, readonly Judgement[]>;
+  /** Who started each of these searches; one that is not the profile's is absent. */
+  readonly starters: (
+    profileId: number,
+    searchIds: readonly number[],
+  ) => ReadonlyMap<number, Starter>;
   // Of any id: a caller passes only ids from the profile's own rows (its search's result, its run).
   readonly listings: (ids: readonly number[]) => ReadonlyMap<number, StoredListing>;
   readonly observations: (ids: readonly number[]) => ReadonlyMap<number, StoredObservation>;
@@ -349,6 +382,7 @@ export function storedReads(db: Database): StoredReads {
     observations: (ids) => observationsById(db, ids),
     ownsSearch: (profileId, searchId) => ownSearch(db, profileId, searchId),
     judged: (profileId, ids) => searchedOf(db).judged(profileId, ids),
+    starters: (profileId, searchIds) => startersOf(db, profileId, searchIds),
     searchDeadlineMs: (searchId) => searchDeadlineMs(db, searchId),
     lastStated: (ids) => lastStated(db, ids),
   };

@@ -181,6 +181,14 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Known limits: a name with no number in it that the chat chose ("Breville Barista Express") stands with "(as searched)", as before; a number written against a sign or unit that is on no list ("≤900", "900k") is shown now, with the label; the label speaks of all the search words, also where the person named a part of them.
 - Not verified: a real screen reader; a browser (the label is tested as text of the page beside the name).
 
+### 2026-12-25 · The chat is told who started each search (P2-8d-f27)
+
+- **Why:** a look at a listing names searches of the person's own, from the search page, and nothing told the model that it had not made them. It said "my search" of the person's in two of five such replies (live, P2-8d-f25).
+- **Now each search that a look gives says who started it** (`started_by`: `the person` or `you`), also in what is carried of earlier turns and in the list of ids without a shop. One that the person narrowed on the search page is the person's, whoever started the search it was narrowed from. A search made any other way has no such word.
+- **The first thing left out:** it takes only room that nothing else took, and only money that is left, for every search of a request or for none. No row, title or record gives way to it.
+- **The note a refused reply is sent back with** offered "my search" for any search that has no name to show. Where the person's own search is in view, it now says so and gives "your search on the search page". Where none is, it is to the byte what it was.
+- Not verified: what a model makes of it. The trial (60 conversations, two builds) is prepared and not run.
+
 ### 2026-12-25 · The chat's repair says where the refused sentences stand (P2-8d-f23)
 
 - **Why:** a refused reply is sent back once, told which rules it broke and not where. In the first set of the trial below, 33 of 300 rewrites under the old note held a refused sentence again.

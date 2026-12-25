@@ -10,10 +10,11 @@
 // The condition is the one a read stated last, whoever's read that was; the time of that read is given
 // only where it is this profile's, made by a search of its own or for a listing its watch follows, since
 // it would else say when another person looked. What the searches made of it is said of each with what
-// it looked for (verdicts.ts), and never of the newest alone: `last_search` holds what that search read
-// and not what it made of it.
+// it looked for (verdicts.ts) and who started it (starters.ts), and never of the newest alone:
+// `last_search` holds what that search read and not what it made of it.
 import { Id } from '@agentic-dasher/shared';
 import { z } from 'zod';
+import { startedBy } from '../starters.ts';
 import { A_MATCH_IS, newestOfEach, shownVerdict } from '../verdicts.ts';
 import { chatTool, noSuchListing, quotedText, shownPrice, type ToolDeps } from './common.ts';
 import { shownRow } from './search-products.ts';
@@ -68,6 +69,10 @@ export function getListing(deps: ToolDeps) {
       });
       const judged = services.stored.judged(scope.profileId, [id]).get(id) ?? [];
       const { kept, leftOut } = newestOfEach(judged);
+      const starters = services.stored.starters(
+        scope.profileId,
+        kept.map((v) => v.searchId),
+      );
       const { condition, read } = services.stored.lastStated([id]).get(id) ?? {
         condition: listing.condition,
         read: null,
@@ -86,7 +91,7 @@ export function getListing(deps: ToolDeps) {
         currency: listing.currency,
         page_confirmed_gone: listing.gone,
         last_search: found === null ? null : { search_id: found.searchId, ...readBy(found.row) },
-        searches: kept.map(shownVerdict),
+        searches: kept.map((v) => startedBy(shownVerdict(v), v.searchId, starters)),
         ...(leftOut > 0 ? { searches_left_out: leftOut } : {}),
         ...(kept.length > 0 ? { a_match_is: A_MATCH_IS } : {}),
         watches,
