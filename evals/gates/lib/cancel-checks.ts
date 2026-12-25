@@ -31,8 +31,9 @@ import { WRITTEN_NOTE, writtenLine } from './written.ts';
 const ROLE = { interpret: 'planner', judge: 'judge', chat: 'chat' } as const;
 /**
  * The longest a run may go on after its cancel. The harness gives up on an adapter that does not
- * stop after 1,000 ms (packages/agent ADAPTER_GRACE_MS), so the bound is half of that; a sound run
- * took 2 to 28 ms, live and on a loaded machine too (2026-12-22).
+ * stop after 1,000 ms (packages/agent ADAPTER_GRACE_MS), so the bound is half of that. A sound run
+ * took 3 to 24 ms live (2026-12-22, 2026-12-23); on a loaded machine one took 123 ms and, at a load of
+ * 15.8, one 417 ms (2026-12-25), so the live drill wants a quiet machine.
  */
 export const ACTED_WITHIN_MS = 500;
 
@@ -318,6 +319,8 @@ export function cancelNotes(units: readonly CancelUnit[], plans: readonly Cancel
   const untimed = trials.length - cuts.length;
   // An older record does not hold who cut a request.
   const older = units.some((u) => u.cancel !== null && u.cancel.clockUs === undefined);
+  // The drills that keep `clockUs` are those that give the product a clock of their own (clock.ts).
+  const steady = units.some((u) => u.cancel?.clockUs !== undefined);
   const toTheCut = "  from the cancel to the cut of the step's request:";
   return [
     `  ${trials.length} of ${plans.length} planned trials landed in the step`,
@@ -345,6 +348,11 @@ export function cancelNotes(units: readonly CancelUnit[], plans: readonly Cancel
           `${toTheCut} not recorded in ${untimed} of ${trials.length} counted trials, so nothing here says that it came within ${ACTED_WITHIN_MS} ms`,
         ]),
     `  "cut" on the wire says that this side read the reply no further${older ? ', or that the connection broke' : ''}: not that the provider heard of it, stopped generating or stopped billing`,
+    ...(steady
+      ? [
+          "  the drill gave the product a clock that is not set back within a trial: nothing here shows what the product does when the machine's clock is set back",
+        ]
+      : []),
     ...(written.length === 0
       ? []
       : [

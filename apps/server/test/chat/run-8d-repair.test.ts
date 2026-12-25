@@ -15,7 +15,7 @@ import { asks, type Call, lastReply, says, Talk, wordsOf } from './run-harness.t
 
 /** The words for one fault of this reply, which holds no number word. */
 const sentFor = (fault: ReplyFault, text: string, ...asked: Nameable[]) =>
-  sendBackWords({ faults: [fault], numberWords: [], text, asked });
+  sendBackWords({ faults: [fault], numberWords: [], text, asked, unnamed: [] });
 const LEFT = ' What was searched or proposed before that is kept with this message.';
 const search = (query: string): Call => ['search_products', { query }];
 
@@ -117,7 +117,10 @@ describe('the name of what was asked for', () => {
     expect(t.results(1)[0].asked_for).toBe(
       'no placeholder for this search: say "my search", or what kind of product it was for, with no number',
     );
-    expect(user(2)).toBe(sentFor('unknown_id', 'I looked for {asked:1}.'));
+    const text = 'I looked for {asked:1}.';
+    expect(user(2)).toBe(
+      sendBackWords({ faults: ['unknown_id'], numberWords: [], text, asked: [], unnamed: [1] }),
+    );
     expect(user(2)).not.toContain('ZX200');
     expect(wordsOf(view)).toBe('I found <listing>.');
     // Written the same way again, the person reads fixed words in its place (P2-8d-f2).

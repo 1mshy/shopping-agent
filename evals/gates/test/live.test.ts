@@ -937,6 +937,30 @@ describe('the cancel drill', () => {
     expect(fateOf(lost).fate).toBe('ignored');
   });
 
+  it('says that the product had a clock of the drill, of the records made with one', () => {
+    const line =
+      "the drill gave the product a clock that is not set back within a trial: nothing here shows what the product does when the machine's clock is set back";
+    const words = (units: CancelUnit[]) => cancelNotes(units, PLANNED).join('\n');
+    expect(words(cancels)).toContain(line);
+    for (const older of [byTheWall, untimed]) {
+      expect(words(cancels.map(older))).not.toContain('a clock that is not set back');
+    }
+    const unsent = cancels.map((c) => broken(c, (u) => (loose(u).cancel = null)));
+    expect(words(unsent)).not.toContain('a clock that is not set back');
+  });
+
+  it.each(STEPS)('%s: fails an aborted step of which the wire holds no request', (step) => {
+    const none = broken(at(`cancel-${step}-mid_stream`), (u) => {
+      const w = loose(u);
+      w.calls = w.calls.filter((c: { asks: string }) => c.asks !== step);
+      w.cancel.callsBefore = w.calls.length;
+    });
+    expect(fateOf(none)).toEqual({
+      fate: 'ignored',
+      why: 'the record says aborted, and on the wire its request was undefined, not cut',
+    });
+  });
+
   it.each(STEPS)('%s: does not count a cut that was not made by this side', (step) => {
     const by = (
       cutBy: string | undefined,
@@ -1049,6 +1073,29 @@ describe('the cancel drill', () => {
     };
     expect(await failed(() => Promise.reject(new Error('refused')))).toEqual(['failed', true]);
     expect(await failed(async () => new Response('{}', { status: 529 }))).toEqual(['failed', true]);
+  });
+
+  it('cannot tell who ended a reply that stops without an error after its own signal', async () => {
+    const ends = async (abort: boolean) => {
+      const own = new AbortController();
+      let far: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          far = controller;
+          controller.enqueue(new TextEncoder().encode('event: ping\ndata: {}\n\n'));
+        },
+      });
+      const tap = tapOn(async () => new Response(body));
+      const url = 'http://127.0.0.1:1/v1/messages';
+      const reader = (await tap.fetch(url, post(own.signal))).body?.getReader();
+      await reader?.read();
+      if (abort) own.abort();
+      far?.close();
+      expect((await reader?.read())?.done).toBe(true);
+      return [tap.calls[0]?.ended, tap.calls[0]?.cutBy];
+    };
+    expect(await ends(true)).toEqual(['cut', 'unknown']);
+    expect(await ends(false)).toEqual(['cut', 'other_side']);
   });
 
   it('knows which side ended a request, over real connections', async () => {
@@ -1536,8 +1583,20 @@ describe('what the model wrote in a chat', () => {
   ] as const;
   /** What the two of them that break a rule are sent back with: no search was made here to name. */
   const SENT_BACK = [
-    sendBackWords({ faults: ['number'], numberWords: [], text: SAID[1][1], asked: [] }),
-    sendBackWords({ faults: ['number_word'], numberWords: ['two'], text: SAID[2][1], asked: [] }),
+    sendBackWords({
+      faults: ['number'],
+      numberWords: [],
+      text: SAID[1][1],
+      asked: [],
+      unnamed: [],
+    }),
+    sendBackWords({
+      faults: ['number_word'],
+      numberWords: ['two'],
+      text: SAID[2][1],
+      asked: [],
+      unnamed: [],
+    }),
   ];
   /**
    * Answers each message with its text. A reply the product sends back, in the words of the rule that

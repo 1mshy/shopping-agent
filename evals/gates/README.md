@@ -217,21 +217,26 @@ three seconds after the run ended.
 | whose attempt failed by itself, and whose run ended `cancelled` | not counted | a 529, say: the cancel stopped the retry |
 
 The 500 ms is half of what the harness itself waits for an adapter that does not stop (1,000 ms), and
-many times what a sound run takes (3 to 24 ms live, 28 at most on a loaded machine); the report prints
-the largest over every trial. The run's end and the request's cut are each held to it: a run can end at
+many times what a sound run takes (3 to 24 ms live). On a loaded machine it can come near: 123 ms was
+seen, and 417 ms at a load of 15.8, so run the live drill on a quiet one. The report prints the largest
+over every trial. The run's end and the request's cut are each held to it: a run can end at
 once while its request goes on. A reply that ends within those few milliseconds, after the cancel was
 sent and before it was acted on, fails its trial.
 
-The time from the cancel to a cut is read from a clock that is never set back, so a change of the
-machine's clock moves no verdict. The time of day of both is kept for a person to read. The product's
+The time from the cancel to a cut is read from a clock that is never set back, so a machine's clock
+that is set back moves no verdict. One that is set forward can leave a trial uncounted, never pass one:
+the adapter holds the run's deadline against the machine's own clock, so with 30 s gone at once during
+interpret the judge's request does not leave. The time of day of both is kept for a person to read. The product's
 own clock is given to it by the drill, set to the time of day as each trial begins and not set back
 within it: the product cannot store a step that ends before it began. What the product does when the
-machine's clock is set back is therefore not shown here.
+machine's clock is set back is therefore not shown here, and the report says so.
 
 Who cut a request is read from what it ended with. A request that this side stopped ends with the
 reason of its own signal, or its reader was told to stop; anything else is the server's doing or the
 connection's. A connection that breaks before the response headers is a request that failed, not one
-that was cut, and fails its trial.
+that was cut. It fails its trial where the step's record says `aborted`; where the adapter says that the
+connection broke (`network`) and the run ended `cancelled`, the attempt failed by itself and the trial is
+not counted.
 
 A record made before the time of a cut was kept (the live runs of 2026-12-22 and 2026-12-23) is judged
 without it. Its verdict stays what it was, and each cell's line says in how many trials the time was
