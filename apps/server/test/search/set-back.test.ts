@@ -3,10 +3,9 @@
 // is given the true time as its monotone source, as the runtime gives it `performance.now()`. The
 // lines (L1 to L15) are those of the ruling, named where a test holds one.
 import { schema } from '@agentic-dasher/db';
-import type { FetchOutcome } from '@agentic-dasher/fetch';
 import type { WireAdapter, WireRequest } from '@agentic-dasher/llm';
 import { fakeReply } from '@agentic-dasher/llm/testing';
-import { type StreamEvent, UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
+import { type FetchOutcome, type StreamEvent, UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createSqliteRunStore } from '../../src/runs/index.ts';
 import { createSearchModels, type ModelEndpoint } from '../../src/search/model/index.ts';
