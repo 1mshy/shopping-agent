@@ -19,9 +19,11 @@ import {
   insertListing,
   insertStore,
   insertWatch,
+  listingRow,
   MIN,
   observationsOf,
   readOf,
+  storeRow,
   TempDb,
 } from './harness.ts';
 
@@ -150,9 +152,6 @@ describe('which stored reads have a line', () => {
   it.each([
     ['product_page', A, `${SHOP}/products/b`],
     ['product_page', `${SHOP}/product/a/`, `${SHOP}/product/b/`],
-    ['home', A, `${SHOP}/`],
-    ['listing_page', A, `${SHOP}/collections/all`],
-    ['listing_page', A, `${SHOP}/search?q=a`],
     ['other_query', `${A}?variant=1`, A],
     ['other_query', `${A}?variant=1`, `${A}?variant=2`],
     ['other_query', `${SHOP}/en-ca/tent.html?size=4`, `${SHOP}/fr-ca/tent.html?size=6`],
@@ -162,6 +161,24 @@ describe('which stored reads have a line', () => {
   ])('a line: %s, from %s to %s', async (ended, url, finalUrl) => {
     const { listingId } = tracked(url);
     await check(depsFor(pageTo(finalUrl, url), PAGE), listingId);
+    expect(lines()).toMatchObject([{ ended, by: 'page' }]);
+  });
+
+  // Asked directly: whether the sweep stores a read that ended at such a page is its own rule.
+  it.each([
+    ['home', `${SHOP}/`],
+    ['listing_page', `${SHOP}/collections/all`],
+    ['listing_page', `${SHOP}/search?q=a`],
+  ])('a line, when such a read is stored: %s, at %s', (ended, finalUrl) => {
+    const { storeId, listingId } = tracked();
+    logRedirectedRead((r) => logs.push(r), tmp.db, {
+      at: clock.iso(),
+      observationId: 1,
+      listing: listingRow(tmp.db, listingId) as NonNullable<ReturnType<typeof listingRow>>,
+      store: storeRow(tmp.db, storeId) as NonNullable<ReturnType<typeof storeRow>>,
+      read: readOf(PAGE),
+      served: [{ url: A, rung: 'http', optional: false, finalUrl }],
+    });
     expect(lines()).toMatchObject([{ ended, by: 'page' }]);
   });
 
