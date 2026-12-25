@@ -59,6 +59,13 @@ function lighter(sent: readonly Message[], messages: readonly StoredMessage[], c
 }
 
 /**
+ * The list of ids beside all the calls. What these were given last of all took what the list had left, so
+ * it is made as it was then.
+ */
+const listBeside = (messages: readonly StoredMessage[], carried: Carried, untold: Untold) =>
+  untold.withSearches(newestOf(messages), carried.withoutFacts ?? carried);
+
+/**
  * The output limit of the run: the call's own where half of the run's money covers the first call with
  * all that there is to send, else `least`. Half, for the later calls need the same room again: where it
  * is gone the harness forces a final answer, which is not sent back for repair, so a reply with a figure
@@ -80,7 +87,7 @@ export async function outputLimit(
   const { maxSpend } = call.budget;
   const amountNanos = Math.floor(maxSpend.amountNanos / 2);
   const half = { ...call, budget: { ...call.budget, maxSpend: { ...maxSpend, amountNanos } } };
-  const notes = [note, untold.withSearches(newestOf(messages), carried)];
+  const notes = [note, listBeside(messages, carried, untold)];
   const whole = transcriptOf(
     messages,
     head,
@@ -109,8 +116,7 @@ export async function affordableTranscript(
 ): Promise<Message[]> {
   let kept = messages;
   let calls: Carried = carried;
-  // The facts were given what this list left: it is made as it was then.
-  let list = untold.withSearches(newestOf(kept), carried.withoutFacts ?? carried);
+  let list = listBeside(kept, carried, untold);
   let plain = untold(newestOf(kept), calls);
   const transcript = () =>
     transcriptOf(
