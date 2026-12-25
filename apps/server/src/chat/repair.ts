@@ -6,9 +6,13 @@
 // decides which searches come first, nothing taken from a tool's result, and of the conversation's words
 // only those queries, as quoted data, whoever chose their words: told of bare ids, a model could not tell
 // which was which product once the search had left what it is sent (live, P2-8d-f2: none of 14 such
-// names was mended). Of a search whose name may not be shown it gives the id alone.
+// names was mended). Of a search whose name may not be shown it gives the id alone. It also says where
+// the refused sentences stand ("in the last sentence"; place.ts, P2-8d-f23), where code can tell: that
+// is a place, and still no character of the reply.
 import { quotedData } from '@agentic-dasher/agent';
+import { placeOf } from './place.ts';
 import {
+  type KnownIds,
   partsOf,
   type ReplyFault,
   type ReplyFaults,
@@ -28,6 +32,8 @@ export interface Nameable {
 export interface Broken extends ReplyFaults {
   /** The reply, as it was checked. */
   readonly text: string;
+  /** The ids it was checked against. */
+  readonly known: KnownIds;
   readonly asked: readonly Nameable[];
   /** The searches of this conversation whose name may not be shown (`unnamedOf`, slots.ts). */
   readonly unnamed: readonly number[];
@@ -138,8 +144,10 @@ export function sendBackWords(given: Broken): string {
   const broken = { ...given, asked: given.asked.filter(({ query }) => shownOf(query) !== null) };
   const has = (...faults: ReplyFault[]) => faults.some((f) => broken.faults.includes(f));
   const besides = has('number_word') ? 'but these and your searches' : 'else';
+  const place = placeOf(broken.text, broken.faults, broken.known);
   const told = [
     ...broken.faults.map((fault) => RULES[fault](broken)),
+    ...(place === null ? [] : [place]),
     ...(has('number', 'number_word') ? [counts(besides), TITLES] : []),
     // The rule for a digit says the names itself.
     ...(has('number_word', 'unknown_id') && !has('number') ? [names(broken)] : []),

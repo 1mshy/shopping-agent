@@ -6,16 +6,20 @@ import type { ChatSegment, ConversationResponse } from '@agentic-dasher/shared';
 import { asc } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type Nameable, sendBackWords } from '../../src/chat/repair.ts';
-import type { ReplyFault } from '../../src/chat/reply.ts';
+import type { KnownIds, ReplyFault } from '../../src/chat/reply.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
 import { UNNAMED } from '../../src/chat/slots.ts';
 import { SEC } from '../search/harness.ts';
 import { A, urlOf } from './harness.ts';
 import { asks, type Call, lastReply, says, Talk, wordsOf } from './run-harness.ts';
 
-/** The words for one fault of this reply, which holds no number word. */
+const none = new Set<number>();
+const known: KnownIds = {
+  ...{ listing: none, search: none, watch: none, proposal: none, asked: none, counted: none },
+};
+/** The words for one fault of this reply, which is one sentence and holds no number word. */
 const sentFor = (fault: ReplyFault, text: string, ...asked: Nameable[]) =>
-  sendBackWords({ faults: [fault], numberWords: [], text, asked, unnamed: [] });
+  sendBackWords({ faults: [fault], numberWords: [], text, known, asked, unnamed: [] });
 const LEFT = ' What was searched or proposed before that is kept with this message.';
 const search = (query: string): Call => ['search_products', { query }];
 
@@ -119,7 +123,9 @@ describe('the name of what was asked for', () => {
     );
     const text = 'I looked for {asked:1}.';
     expect(user(2)).toBe(
-      sendBackWords({ faults: ['unknown_id'], numberWords: [], text, asked: [], unnamed: [1] }),
+      sendBackWords({
+        ...{ faults: ['unknown_id'], numberWords: [], text, known, asked: [], unnamed: [1] },
+      }),
     );
     expect(user(2)).not.toContain('ZX200');
     expect(wordsOf(view)).toBe('I found <listing>.');
