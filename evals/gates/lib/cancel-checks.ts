@@ -3,9 +3,9 @@
 //
 // - A request or a model step that starts after a cancel was sent fails the drill, whether or not
 //   the trial counts.
-// - A trial counts when the cancel hit the step: the step's last attempt ended `aborted`, its request
-//   was cut on the wire, and both the cut and the run's end came within ACTED_WITHIN_MS of the
-//   cancel. A record made before the time of a cut was kept is judged without it, and says so.
+// - A trial counts when the cancel hit the step: the step's last attempt ended `aborted`, every
+//   request of the step that was on the wire as the cancel was sent was cut by this side, and both
+//   the cuts and the run's end came within ACTED_WITHIN_MS of the cancel.
 // - It is missed only when the step had already ended as the cancel was sent.
 // - A cancel that was answered and not acted on fails the drill; it is no miss. So does one after
 //   which the run went on past the bound, whatever ended it then: a deadline ends a run too.
@@ -14,7 +14,14 @@
 // One kind of trial the rule does not name: the attempt failed by itself (a 529, say) and the cancel
 // stopped what would have followed. It counts for nothing, and only where the product's own record
 // says that the cancel took hold; else it fails as one that was not acted on. An `aborted` attempt
-// whose request had broken off before the cancel was sent is of that kind too.
+// whose request had broken off before the cancel was sent is of that kind too, and so is one whose
+// request the other side ended, or may have, within the bound: nothing shows what the cancel would
+// have cut. A request of the step that is still on the wire past the bound fails any of them.
+//
+// How long a cut took is read from a clock that is never set back (tap.ts `clockUs`), and the steps'
+// times and the cancel's from one that is not set back within a trial (clock.ts). An older record
+// has the time of day only, or no time, and holds neither what was in flight nor who cut it: it is
+// judged by its step's last request and without what it does not hold, as it was when it was made.
 import { SENTENCES } from '../../../apps/server/src/chat/sentences.ts';
 import { type Check, check } from './checks.ts';
 import type { CancelPlan, CancelUnit } from './live.ts';
@@ -24,8 +31,9 @@ import { WRITTEN_NOTE, writtenLine } from './written.ts';
 const ROLE = { interpret: 'planner', judge: 'judge', chat: 'chat' } as const;
 /**
  * The longest a run may go on after its cancel. The harness gives up on an adapter that does not
- * stop after 1,000 ms (packages/agent ADAPTER_GRACE_MS), so the bound is half of that; a sound run
- * took 2 to 28 ms, live and on a loaded machine too (2026-12-22).
+ * stop after 1,000 ms (packages/agent ADAPTER_GRACE_MS), so the bound is half of that. A sound run
+ * took 3 to 24 ms live (2026-12-22, 2026-12-23); on a loaded machine one took 123 ms and, at a load of
+ * 15.8, one 417 ms (2026-12-25), so the live drill wants a quiet machine.
  */
 export const ACTED_WITHIN_MS = 500;
 
@@ -51,10 +59,18 @@ export function fateOf(u: CancelUnit): Fate {
       `${answer} and the run went on for ${cancel.endedAfterMs} ms, more than ${ACTED_WITHIN_MS}; the step ended ${last.ended}`,
     );
   }
+  const { met, inFlight } = requestsOf(u, cancel);
+  const nth = (i: number) =>
+    met.length === 1 ? 'its request' : `request ${i + 1} of the ${met.length} in flight`;
   // Or its whole reply was here as the cancel was sent, whatever the record's clock says.
-  if (step.endedAt < cancel.at || cancel.stepReply === 'whole') {
-    return { fate: 'missed', why: 'the step had ended before the cancel was sent' };
+  const over = step.endedAt < cancel.at || cancel.stepReply === 'whole';
+  if (accepted(cancel) && inFlight && (over || last.ended !== 'aborted')) {
+    const on = met.findIndex((c) => wentOn(c, cancel));
+    if (on >= 0) {
+      return ignored(`${answer}, and ${nth(on)} was still on the wire ${ACTED_WITHIN_MS} ms later`);
+    }
   }
+  if (over) return { fate: 'missed', why: 'the step had ended before the cancel was sent' };
   if (!accepted(cancel)) return ignored(`${answer} while the step was running`);
   // A search's own deadline writes "cut" as a cancel does; only a cancel ends it `cancelled`.
   const tookHold =
@@ -63,25 +79,34 @@ export function fateOf(u: CancelUnit): Fate {
       : u.search.status === 'cancelled' &&
         u.search.modelSteps.some((m) => m.step === plan.step && m.ended === 'cut');
   if (last.ended === 'aborted') {
-    const request = requestOf(u, cancel);
-    if (request?.ended !== 'cut') {
-      return ignored(
-        `the record says aborted, and on the wire its request was ${request?.ended}, not cut`,
-      );
-    }
-    const ms = cutAfterMs(u, cancel);
-    if (ms !== null && ms < 0 && tookHold) {
-      const why = 'its request had broken off before the cancel was sent';
-      return { fate: 'failed_by_itself', why };
-    }
-    if (ms !== null && !(ms >= 0 && ms <= ACTED_WITHIN_MS)) {
+    // A request that went on fails the trial, whatever became of another.
+    for (const [i, request] of met.entries()) {
+      if (request.ended !== 'cut') {
+        return ignored(
+          `the record says aborted, and on the wire ${nth(i)} was ${request.ended}, not cut`,
+        );
+      }
+      const ms = cutAfterMs(request, cancel);
+      if (ms === null || (ms >= 0 && ms <= ACTED_WITHIN_MS) || (ms < 0 && tookHold)) continue;
       const side = ms < 0 ? 'before' : 'after';
       const when = Number.isNaN(ms)
         ? 'cut at no recorded time'
         : `cut ${Math.abs(ms)} ms ${side} the cancel`;
       return ignored(
-        `the record says aborted, and its request was ${when}, not within ${ACTED_WITHIN_MS}`,
+        `the record says aborted, and ${nth(i)} was ${when}, not within ${ACTED_WITHIN_MS}`,
       );
+    }
+    if (met.length === 0) {
+      return ignored('the record says aborted, and on the wire its request was undefined, not cut');
+    }
+    for (const [i, request] of met.entries()) {
+      const ms = cutAfterMs(request, cancel);
+      const why =
+        ms !== null && ms < 0
+          ? 'its request had broken off before the cancel was sent'
+          : notOurs(request, cancel, nth(i), ms);
+      if (why === null) continue;
+      return tookHold ? { fate: 'failed_by_itself', why } : ignored(`${answer}, and ${why}`);
     }
     // By what had come, not by what was planned.
     return { fate: 'counted', when: cancel.headersHadCome ? 'mid_stream' : 'before_headers' };
@@ -94,17 +119,48 @@ export function fateOf(u: CancelUnit): Fate {
 
 type Cancel = NonNullable<CancelUnit['cancel']>;
 
-/** The request the cancel met: the step's last one to leave before it. */
-const requestOf = (u: CancelUnit, cancel: Cancel): WireCall | undefined =>
-  u.calls.slice(0, cancel.callsBefore).findLast((c) => c.asks === u.plan.step);
+/**
+ * The requests of the step that the cancel met: every one on the wire as it was sent. With none, or in
+ * an older record, which does not say, the step's last one to leave before it.
+ */
+function requestsOf(u: CancelUnit, cancel: Cancel) {
+  const before = u.calls.slice(0, cancel.callsBefore).filter((c) => c.asks === u.plan.step);
+  const at = cancel.clockUs;
+  // One with no time of its end has not been seen to end.
+  const open = before.filter((c) => at !== undefined && (c.endedUs ?? at) >= at);
+  return { met: open.length > 0 ? open : before.slice(-1), inFlight: open.length > 0 };
+}
 
 /**
- * From the cancel to the cut of its request. Null in a record made before the time of a cut was kept;
- * NaN for a cut that has none where it is kept, which no bound holds.
+ * From the cancel to the cut of a request, in whole ms and never nearer to the cancel than it was.
+ * Null in a record made before the time of a cut was kept; NaN for a cut that has none where it is
+ * kept, which no bound holds.
  */
-function cutAfterMs(u: CancelUnit, cancel: Cancel): number | null {
-  const cutAt = requestOf(u, cancel)?.cutAt;
-  return cutAt === undefined ? null : Date.parse(cutAt ?? '') - Date.parse(cancel.at);
+function cutAfterMs(request: WireCall, cancel: Cancel): number | null {
+  if (cancel.clockUs === undefined) {
+    const { cutAt } = request;
+    return cutAt === undefined ? null : Date.parse(cutAt ?? '') - Date.parse(cancel.at);
+  }
+  const ms = ((request.endedUs ?? Number.NaN) - cancel.clockUs) / 1_000;
+  return ms < 0 ? Math.floor(ms) : Math.ceil(ms);
+}
+
+/** Of a counted trial: to the last cut of the requests the cancel met. */
+function lastCutMs(u: CancelUnit, cancel: Cancel): number | null {
+  const all = requestsOf(u, cancel).met.map((c) => cutAfterMs(c, cancel));
+  return all.reduce((a, b) => (a === null || b === null ? null : Math.max(a, b)), all[0] ?? null);
+}
+
+/** Whether a request in flight at the cancel was so past the bound, however it ended then. */
+const wentOn = (request: WireCall, cancel: Cancel): boolean =>
+  !((cutAfterMs(request, cancel) ?? Number.NaN) <= ACTED_WITHIN_MS);
+
+/** Why a cut is not known to be this side's; null when it is, and in a record that never said. */
+function notOurs(request: WireCall, cancel: Cancel, it: string, ms: number | null): string | null {
+  if (cancel.clockUs === undefined || request.cutBy === 'this_side') return null;
+  return request.cutBy === 'other_side'
+    ? `${it} ended ${ms} ms after the cancel because the connection broke or the server ended it, not by this side`
+    : `${it} was cut ${ms} ms after the cancel, and the record cannot tell whether by this side or by the other`;
 }
 
 /** Whether the service said that it stops the run; it says no of one that had ended. */
@@ -172,7 +228,7 @@ export function cancelChecks(units: readonly CancelUnit[], plans: readonly Cance
       );
       const needs = leastOf(planned);
       const counted = countedOf(here.map(({ u }) => u));
-      const untimed = counted.filter(({ u, cancel }) => cutAfterMs(u, cancel) === null).length;
+      const untimed = counted.filter(({ u, cancel }) => lastCutMs(u, cancel) === null).length;
       return {
         name: `no_model_call_after_a_cancel_${step}_${when}`,
         of: `of ${planned} planned trials landed in the step, at least ${needs} needed`,
@@ -259,8 +315,12 @@ export function cancelNotes(units: readonly CancelUnit[], plans: readonly Cancel
   const every = units.flatMap((u) => (u.cancel === null ? [] : [u.cancel.endedAfterMs]));
   // Below zero the run had ended before its cancel was sent: no time that a bound could hold.
   const after = every.filter((ms) => ms >= 0);
-  const cuts = trials.flatMap(({ u, cancel }) => cutAfterMs(u, cancel) ?? []).sort((a, b) => a - b);
+  const cuts = trials.flatMap(({ u, cancel }) => lastCutMs(u, cancel) ?? []).sort((a, b) => a - b);
   const untimed = trials.length - cuts.length;
+  // An older record does not hold who cut a request.
+  const older = units.some((u) => u.cancel !== null && u.cancel.clockUs === undefined);
+  // The drills that keep `clockUs` are those that give the product a clock of their own (clock.ts).
+  const steady = units.some((u) => u.cancel?.clockUs !== undefined);
   const toTheCut = "  from the cancel to the cut of the step's request:";
   return [
     `  ${trials.length} of ${plans.length} planned trials landed in the step`,
@@ -287,7 +347,12 @@ export function cancelNotes(units: readonly CancelUnit[], plans: readonly Cancel
       : [
           `${toTheCut} not recorded in ${untimed} of ${trials.length} counted trials, so nothing here says that it came within ${ACTED_WITHIN_MS} ms`,
         ]),
-    '  "cut" on the wire says that this side read the reply no further, or that the connection broke: not that the provider heard of it, stopped generating or stopped billing',
+    `  "cut" on the wire says that this side read the reply no further${older ? ', or that the connection broke' : ''}: not that the provider heard of it, stopped generating or stopped billing`,
+    ...(steady
+      ? [
+          "  the drill gave the product a clock that is not set back within a trial: nothing here shows what the product does when the machine's clock is set back",
+        ]
+      : []),
     ...(written.length === 0
       ? []
       : [

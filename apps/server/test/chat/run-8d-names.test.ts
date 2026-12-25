@@ -15,9 +15,9 @@ const knownOf = (searches: readonly Nameable[]): KnownIds => {
   return { listing: none, search: ids, watch: none, proposal: none, asked: ids, counted: ids };
 };
 /** What the run sends back for this reply, with these searches to name. */
-const repairOf = (reply: string, asked: readonly Nameable[]) => {
+const repairOf = (reply: string, asked: readonly Nameable[], unnamed: readonly number[] = []) => {
   const text = storable(reply);
-  return sendBackWords({ ...replyFaults(text, knownOf(asked)), text, asked });
+  return sendBackWords({ ...replyFaults(text, knownOf(asked)), text, asked, unnamed });
 };
 const NAMED =
   /\{asked:(\d+)\} for ((?:what begins with )?<data name="query">"(?:[^"\\]|\\.)*"<\/data>)/g;
@@ -160,7 +160,13 @@ describe('what the repair says of a count', () => {
 
   it('stands only where a number word was found', () => {
     for (const fault of REPLY_FAULTS) {
-      const said = sendBackWords({ faults: [fault], numberWords: [], text: '', asked: [] });
+      const said = sendBackWords({
+        faults: [fault],
+        numberWords: [],
+        text: '',
+        asked: [],
+        unnamed: [],
+      });
       expect(said.includes('how many searches you made: where'), fault).toBe(
         fault === 'number_word',
       );
@@ -259,6 +265,7 @@ describe('what the repair may hold, over many generated conversations', () => {
         numberWords,
         text: '',
         asked: readable === 0 ? [] : [{ id: 1, query: 'q' }],
+        unnamed: [],
       });
       expect(rest.replace(/closing too: [, ]*;/, 'closing too: ;')).toBe(
         none.replace('{asked:1} for <data name="query">"q"</data>', ''),
@@ -304,7 +311,7 @@ describe('in a conversation', () => {
     );
     expect(t.results(t.requests.length - 1)[0].last_search.search_id).toBe(1);
     const words = last(t.requests.at(-1)?.messages);
-    expect(words).toBe(repairOf(said, [{ id: 2, query: 'Acme ZX100' }]));
+    expect(words).toBe(repairOf(said, [{ id: 2, query: 'Acme ZX100' }], [3]));
     expect(words).not.toMatch(/QT350|MV810/);
     expect(wordsOf(view)).toBe('The <asked>.');
   });
