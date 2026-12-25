@@ -45,12 +45,12 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - **Leaning against it, not told apart from chance** (100 rewrites an arm): a true statement that the person needed was gone in 19 and 27 (p 0.24), a product or search asked about was no longer named in 16 and 27 (p 0.08), a false statement was new in 1 and 3 (p 0.62).
   - Not fully blind: the readers' sessions showed them that main had shown raw markup twice and that a pull request waited on the run. No question asked about markup, and each reader says it used nothing of this.
 
-### 2026-12-25 · A chat reply may write 4,096 tokens, thinking included (P2-8d-f17)
+### 2026-12-25 · A chat reply may write 4,096 tokens, thinking included (P2-8d-f17, PR 175, `02ff87a`)
 
 - **Why:** in the last live run two of the ten summaries of a long conversation were cut at 2,048 output tokens, 1,557 and 1,699 of them thinking, and the person got the fixed sentence.
 - **The limit is 4,096 where half of the run's USD 0.05 covers the first call with it, else 2,048 as before.** It is 2,048 also where the endpoint is known to write less than 4,096. The higher limit alone broke a promise: two calls' output is held at once, so at USD 1 and 5 a million tokens every message was refused as too dear (22 tests failed). Now no word is left out of a conversation for it and no price that was asked before is refused. At Claude Haiku 5.5's prices every one of that run's 1,412 replayed messages has 4,096, and the most one asks is USD 0.0167 of the 0.05 (0.0147 at 2,048).
 - **Why half (review):** the first build took 4,096 wherever all of the money covered the first call. Then the money of a repair could be gone, and a reply with a figure in it that main mends ended in the fixed sentence: at 3 of 42 prices tried end to end (USD 0.70 and 3.50 a million tokens is one), none near Haiku 5.5's. With half, none of the 42 loses a reply that main gives, and in a replay of the 1,412 messages' money at 261 prices none ends otherwise than at 2,048.
-- **Known cost:** the choice is made once, on the first call. A run of more or longer calls than any of those could still meet the money's end sooner than at 2,048. From about USD 0.22 and 1.10 a million tokens the longest conversations have 2,048, and from about USD 0.40 and 2.00 all have it, so there a long summary can be cut as before.
+- **Known cost:** the choice is made once, on the first call. A run of more or longer calls than any of those could still meet the money's end sooner than at 2,048. So can one with failed attempts, each of which is booked at all it could have cost (made-up runs: at Haiku 5.5's prices none was lost with four in one message; some were from USD 0.26 in a million tokens, output at five times that, and from about USD 0.18 to 0.20 with nine earlier answers), and one at an endpoint that has prices and reports no usage, booked the same way. An endpoint whose output limit is not known is asked for 4,096; one that writes less and refuses more needs "Output cap (tokens)" set in its settings. From about USD 0.22 and 1.10 a million tokens the longest conversations have 2,048, and from about USD 0.40 and 2.00 all have it, so there a long summary can be cut as before.
 - **Measured live** (Claude Haiku 5.5, the two requests that were cut, sent again ten times each at each limit; USD 0.052). At 4,096 none of 20 ended at the limit and the longest took 8.3 s, for a deadline of 90 s and 30 s a call. **At 2,048 none of 20 was cut either** (most 1,937 tokens), so the trial shows that the higher limit does no harm there and not that it helps.
 - Of these first writings 7 of 20 passed the reply check at each limit; the repair that follows was not part of the trial.
 - Not verified: how often a summary is cut in a whole conversation at 4,096; any other model.
@@ -95,6 +95,40 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 540 scripted histories of 27 kinds through the real readers, on the code before and after: every table, request, outcome and other log line is the same byte for byte, and the lines are exactly those expected. 37 single breaks, each caught.
 - Not checked: a real shop.
 
+### 2026-12-25 · A clock set back no longer loses a run's record or a search's end (P2-S13a, PR 177, `c32cb64`)
+
+- Reviewed independently on the head that merged. On the reviewer's own cases: harness runs set back once equal a run without a set-back in 36 of 36 (main 0 of 36), chats with a search in 108 of 108 (24 of 108), and 48 of 48 searches end (on main none from 60 s on).
+- **The fault,** found by P2-G1-f4 and confirmed by a diagnosis of its own: when the machine's clock was set back while something ran, its end was stamped before its start, and the database refuses that. The run lost its steps, totals and spend and stayed `running`. A search's end was tried again for ever with the same time, and a restart then closed the search as `failed` and dropped its result. Two seconds were enough.
+- **The mend.** Each harness run and each search has a clock of its own, made when it starts: the time of day, or the last value plus the true time since it (`performance.now()`), whichever is later (`neverBack`, `packages/agent/src/run/clock.ts`). How far it is ahead ends with its run or search. No migration, no schema and no CHECK changed. What a stored time means now is in S§4.
+- An adapter, the fetcher and the search's sources read the machine's clock, so they are handed the deadline as that clock has it. A set-back during a model call is cut by the harness's own guard.
+- The diagnosis's cases again, on loopback with a scripted model and shops and a `Date` that can be shifted inside the process; one run each, with the set-back at one moment of each (at another a search can end later, see the open points):
+
+| Case | Before | Now |
+|---|---|---|
+| Chat, 2 s and 1 h back | the step and the run's end refused, the run stays `running` (1 h: closed `failed` 60.3 s after a restart) | both steps stored, `completed` |
+| Search, 2 s back | end still not stored 134.8 s later | ended 0.3 s after the set-back, `completed`, ranked |
+| Search, 60 s back | not stored 189.9 s later | 0.3 s |
+| Search, 1 h back | still refused 124.6 s after the clock was put right | 0.3 s |
+| Search cancelled, 1 h back | the row stays `running`, `failed` after a restart | `cancelled` at once, the same after a restart |
+| Chat that waits for its search, 2 s back | free about 74 s after the set-back | 0.9 s |
+| Chat whose model hangs, clock untouched | free after 30.5 s | 30.3 s |
+| The same, 60 s back | 90.3 s | 31.3 s: the 30 s limit and the second the harness gives an adapter |
+
+- The lines were fixed before the code (L1 to L8, L12 to L15 of the ruling) and each has a test that names it: set-backs of 20 ms, 2 s, 60 s and 1 h at each stage of a run, a search and a chat, a clock that moves twice, a monotone source that stands still as in sleep, limits, cancels and retries. None was missed. 129 tests; of the 105 written before the code 79 fail on main, and the others hold what must stay as it was.
+- 47 single breaks of the new lines: 45 caught, three of them only after tests were added, three by a test that hangs. The two left change no result (`>` for `>=` where both sides are equal; a search's start read from the time of day at the moment its own clock is made from it).
+- **A jump forward still cuts what runs, as before,** and one that is then taken back within the same run or search stays counted: that run can end sooner than it would have before this change.
+- The time of a price read, of a verdict, of a chat message and a run's heartbeat stay on the time of day, since they outlive the run.
+- **Open, not mended here** (the first three from the review):
+  - A set-back of 60 s or more between two requests of one read to the same shop: the wait between requests to a shop is kept on the time of day, so the search ends at its 40 s without that shop's price (before this change it never ended).
+  - A clock set back before a shop's read and put right during that read's first request: that shop is `timed_out` and the search ends early without its price, where it had it before this change. It needs both moves within one search.
+  - A jump forward of 20 to 30 s that is taken back within one slow chat run can cost the answer that came before this change (nothing stored is lost); jumps of 2 s and 60 s made no difference there.
+  - A message is sent twice when the clock jumps an hour forward while it is being sent.
+  - Every job of the scheduler stops for as long as the clock went back (P2-S13b).
+  - Deliveries that wait, hosts' back-offs, the robots.txt cache and the login lock-out stay late by up to the set-back.
+  - A verdict made after a set-back can lose to an older one of another version or model, since the newest time wins.
+  - A backup made after a set-back sorts behind later-named ones; with seven of those it is deleted as it is made and the job fails.
+- Not verified: the machine's own clock moved, a laptop's real sleep (tested with a monotone source that stands still and one that goes on), a browser, `index.ts` started as a whole, a real model or shop.
+
 ### 2026-12-24 · The kept place outlasts an answer's end and a key for Forward (P2-8d-f14)
 
 - Three lows from the review of PR 167. Items two and three were reproduced on main first, in headless Chrome at 1280 and 390 px, with real keys, wheel and mouse; the end of an answer came from a stand-in for its stream in the page, no model. The rule for an answer's end was changed after the review, and checked with a real stream and a scripted model.
@@ -109,6 +143,23 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 25 single breaks of the first form and nine of the rule as it is now, each caught. PR 162's and PR 167's browser scenarios give the same figures as before, apart from the points above.
 - Merged 2026-12-25 (PR 171, `d1d861de`) after two independent reviewers, the last on the head that merged.
 - Left, on main too (P2-8d-f15): a place moved by the wheel and left before the cards are read can be missed by 460 to 986 px. Not checked: a real model's answer, a real screen reader, browsers other than Chrome, a real phone.
+
+### 2026-12-25 · The number of searches goes out of a reply's last writing (P2-8d-f19, PR 176, `23be74d`)
+
+- **Why:** of the 51 replies that one arm of the last live run lost, 27 held a total of the assistant's own searches ("I have run two searches in this chat"). No placeholder gives it, and the repair's words against it did not end it.
+- **Code takes that number out of the last writing and asks the whole check again** (`chat/search-total.ts`): "I have run searches in this chat". No word is put in, no other count is touched, and a text with any other number that the check refuses is refused as before. The code knows closed lists of words, not meaning: with a listed word that leans on the number the text is left alone. Where a listed word counts differs: most ("only", "in total", "if", a negation) in the same sentence after the number, a few ("total", "how many", "I was wrong") anywhere in the text, some only where the next sentence begins. So "I have run two searches in this chat. I only looked at new items." is changed, and stays true. What is on no list is not seen, and the number goes all the same: "Both found ...", "Neither ...", "The former ...", a correction in other words. The run's record keeps the writing as it was and says that the rule fired; the chat eval's record says it too.
+- **By code alone, over the run's 2,327 stored writings:** 20 of the 51 lost replies pass (the line was at least 20), and 13 of the other arm's 104. None of the 1,243 writings that pass today changes by a letter. The builder read all 75 changed writings and found none made false; 42 of them are first writings, which are sent back as before.
+- **What the gain is made of:** all 33 replies saved answer one kind of question, "what have you looked for in this chat?". No message of that run asks how many searches there were. A person who asks that now reads a true sentence without the number, where they read the fixed sentence for a left-out answer before, and nothing says that a number was taken out.
+- **On sentences written by somebody else, unseen by the builder, two of the three lines are MISSED** (scored on `b26bb45a`, the rule as it was frozen):
+  - to be left alone: 0 of 191 changed, for 0. Met.
+  - to be changed: 38 of 138 exactly as written, for at least 83. **MISSED.** The rule reaches far fewer ways of saying it than it was meant to.
+  - with another number beside it: 4 of 21 shown, for 0. **MISSED.** Three by the rule; one is shown on main too.
+- The rule was not widened after that. The independent review (181 more sentences, 45 shown changed, none false) had it narrowed: "My two searches found ..." and "The two searches I ran found ..." are left alone now, since the number there also says which searches are meant. By code alone every figure in this entry's list of stored texts is the same after it. The narrowed rule on the same sentences, which are no longer unseen: 0 of 191; 36 of 138, **MISSED**; the same 4 of 21, **MISSED**.
+- Seven more of the 27 stay lost: four count things or games searched for ("I have searched for two things"), and three hold another number.
+- Over the check's corpus (645 refused texts) none more gets through. Of the 15,866 refused texts of PR 148's second review 315 do, each by this rule and without its number.
+- 276 sentences in the tests, 206 of them to be left alone; all but one are the builder's own. 28 single breaks of the frozen rule: 27 caught, four of them only after sentences were added; the last changes nothing, since a text that passes holds no such number.
+- The rule was written after its builder had read the live writings, so the figures on those are not of unseen texts.
+- Not verified: anything live; whether a person misses the number.
 
 ### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
 

@@ -1678,6 +1678,29 @@ describe('what the model wrote in a chat', () => {
     }
   }, 60_000);
 
+  it('is what the model wrote where code took the number of searches out, and says so', async () => {
+    const text = 'I looked at two shops.';
+    const total = 'I have run two searches in this chat.';
+    const said = await model([['word', text]], () => total);
+    try {
+      const r = await live('adapter', [talk(['word'])], { runId: 'total', ...said.endpoint });
+      const unit = read<ChatUnit>('total/adapter.jsonl').find((l) => l.kind === 'chat');
+      expect(unit?.messages[0]?.written).toEqual({
+        runId: expect.any(Number),
+        text: total,
+        noText: null,
+        ended: 'end_turn',
+        words: 'own',
+        ending: null,
+        leftOut: null,
+        changed: 'search_total',
+      });
+      expect(r.text).toContain('message 1: the model’s own words, less its search_total; its last');
+    } finally {
+      await said.server.close();
+    }
+  }, 60_000);
+
   it('is the last call of its own run: not what stood beside a tool call, nor another run’s', async () => {
     const said = await scripted((body) => {
       if (asksOf(body) !== 'chat') return { text: 'ready' };

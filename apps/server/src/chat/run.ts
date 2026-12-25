@@ -41,6 +41,7 @@ import { RunProgress } from './progress.ts';
 import { rewritten, type SentBack, sendBackWords } from './repair.ts';
 import { knownIds, partsOf, type ReplyFault, replyFault, replyFaults, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
+import { withoutTotal } from './search-total.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
 import { askedOf, countsOf, lastWriting, searchHandles, unnamedOf } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
@@ -217,7 +218,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
   /** Adds a word to the ended run's record, beside what the harness wrote. */
   function note(
     run: Active,
-    what: keyof RunDetail & ('reply_left_out' | 'stopped'),
+    what: keyof RunDetail & ('reply_left_out' | 'reply_changed' | 'stopped'),
     why: string,
   ): void {
     const { conversationId } = run;
@@ -426,8 +427,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
     // No other writing follows, so a search that may not be named gets fixed words here.
     const known = knownBy(toolCalls);
-    const { reply, fault } = rewritten(textOf(outcome.reply.content), repair, (text) =>
-      lastWriting(text, known, isOurs),
+    const { reply, fault, searchTotal } = rewritten(
+      textOf(outcome.reply.content),
+      repair,
+      withoutTotal((text) => lastWriting(text, known, isOurs)),
     );
     if (showsNothing(reply)) {
       noteLeftOut(run, 'nothing_visible');
@@ -437,6 +440,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
       const pins = messages.map((m) => (m.author === 'assistant' ? m.pins : null));
       const seen = shownTo(shown, toolCalls);
       run.pins = pinsOf(partsOf(reply), seen, pins, services, profileId);
+      if (searchTotal) note(run, 'reply_changed', 'search_total');
       return { reply };
     }
     noteLeftOut(run, fault);
