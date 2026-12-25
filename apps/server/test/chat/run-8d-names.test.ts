@@ -7,7 +7,7 @@ import { placeOf } from '../../src/chat/place.ts';
 import { type Nameable, sendBackWords } from '../../src/chat/repair.ts';
 import { type KnownIds, REPLY_FAULTS, replyFaults, storable } from '../../src/chat/reply.ts';
 import { CHAT_BUDGET } from '../../src/chat/run.ts';
-import { askedOf, NO_NAME } from '../../src/chat/slots.ts';
+import { askedOf, chosenByChat, NO_NAME } from '../../src/chat/slots.ts';
 import { urlOf } from './harness.ts';
 import { asks, says, Talk, wordsOf } from './run-harness.ts';
 
@@ -148,7 +148,7 @@ describe('what the repair says of a count', () => {
 
   it('can be obeyed: each search has its name in the list, or words that pass', () => {
     // A review's case: told to name them and given no names, the model writes "Hario V60", and is refused.
-    const searches = ['burr grinder', 'Hario V60 dripper set', 'Acme ZX100'];
+    const searches = ['burr grinder', 'Hario V60 dripper set 20%', 'Acme ZX100'];
     const typed = ['a gift, and an Acme ZX100'];
     const all = searches.map((query, i) => ({ id: i + 1, query }));
     const asked = all.filter((s) => askedOf({ input: s.query }, typed) !== null);
@@ -234,7 +234,16 @@ describe('what the repair may hold, over many generated conversations', () => {
   };
 
   it('is its own fixed words and queries that may be shown, whole or their first whole words', () => {
-    const seen = { withQuery: 0, cut: 0, unlisted: 0, refused: 0, escaped: 0, first: 0, place: 0 };
+    const seen = {
+      withQuery: 0,
+      cut: 0,
+      unlisted: 0,
+      refused: 0,
+      escaped: 0,
+      first: 0,
+      place: 0,
+      chosen: 0,
+    };
     for (let i = 0; i < 3_000; i++) {
       const queries = Array.from({ length: 1 + random(pick([4, 4, 26])) }, (_, n) => ({
         id: n + 1,
@@ -242,7 +251,9 @@ describe('what the repair may hold, over many generated conversations', () => {
       }));
       // The person typed some of them; the rest have numbers of the model's own.
       const typed = queries.filter(() => random(4) > 0).map((s) => s.query);
-      const asked = queries.filter((s) => askedOf({ input: s.query }, typed) !== null);
+      const asked = queries
+        .filter((s) => askedOf({ input: s.query }, typed) !== null)
+        .map((s) => ({ ...s, chosen: chosenByChat(s.query, typed, typed.length) }));
       seen.refused += queries.length - asked.length;
       const secret = `reply${i}secret`;
       // Every fifth in plain sentences: hardly one of the others is told a place.
@@ -265,6 +276,15 @@ describe('what the repair may hold, over many generated conversations', () => {
         seen.escaped += /[<>]/.test(query) ? 1 : 0;
       }
       seen.first += listed(words)[0] !== undefined ? 1 : 0;
+      // Of those it lists, the ones whose words the model chose are told once more, by their ids alone.
+      const own = listed(words).filter((n) => asked.find((s) => s.id === n)?.chosen);
+      const whose = `You chose the words of ${own.map((n) => `{asked:${n}}`).join(', ')}, not the person, and the app says so beside them: do not say that the person asked for that name.`;
+      expect(rest.includes('You chose')).toBe(own.length > 0);
+      if (own.length > 0) {
+        expect(rest.split(` ${whose}`)).toHaveLength(2);
+        rest = rest.replace(` ${whose}`, '');
+        seen.chosen += 1;
+      }
       // Without them it is what any reply with these faults gets.
       const { faults, numberWords } = replyFaults(storable(reply), knownOf(asked));
       const place = placeOf(storable(reply), faults, knownOf(asked));
@@ -311,11 +331,12 @@ describe('in a conversation', () => {
     return m?.role === 'user' ? m.content.map((p) => ('text' in p ? p.text : '')).join() : '';
   };
 
-  it('a search of an earlier turn is named with its query, one made elsewhere or with an untyped number is not', async () => {
+  it('a search of an earlier turn is named with its query, one made elsewhere or with a sign is not', async () => {
     const other = await t.open();
     await t.ask(other, 'an Acme MV810?', look('Acme MV810', 'elsewhere'), says('Found.'));
     await t.ask(id, 'an Acme ZX100?', look('Acme ZX100'), says('Found.'));
-    await t.ask(id, 'something like it?', look('Acme QT350'), says('Found.'));
+    await t.ask(id, 'something like it?', look('Acme QT350 $90'), says('Found.'));
+    await t.ask(id, 'or another?', look('Acme GN560'), says('Found.'));
     const see = asks([['get_listing', { listing_id: 1 }]]);
     const said = 'The ZX100, not the QT350 or the MV810.';
     // Typed here too, so only where it was made keeps the first search out.
@@ -328,9 +349,25 @@ describe('in a conversation', () => {
     );
     expect(t.results(t.requests.length - 1)[0].last_search.search_id).toBe(1);
     const words = last(t.requests.at(-1)?.messages);
-    expect(words).toBe(repairOf(said, [{ id: 2, query: 'Acme ZX100' }], [3]));
+    const chosen = { id: 4, query: 'Acme GN560', chosen: true };
+    expect(words).toBe(
+      repairOf(said, [{ id: 2, query: 'Acme ZX100', chosen: false }, chosen], [3]),
+    );
+    expect(words).toContain('You chose the words of {asked:4}, not the person,');
     expect(words).not.toMatch(/QT350|MV810/);
     expect(wordsOf(view)).toBe('The <asked>.');
+  });
+
+  it('a number typed only after the search leaves its words the model\u2019s, in what is carried and in the repair', async () => {
+    await t.ask(id, 'an Acme kettle?', look('Acme QT350'), says('Found.'));
+    await t.ask(id, 'the QT350, you say?', look('Acme QT350 kettle'), says('Found.'));
+    await t.ask(id, 'and?', says('The QT350.'), says('That one.'));
+    const [first, repair] = t.requests.slice(-2);
+    const carried = JSON.stringify(first?.messages);
+    const only = 'is the only way to name what this search looked for';
+    expect(carried).toContain(`{asked:1} ${only}; you chose the words, the app says so`);
+    expect(carried).toContain(`{asked:2} ${only}\\"`);
+    expect(last(repair?.messages)).toContain('You chose the words of {asked:1}, not the person,');
   });
 
   it('the search whose name stands in the reply comes first', async () => {

@@ -62,8 +62,8 @@ export type SegmentView =
       readonly status: Worded;
     }
   | { readonly kind: 'proposal'; readonly proposalId: number }
-  /** What a search looked for: words the person or the assistant wrote. */
-  | { readonly kind: 'asked'; readonly name: string }
+  /** What a search looked for, and what the app says of it: whose words they are, where that is told. */
+  | { readonly kind: 'asked'; readonly name: string; readonly label: string }
   /** A search's count with its noun, in the app's words. */
   | { readonly kind: 'count'; readonly text: string }
   /** A sentence of the app's in the place of something it cannot show, and the search it names. */
@@ -221,9 +221,11 @@ export function segmentViews(segments: readonly ChatSegment[], time: TimeText): 
       }
       case 'proposal':
         return { kind: 'proposal', proposalId: segment.proposalId };
-      case 'asked': {
+      case 'asked':
+      case 'chosen': {
         const name = seenTitle(segment.name);
-        if (name !== null) return { kind: 'asked', name };
+        const label = segment.kind === 'chosen' ? c.wordsChosen : c.asSearched;
+        if (name !== null) return { kind: 'asked', name, label };
         return { kind: 'note', text: worded(c.missing, 'asked', c.missingUnknown).text };
       }
       case 'count': {

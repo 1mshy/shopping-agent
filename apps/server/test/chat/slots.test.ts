@@ -1,7 +1,7 @@
 // P2-8d: what the placeholders of a search show: `{asked:ID}` its query, and its three counts.
 import { describe, expect, it } from 'vitest';
 import { replyFault } from '../../src/chat/reply.ts';
-import { askedOf, countsOf, searchHandles } from '../../src/chat/slots.ts';
+import { askedOf, chosenByChat, countsOf, searchHandles, startedIn } from '../../src/chat/slots.ts';
 import type { SearchRunView } from '../../src/search/types.ts';
 
 const asked = (input: string | null, ...typed: string[]) => askedOf({ input }, typed);
@@ -52,8 +52,10 @@ describe('what a search looked for, as a reply may show it', () => {
     ['千元 Acme', 'an Acme'],
   ])('%s, when the person typed: %s %s', (query, ...typed) => {
     expect(asked(query, ...typed)).toBe(query);
+    expect(chosenByChat(query, typed, typed.length)).toBe(false);
   });
 
+  // Until P2-8d-f26 nothing of these was shown. Now each is, with who chose the words beside it.
   it.each([
     // A sign, a point or a unit against a number, which nobody typed so.
     ['Acme -900', 'Acme under 900'],
@@ -66,10 +68,6 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 900"', 'Acme under 900'],
     ['Acme 6’', 'Acme with 6 feet'],
     ['Acme 900k', 'Acme under 900'],
-    ['Acme - 900', 'Acme under 900'],
-    ['Acme 900 +', 'Acme under 900'],
-    ['Acme . 900', 'Acme under 900'],
-    ['Acme " 900', 'Acme under 900'],
     ['Acme .5', 'an Acme with 5 stars'],
     ['Acme 900', 'an Acme under $900'],
     // A digit nobody typed, or typed as another word.
@@ -80,7 +78,6 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme ZX 100', 'an Acme ZX100'],
     ['Acme ZX\u200B100', 'an Acme ZX100'],
     ['Acme ½', 'an Acme'],
-    ['Acme 💯', 'Acme 💯'],
     // A number word nobody typed.
     ['Acme Sound seven', 'Acme Sound 7'],
     ['two-pack Aurora', 'an Aurora'],
@@ -98,6 +95,17 @@ describe('what a search looked for, as a reply may show it', () => {
     // This half-width mark is a loose one only once folded.
     ['Acme ni\uFF9Ene', 'an Acme'],
     ['Acme ni\uFEFFne', 'ni ne'],
+  ])('%s, as the chat\u2019s own words, when the person typed: %s', (query, ...typed) => {
+    expect(asked(query, ...typed)).toBe(query);
+    expect(chosenByChat(query, typed, typed.length)).toBe(true);
+  });
+
+  it.each([
+    // A mark alone beside a number, which nobody typed so.
+    ['Acme - 900', 'Acme under 900'],
+    ['Acme 900 +', 'Acme under 900'],
+    ['Acme . 900', 'Acme under 900'],
+    ['Acme " 900', 'Acme under 900'],
     // A word of the reply check's lists beside a typed number: it scales it, signs it or names a currency.
     ['Acme 900 万', 'Acme under 900'],
     ['Acme 900 만 원', 'Acme under 900'],
@@ -191,7 +199,13 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 20%', 'Acme 20%'],
     ['Acme 20﹪', 'Acme 20﹪'],
     ['Acme 20\u00AD％', 'Acme 20\u00AD％'],
+    ['Acme 💯', 'Acme 💯'],
     ['Acme {price:1}', 'Acme {price:1}'],
+    // Whoever chose the number.
+    ['Acme ZX200 $499', 'an Acme'],
+    ['Acme 900 CAD', 'an Acme'],
+    ['Acme 900 万', 'an Acme'],
+    ['Acme - 900', 'an Acme'],
     [' ', 'x'],
   ])('nothing of %s, when the person typed: %s', (query, ...typed) => {
     expect(asked(query, ...typed)).toBeNull();
@@ -245,9 +259,10 @@ describe('what a search looked for, as a reply may show it', () => {
     ['CAD S24', 's24'],
   ])('%s, when the person typed: %s', (query, typed) => {
     expect(asked(query, typed)).toBe(query);
+    expect(chosenByChat(query, [typed], 1)).toBe(false);
   });
 
-  it('nothing that the reply check refuses as a figure in plain text, unless it was typed', () => {
+  it('nothing that the reply check refuses as a figure in plain text without its label, unless it was typed', () => {
     const none = new Set<number>();
     const known = {
       ...{ listing: none, search: none, watch: none, proposal: none, asked: none, counted: none },
@@ -267,7 +282,9 @@ describe('what a search looked for, as a reply may show it', () => {
     ]);
     const figures = [...numbers, ...numbers.map((c) => `x${c}`), ...words, 'ﬁve', 'ﬁfteen'];
     expect(figures.filter((f) => replyFault(`Acme ${f}`, known) === null)).toEqual([]);
-    expect(figures.filter((f) => asked(`Acme ${f}`, 'an Acme, x') !== null)).toEqual([]);
+    const chosen = (f: string, typed: string) => chosenByChat(`Acme ${f}`, [typed], 1);
+    expect(figures.filter((f) => !chosen(f, 'an Acme, x'))).toEqual([]);
+    expect(figures.filter((f) => chosen(f, `an Acme ${f}`))).toEqual([]);
     expect(figures.filter((f) => asked(`Acme ${f}`, `an Acme ${f}`) === null)).toEqual([]);
   });
 
@@ -299,9 +316,17 @@ describe('what a search looked for, as a reply may show it', () => {
     it('are read once, however many searches are asked about', () => {
       const { messages, reads } = counted('an Acme ZX100', 'or the Acme ZX200');
       const names = Array.from({ length: 50 }, (_, i) => `Acme ZX${100 * (i + 1)}`);
-      const shown = names.filter((input) => askedOf({ input }, messages) !== null);
-      expect(shown).toEqual(['Acme ZX100', 'Acme ZX200']);
+      const own = names.filter((query) => !chosenByChat(query, messages, messages.length));
+      expect(own).toEqual(['Acme ZX100', 'Acme ZX200']);
+      expect(names.filter((input) => askedOf({ input }, messages) !== null)).toEqual(names);
       expect(reads.first).toBe(1);
+    });
+
+    it('are not read for a name that holds no number', () => {
+      const { messages, reads } = counted('a gift?');
+      expect(askedOf({ input: 'burr grinder - steel' }, messages)).toBe('burr grinder - steel');
+      expect(chosenByChat('burr grinder - steel', messages, 1)).toBe(false);
+      expect(reads.first).toBe(0);
     });
 
     it('are not read for a query that nothing typed could let through', () => {
@@ -314,7 +339,7 @@ describe('what a search looked for, as a reply may show it', () => {
       const [first, other] = [Object.freeze(['an Acme ZX100']), Object.freeze(['an Acme ZX200'])];
       const next = Object.freeze([...first, 'or the ZX300']);
       const named = (messages: readonly string[]) =>
-        ['ZX100', 'ZX200', 'ZX300'].filter((input) => askedOf({ input }, messages) !== null);
+        ['ZX100', 'ZX200', 'ZX300'].filter((q) => !chosenByChat(q, messages, messages.length));
       expect([first, other, next, first].map(named)).toEqual([
         ...[['ZX100'], ['ZX200'], ['ZX100', 'ZX300'], ['ZX100']],
       ]);
@@ -324,18 +349,20 @@ describe('what a search looked for, as a reply may show it', () => {
       const talk = (length: number) =>
         Object.freeze(Array.from({ length }, (_, i) => (i + 1 === length ? 'the ZX100' : 'hm')));
       for (const length of [21, 120]) {
-        expect(askedOf({ input: 'Acme ZX100' }, talk(length))).toBe('Acme ZX100');
-        expect(askedOf({ input: 'Acme ZX200' }, talk(length))).toBeNull();
+        expect(chosenByChat('Acme ZX100', talk(length), length)).toBe(false);
+        expect(chosenByChat('Acme ZX100', talk(length), length - 1)).toBe(true);
+        expect(chosenByChat('Acme ZX200', talk(length), length)).toBe(true);
       }
     });
 
     it('are read again where they could have changed', () => {
       const typed = ['an Acme ZX100'];
-      expect(askedOf({ input: 'ZX300' }, typed)).toBeNull();
+      const own = () => !chosenByChat('ZX300', typed, typed.length);
+      expect(own()).toBe(false);
       typed.push('or the ZX300');
-      expect(askedOf({ input: 'ZX300' }, typed)).toBe('ZX300');
+      expect(own()).toBe(true);
       typed.length = 1;
-      expect(askedOf({ input: 'ZX300' }, typed)).toBeNull();
+      expect(own()).toBe(false);
     });
   });
 
@@ -350,6 +377,40 @@ describe('what a search looked for, as a reply may show it', () => {
       expect(asked(`Acme ${beside}`, 'Acme under 900')).toBe(`Acme ${beside}`);
     }
     expect(asked('Acme 九百元', 'an Acme')).toBe('Acme 九百元');
+  });
+});
+
+describe('who chose the words of a search', () => {
+  const said = (author: 'user' | 'assistant', ...searchRunIds: number[]) =>
+    ({ author, refs: author === 'user' ? null : { searchRunIds, proposalIds: [] } }) as never;
+
+  it('is asked of what the person had typed by then, and what they type later changes nothing', () => {
+    const typed = ['a gift for someone who likes coffee', 'what did you search for?', 'a V60 02?'];
+    for (const before of [0, 1, 2]) expect(chosenByChat('Hario V60 02', typed, before)).toBe(true);
+    expect(chosenByChat('Hario V60 02', typed, 3)).toBe(false);
+    // Only the words that hold a number, or change one, are asked about.
+    expect(chosenByChat('Hario dripper', typed, 0)).toBe(false);
+    // Typed by now, so it may be shown; the sign of the money was the chat's then.
+    const later = ['a kettle under 900', 'I meant CAD 900'];
+    expect(askedOf({ input: 'kettle CAD 900' }, later.slice(0, 1))).toBeNull();
+    expect(askedOf({ input: 'kettle CAD 900' }, later)).toBe('kettle CAD 900');
+    expect(chosenByChat('kettle CAD 900', later, 1)).toBe(true);
+    expect(chosenByChat('kettle CAD 900', later, 2)).toBe(false);
+  });
+
+  it('is known by the answer whose run started the search', () => {
+    const messages = [
+      ...[said('user'), said('assistant', 7, 9), said('user'), said('user')],
+      ...[said('assistant'), said('user'), said('assistant', 12)],
+    ];
+    expect([...startedIn(messages)]).toEqual([
+      ...[
+        [7, 1],
+        [9, 1],
+        [12, 4],
+      ],
+    ]);
+    expect(startedIn([]).size).toBe(0);
   });
 });
 
@@ -420,6 +481,15 @@ describe('the counts of a search', () => {
     const typed = ['an acme aurora'];
     expect(searchHandles(view(), typed)).toEqual({ asked_for: `{asked:12} ${only}`, counts });
     expect(searchHandles(view({ input: 'Acme 5' }), typed)).toEqual({
+      asked_for: `{asked:12} ${only}; you chose the words, the app says so`,
+      counts,
+    });
+    // By what was typed before that search, not since.
+    const since = [...typed, 'the Acme 5'];
+    const own = { asked_for: `{asked:12} ${only}`, counts };
+    expect(searchHandles(view({ input: 'Acme 5' }), since)).toEqual(own);
+    expect(searchHandles(view({ input: 'Acme 5' }), since, 1)).not.toEqual(own);
+    expect(searchHandles(view({ input: 'Acme $5' }), typed)).toEqual({
       asked_for:
         'no placeholder for this search: say "my search", or what kind of product it was for, with no number',
       counts,

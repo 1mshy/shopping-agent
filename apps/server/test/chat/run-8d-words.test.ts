@@ -314,7 +314,7 @@ describe('a refused reply, sent back', () => {
 
   it('is told of no search that it may not name', async () => {
     await t.ask(id, 'a gift?', look('burr grinder'), says('Here.'));
-    await t.ask(id, 'and?', look('Hario V60'), says('The V60.'), says('That.'));
+    await t.ask(id, 'and?', look('Hario V60 $90'), says('The V60.'), says('That.'));
     expect(sentBack(t.requests.length - 1)).toBe(
       sendBackWords(broken({ asked: plain(1), unnamed: [2] })),
     );
@@ -324,11 +324,11 @@ describe('a refused reply, sent back', () => {
 
 const CONSOLE = {
   typed: 'Best price for the current PlayStation, please. Search with its full name.',
-  query: 'Sony PlayStation 5 console',
+  query: 'Sony PlayStation console 900 CAD',
 };
 const GIFT = {
   typed: 'I need a gift for someone who loves coffee.',
-  query: 'Hario V60 pour-over coffee dripper set',
+  query: 'Hario V60 pour-over coffee dripper set 20%',
 };
 
 describe('the last writing, where it names a search whose name may not be shown', () => {
@@ -380,16 +380,17 @@ describe('the last writing, where it names a search whose name may not be shown'
       expect(segments(read).filter((s) => s.kind === 'asked' && s.searchId === 1)).toEqual([]);
       // The offer's own title may hold the number: that is the shop's, and shown as such.
       const words = segments(read).filter((s) => s.kind === 'text' || s.kind === 'asked');
-      expect(JSON.stringify(words)).not.toMatch(/PlayStation 5|V60/);
+      expect(JSON.stringify(words)).not.toMatch(/PlayStation|900|V60/);
     }
   });
 
-  it('also once the person has typed the number: what was said stays as it was said', async () => {
+  it('also once the person has typed the amount: what was said stays as it was said', async () => {
     await begun(CONSOLE);
     await t.ask(id, 'What was it?', says('{asked:1}'), says('{asked:1}'));
-    const view = await t.ask(id, 'A PlayStation 5?', says('Yes: {asked:1}.'));
+    const view = await t.ask(id, 'Under 900 CAD?', says('Yes: {asked:1}.'));
     expect(t.texts(id).at(-3)).toBe(UNNAMED);
-    expect(segments(view)[1]).toEqual({ kind: 'asked', searchId: 1, name: CONSOLE.query });
+    // It may be named now, and the amount was the chat's own when it searched.
+    expect(segments(view)[1]).toEqual({ kind: 'chosen', searchId: 1, name: CONSOLE.query });
   });
 
   it('passes the check, and holds nothing of the query', () => {

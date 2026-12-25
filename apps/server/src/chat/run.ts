@@ -43,7 +43,15 @@ import { knownIds, partsOf, type ReplyFault, replyFault, replyFaults, storable }
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
 import { withoutTotal } from './search-total.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
-import { askedOf, countsOf, lastWriting, searchHandles, unnamedOf } from './slots.ts';
+import {
+  askedOf,
+  chosenByChat,
+  countsOf,
+  lastWriting,
+  searchHandles,
+  startedIn,
+  unnamedOf,
+} from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
@@ -358,10 +366,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
     // What the answers the model is given were written from, short.
     const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
     const untold = untoldBy(services, profileId);
+    const before = startedIn(messages);
     const { calls: carried, cut } = carriedBy(
       db,
       newestOf(messages),
-      (searchId) => searchHandles(search.get(searchId), userMessages),
+      (searchId) => searchHandles(search.get(searchId), userMessages, before.get(searchId)),
       untold,
     );
     const changed = watchesNote(db, messages, () => services.watches.list(profileId));
@@ -371,9 +380,8 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const given = await affordableTranscript(call, ...told);
     const kept = resultsOf(given);
     noteCut(conversationId, cut, carried, kept);
-    const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
     /** Whether the search is one this conversation started, which `get_listing` need not name. */
-    const isOurs = (id: number) => before.includes(id) || run.refs.searchRunIds.includes(id);
+    const isOurs = (id: number) => before.has(id) || run.refs.searchRunIds.includes(id);
     /** The queries of those that can be named, kept as they are judged. */
     const queries = new Map<number, string>();
     const knownBy = (results: readonly ToolCallRecord[]) =>
@@ -413,7 +421,10 @@ export function createChatRuns(deps: ChatRunsDeps) {
         const text = storable(textOf(written.content));
         const known = knownBy(results);
         if (replyFault(text, known) === null) return null;
-        const asked = [...queries].map(([id, query]) => ({ id, query }));
+        const asked = [...queries].map(([id, query]) => {
+          const typedBefore = before.get(id) ?? userMessages.length;
+          return { id, query, chosen: chosenByChat(query, userMessages, typedBefore) };
+        });
         const unnamed = unnamedOf(known, isOurs);
         const broken = { ...replyFaults(text, known), text, known, asked, unnamed };
         const words = sendBackWords(broken);

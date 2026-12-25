@@ -28,6 +28,7 @@ import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { openStream, type StreamLimits } from '../search/stream/stream.ts';
 import type { ChatRuns } from './run.ts';
 import { type SegmentReads, segmentsOf, shownProposal } from './segments.ts';
+import { chosenByChat, startedIn } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { showsNothing } from './visible.ts';
@@ -103,15 +104,19 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
   function read(profileId: number, id: number): ConversationResponse | null {
     const messages = chat.messages(profileId, id);
     const proposals = chat.proposalsOf(profileId, id);
-    if (messages === null || proposals === null) return null;
+    const typed = chat.userMessagesOf(profileId, id);
+    if (messages === null || proposals === null || typed === null) return null;
     const run = running(profileId, id);
     const replies = messages.filter((m) => m.author === 'assistant');
+    const started = startedIn(messages);
     const filled = segmentsOf(
       reads,
       profileId,
       proposals,
       replies,
-      replies.flatMap((m) => m.refs.searchRunIds),
+      [...started.keys()],
+      // Of a search that no answer here started nothing typed is known to have come before it.
+      (searchId, query) => chosenByChat(query, typed, started.get(searchId) ?? 0),
     );
     const segments = new Map(replies.map((m, i) => [m.id, filled[i] ?? []]));
     const shown = (m: StoredMessage, i: number): ConversationMessage => {

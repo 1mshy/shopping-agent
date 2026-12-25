@@ -113,10 +113,49 @@ describe('the name of what was asked for', () => {
     expect(JSON.stringify(lastReply(view))).not.toMatch(/ZX100|nine/);
   });
 
-  it('is not offered, and never shown, when the search has a digit nobody typed', async () => {
+  // The owner's yes of 2026-12-25 to the name, on the condition that the app says whose words they are.
+  it('is offered with a digit nobody typed, and says wherever it is read that the chat chose it', async () => {
     const view = await t.ask(
       ...([id, 'Find me an Acme ZX100.'] as const),
-      ...[look('Acme ZX200'), says('I looked for {asked:1}.'), says('I found {listing:1}.')],
+      ...[look('Acme ZX200'), says('I looked for {asked:1}.')],
+    );
+    expect(t.results(1)[0].asked_for).toBe(
+      '{asked:1} is the only way to name what this search looked for; you chose the words, the app says so',
+    );
+    expect(t.requests).toHaveLength(2);
+    const labelled = { kind: 'chosen', searchId: 1, name: 'Acme ZX200' };
+    expect(segments(view)[1]).toEqual(labelled);
+    // What is stored is the placeholder alone, so no reading of it can miss who chose the words.
+    expect(t.texts(id).at(-1)).toBe('I looked for {asked:1}.');
+    // Typed only after the search, it is still the chat's: in the new reply and in the old one.
+    const typed = await t.ask(id, 'did you look for a ZX200?', says('Yes: {asked:1}.'));
+    expect(segments(typed)[1]).toEqual(labelled);
+    const again = (await t.read(id)).messages.filter((m) => m.author === 'assistant');
+    expect(again.map((m) => m.segments[1])).toEqual([labelled, labelled]);
+    // A search made once it was typed is the person's, and the first one's words stay the chat's.
+    const own = await t.ask(id, 'look again', look('Acme ZX200'), says('{asked:2} as {asked:1}.'));
+    expect(segments(own).filter((s) => s.kind !== 'text')).toEqual([
+      { ...labelled, kind: 'asked', searchId: 2 },
+      labelled,
+    ]);
+  });
+
+  it('is not said to be the person\u2019s where the search was started by no answer that is kept', async () => {
+    await t.ask(id, 'an Acme ZX100?', look('Acme ZX100'), says('Found {asked:1}.'));
+    const messages = t.store.messages.bind(t.store);
+    t.store.messages = (...of) =>
+      messages(...of)?.map((m) =>
+        m.author === 'assistant' ? { ...m, refs: { ...m.refs, searchRunIds: [] } } : m,
+      ) as ReturnType<typeof messages>;
+    // When it was started is not known then, so neither is that the words came first.
+    const name = { kind: 'chosen', searchId: 1, name: 'Acme ZX100' };
+    expect(segments(await t.read(id))[1]).toEqual(name);
+  });
+
+  it('is not offered, and never shown, when the search has a sign of money', async () => {
+    const view = await t.ask(
+      ...([id, 'Find me an Acme ZX100.'] as const),
+      ...[look('Acme ZX100 $200'), says('I looked for {asked:1}.'), says('I found {listing:1}.')],
     );
     expect(t.results(1)[0].asked_for).toBe(
       'no placeholder for this search: say "my search", or what kind of product it was for, with no number',
@@ -127,32 +166,47 @@ describe('the name of what was asked for', () => {
         ...{ faults: ['unknown_id'], numberWords: [], text, known, asked: [], unnamed: [1] },
       }),
     );
-    expect(user(2)).not.toContain('ZX200');
+    expect(user(2)).not.toContain('200');
     expect(wordsOf(view)).toBe('I found <listing>.');
     // Written the same way again, the person reads fixed words in its place (P2-8d-f2).
     const again = [says('It was {asked:1}.'), says('It was {asked:1}.')];
     const refused = await t.ask(id, 'what was it?', ...again);
     expect(wordsOf(refused)).toBe(`It was ${UNNAMED}.`);
-    expect(JSON.stringify(segments(refused))).not.toContain('ZX200');
-    // Once the person has typed it, it is the person's.
-    const typed = await t.ask(id, 'did you look for a ZX200?', says('Yes: {asked:1}.'));
-    expect(segments(typed)[1]).toEqual({ kind: 'asked', searchId: 1, name: 'Acme ZX200' });
+    expect(JSON.stringify(segments(refused))).not.toContain('200');
+    // Nor once the person has typed it.
+    const typed = [says('Yes: {asked:1}.'), says('Yes: {asked:1}.')];
+    expect(wordsOf(await t.ask(id, 'for an Acme ZX100 $200?', ...typed))).toBe(`Yes: ${UNNAMED}.`);
   });
+
+  it.each([
+    ['an Acme kettle under 900', 'Acme kettle 900 万'],
+    ['an Acme kettle under 900', 'Acme kettle CAD 900'],
+    ['an Acme kettle under 900', 'Acme kettle - 900'],
+    ['an Acme kettle', 'Acme kettle 900 CAD'],
+  ])(
+    'is not a number that the model changed by a word beside it: typed "%s", searched "%s"',
+    async (typed, query) => {
+      const said = 'I looked for {asked:1}.';
+      const view = await t.ask(id, typed, look(query), says(said), says(said));
+      expect(t.searchRows()[0]?.input).toBe(query);
+      expect(wordsOf(view)).toBe(`I looked for ${UNNAMED}.`);
+    },
+  );
 
   it.each([
     ['an Acme kettle under 900', 'Acme kettle -900'],
     ['an Acme kettle under 900', 'Acme kettle .900'],
     ['an Acme kettle under 900', 'Acme kettle ≤900'],
-    ['an Acme kettle under 900', 'Acme kettle 900 万'],
-    ['an Acme kettle under 900', 'Acme kettle CAD 900'],
     ['a new final fantasy game', 'Final Fantasy Ⅶ'],
     ['an Acme kettle', 'Acme kettle ni\u0301ne'],
-  ])('is not a number the model changed: typed "%s", searched "%s"', async (typed, query) => {
-    const said = 'I looked for {asked:1}.';
-    const view = await t.ask(id, typed, look(query), says(said), says(said));
-    expect(t.searchRows()[0]?.input).toBe(query);
-    expect(wordsOf(view)).toBe(`I looked for ${UNNAMED}.`);
-  });
+  ])(
+    'is the chat\u2019s with a number the model changed: typed "%s", searched "%s"',
+    async (typed, query) => {
+      const view = await t.ask(id, typed, look(query), says('I looked for {asked:1}.'));
+      expect(t.searchRows()[0]?.input).toBe(query);
+      expect(segments(view)[1]).toEqual({ kind: 'chosen', searchId: 1, name: query });
+    },
+  );
 
   it.each([
     ['a gift for someone who loves coffee?', 'burr grinder'],
@@ -347,15 +401,16 @@ describe('the one repair', () => {
     for (const name of ['Aurora', 'Borealis', 'Corona']) {
       await t.ask(id, `an Acme ${name} 5?`, look(`Acme ${name} 5`), says('Found.'));
     }
-    let reads = 0;
+    const reads: number[] = [];
     const of = t.store.userMessagesOf;
     t.store.userMessagesOf = (...conversation) => {
       const typed = of(...conversation);
+      const call = reads.push(0) - 1;
       return (
         typed &&
         new Proxy(typed, {
           get(messages, key) {
-            if (key === '0') reads += 1;
+            if (key === '0') reads[call] = (reads[call] ?? 0) + 1;
             return Reflect.get(messages, key);
           },
         })
@@ -367,7 +422,8 @@ describe('the one repair', () => {
       ...['Acme Aurora 5', 'Acme Borealis 5', 'Acme Corona 5'],
     ]);
     expect(user(t.requests.length - 1)).toContain('{asked:3} for');
-    expect(reads).toBe(1);
+    // Once for the run, and once for the page that shows its reply.
+    expect(reads).toEqual([1, 1]);
   });
 
   it('says to the person nothing of itself, and pins what the second writing names', async () => {

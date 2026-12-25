@@ -30,6 +30,41 @@ const item = (id: number, query: string) =>
 const NOT_THESE = (ids: string) =>
   `Do not use ${ids}: what such a search was for holds a number or a sign that cannot be shown. Say only what kind of product it was for, in your own words, and leave out every word that holds a digit or is a number word, a model's name too.`;
 
+describe('a search whose words the model chose, in the repair', () => {
+  const OWN = (ids: string) =>
+    ` You chose the words of ${ids}, not the person, and the app says so beside them: do not say that the person asked for that name.`;
+
+  it('is told by its id wherever the names are told, and no other is', () => {
+    for (const fault of ['number', 'number_word', 'unknown_id'] as const) {
+      const words = told([fault], [ZX, { ...QT, chosen: true }, { ...LONG, chosen: false }], [4]);
+      expect(words.split(OWN('{asked:2}')), fault).toHaveLength(2);
+      // Before the ones it may not name, so that "them" is these.
+      expect(words.indexOf('You chose')).toBeLessThan(words.indexOf('Do not use'));
+      // Nothing else is changed by it.
+      expect(words.replace(OWN('{asked:2}'), '')).toBe(told([fault], [ZX, QT, LONG], [4]));
+    }
+    expect(
+      told(
+        ['number'],
+        [ZX, QT].map((s) => ({ ...s, chosen: true })),
+        [],
+      ),
+    ).toContain(OWN('{asked:1}, {asked:2}'));
+  });
+
+  it('is not told where nothing was chosen, nor where the names are not', () => {
+    expect(told(REPLY_FAULTS, [ZX, { ...QT, chosen: false }], [4])).not.toContain('You chose');
+    for (const fault of ['brace', 'currency_or_percent', 'price_touched'] as const) {
+      expect(told([fault], [{ ...ZX, chosen: true }], []), fault).not.toContain('You chose');
+    }
+  });
+
+  it('is told in words that the check would pass', () => {
+    const words = OWN('{asked:2}').replace('{asked:2}', 'it');
+    expect(replyFault(words, none)).toBeNull();
+  });
+});
+
 describe('a search with no name to show, in the repair', () => {
   it('is told by its id, with what to write of it, wherever the names are told', () => {
     for (const fault of ['number', 'number_word', 'unknown_id'] as const) {
@@ -199,7 +234,7 @@ describe('in a conversation', () => {
     const other = await t.open();
     await t.ask(other, 'a gift?', look('Acme MV810', 'elsewhere'), says('Found.'));
     await t.ask(id, 'an Acme ZX100?', look('Acme ZX100'), says('Found.'));
-    await t.ask(id, 'a gift?', look('Hario V60 dripper'), says('Found.'));
+    await t.ask(id, 'a gift?', look('Hario V60 dripper 20%'), says('Found.'));
     const see = asks([['get_listing', { listing_id: 1 }]]);
     const said = 'The V60, and the MV810.';
     const view = await t.ask(id, 'and?', see, says(said), says('A dripper, and {asked:2}.'));
@@ -226,7 +261,7 @@ describe('in a conversation', () => {
   });
 
   it('a number word is told of too, where the first fault was a digit', async () => {
-    await t.ask(id, 'something for my cat?', look('Nine Lives feeder'), says('Found.'));
+    await t.ask(id, 'something for my cat?', look('Nine Lives feeder 20%'), says('Found.'));
     const said = 'It was a feeder, for 1 cat.';
     const view = await t.ask(id, 'and?', says(said), says('It was a Nine Lives feeder.'));
     const words = lastOf(t.requests.at(-1)?.messages);

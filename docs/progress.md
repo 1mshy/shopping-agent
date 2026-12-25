@@ -170,6 +170,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Merged 2026-12-25 (PR 171, `d1d861de`) after two independent reviewers, the last on the head that merged.
 - Left, on main too (P2-8d-f15): a place moved by the wheel and left before the cards are read can be missed by 460 to 986 px. Not checked: a real model's answer, a real screen reader, browsers other than Chrome, a real phone.
 
+### 2026-12-25 · The chat may name a search whose words it chose, with a label (P2-8d-f26)
+
+- **The owner's yes** (2026-12-25, about 08:49): the chat may show the words of a search it chose itself, always with a label that the chat chose them. Until now such a search ("Hario V60" for "a gift for someone who loves coffee") had no name: the person read "my search", a kind of product, or "something whose name can't be shown here".
+- **The label is code's:** "Hario V60 dripper (search words chosen by the assistant)". The model writes the placeholder and nothing else; what is stored is the placeholder, and who chose the words is worked out each time the conversation is read. A name whose numbers the person had typed before the search stands with "(as searched)", as before.
+- **Before the search, not before the reply:** a person who repeats the name later ("is the V60 any good?") does not take the label off what stands there already.
+- **A segment kind of its own (`chosen`),** not a mark on the old one: a web build from before this shows "something that cannot be shown here" for it, and no name without its label.
+- **Still not shown:** a query with a currency or percent sign, a brace or an emoji of a number, and one where a word beside a number that would change it was not typed ("900 CAD", "900 k", "- 900").
+- The result of a search tells the model that it chose the words and that the app says so; the note that a refused reply is sent back with tells it too. Where the chat chose nothing, both are as they were.
+- Known limits: a name with no number in it that the chat chose ("Breville Barista Express") stands with "(as searched)", as before; a number written against a sign or unit that is on no list ("≤900", "900k") is shown now, with the label; the label speaks of all the search words, also where the person named a part of them.
+- Not verified: a real screen reader; a browser (the label is tested as text of the page beside the name).
+
 ### 2026-12-25 · The chat's repair says where the refused sentences stand (P2-8d-f23)
 
 - **Why:** a refused reply is sent back once, told which rules it broke and not where. In the first set of the trial below, 33 of 300 rewrites under the old note held a refused sentence again.

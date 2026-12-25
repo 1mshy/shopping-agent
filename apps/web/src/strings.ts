@@ -874,6 +874,11 @@ export const t = {
     missingUnknown: 'something that cannot be shown here',
     /** Beside what a search looked for: the words may be the assistant's own. */
     asSearched: '(as searched)',
+    /**
+     * In its place where the assistant chose a model number or another number in them: the owner's
+     * condition for showing such a name (P2-8d-f26). True also where the person named a part of it.
+     */
+    wordsChosen: '(search words chosen by the assistant)',
     /** A search's counts, each with its noun. */
     counted: {
       shops: (n: number) => (n === 1 ? '1 shop' : `${n} shops`),

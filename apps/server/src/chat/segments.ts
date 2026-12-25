@@ -40,7 +40,8 @@ const NOT_KEPT = { kept: false, read: null, judged: null } as const;
 
 /**
  * Fills the replies of one conversation of the profile's, whose proposals these are; `searchIds` are
- * the searches its runs started. Every row is looked up by its id: no search is looked through.
+ * the searches its runs started, and `chosen` says of which the model chose the words (slots.ts). Every
+ * row is looked up by its id: no search is looked through.
  */
 export function segmentsOf(
   reads: SegmentReads,
@@ -48,6 +49,7 @@ export function segmentsOf(
   proposals: readonly StoredProposal[],
   replies: readonly PinnedReply[],
   searchIds: readonly number[],
+  chosen: (searchId: number, query: string) => boolean,
 ): ChatSegment[][] {
   const { stored, watches, search } = reads;
   const all = replies.map(({ text, pins }) => ({ parts: partsOf(text), pins }));
@@ -157,7 +159,8 @@ export function segmentsOf(
     if (ref === 'proposal') return proposal(id);
     if (ref === 'asked') {
       const name = ownSearch(id)?.input ?? null;
-      return name === null ? null : { kind: 'asked', searchId: id, name };
+      if (name === null) return null;
+      return { kind: chosen(id, name) ? 'chosen' : 'asked', searchId: id, name };
     }
     if (ref === 'shops' || ref === 'qualified' || ref === 'found') {
       const counts = countsOfSearch(id);

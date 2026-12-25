@@ -26,6 +26,8 @@ import { NO_NAME } from './slots.ts';
 export interface Nameable {
   readonly id: number;
   readonly query: string;
+  /** Whether the app says beside it that the assistant chose the words (`chosenByChat`, slots.ts). */
+  readonly chosen?: boolean;
 }
 
 /** What a refused reply is told of: its faults, and the searches that may be named. */
@@ -136,8 +138,16 @@ function names(broken: Broken): string {
   const first = oldestFirst.filter(mayStandIn(broken)).slice(-ASKED_SHOWN);
   const others = oldestFirst.filter((search) => !first.includes(search));
   const newest = others.slice(Math.max(0, first.length + others.length - ASKED_SHOWN));
-  const each = [...first, ...newest].map(itemOf);
-  return `Where you name exactly what a search was for, write it only as its placeholder, in a closing too: ${each.join(', ')}; for any other search say ${NO_NAME}. A placeholder shows the person what stands beside it here: write the placeholder alone.${nameless(broken)}`;
+  const listed = [...first, ...newest];
+  const each = listed.map(itemOf);
+  return `Where you name exactly what a search was for, write it only as its placeholder, in a closing too: ${each.join(', ')}; for any other search say ${NO_NAME}. A placeholder shows the person what stands beside it here: write the placeholder alone.${chosen(listed)}${nameless(broken)}`;
+}
+
+/** Of which of these searches the app says that the model chose the words, so that no reply says otherwise. */
+function chosen(listed: readonly Nameable[]): string {
+  const own = listed.flatMap((search) => (search.chosen ? [`{asked:${search.id}}`] : []));
+  if (own.length === 0) return '';
+  return ` You chose the words of ${own.join(', ')}, not the person, and the app says so beside them: do not say that the person asked for that name.`;
 }
 
 export function sendBackWords(given: Broken): string {

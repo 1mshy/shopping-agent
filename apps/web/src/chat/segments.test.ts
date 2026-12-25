@@ -317,8 +317,11 @@ describe('the other segments (requirement 1)', () => {
       segmentViews([{ kind: 'count', searchId: 1, of, count: n }, words(after)], asGiven).map(
         (v) => ('text' in v ? v.text : v.kind),
       );
-    expect(segmentViews([{ kind: 'asked', searchId: 1, name }], asGiven)).toEqual([
-      { kind: 'asked', name },
+    const named = (kind: 'asked' | 'chosen') =>
+      segmentViews([{ kind, searchId: 1, name }], asGiven);
+    expect(named('asked')).toEqual([{ kind: 'asked', name, label: '(as searched)' }]);
+    expect(named('chosen')).toEqual([
+      { kind: 'asked', name, label: '(search words chosen by the assistant)' },
     ]);
     expect([count('shops', 5), count('qualified', 1), count('found', 0)]).toEqual([
       ['5 shops', ''],
@@ -382,9 +385,11 @@ describe('the other segments (requirement 1)', () => {
   });
 
   it('a name none of which can be seen, and a count of a newer kind, are said to be missing', () => {
-    expect(segmentViews([{ kind: 'asked', searchId: 1, name: '\u200b' }], asGiven)).toEqual([
-      { kind: 'note', text: c.missing.asked },
-    ]);
+    for (const kind of ['asked', 'chosen'] as const) {
+      expect(segmentViews([{ kind, searchId: 1, name: '\u200b' }], asGiven)).toEqual([
+        { kind: 'note', text: c.missing.asked },
+      ]);
+    }
     const newer = { kind: 'count', searchId: 1, of: 'toString', count: 2 };
     expect(segmentViews([newer as unknown as ChatSegment], asGiven)).toEqual([
       { kind: 'note', text: c.missingUnknown },

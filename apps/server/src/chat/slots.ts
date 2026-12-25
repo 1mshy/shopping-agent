@@ -6,18 +6,23 @@
 //   {found:12}      listings in its result, those set apart too
 //
 // The model wrote the query, and the view shows it as what was searched, which is true whoever chose
-// its words. Its numbers are not the model's to choose: what the reply check would refuse as a number
-// in plain text is shown only when it is a word the person typed in this conversation, and the query
-// holds no currency or percent sign and no brace. Otherwise nothing of it is shown, since a part of it
+// its words. Where a word of it is what the reply check would refuse as a number in plain text, and the
+// person had not typed that word in this conversation when the search was started, the view says beside
+// it that the assistant chose the words (`chosenByChat`): the owner's condition for showing such a name
+// at all (2026-12-25, P2-8d-f26; before, none was shown). It is asked of the messages before the search,
+// so a person who repeats the name later does not take the label off what stands there already.
+//
+// Nothing is shown of a query that holds a currency or percent sign or a brace, since a part of it
 // would name another search ("Acme" of "Acme ZX200"), and `{asked:12}` is refused as an id no tool
 // gave. A word is a run with no white space, less the quotes, brackets and closing punctuation at its
 // ends and a closing 's; two are the same after compatibility forms are undone, in lower case. Whether
 // it bears a number is asked before that too, which makes letters of "Ⅸ". Any other mark is part of
-// the word, so "-900", ".900" and "900+" are not "900". Beside a number, what would change it must
-// have been typed as well: a mark alone ("- 900"), a word with a sign on that side ("kettle- 900"),
-// a word of the check's lists of scales, currencies and minus ("900 万"), and beside one with no letter
-// in it a word of a short Latin list or a currency's code ("900 k", "minus 900", "CAD 900"). A mark on
-// such a word or in it takes it off no list ("900 k/", "900 CAD/unit").
+// the word, so "-900", ".900" and "900+" are not "900". Nor is a query shown where something beside a
+// number, whoever chose that number, would change it and was not typed: a mark alone ("- 900"), a word
+// with a sign on that side ("kettle- 900"), a word of the check's lists of scales, currencies and minus
+// ("900 万"), and beside one with no letter in it a word of a short Latin list or a currency's code
+// ("900 k", "minus 900", "CAD 900"). A mark on such a word or in it takes it off no list ("900 k/",
+// "900 CAD/unit").
 //
 // What this cannot see: a number the person did type and the model put into the query ("Acme ZX100
 // under 900"), two of them side by side that read as a third ("Acme 1 299"), a word beside one that is
@@ -37,9 +42,10 @@ import {
   storable,
   unmarked,
 } from './reply.ts';
+import type { StoredMessage } from './store.ts';
 import { readableRows } from './stored.ts';
 
-/** What a reply calls a search whose name it may not show: true whoever chose the words. */
+/** What a reply calls a search whose name it may not show. */
 export const NO_NAME = '"my search", or what kind of product it was for, with no number';
 
 /**
@@ -131,22 +137,52 @@ const numberedWords = (text: string, units: boolean) =>
 const both = (text: string) => [text, seen(text)];
 
 /** The words of messages that cannot change, by the list that holds them, for as long as it is held. */
-const READ = new WeakMap<readonly string[], ReadonlySet<string>>();
+const READ = new WeakMap<readonly string[], ReadonlyMap<string, number>>();
 /**
- * The words typed, by their `key`. Reading them is the slow part, and a run asks about every search of
- * its conversation more than once: a list that is frozen, as the store's is, is read once.
+ * The words typed, by their `key`, each with the place of the first message that holds it. Reading them
+ * is the slow part, and a run asks about every search of its conversation more than once: a list that is
+ * frozen, as the store's is, is read once.
  */
-function typedIn(messages: readonly string[]): ReadonlySet<string> {
+function typedIn(messages: readonly string[]): ReadonlyMap<string, number> {
   const read = READ.get(messages);
   if (read !== undefined) return read;
-  const typed = new Set(
-    messages
-      .flatMap(both)
-      .flatMap((m) => [...numberedWords(m, true), ...numberedWords(m, false)])
-      .map((w) => w.key),
-  );
+  const typed = new Map<string, number>();
+  messages.forEach((message, place) => {
+    for (const text of both(message)) {
+      for (const { key } of [...numberedWords(text, true), ...numberedWords(text, false)]) {
+        if (!typed.has(key)) typed.set(key, place);
+      }
+    }
+  });
   if (Object.isFrozen(messages)) READ.set(messages, typed);
   return typed;
+}
+
+/**
+ * What of a query stands in none of the first `among` messages: a word that bears a number, and one
+ * beside a number that changes it.
+ */
+function untypedIn(query: string, messages: readonly string[], among: number) {
+  const told = both(query).flatMap((text) => {
+    const words = numberedWords(text, true);
+    return words.flatMap(({ word, forms, numbered, key }, i) => {
+      const beside = (side: 'before' | 'after') => {
+        const number = words[side === 'before' ? i + 1 : i - 1];
+        if (!number?.numbered) return false;
+        if (number.bare && forms.some((w) => changesBareNumber(w, side))) return true;
+        return MARKS.test(word) || forms.some((w) => changesNumber(w, side));
+      };
+      const changes = beside('before') || beside('after');
+      return numbered || changes ? [{ key, numbered, changes }] : [];
+    });
+  });
+  // A name with no number asks nothing of the messages: they are not read for it.
+  const typed = told.length === 0 ? null : typedIn(messages);
+  const untyped = told.filter(({ key }) => (typed?.get(key) ?? among) >= among);
+  return {
+    number: untyped.some((w) => w.numbered),
+    change: untyped.some((w) => w.changes),
+  };
 }
 
 /** The search's query, when it may be shown to the person who typed these messages; else null. */
@@ -156,19 +192,35 @@ export function askedOf(
 ): string | null {
   const query = view?.input ?? null;
   if (query === null || query.trim() === '' || bearsSign(query)) return null;
-  const typed = typedIn(messages);
-  const mayStand = (words: ReturnType<typeof numberedWords>) =>
-    words.every(({ word, forms, numbered, key }, i) => {
-      if (typed.has(key)) return true;
-      const beside = (side: 'before' | 'after') => {
-        const number = words[side === 'before' ? i + 1 : i - 1];
-        if (!number?.numbered) return false;
-        if (number.bare && forms.some((w) => changesBareNumber(w, side))) return true;
-        return MARKS.test(word) || forms.some((w) => changesNumber(w, side));
-      };
-      return !numbered && !beside('before') && !beside('after');
-    });
-  return both(query).every((q) => mayStand(numberedWords(q, true))) ? query : null;
+  return untypedIn(query, messages, messages.length).change ? null : query;
+}
+
+/**
+ * Whether the model chose the words of this query that hold a number, or what changes one: the person
+ * had typed only the first `typedBefore` of these messages when the search was started. Wherever such a
+ * query is shown, the view says so beside it.
+ */
+export function chosenByChat(
+  query: string,
+  messages: readonly string[],
+  typedBefore: number,
+): boolean {
+  const { number, change } = untypedIn(query, messages, typedBefore);
+  return number || change;
+}
+
+/**
+ * The searches that the runs of these answers started, each with how many messages the person had
+ * written by then. One that is still being answered has none of its own here yet.
+ */
+export function startedIn(messages: readonly StoredMessage[]): ReadonlyMap<number, number> {
+  const started = new Map<number, number>();
+  let typed = 0;
+  for (const message of messages) {
+    if (message.author === 'user') typed += 1;
+    else for (const id of message.refs.searchRunIds) started.set(id, typed);
+  }
+  return started;
 }
 
 export interface SearchCounts {
@@ -193,16 +245,27 @@ export function countsOf(
 
 /**
  * What stands beside a search's result: the placeholders that a reply may name it by, or what to say
- * for its name. That of its listings says what it counts: other products are among them.
+ * for its name. That of its listings says what it counts: other products are among them. `typedBefore`:
+ * how many of the messages were there when it was started, all of them for one of this run.
  */
-export function searchHandles(view: SearchRunView | null, messages: readonly string[]): object {
+export function searchHandles(
+  view: SearchRunView | null,
+  messages: readonly string[],
+  typedBefore = messages.length,
+): object {
   if (view === null) return {};
   const { id } = view;
+  const query = askedOf(view, messages);
+  // No longer than the words for one that has no placeholder, so that what is carried is cut no sooner.
+  const whose =
+    query !== null && chosenByChat(query, messages, typedBefore)
+      ? '; you chose the words, the app says so'
+      : '';
   return {
     asked_for:
-      askedOf(view, messages) === null
+      query === null
         ? `no placeholder for this search: say ${NO_NAME}`
-        : `{asked:${id}} is the only way to name what this search looked for`,
+        : `{asked:${id}} is the only way to name what this search looked for${whose}`,
     ...(countsOf(view) === null
       ? {}
       : {

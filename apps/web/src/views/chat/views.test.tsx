@@ -117,6 +117,28 @@ describe('a reply on screen', () => {
     expect(html).not.toContain('700');
   });
 
+  it('says in the text of the reply, right after the name, that the assistant chose the words (P2-8d-f26)', async () => {
+    const name = 'Hario V60 02 dripper';
+    const html = await shown(
+      conversation([
+        answered(2, {
+          segments: [
+            words('I searched for'),
+            { kind: 'chosen', searchId: 700, name },
+            words('and'),
+            { kind: 'asked', searchId: 701, name: 'burr grinder' },
+          ],
+        }),
+      ]),
+    );
+    // Text of the page beside the name in one element: so it is read out, selected and copied with it.
+    expect(html).toContain(
+      `<span class="ref"><bdi>${name}</bdi> (search words chosen by the assistant)</span>`,
+    );
+    expect(html).toContain('<span class="ref"><bdi>burr grinder</bdi> (as searched)</span>');
+    expect(textOf(html).split('chosen by the assistant')).toHaveLength(2);
+  });
+
   it('keeps the words around a price out of its block (a scale word cannot join it)', async () => {
     const html = await shown(
       conversation([answered(2, { segments: [words('It costs'), price(), words('lakh, 万')] })]),

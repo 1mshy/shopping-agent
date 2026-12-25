@@ -178,9 +178,14 @@ export type ChatSegment =
     }
   /**
    * The query a search ran with, as the model wrote it. A word in it that holds a digit, or is a
-   * number word, is one the person typed in this conversation (S§5.7).
+   * number word, is one the person had typed in this conversation before that search (S§5.7).
    */
   | { readonly kind: 'asked'; readonly searchId: number; readonly name: string }
+  /**
+   * The same where the person had not: never shown without saying that the assistant chose the words.
+   * A kind of its own, so that a view that does not know it shows no name at all.
+   */
+  | { readonly kind: 'chosen'; readonly searchId: number; readonly name: string }
   | {
       /** A count of a search's, from its stored rows. It is shown with its noun, never bare. */
       readonly kind: 'count';

@@ -103,7 +103,7 @@ function Segment({
     case 'asked':
       return (
         <span className="ref">
-          <Theirs text={segment.name} /> {c.asSearched}
+          <Theirs text={segment.name} /> {segment.label}
         </span>
       );
     case 'count':
