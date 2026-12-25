@@ -108,8 +108,9 @@ export const PlatformProductId = z.string().min(1).max(64);
  * `listing.other_product_json` (migration 0019, S§5.8 "Another product at the listing's address"):
  * the shop's answer under another product id than the listing's, and what a person said of it. Each
  * part is there only while it holds. `refused`: the id the last read was refused for, and that read's
- * time. `taken`: the person said it is still their product; when, and what the listing was before.
- * `apart`: they took that back; from when to when its reads were the other product's.
+ * time. `taken`: the person said it is still their product; when (the first time, where they said it
+ * again of another one), and what the listing was before. `apart`: that has ended, taken back or
+ * because the first product answered again; from when to when its reads were the other product's.
  */
 export const ListingOtherProduct = z.strictObject({
   refused: z.strictObject({ id: PlatformProductId, at: Timestamp }).optional(),

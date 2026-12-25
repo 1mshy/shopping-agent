@@ -232,6 +232,25 @@ export function trackedMembers(db: Database, watchId: number): Member[] {
     }));
 }
 
+/**
+ * Only what was read of the listing's own product: nothing of the time a person took another product
+ * for it, once that word has ended (migration 0019, other-product.ts `apart`). Every query that judges
+ * the listing by its reads, or shows one as how it stands now, uses it; the history and the chart
+ * show every read.
+ */
+export function itsOwn(db: Database, listingId: number): SQL | undefined {
+  const l = schema.listing;
+  const row = db.orm
+    .select({ otherProduct: l.otherProduct })
+    .from(l)
+    .where(eq(l.id, listingId))
+    .get();
+  const apart = row && otherProductOf(row)?.apart;
+  return (
+    apart && sql`${schema.priceObservation.observedAt} not between ${apart.from} and ${apart.to}`
+  );
+}
+
 /** Up to and including the observation `upTo` (by time, then id); every one without it. */
 function until(upTo: ReadPoint | null): SQL | undefined {
   const o = schema.priceObservation;
@@ -265,6 +284,7 @@ export function historyOf(
         gte(o.observedAt, options.sinceIso),
         until(options.upTo),
         sweepObservation(),
+        itsOwn(db, listingId),
       ),
     )
     .orderBy(desc(o.observedAt), desc(o.id))
@@ -283,7 +303,11 @@ export function stockTransitionBefore(
   const o = schema.priceObservation;
   // Both ranges must seek within the selected availability, including when it occurs rarely.
   const indexed = sql`${o} indexed by price_observation_stock_time_idx`;
-  const before = sql`(${o.observedAt}, ${o.id}) < (${latest.observedAt}, ${latest.id})`;
+  const before = and(
+    sql`(${o.observedAt}, ${o.id}) < (${latest.observedAt}, ${latest.id})`,
+    sweepObservation(),
+    itsOwn(db, listingId),
+  );
   const out = db.orm
     .select()
     .from(o)
@@ -291,7 +315,7 @@ export function stockTransitionBefore(
       eq(
         o.id,
         sql`(
-    select id from ${indexed} where listing_id = ${listingId} and availability = 'out' and ${before} and ${sweepObservation()}
+    select id from ${indexed} where listing_id = ${listingId} and availability = 'out' and ${before}
     order by observed_at desc, id desc limit 1
   )`,
       ),
@@ -306,7 +330,7 @@ export function stockTransitionBefore(
       eq(
         o.id,
         sql`(
-    select id from ${indexed} where listing_id = ${listingId} and availability = 'in' and ${after} and ${before} and ${sweepObservation()}
+    select id from ${indexed} where listing_id = ${listingId} and availability = 'in' and ${after} and ${before}
     order by observed_at, id limit 1
   )`,
       ),
@@ -343,6 +367,7 @@ export function newestStatedCondition(
         sql`${o.statedCondition} <> 'unknown'`,
         until(upTo),
         sweepObservation(),
+        itsOwn(db, listingId),
       ),
     )
     .orderBy(desc(o.observedAt), desc(o.id))
@@ -363,7 +388,7 @@ export function newestStatedTitle(
     .select({ title: t.title })
     .from(o)
     .innerJoin(t, eq(t.id, o.statedTitleId))
-    .where(and(eq(o.listingId, listingId), until(upTo), sweepObservation()))
+    .where(and(eq(o.listingId, listingId), until(upTo), sweepObservation(), itsOwn(db, listingId)))
     .orderBy(desc(o.observedAt), desc(o.id))
     .limit(1)
     .get();
@@ -373,20 +398,15 @@ export function newestStatedTitle(
 /**
  * Every title the sweep's stored reads of the listing gave (migration 0016), for own.ts. Not a
  * search's: it does not judge whose product it read, so it can store another one's title. Nor those of
- * the time a person took another product for the listing's, once they took that back (migration 0019).
+ * another product's time (`itsOwn`).
  */
-export function titlesOf(db: Database, listing: Pick<ListingRow, 'id' | 'otherProduct'>): string[] {
+export function titlesOf(db: Database, listing: Pick<ListingRow, 'id'>): string[] {
   const o = schema.priceObservation;
   const t = schema.listingTitle;
-  const apart = otherProductOf(listing)?.apart;
-  const its =
-    apart === undefined
-      ? undefined
-      : sql`${o.observedAt} not between ${apart.from} and ${apart.to}`;
   const bySweep = db.orm
     .select({ id: o.id })
     .from(o)
-    .where(and(eq(o.statedTitleId, t.id), sweepObservation(), its));
+    .where(and(eq(o.statedTitleId, t.id), sweepObservation(), itsOwn(db, listing.id)));
   return db.orm
     .select({ title: t.title })
     .from(t)
@@ -411,6 +431,7 @@ export function latestPricedIn(
         sql`${o.currency} = ${currency}`,
         sql`${o.effective} is not null`,
         sweepObservation(),
+        itsOwn(db, listingId),
       ),
     )
     .orderBy(desc(o.observedAt), desc(o.id))

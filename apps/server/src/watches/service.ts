@@ -89,9 +89,12 @@ import { refusedNumber, takeNumber, takeNumberBack, takenNumber } from '../sweep
 import { hasHadTitle, titleKey } from '../sweep/own.ts';
 import { GONE_RECHECK_MS, readWatchRules } from '../sweep/policy.ts';
 import {
+  activeTrackingWatchIds,
   checkOf,
   immediate,
+  itsOwn,
   type ListingRow,
+  latestObservation,
   listingById,
   type Member,
   pinOf,
@@ -505,7 +508,9 @@ export function createWatchService(deps: WatchServiceDeps) {
       .get();
     if (l === undefined) throw new WatchError('not_found', 'no such listing');
     // The listing's price is its latest priced read in its own currency (S§2.2: the currency
-    // belongs to the listing); a newer read in another currency is shown beside it, never as it.
+    // belongs to the listing); a newer read in another currency is shown beside it, never as it. Nor is
+    // one of another product that a person took for the listing's until that word ended.
+    const own = itsOwn(db, r.listingId);
     const pricedIn = (currency: string | null) =>
       o
         .select()
@@ -514,6 +519,7 @@ export function createWatchService(deps: WatchServiceDeps) {
           and(
             eq(priceObservation.listingId, r.listingId),
             sweepObservation(),
+            own,
             sql`${priceObservation.sticker} is not null`,
             currency === null
               ? sql`${priceObservation.currency} <> 'unknown'`
@@ -544,6 +550,7 @@ export function createWatchService(deps: WatchServiceDeps) {
         and(
           eq(priceObservation.listingId, r.listingId),
           sweepObservation(),
+          own,
           sql`${priceObservation.availability} <> 'unknown'`,
         ),
       )
@@ -666,6 +673,7 @@ export function createWatchService(deps: WatchServiceDeps) {
         and(
           eq(priceObservation.listingId, l.id),
           sweepObservation(),
+          itsOwn(db, l.id),
           sql`${priceObservation.effective} > 0`,
           sql`${priceObservation.currency} <> 'unknown'`,
         ),
@@ -1855,9 +1863,14 @@ export function createWatchService(deps: WatchServiceDeps) {
         if (!back && refusedNumber(l, check) !== to) return null;
         // The next read's time is after the last one's, whatever the clock says (sweep/check.ts).
         const at = iso(Math.max(nowMs, last === null ? 0 : Date.parse(last) + 1));
-        const patch = back ? takeNumberBack(l, taken, last) : takeNumber(l, to, at);
+        // A read stored just before the app stopped is in no `last_read_at` yet.
+        const newest = latestObservation(db, listingId)?.observedAt ?? null;
+        const until = last === null || (newest !== null && newest > last) ? newest : last;
+        const patch = back ? takeNumberBack(l, taken, until) : takeNumber(l, to, at);
         o.update(listing).set(patch).where(eq(listing.id, listingId)).run();
         readAfresh(listingId, l.goneAt, iso(nowMs));
+        // The reference was made of the other product's prices too; no good read may come for long.
+        if (back) for (const id of activeTrackingWatchIds(db, listingId)) refreshWatchReference(id);
         return back ? 'taken_back' : 'taken';
       });
       if (act !== null) {

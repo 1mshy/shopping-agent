@@ -9,9 +9,10 @@
 
 -- S§4.1 listing: {"refused": {"id", "at"}, "taken": {"at", "before": {"id", "title", "sku",
 -- "externalId", "condition", "variant", "identifiers", "variantsSeen"}}, "apart": {"from", "to"}},
--- each part only while it holds. `refused`: the product id the last read was refused for and that read's time, removed by any
--- other read. `taken`: a person's word in force, when they gave it and what the listing was before.
--- `apart`: once that was taken back, the time the listing was read as the other product, whose titles
--- are not its own. NULL: none of them.
+-- each part only while it holds. `refused`: the product id the last read was refused for and that
+-- read's time, removed by any other read. `taken`: a person's word in force, when they gave it (the
+-- first, where they gave more than one) and what the listing was before. `apart`: once a word has
+-- ended, taken back or by itself, the time the listing was read as the other product: nothing read
+-- then speaks for it. NULL: none of them.
 ALTER TABLE listing ADD COLUMN other_product_json TEXT
   CHECK (other_product_json IS NULL OR (json_valid(other_product_json) AND json_type(other_product_json) = 'object'));

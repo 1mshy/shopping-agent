@@ -3,12 +3,25 @@
 // the routes, the real sweep and the real Shopify reader over a scripted shop. No network.
 import { schema } from '@agentic-dasher/db';
 import type { Fetcher, FetcherResult } from '@agentic-dasher/fetch';
-import type { ProductNumberResponse, WatchDetail, WatchListingView } from '@agentic-dasher/shared';
+import type {
+  ListingHistory,
+  ProductNumberResponse,
+  WatchDetail,
+  WatchListingView,
+} from '@agentic-dasher/shared';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkListing } from '../../src/sweep/index.ts';
 import type { SweepLogRecord } from '../../src/sweep/log.ts';
-import { titlesOf } from '../../src/sweep/rows.ts';
+import {
+  historyOf,
+  latestPricedIn,
+  newestStatedCondition,
+  newestStatedTitle,
+  observationById,
+  stockTransitionBefore,
+  titlesOf,
+} from '../../src/sweep/rows.ts';
 import { createWatchRoutes, createWatchService } from '../../src/watches/index.ts';
 import {
   CA,
@@ -58,6 +71,21 @@ const THIRD = js(500, 'Gizmo', 2_000);
 const ELSEWHERE = js(700, 'Gadget', 6_000, 'gadget');
 const NOT_FOUND: Answer = { status: 404, body: '' };
 const HTML: Answer = { body: '<!doctype html><html><body>Hello</body></html>' };
+const soldOut = (answer: { body: string }) => ({
+  body: answer.body.replaceAll('"available":true', '"available":false'),
+});
+/** A product page whose data states the product, as the page of 700 is read where no endpoint answers. */
+const pageOf = (name: string, price: number, condition = 'NewCondition') => {
+  const schemaOrg = 'https://schema.org';
+  const offer = {
+    ...{ '@type': 'Offer', price: (price / 100).toFixed(2), priceCurrency: 'CAD' },
+    ...{ availability: `${schemaOrg}/InStock`, itemCondition: `${schemaOrg}/${condition}` },
+  };
+  const data = JSON.stringify({ '@context': schemaOrg, '@type': 'Product', name, offers: offer });
+  return {
+    body: `<!doctype html><title>${name}</title><script type="application/ld+json">${data}</script><h1>${name}</h1>`,
+  };
+};
 
 let tmp: TempDb;
 let clock: Clock;
@@ -116,6 +144,8 @@ function start() {
     db: tmp.db,
     watches: service,
     refresh: () => ({ runId: 1, joined: false }),
+    now: clock.now,
+    marketCountry: () => 'CA',
   });
 }
 beforeEach(start);
@@ -357,6 +387,28 @@ describe('taking the number', () => {
     expect(due).toBe(0);
   });
 
+  it('is not for another person’s watch, which is unknown to them', async () => {
+    const at = await refused();
+    const before = rowsOf(at.id);
+    const mine = app;
+    app = createWatchRoutes({
+      ...{ db: tmp.db, watches: service, refresh: () => ({ runId: 1, joined: false }) },
+      profileId: () => 2,
+    });
+    for (const [from, to] of [
+      ['900', '700'],
+      ['700', '900'],
+    ] as const) {
+      const { status, json } = await press(at, from, to);
+      expect(status).toBe(404);
+      expect(json).toMatchObject({ error: { code: 'not_found' } });
+    }
+    expect(rowsOf(at.id)).toEqual(before);
+    expect(due).toBe(0);
+    app = mine;
+    await pressed(at, '900', '700');
+  });
+
   it('refuses a listing the watch has not, and a body that is not two numbers', async () => {
     const at = await refused();
     const before = rowsOf(at.id);
@@ -486,6 +538,280 @@ describe('taking it back', () => {
     expect((await read(at.id, { js: OWN })).kind).toBe('read');
     expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null });
     expect((await press(at, '700', '900')).json.changed).toBe(false);
+  });
+});
+
+describe('one way back, to what the listing was before the first word that holds', () => {
+  it('leads there from a second word on top of the first, past the product of the first', async () => {
+    const at = await refused();
+    const was = listingRow(tmp.db, at.id);
+    clock.advance(HOUR);
+    const first = (await pressed(at, '900', '700')).product?.taken;
+    await read(at.id);
+    await read(at.id, { js: THIRD });
+    // The button for the third product is the word for that one, never the way back.
+    expect((await pressed(at, '700', '500')).product).toEqual({
+      ...{ now: '500', refused: null, taken: { at: first?.at, before: '900' } },
+    });
+    await read(at.id);
+    expect((await press(at, '500', '700')).json.changed).toBe(false);
+    expect((await pressed(at, '500', '900')).product).toEqual({
+      ...{ now: '900', refused: null, taken: null },
+    });
+    const { title, sku, variantsSeen } = was ?? {};
+    expect(listingRow(tmp.db, at.id)).toMatchObject({ title, sku, variantsSeen });
+    for (const js of [OTHER, THIRD]) expect((await read(at.id, { js })).kind).toBe('failed');
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
+    expect(prices(at.id)).toEqual([...FIRST, 6_000, 2_000, 10_000]);
+  });
+
+  it('counts a read that was stored and, the app having stopped, never judged', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    clock.advance(12 * HOUR);
+    const { readListing: _, endpointReaders: __, ...real } = depsOf(tmp, clock, new Script().read);
+    const hooks = {
+      afterObservationWritten: () => {
+        throw new Error('stopped');
+      },
+    };
+    await expect(
+      checkListing({ ...real, fetcher: shop, hooks }, at.id, { force: true }),
+    ).rejects.toThrow('stopped');
+    expect(prices(at.id)).toEqual([...FIRST, 6_000]);
+    clock.advance(HOUR);
+    await pressed(at, '700', '900');
+    for (let i = 0; i < 3; i++) expect((await read(at.id)).kind).toBe('failed');
+    expect(await productOf(at)).toEqual({ now: '900', refused: '700', taken: null });
+    expect(eventsOf(tmp.db)).toEqual([]);
+  });
+
+  it('holds for the time of a word that ended by itself, also after a second one', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
+    const page = { ...pageOf('Gadget', 6_000), at: `${HOST}/products/gadget` };
+    expect((await read(at.id, { js: ELSEWHERE, page })).kind).toBe('failed');
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await pressed(at, '700', '900');
+    expect((await read(at.id, { js: OTHER, page: NOT_FOUND })).kind).toBe('failed');
+    expect((await read(at.id, { js: OWN })).kind).toBe('read');
+  });
+
+  it('keeps the time of an earlier round when the next is taken back before any read', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await pressed(at, '700', '900');
+    await read(at.id);
+    await pressed(at, '900', '700');
+    await pressed(at, '700', '900');
+    expect((await read(at.id)).kind).toBe('failed');
+    expect(titlesOf(tmp.db, at)).toEqual(['Widget']);
+  });
+});
+
+/** The two ways a word for 700 ends; the first product answers at the read after either. */
+const ENDS = {
+  'taken back': async (at: { watchId: number; id: number }) => {
+    await pressed(at, '700', '900');
+  },
+  'ended by itself': async () => {},
+};
+
+describe.each(Object.entries(ENDS))(
+  'what was read while the word held, once it is %s',
+  (_, end) => {
+    /** 700 taken for the listing's product, read `times` with `next`, and the word ended. */
+    async function after(next: Partial<typeof answers>, times = 1) {
+      const at = await refused();
+      await pressed(at, '900', '700');
+      for (let i = 0; i < times; i++) expect((await read(at.id, next)).kind).toBe('read');
+      await end(at);
+      return at;
+    }
+
+    it('does not come back as the listing’s: the other product is refused, the first is the listing', async () => {
+      const at = await after({});
+      // As a store search and a page with several versions write them meanwhile.
+      if ((await productOf(at))?.taken !== null) {
+        const selector = { variantId: '701' };
+        const seen = [{ key: 'id:701', label: 'S', selector }];
+        const variantsSeen = { observedAt: clock.iso(), chosen: null, seen };
+        const its = { title: 'Gadget', sku: 'S-700', externalId: '701', variantsSeen };
+        tmp.db.orm.update(schema.listing).set(its).run();
+      }
+      expect((await read(at.id, { js: OWN })).kind).toBe('read');
+      expect(await productOf(at)).toEqual({ now: '900', refused: null, taken: null });
+      expect(listingRow(tmp.db, at.id)).toMatchObject({
+        title: 'Widget',
+        platformProductId: '900',
+      });
+      expect((await read(at.id, { js: OTHER })).kind).toBe('failed');
+      expect((await productOf(at))?.refused).toBe('700');
+      expect(prices(at.id)).toEqual([...FIRST, 6_000, 10_000]);
+    });
+
+    it('gives no alert of a price that only the other product’s make look low', async () => {
+      const at = await after({ js: js(700, 'Gadget', 20_000) }, 8);
+      expect(dropped()).toBe(0);
+      for (let i = 0; i < 2; i++) await read(at.id, { js: OWN });
+      expect(dropped()).toBe(0);
+    });
+
+    it('hides no alert of a price that only the other product’s make look usual', async () => {
+      const at = await refused();
+      const rules = { targetPrice: null, dropBasisPoints: 1_000, restock: false };
+      tmp.db.orm.update(schema.watch).set({ rules }).run();
+      await pressed(at, '900', '700');
+      for (let i = 0; i < 8; i++) await read(at.id, { js: js(700, 'Gadget', 9_100) });
+      expect(dropped()).toBe(0);
+      await end(at);
+      // A drop is told at its second read.
+      for (let i = 0; i < 2; i++) await read(at.id, { js: js(900, 'Widget', 8_900) });
+      expect(dropped()).toBe(1);
+    });
+
+    it('gives no alert that the first product is back in stock when only the other was sold out', async () => {
+      const at = await refused();
+      tmp.db.orm.update(schema.watch).set({ restockEnabledAt: clock.iso() }).run();
+      await pressed(at, '900', '700');
+      await read(at.id, { js: soldOut(OTHER) });
+      await end(at);
+      for (let i = 0; i < 2; i++) await read(at.id, { js: OWN });
+      expect(eventsOf(tmp.db).filter((e) => e.kind === 'restock')).toEqual([]);
+    });
+
+    it('holds no alert for a condition only the other product’s page stated, or its title', async () => {
+      for (const page of [
+        pageOf('Gadget', 6_000, 'RefurbishedCondition'),
+        pageOf('Gadget (Refurbished)', 6_000),
+      ]) {
+        const at = await refused();
+        tmp.db.orm.update(schema.watchListing).set({ addedBy: 'discovery' }).run();
+        tmp.db.orm.update(schema.watch).set({ kind: 'query', input: 'Widget' }).run();
+        await pressed(at, '900', '700');
+        expect((await read(at.id, { js: NOT_FOUND, page })).kind).toBe('read');
+        await end(at);
+        await read(at.id, { js: OWN, page: NOT_FOUND });
+        const { condition, alerts } = await viewOf(at.watchId, at.id);
+        expect(condition).toBe('new');
+        expect(alerts).not.toMatchObject({ reason: 'condition' });
+        again();
+      }
+    });
+  },
+);
+
+describe('the page after the word is taken back', () => {
+  it('has no reference made of the other product’s prices, on any watch that follows the listing', async () => {
+    const at = await refused();
+    const second = insertWatch(tmp.db, clock);
+    follow(tmp.db, second, at.id);
+    await pressed(at, '900', '700');
+    for (let i = 0; i < 8; i++) await read(at.id, { js: js(700, 'Gadget', 20_000) });
+    const references = () =>
+      tmp.db.orm
+        .select()
+        .from(schema.watch)
+        .all()
+        .map((w) => w.referencePrice);
+    expect(references()).toEqual([20_000, 20_000]);
+    await pressed(at, '700', '900');
+    expect(references()).toEqual([10_000, 10_000]);
+  });
+
+  it('shows the listing’s own last price, as an old one, and the other’s in the history alone', async () => {
+    const at = await refused();
+    await read(at.id, { js: OWN });
+    const own = clock.iso();
+    await read(at.id, { js: OTHER });
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await read(at.id, { js: soldOut(OTHER) });
+    const get = async <T>(path: string) =>
+      (await (await app.request(`/listings/${at.id}${path}`)).json()) as T;
+    const verdictNow = async () => (await get<{ verdict: object | null }>('')).verdict;
+    // While the word holds the other product's price is the listing's.
+    expect(await viewOf(at.watchId, at.id)).toMatchObject({
+      ...{ price: { sticker: { amountMinor: 6_000 } }, freshness: 'current', availability: 'out' },
+    });
+    expect(JSON.stringify(await verdictNow())).toContain('6000');
+
+    await pressed(at, '700', '900');
+    const old = {
+      ...{ price: { sticker: { amountMinor: 10_000 }, observedAt: own }, freshness: 'stale' },
+      ...{ availability: 'in', availabilityAt: own },
+    };
+    expect(await viewOf(at.watchId, at.id)).toMatchObject(old);
+    const verdict = await verdictNow();
+    expect(verdict).not.toBeNull();
+    expect(JSON.stringify(verdict)).not.toContain('6000');
+    await read(at.id);
+    expect(await viewOf(at.watchId, at.id)).toMatchObject(old);
+
+    const { points } = await get<ListingHistory>('/history');
+    expect(points.map((p) => p.sticker)).toEqual(prices(at.id));
+    expect(prices(at.id)).toEqual([...FIRST, 10_000, 6_000, 6_000]);
+  });
+
+  it('is judged by queries that all leave that time out, and none leaves out more', async () => {
+    const at = await refused();
+    const id = at.id;
+    await pressed(at, '900', '700');
+    const page = pageOf('Gadget', 6_000, 'RefurbishedCondition');
+    await read(id, { js: NOT_FOUND, page });
+    await read(id, { js: soldOut(OTHER), page: NOT_FOUND });
+    const all = () => ({
+      history: historyOf(tmp.db, id, { sinceIso: '0', upTo: null, limit: 99 }).map((o) => o.id),
+      price: latestPricedIn(tmp.db, id, 'CAD')?.effective,
+      condition: newestStatedCondition(tmp.db, id, null),
+      title: newestStatedTitle(tmp.db, id, null),
+    });
+    expect(all()).toEqual({
+      ...{ history: [1, 2, 3, 4, 5, 6], price: 6_000 },
+      ...{ condition: 'refurbished', title: 'Gadget' },
+    });
+    await pressed(at, '700', '900');
+    await read(id, { js: OWN });
+    expect(all()).toEqual({
+      ...{ history: [1, 2, 3, 4, 7], price: 10_000 },
+      ...{ condition: expect.not.stringMatching('refurbished') as unknown, title: 'Widget' },
+    });
+    const last = observationById(tmp.db, 7) as NonNullable<ReturnType<typeof observationById>>;
+    expect(stockTransitionBefore(tmp.db, id, last)).toEqual([]);
+    // A sold-out read of its own after that time counts.
+    await read(id, { js: soldOut(OWN) });
+    await read(id, { js: OWN });
+    const newest = observationById(tmp.db, 9) as typeof last;
+    expect(stockTransitionBefore(tmp.db, id, newest).map((o) => o.id)).toEqual([8]);
+  });
+
+  it('keeps the listing followed where a search finds the other product there again', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    await pressed(at, '700', '900');
+    const queued = { lookupState: 'queued' as const, lookupDueAt: clock.iso(), lookupAttempts: 0 };
+    tmp.db.orm
+      .update(schema.watch)
+      .set({ kind: 'query', input: 'Widget', ...queued })
+      .run();
+    tmp.db.orm.update(schema.watchListing).set({ addedBy: 'discovery' }).run();
+    const found = {
+      ...{ url: URL_OWN, storeHost: 'shop.example.ca', marketPrefix: '', title: 'Gadget' },
+      ...{ gtin: null, mpn: null, sku: 'S-700', brand: null, variant: {} },
+    };
+    const searching = createWatchService({
+      ...{ db: tmp.db, now: clock.now, market: () => CA, log: () => {} },
+      discover: async () => [found],
+    });
+    await searching.runLookup(at.watchId);
+    expect(tmp.db.orm.select().from(schema.watchListing).all()).toMatchObject([
+      { listingId: at.id, role: 'tracked' },
+    ]);
   });
 });
 

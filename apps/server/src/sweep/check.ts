@@ -114,7 +114,7 @@ import {
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
-import { afterRead } from './other-product.ts';
+import { afterRead, wordEnded } from './other-product.ts';
 import { productIdToKeep, sameProductPage, skusOf, type Whose, whoseAnswer } from './own.ts';
 import {
   CHECK_DEADLINE_MS,
@@ -948,7 +948,13 @@ async function runCheck(
           })
           .returning({ id: schema.priceObservation.id })
           .get().id;
-        const fresh = listingById(db, listingId) as ListingRow;
+        /** The platform's id of the listing's product, from an answer known to be its own (own.ts). */
+        const idToKeep = (l: ListingRow, first: boolean) =>
+          read.rung === 'api' && stated !== null ? productIdToKeep(l, stated, judged, first) : null;
+        const found = listingById(db, listingId) as ListingRow;
+        // Its first product answers again: a person's word for another one ends with this read.
+        const ended = wordEnded(found, idToKeep(found, false), atMs);
+        const fresh: ListingRow = { ...found, ...ended };
         const adopt: Partial<ListingRow> = {};
         if (fresh.currency === 'unknown' && r.currency !== 'unknown') adopt.currency = r.currency;
         // A pasted link is saved with its URL as a placeholder title (the lookup contacts no
@@ -965,16 +971,10 @@ async function runCheck(
         if ((fresh.externalId ?? '') === '' && read.identifiers.externalId !== null) {
           adopt.externalId = read.identifiers.externalId;
         }
-        // The platform's id of the listing's product, from an answer known to be its own (own.ts).
-        const productId =
-          read.rung === 'api' && endpointProduct.stated !== null
-            ? productIdToKeep(
-                fresh,
-                endpointProduct.stated,
-                endpointProduct.judged,
-                pending === undefined && placeholder && (fresh.externalId ?? '') === '',
-              )
-            : null;
+        const productId = idToKeep(
+          fresh,
+          pending === undefined && placeholder && (fresh.externalId ?? '') === '',
+        );
         if (productId !== null) adopt.platformProductId = productId;
         // The default variant is pinned with this first observation; every later read sends it.
         // The listing is now that variant's: its title is the read's (the matcher judges it).
@@ -1006,6 +1006,7 @@ async function runCheck(
           .set({
             lastSeenAt: at,
             consecutiveErrors: 0,
+            ...ended,
             otherProduct: afterRead(fresh, null),
             ...adopt,
           })

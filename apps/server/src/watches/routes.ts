@@ -44,7 +44,7 @@ import { buildMessage, loadAlertRecords } from '../notify/message.ts';
 import { eventFromRow } from '../notify/store.ts';
 import type { JobHealth } from '../scheduler/index.ts';
 import { CLAIM_LEASE_MS } from '../sweep/policy.ts';
-import { sweepObservation } from '../sweep/rows.ts';
+import { itsOwn, sweepObservation } from '../sweep/rows.ts';
 import { WatchError, type WatchErrorCode, type WatchService } from './service.ts';
 
 /** What `refresh()` answers: the scheduler's trigger result, without its promise. */
@@ -212,7 +212,8 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
    * is no price in it, so it goes to the verdict as a read with no price: never compared, never in
    * the median, the levels or the lowest, and the time it held counts for nothing (it ends the
    * price read before it, as a read whose currency is unknown does). judgeDeal refuses a mixed
-   * history rather than filter it, so the choice is made here.
+   * history rather than filter it, so the choice is made here. The time of another product that a
+   * person took for the listing's is no part of it (sweep/rows.ts `itsOwn`); the chart shows it.
    */
   function listingDetail(listingId: number) {
     const { listing, store, priceObservation: p } = schema;
@@ -241,7 +242,7 @@ export function createWatchRoutes(deps: WatchRoutesDeps) {
         availability: p.availability,
       })
       .from(p)
-      .where(and(eq(p.listingId, listingId), sweepObservation()))
+      .where(and(eq(p.listingId, listingId), sweepObservation(), itsOwn(db, listingId)))
       .orderBy(asc(p.observedAt), asc(p.id))
       .all();
     // Until the sweep records the listing's currency, the latest priced read's currency stands.
