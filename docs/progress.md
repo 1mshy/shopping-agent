@@ -18,7 +18,9 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164)
+### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
+
+- Reviewed independently on the head that merged: the signal asked is the adapter's own timer and nothing else can abort it, so the fix renames no other failure; the new test fails on the old adapter for the stated reason and puts the replaced timer function back on every path. The four checks exit 0 on the merged code (12,373 tests).
 
 - Lab only; no product code changed. The adapter named a failure `timeout` where `Date.now()` was at the deadline, but the abort signal that ends the request runs on another clock and can fire up to 1 ms before it. Once the headers were in, impit's error for that carries no timeout word, so the answer was `GenericFailure`. The adapter now asks the signal too. The signal is the deadline's alone: a request to a lab transport carries no cancel of its caller's.
 - 6,000 requests to a local server with a body that never ends: 350 were not called a timeout before, none after. The new test has the signal fire 950 ms early, so it fails on the old adapter each time; another holds that a connection cut in the body is not called a timeout.
