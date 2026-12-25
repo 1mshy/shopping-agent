@@ -82,6 +82,11 @@ export class FakeTimers implements Timers {
     return true;
   }
 
+  /** The clock was moved by `by` ms: a timer runs on true time, so each keeps what it had left. */
+  shift(by: number): void {
+    this.#pending = this.#pending.map((t) => ({ ...t, at: t.at + by }));
+  }
+
   /** Fires every pending timer now, due or not: what a host does when it thaws. */
   fireAll(): void {
     const all = this.#pending;
@@ -129,6 +134,12 @@ export function advanceBy(
   turns?: number,
 ) {
   return advanceTo(clock, timers, clock.ms + by, turns);
+}
+
+/** Moves the wall clock by `by` ms (negative: back), as a person or a time server does. */
+export function moveClock(clock: FakeClock, timers: readonly FakeTimers[], by: number): void {
+  clock.ms += by;
+  for (const t of timers) t.shift(by);
 }
 
 /** A temporary database file, migrated; `open` gives another connection to the same file. */

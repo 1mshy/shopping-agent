@@ -11,6 +11,17 @@
 // An open run carries its owner's instance id and a heartbeat in detail_json. A run whose owner's
 // heartbeat has lapsed for `leaseMs` belongs to a process that died, and is ended `failed`; a run
 // that has reached its deadline is ended `timed_out` by whoever sees it first.
+//
+// A clock set back (P2-S13b) leaves these times ahead of it. No job waits for the clock to reach
+// them again:
+//   - a cron job's next_run_at is brought back to its cron's first slot after now, but only when a
+//     run of the job is stamped after now. A next run is always reckoned from the start of a stored
+//     run (or from the job's first registration, which a boot run follows at once), so this is what
+//     tells a set-back from the one lawful reason for a later next run, a changed cron;
+//   - this process's open runs reach their deadline in true time, late by one look at most;
+//   - another instance's heartbeat ahead of the clock counts for one lease from when it was first
+//     seen: a living owner stamps a new one long before that.
+// One-off jobs and retry_at are left as they are: the next slot's run stands for a retry.
 import { randomUUID } from 'node:crypto';
 import {
   type CatchUpDecision,
@@ -43,6 +54,7 @@ import {
   runById,
   setOpenRunDetail,
   skippedRunsOf,
+  startedAfter,
   updateJob,
 } from './store.ts';
 import { iso, ms, type Now, nodeTimers, sleepUntil, type Timers } from './time.ts';
@@ -190,6 +202,8 @@ interface OwnRun {
   readonly coalescedSlots: number;
   readonly controller: AbortController;
   partial: Detail | null;
+  /** How far the clock was set back since the run started: its deadline comes that much sooner. */
+  setBackMs: number;
   ended: boolean;
   readonly outcome: Promise<RunOutcome>;
   readonly settle: (outcome: RunOutcome) => void;
@@ -283,7 +297,11 @@ class SqliteScheduler implements Scheduler {
   readonly #bootPending = new Set<number>();
   /** The other instance's run a deferred boot catch-up joined, by job id. */
   readonly #bootJoined = new Map<number, number>();
+  /** Heartbeats of other instances' runs that lie ahead of the clock, and when first seen so. */
+  readonly #ahead = new Map<number, { readonly beat: number; readonly seenAt: number }>();
   #unfinished: UnfinishedEnd[] = [];
+  /** The loop's last look at the clock, and how long it then slept. */
+  #looked = { at: Number.NEGATIVE_INFINITY, sleptMs: 0 };
 
   #started = false;
   #stopping = false;
@@ -363,6 +381,9 @@ class SqliteScheduler implements Scheduler {
     if (!this.#started || this.#stopping) throw new Error('the scheduler is not running');
     const reg = this.#jobs.get(name);
     if (!reg) throw new Error(`no job named ${name}`);
+    // The clock was set back since the last look: the loop looks first, or the slots that have
+    // passed since would be lost to it.
+    if (this.#now() < this.#looked.at) this.#tick();
     for (const own of this.#own.values()) {
       if (own.job === reg) return { runId: own.runId, joined: true, outcome: own.outcome };
     }
@@ -475,6 +496,7 @@ class SqliteScheduler implements Scheduler {
       do {
         this.#again = false;
         const nowMs = this.#now();
+        const fromMs = this.#look(nowMs);
         if (!this.#retryUnfinished()) hadError = true;
         if (this.#own.size > 0) {
           try {
@@ -486,7 +508,7 @@ class SqliteScheduler implements Scheduler {
         }
         for (const reg of this.#jobs.values()) {
           try {
-            this.#plan(reg, this.#bootPending.has(reg.id) ? 'boot' : 'tick', nowMs);
+            this.#plan(reg, this.#bootPending.has(reg.id) ? 'boot' : 'tick', nowMs, fromMs);
           } catch (error) {
             this.#onError(error, `job ${reg.def.name}`);
             hadError = true;
@@ -505,6 +527,19 @@ class SqliteScheduler implements Scheduler {
       this.#ticking = false;
     }
     this.#arm(hadError);
+  }
+
+  /**
+   * Notes the loop's look at the clock. Returns the time after which a slot has not been looked at
+   * yet: now, or, when the clock now reads less than at the last look (it was set back), as long
+   * before now as the loop slept, since the set-back came some time in that sleep.
+   */
+  #look(nowMs: number): number {
+    const { at, sleptMs } = this.#looked;
+    this.#looked = { at: nowMs, sleptMs: 0 };
+    if (nowMs >= at) return nowMs;
+    for (const own of this.#own.values()) own.setBackMs += at - nowMs;
+    return nowMs - sleptMs;
   }
 
   /** Sets the one loop timer: the earliest due time, never longer than maxSleepMs. */
@@ -526,7 +561,7 @@ class SqliteScheduler implements Scheduler {
         if (open) {
           // Its slot and retry wait for the run to end (which wakes the loop); its deadline and,
           // for another instance's run, its lease do not.
-          consider(ms(open.startedAt) + row.deadlineMs);
+          consider(this.#countedFrom(open) + row.deadlineMs);
           if (!this.#own.has(open.id) && open.detail?.instance !== this.instanceId) {
             // Looked at again when its lease would lapse, but never more often than the poll.
             const lease = this.#leaseEnd(open);
@@ -546,6 +581,8 @@ class SqliteScheduler implements Scheduler {
     }
     let delay = Math.min(Math.max(0, wakeAt - nowMs), this.#maxSleepMs);
     if (hadError) delay = Math.max(delay, DEFAULTS.errorBackoffMs);
+    // Never less than the last look: a set-back between the two is seen at the next one.
+    this.#looked = { at: Math.max(this.#looked.at, nowMs), sleptMs: delay };
     this.#timer = this.#timers.setTimeout(() => {
       this.#timer = undefined;
       this.#tick();
@@ -554,9 +591,10 @@ class SqliteScheduler implements Scheduler {
 
   /**
    * One job's decision at `nowMs`, read and written in one IMMEDIATE transaction. Returns what a
-   * caller gets (the run started or joined), or null when the job waits.
+   * caller gets (the run started or joined), or null when the job waits. `fromMs` is before
+   * `nowMs` only when the clock was set back since the last look (see `#look`).
    */
-  #plan(reg: Registered, wake: Wake, nowMs: number): TriggerResult | null {
+  #plan(reg: Registered, wake: Wake, nowMs: number, fromMs = nowMs): TriggerResult | null {
     const now = iso(nowMs);
     // What to do once the transaction has committed.
     const after = {
@@ -568,7 +606,7 @@ class SqliteScheduler implements Scheduler {
     const result = immediate(this.#db, () => {
       const row = jobById(this.#db, reg.id);
       if (!row || row.nextRunAt === null) throw new Error(`job ${reg.def.name} has no row`);
-      const nextRunAt = row.nextRunAt;
+      const nextRunAt = this.#notStranded(reg, row.nextRunAt, fromMs);
       let open: RunRow | null = openRunOf(this.#db, reg.id) ?? null;
       let effective: Wake = wake;
       if (wake === 'boot') {
@@ -598,7 +636,9 @@ class SqliteScheduler implements Scheduler {
             wake: effective,
             nextRunAt,
             deadlineMs: row.deadlineMs,
-            running: running ? { runId: running.id, startedAt: running.startedAt } : null,
+            running: running
+              ? { runId: running.id, startedAt: iso(this.#countedFrom(running)) }
+              : null,
             pendingRetryAt: retryAt,
           },
           grid,
@@ -664,6 +704,24 @@ class SqliteScheduler implements Scheduler {
     return { runId: result.runId, joined: true, outcome: this.#foreignOutcome(result.runId) };
   }
 
+  /**
+   * A cron job's next run, brought back to its first slot after `fromMs` when a set-back left it
+   * later than that (see the header), and written so: a run in progress then holds up a slot, not
+   * the old hour. Any other next run is returned as it is. Inside the caller's transaction.
+   */
+  #notStranded(reg: Registered, nextRunAt: string, fromMs: number): string {
+    if (!reg.cron) return nextRunAt;
+    const first = reg.cron.firstAfter(fromMs);
+    if (ms(nextRunAt) <= first || !startedAfter(this.#db, reg.id, iso(fromMs))) return nextRunAt;
+    updateJob(this.#db, reg.id, { nextRunAt: iso(first) });
+    return iso(first);
+  }
+
+  /** From when a run's deadline counts: its start, less what the clock was set back during it. */
+  #countedFrom(run: RunRow): number {
+    return ms(run.startedAt) - (this.#own.get(run.id)?.setBackMs ?? 0);
+  }
+
   // --- runs -----------------------------------------------------------------------------------
 
   #startRun(
@@ -682,6 +740,7 @@ class SqliteScheduler implements Scheduler {
       coalescedSlots,
       controller: new AbortController(),
       partial: null,
+      setBackMs: 0,
       ended: false,
       outcome: promise,
       settle: resolve,
@@ -889,6 +948,7 @@ class SqliteScheduler implements Scheduler {
   ): string | null {
     const partial = partialOf(open.detail);
     const endedAt = iso(Math.max(nowMs, ms(open.startedAt)));
+    this.#ahead.delete(open.id);
     const error = status === 'timed_out' ? `deadline of ${row.deadlineMs} ms reached` : INTERRUPTED;
     endRun(this.#db, open.id, status, endedAt, endedDetail(error, partial));
     if (status !== 'failed') return row.retryAt;
@@ -905,7 +965,15 @@ class SqliteScheduler implements Scheduler {
 
   #staleForeign(open: RunRow, nowMs: number): boolean {
     if (open.detail?.instance === this.instanceId) return false;
-    return !(this.#leaseEnd(open) > nowMs);
+    const leaseEnd = this.#leaseEnd(open);
+    if (!(leaseEnd > nowMs)) return true;
+    const beat = leaseEnd - this.#leaseMs;
+    if (beat <= nowMs) return false;
+    // Stamped after now: the clock was set back since. Its owner is given a lease to stamp again.
+    const seen = this.#ahead.get(open.id);
+    if (seen?.beat === beat && seen.seenAt <= nowMs) return nowMs - seen.seenAt >= this.#leaseMs;
+    this.#ahead.set(open.id, { beat, seenAt: nowMs });
+    return false;
   }
 
   /** When another instance's run counts as abandoned; NaN (at once) without a heartbeat. */
