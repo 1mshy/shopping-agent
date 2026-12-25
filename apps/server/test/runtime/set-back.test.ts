@@ -7,7 +7,13 @@ import { UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRuntime } from '../../src/runtime.ts';
 import { createSecretBox } from '../../src/secrets/index.ts';
-import { advanceBy, FakeClock, FakeTimers, moveClock } from '../scheduler/harness.ts';
+import {
+  advanceBy,
+  FakeClock,
+  FakeTimers,
+  MOST_READS_AT_ONCE,
+  moveClock,
+} from '../scheduler/harness.ts';
 import { CA, TempDb } from '../sweep/harness.ts';
 
 const HOUR = 3_600_000;
@@ -104,7 +110,7 @@ it('another clock goes on by the source it names', async () => {
 });
 
 it('a job’s run has its deadline by the source the runtime is given (P2-S13b)', async () => {
-  const clock = new FakeClock('2026-11-17T09:30:00.000Z');
+  const clock = new FakeClock('2026-11-17T09:30:00.000Z', MOST_READS_AT_ONCE);
   const timers = new FakeTimers(clock);
   const MIN = 60_000;
   let ended: AbortSignal | undefined;
