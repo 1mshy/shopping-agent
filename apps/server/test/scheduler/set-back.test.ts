@@ -365,22 +365,26 @@ describe('L9: the clock is set back while the scheduler runs', () => {
       300,
     ],
     ['forward', [[20, 5 * MIN]], 300],
-  ])('the clock goes %s: a run has its whole deadline, and no more', async (_, moves, endsAt) => {
-    const held = heldHandler();
-    const s = make();
-    s.register(cronJob('sweep', '0 0 1 1 *', held.handler));
-    s.start();
-    const from = clock.monotonic();
-    const until = (sec: number) => advanceBy(clock, [timers], from + sec * SEC - clock.monotonic());
-    for (const [sec, by] of moves) {
-      await until(sec);
-      moveClock(clock, [timers], by);
-    }
-    await until(endsAt - 1);
-    expect(held.calls[0]?.signal.aborted).toBe(false);
-    await until(endsAt);
-    expect(held.calls[0]?.signal.aborted).toBe(true);
-  });
+  ])(
+    'the clock goes %s: a run ends when the longer of the time of day and the steady source reaches its deadline',
+    async (_, moves, endsAt) => {
+      const held = heldHandler();
+      const s = make();
+      s.register(cronJob('sweep', '0 0 1 1 *', held.handler));
+      s.start();
+      const from = clock.monotonic();
+      const until = (sec: number) =>
+        advanceBy(clock, [timers], from + sec * SEC - clock.monotonic());
+      for (const [sec, by] of moves) {
+        await until(sec);
+        moveClock(clock, [timers], by);
+      }
+      await until(endsAt - 1);
+      expect(held.calls[0]?.signal.aborted).toBe(false);
+      await until(endsAt);
+      expect(held.calls[0]?.signal.aborted).toBe(true);
+    },
+  );
 
   it('a set-back in the middle of a look is not counted twice: the run goes on', async () => {
     const held = heldHandler();
