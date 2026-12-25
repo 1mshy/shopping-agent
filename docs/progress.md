@@ -18,6 +18,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · Back to a conversation gives the keyboard its link again, and the kept place lets go (P2-8d-f12)
+
+- Five points from the browser review of PR 162, all in `apps/web/src/chat/place.ts`; each reproduced on main first, in Chrome at 1280 and 390 px. No word on the page changed.
+- **Tab after Back** went to the page's first button and the window from 2,000 px to 0. The focus now goes back to the link that was followed ("search #8"), as a browser does with a page it kept, and Tab goes to the next link with the window where it was. Only where nothing has the focus, which is this app's rule wherever it sends focus by itself. A link in a suggestion's card gets it once that card is read.
+- **A move by script** (as assistive technology or the browser's find may make) was undone when the page grew: 177 px became 2,284. Now any scroll that is not the app's own ends the holding, also in the very moment the page grows, and so does a click with no pointer or key behind it. It ends after five seconds in any case: three cards are read 2.1 s after the conversation on a network with 2 s to each answer, and five seconds is WCAG 2.2.2's limit for what moves by itself.
+- **Left again before the cards are read**, a place of 3,000 px came back as 4,378 (4,849 on the phone); now 3,000. Where the person had moved meanwhile, that place is kept.
+- **A jump over several entries to another visit of the same conversation**: a later Back came back to 800 and not 1,800; now 1,800, and each visit keeps its own place and link.
+- Tests for the two gaps the review found (the holding ends with the view; a visit from before a reload is another). 27 single breaks, each caught.
+- Left: the focus goes back to links only, not to the "New conversation" button in a message. Not checked: a real screen reader, and browsers other than Chrome.
+
 ### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
 
 - Reviewed independently on the head that merged: the signal asked is the adapter's own timer and nothing else can abort it, so the fix renames no other failure; the new test fails on the old adapter for the stated reason and puts the replaced timer function back on every path. The four checks exit 0 on the merged code (12,373 tests).
