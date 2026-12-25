@@ -1,5 +1,5 @@
 // Whose answer is this? (S§5.8 "Another product at the listing's address"; the orchestrator's rule
-// of 2026-12-24, open to the owner.) A shop's product endpoint, or the page its product address
+// of 2026-12-24; the owner's yes of 2026-12-25.) A shop's product endpoint, or the page its product address
 // leads to, can state another product than the listing's: the handle was given to another one, or the
 // address was redirected. Its price is not the listing's, and it does not bring a gone listing back.
 //

@@ -428,7 +428,7 @@ function judgedReaders(
         kind: 'no_read',
         method: reader.method,
         reason: 'no_price',
-        detail: `another product answers for the listing: the platform states product ${product.id} at ${product.url}, the listing is product ${listing.platformProductId}`,
+        detail: `another product answers for the listing: the platform states product ${product.id} at ${addressOf(product.url)}, the listing is product ${listing.platformProductId}`,
         candidates: [],
         fetch: null,
         product,
@@ -711,7 +711,7 @@ async function runCheck(
       result = {
         kind: 'failed',
         reason: 'no_price',
-        detail: `the page read is not the listing's: its request ended at ${endedAt}, ${strangers ? 'which the platform says is another product' : "which is no product's page"}`,
+        detail: `the page read is not the listing's: its request ended at ${addressOf(endedAt)}, ${strangers ? 'which the platform says is another product' : "which is no product's page"}`,
         fetch: null,
         methods: result.methods,
         candidates: result.candidates,

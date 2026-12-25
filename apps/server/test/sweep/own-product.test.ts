@@ -572,7 +572,7 @@ describe('the address leads to another product', () => {
     expect(outcome).toMatchObject({ kind: 'failed', gone: { kind: 'moved', to } });
     expect(prices(id)).toEqual([10_000]);
     expect(failure()).toMatchObject({
-      detail: `the page read is not the listing's: its request ended at ${to}?x=1, which the platform says is another product`,
+      detail: `the page read is not the listing's: its request ended at ${to}, which the platform says is another product`,
     });
   });
 
@@ -807,6 +807,16 @@ describe('the other platforms', () => {
       tmp.dispose();
       tmp = new TempDb();
     }
+  });
+
+  it("shows the listing's address in the log without its query, which can hold a session", async () => {
+    const id = listingAt(`${HOST}/product/tent/?token=SECRET`, 'woo');
+    await read(id, { js: woo(12, '10000') });
+    expect(await read(id, { js: woo(77, '1900') })).toMatchObject({ kind: 'failed' });
+    expect(failure()).toMatchObject({
+      detail: `platform_json: another product answers for the listing: the platform states product 77 at ${HOST}/product/tent/, the listing is product 12`,
+    });
+    expect(JSON.stringify(logs)).not.toContain('SECRET');
   });
 
   it('refuses a WooCommerce post and a Magento entity of another id at the same address', async () => {
