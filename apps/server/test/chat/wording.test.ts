@@ -1,9 +1,13 @@
 // P2-8d-f29: whose wording a search has, from what the person typed before it. A false "person" or
 // "assistant" is said to the person beside the words, so where the rule is not sure it says nothing.
 import { describe, expect, it } from 'vitest';
-import { wordingOf, wordsIn } from '../../src/chat/wording.ts';
+import { Typed } from '../../src/chat/wording.ts';
 
-const of = (query: string, ...messages: string[]) => wordingOf(query, messages.map(wordsIn));
+function of(query: string, ...messages: string[]) {
+  const typed = new Typed();
+  for (const message of messages) typed.add(message);
+  return typed.wordingOf(query);
+}
 
 describe('whose wording a search has', () => {
   it('is the person’s where the words stand together in one message', () => {
@@ -22,6 +26,13 @@ describe('whose wording a search has', () => {
       ['Galaxy S24 Plus', 'the Galaxy S24+'],
       ['Acme 7.5 inch', 'acme 7,5 inch'],
       ['012345678905', 'find 012345678905.'],
+      // In quotes, before a sentence's marks, and with the same signs as the query's.
+      ['Acme ZX100', 'the "Acme ZX100", please', 'or the ‘Acme ZX100’!'],
+      ['Acme ZX100', 'Acme ZX100🎧'],
+      ['C# book', 'a C# book'],
+      ['10² candles', 'the 10² candles'],
+      ['27" monitor', 'a 27" monitor'],
+      ['Black, Decker drill', 'a Black, Decker drill'],
     ] as const) {
       expect(of(query, ...messages), query).toBe('person');
     }
@@ -54,6 +65,30 @@ describe('whose wording a search has', () => {
       ['Acme ZX200', 'not the Acme ZX100, the ZX200'],
       ['Acme ZX100 kettle', 'the Acme ZX100', 'the kettle'],
       ['Acme ZX100', 'look at Acme', 'ZX100 please'],
+      // Something stands between the words that parts them.
+      ['Canon R5', 'Canon R, 5 lenses for it'],
+      ['Canon R5', 'a Canon R - 5 lenses'],
+      ['Galaxy S24', 'the Galaxy S\n24 cables'],
+      ['Canon R5', 'the "Canon R" 5 lenses'],
+      // A sign that says something is lost, between the words or against one end of them.
+      ['C book', 'a C# book'],
+      ['C# book', 'a C book'],
+      ['a book on C', 'a book on C#'],
+      ['102 candles', '10² candles'],
+      ['5 degrees sleeping bag', 'a -5 degrees sleeping bag'],
+      ['5 shoes', '4-5 shoes'],
+      ['size 4', 'size 4-5'],
+      ['size 4 5', 'size 4-5'],
+      ['Galaxy 5 7', 'a Galaxy 5\n7 cables'],
+      ['50 kettle', 'a $50 kettle'],
+      ['a 27', 'a 27" monitor'],
+      ['a 27', 'a 27” monitor'],
+      ['a 6', "a 6' ladder"],
+      ['510 mirror', "a 5'10 mirror"],
+      ["a 5'", "a 5'10 mirror"],
+      ['shop', 'shop.example'],
+      ['example', 'shop.example'],
+      ['5 inch pan', 'a .5 inch pan'],
       // Nearly typed: an ending, a letter wrong, one missing, one too many, two the wrong way round.
       ['Sony headphones', 'a Sony headphone'],
       ['Sony watch', 'Sony watches'],
@@ -62,6 +97,8 @@ describe('whose wording a search has', () => {
       ['Sony headphones', 'Sony hedphones'],
       ['Sony headphones', 'Sony heaadphones'],
       ['Logitech mouse', 'a Logitehc mouse'],
+      ['Logitech mouse', 'a Kogitech mouse'],
+      ['Acme mugs', 'Acme mgus'],
       // Inside another word or number, which is another thing.
       ['Pixel 8', 'the Pixel 80'],
       ['Acme 7', 'the Acme 7.5'],
@@ -79,5 +116,18 @@ describe('whose wording a search has', () => {
   it('has marks of other scripts for letters, which they are there', () => {
     expect(of('किताब', 'एक कुताब')).toBe('assistant');
     expect(of('किताब', 'एक किताब चाहिए')).toBe('person');
+  });
+
+  it('is asked anew as messages come, and changes nothing said before', () => {
+    const typed = new Typed();
+    typed.add('a gift for someone who loves coffee');
+    expect(typed.wordingOf('Hario dripper')).toBe('assistant');
+    typed.add('is a drippers-and-Harios shop near?');
+    expect(typed.wordingOf('Hario dripper')).toBeNull();
+    typed.add('the Hario dripper');
+    expect(typed.wordingOf('Hario dripper')).toBe('person');
+    expect(typed.wordingOf('索尼')).toBe('assistant');
+    typed.add('我想买索尼耳机');
+    expect(typed.wordingOf('索尼')).toBeNull();
   });
 });

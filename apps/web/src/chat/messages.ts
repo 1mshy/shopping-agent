@@ -26,6 +26,12 @@ export interface SearchView {
 /** Characters of a query that are shown; its search's own page has it whole. */
 export const QUERY_SHOWN = 80;
 
+const SINGLE_QUOTES = /[‘’‚‛‹›❛❜❟′‵´`ʹʻʼʽˈʾʿ՚׳ߴ＇]/gu;
+/** Every other kind of quotation mark, and the marks that are drawn like a double one. */
+const DOUBLE_QUOTES = /[\p{Pi}\p{Pf}„❝❞❠〝〞〟〃″‴‶‷⁗ʺˮ˝״ߵ＂🙶🙷🙸]/gu;
+/** White space, and the characters that are drawn as nothing but take the room of a letter. */
+const SPACES = /[\s\u115f\u1160\u2800\u3164\uffa0]+/gu;
+
 /** The words for a value the server sent; null for one that this page does not know. */
 const wordsFor = (words: Record<string, string>, value: string | null): string | null =>
   value !== null && Object.hasOwn(words, value) ? (words[value] ?? null) : null;
@@ -41,10 +47,13 @@ function searchView(id: number, search: ConversationSearch | undefined): SearchV
   if (search.query === null || !showsSomething(search.query)) {
     return { ...said, query: null, wording: null };
   }
-  // The quotes around it are the app's: with none of that kind inside, none can seem to close them.
+  // The quotes around it are the app's: with none that looks like them inside, none can seem to close
+  // them. Wide spaces, and what looks like one, would push the words after them to another line.
   const letters = [
     ...drawable(search.query)
-      .replace(/[“”„‟]/gu, '"')
+      .replace(SINGLE_QUOTES, "'")
+      .replace(DOUBLE_QUOTES, '"')
+      .replace(SPACES, ' ')
       .trim(),
   ];
   const cut = letters.length > QUERY_SHOWN;

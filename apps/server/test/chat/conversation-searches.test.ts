@@ -4,6 +4,7 @@ import { schema } from '@agentic-dasher/db';
 import type { ConversationResponse } from '@agentic-dasher/shared';
 import { desc, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { UNNAMED } from '../../src/chat/slots.ts';
 import { storedReads } from '../../src/chat/stored.ts';
 import { SEC } from '../search/harness.ts';
 import { A, B, urlOf } from './harness.ts';
@@ -161,4 +162,38 @@ it('take one look, however many there are, and read no result', async () => {
   for (const searchId of ids) answer('hi', [searchId], many);
   expect(await counted(many)).toBe(one);
   expect(reads).not.toHaveBeenCalled();
+});
+
+it('are where a reply points that could not name one, unless the page does not list it', async () => {
+  const [one, two] = [start('Acme ZX200'), start('Acme ZX300')];
+  const text = `I looked for ${UNNAMED}, and ${UNNAMED}.`;
+  const say = (searchRunIds: readonly number[], where: number) => {
+    t.store.appendUser(A, where, 'What was it?');
+    const refs = { searchRunIds, proposalIds: [] };
+    t.store.appendAssistant(A, where, { text, runId: null, refs, ending: null });
+  };
+  const said = async (where: number) =>
+    (await t.read(where)).messages.flatMap((m) =>
+      m.author === 'assistant' ? m.segments.map((s) => (s.kind === 'text' ? s.text : s.kind)) : [],
+    );
+  const as = (words: string) => `I looked for ${words}, and ${words}.`;
+  say([], id);
+  say([one], id);
+  say([], id);
+  say([two], id);
+  say([], id);
+  const several = as('something named among the searches listed on this page');
+  expect(await said(id)).toEqual([
+    text,
+    as(`something named at search #${one}, listed below`),
+    as(`something named at search #${one}, listed above`),
+    several,
+    several,
+  ]);
+  // What is stored, and so sent to the model, is as it was.
+  expect(t.texts(id)).toContain(text);
+  expect(JSON.stringify(t.texts(id))).not.toContain('something named');
+  // Its words are gone: it may be the one that was meant.
+  set(one, { input: null });
+  expect(await said(id)).toEqual([text, text, text, text, text]);
 });

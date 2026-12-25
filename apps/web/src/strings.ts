@@ -798,7 +798,7 @@ export const t = {
     /** Whose wording that is, where it is certain. Whose idea the product was is not known. */
     searchWording: {
       person: '(words you typed)',
-      assistant: '(worded by the assistant)',
+      assistant: '(the assistant’s wording, not exactly yours)',
     } as Record<string, string>,
     searchFoundNone: 'found no offer',
     // Sending and stopping

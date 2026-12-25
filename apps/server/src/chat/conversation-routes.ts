@@ -29,10 +29,11 @@ import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { openStream, type StreamLimits } from '../search/stream/stream.ts';
 import type { ChatRuns } from './run.ts';
 import { type SegmentReads, segmentsOf, shownProposal } from './segments.ts';
+import { pointed } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { showsNothing } from './visible.ts';
-import { wordingOf, wordsIn } from './wording.ts';
+import { Typed } from './wording.ts';
 
 /** Open streams per profile; one more is refused 429. */
 export const CHAT_STREAMS_PER_PROFILE = 16;
@@ -114,16 +115,16 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
     const started = new Map<number, readonly ConversationSearch[]>();
     if (searchIds.length === 0) return started;
     const rows = reads.stored.searches(profileId, searchIds);
-    const typed: (readonly string[])[] = [];
+    const typed = new Typed();
     for (const m of messages) {
       if (m.author === 'user') {
-        typed.push(wordsIn(m.text));
+        typed.add(m.text);
         continue;
       }
       const its = m.refs.searchRunIds.flatMap((searchId): ConversationSearch[] => {
         const row = rows.get(searchId);
         if (row === undefined) return [];
-        return [{ id: searchId, ...row, wording: wordingOf(row.query ?? '', typed) }];
+        return [{ id: searchId, ...row, wording: typed.wordingOf(row.query ?? '') }];
       });
       started.set(m.id, its);
     }
@@ -138,8 +139,18 @@ export function createConversationRoutes(deps: ConversationRoutesDeps) {
     const replies = messages.filter((m) => m.author === 'assistant');
     const searchIds = replies.flatMap((m) => m.refs.searchRunIds);
     const filled = segmentsOf(reads, profileId, proposals, replies, searchIds);
-    const segments = new Map(replies.map((m, i) => [m.id, filled[i] ?? []]));
     const started = searchesOf(profileId, messages, searchIds);
+    const segments = new Map(
+      replies.map((m, i) => {
+        const upTo = replies.slice(0, i + 1);
+        const ids = upTo.flatMap((r) => r.refs.searchRunIds);
+        const listed = upTo.flatMap((r) => started.get(r.id) ?? []);
+        const isListed =
+          ids.length > 0 && listed.filter((s) => s.query !== null).length === ids.length;
+        const isBelow = m.refs.searchRunIds.length > 0;
+        return [m.id, isListed ? pointed(filled[i] ?? [], ids, isBelow) : (filled[i] ?? [])];
+      }),
+    );
     const shown = (m: StoredMessage, i: number): ConversationMessage => {
       const { seq, createdAt } = m;
       const said = { id: m.id, seq, createdAt };

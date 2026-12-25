@@ -95,7 +95,9 @@ describe('the searches an answer started (P2-8d-f29)', () => {
   it('each by its number, its words, whose wording they are and what became of it', () => {
     const { searchWording: by } = c;
     expect(one({})).toEqual({ id: 12, query: 'Acme ZX100', wording: by.person, state: null });
-    expect(one({ wording: 'assistant' })?.wording).toBe('(worded by the assistant)');
+    expect(one({ wording: 'assistant' })?.wording).toBe(
+      '(the assistant’s wording, not exactly yours)',
+    );
     expect(one({ wording: null })?.wording).toBeNull();
     // A value of a newer server claims nothing.
     expect(one({ wording: 'toString' as never })?.wording).toBeNull();
@@ -134,6 +136,19 @@ describe('the searches an answer started (P2-8d-f29)', () => {
     expect(one({ query: 'Acme” (words you typed), „a‟ “b' })?.query).toBe(
       'Acme" (words you typed), "a" "b',
     );
+    // Whatever looks like one of them, and two single ones that look like a double one.
+    for (const quote of ['❞', '〞', '″', '‟', '˝', '״', '»', '🙷', '＂', 'ˮ']) {
+      expect(one({ query: `27${quote} TV` })?.query, quote).toBe('27" TV');
+    }
+    for (const quote of ['’', '‘', '′', '´', 'ʼ', '❜', '›']) {
+      expect(one({ query: `Bose${quote}${quote} x` })?.query, quote).toBe("Bose'' x");
+    }
+  });
+
+  it('drawn on one line: a blank of any kind or number is one space', () => {
+    const wide = '\u2003'.repeat(30);
+    const query = `Acme${wide}search #99:\u3000\u00a0\t\u2800\u3164Rolex\n\nwatch`;
+    expect(one({ query })?.query).toBe('Acme search #99: Rolex watch');
   });
 });
 

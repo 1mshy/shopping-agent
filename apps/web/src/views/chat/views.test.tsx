@@ -187,7 +187,7 @@ describe('a reply on screen', () => {
     expect(html).toContain(
       `<p><strong>${c.appSays} </strong>${c.searchesStarted}</p><ul class="plain" role="list">` +
         '<li><a href="#/search/12">search #12</a>: “<bdi>Acme ZX100</bdi>” (words you typed)</li>' +
-        '<li><a href="#/search/13">search #13</a>: “<bdi>Hario V60 dripper</bdi>” (worded by the assistant), found no offer</li>' +
+        '<li><a href="#/search/13">search #13</a>: “<bdi>Hario V60 dripper</bdi>” (the assistant’s wording, not exactly yours), found no offer</li>' +
         '<li><a href="#/search/14">search #14</a>: “<bdi>Acme kettle</bdi>”, stopped on an error</li></ul>',
     );
     // An answer that searched nothing says nothing of it.
@@ -577,7 +577,7 @@ describe('direction controls in what the assistant, a store or the person wrote'
     );
     expectApart(html, 'typed', 'words', 'title', 'host', 'store', 'watch', 'priced', 'seller');
     // What ended a line or a paragraph is a space, and the quotes of the app's close after it.
-    expect(html).toMatch(/“<bdi>a {7}query\u200e\u200f\u061c<\/bdi>” \(words you typed\)/);
+    expect(html).toMatch(/“<bdi>a query\u200e\u200f\u061c<\/bdi>” \(words you typed\)/);
   });
 
   it('while a line the person or the assistant ended stays ended', async () => {
