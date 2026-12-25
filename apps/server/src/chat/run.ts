@@ -67,8 +67,9 @@ export const MAX_TOOL_CALLS = 16;
  */
 export const CHAT_CALL = { effort: 'low', maxOutputTokens: 4_096 } as const;
 /**
- * The limit of a run whose first call the money does not cover at that one (`outputLimit`): two calls'
- * output is held at once, at USD 5 a million tokens four fifths of the 0.05.
+ * The limit of a run whose first call half of the money does not cover at that one, or whose endpoint is
+ * known to write less (`outputLimit`): two calls' output is held at once, at USD 5 a million tokens four
+ * fifths of the 0.05.
  */
 export const CHAT_LEAST_OUTPUT_TOKENS = 2_048;
 /** While the database is locked, storing the reply is tried again this often... */

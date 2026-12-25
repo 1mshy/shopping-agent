@@ -280,7 +280,7 @@ describe('a run always ends in a stored message (G3)', () => {
       expect(t.requests[0]?.tools).toHaveLength(7);
     });
 
-    it('the higher output limit where the money covers it, else the lower one, all run long', async () => {
+    it('the higher output limit where half the money covers it, else the lower one, all run long', async () => {
       const limits = async (usd: number) => {
         priced(usd);
         const from = t.requests.length;
@@ -290,10 +290,46 @@ describe('a run always ends in a stored message (G3)', () => {
       };
       expect(await limits(0.1)).toEqual([4_096, 4_096]);
       expect(await limits(1)).toEqual([CHAT_LEAST_OUTPUT_TOKENS, CHAT_LEAST_OUTPUT_TOKENS]);
+      // All of the money covers the first call at the higher one here, and half of it does not.
+      expect(await limits(0.5)).toEqual([CHAT_LEAST_OUTPUT_TOKENS, CHAT_LEAST_OUTPUT_TOKENS]);
       // Where the endpoint has no price there is nothing to cover.
       t.prices = null;
       await t.ask(id, 'hi', says('Hi.'));
       expect(t.requests.at(-1)?.maxOutputTokens).toBe(4_096);
+    });
+
+    it('the lower limit where the endpoint is known to write no more than that, or less than the higher', async () => {
+      const limitAt = async (maxOutputTokens: number | null) => {
+        t.capabilities = { maxOutputTokens };
+        await t.ask(id, 'hi', says('Hi.'));
+        return t.requests.at(-1)?.maxOutputTokens;
+      };
+      expect(await limitAt(2_048)).toBe(CHAT_LEAST_OUTPUT_TOKENS);
+      expect(await limitAt(4_095)).toBe(CHAT_LEAST_OUTPUT_TOKENS);
+      expect(await limitAt(4_096)).toBe(4_096);
+      expect(await limitAt(null)).toBe(4_096);
+    });
+
+    it('USD 0.70 and 3.50: the higher limit does not take the money of a repair', async () => {
+      const nanos = 700_000_000;
+      t.prices = {
+        ...PRICES,
+        standard: {
+          inputNanosPerMTok: nanos,
+          outputNanosPerMTok: 5 * nanos,
+          cacheReadNanosPerMTok: nanos / 10,
+          cacheWriteNanosPerMTok: 1.25 * nanos,
+        },
+      };
+      await t.found({ sticker: 9_500 });
+      t.world.reads.set(urlOf('shop'), [{ read: { title: 'Widget Pro', sticker: 9_000 } }]);
+      for (let i = 0; i < 4; i++) {
+        t.store.appendUser(A, id, 'q'.repeat(200));
+        t.store.appendAssistant(A, id, { text: 'a'.repeat(700), runId: null, refs: NO_REFS });
+      }
+      const look = asks([search('Widget Pro')]);
+      const view = await t.ask(id, 'widget pro?', look, says('It costs 90 dollars.'), says('Yes.'));
+      expect(wordsOf(view)).toBe('Yes.');
     });
 
     it('the higher limit takes no word out of a conversation: the lower one comes first', async () => {
@@ -307,8 +343,8 @@ describe('a run always ends in a stored message (G3)', () => {
         const last = t.requests.at(-1);
         return [last?.maxOutputTokens, last?.messages.length];
       };
-      // The price at which the higher limit no longer fits with all of it, and all of it is still sent.
-      expect(await sentAt(0.5)).toEqual([4_096, 9]);
+      // The price at which half the money no longer covers the higher one, and all of it is still sent.
+      expect(await sentAt(0.25)).toEqual([4_096, 9]);
       expect(await sentAt(0.75)).toEqual([CHAT_LEAST_OUTPUT_TOKENS, 11]);
     });
 
@@ -556,6 +592,17 @@ describe('cancelling (3e), deleting and stopping', () => {
     expect(t.requests[0]?.signal.aborted).toBe(false);
     await t.request('POST', `/${theirs}/cancel`, { answers: run.answers }, B);
     await t.settle(B);
+  });
+
+  it('a delete before the model is asked: nothing is asked, no row is left, the run is cancelled', async () => {
+    t.steps.push(says('Hi.'));
+    await t.post(id, 'hi');
+    expect(t.requests).toEqual([]);
+    expect((await t.request('DELETE', `/${id}`)).status).toBe(204);
+    await t.settle();
+    expect(t.requests).toEqual([]);
+    expect(t.db.orm.select().from(schema.chatMessage).all()).toEqual([]);
+    expect(t.runRows()).toMatchObject([{ status: 'cancelled' }]);
   });
 
   it('a delete during a model call ends the run quietly, with no row left', async () => {
