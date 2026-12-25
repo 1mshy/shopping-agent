@@ -14,6 +14,7 @@ import {
 } from '@agentic-dasher/shared';
 import { and, asc, type Column, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { StoredResult } from '../search/types.ts';
+import { itsOwn } from '../sweep/rows.ts';
 import { type Searched, searchedBy } from './searched.ts';
 import type { Starter } from './starters.ts';
 import type { Made, Verdict } from './verdicts.ts';
@@ -225,10 +226,15 @@ export interface StatedCondition {
 function lastStated(db: Database, ids: readonly number[]): ReadonlyMap<number, StatedCondition> {
   if (ids.length === 0) return new Map();
   const { listing, priceObservation: o } = schema;
+  const own = ids.flatMap((id) => {
+    const its = itsOwn(db, id);
+    return its ? [sql` and (${listing.id} <> ${id} or ${its})`] : [];
+  });
+  // Inside the brackets `price_observation` is the inner one, which `itsOwn` then speaks of.
   const newest = sql`${o.id} = (
-    select p.id from price_observation p
-    where p.listing_id = ${listing.id} and p.stated_condition <> 'unknown'
-    order by p.observed_at desc, p.id desc limit 1
+    select ${o.id} from ${o}
+    where ${o.listingId} = ${listing.id} and ${o.statedCondition} <> 'unknown'${sql.join(own)}
+    order by ${o.observedAt} desc, ${o.id} desc limit 1
   )`;
   const rows = db.orm
     .select({

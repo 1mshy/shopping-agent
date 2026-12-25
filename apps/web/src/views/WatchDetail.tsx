@@ -1,5 +1,6 @@
 // One watch with its listings (GET /api/watches/:id): controls, rules, per-listing actions, history.
 import type {
+  ProductNumberResponse,
   SettingsResponse,
   WatchDetail,
   WatchListingView,
@@ -17,9 +18,11 @@ import {
   listingHeading,
   otherCurrencyText,
   priceShown,
+  productOffer,
   refusedText,
   showsCondition,
   sortListings,
+  takenText,
   trustPoints,
 } from '../listing-view.ts';
 import {
@@ -422,6 +425,83 @@ function VariantLine({
   );
 }
 
+/**
+ * "This is still my product", and the same taken back (S§5.8): each button beside what it does, and
+ * the answer beside them. The press sends the two numbers this page shows, so one that is old changes
+ * nothing. Mounted also with nothing to offer, so that the answer is announced.
+ */
+function ProductNumber({
+  watch,
+  listing,
+  onDone,
+}: {
+  watch: WatchView;
+  listing: WatchListingView;
+  /** The answer is here: the button pressed goes away with it. */
+  onDone: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const offer = productOffer(listing, watch);
+  const taken = takenText(listing, watch, formatTime);
+  const id = `product-${listing.listingId}`;
+
+  async function give(to: string, done: string) {
+    // Not `disabled` meanwhile: that would take the focus off the button.
+    if (busy) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const answer = await request<ProductNumberResponse>(
+        'POST',
+        `/watches/${watch.id}/listings/${listing.listingId}/product`,
+        { from: listing.product?.now, to },
+      );
+      setNotice(answer.changed ? done : t.product.unchanged);
+      onDone();
+    } catch (err) {
+      setError(describeFailure(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const button = (hint: string, to: string, name: string, done: string) => (
+    <div className="actions">
+      <button
+        type="button"
+        aria-disabled={busy}
+        aria-describedby={hint}
+        onClick={() => give(to, done)}
+      >
+        {name}
+      </button>
+    </div>
+  );
+  return (
+    <div>
+      {offer !== null && (
+        <>
+          <p id={`${id}-offer`}>{offer.hint}</p>
+          {button(`${id}-offer`, offer.to, t.product.take, t.product.took)}
+        </>
+      )}
+      {taken !== null && (
+        <>
+          <p id={`${id}-taken`} className="muted">
+            {taken.text}
+          </p>
+          {taken.back !== null &&
+            button(`${id}-taken`, taken.back, t.product.takeBack, t.product.tookBack)}
+        </>
+      )}
+      <Message kind="error" text={error} />
+      <Message kind="ok" text={notice} />
+    </div>
+  );
+}
+
 export function ListingCard({
   watch,
   listing,
@@ -501,6 +581,14 @@ export function ListingCard({
       {goneRun !== null && <p className="msg warn">{goneRun}</p>}
       {listing.blocked && <p className="muted">{t.blockedLine}</p>}
       {refused !== null && <p className="msg warn">{refused}</p>}
+      <ProductNumber
+        watch={watch}
+        listing={listing}
+        onDone={() => {
+          headingRef.current?.focus();
+          onChanged();
+        }}
+      />
       {held !== null && <p className="msg warn">{held}</p>}
       {noAlert !== null && <p className="msg warn">{noAlert}</p>}
       <TrustPointsList reasons={listing.trustReasons ?? []} />
