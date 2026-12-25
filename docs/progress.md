@@ -104,6 +104,33 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Looked at in a browser on a seeded database, at 1280 px and 390 px, in both themes: the links are underlined, reached by Tab with a visible ring and opened by Enter, no line wraps otherwise than without them, and the number of a search that is not there or is another profile's opens "No such search." Ten single breaks, each caught by a test.
 - Not changed: the number in "The offer that search #2 put first" and in the sentences that a search has no offer to show is still plain text; the search's page does not say when it was made.
 
+### 2026-12-25 · A watch's lookup goes on to shops it has never asked (P2-F3)
+
+- **The fault.** A lookup took the same 15 rows of the directory every time. With an imported country pack those are the first 15 of the alphabet: of the Canadian pack's 22,028 hosts no other was ever asked, shop or not.
+- **Now** known shops with a search route keep their places, hosts never asked get what is left, each once in 30 days, and known shops without a route come last (`apps/server/src/directory/choose.ts`, S§5.2 "Which shops a lookup asks"). Only the watch's lookup changed. The fast search has its old list, row for row.
+- **Once 15 shops with a route are known, no new shop is looked for.** They are the first ones of the alphabet unless a read confirmed them, whatever the watch is for.
+- The lines fixed before the build, on the product's own code. The hosts are made up, the pack's names are real, no request left the machine, and **the shares of shops are assumed**:
+
+| Line | Result |
+|---|---|
+| a. 1,500 random directories: known shops with a route, or never looked at, that the old list held and the new one leaves out | 0 of 9,333 |
+| b. Pack only, 1 host in 3 a shop, ten lookups: at least 45 hosts asked | **MISSED: 36** (15 before) |
+| b. No lookup searches fewer stores than the old one | met |
+| c. 20 known shops, 12 with a route: all 12 searched from the second lookup on | met, with a country stored and without |
+| d. Most requests in one lookup: 69 pack only, 76 with 20 known | 69 and 76 |
+| e. Only shops with a route or never looked at: the old list, row for row | 300 of 300 |
+| f. Lists over 15; repeated, named or blocked rows | 0 and 0 |
+| g. Fewer than 15 shops with a route known and hosts never asked left: every lookup asks a new one | 0 missed of 140 lookups, and 0 of 1,017 random directories |
+| h. Hosts without a route asked again within 30 days | 0, in five runs of 35 daily lookups |
+| i. 12 shops with a route, one more without a country, 3 rows never asked | all 13 shops kept |
+
+- **Line b is missed because it contradicts line a**: a shop the rotation finds is a known shop and keeps its place, so the search for new ones ends after 36 hosts there. Where 1 host in 10 is a shop, 89 are asked.
+- **Line a, counted as the measurement before the build counted it, is 1,129 left out.** That script also counts a known shop whose last look found no route, once its record has run out (24 hours or 15 minutes). The ruling puts shops without a route last, and keeping these breaks g: with them the rule as first measured asked no new host in 4 of 35 lookups, twice, and asked one host again after a day. 829 of the 1,129 have no route in their last look; the other 300 have one in a record that did not class them as shops.
+- **One addition to the ruling:** a shop confirmed by a read whose look was cut (a wall, an outage, the lookup's 60 s) is looked at again at every lookup, as before, but all such shops together leave one place to a host never asked. Without the second look line c fails, without the place line g does.
+- **What it costs.** While hosts never asked remain and places are free, 15 to 25 more requests a lookup than before where 1 host in 3 is a shop, 34 to 55 where it is 1 in 10 (third lookup on). A lookup in which nothing answered and something failed is tried again, up to six times in all, and each try now goes on to further hosts. Choosing the rows takes 5 ms over the pack.
+- A host that was down or walled when first asked is not asked again within 30 days, and after that only once no host never asked is left. Before, one of the first 15 was asked at every lookup.
+- 21 tests; 25 single breaks, each caught. **Not shown by anything stored: what a person gains.** No real shop was asked.
+
 ### 2026-12-24 · The chat's list beside a message says what every search made of a named listing (P2-8d-f5 part three, PR 154, `30086be`)
 
 - Beside the person's message code sends the chat's model a list of ids. For a listing that a reply named it now gives what every search made of it, each with what that search looked for, where some search made something out of the ordinary of it and the records sent do not already say all of it (`apps/server/src/chat/untold.ts`, `stored.ts`). In the last live run the model had read one search's verdict there as a verdict on its own answer and taken true answers back.
