@@ -1,6 +1,11 @@
 // The listing card's view model (S§5.12 Watches), on the states the UI check of 2026-12-01 rendered
 // (lab/out/ui-check-20261201/notes.md).
-import type { HistoryPoint, WatchListingView } from '@agentic-dasher/shared';
+import {
+  type HistoryPoint,
+  READ_FAILURE_CAUSES,
+  type ReadFailureCause,
+  type WatchListingView,
+} from '@agentic-dasher/shared';
 import { describe, expect, it } from 'vitest';
 import {
   ageText,
@@ -16,6 +21,7 @@ import {
   lowestShown,
   otherCurrencyText,
   priceShown,
+  refusedText,
   showsCondition,
   sortListings,
   trustPoints,
@@ -97,6 +103,61 @@ describe('a CAD listing whose newest read was in USD (H1)', () => {
       kind: 'current',
       note: 'current, read [2026-11-30]',
     });
+  });
+});
+
+describe('a read that something else than the product answered (P2-S14)', () => {
+  const NEW = ['other_id_here', 'other_id_elsewhere', 'not_a_product_page'] as const;
+  const said = (lastError: string | null, over: Partial<WatchListingView> = {}) =>
+    refusedText(
+      { ...base, ...over, lastError: lastError as ReadFailureCause | null },
+      { status: 'active' },
+    );
+
+  it('says what was found, that no alert comes of it, and where the person can look', () => {
+    for (const cause of NEW) {
+      expect(said(cause), cause).toContain(
+        'No alert comes from this listing while this lasts. Open the link',
+      );
+    }
+    // The app cannot tell another product from the person's own made again, and says so.
+    for (const cause of ['other_id_here', 'other_id_elsewhere'] as const) {
+      expect(said(cause), cause).toMatch(
+        /Either .+ or .+ made this one again.*: this app cannot tell which\./,
+      );
+    }
+    expect(said('other_id_here')).toContain('or it answers with another version of it');
+    expect(said('not_a_product_page')).toContain('looks like the store’s home page or a list');
+  });
+
+  it('advises only what was tried and helps: the address of the page that opens, where there is one', () => {
+    expect(said('other_id_elsewhere')).toContain(
+      'press “Follow” on that address if it is suggested on this page, or paste it on the Watches page',
+    );
+    expect(said('not_a_product_page')).toContain(
+      'paste the address of that page on the Watches page',
+    );
+    expect(said('other_id_here')).not.toMatch(/paste/i);
+    expect(said('other_id_here')).toContain('There is no button here');
+    for (const cause of NEW)
+      expect(said(cause), cause).not.toMatch(/archive|same link|stop following|_pos/i);
+  });
+
+  it('says nothing for any other failure, a good read, or a code it does not know', () => {
+    const others = READ_FAILURE_CAUSES.filter((c) => !(NEW as readonly string[]).includes(c));
+    expect(others).toHaveLength(11);
+    for (const cause of [...others, null, 'brand_new_code', 'toString']) {
+      expect(said(cause), String(cause)).toBeNull();
+    }
+  });
+
+  it('says nothing of a listing not followed, or on a watch that is paused or archived', () => {
+    for (const role of ['candidate', 'excluded'] as const) {
+      expect(said('other_id_here', { role })).toBeNull();
+    }
+    for (const status of ['paused', 'archived'] as const) {
+      expect(refusedText({ ...base, lastError: 'other_id_here' }, { status })).toBeNull();
+    }
   });
 });
 

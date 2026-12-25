@@ -16,7 +16,8 @@
 //    read, and its variant is pinned in transaction A; on a listing with prices it is a failed read.
 //    An answer of the platform's own endpoint that states another product by the platform's ids, and
 //    a page read whose request ended at no product's page or at that other product's, is no read of
-//    this listing (own.ts, S§5.8 "Another product at the listing's address"): a failed read.
+//    this listing (own.ts, S§5.8 "Another product at the listing's address"): a failed read, whose
+//    cause says which of the two it was (`refusalCause`).
 // 4a. A read: transaction A writes the observation (append-only, one row per read, with the
 //    condition and title this read stated: rows.ts `statedBy`), the listing
 //    (last_seen_at, errors reset, fields adopted only while unknown, the default variant's pin
@@ -438,6 +439,28 @@ function judgedReaders(
   }));
 }
 
+/**
+ * The cause of a failed read whose request was answered by something else than the listing's own
+ * product (S§5.8 "Another product at the listing's address"), so that the watch page can say so; null
+ * for any other failure, a fetch that failed, and the listing's own page answering without a usable
+ * price, which keep their own (policy.ts `failureCause`). It only names the failure: nothing else is
+ * decided by it.
+ */
+function refusalCause(
+  result: ListingReadResult | { readonly kind: 'error' },
+  listing: ListingRow,
+  other: StatedProduct | null,
+  atListingPage: boolean,
+  endedAt: string | null,
+): ReadFailureCause | null {
+  if (result.kind !== 'failed' || result.reason === 'fetch_failed') return null;
+  if (atListingPage) return 'not_a_product_page';
+  if (other === null) return null;
+  // The listing's own page answered: what that page lacked is what failed the read.
+  if (endedAt !== null && sameProductPage(listing.urlCanonical, endedAt)) return null;
+  return sameProductPage(listing.urlCanonical, other.url) ? 'other_id_here' : 'other_id_elsewhere';
+}
+
 /** Checks one listing (see the header). Never throws for a store's failure; a database error throws. */
 export async function checkListing(
   deps: SweepDeps,
@@ -702,11 +725,13 @@ async function runCheck(
   // A page read is refused where its request ended at a page that is no product's, or at the address
   // the endpoint has just called another product's (own.ts).
   const endedAt = (page as PageFetchSeen | null)?.finalUrl ?? null;
+  const { other } = endpointProduct;
+  const strangers = other !== null && endedAt !== null && sameProductPage(other.url, endedAt);
+  const atListingPage =
+    endedAt !== null && endedAtListingPage(listing.urlCanonical, store.marketPrefix, endedAt);
   let pageRefused = false;
   if (result.kind === 'read' && result.read.rung === 'http' && endedAt !== null) {
-    const { other } = endpointProduct;
-    const strangers = other !== null && sameProductPage(other.url, endedAt);
-    if (strangers || endedAtListingPage(listing.urlCanonical, store.marketPrefix, endedAt)) {
+    if (strangers || atListingPage) {
       pageRefused = true;
       result = {
         kind: 'failed',
@@ -718,6 +743,10 @@ async function runCheck(
       };
     }
   }
+
+  // Asked here, before a read taken by default is refused below: that page was read, and not refused
+  // as another product's.
+  const refusedAs = refusalCause(result, listing, other, atListingPage, endedAt);
 
   const aborted =
     signal.aborted ||
@@ -1146,6 +1175,7 @@ async function runCheck(
     refusedSeen,
     gone,
     answers,
+    refusedAs,
   );
 }
 
@@ -1168,11 +1198,13 @@ function failed(
   signal: GoneSignal = NO_GONE_SIGNAL,
   /** What the read's own requests were answered (policy.ts `failureCause`). */
   answers: readonly FetchOutcome[] = [],
+  /** The cause where something else than the listing's product answered (`refusalCause`). */
+  refusedAs: ReadFailureCause | null = null,
 ): CheckResult {
   const { db } = deps;
   const log = deps.logger ?? stderrLogger;
   const listingId = claim.listing.id;
-  const cause = failureCause(result, answers);
+  const cause = refusedAs ?? failureCause(result, answers);
   const outcome = immediate(db, () => {
     const fresh = listingById(db, listingId) as ListingRow;
     const current = checkOf(db, listingId);

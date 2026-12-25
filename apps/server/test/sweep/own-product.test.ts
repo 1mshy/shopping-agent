@@ -31,6 +31,7 @@ import {
   MIN,
   observationsOf,
   Script,
+  storeRow,
   TempDb,
 } from './harness.ts';
 
@@ -587,6 +588,122 @@ describe('the address leads to another product', () => {
       gone: { kind: 'gone', reason: 'redirected_home', reads: 3, confirmed: true },
     });
     expect(prices(id)).toEqual([10_000]);
+  });
+});
+
+describe('the reason a refused read is stored with (P2-S14)', () => {
+  const GADGET_AT = `${HOST}/products/gadget`;
+  const stranger = js({ ...GADGET, handle: 'gadget' }, `${GADGET_AT}.js`);
+  const ld = (value: object): Answer => ({
+    body: `<!doctype html><html><head><script type="application/ld+json">${JSON.stringify({
+      '@context': 'https://schema.org',
+      ...value,
+    })}</script></head><body></body></html>`,
+  });
+  const offer = (price: string, over: object = {}) => ({
+    '@type': 'Offer',
+    price,
+    priceCurrency: 'CAD',
+    availability: 'https://schema.org/InStock',
+    ...over,
+  });
+  const SEVERAL = ld({
+    '@graph': ['95.00', '80.00'].map((price) => ({
+      '@type': 'Product',
+      name: 'Widget',
+      offers: offer(price),
+    })),
+  });
+  /** Two variants and nothing that says which: the reader takes one by default. */
+  const TWO = ld({
+    '@type': 'ProductGroup',
+    name: 'Widget',
+    hasVariant: ['Red', 'Blue'].map((color, i) => ({
+      '@type': 'Product',
+      name: `Widget ${color}`,
+      sku: `W-${color}`,
+      color,
+      offers: offer(`${90 + i}.00`),
+    })),
+  });
+
+  /** What each read of a followed listing is stored with, on the listing and on its store. */
+  const causeOf = async (next: Partial<typeof answers>, url = URL_OWN) => {
+    const id = listingAt(url);
+    await read(id);
+    const outcome = await read(id, next);
+    const stored = checkRow(tmp.db, id)?.lastError;
+    expect(outcome).toMatchObject({ kind: 'failed', cause: stored });
+    expect(storeRow(tmp.db, listingRow(tmp.db, id)?.storeId as number)?.lastError).toBe(stored);
+    expect(prices(id)).toEqual([10_000]);
+    // Once its own product answers, the reason is gone.
+    expect((await read(id, { js: OWN }, DAY)).kind).toBe('read');
+    expect(checkRow(tmp.db, id)?.lastError).toBeNull();
+    tmp.dispose();
+    tmp = new TempDb();
+    return stored;
+  };
+  const eachIs = async (cause: string, cases: Record<string, Partial<typeof answers>>) => {
+    for (const [what, next] of Object.entries(cases)) expect(await causeOf(next), what).toBe(cause);
+  };
+
+  it("is another product id at the listing's own address", async () => {
+    await eachIs('other_id_here', {
+      'the endpoint': { js: js(GADGET), page: page('Gadget', '19.00') },
+    });
+    // The address is the page's, not the link's text: one that names a variant is the same page.
+    expect(await causeOf({ js: js(GADGET) }, `${URL_OWN}?variant=901`)).toBe('other_id_here');
+  });
+
+  it('is another product id at another address, where the page did not answer at its own', async () => {
+    await eachIs('other_id_elsewhere', {
+      'a page that ended there': { js: stranger, page: page('Gadget', '19.00', GADGET_AT) },
+      'one that ended there without a price': { js: stranger, page: { ...HTML, at: GADGET_AT } },
+    });
+  });
+
+  it('is a page of no product, whatever it showed and whatever the endpoint said', async () => {
+    await eachIs('not_a_product_page', {
+      'the home page': { js: NOT_FOUND, page: page('Deal', '5.00', `${HOST}/`) },
+      'a collection': { js: NOT_FOUND, page: page('Deal', '5.00', `${HOST}/collections/all`) },
+      'one without a price': { js: NOT_FOUND, page: { ...HTML, at: `${HOST}/collections/all` } },
+      'one with several': { js: NOT_FOUND, page: { ...SEVERAL, at: `${HOST}/search?q=widget` } },
+      'after another product': { js: stranger, page: page('Deal', '5.00', `${HOST}/`) },
+    });
+  });
+
+  it('is as it was for every other failure', async () => {
+    await eachIs('no_price', {
+      'a page without a price': { js: NOT_FOUND, page: HTML },
+      // The page was read, at the listing's own address, and showed none: the endpoint led elsewhere.
+      'its own page, the endpoint led elsewhere': { js: stranger, page: HTML },
+      'the same with a tracking parameter': {
+        js: stranger,
+        page: { ...HTML, at: `${URL_OWN}?utm_source=x` },
+      },
+      'one below a collection': { js: NOT_FOUND, page: { ...HTML, at: `${HOST}/collections/a/b` } },
+      'a variant taken by default': { js: NOT_FOUND, page: TWO },
+      'one on its own page, the endpoint led elsewhere': { js: stranger, page: TWO },
+      'one at a third address': { js: stranger, page: { ...TWO, at: `${HOST}/products/third` } },
+      'an endpoint that states its own product without one': {
+        js: js({ variants: [{ id: 901, price: 0, sku: 'W-1' }] }),
+        page: HTML,
+      },
+    });
+    await eachIs('multiple_prices', {
+      'several prices': { js: NOT_FOUND, page: SEVERAL },
+      'several on its own page, the endpoint led elsewhere': { js: stranger, page: SEVERAL },
+    });
+    // The page itself could not be had: that is why, also where the endpoint led elsewhere or the
+    // request ended at a list.
+    await eachIs('not_found', {
+      'a 404': { js: NOT_FOUND, page: NOT_FOUND },
+      'a 404 after another product': { js: stranger, page: NOT_FOUND },
+      'a 404 at a collection': {
+        js: NOT_FOUND,
+        page: { ...NOT_FOUND, at: `${HOST}/collections/all` },
+      },
+    });
   });
 });
 

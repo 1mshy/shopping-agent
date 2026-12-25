@@ -17,6 +17,7 @@ import {
   listingHeading,
   otherCurrencyText,
   priceShown,
+  refusedText,
   showsCondition,
   sortListings,
   trustPoints,
@@ -421,7 +422,7 @@ function VariantLine({
   );
 }
 
-function ListingCard({
+export function ListingCard({
   watch,
   listing,
   onChanged,
@@ -468,6 +469,7 @@ function ListingCard({
   const otherCurrency = otherCurrencyText(listing, formatTime);
   const goneRun = goneRunText(listing, formatTime);
   const noAlert = noAlertHere(listing, watch);
+  const refused = refusedText(listing, watch);
   return (
     <article className={listing.role === 'excluded' ? 'card past' : 'card'}>
       <h3 ref={headingRef} tabIndex={-1}>
@@ -498,6 +500,7 @@ function ListingCard({
       )}
       {goneRun !== null && <p className="msg warn">{goneRun}</p>}
       {listing.blocked && <p className="muted">{t.blockedLine}</p>}
+      {refused !== null && <p className="msg warn">{refused}</p>}
       {held !== null && <p className="msg warn">{held}</p>}
       {noAlert !== null && <p className="msg warn">{noAlert}</p>}
       <TrustPointsList reasons={listing.trustReasons ?? []} />

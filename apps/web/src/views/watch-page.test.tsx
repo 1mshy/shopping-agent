@@ -4,7 +4,7 @@ import type { NotificationItem, WatchListingView, WatchView } from '@agentic-das
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { AlertCard } from './Alerts.tsx';
-import { ReferenceLine, Rules } from './WatchDetail.tsx';
+import { ListingCard, ReferenceLine, Rules } from './WatchDetail.tsx';
 import { WatchCard } from './Watches.tsx';
 
 const cad = (amountMinor: number) => ({ amountMinor, currency: 'CAD' as const });
@@ -78,6 +78,78 @@ describe('the rules of a watch', () => {
     // A target of zero is none.
     const zero = { targetPrice: cad(0), dropBasisPoints: null, restock: false };
     expect(drawn({ rules: zero })).not.toContain('already at or under');
+  });
+});
+
+describe('why the last read of a listing failed', () => {
+  const card = (lastError: string | null, over: Partial<WatchListingView> = {}) =>
+    renderToStaticMarkup(
+      <ListingCard
+        watch={watch}
+        listing={{
+          ...listing,
+          listingId: 5,
+          addedBy: 'user',
+          url: 'https://lights.example.ca/products/widget',
+          title: 'Widget',
+          trustReasons: [],
+          condition: 'new',
+          conditionUnknown: false,
+          alerts: { can: true },
+          currency: 'CAD',
+          freshness: 'stale',
+          availabilityAt: null,
+          lastObservedAt: '2026-11-20T09:01:00.000Z',
+          lastReadAt: '2026-11-21T09:01:00.000Z',
+          consecutiveErrors: lastError === null ? 0 : 2,
+          lastError: lastError as WatchListingView['lastError'],
+          nextCheckAt: null,
+          variant: null,
+          goneRun: null,
+          blocked: false,
+          ...over,
+        }}
+        onChanged={() => {}}
+        archived={false}
+      />,
+    );
+  const OLD = 'the page was read but showed no price for this product.';
+  it('is said in the list of facts and, where something else answered, above it (P2-S14)', () => {
+    for (const [cause, fact, above] of [
+      ['other_id_here', 'is no longer the one this listing had', 'There is no button here'],
+      ['other_id_elsewhere', 'a product at another address', 'paste it on the Watches page'],
+      ['not_a_product_page', 'the link led to what looks like', 'paste the address of that page'],
+    ] as const) {
+      const html = card(cause);
+      const facts = html.indexOf('<dl');
+      expect(html.indexOf(fact, facts), cause).toBeGreaterThan(facts);
+      const warning = html.indexOf(above);
+      expect(warning, cause).toBeGreaterThan(html.indexOf('<p class="msg warn">'));
+      expect(warning, cause).toBeLessThan(facts);
+      expect(html, cause).not.toContain(OLD);
+      expect(html, cause).not.toContain(cause);
+    }
+  });
+  it('is said above the facts of a listing whose page is confirmed gone too, after the gone line', () => {
+    const html = card('other_id_here', {
+      gone: { at: '2026-11-19T09:01:00.000Z', reason: 'not_found' },
+      blocked: true,
+    });
+    const goneLine = html.indexOf('if the page shows this product again');
+    const refused = html.indexOf('There is no button here');
+    expect(goneLine).toBeGreaterThan(-1);
+    expect(refused).toBeGreaterThan(goneLine);
+    expect(refused).toBeLessThan(html.indexOf('<dl'));
+  });
+  it('is as it was for a page without a price, also one stored before, and gone after a good read', () => {
+    expect(card('no_price')).toContain(OLD);
+    expect(card('no_price')).not.toContain('msg warn');
+    expect(card(null)).not.toContain('Last read failed because');
+    expect(card(null)).not.toContain('msg warn');
+    // What a page of an older build does with a reason it does not know.
+    expect(card('newer_code')).toContain('of a problem this screen cannot name.');
+    expect(card('newer_code')).toContain('(code: newer_code)');
+    expect(card('newer_code')).not.toContain('msg warn');
   });
 });
 
