@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Where the window stands, and what has the focus, when a conversation is come back to (P2-8d-f11,
-// P2-8d-f12). jsdom has a history and a focus but no layout: how far the window is moved is told here
+// P2-8d-f12, P2-8d-f14). jsdom has a history and a focus but no layout: how far the window is moved is told here
 // by a stand-in, and seen in a browser alone.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConversationController } from '../../chat/conversation.ts';
 import {
   answered,
+  asked,
   card,
   conversation,
   FakeServer,
@@ -257,6 +258,19 @@ it('is not taken back from one who moves the window just as the page grows', asy
   expect(moved).toEqual([2730]);
 });
 
+it.each([1, 40, 100])('is anyone’s who moves the window by no more than %i px', async (by) => {
+  await leftAt(2730);
+  await back(3000);
+  const to = window.scrollY - by;
+  stand(to);
+  await grow(4200);
+  // What was in sight stays so, and that is the place.
+  await travel(1);
+  await leave();
+  await back(5000);
+  expect(moved).toEqual([2730, to + 1200]);
+});
+
 it('is held for five seconds and no longer', async () => {
   await leftAt(2730);
   await travel(-1);
@@ -274,14 +288,15 @@ it('is held for five seconds and no longer', async () => {
 
 it('is held no more once the view is gone', async () => {
   let listening = 0;
+  const counted = ['scroll', 'wheel', 'click'];
   const { addEventListener: add, removeEventListener: remove } = window;
   vi.spyOn(window, 'addEventListener').mockImplementation((...given: Parameters<typeof add>) => {
-    if (given[0] === 'scroll' || given[0] === 'wheel') listening += 1;
+    if (counted.includes(given[0])) listening += 1;
     add.apply(window, given);
   });
   vi.spyOn(window, 'removeEventListener').mockImplementation(
     (...given: Parameters<typeof remove>) => {
-      if (given[0] === 'scroll' || given[0] === 'wheel') listening -= 1;
+      if (counted.includes(given[0])) listening -= 1;
       remove.apply(window, given);
     },
   );
@@ -298,6 +313,18 @@ it('is held no more once the view is gone', async () => {
   expect(moved).toEqual([2730, 2730]);
 });
 
+it('has no timer left once the view is gone', async () => {
+  await leftAt(2730);
+  await travel(-1);
+  height = 3000;
+  const view = await open();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await view.read();
+  expect(vi.getTimerCount()).toBe(1);
+  await leave();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('stays the place it was when it is left again before the cards are read', async () => {
   await leftAt(2730);
   await back(3000);
@@ -306,6 +333,131 @@ it('stays the place it was when it is left again before the cards are read', asy
   await back(3000);
   await grow(5000);
   expect(moved).toEqual([2730, 2730, 2730]);
+});
+
+it.each(['wheel', 'touchstart', 'pointerdown', 'keydown'])(
+  'stays so too where the browser’s own way Forward is a %s here',
+  async (doing) => {
+    await leftAt(2730);
+    await back(3000);
+    window.dispatchEvent(new Event(doing));
+    await travel(1);
+    await leave();
+    await back(3000);
+    await grow(5000);
+    expect(moved).toEqual([2730, 2730, 2730]);
+  },
+);
+
+it.each([null, 'pointerdown'])(
+  'stays so though the browser moves the window for the next page while this one is still there: after %s',
+  async (doing) => {
+    await leftAt(2730);
+    await back(3000);
+    if (doing !== null) window.dispatchEvent(new Event(doing));
+    await travel(1);
+    stand(60);
+    await leave();
+    await back(3000);
+    await grow(5000);
+    expect(moved).toEqual([2730, 2730, 2730]);
+  },
+);
+
+it('is where the window stands once something is clicked, also where that leads away at once', async () => {
+  await leftAt(2730);
+  await back(3000);
+  const { scrollY } = window;
+  expect(scrollY).toBeLessThan(2730);
+  const button = document.querySelector('button');
+  button?.addEventListener('click', () => visit('#/search/2'));
+  button?.click();
+  await leave();
+  await back(5000);
+  expect(moved).toEqual([2730, scrollY]);
+});
+
+it('is where the window stands five seconds after an act that did not move it', async () => {
+  await leftAt(2730);
+  await travel(-1);
+  height = 3000;
+  const view = await open();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await view.read();
+  window.dispatchEvent(new Event('keydown'));
+  vi.advanceTimersByTime(5_000);
+  vi.useRealTimers();
+  const { scrollY } = window;
+  await travel(1);
+  await leave();
+  await back(5000);
+  expect(moved).toEqual([2730, scrollY]);
+});
+
+it('is what the person had in sight, where cards read after an act push it down', async () => {
+  await leftAt(2730);
+  await back(3000);
+  const { scrollY } = window;
+  window.dispatchEvent(new Event('keydown'));
+  await grow(4200);
+  await travel(1);
+  await leave();
+  await back(5000);
+  expect(moved).toEqual([2730, scrollY + 1200]);
+});
+
+/** Back in a visit left at 2730 while an answer is written. Its Stop goes with it, and the row is then this far down. */
+async function answering(row: number) {
+  await leftAt(2730);
+  await travel(-1);
+  height = 3000;
+  const running = conversation([asked(1, { reply: 'running' })], { run: { answers: 1 } });
+  const view = await open(1, running);
+  await view.read();
+  const held = document.querySelector('.chat > .actions') as HTMLElement;
+  expect(held.textContent).toContain('Stop');
+  vi.spyOn(held, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, row, 600, 0));
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+  return {
+    focus,
+    end: () => act(async () => view.server.stream().send('end', { messageId: 2 })),
+  };
+}
+
+it.each([
+  ['below', window.innerHeight],
+  ['above', -1],
+])('is not lost to an answer that ends while its Stop is %s the window', async (_where, row) => {
+  const { focus, end } = await answering(row);
+  await end();
+  expect(focus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(document.body);
+  await grow(4200);
+  expect(moved).toEqual([2730, 2730]);
+});
+
+it.each([
+  ['lower', window.innerHeight - 1],
+  ['upper', 0],
+])(
+  'gives way to the message box where the answer’s Stop was in the window: %s edge',
+  async (_edge, row) => {
+    const { focus, end } = await answering(row);
+    await end();
+    expect(document.activeElement).toBe(document.querySelector('textarea'));
+    // The browser brings into sight what has the focus, unless it is told not to.
+    expect(focus.mock.calls).toEqual([[]]);
+  },
+);
+
+it('leaves the focus with what has it when an answer ends, though its Stop was in the window', async () => {
+  const { focus, end } = await answering(0);
+  const button = document.querySelector('button');
+  button?.focus();
+  focus.mockClear();
+  await end();
+  expect(focus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(button);
 });
 
 it('is where the person moved to, though the cards were not read yet', async () => {

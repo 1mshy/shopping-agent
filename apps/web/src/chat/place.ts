@@ -57,8 +57,8 @@ function focusAgain(link: Link | null): void {
 }
 
 const pageHeight = () => document.documentElement.scrollHeight;
-/** What a person does to move the window or to begin something else; a screen reader may only click. */
-const ACTS = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'click'] as const;
+/** What a person does to move the window, or to begin something else. */
+const ACTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 /**
  * How long the window is held at most. On a slow phone's network (2 s to each answer) the cards it
  * waits for are there after 2.1 s, and five seconds is what WCAG 2.2.2 allows for what moves by itself.
@@ -67,9 +67,10 @@ const HELD_MS = 5_000;
 
 /**
  * Puts the window at a place, and again as the page grows: a suggestion's card is read after the
- * conversation, and one above the place would push it away. Over once the page is as high as it was,
- * the person acts, anything else moves the window, or the time is up; `over` is told then, and not
- * when the function returned ends it.
+ * conversation, and one above the place would push it away. It lets go of the window as
+ * soon as the person acts. `over` is told once the page is as high as it was, anybody else has moved
+ * the window, something is clicked, or the time is up; not at the act itself, which can be the key or
+ * the mouse button for Forward, and not when the function returned ends it.
  */
 function putBack({ y, height, link }: Place, over: () => void): () => void {
   const root = document.documentElement.style;
@@ -85,12 +86,16 @@ function putBack({ y, height, link }: Place, over: () => void): () => void {
     if (isMoved()) end();
   };
   const grown = new ResizeObserver(() => (isMoved() ? end() : put()));
-  const stop = () => {
+  const letGo = () => {
     grown.disconnect();
-    clearTimeout(timer);
     root.removeProperty('overflow-anchor');
+    for (const act of ACTS) window.removeEventListener(act, letGo);
+  };
+  const stop = () => {
+    letGo();
+    clearTimeout(timer);
     window.removeEventListener('scroll', moved);
-    for (const act of ACTS) window.removeEventListener(act, end);
+    window.removeEventListener('click', end, true);
   };
   const end = () => {
     stop();
@@ -101,7 +106,9 @@ function putBack({ y, height, link }: Place, over: () => void): () => void {
   // that, a window that stands elsewhere was moved by somebody.
   root.setProperty('overflow-anchor', 'none');
   window.addEventListener('scroll', moved, { passive: true });
-  for (const act of ACTS) window.addEventListener(act, end, { passive: true });
+  for (const act of ACTS) window.addEventListener(act, letGo, { passive: true });
+  // Before what is clicked can change the address. A screen reader may click and do nothing else.
+  window.addEventListener('click', end, true);
   grown.observe(document.body);
   put();
   return stop;
@@ -113,26 +120,28 @@ function beginVisit(): () => void {
   const here = (): Place => ({ y: window.scrollY, height: pageHeight(), link: null });
   const left = places.get(visit);
   let place = left ?? here();
-  // While the window is held it is not yet where the person was: the place that is kept stays.
+  // Until `putBack` is over the window may stand elsewhere than the person did: the place kept stays.
   let held = left !== undefined;
   const keep = () => {
     // The address can be the next page's before this one is gone: that place is not this visit's.
-    if (!held && visitOf(window.history.state) === visit) place = here();
+    if (visitOf(window.history.state) !== visit) return;
+    held = false;
+    place = here();
+  };
+  const moved = () => {
+    if (!held) keep();
   };
   let stop = () => {};
   if (left !== undefined) {
     // Nothing is drawn anew between two visits of one conversation: a link in focus is the other's.
     const { activeElement: link } = document;
     if (left.link !== null && link instanceof HTMLAnchorElement) link.blur();
-    stop = putBack(left, () => {
-      held = false;
-      keep();
-    });
+    stop = putBack(left, keep);
   }
-  window.addEventListener('scroll', keep, { passive: true });
+  window.addEventListener('scroll', moved, { passive: true });
   return () => {
     stop();
-    window.removeEventListener('scroll', keep);
+    window.removeEventListener('scroll', moved);
     if (!held) place = { ...place, height: pageHeight(), link: linkInFocus() };
     places.set(visit, place);
   };
