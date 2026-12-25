@@ -415,7 +415,8 @@ export function createChatRuns(deps: ChatRunsDeps) {
         if (replyFault(text, known) === null) return null;
         const asked = [...queries].map(([id, query]) => ({ id, query }));
         const unnamed = unnamedOf(known, isOurs);
-        const words = sendBackWords({ ...replyFaults(text, known), text, asked, unnamed });
+        const broken = { ...replyFaults(text, known), text, known, asked, unnamed };
+        const words = sendBackWords(broken);
         repair = { words, asked };
         return words;
       },

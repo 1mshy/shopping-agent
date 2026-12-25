@@ -3,6 +3,7 @@
 import { quotedData } from '@agentic-dasher/agent';
 import type { Message } from '@agentic-dasher/llm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { placeOf } from '../../src/chat/place.ts';
 import { type Nameable, sendBackWords } from '../../src/chat/repair.ts';
 import { type KnownIds, REPLY_FAULTS, replyFaults, storable } from '../../src/chat/reply.ts';
 import { CHAT_BUDGET } from '../../src/chat/run.ts';
@@ -17,7 +18,8 @@ const knownOf = (searches: readonly Nameable[]): KnownIds => {
 /** What the run sends back for this reply, with these searches to name. */
 const repairOf = (reply: string, asked: readonly Nameable[], unnamed: readonly number[] = []) => {
   const text = storable(reply);
-  return sendBackWords({ ...replyFaults(text, knownOf(asked)), text, asked, unnamed });
+  const known = knownOf(asked);
+  return sendBackWords({ ...replyFaults(text, known), text, known, asked, unnamed });
 };
 const NAMED =
   /\{asked:(\d+)\} for ((?:what begins with )?<data name="query">"(?:[^"\\]|\\.)*"<\/data>)/g;
@@ -164,6 +166,7 @@ describe('what the repair says of a count', () => {
         faults: [fault],
         numberWords: [],
         text: '',
+        known: knownOf([]),
         asked: [],
         unnamed: [],
       });
@@ -231,7 +234,7 @@ describe('what the repair may hold, over many generated conversations', () => {
   };
 
   it('is its own fixed words and queries that may be shown, whole or their first whole words', () => {
-    const seen = { withQuery: 0, cut: 0, unlisted: 0, refused: 0, escaped: 0, first: 0 };
+    const seen = { withQuery: 0, cut: 0, unlisted: 0, refused: 0, escaped: 0, first: 0, place: 0 };
     for (let i = 0; i < 3_000; i++) {
       const queries = Array.from({ length: 1 + random(pick([4, 4, 26])) }, (_, n) => ({
         id: n + 1,
@@ -260,10 +263,20 @@ describe('what the repair may hold, over many generated conversations', () => {
       seen.first += listed(words)[0] !== undefined ? 1 : 0;
       // Without them it is what any reply with these faults gets.
       const { faults, numberWords } = replyFaults(storable(reply), knownOf(asked));
+      const place = placeOf(storable(reply), faults, knownOf(asked));
+      if (place !== null) {
+        expect(place).toMatch(
+          /^The (?:fault is|faults are) in (?:(?:, | and )?the [a-z-]+)+ sentence\.$/,
+        );
+        expect(rest.split(` ${place} `)).toHaveLength(2);
+        rest = rest.replace(` ${place} `, ' ');
+        seen.place += 1;
+      }
       const none = sendBackWords({
         faults,
         numberWords,
         text: '',
+        known: knownOf([]),
         asked: readable === 0 ? [] : [{ id: 1, query: 'q' }],
         unnamed: [],
       });
@@ -273,7 +286,9 @@ describe('what the repair may hold, over many generated conversations', () => {
       expect(words).not.toContain(secret);
       expect(words.isWellFormed()).toBe(true);
     }
-    for (const n of Object.values(seen)) expect(n).toBeGreaterThan(300);
+    const { place, ...most } = seen;
+    expect(place).toBeGreaterThan(200);
+    for (const n of Object.values(most)) expect(n).toBeGreaterThan(300);
   }, 60_000);
 });
 

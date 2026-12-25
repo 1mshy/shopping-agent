@@ -144,6 +144,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Merged 2026-12-25 (PR 171, `d1d861de`) after two independent reviewers, the last on the head that merged.
 - Left, on main too (P2-8d-f15): a place moved by the wheel and left before the cards are read can be missed by 460 to 986 px. Not checked: a real model's answer, a real screen reader, browsers other than Chrome, a real phone.
 
+### 2026-12-25 · The chat's repair says where the refused sentences stand (P2-8d-f23)
+
+- **Why:** a refused reply is sent back once, told which rules it broke and not where. Lost rewrites often held a refused sentence again, word for word.
+- **The repair now says the place,** in one sentence after the rules: "The faults are in the first and the last sentence." It is a place, and still no character of the reply. Nothing else of the repair is changed.
+- **No place is told where code may count wrongly:** a list item, a stop inside a closing mark, a short form ("Inc."), a piece that begins with a small letter; nor where the sentences read alone do not show the faults of the whole, or the reply holds too many placeholders. The repair is then what it was. Known gap: a line broken inside a sentence before a capital letter counts as a sentence's end.
+- **One split for two uses** (`chat/split.ts`): the one that takes out the number of searches (P2-8d-f19) was moved, not copied.
+- A trial on a model went before the build, and its lines were fixed before it was sent. The figures follow here when the blind readers of its answers have handed back. The guard was silent in none of the trial's cases, so the trial says nothing of it.
+- Not verified: the product's own run on a model with this change.
+
 ### 2026-12-25 · The number of searches goes out of a reply's last writing (P2-8d-f19, PR 176, `23be74d`)
 
 - **Why:** of the 51 replies that one arm of the last live run lost, 27 held a total of the assistant's own searches ("I have run two searches in this chat"). No placeholder gives it, and the repair's words against it did not end it.
