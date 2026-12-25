@@ -18,7 +18,9 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
-### 2026-12-24 · Back to a conversation gives the keyboard its link again, and the kept place lets go (P2-8d-f12)
+### 2026-12-24 · Back to a conversation gives the keyboard its link again, and the kept place lets go (P2-8d-f12, PR 167, `3ca1bca`)
+
+- Reviewed independently with a browser on the head that merged (headless Chrome at 1280 and 390 px, the reviewer's own steps before the builder's figures): all five points mended, nothing high or medium, and PR 162's behaviour still holds. A person's wheel, keys, scrollbar, swipe or pinch during the hold keeps what is in sight, and focus is not taken from the message box or a button already tabbed to. Known and left, all low: where the cards are read later than the five seconds, what is in sight stays but the window's figure is no longer the one left (main put it back); an answer that ends while the window is held gives the message box the focus and moves the window, as main does whenever it is not held; leaving again by Alt+Right or the mouse's Forward button still loses the place, as on main; six of the reviewer's 15 single breaks have no test, the code right in each. One older test's assertion is reversed on purpose: it required a bare scroll to be undone, which is the fault this unit ends, and a new test asserts the opposite.
 
 - Five points from the browser review of PR 162, all in `apps/web/src/chat/place.ts`; each reproduced on main first, in Chrome at 1280 and 390 px. No word on the page changed.
 - **Tab after Back** went to the page's first button and the window from 2,000 px to 0. The focus now goes back to the link that was followed ("search #8"), as a browser does with a page it kept, and Tab goes to the next link with the window where it was. Only where nothing has the focus, which is this app's rule wherever it sends focus by itself. A link in a suggestion's card gets it once that card is read.
