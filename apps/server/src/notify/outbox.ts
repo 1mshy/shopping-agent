@@ -19,7 +19,14 @@
 //   about, or a stop of the server) says nothing of the channel: the delivery stays pending and is
 //   sent again, a second time where the channel had taken the first (P2-S20).
 // - Channels are independent: each channel's deliveries run in order, channels run side by side,
-//   and one channel's failures (or thrown errors) never fail the pass or another channel.
+//   and one channel's failures (or thrown errors) never fail the pass or another channel. A batch
+//   takes one delivery of each channel in turn, so a dead channel's backlog never fills it.
+// - One message does not hold its channel: one that got an error status or no answer goes to the end
+//   of its channel's queue, and the others keep their place (P2-S21a). Where no connection was made,
+//   or it was reset, or the channel gave a time (Retry-After), it is taken not to be about the
+//   message: all that were claimed wait together and go out in the order they were recorded. One
+//   recorded while the failing pass runs, or left out of its batch, can go before them; and a
+//   message that is reset, or given a time, at every try still holds its channel.
 // - Deliveries of a disabled or removed channel are never claimed (channels.ts parks them).
 import { type AttemptResult, decideDeliveryRetry } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
@@ -121,7 +128,11 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Picks the due deliveries of enabled channels and leases them, in one IMMEDIATE transaction. */
+/**
+ * Picks the due deliveries of enabled channels and leases them, in one IMMEDIATE transaction. Within
+ * a channel the oldest due time goes first; the channels take turns, so that each gets its share of
+ * the batch however many another one has waiting.
+ */
 function claim(db: Database, nowMs: number, leaseMs: number, batchSize: number): Claimed[] {
   const now = iso(nowMs);
   const lease = iso(nowMs + leaseMs);
@@ -143,7 +154,11 @@ function claim(db: Database, nowMs: number, leaseMs: number, batchSize: number):
           isNull(channel.removedAt),
         ),
       )
-      .orderBy(asc(delivery.nextAttemptAt), asc(delivery.id))
+      .orderBy(
+        sql`row_number() over (partition by ${delivery.channelId} order by ${delivery.nextAttemptAt}, ${delivery.id})`,
+        asc(delivery.nextAttemptAt),
+        asc(delivery.id),
+      )
       .limit(batchSize)
       .all();
     const claimed: Claimed[] = [];
@@ -243,6 +258,13 @@ function later(a: string, b: string): string {
   return a > b ? a : b;
 }
 
+/**
+ * Whether a failure says nothing of the message: no name found, or no connection. (A connection reset
+ * is among them, though the message may have been read.) A timeout is not: it can be this message.
+ */
+const aboutTheChannel = (a: AttemptResult): boolean =>
+  a.kind === 'transport_error' && a.cause !== 'timeout';
+
 const isListingAlert = (
   e: NotificationEvent,
 ): e is Extract<NotificationEvent, { watchId: number }> =>
@@ -320,12 +342,14 @@ export async function runOutboxPass(options: OutboxPassOptions): Promise<OutboxP
     }
     const { adapter, target } = resolved;
     /** Set once the channel deferred: the rest of its queue waits, unattempted. */
-    let deferredTo: string | null = null;
+    let deferred = false;
+    /** From when all of the queue is due, where the failure was not about the message sent. */
+    let together: string | null = null;
 
     for (const d of queue) {
-      if (deferredTo !== null || signal.aborted) {
+      if (deferred || signal.aborted) {
         try {
-          release(db, d, deferredTo === null ? d.original : later(d.original, deferredTo));
+          release(db, d, together === null ? d.original : later(d.original, together));
         } catch (error) {
           onError(error, `outbox: delivery ${d.id}`);
         }
@@ -374,9 +398,10 @@ export async function runOutboxPass(options: OutboxPassOptions): Promise<OutboxP
               result = 'failed';
               break;
             case 'defer': {
-              const next = decision.notBefore ?? at;
-              recordRetry(db, d, attempts.length, next);
-              deferredTo = next;
+              // Due now is behind all that was already due, unless those are moved with it.
+              recordRetry(db, d, attempts.length, decision.notBefore ?? at);
+              deferred = true;
+              together = decision.notBefore ?? (aboutTheChannel(last.attempt) ? at : null);
               result = 'retry';
               break;
             }
