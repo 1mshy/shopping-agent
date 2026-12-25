@@ -73,6 +73,11 @@ export interface RunDetail {
    * (chat/reply.ts), `nothing_visible`, `cancelled`, `deleted` (its conversation) or `not_stored`.
    */
   readonly reply_left_out?: string;
+  /**
+   * What code took out of a chat run's reply before it passed: `search_total` (chat/search-total.ts).
+   * The run's last model call holds the reply as the model wrote it.
+   */
+  readonly reply_changed?: string;
 }
 
 export interface SqliteRunStoreOptions {

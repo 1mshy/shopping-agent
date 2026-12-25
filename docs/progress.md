@@ -100,6 +100,17 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Merged 2026-12-25 (PR 171, `d1d861de`) after two independent reviewers, the last on the head that merged.
 - Left, on main too (P2-8d-f15): a place moved by the wheel and left before the cards are read can be missed by 460 to 986 px. Not checked: a real model's answer, a real screen reader, browsers other than Chrome, a real phone.
 
+### 2026-12-25 · The number of searches goes out of a reply's last writing (P2-8d-f19)
+
+- **Why:** of the 51 replies that one arm of the last live run lost, 27 held a total of the assistant's own searches ("I have run two searches in this chat"). No placeholder gives it, and the repair's words against it did not end it.
+- **Code takes that number out of the last writing and asks the whole check again** (`chat/search-total.ts`): "I have run searches in this chat". No word is put in, no other count is touched, and a text with any other number is refused as before. Whatever could lean on the number leaves the text alone (the spec has the list). The run's record keeps the writing as it was and says that the rule fired; the chat eval's record says it too.
+- **By code alone, over the run's 2,327 stored writings:** 20 of the 51 lost replies pass (the line was at least 20), and 13 of the other arm's 104. None of the 1,243 writings that pass today changes by a letter. The builder read all 75 changed writings and found none made false; 42 of them are first writings, which are sent back as before.
+- Seven more of the 27 stay lost: four count things or games searched for ("I have searched for two things"), and three hold another number.
+- Over the check's corpus (645 refused texts) none more gets through. Of the 15,866 refused texts of PR 148's second review 315 do, each by this rule and without its number.
+- 275 sentences of the builder's own, 200 of them to be left alone. 28 single breaks: 27 caught, four of them only after sentences were added; the last changes nothing, since a text that passes holds no such number.
+- The rule was written after its builder had read the live writings, so those figures are not of unseen texts. Sentences written by somebody else are scored after the rule was frozen.
+- Not verified: anything live; whether a person misses the number.
+
 ### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164, `f8e1841`)
 
 - Reviewed independently on the head that merged: the signal asked is the adapter's own timer and nothing else can abort it, so the fix renames no other failure; the new test fails on the old adapter for the stated reason and puts the replaced timer function back on every path. The four checks exit 0 on the merged code (12,373 tests).
