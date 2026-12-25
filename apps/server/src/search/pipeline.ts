@@ -40,6 +40,7 @@
 // (S§5.6 "The condition of a row"). The coverage record counts the Catalog's leads, as S§4.2 says it
 // does: counts are the pipeline's facts, not payload. No log record carries a URL, a title or an
 // error's message (log.ts).
+import { onMachineClock } from '@agentic-dasher/agent';
 import {
   attributeKey,
   CANDIDATE_HOSTS,
@@ -157,6 +158,7 @@ const UNREPORTED: CoverageSourceRef = { kind: 'web_search', engine: 'web-search'
 
 export interface PipelineDeps {
   readonly db: Database;
+  /** The machine's clock: what a read is dated by, and what sources and the fetcher read. */
   readonly now: () => number;
   readonly timers: Timers;
   readonly webSearch: WebSearch | null;
@@ -172,6 +174,8 @@ export interface PipelineDeps {
 
 export interface RunInput {
   readonly id: number;
+  /** The search's own clock (service.ts "Time"), which its deadline is on. */
+  readonly now: () => number;
   readonly market: Market;
   readonly input: Extract<SearchInputDecision, { ok: true }>;
   /** A ready intent (a refined search): stage 1 is skipped, no interpret step. */
@@ -463,6 +467,8 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
   const searchRunId = id;
   const models = run.models ?? deps.models;
   const cutNow = () => deadline.cut() !== null;
+  /** The deadline for what reads the machine's clock: a source, a request (P2-S13a). */
+  const machineDeadline = () => onMachineClock(deadline.at, run, deps);
 
   // The coverage record, fed as things happen (packages/core search/coverage.ts).
   let state = startCoverage();
@@ -559,7 +565,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
     e.blockId = blockId;
     const ask = bindReaderGet(fetcher, {
       pageKind: 'product',
-      deadline: deadline.at,
+      deadline: machineDeadline(),
       signal: deadline.signal,
       budget: createRequestBudget(CHECK_REQUEST_BUDGET),
     });
@@ -569,7 +575,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       get: async (request: ReaderGetRequest) => {
         const answer = await ask(request);
         const { outcome, robots, closedBy } = answer;
-        const at = now();
+        const at = run.now();
         answers.push({ outcome, at, closedBy });
         if (robots?.cached === false) answers.push({ outcome: robots.outcome, at });
         return answer;
@@ -600,7 +606,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
       result?.kind === 'failed' &&
       result.fetch !== null &&
       ranOut(result.fetch, answers, deadline.at) &&
-      deadline.at - now() <= TIMER_SLACK_MS
+      deadline.at - run.now() <= TIMER_SLACK_MS
     ) {
       result = await deadline.race(new Promise<never>(() => {}));
     }
@@ -893,7 +899,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
           trigger: 'user',
           searchRunId: String(id),
           runType: 'fast_search',
-          deadline: deadline.at,
+          deadline: machineDeadline(),
         });
       } catch (error) {
         log({
@@ -911,7 +917,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
             query,
             market,
             limit: CATALOG_SEARCH_LIMIT,
-            deadline: deadline.at - REPORT_MARGIN_MS,
+            deadline: machineDeadline() - REPORT_MARGIN_MS,
             signal: deadline.signal,
           },
           ticket,
@@ -1024,7 +1030,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
             { country: market.country, language: market.language },
             {
               purpose: { kind: 'user_search' },
-              deadline: deadline.at - REPORT_MARGIN_MS,
+              deadline: machineDeadline() - REPORT_MARGIN_MS,
               signal: deadline.signal,
             },
           ),
@@ -1102,7 +1108,7 @@ export async function runPipeline(deps: PipelineDeps, run: RunInput): Promise<Ru
           },
         };
         const report = await deadline.race(
-          directory.search(store, q, market, deadline.signal, deadline.at, counted),
+          directory.search(store, q, market, deadline.signal, machineDeadline(), counted),
         );
         if (report === CUT) return;
         h.searching = false;

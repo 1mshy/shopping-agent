@@ -192,9 +192,9 @@ export class World {
   };
 
   /** The real Catalog source and issuer, on a scripted door that reaches no network. */
-  catalog() {
+  catalog(now: () => number = this.clock.now) {
     return createCatalogSource({
-      now: this.clock.now,
+      now,
       monotonic: this.clock.now,
       door: {
         search: async (request) => {
