@@ -48,6 +48,8 @@ export type ErrorClass =
   | 'auth'
   | 'payload'
   | 'redirect'
+  /** This app ended the request itself, before an answer. */
+  | 'stopped'
   | 'unclassified';
 
 /** The per-channel outcome of one send. `attempt` feeds the pure retry decision (core). */
