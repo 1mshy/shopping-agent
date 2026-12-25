@@ -241,8 +241,8 @@ const isShopPage = ({ kind }: PageKind) => kind === 'home' || kind === 'listing'
 /**
  * What kind of page the request of the listing at `from` ended at: `pageKind`, which also knows the
  * home page or a listing page by its address without a session. A product is never told that way, and
- * a listing that lives at such a page itself did not end at one. Another path parameter can name a
- * product, so it is not set aside.
+ * where the listing's own address is such a page without its session, the kind is that of the address
+ * it ended at as it stands. Another path parameter can name a product, so it is not set aside.
  */
 function endKind(from: URL, to: URL, prefixes: ReadonlySet<string>): PageKind {
   const kind = pageKind(to, prefixes);
@@ -259,8 +259,9 @@ function endKind(from: URL, to: URL, prefixes: ReadonlySet<string>): PageKind {
  * because here it refuses a read that has a price: a home or `/shop` address with a query of its own
  * (`/?p=12`, `/?product=x`) can be a product's, and so can a path below a collection or a category
  * (`/collections/home/x`, `/category/shoes/x`, `/category/x.html`): some shops keep their product
- * pages there. A search is one at any depth. A listing whose own URL is such a page is never judged.
- * A session in the path is no part of what is judged.
+ * pages there. A search is one at any depth. A listing whose own URL is such a page is never judged;
+ * one whose URL is such a page but for a session in its path is judged only by what `pageKind` makes
+ * of the address it ended at as it stands. Else a session in the path of `finalUrl` is set aside.
  */
 export function endedAtListingPage(
   listingUrl: string,
