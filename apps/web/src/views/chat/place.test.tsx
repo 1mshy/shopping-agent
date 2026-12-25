@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
-// Where the window stands when a conversation is come back to (P2-8d-f11). jsdom has a history but no
-// layout: how far the window is moved is told here by a stand-in, and seen in a browser alone.
+// Where the window stands, and what has the focus, when a conversation is come back to (P2-8d-f11,
+// P2-8d-f12). jsdom has a history and a focus but no layout: how far the window is moved is told here
+// by a stand-in, and seen in a browser alone.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConversationController } from '../../chat/conversation.ts';
-import { answered, conversation, FakeServer } from '../../chat/fixtures.ts';
+import {
+  answered,
+  card,
+  conversation,
+  FakeServer,
+  price,
+  updateChange,
+} from '../../chat/fixtures.ts';
 import { ConversationView } from './ConversationView.tsx';
 
 let root: Root;
@@ -14,17 +22,23 @@ let moved: number[];
 let height: number;
 const watching = new Set<() => void>();
 async function grow(to: number) {
+  const more = to - height;
   height = to;
+  // The browser keeps in sight what is in sight, unless it is told not to: all that is new is above.
+  if (page.style.getPropertyValue('overflow-anchor') !== 'none') stand(window.scrollY + more);
   await act(async () => {
     for (const tell of [...watching]) tell();
   });
 }
+const page = document.documentElement;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   moved = [];
   vi.stubGlobal('scrollTo', (_x: number, y: number) => {
     moved.push(y);
-    stand(y);
+    // No further than the page goes. A browser tells of it later, with the next frame.
+    vi.stubGlobal('scrollY', Math.max(0, Math.min(y, height - window.innerHeight)));
+    queueMicrotask(tellOfScroll);
   });
   height = 5000;
   vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => height);
@@ -51,19 +65,29 @@ beforeEach(() => {
 afterEach(async () => {
   await leave();
   expect(watching.size).toBe(0);
+  expect(page.style.getPropertyValue('overflow-anchor')).toBe('');
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
+const tellOfScroll = () => window.dispatchEvent(new Event('scroll'));
 /** The window stands at `y`, and says so. */
 function stand(y: number) {
   vi.stubGlobal('scrollY', y);
-  window.dispatchEvent(new Event('scroll'));
+  tellOfScroll();
 }
 const leave = () => act(async () => root.unmount());
 
+const refs = (...searchRunIds: number[]) => ({ refs: { searchRunIds, proposalIds: [] } });
+/** Search 5 is named in both answers, and search 3 twice in the second. */
+const SEARCHES = conversation([
+  answered(2, refs(5, 6)),
+  answered(4, { segments: [price(), price()], ...refs(5) }),
+]);
+
 /** The conversation's view as its route draws it, nothing read yet. */
-async function open(id = 1) {
+async function open(id = 1, stored = SEARCHES) {
   const server = new FakeServer();
   const controller = new ConversationController(id, server.deps);
   const place = document.createElement('div');
@@ -79,8 +103,9 @@ async function open(id = 1) {
       />,
     ),
   );
-  const answer = () => act(async () => server.last().answer(conversation([answered(2)])));
+  const answer = () => act(async () => server.calls.at(-1)?.answer(stored));
   return {
+    server,
     read: answer,
     readAgain: async () => {
       void controller.read();
@@ -89,14 +114,24 @@ async function open(id = 1) {
     },
   };
 }
+/** A new address is told of later, and by the same event as a journey: how many are still to be. */
+let untold = 0;
+window.addEventListener('popstate', () => {
+  untold -= 1;
+});
+async function told() {
+  while (untold > 0) await new Promise((resolve) => setTimeout(resolve));
+}
 const visit = (hash: string) => {
+  if (window.location.hash !== hash) untold += 1;
   window.location.hash = hash;
 };
-const travel = (by: number) =>
-  new Promise<void>((resolve) => {
-    window.addEventListener('popstate', () => resolve(), { once: true });
-    window.history.go(by);
-  });
+async function travel(by: number) {
+  await told();
+  untold += 1;
+  window.history.go(by);
+  await told();
+}
 
 /** A visit of conversation 1 that is left at `y` for a search's page. */
 async function leftAt(y: number) {
@@ -107,6 +142,15 @@ async function leftAt(y: number) {
   await leave();
   stand(0);
 }
+/** Goes back to it from there, to a page that is this high once the conversation is read. */
+async function back(high = 5000) {
+  await travel(-1);
+  height = high;
+  const view = await open();
+  await view.read();
+  return view;
+}
+const linksTo = (href: string) => [...document.querySelectorAll<HTMLElement>(`a[href="${href}"]`)];
 
 it('is where it was left, once the conversation is read and the page is long again', async () => {
   await leftAt(2730);
@@ -148,6 +192,8 @@ it('takes no place of the page gone to for its own', async () => {
   stand(2730);
   // The address is the next page's before this view is gone, and the browser may move the window.
   visit('#/search/2');
+  await told();
+  expect(window.history.state?.visit).toBeUndefined();
   stand(30);
   await leave();
   stand(60);
@@ -162,19 +208,15 @@ it('is put there again as cards read later make the page longer, until it is as 
   height = 3000;
   await (await open()).read();
   expect(moved).toEqual([2730]);
-  // The browser keeps what is in sight in sight, which was not yet what the person had left.
-  stand(3230);
   await grow(4200);
-  stand(3400);
   await grow(5000);
   expect(moved).toEqual([2730, 2730, 2730]);
   // An answer that comes in later moves nothing.
-  stand(2800);
   await grow(6000);
   expect(moved).toHaveLength(3);
 });
 
-it.each(['wheel', 'touchstart', 'pointerdown', 'keydown'])(
+it.each(['wheel', 'touchstart', 'pointerdown', 'keydown', 'click'])(
   'is the person’s again at once: %s',
   async (doing) => {
     await leftAt(2730);
@@ -182,7 +224,6 @@ it.each(['wheel', 'touchstart', 'pointerdown', 'keydown'])(
     height = 3000;
     await (await open()).read();
     window.dispatchEvent(new Event(doing));
-    stand(100);
     await grow(4200);
     expect(moved).toEqual([2730]);
   },
@@ -194,4 +235,234 @@ it('leaves the address, and what else the history holds of the visit, as they ar
   await (await open()).read();
   expect(window.location.hash).toBe('#/chat/1');
   expect(window.history.state).toMatchObject({ other: 1 });
+});
+
+it('is anyone’s who moves the window, by whatever means', async () => {
+  await leftAt(2730);
+  await back(3000);
+  stand(177);
+  // That is where they were, though the page never became as high as it was.
+  await travel(1);
+  await leave();
+  await back(3000);
+  expect(moved).toEqual([2730, 177]);
+});
+
+it('is not taken back from one who moves the window just as the page grows', async () => {
+  await leftAt(2730);
+  await back(3000);
+  // Moved, and not told of yet.
+  vi.stubGlobal('scrollY', 177);
+  await grow(4200);
+  expect(moved).toEqual([2730]);
+});
+
+it('is held for five seconds and no longer', async () => {
+  await leftAt(2730);
+  await travel(-1);
+  height = 3000;
+  const view = await open();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await view.read();
+  vi.advanceTimersByTime(4_999);
+  await grow(3100);
+  expect(moved).toEqual([2730, 2730]);
+  vi.advanceTimersByTime(1);
+  await grow(4200);
+  expect(moved).toHaveLength(2);
+});
+
+it('is held no more once the view is gone', async () => {
+  let listening = 0;
+  const { addEventListener: add, removeEventListener: remove } = window;
+  vi.spyOn(window, 'addEventListener').mockImplementation((...given: Parameters<typeof add>) => {
+    if (given[0] === 'scroll' || given[0] === 'wheel') listening += 1;
+    add.apply(window, given);
+  });
+  vi.spyOn(window, 'removeEventListener').mockImplementation(
+    (...given: Parameters<typeof remove>) => {
+      if (given[0] === 'scroll' || given[0] === 'wheel') listening -= 1;
+      remove.apply(window, given);
+    },
+  );
+  await leftAt(2730);
+  await back(3000);
+  expect(watching.size).toBe(1);
+  await travel(1);
+  await leave();
+  expect([watching.size, listening]).toEqual([0, 0]);
+  // Nor does an act on the next page count as one in this visit.
+  stand(60);
+  window.dispatchEvent(new Event('wheel'));
+  await back();
+  expect(moved).toEqual([2730, 2730]);
+});
+
+it('stays the place it was when it is left again before the cards are read', async () => {
+  await leftAt(2730);
+  await back(3000);
+  await travel(1);
+  await leave();
+  await back(3000);
+  await grow(5000);
+  expect(moved).toEqual([2730, 2730, 2730]);
+});
+
+it('is where the person moved to, though the cards were not read yet', async () => {
+  await leftAt(2730);
+  await back(3000);
+  window.dispatchEvent(new Event('wheel'));
+  stand(1500);
+  await travel(1);
+  await leave();
+  await back(3000);
+  await grow(5000);
+  expect(moved).toEqual([2730, 1500]);
+});
+
+it('knows how high the page was at the end, not at the last move', async () => {
+  visit('#/chat/1');
+  height = 3000;
+  await (await open()).read();
+  stand(1500);
+  // Cards below what is in sight: the window stays, and nothing is told of it.
+  height = 5600;
+  visit('#/search/2');
+  await leave();
+  await back(5000);
+  await grow(5600);
+  expect(moved).toEqual([1500, 1500]);
+});
+
+it('is each visit’s own where one leads to another of the same conversation', async () => {
+  await leftAt(800);
+  visit('#/chat/1');
+  await (await open()).read();
+  stand(2500);
+  // Two entries back at once: the address and the view stay.
+  await travel(-2);
+  expect(moved).toEqual([800]);
+  stand(1600);
+  await travel(2);
+  expect(moved).toEqual([800, 2500]);
+  await travel(-2);
+  expect(moved).toEqual([800, 2500, 1600]);
+  await travel(1);
+  await leave();
+  await back();
+  expect(moved).toEqual([800, 2500, 1600, 1600]);
+});
+
+it('is not that of a visit from before a reload', async () => {
+  const page = async (began: number) => {
+    vi.resetModules();
+    vi.spyOn(performance, 'timeOrigin', 'get').mockReturnValue(began);
+    return (await import('../../chat/place.ts')).keepPlace();
+  };
+  visit('#/chat/1');
+  const before = await page(1000);
+  stand(900);
+  before();
+  // Reloaded there, then on to another one, and back.
+  visit('#/chat/2');
+  const after = await page(2000);
+  stand(1700);
+  after();
+  await travel(-1);
+  const { keepPlace } = await import('../../chat/place.ts');
+  expect(window.history.state).toEqual({ visit: '1000-1' });
+  keepPlace()();
+  expect(moved).toEqual([]);
+});
+
+/** A visit in which this link is followed. */
+async function followed(href: string, nth: number, stored = SEARCHES) {
+  visit('#/chat/1');
+  const view = await open(1, stored);
+  await view.read();
+  return async () => {
+    linksTo(href)[nth]?.focus();
+    expect(document.activeElement?.getAttribute('href')).toBe(href);
+    visit(href);
+    await leave();
+    expect(document.activeElement).toBe(document.body);
+  };
+}
+
+it.each([
+  ['#/search/5', 0],
+  ['#/search/5', 1],
+  ['#/search/3', 1],
+])('gives the focus back to the link that was followed: %s, %i', async (href, nth) => {
+  await (await followed(href, nth))();
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+  await back();
+  expect(document.activeElement).toBe(linksTo(href)[nth]);
+  // Which would move the window otherwise.
+  expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+});
+
+it('leaves the focus with what the person gave it to meanwhile', async () => {
+  await (await followed('#/search/5', 1))();
+  await travel(-1);
+  const view = await open();
+  const button = document.querySelector('button');
+  button?.focus();
+  await view.read();
+  expect(document.activeElement).toBe(button);
+});
+
+it('gives the focus to nothing where the link is gone, or none was followed', async () => {
+  await (await followed('#/search/6', 0))();
+  await travel(-1);
+  await (await open(1, conversation([answered(2, refs(5))]))).read();
+  expect(document.activeElement).toBe(document.body);
+  await leave();
+  await leftAt(500);
+  await back();
+  expect(document.activeElement).toBe(document.body);
+});
+
+it('waits for the card whose link was followed, and takes no other card’s for it', async () => {
+  const ids = [8, 9, 10];
+  const stored = conversation(
+    ids.map((id) => answered(id, { refs: { searchRunIds: [], proposalIds: [id] } })),
+    { proposals: ids.map((id) => ({ id, state: 'pending' })) },
+  );
+  const read = (server: FakeServer, id: number) =>
+    act(async () =>
+      server.calls
+        .find((call) => call.line.endsWith(`/${id}`) && call.line.includes('proposals'))
+        ?.answer(card({ id, change: updateChange() })),
+    );
+  visit('#/chat/1');
+  const first = await open(1, stored);
+  await first.read();
+  for (const id of ids) await read(first.server, id);
+  linksTo('#/watch/4')[1]?.focus();
+  visit('#/watch/4');
+  await leave();
+  await travel(-1);
+  height = 3000;
+  const again = await open(1, stored);
+  await again.read();
+  for (const [id, high] of [
+    [9, 3500],
+    [10, 4000],
+    [8, 5000],
+  ] as const) {
+    await read(again.server, id);
+    await grow(high);
+    expect(document.activeElement?.closest('article')?.id).toBe('chat-suggestion-9');
+  }
+});
+
+it('gives the focus to the visit’s own link where one leads to another of the same conversation', async () => {
+  await (await followed('#/search/5', 1))();
+  await followed('#/search/6', 0);
+  linksTo('#/search/6')[0]?.focus();
+  await travel(-2);
+  expect(document.activeElement).toBe(linksTo('#/search/5')[1]);
+  await travel(2);
+  expect(document.activeElement).toBe(linksTo('#/search/6')[0]);
 });

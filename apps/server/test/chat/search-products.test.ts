@@ -484,7 +484,8 @@ describe('a search that is refused', () => {
     'a..evil.example',
     'evil.example..x',
     'evil.example_',
-    'evil\u2025example',
+    'evil\ufe30example',
+    'Acme Widget\u2025evil.example',
     'Widget notshop.example',
   ])('finds the site name in %s', async (query) => {
     const said = { userMessages: ['is it on shop.example?'] };
@@ -497,6 +498,11 @@ describe('a search that is refused', () => {
     'Widget b\u00fccher.example',
     "St. John's wort 300 mg...",
     'U.S. Polo Assn. shirt',
+    // `\u2025` is a run of dots and nothing else, as `..` is (P2-F7-f3).
+    'Total\u2025Recall',
+    'evil\u2025example',
+    'Widget evil\u2025example',
+    'Widget evil..example',
   ])('takes %s from a person who wrote shop.example and xn--bcher-kva.example', async (query) => {
     const said = { userMessages: ['is it on shop.example or xn--bcher-kva.example?'] };
     expect((await search({ query }, said)).json.status).toBe('completed');

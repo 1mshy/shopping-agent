@@ -170,6 +170,7 @@ describe('what a search sends out as its query', () => {
       'https://xn--bcher-kva.example/p/1',
     ],
     ['L4, an ellipsis', "St. John's wort 300 mg...", LINK],
+    ['P2-F7-f3 L2, an ellipsis in one sign', '進撃の巨人\u2025完全版', LINK],
   ])('%s: a pasted link’s title goes out as written', async (_, title, url) => {
     const out = await pasted(title, url);
     expect(out).toMatchObject(everywhere(title));
@@ -184,7 +185,8 @@ describe('what a search sends out as its query', () => {
     ['L4, a host after two dots', 'a..evil.example'],
     ['L4, a host before two dots', 'evil.example..x'],
     ['L4, a host with a low line', 'evil.example_'],
-    ['L4, a dot that looks like two', 'evil\u2025example'],
+    ['L4, a sign of two dots, read as one', 'evil\ufe30example'],
+    ['P2-F7-f3 L2, a host after a sign of two dots', 'Acme Widget\u2025evil.example'],
     ['L5, a host that ends as its own does', 'Acme Widget notshop.example'],
     ['L5, a host that starts as its own does', 'Acme Widget shop.example.evil.example'],
   ])('%s: nothing goes out, and the page is still read and shown', async (_, title) => {
