@@ -677,6 +677,10 @@ describe('the reason a refused read is stored with (P2-S14)', () => {
       'a page without a price': { js: NOT_FOUND, page: HTML },
       // The page was read, at the listing's own address, and showed none: the endpoint led elsewhere.
       'its own page, the endpoint led elsewhere': { js: stranger, page: HTML },
+      'the same with a tracking parameter': {
+        js: stranger,
+        page: { ...HTML, at: `${URL_OWN}?utm_source=x` },
+      },
       'one below a collection': { js: NOT_FOUND, page: { ...HTML, at: `${HOST}/collections/a/b` } },
       'a variant taken by default': { js: NOT_FOUND, page: TWO },
       'one on its own page, the endpoint led elsewhere': { js: stranger, page: TWO },
