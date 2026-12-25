@@ -85,6 +85,36 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - 540 scripted histories of 27 kinds through the real readers, on the code before and after: every table, request, outcome and other log line is the same byte for byte, and the lines are exactly those expected. 37 single breaks, each caught.
 - Not checked: a real shop.
 
+### 2026-12-25 · A clock set back no longer loses a run's record or a search's end (P2-S13a)
+
+- **The fault,** found by P2-G1-f4 and confirmed by a diagnosis of its own: when the machine's clock was set back while something ran, its end was stamped before its start, and the database refuses that. The run lost its steps, totals and spend and stayed `running`. A search's end was tried again for ever with the same time, and a restart then closed the search as `failed` and dropped its result. Two seconds were enough.
+- **The mend.** Each harness run and each search has a clock of its own, made when it starts: the time of day, or the last value plus the true time since it (`performance.now()`), whichever is later (`neverBack`, `packages/agent/src/run/clock.ts`). How far it is ahead ends with its run or search. No migration, no schema and no CHECK changed. What a stored time means now is in S§4.
+- An adapter, the fetcher and the search's sources read the machine's clock, so they are handed the deadline as that clock has it. A set-back during a model call is cut by the harness's own guard.
+- The diagnosis's cases again, on loopback with a scripted model and shops and a `Date` that can be shifted inside the process; one run each:
+
+| Case | Before | Now |
+|---|---|---|
+| Chat, 2 s and 1 h back | the step and the run's end refused, the run stays `running` (1 h: closed `failed` 60.3 s after a restart) | both steps stored, `completed` |
+| Search, 2 s back | end still not stored 134.8 s later | ended 0.3 s after the set-back, `completed`, ranked |
+| Search, 60 s back | not stored 189.9 s later | 0.3 s |
+| Search, 1 h back | still refused 124.6 s after the clock was put right | 0.3 s |
+| Search cancelled, 1 h back | the row stays `running`, `failed` after a restart | `cancelled` at once, the same after a restart |
+| Chat that waits for its search, 2 s back | free about 74 s after the set-back | 0.9 s |
+| Chat whose model hangs, clock untouched | free after 30.5 s | 30.3 s |
+| The same, 60 s back | 90.3 s | 31.3 s: the 30 s limit and the second the harness gives an adapter |
+
+- The lines were fixed before the code (L1 to L8, L12 to L15 of the ruling) and each has a test that names it: set-backs of 20 ms, 2 s, 60 s and 1 h at each stage of a run, a search and a chat, a clock that moves twice, a monotone source that stands still as in sleep, limits, cancels and retries. None was missed. 129 tests; of the 105 written before the code 79 fail on main, and the others hold what must stay as it was.
+- 47 single breaks of the new lines: 45 caught, three of them only after tests were added, three by a test that hangs. The two left change no result (`>` for `>=` where both sides are equal; a search's start read from the time of day at the moment its own clock is made from it).
+- **A jump forward still cuts what runs, as before,** and one that is then taken back within the same run or search stays counted: that run can end sooner than it would have before this change.
+- The time of a price read, of a verdict, of a chat message and a run's heartbeat stay on the time of day, since they outlive the run.
+- **Open, not mended here:**
+  - A message is sent twice when the clock jumps an hour forward while it is being sent.
+  - Every job of the scheduler stops for as long as the clock went back (P2-S13b).
+  - Deliveries that wait, hosts' back-offs, the robots.txt cache and the login lock-out stay late by up to the set-back.
+  - A verdict made after a set-back can lose to an older one of another version or model, since the newest time wins.
+  - A backup made after a set-back sorts behind later-named ones; with seven of those it is deleted as it is made and the job fails.
+- Not verified: the machine's own clock moved, a laptop's real sleep (tested with a monotone source that stands still and one that goes on), a browser, `index.ts` started as a whole, a real model or shop.
+
 ### 2026-12-24 · The kept place outlasts an answer's end and a key for Forward (P2-8d-f14)
 
 - Three lows from the review of PR 167. Items two and three were reproduced on main first, in headless Chrome at 1280 and 390 px, with real keys, wheel and mouse; the end of an answer came from a stand-in for its stream in the page, no model. The rule for an answer's end was changed after the review, and checked with a real stream and a scripted model.

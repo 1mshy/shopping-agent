@@ -205,6 +205,27 @@ describe('sleeps', () => {
     expect(asked).toEqual([5_000]);
   });
 
+  it("a run's sleep that woke early sleeps for what is left, by its clock's own fields", async () => {
+    // A clock that is an object with state: both its functions are called on it.
+    class Stepping implements Clock {
+      at = 0;
+      readonly asked: number[] = [];
+      now() {
+        return T0;
+      }
+      monotonic() {
+        return this.at;
+      }
+      async sleep(ms: number) {
+        this.asked.push(ms);
+        this.at += Math.min(ms, 2_000);
+      }
+    }
+    const clock = new Stepping();
+    await runClock(clock).sleep(5_000, signal);
+    expect(clock.asked).toEqual([5_000, 3_000, 1_000]);
+  });
+
   it("a run's sleep ends at once when its signal fires", async () => {
     const stop = new AbortController();
     let over = false;

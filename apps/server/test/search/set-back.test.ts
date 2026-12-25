@@ -339,7 +339,7 @@ describe('the deadline of a search whose clock moves', () => {
     expect(sent[0]?.deadlineAt).toBe(t0 + 22 * SEC - HOUR);
   });
 
-  it('L5: the Catalog, its ticket and a shop’s own search are handed it as the machine has it', async () => {
+  it('L5: the Catalog, its ticket, the web and a shop’s own search are handed it as the machine has it', async () => {
     const w = new World();
     current = w;
     let offset = 0;
@@ -349,7 +349,6 @@ describe('the deadline of a search whose clock moves', () => {
     const service = w.build({
       now,
       monotonic: w.clock.now,
-      webSearch: null,
       catalog: w.catalog(now),
     });
     const t0 = w.clock.ms;
@@ -360,6 +359,8 @@ describe('the deadline of a search whose clock moves', () => {
     // A ticket for an hour and 40 s is refused by its issuer, which reads the machine's clock too.
     expect(logged(w)).toEqual([]);
     expect(w.catalogSent.map((c) => c.deadline)).toEqual([t0 + 39 * SEC - HOUR + 1]);
+    expect(w.webCalls.length).toBeGreaterThan(0);
+    for (const c of w.webCalls) expect(c.deadline).toBe(t0 + 39 * SEC - HOUR + 1);
     const shop = w.requests.filter((r) => r.url === 'directory:c.example.ca');
     expect(shop.map((r) => r.deadline)).toEqual([t0 + 40 * SEC - HOUR + 1]);
   });
