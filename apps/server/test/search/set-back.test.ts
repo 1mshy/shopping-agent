@@ -3,6 +3,7 @@
 // is given the true time as its monotone source, as the runtime gives it `performance.now()`. The
 // lines (L1 to L15) are those of the ruling, named where a test holds one.
 import { schema } from '@agentic-dasher/db';
+import type { FetchOutcome } from '@agentic-dasher/fetch';
 import type { WireAdapter, WireRequest } from '@agentic-dasher/llm';
 import { fakeReply } from '@agentic-dasher/llm/testing';
 import { type StreamEvent, UNKNOWN_CAPABILITIES } from '@agentic-dasher/shared';
@@ -336,6 +337,95 @@ describe('the deadline of a search whose clock moves', () => {
     expect(read?.deadline).toBe(t0 + 40 * SEC - HOUR + 1);
     // The judge has 20 s from its start, 2 s in, on a run clock that began after the change.
     expect(sent[0]?.deadlineAt).toBe(t0 + 22 * SEC - HOUR);
+  });
+
+  it('L5: the Catalog, its ticket and a shop’s own search are handed it as the machine has it', async () => {
+    const w = new World();
+    current = w;
+    let offset = 0;
+    const now = () => w.clock.ms + offset;
+    w.catalogLeads([]);
+    w.directoryStores = [{ storeId: 900, host: 'c.example.ca', marketPrefix: '' }];
+    const service = w.build({
+      now,
+      monotonic: w.clock.now,
+      webSearch: null,
+      catalog: w.catalog(now),
+    });
+    const t0 = w.clock.ms;
+    const started = service.start({ input: NAME, origin: 'user' });
+    if (!started.ok) throw new Error(started.code);
+    offset = -HOUR;
+    await w.finish(started.searchRunId);
+    // A ticket for an hour and 40 s is refused by its issuer, which reads the machine's clock too.
+    expect(logged(w)).toEqual([]);
+    expect(w.catalogSent.map((c) => c.deadline)).toEqual([t0 + 39 * SEC - HOUR + 1]);
+    const shop = w.requests.filter((r) => r.url === 'directory:c.example.ca');
+    expect(shop.map((r) => r.deadline)).toEqual([t0 + 40 * SEC - HOUR + 1]);
+  });
+
+  it('a read that ran out of time just before the deadline is cut, set back or not', async () => {
+    const ends = [];
+    for (const back of [0, HOUR]) {
+      const { w, start, move } = setUp();
+      // Asked at 1 s; its own timer fires 3 ms before the search's.
+      w.reads.set(PAGE, [{ delayMs: 39 * SEC - 3, fail: 'timeout' }]);
+      const id = start();
+      await w.advance(2 * SEC);
+      move(-back);
+      await w.finish(id);
+      ends.push(w.coverage(id).filter((s) => s.kind === 'store'));
+      w.dispose();
+    }
+    expect(ends[0]).toMatchObject([{ host: 'a.example.ca', timedOut: true }]);
+    expect(ends[1]).toEqual(ends[0]);
+  });
+
+  it('a read’s own 429 is still why it failed, set back or not', async () => {
+    const ends = [];
+    for (const back of [0, HOUR]) {
+      const outcomes: FetchOutcome[] = [
+        { kind: 'rate_limited', rung: 'http', retryAfterMs: 60 * SEC },
+        { kind: 'refused_by_policy', rung: 'http', reason: 'host_limit' },
+      ];
+      const { w, start, move } = setUp({
+        deps: {
+          fetcher: {
+            get: async () => {
+              const outcome = outcomes.shift() as FetchOutcome;
+              const closedBy = outcome.kind === 'refused_by_policy' ? 'pacing' : undefined;
+              return {
+                outcome,
+                response: null,
+                robots: null,
+                closedUntil: null,
+                ...(closedBy ? { closedBy } : {}),
+              };
+            },
+          },
+          readListing: async ({ url }, _readers, context) => {
+            await context.get({ url, rung: 'http' });
+            const { outcome } = await context.get({ url, rung: 'http' });
+            return {
+              kind: 'failed',
+              reason: 'fetch_failed',
+              detail: 'scripted',
+              fetch: outcome,
+              methods: [],
+              candidates: [],
+            };
+          },
+        },
+      });
+      const id = start();
+      await w.advance(500);
+      move(-back);
+      await w.finish(id);
+      ends.push(w.coverage(id).filter((s) => s.kind === 'store'));
+      w.dispose();
+    }
+    expect(ends[0]).toMatchObject([{ host: 'a.example.ca', readFailures: ['rate_limited'] }]);
+    expect(ends[1]).toEqual(ends[0]);
   });
 
   it('L3: the judge has what is left of the search, not that and the set-back', async () => {
