@@ -4,7 +4,8 @@
 // - A request or a model step that starts after a cancel was sent fails the drill, whether or not
 //   the trial counts.
 // - A trial counts when the cancel hit the step: the step's last attempt ended `aborted`, its request
-//   was cut on the wire, and the run ended within ACTED_WITHIN_MS.
+//   was cut on the wire, and both the cut and the run's end came within ACTED_WITHIN_MS of the
+//   cancel. A record made before the time of a cut was kept is judged without it, and says so.
 // - It is missed only when the step had already ended as the cancel was sent.
 // - A cancel that was answered and not acted on fails the drill; it is no miss. So does one after
 //   which the run went on past the bound, whatever ended it then: a deadline ends a run too.
@@ -12,10 +13,12 @@
 //
 // One kind of trial the rule does not name: the attempt failed by itself (a 529, say) and the cancel
 // stopped what would have followed. It counts for nothing, and only where the product's own record
-// says that the cancel took hold; else it fails as one that was not acted on.
+// says that the cancel took hold; else it fails as one that was not acted on. An `aborted` attempt
+// whose request had broken off before the cancel was sent is of that kind too.
 import { SENTENCES } from '../../../apps/server/src/chat/sentences.ts';
 import { type Check, check } from './checks.ts';
 import type { CancelPlan, CancelUnit } from './live.ts';
+import type { WireCall } from './tap.ts';
 import { WRITTEN_NOTE, writtenLine } from './written.ts';
 
 const ROLE = { interpret: 'planner', judge: 'judge', chat: 'chat' } as const;
@@ -53,29 +56,59 @@ export function fateOf(u: CancelUnit): Fate {
     return { fate: 'missed', why: 'the step had ended before the cancel was sent' };
   }
   if (!accepted(cancel)) return ignored(`${answer} while the step was running`);
-  if (last.ended === 'aborted') {
-    const sent = u.calls.slice(0, cancel.callsBefore);
-    const wire = sent.findLast((c) => c.asks === plan.step)?.ended;
-    if (wire !== 'cut') {
-      return ignored(`the record says aborted, and on the wire its request was ${wire}, not cut`);
-    }
-    // By what had come, not by what was planned.
-    return { fate: 'counted', when: cancel.headersHadCome ? 'mid_stream' : 'before_headers' };
-  }
   // A search's own deadline writes "cut" as a cancel does; only a cancel ends it `cancelled`.
   const tookHold =
     u.search === null
       ? u.runStatus === 'cancelled'
       : u.search.status === 'cancelled' &&
         u.search.modelSteps.some((m) => m.step === plan.step && m.ended === 'cut');
+  if (last.ended === 'aborted') {
+    const request = requestOf(u, cancel);
+    if (request?.ended !== 'cut') {
+      return ignored(
+        `the record says aborted, and on the wire its request was ${request?.ended}, not cut`,
+      );
+    }
+    const ms = cutAfterMs(u, cancel);
+    if (ms !== null && ms < 0 && tookHold) {
+      const why = 'its request had broken off before the cancel was sent';
+      return { fate: 'failed_by_itself', why };
+    }
+    if (ms !== null && !(ms >= 0 && ms <= ACTED_WITHIN_MS)) {
+      const side = ms < 0 ? 'before' : 'after';
+      const when = Number.isNaN(ms)
+        ? 'cut at no recorded time'
+        : `cut ${Math.abs(ms)} ms ${side} the cancel`;
+      return ignored(
+        `the record says aborted, and its request was ${when}, not within ${ACTED_WITHIN_MS}`,
+      );
+    }
+    // By what had come, not by what was planned.
+    return { fate: 'counted', when: cancel.headersHadCome ? 'mid_stream' : 'before_headers' };
+  }
   if (!last.replied && tookHold) {
     return { fate: 'failed_by_itself', why: `the attempt had failed by itself (${last.ended})` };
   }
   return ignored(`${answer} and not acted on: the step went on and ended ${last.ended}`);
 }
 
+type Cancel = NonNullable<CancelUnit['cancel']>;
+
+/** The request the cancel met: the step's last one to leave before it. */
+const requestOf = (u: CancelUnit, cancel: Cancel): WireCall | undefined =>
+  u.calls.slice(0, cancel.callsBefore).findLast((c) => c.asks === u.plan.step);
+
+/**
+ * From the cancel to the cut of its request. Null in a record made before the time of a cut was kept;
+ * NaN for a cut that has none where it is kept, which no bound holds.
+ */
+function cutAfterMs(u: CancelUnit, cancel: Cancel): number | null {
+  const cutAt = requestOf(u, cancel)?.cutAt;
+  return cutAt === undefined ? null : Date.parse(cutAt ?? '') - Date.parse(cancel.at);
+}
+
 /** Whether the service said that it stops the run; it says no of one that had ended. */
-const accepted = (cancel: NonNullable<CancelUnit['cancel']>): boolean =>
+const accepted = (cancel: Cancel): boolean =>
   (cancel.answered as { ok?: unknown } | null)?.ok === true;
 
 /** The shops a search asked whose price it does not show. */
@@ -138,11 +171,18 @@ export function cancelChecks(units: readonly CancelUnit[], plans: readonly Cance
           u.plan.step === step && (is.fate === 'counted' ? is.when : u.plan.when) === when,
       );
       const needs = leastOf(planned);
+      const counted = countedOf(here.map(({ u }) => u));
+      const untimed = counted.filter(({ u, cancel }) => cutAfterMs(u, cancel) === null).length;
       return {
         name: `no_model_call_after_a_cancel_${step}_${when}`,
         of: `of ${planned} planned trials landed in the step, at least ${needs} needed`,
-        n: here.filter(({ is }) => is.fate === 'counted').length,
+        n: counted.length,
         needs,
+        ...(untimed === 0
+          ? {}
+          : {
+              note: `when its request was cut was not recorded in ${untimed} of ${counted.length} counted`,
+            }),
         violations: here.flatMap(({ u, is }) => {
           const after = afterCancel(u);
           // A counted trial's result has checks of its own, below.
@@ -217,6 +257,11 @@ export function cancelNotes(units: readonly CancelUnit[], plans: readonly Cancel
     u.written ? [`    ${u.key}: ${writtenLine(u.written)}`] : [],
   );
   const every = units.flatMap((u) => (u.cancel === null ? [] : [u.cancel.endedAfterMs]));
+  // Below zero the run had ended before its cancel was sent: no time that a bound could hold.
+  const after = every.filter((ms) => ms >= 0);
+  const cuts = trials.flatMap(({ u, cancel }) => cutAfterMs(u, cancel) ?? []).sort((a, b) => a - b);
+  const untimed = trials.length - cuts.length;
+  const toTheCut = "  from the cancel to the cut of the step's request:";
   return [
     `  ${trials.length} of ${plans.length} planned trials landed in the step`,
     ...judged(units).flatMap(({ u, is }) =>
@@ -228,12 +273,28 @@ export function cancelNotes(units: readonly CancelUnit[], plans: readonly Cancel
     ...(every.length === 0
       ? []
       : [
-          `    ${Math.max(...every)} ms at most over every trial; the bound is ${ACTED_WITHIN_MS} ms`,
+          after.length === 0
+            ? `    no time to hold to the bound of ${ACTED_WITHIN_MS} ms: every cancel came after the end of its run`
+            : `    ${Math.max(...after)} ms at most over every trial; the bound is ${ACTED_WITHIN_MS} ms`,
+        ]),
+    ...(cuts.length === 0
+      ? []
+      : [
+          `${toTheCut} ${cuts[0]} to ${cuts.at(-1)} ms where it counted; the bound is ${ACTED_WITHIN_MS} ms`,
+        ]),
+    ...(untimed === 0
+      ? []
+      : [
+          `${toTheCut} not recorded in ${untimed} of ${trials.length} counted trials, so nothing here says that it came within ${ACTED_WITHIN_MS} ms`,
         ]),
     '  "cut" on the wire says that this side read the reply no further, or that the connection broke: not that the provider heard of it, stopped generating or stopped billing',
     ...(written.length === 0
       ? []
-      : ['  chat trials in which the model finished a reply', ...written, `    ${WRITTEN_NOTE}`]),
+      : [
+          '  chat trials, and what is stored of the reply; one whose last call had no reply is left out',
+          ...written,
+          `    ${WRITTEN_NOTE}`,
+        ]),
     `  records were read again ${units[0]?.settledMs ?? 0} ms after each run's end; nothing here shows that the provider stopped`,
   ];
 }
