@@ -134,8 +134,10 @@ export interface ModelSearch {
   readonly profileId: number;
   /** Aborts when the search is cancelled (the cancel door, or shutdown); not at its deadline. */
   readonly cancelled: AbortSignal;
-  /** The search's deadline, epoch milliseconds. */
+  /** The search's deadline, epoch milliseconds on `now`. */
   readonly deadline: number;
+  /** The search's own clock (P2-S13a), never set back while it runs; the steps' `now` if left out. */
+  readonly now?: () => number;
 }
 
 /** P2-6c: the model steps of one search, with the hook that ends the search's model run. */
@@ -203,8 +205,10 @@ export interface SearchLogRecord {
 
 export interface SearchServiceDeps {
   readonly db: Database;
-  /** Epoch milliseconds. */
+  /** Epoch milliseconds: the machine's clock, which may be set back (each search has its own). */
   readonly now: () => number;
+  /** Beside `now`, what is never set back (the harness's `Clock.monotonic`). */
+  readonly monotonic?: () => number;
   /** The deadline and the write retries; Node's, unref'd, by default. */
   readonly timers?: Timers;
   /** The user's market from settings; null until it is set (no search runs without one). */
