@@ -105,8 +105,12 @@ function idsOf(ids: {
   };
 }
 
-function addressOf(raw: string): string | null {
-  const url = URL.parse(raw);
+/**
+ * An address as every line of the sweep's log shows it: origin and path, without the query, the
+ * fragment and path parameters, one line of text; null when there is none or it does not parse.
+ */
+export function addressOf(raw: string | null): string | null {
+  const url = raw === null ? null : URL.parse(raw);
   if (url === null) return null;
   return plain(`${url.origin}${url.pathname.replace(/;[^/]*/g, '')}`, MAX_ADDRESS);
 }

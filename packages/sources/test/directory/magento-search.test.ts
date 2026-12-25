@@ -110,6 +110,14 @@ it.each<[string, unknown]>([
   expect(await answered(body)).toEqual({ result: { kind: 'unsupported' }, requests: 1 });
 });
 
+it('reads an answer that lists its products beside an empty list of errors', async () => {
+  const items = [{ name: 'Drill', url_rewrites: [{ url: 'drill.html' }] }];
+  expect(await answered({ errors: [], data: { products: { items } } })).toMatchObject({
+    result: { kind: 'results', candidates: [{ url: 'https://shop.example/ca/drill.html' }] },
+    requests: 1,
+  });
+});
+
 const rewrites = noField('url_rewrites');
 const long = 'x'.repeat(65);
 it.each<[string, unknown]>([
