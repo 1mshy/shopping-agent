@@ -277,17 +277,19 @@ describe('the gone signal of one failed read', () => {
       ['https://shop.example.ca/;jsessionid=1/products/y', own.url],
       // Not told to be another product by its address without the session, as before.
       ['https://shop.example.ca/collections;jsessionid=1/all/products/y', own.url],
-      // The listing lives there, under the session of the day it was saved.
-      ['https://shop.example.ca/;jsessionid=2?p=12', 'https://shop.example.ca/;jsessionid=1?p=12'],
     ] as const) {
       const signal = goneSignal(noData, seen(to, { url, marketPrefix: '', ...endpoint404 }));
       expect(signal, to).toEqual({ kind: 'none' });
     }
-    // What is known to be the product page stays one.
-    const there = 'https://shop.example.ca/collections/;jsessionid=1/products/x';
-    expect(goneSignal(noData, seen(there, { ...own, ...endpoint404 }))).toEqual({
-      kind: 'answered',
-    });
+    for (const [to, url] of [
+      // What is known to be the product page stays one.
+      ['https://shop.example.ca/collections/;jsessionid=1/products/x', own.url],
+      // The listing lives there, under the session of the day it was saved.
+      ['https://shop.example.ca/;jsessionid=2?p=12', 'https://shop.example.ca/;jsessionid=1?p=12'],
+    ] as const) {
+      const signal = goneSignal(noData, seen(to, { url, marketPrefix: '', ...endpoint404 }));
+      expect(signal, to).toEqual({ kind: 'answered' });
+    }
   });
 
   it('a redirect to another product page is moved, never gone', () => {

@@ -3,10 +3,11 @@
 // process exits 0 well before the 10 s forced exit (a stalled stream, or any client, cannot hold
 // it). The real entry point, on a temporary data directory, loopback only.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, connect as tcp } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const SERVER_DIR = resolve(import.meta.dirname, '../..');
@@ -61,12 +62,15 @@ describe('shutdown with a connection that never finishes', () => {
   }) => {
     dir = mkdtempSync(join(tmpdir(), 'dasher-shutdown-'));
     const port = await freePort();
-    const proc = spawn(process.execPath, ['src/index.ts'], {
+    const notes = join(dir, 'notes.txt');
+    const probe = pathToFileURL(join(import.meta.dirname, 'shutdown-probe.ts')).href;
+    const proc = spawn(process.execPath, ['--import', probe, 'src/index.ts'], {
       cwd: SERVER_DIR,
       env: {
         PATH: process.env.PATH ?? '',
         HOME: dir,
         DATA_DIR: join(dir, 'data'),
+        SHUTDOWN_NOTES: notes,
         PORT: String(port),
         HOST: '127.0.0.1',
       },
@@ -136,5 +140,10 @@ describe('shutdown with a connection that never finishes', () => {
     expect(took).toBeGreaterThanOrEqual(1_900);
     expect(took).toBeLessThan(8_000);
     expect(existsSync(wal), 'the database was not closed').toBe(false);
+    // The order in the server itself (shutdown-probe.ts), which no slow machine changes: the
+    // connections were closed before 3 s had passed, and the database only once the server had stopped.
+    const order = readFileSync(notes, 'utf8').trim().split('\n');
+    expect(order[0]).toBe('connections closed, database open');
+    expect(order).toContain('server stopped, database open');
   }, 30_000);
 });
