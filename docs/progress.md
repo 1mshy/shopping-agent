@@ -18,6 +18,12 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-24 · The lab's impit adapter calls its own deadline a timeout, also 1 ms early (P2-T1-f2, PR 164)
+
+- Lab only; no product code changed. The adapter named a failure `timeout` where `Date.now()` was at the deadline, but the abort signal that ends the request runs on another clock and can fire up to 1 ms before it. Once the headers were in, impit's error for that carries no timeout word, so the answer was `GenericFailure`. The adapter now asks the signal too. The signal is the deadline's alone: a request to a lab transport carries no cancel of its caller's.
+- 6,000 requests to a local server with a body that never ends: 350 were not called a timeout before, none after. The new test has the signal fire 950 ms early, so it fails on the old adapter each time; another holds that a connection cut in the body is not called a timeout.
+- The lab's other two clients do not have it: `fetch`'s error for its signal is a `TimeoutError` before and after the headers; `wreq-js`'s reads as a timeout before them, and after them its signal does not end the body at all, which the lab's own timer then does.
+
 ### 2026-12-24 · Back to the same place in a conversation, one link a search, and a long heading that wraps (P2-8d-f11, PR 162, `d6db58b`)
 
 - Reviewed independently with a browser on the head that merged, with real wheel, key, touch and mouse events: Back and Forward five times return to the same place; a conversation opened anew or reloaded starts at its top; two conversations keep their own places; nothing of a conversation is kept but a visit's number in the tab's history. Tab stops through a price with four other searches: 5 where there were 13. The four checks exit 0 on the merged code (12,364 tests). Left (P2-8d-f12): after Back the first Tab still starts at the page's top; a move made by script, as assistive technology may, can be undone while the page is still growing back.
