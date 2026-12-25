@@ -113,7 +113,7 @@ const itemOf = ({ id, query }: Nameable) => `{asked:${id}} for ${shownOf(query)}
 function nameless({ unnamed }: Broken): string {
   if (unnamed.length === 0) return '';
   const newest = unnamed.toSorted((a, b) => a - b).slice(-ASKED_SHOWN);
-  return ` Do not use ${newest.map((id) => `{asked:${id}}`).join(', ')}: what such a search was for holds a number or a sign that cannot be shown. Say only what kind of product it was for, in your own words, and leave out every word that holds a digit, a model's name too.`;
+  return ` Do not use ${newest.map((id) => `{asked:${id}}`).join(', ')}: what such a search was for holds a number or a sign that cannot be shown. Say only what kind of product it was for, in your own words, and leave out every word that holds a digit or is a number word, a model's name too.`;
 }
 
 /**
@@ -154,11 +154,12 @@ export interface SentBack {
 }
 
 /**
- * What `judge` makes of the last writing, without what the repair itself wrote beside a placeholder. A
- * rewrite that copied an item of the list whole was left out for the digit in it (live, P2-8d-f13), and
- * the placeholder shows those words anyway. Only that very text goes, only beside its own placeholder,
- * and what is left is checked whole. It stands only if it passes and holds no other part of such an
- * item; else the text stands or falls as it was written.
+ * What `judge` makes of the last writing of a run that sent a reply back, without what the repair itself
+ * wrote beside a placeholder. That is the rewrite, or the first writing where no rewrite came: the same
+ * words are as much the placeholder's own there. A rewrite that copied an item of the list whole was left
+ * out for the digit in it (live, P2-8d-f13), and the placeholder shows those words anyway. Only that very
+ * text goes, only beside its own placeholder, and what is left is checked whole. It stands only if it
+ * passes and holds no other part of such an item; else the text stands or falls as it was written.
  */
 export function rewritten<T extends { readonly fault: ReplyFault | null }>(
   text: string,

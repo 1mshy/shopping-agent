@@ -14,7 +14,7 @@ import {
 import { SENTENCES } from '../../src/chat/sentences.ts';
 import { lastWriting, NO_NAME, UNNAMED } from '../../src/chat/slots.ts';
 import { urlOf } from './harness.ts';
-import { asks, lastReply, says, Talk, wordsOf } from './run-harness.ts';
+import { asks, fails, lastReply, says, Talk, wordsOf } from './run-harness.ts';
 
 const of = (...ids: number[]) => new Set(ids);
 const told = (faults: readonly ReplyFault[], asked: readonly Nameable[], unnamed: number[]) =>
@@ -25,7 +25,7 @@ const LONG = { id: 3, query: `Acme 7 ${'steel '.repeat(20)}` };
 const item = (id: number, query: string) =>
   `{asked:${id}} for <data name="query">"${query}"</data>`;
 const NOT_THESE = (ids: string) =>
-  `Do not use ${ids}: what such a search was for holds a number or a sign that cannot be shown. Say only what kind of product it was for, in your own words, and leave out every word that holds a digit, a model's name too.`;
+  `Do not use ${ids}: what such a search was for holds a number or a sign that cannot be shown. Say only what kind of product it was for, in your own words, and leave out every word that holds a digit or is a number word, a model's name too.`;
 
 describe('a search with no name to show, in the repair', () => {
   it('is told by its id, with what to write of it, wherever the names are told', () => {
@@ -136,6 +136,10 @@ describe('a rewrite that holds what the repair wrote beside a placeholder', () =
     ['in one of its own kind', `It was ${item(1, item(1, 'Acme ZX100'))}.`],
     ['in one with no placeholder', `It was <data name="query">"${item(1, 'Acme ZX100')}"</data>.`],
     ['with one end too many', `It was ${item(1, 'Acme ZX100')}</data>.`],
+    // Nothing else is wrong with these: only a mark that could be a part of such an item is left.
+    ['beside an end alone', `It was ${item(1, 'Acme ZX100')}, and </data> too.`],
+    ['beside an opening mark', `It was ${item(1, 'Acme ZX100')}, and < too.`],
+    ['beside a closing mark', `It was ${item(1, 'Acme ZX100')}, and > too.`],
     ['beside a fault of its own', `It was ${item(1, 'Acme ZX100')}, the ZX100.`],
     ['in a word', `Tw${item(1, 'Acme ZX100')}o shops.`],
     ['against a letter', `It was ${item(1, 'Acme ZX100')}K.`],
@@ -143,6 +147,21 @@ describe('a rewrite that holds what the repair wrote beside a placeholder', () =
     expect(judge(said).fault).not.toBeNull();
     expect(last(said)).toEqual(judge(said));
   });
+
+  it.each(['7.5', '7*', '7+', '7?', '(7)', '(7', '[7]', '[7', '7|8', '^7', '$7', '7\\d'])(
+    'is compared as text, whatever a pattern would read in it: %s',
+    (mark) => {
+      const query = `Acme ${mark} kettle`;
+      const by = { words: told(['number'], [{ id: 1, query }], []), asked: [{ id: 1, query }] };
+      const as = (words: string) => `It was ${item(1, JSON.stringify(words).slice(1, -1))}.`;
+      expect(last(as(query), by)).toEqual({ reply: 'It was {asked:1}.', fault: null });
+      // What a pattern made of it would take for the same.
+      for (const other of ['7x5', '7', '77', '8', '777']) {
+        const said = as(`Acme ${other} kettle`);
+        expect(last(said, by), said).toEqual(judge(said));
+      }
+    },
+  );
 
   it('stands as it was written where only without it something is wrong', () => {
     const plain = { id: 1, query: 'burr grinder' };
@@ -196,6 +215,24 @@ describe('in a conversation', () => {
     expect(words).toContain('Do not use {asked:3}:');
     expect(words).not.toMatch(/V60|MV810/);
     expect(wordsOf(view)).toBe('A dripper, and <asked>.');
+  });
+
+  it('the first writing is read the same way where no rewrite came', async () => {
+    await t.ask(id, 'an Acme ZX100?', look('Acme ZX100'), says('Found.'));
+    const said = `It was ${item(1, 'Acme ZX100')}.`;
+    const view = await t.ask(id, 'and?', says(said), fails('bad_request'));
+    expect(t.texts(id).at(-1)).toBe('It was {asked:1}.');
+    expect(lastReply(view).ending).toBeNull();
+  });
+
+  it('a number word is told of too, where the first fault was a digit', async () => {
+    await t.ask(id, 'something for my cat?', look('Nine Lives feeder'), says('Found.'));
+    const said = 'It was a feeder, for 1 cat.';
+    const view = await t.ask(id, 'and?', says(said), says('It was a Nine Lives feeder.'));
+    const words = lastOf(t.requests.at(-1)?.messages);
+    expect(words).toContain(NOT_THESE('{asked:1}'));
+    expect(words).not.toMatch(/nine|lives/i);
+    expect(wordsOf(view)).toBe(SENTENCES.figures);
   });
 
   it('a rewrite that copied a name of the repair is stored and shown without it', async () => {
