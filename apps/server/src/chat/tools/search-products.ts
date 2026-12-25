@@ -17,6 +17,7 @@ import { barcodeStated } from '../amount.ts';
 import { headlinePin, type Shown } from '../pins.ts';
 import { searchHandles } from '../slots.ts';
 import { rowsOf, type StoredListing } from '../stored.ts';
+import { rulesAlone } from '../unusual.ts';
 import {
   asOf,
   chatTool,
@@ -156,7 +157,7 @@ function shownRanked(
     });
     return {
       ...head,
-      identity_checked_by_rules_only: stored.rulesOnly,
+      ...rulesAlone(topRow ? { match_decided_by: topRow.decidedBy } : null, kept.flat()),
       headline:
         headline === null
           ? { listing_id: null, none_because: noHeadline }
