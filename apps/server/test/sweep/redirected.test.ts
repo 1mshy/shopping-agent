@@ -166,11 +166,13 @@ describe('which stored reads have a line', () => {
 
   // Asked directly: whether the sweep stores a read that ended at such a page is its own rule.
   it.each([
-    ['home', `${SHOP}/`],
-    ['listing_page', `${SHOP}/collections/all`],
-    ['listing_page', `${SHOP}/search?q=a`],
-  ])('a line, when such a read is stored: %s, at %s', (ended, finalUrl) => {
-    const { storeId, listingId } = tracked();
+    ['home', `${SHOP}/`, ''],
+    ['listing_page', `${SHOP}/collections/all`, ''],
+    ['listing_page', `${SHOP}/search?q=a`, ''],
+    // The home page of the store's own market, which the listing's address does not name.
+    ['home', `${SHOP}/en-ca`, '/en-ca'],
+  ])('a line, when such a read is stored: %s, at %s', (ended, finalUrl, marketPrefix) => {
+    const { storeId, listingId } = tracked(A, { marketPrefix });
     logRedirectedRead((r) => logs.push(r), tmp.db, {
       at: clock.iso(),
       observationId: 1,
@@ -229,7 +231,21 @@ describe('the request that served the read', () => {
     const { listingId } = tracked();
     await check(depsFor([{ url: JS, rung: 'api', finalUrl: B_JS }], {}), listingId);
     expect(lines()).toMatchObject([
-      { by: 'endpoint', ended: 'product_page', url: A, finalUrl: B_JS },
+      { by: 'endpoint', ended: 'product_page', url: A, askedUrl: JS, finalUrl: B_JS },
+    ]);
+  });
+
+  it('the line holds the address asked, the one compared, beside the listing’s page', async () => {
+    const url = `${SHOP}/product/a/`;
+    const api = `${SHOP}/wp-json/wc/store/v1/products`;
+    const { listingId } = tracked(url);
+    const asked = `${api}?slug=a`;
+    await check(
+      depsFor([{ url: asked, rung: 'api', finalUrl: `${asked}&lang=en` }], {}),
+      listingId,
+    );
+    expect(lines()).toMatchObject([
+      { by: 'endpoint', ended: 'other_query', url, askedUrl: api, finalUrl: api },
     ]);
   });
 
@@ -299,14 +315,24 @@ describe('what a line holds', () => {
     const { storeId, listingId } = tracked(A, { title: 'Tent 4' });
     tmp.db.orm
       .update(schema.listing)
-      .set({ externalId: '11', sku: 'T4' })
+      .set({
+        externalId: '11',
+        sku: 'T4',
+        identifiers: { brand: 'Acme', mpn: 'M-4', gtin: '00012345600012' },
+      })
       .where(eq(schema.listing.id, listingId))
       .run();
     const outcome = await check(
       depsFor(pageTo(`${SHOP}/products/b?sid=SECRET#x`), {
         ...PAGE,
         title: 'Tent 6',
-        identifiers: { brand: null, gtin: null, mpn: null, sku: 'T6', externalId: '22' },
+        identifiers: {
+          brand: 'Acme',
+          gtin: '00012345600029',
+          mpn: 'M-6',
+          sku: 'T6',
+          externalId: '22',
+        },
       }),
       listingId,
     );
@@ -322,11 +348,12 @@ describe('what a line holds', () => {
         by: 'page',
         ended: 'product_page',
         url: A,
+        askedUrl: A,
         finalUrl: `${SHOP}/products/b`,
         storedTitle: 'Tent 4',
         readTitle: 'Tent 6',
-        storedIds: { externalId: '11', sku: 'T4' },
-        readIds: { externalId: '22', sku: 'T6' },
+        storedIds: { externalId: '11', sku: 'T4', gtin: '00012345600012', mpn: 'M-4' },
+        readIds: { externalId: '22', sku: 'T6', gtin: '00012345600029', mpn: 'M-6' },
       },
     ]);
   });
@@ -338,19 +365,32 @@ describe('what a line holds', () => {
       depsFor(pageTo(`${SHOP}/b;jsessionid=SECRET/c;x=SECRET?t=SECRET`, url), {
         ...PAGE,
         title: 'Tent 6',
-        identifiers: { brand: null, gtin: null, mpn: null, sku: 'T6', externalId: '22' },
+        identifiers: {
+          brand: null,
+          gtin: '00012345600029',
+          mpn: null,
+          sku: 'T6',
+          externalId: '22',
+        },
       }),
       listingId,
     );
     expect(lines()).toMatchObject([
       {
         url: A,
+        askedUrl: A,
         finalUrl: `${SHOP}/b/c`,
         storedTitle: null,
         readTitle: 'Tent 6',
-        storedIds: { externalId: null, sku: null },
+        storedIds: { externalId: null, sku: null, gtin: null, mpn: null },
+        readIds: { externalId: '22', sku: 'T6', gtin: '00012345600029', mpn: null },
       },
     ]);
+    // The read filled the listing, and the line does not show it.
+    expect(listingRow(tmp.db, listingId)).toMatchObject({
+      sku: 'T6',
+      identifiers: { gtin: '00012345600029' },
+    });
     expect(JSON.stringify(lines())).not.toContain('SECRET');
   });
 
@@ -363,6 +403,11 @@ describe('what a line holds', () => {
     ['only control characters', '\u0000'.repeat(100_000)],
   ])('one valid, bounded line: %s', async (_name, text) => {
     const { listingId } = tracked(A, { title: `t${text}` });
+    tmp.db.orm
+      .update(schema.listing)
+      .set({ externalId: text, sku: text, identifiers: { brand: text, mpn: text, gtin: text } })
+      .where(eq(schema.listing.id, listingId))
+      .run();
     const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     let written: string[];
     try {
@@ -372,7 +417,7 @@ describe('what a line holds', () => {
           {
             ...PAGE,
             title: text,
-            identifiers: { brand: null, gtin: null, mpn: null, sku: text, externalId: text },
+            identifiers: { brand: text, gtin: text, mpn: text, sku: text, externalId: text },
           },
           { logger: stderrLogger },
         ),
@@ -394,7 +439,12 @@ describe('what a line holds', () => {
     expect(record.finalUrl).toHaveLength(300);
     expect((record.readTitle ?? '').length).toBeLessThanOrEqual(200);
     expect(record.storedTitle.length).toBeLessThanOrEqual(200);
-    expect((record.readIds.sku ?? '').length).toBeLessThanOrEqual(100);
+    for (const ids of [record.storedIds, record.readIds]) {
+      expect(Object.keys(ids)).toEqual(['externalId', 'sku', 'gtin', 'mpn']);
+      for (const id of Object.values(ids)) {
+        expect(String(id ?? '').length).toBeLessThanOrEqual(100);
+      }
+    }
     expect(`${record.readTitle}${record.storedTitle}`.isWellFormed()).toBe(true);
   });
 });
@@ -417,6 +467,19 @@ describe('how often', () => {
     follow(tmp.db, insertWatch(tmp.db, clock), second);
     await check(depsFor(pageTo(`${SHOP}/products/b`, `${SHOP}/products/z`), PAGE), second);
     expect(lines().map((l) => l.listingId)).toEqual([first.listingId, first.listingId, second]);
+  });
+
+  it('the same final address reached another way, with another `ended`, has a line of its own', async () => {
+    const url = `${SHOP}/product/a/`;
+    const finalUrl = `${SHOP}/product/b/`;
+    const { listingId } = tracked(url);
+    await check(depsFor(pageTo(finalUrl, url), PAGE), listingId);
+    const api = `${SHOP}/wp-json/wc/store/v1/products?slug=a`;
+    await check(depsFor([{ url: api, rung: 'api', finalUrl }], {}), listingId);
+    expect(lines()).toMatchObject([
+      { by: 'page', ended: 'product_page', finalUrl },
+      { by: 'endpoint', ended: 'other_page', finalUrl },
+    ]);
   });
 
   it('five at most for one listing: a shop with a new address each time cannot fill the log', async () => {

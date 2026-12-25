@@ -6,8 +6,13 @@
 // answered: a trailing slash, letter case, http or https, `www.`, a tracking parameter, a market
 // prefix or a collection path of the same product is the listing's own page and has no line.
 //
-// The addresses keep origin and path only: a query can hold a session or a person's parameter, and
-// so can a path parameter (`;jsessionid=`). When only the query differs, `ended` says so.
+// `askedUrl` and `finalUrl` are the two addresses compared: `askedUrl` is the page's or the shop's
+// endpoint's, `url` the listing's page. All keep origin and path only: a query can hold a session or
+// a person's parameter, and so can a path parameter (`;jsessionid=`). When only the query differs,
+// `ended` says so.
+//
+// The stored title and ids are those from before this read, but the sweep fills or replaces them
+// from whatever it reads: after a listing's first redirected read they can be the other page's.
 //
 // Once per listing, final address and `ended` while the process runs, and LINES_PER_LISTING at most
 // for one listing, in memory: a restart logs each again.
@@ -85,6 +90,21 @@ function plain(text: string | null, max: number): string | null {
   return cut.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, ' ').trim() || null;
 }
 
+/** The ids a listing or a read states, each null where it states none. */
+function idsOf(ids: {
+  readonly externalId: string | null;
+  readonly sku: string | null;
+  readonly gtin?: string | null;
+  readonly mpn?: string | null;
+}) {
+  return {
+    externalId: plain(ids.externalId, MAX_ID),
+    sku: plain(ids.sku, MAX_ID),
+    gtin: plain(ids.gtin ?? null, MAX_ID),
+    mpn: plain(ids.mpn ?? null, MAX_ID),
+  };
+}
+
 function addressOf(raw: string): string | null {
   const url = URL.parse(raw);
   if (url === null) return null;
@@ -126,7 +146,6 @@ export function logRedirectedRead(
     byListing.set(listing.id, had);
     const key = `${ended} ${finalUrl}`;
     if (had.has(key) || had.size >= LINES_PER_LISTING) return;
-    const { externalId, sku } = read.identifiers;
     log({
       level: 'info',
       event: 'redirected_read',
@@ -138,11 +157,16 @@ export function logRedirectedRead(
       by: read.rung === 'api' ? 'endpoint' : 'page',
       ended,
       url: addressOf(listing.urlCanonical),
+      askedUrl: addressOf(answer.url),
       finalUrl,
       storedTitle: plain(readTitleOf(listing), MAX_TITLE),
       readTitle: plain(read.title, MAX_TITLE),
-      storedIds: { externalId: plain(listing.externalId, MAX_ID), sku: plain(listing.sku, MAX_ID) },
-      readIds: { externalId: plain(externalId, MAX_ID), sku: plain(sku, MAX_ID) },
+      storedIds: idsOf({
+        ...listing.identifiers,
+        externalId: listing.externalId,
+        sku: listing.sku,
+      }),
+      readIds: idsOf(read.identifiers),
     });
     // After the line, so one that could not be written is tried again.
     had.add(key);
