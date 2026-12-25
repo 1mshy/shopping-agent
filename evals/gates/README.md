@@ -247,9 +247,9 @@ the planned ones. It needs all of one or two planned and all but one of more; wi
 measured, and neither is the gate. A trial is not replaced: a new try is a new run id.
 
 "Cut" on the wire, in a trial that counts, says that this side stopped reading the reply before its
-last event; in an older record it can also be that the connection broke. It does not show that the provider heard of the cancel, or that it stopped
-generating or billing. A cancel during interpret comes
-before any shop is read, so only the judge trials can show evidence returned.
+last event; in an older record it can also be that the connection broke. It does not show that the
+provider heard of the cancel, or that it stopped generating or billing. A cancel during interpret
+comes before any shop is read, so only the judge trials can show evidence returned.
 
 ### `refusal`
 

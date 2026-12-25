@@ -813,6 +813,8 @@ describe('the cancel drill', () => {
     const open = { ended: 'open', endedUs: null, cutAt: null, cutBy: null };
     expect(two(() => open)).toBe('FAIL');
     expect(two(() => ({ ended: 'whole' }))).toBe('FAIL');
+    // One that ended at the very cancel is held to it: which came first is not known.
+    expect(two((w) => ({ ended: 'whole', endedUs: w.cancel.clockUs }))).toBe('FAIL');
     // One that had ended before the cancel met nothing, however it ended.
     for (const ended of ['whole', 'failed', 'cut']) {
       expect(two((w) => ({ ended, endedUs: w.cancel.clockUs - 1 }))).toBe('counted');
@@ -861,6 +863,18 @@ describe('the cancel drill', () => {
     expect(results((w) => ({ ended: 'cut', ...cutTimes(w, 500) }))).toEqual(quiet);
     expect(results((w) => ({ ended: 'cut', ...cutTimes(w, 501) }))).toEqual(['FAIL', 'FAIL']);
     expect(results(() => open)).toEqual(['FAIL', 'FAIL']);
+
+    // An older record never said which were in flight, and a refused cancel is no order to stop.
+    const from = at(`cancel-${step}-mid_stream`);
+    const plain = ways.map((way) => broken(from, (u) => way(loose(u))));
+    for (const older of [byTheWall, untimed]) {
+      expect(plain.map((u) => fateOf(older(u)).fate)).toEqual(quiet);
+    }
+    const refused = broken(plain[1] as CancelUnit, (u) => {
+      earlier(loose(u), open);
+      loose(u).cancel.answered = { ok: false };
+    });
+    expect(fateOf(refused).fate).toBe('missed');
   });
 
   it.each(STEPS)('%s: judges by the clock that is not set back, not by the time of day', (step) => {
@@ -913,6 +927,9 @@ describe('the cancel drill', () => {
     expect(words(cancels.map(byTheWall))).toContain(either);
     expect(words(cancels.map(untimed))).toContain(either);
     expect(words(cancels)).not.toContain('or that the connection broke');
+    // Nor does a trial whose cancel was never sent make the record an older one.
+    const unsent = cancels.map((c, i) => (i > 0 ? c : broken(c, (u) => (loose(u).cancel = null))));
+    expect(words(unsent)).not.toContain('or that the connection broke');
     // A record with the clock and no time by it is no older one: nothing is taken for granted.
     const lost = broken(at(JUDGE), (u) => {
       delete wireOf(u).endedUs;
@@ -1022,6 +1039,18 @@ describe('the cancel drill', () => {
     expect(await refused(true, new Error('refused'))).toEqual(['cut', 'unknown', true]);
   });
 
+  it('keeps when a request that failed ended, so that it is not taken for one in flight', async () => {
+    const failed = async (fetch: () => Promise<Response>) => {
+      const tap = tapOn(fetch);
+      const url = 'http://127.0.0.1:1/v1/messages';
+      await tap.fetch(url, post(new AbortController().signal)).catch(() => {});
+      const [call] = tap.calls;
+      return [call?.ended, Number.isSafeInteger(call?.endedUs)];
+    };
+    expect(await failed(() => Promise.reject(new Error('refused')))).toEqual(['failed', true]);
+    expect(await failed(async () => new Response('{}', { status: 529 }))).toEqual(['failed', true]);
+  });
+
   it('knows which side ended a request, over real connections', async () => {
     let dropped: 'destroy' | 'end' | null = null;
     const far = createServer((_req, res) => {
@@ -1088,7 +1117,13 @@ describe('the cancel drill', () => {
   }, 120_000);
 
   it('judges what the line of a trial holds, not what its request does after that', async () => {
-    const slow = await endless();
+    const sound = soundModel();
+    // The chat's trial lasts longer than the judge's request still goes on.
+    const slow = await scripted((body) => ({
+      ...sound(body),
+      ...(/judge|chat/.test(asksOf(body)) ? { restAfterMs: 8_000 } : {}),
+      ...(asksOf(body) === 'chat' ? { headersAfterMs: 800 } : {}),
+    }));
     try {
       // The first trial's request is cut in time, and after its line was written.
       const run = { ...slow.endpoint, runId: 'after-the-line', settleMs: 50, cutLateMs: 400 };
@@ -1148,10 +1183,11 @@ describe('the cancel drill', () => {
     }
   }, 120_000);
 
-  it('gives the same verdict when the clock is set back between a cancel and its cut', async () => {
+  it('gives the same verdict when the clock is set back in a trial, before its cancel or after', async () => {
     const slow = await endless();
     const real = globalThis.Date;
     let moved = 0;
+    let early = false;
     // The whole process's clock, so that what a function was kept from moves with it.
     globalThis.Date = class extends real {
       constructor(...args: [] | [number | string | Date]) {
@@ -1161,21 +1197,26 @@ describe('the cancel drill', () => {
         return real.now() - moved;
       }
     } as DateConstructor;
-    /** Set back 2 s as a request of the trial is stopped. */
+    /** Set back 2 s as a request of the trial is stopped, or as it leaves. */
     const setBack = () => {
       moved = 2_000;
     };
     const fetch = (input: string | URL | Request, init?: RequestInit) => {
       const asks = typeof init?.body === 'string' ? asksOf(JSON.parse(init.body)) : 'other';
       // Heard before the transport hears it, so the cut is stamped by the clock that was moved.
-      if (/judge|chat/.test(asks)) init?.signal?.addEventListener('abort', setBack, { once: true });
+      if (/judge|chat/.test(asks)) {
+        if (early) setBack();
+        init?.signal?.addEventListener('abort', setBack, { once: true });
+      }
       return globalThis.fetch(input, init);
     };
     try {
       for (const [runId, more, verdict] of [
         ['set-back', {}, 'pass'],
+        ['set-back-early', {}, 'pass'],
         ['set-back-late', { cutLateMs: 1_500 }, 'fail'],
       ] as const) {
+        early = runId === 'set-back-early';
         for (const unit of MID) {
           const id = `${runId}-${unit.cancels?.step}`;
           const run = { ...slow.endpoint, runId: id, settleMs: 2_000, fetch, ...more };
