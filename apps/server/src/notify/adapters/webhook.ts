@@ -18,6 +18,12 @@
 //       "price": { "amountMinor": 44999, "currency": "CAD" } | null,
 //       "sticker": { "amountMinor": 49999, "currency": "CAD" } | null,
 //       "observedAt": "2026-11-17T09:29:00.000Z",   // when the price was read (added in version 1)
+//       "laterRead": {                   // optional (added in version 1): the listing's last read,
+//                                        // where it said something else; `price` is then past
+//         "price": { "amountMinor": 47999, "currency": "CAD" } | null,
+//         "availability": "in" | "out" | "unknown",
+//         "observedAt": "2026-11-17T09:59:00.000Z"    // a page found gone: null, "unknown", when
+//       },
 //       "labels": ["caution" | "unconfirmed", …]
 //     }
 //   }
@@ -26,6 +32,8 @@
 // Headers: `Content-Type: application/json`; `Idempotency-Key: <event key>:<channel id>`, stable
 // across retries, because delivery is at least once and a receiver may see a message twice; the
 // secret, when one is set, in the configured header (default `X-Agentic-Dasher-Secret`).
+// The words, and `laterRead`, can differ between two tries under one key, since they say what is so
+// when each is sent: a receiver should tell a repeat by the key alone, never by comparing bodies.
 import type { WebhookConfig } from '../config.ts';
 import { postOnce } from './http.ts';
 import type { ChannelAdapter, NotifyMessage } from './types.ts';
@@ -55,6 +63,7 @@ export function webhookBody(message: NotifyMessage): Record<string, unknown> {
             price: a.price,
             sticker: a.sticker,
             observedAt: a.observedAt,
+            ...(a.laterRead === undefined ? {} : { laterRead: a.laterRead }),
             labels: a.labels,
           },
   };

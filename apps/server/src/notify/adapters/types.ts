@@ -3,10 +3,26 @@
 // nothing here assumes HTTP (in-app sends nothing), a JSON body or a single secret shape beyond
 // "an optional string the adapter alone sees".
 import type { AttemptResult } from '@agentic-dasher/core';
-import type { ChannelType, Money, NotificationKind, Timestamp } from '@agentic-dasher/shared';
+import type {
+  Availability,
+  ChannelType,
+  Money,
+  NotificationKind,
+  Timestamp,
+} from '@agentic-dasher/shared';
 
 /** A label code puts beside an alert when the caller supplies it (S§5.5 trust, S§2.4). */
 export type MessageLabel = 'caution' | 'unconfirmed';
+
+/**
+ * What the listing's last read said, where it is later than the alert's and says something else. A
+ * page found gone since is one with no price and its stock unknown.
+ */
+export interface LaterRead {
+  readonly price: Money | null;
+  readonly availability: Availability;
+  readonly observedAt: Timestamp;
+}
 
 /** What the alert rests on, as engine records (S§2.1): every figure comes from here. */
 export interface AlertFacts {
@@ -22,6 +38,8 @@ export interface AlertFacts {
   readonly sticker: Money | null;
   /** When the observation was read: a late delivery states it, so an old price is not taken as current. */
   readonly observedAt: Timestamp;
+  /** Only in a message being sent, and only where `price` or the stock is no longer what was read. */
+  readonly laterRead?: LaterRead;
   readonly labels: readonly MessageLabel[];
 }
 

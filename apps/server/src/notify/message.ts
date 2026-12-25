@@ -14,8 +14,8 @@ import {
 } from '@agentic-dasher/shared';
 import { and, eq } from 'drizzle-orm';
 import { notNewOf } from '../sweep/condition.ts';
-import { sweepObservation } from '../sweep/rows.ts';
-import type { AlertFacts, MessageLabel, NotifyMessage } from './adapters/types.ts';
+import { type ListingRow, latestObservation, sweepObservation } from '../sweep/rows.ts';
+import type { AlertFacts, LaterRead, MessageLabel, NotifyMessage } from './adapters/types.ts';
 
 /**
  * Minor units and currency as text: `CA$449.99`, `JP¥1,500`, `HUF 1,240.50`. The currency is named
@@ -69,12 +69,20 @@ export interface AlertRecords {
   readonly observedAt: string;
   /** What the listing said it was as of the observation, when not new (S§5.8). */
   readonly notNew: NotNew | null;
+  /** What the listing's last read said, where it is later and says something else; for sending only. */
+  readonly later?: LaterRead & { readonly gone: boolean };
 }
 
 function money(amount: number | null, currency: string): Money | null {
   if (amount === null || currency === 'unknown') return null;
   return { amountMinor: amount, currency: currency as Money['currency'] };
 }
+
+const laterFacts = ({ price, availability, observedAt }: LaterRead): LaterRead => ({
+  price,
+  availability,
+  observedAt,
+});
 
 /** Builds the facts of a listing alert; `caution` is added when the store's trust tier is caution. */
 export function alertFacts(
@@ -100,6 +108,7 @@ export function alertFacts(
     price,
     sticker,
     observedAt: records.observedAt,
+    ...(records.later === undefined ? {} : { laterRead: laterFacts(records.later) }),
     labels: (['caution', 'unconfirmed'] as const).filter((l) => all.has(l)),
   };
 }
@@ -125,6 +134,25 @@ function ageText(ms: number): string {
 }
 
 /**
+ * The body's first line where a later read said something else than the alert's: that read first,
+ * since a lock screen shows only the start, then the alert's own as past (S§5.11, P2-S24).
+ */
+function laterLine(facts: AlertFacts, later: NonNullable<AlertRecords['later']>, now: number) {
+  const at = readTime(later.observedAt);
+  const read = `at ${facts.storeHost} when read at ${at}.`;
+  const is = later.gone
+    ? `The page was gone at ${at}.`
+    : later.availability !== 'in'
+      ? `Not found in stock ${read}`
+      : later.price === null
+        ? `No price found ${read}`
+        : `${formatMoney(later.price)} ${read}`;
+  const old = now - Date.parse(later.observedAt) > STALE_READ_AFTER_MS;
+  const own = facts.price === null ? 'a read with no price' : formatMoney(facts.price);
+  return `${is}${old ? ' It may have changed since.' : ''} This alert was for ${own}, read at ${readTime(facts.observedAt)}.`;
+}
+
+/**
  * The words before the listing's title. A `price_drop` event is any price alert (S§5.8): a target
  * reached fires on a price that never moved, or that rose, so its title says no drop.
  */
@@ -134,6 +162,12 @@ const HEADLINE = {
   new_listing: 'New listing',
 } as const;
 
+/** A restock whose listing was not found in stock since, or whose page is gone, is past. */
+function headline(kind: keyof typeof HEADLINE, { later }: AlertRecords): string {
+  const over = later !== undefined && later.availability !== 'in';
+  return kind === 'restock' && over ? 'Was back in stock' : HEADLINE[kind];
+}
+
 const NOT_NEW: Readonly<Record<NotNew, string>> = {
   ...{ open_box: 'open box', refurbished: 'refurbished' },
   ...{ used: 'used', for_parts: 'for parts or repair' },
@@ -141,16 +175,18 @@ const NOT_NEW: Readonly<Record<NotNew, string>> = {
 
 /** The title of a listing alert. It names a condition other than new that the listing's own title,
  * as the message shows it, does not (S§5.8), whoever chose the listing. */
-function alertTitle(kind: keyof typeof HEADLINE, { listingTitle, notNew }: AlertRecords): string {
+function alertTitle(kind: keyof typeof HEADLINE, records: AlertRecords): string {
+  const { listingTitle, notNew } = records;
   const shown = clip(listingTitle, 100);
   const named = notNew === null || titleConditionOf(shown) === notNew;
-  return `${HEADLINE[kind]}${named ? '' : ` (${NOT_NEW[notNew]})`}: ${shown}`;
+  return `${headline(kind, records)}${named ? '' : ` (${NOT_NEW[notNew]})`}: ${shown}`;
 }
 
 /**
  * The message for an event. `records` is required for a listing alert and ignored otherwise. `now`
  * (epoch ms, the injected clock) is when the message is sent: a listing alert whose observation is
- * older than STALE_READ_AFTER_MS then is worded as a past read, never as the current price. Without
+ * older than STALE_READ_AFTER_MS then is worded as a past read, never as the current price, and one
+ * whose listing said something else since (`records.later`) leads with that later read. Without
  * `now` it is the feed's entry, read at any later time: it says what was read for the alert, never
  * what is so now, and leaves the link to `url`, which the feed shows beside the body.
  */
@@ -178,7 +214,9 @@ export function buildMessage(
         ageMs === null
           ? ''
           : ` when read at ${when}, ${ageText(ageMs)} before this message was sent`;
-      if (facts.price === null) {
+      if (now !== undefined && records.later !== undefined) {
+        lines.push(laterLine(facts, records.later, now));
+      } else if (facts.price === null) {
         if (stale) {
           lines.push(
             event.kind === 'restock'
@@ -267,10 +305,38 @@ export function testMessage(channelName: string, at: string): NotifyMessage {
   };
 }
 
-/** Reads the listing, its store and the observation a listing alert names. */
+/**
+ * What was last read of the listing, where that is later than the alert's read (by the time of each,
+ * not the order of the rows) and says something else: another price or currency, no price, not in
+ * stock, or the page gone since. The listing's and not the watch's: another watch's alert, or none,
+ * can have told of it.
+ */
+function laterThan(
+  db: Database,
+  of: ListingRow,
+  own: Pick<AlertRecords, 'effective' | 'currency' | 'observedAt'>,
+): AlertRecords['later'] {
+  // A read that is stored takes `goneAt` away, so one that stands is later than every read.
+  if (of.goneAt !== null && of.goneAt > own.observedAt) {
+    return { price: null, availability: 'unknown', observedAt: of.goneAt, gone: true };
+  }
+  const last = latestObservation(db, of.id);
+  if (last === undefined || last.observedAt <= own.observedAt) return undefined;
+  const price = money(last.effective, last.currency);
+  const was = money(own.effective, own.currency);
+  const same = price?.amountMinor === was?.amountMinor && price?.currency === was?.currency;
+  if (same && last.availability === 'in') return undefined;
+  return { price, availability: last.availability, observedAt: last.observedAt, gone: false };
+}
+
+/**
+ * Reads the listing, its store and the observation a listing alert names; `to send`, also what was
+ * read of the listing since. The feed's entry says what was read for the alert, whatever came later.
+ */
 export function loadAlertRecords(
   db: Database,
   event: Extract<NotificationEvent, { watchId: number }>,
+  use?: 'to send',
 ): AlertRecords {
   const { listing, store, priceObservation } = schema;
   const row = db.orm
@@ -293,5 +359,6 @@ export function loadAlertRecords(
   if (row === undefined) throw new Error(`event ${event.id}: its observation is missing`);
   const { listing: of, ...records } = row;
   const read = { id: event.observationId, observedAt: row.observedAt };
-  return { ...records, notNew: notNewOf(db, of, read) };
+  const later = use === 'to send' ? laterThan(db, of, row) : undefined;
+  return { ...records, notNew: notNewOf(db, of, read), ...(later === undefined ? {} : { later }) };
 }
