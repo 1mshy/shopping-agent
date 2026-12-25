@@ -2687,6 +2687,7 @@ At most five agents at a time, reviewers included. "Follow the recommendations" 
   - Its design note is accepted, 10:46. My brief was wrong in two places, found by the builder before any code: putting the two numbers back does not take the act back (in 10 of 10 histories the other product went on being read, by the variants and titles read in between), so the column also keeps what the listing was before the press; and the first number must outlive the next good reads. The button stands also where another address answered.
 - **PR 186 (P2-S17, four small things owed) open, `c0b65f85`.** CI green, my checks exit 0 (13,477 tests, from before PR 185). Its independent review started 10:42.
 - **PR 186 merged 10:52 (`af6ce279`).** Review: merge this head, nothing high or medium. Two comments in `gone.ts` said more than is so and are put right on main in the reviewer's words. Left for a later unit: a page sent on to itself with a session (`/product/widget;jsessionid=1`) counts as moved, as before, and is kept as its own replacement candidate; four small breaks no test catches (`reports/review-186.md`).
+- P2-S19 started 10:53, diagnosis only: with watches in two languages each language's look at a shop drops the other's record, and beside 15 or more walled shops no lookup reached a new host (90 of 90, from PR 174's review). Whom it meets, what it costs, which mend harms least; lines ruled before any build.
 
 ### Phase 2 exit gates
 
