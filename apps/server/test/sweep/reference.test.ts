@@ -239,6 +239,13 @@ describe('a page that states used goods', () => {
     expect(await read('new', 20_000, 20_000)).toBe(20_000);
   });
 
+  it('reads that state nothing count as they did where no page has said "used"', async () => {
+    // The listing is new by what a search read; no read of the sweep has stated a condition yet.
+    const { read } = saying('new');
+    expect(await read('unknown', 20_000, 20_000, 20_000)).toBe(20_000);
+    expect(await read('new', 10_000, 10_000)).toBe(20_000);
+  });
+
   it('a grade counts as it did', async () => {
     const { read } = saying();
     expect(await read('used_good', 5_000, 5_000, 5_000)).toBe(5_000);

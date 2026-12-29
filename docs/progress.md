@@ -79,16 +79,24 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **What it does.** Held in a watch by name as a refurbished listing is, with the reason and "Alert me for this one too" on the card; a watch by a pasted link, one whose name asks for used and one where that button was pressed get the alert, which says "(used)". Its price never counts in the reference price, and a stored `used` gives way to the next condition stated. In a search it headlines no search for new, and can headline one for used.
 - **"Open box" is kept.** Where a page says only "used", the app says the word that the title and the variant's options give, by the order it already has for a title with several, and "used" only where they give none. The chat is told the page's own word, dated, with the title's class beside it; no chat code changed.
 - **The risk.** A shop that marks new goods as used has its alerts held in watches by name, and an alert of a pasted link says "(used)" of new goods. The evidence is thin: 3 of the 17 shops whose pages were kept state it at all.
+- **A fourth kind of lost alert, found by the review:** in a watch by name, a single stray "used" on the read that finds an item back in stock loses that return for good, although the next read says new; a target price that lasted only for that read is lost too. A stray "refurbished" already does the same on main.
 - Lines fixed before any run, main beside this:
-  - 37 made-up histories of a used listing: sent though not asked for 9, now 0; sent without the word 19, now 0; reference price other than main's 0. Lost: H6, S2 and H8 in a watch by name, the three that were allowed, H6 and H8 being new goods that the shop marks as used.
+  - 37 made-up histories of a used listing: sent though not asked for 9, now 0; sent without the word 19, now 0; reference price other than main's 0. Lost: H6, S2 and H8 in a watch by name, the three that were allowed, H6 and H8 being new goods that the shop marks as used. The fourth kind, above, is in none of the 37.
   - The same 37 with "damaged", and six controls: every row as on main.
   - 129 stored pages: of 72 judged new none is read as used. Of the 15 that sell used goods main missed 5, this none; Vistek's five are open-box goods whose titles do not say so: they are held, and said to be "used". Canada Computers' five say "open box".
   - 55 search cases: 8 changed, all of them pages that state used with no grade.
   - 50 titles written down before the rule's code: none where the app says less than the title.
   - The planner's request: 64 of 64 the same to the byte.
 - **An older build on a database that holds `used`** (main at 41767a5b, tried): it opens and nothing throws, but the card says "Not known", a held listing "reads as not new" with no word for it, a link watch's push is titled "Price alert (undefined)", a search sets such a row apart as an invalid listing, and its price counts in the reference again. Once the page states new, all is as usual. So going back to an older build is possible, and wrong in those words until then.
-- 25 single breaks of the new lines, each caught.
-- **Left as it is:** a title with "used" and a narrower word says what the order makes of it. While a search runs its board says "Used" beside a title that says open box. The alerts' outlier check still goes by the first condition adopted. A listing that turned from used to new has a reference made of its new reads only, so it can differ from main's.
+- 25 single breaks of the new lines, each caught. Of the review's 16 two survived; each now has a test.
+- **Independent review: merge after named changes,** sentences and tests only. In its 1,200 random histories the reference price shown differs from main's in 326; with the new filter taken out, the alerts differ in 0 and their texts in 0. So the filter changes the figure on the watch and no alert, and it stays.
+- **Left as it is:**
+  - A title with "used" and a narrower word says what the order makes of it: "Used - Open Box" is shown as "Used", with the title beside it.
+  - A title that has the word in another sense ("stand used with laptops", "Open Box Display Stand") keeps "(used)" off the message, as if it said it already.
+  - While a search runs its board says "Used" beside a title that says open box.
+  - The alerts' outlier check still goes by the first condition adopted. In a watch that takes used goods it now compares a used listing with the other used ones, so a price far under theirs is told at the second read and not at the first, and never if it lasted one read.
+  - A listing that turned from used to new has a reference made of its new reads only, so it can differ from main's. The drop rule still compares with the prices read while the page said used, as on main (spec 5.8).
+  - The card of a used listing does not say that it is left out of the reference price; as "not stated" it did.
 - Not verified: a real shop's page read live, a real phone, and how often shops state it wrongly.
 
 ### 2026-12-25 · A listing's own page with a session in its address is its own page (P2-S22, PR 189)

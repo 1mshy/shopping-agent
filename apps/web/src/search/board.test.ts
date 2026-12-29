@@ -175,6 +175,7 @@ describe('the groups', () => {
     ['used', 'used', 'Used'],
     ['used_good', 'open_box', 'Used, good'],
     ['new', 'open_box', 'New'],
+    ['unknown', 'open_box', 'Not stated by the store'],
   ])('a page that states %s with a title of %s reads "%s"', (condition, titleCondition, text) => {
     const its = row(4, 19_999, { condition, titleCondition, group: 'used' });
     const b = board({ run: run({ used: [its] }) });
