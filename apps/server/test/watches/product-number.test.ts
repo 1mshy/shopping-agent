@@ -939,6 +939,15 @@ describe('that a word ended by itself (P2-S26)', () => {
     expect(prices(at.id).at(-1)).toBe(10_000);
   });
 
+  it('is kept from a take-back by one millisecond on the last read’s time, and no more', async () => {
+    const at = await refused();
+    await pressed(at, '900', '700');
+    await read(at.id);
+    const last = Date.parse(checkRow(tmp.db, at.id)?.lastReadAt ?? '');
+    await pressed(at, '700', '900');
+    expect(checkRow(tmp.db, at.id)?.lastReadAt).toBe(new Date(last + 1).toISOString());
+  });
+
   it('is not told where the clock is behind at the press and the first read after it ends the word', async () => {
     // Nothing was read under the word, so no time is left out for it: known, and left (S§5.8).
     const first = await refused();
