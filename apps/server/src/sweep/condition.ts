@@ -5,7 +5,7 @@
 // its rows as of a read, never stored. What the hold kept back is not told late: the restock rule
 // notes on the link how far it passed over a held listing (`restock_held_through`, evaluate.ts), and
 // the price rules judge the next read as they judge any.
-import { askedConditionOf, statedConditionOf } from '@agentic-dasher/core';
+import { askedConditionOf, statedConditionOf, titleConditionOf } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import type { Condition, NotNew } from '@agentic-dasher/shared';
 import { and, eq } from 'drizzle-orm';
@@ -13,7 +13,7 @@ import { pageUrlOf } from './gone.ts';
 import { askedOf, type ListingIdentityVerdict, readTitleOf } from './identity.ts';
 import {
   type ListingRow,
-  newestReadWith,
+  newestReadNaming,
   newestStatedCondition,
   newestStatedTitle,
   type ObservationRow,
@@ -113,22 +113,16 @@ export function conditionSaidBy(
 }
 
 /**
- * What the listing said last of its condition: by the newest read that said anything of it
- * (`conditionSaidBy`). Null where none did, though its stored title can. Not what holds it
- * (`notNewOf`): an older title that says refurbished counts there beside a later page that states new.
+ * What the listing said last of its condition: the word (`conditionSaidBy`, so for a page that states
+ * only "used" the one its title had then) of its newest read that stated a condition or gave a title
+ * that names one. Later reads that gave neither are passed over. Null where no read did, though the
+ * listing's stored title or options can. Not what holds it (`notNewOf`): an older title that says
+ * refurbished counts there beside a later page that states new.
  */
 export function conditionSaidLast(db: Database, listing: ListingRow): NotNew | 'new' | null {
-  const stated = newestReadWith(db, listing.id, 'condition');
-  const titled = newestReadWith(db, listing.id, 'title');
-  const isLater = (a: ReadPoint, b: ReadPoint) =>
-    a.observedAt === b.observedAt ? a.id > b.id : a.observedAt > b.observedAt;
-  const reads = [stated, titled].filter((read) => read !== undefined);
-  reads.sort((a, b) => (isLater(a, b) ? -1 : 1));
-  for (const read of reads) {
-    const said = conditionSaidBy(db, listing, read);
-    if (said !== null) return said;
-  }
-  return null;
+  const names = (title: string) => titleConditionOf(title) !== null;
+  const read = newestReadNaming(db, listing.id, names);
+  return read === undefined ? null : conditionSaidBy(db, listing, read);
 }
 
 /**
