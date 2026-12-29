@@ -110,9 +110,13 @@ import {
   titlesOf,
   trackedMembers,
   variantsSeenOf,
+  wordEndedAt,
 } from '../sweep/rows.ts';
 
 export { askedOf as askedFor } from '../sweep/identity.ts';
+
+/** How long a listing says that a person's word on its product ended by itself (S§5.8). */
+const WORD_ENDED_SHOWN_MS = 30 * 24 * 3_600_000;
 
 export const WATCH_ERROR_CODES = [
   'invalid',
@@ -624,10 +628,14 @@ export function createWatchService(deps: WatchServiceDeps) {
   ): ListingProductNumber | null {
     if (l.platformProductId === null) return null;
     const taken = takenNumber(l);
+    const refused = refusedNumber(l, check);
+    const ended = wordEndedAt(db, l);
+    const old = ended !== null && deps.now() - Date.parse(ended) >= WORD_ENDED_SHOWN_MS;
     return {
       now: l.platformProductId,
-      refused: refusedNumber(l, check),
+      refused,
       taken: taken === null ? null : { at: taken.at, before: taken.before.id },
+      ended: old && refused === null ? null : ended,
     };
   }
 
@@ -1950,10 +1958,12 @@ export function createWatchService(deps: WatchServiceDeps) {
         const patch = back ? takeNumberBack(l, taken, until) : takeNumber(l, to, at);
         o.update(listing).set(patch).where(eq(listing.id, listingId)).run();
         readAfresh(listingId, l.goneAt, iso(nowMs));
-        // A read of the other product that was stored and not judged is not judged any more.
+        // A read of the other product that was stored and not judged is not judged any more. The
+        // millisecond more keeps the next read, whatever the clock says, from the one time at which it
+        // would look like the read that ended the word (sweep/rows.ts `wordEndedAt`).
         if (back)
           o.update(listingCheck)
-            .set({ lastReadAt: until })
+            .set({ lastReadAt: until === null ? null : iso(Date.parse(until) + 1) })
             .where(eq(listingCheck.listingId, listingId))
             .run();
         // The reference was made of the other product's prices too; no good read may come for long.

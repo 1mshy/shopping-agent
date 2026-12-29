@@ -255,6 +255,29 @@ export function itsOwn(db: Database, listingId: number): SQL | undefined {
   );
 }
 
+/**
+ * When the last word for another product ended by itself: the time of the read that ended it. Null
+ * where there was none, one holds, or the person took the last one back. Nothing is stored for it, so
+ * that a build which does not know it loses nothing: `apart` ends a millisecond before that read
+ * (other-product.ts `wordEnded`), and no read is made a millisecond after a take-back
+ * (watches/service.ts `setProductNumber`).
+ */
+export function wordEndedAt(
+  db: Database,
+  listing: Pick<ListingRow, 'id' | 'otherProduct'>,
+): string | null {
+  const record = otherProductOf(listing);
+  if (record?.apart === undefined || record.taken !== undefined) return null;
+  const at = new Date(Date.parse(record.apart.to) + 1).toISOString();
+  const o = schema.priceObservation;
+  const read = db.orm
+    .select({ id: o.id })
+    .from(o)
+    .where(and(eq(o.listingId, listing.id), eq(o.observedAt, at), sweepObservation()))
+    .get();
+  return read === undefined ? null : at;
+}
+
 /** Up to and including the observation `upTo` (by time, then id); every one without it. */
 function until(upTo: ReadPoint | null): SQL | undefined {
   const o = schema.priceObservation;
