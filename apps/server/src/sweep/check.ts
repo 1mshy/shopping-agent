@@ -50,7 +50,8 @@
 //    asked a store that gives no Retry-After every minute, with no error counted (P2-S3).
 // 4d. Aborted: nothing is written and the listing is left due as it was. So ends a read during which a
 //    person gave the listing another product id (watches/service.ts `setProductNumber`): it was
-//    judged by the id before, and the listing is due at once.
+//    judged by the id before, and the listing is due at once. So does one during which a search made the
+//    listing begin anew (other-product.ts).
 // A listing confirmed gone is read only when due (once every GONE_RECHECK_MS; a forced check does
 // not read it sooner). An observed read, or a failed one whose page answered, brings it back: its
 // gone_at and the blocks its confirmation caused are cleared, in the read's own transaction, so the
@@ -114,7 +115,7 @@ import {
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
-import { afterRead, anewEnded, asItWas, wordEnded } from './other-product.ts';
+import { afterRead, anewEnded, anewOf, asItWas, wordEnded } from './other-product.ts';
 import { productIdToKeep, sameProductPage, skusOf, type Whose, whoseAnswer } from './own.ts';
 import {
   CHECK_DEADLINE_MS,
@@ -759,9 +760,11 @@ async function runCheck(
   // as another product's.
   const refusedAs = refusalCause(result, listing, other, atListingPage, endedAt);
 
+  const present = listingById(db, listingId);
   const aborted =
     signal.aborted ||
-    listingById(db, listingId)?.platformProductId !== listing.platformProductId ||
+    present?.platformProductId !== listing.platformProductId ||
+    anewOf(present)?.at !== anewOf(listing)?.at ||
     (result.kind === 'failed' &&
       result.fetch?.kind === 'network_error' &&
       result.fetch.code === ABORT_CODE);

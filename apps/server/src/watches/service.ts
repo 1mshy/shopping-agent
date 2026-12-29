@@ -1397,11 +1397,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       o.update(listing)
         .set(
           beside === 'anew'
-            ? beginAnew(
-                saved.listing,
-                { ...current, id: refusedNumber(saved.listing, checkOf(db, listingId)) as string },
-                afterReads(listingId, nowIso),
-              )
+            ? beginAnew(saved.listing, current, afterReads(listingId, nowIso))
             : { title: current.title, variant: current.variant, sku: current.sku },
         )
         .where(eq(listing.id, listingId))

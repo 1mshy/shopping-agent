@@ -50,16 +50,22 @@ let clock: Clock;
 let shop: Product;
 let options: Record<string, string>;
 let service: ReturnType<typeof createWatchService>;
+/** Done once while the shop's next answer is under way. */
+let meanwhile: (() => Promise<unknown>) | null;
 
 const fetcher: Fetcher = {
   get: async (request): Promise<FetcherResult> => {
     const found = request.rung === 'api' && new URL(request.url).pathname.endsWith('.js');
     const { id, title, price } = shop;
+    const sku = skuOf(shop);
+    const act = meanwhile;
+    meanwhile = null;
+    await act?.();
     const variant = { id: id + 1, title: 'Default Title', option1: 'Default Title', price };
     const text = found
       ? JSON.stringify({
           ...{ id, title, handle: 'zx100', options: [{ name: 'Title' }] },
-          variants: [{ ...variant, sku: skuOf(shop), available: true }],
+          variants: [{ ...variant, sku, available: true }],
         })
       : '';
     const contentType = found ? 'application/json' : 'text/html; charset=utf-8';
@@ -82,6 +88,7 @@ function start() {
   clock = new Clock();
   shop = FIRST;
   options = {};
+  meanwhile = null;
   insertStore(tmp.db, { host: 'shop.example.ca' });
   service = createWatchService({
     db: tmp.db,
@@ -169,7 +176,7 @@ async function replaced(product: Product = REMADE, name = product.title) {
 describe('a new watch beside an archived one', () => {
   it("learns the shop's new title, reads the listing and is told of its falls", async () => {
     const { next } = await replaced();
-    expect(row()).toMatchObject({ title: NEW, sku: 'S-700', platformProductId: '700' });
+    expect(row()).toMatchObject({ title: NEW, sku: 'S-700', platformProductId: '900' });
     expect(roleOf(next)).toBe('tracked');
     expect(await reads(REMADE, 4)).toEqual(['read', 'read', 'read', 'read']);
     expect(row()).toMatchObject({ platformProductId: '700', externalId: '701' });
@@ -193,6 +200,30 @@ describe('a new watch beside an archived one', () => {
     expect(titlesOf(tmp.db, { id: 1 })).toEqual([]);
     // They stay in the history.
     expect(prices()).toEqual([40_000, 40_000, 40_000, 40_000]);
+  });
+
+  it('does not take the refused product for the one the search found', async () => {
+    const old = await refused(OTHER);
+    service.archive(1, old);
+    shop = REMADE;
+    await watchFor(NEW);
+    expect(row()).toMatchObject({ title: NEW, sku: 'S-700' });
+    expect(await reads(OTHER)).toEqual(['failed']);
+    expect(await reads(REMADE)).toEqual(['read']);
+    expect(prices()).toHaveLength(5);
+  });
+
+  it('drops the read that was under way when the search found it', async () => {
+    const old = await refused();
+    meanwhile = async () => {
+      service.archive(1, old);
+      shop = REMADE;
+      await watchFor(NEW);
+    };
+    expect(await reads(at(FIRST, 10_000))).toEqual(['aborted']);
+    expect(row().title).toBe(NEW);
+    expect(prices()).toHaveLength(4);
+    expect(await reads(REMADE)).toEqual(['read']);
   });
 
   it('learns the title of the product made once more, as a watch alone does', async () => {

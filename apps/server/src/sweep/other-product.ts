@@ -14,12 +14,14 @@
 // `apart` is one time, from the first word to the last end: what the listing's own product was read
 // for between two words is left out with the rest.
 //
-// `anew` is no person's word (P2-S29). The watches that followed the listing are archived, and the
-// search of a later one found another product at its address, whose number the last read was refused
-// for: the listing begins anew as that product. No read made before counts for it, so the new watch
-// gets what a listing of its own would give it. It ends by itself with any answer that the listing as it
-// was would have taken for its own (check.ts): it is that listing again, with its history, and what was
-// read between is `apart`.
+// `anew` is no person's word (P2-S29). The watches that followed the listing are archived, its last read
+// was refused as another product's, and the search of a later watch found a product there under a title
+// it never had: the listing begins anew as that one. No read made before counts for it, so the new watch
+// gets what a listing of its own would give it. The refused id is not taken for the result's: a shop can
+// have changed the product between the two. The id stays until an answer is accepted by the new title or
+// SKU (own.ts), which brings its own. It ends by itself with any answer that the listing as it was would
+// have taken for its own (check.ts): it is that listing again, with its history, and what was read
+// between is `apart`.
 import { ListingOtherProduct, ListingReadIdentifiers, VariantsSeen } from '@agentic-dasher/shared';
 import type { CheckRow, ListingRow } from './rows.ts';
 
@@ -125,18 +127,18 @@ export function wordEnded(listing: ListingRow, id: string | null, atMs: number):
 }
 
 /**
- * The listing as the product a search found there: the number `id` its last read was refused for, and
- * the result's title and SKU. Nothing else is known of it. `at` is later than every read it has. Where it
- * began anew before, the way back stays to what it was before the first time.
+ * The listing as the product a search found there: the result's title and SKU, and nothing else is known
+ * of it. `at` is later than every read it has. Where it began anew before, the way back stays to what it
+ * was before the first time.
  */
 export function beginAnew(
   listing: ListingRow,
-  { id, title, sku }: { readonly id: string; readonly title: string; readonly sku: string | null },
+  { title, sku }: Pick<ListingRow, 'title' | 'sku'>,
   at: string,
 ): Patch {
   const { apart, anew } = otherProductOf(listing) ?? {};
   return {
-    ...{ platformProductId: id, title, sku, externalId: null },
+    ...{ title, sku, externalId: null },
     ...{ condition: 'unknown', identifiers: null, variantsSeen: null },
     otherProduct: {
       ...(apart === undefined ? {} : { apart }),

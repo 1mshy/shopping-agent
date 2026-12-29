@@ -124,7 +124,7 @@ const ListingBefore = z.strictObject({
  * again of another one), and what the listing was before. `apart`: that has ended, taken back or
  * because the first product answered again; from when to when its reads were the other product's.
  * `anew`: the watches that followed the listing are archived, and a later one's search found another
- * product there, which the listing is now; since when (no earlier read counts), and what it was.
+ * product there, whose title the listing has now; since when (no earlier read counts), and what it was.
  */
 export const ListingOtherProduct = z.strictObject({
   refused: z.strictObject({ id: PlatformProductId, at: Timestamp }).optional(),
