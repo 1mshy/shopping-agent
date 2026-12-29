@@ -135,6 +135,20 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Of these first writings 7 of 20 passed the reply check at each limit; the repair that follows was not part of the trial.
 - Not verified: how often a summary is cut in a whole conversation at 4,096; any other model.
 
+### 2026-12-29 · Three small things owed after reviews (P2-S28, PR NNN)
+
+- **"Last listed as …" of a held listing** is now the word of its newest read that stated a condition or gave a title that names one; later reads that say nothing of it are passed over. Until now two reads were looked at, the last that stated a condition and the last that gave any title, so a title between them that said "Refurbished" was missed once a plain title followed. Only these words change; the hold, the price and the alert are main's. Spec 5.11.
+  - The 4,000 random histories of PR 194's review: main says an untrue word in 2 of the 709 held, this in none. In four more both builds say "refurbished" where one read said two things at once, open box in its title and refurbished in the variant's option: that is the app's own order of two words. In 1,500 wider ones of our own (1,015 held), main 15 and this 0. In all 5,500 nothing but that word differs.
+  - The message of a listing with 350,000 reads takes 0.86 to 1.11 times main's in five shapes of history. **In a sixth, 20,000 different titles on one listing, it takes 1.26 times (443 ms for 353), over the bar of 1.2:** each title is looked at once. No real listing is known to come near that, so it stays.
+- **A session in the path is set aside where the app asks whether two addresses are one product page** (`sameProductPage`), as the gone rule does since P2-S22, by the same function. Seen on main in a simulated shop: where its endpoint named another product and the page ended at that product's address with a session, the other product's price was stored as the listing's and could alert; and a listing's own page with a session and no price was called another product's. Spec 5.8.
+  - 400,000 generated pairs of addresses, two seeds: the 212,850 without a session are as on main; of the other 187,150, 54,088 are now one page, each time because the two are the same without their sessions, and none is no longer one.
+  - 2,000 random histories of such shops, whole checks: the other product's price is read 3,798 times and not 4,579, and alerts on it are 515 and not 612; in no history more than on main. No listing was found gone wrongly in either. Three histories have an alert that main lost, each a real drop of the listing's own price.
+  - **The cost:** where the very first answer at a listing's address was already another product's, that product's id is the one kept, as on main; the listing's own product under a new address with a session is then refused, as at a shop without sessions, where main read it (4 histories). "This is still my product" is the way out.
+  - "The same product" being asked before home and listing page in the gone rule has a test.
+- **`cut-by-us.test.ts`:** each test has a database, clock, timers and server of its own. A test that ran out of its time went on moving the clock of those after it: with its longest test cut at 100 to 900 ms the old file fails a second test each time, the new one only that one. Of the 34 single breaks of the code that this file was tried with before, the old one catches 30 and the new one the same 30, by the same tests. No assertion changed.
+- Seen, not changed: a listing saved with a session in its address, whose shop sends it home and whose endpoint answers 404 at an address without it, is never confirmed gone.
+- Not verified: a real shop with a session in its path.
+
 ### 2026-12-25 · A clock set back no longer stops the jobs (P2-S13b, PR 180)
 
 - **Why:** every job's next run is a stored time of day. After an hour back all lay an hour ahead, and nothing ran until the clock had come there again: no price read, no alert, no message, no backup. A restart was the way out.
