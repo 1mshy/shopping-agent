@@ -135,7 +135,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - Of these first writings 7 of 20 passed the reply check at each limit; the repair that follows was not part of the trial.
 - Not verified: how often a summary is cut in a whole conversation at 4,096; any other model.
 
-### 2026-12-29 · Three small things owed after reviews (P2-S28, PR NNN)
+### 2026-12-29 · Three small things owed after reviews (P2-S28, PR 197)
 
 - **"Last listed as …" of a held listing** is now the word of its newest read that stated a condition or gave a title that names one; later reads that say nothing of it are passed over. Until now two reads were looked at, the last that stated a condition and the last that gave any title, so a title between them that said "Refurbished" was missed once a plain title followed. Only these words change; the hold, the price and the alert are main's. Spec 5.11.
   - The 4,000 random histories of PR 194's review: main says an untrue word in 2 of the 709 held, this in none. In four more both builds say "refurbished" where one read said two things at once, open box in its title and refurbished in the variant's option: that is the app's own order of two words. In 1,500 wider ones of our own (1,015 held), main 15 and this 0. In all 5,500 nothing but that word differs.
