@@ -2970,7 +2970,9 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - **A "down" ends after a call that works,** kept in a column, so a restart changes nothing. False "back" 151 against 149 of 2,400.
   - A waiting "down" is taken back when a newer health notice is recorded. The n-th "back" in 24 hours waits n−1 hours (97 notices a day fall to 3), never a "down". One migration, after PR 147's.
   - Stays a limit: an endpoint whose free request is always answered 401 never comes back.
-- **Next as places come free:** P2-C2-f3 after PR 147; P2-8d-f22 after P2-8d-f27.
+- **PR 147 (P2-C2-f2, migration 0021) merged 18:00 as `26907f5c`,** head `7303a55e` with PRs 135 and 115 in it: 147b all exit 0 (14,507 tests in 552 files; main is that tree but for the ledger), CI green, the reviewer's confirmation on that head. Run again on today's main, 200 histories a set: owed alerts lost 382 and 181 (another product at the page's own address), 390 and 91 (sent on), 116 and 18 (percentage drop); unasked 50, 72 and 26 on main, 0 here. A fourth set of the reviewer's, where reads fail as PR 135 minds them: 74 and 17 lost, unasked 15 and 1.
+- **Started 18:02: P2-G1-f7,** the corpus baseline after PRs 135, 115 and 147 (`brief-baseline-f7.md`), and **P2-C2-f3,** stopping a card whose page shows another product is tidying and not leaving, with the "Wrong match" cost (`brief-p2-c2-f3.md`; four lines fixed). Five agents: these two, P2-S31, P2-H7, and P2-8d-f27's second trial in preparation.
+- **Next as places come free:** P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
 
