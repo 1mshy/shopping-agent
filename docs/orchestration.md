@@ -2925,6 +2925,14 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - **PRs 115, 135 and 157: my rulings, open to the owner. 115 yes:** it stops false "is back" notices. **135 yes:** a shop that refuses every second check never had a drop told, and that outweighs its few more false alerts. **157 no, closed, branch kept:** with the default drop rule 15 fewer false alerts against 75 true ones later and 25 lost, and three lines of its own bar missed. The principle: a real drop never told is worse than a rare false alert.
   - **Budget:** about USD 200 in all until 2027-01-11, in place of USD 100 a month; Haiku 5.5 stays the model.
   - Three builders bring 147, 115 and 135 onto main (`brief-three-prs-onto-main.md`); two places are kept for the trial's blind readers.
+  - All agents and the trial were switched off by accident about 15:40 and went on at 15:41 where they stood; the trial's cap counted across the stop.
+- **The live trial of P2-8d-f27 has run (15:21 to 15:47, all four rounds, 580 turns, USD 0.753566); read by two blind readers, both labels sealed before the key was opened (15:51). PR 198 is NOT merged: three of its bars are MISSED** (`p2-8d-f27-key/result.txt`).
+  - What it is for works: main calls the person's search its own in 31 of 108 replies, the candidate in 0 (both readers); asked whose searches are whose, main tells them apart in 0 of 20, the candidate in 15.
+  - **bar2 MISSED:** the chat's own search called the person's, 6 on main and 9 on the candidate of 180, at most 8 allowed. In the long conversations, where the earlier note did harm, 4 and 2, met.
+  - **bar4 MISSED:** questions answered 133 and 130 for one reader, 138 and 137 for the other, each within its 3 points; the worse of the two together (138 and 130) is not.
+  - **bar7 MISSED:** the new field's name stands in one reply or writing; none was allowed.
+  - Both readers saw the pull request's name and the word "trial" in their own context, and no figure or arm.
+  - **Ruled:** no bar is moved and this trial stays missed. A unit looks for the cause of each miss, offline, and designs a second trial on new rows at a size that can tell a harm of this kind from chance (`brief-p2-8d-f27-after-trial.md`). The budget allows it.
 - **Next as places come free:** P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
