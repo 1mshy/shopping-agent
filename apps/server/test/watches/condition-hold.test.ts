@@ -2,7 +2,7 @@
 // listing the lookup found that says it is not new is followed, read and shown, and sends no alert
 // until the person asks for its alerts too. The ordinary routes, lookup and sweep on a real SQLite
 // file; only the store search and the reads are scripted.
-import { schema } from '@agentic-dasher/db';
+import { type Database, MIGRATIONS, openDatabase, schema } from '@agentic-dasher/db';
 import type { WatchDetail, WatchListingView } from '@agentic-dasher/shared';
 import { type ReaderContext, readListing, shopifyReader } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
@@ -544,7 +544,9 @@ describe('which version of its page speaks for a link watch', () => {
    * The page pasted as it reads by default, then each act a minute after the one before: `switch N R`
    * (R chosen on N's card), `follow`, `stop` ("Stop following"), `wrong` ("Wrong match") and `again`
    * ("Read it again") on a card, `gone N R` (these pages confirmed gone and a replacement found),
-   * `out X` and `in X` (read so), `wait` (90 days) and `clock-back` (3 days).
+   * `out X` and `in X` (read so), `fails R` (its reads fail, and nothing is confirmed), `lookup` (the
+   * same shops found again), `upgrade` (migration 0021 meets the rows as they are), `wait` (90 days)
+   * and `clock-back` (3 days).
    */
   async function after(first: Version, acts: string, rules: object = TARGET) {
     const { watch, id: pasted } = await watching(PAGE, rules);
@@ -568,11 +570,27 @@ describe('which version of its page speaks for a link watch', () => {
         ids[name as string] = next?.listingId as number;
       } else if (what === 'out' || what === 'in')
         await read(ids[a] as number, { ...USED, availability: what });
+      else if (what === 'fails')
+        tmp.db.orm
+          .update(schema.listing)
+          .set({ consecutiveErrors: 9 })
+          .where(eq(schema.listing.id, ids[a] as number))
+          .run();
+      else if (what === 'lookup') await relookup(watch);
+      else if (what === 'upgrade') upgrade();
       else if (what === 'wait') clock.advance(90 * DAY);
       else if (what === 'clock-back') clock.ms -= 3 * DAY;
       else if (what !== '') await act(at(a), PRESS[what as string] as string);
     }
     return { watch, ids };
+  }
+
+  /** The rows as they were before migration 0021, and then its own fill of them. */
+  function upgrade() {
+    const file = MIGRATIONS.find((m) => m.name.includes('watch_listing_asks'))?.sql ?? '';
+    expect(file).toContain('WITH own AS');
+    tmp.db.orm.update(schema.watchListing).set({ asks: null }).run();
+    tmp.db.exec(file.slice(file.indexOf('WITH own AS')));
   }
 
   /** What the next read of the newest replacement does, and what its card said before it. */
@@ -810,6 +828,118 @@ describe('which version of its page speaks for a link watch', () => {
     });
   });
 
+  describe('a watch from before migration 0021', () => {
+    it.each<[string, Version, string, string]>([
+      [
+        'the refurbished card tidied before it, the new one still followed: its word is lost',
+        'N',
+        'switch N R, follow N, gone N R, stop R, upgrade, stop N',
+        HOLD,
+      ],
+      [
+        'the same, tidied after it: alerts',
+        'N',
+        'switch N R, follow N, gone N R, upgrade, stop R, stop N',
+        'alert',
+      ],
+      [
+        'all left before it: the one followed last speaks, though it was left first',
+        'R',
+        'switch R N, switch N R, follow N, stop N, gone R, stop R, upgrade',
+        HOLD,
+      ],
+      [
+        'until they next follow one',
+        'R',
+        'switch R N, switch N R, follow N, stop N, gone R, stop R, upgrade, follow R, stop R',
+        'alert',
+      ],
+    ])('%s', async (_case, first, acts, expected) => {
+      expect(await answer(first, acts)).toBe(expected);
+    });
+  });
+
+  // Main's reading of a condition (P2-C4) is the version's too: worked out when it is asked.
+  describe('what a version says of itself', () => {
+    const SEEN: Record<string, Parameters<typeof readOf>[0]> = {
+      ...{ used: { condition: 'used' }, new: { condition: 'new' }, none: { condition: 'unknown' } },
+      'no title': { condition: 'unknown', title: null },
+      refurbished: { condition: 'unknown', title: USED.title },
+    };
+    describe.each(['followed', 'left'])('%s', (how) => {
+      it.each([
+        ['used', 'alert'],
+        ['used, none', 'alert'],
+        ['new, used', 'alert'],
+        ['used, new', HOLD],
+        ['none', HOLD],
+        ['none, refurbished, no title', 'alert'],
+      ])('a page that said %s: %s', async (reads, expected) => {
+        const w = await watching(PAGE, TARGET);
+        for (const one of reads.split(', ')) await read(w.id, { ...SEEN[one], sticker: 20_000 });
+        gone(w.watch, w.id);
+        found = [candidate(USED.title, 'other.example.ca')];
+        await relookup(w.watch);
+        const next = (await detail(w.watch)).listings.find((x) => x.listingId !== w.id);
+        if (how === 'left') await act(w, 'exclude');
+        const price = (await read(next?.listingId as number, USED))?.price;
+        expect(price?.fired ? 'alert' : price?.silence).toBe(expected);
+      });
+    });
+
+    it('a version they left says what its page says now, read for another watch', async () => {
+      const w = await replaced(TARGET, { condition: 'used' }, USED.title);
+      await act(w, 'exclude');
+      await act(w, 'unblock');
+      found = [candidate(NAME)];
+      const { watch: byName } = await post<WatchDetail>('/watches', { input: NAME, ...TARGET });
+      expect((await detail(byName.id)).listings).toMatchObject([{ listingId: w.id }]);
+      await read(w.id, { condition: 'new', sticker: 20_000 });
+      expect((await read(w.next, USED))?.price).toMatchObject(HELD);
+    });
+  });
+
+  // The answer is made of the other cards' rows, so no other connection may write between the read of
+  // them and the act's own write.
+  describe('a press holds the write lock from its first read on', () => {
+    it.each([
+      ['"Stop following"', 'exclude', {}],
+      ['"Follow"', 'track', {}],
+      ['the switch', 'variant', { key: 'sku:N' }],
+    ])('%s', async (_case, action, body) => {
+      const { watch, ids } = await after('N', 'switch N R');
+      const other = openDatabase(tmp.file);
+      other.exec('PRAGMA busy_timeout = 0');
+      const tried: string[] = [];
+      const between = () => {
+        try {
+          other.exec('UPDATE watch_listing SET asks = asks');
+          tried.push('written');
+        } catch (e) {
+          tried.push((e as { code: string }).code);
+        }
+      };
+      // Another connection tries to write just before each update that the act makes.
+      const orm = new Proxy(tmp.db.orm, {
+        get(target, name) {
+          if (name === 'update') between();
+          const value = Reflect.get(target, name, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const db: Database = { ...tmp.db, orm };
+      const watches = createWatchService({ db, now: clock.now, market: () => CA });
+      app = createWatchRoutes({ db, watches, refresh: () => ({ runId: 1, joined: false }) });
+      try {
+        await act({ watch, id: ids.R as number }, action, body);
+      } finally {
+        other.close();
+      }
+      expect(tried.length).toBeGreaterThan(0);
+      expect(new Set(tried)).toEqual(new Set(['SQLITE_BUSY']));
+    });
+  });
+
   // Each beside the like sequence that is right, so that a change of either is a decision.
   describe('known misses (S§5.8)', () => {
     it.each<[string, Version, string, string]>([
@@ -915,6 +1045,8 @@ describe('which version of its page speaks for a link watch', () => {
       ['and left', 'N', `${TWO}, gone R, stop R, follow X, stop X`, 'N R'],
       ['and called wrong', 'R', 'gone R, stop R, follow X, wrong X', 'R'],
       ['"Read it again"', 'N', `${TWO}, gone R, stop R, again R`, 'N R'],
+      ['"Stop following", its page only failing', 'N', `${TWO}, fails R, stop R`, 'N'],
+      ['a lookup that meets the replacement again', 'R', 'gone R, stop R, lookup', 'R'],
     ])('%s', async (_case, first, acts, expected) => {
       expect(await words(first, acts)).toBe(expected);
     });
