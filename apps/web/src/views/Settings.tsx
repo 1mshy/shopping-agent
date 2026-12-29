@@ -52,9 +52,11 @@ function RobotsSetting({ setting }: { setting: SettingView }) {
           </option>
         ))}
       </select>
-      <button type="button" disabled={busy || value === current.value} onClick={save}>
-        {t.save}
-      </button>
+      <div className="actions">
+        <button type="button" disabled={busy || value === current.value} onClick={save}>
+          {t.save}
+        </button>
+      </div>
       <p className="muted" role="status">
         {t.settingSource(settingText(current), current.source ?? t.unknown)}
       </p>
@@ -171,47 +173,51 @@ export function DiagnosticsView() {
       {data !== null && (
         <>
           <h2>{t.jobsTitle}</h2>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">{t.jobColumn}</th>
-                <th scope="col">{t.lastRunColumn}</th>
-                <th scope="col">{t.nextRunColumn}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.jobs.map((j) => (
-                <tr key={j.name}>
-                  <td>{j.name}</td>
-                  <td>{j.running ? 'running' : (j.lastRun?.status ?? t.never)}</td>
-                  <td>{formatTime(j.nextRunAt, t.none)}</td>
+          <div className="scroll-table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">{t.jobColumn}</th>
+                  <th scope="col">{t.lastRunColumn}</th>
+                  <th scope="col">{t.nextRunColumn}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {data.jobs.map((j) => (
+                  <tr key={j.name}>
+                    <td>{j.name}</td>
+                    <td>{j.running ? 'running' : (j.lastRun?.status ?? t.never)}</td>
+                    <td>{formatTime(j.nextRunAt, t.none)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           <h2>{t.runsTitle}</h2>
           {data.runs.length === 0 && <p className="muted">{t.noRuns}</p>}
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">{t.jobColumn}</th>
-                <th scope="col">{t.outcomeColumn}</th>
-                <th scope="col">{t.startedColumn}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.runs.map((r) => (
-                <tr key={r.id}>
-                  <td>{r.job}</td>
-                  <td>
-                    {r.status}
-                    {r.reason !== null && ` (${r.reason})`}
-                  </td>
-                  <td>{formatTime(r.startedAt)}</td>
+          <div className="scroll-table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">{t.jobColumn}</th>
+                  <th scope="col">{t.outcomeColumn}</th>
+                  <th scope="col">{t.startedColumn}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {data.runs.map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.job}</td>
+                    <td>
+                      {r.status}
+                      {r.reason !== null && ` (${r.reason})`}
+                    </td>
+                    <td>{formatTime(r.startedAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
       <FetchDiagnostics />

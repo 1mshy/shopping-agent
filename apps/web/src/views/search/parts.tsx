@@ -2,20 +2,30 @@
 // They lay out what search/board.ts says; every store and model text is rendered as text.
 import type { ChipView, HeadlineView, RowView } from '../../search/board.ts';
 import { t } from '../../strings.ts';
-import { ExternalLink, WordedText } from '../../ui.tsx';
+import { ExternalLink, Message, WordedText } from '../../ui.tsx';
 import { TrustBadge } from '../WatchDetail.tsx';
 
 const s = t.search;
+
+/** What a "Watch this" was answered, and the row it was pressed at. */
+export interface WatchSaid {
+  readonly listingId: RowView['listingId'];
+  readonly kind: 'ok' | 'error';
+  readonly text: string;
+}
 
 export function RowCard({
   row,
   onWatch,
   busy,
+  said,
 }: {
   row: RowView;
-  onWatch: (url: string) => void;
+  onWatch: (listingId: RowView['listingId'], url: string) => void;
   busy: boolean;
+  said: WatchSaid | null;
 }) {
+  const own = said?.listingId === row.listingId ? said : null;
   const url = row.url;
   return (
     <article className="card result">
@@ -99,11 +109,15 @@ export function RowCard({
         </p>
       )}
       {url !== null && (
-        <div className="actions">
-          <button type="button" disabled={busy} onClick={() => onWatch(url)}>
-            {s.watch}
-          </button>
-        </div>
+        <>
+          <div className="actions">
+            <button type="button" disabled={busy} onClick={() => onWatch(row.listingId, url)}>
+              {s.watch}
+            </button>
+          </div>
+          <Message kind="error" text={own?.kind === 'error' ? own.text : null} />
+          <Message kind="ok" text={own?.kind === 'ok' ? own.text : null} />
+        </>
       )}
     </article>
   );

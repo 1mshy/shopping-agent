@@ -13,11 +13,11 @@ vi.mock('react', async (original) => ({
   ...(await original<object>()),
   ...(await import('./hands.ts')).hooks,
 }));
-const plots = vi.hoisted(() => [] as { axes: { size?: unknown }[] }[]);
+const plots = vi.hoisted(() => [] as { axes: { size?: unknown }[]; series: object[] }[]);
 vi.mock('uplot', () => ({
   default: class {
     width = 600;
-    constructor(options: { axes: { size?: unknown }[] }) {
+    constructor(options: (typeof plots)[number]) {
       plots.push(options);
     }
   },
@@ -1294,5 +1294,12 @@ describe('a listing’s history', () => {
     await draw(() => <PriceChart points={points as never} currency="CAD" />, pass);
     const size = plots[0]?.axes[1]?.size as (plot: unknown, labels: string[]) => number;
     expect(size(null, ['CA$123,456.00'])).toBe(13 * 7 + 15);
+    // Its legend: a price is "unknown" where a read had none, not where no point is pointed at.
+    const price = plots[0]?.series[1] as {
+      value: (plot: unknown, price: number | null, series: number, at: number | null) => string;
+    };
+    expect(price.value(null, null, 1, null)).toBe('--');
+    expect(price.value(null, null, 1, 0)).toBe('unknown');
+    expect(price.value(null, 800, 1, 1)).toBe('CA$8.00');
   });
 });

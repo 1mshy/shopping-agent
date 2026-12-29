@@ -73,7 +73,7 @@ export function LocaleStep({ onDone }: { onDone: () => void }) {
       <input
         id="country"
         value={country}
-        maxLength={2}
+        // No maxLength: "Germany" cut at two letters is GE, another country. Whole, it is refused.
         autoCapitalize="characters"
         onChange={(e) => setCountry(e.target.value)}
         required

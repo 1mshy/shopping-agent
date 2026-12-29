@@ -25,8 +25,8 @@ import {
 } from '../../search/follow.ts';
 import { applyMessage, EMPTY_LIVE, type LiveState } from '../../search/live.ts';
 import { t, type Worded } from '../../strings.ts';
-import { formatTime, Message, SearchNamed, WordedText } from '../../ui.tsx';
-import { Chip, CoverageStrip, HeadlineCard, RowCard } from './parts.tsx';
+import { formatTime, SearchNamed, WordedText } from '../../ui.tsx';
+import { Chip, CoverageStrip, HeadlineCard, RowCard, type WatchSaid } from './parts.tsx';
 
 const s = t.search;
 const KINDS = ['block', 'patch', 'end'] as const;
@@ -189,12 +189,12 @@ export function RunView({
     gaveUp,
     refollow,
   } = useSearchRun(id);
-  // An action's refusal (cancel, refine, watch); the read's and the stream's errors are apart.
+  // An action's refusal (cancel, refine); a watch's answer stands at its row. The read's and the stream's errors are apart.
   const [error, setError] = useState<Worded | null>(null);
   const [nowMs, setNowMs] = useState(Date.now);
   const [busyWith, setBusyWith] = useState<'cancel' | 'other' | null>(null);
   const busy = busyWith !== null;
-  const [notice, setNotice] = useState<string | null>(null);
+  const [said, setSaid] = useState<WatchSaid | null>(null);
   const resultsRef = useRef<HTMLHeadingElement>(null);
   const board = buildBoard({ live, run, nowMs, time: formatTime });
 
@@ -213,15 +213,15 @@ export function RunView({
   async function act(
     action: () => Promise<void>,
     what: 'cancel' | 'other' = 'other',
-    words: (err: unknown) => Worded = failureWords,
+    refused: (err: unknown) => void = (err) => setError(failureWords(err)),
   ) {
     setBusyWith(what);
     setError(null);
-    setNotice(null);
+    setSaid(null);
     try {
       await action();
     } catch (err) {
-      setError(words(err));
+      refused(err);
       if (err instanceof ApiFailure && err.code === 'market_not_set') onMarketNotSet();
     } finally {
       setBusyWith(null);
@@ -242,18 +242,23 @@ export function RunView({
       });
       onOpen(res.searchRunId);
     });
-  const watch = (url: string) =>
+  const watch = (listingId: WatchSaid['listingId'], url: string) =>
     act(
       async () => {
         const res = await request<CreateWatchResponse>('POST', '/watches', { input: url });
-        setNotice(res.created ? s.watchAdded : s.watchExists);
+        setSaid({ listingId, kind: 'ok', text: res.created ? s.watchAdded : s.watchExists });
       },
       'other',
       // The watch intake's own words, as the watches view shows them.
       (err) =>
-        err instanceof ApiFailure && err.code === 'market_not_set'
-          ? { text: t.marketNotSet, code: null }
-          : { text: describeFailure(err), code: null },
+        setSaid({
+          listingId,
+          kind: 'error',
+          text:
+            err instanceof ApiFailure && err.code === 'market_not_set'
+              ? t.marketNotSet
+              : describeFailure(err),
+        }),
     );
 
   const running = board.phase !== 'ended';
@@ -310,7 +315,6 @@ export function RunView({
             ),
         )}
       </div>
-      <Message kind="ok" text={notice} />
       {board.notes.map((n) => (
         <p key={n} className="msg warn">
           {n}
@@ -378,7 +382,7 @@ export function RunView({
         <section key={g.key}>
           <h2>{g.title}</h2>
           {g.rows.map((r) => (
-            <RowCard key={r.listingId} row={r} busy={busy} onWatch={watch} />
+            <RowCard key={r.listingId} row={r} busy={busy} onWatch={watch} said={said} />
           ))}
         </section>
       ))}
@@ -386,7 +390,7 @@ export function RunView({
         <section>
           <h2>{s.apartTitle}</h2>
           {board.apart.map((r) => (
-            <RowCard key={r.listingId} row={r} busy={busy} onWatch={watch} />
+            <RowCard key={r.listingId} row={r} busy={busy} onWatch={watch} said={said} />
           ))}
         </section>
       )}
@@ -394,7 +398,7 @@ export function RunView({
         <section>
           <h2>{s.foundTitle}</h2>
           {board.found.map((r) => (
-            <RowCard key={r.listingId} row={r} busy={busy} onWatch={watch} />
+            <RowCard key={r.listingId} row={r} busy={busy} onWatch={watch} said={said} />
           ))}
         </section>
       )}
