@@ -40,8 +40,10 @@ export function ogAvailabilityOf(value: string | null): Availability {
 const CONDITION: Readonly<Record<string, Condition>> = {
   newcondition: 'new',
   refurbishedcondition: 'refurbished',
-  // UsedCondition carries no grade and DamagedCondition is not "for parts": both stay unknown,
-  // which keeps them out of the reference price and away from new-item alerts (owner's ruling).
+  // UsedCondition carries no grade and is `used`, which has none either (owner, 2026-12-28; until then
+  // it was unknown). `used` never counts in the reference price. DamagedCondition is not "for parts"
+  // and stays unknown (owner's ruling, kept on that date).
+  usedcondition: 'used',
 };
 
 /** schema.org OfferItemCondition → the listing condition vocabulary. Absent is unknown, not new. */
@@ -56,5 +58,6 @@ export function ogConditionOf(value: string | null): Condition {
   const key = value.trim().toLowerCase();
   if (key === 'new') return 'new';
   if (key === 'refurbished') return 'refurbished';
+  if (key === 'used') return 'used';
   return conditionOf(value);
 }

@@ -291,7 +291,8 @@ function doubtOf(r: StoredRow, rows: readonly StoredRow[]): string | null {
   const o = r.outlier;
   if (o === null) return null;
   const page = (x: StoredRow) => (x.condition === 'unknown' ? 'new' : x.condition);
-  const title = (x: StoredRow) => (page(x) === 'new' ? (x.titleCondition ?? 'new') : page(x));
+  const title = (x: StoredRow) =>
+    page(x) === 'new' || page(x) === 'used' ? (x.titleCondition ?? page(x)) : page(x);
   // The pool of a buyable row: the buyable offers, or the out-of-stock ones where there is no other.
   const pool = rows.filter(
     (x) =>
@@ -369,12 +370,16 @@ function apartText(r: StoredRow, currency: string): Worded | null {
   return worded(s.apart, r.apart, s.apartUnknown);
 }
 
+/** Where a page says only "used", the word that the title or an option gives (S§5.5). */
+const shownCondition = (r: StoredRow): string =>
+  r.condition === 'used' ? (r.titleCondition ?? r.condition) : r.condition;
+
 function storedRow(r: StoredRow, j: Joined): RowView {
   return {
     listingId: r.listingId,
     host: r.host,
     trustTier: r.trustTier,
-    condition: worded(t.conditionLabel, r.condition, t.conditionUnknownCode),
+    condition: worded(t.conditionLabel, shownCondition(r), t.conditionUnknownCode),
     identity: identityText(r.relation, r.decidedBy, j.rulesOnly),
     price: money(r.price),
     delivered: money(r.delivered),

@@ -65,10 +65,15 @@ export const SELLER_KINDS = ['first_party', 'marketplace_seller', 'private'] as 
 export const SellerKind = z.enum(SELLER_KINDS);
 export type SellerKind = z.infer<typeof SellerKind>;
 
+/**
+ * `used` is what a page says that gives no grade (schema.org's UsedCondition; owner, 2026-12-28). The
+ * planner is not offered it (`PlannerIntent`), and no request asks for it by name.
+ */
 export const CONDITIONS = [
   'new',
   'open_box',
   'refurbished',
+  'used',
   'used_like_new',
   'used_good',
   'used_fair',

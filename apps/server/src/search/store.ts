@@ -486,8 +486,8 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
     if (!followed) {
       adopt.lastSeenAt = at;
       if (l.currency === 'unknown' && r.currency !== 'unknown') adopt.currency = r.currency;
-      if (l.condition === 'unknown' && read.condition !== 'unknown')
-        adopt.condition = read.condition;
+      const open = l.condition === 'unknown' || l.condition === 'used';
+      if (open && read.condition !== 'unknown') adopt.condition = read.condition;
       if (l.title === link && read.title?.trim()) adopt.title = title;
       if (pin !== null) adopt.variantPin = pin;
       const seen = seenOf(read, at);

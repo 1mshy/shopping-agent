@@ -65,10 +65,9 @@ export interface RankListing {
 }
 
 /** The hard constraints a SearchIntent carries (S§5.6 step 6), its currency and its market. */
-export type RankIntent = Pick<
-  SearchIntent,
-  'currency' | 'location' | 'budget' | 'conditions' | 'mustHave'
->;
+export type RankIntent = Pick<SearchIntent, 'currency' | 'location' | 'budget' | 'mustHave'> & {
+  readonly conditions: readonly Condition[];
+};
 
 /** Item price by default; a delivered total only where every component is known (S§5.5). */
 export type PriceBasis = 'item' | 'delivered';

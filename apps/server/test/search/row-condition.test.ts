@@ -250,24 +250,46 @@ describe('a row whose read stated none has the condition a read stated last', ()
     expect(listing().condition).toBe('new');
   });
 
-  // A known limit (S§5.6): the readers give `unknown` for a page that states "used".
-  it('new, then nothing, stays new, also where the page has turned to used', async () => {
+  // A page that turned to used goods states them (P2-C4): until then its read said nothing here, and
+  // the three below headlined as new.
+  const USED = {
+    ...{ row: 'used', block: 'used', group: 'used', apart: null },
+    headline: ['the peer', 'new'],
+  };
+  it('new, then used: used, and no headline of a search for new', async () => {
     await search('new');
-    expect(await search('unknown')).toMatchObject({ row: 'new', headline: ['it', 'new'] });
+    expect(await search('used')).toEqual(USED);
+    expect(await search('unknown')).toEqual(USED);
+    expect(listing().condition).toBe('new');
   });
-
-  // Known limits (S§5.6), both wrong and both for want of a reader that states "used": the goods are
-  // used now and the read says nothing. A reader that states it must change these two on purpose.
-  it('refurbished, new, then a silent read of used goods: they headline as new', async () => {
+  it('refurbished, new, then used: the same', async () => {
     for (const condition of ['refurbished', 'new'] as const) await search(condition);
-    expect(await search('unknown')).toMatchObject({ row: 'new', headline: ['it', 'new'] });
+    expect(await search('used')).toEqual(USED);
     expect(listing().condition).toBe('refurbished');
   });
-  it('on a followed listing, new, then a silent read of used goods: new, not unstated', async () => {
+  it('on a followed listing, new, then used: the same', async () => {
     watched();
     await search('new');
-    expect(await search('unknown')).toMatchObject({ row: 'new', headline: ['it', 'new'] });
+    expect(await search('used')).toEqual(USED);
     expect(listing().condition).toBe('unknown');
+  });
+
+  it('a stored "used" gives way to what a search reads later, and not to nothing', async () => {
+    await search('used');
+    expect(listing().condition).toBe('used');
+    await search('unknown');
+    expect(listing().condition).toBe('used');
+    expect(await search('new')).toMatchObject({ row: 'new', headline: ['it', 'new'] });
+    expect(listing().condition).toBe('new');
+    // The first other one stated is kept, as ever.
+    await search('used');
+    expect(listing().condition).toBe('new');
+  });
+
+  // A known limit (S§5.6): a page that turned to goods it calls damaged states what no reader takes.
+  it('new, then a silent read, stays new, whatever the page has turned to', async () => {
+    await search('new');
+    expect(await search('unknown')).toMatchObject({ row: 'new', headline: ['it', 'new'] });
   });
 
   // A known limit (S§5.6): nothing the reads kept says that the page is new again.
@@ -330,11 +352,13 @@ it('a row and a look at its listing say one condition, after every search', asyn
   for (const c of ['unknown', 'new', 'unknown', 'refurbished', 'unknown'] as const) await looked(c);
   watched();
   await sweep('new');
-  for (const c of ['unknown', 'refurbished', 'new', 'unknown'] as const) await looked(c);
+  for (const c of ['unknown', 'refurbished', 'new', 'unknown', 'used', 'unknown'] as const) {
+    await looked(c);
+  }
   expect(said).toEqual(
     [
       ...(['unknown', 'new', 'new', 'refurbished', 'refurbished'] as const),
-      ...(['new', 'refurbished', 'new', 'new'] as const),
+      ...(['new', 'refurbished', 'new', 'new', 'used', 'used'] as const),
     ].map((c) => [c, c]),
   );
 });
