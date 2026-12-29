@@ -38,7 +38,7 @@ describe('a listing whose page states used goods', () => {
     pages(title);
     await t.ask(id, 'find it', search, says('Found.'));
     const l = idOf('a');
-    const readAt = t.search.get(1)?.createdAt.slice(0, 13);
+    const readAt = String(t.search.get(1)?.createdAt).slice(0, 13);
     const [found] = t.results(1);
     expect(found.used.rows).toMatchObject([
       { listing_id: l, condition: 'used', title_condition: inTitle },
@@ -49,7 +49,7 @@ describe('a listing whose page states used goods', () => {
     const [looked] = t.results(t.requests.length - 1);
     expect(looked).toMatchObject({
       condition_when_read: 'used',
-      condition_read_at: expect.stringContaining(readAt as string),
+      condition_read_at: expect.stringContaining(readAt),
       last_search: { title_condition: inTitle },
     });
     // Its price stands with the condition that read stated, and what the search made of its title.
@@ -108,12 +108,12 @@ describe('a listing whose page states used goods', () => {
         used: Object.keys(r).filter((key) => r[key] === 'used'),
       }));
     }
-    const names = expect.arrayContaining([expect.stringMatching(/^cond/)]);
-    const both = (cut: boolean) =>
-      [1, 2].map((listing) => ({ listing, cut, used: listing === l ? names : [] }));
+    // As of then (P2-8d-f18), and as one that was once a read has stated another.
+    const both = (cut: boolean, name = 'cond_then') =>
+      [1, 2].map((listing) => ({ listing, cut, used: listing === l ? [name] : [] }));
     expect(await carried()).toEqual(both(false));
-    // Seven answers more: with the two before and the question, they go along in twenty messages.
-    for (const k of 'abcdefg') {
+    // Six answers more: with the three before and the question, they go along in twenty messages.
+    for (const k of 'abcdef') {
       const query = `Acme Other ${k}`;
       const hosts = Array.from({ length: 8 }, (_, i) => urlOf(`shop-${i}-${k}`));
       const read = { read: { title: `${query} kettle, black, new` } };
@@ -121,5 +121,8 @@ describe('a listing whose page states used goods', () => {
       await t.ask(id, 'more', asks([['search_products', { query }]]), says('Found.'));
     }
     expect(await carried()).toEqual(both(true));
+    await t.world.advance(HOUR);
+    t.swept(l, { effective: 10_000, statedCondition: 'new' });
+    expect(await carried()).toEqual(both(true, 'cond_was'));
   });
 });

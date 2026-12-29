@@ -73,6 +73,24 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - Run for the first time, through the routes and the page reader: a listing marked wrong or taken off the watch still gets its waiting alert, which leads with the later price, also one that was held until then, with `fitsWatch` true; taking it off counts as the person's own choice of the listing. A page with no title is read and told by what it states.
 - Not verified: a real phone, a real outage, real price movement.
 
+### 2026-12-29 · A page that states used goods is read as "used" (P2-C4)
+
+- The owner's yes of 2026-12-28, which changes the ruling before it. A page that states schema.org's `UsedCondition`, or `used` in OpenGraph, is read as `used`, a condition with no grade; until now it was read as if it said nothing, could headline a search for new and alerted in a watch by name. "Damaged" stays as it was. The plain word "Used" in JSON-LD or microdata is not read, as "New" and "Refurbished" are not. Spec 4.1, 5.4, 5.5, 5.6, 5.8. No migration.
+- **What it does.** Held in a watch by name as a refurbished listing is, with the reason and "Alert me for this one too" on the card; a watch by a pasted link, one whose name asks for used and one where that button was pressed get the alert, which says "(used)". Its price never counts in the reference price, and a stored `used` gives way to the next condition stated. In a search it headlines no search for new, and can headline one for used.
+- **"Open box" is kept.** Where a page says only "used", the app says the word that the title and the variant's options give, by the order it already has for a title with several, and "used" only where they give none. The chat is told the page's own word, dated, with the title's class beside it; no chat code changed.
+- **The risk.** A shop that marks new goods as used has its alerts held in watches by name, and an alert of a pasted link says "(used)" of new goods. The evidence is thin: 3 of the 17 shops whose pages were kept state it at all.
+- Lines fixed before any run, main beside this:
+  - 37 made-up histories of a used listing: sent though not asked for 9, now 0; sent without the word 19, now 0; reference price other than main's 0. Lost: H6, S2 and H8 in a watch by name, the three that were allowed, H6 and H8 being new goods that the shop marks as used.
+  - The same 37 with "damaged", and six controls: every row as on main.
+  - 129 stored pages: of 72 judged new none is read as used. Of the 15 that sell used goods main missed 5, this none; Vistek's five are open-box goods whose titles do not say so: they are held, and said to be "used". Canada Computers' five say "open box".
+  - 55 search cases: 8 changed, all of them pages that state used with no grade.
+  - 50 titles written down before the rule's code: none where the app says less than the title.
+  - The planner's request: 64 of 64 the same to the byte.
+- **An older build on a database that holds `used`** (main at 41767a5b, tried): it opens and nothing throws, but the card says "Not known", a held listing "reads as not new" with no word for it, a link watch's push is titled "Price alert (undefined)", a search sets such a row apart as an invalid listing, and its price counts in the reference again. Once the page states new, all is as usual. So going back to an older build is possible, and wrong in those words until then.
+- 25 single breaks of the new lines, each caught.
+- **Left as it is:** a title with "used" and a narrower word says what the order makes of it. While a search runs its board says "Used" beside a title that says open box. The alerts' outlier check still goes by the first condition adopted. A listing that turned from used to new has a reference made of its new reads only, so it can differ from main's.
+- Not verified: a real shop's page read live, a real phone, and how often shops state it wrongly.
+
 ### 2026-12-25 · A listing's own page with a session in its address is its own page (P2-S22, PR 189)
 
 - Written on 2026-12-28 from the pull request and its review; the call that prepared it at the time was refused by a permission check, and the owner has since said that it may be added.
