@@ -10,9 +10,9 @@
 // the final URL of a redirect (a temporary 302 looks like a permanent 301). Only a failed read is
 // judged (an observation is the page there), and only these are gone reads:
 // - `not_found`: the page fetch of the listing's URL ended `not_found` (HTTP 404 or 410) at the
-//   listing's own page (the same page but for a trailing slash, case, http/https, `www.` or a
-//   tracking parameter). A 404 after a redirect to any other page (another market, a login page,
-//   a renamed product, another query, another site) is a `weak` signal;
+//   listing's own page (the same page but for a trailing slash, case, http/https, `www.`, a
+//   tracking parameter or a session in the path). A 404 after a redirect to any other page (another
+//   market, a login page, a renamed product, another query, another site) is a `weak` signal;
 // - `redirected_home` / `redirected_listing`: the product URL was redirected, on the same site, to
 //   the store's home page, or to a collection, category or search page, AND the platform's own
 //   product endpoint of the listing answered 404 or 410 in the same check, at the endpoint asked
@@ -26,6 +26,9 @@
 // A redirect to another product page of the same store is `moved`: a replacement candidate, never
 // a gone read. The page `answered` when it was fetched at its own URL (no price, several prices:
 // still a product page) or the product endpoint answered for it: that starts the count again.
+// An endpoint that answered with another product did not answer for this one: it counts as its 404
+// (check.ts, own.ts). On a listing confirmed gone, one that stated no product (an HTML page, `{}`)
+// counts as not asked.
 // Everything else is no signal: a wall, a rate limit, a network error or timeout, a 5xx, a robots
 // or budget refusal, a redirect to another site or to a page of no known kind.
 import { isTrackingParameter } from '@agentic-dasher/core';
@@ -148,7 +151,7 @@ export function sameEndpoint(asked: string, answered: string): boolean {
 }
 
 /** A URL's query without its tracking parameters, in a stable order. */
-function queryOf(url: URL): string {
+export function queryOf(url: URL): string {
   return [...url.searchParams]
     .filter(([name]) => !isTrackingParameter(name))
     .map(([name, value]) => `${name}=${value}`)
@@ -159,7 +162,7 @@ function queryOf(url: URL): string {
 const LOCALE = /^[a-z]{2}(?:-[a-z]{2})?$/;
 
 /** Path segments, lower case, without empty ones (a trailing slash is the same page). */
-function segmentsOf(pathname: string): string[] {
+export function segmentsOf(pathname: string): string[] {
   return pathname
     .toLowerCase()
     .split('/')
@@ -170,6 +173,13 @@ function segmentsOf(pathname: string): string[] {
 function localeOf(segments: readonly string[]): string | null {
   const first = segments[0];
   return first !== undefined && LOCALE.test(first) && segments.length > 1 ? first : null;
+}
+
+/** The market segments set aside before a path is read: the store's, and the listing URL's own. */
+function prefixesOf(marketPrefix: string, listing: readonly string[]): ReadonlySet<string> {
+  const store = marketPrefix.replace(/^\//, '').toLowerCase();
+  const own = localeOf(listing);
+  return new Set([...(LOCALE.test(store) ? [store] : []), ...(own === null ? [] : [own])]);
 }
 
 /**
@@ -216,44 +226,108 @@ function pageKind(url: URL, prefixes: ReadonlySet<string>): PageKind {
   return { kind: 'other' };
 }
 
-/** The gone signal of one failed read of the ladder (see the header). */
+/** A session kept in the path, as Java servlets do: `/search;jsessionid=1?q=x`. */
+const PATH_SESSION = /;(?:\w*sess(?:ion)?_?id|sid)=[^/;]*/gi;
+
+/** An address without the sessions in its path: to compare it or tell its kind of page, never kept. */
+function withoutSession(url: URL): URL {
+  const bare = new URL(url);
+  bare.pathname = url.pathname.replace(PATH_SESSION, '');
+  return bare;
+}
+
+const isShopPage = ({ kind }: PageKind) => kind === 'home' || kind === 'listing';
+
+/**
+ * What kind of page a listing's request ended at: `pageKind`, which also knows the home page or a
+ * listing page by its address without a session. Another product is never told that way. Another path
+ * parameter can name a product, so it is not set aside.
+ */
+function endKind(to: URL, prefixes: ReadonlySet<string>): PageKind {
+  const kind = pageKind(to, prefixes);
+  if (kind.kind !== 'other') return kind;
+  const bare = pageKind(withoutSession(to), prefixes);
+  return isShopPage(bare) ? bare : kind;
+}
+
+/**
+ * Whether the request of a product page ended at a page that is no product's: the store's home
+ * page, a collection, a category or a search, on the same site. What such a page prices is not the
+ * listing's product (S§5.8 "Another product at the listing's address"). Narrower than `pageKind`,
+ * because here it refuses a read that has a price: a home or `/shop` address with a query of its own
+ * (`/?p=12`, `/?product=x`) can be a product's, and so can a path below a collection or a category
+ * (`/collections/home/x`, `/category/shoes/x`, `/category/x.html`): some shops keep their product
+ * pages there. A search is one at any depth. A listing whose own URL is such a page is never judged.
+ * A session in the path of either address is set aside.
+ */
+export function endedAtListingPage(
+  listingUrl: string,
+  marketPrefix: string,
+  finalUrl: string,
+): boolean {
+  const listed = URL.parse(listingUrl);
+  const to = URL.parse(finalUrl);
+  if (listed === null || to === null || !sameSite(listed.hostname, to.hostname)) return false;
+  const from = withoutSession(listed);
+  const prefixes = prefixesOf(marketPrefix, segmentsOf(from.pathname));
+  const was = pageKind(from, prefixes);
+  if (isShopPage(was)) return false;
+  const now = endKind(to, prefixes);
+  if (now.kind === 'home') return queryOf(to) === '';
+  if (now.kind !== 'listing') return false;
+  const segments = segmentsOf(withoutSession(to).pathname);
+  const at = segments.findIndex((s) => s === 'shop' || LISTING_ROOTS.has(s));
+  const root = segments[at] as string;
+  if (root === 'shop') return queryOf(to) === '';
+  if (root === 'search' || root === 'catalogsearch') return true;
+  const below = segments.slice(at + 1);
+  return below.length <= 1 && !/\.html?$/.test(below[0] ?? '');
+}
+
+/**
+ * The gone signal of one failed read of the ladder (see the header). Whether the request ended at the
+ * listing's own page is told without the sessions in either path: a shop that puts a new one in every
+ * address sends the listing on to its own page each time.
+ */
 export function goneSignal(result: FailedReadSeen, seen: ReadSeen): GoneSignal {
-  const from = URL.parse(seen.url);
-  if (from === null) return NO_GONE_SIGNAL;
+  const listed = URL.parse(seen.url);
+  if (listed === null) return NO_GONE_SIGNAL;
+  const from = withoutSession(listed);
   // The platform answered for the product: it is there, whatever the page did.
   if (seen.productEndpoint === 'ok') return PAGE_ANSWERED;
   const finalUrl = seen.page?.finalUrl ?? null;
   const to = finalUrl === null ? null : URL.parse(finalUrl);
+  const end = to === null ? null : withoutSession(to);
   const endpointNotFound = seen.productEndpoint === 'not_found';
 
   // The page answered 404 or 410 (the ladder's `fetch` is its page fetch's outcome): a gone read
   // at the listing's own page only (with no final URL, the fetch of the listing's URL itself).
   if (result.reason === 'fetch_failed' && result.fetch?.kind === 'not_found') {
     const ownPage =
-      to === null ||
-      (sameSite(from.hostname, to.hostname) &&
-        segmentsOf(from.pathname).join('/') === segmentsOf(to.pathname).join('/') &&
-        queryOf(from) === queryOf(to));
+      end === null ||
+      (sameSite(from.hostname, end.hostname) &&
+        segmentsOf(from.pathname).join('/') === segmentsOf(end.pathname).join('/') &&
+        queryOf(from) === queryOf(end));
     if (!ownPage && finalUrl !== null) return { kind: 'weak', reason: 'not_found', finalUrl };
     return { kind: 'gone', reason: 'not_found', finalUrl, endpointNotFound };
   }
 
   // A page that answered, on the same site: at the product URL itself, or after a redirect.
-  if (seen.page === null || seen.page.outcome.kind !== 'ok' || to === null || finalUrl === null) {
+  if (seen.page?.outcome.kind !== 'ok' || to === null || end === null || finalUrl === null) {
     return NO_GONE_SIGNAL;
   }
   if (!sameSite(from.hostname, to.hostname)) return NO_GONE_SIGNAL;
   const fromSegments = segmentsOf(from.pathname);
-  if (fromSegments.join('/') === segmentsOf(to.pathname).join('/')) return PAGE_ANSWERED;
-  const prefixes = new Set<string>();
-  const store = seen.marketPrefix.replace(/^\//, '').toLowerCase();
-  if (LOCALE.test(store)) prefixes.add(store);
-  const own = localeOf(fromSegments);
-  if (own !== null) prefixes.add(own);
+  if (fromSegments.join('/') === segmentsOf(end.pathname).join('/')) return PAGE_ANSWERED;
+  const prefixes = prefixesOf(seen.marketPrefix, fromSegments);
   const was = pageKind(from, prefixes);
   // Only a product URL can go: a listing URL that was a home or listing page never read a price.
-  if (was.kind === 'home' || was.kind === 'listing') return NO_GONE_SIGNAL;
-  const now = pageKind(to, prefixes);
+  if (isShopPage(was)) return NO_GONE_SIGNAL;
+  const now = endKind(to, prefixes);
+  // The same product under another market or collection path: the page answered.
+  const same = (page: PageKind) =>
+    was.kind === 'product' && page.kind === 'product' && page.key === was.key;
+  if (same(now) || same(pageKind(end, prefixes))) return PAGE_ANSWERED;
   if (now.kind === 'home' || now.kind === 'listing') {
     const reason = now.kind === 'home' ? 'redirected_home' : 'redirected_listing';
     return endpointNotFound && seen.endpointProven
@@ -261,8 +335,6 @@ export function goneSignal(result: FailedReadSeen, seen: ReadSeen): GoneSignal {
       : { kind: 'weak', reason, finalUrl };
   }
   if (now.kind === 'product' && was.kind === 'product') {
-    // The same product under another market or collection path: the page answered.
-    if (now.key === was.key) return PAGE_ANSWERED;
     return { kind: 'moved', to: `${to.origin}${to.pathname}` };
   }
   return NO_GONE_SIGNAL;

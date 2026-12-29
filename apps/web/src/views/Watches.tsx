@@ -4,6 +4,7 @@ import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiFailure, describeFailure, request } from '../http.ts';
 import { t, worded } from '../strings.ts';
 import { ExternalLink, formatTime, isHttpUrl, Message, MoneyText, WordedText } from '../ui.tsx';
+import { noAlertMark } from './watch-alerts.ts';
 
 export function LookupLine({ watch }: { watch: WatchView }) {
   const lookup = watch.lookup;
@@ -52,6 +53,7 @@ function AlertLine({ label, alert }: { label: string; alert: WatchLastAlert | nu
 }
 
 export function WatchCard({ watch, onOpen }: { watch: WatchView; onOpen: () => void }) {
+  const mark = noAlertMark(watch.alerts);
   return (
     <article className="card">
       <h3>{isHttpUrl(watch.input) ? <ExternalLink href={watch.input} /> : watch.input}</h3>
@@ -59,6 +61,7 @@ export function WatchCard({ watch, onOpen }: { watch: WatchView; onOpen: () => v
         <span className={`badge ${watch.status === 'active' ? '' : 'warn'}`}>
           <WordedText value={worded(t.status, watch.status, t.statusUnknown)} />
         </span>
+        {mark !== null && <span className="badge warn">{mark}</span>}
         <LookupLine watch={watch} />
       </div>
       <p className="muted">

@@ -107,7 +107,9 @@ export interface SearchModelsDeps {
   readonly store: RunStore;
   readonly endpointFor: EndpointFor;
   readonly now: () => number;
-  /** The harness's clock; one on `now` and `timers` by default. */
+  /** Beside `now`, what is never set back (the harness's `Clock.monotonic`). */
+  readonly monotonic?: () => number;
+  /** The harness's clock; one on `now`, `monotonic` and `timers` by default. */
   readonly clock?: Clock;
   readonly timers?: Timers;
   readonly log: (record: SearchLogRecord) => void;
@@ -127,9 +129,10 @@ export interface SearchModelsDeps {
 }
 
 /** A Clock on the search's own `now` and timers, so fake time drives both. */
-export function clockOf(now: () => number, timers: Timers): Clock {
+export function clockOf(now: () => number, timers: Timers, monotonic?: () => number): Clock {
   return {
     now,
+    ...(monotonic === undefined ? {} : { monotonic }),
     sleep: (ms, signal) =>
       new Promise((resolve) => {
         if (signal.aborted || ms <= 0) return resolve();
@@ -209,7 +212,8 @@ const versionsOf = ({ endpoint }: ModelEndpoint): Versions => ({
 });
 
 export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
-  const clock = deps.clock ?? (deps.timers ? clockOf(deps.now, deps.timers) : undefined);
+  const clock =
+    deps.clock ?? (deps.timers ? clockOf(deps.now, deps.timers, deps.monotonic) : undefined);
   return (search: ModelSearch): SearchModelSteps => {
     const { searchRunId } = search;
     const log = (event: string, fields: Record<string, unknown> = {}) =>
@@ -282,7 +286,7 @@ export function createSearchModels(deps: SearchModelsDeps): ModelStepsFor {
     const runOf = (): Run | null => {
       if (ended || search.cancelled.aborted) return null;
       if (run !== null) return run;
-      const deadlineMs = Math.floor(search.deadline - deps.now());
+      const deadlineMs = Math.floor(search.deadline - (search.now ?? deps.now)());
       if (deadlineMs <= 0) return null;
       run = startRun({
         type: 'fast_search',

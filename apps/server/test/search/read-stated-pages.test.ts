@@ -1,8 +1,8 @@
 // What the real readers give of a page's condition, through both writers with every reader each has
-// (migration 0016). They give `new`, `refurbished` and `unknown` only, and `unknown` says nothing of
-// the page: it may state no condition, one the readers do not grade (a bare "used", "damaged": the
-// owner's ruling, packages/sources structured/vocab.ts), or one they do grade where this read did not
-// take it from, or in a form they do not know.
+// (migration 0016). They give `new`, `refurbished`, `used` (with no grade: P2-C4) and `unknown` only,
+// and `unknown` says nothing of the page: it may state no condition, one the readers do not take
+// ("damaged": the owner's ruling, packages/sources structured/vocab.ts), or one they do take where
+// this read did not take it from, or in a form they do not know.
 import { schema } from '@agentic-dasher/db';
 import type { Fetcher } from '@agentic-dasher/fetch';
 import type { StorePlatform } from '@agentic-dasher/shared';
@@ -50,7 +50,7 @@ const microdata = (condition: string) =>
 <link itemprop="itemCondition" href="https://schema.org/${condition}" /></div></div>`,
   );
 
-type Given = 'new' | 'refurbished' | 'unknown';
+type Given = 'new' | 'refurbished' | 'used' | 'unknown';
 /** Each page form, read from the page itself, and the condition the readers give of it. */
 const PAGES: readonly (readonly [string, string, Given])[] = [
   ['JSON-LD NewCondition', jsonLd('https://schema.org/NewCondition'), 'new'],
@@ -59,16 +59,17 @@ const PAGES: readonly (readonly [string, string, Given])[] = [
   ['microdata RefurbishedCondition', microdata('RefurbishedCondition'), 'refurbished'],
   ['OpenGraph new', openGraph('new'), 'new'],
   ['OpenGraph refurbished', openGraph('refurbished'), 'refurbished'],
-  // No condition, or one that has no grade.
+  ['JSON-LD UsedCondition', jsonLd('https://schema.org/UsedCondition'), 'used'],
+  ['microdata UsedCondition', microdata('UsedCondition'), 'used'],
+  ['OpenGraph used', openGraph('used'), 'used'],
+  // No condition, or one the readers do not take.
   ['no condition', jsonLd(null), 'unknown'],
-  ['JSON-LD UsedCondition', jsonLd('https://schema.org/UsedCondition'), 'unknown'],
   ['JSON-LD DamagedCondition', jsonLd('https://schema.org/DamagedCondition'), 'unknown'],
   ['JSON-LD "Used - Good"', jsonLd('Used - Good'), 'unknown'],
   ['JSON-LD "For parts"', jsonLd('For parts'), 'unknown'],
-  ['microdata UsedCondition', microdata('UsedCondition'), 'unknown'],
-  ['OpenGraph used', openGraph('used'), 'unknown'],
-  // New, in a form the readers do not know, or beside the markup the read was taken from.
+  // New or used, in a form the readers do not know, or beside the markup the read was taken from.
   ['JSON-LD, the plain word "New"', jsonLd('New'), 'unknown'],
+  ['JSON-LD, the plain word "Used"', jsonLd('Used'), 'unknown'],
   ['JSON-LD, a node', jsonLd({ '@id': 'https://schema.org/NewCondition' }), 'unknown'],
   ['JSON-LD, two values', jsonLd(['NewCondition', 'RefurbishedCondition']), 'unknown'],
   [
@@ -141,10 +142,12 @@ const PLATFORMS: readonly (readonly [StorePlatform, string, string, unknown])[] 
 
 let w: World;
 let asked: string[];
+// Migrates a database from nothing. A hook has a limit of its own, 10 s, which the tests' `LIMIT`
+// below does not raise; a starved machine has gone past it.
 beforeEach(() => {
   w = new World();
   asked = [];
-});
+}, 120_000);
 afterEach(() => w.dispose());
 
 /** Serves `page` to a page request; to an endpoint request `answer` when it is `endpoint`, or a 404. */
@@ -225,7 +228,14 @@ async function both(url: string, fetcher: Fetcher, platform?: StorePlatform) {
   return [bySearch, stored()[0]];
 }
 
-describe('a page read by the real readers', () => {
+/**
+ * The work: a search and a sweep of each page, each on a database of its own, migrated from nothing;
+ * a platform's test has six. All of it on a fake clock, so nothing is waited for. Under
+ * half a second a test on a quiet machine; 8 s was seen on a starved one, past vitest's own 5 s.
+ */
+const LIMIT = { timeout: 120_000 };
+
+describe('a page read by the real readers', LIMIT, () => {
   it.each(PAGES)('%s, through a search and through the sweep', async (_, page, condition) => {
     const row = { sticker: 10_000, rung: 'http', condition, title: TITLE };
     expect(await both(URL_W, serving(page))).toEqual([
@@ -265,11 +275,17 @@ describe('a page read by the real readers', () => {
     ]);
   });
 
-  it('that turns from new to used is recorded as `unknown`, and the listing stays new', async () => {
-    const id = tracked(URL_W);
-    await sweep(id, serving(jsonLd('NewCondition')));
-    await sweep(id, serving(jsonLd('UsedCondition')));
-    expect(stored().map((o) => o.condition)).toEqual(['new', 'unknown']);
-    expect(w.db.orm.select().from(schema.listing).get()?.condition).toBe('new');
-  });
+  it.each([
+    ['used', 'UsedCondition', 'used'],
+    ['damaged', 'DamagedCondition', 'unknown'],
+  ])(
+    'that turns from new to %s is recorded so, and the listing stays new',
+    async (_, to, given) => {
+      const id = tracked(URL_W);
+      await sweep(id, serving(jsonLd('NewCondition')));
+      await sweep(id, serving(jsonLd(to)));
+      expect(stored().map((o) => o.condition)).toEqual(['new', given]);
+      expect(w.db.orm.select().from(schema.listing).get()?.condition).toBe('new');
+    },
+  );
 });

@@ -725,19 +725,20 @@ describe('a re-discovery run (S§5.3: it runs at most daily; S§5.6 step 2 makes
       sent++;
       return new Promise<ProviderAnswer>(() => undefined);
     });
-    const web = createWebSearch(deps([slow], { now: Date.now }));
+    // The clock is the test's and moves only once a search is over, so none is late before it is
+    // sent, however slow the machine. The cut itself is a real timer of 5 ms, which nothing races.
+    const web = createWebSearch(deps([slow]));
     const outcomes = [];
     for (let i = 0; i < 12; i++) {
-      outcomes.push(
-        await web.search('widget', MARKET, {
-          purpose: { kind: 'rediscovery', watchId: 1, runId: 'same' },
-          deadline: Date.now() + 5,
-          signal: new AbortController().signal,
-        }),
-      );
+      const deadline = clock.now() + 5;
+      outcomes.push(await web.search('widget', MARKET, { ...run(1, 'same'), deadline }));
+      clock.set(deadline);
     }
     expect(sent).toBe(4);
-    expect(outcomes.slice(4).every((o) => o.reason === 'rediscovery_run_cap')).toBe(true);
+    expect(outcomes.map((o) => o.reason ?? o.status)).toEqual([
+      ...Array(4).fill('timed_out'),
+      ...Array(8).fill('rediscovery_run_cap'),
+    ]);
   });
 
   it('touches the ledger only for a search that is sent', async () => {

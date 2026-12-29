@@ -104,5 +104,8 @@ describe('the plan of the frozen rows', () => {
     } finally {
       await search.close();
     }
-  });
+    // The work: the plan asks the real search for the order of every batch, and the test asks it again
+    // for each of set B and of the live ones. A second or two on a quiet machine; 70 s was seen at a
+    // load of 335.
+  }, 240_000);
 });

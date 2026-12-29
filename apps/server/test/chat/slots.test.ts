@@ -135,6 +135,53 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Acme 900 INR', 'Acme under 900'],
     ['Acme 900 aed', 'Acme under 900'],
     ['Acme KGS 900', 'Acme under 900'],
+    // Each other word of the Latin list (P2-8d-f2, A5).
+    ['Acme 900 kr', 'Acme under 900'],
+    ['Acme 900 quid', 'Acme under 900'],
+    ['Acme 900 mln', 'Acme under 900'],
+    ['Acme 900 lakhs', 'Acme under 900'],
+    ['Acme 900 crore', 'Acme under 900'],
+    ['Acme 900 crores', 'Acme under 900'],
+    ['Acme 900 cents', 'Acme under 900'],
+    ['Acme 900 yuan', 'Acme under 900'],
+    ['Acme 900 rupees', 'Acme under 900'],
+    ['Acme 900 pesos', 'Acme under 900'],
+    ['Acme 900 francs', 'Acme under 900'],
+    // A mark takes no word off the lists (P2-8d-f2, A2): at an end of it, inside it, or loose on it.
+    ['Acme 900 k/', 'Acme under 900'],
+    ['Acme 900 k-', 'Acme under 900'],
+    ['Acme 900 k+', 'Acme under 900'],
+    ['Acme 900 /k', 'Acme under 900'],
+    ['Acme 900 k*', 'Acme under 900'],
+    ['Acme 900 _k_', 'Acme under 900'],
+    ['Acme 900 CAD/unit', 'Acme under 900'],
+    ['Acme 900 cad-priced', 'Acme under 900'],
+    ['Acme 900 (yen)/each', 'Acme under 900'],
+    ['Acme only/CAD 900', 'Acme under 900'],
+    ['Acme minus/ 900', 'Acme under 900'],
+    ['Acme 900 ,万', 'Acme under 900'],
+    ['Acme 900 /万', 'Acme under 900'],
+    ['Acme 900 元/個', 'Acme under 900'],
+    ['Acme 個/元 900', 'Acme under 900'],
+    ['Acme 900 /ล้าน', 'Acme under 900'],
+    ['Acme 900 mi\u0301lle', 'Acme under 900'],
+    ['Acme 900 k\u0301', 'Acme under 900'],
+    ['Acme 900 ye\u20DDn/', 'Acme under 900'],
+    ['Acme CA\u0301D 900', 'Acme under 900'],
+    // A mark that folding parts into a space and a loose one, which then stands on the word.
+    ['Acme 900 \u00B4mille', 'Acme under 900'],
+    ['Acme 900 \u203ECAD', 'Acme under 900'],
+    // Folding joins the loose mark to a letter here too: "ゼント" for "セント", cents.
+    ['Acme 900 セ\u3099ント', 'Acme under 900'],
+    // A code that is a name too on the side where it is refused, and in capitals (A4).
+    ['MGA 1959', 'a 1959 convertible model'],
+    ['PHP 8 book', 'a book on version 8'],
+    ['SDG 17 poster', 'a poster of goal 17'],
+    ['QAR 2022 shirt', 'a 2022 cup shirt'],
+    ['MAD 1 comic', 'comic 1'],
+    // The price of reading a word up to its first mark.
+    ['Acme 10 ALL-IN-ONE', 'Acme 10'],
+    ['Acme 5 k-cup holder', 'Acme 5'],
     // A sign at the end of a word before a number, or at the start of one after it.
     ['Acme kettle- 900', 'Acme kettle under 900'],
     ['Acme 900 +kettle', 'Acme kettle under 900'],
@@ -181,6 +228,18 @@ describe('what a search looked for, as a reply may show it', () => {
     ['Giannis 34 Bucks jersey', 'giannis 34 jersey'],
     ['Euro 2024 football shirt', '2024 football championship shirt'],
     ['Adidas 2024 Euro match ball', '2024 match ball adidas'],
+    // Minus counts before a number only, a scale and percent after it only (A3).
+    ['Acme 900 minus', 'acme 900'],
+    ['Acme k 900', 'acme 900'],
+    ['Acme percent 900', 'acme 900'],
+    // A mark in or on a word of no list, and beside a number with a letter.
+    ['12 V/Ah drill', 'a 12 volt drill'],
+    ['5 K-cup coffee pods', '5 coffee pods'],
+    ['Brother 3 all-in-one printer', 'brother 3 printer'],
+    ['Acme 900 cafe\u0301', 'acme 900'],
+    ['Samsung S24 k/', 'samsung s24'],
+    // Folding makes two words of the first: only the one beside the number counts.
+    ['CAD\u203Efoo 900', 'a foo 900'],
     // A model's number is no amount.
     ['Samsung S24 k', 'samsung s24'],
     ['CAD S24', 's24'],
@@ -223,11 +282,70 @@ describe('what a search looked for, as a reply may show it', () => {
     expect(performance.now() - from).toBeLessThan(2_000);
   });
 
+  // P2-8d-f8: read again for every search, 200 long messages held the server for half a minute.
+  describe('the messages of a conversation, which its store freezes', () => {
+    /** The messages, and how often the first of them was read. */
+    function counted(...typed: string[]) {
+      const reads = { first: 0 };
+      const messages = new Proxy(Object.freeze(typed), {
+        get(of, key) {
+          if (key === '0') reads.first += 1;
+          return Reflect.get(of, key);
+        },
+      });
+      return { messages, reads };
+    }
+
+    it('are read once, however many searches are asked about', () => {
+      const { messages, reads } = counted('an Acme ZX100', 'or the Acme ZX200');
+      const names = Array.from({ length: 50 }, (_, i) => `Acme ZX${100 * (i + 1)}`);
+      const shown = names.filter((input) => askedOf({ input }, messages) !== null);
+      expect(shown).toEqual(['Acme ZX100', 'Acme ZX200']);
+      expect(reads.first).toBe(1);
+    });
+
+    it('are not read for a query that nothing typed could let through', () => {
+      const { messages, reads } = counted('Acme 20% off');
+      for (const input of [null, ' ', 'Acme 20%']) expect(askedOf({ input }, messages)).toBeNull();
+      expect(reads.first).toBe(0);
+    });
+
+    it('speak for that conversation alone, and for its next turn only as they are then', () => {
+      const [first, other] = [Object.freeze(['an Acme ZX100']), Object.freeze(['an Acme ZX200'])];
+      const next = Object.freeze([...first, 'or the ZX300']);
+      const named = (messages: readonly string[]) =>
+        ['ZX100', 'ZX200', 'ZX300'].filter((input) => askedOf({ input }, messages) !== null);
+      expect([first, other, next, first].map(named)).toEqual([
+        ...[['ZX100'], ['ZX200'], ['ZX100', 'ZX300'], ['ZX100']],
+      ]);
+    });
+
+    it('are all read: a name typed only in the 21st, or in the last of 120, is shown', () => {
+      const talk = (length: number) =>
+        Object.freeze(Array.from({ length }, (_, i) => (i + 1 === length ? 'the ZX100' : 'hm')));
+      for (const length of [21, 120]) {
+        expect(askedOf({ input: 'Acme ZX100' }, talk(length))).toBe('Acme ZX100');
+        expect(askedOf({ input: 'Acme ZX200' }, talk(length))).toBeNull();
+      }
+    });
+
+    it('are read again where they could have changed', () => {
+      const typed = ['an Acme ZX100'];
+      expect(askedOf({ input: 'ZX300' }, typed)).toBeNull();
+      typed.push('or the ZX300');
+      expect(askedOf({ input: 'ZX300' }, typed)).toBe('ZX300');
+      typed.length = 1;
+      expect(askedOf({ input: 'ZX300' }, typed)).toBeNull();
+    });
+  });
+
   it('states what it cannot see: a typed figure, words beside one, other languages, the order', () => {
     expect(asked('Acme ZX100 under 900', 'an Acme ZX100 under 900 dollars')).toBe(
       'Acme ZX100 under 900',
     );
     expect(asked('Acme 7 Sound', 'Acme Sound 7')).toBe('Acme 7 Sound');
+    // Side by side, two typed numbers can read as a third (A1).
+    expect(asked('Acme 1 299', 'the Acme 1, under 299')).toBe('Acme 1 299');
     for (const beside of ['900 plus', '900 mil', '900 pounds', 'INR 900', 'about CAD or 900']) {
       expect(asked(`Acme ${beside}`, 'Acme under 900')).toBe(`Acme ${beside}`);
     }

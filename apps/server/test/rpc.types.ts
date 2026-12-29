@@ -40,6 +40,10 @@ export type _SetupSteps = Expect<
 type Channels = InferResponseType<typeof client.api.channels.$get>;
 export type _ChannelHasSecret = Expect<Equal<Channels['channels'][number]['hasSecret'], boolean>>;
 
+// The review queue's: GET /api/review/files.
+type Reviews = InferResponseType<typeof client.api.review.files.$get>;
+export type _ReviewId = Expect<Equal<Reviews['entries'][number]['id'], string>>;
+
 // The watch routes, handed in the same way: POST /api/refresh.
 type Watches = InferResponseType<typeof client.api.watches.$get, 200>;
 export type _WatchesIsKnown = Expect<Equal<unknown extends Watches ? false : true, true>>;

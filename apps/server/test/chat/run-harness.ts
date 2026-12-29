@@ -97,7 +97,7 @@ export class Talk extends Chat {
       watches: this.watches,
       market: () => this.market,
       endpointFor: () =>
-        this.endpoint === true ? this.#served() : this.endpoint === false ? null : this.endpoint,
+        this.endpoint === true ? this.served() : this.endpoint === false ? null : this.endpoint,
       log: (record) => this.logs.push(record),
     });
   }
@@ -115,7 +115,7 @@ export class Talk extends Chat {
     });
   }
 
-  #served(): RunEndpoint {
+  protected served(): RunEndpoint {
     const breaker: EndpointBreaker = {
       isOpen: () => this.breaker.open,
       recordSuccess: () => {

@@ -3,6 +3,7 @@ import {
   CookieJars,
   classifyResponse,
   createFetcher,
+  type Fetcher,
   memoryPacingStore,
   memoryPlaybookStore,
   type ReaderGetRequest,
@@ -581,6 +582,110 @@ it('keeps all three routes within the store’s request budget when robots.txt i
     declared,
   ]);
   expect(tmp.db.orm.select().from(schema.store).all()[0]?.searchRoute).toBe('search_action');
+});
+
+// www.bmr.ca (2026-12-01): a Magento 2 shop whose GraphQL has no `url_rewrites`.
+describe('a Magento shop whose GraphQL lacks a field the search asks for', () => {
+  const origin = 'https://tools.example.ca';
+  const name = 'Acme ZX100';
+  const evidence = (searchAction: string | null): StoreFingerprint => ({
+    market: CA,
+    platform: 'magento',
+    platformEvidence: 'magento_graphql',
+    magentoGeneration: 2,
+    predictiveSearch: null,
+    productMarkup: true,
+    storefrontTrust: null,
+    productSitemap: false,
+    llmsTxt: false,
+    ucpCatalogEndpoint: null,
+    searchAction,
+    openSearchTemplate: null,
+    wireRequests: 5,
+    probes: [],
+  });
+  const lacking = JSON.stringify({
+    errors: [{ message: 'Cannot query field "url_rewrites" on type "ProductInterface".' }],
+  });
+
+  it('gives its declared template a turn', async () => {
+    const { context } = fakeContext({});
+    const get: ReaderContext['get'] = (request) =>
+      fakeContext({
+        [request.url]: request.url.includes('/graphql')
+          ? { body: lacking }
+          : { contentType: 'text/html', body: '<a href="/product/zx100">Acme ZX100</a>' },
+      }).context.get(request);
+    const asked: string[] = [];
+    const search = await searchStoreRoutes(
+      { origin, marketPrefix: '', query: name, market: CA },
+      evidence(`${origin}/find?q={q}`),
+      {
+        ...context,
+        get: (request) => {
+          asked.push(new URL(request.url).pathname);
+          return get(request);
+        },
+      },
+    );
+    expect(search).toMatchObject({
+      route: 'search_action',
+      result: { kind: 'results', candidates: [{ url: `${origin}/product/zx100` }] },
+    });
+    expect(asked).toEqual(['/graphql', '/find']);
+  });
+
+  it('ends the lookup without a retry, and is asked again by the next one', async () => {
+    const clock = new Clock();
+    const id = insertStore(tmp.db, { host: 'tools.example.ca' });
+    const key = JSON.stringify([origin, '', CA.country, CA.currency, CA.language]);
+    tmp.db.orm
+      .update(schema.store)
+      .set({
+        fingerprint: {
+          confirmedShop: true,
+          [key]: { version: 1, at: clock.now(), classification: 'yes', evidence: evidence(null) },
+        },
+      })
+      .where(eq(schema.store.id, id))
+      .run();
+    const before = tmp.db.orm.select().from(schema.store).get();
+    let body = lacking;
+    const asked: string[] = [];
+    const fetcher: Fetcher = {
+      get: (request) => {
+        asked.push(new URL(request.url).pathname);
+        return fakeContext({
+          [request.url]: request.url.startsWith(origin) ? { body } : { status: 404 },
+        }).context.get(request) as ReturnType<Fetcher['get']>;
+      },
+    };
+    const discover = createDirectoryDiscovery({ db: tmp.db, fetcher, now: clock.now });
+    const lookUp = () => discover({ name, market: CA, signal: new AbortController().signal });
+    expect(await lookUp()).toEqual([]);
+    expect(asked).toEqual(['/graphql']);
+    // Nothing about the shop is written: not its words, and not that it had no answer.
+    expect(tmp.db.orm.select().from(schema.store).get()).toEqual(before);
+
+    const items = [{ name, url_rewrites: [{ url: 'zx100.html' }] }];
+    body = JSON.stringify({ data: { products: { items } } });
+    expect(await lookUp()).toMatchObject([{ url: `${origin}/zx100.html`, title: name }]);
+  });
+
+  it('still retries the lookup after any other GraphQL error', async () => {
+    const context = fakeContext({}).context;
+    const get: ReaderContext['get'] = (request) =>
+      fakeContext({
+        [request.url]: { body: JSON.stringify({ errors: [{ message: 'Internal server error' }] }) },
+      }).context.get(request);
+    expect(
+      await searchStoreRoutes(
+        { origin, marketPrefix: '', query: name, market: CA },
+        evidence(`${origin}/find?q={q}`),
+        { ...context, get },
+      ),
+    ).toEqual({ route: 'magento_graphql', result: { kind: 'invalid_response' } });
+  });
 });
 
 // S§5.8 "Gone listings": a lookup after a gone page searches that page's store first, whatever

@@ -80,6 +80,7 @@ nav button[aria-current="page"] {
 h1 {
   font-size: 1.35rem;
   margin: 0.5rem 0 1rem;
+  overflow-wrap: anywhere;
 }
 
 h2 {
@@ -120,7 +121,8 @@ button.primary {
   border-color: var(--accent);
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }

@@ -6,6 +6,12 @@ import { Money } from './money.ts';
 import { Condition, Fulfilment, IntentKind } from './vocab.ts';
 
 /**
+ * The conditions a request can ask for: `used` is only what a page states (`CONDITIONS`), and a request
+ * for used goods names the grades, as it did before that value came.
+ */
+const AskedCondition = Condition.exclude(['used']);
+
+/**
  * What the planner may write (S§5.6 step 1). Its text is search input, matched against listings as
  * text and never parsed into a figure (see `modelText`). It has no field for a budget, a currency,
  * a location or an identifier (GTIN, MPN): tier 1 confirms identity on identifiers and alerts follow
@@ -29,7 +35,7 @@ export const PlannerIntent = z.strictObject({
       'each attribute once',
     ),
   substitutes: distinct(modelText(120), 5),
-  conditions: distinct(Condition, 8).min(1),
+  conditions: distinct(AskedCondition, 8).min(1),
   packQuantity: z.int().min(1).max(1000).nullable(),
   fulfilment: distinct(Fulfilment, 2).min(1),
 });

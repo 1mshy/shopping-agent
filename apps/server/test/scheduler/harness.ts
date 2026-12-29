@@ -11,12 +11,33 @@ import type { JobContext, Timers } from '../../src/scheduler/index.ts';
 export const at = (hhmmss: string, day = '17') => `2026-11-${day}T${hhmmss}.000Z`;
 export const ms = (iso: string) => Date.parse(iso);
 
+/**
+ * For a test whose scheduler could spin: a loop that never lets time pass starves the event loop,
+ * and with it the runner's own time limit. A `FakeClock` given this bound throws when it is read
+ * more often at one instant. Other tests may well read theirs more often.
+ */
+export const MOST_READS_AT_ONCE = 1_000;
+
 export class FakeClock {
   ms: number;
-  constructor(start: string) {
+  /** What `moveClock` moved the time of day by, in all. */
+  moved = 0;
+  #read = { at: Number.NaN, times: 0 };
+  readonly #mostReadsAtOnce: number;
+  constructor(start: string, mostReadsAtOnce = Number.POSITIVE_INFINITY) {
     this.ms = Date.parse(start);
+    this.#mostReadsAtOnce = mostReadsAtOnce;
   }
-  readonly now = (): number => this.ms;
+  readonly now = (): number => {
+    if (this.#read.at !== this.ms) this.#read = { at: this.ms, times: 0 };
+    this.#read.times += 1;
+    if (this.#read.times > this.#mostReadsAtOnce) {
+      throw new Error(`the clock was read ${this.#read.times} times at ${this.iso}: a loop spins`);
+    }
+    return this.ms;
+  };
+  /** True time from any origin, as `performance.now()`: `moveClock` does not change it. */
+  readonly monotonic = (): number => this.ms - this.moved;
   get iso(): string {
     return new Date(this.ms).toISOString();
   }
@@ -82,6 +103,11 @@ export class FakeTimers implements Timers {
     return true;
   }
 
+  /** The clock was moved by `by` ms: a timer runs on true time, so each keeps what it had left. */
+  shift(by: number): void {
+    this.#pending = this.#pending.map((t) => ({ ...t, at: t.at + by }));
+  }
+
   /** Fires every pending timer now, due or not: what a host does when it thaws. */
   fireAll(): void {
     const all = this.#pending;
@@ -90,9 +116,14 @@ export class FakeTimers implements Timers {
   }
 }
 
-/** Lets pending promise chains and handlers run; no time passes on the fake clock. */
-export async function flush(): Promise<void> {
-  for (let i = 0; i < 25; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+/**
+ * Lets pending promise chains and handlers run; no time passes on the fake clock. One turn of the
+ * event loop runs every promise chain to its end; the other turns are for work that waits on the
+ * loop itself (a file, a socket). A test that fires many hundreds of timers and has no such work asks
+ * for one turn: 25 for each are most of its time, and too many for a starved machine.
+ */
+export async function flush(turns = 25): Promise<void> {
+  for (let i = 0; i < turns; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 /** Moves the clock to `target`, firing every timer when it comes due, as a host that never sleeps. */
@@ -100,9 +131,10 @@ export async function advanceTo(
   clock: FakeClock,
   timers: readonly FakeTimers[],
   target: number,
+  turns?: number,
 ): Promise<void> {
   for (;;) {
-    await flush();
+    await flush(turns);
     let next = Number.POSITIVE_INFINITY;
     for (const t of timers) {
       const due = t.nextAt();
@@ -116,8 +148,20 @@ export async function advanceTo(
   await flush();
 }
 
-export function advanceBy(clock: FakeClock, timers: readonly FakeTimers[], by: number) {
-  return advanceTo(clock, timers, clock.ms + by);
+export function advanceBy(
+  clock: FakeClock,
+  timers: readonly FakeTimers[],
+  by: number,
+  turns?: number,
+) {
+  return advanceTo(clock, timers, clock.ms + by, turns);
+}
+
+/** Moves the wall clock by `by` ms (negative: back), as a person or a time server does. */
+export function moveClock(clock: FakeClock, timers: readonly FakeTimers[], by: number): void {
+  clock.ms += by;
+  clock.moved += by;
+  for (const t of timers) t.shift(by);
 }
 
 /** A temporary database file, migrated; `open` gives another connection to the same file. */

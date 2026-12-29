@@ -215,6 +215,9 @@ export function DiagnosticsView() {
         </>
       )}
       <FetchDiagnostics />
+      <p>
+        <a href="#/review">{t.reviewLink}</a>
+      </p>
     </section>
   );
 }

@@ -5,7 +5,7 @@
 // two processes on one database file decide one after the other.
 import { type Database, schema } from '@agentic-dasher/db';
 import type { JobRunReason, JobRunStatus } from '@agentic-dasher/shared';
-import { and, count, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, gte, isNull, sql } from 'drizzle-orm';
 
 const { job, jobRun } = schema;
 
@@ -130,6 +130,17 @@ export function oneOffSpent(db: Database, jobId: number, slotAt: string): boolea
     .where(
       and(eq(jobRun.jobId, jobId), gte(jobRun.coalescedSlots, 1), gte(jobRun.startedAt, slotAt)),
     )
+    .limit(1)
+    .get();
+  return row !== undefined;
+}
+
+/** True when a run of the job is stamped after `at`: at the present time, the clock was set back. */
+export function startedAfter(db: Database, jobId: number, at: string): boolean {
+  const row = db.orm
+    .select({ id: jobRun.id })
+    .from(jobRun)
+    .where(and(eq(jobRun.jobId, jobId), gt(jobRun.startedAt, at)))
     .limit(1)
     .get();
   return row !== undefined;

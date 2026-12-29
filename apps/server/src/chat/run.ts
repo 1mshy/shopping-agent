@@ -4,7 +4,7 @@
 // - The person's message is stored before anything else happens (S§2.9), and every run ends by
 //   storing one assistant message: the model's reply once it passes the check (reply.ts), else a
 //   fixed sentence (sentences.ts). A reply that does not pass is written once more, told by which
-//   rule (repair.ts). The caller is answered at once and waits for none of it.
+//   rules (repair.ts). The caller is answered at once and waits for none of it.
 // - One run at a time per profile, held in this process. No client cancels one by leaving.
 // - Scope comes from code: the profile, its market, the person's own messages, the clock, the
 //   run's signal and its counts. What the run started and proposed is noted as the search service
@@ -33,19 +33,22 @@ import type { RunDetail } from '../runs/store.ts';
 import { briefly } from '../runs/tx.ts';
 import { nodeTimers, type Timers } from '../scheduler/time.ts';
 import { errorName } from '../search/log.ts';
-import { carriedBy, watchesNote } from './carried.ts';
-import { affordableTranscript, type ChatCall } from './first-call.ts';
+import { carriedBy, resultsOf, watchesNote } from './carried.ts';
+import type { Carried, CarriedCut } from './carried-fit.ts';
+import { affordableTranscript, type ChatCall, outputLimit } from './first-call.ts';
 import { NO_PINS, pinsOf, type ReplyPins, type ShownResult, shownTo } from './pins.ts';
 import { RunProgress } from './progress.ts';
-import { sendBackWords } from './repair.ts';
-import { knownIds, partsOf, type ReplyFault, replyFault, storable } from './reply.ts';
+import { rewritten, type SentBack, sendBackWords } from './repair.ts';
+import { knownIds, partsOf, type ReplyFault, replyFault, replyFaults, storable } from './reply.ts';
 import { type ChatScope, type ChatServices, newRunCounts } from './scope.ts';
+import { withoutTotal } from './search-total.ts';
 import { endingOf, leftOutEnding, sentenceFor } from './sentences.ts';
-import { askedOf, countsOf, searchHandles } from './slots.ts';
+import { askedOf, countsOf, lastWriting, searchHandles, unnamedOf } from './slots.ts';
 import type { ChatStore, StoredMessage } from './store.ts';
 import { storedReads } from './stored.ts';
 import { createChatTools } from './tools/index.ts';
-import { TRANSCRIPT_MESSAGES } from './transcript.ts';
+import { newestOf } from './transcript.ts';
+import { untoldBy } from './untold.ts';
 import { showsNothing } from './visible.ts';
 
 /** S§5.7's run-type table. The searches a run starts have budgets of their own. */
@@ -59,8 +62,17 @@ export const CHAT_BUDGET = {
 export const CHAT_PER_CALL_MS = 30_000;
 /** The harness bounds a result, not the calls of a reply: this bounds what one turn can add. */
 export const MAX_TOOL_CALLS = 16;
-/** Thinking counts as output on the Messages wire. */
-export const CHAT_CALL = { effort: 'low', maxOutputTokens: 2_048 } as const;
+/**
+ * Thinking counts as output on the Messages wire: at 2,048 two of ten summaries of a long conversation
+ * were cut, 1,557 and 1,699 of their tokens thinking.
+ */
+export const CHAT_CALL = { effort: 'low', maxOutputTokens: 4_096 } as const;
+/**
+ * The limit of a run whose first call half of the money does not cover at that one, or whose endpoint is
+ * known to write less (`outputLimit`): two calls' output is held at once, at USD 5 a million tokens four
+ * fifths of the 0.05.
+ */
+export const CHAT_LEAST_OUTPUT_TOKENS = 2_048;
 /** While the database is locked, storing the reply is tried again this often... */
 export const SAVE_PAUSE_MS = 1_000;
 /** ...this many times; the message then stands unanswered. */
@@ -69,7 +81,7 @@ export const SAVE_RETRIES = 30;
 export const STOP_WAIT_MS = 2_000;
 
 export interface ChatLogRecord {
-  readonly level: 'warn' | 'error';
+  readonly level: 'info' | 'warn' | 'error';
   readonly event: string;
   readonly conversationId: number;
   readonly [key: string]: unknown;
@@ -148,7 +160,11 @@ export function createChatRuns(deps: ChatRunsDeps) {
   const { db, chat, search } = deps;
   const timers = deps.timers ?? nodeTimers;
   const log =
-    deps.log ?? ((record: ChatLogRecord) => console.warn(`chat: ${JSON.stringify(record)}`));
+    deps.log ??
+    ((record: ChatLogRecord) => {
+      const say = record.level === 'info' ? console.info : console.warn;
+      say(`chat: ${JSON.stringify(record)}`);
+    });
   const stored = storedReads(db);
   /** By profile. */
   const active = new Map<number, Active>();
@@ -202,7 +218,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
   /** Adds a word to the ended run's record, beside what the harness wrote. */
   function note(
     run: Active,
-    what: keyof RunDetail & ('reply_left_out' | 'stopped'),
+    what: keyof RunDetail & ('reply_left_out' | 'reply_changed' | 'stopped'),
     why: string,
   ): void {
     const { conversationId } = run;
@@ -231,6 +247,28 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const { conversationId } = run;
     log({ level: 'warn', event: 'reply_left_out', conversationId, runId: runIdOf(run), rule });
     note(run, 'reply_left_out', rule);
+  }
+
+  /**
+   * Logs which earlier calls the model is given less of, or nothing: by run and step, each once, no
+   * word of them. Less of them is the ordinary way of a long conversation; none of them is a warning.
+   */
+  function noteCut(
+    conversationId: number,
+    { shortened, stubs, dropped }: CarriedCut,
+    carried: Carried,
+    kept: readonly { readonly callId: string }[],
+  ): void {
+    const here = new Set(kept.map((m) => m.callId));
+    const all = [...carried.values()].flat();
+    const unpaid = all.flatMap((m) =>
+      m.role === 'tool_result' && !here.has(m.callId) ? [m.callId.replace('kept_', '')] : [],
+    );
+    const paid = (ids: readonly string[]) => ids.filter((id) => !unpaid.includes(id));
+    const lost = { shortened: paid(shortened), stubs: paid(stubs), dropped, unpaid };
+    if (Object.values(lost).every((ids) => ids.length === 0)) return;
+    const level = dropped.length + unpaid.length > 0 ? 'warn' : 'info';
+    log({ level, event: 'carried_cut', conversationId, sent: kept.length, ...lost });
   }
 
   /** Runs the loop. */
@@ -298,7 +336,7 @@ export function createChatRuns(deps: ChatRunsDeps) {
     const [head] = prompt.messages;
     if (head === undefined) throw new Error('the chat prompt has no user message');
     let calls = 0;
-    const call: ChatCall = {
+    const most: ChatCall = {
       type: 'chat',
       budget: CHAT_BUDGET,
       perCallMs: CHAT_PER_CALL_MS,
@@ -318,28 +356,39 @@ export function createChatRuns(deps: ChatRunsDeps) {
       finisher: () => null,
     };
     // What the answers the model is given were written from, short.
-    const newest = messages.slice(-TRANSCRIPT_MESSAGES);
-    const carried = carriedBy(db, newest, (searchId) =>
-      searchHandles(search.get(searchId), userMessages),
+    const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
+    const untold = untoldBy(services, profileId);
+    const { calls: carried, cut } = carriedBy(
+      db,
+      newestOf(messages),
+      (searchId) => searchHandles(search.get(searchId), userMessages),
+      untold,
     );
     const changed = watchesNote(db, messages, () => services.watches.list(profileId));
-    const given = await affordableTranscript(call, messages, head, carried, changed);
-    const kept = given.flatMap((m) => (m.role === 'tool_result' ? [m] : []));
-    const earlier = messages.flatMap((m) => (m.author === 'assistant' ? [m.text] : []));
+    const told = [messages, head, carried, changed, untold] as const;
+    const maxOutputTokens = await outputLimit(most, CHAT_LEAST_OUTPUT_TOKENS, ...told);
+    const call: ChatCall = { ...most, maxOutputTokens };
+    const given = await affordableTranscript(call, ...told);
+    const kept = resultsOf(given);
+    noteCut(conversationId, cut, carried, kept);
     const before = messages.flatMap((m) => m.refs?.searchRunIds ?? []);
     /** Whether the search is one this conversation started, which `get_listing` need not name. */
     const isOurs = (id: number) => before.includes(id) || run.refs.searchRunIds.includes(id);
-    const faultOf = (text: string, results: readonly ToolCallRecord[]) =>
-      replyFault(
-        text,
-        knownIds([...kept, ...results], earlier, {
-          asked: (id) => isOurs(id) && askedOf(search.get(id), userMessages) !== null,
-          counted: (id) => isOurs(id) && countsOf(search.get(id)) !== null,
-        }),
-      );
+    /** The queries of those that can be named, kept as they are judged. */
+    const queries = new Map<number, string>();
+    const knownBy = (results: readonly ToolCallRecord[]) =>
+      knownIds([...kept, ...results], earlier, {
+        asked: (id) => {
+          const query = isOurs(id) ? askedOf(search.get(id), userMessages) : null;
+          if (query !== null) queries.set(id, query);
+          return query !== null;
+        },
+        counted: (id) => isOurs(id) && countsOf(search.get(id)) !== null,
+      });
     let sent = false;
     let heard = false;
     let stop = null as CodeStop | null;
+    let repair = null as SentBack | null;
     const onEvent = (event: RunEvent) => {
       // The harness knows of the signal only, so its end would say `cancelled`: nobody did.
       recorder.onEvent(
@@ -361,8 +410,15 @@ export function createChatRuns(deps: ChatRunsDeps) {
       ...call,
       messages: given,
       sendBack(written, results) {
-        const fault = faultOf(storable(textOf(written.content)), results);
-        return fault === null ? null : sendBackWords(fault);
+        const text = storable(textOf(written.content));
+        const known = knownBy(results);
+        if (replyFault(text, known) === null) return null;
+        const asked = [...queries].map(([id, query]) => ({ id, query }));
+        const unnamed = unnamedOf(known, isOurs);
+        const broken = { ...replyFaults(text, known), text, known, asked, unnamed };
+        const words = sendBackWords(broken);
+        repair = { words, asked };
+        return words;
       },
       signal: cancel.signal,
       onEvent,
@@ -370,17 +426,22 @@ export function createChatRuns(deps: ChatRunsDeps) {
     if (stop !== null) note(run, 'stopped', CODE_STOPS[stop].stopped);
     if (outcome.kind === 'refusal') return ended('refused');
     if (outcome.kind === 'finisher') return ended(endingOf(outcome.reason));
-    // Checked as it is stored: storing takes characters out, which may be what hid a number.
-    const reply = storable(textOf(outcome.reply.content));
+    // No other writing follows, so a search that may not be named gets fixed words here.
+    const known = knownBy(toolCalls);
+    const { reply, fault, searchTotal } = rewritten(
+      textOf(outcome.reply.content),
+      repair,
+      withoutTotal((text) => lastWriting(text, known, isOurs)),
+    );
     if (showsNothing(reply)) {
       noteLeftOut(run, 'nothing_visible');
       return ended('no_answer');
     }
-    const fault = faultOf(reply, toolCalls);
     if (fault === null) {
       const pins = messages.map((m) => (m.author === 'assistant' ? m.pins : null));
       const seen = shownTo(shown, toolCalls);
       run.pins = pinsOf(partsOf(reply), seen, pins, services, profileId);
+      if (searchTotal) note(run, 'reply_changed', 'search_total');
       return { reply };
     }
     noteLeftOut(run, fault);

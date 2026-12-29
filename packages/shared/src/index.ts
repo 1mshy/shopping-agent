@@ -13,6 +13,7 @@ export * from './llm.ts';
 export * from './matching.ts';
 export * from './money.ts';
 export * from './notification.ts';
+export * from './review-api.ts';
 export * from './run.ts';
 export * from './search-api.ts';
 export * from './settings.ts';

@@ -17,6 +17,12 @@ import { loadSide } from '../lib/side.ts';
 
 const DEV = loadSide(fileURLToPath(new URL('../sets/matcher-v1', import.meta.url)), 'dev');
 
+/**
+ * The work: every reading of 2,601 rows (867 a report), or of the corpus and the live titles, by both
+ * matchers. A second or so on a quiet machine; 64 s was seen at a load of 335.
+ */
+const LIMIT = { timeout: 240_000 };
+
 function broken(inputs: readonly MatchInput[]): string[] {
   return inputs.flatMap((input) => {
     const c = checkReadings(input);
@@ -40,11 +46,11 @@ describe('the readings over the dev rows', () => {
     expect(DEV.unlabelled).toBe(0);
   });
 
-  it('hold for every row of every report', { timeout: 60_000 }, () => {
+  it('hold for every row of every report', LIMIT, () => {
     expect(broken(inputs.flat().map((r) => r.input))).toEqual([]);
   });
 
-  it('open only rows whose gold label is exact', { timeout: 60_000 }, () => {
+  it('open only rows whose gold label is exact', LIMIT, () => {
     const opened = inputs.map((rows) => rows.filter((r) => checkReadings(r.input).opened));
     expect(opened.map((rows) => rows.length)).toEqual([0, 4, 5]);
     expect(new Set(opened.flat().map((r) => r.gold))).toEqual(new Set(['exact']));
@@ -60,7 +66,7 @@ describe('the readings over the dev rows', () => {
 });
 
 describe('the readings over the corpus and the live titles', () => {
-  it('hold for every matcher case, and move no answer of the ported areas', () => {
+  it('hold for every matcher case, and move no answer of the ported areas', LIMIT, () => {
     const ported = [titleRules, identifiers, ownerRulings, wrongVariant].flatMap((a) => a.cases);
     expect(ported).toHaveLength(158);
     expect(broken([...ported, ...searchNames.cases].map((c) => c.input))).toEqual([]);
@@ -70,7 +76,7 @@ describe('the readings over the corpus and the live titles', () => {
     }
   });
 
-  it('hold for every live title under every name and brand field', () => {
+  it('hold for every live title under every name and brand field', LIMIT, () => {
     const inputs = Object.values(DRIVE_TITLES).flatMap((title) =>
       ['', ' NVMe SSD', ' SSD', ' M.2 NVMe SSD'].flatMap((words) =>
         [null, 'WD', 'WD_BLACK', 'Western Digital', 'SanDisk'].map((brand) => ({

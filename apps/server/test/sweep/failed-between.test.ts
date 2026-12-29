@@ -3,7 +3,7 @@
 // and the outlier rule alike. A shop that refused every second check never had a drop told before.
 import { randomBytes } from 'node:crypto';
 import { schema } from '@agentic-dasher/db';
-import type { ListingReadResult } from '@agentic-dasher/sources';
+import type { ListingRead, ListingReadResult } from '@agentic-dasher/sources';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runOutboxPass } from '../../src/notify/index.ts';
@@ -20,12 +20,18 @@ import {
   listingRow,
   MIN,
   observationsOf,
+  readOf,
   resultOf,
   type Scripted,
   TempDb,
+  watchRow,
 } from './harness.ts';
 
-type Step = Scripted | { readonly fail: 'multiple_prices' } | { readonly usd: number };
+type Step =
+  | Scripted
+  | { readonly fail: 'multiple_prices' }
+  | { readonly usd: number }
+  | { readonly says: ListingRead['condition']; readonly price: number };
 interface Shop {
   readonly id: number;
   readonly url: string;
@@ -43,6 +49,8 @@ afterEach(() => tmp.dispose());
 const BASE = { price: 10_000 };
 const LOW = { price: 9_000 };
 const FAIL = { fail: 'rate_limited' } as const;
+const GONE = { fail: 'not_found' } as const;
+const DAY = 24 * 60;
 const OUT = { price: null, availability: 'out' } as const;
 const many = (step: Step, n: number): Step[] => Array.from({ length: n }, () => step);
 
@@ -50,6 +58,10 @@ function resultFor(step: Step): ListingReadResult {
   if ('usd' in step) {
     const r = resultOf({ price: step.usd });
     return r.kind === 'read' ? { ...r, read: { ...r.read, currency: 'USD' } } : r;
+  }
+  if ('says' in step) {
+    const read = readOf({ sticker: step.price, condition: step.says });
+    return { kind: 'read', read, methods: [], candidates: read.candidates };
   }
   if ('fail' in step && step.fail === 'multiple_prices') {
     const r = resultOf({ fail: 'no_price' });
@@ -137,6 +149,7 @@ describe('a drop at a shop where a check failed between the two low reads', () =
     ['the high price between them, then low again', [LOW, FAIL, BASE, FAIL, LOW, FAIL, LOW], 4],
     ['out of stock between them', [LOW, FAIL, OUT, FAIL, LOW], 0],
     ['another currency between them', [LOW, FAIL, { usd: 9_000 }, FAIL, LOW], 0],
+    ['the second low read by another read path', [LOW, FAIL, { ...LOW, path: 'json_ld' }], 0],
     ['another read path between them', [LOW, FAIL, { ...LOW, path: 'json_ld' }, FAIL, LOW], 0],
     ['exactly 1% higher after the failure', [LOW, FAIL, { price: 9_090 }], 2],
     ['1% and one cent higher after it', [LOW, FAIL, { price: 9_091 }], 0],
@@ -172,6 +185,94 @@ describe('a drop at a shop where a check failed between the two low reads', () =
     expect(eventsOf(tmp.db)).toHaveLength(0);
     await check(shop, LOW);
     expect(priceEvents().map((e) => e.observationId)).toEqual([crashedOn]);
+  });
+
+  it('a check resumed after a crash still knows of the failure: another low price waits', async () => {
+    const shop = shopOf(insertWatch(tmp.db, clock));
+    await checks(shop, ...many(BASE, 6), LOW, FAIL);
+    clock.advance(30 * MIN);
+    const afterObservationWritten = () => {
+      throw new Error('process died');
+    };
+    const dying = { ...depsFor({ price: 8_000 }), hooks: { afterObservationWritten } };
+    await expect(checkListing(dying, shop.id, { force: true })).rejects.toThrow('process died');
+    clock.advance(30 * MIN);
+    const { resumed } = await checkListing(depsFor(BASE), shop.id, { force: true });
+    expect(resumed[0]?.price?.silence).toBe('awaiting_confirmation');
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+  });
+
+  it.each([
+    ['29 days', 29, null],
+    ['31 days: the first low read has left the 30 days looked at', 31, 'awaiting_confirmation'],
+  ])('refused for %s', async (_name, days, silence) => {
+    const watchId = insertWatch(tmp.db, clock);
+    const shop = shopOf(watchId);
+    await checks(shop, BASE, LOW);
+    // A price the person confirmed, so that the reads from before the refusals are no baseline.
+    tmp.db.orm
+      .update(schema.watch)
+      .set({ referencePrice: 10_000, referenceKind: 'user_confirmed' })
+      .where(eq(schema.watch.id, watchId))
+      .run();
+    await check(shop, FAIL);
+    expect(await check(shop, LOW, days * DAY)).toBe(silence);
+  });
+});
+
+// A page that was gone says no more of the price than one that was refused.
+describe('a page that was gone between the two low reads', () => {
+  /** Low once, then gone at three checks over a day, which confirms it. */
+  async function goneAfterLow() {
+    const shop = shopOf(insertWatch(tmp.db, clock));
+    await checks(shop, ...many(BASE, 6), LOW, GONE);
+    await check(shop, GONE, DAY / 2);
+    await check(shop, GONE, DAY / 2);
+    expect(listingRow(tmp.db, shop.id)?.goneAt).not.toBeNull();
+    return shop;
+  }
+
+  it('confirmed gone, and back a week later at the same low price: told', async () => {
+    const shop = await goneAfterLow();
+    expect(await check(shop, LOW, 7 * DAY)).toBeNull();
+    expect(listingRow(tmp.db, shop.id)?.goneAt).toBeNull();
+    expect(priceEvents()).toHaveLength(1);
+  });
+
+  it('confirmed gone, and back at another low price: waits for the next read', async () => {
+    const shop = await goneAfterLow();
+    expect(await check(shop, { price: 8_000 }, 7 * DAY)).toBe('awaiting_confirmation');
+    expect(await check(shop, { price: 8_000 })).toBeNull();
+    expect(priceEvents()).toHaveLength(1);
+  });
+});
+
+// What the goods are is asked after the drop rule (P2-C4-f1), across a failure as without one.
+describe('goods of another condition, with a check that failed between', () => {
+  const said = (says: ListingRead['condition'], price: number): Step => ({ says, price });
+
+  it('used at 100.00, then new at 90.00 on both sides: no fall of the new ones', async () => {
+    const shop = shopOf(insertWatch(tmp.db, clock));
+    await checks(shop, ...many(said('used', 10_000), 6), said('new', 9_000), FAIL);
+    expect(await check(shop, said('new', 9_000))).toBe('never_dearer_in_condition');
+    expect(eventsOf(tmp.db)).toHaveLength(0);
+  });
+
+  it('used goods that fell are told, and are no reference price for the watch', async () => {
+    const watchId = insertWatch(tmp.db, clock);
+    const shop = shopOf(watchId);
+    await checks(shop, ...many(said('used', 10_000), 6), said('used', 9_000), FAIL);
+    expect(await check(shop, said('used', 9_000))).toBeNull();
+    expect(priceEvents()).toHaveLength(1);
+    expect(watchRow(tmp.db, watchId)?.referencePrice).toBeNull();
+  });
+
+  it('a low read of used goods confirms one of new ones, which were dearer, as with none failed', async () => {
+    for (const between of [[], [FAIL]]) {
+      const shop = shopOf(insertWatch(tmp.db, clock));
+      await checks(shop, ...many(said('new', 10_000), 6), said('used', 9_000), ...between);
+      expect(await check(shop, said('new', 9_000))).toBeNull();
+    }
   });
 });
 

@@ -8,12 +8,15 @@ import { z } from 'zod';
 import { type Figure, grade } from './graders.ts';
 import { type HeldOutMarker, plan, UsageError } from './options.ts';
 import { PAGE_KEY_VERSION } from './page.ts';
+import { evidenceOf, priceReads } from './pages.ts';
 import { type Entries, type Entry, parseEntries, RECORD_VERSION, Unrecordable } from './record.ts';
 import { formatReport } from './report.ts';
 import {
   buildReview,
+  countsOf,
   DEFAULT_SAMPLES,
   hasLabels,
+  type LabellingCounts,
   labelCount,
   REVIEW_VERSION,
   refusal,
@@ -23,6 +26,9 @@ import {
   SearchReviewFile,
   sampleOf,
   sizesOf,
+  UNREAD_VERSION,
+  UnreadReviewFile,
+  withoutReads,
 } from './review.ts';
 import { appendChecked, holdsKey, writeChecked } from './secret.ts';
 import { loadSearchSet } from './set.ts';
@@ -185,12 +191,15 @@ export function readReview(file: string): SearchReviewFile {
     throw new UsageError('the review file cannot be read as JSON');
   }
   const version = (raw as { formatVersion?: unknown } | null)?.formatVersion;
-  if (version !== undefined && version !== REVIEW_VERSION) {
+  if (version !== undefined && version !== REVIEW_VERSION && version !== UNREAD_VERSION) {
     throw new UsageError(
       `the review file is of format version ${version}, not ${REVIEW_VERSION}: its labels are of other units`,
     );
   }
-  const parsed = SearchReviewFile.safeParse(raw);
+  // A version 5 file is checked as one before it is given the fields it lacks.
+  const old = version === UNREAD_VERSION ? UnreadReviewFile.safeParse(raw) : null;
+  if (old?.success) return withoutReads(old.data);
+  const parsed = old ?? SearchReviewFile.safeParse(raw);
   if (parsed.success) return parsed.data;
   const issue = parsed.error.issues[0];
   throw new UsageError(`the review file is not valid: ${issue?.path.join('.')}: ${issue?.message}`);
@@ -240,27 +249,43 @@ function currentReview(
     if (!there) break;
   }
   if (free === null) throw new Error('no free review file');
-  writeChecked(free, pretty(buildReview(sample)), key);
+  // Its excerpts are cut from the kept answers, which only their owner can read (pages.ts).
+  const text = pretty(buildReview(sample, priceReads(dir)));
+  writeChecked(free, text, key, { ownerOnly: true });
   return { file: free, labelled: false };
 }
 
 /** What a file holds of labels and sizes, whether or not it can be graded; null for what it lacks. */
-function heldIn(file: string): Pick<ReviewFileLine, 'labels' | 'samples'> {
+function heldIn(file: string): Pick<ReviewFileLine, 'version' | 'labels' | 'samples'> {
   try {
     const raw = json(file);
-    return { labels: labelCount(raw), samples: sizesOf(raw) };
+    const version = (raw as { formatVersion?: unknown } | null)?.formatVersion;
+    return {
+      version: typeof version === 'number' ? version : null,
+      labels: labelCount(raw),
+      samples: sizesOf(raw),
+    };
   } catch {
-    return { labels: null, samples: null };
+    return { version: null, labels: null, samples: null };
   }
 }
+
+/** The largest import the app's review queue takes (apps/server/src/app.ts). */
+export const QUEUE_LIMIT_BYTES = 4 * 1024 * 1024;
+/** The size of a file's import: its JSON without the spaces it is written with, and who labels. */
+export const importBytes = (file: unknown): number =>
+  Buffer.byteLength(JSON.stringify({ reviewerId: 'x'.repeat(100), file }));
 
 /** What the report says of one review file of the run. */
 export interface ReviewFileLine {
   readonly file: string;
   readonly graded: boolean;
-  /** Each is null when the file does not hold it. */
+  /** Each is null when the file does not hold it. `version` is that of its format. */
+  readonly version: number | null;
   readonly labels: number | null;
   readonly samples: SampleSizes | null;
+  /** What the review queue counted while it was labelled; null for a file that is not valid. */
+  readonly counted: LabellingCounts | null;
   readonly figures: readonly Figure[];
   readonly problem: string | null;
 }
@@ -318,6 +343,7 @@ export function writeReport(
       file: path,
       graded: path === file,
       ...heldIn(path),
+      counted: review === null ? null : countsOf(review),
       figures: rescoreReview(review, its, problem),
       problem: problem ?? (review === null || its === null ? null : refusal(review, its)),
     };
@@ -329,7 +355,17 @@ export function writeReport(
     a.file < b.file ? -1 : 1,
   );
   const labelled = mine?.figures ?? rescoreReview(null, null);
+  const evidence = evidenceOf(dir, entries.searches, {
+    sampledPrices: sample?.price.chosen ?? [],
+    headlines: sample?.pairs.flatMap((p) => p.shown ?? []) ?? [],
+  });
+  const bytes = current === null || current.labelled ? 0 : importBytes(json(current.file));
   const remarks = [
+    ...(bytes > QUEUE_LIMIT_BYTES
+      ? [
+          `${current?.file} is ${bytes} bytes as it is sent to the app's review queue, which takes ${QUEUE_LIMIT_BYTES}: draw smaller samples, or label the file itself`,
+        ]
+      : []),
     ...(mine?.problem != null ? [`${file} could not be graded: ${mine.problem}.`] : []),
     ...(current !== null && current.file !== file
       ? [
@@ -356,9 +392,10 @@ export function writeReport(
     grades,
     labelled,
     listed,
+    evidence,
     remarks,
   );
-  const all = { manifest, grader, ...grades, labelled, reviewFiles: listed };
+  const all = { manifest, grader, ...grades, labelled, evidence, reviewFiles: listed };
   writeChecked(join(dir, 'report.json'), pretty(all), key);
   writeChecked(join(dir, 'report.txt'), `${text}\n`, key);
   return { text, refused: mine?.problem != null };

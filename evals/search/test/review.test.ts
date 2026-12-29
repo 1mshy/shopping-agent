@@ -73,6 +73,9 @@ const labelAll = (listings: ReturnType<typeof open>['listings']) => {
     for (const o of l.offers) o.label.priceCorrect = right ? 'yes' : 'no';
   }
 };
+/** The prices drawn for the price sample. */
+const drawn = (listings: ReturnType<typeof open>['listings']) =>
+  listings.flatMap((l) => l.offers).filter((o) => o.inPriceSample);
 const GATES = ['price_correctness', 'identity_precision'];
 const ALL = { identity: 'all', price: 'all' } as const;
 const unpriced = { section: 'unpriced' } as const;
@@ -85,17 +88,72 @@ describe('the hand-review file', () => {
     expect(file.samples).toEqual({ identity: 40, price: 30 });
     expect(new Set(listings.map((l) => l.id)).size).toBe(listings.length);
     expect(listings.filter((l) => l.inIdentitySample)).toHaveLength(40);
-    expect(listings.flatMap((l) => l.offers)).toHaveLength(30);
-    expect(listings.filter((l) => !l.inIdentitySample && l.offers.length === 0)).toEqual([]);
+    expect(drawn(listings)).toHaveLength(30);
+    expect(listings.filter((l) => !l.inIdentitySample && drawn([l]).length === 0)).toEqual([]);
     expect(open([...both].reverse(), [], { identity: 40, price: 30 }).file).toEqual(file);
+  });
+  it('asks every price of every listing in it, and tells which were drawn in the file alone', () => {
+    // Two prices of each page over two trials, and one page that never had a price.
+    const none = row(99, 'n.example', null, unpriced);
+    const trials = [1, 2].map((trial) =>
+      record({
+        trial,
+        rows: [...good(40).map((x, i) => row(i + 1, x.host, 10_000 * trial + i)), none],
+      }),
+    );
+    const { listings, sample } = open(trials, [], { identity: 'all', price: 9 });
+    expect(drawn(listings)).toHaveLength(9);
+    for (const l of listings) {
+      const prices = l.offers.map((o) => o.price.amountMinor);
+      const i = Number(l.store.slice(1, -'.example'.length));
+      // In the order they were shown, whatever the order of the draw.
+      expect(prices).toEqual(l.store === 'n.example' ? [] : [10_000 + i, 20_000 + i]);
+    }
+    expect(new Set(drawn(listings).map((o) => o.id))).toEqual(
+      new Set(sample.price.chosen.map((o) => o.id)),
+    );
+  });
+  it('counts no label of a price that was not drawn, and waits for none', () => {
+    const rows = good(12);
+    const sizes = { identity: 'all', price: 5 } as const;
+    const { file, listings, gate } = open([record({ rows })], [], sizes);
+    labelAll(listings);
+    const others = listings.flatMap((l) => l.offers).filter((o) => !o.inPriceSample);
+    expect(others).toHaveLength(7);
+    const all = [gate('price_correctness'), labelCount(file)];
+    expect(all[0]).toMatchObject({ n: 5, estimate: { share: 1 } });
+    for (const label of ['no', 'unclear', null] as const) {
+      for (const o of others) o.label.priceCorrect = label;
+      expect([gate('price_correctness'), labelCount(file)]).toEqual(all);
+    }
+    // Yet a person wrote them: a file that holds no other label is not written over.
+    for (const l of listings) {
+      l.label.relation = null;
+      for (const o of l.offers) o.label.priceCorrect = null;
+    }
+    expect(hasLabels(file)).toBe(false);
+    for (const o of others.slice(0, 1)) o.label.priceCorrect = 'no';
+    expect([hasLabels(file), labelCount(file)]).toEqual([true, 0]);
+  });
+  it('says in its rule what read shows, and names what the owner has yet to rule', () => {
+    const { rule } = open([record()]).file.review;
+    for (const words of [
+      'Judge that by read, what the store answered then',
+      'although the page says another today',
+      'priceCorrect, for every price of every listing',
+      'relation, for every listing',
+      'not told to you',
+      'OPEN, for the owner of the project to rule',
+      'the visible page asked another price at the time',
+      'nothing but product data was read',
+    ]) {
+      expect(rule).toContain(words);
+    }
   });
   it('samples 50 of each by default, and every one on request', () => {
     const count = (sizes?: SampleSizes) => {
       const { listings } = open([record({ rows: good(60) })], [], sizes);
-      return [
-        listings.filter((l) => l.inIdentitySample).length,
-        listings.flatMap((l) => l.offers).length,
-      ];
+      return [listings.filter((l) => l.inIdentitySample).length, drawn(listings).length];
     };
     expect(count()).toEqual([50, 50]);
     expect(count({ identity: 'all', price: 10 })).toEqual([60, 10]);
@@ -104,14 +162,14 @@ describe('the hand-review file', () => {
   it('draws every unit as often as any other, whoever decided it', () => {
     const identifier = good(2).map((x) => ({ ...x, decidedBy: 'identifier' as const }));
     const one = record({ rows: [...identifier, ...good(20).slice(2)] });
-    const drawn = Array.from({ length: 400 }, (_, i) =>
+    const stores = Array.from({ length: 400 }, (_, i) =>
       open([{ ...one, runId: `run-${i}` }], [], { identity: 5, price: 5 })
         .listings.filter((l) => l.inIdentitySample)
         .map((l) => l.store),
     ).flat();
     // 400 draws of 5 from 20: 100 of each expected, and 100 +- 45 is over five standard deviations.
     for (const { host } of one.result?.kind === 'ranked' ? one.result.result.groups.exact : []) {
-      const times = drawn.filter((s) => s === host).length;
+      const times = stores.filter((s) => s === host).length;
       expect([host, times > 55 && times < 145]).toEqual([host, true]);
     }
   });

@@ -29,11 +29,18 @@ import {
   VariantPin,
 } from '@agentic-dasher/shared';
 import type { ListingRead, Market, ReadRequest } from '@agentic-dasher/sources';
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { briefly } from '../runs/tx.ts';
-import { type ListingRow, type StoreRow, seenOf, selectorOf, statedBy } from '../sweep/rows.ts';
+import {
+  itsOwn,
+  type ListingRow,
+  type StoreRow,
+  seenOf,
+  selectorOf,
+  statedBy,
+} from '../sweep/rows.ts';
 import { type EventLog, endAbandoned } from './events.ts';
 import type { SearchRunView, StoredResult } from './types.ts';
 
@@ -287,11 +294,30 @@ export function readHints(
   };
 }
 
+/**
+ * The condition of a listing whose read states none (S§5.6): the last one any of its reads stated, a
+ * search's or the sweep's, the newest read first; where none stated one (or every read is older than
+ * migration 0016, which left them NULL), the listing row's. The row's alone would not do: it is the
+ * first condition adopted and keeps it, and on a followed listing a search adopts nothing. Reads only.
+ */
+function knownCondition(db: Database, l: ListingRow): Condition {
+  const o = schema.priceObservation;
+  const last = db.orm
+    .select({ stated: o.statedCondition })
+    .from(o)
+    .where(and(eq(o.listingId, l.id), ne(o.statedCondition, 'unknown'), itsOwn(db, l.id)))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(1)
+    .get();
+  return last?.stated ?? l.condition;
+}
+
 export interface SavedRead {
   readonly listingId: number;
   readonly storeId: number;
   readonly host: string;
   readonly trustTier: TrustTier;
+  /** What this read stated; where it stated none, `knownCondition`. Not the listing row's. */
   readonly condition: Condition;
   readonly title: string;
   readonly observation: RankObservation & {
@@ -310,8 +336,9 @@ export type SaveOutcome =
 /**
  * One read at a shop, written as the sweep writes one (S§5.8): the store if new (added after a
  * direct read, S§5.2), the listing if new, the observation (append-only), the fields a listing
- * adopts while unknown. A variant taken by default is pinned at a listing's first priced read and
- * refused on a listing that already has prices (S§5.2 "Pinned at the first read").
+ * adopts while unknown. A variant taken by default is pinned with a listing's first observation,
+ * with a price or without, and refused on a listing that already has one, a search's or the
+ * sweep's (S§5.2 "Pinned at the first read").
  *
  * It decides before it writes: what exists, whether a watch follows the listing, the default-
  * variant rule and the observation record; a read that makes no observation writes nothing. The
@@ -339,16 +366,21 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
     let pin: VariantPin | null = null;
     if (read.variants?.byDefault === true) {
       const c = read.variants.chosen;
-      const parsed =
+      const base =
         c === null
           ? null
-          : VariantPin.safeParse({
-              by: 'default',
-              key: c.key,
-              selector: c.selector,
-              label: c.label,
-              named: c.named,
-            });
+          : { by: 'default', key: c.key, selector: c.selector, label: c.label, named: c.named };
+      // The read's options go with the pin when they fit the schema, as the sweep's own pin has
+      // them (sweep/check.ts): a watch reads the condition of its goods from them (S§5.8).
+      const withOptions =
+        base === null || Object.keys(read.variant).length === 0
+          ? null
+          : VariantPin.safeParse({ ...base, options: read.variant });
+      const parsed = withOptions?.success
+        ? withOptions
+        : base === null
+          ? null
+          : VariantPin.safeParse(base);
       if (followed || history || l0?.variantPin != null || !parsed?.success) {
         return { kind: 'refused', reason: 'variant_not_found' };
       }
@@ -454,8 +486,8 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
     if (!followed) {
       adopt.lastSeenAt = at;
       if (l.currency === 'unknown' && r.currency !== 'unknown') adopt.currency = r.currency;
-      if (l.condition === 'unknown' && read.condition !== 'unknown')
-        adopt.condition = read.condition;
+      const open = l.condition === 'unknown' || l.condition === 'used';
+      if (open && read.condition !== 'unknown') adopt.condition = read.condition;
       if (l.title === link && read.title?.trim()) adopt.title = title;
       if (pin !== null) adopt.variantPin = pin;
       const seen = seenOf(read, at);
@@ -469,7 +501,7 @@ export function saveRead(db: Database, link: string, read: ListingRead, at: stri
         storeId: s.id,
         host: s.host,
         trustTier: s.trustTier,
-        condition: adopt.condition ?? l.condition,
+        condition: read.condition === 'unknown' ? knownCondition(db, l) : read.condition,
         title: adopt.title ?? l.title,
         observation: {
           id: observationId,

@@ -1,6 +1,6 @@
 // The minimal Phase 1 UI (S§5.12): the gate (setup or sign-in), the locale and AI model steps,
 // then the app: search and a search's results board, the chat, watches, a watch's detail with history,
-// alerts, settings and diagnostics. No router library: the view lives in `location.hash` so back and forward work.
+// alerts, settings and diagnostics, and the review queue behind diagnostics. No router library: the view lives in `location.hash` so back and forward work.
 import type { AuthStatusResponse, SetupStatusResponse } from '@agentic-dasher/shared';
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from 'react';
 import { describeFailure, request, setSessionEndedHandler } from './http.ts';
@@ -17,16 +17,23 @@ import { SearchView } from './views/search/SearchView.tsx';
 import { WatchDetailView } from './views/WatchDetail.tsx';
 import { WatchesView } from './views/Watches.tsx';
 
-/** The chat's code, fetched when its route is first opened. */
+/** The code of the chat and of the review queue, each fetched when its route is first opened. */
 const ChatView = lazy(() =>
-  import('./views/chat/ChatView.tsx').catch(() => ({ default: ChatNotLoaded })),
+  import('./views/chat/ChatView.tsx').catch(() => ({
+    default: () => <NotLoaded text={t.chat.loadFailed} />,
+  })),
+);
+const ReviewView = lazy(() =>
+  import('./views/review/ReviewView.tsx').catch(() => ({
+    default: () => <NotLoaded text={t.reviewLoadFailed} />,
+  })),
 );
 
-/** The chat's code did not arrive: an update may have replaced it, which only a reload mends. */
-function ChatNotLoaded() {
+/** The route's code did not arrive: an update may have replaced it, which only a reload mends. */
+function NotLoaded({ text }: { text: string }) {
   return (
     <>
-      <Message kind="error" text={t.chat.loadFailed} />
+      <Message kind="error" text={text} />
       <button type="button" onClick={() => window.location.reload()}>
         {t.chat.reload}
       </button>
@@ -45,6 +52,7 @@ type Phase =
 
 export type View =
   | { name: 'chat'; id: number | null }
+  | { name: 'review'; id: string | null }
   | { name: 'watches' }
   | { name: 'search' }
   | { name: 'search_run'; id: number }
@@ -71,6 +79,10 @@ export function viewFromHash(hash: string): View {
       const id = Number(parts[1]);
       return { name: 'chat', id: Number.isSafeInteger(id) && id > 0 ? id : null };
     }
+    case 'review': {
+      const id = parts[1] ?? '';
+      return { name: 'review', id: /^[0-9a-f]{16}$/.test(id) ? id : null };
+    }
     case 'alerts':
     case 'settings':
     case 'diagnostics':
@@ -84,7 +96,9 @@ export function viewFromHash(hash: string): View {
 export function hashOf(view: View): string {
   if (view.name === 'watch') return `#/watch/${view.id}`;
   if (view.name === 'search_run') return `#/search/${view.id}`;
-  if (view.name === 'chat' && view.id !== null) return `#/chat/${view.id}`;
+  if ((view.name === 'chat' || view.name === 'review') && view.id !== null) {
+    return `#/${view.name}/${view.id}`;
+  }
   return `#/${view.name}`;
 }
 
@@ -196,6 +210,18 @@ export function App() {
             />
           </Suspense>
         );
+      case 'review':
+        return (
+          <Suspense fallback={<p className="muted">{t.loading}</p>}>
+            <ReviewView
+              key={view.id}
+              id={view.id}
+              onOpen={(id) => go({ name: 'review', id })}
+              onBack={() => go({ name: 'review', id: null })}
+              onLeave={() => go({ name: 'diagnostics' })}
+            />
+          </Suspense>
+        );
       case 'alerts':
         return <AlertsView />;
       case 'settings':
@@ -223,8 +249,12 @@ export function App() {
     { view: { name: 'settings' }, label: t.navSettings },
     { view: { name: 'diagnostics' }, label: t.navDiagnostics },
   ];
-  const current =
-    view.name === 'watch' ? 'watches' : view.name === 'search_run' ? 'search' : view.name;
+  const tabOf: Partial<Record<View['name'], View['name']>> = {
+    watch: 'watches',
+    search_run: 'search',
+    review: 'diagnostics',
+  };
+  const current = tabOf[view.name] ?? view.name;
 
   return (
     <main>

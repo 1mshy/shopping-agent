@@ -10,8 +10,10 @@ import type { DeliveryOutcome, Timestamp } from '@agentic-dasher/shared';
 /** What one send attempt came back with, as the channel adapter classifies it. */
 export type AttemptResult =
   | { readonly kind: 'accepted' }
-  /** No HTTP answer: name resolution, connection or a timeout. */
+  /** Nothing was sent: no name found, no connection, or none within its limit. */
   | { readonly kind: 'transport_error'; readonly cause: 'dns' | 'connect' | 'timeout' }
+  /** Connected, and no answer: silence until the limit, or a reset. The message may have been taken. */
+  | { readonly kind: 'unanswered' }
   /** The provider answered with a non-2xx status; `retryAfter` is the header text as received. */
   | { readonly kind: 'http_status'; readonly status: number; readonly retryAfter: string | null }
   /** An error the adapter could not classify as transport or as a status (no status attached). */
@@ -24,6 +26,8 @@ export type NotifyRetryInput =
       readonly now: Timestamp;
       /** The attempts of this outbox pass, oldest first; the last one just finished. */
       readonly attempts: readonly AttemptResult[];
+      /** Every `unanswered` try of this delivery in all its passes, the last one included. */
+      readonly unanswered?: number;
     }
   | {
       readonly kind: 'due';
@@ -49,7 +53,15 @@ export type NotifyRetryDecision =
       readonly outcome: Extract<DeliveryOutcome, 'retry'>;
       readonly notBefore: Timestamp | null;
     }
+  /** This message alone waits until `notBefore`: its channel may have taken it. */
+  | {
+      readonly action: 'back_off';
+      readonly outcome: Extract<DeliveryOutcome, 'retry'>;
+      readonly notBefore: Timestamp;
+    }
   | { readonly action: 'fail'; readonly outcome: Extract<DeliveryOutcome, 'failed'> }
+  /** No more tries: sent MAX_UNANSWERED times without an answer. It may have arrived. */
+  | { readonly action: 'give_up'; readonly outcome: Extract<DeliveryOutcome, 'failed'> }
   /** For `due`: attempt now. */
   | { readonly action: 'attempt' }
   /** For `due`: the provider's deadline has not come. */
@@ -62,6 +74,10 @@ export type NotifyRetryDecision =
  * seconds, or an HTTP date relative to `now`; unparsable or negative counts as 0) makes the wait
  * max(base, Retry-After); a wait over 30000 ms defers instead. Any other status, and an
  * unclassified error, fails at once. A due check attempts when `now ≥ nextAttemptAt`.
+ *
+ * Not from the predecessor (P2-S21b): a try that connected and got no answer (`unanswered`) may have
+ * been taken. The message then waits 1, 5, 15 and 60 min and after that 180 min each time, counted
+ * over all its passes, and the 12th such try ends the delivery (`give_up`).
  */
 export type DecideDeliveryRetry = (input: NotifyRetryInput) => NotifyRetryDecision;
 
