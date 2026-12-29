@@ -2949,6 +2949,10 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - **Ruled: both missed lines are accepted.** The 139.75 case repeats a true sale twice; in all 11 target histories every new alert is at a true price at or under the target. The lines stay MISSED.
   - **Ruled: merged with the false alerts it brings,** by the standing principle that a real drop never told is worse than a false alert. The pull request had not named the group of true prices that are no drop of the watched goods (54 to 104 in the builder's third set); that is one of the two changes. A text round makes them (`brief-135-text-round.md`), the reviewer confirms the new head.
   - **To the unit on redirected page reads, after the merge:** whether the refusal `other_id_elsewhere` breaks the pair (about 11 false alerts fewer in that kind; breaking on it alone was not run), and two test gaps on lines this branch does not touch.
+- **PR 115 is reviewed: merge after text changes, no code change** (`reports/review-115-onto-main.md`, handed back 17:10). In the reviewer's 2,400 histories false "back" notices fall from 896 on main to 149, no "down" is missing, and the probe stays within 96 calls in any true 24 hours. The outage drill passes 54 of 54 on the clean head.
+  - **What the texts had wrong:** a person's working call ends the "down" only if a health run saw three failed calls stand during the outage. Without that an endpoint too dear for the probe, one that answers it with a 400, or one slower than its limit stays "down" for good; main says "back" at the first run. The way out today is to delete the endpoint and create it again.
+  - **Ruled: accepted for this pull request, open to the owner,** since main's false "back" is far more common. **The next unit, one notice per outage, must mend it** (the review suggests storing the time of the breaker's last success), and look at one endpoint's failed `look` losing the other endpoints' verdicts of that run.
+  - The text round started 17:12 (`brief-115-text-round.md`); the reviewer confirms the new head.
 - **Next as places come free:** P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
