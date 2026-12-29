@@ -83,17 +83,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - **What came to main since it was built:** a drop of goods that never cost more in their condition stays untold across a failure too (P2-C4-f1); used goods that fell are told and set no reference; a page that was gone and an answer of another product are passed over like any failure, whatever the cause.
 - Three sets of made-up histories, main beside this, the same reads in both. The third was written and hashed before any run: 18 kinds of shop that change what they sell and refuse checks.
 
-| | Drops told, of those two good reads could confirm | Alerts on a wrong price |
-|---|---|---|
-| 1,200 generated | 985 → 1,075 of 1,237 | 54 → 56 |
-| 342 held out | 228 → 257 of 367 | 5 → 12 |
-| 360 of the third set | 653 → 766 of 1,060 | 65 → 77 |
+| | Drops told, of those two good reads could confirm | Alerts on a wrong price | Alerts at a true price that is no drop of the watched goods |
+|---|---|---|---|
+| 1,200 generated | 985 → 1,075 of 1,237 | 54 → 56 | 12 → 17 |
+| 342 held out | 228 → 257 of 367 | 5 → 12 | 3 → 4 |
+| 360 of the third set | 653 → 766 of 1,060 | 65 → 77 | 54 → 104 |
 
+- **The last column is the larger group of new false alerts.** In the third set 70 of them are new (some of main's are not sent here): 37 are drops from the person's own price, which PR 202 leaves to that price; of the other 33, 23 are at shops whose answer often does not say whether the goods are new or used, where main sends such alerts too when nothing fails between.
 - No kind of shop in the three sets has fewer drops told than on main. Ten single drops are lost (2, 6 and 2), nine of them to the cooldown of an alert sent before: a true one eight times, a false one once. Restock alerts are the same in every history.
-- **Two of the lines fixed before the run are missed by the letter.**
-  - "No alert on a wrong price but the same wrong low price on both sides of a failure": 33 of the 34 new ones are that, 1 is not. The price had truly fallen to 140.70, and after a failure the shop showed 139.75.
-  - "Target alerts as on main, but for what follows from a drop told earlier": 11 of 96 target histories differ. Each begins with a target price far under the other shops', true, told across a failure: 0.5 to 3.5 h sooner in eight, and never told by main in three.
-- **What it costs:** a shop that serves the same wrong low price on both sides of a failure alerts, and the cooldown of that alert can hide a real sale at a higher price for 12 h. An earlier review found two of its 42 kinds of shop, short sales that each open in trouble, where that loses more drops than the rule gains. A page redirected to another product, read while the shop's endpoint is silent, is such a wrong price (38 → 42 in that kind), also where the endpoint named the other product between.
+- **Two of the lines fixed before the run are MISSED by the letter.** Both were accepted on the review of 2026-12-29, as the orchestrator's ruling, open to the owner.
+  - "No alert on a wrong price but the same wrong low price on both sides of a failure": 33 of the 34 new ones are that, 1 is not. The price had truly fallen to 140.70, and after a failure the shop showed 139.75. Accepted because the harm is two needless repeats of a true sale: 139.75, then 140.70 again.
+  - "Target alerts as on main, but for what follows from a drop told earlier": 11 of 96 target histories differ. Each begins with a target price far under the other shops', true, told across a failure: 0.5 to 3.5 h sooner in eight, and never told by main in three. Accepted because every new alert in the 11 is at a true price at or under the target.
+- **What it costs:** a shop that serves the same wrong low price on both sides of a failure alerts, and so does one that shows used goods there without saying so; the cooldown of such an alert can hide a real sale at a higher price for 12 h. An earlier review found two of its 42 kinds of shop, short sales that each open in trouble, where that loses more drops than the rule gains. A page redirected to another product, read while the shop's endpoint is silent, is such a wrong price (38 → 42 in that kind), also where the endpoint named the other product between.
 - 30 single breaks of the merged lines, each caught; one of them only after a test was added for it.
 - Not in this: two read paths still never confirm each other (P2-S8). Not verified: any real shop.
 
