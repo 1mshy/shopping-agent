@@ -11,6 +11,7 @@ import {
   eq,
   exists,
   gte,
+  isNotNull,
   isNull,
   lte,
   or,
@@ -374,6 +375,24 @@ export function newestStatedCondition(
     .limit(1)
     .get();
   return row?.stated ?? null;
+}
+
+/** The newest read of the listing that stated a condition, or that gave a title. */
+export function newestReadWith(
+  db: Database,
+  listingId: number,
+  what: 'condition' | 'title',
+): ObservationRow | undefined {
+  const o = schema.priceObservation;
+  const gave =
+    what === 'title' ? isNotNull(o.statedTitleId) : sql`${o.statedCondition} <> 'unknown'`;
+  return db.orm
+    .select()
+    .from(o)
+    .where(and(eq(o.listingId, listingId), gave, sweepObservation(), itsOwn(db, listingId)))
+    .orderBy(desc(o.observedAt), desc(o.id))
+    .limit(1)
+    .get();
 }
 
 /** The newest title a read of the listing up to `upTo` gave (migration 0016), or null. */

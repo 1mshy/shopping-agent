@@ -1,9 +1,9 @@
 // A message sent after a later read of the listing said something else (S§5.11, P2-S24): it leads with
 // that read and tells the alert's own as past. Real SQLite file, the real pass, local receivers.
-import { specFingerprint } from '@agentic-dasher/core';
+import { MATCHER_VERSION, specFingerprint } from '@agentic-dasher/core';
 import { schema, writeVerdict } from '@agentic-dasher/db';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   alertEventKey,
   buildMessage,
@@ -372,7 +372,8 @@ describe('a later read of another condition', () => {
     const { title, first, alert: a } = await sent();
     expect(title).toBe('Price alert: Sony WH-1000XM5 Refurbished');
     expect(first).toMatch(/^CA\$350\.00 at /);
-    expect(a.laterRead.condition).toBeNull();
+    // The words say nothing of it; a program is given what the page stated.
+    expect(a.laterRead.condition).toBe('new');
   });
 
   describe('that the watch does not take', () => {
@@ -405,6 +406,87 @@ describe('a later read of another condition', () => {
       const { first, alert: a } = await sent();
       expect(first).toBe(`${unfit} ${OWN}`);
       expect(a.laterRead).toMatchObject({ condition: null, fitsWatch: false });
+    });
+
+    /** An older title holds it, and its page has stated new since. */
+    const only = `No price that fits this watch ${at}.`;
+    const refurbishedTitle = () => titled('Sony WH-1000XM5 (Refurbished)');
+
+    it.each([
+      ['price_drop', 'Price alert'],
+      ['restock', 'Was back in stock'],
+    ] as const)(
+      '%s: is not listed as what an older title said once it states new',
+      async (kind, head) => {
+        byName();
+        own({ statedCondition: 'new' });
+        read(5, { effective: 5000, statedCondition: 'unknown', statedTitleId: refurbishedTitle() });
+        read(12, { effective: 4500, statedCondition: 'new' });
+        const { title, first, alert: a } = await sent(kind);
+        expect(title).toBe(`${head}: ${TITLE}`);
+        expect(first).toBe(`${only} ${OWN}`);
+        expect(a.laterRead).toMatchObject({ price: cad(4500), condition: 'new', fitsWatch: false });
+      },
+    );
+
+    it('nor by a last read that says nothing after it', async () => {
+      byName();
+      own({ statedCondition: 'new' });
+      read(5, { statedCondition: 'unknown', statedTitleId: refurbishedTitle() });
+      read(8, { statedCondition: 'new' });
+      read(12, { effective: 4500, statedCondition: 'unknown' });
+      const { first, alert: a } = await sent();
+      expect(first).toBe(`${only} ${OWN}`);
+      expect(a.laterRead).toMatchObject({ condition: null, fitsWatch: false });
+    });
+
+    it.each([
+      ['the title came after the page stated new', 5, 'unknown'],
+      ['the title came with a page that states new', 5, 'new'],
+      ['the title came in the last read', 12, 'new'],
+    ] as const)('is where %s', async (_, min, statedCondition) => {
+      byName();
+      own({ statedCondition: 'new' });
+      read(min, { effective: 4500, statedCondition, statedTitleId: refurbishedTitle() });
+      if (min < 12) read(12, { effective: 4500, statedCondition: 'unknown' });
+      expect((await sent()).first).toBe(`${unfit} ${OWN}`);
+    });
+
+    it('is where the stored title alone says so', async () => {
+      byName();
+      tmp.db.orm.update(schema.listing).set({ title: 'Sony WH-1000XM5 Refurbished' }).run();
+      own({ statedCondition: 'unknown' });
+      read(12, { effective: 4500, statedCondition: 'unknown' });
+      expect((await sent()).first).toBe(`${unfit} ${OWN}`);
+    });
+
+    it.each(['a search', 'another product’s time'])(
+      'is where only a read of %s states new since',
+      async (whose) => {
+        byName();
+        own({ statedCondition: 'unknown' });
+        read(5, { statedCondition: 'unknown', statedTitleId: refurbishedTitle() });
+        read(8, { statedCondition: 'new', ...(whose === 'a search' ? { origin: 'search' } : {}) });
+        read(12, { effective: 4500, statedCondition: 'unknown' });
+        if (whose !== 'a search') {
+          const [from, to] = [7, 9].map((min) => new Date(T0 + min * MIN).toISOString());
+          const otherProduct = {
+            apart: { from, to },
+          } as typeof schema.listing.$inferInsert.otherProduct;
+          tmp.db.orm.update(schema.listing).set({ otherProduct }).run();
+        }
+        expect((await sent()).first).toBe(`${unfit} ${OWN}`);
+      },
+    );
+
+    it('a page gone since is not said to fit', async () => {
+      byName();
+      own({ statedCondition: 'new' });
+      read(5, { effective: 5000, statedCondition: 'refurbished' });
+      goneAt(12);
+      const { first, alert: a } = await sent();
+      expect(first).toBe(`The page was gone at 2026-11-17 09:42 UTC. ${OWN}`);
+      expect(a.laterRead).toMatchObject({ price: null, condition: null, fitsWatch: false });
     });
 
     it('out of stock comes first', async () => {
@@ -448,6 +530,109 @@ describe('a later read of another condition', () => {
   });
 });
 
+describe('what was stored since cannot be judged', () => {
+  /** A verdict of the watch and the listing that the table takes and its reader does not. */
+  function unreadable(bad: { relation: string; differing: string }): void {
+    const { listing, store, watch, watchListing } = schema;
+    const { watchId, listingId } = alert;
+    tmp.db.orm.update(watch).set({ kind: 'query', input: 'Sony WH-1000XM5' }).run();
+    const link = { profileId: PROFILE, watchId, listingId, role: 'tracked' as const };
+    tmp.db.orm
+      .insert(watchListing)
+      .values({ ...link, addedBy: 'discovery' })
+      .run();
+    const w = tmp.db.orm.select().from(watch).get() as typeof watch.$inferSelect;
+    const l = tmp.db.orm.select().from(listing).get() as typeof listing.$inferSelect;
+    const s = tmp.db.orm.select().from(store).get() as typeof store.$inferSelect;
+    tmp.db.exec(`insert into match_verdict
+      (spec_fp, listing_fp, relation, differing_attrs_json, decided_by, matcher_version, decided_at)
+      values ('${specFingerprint(askedOf(w))}', '${verdictKeys(l, s).primary}', '${bad.relation}',
+      '${bad.differing}', 'rules', '${MATCHER_VERSION}', '2026-11-17T09:00:00.000Z')`);
+  }
+  /** What is written to stderr meanwhile. */
+  async function logged(run: () => Promise<unknown>): Promise<Record<string, unknown>[]> {
+    const lines: string[] = [];
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((text) => {
+      lines.push(String(text));
+      return true;
+    });
+    try {
+      await run();
+    } finally {
+      spy.mockRestore();
+    }
+    return lines.map((line) => JSON.parse(line));
+  }
+  const pass = (min: number, onError: (error: unknown) => void) => {
+    clock.ms = T0 + min * MIN;
+    return runOutboxPass({ db: tmp.db, secrets, now: clock.now, sleep: clock.sleep, onError });
+  };
+  const BAD = [
+    { relation: 'exact', differing: '["zzcolour"]' },
+    { relation: 'zzsibling', differing: '[]' },
+  ];
+
+  describe.each(BAD)('$relation $differing', (bad) => {
+    it.each([
+      ['another price', { effective: 35000 }],
+      ['the same price', {}],
+      ['out of stock', { availability: 'out' }],
+    ] as const)('%s: the alert goes out in its own read’s words', async (_, over) => {
+      const hook = await channel('webhook');
+      const phone = await channel('ntfy');
+      const { id } = record();
+      read(12, over);
+      unreadable(bad);
+      const errors: unknown[] = [];
+      let accepted = 0;
+      const lines = await logged(async () => {
+        accepted = (await pass(15, (e) => errors.push(e))).accepted;
+      });
+      expect({ accepted, errors }).toEqual({ accepted: 3, errors: [] });
+      const text = `Now CA$399.99 at shop.example.ca\nSticker price CA$449.99\nRead at 2026-11-17 09:29 UTC\n${LINK}`;
+      expect(bodies(phone)[0]).toMatchObject({ title: `Price alert: ${TITLE}`, message: text });
+      expect(bodies(hook)[0].text).toBe(text);
+      expect(bodies(hook)[0].alert).not.toHaveProperty('laterRead');
+      // One line for each of the three deliveries, which quotes nothing that is stored.
+      expect(lines).toHaveLength(3);
+      for (const line of lines) {
+        expect(line).toMatchObject({ event: 'later_read_not_judged', source: 'notify' });
+        expect(line).toMatchObject({ eventId: id, watchId: alert.watchId, error: 'ZodError' });
+        expect(JSON.stringify(line)).not.toMatch(/zz|Sony|shop\.example/);
+      }
+    });
+  });
+
+  it('over an hour after the read, its price is worded as past', async () => {
+    const phone = await channel('ntfy');
+    record();
+    read(12, { effective: 35000 });
+    unreadable(BAD[0] as (typeof BAD)[number]);
+    await logged(() => pass(125, () => {}));
+    expect(bodies(phone)[0].message).toMatch(
+      /^CA\$399\.99 at .* 2 hours before this message was sent; the price may have changed since\./,
+    );
+  });
+
+  it('a fault in the alert’s own records still shows', async () => {
+    const phone = await channel('ntfy');
+    record();
+    read(12, { effective: 35000 });
+    tmp.db.exec('PRAGMA legacy_alter_table = ON');
+    tmp.db.exec('ALTER TABLE listing_title RENAME TO not_there');
+    const errors: unknown[] = [];
+    let result: Awaited<ReturnType<typeof runOutboxPass>> | undefined;
+    const lines = await logged(async () => {
+      result = await pass(15, (e) => errors.push(e));
+    });
+    expect(result).toMatchObject({ accepted: 0, errors: 2 });
+    expect(String(errors[0])).toContain('listing_title');
+    expect(errors).toHaveLength(2);
+    expect(lines).toEqual([]);
+    expect(bodies(phone)).toEqual([]);
+  });
+});
+
 describe('a later read', () => {
   const event = (kind: 'price_drop' | 'new_listing') => {
     const key = alertEventKey({ kind, ...alert });
@@ -460,6 +645,24 @@ describe('a later read', () => {
       labels,
       T0 + min * MIN,
     );
+
+  it('in no known currency found a price: with none it is out of stock, or no row at all', () => {
+    const none: Partial<Row> = { currency: 'unknown', effective: null, sticker: null };
+    none.rawCandidates = [];
+    for (const availability of ['in', 'unknown'] as const) {
+      expect(() => read(12, { ...none, availability })).toThrow(
+        expect.objectContaining({
+          cause: expect.objectContaining({
+            message: expect.stringContaining('price_observation_not_a_failed_read'),
+          }),
+        }),
+      );
+    }
+    read(12, { ...none, availability: 'out' });
+    expect(made('price_drop', 15).body).toBe(
+      `Not found in stock at shop.example.ca when read at 2026-11-17 09:42 UTC. ${OWN}\n${LINK}`,
+    );
+  });
 
   it('leads in the message of a new listing', () => {
     read(12, { effective: 35000 });

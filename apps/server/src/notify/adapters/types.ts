@@ -25,7 +25,10 @@ export interface LaterRead {
   readonly availability: Availability;
   /** What that read itself said the item is; null where it said nothing. */
   readonly condition: NotNew | 'new' | null;
-  /** False where the watch does not take goods of the listing's condition (S§5.8): no deal of its. */
+  /**
+   * False where the watch does not take goods of the listing's condition (S§5.8): no deal of its. It
+   * speaks of the condition only: a listing that the person marked wrong or took off can be true.
+   */
   readonly fitsWatch: boolean;
   readonly observedAt: Timestamp;
 }
