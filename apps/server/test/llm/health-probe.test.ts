@@ -715,7 +715,8 @@ describe('an endpoint that answers its model list and hangs on the call', () => 
     expect(hangs.watchPath.reads.length).toBeGreaterThan(50);
     expect(hangs.watchPath.alerts.length).toBeGreaterThan(0);
     expect(hangs.watchPath.deliveries.length).toBeGreaterThan(LLM_ENDPOINT_ROLES.length);
-  });
+    // Six hours of the whole server take about 2 s here, and over the usual 5 s on a slow machine.
+  }, 30_000);
 });
 
 /** A run of the job whose probe is out, and is answered once `release` is called. */
