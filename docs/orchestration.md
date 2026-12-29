@@ -2888,6 +2888,7 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - C4, "while a word holds, as on main": 244 of 744 looks differ where a word is said again after one that ended. My brief asked for the condition's own rule, which is what does it.
   - **Found, on main too, not mended:** with the clock set back after the word and before the first check under it, taking the word back leaves the other product's read as the listing's own, and the next check accepts that product. It touches watches and alerts. A possible unit on the word's recorded time, together with C1's rest.
   - It conflicts with PR 198 in `docs/spec.md` only.
+  - **Its review (`reports/review-199.md`): no as it stands. My ruling on C4 was wrong and is withdrawn.** While a word said again holds, the listing is the other product again; leaving the first word's reads out drops a true stock and often puts a false one there: in 300 conversations full of words, true dated stocks 2,085 on main and 1,429 here, false ones 1,216 and 1,614. The ruling on C1 holds: no look went from a true stock to a false one after an end. The reviewer's trial, take nothing out while a word is in force, gives main's request to the byte in 1,762 of 1,762 and loses nothing of the gain. Its builder makes it, with the case as a test. Named and accepted: a true read made between two words is lost once the second has ended. Then a second look.
 - **Next as places come free:** P2-8d-f22 after P2-8d-f27; `evals/gates/baseline.json` after PR 193.
 
 ### Phase 2 exit gates
