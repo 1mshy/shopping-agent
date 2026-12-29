@@ -62,6 +62,18 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - It bites: in a scratch copy a case changed in its wording alone, one removed and one skipped each fail the drill by name, tried on a new case and on a critical one (6 of 6). So does the product with a 13th try, and the untouched copy passes.
 - What the count does not hold is as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
 
+### 2026-12-29 · Corpus cases for a drop confirmed across a failed check (P2-G1-f8)
+
+- PR 135's rule (P2-S5) had no corpus case, and no case held the read path by itself: with either taken out of the product the corpus still passed. **12 cases added, 11 in `alert-price-rules` (`cases/confirmation.ts`) and 1 in `alert-restock`.** Each expectation is worked out from a sentence of spec 5.8 quoted beside it, one also from the entry of P2-S5; all 12 passed at the first run, and none was changed to fit the code.
+- **Across failed checks (9):** passed over, one or three of them; exactly 1% apart confirms, above and below, and one minor unit more waits; the 1% is of the earlier price; a read that waited is confirmed by the next good one; a good read at the old price between them breaks the pair; a failed check confirms nothing by itself; two prices that agree are no drop where the first is short of the threshold.
+- **By another read path (2):** the same rung and another path does not confirm, with or without a failed check between.
+- **A restock (1)** after a failed check asks no agreement of the two prices.
+- **No case was added for a used price left out of the reference:** PR 202 had added two (`used-condition-is-left-out-beside-a-refurbished-one`, `only-used-condition-sets-no-reference`), so what P2-G1-f5 calls owed is paid. Both are about a listing whose condition is `used`, the owner's word. What was read of a listing while its page last said "used" is the orchestrator's ruling, open to the owner, and no case decides it.
+- It bites, one break of the product at a time: the rule from before PR 135, 5 new cases fail; the path alone not asked, 2; used prices let into the reference, the 2 of PR 202. Twelve more breaks each fail a case, and each new case is failed by at least one break.
+- No older case, helper or comparison changed. The contract of `alert-price-rules` said that no case has a failed read between two low reads; it names the new file now.
+- **The baseline is not written here:** it is taken once, after this and the matcher cases of P2-V4. Until then the corpus drill fails on one check, that files of `alert-price-rules` and `alert-restock` were edited, and names the 12 cases as outside the baseline, all passing. The test suite and CI do not run the drill.
+- Not held by a case: that the second read an outlier needs is found the same way, which the server decides, outside the functions these areas call.
+
 ### 2026-12-29 · The corpus baseline taken once more, after PRs 135, 115 and 147 (P2-G1-f7)
 
 - After PR 135 (P2-S5) the corpus drill failed on main `05caea86` on one check, as that pull request says: a file of `alert-price-rules` had been edited. All 1,022 cases of the baseline were there, unchanged and passing, and there was none beside them.
