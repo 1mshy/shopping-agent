@@ -168,6 +168,20 @@ describe('the groups', () => {
     expect(b.groups[2]?.rows[0]?.condition.text).toBe('Used, good');
   });
 
+  // P2-C4: a page that says only "used", in the word its title has for it.
+  it.each([
+    ['used', undefined, 'Used'],
+    ['used', 'open_box', 'Open box'],
+    ['used', 'used', 'Used'],
+    ['used_good', 'open_box', 'Used, good'],
+    ['new', 'open_box', 'New'],
+    ['unknown', 'open_box', 'Not stated by the store'],
+  ])('a page that states %s with a title of %s reads "%s"', (condition, titleCondition, text) => {
+    const its = row(4, 19_999, { condition, titleCondition, group: 'used' });
+    const b = board({ run: run({ used: [its] }) });
+    expect(b.groups[0]?.rows[0]?.condition).toEqual({ text, code: null });
+  });
+
   it('leaves an empty group out and says when nothing was found', () => {
     const b = board({ run: run({ exact: [row(1, 39_999)] }) });
     expect(b.groups.map((g) => g.key)).toEqual(['exact']);
@@ -386,6 +400,7 @@ describe('what a price apart was compared with', () => {
     ['no price', { price: null }],
     ['out of stock, while others are not', { availability: 'out' }],
     ['another condition', { condition: 'refurbished' }],
+    ['a page that says only used', { condition: 'used' }],
     ['another variant', { relation: 'variant' }],
   ])('an offer that was not compared does not hide the doubt: %s', (_, over) => {
     expect(note(cheap(1), [exact(1, over)], [doubt(2)])).toBe(`${ONE} ${THAT}`);
@@ -403,6 +418,13 @@ describe('what a price apart was compared with', () => {
       false,
       { condition: 'refurbished', titleCondition: 'used' },
     ],
+    [
+      'its page says only used, and its title what the other is',
+      { titleCondition: 'open_box' },
+      false,
+      { condition: 'used', titleCondition: 'open_box' },
+    ],
+    ['both pages say only used', { condition: 'used' }, false, { condition: 'used' }],
     [
       'both titles name one the pages do not',
       { titleCondition: 'refurbished', condition: 'unknown' },

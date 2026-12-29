@@ -72,7 +72,7 @@ import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { deliveryStatus, gatingDeliveries, lastAcceptedAlert } from '../notify/gating.ts';
 import { storeWideGone } from '../sweep/check.ts';
-import { conditionHoldOf, statedConditionAsOf } from '../sweep/condition.ts';
+import { conditionHoldOf, shownConditionOf } from '../sweep/condition.ts';
 import { refreshReference } from '../sweep/evaluate.ts';
 import { pageUrlOf } from '../sweep/gone.ts';
 import {
@@ -574,7 +574,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       observedAt: row.observedAt,
       observationId: row.id,
     });
-    const condition = statedConditionAsOf(db, l.listing, null);
+    const condition = shownConditionOf(db, l.listing);
     return {
       listingId: r.listingId,
       role: r.role,

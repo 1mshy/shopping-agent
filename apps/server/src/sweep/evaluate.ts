@@ -28,6 +28,7 @@
 //                            of its in-stock observations in its own currency over
 //                            HISTORY_WINDOW_MS, leaving out its two newest (the read being judged and
 //                            its confirmation; with one or two reads in all, the oldest stands),
+//                            what was read while its page said last that it is `used` left out,
 //                            carried on its latest priced observation (id, time, availability). With
 //                            no in-stock read in the window: null. Never observed: a failed marker
 //                            when its last attempt failed, else null. Why not the bare latest price:
@@ -40,7 +41,8 @@
 //   confirmed listing adopts watch.currency (S§5.8 Intake), so a target can be compared.
 //
 // Both alert rules leave out a listing held for its condition (condition.ts): one the lookup found
-// that says it is not new, on a watch that does not ask for that. The reference still counts it.
+// that says it is not new, on a watch that does not ask for that. The reference still counts it,
+// unless its condition is `used`.
 //
 // evaluatePriceAlert (price-rules.ts), for the listing just read, when it is confirmed, not gone,
 // its store is not blocked and it is not held for its condition:
@@ -118,6 +120,7 @@ import {
   latestObservation,
   latestPricedIn,
   type Member,
+  newestStatedCondition,
   type ObservationRow,
   observationById,
   stockTransitionBefore,
@@ -445,8 +448,9 @@ function recentPrice(db: Database, m: Member, sinceIso: string): ReferenceLatest
     upTo: null,
     limit: HISTORY_MAX_READS,
   });
+  const own = notReadAsUsed(db, m.listing.id, window);
   const price = recentMedian(
-    window.flatMap((o) =>
+    own.flatMap((o) =>
       o.currency === currency && o.effective !== null && o.effective > 0 && o.availability === 'in'
         ? [o.effective]
         : [],
@@ -461,6 +465,25 @@ function recentPrice(db: Database, m: Member, sinceIso: string): ReferenceLatest
     price,
     availability: latest.availability,
   };
+}
+
+/**
+ * The reads made while the page's last statement was not `used`: such a price never counts in the
+ * reference (owner, 2026-12-28), also where the listing's own condition is the one stated before it or
+ * after it.
+ */
+function notReadAsUsed(
+  db: Database,
+  listingId: number,
+  window: readonly ObservationRow[],
+): readonly ObservationRow[] {
+  const [first] = window;
+  if (first === undefined) return window;
+  let said = newestStatedCondition(db, listingId, first);
+  return window.filter((o) => {
+    if (o.statedCondition !== null && o.statedCondition !== 'unknown') said = o.statedCondition;
+    return said !== 'used';
+  });
 }
 
 function observedRead(o: ObservationRow): AlertObservedRead {

@@ -164,6 +164,7 @@ describe('found by name and not new: followed and read, and no alert', () => {
     ['(a) the title says so, the page states nothing', `${NAME} Refurbished`, 'unknown'],
     ['(b) the title says so, the page states new', `${NAME} Refurbished`, 'new'],
     ['(c) only the page states it', NAME, 'refurbished'],
+    ['(d) the title says so, the page states used', `${NAME} Refurbished`, 'used'],
   ] as const)('%s', async (_case, title, condition) => {
     const w = await watching(NAME, TARGET, title);
     expect(w.listing).toMatchObject({ role: 'tracked', addedBy: 'discovery' });
@@ -303,6 +304,7 @@ describe('what the page says over time', () => {
 describe('a grade is held as a word is', () => {
   it.each([
     ['for_parts', 'for_parts'],
+    ['used', 'used'],
     ['used_like_new', 'used'],
     ['used_fair', 'used'],
     ['open_box', 'open_box'],
@@ -310,6 +312,106 @@ describe('a grade is held as a word is', () => {
     const w = await watching(NAME, TARGET, NAME);
     expect((await read(w.id, { condition }))?.price).toMatchObject(HELD);
     expect((await w.view()).alerts).toEqual({ can: false, reason: 'condition', says });
+  });
+});
+
+// A page that states used goods is read as "used" (P2-C4, owner 2026-12-28).
+describe('a page that states used, and no grade', () => {
+  const SEEN = { condition: 'used' } as const;
+  const DROP = { ...SEEN, sticker: 5_000 };
+
+  it('is held in a watch by name, for a return to stock too, and the card says why', async () => {
+    const w = await watching(NAME, { ...RESTOCK, targetPrice: cad(12_000) }, NAME);
+    await read(w.id, { ...SEEN, availability: 'out' });
+    expect((await read(w.id, SEEN))?.price).toMatchObject(HELD);
+    expect(kinds()).toEqual([]);
+    expect(await w.view()).toMatchObject({
+      ...{ condition: 'used', conditionUnknown: false },
+      alerts: { can: false, reason: 'condition', says: 'used' },
+    });
+  });
+
+  it.each([
+    ['a pasted address', PAGE],
+    ['a name that asks for used', `used ${NAME}`],
+  ])('%s gets the alert, which says so', async (_, input) => {
+    const w = await watching(input, TARGET, ...(input === PAGE ? [] : [NAME]));
+    await read(w.id, SEEN);
+    expect(kinds()).toEqual(['price_drop']);
+    expect(sentTitle()).toBe(`Price alert (used): ${NAME}`);
+    expect(await w.view()).toMatchObject({ condition: 'used', alerts: { can: true } });
+  });
+
+  it('so does "Alert me for this one too"', async () => {
+    const w = await watching(NAME, TARGET, NAME);
+    await read(w.id, SEEN);
+    await w.track();
+    await read(w.id, SEEN);
+    expect(kinds()).toEqual(['price_drop']);
+    expect(sentTitle()).toBe(`Price alert (used): ${NAME}`);
+  });
+
+  it('gives way to what a later read states, and a read that states nothing leaves it', async () => {
+    const w = await watching(NAME, TARGET, NAME);
+    await read(w.id, SEEN);
+    expect((await read(w.id, { condition: 'unknown' }))?.price).toMatchObject(HELD);
+    expect(listingRow(tmp.db, w.id)?.condition).toBe('used');
+    expect((await read(w.id, { condition: 'new' }))?.price?.fired).toBe(true);
+    expect(listingRow(tmp.db, w.id)?.condition).toBe('new');
+    expect(await w.view()).toMatchObject({ condition: 'new', alerts: { can: true } });
+  });
+
+  it('and to a grade', async () => {
+    const w = await watching(NAME, TARGET, NAME);
+    await read(w.id, SEEN);
+    await read(w.id, { condition: 'used_good' });
+    expect(listingRow(tmp.db, w.id)?.condition).toBe('used_good');
+    expect((await w.view()).condition).toBe('used_good');
+  });
+
+  it.each([
+    ['Open Box', 'open_box'],
+    ['Refurbished', 'refurbished'],
+    ['for parts', 'for_parts'],
+  ] as const)('a title that says %s is what the app says', async (words, says) => {
+    const title = `${NAME} ${words}`;
+    const w = await watching(NAME, TARGET, title);
+    expect((await read(w.id, { ...SEEN, title }))?.price).toMatchObject(HELD);
+    expect(await w.view()).toMatchObject({ condition: says, alerts: { says } });
+    // The read keeps the page's own word.
+    expect(observationsOf(tmp.db, w.id).at(-1)?.statedCondition).toBe('used');
+    // The title says it, so the message need not: and it does not say "used".
+    const chosen = await watching(PAGE, TARGET);
+    await read(chosen.id, { ...DROP, title });
+    expect(sentTitle()).toBe(`Price alert: ${title}`);
+  });
+
+  it('nor does the message say "used" where the title is cut before its "open box"', async () => {
+    const w = await watching(PAGE, TARGET);
+    await read(w.id, { ...SEEN, title: `${NAME} ${'x'.repeat(100)} Open Box` });
+    expect(sentTitle()).toMatch(/^Price alert \(open box\): Acme ZX100 x+…$/);
+  });
+
+  it('the options of the variant say it as a title does', async () => {
+    const w = await watching(NAME, TARGET, NAME);
+    const variant = { Condition: 'Open Box' };
+    const seen = { key: 'sku:O', label: 'Open Box', selector: { sku: 'O' }, options: variant };
+    await read(w.id, {
+      ...{ ...SEEN, variant },
+      variants: {
+        seen: [{ ...seen, named: true }],
+        chosen: { ...seen, named: true },
+        byDefault: true,
+      },
+    });
+    expect(await w.view()).toMatchObject({ condition: 'open_box', alerts: { says: 'open_box' } });
+  });
+
+  it('a title takes no grade from a page: open box beside "used, good" stays used', async () => {
+    const title = `${NAME} Open Box`;
+    const w = await watching(NAME, TARGET, title);
+    await read(w.id, { title, condition: 'used_good' });
+    expect(await w.view()).toMatchObject({ condition: 'used_good', alerts: { says: 'used' } });
   });
 });
 
