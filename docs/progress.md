@@ -73,7 +73,7 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
   - Run for the first time, through the routes and the page reader: a listing marked wrong or taken off the watch still gets its waiting alert, which leads with the later price, also one that was held until then, with `fitsWatch` true; taking it off counts as the person's own choice of the listing. A page with no title is read and told by what it states.
 - Not verified: a real phone, a real outage, real price movement.
 
-### 2026-12-29 · A page that states used goods is read as "used" (P2-C4)
+### 2026-12-29 · A page that states used goods is read as "used" (P2-C4, PR 195)
 
 - The owner's yes of 2026-12-28, which changes the ruling before it. A page that states schema.org's `UsedCondition`, or `used` in OpenGraph, is read as `used`, a condition with no grade; until now it was read as if it said nothing, could headline a search for new and alerted in a watch by name. "Damaged" stays as it was. The plain word "Used" in JSON-LD or microdata is not read, as "New" and "Refurbished" are not. Spec 4.1, 5.4, 5.5, 5.6, 5.8. No migration.
 - **What it does.** Held in a watch by name as a refurbished listing is, with the reason and "Alert me for this one too" on the card; a watch by a pasted link, one whose name asks for used and one where that button was pressed get the alert, which says "(used)". Its price never counts in the reference price, and a stored `used` gives way to the next condition stated. In a search it headlines no search for new, and can headline one for used.
