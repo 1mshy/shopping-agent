@@ -38,8 +38,10 @@ import {
   JOINING_PLUS_RE,
   MATERIAL_LINES,
   MATERIALS,
+  NOT_THE_MAKER_RE,
   NUMBER_WORDS,
   PART_ANYWHERE_RE,
+  PLAIN_CHOICE,
   QUALIFIERS,
   RELATION_RE,
   SIZE_ADJECTIVES,
@@ -469,12 +471,50 @@ function bundleFinding(a: AskedView, l: ListingView): Finding | null {
   return null;
 }
 
+/** The asked model is named in full: its designators and qualifiers, or, with none, its line words. */
+function namesTheModel(a: AskedView, tokens: readonly Token[]): boolean {
+  const keys = new Set(tokens.map((t) => t.key));
+  if (a.designators.length === 0 && a.lineWords.length === 0) return false;
+  return (
+    a.designators.every((d) => designatorIn(d, tokens)) &&
+    [...a.qualifiers].every((q) => keys.has(q)) &&
+    (a.designators.length > 0 || a.lineWords.every((w) => keys.has(w)))
+  );
+}
+
+const COMBO_RE = /\bcombo\b/;
+
+/**
+ * The lenient reading of a shop that sells the model and its Combo on one page: the model alone is
+ * what is chosen. An option's value names the asked model and nothing beside it, no value says Combo,
+ * and "Combo" stands only where both are offered: in the name of that option ("Base Package or Combo
+ * Printer"), or in a title that names the model twice, once without it ("A1 Mini 3D Printer and A1
+ * Mini Combo"). "A1 mini and AMS Combo" names it once, so there the value may be the Combo's.
+ */
+function plainChosen(a: AskedView, l: ListingView): boolean {
+  const plain = (value: string) => {
+    const tokens = tokenise(value, l.reading);
+    return (
+      namesTheModel(a, tokens) && tokens.every((t) => a.words.has(t.key) || PLAIN_CHOICE.has(t.key))
+    );
+  };
+  if (l.options.some((o) => COMBO_RE.test(o.value))) return false;
+  if (!l.options.some((o) => plain(o.value))) return false;
+  if (l.options.some((o) => COMBO_RE.test(o.name) && !plain(o.value))) return false;
+  if (!COMBO_RE.test(l.prepared)) return true;
+  const named = l.prepared
+    .split(/\b(?:and|or|und|oder)\b/)
+    .filter((piece) => namesTheModel(a, tokenise(piece, l.reading)));
+  return named.some((p) => COMBO_RE.test(p)) && named.some((p) => !COMBO_RE.test(p));
+}
+
 /**
  * Whether the listing is the Combo: its variant options decide when they say so (a Combo, or
  * "without" its unit); otherwise the title. Null when the title offers both ("P1S or P1S AMS
  * Combo") and nothing says which one this is.
  */
-function listingCombo(l: ListingView): boolean | null {
+function listingCombo(a: AskedView, l: ListingView): boolean | null {
+  if (a.reading === 'lenient' && plainChosen(a, l)) return false;
   if (/\bcombo\b/.test(l.variantText)) return true;
   if (l.variantText !== '' && WITHOUT_RE.test(l.variantText)) return false;
   const hasCombo = /\bcombo\b/.test(l.prepared);
@@ -484,7 +524,7 @@ function listingCombo(l: ListingView): boolean | null {
 
 function variantFindings(a: AskedView, l: ListingView): Finding[] {
   const out: Finding[] = [];
-  const combo = listingCombo(l);
+  const combo = listingCombo(a, l);
   if (combo !== null && combo !== a.combo) {
     out.push({ relation: 'variant', attrs: ['configuration'], rule: 'combo' });
   }
@@ -632,11 +672,33 @@ function fieldIsAsked(a: AskedView, field: string): boolean {
   );
 }
 
+/**
+ * A brand field that opens with the asked brand and goes on in words ("Anker SOLIX" for Anker) can be
+ * the same maker, or a line of its own. It is no other brand to the lenient reading when the title
+ * names the asked brand, does not name what the field adds (a title that says SOLIX is of that line),
+ * and the field does not say "made for". It does not confirm the brand.
+ */
+function fieldOpensWithBrand(a: AskedView, l: ListingView, field: string): boolean {
+  if (!a.brandKnown || !brandInTokens(a.brand, l.ownForms, 'strict')) return false;
+  const text = prepare(field);
+  // Words only: "Anker / Unbranded", "Anker & Other" and "Anker 1" name more than a maker.
+  if (!/^[\p{L}\s-]+$/u.test(text) || NOT_THE_MAKER_RE.test(text)) return false;
+  const words = tokenise(text).map((t) => t.key);
+  const added = words.slice(a.brand.length);
+  return (
+    a.brand.every((b, i) => words[i] === b) &&
+    added.every((w) => a.words.has(w) || !l.ownForms.has(w))
+  );
+}
+
 /** Another brand: the listing opens with a name the asked side does not have, and never names the asked brand. */
 function otherBrand(a: AskedView, l: ListingView, brandOk: boolean): boolean {
   if (brandOk || a.brand.length === 0) return false;
   const field = statedBrand(l);
-  if (field !== null && !(a.reading === 'lenient' && fieldIsAsked(a, field))) return true;
+  const allowed =
+    field === null ||
+    (a.reading === 'lenient' && (fieldIsAsked(a, field) || fieldOpensWithBrand(a, l, field)));
+  if (!allowed) return true;
   const lead = leadingWord(l);
   return lead !== null && !a.words.has(lead.key) && !l.ownForms.has(a.brand.join(''));
 }
@@ -754,7 +816,8 @@ function decideRules(
       return done({ relation: 'unknown', attrs: [], rule: 'loosely_named' });
     }
   }
-  if (listingCombo(l) === null) return done({ relation: 'unknown', attrs: [], rule: 'combo_open' });
+  if (listingCombo(a, l) === null)
+    return done({ relation: 'unknown', attrs: [], rule: 'combo_open' });
   if (measures.verdict.kind === 'incomparable') {
     return done({ relation: 'unknown', attrs: [], rule: 'measure_incomparable' });
   }

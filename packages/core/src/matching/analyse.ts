@@ -87,6 +87,8 @@ export interface ListingView {
   /** Prepared text of the variant options (values, and keys that carry a value's name). */
   readonly variantText: string;
   readonly variantTokens: readonly Token[];
+  /** The variant options one by one, prepared: what the shop calls the choice, and what is chosen. */
+  readonly options: readonly { readonly name: string; readonly value: string }[];
   /** Forms of every own token, for presence checks. */
   readonly ownForms: ReadonlySet<string>;
   readonly brandField: string | null;
@@ -255,6 +257,10 @@ export function analyseListing(listing: MatchListing, reading: Reading = 'strict
       tail: clauses.flatMap((c) => c.tail),
       variantText,
       variantTokens: tokenise(variantText),
+      options: Object.entries(listing.variant).map(([k, v]) => ({
+        name: prepare(k),
+        value: prepare(v),
+      })),
       ownForms: new Set(),
       brandField: listing.brand,
     },

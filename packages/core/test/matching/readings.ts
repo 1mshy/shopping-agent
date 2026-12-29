@@ -33,9 +33,9 @@ export function checkReadings(input: MatchInput): Checked {
   const takenBack =
     main.relation === 'exact' && plain.relation === 'unknown' && RESTRICTING.includes(plain.rule);
   if (!same(plain, main) && !takenBack) broken.push('P2');
-  // P3: with it, the same, but for a rejection opened under its own name.
+  // P3: with it, the same, but for a rejection, or a Combo (P2-V4), opened under its own name.
   const opened =
-    ['other_model', 'other_line'].includes(plain.relation) &&
+    (['other_model', 'other_line'].includes(plain.relation) || plain.rule === 'combo') &&
     search.relation === 'unknown' &&
     search.rule === 'lenient_only' &&
     search.decidedBy === 'rules' &&

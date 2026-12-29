@@ -18,6 +18,15 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 
 ## Phase 2: Fast search and the harness
 
+### 2026-12-29 · P2-V4: three forms of the asked product go to the judge instead of being refused
+
+- The diagnosis P2-V2 found four shops with the asked product that code refused. Three readings were added to the **lenient** pass (S§5.4 "Two readings", `matcher-t12.6`), so a search leaves such a listing `unknown` for its judge. None makes a listing `exact`, and no caller but the search changes: (a) the model alone is chosen where its Combo is sold too; (b) a brand field that goes on after the asked brand ("Anker SOLIX"), when the title names the brand and not the addition; (c) a code written together ("GSR18V-65").
+- Replayed over the 18 searches the readings were made from (dev products, 123 priced listings): 4 changed, the four shops. Verified stores a search, **if the judge agrees with all four**: median 2 → 2, mean 1.83 → 2.06. The judge was not asked. Without a model the four stay unconfirmed.
+- Gold set's dev split: 0 of 867 rows change, in each of the three reports. That says little: no dev row has "Combo" in an option's name, and one has a code written together (an ear pad, still a part).
+- Corpus: 0 of the 184 older matcher cases change. A new area `match-lenient-forms` holds 18 cases, 5 opened and 13 near misses. **The corpus baseline has to be taken again after the merge.**
+- By 122,736 made-up listings: 0 new `exact`, 0 changed for other callers. What (c) opens wrongly is what the rules already call `exact` when it is written apart ("RTX4070 Super" for an RTX 4070, as "RTX 4070 Super"); (b) opens a title of another line under a field that does not name that line.
+- **Not merged before a blind reading** of every listing whose label changes in the whole eval run, which holds products the readings were not made from.
+
 ### 2026-12-25 · Under each answer: what its searches looked for, and whose words those are (P2-8d-f29)
 
 - The owner agreed that searches the chat chose itself are shown, labelled as its own. The page now says it, not the model: under each answer its searches by number (as before), the words in quotes, "(words you typed)" or "(the assistant’s wording, not exactly yours)" or no label where code cannot be certain, and what became of each. Spec 5.7 and 5.12. No migration; old conversations have it too.
