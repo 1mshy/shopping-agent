@@ -97,7 +97,16 @@ export const confirmationCases: readonly PriceAlertCase[] = [
     expected: drop(202, 8910),
     from: [PASSED_OVER],
     specDerived: true,
-    notes: `${BASE} 9000 − 8910 = 90 = 1% of the earlier 9000; 1% of the later would be 89.1 and refuse it. Also the limit on its lower side.`,
+    notes: `${BASE} 9000 − 8910 = 90 = 1% of the earlier 9000; 1% of the later would be 89.1 and refuse it.`,
+  },
+  {
+    id: 'more-than-one-percent-cheaper-across-a-failed-read-waits',
+    what: 'One minor unit more than 1% cheaper across a failed read: the later read waits',
+    input: evaluated([...FLAT_100, low(201, 0, 9000), failed(5), low(202, 10, 8909)]),
+    expected: WAITS,
+    from: [PASSED_OVER],
+    specDerived: true,
+    notes: `${BASE} 9000 − 8909 = 91 > 90. Both reads meet the rule (1000 and 1091). The limit holds downwards too: a wrong, much lower price read after a failure is not told on its first sight.`,
   },
   {
     id: 'the-read-that-waited-is-confirmed-by-the-next-good-one',
@@ -147,7 +156,7 @@ export const confirmationCases: readonly PriceAlertCase[] = [
     expected: WAITS,
     from: [CONFIRMED_BY, PASSED_OVER],
     specDerived: true,
-    notes: `${BASE} 10000 − 9501 = 499 < 500 and 10000 − 9500 = 500, inclusive: 202 is the first read that meets the rule, and a drop needs two. That the prices agree (1 apart) is asked besides, not instead.`,
+    notes: `${BASE} 10000 − 9501 = 499 < 500 and 10000 − 9500 = 500, inclusive: 202 is the first read that meets the rule, and a drop needs two. That the prices agree (1 apart) is asked besides, not instead. That the first read must meet the rule too is a reading of the spec and not its words: it says so of the second read only, and speaks of a drop "confirmed by a second read" and of "two low reads".`,
   },
   {
     id: 'confirming-read-on-another-read-path-of-the-same-rung-awaits-confirmation',
