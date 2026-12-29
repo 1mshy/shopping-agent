@@ -2954,7 +2954,11 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - **What the texts had wrong:** a person's working call ends the "down" only if a health run saw three failed calls stand during the outage. Without that an endpoint too dear for the probe, one that answers it with a 400, or one slower than its limit stays "down" for good; main says "back" at the first run. The way out today is to delete the endpoint and create it again.
   - **Ruled: accepted for this pull request, open to the owner,** since main's false "back" is far more common. **The next unit, one notice per outage, must mend it** (the review suggests storing the time of the breaker's last success), and look at one endpoint's failed `look` losing the other endpoints' verdicts of that run.
   - The text round started 17:12 (`brief-115-text-round.md`); the reviewer confirms the new head.
-- **Next as places come free:** P2-8d-f22 after P2-8d-f27.
+- **PR 135 (P2-S5) merged 17:22 as `f43b446b`,** head `9cd988ba`: two text rounds after the review, documents only (135a on `3c5d54bf` all exit 0, 14,212 tests; the code is the same), CI green, the reviewer's confirmation on that head. A failed read between two low reads no longer keeps a drop from being told.
+  - Owed: the corpus baseline, taken once after PRs 115, 135 and 147 are all in. Until then the corpus drill fails on main on one check, `alert-price-rules` edited since the baseline.
+- **P2-S31 started 17:22** (`brief-p2-s31-redirected-read.md`): a page that sends its visitors on to another product, read while the shop's endpoint is silent, is taken for the listing's own price; so on main before PR 135 too. A note first, then the smallest rule; four lines fixed before any run. The two test gaps of PR 135's review go with it.
+- **PR 115's text needed two more rounds.** The reviewer ran nine sequences and found the clause on when a person's call ends a "down" false in both directions; the writer then found that my replacement failed the ninth. The spec's own rule was right all along and the other places now point to it (head `f0958db9`, confirmation asked). Tried and true: deleting and creating the endpoint again ends a stuck "down"; but a model needing over 20 s for its first reply is then saved switched off, with the old one gone. For the one-notice unit: the comment at `health-probe.ts` line 41 has the same error.
+- **Next as places come free:** one notice per outage after PR 115; P2-8d-f22 after P2-8d-f27.
 
 ### Phase 2 exit gates
 
