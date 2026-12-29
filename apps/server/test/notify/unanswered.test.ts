@@ -30,6 +30,7 @@ type Answer =
   | 'silence'
   | 'reset'
   | 'refused'
+  | 'no connection' // none within the platform's limit of 10 s, and a little more
   | 'stop';
 interface Sent {
   readonly channel: string;
@@ -99,6 +100,10 @@ function world() {
     const signal = init.signal as AbortSignal;
     return await new Promise<Response>((resolve, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      if (how === 'no connection') {
+        timers.setTimeout(() => reject(failure('UND_ERR_CONNECT_TIMEOUT')), 10.5 * SEC);
+        return;
+      }
       if (how === 'stop') stop.abort(new Error('the server stops'));
       else if (how !== 'silence') {
         const { after, status, comeIn } = how;
@@ -266,6 +271,21 @@ describe('what is counted', () => {
     expect(acceptedAt(phone)).toEqual([60 * HOUR]);
   });
 
+  it('not a refused connection, however many there were: no number of them ends an alert', async () => {
+    const { tmp, sent, answers, channel, record, runs, of } = world();
+    const phone = channel('ntfy', 'phone');
+    record('drop');
+    tmp.db.orm
+      .update(schema.delivery)
+      .set({ attempts: 100_000, outcome: 'retry' })
+      .where(eq(schema.delivery.channelId, phone))
+      .run();
+    answers(() => 'refused');
+    await runs(MIN);
+    expect(sent).toHaveLength(4);
+    expect(of(phone)).toMatchObject([{ state: 'pending', attempts: 100_004, unanswered: null }]);
+  });
+
   it('is kept over a restart, and the twelfth try may still be the one that is taken', async () => {
     const { tmp, sent, answers, channel, record, runs, of } = world();
     const phone = channel('webhook', 'phone');
@@ -313,6 +333,25 @@ describe('what is counted', () => {
   ])('%s: %s', (code, kind) => {
     expect(classifyFetchError(failure(code), false).attempt.kind).toBe(kind);
   });
+});
+
+it('one that ends is the last of its run: the others go in the next, in their order', async () => {
+  const { tmp, sent, answers, channel, record, runs, of } = world();
+  const phone = channel('webhook', 'phone');
+  const old = record('old');
+  record('second');
+  record('third');
+  tmp.db.orm
+    .update(schema.delivery)
+    .set({ attempts: 11, outcome: 'retry', unanswered: 11 })
+    .where(eq(schema.delivery.eventId, old))
+    .run();
+  answers((r) => (r.text === 'old' ? 'silence' : { after: 0, status: 200 }));
+  await runs(MIN);
+  expect(sent.map((s) => s.text)).toEqual(['old']);
+  expect(of(phone, old)).toMatchObject([{ state: 'failed', endReason: 'unanswered' }]);
+  await runs(2 * MIN);
+  expect(sent.map((s) => s.text)).toEqual(['old', 'second', 'third']);
 });
 
 describe('once the channel accepts a message again', () => {
@@ -456,6 +495,17 @@ describe('a slow channel does not hold the others', () => {
       expect(of(slow).every((d) => d.state === 'accepted')).toBe(true);
       expect(sent.filter((s) => s.channel === 'slow')).toHaveLength(47);
     }
+  });
+
+  it('one where no connection is made is not a slow one: it keeps its four tries', async () => {
+    const { sent, answers, channel, record, runs } = world();
+    channel('webhook', 'phone');
+    for (let i = 0; i < 6; i++) record(`old ${i}`);
+    record('late');
+    // 54 s for the six, then a try at 54, 66.5, 82 and 107.5 s: the last after a slow one's share.
+    answers((r) => (r.text === 'late' ? 'no connection' : { after: 9, status: 200 }));
+    await runs(MIN);
+    expect(sent.filter((s) => s.text === 'late').map((s) => s.at)).toEqual([54, 66.5, 82, 107.5]);
   });
 
   it('and one that answers within 10 s keeps the whole run, as before', async () => {

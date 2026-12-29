@@ -110,7 +110,7 @@ export interface OutboxPassResult {
   readonly failed: number;
   /** Attempted and left pending for a later pass. */
   readonly retry: number;
-  /** Not attempted: their channel deferred, or the pass was stopped; still pending. */
+  /** Not attempted, or not again: their channel deferred, the pass was stopped, or another alert replaced it. */
   readonly released: number;
   readonly unavailable: number;
   readonly errors: number;
@@ -312,6 +312,19 @@ function release(db: Database, d: Claimed, next: string): void {
     .run();
 }
 
+/**
+ * Whether the pass still holds the delivery's lease. Not where a later alert has replaced it since the
+ * claim, or its channel was switched off: then it is not to be sent any more.
+ */
+function inHand(db: Database, d: Claimed): boolean {
+  const row = db.orm
+    .select({ next: delivery.nextAttemptAt })
+    .from(delivery)
+    .where(eq(delivery.id, d.id))
+    .get();
+  return row?.next === d.lease;
+}
+
 function later(a: string, b: string): string {
   return a > b ? a : b;
 }
@@ -444,6 +457,10 @@ export async function runOutboxPass(options: OutboxPassOptions): Promise<OutboxP
               recordRetry(db, d, attempts.length, iso(now()));
               result = 'retry';
             }
+            break;
+          }
+          if (!inHand(db, d)) {
+            result = 'released';
             break;
           }
           const sentAt = now();

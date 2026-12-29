@@ -1,0 +1,252 @@
+// Two push channels, one of which stays bad (P2-S21b, S§5.8, S§5.11). An alert that ended without an
+// answer on the phone still waited on the other channel, so it counted as on its way for as long as
+// that one was refused: neither it nor a later deal was told, though the phone was well again. And
+// where it is told again, the bad channel must not get every copy at once when it is back. The real
+// sweep and the real outbox on one clock; the receivers are functions.
+import { schema } from '@agentic-dasher/db';
+import { and, eq, lt } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  createChannelService,
+  lastAcceptedAlert,
+  recordEvent,
+  runOutboxPass,
+} from '../../src/notify/index.ts';
+import { checkListing } from '../../src/sweep/index.ts';
+import { testSecrets } from '../notify/harness.ts';
+import {
+  Clock,
+  depsOf,
+  eventsOf,
+  follow,
+  insertListing,
+  insertStore,
+  insertWatch,
+  listingRow,
+  MIN,
+  PROFILE,
+  Script,
+  TempDb,
+} from './harness.ts';
+
+/** `reset`: the message may have been taken. `refused`: no connection was made. */
+type Answer = 200 | 500 | 'reset' | 'refused';
+interface Sent {
+  readonly channel: string;
+  readonly text: string;
+  readonly answer: Answer;
+}
+
+let tmp: TempDb;
+let clock: Clock;
+let script: Script;
+let url: string;
+let listingId: number;
+let watchId: number;
+let sent: Sent[];
+let answer: (channel: string, text: string) => Answer;
+let secrets: ReturnType<typeof testSecrets>;
+
+beforeEach(async () => {
+  tmp = new TempDb();
+  clock = new Clock();
+  script = new Script();
+  secrets = testSecrets();
+  sent = [];
+  answer = () => 200;
+  listingId = insertListing(tmp.db, clock, { storeId: insertStore(tmp.db) });
+  // A target, so that a price is a deal however long it has stood.
+  const targetPrice = { amountMinor: 9_500, currency: 'CAD' };
+  watchId = insertWatch(tmp.db, clock, { rules: { targetPrice } });
+  follow(tmp.db, watchId, listingId);
+  url = listingRow(tmp.db, listingId)?.urlCanonical as string;
+  await read(10_000);
+});
+afterEach(() => tmp.dispose());
+
+function channel(name: string): number {
+  const service = createChannelService({ db: tmp.db, secrets, now: clock.now });
+  const config = { url: `http://127.0.0.1:9/${name}` };
+  return service.create(PROFILE, { type: 'webhook', name, config }).id;
+}
+
+/** One read, half an hour after the last. */
+async function read(price: number): Promise<void> {
+  clock.advance(30 * MIN);
+  script.push(url, { price });
+  await checkListing(depsOf(tmp, clock, script.read), listingId, { force: true });
+}
+
+async function pass(between: () => Promise<void> = async () => {}): Promise<void> {
+  await runOutboxPass({
+    ...{ db: tmp.db, secrets, now: clock.now },
+    sleep: async (ms) => {
+      clock.advance(ms);
+      await between();
+    },
+    fetch: (async (to: string, init: RequestInit) => {
+      const name = new URL(to).pathname.slice(1);
+      const { text } = JSON.parse(String(init.body)) as { text: string };
+      const how = answer(name, text);
+      sent.push({ channel: name, text, answer: how });
+      if (typeof how === 'number') return new Response('{}', { status: how });
+      const code = how === 'reset' ? 'ECONNRESET' : 'ECONNREFUSED';
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) });
+    }) as typeof fetch,
+  });
+}
+
+/** That many reads at one price, a pass after each. */
+async function reads(n: number, price: number): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    await read(price);
+    await pass();
+  }
+}
+
+function other(text: string): void {
+  const event = { kind: 'system' as const, key: `system:${text}`, text };
+  recordEvent(tmp.db, { profileId: PROFILE, now: clock.now, event });
+}
+
+/** The price alerts that the channel accepted, by the price each was for. */
+const PRICES = /CA\$(\d+\.\d\d)/;
+const isAlert = (s: Sent) => PRICES.test(s.text);
+const told = (name: string) =>
+  sent
+    .filter((s) => s.channel === name && s.answer === 200 && isAlert(s))
+    .map((s) => PRICES.exec(s.text)?.[1]);
+
+const alerts = () => eventsOf(tmp.db).filter((e) => e.kind === 'price_drop');
+
+/** The events whose message is still to be sent on the channel. */
+function waitingOn(channelId: number): number[] {
+  const d = schema.delivery;
+  const due = and(eq(d.channelId, channelId), eq(d.state, 'pending'), lt(d.nextAttemptAt, '9999'));
+  const rows = tmp.db.orm.select().from(d).where(due).orderBy(d.id).all();
+  return rows.map((r) => r.eventId);
+}
+
+function endReasons(channelId: number): (string | null)[] {
+  const d = schema.delivery;
+  const rows = tmp.db.orm.select().from(d).where(eq(d.channelId, channelId)).orderBy(d.id).all();
+  return rows.map((r) => r.endReason);
+}
+
+describe.each(['refused', 500] as const)(
+  'beside a push channel that answers every try with %s',
+  (bad) => {
+    let phone: number;
+    let hook: number;
+    /** The alert at 90.00 has ended on the phone and waits on the other channel. */
+    beforeEach(async () => {
+      phone = channel('phone');
+      hook = channel('hook');
+      answer = (name) => (name === 'hook' ? bad : 'reset');
+      await reads(50, 9_000);
+      expect(endReasons(phone)).toEqual(['unanswered']);
+      expect(waitingOn(hook)).toHaveLength(1);
+      expect(alerts()).toHaveLength(1);
+      answer = (name) => (name === 'hook' ? bad : 200);
+    });
+
+    it('an alert that ended on the phone is told there once the phone answers again', async () => {
+      // Nothing says yet that the phone is well, so its own price is not repeated.
+      await reads(4, 9_000);
+      expect(told('phone')).toEqual([]);
+      other('hello');
+      await reads(2, 9_000);
+      expect(told('phone')).toEqual(['90.00']);
+      await reads(40, 9_000);
+      expect(told('phone')).toEqual(['90.00']);
+    });
+
+    it('a new deal is told at once', async () => {
+      await reads(2, 10_000);
+      await reads(2, 9_300);
+      expect(told('phone')).toEqual(['93.00']);
+    });
+
+    it('the other channel gets one message a price when it is back, however often it was told', async () => {
+      // The phone takes the others and never answers this one: it ends and is told again.
+      answer = (name, text) => (name === 'hook' ? bad : PRICES.test(text) ? 'reset' : 200);
+      const waitingAlerts = () => waitingOn(hook).filter((id) => alerts().some((a) => a.id === id));
+      for (let i = 0; i < 75; i++) {
+        other(`other ${i}`);
+        await reads(1, 9_000);
+        expect(waitingAlerts()).toEqual([alerts().at(-1)?.id]);
+      }
+      expect(alerts().length).toBeGreaterThanOrEqual(4);
+      for (let i = 0; i < 40; i++) {
+        other(`more ${i}`);
+        await reads(1, 9_300);
+      }
+      expect(waitingAlerts()).toHaveLength(2);
+      answer = (name, text) => (name === 'phone' && PRICES.test(text) ? 'reset' : 200);
+      const from = sent.length;
+      await reads(1, 9_300);
+      const got = sent.slice(from).filter((s) => s.channel === 'hook' && isAlert(s));
+      expect(got).toHaveLength(2); // 90.00 and 93.00
+    });
+  },
+);
+
+it('one that is replaced while a pass is trying it is not tried again', async () => {
+  const phone = channel('phone');
+  const hook = channel('hook');
+  answer = (name) => (name === 'hook' ? 500 : 'reset');
+  await reads(50, 9_000);
+  expect(endReasons(phone)).toEqual(['unanswered']);
+  answer = (name, text) => (name === 'hook' && PRICES.test(text) ? 500 : 200);
+  other('hello');
+  await pass();
+  const from = sent.length;
+  let again = false;
+  // Between the first try on the bad channel and its second, the sweep reads the price.
+  await pass(async () => {
+    if (!again) {
+      again = true;
+      answer = () => 200;
+      await read(9_000);
+    }
+  });
+  expect(alerts()).toHaveLength(2);
+  await pass();
+  const got = sent.slice(from).filter((s) => s.channel === 'hook' && isAlert(s));
+  expect(got.map((s) => s.answer)).toEqual([500, 200]);
+  expect(waitingOn(hook)).toEqual([]);
+});
+
+it('an alert that was replaced on its only channel does not count as told by the app alone', async () => {
+  const phone = channel('phone');
+  answer = () => 'refused';
+  await reads(2, 9_000);
+  await reads(2, 8_500);
+  expect(alerts()).toHaveLength(2);
+  // The lower one ends without an answer while the first is still refused.
+  const d = schema.delivery;
+  const lower = and(eq(d.eventId, alerts()[1]?.id as number), eq(d.channelId, phone));
+  const end = { state: 'failed', outcome: 'failed', nextAttemptAt: null } as const;
+  tmp.db.orm
+    .update(d)
+    .set({ ...end, attempts: 12, unanswered: 12, endReason: 'unanswered' })
+    .where(lower)
+    .run();
+  await reads(26, 9_000);
+  expect(alerts()).toHaveLength(3);
+  expect(waitingOn(phone)).toEqual([alerts()[2]?.id]);
+  expect(lastAcceptedAlert(tmp.db, { profileId: PROFILE, watchId, kind: 'price_drop' })).toBeNull();
+});
+
+it('a repeated try is worded by what was read since the first', async () => {
+  channel('phone');
+  answer = () => 'reset';
+  await reads(1, 9_000);
+  expect(sent.map((s) => s.text)).toEqual([expect.stringContaining('CA$90.00')]);
+  answer = () => 200;
+  await reads(1, 10_000);
+  const last = sent.at(-1)?.text as string;
+  expect(last).toContain('This alert was for CA$90.00');
+  expect(last.indexOf('CA$100.00')).toBeGreaterThanOrEqual(0);
+  expect(last.indexOf('CA$100.00')).toBeLessThan(last.indexOf('CA$90.00'));
+});

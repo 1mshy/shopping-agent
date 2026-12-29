@@ -104,10 +104,11 @@ import { eq, sql } from 'drizzle-orm';
 import {
   alertEventKey,
   answeredSince,
-  deliveryStatus,
   gatingDeliveries,
+  holdStatus,
   lastAcceptedAlert,
   recordEventInTransaction,
+  replaceWaiting,
 } from '../notify/index.ts';
 import { conditionHoldOf } from './condition.ts';
 import { identityOf, type ListingIdentityVerdict, type VerdictVersions } from './identity.ts';
@@ -837,7 +838,9 @@ function evaluateRestockRule(
  * cooldown, counted from that event, so a broken channel cannot turn one drop into an alert per
  * read. One that ended without an answer may have arrived, so after that time too its own price is
  * not told again, as with an accepted alert (`unchanged_price`), until the channel has accepted
- * another message: then the alert may as well have been lost. Any other price is. A restock is never
+ * another message: then the alert may as well have been lost. Any other price is. With several push
+ * channels one that ended so is enough, whatever still waits on another. What is recorded takes the
+ * place of an older alert at the same price that still waits on a channel. A restock is never
  * held here: a restock decision is a new out→in transition, already deduplicated against the
  * transition observations in the audit trail.
  */
@@ -860,7 +863,7 @@ function recordAlert(
   const previous =
     alert.kind === 'price_drop' ? latestEventOf(db, watch.id, alert.kind) : undefined;
   if (previous !== undefined && previous.key !== key && previous.observationId !== null) {
-    const status = deliveryStatus(gatingDeliveries(db, previous.id));
+    const status = holdStatus(gatingDeliveries(db, previous.id));
     // A push that failed for good leaves the alert `undelivered`: nothing counts as delivered, so
     // no cooldown can be read back, and without a bound every read would record the same alert
     // again. The bound comes from the audit trail, not from a delivery: within the watch's
@@ -897,5 +900,6 @@ function recordAlert(
       observationId: alert.observationId,
     },
   });
+  if (recorded.created && alert.kind === 'price_drop') replaceWaiting(db, recorded.event.id);
   return { fired: true, silence: null, eventId: recorded.event.id, created: recorded.created };
 }

@@ -125,6 +125,14 @@ describe('after an alert that ended without an answer', () => {
     expect(await reads(2, price)).toBe(2);
   });
 
+  it('its own price waits for the end of the cooldown, also when the channel is well', async () => {
+    end('unanswered');
+    clock.advance(MIN);
+    accepted(push, clock.iso());
+    expect(await reads(22, 9_000)).toBe(1); // 11 h and more
+    expect(await reads(3, 9_000)).toBe(2);
+  });
+
   it('within the cooldown only a lower price is, as after any alert', async () => {
     end('unanswered');
     expect(await reads(4, 9_300)).toBe(1);

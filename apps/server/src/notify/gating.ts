@@ -164,3 +164,16 @@ export function deliveryStatus(deliveries: readonly EventDelivery[]): AlertDeliv
   if (judged.some((d) => d.state === 'pending')) return 'awaiting_delivery';
   return judged.some((d) => d.unanswered) ? 'unanswered' : 'undelivered';
 }
+
+/**
+ * The status that decides whether the watch's next price alert is held back (evaluate.ts
+ * `recordAlert`). Once a push channel gave up on the event for want of an answer it is `unanswered`,
+ * whatever still waits on another: one that is refused for ever must not keep the next alert from the
+ * channel that is well again (P2-S21b).
+ */
+export function holdStatus(deliveries: readonly EventDelivery[]): AlertDeliveryStatus {
+  const status = deliveryStatus(deliveries);
+  return status === 'awaiting_delivery' && deliveries.some((d) => d.unanswered)
+    ? 'unanswered'
+    : status;
+}
