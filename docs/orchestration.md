@@ -2843,7 +2843,12 @@ At most five agents at a time, reviewers included. The owner's message carried t
   - A listing marked wrong or taken off the watch still sends its waiting alert, with `fitsWatch: true`, as before. **For the owner.**
 - **P2-S27, second part, started (00:06; `brief-p2-s27b.md`):** the closed definition and the brute force only, then a hand-back.
 - **PR 193's builder merges main in after the test mend;** P2-C4's builder merges main in too.
-- **Next as places come free:** PR 193's full review; P2-8d-f27 onto main once PR 178 is in; main's own gap found by P2-S27.
+- **PR 178 merged (00:15, `43f5cfe6`), P2-8d-f18, on the owner's yes, with its one missed line.** The look at the merge (`reports/review-178d.md`): merge after named changes, words only. 100 generated conversations: at most 20,468 bytes, 5,375 conditions, 4,550 stocks and 354 times with 0 wrong; PR 192's list the same to the byte in 100 of 100; 5 of 5 breaks caught. I made the five changes of words and one of main's own, with PR 194 merged in; my checks on `7b3c3a70` exit 0 (13,930 tests in 537 files), both CI jobs green. Left, small, a later unit:
+  - After "This is still my product" is taken back and before the next read, a carried look can show its own condition beside the other product's stock and time (`newestStock`, `carried.ts:169-174` and `:321-326`; 1 of 12 cases built for it, 0 of 354 generated).
+  - No chat test catches a carried condition that counts reads of an ended word; only an alert test in `product-number.test.ts` does.
+- **P2-8d-f27 goes on (00:16; `brief-p2-8d-f27-main2.md`),** a new builder: onto the main with PR 178, offline only. f25's 10 conversations with many searches are rows of their own. Then an independent code review, then the trial on my word.
+- **P2-8d-f22 and the next live run of the chat** (201 conversations, about USD 0.72) are free to start since PR 178 is in. They wait for a place, and the run for f27's answer, so that it is not paid twice.
+- **Next as places come free:** PR 193's full review; P2-8d-f22; main's own gap found by P2-S27.
 
 ### Phase 2 exit gates
 
