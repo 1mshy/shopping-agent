@@ -12,8 +12,11 @@
 // The endpoint readers state it (`StatedProduct`). A variant's id accepts and does not refuse by
 // itself: a shop that deletes a variant and makes it again gives the same product a new one, and a
 // page that names only a variant does not say which product it is. No page states a product id, so a
-// page is refused only by where the request ended (`endedAtListingPage`, gone.ts), or because it is
-// the address the endpoint has just called another product's.
+// page is refused only by where the request ended: at no product's page (`endedAtListingPage`,
+// gone.ts), or at one the endpoint calls another product's, in the same check or by its last word of
+// that page in an earlier one (`elsewhereAfter`, `strangerAt`; P2-S31). A shop that leads the address
+// to another product and whose endpoint is silent now and then would else have that product's price
+// stored as the listing's.
 //
 // A shop that makes a product again gives it a new product id, so at the listing's own address its
 // SKU accepts, and so does any title the listing has had. The price of that: another product put
@@ -25,6 +28,7 @@
 // listing whose first answer came from another address has none, as has every row written before the
 // migration until such an answer. While it is null nothing is judged: the read is taken as it was
 // before the rule.
+import { MAX_OTHER_PRODUCT_PAGES, OtherProductPage } from '@agentic-dasher/shared';
 import { parseShopifyProductUrl, type StatedProduct } from '@agentic-dasher/sources';
 import { pageUrlOf, sameSite } from './gone.ts';
 import { type ListingRow, selectorOf, variantsSeenOf } from './rows.ts';
@@ -143,6 +147,44 @@ function isAdoptedTitle(adopted: string, stated: string | null): boolean {
   if (title === '') return false;
   const ends = [...adopted.matchAll(/ ?[|·•:–—-]/g)].map((m) => m.index);
   return [adopted.length, ...ends].some((end) => titleKey(adopted.slice(0, end)) === title);
+}
+
+/**
+ * The pages known to be another product's (`ListingOtherProduct.elsewhere`) after what the endpoint
+ * answered in one check, `own` and `other` as judged above. It speaks of the page it answered for and
+ * of no other: an own answer at the listing's own address leaves the rest as they are. An own answer
+ * under the id a person took for the listing's leaves its page too: that is the same word of the shop's
+ * as before, and the page is another product's again when the person takes theirs back.
+ */
+export function elsewhereAfter(
+  listing: Pick<ListingRow, 'urlCanonical' | 'platformProductId'>,
+  elsewhere: readonly OtherProductPage[],
+  { own, other }: { readonly own: StatedProduct | null; readonly other: StatedProduct | null },
+): readonly OtherProductPage[] {
+  const answer = other ?? own;
+  if (answer === null) return elsewhere;
+  const said = (page: OtherProductPage) => other === null && page.id === listing.platformProductId;
+  const rest = elsewhere.filter((page) => said(page) || !sameProductPage(page.url, answer.url));
+  if (other === null || sameProductPage(listing.urlCanonical, other.url)) return rest;
+  const page = OtherProductPage.safeParse({ id: other.id, url: other.url });
+  return page.success ? [page.data, ...rest].slice(0, MAX_OTHER_PRODUCT_PAGES) : rest;
+}
+
+/**
+ * The page of `elsewhere` that a page request ended at, or null. None where the page shows the title
+ * the listing adopted: a title can accept, and a shop that makes a product again gives it a new id,
+ * often at a new address. Not a title a later read gave, which can be the other product's, read before
+ * the endpoint named it. A product a person took for the listing's (other-product.ts) is no other one.
+ */
+export function strangerAt(
+  listing: Pick<ListingRow, 'platformProductId' | 'title'>,
+  elsewhere: readonly OtherProductPage[],
+  endedAt: string,
+  title: string | null,
+): OtherProductPage | null {
+  if (isAdoptedTitle(listing.title, title)) return null;
+  const strangers = elsewhere.filter((page) => page.id !== listing.platformProductId);
+  return strangers.find((page) => sameProductPage(page.url, endedAt)) ?? null;
 }
 
 /**

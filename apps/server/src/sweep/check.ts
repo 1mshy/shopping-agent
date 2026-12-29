@@ -15,9 +15,10 @@
 //    A read that took a variant by default (S§5.2) is kept only as the listing's first priced
 //    read, and its variant is pinned in transaction A; on a listing with prices it is a failed read.
 //    An answer of the platform's own endpoint that states another product by the platform's ids, and
-//    a page read whose request ended at no product's page or at that other product's, is no read of
-//    this listing (own.ts, S§5.8 "Another product at the listing's address"): a failed read, whose
-//    cause says which of the two it was (`refusalCause`).
+//    a page read whose request ended at no product's page or at that other product's (also where the
+//    endpoint is silent now and called the page so before), is no read of this listing (own.ts, S§5.8
+//    "Another product at the listing's address"): a failed read, whose cause says which of the two it
+//    was (`refusalCause`).
 // 4a. A read: transaction A writes the observation (append-only, one row per read, with the
 //    condition and title this read stated: rows.ts `statedBy`), the listing
 //    (last_seen_at, errors reset, fields adopted only while unknown, the default variant's pin
@@ -69,6 +70,7 @@ import {
   type FetchOutcome,
   type GoneReason,
   ListingCurrency,
+  type OtherProductPage,
   type ReadFailureCause,
   type StorePlatform,
   VariantPin,
@@ -114,8 +116,16 @@ import {
 } from './gone.ts';
 import { CODE_ONLY_VERSIONS, recordReadIdentity, type VerdictVersions } from './identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from './log.ts';
-import { afterRead, wordEnded } from './other-product.ts';
-import { productIdToKeep, sameProductPage, skusOf, type Whose, whoseAnswer } from './own.ts';
+import { afterRead, elsewhereOf, wordEnded } from './other-product.ts';
+import {
+  elsewhereAfter,
+  productIdToKeep,
+  sameProductPage,
+  skusOf,
+  strangerAt,
+  type Whose,
+  whoseAnswer,
+} from './own.ts';
 import {
   CHECK_DEADLINE_MS,
   CHECK_REQUEST_BUDGET,
@@ -452,7 +462,7 @@ function judgedReaders(
 function refusalCause(
   result: ListingReadResult | { readonly kind: 'error' },
   listing: ListingRow,
-  other: StatedProduct | null,
+  other: Pick<StatedProduct, 'url'> | null,
   atListingPage: boolean,
   endedAt: string | null,
 ): ReadFailureCause | null {
@@ -725,11 +735,23 @@ async function runCheck(
     result = { kind: 'error', error };
   }
 
-  // A page read is refused where its request ended at a page that is no product's, or at the address
-  // the endpoint has just called another product's (own.ts).
+  // A page read is refused where its request ended at a page that is no product's, or at one that the
+  // endpoint calls another product's, now or by its last word of that page (own.ts).
   const endedAt = (page as PageFetchSeen | null)?.finalUrl ?? null;
-  const { other } = endpointProduct;
-  const strangers = other !== null && endedAt !== null && sameProductPage(other.url, endedAt);
+  const elsewhere = elsewhereAfter(listing, elsewhereOf(listing), {
+    own: endpointProduct.judged.whose === 'own' ? endpointProduct.stated : null,
+    other: endpointProduct.other,
+  });
+  const named = endpointProduct.other;
+  const remembered =
+    endedAt === null
+      ? null
+      : strangerAt(listing, elsewhere, endedAt, result.kind === 'read' ? result.read.title : null);
+  const strangers =
+    remembered !== null ||
+    (named !== null && endedAt !== null && sameProductPage(named.url, endedAt));
+  /** The other product that answered for the listing: the endpoint's of this check, else the page's. */
+  const other = named ?? remembered;
   const atListingPage =
     endedAt !== null && endedAtListingPage(listing.urlCanonical, store.marketPrefix, endedAt);
   let pageRefused = false;
@@ -841,7 +863,7 @@ async function runCheck(
   // An endpoint that answered with another product did not answer for this one; and on a listing
   // confirmed gone, an answer that states no product (an HTML page, `{}`, a product without variants)
   // is no answer for it either. On a live listing a refused page read keeps the count as the read
-  // would have, unless the endpoint said another product is there.
+  // would have, unless the endpoint said, now or before, that another product is there.
   const endpointSeen: ProductEndpointSeen =
     endpointProduct.other !== null
       ? 'not_found'
@@ -849,8 +871,7 @@ async function runCheck(
         ? null
         : productEndpoint;
   const gone: GoneSignal =
-    result.kind === 'read' ||
-    (pageRefused && listing.goneAt === null && endpointProduct.other === null)
+    result.kind === 'read' || (pageRefused && listing.goneAt === null && other === null)
       ? PAGE_ANSWERED
       : result.kind === 'failed'
         ? goneSignal(result, {
@@ -1009,7 +1030,7 @@ async function runCheck(
             lastSeenAt: at,
             consecutiveErrors: 0,
             ...ended,
-            otherProduct: afterRead(fresh, null),
+            otherProduct: afterRead(fresh, null, elsewhere),
             ...adopt,
           })
           .where(eq(l.id, listingId))
@@ -1191,6 +1212,7 @@ async function runCheck(
     refusedAs === 'other_id_here' || refusedAs === 'other_id_elsewhere'
       ? (other?.id ?? null)
       : null,
+    elsewhere,
   );
 }
 
@@ -1217,6 +1239,8 @@ function failed(
   refusedAs: ReadFailureCause | null = null,
   /** The other product's id, where that is the cause: a person can take it (other-product.ts). */
   refusedId: string | null = null,
+  /** The pages known to be another product's after this read (own.ts `elsewhereAfter`). */
+  elsewhere: readonly OtherProductPage[] = elsewhereOf(claim.listing),
 ): CheckResult {
   const { db } = deps;
   const log = deps.logger ?? stderrLogger;
@@ -1291,7 +1315,11 @@ function failed(
       .update(l)
       .set({
         consecutiveErrors: errors,
-        otherProduct: afterRead(fresh, refusedId === null ? null : { id: refusedId, at }),
+        otherProduct: afterRead(
+          fresh,
+          refusedId === null ? null : { id: refusedId, at },
+          elsewhere,
+        ),
         ...(seen !== null ? { variantsSeen: seen } : {}),
         ...(confirmed ? { goneAt: at } : {}),
         ...(back ? { goneAt: null } : {}),

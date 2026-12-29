@@ -1,7 +1,8 @@
 // What a listing keeps of another product at its address (S§5.8; `listing.other_product_json`,
-// migration 0019): the product id its last read was refused for, and a person's word that this is
-// still their product. own.ts decides whose an answer is and knows nothing of this file: a person's
-// word changes what the listing holds, never the rule.
+// migration 0019): the product id its last read was refused for, a person's word that this is still
+// their product, and the pages its endpoint has called another product's (`elsewhere`). own.ts decides
+// whose an answer is and knows nothing of this file: a person's word changes what the listing holds,
+// never the rule.
 //
 // The word ends when the person takes it back, or by itself when the first product answers again.
 // Either is more than putting the first id back. The reads made meanwhile put the other product's
@@ -13,7 +14,16 @@
 //
 // `apart` is one time, from the first word to the last end: what the listing's own product was read
 // for between two words is left out with the rest.
-import { ListingOtherProduct, ListingReadIdentifiers, VariantsSeen } from '@agentic-dasher/shared';
+//
+// `elsewhere` is what the shop said and not the person, so a word and its end leave it as it is: while
+// the word holds, the pages of the product taken are read (own.ts `strangerAt`), and after it they are
+// refused again.
+import {
+  ListingOtherProduct,
+  ListingReadIdentifiers,
+  type OtherProductPage,
+  VariantsSeen,
+} from '@agentic-dasher/shared';
 import type { CheckRow, ListingRow } from './rows.ts';
 
 type Holds = Pick<ListingRow, 'otherProduct'>;
@@ -28,13 +38,26 @@ export function otherProductOf(listing: Holds): ListingOtherProduct | null {
 const orNull = (record: ListingOtherProduct): ListingOtherProduct | null =>
   Object.keys(record).length === 0 ? null : record;
 
-/** The record after a read: `refused` is that read's, or gone with it. */
+/** The pages the shop's endpoint has called another product's (own.ts `elsewhereAfter`). */
+export function elsewhereOf(listing: Holds): readonly OtherProductPage[] {
+  return otherProductOf(listing)?.elsewhere ?? [];
+}
+
+/**
+ * The record after a read: `refused` is that read's, or gone with it; `elsewhere` is what the read's
+ * answers left of it.
+ */
 export function afterRead(
   listing: Holds,
   refused: ListingOtherProduct['refused'] | null,
+  elsewhere: readonly OtherProductPage[],
 ): ListingOtherProduct | null {
-  const { refused: _, ...rest } = otherProductOf(listing) ?? {};
-  return orNull({ ...rest, ...(refused == null ? {} : { refused }) });
+  const { refused: _, elsewhere: __, ...rest } = otherProductOf(listing) ?? {};
+  return orNull({
+    ...rest,
+    ...(refused == null ? {} : { refused }),
+    ...(elsewhere.length === 0 ? {} : { elsewhere: [...elsewhere] }),
+  });
 }
 
 /**
@@ -82,12 +105,15 @@ export function takeNumber(listing: ListingRow, id: string, at: string): Patch {
 /** The listing as it was before the word `taken`; `to` is the time of the last read made under it. */
 export function takeNumberBack(listing: ListingRow, taken: Taken, to: string | null): Patch {
   const { id, ...before } = taken.before;
-  const earlier = otherProductOf(listing)?.apart;
+  const { apart: earlier, elsewhere } = otherProductOf(listing) ?? {};
   const apart = to !== null && to >= taken.at ? { from: earlier?.from ?? taken.at, to } : earlier;
   return {
     platformProductId: id,
     ...before,
-    otherProduct: apart === undefined ? null : { apart },
+    otherProduct: orNull({
+      ...(apart === undefined ? {} : { apart }),
+      ...(elsewhere === undefined ? {} : { elsewhere }),
+    }),
   };
 }
 

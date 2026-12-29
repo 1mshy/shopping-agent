@@ -338,6 +338,24 @@ describe('a failed read between two low reads', () => {
     expect(silence(across(9500, 9540))).toBe('below_threshold');
   });
 
+  it('the first of the two must be beyond the noise too, by the floor and by the spread', () => {
+    const half = watch({ referencePrice: money(10000), dropBasisPoints: 50 });
+    // 1% under the reference is not beyond it.
+    expect(silence({ ...across(9900, 9899), watch: half })).toBe('awaiting_confirmation');
+    expect(fired({ ...across(9899, 9899), watch: half })).toBe(true);
+    // Reads whose median absolute deviation is 1.00 with the pair among them: 3.00 is not beyond it.
+    const spread = [9900, 9950, 10000, 10050, 10100].map((price, i) =>
+      obs(101 + i, 0, price, { observedAt: `2026-10-01T08:0${i}:00.000Z` }),
+    );
+    const wide = (first: number, second: number) => ({
+      ...of(),
+      watch: half,
+      reads: [...spread, obs(201, 30, first), failed(31), obs(202, 32, second)],
+    });
+    expect(silence(wide(9700, 9650))).toBe('awaiting_confirmation');
+    expect(fired(wide(9699, 9650))).toBe(true);
+  });
+
   it('a good read that says otherwise between them still breaks the pair', () => {
     const between = [
       obs(150, 32, 10000),
