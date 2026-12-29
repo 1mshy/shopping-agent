@@ -34,6 +34,11 @@ const product = (id: number, title: string, labels = ['Default Title'], handle =
 const NOT_FOUND: Answer = { status: 404, body: '' };
 const HERE = product(700, 'Gadget');
 const ELSEWHERE = product(700, 'Gadget', ['Default Title'], 'gadget');
+/** The page itself sends its visitor on to the other product's. */
+const SENT_ON: Answer = {
+  body: '<!doctype html><title>Gadget</title><h1>Gadget</h1>',
+  at: `${HOST}/products/gadget`,
+};
 
 let tmp: TempDb;
 let clock: Clock;
@@ -88,15 +93,15 @@ const listings = async (watch: number) =>
   ((await (await app.request(`/watches/${watch}`)).json()) as WatchDetail).listings;
 
 /** A read of the shop's page by the real reader. */
-async function read(id: number, js: Answer) {
-  answers = { js, page: NOT_FOUND };
+async function read(id: number, js: Answer, page: Answer = NOT_FOUND) {
+  answers = { js, page };
   clock.advance(12 * HOUR);
   const { readListing: _, endpointReaders: __, ...real } = depsOf(tmp, clock, new Script().read);
   return (await checkListing({ ...real, fetcher: shop }, id, { force: true })).outcome.kind;
 }
 /** The page answers so for ten days. */
-async function answersSo(id: number, js: Answer) {
-  for (let i = 0; i < 20; i++) await read(id, js);
+async function answersSo(id: number, js: Answer, page?: Answer) {
+  for (let i = 0; i < 20; i++) await read(id, js, page);
 }
 async function pasted(js: Answer) {
   const { watch } = await post<WatchDetail>('/watches', { input: PAGE, ...TARGET });
@@ -127,8 +132,10 @@ async function replacement(watch: number) {
     .where(eq(w.id, watch))
     .run();
   await service.runLookup(watch);
-  const next = (await listings(watch)).find((l) => l.addedBy === 'discovery') as WatchListingView;
-  expect(next.role).toBe('tracked');
+  const all = await listings(watch);
+  // Not the page the shop sends the listing's visitors to: that one is only suggested.
+  const next = all.find((l) => l.storeHost === 'other.example.ca') as WatchListingView;
+  expect(next).toMatchObject({ role: 'tracked', addedBy: 'discovery' });
   return async () => {
     clock.advance(HOUR);
     const seen = readOf({ title: USED, condition: 'refurbished' });
@@ -159,13 +166,14 @@ describe('the address answers with another product', () => {
     expect(await next()).toBe(expected);
   });
 
-  // S§5.8 "Known misses": at its own address, another product never confirms the listing gone, so
-  // to stop following it there does not tidy a dead card.
-  it.each<[string, Answer, boolean, string]>([
-    ['nothing is there: tidied', NOT_FOUND, true, 'judged'],
-    ['another address: tidied', ELSEWHERE, true, 'judged'],
-    ['its own address: left, and the page gone after that', HERE, false, 'held'],
-  ])('the refurbished card stopped first, %s', async (_case, js, dead, expected) => {
+  // S§5.8 "Known misses": while the page itself does not answer 404, another product never confirms the
+  // listing gone, so to stop following it there does not tidy a dead card.
+  it.each<[string, Answer, Answer, boolean, string]>([
+    ['nothing is there: tidied', NOT_FOUND, NOT_FOUND, true, 'judged'],
+    ['the endpoint sent on, the page 404: tidied', ELSEWHERE, NOT_FOUND, true, 'judged'],
+    ['its own address: left, and the page gone after that', HERE, NOT_FOUND, false, 'held'],
+    ['the page sent on to it: left, and gone after that', ELSEWHERE, SENT_ON, false, 'held'],
+  ])('the refurbished card stopped first, %s', async (_case, js, page, dead, expected) => {
     const both = product(900, 'Widget', ['New', 'Refurbished']);
     const { watch, id: n } = await pasted(both);
     const seen = listingRow(tmp.db, n)?.variantsSeen?.seen ?? [];
@@ -174,8 +182,8 @@ describe('the address answers with another product', () => {
     const r = (chosen as { listing: WatchListingView }).listing.listingId;
     await act(watch, n, 'track');
     expect(await read(r, both)).toBe('read');
-    await answersSo(r, js);
-    await answersSo(n, js);
+    await answersSo(r, js, page);
+    await answersSo(n, js, page);
     expect([isGone(n), isGone(r)]).toEqual([dead, dead]);
     await act(watch, r, 'exclude');
     if (!dead) await answersSo(n, NOT_FOUND);
