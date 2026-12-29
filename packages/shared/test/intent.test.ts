@@ -1,5 +1,5 @@
 import { describe, it } from 'vitest';
-import { PlannerOutput, SearchIntent } from '../src/index.ts';
+import { CONDITIONS, PlannerOutput, SearchIntent } from '../src/index.ts';
 import { expectRefused, expectValid } from './check.ts';
 
 const planned = {
@@ -125,6 +125,14 @@ describe('PlannerOutput (model output, S§5.6 step 1)', () => {
       'intent.fulfilment.0',
     );
     expectRefused(PlannerOutput, { ...plannerOutput, queries: ['a', 'b'] }, 'queries');
+  });
+
+  it('takes every condition but `used`, which only a page states: a request names the grades', () => {
+    const asked = CONDITIONS.filter((c) => c !== 'used');
+    expectValid(PlannerOutput, { ...plannerOutput, intent: { ...planned, conditions: asked } });
+    const used = { ...planned, conditions: ['used'] };
+    expectRefused(PlannerOutput, { ...plannerOutput, intent: used }, 'intent.conditions.0');
+    expectRefused(SearchIntent, { ...intent, conditions: ['new', 'used'] }, 'conditions.1');
   });
 });
 

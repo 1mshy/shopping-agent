@@ -2,10 +2,12 @@
 // placeholder stands for. A price and a headline are filled from the rows the reply is pinned to
 // (pins.ts), so they stay what they were when it was checked; what is so today stands apart, under
 // `now`. A price is never bare: with it go the title and shop of its own listing, and what the
-// search that placed that listing says of it, with that search's id. A watch, a proposal and a
-// listing's name are shown as they are now. What a search looked for, and its counts, are read from
-// its own row, which is not written again once the search has ended.
+// search that placed that listing says of it, then what others had said otherwise by then, each with
+// that search's id. A watch, a proposal and a listing's name are shown as they are now. What a search
+// looked for, and its counts, are read from its own row, which is not written again once the search
+// has ended.
 import type {
+  ChatJudged,
   ChatPriced,
   ChatRead,
   ChatSegment,
@@ -95,14 +97,16 @@ export function segmentsOf(
   }
 
   function priced(listing: StoredListing, pin: ListingPin): ChatPriced {
-    const { judged, observationId } = pin;
-    let of: ChatPriced['judged'] = null;
-    if (judged !== null) {
-      const { observationId: by, ...said } = judged;
-      of = { ...said, sameRead: by !== null && by === observationId };
-    }
-    const now = { gone: listing.gone };
-    return { ...nameOf(listing), kept: true, read: readOf(pin), judged: of, now };
+    const { judged, alsoJudged, observationId } = pin;
+    const of = ({ observationId: by, ...said }: NonNullable<ListingPin['judged']>): ChatJudged => ({
+      ...said,
+      sameRead: by !== null && by === observationId,
+    });
+    return {
+      ...{ ...nameOf(listing), kept: true, read: readOf(pin), judged: judged && of(judged) },
+      ...(alsoJudged && { alsoJudged: alsoJudged.map(of) }),
+      now: { gone: listing.gone },
+    };
   }
 
   function headline(searchId: number, pins: ReplyPins | null): ChatSegment | null {

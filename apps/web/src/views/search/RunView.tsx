@@ -25,7 +25,7 @@ import {
 } from '../../search/follow.ts';
 import { applyMessage, EMPTY_LIVE, type LiveState } from '../../search/live.ts';
 import { t, type Worded } from '../../strings.ts';
-import { formatTime, Message, WordedText } from '../../ui.tsx';
+import { formatTime, Message, SearchNamed, WordedText } from '../../ui.tsx';
 import { Chip, CoverageStrip, HeadlineCard, RowCard } from './parts.tsx';
 
 const s = t.search;
@@ -279,11 +279,16 @@ export function RunView({
   return (
     <section>
       {back}
-      <h1>{run?.input ?? s.title}</h1>
+      <h1>{s.runTitle(id, run?.input ?? null)}</h1>
       {board.status !== null && (
         <p className="muted">
           <WordedText value={board.status} />
-          {board.refines !== null && ` · ${s.refines(board.refines)}`}
+          {board.refines !== null && (
+            <>
+              {' · '}
+              <SearchNamed id={board.refines} parts={s.refines(board.refines)} />
+            </>
+          )}
         </p>
       )}
       <div role="status" aria-live="polite">

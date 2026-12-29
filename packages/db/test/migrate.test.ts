@@ -1222,24 +1222,199 @@ describe('migration restock_held_through', () => {
   });
 });
 
+describe('migration listing_platform_product_id', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_listing_platform_product_id'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const T = '2026-12-24T09:00:00.000Z';
+
+  /** A database as the migration before it leaves one, with a listing in every state a row can be
+   * in: on each platform, live, confirmed gone and failing, with and without a variant's id, a SKU, a
+   * pin, the variants last seen, a price, and a title a read gave. */
+  const levelBefore = () => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, at));
+    let id = 100;
+    for (const [s, platform] of ['shopify', 'woo', 'magento', 'unknown'].entries()) {
+      const store = 20 + s;
+      db.exec(`INSERT INTO store (id, host, market_prefix, platform, is_shop, trust_tier,
+        trust_reasons_json, source, consecutive_errors, base_currency)
+        VALUES (${store}, 's${s}.example.ca', '', '${platform}', 'yes', 'known', '[]', 'pasted', 0, 'CAD')`);
+      for (const state of ['live', 'gone', 'failing', 'never read']) {
+        for (const ids of [true, false]) {
+          id++;
+          const url = `https://s${s}.example.ca/products/p${id}`;
+          const selector = `{"by":"default","key":"id:${id}","selector":{"variantId":"${id}"},"label":"Red","named":true}`;
+          const seen = `{"observedAt":"${T}","chosen":"id:${id}","seen":[{"key":"id:${id}","label":"Red","selector":{"variantId":"${id}"}}]}`;
+          db.exec(`INSERT INTO listing (id, store_id, channel, url_canonical, external_id, sku,
+              seller_kind, condition, currency, title, variant_json, variant_pin_json,
+              variants_seen_json, trackable, first_seen_at, last_seen_at, gone_at, consecutive_errors)
+            VALUES (${id}, ${store}, 'retail', '${url}', ${ids ? `'${id}'` : 'NULL'},
+              ${ids ? `'S-${id}'` : 'NULL'}, 'first_party', 'new', 'CAD',
+              '${state === 'never read' ? url : `P${id}`}', '{}', ${ids ? `'${selector}'` : 'NULL'},
+              ${ids ? `'${seen}'` : 'NULL'}, 1, '${T}', '${T}',
+              ${state === 'gone' ? `'${T}'` : 'NULL'}, ${state === 'failing' ? 4 : 0})`);
+          if (state !== 'never read')
+            db.exec(`INSERT INTO price_observation (listing_id, observed_at, currency, sticker,
+                effective, shipping_status, missing_components_json, availability, read_path, rung,
+                raw_candidates_json)
+              VALUES (${id}, '${T}', 'CAD', 1000, 1000, 'unknown', '["shipping","tax"]', 'in',
+                'platform_json', 'api', '[{"method":"platform_json","confidence":0.9,"value":"10.00"}]')`);
+        }
+      }
+    }
+    return db;
+  };
+  const objects = (db: Database) =>
+    db.orm.all<{ type: string; name: string; sql: string | null }>(
+      sql`select type, name, sql from sqlite_master order by type, name`,
+    );
+
+  it('upgrades a database with listings of every state: every value kept, the column empty', () => {
+    expect(at).toBeGreaterThan(0);
+    const db = levelBefore();
+    const fresh = openDatabase(':memory:');
+    try {
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+      expect(before.get('listing')?.filter((r) => Number(r.id) > 100)).toHaveLength(4 * 4 * 2);
+      const was = objects(db);
+
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [version] });
+
+      for (const t of tables) if (t !== 'listing') expect(rowsOf(t), t).toEqual(before.get(t));
+      const listings = rowsOf('listing');
+      expect(listings.map(({ platform_product_id: _, ...row }) => row)).toEqual(
+        before.get('listing'),
+      );
+      expect(new Set(listings.map((r) => r.platform_product_id))).toEqual(new Set([null]));
+      // Nothing that was there changed but the one table's CREATE, and nothing came.
+      const now = objects(db);
+      expect(now.map((o) => o.name)).toEqual(was.map((o) => o.name));
+      expect(now.filter((o, i) => o.sql !== was[i]?.sql).map((o) => o.name)).toEqual(['listing']);
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A second run is a no-op; a fresh database ends the same; the older build refuses it.
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
+
+      // A platform's id as text, or nothing, whatever the listing's state.
+      db.exec("UPDATE listing SET platform_product_id = 'MTA='");
+      db.exec('UPDATE listing SET platform_product_id = 7012345678901');
+      expect(
+        db.orm.get(sql`SELECT DISTINCT typeof(platform_product_id) AS t FROM listing`),
+      ).toEqual({ t: 'text' });
+      db.exec('UPDATE listing SET platform_product_id = NULL');
+      for (const bad of ["''", `'${'9'.repeat(65)}'`]) {
+        expect(
+          refusal(() => db.exec(`UPDATE listing SET platform_product_id = ${bad}`)),
+          bad,
+        ).toMatch(/CHECK constraint failed/);
+      }
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+});
+
+describe('migration listing_other_product', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_listing_other_product'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const T = '2026-12-24T09:00:00.000Z';
+  const insert = (id: number, state: 'live' | 'gone' | 'refused') =>
+    `INSERT INTO listing (id, store_id, channel, url_canonical, external_id, sku, seller_kind,
+        condition, currency, title, variant_json, trackable, first_seen_at, last_seen_at, gone_at,
+        consecutive_errors, platform_product_id)
+      VALUES (${id}, 20, 'retail', 'https://s.example.ca/products/p${id}', '${id}1', 'S-${id}',
+        'first_party', 'new', 'CAD', 'P${id}', '{}', 1, '${T}', '${T}',
+        ${state === 'gone' ? `'${T}'` : 'NULL'}, ${state === 'refused' ? 3 : 0}, '${id}');
+     INSERT INTO listing_check (listing_id, next_check_at, last_read_at, first_error_at, last_error)
+      VALUES (${id}, '${T}', '${T}', ${state === 'refused' ? `'${T}', 'other_id_here'` : 'NULL, NULL'});`;
+
+  it('upgrades a database with listings of every state: every value kept, the column empty', () => {
+    expect(at).toBeGreaterThan(0);
+    const db = openDatabase(':memory:');
+    const fresh = openDatabase(':memory:');
+    try {
+      migrate(db, MIGRATIONS.slice(0, 1));
+      db.exec(LEVEL_1_ROWS);
+      migrate(db, MIGRATIONS.slice(0, at));
+      db.exec(`INSERT INTO store (id, host, market_prefix, platform, is_shop, trust_tier,
+        trust_reasons_json, source, consecutive_errors, base_currency)
+        VALUES (20, 's.example.ca', '', 'shopify', 'yes', 'known', '[]', 'pasted', 0, 'CAD')`);
+      db.exec(insert(101, 'live') + insert(102, 'gone') + insert(103, 'refused'));
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [version] });
+      for (const t of tables) if (t !== 'listing') expect(rowsOf(t), t).toEqual(before.get(t));
+      const listings = rowsOf('listing');
+      expect(listings.map(({ other_product_json: _, ...row }) => row)).toEqual(
+        before.get('listing'),
+      );
+      expect(new Set(listings.map((r) => r.other_product_json))).toEqual(new Set([null]));
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A second run is a no-op; a fresh database ends the same; the older build does not start on
+      // it, as after any migration, though its statements, which do not name the column, still run.
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
+      db.exec(insert(104, 'live'));
+      db.exec("UPDATE listing SET title = 'Q', platform_product_id = '7' WHERE id = 104");
+
+      // An object, or nothing.
+      db.exec(`UPDATE listing SET other_product_json = '{"refused":{"id":"7","at":"${T}"}}'`);
+      db.exec('UPDATE listing SET other_product_json = NULL');
+      for (const bad of ["''", "'x'", "'[]'", "'7'", "'null'"]) {
+        expect(
+          refusal(() => db.exec(`UPDATE listing SET other_product_json = ${bad}`)),
+          bad,
+        ).toMatch(/CHECK constraint failed/);
+      }
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+});
+
 describe('migration watch_listing_asks', () => {
   // Found by name, so the test still holds when the file is renumbered as it merges.
   const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_watch_listing_asks'));
   const version = MIGRATIONS[at]?.version ?? 0;
   const day = (n: number) => `2026-12-${10 + n}T09:00:00.000Z`;
   const PAGE = 'https://shop.example.ca/products/p';
+  /** Another page, two of whose versions are confirmed gone. */
+  const DEAD = 'https://shop.example.ca/products/dead';
   /** The listings of the cases below, by id. */
   const LISTINGS: Record<number, string> = {
     ...{ 20: PAGE, 21: `${PAGE}#variant=1`, 22: `${PAGE}#variant=2`, 23: `${PAGE}#variant=3` },
     // Two other pages, one whose address begins as the page's does.
     ...{ 24: 'https://shop.example.ca/products/q', 25: `${PAGE}-2` },
+    ...{ 26: DEAD, 27: `${DEAD}#variant=1`, 28: `${DEAD}#variant=2` },
   };
+  const GONE = [26, 27];
   type Link = [listing: number, role: string, by: string, since: string | null];
   interface Case {
     says: string;
     input?: string;
     kind?: string;
     archived?: true;
+    paused?: true;
     links: Link[];
     /** The listings that get 1. */
     speaks: number[];
@@ -1323,6 +1498,45 @@ describe('migration watch_listing_asks', () => {
       speaks: [21],
     },
     {
+      says: 'paused, as any other: the one begun last',
+      paused: true,
+      links: [
+        [21, 'excluded', 'user', day(1)],
+        [22, 'excluded', 'user', day(2)],
+      ],
+      speaks: [22],
+    },
+    {
+      says: 'paused, one followed',
+      paused: true,
+      links: [[21, 'tracked', 'user', day(1)]],
+      speaks: [21],
+    },
+    {
+      says: 'the only one, its page confirmed gone, its card tidied before the upgrade',
+      input: DEAD,
+      links: [[26, 'excluded', 'user', day(1)]],
+      speaks: [26],
+    },
+    {
+      says: 'two confirmed gone and tidied: the one begun last alone',
+      input: DEAD,
+      links: [
+        [26, 'excluded', 'user', day(2)],
+        [27, 'excluded', 'user', day(1)],
+      ],
+      speaks: [26],
+    },
+    {
+      says: 'one confirmed gone and tidied, another still followed: the followed one alone',
+      input: DEAD,
+      links: [
+        [26, 'excluded', 'user', day(3)],
+        [28, 'tracked', 'user', day(1)],
+      ],
+      speaks: [28],
+    },
+    {
       says: 'a watch by name has no page of its own, whatever its name',
       kind: 'query',
       links: [[20, 'tracked', 'user', day(1)]],
@@ -1330,23 +1544,43 @@ describe('migration watch_listing_asks', () => {
     },
   ];
 
-  /** A database as 0017 leaves one: a link of every role and origin on watches by name and by
-   * address (none of the page they name), and a watch for each case above. */
-  const level17 = () => {
+  /** A database at a level from 17 on: a link of every role and origin on watches by name and by
+   * address (none of the page they name), and a watch for each case above. From 18 to 20 on, with
+   * what those migrations added: a product's number, a refused one and a word that was taken, and a
+   * delivery that ended without an answer. */
+  const levelOf = (level: number) => {
     const db = openDatabase(':memory:');
     migrate(db, MIGRATIONS.slice(0, 1));
     db.exec(LEVEL_1_ROWS);
-    migrate(db, MIGRATIONS.slice(0, at));
+    migrate(db, MIGRATIONS.slice(0, level));
     for (const [id, url] of Object.entries(LISTINGS))
       db.exec(`INSERT INTO listing (id, store_id, channel, url_canonical, seller_kind, condition,
-        currency, title, variant_json, trackable, first_seen_at, last_seen_at, consecutive_errors)
+        currency, title, variant_json, trackable, first_seen_at, last_seen_at, gone_at,
+        consecutive_errors)
         VALUES (${id}, 1, 'retail', '${url}', 'first_party', 'refurbished', 'CAD', 'L${id}', '{}', 1,
-          '${day(1)}', '${day(1)}', 0)`);
-    const watch = (id: number, kind: string, input: string, archived = false) =>
+          '${day(1)}', '${day(1)}', ${GONE.includes(Number(id)) ? `'${day(4)}'` : 'NULL'}, 0)`);
+    if (level >= 18) db.exec("UPDATE listing SET platform_product_id = '7' || id WHERE id <> 23");
+    if (level >= 19) {
+      db.exec(`UPDATE listing SET other_product_json = '{"refused":{"id":"9","at":"${day(4)}"}}'
+        WHERE id = 21`);
+      db.exec(`UPDATE listing SET other_product_json =
+        '{"apart":{"from":"${day(2)}","to":"${day(3)}"}}' WHERE id = 22`);
+    }
+    if (level >= 20) {
+      db.exec(`INSERT INTO channel (id, profile_id, type, config_json, name, created_at)
+        VALUES (50, 1, 'webhook', '{"url":"http://127.0.0.1:9/x"}', 'Hook', '${day(0)}')`);
+      db.exec(`INSERT INTO notification_event (id, profile_id, key, kind, created_at, text)
+        VALUES (500, 1, 'system:x', 'system', '${day(0)}', 'x')`);
+      db.exec(`INSERT INTO delivery (id, profile_id, event_id, channel_id, state, attempts, outcome,
+        next_attempt_at, accepted_at, unanswered, woken_at, end_reason)
+        VALUES (500, 1, 500, 50, 'failed', 9, 'failed', NULL, NULL, 9, '${day(1)}', 'unanswered')`);
+    }
+    const watch = (id: number, kind: string, input: string, c: Partial<Case> = {}) =>
       db.exec(`INSERT INTO watch (id, profile_id, kind, input, market, rules_json, cooldown_s,
-        created_at, dedupe_key, lookup_state, lookup_queued_at, lookup_attempts, archived_at)
+        created_at, dedupe_key, lookup_state, lookup_queued_at, lookup_attempts, archived_at,
+        paused_at)
         VALUES (${id}, 1, '${kind}', '${input}', 'CA', '{}', 43200, '${day(0)}', 'k:${id}', 'done',
-          '${day(0)}', 1, ${archived ? `'${day(5)}'` : 'NULL'})`);
+          '${day(0)}', 1, ${c.archived ? `'${day(5)}'` : 'NULL'}, ${c.paused ? `'${day(5)}'` : 'NULL'})`);
     const link = (watchId: number, [listing, role, by, since]: Link, held: number | null = null) =>
       db.exec(`INSERT INTO watch_listing (profile_id, watch_id, listing_id, role, added_by,
         tracked_since, restock_held_through) VALUES (1, ${watchId}, ${listing}, '${role}', '${by}',
@@ -1360,7 +1594,7 @@ describe('migration watch_listing_asks', () => {
         link(10 + n, [20 + i, role, by, role === 'tracked' ? day(1) : null], i + 1);
     }
     for (const [i, c] of CASES.entries()) {
-      watch(100 + i, c.kind ?? 'product', c.input ?? PAGE, c.archived);
+      watch(100 + i, c.kind ?? 'product', c.input ?? PAGE, c);
       for (const l of c.links) link(100 + i, l);
     }
     return db;
@@ -1377,21 +1611,21 @@ describe('migration watch_listing_asks', () => {
       )
       .map((r) => r.listing_id);
 
-  it('takes a fresh database from level 0 to level 18', () => {
-    expect(at).toBe(17);
+  it('takes a fresh database from level 0 to level 21', () => {
+    expect(at).toBe(20);
     const db = openDatabase(':memory:');
     try {
       expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({
-        level: 18,
-        applied: Array.from({ length: 18 }, (_, i) => i + 1),
+        level: 21,
+        applied: Array.from({ length: 21 }, (_, i) => i + 1),
       });
     } finally {
       db.close();
     }
   });
 
-  it('upgrades a level-17 database with links of every state: every other value kept', () => {
-    const db = level17();
+  it('upgrades a level-20 database with links of every state: every other value kept', () => {
+    const db = levelOf(at);
     const fresh = openDatabase(':memory:');
     try {
       const tables = tableNames(db).filter((t) => t !== 'schema_migration');
@@ -1440,16 +1674,138 @@ describe('migration watch_listing_asks', () => {
     }
   });
 
-  it('gives 1 to the listings that speak today, and to no other', () => {
-    const db = level17();
+  it.each([17, 18, 19, 20])(
+    'from level %i: 1 to the listings that speak today, to no other',
+    (n) => {
+      const db = levelOf(n);
+      try {
+        const applied = Array.from({ length: version - n }, (_, i) => n + 1 + i);
+        expect(migrate(db, MIGRATIONS.slice(0, at + 1))).toEqual({ level: version, applied });
+        for (const [i, c] of CASES.entries())
+          expect(speaking(db, 100 + i), c.says).toEqual(c.speaks);
+        // LEVEL_1_ROWS: a watch by address that follows its page, from before 0014.
+        expect(speaking(db, 1)).toEqual([1]);
+        // Links of every role and origin, none of the page the watch names.
+        expect(speaking(db, 10)).toEqual([]);
+        expect(speaking(db, 11)).toEqual([]);
+      } finally {
+        db.close();
+      }
+    },
+  );
+});
+
+describe('MIGRATIONS', () => {
+  // The SQL files are the versioned source (S§4); src/migrations.ts embeds them so the bundled
+  // server needs no file beside it. Regenerate with `pnpm --filter @agentic-dasher/db migrations:embed`.
+  it('embeds every file in migrations/ verbatim, numbered from 1', () => {
+    const folder = join(import.meta.dirname, '..', 'migrations');
+    const files = readdirSync(folder)
+      .filter((f) => f.endsWith('.sql'))
+      .sort();
+    expect(MIGRATIONS.map((m) => `${m.name}.sql`)).toEqual(files);
+    MIGRATIONS.forEach((m, i) => {
+      expect(m.version).toBe(i + 1);
+      expect(m.name.startsWith(String(i + 1).padStart(4, '0'))).toBe(true);
+      expect(m.sql).toBe(readFileSync(join(folder, `${m.name}.sql`), 'utf8'));
+    });
+  });
+});
+
+describe('migration delivery_unanswered', () => {
+  // Found by name, so the test still holds when the file is renumbered as it merges.
+  const at = MIGRATIONS.findIndex((m) => m.name.endsWith('_delivery_unanswered'));
+  const version = MIGRATIONS[at]?.version ?? 0;
+  const T = '2026-12-24T09:00:00.000Z';
+
+  /** A database as the migration before it leaves one, with a delivery in every state: never tried,
+   * tried 5,000 times and still pending, parked, accepted, and refused. */
+  const levelBefore = () => {
+    const db = openDatabase(':memory:');
+    migrate(db, MIGRATIONS.slice(0, 1));
+    db.exec(LEVEL_1_ROWS);
+    migrate(db, MIGRATIONS.slice(0, at));
+    db.exec(`INSERT INTO channel (id, profile_id, type, config_json, name, created_at)
+      VALUES (50, 1, 'webhook', '{"url":"http://127.0.0.1:9/x"}', 'Hook', '${T}')`);
+    const states = [
+      `'pending', 0, NULL, '${T}', NULL`,
+      `'pending', 5000, 'retry', '${T}', NULL`,
+      `'pending', 4, 'retry', '9999-12-31T23:59:59.999Z', NULL`,
+      `'accepted', 3, 'accepted', NULL, '${T}'`,
+      `'failed', 1, 'failed', NULL, NULL`,
+    ];
+    for (const [i, values] of states.entries()) {
+      db.exec(`INSERT INTO notification_event (id, profile_id, key, kind, created_at, text)
+        VALUES (${500 + i}, 1, 'system:${i}', 'system', '${T}', 'x')`);
+      db.exec(`INSERT INTO delivery (id, profile_id, event_id, channel_id, state, attempts, outcome,
+        next_attempt_at, accepted_at) VALUES (${500 + i}, 1, ${500 + i}, 50, ${values})`);
+    }
+    return db;
+  };
+  const objects = (db: Database) =>
+    db.orm.all<{ type: string; name: string; sql: string | null }>(
+      sql`select type, name, sql from sqlite_master order by type, name`,
+    );
+
+  it('upgrades a database with deliveries of every state: every value kept, the new columns empty', () => {
+    expect(at).toBeGreaterThan(0);
+    const db = levelBefore();
+    const fresh = openDatabase(':memory:');
+    try {
+      const tables = tableNames(db).filter((t) => t !== 'schema_migration');
+      const rowsOf = (t: string) =>
+        db.orm.all<Record<string, unknown>>(sql.raw(`SELECT * FROM ${t} ORDER BY 1`));
+      const before = new Map(tables.map((t) => [t, rowsOf(t)]));
+      expect(before.get('delivery')?.filter((r) => Number(r.id) >= 500)).toHaveLength(5);
+      const was = objects(db);
+
+      const all = MIGRATIONS.slice(0, at + 1);
+      expect(migrate(db, all)).toEqual({ level: version, applied: [version] });
+
+      for (const t of tables) if (t !== 'delivery') expect(rowsOf(t), t).toEqual(before.get(t));
+      const rows = rowsOf('delivery');
+      expect(rows.map(({ unanswered: _, woken_at: __, end_reason: ___, ...row }) => row)).toEqual(
+        before.get('delivery'),
+      );
+      const added = rows.flatMap((r) => [r.unanswered, r.woken_at, r.end_reason]);
+      expect(new Set(added)).toEqual(new Set([null]));
+      const now = objects(db);
+      expect(now.map((o) => o.name)).toEqual(was.map((o) => o.name));
+      expect(now.filter((o, i) => o.sql !== was[i]?.sql).map((o) => o.name)).toEqual(['delivery']);
+      expect(db.orm.all(sql`pragma foreign_key_check`)).toEqual([]);
+
+      // A second run is a no-op; a fresh database ends the same; the older build refuses it.
+      expect(migrate(db, all)).toEqual({ level: version, applied: [] });
+      migrate(fresh, all);
+      expect(schemaText(fresh)).toBe(schemaText(db));
+      expectRefused(() => migrate(db, MIGRATIONS.slice(0, at)), 'ahead');
+    } finally {
+      db.close();
+      fresh.close();
+    }
+  });
+
+  it('counts some of the attempts, and gives an end only to a failed one with a count', () => {
+    const db = levelBefore();
     try {
       migrate(db, MIGRATIONS.slice(0, at + 1));
-      for (const [i, c] of CASES.entries()) expect(speaking(db, 100 + i), c.says).toEqual(c.speaks);
-      // LEVEL_1_ROWS: a watch by address that follows its page, from before 0014.
-      expect(speaking(db, 1)).toEqual([1]);
-      // Links of every role and origin, none of the page the watch names.
-      expect(speaking(db, 10)).toEqual([]);
-      expect(speaking(db, 11)).toEqual([]);
+      const set = (id: number, values: string) =>
+        refusal(() => db.exec(`UPDATE delivery SET ${values} WHERE id = ${id}`));
+      const [pending, accepted, failed] = [501, 503, 504];
+      db.exec(`UPDATE delivery SET unanswered = 5000 WHERE id = ${pending}`);
+      db.exec(`UPDATE delivery SET unanswered = 1 WHERE id = ${failed}`);
+      db.exec(`UPDATE delivery SET end_reason = 'unanswered' WHERE id = ${failed}`);
+      const refused = /CHECK constraint failed|cannot store TEXT/;
+      for (const bad of ['0', '-1', '5001', "'x'"]) {
+        expect(set(pending, `unanswered = ${bad}`), bad).toMatch(refused);
+      }
+      expect(set(pending, "end_reason = 'unanswered'")).toMatch(refused);
+      db.exec(`UPDATE delivery SET woken_at = '${T}' WHERE id = ${pending}`);
+      expect(set(pending, "woken_at = 'soon'")).toMatch(refused);
+      expect(set(accepted, `woken_at = '${T}'`)).toMatch(refused);
+      expect(set(accepted, "unanswered = 1, end_reason = 'unanswered'")).toMatch(refused);
+      expect(set(failed, "end_reason = 'refused'")).toMatch(refused);
+      expect(set(failed, 'unanswered = NULL')).toMatch(refused);
     } finally {
       db.close();
     }

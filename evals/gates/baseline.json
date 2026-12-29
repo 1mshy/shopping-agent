@@ -1,12 +1,12 @@
 {
   "formatVersion": 1,
-  "commit": "2dbcf2e359a28d2d315cb2e8776bedf3b15cbbe1",
-  "ruling": "The title signal after the review of PR 123: of the words it found missing only newopenbox is added, by the orchestrator's ruling of 2026-12-23; cases/placed.ts is new, written by the builder: that word, Certified Pre-Owned, 23 new products that must give no signal and 7 known misses",
-  "fingerprint": "8d564a1694c015afb19769098e217fe3643069fa1a343c1b94e3fa98f27f31aa",
-  "harness": "46376de491ee54a1681ca327b15fa60a3b9e5f5bd235e47b380b55f43c8df6c8",
+  "commit": "229aebdbd7a293963232e4534be8b7c0aac220bc",
+  "ruling": "No older case edited, removed or skipped since a2f084e0; 19 cases added by PR 202 (P2-C4-f1, docs/spec.md 5.5 and 5.8, docs/progress.md of 2026-12-29). (1) The new area drop-own-condition, 17 cases: \"a drop they find is told only if this listing was dearer at an earlier read in the window (30 days, 500 reads at most) in the condition it has now\" (spec 5.8, \"A drop is of the same goods\"; the orchestrator, 2026-12-29, open to the owner). (2) reference-price, 2 cases and the source they quote, no older line touched: \"A price of a page that says only \"used\" never counts\" (spec 5.8, \"Reference price\"; the owner, 2026-12-28, P2-C4). The rulings behind the baseline before this one stand in docs/progress.md under P2-G1-f5 (PR 200)",
+  "fingerprint": "698a5fb2dc38a445aafbc4ed8d80d386bbf7083dc4599b6cfc42d02ebd6d24f8",
+  "harness": "289f7f8701553690eb5683099ca418f59fa1b1e5d685b2ad2077d30a5f15b6d4",
   "areas": {
     "alert-delivery-gating": {
-      "files": "08f9cdbcb78946a4a6a1686c7ffc80b40f5d615b4519b63d672ae3b3bd2fcce2",
+      "files": "bd6719ee7bbe622a68a6883989c93f236be48be9810c58f5a96026ab8681dc03",
       "cases": {
         "accepted-delivery-stamps-the-cooldown": "other:badbe1d2264045b1c499e0728500997acc9317da3c4d6f50813da943ae584220",
         "pending-retry-does-not-stamp": "other:332717cdf5df1c366e07342a8ba9166015ca52f4daf1cefd5a3064d8e40d1796",
@@ -18,7 +18,10 @@
         "in-app-only-install-stamps-at-in-app-acceptance": "other:c045f70b1c5ae5dbb99495e560fb9887c0718193df379b293aa75e7323969b63",
         "no-delivery-does-not-stamp": "other:955afc5ee0485f6ec769a853cd4a9450b94bc3e4bcb35a662dd55a60fa5ffb1f",
         "accepted-restock-moves-the-watermark": "other:023789bd662da130634e4d595629c22529ba229fc5a69df29f7390afa766595c",
-        "undelivered-restock-sets-no-watermark": "other:7bc289390e04a866b98a76257c11610849fb7a72a60008223818da6f26922b6e"
+        "undelivered-restock-sets-no-watermark": "other:7bc289390e04a866b98a76257c11610849fb7a72a60008223818da6f26922b6e",
+        "a-push-that-ended-unanswered-is-not-called-undelivered": "other:e6b66a7631997d59423595c2704f310c15c86251aa606dbe21c5e283344d5fbe",
+        "one-refused-and-one-unanswered-may-have-arrived": "other:0b2728509277da64605d0c488239d9b4a667bb1af03607dcebee751028febab8",
+        "unanswered-on-one-channel-waits-for-the-other": "other:f66b850aa5d346496361526739b429f2c910a2b8599d223964918fa45ce9b9ac"
       }
     },
     "alert-price-rules": {
@@ -265,6 +268,28 @@
         "locale-names-the-country": "currency:2cda91bac7abd47f6df48d208104da2b57e6fbd6f843c4c3c10754348a55b08f",
         "og-locale-with-underscore": "currency:7f043c4e908ca686c78c48998a3552592f68d843cb2c1553c3e369f44b2e2cad",
         "locale-without-a-country": "currency:f82da35a5f8ddb1d4fb4b6c8f5482e047436892928ae18405fbc386035f7f640"
+      }
+    },
+    "drop-own-condition": {
+      "files": "ff061a20be6f4a80a7c44cae2f040b3f4d914db8d7cb449f3c53b1a90f65055c",
+      "cases": {
+        "used-then-cheaper-new": "other:4af0535b4ab70532976a198885b098b0b0fabb857ef8b462d97476fc7f79a7e0",
+        "refurbished-then-cheaper-new": "other:a8b1e39cccdaa285ca694b4e36effb850469de1a6034a69035f9eac76b6d4e9f",
+        "stray-used-among-new-at-the-old-price": "other:773412295981948558a0026f375d775c9da7c96620353855292e95f25107aade",
+        "stray-used-at-the-new-price": "other:21112cde039ead1f19f516067bbc0df1364e2451fa8f175c0ab2f1b90c159d9b",
+        "dearer-before-any-statement": "other:85e54571f0c5ff96e0edd6762b2d43932bf75c4f0ab8a426ea5d0f86de24b6d1",
+        "silence-keeps-the-last-statement": "other:e3fb8a40c4318b875f1a623a8d2b528c086187c65ccb0e16d96ebb6292b23910",
+        "page-that-never-states-one": "other:191869e8438da32bbe516564c0173a9104382bacc1ac92c3beaa18016b3b2461",
+        "dearer-only-while-out-of-stock": "other:2774130ad8ba6687530bab597df75952ea44227ea16e36b019a1d2748a7920c0",
+        "grades-of-used-are-one-condition": "other:8f61c18f81e7386ae7256a15df3008726ab92633cd9ad1892eb9aa070df8ba5d",
+        "stated-before-the-window": "other:36cb5d739a9fa57a66dce2adc0ece94e435cab318c59bc4e511dc3119a8eb0eb",
+        "dearer-by-another-method": "other:29190ed1d82ff6a2f4f19fbb5cd1b02e5c61dc61039c57b4c42c79b402b92dd2",
+        "dearer-in-another-currency": "other:09e5d6acccf68e0725d371249c61428dd5fb621edf3e2df2ee888f3800499dad",
+        "never-below-its-own-price": "other:d3df4b57a8d40b7b2090c6384b916f55bd4189cff701c3374f7c25a39099fb41",
+        "stated-while-out-of-stock": "other:e77a405a08a50a10636a9e9bbc1980fdab3303adae37c833fbfb7303744761fa",
+        "stated-in-another-currency": "other:e10cc55e102614d7c475abeada535d59d07cb3bbaad5e9aa67f7d5319cc7233e",
+        "used-then-cheaper-for-parts": "other:0be42e7ca7ab768cd35fde43e550eb08409b1648c270d0239197a5a74cd9009c",
+        "refurbished-then-cheaper-open-box": "other:dacdead980edc53612f4d419dd515bbcf6b9e2e0846f6b3140a2e1dc87e1400a"
       }
     },
     "known-failure-converted-currency": {
@@ -542,7 +567,7 @@
       }
     },
     "notify-retry": {
-      "files": "ca5f5154f23f45940a202d1f27fbb71a24fe6c30b521e1b84603dc37792f7dad",
+      "files": "4362771ac1f463f76e99bba36d224d152e40d2b7c9d016394f22229dbf44c0be",
       "cases": {
         "accepted-on-the-first-attempt": "other:bf86c6f281d3b1b4be4522ec5d3bddc5dbf08bf55fe4444a7a7653ec8d556de0",
         "first-transport-error-retries-after-2-s": "other:a7230abaf41aeb09bc613d733b03d7148e44347bb5b676a55b5631fa09d96119",
@@ -576,7 +601,16 @@
         "retry-after-as-an-http-date": "other:716cf0ce420651ee1b390de7fd5b7fad21854a4e39e8d076cf04ce96703d3e16",
         "invalid-retry-after-uses-the-base-delay": "other:c95dd0c741717bca6adc1c3cf14ecc3cb27d290157d5fc2483e83db1448a252d",
         "retry-after-on-an-auth-error-is-ignored": "other:9a84bb2e850a0c86f93c8527e49f6f50ecd4233d848ac5448c56ca6cf214d5dc",
-        "ntfy-503-then-200-is-accepted": "other:17df7d5d8e5db106078ee4e02ff524681383ea1bf4da6ab901f6fec3876983fa"
+        "ntfy-503-then-200-is-accepted": "other:17df7d5d8e5db106078ee4e02ff524681383ea1bf4da6ab901f6fec3876983fa",
+        "unanswered-1-waits-1-min": "other:8ea95be7e60b72cfd58e9bdce2efdcefc3d5ec5264c9acc799ac2ae470b04244",
+        "unanswered-2-waits-5-min": "other:5812c45a206bb102169d56fc154545e66103f1f577d93502dde89750c58af034",
+        "unanswered-3-waits-15-min": "other:439640c6e1838d214ba9c663b396f4c1361892c9c480ab5d348ef236d8077015",
+        "unanswered-4-waits-60-min": "other:3decb2b5eaf74439bad2bcbe6ce422e72fb8b024ca3881a75c24d10bd66b6cf0",
+        "unanswered-5-waits-180-min": "other:6258bc98b4a8a592d84776cfce3bc94bb130d9c3da185f52214e470593ff3d0f",
+        "unanswered-11-waits-180-min": "other:2f054d5ec729f4ff8d718803f96882edb4bbe88208e111ebde6f092a4aa1af69",
+        "unanswered-12-ends-the-delivery": "other:cb9c93b6ca498a70b6aff935143b196527e33baeccecc2bd5afc11a4c4dda765",
+        "unanswered-after-a-503-is-counted-by-its-own-number": "other:90aaed9baf237384587f705b5ba992a8089de2a9bc0cc813e29979b08f390cce",
+        "a-refusal-after-unanswered-tries-is-retried-in-the-pass": "other:1410127cff4952a148bf03a655e32c1233e170def0b7b844b1b951b7face3c58"
       }
     },
     "price-text-parsing": {
@@ -622,7 +656,7 @@
       }
     },
     "reference-price": {
-      "files": "c819ffe445a09a9ef1209ffdfe3706f13de3db604246d6c5f9bf4a141c2dfc4d",
+      "files": "0b42b44bab7614be44f4e91ac562f33690fa4371b297daf364b091c0c42301de",
       "cases": {
         "renewed-unit-never-becomes-the-baseline": "other:6d5a3814378df1b92c90089498d770863d2589d4d5122bb6fa36bc022bcaaa25",
         "refurb-only-is-still-the-baseline": "other:b9d6b0b2ffe787b25f1e2a090fdca834a5538c4f4aaddb7adddda8c20a77e0d8",
@@ -630,6 +664,8 @@
         "even-count-median-rounds-half-up": "other:b465772bb1de40309085e03dd6facbd4434a0518af662e5660a66141d36945d5",
         "unknown-condition-is-left-out-of-the-reference": "other:bc8828315674dd2f18b35de8544869945eb8dd465940b304e1f858d48f38a629",
         "only-unknown-condition-sets-no-reference": "other:5d7ccda667b6472e4e428c96757048a66bd372bbdda900a604546f85570b2b5d",
+        "used-condition-is-left-out-beside-a-refurbished-one": "other:258567635a2ae2dc022ffdb9d0c7a30cee5bb1d9331b4c3509fd19c002f7363a",
+        "only-used-condition-sets-no-reference": "other:c4e3ca8f42619b00583cc4c95390dd7083ae94105028d44c310cd0d3a8ebe6fe",
         "odd-count-median-not-the-first-match": "other:5d7ca7250eb3e6361b3d77945548c1e992996beced8b5a900ebd10ef717dc64f",
         "marketplace-seller-never-the-baseline-beside-first-party": "other:c649b31f6c25e9589c9623909054918ca3df60a5fe0f2d3c5b2d404d0041cb5a",
         "listing-in-the-users-currency-sets-the-reference": "other:5699a259ccdc0becada362f7fc4ab91aed3017196f9123978ab87dd6b2788973",

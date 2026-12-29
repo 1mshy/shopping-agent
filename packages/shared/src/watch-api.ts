@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { Id, type Timestamp } from './common.ts';
 import type { ListingCurrency, MinorUnitCurrency } from './currency.ts';
+import { PlatformProductId } from './listing.ts';
 import { Money } from './money.ts';
 import type {
   Availability,
@@ -71,6 +72,18 @@ export const SwitchVariantBody = z.strictObject({
 });
 export type SwitchVariantBody = z.infer<typeof SwitchVariantBody>;
 
+/**
+ * POST /watches/:id/listings/:listingId/product (S§5.8 "Another product at the listing's address"):
+ * give the listing the product number `to` in the place of `from`, both as the page showed them
+ * (`ListingProductNumber`): the one its last read was refused for, or, to take that back, the one it
+ * had before.
+ */
+export const ProductNumberBody = z.strictObject({
+  from: PlatformProductId,
+  to: PlatformProductId,
+});
+export type ProductNumberBody = z.infer<typeof ProductNumberBody>;
+
 /** GET /notifications: newest first, `before` an event id from the previous page. */
 export const NotificationsQuery = z.strictObject({
   before: z.coerce.number().pipe(Id).optional(),
@@ -109,7 +122,8 @@ export const WATCH_LOOKUP_ERRORS = [
   'lookup_failed',
 ] as const;
 export type WatchLookupError = (typeof WATCH_LOOKUP_ERRORS)[number];
-export type AlertDeliveryState = 'accepted' | 'awaiting_delivery' | 'undelivered';
+/** `unanswered`: sent until its end and no answer came, so it may have arrived (S§5.11). */
+export type AlertDeliveryState = 'accepted' | 'awaiting_delivery' | 'unanswered' | 'undelivered';
 
 /** The last alert of one kind and how its delivery stands (S§2.11). */
 export interface WatchLastAlert {
@@ -217,6 +231,28 @@ export interface UnblockResponse {
   readonly listing: WatchListingView;
 }
 
+/**
+ * The shop's own number of the listing's product (S§5.8 "Another product at the listing's address").
+ * `refused`: the other number the last read was answered with and refused for; null once any other
+ * read is the last. `taken`: a person said that what the shop has under `now` is still their
+ * product, when, and the number the listing had `before`; null when nobody did, when it was taken
+ * back, or when the listing has that number again. `ended`: the last such word ended by itself, at the
+ * read that found the product the listing had before; null when there was none, when one holds or was
+ * taken back, and 30 days after that read unless `refused` is there.
+ */
+export interface ListingProductNumber {
+  readonly now: string;
+  readonly refused: string | null;
+  readonly taken: { readonly at: Timestamp; readonly before: string } | null;
+  readonly ended: Timestamp | null;
+}
+
+/** POST …/product answers the listing, and whether its number changed: false on an old page. */
+export interface ProductNumberResponse {
+  readonly changed: boolean;
+  readonly listing: WatchListingView;
+}
+
 /** What a listing that says it is not new says it is; `used` whatever the grade. */
 export type NotNew = 'open_box' | 'refurbished' | 'used' | 'for_parts';
 
@@ -285,9 +321,12 @@ export interface WatchListingView {
   readonly storeHost: string;
   readonly trustTier: TrustTier;
   readonly trustReasons: readonly string[];
-  /** The newest condition its page stated: a later read that states none does not take it back. */
+  /**
+   * The newest condition its page stated: a later read that states none does not take it back. Where
+   * that is only `used`, which has no grade, the word its title or an option gives (S§5.5).
+   */
   readonly condition: Condition;
-  /** No read has stated one. Shown with a flag; left out of the reference (S§5.8). */
+  /** No read has stated one. Shown with a flag; left out of the reference, as `used` is (S§5.8). */
   readonly conditionUnknown: boolean;
   /** Whether alerts can come of it, and if not, why; null for a listing the watch does not follow. */
   readonly alerts: ListingAlerts | null;
@@ -329,6 +368,8 @@ export interface WatchListingView {
   readonly goneRun: ListingGoneRun | null;
   /** This watch's lookups do not add the listing's page back while it is gone. */
   readonly blocked: boolean;
+  /** Its product's number at the shop; null while none is known. */
+  readonly product: ListingProductNumber | null;
 }
 
 export interface WatchDetail {

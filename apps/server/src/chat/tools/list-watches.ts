@@ -33,7 +33,10 @@ export function listWatches(deps: ToolDeps) {
               price: shownPrice(first.price?.effective ?? null),
               price_read_at: first.price?.observedAt ?? null,
               price_freshness: first.freshness,
-              condition: first.condition,
+              // As `get_listing` says it: a watch's view knows no search's read.
+              condition:
+                services.stored.lastStated([first.listingId]).get(first.listingId)?.condition ??
+                first.condition,
               availability: first.availability,
               trust: first.trustTier,
               page_gone: first.gone !== null,

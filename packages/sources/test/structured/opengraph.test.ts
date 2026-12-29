@@ -147,6 +147,24 @@ describe('OpenGraph: rules', () => {
     expect(expectRead(read(withSku, undefined, { sku: 'W-XL' })).sticker).toBe(2499);
   });
 
+  it.each([
+    ['new', 'new'],
+    ['refurbished', 'refurbished'],
+    ['used', 'used'],
+    [' Used ', 'used'],
+    ['https://schema.org/UsedCondition', 'used'],
+    ['used_like_new', 'unknown'],
+    ['damaged', 'unknown'],
+    ['DamagedCondition', 'unknown'],
+  ])('reads product:condition "%s" as %s', (stated, condition) => {
+    const html = tags([
+      prop('product:price:amount', '24.99'),
+      prop('product:price:currency', 'CAD'),
+      prop('product:condition', stated),
+    ]);
+    expect(expectRead(read(html)).condition).toBe(condition);
+  });
+
   it('a product.group page is several variants: variant_not_found', () => {
     const html = tags([
       prop('og:type', 'product.group'),

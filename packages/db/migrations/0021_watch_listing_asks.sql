@@ -1,4 +1,4 @@
--- 0018_watch_listing_asks: which of its own page's listings speaks for a link watch (unit P2-C2-f2,
+-- 0021_watch_listing_asks: which of its own page's listings speaks for a link watch (unit P2-C2-f2,
 -- after PR 130's review). A replacement found for a dead page alerts when it reads as not new only
 -- if the page the watch was made for was not new either (S§5.8 "Goods that are not new"). Until now,
 -- once the person followed none of that page's listings, the one *followed* last said it, by
@@ -7,7 +7,7 @@
 -- did is recorded when they do it instead. Hand-written in the conventions of 0001_initial.sql (its
 -- header); once released, this file never changes.
 --
--- As in 0014 and 0017, one nullable column with no rebuild, then a fill for the rows that exist.
+-- As in 0014, one nullable column with no rebuild, then a fill for the rows that exist.
 
 -- S§4.2 watch_listing: 1 on a listing of a link watch's own page, added by the person, whose
 -- condition says what the watch asks for once they follow none of that page's listings; NULL on
@@ -16,7 +16,7 @@
 -- coming back or being replaced leaves it.
 ALTER TABLE watch_listing ADD COLUMN asks INTEGER CHECK (asks = 1);
 
--- Rows from before 0018: the listings that speak today keep speaking, so nothing changes on the day.
+-- Rows from before 0021: the listings that speak today keep speaking, so nothing changes on the day.
 -- Of a link watch's own page (the address without its `#variant=` key), those followed, or, where
 -- none is followed, those followed last, a tie included.
 WITH own AS (

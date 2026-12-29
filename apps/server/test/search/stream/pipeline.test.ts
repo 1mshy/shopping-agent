@@ -222,6 +222,20 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
     budget: null,
   };
 
+  /** Ten must-haves, all an intent holds. None is storage, nor capacity, which the matcher takes for it. */
+  const TEN = [
+    'colour',
+    'size',
+    'material',
+    'pattern',
+    'style',
+    'width',
+    'length',
+    'height',
+    'weight',
+    'voltage',
+  ].map((attribute) => ({ attribute, value: 'x' }));
+
   it('offerableIn: a value the must-have schema refuses is `value`; 64 characters and a space are ok', () => {
     const ok = offerableIn(intent);
     expect(ok('storage', 'b'.repeat(64))).toBe('ok');
@@ -238,7 +252,7 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
     expect(ok('costume_size', '$5')).toBe('intent');
     const full = offerableIn({
       ...intent,
-      mustHave: Array.from({ length: 10 }, (_, i) => ({ attribute: `a${i}`, value: 'x' })),
+      mustHave: TEN,
     });
     expect(full('storage', '128 GB')).toBe('intent');
     const held = offerableIn({ ...intent, mustHave: [{ attribute: 'storage', value: '1' }] });
@@ -353,14 +367,74 @@ describe('the clarifying chip (S§5.4 "Clarify in code")', () => {
     });
 
     it('an intent already holding 10 must-haves: not_refinable', () => {
-      const mustHave = Array.from({ length: 10 }, (_, i) => ({ attribute: `a${i}`, value: 'x' }));
-      const full: SearchIntent = { ...intent, mustHave };
-      const stated = Object.fromEntries(mustHave.map((m) => [m.attribute, m.value]));
+      const full: SearchIntent = { ...intent, mustHave: TEN };
+      const stated = Object.fromEntries(TEN.map((m) => [m.attribute, m.value]));
       const rows = [
         ...two(1_000, { ...stated, Storage: '128GB' }),
         ...two(2_000, { ...stated, Storage: '256GB' }),
       ];
       // The same rows with room for one more must-have ask.
+      expect(stored(rows).ask).toBe(true);
+      expect(stored(rows, full)).toEqual({ ask: false, reason: 'not_refinable' });
+    });
+
+    // P2-F6: an attribute whose usable options make no question is passed over for the next.
+    const sizes = () => [...two(1_000, { Size: 'S' }), ...two(1_300, { Size: 'L' })];
+
+    it('storage in € values only, or costume_size, beside a narrower size: asks about size', () => {
+      const euro = [...two(1_000, { Storage: '1 TB (€)' }), ...two(2_000, { Storage: '2 TB (€)' })];
+      const costume = [
+        ...two(1_000, { costume_size: 'XS' }),
+        ...two(3_000, { costume_size: 'XL' }),
+      ];
+      for (const refused of [euro, costume, [...euro, ...costume]]) {
+        expect(stored([...refused, ...sizes()])).toMatchObject({
+          ask: true,
+          attribute: 'Size',
+          attributeKey: 'size',
+          options: [{ value: 'S' }, { value: 'L' }],
+          spreadBp: 3_000,
+        });
+      }
+    });
+
+    it('128 GB and a € edition beside size: asks about size, whatever else storage holds', () => {
+      const storage = [
+        ...two(1_000, { Storage: '128 GB' }),
+        ...two(3_000, { Storage: '1 TB (€ edition)' }),
+      ];
+      const oneMore = [...storage, rank(1_500, { Storage: '256 GB' })];
+      const near = [...storage, ...two(1_020, { Storage: '128 GiB' })];
+      for (const [rows, alone] of [
+        [storage, 'options_too_long'],
+        [oneMore, 'no_open_split'],
+        [near, 'spread_under_threshold'],
+      ] as const) {
+        expect(stored(rows)).toEqual({ ask: false, reason: alone });
+        expect(stored([...rows, ...sizes()])).toMatchObject({ ask: true, attributeKey: 'size' });
+      }
+    });
+
+    it('capacity 5 times apart beside a narrower size: no question, step_too_large', () => {
+      const rows = [
+        ...two(100, { Capacity: '128 GB' }),
+        ...two(500, { Capacity: '1 TB' }),
+        ...two(100, { Size: 'S' }),
+        ...two(115, { Size: 'L' }),
+      ].map((l) => ({ ...l, verdict: { relation: 'variant', decidedBy: 'rules' } as const }));
+      expect(stored(rows.slice(4)).ask).toBe(true);
+      expect(stored(rows)).toEqual({ ask: false, reason: 'step_too_large' });
+    });
+
+    it('a valid intent of 10 must-haves passes over every split: not_refinable', () => {
+      const full: SearchIntent = { ...intent, mustHave: TEN.map((m) => ({ ...m, value: 'any' })) };
+      expect(SearchIntent.safeParse(full).success).toBe(true);
+      const rows = [
+        ...two(1_000, { Storage: '128GB' }),
+        ...two(2_000, { Storage: '256GB' }),
+        ...two(1_000, { Fit: 'slim' }),
+        ...two(1_300, { Fit: 'wide' }),
+      ];
       expect(stored(rows).ask).toBe(true);
       expect(stored(rows, full)).toEqual({ ask: false, reason: 'not_refinable' });
     });

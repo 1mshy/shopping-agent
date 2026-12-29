@@ -28,6 +28,7 @@
 //                            of its in-stock observations in its own currency over
 //                            HISTORY_WINDOW_MS, leaving out its two newest (the read being judged and
 //                            its confirmation; with one or two reads in all, the oldest stands),
+//                            what was read while its page said last that it is `used` left out,
 //                            carried on its latest priced observation (id, time, availability). With
 //                            no in-stock read in the window: null. Never observed: a failed marker
 //                            when its last attempt failed, else null. Why not the bare latest price:
@@ -40,7 +41,8 @@
 //   confirmed listing adopts watch.currency (S§5.8 Intake), so a target can be compared.
 //
 // Both alert rules leave out a listing held for its condition (condition.ts): one the lookup found
-// that says it is not new, on a watch that does not ask for that. The reference still counts it.
+// that says it is not new, on a watch that does not ask for that. The reference still counts it,
+// unless its condition is `used`.
 //
 // evaluatePriceAlert (price-rules.ts), for the listing just read, when it is confirmed, not gone,
 // its store is not blocked and it is not held for its condition:
@@ -53,18 +55,23 @@
 //   reads                    the listing's observations over HISTORY_WINDOW_MS (at most
 //                            HISTORY_MAX_READS), oldest first, ending at the evaluated one:
 //                            observationId = id, price = effective, sticker when it differs,
-//                            actionCouponOff = coupon, availability, readPath = read_path, rung.
+//                            actionCouponOff = coupon, availability, readPath = read_path, rung,
+//                            statedCondition = stated_condition.
 //                            Plus one failed read right before the evaluated observation when the
 //                            attempt before this read failed: listing_check.last_error was set, at
 //                            listing_check.last_read_at, in the state before this read was applied
 //                            (check.ts writes listing_check only after evaluation, so the marker is
 //                            still there when a crashed evaluation is resumed).
 //   lastAcceptedPriceAlert   notify `lastAcceptedAlert(kind price_drop)`: price and acceptedAt.
-//   Then: the outlier rule (assessOutlier over the confirmed listings of the same currency and
+//   Then: a drop alone (no target reached), from no price the owner confirmed, is told only where the
+//   listing was dearer at an earlier of these reads in the condition it has now
+//   (wasDearerInItsCondition; what was stated before them comes from the look-up of the reference).
+//   And the outlier rule (assessOutlier over the confirmed listings of the same currency and
 //   condition, their latest priced observations, market = the user's country): an outlier needs the
 //   read before it to be an observation that confirmOutlierRead confirms (within 1%, same path and
 //   rung). And an alert already on its way holds a repeat: while the watch's newest price event is
-//   awaiting delivery, a new one is recorded only for a price below it.
+//   awaiting delivery, a new one is recorded only for a price below it. One that ended without an
+//   answer on a push channel is not on its way, also while another channel still waits (recordAlert).
 //
 // evaluateRestock (restock.ts), when watch.restock_enabled_at is set:
 //   watch.currency, targetPrice   as above; restockRuleOnSince = watch.restock_enabled_at;
@@ -90,9 +97,11 @@ import {
   type ReferenceLatestRead,
   type ReferenceListing,
   type RestockListing,
+  wasDearerInItsCondition,
 } from '@agentic-dasher/core';
 import { type Database, schema } from '@agentic-dasher/db';
 import {
+  type Condition,
   type MinorUnitCurrency,
   MinorUnitCurrency as MinorUnitCurrencySchema,
   type Money,
@@ -101,10 +110,12 @@ import type { Market } from '@agentic-dasher/sources';
 import { eq, sql } from 'drizzle-orm';
 import {
   alertEventKey,
-  deliveryStatus,
+  answeredSince,
   gatingDeliveries,
+  holdStatus,
   lastAcceptedAlert,
   recordEventInTransaction,
+  replaceWaiting,
 } from '../notify/index.ts';
 import { conditionHoldOf } from './condition.ts';
 import { identityOf, type ListingIdentityVerdict, type VerdictVersions } from './identity.ts';
@@ -118,8 +129,10 @@ import {
   latestObservation,
   latestPricedIn,
   type Member,
+  newestStatedCondition,
   type ObservationRow,
   observationById,
+  type ReadPoint,
   stockTransitionBefore,
   trackedMembers,
   type WatchRow,
@@ -154,10 +167,13 @@ export type HeldReason =
   | 'listing_gone'
   | 'store_blocked'
   | 'condition_not_asked'
+  | 'no_read_in_window'
+  | 'never_dearer_in_condition'
   | 'outlier_unconfirmed'
   | 'outlier_not_judged'
   | 'awaiting_delivery'
-  | 'undelivered_recently';
+  | 'undelivered_recently'
+  | 'unanswered';
 
 export interface RuleResult {
   /** An event stands for this decision: recorded now, or found under its key. */
@@ -194,6 +210,24 @@ export function evaluateObservation(
     results.push(immediate(ctx.db, () => evaluateWatch(ctx, watchId, target)));
   }
   return results;
+}
+
+/**
+ * What a listing's page stated last, up to and including one of its reads. Asked once for each read
+ * within one evaluation: the reference and the drop rule look at the same window, and where nothing
+ * in it states a condition the answer can be 20,000 reads away.
+ */
+type StatedAsOf = (listingId: number, read: ReadPoint) => Condition | null;
+
+function statedAsOf(db: Database): StatedAsOf {
+  const known = new Map<number, Condition | null>();
+  return (listingId, read) => {
+    const held = known.get(read.id);
+    if (held !== undefined) return held;
+    const stated = newestStatedCondition(db, listingId, read);
+    known.set(read.id, stated);
+    return stated;
+  };
 }
 
 const isMinorUnit = (c: string): c is MinorUnitCurrency =>
@@ -252,7 +286,16 @@ function evaluateWatch(
   if (self.identity.markedWrong) flags.push('marked_wrong');
 
   // 1. Currency and reference.
-  const { watch, reference } = recomputeReference(ctx, watch0, members, evaluated, self, sinceIso);
+  const stated = statedAsOf(db);
+  const { watch, reference } = recomputeReference(
+    ctx,
+    watch0,
+    members,
+    evaluated,
+    self,
+    sinceIso,
+    stated,
+  );
 
   // 2. The price rules, for the listing just read.
   const rules = readWatchRules(watch.rules);
@@ -266,6 +309,7 @@ function evaluateWatch(
     target,
     nowIso,
     sinceIso,
+    stated,
   );
 
   // 3. The restock rule, over the watch's listings.
@@ -328,7 +372,8 @@ export function refreshReference(
     }),
   );
   const members = judged(ctx, watch0, tracked);
-  return recomputeReference(ctx, watch0, members, null, null, iso(nowMs - HISTORY_WINDOW_MS))
+  const sinceIso = iso(nowMs - HISTORY_WINDOW_MS);
+  return recomputeReference(ctx, watch0, members, null, null, sinceIso, statedAsOf(ctx.db))
     .reference;
 }
 
@@ -339,6 +384,7 @@ function recomputeReference(
   evaluated: ObservationRow | null,
   self: Judged | null,
   sinceIso: string,
+  stated: StatedAsOf,
 ): { watch: WatchRow; reference: WatchEvaluation['reference'] } {
   const { db } = ctx;
   const currency = watch0.currency;
@@ -358,7 +404,7 @@ function recomputeReference(
       condition: m.listing.condition,
       relation: m.identity.relation,
       identityVerified: m.mayAlert,
-      latest: recentPrice(db, m, sinceIso),
+      latest: recentPrice(db, m, sinceIso, stated),
     }));
   const decision = chooseReferencePrice({
     watch: {
@@ -415,7 +461,12 @@ function recentMedian(prices: readonly number[]): number | null {
 }
 
 /** The listing's recent price for the reference (see the mapping in the header). */
-function recentPrice(db: Database, m: Member, sinceIso: string): ReferenceLatestRead | null {
+function recentPrice(
+  db: Database,
+  m: Member,
+  sinceIso: string,
+  stated: StatedAsOf,
+): ReferenceLatestRead | null {
   const currency = m.listing.currency;
   const latest = currency === 'unknown' ? undefined : latestPricedIn(db, m.listing.id, currency);
   if (latest === undefined) {
@@ -444,8 +495,9 @@ function recentPrice(db: Database, m: Member, sinceIso: string): ReferenceLatest
     upTo: null,
     limit: HISTORY_MAX_READS,
   });
+  const own = notReadAsUsed(m.listing.id, window, stated);
   const price = recentMedian(
-    window.flatMap((o) =>
+    own.flatMap((o) =>
       o.currency === currency && o.effective !== null && o.effective > 0 && o.availability === 'in'
         ? [o.effective]
         : [],
@@ -462,6 +514,25 @@ function recentPrice(db: Database, m: Member, sinceIso: string): ReferenceLatest
   };
 }
 
+/**
+ * The reads made while the page's last statement was not `used`: such a price never counts in the
+ * reference (owner, 2026-12-28), also where the listing's own condition is the one stated before it or
+ * after it.
+ */
+function notReadAsUsed(
+  listingId: number,
+  window: readonly ObservationRow[],
+  stated: StatedAsOf,
+): readonly ObservationRow[] {
+  const [first] = window;
+  if (first === undefined) return window;
+  let said = stated(listingId, first);
+  return window.filter((o) => {
+    if (o.statedCondition !== null && o.statedCondition !== 'unknown') said = o.statedCondition;
+    return said !== 'used';
+  });
+}
+
 function observedRead(o: ObservationRow): AlertObservedRead {
   return {
     kind: 'observation',
@@ -476,6 +547,7 @@ function observedRead(o: ObservationRow): AlertObservedRead {
     availability: o.availability,
     readPath: o.readPath,
     rung: o.rung,
+    statedCondition: o.statedCondition,
   };
 }
 
@@ -522,9 +594,9 @@ function readsOf(
 
 /**
  * The default baseline uses the recent history of the listing under evaluation (S§5.8). The
- * listing's condition plays no part: it is compared with its own past, so an unknown condition
+ * listing's condition plays no part here: it is compared with its own past, so an unknown condition
  * (kept out of the cross-store reference and new-item alerts) still drop-alerts (owner,
- * 2026-11-29).
+ * 2026-11-29). Whether the fall is one of the goods it has now is asked after (`fellInItsCondition`).
  */
 function dropBaseline(
   watch: WatchRow,
@@ -551,6 +623,24 @@ function dropBaseline(
   return amountMinor === null ? null : { amountMinor, currency };
 }
 
+/**
+ * Whether a drop the rule found is a fall of the goods the listing has now: used ones at 300 and then
+ * new ones at 200 are none (P2-C4-f1). A price the owner confirmed is the owner's own and was read
+ * of no goods, so a drop from it needs no dearer read.
+ */
+function fellInItsCondition(
+  watch: WatchRow,
+  listingId: number,
+  reads: readonly AlertListingRead[],
+  stated: StatedAsOf,
+): boolean {
+  if (watch.referenceKind === 'user_confirmed' && watch.referencePrice !== null) return true;
+  const oldest = reads.find((r) => r.kind === 'observation');
+  if (oldest === undefined) return false;
+  const point = { id: oldest.observationId, observedAt: oldest.observedAt };
+  return wasDearerInItsCondition({ reads, statedBefore: stated(listingId, point) });
+}
+
 function evaluatePrice(
   ctx: EvaluationContext,
   watch: WatchRow,
@@ -561,6 +651,7 @@ function evaluatePrice(
   target: ObservationToEvaluate,
   nowIso: string,
   sinceIso: string,
+  stated: StatedAsOf,
 ): RuleResult {
   const held = (silence: HeldReason | string): RuleResult => ({
     fired: false,
@@ -581,6 +672,19 @@ function evaluatePrice(
     failedAt: target.failedBeforeAt,
     nowIso,
   });
+  // The app was off for longer than the window after this read was stored: too old to judge. The
+  // rule refuses an empty list, and a throw here would come again at every later check.
+  if (reads.length === 0) {
+    ctx.log({
+      level: 'warn',
+      event: 'no_read_in_window',
+      at: nowIso,
+      listingId: self.listing.id,
+      watchId: watch.id,
+      observationId: evaluated.id,
+    });
+    return held('no_read_in_window');
+  }
   const last = lastAcceptedAlert(db, {
     profileId: watch.profileId,
     watchId: watch.id,
@@ -602,6 +706,10 @@ function evaluatePrice(
         : null,
   });
   if (!decision.fire) return held(decision.silence);
+  const dropAlone = !decision.rules.includes('target_reached');
+  if (dropAlone && !fellInItsCondition(watch, self.listing.id, reads, stated)) {
+    return held('never_dearer_in_condition');
+  }
 
   // The outlier rule (S§5.5): an outlier needs a second read within 1% before it can alert.
   const outlier = outlierCheck(db, members, self, evaluated, reads, ctx.market.country);
@@ -796,8 +904,13 @@ function evaluateRestockRule(
  * watch is still on its way (awaiting delivery) and this one is not below it. An undelivered
  * earlier alert (its push failed for good) holds a repeat that is not a lower price for the watch's
  * cooldown, counted from that event, so a broken channel cannot turn one drop into an alert per
- * read. A restock is never held here: a restock decision is a new out→in transition, already
- * deduplicated against the transition observations in the audit trail.
+ * read. One that ended without an answer may have arrived, so after that time too its own price is
+ * not told again, as with an accepted alert (`unchanged_price`), until the channel has accepted
+ * another message: then the alert may as well have been lost. Any other price is. With several push
+ * channels one that ended so is enough, whatever still waits on another. What is recorded takes the
+ * place of an older alert at the same price that still waits on a channel. A restock is never
+ * held here: a restock decision is a new out→in transition, already deduplicated against the
+ * transition observations in the audit trail.
  */
 function recordAlert(
   ctx: EvaluationContext,
@@ -818,26 +931,26 @@ function recordAlert(
   const previous =
     alert.kind === 'price_drop' ? latestEventOf(db, watch.id, alert.kind) : undefined;
   if (previous !== undefined && previous.key !== key && previous.observationId !== null) {
-    const status = deliveryStatus(gatingDeliveries(db, previous.id));
+    const status = holdStatus(gatingDeliveries(db, previous.id));
     // A push that failed for good leaves the alert `undelivered`: nothing counts as delivered, so
     // no cooldown can be read back, and without a bound every read would record the same alert
     // again. The bound comes from the audit trail, not from a delivery: within the watch's
     // cooldown of the previous event, only a lower price is news. Nothing is stamped (S§2.11).
     const recent =
-      status === 'undelivered' &&
+      (status === 'undelivered' || status === 'unanswered') &&
       ctx.now() - Date.parse(previous.createdAt) < watch.cooldownS * 1000;
-    if (status === 'awaiting_delivery' || recent) {
+    if (status === 'awaiting_delivery' || status === 'unanswered' || recent) {
       const before = observationById(db, previous.observationId);
-      const lower =
-        alert.kind === 'price_drop' &&
-        before !== undefined &&
-        before.effective !== null &&
-        before.currency === alert.price.currency &&
-        alert.price.amountMinor < before.effective;
-      if (!lower) {
+      const told = before?.currency === alert.price.currency ? before.effective : null;
+      const lower = told !== null && alert.price.amountMinor < told;
+      const held =
+        status !== 'unanswered' ||
+        recent ||
+        (alert.price.amountMinor === told && !answeredSince(db, previous));
+      if (held && !lower) {
         return {
           fired: false,
-          silence: recent ? 'undelivered_recently' : 'awaiting_delivery',
+          silence: status === 'undelivered' ? 'undelivered_recently' : status,
           eventId: null,
           created: false,
         };
@@ -855,5 +968,6 @@ function recordAlert(
       observationId: alert.observationId,
     },
   });
+  if (recorded.created && alert.kind === 'price_drop') replaceWaiting(db, recorded.event.id);
   return { fired: true, silence: null, eventId: recorded.event.id, created: recorded.created };
 }

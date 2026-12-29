@@ -99,7 +99,7 @@ export const watchListing = sqliteTable(
      */
     restockHeldThrough: integer('restock_held_through'),
     /**
-     * Migration 0018: 1 on a listing of a link watch's own page, added by the person, that says
+     * Migration 0021: 1 on a listing of a link watch's own page, added by the person, that says
      * what the watch asks for once they follow none of that page's listings (S§5.8 "Goods that are
      * not new"). Null on every other row. Written by the person's own acts only.
      */

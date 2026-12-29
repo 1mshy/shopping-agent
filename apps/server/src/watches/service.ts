@@ -41,8 +41,11 @@ import {
   type GoneReason,
   type ListingAlerts,
   type ListingGoneRun,
+  type ListingProductNumber,
   type MinorUnitCurrency,
   type Money,
+  type ProductNumberBody,
+  type ProductNumberResponse,
   type ReadFailureCause,
   type ReferenceKind,
   type TrustTier,
@@ -69,12 +72,7 @@ import { marketPrefixOf } from '../directory/storefront.ts';
 import { initialStoreTrust } from '../directory/trust.ts';
 import { deliveryStatus, gatingDeliveries, lastAcceptedAlert } from '../notify/gating.ts';
 import { storeWideGone } from '../sweep/check.ts';
-import {
-  askOnFollow,
-  askOnLeave,
-  conditionHoldOf,
-  statedConditionAsOf,
-} from '../sweep/condition.ts';
+import { askOnFollow, askOnLeave, conditionHoldOf, shownConditionOf } from '../sweep/condition.ts';
 import { refreshReference } from '../sweep/evaluate.ts';
 import { pageUrlOf } from '../sweep/gone.ts';
 import {
@@ -87,19 +85,31 @@ import {
   verdictKeys,
 } from '../sweep/identity.ts';
 import { errorSummary, type SweepLogger, stderrLogger } from '../sweep/log.ts';
+import { refusedNumber, takeNumber, takeNumberBack, takenNumber } from '../sweep/other-product.ts';
+import { hasHadTitle, titleKey } from '../sweep/own.ts';
 import { GONE_RECHECK_MS, readWatchRules } from '../sweep/policy.ts';
 import {
+  activeTrackingWatchIds,
+  checkOf,
   immediate,
+  itsOwn,
   type ListingRow,
+  latestObservation,
+  listingById,
   type Member,
   pinOf,
   type StoreRow,
   sweepObservation,
+  titlesOf,
   trackedMembers,
   variantsSeenOf,
+  wordEndedAt,
 } from '../sweep/rows.ts';
 
 export { askedOf as askedFor } from '../sweep/identity.ts';
+
+/** How long a listing says that a person's word on its product ended by itself (S§5.8). */
+const WORD_ENDED_SHOWN_MS = 30 * 24 * 3_600_000;
 
 export const WATCH_ERROR_CODES = [
   'invalid',
@@ -502,7 +512,9 @@ export function createWatchService(deps: WatchServiceDeps) {
       .get();
     if (l === undefined) throw new WatchError('not_found', 'no such listing');
     // The listing's price is its latest priced read in its own currency (S§2.2: the currency
-    // belongs to the listing); a newer read in another currency is shown beside it, never as it.
+    // belongs to the listing); a newer read in another currency is shown beside it, never as it. Nor is
+    // one of another product that a person took for the listing's until that word ended.
+    const own = itsOwn(db, r.listingId);
     const pricedIn = (currency: string | null) =>
       o
         .select()
@@ -511,6 +523,7 @@ export function createWatchService(deps: WatchServiceDeps) {
           and(
             eq(priceObservation.listingId, r.listingId),
             sweepObservation(),
+            own,
             sql`${priceObservation.sticker} is not null`,
             currency === null
               ? sql`${priceObservation.currency} <> 'unknown'`
@@ -541,6 +554,7 @@ export function createWatchService(deps: WatchServiceDeps) {
         and(
           eq(priceObservation.listingId, r.listingId),
           sweepObservation(),
+          own,
           sql`${priceObservation.availability} <> 'unknown'`,
         ),
       )
@@ -564,7 +578,7 @@ export function createWatchService(deps: WatchServiceDeps) {
       observedAt: row.observedAt,
       observationId: row.id,
     });
-    const condition = statedConditionAsOf(db, l.listing, null);
+    const condition = shownConditionOf(db, l.listing);
     return {
       listingId: r.listingId,
       role: r.role,
@@ -596,6 +610,25 @@ export function createWatchService(deps: WatchServiceDeps) {
       gone: l.goneAt === null ? null : { at: l.goneAt, reason: goneReasonOf(l.goneReason ?? null) },
       goneRun: goneRunOf(r.listingId, l),
       blocked: blockedListing(watchId, r.listingId),
+      product: productNumberOf(l.listing, l),
+    };
+  }
+
+  /** The number the listing's product has at the shop, and what stands beside it (S§5.8). */
+  function productNumberOf(
+    l: ListingRow,
+    check: { lastReadAt: string | null; lastError: ReadFailureCause | null },
+  ): ListingProductNumber | null {
+    if (l.platformProductId === null) return null;
+    const taken = takenNumber(l);
+    const refused = refusedNumber(l, check);
+    const ended = wordEndedAt(db, l);
+    const old = ended !== null && deps.now() - Date.parse(ended) >= WORD_ENDED_SHOWN_MS;
+    return {
+      now: l.platformProductId,
+      refused,
+      taken: taken === null ? null : { at: taken.at, before: taken.before.id },
+      ended: old && refused === null ? null : ended,
     };
   }
 
@@ -648,6 +681,7 @@ export function createWatchService(deps: WatchServiceDeps) {
         and(
           eq(priceObservation.listingId, l.id),
           sweepObservation(),
+          itsOwn(db, l.id),
           sql`${priceObservation.effective} > 0`,
           sql`${priceObservation.currency} <> 'unknown'`,
         ),
@@ -698,6 +732,31 @@ export function createWatchService(deps: WatchServiceDeps) {
       reason !== 'not_found' &&
       storeWideGone(db, l.store, listingId, l.goneSince);
     return { reason, since: l.goneSince, reads: l.goneReads as number, storeWide };
+  }
+
+  /**
+   * A person's word that a listing is to be read afresh, for every watch that follows it: its gone
+   * state and every block its confirmation caused are cleared, its failed reads no longer count, and
+   * it is due now while an active watch tracks it. In the caller's transaction.
+   */
+  function readAfresh(listingId: number, goneAt: string | null, nowIso: string): void {
+    o.delete(watchBlockedUrl).where(eq(watchBlockedUrl.listingId, listingId)).run();
+    if (goneAt !== null) {
+      o.update(listing).set({ goneAt: null }).where(eq(listing.id, listingId)).run();
+      o.update(listingCheck)
+        .set({ goneSince: null, goneReason: null, goneReads: null, movedTo: null })
+        .where(eq(listingCheck.listingId, listingId))
+        .run();
+    }
+    // The failed reads that confirmed it gone no longer count, or the first failed read after this
+    // would at once count as a long run of errors and queue a new search for every watch that tracks
+    // it (S§5.8 re-discovery after 3+ errors).
+    o.update(listing).set({ consecutiveErrors: 0 }).where(eq(listing.id, listingId)).run();
+    o.update(listingCheck)
+      .set({ firstErrorAt: null, lastError: null })
+      .where(eq(listingCheck.listingId, listingId))
+      .run();
+    rescheduleListing(listingId, nowIso);
   }
 
   /**
@@ -920,7 +979,7 @@ export function createWatchService(deps: WatchServiceDeps) {
   ): void {
     // tracked_since (migration 0014): the instant the row took the role tracked. A row inserted
     // tracked gets now; an existing one gets now only when its role changes to tracked from
-    // another, and keeps what it had otherwise (S§5.2 "Currency steering"). asks (migration 0018):
+    // another, and keeps what it had otherwise (S§5.2 "Currency steering"). asks (migration 0021):
     // the page the person pasted speaks for the watch from the start; a listing found never does.
     o.run(sql`
       insert into watch_listing (profile_id, watch_id, listing_id, role, added_by, tracked_since,
@@ -1204,7 +1263,11 @@ export function createWatchService(deps: WatchServiceDeps) {
   /**
    * Links one candidate: tiers 1-2 of the matcher (or a person's cached verdict, which wins) decide;
    * only `exact` is tracked, everything else is a candidate the UI shows as unconfirmed. A person's choice
-   * of role survives rediscovery.
+   * of role survives rediscovery. So does `tracked` where the result is likely another product that
+   * the shop put at the listing's address (sweep/own.ts): the listing's product id is known and it has
+   * never had the result's title. Taken out of the watch it would not be read again, also once its
+   * own product is back. The title is written on the listing all the same, so it has had it from then
+   * on: that product's reads are taken for its own, and the next such result takes it out.
    */
   function linkCandidate(
     w: WatchRow,
@@ -1224,6 +1287,13 @@ export function createWatchService(deps: WatchServiceDeps) {
       typeof v === 'string' && v.trim() !== '' && v.length <= max ? v.trim() : null;
     const saved = upsertListing(url, canonical, prefix, title || canonical, variant, nowIso);
     const listingId = saved.listing.id;
+    /** This watch's role for the listing as it stands; none before the first link. */
+    const roleOf = (): WatchListingRole | undefined =>
+      o
+        .select({ role: watchListing.role })
+        .from(watchListing)
+        .where(and(eq(watchListing.watchId, w.id), eq(watchListing.listingId, listingId)))
+        .get()?.role;
     // One shared row can serve several watches. A different result's display title or options
     // must not change the catalogue identity and check request already used by another watch.
     const shared = o
@@ -1309,15 +1379,18 @@ export function createWatchService(deps: WatchServiceDeps) {
       saveCodeDecision(db, specFp, keys, decision, nowIso);
       relation = decision.relation;
     }
-    const role: WatchListingRole = relation === 'exact' || undecided ? 'tracked' : 'candidate';
+    const strangers =
+      saved.listing.platformProductId !== null &&
+      titleKey(title) !== '' &&
+      !hasHadTitle(saved.listing, title, () => titlesOf(db, saved.listing));
+    const role: WatchListingRole =
+      relation === 'exact' || undecided || (strangers && roleOf() === 'tracked')
+        ? 'tracked'
+        : 'candidate';
     link(w.profileId, w.id, listingId, role, 'discovery', nowIso);
-    const actual = o
-      .select({ role: watchListing.role })
-      .from(watchListing)
-      .where(and(eq(watchListing.watchId, w.id), eq(watchListing.listingId, listingId)))
-      .get();
+    const actual = roleOf();
     rescheduleListing(listingId, nowIso);
-    return actual?.role ?? role;
+    return actual ?? role;
   }
 
   /**
@@ -1767,27 +1840,82 @@ export function createWatchService(deps: WatchServiceDeps) {
         return { changed: false, listing: listingView(watchId, linkRow) };
       }
       const nowIso = iso(deps.now());
-      db.orm.transaction(() => {
-        o.delete(watchBlockedUrl).where(eq(watchBlockedUrl.listingId, listingId)).run();
-        if (l.goneAt !== null) {
-          o.update(listing).set({ goneAt: null }).where(eq(listing.id, listingId)).run();
-          o.update(listingCheck)
-            .set({ goneSince: null, goneReason: null, goneReads: null, movedTo: null })
-            .where(eq(listingCheck.listingId, listingId))
-            .run();
-        }
-        // Read afresh: the failed reads that confirmed it gone no longer count, or the first
-        // failed read after the unblock would at once count as a long run of errors and queue a
-        // new search for every watch that tracks it (S§5.8 re-discovery after 3+ errors).
-        o.update(listing).set({ consecutiveErrors: 0 }).where(eq(listing.id, listingId)).run();
-        o.update(listingCheck)
-          .set({ firstErrorAt: null, lastError: null })
-          .where(eq(listingCheck.listingId, listingId))
-          .run();
-        rescheduleListing(listingId, nowIso);
-      });
+      db.orm.transaction(() => readAfresh(listingId, l.goneAt, nowIso));
       deps.onListingsDue?.();
       return { changed: true, listing: listingView(watchId, linkRow) };
+    },
+
+    /**
+     * A person's word that what the shop has under another product number is still their product, and
+     * the same act back (S§5.8 "Another product at the listing's address"; sweep/other-product.ts).
+     * For every watch that follows the listing: the number, and so what is read, is the listing's. It
+     * is then read afresh, as after an unblock; nothing is fetched here. `from` and `to` are the
+     * numbers as the page showed them. Where they are no longer so, or the watch is paused or does not
+     * follow the listing, nothing changes (`changed: false`).
+     */
+    setProductNumber(
+      profileId: number,
+      watchId: number,
+      listingId: number,
+      { from, to }: ProductNumberBody,
+    ): ProductNumberResponse {
+      const w = row(profileId, watchId);
+      if (w.archivedAt !== null)
+        throw new WatchError('archived', 'an archived watch cannot change');
+      const linkRow = o
+        .select({
+          listingId: watchListing.listingId,
+          role: watchListing.role,
+          addedBy: watchListing.addedBy,
+        })
+        .from(watchListing)
+        .where(and(eq(watchListing.watchId, watchId), eq(watchListing.listingId, listingId)))
+        .get();
+      if (linkRow === undefined) throw new WatchError('not_found', 'no such listing on this watch');
+      const act = immediate(db, (): 'taken' | 'taken_back' | null => {
+        const l = listingById(db, listingId);
+        const check = checkOf(db, listingId);
+        if (l === undefined || l.platformProductId !== from) return null;
+        if (linkRow.role !== 'tracked' || w.pausedAt !== null) return null;
+        const nowMs = deps.now();
+        const last = check?.lastReadAt ?? null;
+        const taken = takenNumber(l);
+        const back = taken !== null && taken.before.id === to;
+        if (!back && refusedNumber(l, check) !== to) return null;
+        // The next read's time is after the last one's, whatever the clock says (sweep/check.ts).
+        const at = iso(Math.max(nowMs, last === null ? 0 : Date.parse(last) + 1));
+        // A read stored just before the app stopped is in no `last_read_at` yet.
+        const newest = latestObservation(db, listingId)?.observedAt ?? null;
+        const until = last === null || (newest !== null && newest > last) ? newest : last;
+        const patch = back ? takeNumberBack(l, taken, until) : takeNumber(l, to, at);
+        o.update(listing).set(patch).where(eq(listing.id, listingId)).run();
+        readAfresh(listingId, l.goneAt, iso(nowMs));
+        // A read of the other product that was stored and not judged is not judged any more. The
+        // millisecond more keeps the next read, whatever the clock says, from the one time at which it
+        // would look like the read that ended the word (sweep/rows.ts `wordEndedAt`).
+        if (back)
+          o.update(listingCheck)
+            .set({ lastReadAt: until === null ? null : iso(Date.parse(until) + 1) })
+            .where(eq(listingCheck.listingId, listingId))
+            .run();
+        // The reference was made of the other product's prices too; no good read may come for long.
+        if (back) for (const id of activeTrackingWatchIds(db, listingId)) refreshWatchReference(id);
+        return back ? 'taken_back' : 'taken';
+      });
+      if (act !== null) {
+        log({
+          level: 'info',
+          event: 'product_number_set',
+          at: iso(deps.now()),
+          listingId,
+          watchId,
+          act,
+          from,
+          to,
+        });
+        deps.onListingsDue?.();
+      }
+      return { changed: act !== null, listing: listingView(watchId, linkRow) };
     },
 
     /** The user's market as `create` reads it at this moment; null: `create` makes no new watch. */

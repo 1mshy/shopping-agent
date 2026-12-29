@@ -256,17 +256,21 @@ export function adapterChecks(
 }
 
 const FIXED = Object.values(SENTENCES);
+/** Of a record made before a message had a `written`. */
+const NOT_KEPT =
+  'the record holds nothing of what the model wrote: it was made before that was kept';
 export function adapterNotes(units: readonly UnitRecord[]): string[] {
   return ofKind(units, 'chat').flatMap((u) => {
     const own = u.messages.filter(
       (m) => m.reply !== null && !FIXED.some((s) => m.reply?.startsWith(s)),
     );
+    const kept = u.messages.some((m) => m.written !== undefined);
     return [
       `  ${u.key}: ${own.length} of ${u.messages.length} replies are the model's own words, the others a fixed sentence`,
       ...u.messages.flatMap((m, i) =>
         m.written === undefined ? [] : [`    message ${i + 1}: ${writtenLine(m.written)}`],
       ),
-      `    ${WRITTEN_NOTE}`,
+      `    ${kept ? WRITTEN_NOTE : NOT_KEPT}`,
       ...chatTurns(u).map(
         (t, i) =>
           `    call ${i + 1} (message ${t.message}): cache write ${t.cacheWrite}, cache read ${t.cacheRead}`,

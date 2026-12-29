@@ -18,8 +18,8 @@ describe('the chat prompt', () => {
 
   it('has its text pinned to its version', () => {
     expect([CHAT_PROMPT.version, promptDigest(CHAT_PROMPT)]).toEqual([
-      'chat-3',
-      '9f95c8671a1134770c8aed60cc9312a987c4640dda855124cca78b7dbda9233c',
+      'chat-4',
+      '8ffcf19b96bc0b804b2eb98406ee366c490bf1bcae7d21b971f4b39ac3e20b3e',
     ]);
   });
 
@@ -30,7 +30,7 @@ describe('the chat prompt', () => {
     expect(CHAT_PROMPT.system.replace(/\{[a-z]+:[0-9]+\}/g, '')).not.toMatch(/[{}]/);
   });
 
-  it('says of what is kept that it is of then, and to ask a tool for what is so now', () => {
+  it('says of what is kept that it is of then, and which tool says what is so now', () => {
     const [kept, ...more] = CHAT_PROMPT.system
       .split('\n')
       .filter((l) => l.includes('kept') || l.includes('keeps'));
@@ -39,7 +39,10 @@ describe('the chat prompt', () => {
     // It leaves room to put a wrong answer right, and does not say that an answer was right.
     expect(kept).toMatch(/keep what it shows, correct what it contradicts\./);
     expect(kept).not.toMatch(/never take/);
-    expect(kept).toMatch(/For a watch or stock now, call a tool again\.$/);
+    // Only a search reads a page: told to "call a tool again" for stock, the model called get_listing
+    // and said that the shop's page had just been read (live, P2-8d-f1).
+    expect(kept).toMatch(/Watches now: list_watches\. Only a search reads pages\.$/);
+    expect(CHAT_PROMPT.system).not.toMatch(/call a tool again|get_listing/);
     // Its way out where a search offers no placeholder for its name (apps/server chat/slots.ts).
     expect(CHAT_PROMPT.system).toContain('only as {asked:12}, or as asked_for says.');
   });

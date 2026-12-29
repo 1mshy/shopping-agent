@@ -16,8 +16,9 @@ import {
   searchUcp,
   searchWoo,
 } from '@agentic-dasher/sources';
-import { and, asc, desc, eq, isNull, ne, notInArray, or } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import type { Discover } from '../watches/service.ts';
+import { chooseStores } from './choose.ts';
 import { createRdapTrust } from './rdap.ts';
 import { createStoreDirectory } from './triage.ts';
 
@@ -32,6 +33,9 @@ export interface RouteSearch {
  * stops at the first route that answers, so this caps the case where every route is tried.
  */
 export const STORE_SEARCH_MAX_REQUESTS = 5;
+
+/** At most this many stores are asked in one lookup, the ones it names among them. */
+const LOOKUP_STORES = 15;
 
 /** At most this many stores a lookup names are searched ahead of the others. */
 export const MAX_PREFERRED_STORES = 3;
@@ -144,9 +148,9 @@ export async function searchStoreRoutes(
  * Search eligible directory rows. Scheduled product reads supply the prices shown on a watch. The
  * stores a lookup names first (`preferStores`: the stores of the watch's gone listings, where the
  * product may have moved, S§5.8 "Gone listings") are searched first, whatever their country; the
- * other rows follow in the usual order, 15 stores in all. A result the lookup says it never adds
- * (`isBlocked`: a page blocked for the watch or confirmed gone) is dropped before a store's two
- * results are taken, so it takes no place.
+ * other rows follow as `chooseStores` orders them, 15 stores in all. A result the lookup says it
+ * never adds (`isBlocked`: a page blocked for the watch or confirmed gone) is dropped before a
+ * store's two results are taken, so it takes no place.
  */
 export function createDirectoryDiscovery(deps: {
   db: Database;
@@ -169,29 +173,13 @@ export function createDirectoryDiscovery(deps: {
         .get();
       if (row !== undefined && !preferred.some((r) => r.id === row.id)) preferred.push(row);
     }
-    const rest = db.orm
-      .select()
-      .from(s)
-      .where(
-        and(
-          ne(s.trustTier, 'blocked'),
-          or(eq(s.country, market.country), isNull(s.country)),
-          preferred.length > 0
-            ? notInArray(
-                s.id,
-                preferred.map((r) => r.id),
-              )
-            : undefined,
-        ),
-      )
-      .orderBy(
-        desc(eq(s.country, market.country)),
-        desc(eq(s.isShop, 'yes')),
-        desc(s.lastOkAt),
-        asc(s.id),
-      )
-      .limit(15 - preferred.length)
-      .all();
+    const rest = chooseStores({
+      db,
+      now: now(),
+      market,
+      limit: LOOKUP_STORES - preferred.length,
+      exclude: preferred.map((r) => r.id),
+    });
     const rows = [...preferred, ...rest];
     const deadline = now() + 60_000;
     type Result = { candidates: DirectoryCandidate[]; state: 'failed' | 'answered' | 'skipped' };

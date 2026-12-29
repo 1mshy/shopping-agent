@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -16,6 +17,7 @@ import {
   stateLine,
 } from '../../chat/conversation.ts';
 import { messageViews, suggestionLetters, unanswered } from '../../chat/messages.ts';
+import { keepPlace } from '../../chat/place.ts';
 import { t } from '../../strings.ts';
 import { formatTime, WordedText } from '../../ui.tsx';
 import { focusCard, ProposalCard } from './ProposalCard.tsx';
@@ -74,11 +76,19 @@ export function ConversationView({
     return () => controller.dispose();
   }, [controller]);
 
-  // The Stop button goes with its answer: focus that was on it goes to the box, not to nowhere.
+  // A way back to this conversation ends where it was left, once there is a page to move in.
+  const read = state.conversation !== null;
+  useLayoutEffect(() => (read ? keepPlace() : undefined), [read]);
+
+  // The Stop button goes with its answer: focus that was on it goes to the box, not to nowhere, and the
+  // box comes into sight. Whether it was on Stop cannot be asked (a button loses it when disabled), so
+  // the row Stop stood in tells: a person who has it out of the window reads elsewhere, and is let be.
   const wasAnswering = useRef(false);
+  const stopRow = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (wasAnswering.current && answers === null && document.activeElement === document.body) {
-      input.current?.focus();
+      const row = stopRow.current?.getBoundingClientRect();
+      if (row && row.bottom >= 0 && row.top < window.innerHeight) input.current?.focus();
     }
     wasAnswering.current = answers !== null;
   }, [answers]);
@@ -149,7 +159,7 @@ export function ConversationView({
         {gaveUp && <p className="msg warn">{c.gaveUp}</p>}
       </div>
       <Errors state={state} onOpen={onOpen} />
-      <div className="actions">
+      <div className="actions" ref={stopRow}>
         {answers !== null && (
           <button
             type="button"

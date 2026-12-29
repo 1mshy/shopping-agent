@@ -60,6 +60,47 @@ describe('Listing', () => {
     expectRefused(VariantsSeen, { ...seen, seen: Array(101).fill(seen.seen[0]) }, 'seen');
   });
 
+  it("keeps the platform's own id of its product (migration 0018), as text of at most 64 characters", () => {
+    expectValid(Listing, { ...listing, platformProductId: '6712345' });
+    expectValid(Listing, { ...listing, platformProductId: null });
+    for (const platformProductId of ['', '7'.repeat(65), 6712345]) {
+      expectRefused(Listing, { ...listing, platformProductId }, 'platformProductId');
+    }
+  });
+
+  it("keeps another product's id and a person's word on it (migration 0019), each part whole", () => {
+    const at = '2026-12-25T09:00:00.000Z';
+    const refused = { id: '700', at };
+    const before = {
+      ...{
+        id: '900',
+        title: 'Widget',
+        sku: null,
+        externalId: '901',
+        condition: 'new',
+        variant: {},
+      },
+      ...{ identifiers: null, variantsSeen: null },
+    };
+    const apart = { from: at, to: at };
+    for (const otherProduct of [
+      null,
+      { refused },
+      { taken: { at, before } },
+      { refused, taken: { at, before }, apart },
+    ])
+      expectValid(Listing, { ...listing, otherProduct });
+    const { title: _, ...noTitle } = before;
+    for (const [otherProduct, where] of [
+      [{ refused: { id: '', at } }, 'otherProduct.refused.id'],
+      [{ refused: { id: '700' } }, 'otherProduct.refused.at'],
+      [{ taken: { at, before: noTitle } }, 'otherProduct.taken.before.title'],
+      [{ apart: { from: at } }, 'otherProduct.apart.to'],
+      [{ price: 1 }, 'otherProduct'],
+    ] as const)
+      expectRefused(Listing, { ...listing, otherProduct }, where);
+  });
+
   it('has no default currency and refuses currencies without a minor unit', () => {
     const { currency: _, ...noCurrency } = listing;
     expectRefused(Listing, noCurrency, 'currency');

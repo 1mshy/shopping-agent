@@ -1,5 +1,9 @@
 // Every user-facing string of the minimal UI, in English, in one plain object so the i18n work of
 // Phase 3 can lift it into locale files. Functions take the values they interpolate.
+
+/** A sentence that names a search: what stands before the name, the name (a link), what follows. */
+export type NamesSearch = readonly [before: string, name: string, after: string];
+
 export const t = {
   appName: 'Agentic Dasher',
   loading: 'Loading…',
@@ -102,6 +106,8 @@ export const t = {
   delivery: {
     accepted: 'delivered',
     awaiting_delivery: 'awaiting delivery',
+    // MAX_UNANSWERED (packages/core): apps/server/test/notify/unanswered.test.ts holds the two together.
+    unanswered: 'sent 12 times, but no answer came: it may have arrived',
     undelivered: 'not delivered',
   } as Record<string, string>,
   open: 'Open',
@@ -174,6 +180,7 @@ export const t = {
     new: 'New',
     open_box: 'Open box',
     refurbished: 'Refurbished',
+    used: 'Used',
     used_like_new: 'Used, like new',
     used_good: 'Used, good',
     used_fair: 'Used, fair',
@@ -270,9 +277,56 @@ export const t = {
       'this app stopped it: by one of its safety rules, by the store’s robots.txt, or to hold back for a while after the store refused an earlier request.',
     no_price: 'the page was read but showed no price for this product.',
     multiple_prices: 'the page showed several prices for this product, so none was taken.',
+    // The three of a read that something else than this listing's product answered (S§5.8). A new
+    // number can be the same product made again, so none of them says that it is another product.
+    other_id_here:
+      'the store’s own product number at this address is no longer the one this listing had, so no price was taken.',
+    other_id_elsewhere:
+      'the store answered for this link with a product at another address, under another product number, so no price was taken.',
+    not_a_product_page:
+      'the link led to what looks like the store’s home page or a list of products, so no price was taken.',
     fetch_failed: 'the page could not be fetched.',
   } as Record<string, string>,
+  /** On the card of a followed listing, by the same causes (listing-view.ts `refusedText`). */
+  refused: {
+    other_id_here:
+      'The store’s product data for this address now carries another product number than the one this listing had. Either the store put another product here, or it made this one again, or it answers with another version of it, such as a translation: this app cannot tell which. No alert comes from this listing while this lasts. Open the link to see which it is. If the product this listing had comes back to this address, it is read again by itself.',
+    other_id_elsewhere:
+      'The store answers for this link with a product at another address, under another product number than the one this listing had. Either it is another product, or the store made this one again: this app cannot tell which. No alert comes from this listing while this lasts. Open the link: if it takes you to your product at another address, press “Follow” on that address if it is suggested on this page, or paste it on the Watches page to watch it there.',
+    not_a_product_page:
+      'This link now leads to an address that looks like the store’s home page or a list of products (a collection, category or search), so no price is taken there. No alert comes from this listing while this lasts. Open the link: if the page it opens is your product after all, paste the address of that page on the Watches page to watch it there.',
+  } as Record<string, string>,
   readFailureUnknown: 'of a problem this screen cannot name.',
+  /**
+   * A person's word that what the store has under another product number is still their product
+   * (listing-view.ts `productOffer`, `takenText`). It is theirs: the app cannot tell.
+   */
+  product: {
+    take: 'This is still my product: use its prices',
+    offer: {
+      other_id_here:
+        'If it is your product, press the button below. The app then takes what the store has at this link as this product, with its prices and its alerts, for every watch that follows this listing. If that turns out wrong, you can take it back here.',
+      other_id_elsewhere:
+        'If it is your product and you would rather keep this listing with its price history, press the button below instead. The app then takes what the store has at this link as this product, with its prices and its alerts, for every watch that follows this listing. If that turns out wrong, you can take it back here.',
+    } as Record<string, string>,
+    taken: (when: string) =>
+      `Since ${when} the app takes another product number at this link as this product, because you said that it is still your product. This holds for every watch that follows this listing.`,
+    /** `when`: the read at which the word ended by itself (`endedText`). */
+    ended: (when: string) =>
+      `You said that what the store has here under another product number is still your product. On ${when} the store answered at this link with the product number this listing had before you said so, and that ended it: the app went back to that product, for every watch that follows this listing.`,
+    sayAgain:
+      'You can say it again. It ends in the same way once the app reads the product at this link with the number this listing has now.',
+    versions:
+      'The last read showed no price for the version followed here. If the store made the versions of your product again, such as its sizes, open the link, choose yours there, and paste the address of that page on the Watches page.',
+    takeBack: 'This is not my product after all: stop using its prices',
+    takeBackHint:
+      'If it is not your product after all, press the button below. Prices read since then stay in the history, and an alert already sent cannot be called back.',
+    took: 'The app now takes what the store has at this link as this product, for every watch that follows this listing. The link is read again shortly. Whether an alert comes depends on the prices read from then on.',
+    tookBack:
+      'Taken back, for every watch that follows this listing: the app again takes only the product this listing had before. Prices read in between stay in the history; alerts do not compare with them. A price alert already sent for one of them still counts for a while: for 12 hours as a rule only a lower price sends another, and that same price is not told twice.',
+    unchanged:
+      'Nothing was changed: the store’s answer or this listing is no longer as this page showed it. The page now shows it as it is.',
+  },
   trustTier: {
     known: 'Known store',
     unverified: 'Store not verified',
@@ -335,7 +389,7 @@ export const t = {
     redirected_listing: 'the link now opens a list of products (a collection, category or search)',
   } as Record<string, string>,
   goneLine: (reason: string | null, when: string) =>
-    `Gone since ${when}: ${reason ?? 'the product page is gone'}. It is checked once a week and comes back on its own if the page answers again; meanwhile the watch looks for the product again, on this store first.`,
+    `Gone since ${when}: ${reason ?? 'the product page is gone'}. It is checked once a week and comes back on its own if the page shows this product again; meanwhile the watch looks for the product again, on this store first.`,
   goneRunLine: (reads: number, when: string, reason: string | null) =>
     `This page looked gone on ${reads} read${reads === 1 ? '' : 's'} since ${when}${reason === null ? '' : ` (${reason})`}. It is not treated as gone so far and is still read as usual.`,
   goneStoreWide:
@@ -444,6 +498,8 @@ export const t = {
   confirmChannelRemoval: (name: string) => `Remove “${name}”?`,
   cancelChannel: 'Cancel',
   test: 'Test',
+  testWaiting: 'Test sent. Waiting for the answer: this can take up to 30 seconds.',
+  testUnanswered: 'Test: no answer came. The message may have arrived all the same.',
   testResult: (text: string) => `Test: ${text}`,
   enabled: 'on',
   disabled: 'off',
@@ -499,16 +555,15 @@ export const t = {
     } as Record<string, string>,
     progressStarting: 'Starting the search…',
     progressQueued: 'Waiting: another search runs first.',
-    progressRunning: (reading: number, read: number, tried: number) =>
-      `Searching: ${reading} page${reading === 1 ? '' : 's'} being read, ${read} read so far${read === tried ? '' : `, of ${tried} tried`}.`,
+    progressRunning: (reading: number, done: number) =>
+      `Searching: ${reading} page${reading === 1 ? '' : 's'} being read, ${done} done so far.`,
     progressEnded: {
       completed: 'Search finished.',
       cancelled: 'Search cancelled: what it found before it stopped is below.',
       failed: 'The search stopped on an error.',
     } as Record<string, string>,
     queries: 'Searched for',
-    readsTitle: (read: number, tried: number) =>
-      `Store pages read (${read === tried ? read : `${read} of ${tried} tried`})`,
+    readsTitle: (tried: number) => `Store pages tried (${tried})`,
     readState: {
       reading: 'reading…',
       priced: 'price read',
@@ -688,7 +743,10 @@ export const t = {
       interrupted: 'The server stopped before this search ended.',
     } as Record<string, string>,
     failedUnknown: 'The search stopped.',
-    refines: (id: number) => `Narrowed from search #${id}`,
+    /** The heading of a search's own page; its text is null until it is read, or where none was kept. */
+    runTitle: (id: number, input: string | null) =>
+      input === null ? `Search #${id}` : `Search #${id}: ${input}`,
+    refines: (id: number): NamesSearch => ['Narrowed from ', `search #${id}`, ''],
     recentHeadline: (price: string, host: string) => `${price} at ${host}`,
     error: {
       invalid: 'The request was not valid.',
@@ -745,6 +803,14 @@ export const t = {
     openSettings: 'Open Settings',
     searchesStarted: 'Searches made for this answer:',
     searchLink: (id: number) => `search #${id}`,
+    /** Around what a search looked for, whose words can be the assistant's: never the app's own. */
+    searchQuoted: ['“', '”'],
+    /** Whose wording that is, where it is certain. Whose idea the product was is not known. */
+    searchWording: {
+      person: '(words you typed)',
+      assistant: '(the assistant’s wording, not exactly yours)',
+    } as Record<string, string>,
+    searchFoundNone: 'found no offer',
     // Sending and stopping
     inputLabel: 'Your message',
     send: 'Send',
@@ -775,7 +841,11 @@ export const t = {
     figureLabel: 'From this app’s records',
     priceLead: 'A price that was read',
     noPriceLead: 'A listing this answer refers to',
-    headlineLead: (search: number) => `The offer that search #${search} put first`,
+    headlineLead: (search: number): NamesSearch => [
+      'The offer that ',
+      `search #${search}`,
+      ' put first',
+    ],
     notKept: 'price not kept with this answer',
     noPriceRead: 'no price read',
     titleUnknown: 'title unknown',
@@ -790,7 +860,11 @@ export const t = {
     conditionNotRecorded: 'Condition: not recorded',
     goneWithPrice: 'Its page is gone now: this price can no longer be had.',
     gone: 'Its page is gone now.',
-    judged: (search: number, what: string) => `In search #${search}: ${what}`,
+    judged: (search: number, what: string): NamesSearch => [
+      'In ',
+      `search #${search}`,
+      `: ${what}`,
+    ],
     relation: {
       exact: 'taken for the product that search looked for',
       variant: 'a variant of what that search looked for',
@@ -801,7 +875,11 @@ export const t = {
       unknown: 'whether it is the product that search looked for was not decided',
     } as Record<string, string>,
     relationUnknown: 'placed in a way this screen cannot name',
-    otherRead: (search: number) => `Search #${search} did not judge the read shown here.`,
+    otherRead: (search: number): NamesSearch => [
+      '',
+      `Search #${search}`,
+      ' did not judge the read shown here.',
+    ],
     titleClass: {
       for_parts: 'its title or an option says it is for parts or repair',
       used: 'its title or an option says it is used',
@@ -821,14 +899,24 @@ export const t = {
     } as Record<string, string>,
     apartUnknown: 'shown apart, for a reason this screen cannot name',
     noOffer: {
-      no_listings: (search: number) => `Search #${search} found no offer to compare.`,
-      none_qualifies: (search: number) =>
-        `No offer of search #${search} qualified as the lowest verified price.`,
-      no_result: (search: number) => `Search #${search} had stored no ranked result.`,
-      not_kept: (search: number) =>
-        `What search #${search} put first was not kept with this answer.`,
-    } as Record<string, (search: number) => string>,
-    noOfferUnknown: (search: number) => `Search #${search} has no offer to show here.`,
+      no_listings: (search) => ['', `Search #${search}`, ' found no offer to compare.'],
+      none_qualifies: (search) => [
+        'No offer of ',
+        `search #${search}`,
+        ' qualified as the lowest verified price.',
+      ],
+      no_result: (search) => ['', `Search #${search}`, ' had stored no ranked result.'],
+      not_kept: (search) => [
+        'What ',
+        `search #${search}`,
+        ' put first was not kept with this answer.',
+      ],
+    } as Record<string, (search: number) => NamesSearch>,
+    noOfferUnknown: (search: number): NamesSearch => [
+      '',
+      `Search #${search}`,
+      ' has no offer to show here.',
+    ],
     watchRef: 'your watch',
     watchFollowsNone: 'that follows no listing now',
     missing: {

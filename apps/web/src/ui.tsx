@@ -1,7 +1,7 @@
 // Small shared pieces: times, safe external links, money text, messages.
 import type { ReactNode } from 'react';
 import { formatMoney } from './money.ts';
-import { t, type Worded } from './strings.ts';
+import { type NamesSearch, t, type Worded } from './strings.ts';
 
 /** A timestamp for display in the browser's locale; "never"/"not read yet" is the caller's word. */
 export function formatTime(iso: string | null | undefined, empty: string = t.never): string {
@@ -22,6 +22,23 @@ export function ExternalLink({ href, children }: { href: string; children?: Reac
     <a href={href} target="_blank" rel="noopener noreferrer">
       {children ?? href}
     </a>
+  );
+}
+
+/** A sentence that names a search by its number, the name a link to that search's own page. */
+export function SearchNamed({
+  id,
+  parts: [before, name, after],
+}: {
+  id: number;
+  parts: NamesSearch;
+}) {
+  return (
+    <>
+      {before}
+      <a href={`#/search/${id}`}>{name}</a>
+      {after}
+    </>
   );
 }
 

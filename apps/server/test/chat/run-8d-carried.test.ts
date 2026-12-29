@@ -1,14 +1,16 @@
 // P2-8d: what a later turn is given of the tools an earlier answer called: each read tool's call and
-// result again, short, built by code from the run's record, with no price and no time in it.
+// result again, short, built by code from the run's record, with no price in it, and no time but the one
+// at which a listing's stock was read.
 import { schema } from '@agentic-dasher/db';
 import type { Message, UserMessage } from '@agentic-dasher/llm';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CARRIED_MAX_BYTES,
+  CARRIED_MORE_BYTES,
   CARRIED_RESULT_MAX_BYTES,
   CARRIED_ROWS,
-} from '../../src/chat/carried.ts';
+} from '../../src/chat/carried-fit.ts';
 import { createChatRoutes } from '../../src/chat/routes.ts';
 import { SENTENCES } from '../../src/chat/sentences.ts';
 import type { StoredMessage } from '../../src/chat/store.ts';
@@ -23,7 +25,7 @@ import { asks, type Call, PRICES, says, Talk, wordsOf } from './run-harness.ts';
 
 const search = (query: string): Call => ['search_products', { query }];
 const NOTE =
-  'what a tool gave you before the reply below. Prices and times are left out here: name a price by its id. A _then field may have changed: for now, call list_watches or get_listing.';
+  'what a tool gave you before the reply below. Prices are left out: name one by id. A headline or _then field may have changed, _was has: call list_watches; only a search reads a page.';
 const CUT = 'there are more: do not call these all';
 /** A figure a watch had: that there was one, and not which. */
 const LEFT = 'set, left out here';
@@ -62,7 +64,7 @@ const carried = (request: number) => {
 const undated = (request: number) =>
   carried(request).flatMap(({ result: { status: _, ...rest } }) =>
     keysOf(rest).filter((k) =>
-      /^(?:status|availability|page_gone|restock_alert|tracked_listings|price|target_price|drop_basis_points)$/.test(
+      /^(?:status|condition|availability|page_gone|restock_alert|tracked_listings|price|target_price|drop_basis_points)$/.test(
         k,
       ),
     ),
@@ -103,7 +105,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
           headline: { listing_id: first.headline.listing_id, qualified_stores: 2 },
           listings: first.exact.rows.map((r: Record<string, unknown>) => ({
             ...{ listing_id: r.listing_id, store: r.store, title: r.title },
-            ...{ condition: r.condition, availability_then: 'in' },
+            ...{ cond_then: r.condition, availability_then: 'in' },
             ...{ trust: r.trust, match: 'exact', match_decided_by: r.match_decided_by },
             ...{ section: r.section },
           })),
@@ -147,7 +149,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
     t.db.orm.update(step).set({ payload }).where(where).run();
     await t.ask(id, 'and?', says('Ok.'));
     const { listings } = carried(2)[0]?.result ?? {};
-    expect(listings).toMatchObject([{ condition: null }, why]);
+    expect(listings).toMatchObject([{ condition: null }, { ...why, cond_then: 'new' }]);
     expect(listings[0]).not.toHaveProperty('title_condition');
   });
 
@@ -178,13 +180,19 @@ describe('a later turn is given the calls of the earlier ones', () => {
         args: { listing_id: listing },
         result: {
           ...{ listing_id: listing, store: own.store, title: own.title },
-          ...{ condition: own.condition, trust: own.trust, page_gone_then: false },
-          last_search: {
-            ...{ search_id: 1, group: 'exact', condition: found.condition, title_condition: null },
-            ...{ availability_then: 'in', trust: found.trust, match: found.match },
-            ...{ match_decided_by: found.match_decided_by, section: found.section },
-            ...{ set_apart_because: null },
-          },
+          ...{ cond_then: own.condition_when_read, trust: own.trust, page_gone_then: false },
+          // Its stock by the newest read of it, and when that was: here the sweep's, for the watch.
+          availability_then: 'in',
+          availability_read_at: own.watches[0].availability_read_at,
+          // What that search read; what each search made of it stands by that search's own words. Its
+          // stock was the same, and is said once.
+          last_search: { search_id: 1, title_condition: null, trust: found.trust },
+          searches: [
+            {
+              ...{ by_search: 1, looked_for: '<data name="query">"Widget Pro"</data>' },
+              ...{ match: 'exact', match_decided_by: 'rules' },
+            },
+          ],
           watches: [{ watch_id: watch, role: 'tracked', availability_then: 'in' }],
           ...{ watches_left_out: 0, what_this_is: NOTE },
         },
@@ -203,7 +211,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
               },
               first_tracked_listing: {
                 ...{ listing_id: listing, store: first.store, title: first.title },
-                ...{ condition: first.condition, availability_then: 'in' },
+                ...{ cond_then: first.condition, availability_then: 'in' },
                 ...{ trust: first.trust, page_gone_then: false, price_then: AMOUNT },
               },
             },
@@ -212,7 +220,11 @@ describe('a later turn is given the calls of the earlier ones', () => {
         },
       },
     ]);
-    expect([held.status, first.availability, own.watches[0].availability]).toEqual([
+    expect([own.condition_when_read, own.searches]).toEqual([
+      'new',
+      carried(2)[0]?.result.searches,
+    ]);
+    expect([held.status, first.availability, own.watches[0].availability_when_read]).toEqual([
       ...['active', 'in', 'in'],
     ]);
     expect(undated(2)).toEqual([]);
@@ -237,7 +249,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
     });
   });
 
-  it('with no price, no time and no page text beyond what the first turn was shown', async () => {
+  it('with no price, no time but that of a stock, and no page text beyond what was shown', async () => {
     const listing = await t.found({ sticker: 98_765 });
     await priced(listing);
     shelf('Acme ZX100', ['mart', 'depot']);
@@ -258,16 +270,26 @@ describe('a later turn is given the calls of the earlier ones', () => {
       (k) => !said.includes(k) && /price|target|minor|currency|_at$|as_of|reference|drop/.test(k),
     );
     expect(new Set(figures)).toEqual(
-      new Set(['target_price_then', 'drop_basis_points_then', 'price_then']),
+      new Set([
+        'target_price_then',
+        'drop_basis_points_then',
+        'price_then',
+        'availability_read_at',
+      ]),
     );
+    // The one time: when the stock beside it was read, as the first turn was told.
+    const [look] = t.results(1).filter((r) => 'last_search' in r);
+    const read = look.watches[0].availability_read_at;
+    expect(read).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(figures.filter((k) => k === 'availability_read_at')).toHaveLength(1);
     // Of those only whether there was one.
     const told = JSON.stringify(results).match(
       /"(?:target_price|drop_basis_points|price)_then":(?:"[^"]*"|[^,}]+)/g,
     );
-    expect(told).toHaveLength(figures.length);
+    expect(told).toHaveLength(figures.length - 1);
     for (const one of told ?? [])
       expect(one).toMatch(/:(?:null|"set, left out here"|"in CAD, amount left out here")$/);
-    const text = JSON.stringify(results);
+    const text = JSON.stringify(results).replace(`"availability_read_at":"${read}"`, '');
     expect(text).not.toMatch(/12345|98765|43210|87654|"?500\b|\d{4}-\d\d-\d\d|Renamed since/);
     const shown = JSON.stringify(t.results(1));
     // Each was there to leave out.
@@ -316,7 +338,7 @@ describe('a later turn is given the calls of the earlier ones', () => {
       /active|paused/,
     );
     expect(JSON.stringify(t.requests[2]?.system)).toContain(
-      'For a watch or stock now, call a tool again.',
+      'Watches now: list_watches. Only a search reads pages.',
     );
     // Asked again the tool says what is so, and the turn after that is given both as of then.
     expect(t.results(3)[0].watches[0].status).toBe('paused');
@@ -356,14 +378,67 @@ describe('a later turn is given the calls of the earlier ones', () => {
       ...([id, 'an Acme ZX100?'] as const),
       ...[asks([search('Acme ZX100')]), asks([['get_listing', { listing_id: 1 }]]), says('There.')],
     );
-    const stock = /"availability":"(?:in|out|unknown)"/;
-    expect(JSON.stringify(t.results(2))).toMatch(stock);
+    const stock = /"availability(?:_when_read)?":"(?:in|out|unknown)"/;
+    for (const result of t.results(2)) expect(JSON.stringify(result)).toMatch(stock);
     await t.ask(id, 'is it still in stock?', says('Ok.'));
     const results = carried(3).map((c) => JSON.stringify(c.result));
     expect(results).toHaveLength(2);
     for (const one of results) {
       expect(one).toContain('"availability_then":"in"');
       expect(one).not.toMatch(stock);
+    }
+  });
+
+  it('a listing as older builds stored it, as they gave it, but for the name of its condition', async () => {
+    const listing = await t.found({ sticker: 98_765 });
+    await priced(listing);
+    await t.ask(id, 'that one?', asks([['get_listing', { listing_id: listing }]]), says('That.'));
+    await t.ask(id, 'and?', says('Ok.'));
+    const now = carried(2)[0]?.result;
+    expect(now).toMatchObject({
+      ...{ page_gone_then: false, availability_then: 'in', last_search: { search_id: 1 } },
+      watches: [{ availability_then: 'in' }],
+    });
+    // What the builds before this one stored of the same call, which is kept for 14 days.
+    const step = schema.runStep;
+    const where = eq(step.toolName, 'get_listing');
+    const payload = t.db.orm.select().from(step).where(where).get()?.payload as { content: string };
+    const { store, title, trust, watches, last_search: read } = JSON.parse(payload.content);
+    const its = { listing_id: listing, store, title };
+    const f2 = {
+      ...{ no_page_was_read: 'This call read no page.', ...its, condition: 'new', trust },
+      ...{ currency: 'CAD', page_confirmed_gone: false },
+      last_search: {
+        ...{ search_id: 1, group: 'exact', ...its, price: read.price, condition: 'new' },
+        ...{ title_condition: null, trust, match: 'exact', match_decided_by: 'rules' },
+        ...{ section: 'ranked', set_apart_because: null, price_read_at: read.price_read_at },
+        ...{ availability_when_read: 'in', availability_read_at: read.availability_read_at },
+      },
+      ...{ watches, watches_left_out: 0 },
+    };
+    const before = JSON.stringify({ as_of: '2026-12-01T00:00:00.000Z', ...f2 })
+      .replaceAll('availability_when_read', 'availability')
+      .replaceAll('page_confirmed_gone', 'page_gone');
+    expect(before).toContain('"page_gone":false');
+    for (const [i, content] of [JSON.stringify(f2), before].entries()) {
+      const values = { payload: { ...payload, content } as never };
+      t.db.orm.update(step).set(values).where(where).run();
+      await t.ask(id, 'and?', says('Ok.'));
+      // What those builds gave of it, but for the name of a condition: the newest search's verdict, and
+      // the stock, where they always stood.
+      const sent = messagesOf(3 + i).flatMap((m) => (m.role === 'tool_result' ? [m.content] : []));
+      expect(sent).toEqual([
+        JSON.stringify({
+          ...{ what_this_is: NOTE, ...its, cond_then: 'new', trust, page_gone_then: false },
+          last_search: {
+            ...{ search_id: 1, group: 'exact', cond_then: 'new', title_condition: null },
+            ...{ availability_then: 'in', trust, match: 'exact', match_decided_by: 'rules' },
+            ...{ section: 'ranked', set_apart_because: null },
+          },
+          watches: [{ watch_id: watches[0].watch_id, role: 'tracked', availability_then: 'in' }],
+          watches_left_out: 0,
+        }),
+      ]);
     }
   });
 
@@ -484,10 +559,13 @@ describe('code says beside the new message that a watch has changed since it was
     await t.ask(id, 'what do I watch?', list, says('That.'));
     const look = asks([['get_listing', { listing_id: listing }]]);
     await t.ask(id, 'and that listing?', look, says('That one.'));
-    expect(await asked('and?')).toEqual(['and?']);
+    // The search that found it may be named by now, and no record says its first offer (untold.ts).
+    // The listing's record names the search that found it, and none says at which shop its first offer is.
+    const untold = expect.stringMatching(/^Note from code: these ids stand above.*"search_id":1,/);
+    expect(await asked('and?')).toEqual([untold, 'and?']);
     t.watches.update(A, watch, { paused: true });
     await t.ask(id, 'and that listing?', look, says('That one.'));
-    expect(await asked('and?')).toEqual([CHANGED, 'and?']);
+    expect(await asked('and?')).toEqual([CHANGED, untold, 'and?']);
     expect(JSON.stringify(t.requests[0]?.messages).split(CHANGED)).toHaveLength(2);
   });
 
@@ -636,10 +714,11 @@ describe('what is left out: the oldest calls first, a call never without its res
     expect(sent.length).toBe(none.length + 6);
   });
 
-  it('at 16 KiB of carried calls and results, counted as they are sent, and no word with them', () => {
+  it('at 20 KiB of carried calls and results, counted as they are sent, and no word with them', () => {
     const messages = [...talk(6), user(13)];
     const size = JSON.stringify(calls(2, 0)).length;
-    const quarter = CARRIED_MAX_BYTES / 4 - size;
+    // The sixteen of the records and stubs, and the four that are spent after them.
+    const quarter = (CARRIED_MAX_BYTES + CARRIED_MORE_BYTES) / 4 - size;
     const of = (bytes: number) =>
       new Map(
         messages.flatMap((m) =>
@@ -664,7 +743,7 @@ describe('what is left out: the oldest calls first, a call never without its res
     const messages = [...talk(3), user(7)];
     const all = new Map([
       [2, calls(2)],
-      [4, calls(4, CARRIED_MAX_BYTES)],
+      [4, calls(4, CARRIED_MAX_BYTES + CARRIED_MORE_BYTES)],
       [6, calls(6)],
     ]);
     const sent = transcriptOf(messages, HEAD, all);
@@ -690,25 +769,28 @@ describe('what is left out: the oldest calls first, a call never without its res
     }
     const last = t.requests.length - perTurn - 1;
     const kept = carried(last);
-    // The newest calls are there, as many as fit, each with its result (`carried` sees to that)...
-    expect(kept.length).toBeGreaterThanOrEqual(perTurn);
+    // Every call is there, each with its result (`carried` sees to that)...
+    expect(kept).toHaveLength(5 * perTurn);
     expect(messagesOf(last).filter((m) => m.role === 'tool_result')).toHaveLength(kept.length);
-    // ...and not all of them, or this would show nothing.
-    expect(kept.length).toBeLessThan(5 * perTurn);
+    // ...and some as stubs, or this would show nothing.
+    expect(kept.filter((c) => 'cut_to_fit' in c.result).length).toBeGreaterThan(0);
   });
 
   it('an answer whose calls went stands as one whose payloads were trimmed: its ids go too', async () => {
     const shops = Array.from({ length: 8 }, (_, i) => `shop-${i}`);
-    const typed = 'Acme Thing a and Acme Thing b, c, d, e, f, g';
-    for (const k of 'abcdefg') {
-      shelf(`Acme Thing ${k}`, shops, `Acme Thing ${k} ${'é'.repeat(90)}`);
-      await t.ask(id, typed, asks([search(`Acme Thing ${k}`)]), says('Done.'));
+    // Three searches a turn with queries this long do not fit even as stubs.
+    const queries = [...'abcdefg'].map((k) =>
+      [...'xyz'].map((n) => `Acme Thing ${k} ${n} ${'of steel '.repeat(20)}`.trim()),
+    );
+    for (const three of queries) {
+      for (const query of three) shelf(query, shops, 'Acme Thing');
+      await t.ask(id, 'Acme Things', asks(three.map(search)), says('Done.'));
     }
     t.requests.length = 0;
-    const view = await t.ask(id, 'and?', says('{asked:1}'), says('{asked:7}'));
+    const view = await t.ask(id, 'and?', says('{asked:1}'), says('{asked:21}'));
     const given = carried(0).map((c) => c.result.search_id);
     expect(given).not.toContain(1);
-    expect(given.at(-1)).toBe(7);
+    expect(given.at(-1)).toBe(21);
     expect(t.requests).toHaveLength(2);
     expect(wordsOf(view)).toBe('<asked>');
   });
@@ -767,11 +849,18 @@ describe('what is left out: the oldest calls first, a call never without its res
       await t.ask(id, 'and?', says('Ok.'));
       const kept = carried(0).map((c) => (c.args as { query: string }).query);
       expect(kept).toEqual(queries.slice(3 - left));
+      // The first that is really sent says that those before it are not here.
+      const older = carried(0).map((c) => c.result.older_calls);
+      expect(older).toEqual(
+        kept.map((_, i) =>
+          i === 0 && left < 3 ? 'none of the calls made before this one is here' : undefined,
+        ),
+      );
       expect(messagesOf(0).filter((m) => m.role === 'user')).toHaveLength(4);
     },
   );
 
-  it('sixteen calls of one answer go along where every title is too long to be kept', async () => {
+  it('sixteen calls of one answer go along in 16 KiB where every title is too long to be kept', async () => {
     const shops = Array.from({ length: 12 }, (_, i) => `shop-${'s'.repeat(30)}-${i}`);
     const wide = 'é'.repeat(190);
     for (const query of ['Acme Aurora', 'Acme Borealis', 'Acme Corona']) {
@@ -795,8 +884,8 @@ describe('what is left out: the oldest calls first, a call never without its res
     expect(Buffer.byteLength(JSON.stringify(calls))).toBeLessThanOrEqual(CARRIED_MAX_BYTES);
     // Rows were left out to fit, and the result says how many; then a long title, not its listing.
     expect(kept[0]?.result).toMatchObject({ listings: [], left_out: 12 });
-    // With no row there is no list to call all.
-    expect(kept[0]?.result).not.toHaveProperty('list_is_cut');
+    // With no row it says so in words: "do not call these all" would be of nothing.
+    expect(kept[0]?.result.list_is_cut).toBe('no row of its list is here');
     expect(kept.slice(4).map((c) => c.result.listing_id)).toEqual(looks.map((_, i) => i + 1));
     expect(kept.slice(4).some((c) => 'title' in c.result)).toBe(false);
   });

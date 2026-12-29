@@ -1,6 +1,12 @@
 // The watch API's request schemas and the stored rules_json.
 import { describe, expect, it } from 'vitest';
-import { CreateWatchBody, NotificationsQuery, UpdateWatchBody, WatchRules } from '../src/index.ts';
+import {
+  CreateWatchBody,
+  NotificationsQuery,
+  ProductNumberBody,
+  UpdateWatchBody,
+  WatchRules,
+} from '../src/index.ts';
 
 describe('WatchRules (watch.rules_json)', () => {
   it('keeps a target price as Money, its currency beside its amount', () => {
@@ -40,6 +46,21 @@ describe('request bodies', () => {
       restock: false,
     });
     expect(UpdateWatchBody.safeParse({ archived: true }).success).toBe(false);
+  });
+
+  it('a product number body takes both numbers the page showed, and nothing else', () => {
+    const body = { from: '900', to: '700' };
+    expect(ProductNumberBody.parse(body)).toEqual(body);
+    for (const bad of [
+      {},
+      { to: '700' },
+      { from: '900' },
+      { from: '', to: '700' },
+      { from: '900', to: '7'.repeat(65) },
+      { from: 900, to: 700 },
+      { ...body, title: 'x' },
+    ])
+      expect(ProductNumberBody.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
   });
 
   it('the feed query coerces its numbers and bounds the page', () => {

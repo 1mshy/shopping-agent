@@ -77,6 +77,11 @@ export interface RuntimeOptions {
   /** The check interval setting in ms; null for the default. */
   readonly checkIntervalMs?: () => number | null;
   readonly now?: () => number;
+  /**
+   * Beside `now`, milliseconds that are never set back: `performance.now()` when `now` is the
+   * machine's clock. Another `now` names its own, or a search holds its last value (P2-S13a).
+   */
+  readonly monotonic?: () => number;
   /** For tests: a scripted network instead of the real one. */
   readonly network?: HttpNetwork;
   readonly deniedNetworks?: readonly OwnNetwork[];
@@ -157,6 +162,8 @@ export function fetcherWithSessionDrop(fetcher: Fetcher, jars: CookieJars): Fetc
 
 export function createRuntime(options: RuntimeOptions): Runtime {
   const now = options.now ?? Date.now;
+  const monotonic = options.monotonic ?? (now === Date.now ? () => performance.now() : undefined);
+  const ownClock = { now, ...(monotonic === undefined ? {} : { monotonic }) };
   const onError =
     options.onError ??
     ((error: unknown, context: string) => {
@@ -219,14 +226,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
           db: options.db,
           store: runStore,
           endpointFor,
-          now,
+          ...ownClock,
           timers: options.search?.timers ?? nodeTimers,
           log: searchLog,
           ...options.search?.modelHooks,
         });
   const search = createSearchService({
     db: options.db,
-    now,
+    ...ownClock,
     ...(modelsFor === undefined ? {} : { modelsFor }),
     ...(options.search?.timers ? { timers: options.search.timers } : {}),
     market: options.market,
@@ -240,7 +247,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
   const scheduler = createScheduler({
     db: options.db,
-    now,
+    ...ownClock,
     ...options.scheduler,
     onError: (error) => onError(error, 'scheduler'),
   });

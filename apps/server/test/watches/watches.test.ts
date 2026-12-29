@@ -211,6 +211,8 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         variantPin: null,
         variantsSeen: null,
         identifiers: null,
+        platformProductId: null,
+        otherProduct: null,
       },
     ]);
     expect(db.orm.select().from(schema.watchListing).all()).toEqual([
@@ -225,7 +227,7 @@ describe('POST /watches by link (save first, S§2.9)', () => {
         trackedSince: T0_ISO,
         // Migration 0017: the restock rule has passed over nothing of it yet (P2-C2).
         restockHeldThrough: null,
-        // Migration 0018: the pasted page speaks for the watch (P2-C2-f2).
+        // Migration 0021: the pasted page speaks for the watch (P2-C2-f2).
         asks: 1,
       },
     ]);
