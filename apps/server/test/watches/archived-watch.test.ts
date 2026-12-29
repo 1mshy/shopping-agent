@@ -49,6 +49,8 @@ let clock: Clock;
 /** What the shop has at the address, and what a search finds there. */
 let shop: Product;
 let options: Record<string, string>;
+/** Whether the search names the product's SKU. */
+let namesSku: boolean;
 let service: ReturnType<typeof createWatchService>;
 /** Done once while the shop's next answer is under way. */
 let meanwhile: (() => Promise<unknown>) | null;
@@ -88,6 +90,7 @@ function start() {
   clock = new Clock();
   shop = FIRST;
   options = {};
+  namesSku = true;
   meanwhile = null;
   insertStore(tmp.db, { host: 'shop.example.ca' });
   service = createWatchService({
@@ -98,7 +101,8 @@ function start() {
     discover: async () => [
       {
         ...{ url: ADDRESS, storeHost: 'shop.example.ca', marketPrefix: '', title: shop.title },
-        ...{ gtin: null, mpn: null, sku: skuOf(shop), brand: null, variant: options },
+        ...{ gtin: null, mpn: null, sku: namesSku ? skuOf(shop) : null, brand: null },
+        variant: options,
       },
     ],
   });
@@ -132,6 +136,8 @@ async function watchFor(input: string): Promise<number> {
 
 const row = () => listingRow(tmp.db, 1) as NonNullable<ReturnType<typeof listingRow>>;
 const kept = () => row().otherProduct as ListingOtherProduct | null;
+const set = (values: Partial<typeof schema.listing.$inferInsert>) =>
+  tmp.db.orm.update(schema.listing).set(values).run();
 
 /** So many reads, twelve hours apart, of what the shop then has. */
 async function reads(product: Product, times = 1): Promise<string[]> {
@@ -226,13 +232,55 @@ describe('a new watch beside an archived one', () => {
     expect(await reads(REMADE)).toEqual(['read']);
   });
 
+  it('knows nothing else of the product until it is read', async () => {
+    const old = await refused();
+    const identifiers = { brand: 'Acme', mpn: 'ZX100', gtin: null };
+    const one = { key: 'id:901', label: 'One', selector: { variantId: '901' } };
+    const variantsSeen = { observedAt: clock.iso(), chosen: one.key, seen: [one] };
+    set({ condition: 'refurbished', identifiers, variantsSeen });
+    service.archive(1, old);
+    namesSku = false;
+    await watchFor(NEW);
+    const nothing = { externalId: null, identifiers: null, variantsSeen: null, sku: null };
+    expect(row()).toMatchObject({ title: NEW, condition: 'unknown', ...nothing });
+    // All of it is what the listing goes back to.
+    const before = { condition: 'refurbished', identifiers, variantsSeen, sku: 'S-900' };
+    expect(kept()?.anew?.before).toMatchObject(before);
+  });
+
+  it('keeps the options that are asked of the shop, where the result names none', async () => {
+    const old = await refused();
+    set({ variant: { Color: 'Red' } });
+    service.archive(1, old);
+    const next = await watchFor(NEW);
+    expect(row()).toMatchObject({ title: NEW, variant: { Color: 'Red' } });
+    // Nor by a later search of the watch that made it begin anew.
+    shop = { ...REMADE, title: NEWER };
+    await search(next);
+    expect(row()).toMatchObject({ title: NEWER, variant: { Color: 'Red' } });
+  });
+
+  it('counts no read from before also where the clock was set back', async () => {
+    const old = await refused();
+    service.archive(1, old);
+    clock.advance(-60 * HOUR);
+    await watchFor(NEW);
+    expect(row().title).toBe(NEW);
+    expect(titlesOf(tmp.db, { id: 1 })).toEqual([]);
+    expect(listingState(tmp.db, 1)?.state.lastPrice).toBeNull();
+  });
+
   it('learns the title of the product made once more, as a watch alone does', async () => {
     const { next } = await replaced();
     await reads(REMADE, 2);
     const newer = { id: 300, title: NEWER, price: 40_000 };
     expect(await reads(newer)).toEqual(['failed']);
+    const began = kept()?.anew;
     await search(next);
     expect(row()).toMatchObject({ title: NEWER, sku: 'S-300' });
+    // The same watch goes on: what it read of the product before still counts.
+    expect(kept()?.anew).toEqual(began);
+    expect(titlesOf(tmp.db, { id: 1 })).toEqual([NEW]);
     expect(await reads(newer)).toEqual(['read']);
     expect(row().platformProductId).toBe('300');
   });
@@ -260,6 +308,15 @@ describe('the first product answers again', () => {
     await reads(at(FIRST, 30_000), 2);
     expect(row()).toMatchObject({ title: OLD, platformProductId: '900' });
     expect(kept()).toBeNull();
+    expect(drops(next)).toBe(1);
+  });
+
+  it('also in an answer that states no title: its fall is told, as without the other', async () => {
+    const { next } = await replaced();
+    await reads(REMADE, 2);
+    const untitled = { ...at(FIRST, 30_000), title: '' };
+    expect(await reads(untitled, 2)).toEqual(['read', 'read']);
+    expect(row()).toMatchObject({ title: OLD, platformProductId: '900' });
     expect(drops(next)).toBe(1);
   });
 
@@ -312,9 +369,29 @@ describe('the first product answers again', () => {
     await watchFor(STRANGER);
     expect(row().title).toBe(STRANGER);
     expect(kept()?.anew?.before).toMatchObject({ id: '900', title: OLD });
+    // For the later watch it begins now: no read of the second product counts.
+    expect(titlesOf(tmp.db, { id: 1 })).toEqual([]);
     expect(await reads(OTHER)).toEqual(['read']);
     expect(await reads(FIRST)).toEqual(['read']);
     expect(row()).toMatchObject({ title: OLD, platformProductId: '900' });
+  });
+
+  it("and an earlier time that a person's word left out stays left out", async () => {
+    const old = await refused();
+    const press = (from: string, to: string) => service.setProductNumber(1, old, 1, { from, to });
+    expect(press('900', '700').changed).toBe(true);
+    expect(await reads(at(REMADE, 10_000), 2)).toEqual(['read', 'read']);
+    expect(press('700', '900').changed).toBe(true);
+    const from = kept()?.apart?.from;
+    expect(from).toBeDefined();
+    expect(await reads(REMADE)).toEqual(['failed']);
+    service.archive(1, old);
+    await watchFor(NEW);
+    expect(kept()?.apart?.from).toBe(from);
+    expect(await reads(REMADE)).toEqual(['read']);
+    const to = clock.iso();
+    expect(await reads(FIRST)).toEqual(['read']);
+    expect(kept()).toEqual({ apart: { from, to } });
   });
 
   it("also where a person took a third product's number meanwhile, and took it back", async () => {
@@ -374,6 +451,24 @@ describe('the listing stays as it is', () => {
     expect(held()).toEqual(before);
   });
 
+  it('where the search finds a title it has had, also before it began anew', async () => {
+    const old = await refused();
+    service.archive(1, old);
+    shop = FIRST;
+    const before = held();
+    const second = await watchFor(OLD);
+    expect(held()).toEqual(before);
+    service.archive(1, second);
+    shop = REMADE;
+    const third = await watchFor(NEW);
+    expect(await reads(OTHER)).toEqual(['failed']);
+    service.archive(1, third);
+    shop = FIRST;
+    const begun = held();
+    await watchFor(OLD);
+    expect(held()).toEqual(begun);
+  });
+
   it('where the result is not exactly what the watch asks for', async () => {
     const old = await refused(OTHER);
     service.archive(1, old);
@@ -393,23 +488,25 @@ describe('the listing stays as it is', () => {
 
   it('where it is pinned to a variant', async () => {
     const old = await refused();
-    service.archive(1, old);
     const pin = { by: 'default', key: 'id:901', selector: { variantId: '901' }, label: 'One' };
-    tmp.db.orm
-      .update(schema.listing)
-      .set({ variantPin: { ...pin, by: 'default' as const } })
-      .run();
+    set({ variantPin: { ...pin, by: 'default' as const } });
     const before = held();
+    await search(old);
+    expect(held()).toEqual(before);
+    service.archive(1, old);
     await watchFor(NEW);
     expect(held()).toEqual(before);
   });
 
   it('where a person marked it wrong for that name', async () => {
-    const old = await refused();
+    // By this name both titles are exact.
+    const old = await watchFor(NEW);
+    expect(await reads(FIRST, 2)).toEqual(['read', 'read']);
+    expect(await reads(REMADE)).toEqual(['failed']);
     service.setListingRole(1, old, 1, 'wrong_match');
     service.archive(1, old);
     const before = held();
-    await watchFor(OLD);
+    await watchFor(NEW);
     expect(held()).toEqual(before);
   });
 
