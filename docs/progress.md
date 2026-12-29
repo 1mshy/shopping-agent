@@ -62,6 +62,16 @@ Owner asked for "open source for anyone to use, distribute and modify, but no co
 - It bites: in a scratch copy a case changed in its wording alone, one removed and one skipped each fail the drill by name, tried on a new case and on a critical one (6 of 6). So does the product with a 13th try, and the untouched copy passes.
 - What the count does not hold is as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
 
+### 2026-12-29 · The corpus baseline taken once more, after PRs 135, 115 and 147 (P2-G1-f7)
+
+- After PR 135 (P2-S5) the corpus drill failed on main `05caea86` on one check, as that pull request says: a file of `alert-price-rules` had been edited. All 1,022 cases of the baseline were there, unchanged and passing, and there was none beside them.
+- **No case was added, edited, removed, renamed or skipped.** Since the baseline before (P2-G1-f6) one file of the corpus changed: the comments of the contract of `alert-price-rules`, rule (c), on the second read that confirms a drop. PR 115 changed the outage drill beside the corpus, and PR 147 nothing under `evals`.
+- **The ruling:** "Checks that failed between the two, for whatever reason, are passed over when the later price is within 1% of the earlier (inclusive); when it is not, the later read waits for the next" (spec 5.8, "Alert rules"; the orchestrator, 2026-12-23 and 2026-12-29, open to the owner; the entry of P2-S5 below).
+- **The corpus does not hold this rule.** Three of its 1,022 cases have a failed read among their reads: in one it is the read that is judged, and two are about restocks, which the ruling leaves as they were. So no older case means less than it did, and with the rule from before PR 135 put back the drill passes as well. The tests of `packages/core` hold it: 6 of the 44 on the price rules fail then.
+- The new baseline holds all 1,022 cases of 31 areas, none outside and none pending. Critical cases before and after: 162 (currency 79, variant 14, stale 10, fabricated 59). On the committed baseline the drill passes, 1,022 of 1,022.
+- It bites: the contract's rule changed from 1% to 2%, a case changed in its wording alone, one removed and one skipped each fail the drill (4 of 4). So does the product where a read on another path may confirm a drop (two cases fail). The untouched tree passes.
+- What the count does not hold is otherwise as before: no case has a figure invented by a model, and none covers another variant's price read onto the right listing.
+
 ### 2026-12-29 · Which version of its page speaks for a link watch once none is followed (P2-C2-f2, PR 147, migration 0021)
 
 - **The owner said yes on 2026-12-29** to the trade. A link watch has no name to say whether it asks for goods that are not new; its page says it. Once the person follows no version of that page, main took the one followed last by time. Now it is the one they left last, and with it any whose dead card they tidied since they last began on a version. Two dead cards can be tidied in either order.
